@@ -316,11 +316,14 @@ describe("LibraryView", () => {
       makeSummary({ job_id: "job_run", state: "done" }),
     ]);
 
-    render(<LibraryView />);
+    // Render inside act so the first page has loaded when act returns, rather than counting on
+    // one microtask tick being enough (#254). (`findBy…` can't be used here: it drains with a
+    // `setTimeout(0)`, which Vitest's fake timers hold forever.)
     await act(async () => {
-      await Promise.resolve();
+      render(<LibraryView />);
     });
     expect(screen.getByText("Step 2 of 6")).toBeTruthy();
+    expect(state.getJobStatuses).not.toHaveBeenCalled();
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);

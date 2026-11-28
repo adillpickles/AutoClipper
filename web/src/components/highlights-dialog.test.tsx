@@ -3,8 +3,17 @@
 // The dialog's polling must survive the results screen's rerenders (every finished clip
 // re-renders the parent, and an inline onClose used to cancel the poll loop), and must stop
 // when the dialog is actually closed.
+//
+// Determinism (#254): the test answers each status poll itself (`controlPolls`), so a state
+// such as "queued" stays on screen until the test moves on, instead of racing a real timer.
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { HighlightsDialog, sequenceFor } from "@/components/highlights-dialog";
@@ -51,6 +60,24 @@ vi.mock("@/lib/clip-poster", async (importOriginal) => ({
   clipPoster: poster.clipPoster,
 }));
 
+// The dialog's poll waiters, so a test can check that closing cancels the pending wait.
+const waiters = vi.hoisted(
+  () => [] as { cancelAll: ReturnType<typeof vi.fn> }[],
+);
+
+vi.mock("@/lib/poll", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/poll")>();
+  return {
+    ...actual,
+    createPollWaiter: () => {
+      const waiter = actual.createPollWaiter();
+      const spied = { wait: waiter.wait, cancelAll: vi.fn(waiter.cancelAll) };
+      waiters.push(spied);
+      return spied;
+    },
+  };
+});
+
 vi.mock("@/lib/api/client", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   POLL_INTERVAL_MS: 40, // fast polls; the logic under test is the same
@@ -77,6 +104,26 @@ const video = (state: string, extra: Record<string, unknown> = {}) =>
     ...extra,
   }) as const;
 
+/**
+ * Hold every `getHighlights` call until the test answers it. Returns `answer(video)`, which
+ * waits for the next poll to be asked, then resolves it inside `act`.
+ */
+function controlPolls() {
+  const pending: ((value: unknown) => void)[] = [];
+  api.getHighlights.mockImplementation(
+    () => new Promise((resolve) => pending.push(resolve)),
+  );
+  return async (value: unknown) => {
+    await vi.waitFor(() => expect(pending.length).toBeGreaterThan(0), {
+      timeout: 5000,
+    });
+    const resolve = pending.shift()!;
+    await act(async () => {
+      resolve(value);
+    });
+  };
+}
+
 const dialog = (onClose: () => void) => (
   <HighlightsDialog
     jobId="job_1"
@@ -90,11 +137,13 @@ const dialog = (onClose: () => void) => (
 describe("HighlightsDialog", () => {
   beforeEach(() => {
     window.localStorage.clear();
+    waiters.length = 0;
   });
 
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+    api.getHighlights.mockReset();
   });
 
   it("keeps polling through its parent's rerenders and finishes", async () => {
@@ -102,24 +151,7 @@ describe("HighlightsDialog", () => {
       highlights: video("queued"),
       created: true,
     });
-    api.getHighlights
-      .mockResolvedValueOnce(
-        video("running", {
-          progress: {
-            stage: "rendering",
-            stage_index: 3,
-            stage_count: 3,
-            stage_fraction: 0.5,
-            message: "Rendering the highlights video",
-          },
-        }),
-      )
-      .mockResolvedValue(
-        video("done", {
-          download_url: "/mock-media/highlights.mp4",
-          duration_s: 77,
-        }),
-      );
+    const answerPoll = controlPolls();
 
     const { rerender } = render(dialog(() => undefined));
     fireEvent.click(
@@ -131,6 +163,26 @@ describe("HighlightsDialog", () => {
     // must survive these rerenders (#72's review round).
     rerender(dialog(() => undefined));
     rerender(dialog(() => undefined));
+
+    await answerPoll(
+      video("running", {
+        progress: {
+          stage: "rendering",
+          stage_index: 3,
+          stage_count: 3,
+          stage_fraction: 0.5,
+          message: "Rendering the highlights video",
+        },
+      }),
+    );
+    expect(await screen.findByText("Step 3 of 3")).toBeTruthy();
+    rerender(dialog(() => undefined));
+    await answerPoll(
+      video("done", {
+        download_url: "/mock-media/highlights.mp4",
+        duration_s: 77,
+      }),
+    );
 
     expect(
       await screen.findByText(/The highlights video is ready/),
@@ -170,7 +222,15 @@ describe("HighlightsDialog", () => {
       highlights: video("queued"),
       created: true,
     });
-    api.getHighlights.mockResolvedValue(
+    const answerPoll = controlPolls();
+
+    const { rerender, unmount } = render(dialog(() => undefined));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Make highlights video" }),
+    );
+    await screen.findByText(/Waiting in render queue/);
+    rerender(dialog(() => undefined));
+    await answerPoll(
       video("running", {
         progress: {
           stage: "obtaining_media",
@@ -181,16 +241,16 @@ describe("HighlightsDialog", () => {
         },
       }),
     );
-
-    const { rerender, unmount } = render(dialog(() => undefined));
-    fireEvent.click(
-      screen.getByRole("button", { name: "Make highlights video" }),
-    );
-    await screen.findByText(/Waiting in render queue/);
-    rerender(dialog(() => undefined));
-    await screen.findByText("Getting the video");
+    // The stage list always names every stage, so look for the status line itself.
+    expect(
+      await screen.findByText("Getting the video", { selector: "p" }),
+    ).toBeTruthy();
+    const [waiter] = waiters;
+    expect(waiter.cancelAll).not.toHaveBeenCalled();
     unmount();
 
+    // Closing cancels the pending wait (#254), so no poll runs after it.
+    expect(waiter.cancelAll).toHaveBeenCalledTimes(1);
     const calls = api.getHighlights.mock.calls.length;
     await new Promise((resolve) => setTimeout(resolve, 150));
     expect(api.getHighlights.mock.calls.length).toBe(calls); // no further polls
@@ -394,19 +454,17 @@ describe("HighlightsDialog focus", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+    api.getHighlights.mockReset();
   });
 
+  // Focus moves in a layout effect, in the same commit as the new stage (#254), so these
+  // checks hold as soon as the new stage is on screen.
   it("keeps focus inside the dialog when a stage replaces the focused control", async () => {
     api.createHighlights.mockResolvedValue({
       highlights: video("queued"),
       created: true,
     });
-    api.getHighlights.mockResolvedValue(
-      video("done", {
-        download_url: "/mock-media/highlights.mp4",
-        duration_s: 77,
-      }),
-    );
+    const answerPoll = controlPolls();
     render(
       <div>
         <button type="button">Outside</button>
@@ -429,6 +487,12 @@ describe("HighlightsDialog focus", () => {
     expect(panel.contains(document.activeElement)).toBe(true);
 
     // When the video is ready, Download takes focus.
+    await answerPoll(
+      video("done", {
+        download_url: "/mock-media/highlights.mp4",
+        duration_s: 77,
+      }),
+    );
     await screen.findByText(/The highlights video is ready/);
     const download = screen.getByRole("link", { name: "Download" });
     expect(document.activeElement).toBe(download);

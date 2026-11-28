@@ -4,7 +4,7 @@
 // current trims, an order toggle and a captions toggle; then the render's progress and a
 // download button. The server resolves and validates what is sent (§ 7.1 of the contract).
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { PosterVideo } from "@/components/poster-video";
 import { ShareMenu } from "@/components/share-menu";
@@ -19,7 +19,7 @@ import {
   getApiClient,
   POLL_INTERVAL_MS,
 } from "@/lib/api/client";
-import { waitForPoll } from "@/lib/poll";
+import { createPollWaiter } from "@/lib/poll";
 import { HIGHLIGHTS_STAGES } from "@/lib/api/stages";
 import type {
   Candidate,
@@ -145,11 +145,13 @@ export function HighlightsDialog({
   const downloadRef = useRef<HTMLAnchorElement | null>(null);
   const retryRef = useRef<HTMLButtonElement | null>(null);
   const previousStage = useRef<Stage["kind"]>(stage.kind);
+  const [polls] = useState(createPollWaiter);
 
   // Each stage replaces the controls of the one before, so the focused control (say the
   // "Make highlights video" button) disappears. Move focus to the new stage's main control,
-  // or to the dialog body, so keyboard users stay inside the dialog.
-  useEffect(() => {
+  // or to the dialog body, so keyboard users stay inside the dialog. A layout effect, so focus
+  // moves in the same commit that removes the old control and never drops to <body> between.
+  useLayoutEffect(() => {
     if (previousStage.current === stage.kind) return;
     previousStage.current = stage.kind;
     const target =
@@ -161,14 +163,16 @@ export function HighlightsDialog({
     (target ?? bodyRef.current)?.focus();
   }, [stage.kind]);
 
-  // Unmounting cancels any in-flight render's polling. The cleanup runs only when the dialog
-  // truly unmounts (not on parent rerenders), or polling would stop early. Escape and focus
-  // handling live in the shared Dialog.
+  // Unmounting (closing) cancels any in-flight render's polling: the pending wait is cancelled
+  // so no further poll runs. The cleanup runs only when the dialog truly unmounts (not on
+  // parent rerenders), or polling would stop early. Escape and focus handling live in the
+  // shared Dialog.
   useEffect(() => {
     return () => {
       running.current = false;
+      polls.cancelAll();
     };
-  }, []);
+  }, [polls]);
 
   const segments = candidates
     .filter((candidate) => trims[candidate.candidate_id]?.checked)
@@ -209,7 +213,7 @@ export function HighlightsDialog({
         current.state !== "failed"
       ) {
         setStage({ kind: "making", highlights: current });
-        await waitForPoll(POLL_INTERVAL_MS, () => {});
+        await polls.wait(POLL_INTERVAL_MS);
         if (!running.current) return;
         current = await client.getHighlights(current.highlights_id);
       }
