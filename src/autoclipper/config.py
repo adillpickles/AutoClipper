@@ -33,6 +33,10 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 """The values ``AUTOCLIPPER_LOG_LEVEL`` accepts, in any letter case."""
 
+# The most renders `autoclipper serve` may run at once (#243); each is an FFmpeg encode with its
+# own threads.
+MAX_RENDER_WORKERS: Final = 8
+
 ENV_FILE: Final = Path(".env")
 """The dotenv file `get_settings()` reads, relative to the current working directory."""
 
@@ -240,7 +244,7 @@ class Settings(BaseSettings):
     )
     speech_top_n: int = Field(default=50, ge=1, validation_alias="AUTOCLIPPER_SPEECH_TOP_N")
     render_workers: int | None = Field(
-        default=None, ge=1, le=8, validation_alias="AUTOCLIPPER_RENDER_WORKERS"
+        default=None, ge=1, le=MAX_RENDER_WORKERS, validation_alias="AUTOCLIPPER_RENDER_WORKERS"
     )
     tools_dir: Path | None = Field(default=None, validation_alias="AUTOCLIPPER_TOOLS_DIR")
     ffmpeg_path: Path | None = Field(default=None, validation_alias="AUTOCLIPPER_FFMPEG_PATH")

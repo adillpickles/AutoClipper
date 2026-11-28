@@ -12,7 +12,7 @@ frontend work without credentials; ``pipeline`` (#45) calls the real analysis
 progress as each stage begins and the warnings found so far, and fails the job with
 `AnalyzeError`'s § 3.5 code when the analysis can't produce a result.
 
-Exports are real: the render worker cuts the requested interval from the job's ``video_path``,
+Exports are real: a render worker cuts the requested interval from the job's ``video_path``,
 or from the sample preview video when the job has none, and renders it with
 `autoclipper.export.clip.render_clip` (exact interval, layout, optional captions), one file per
 export. Highlights videos are real too (#72): the worker joins the job's resolved segments with
@@ -51,6 +51,7 @@ from autoclipper.api.store import (
     write_result_json,
 )
 from autoclipper.api.uploads import UPLOAD_ID_PATTERN, validate_video_file
+from autoclipper.config import MAX_RENDER_WORKERS
 from autoclipper.export.archive import ArchiveMember, ArchivePlan
 from autoclipper.export.captions import CaptioningError, Stage, Transcriber, captions_available
 from autoclipper.export.clip import (
@@ -170,7 +171,7 @@ SEGMENT_MARGIN_S: Final = 30.0
 # How many top candidates are exported as soon as a job finishes (#187, PRD § 4): the results
 # page shows the same top 10 as clip cards.
 AUTO_EXPORT_TOP: Final = 10
-# At most this many automatic exports wait on the render worker (#187). When more jobs finish,
+# At most this many automatic exports wait on the render workers (#187). When more jobs finish,
 # the oldest waiting ones are dropped; their results page renders them when it's opened.
 MAX_QUEUED_AUTO_EXPORTS: Final = 20
 # Render queue priorities: what a user asked for always goes before automatic exports.
@@ -178,8 +179,8 @@ _USER_PRIORITY: Final = 0
 _AUTO_PRIORITY: Final = 1
 _RENDER_STOP: Final = (-1, -1, None)
 """Put on the render queue by `close()`, once per worker; sorts before any work."""
-# The most renders that may run at once (#243); each one is an FFmpeg encode with its own threads.
-MAX_RENDER_WORKERS: Final = 8
+# How long `close()` waits, in all, for the workers to finish the work in hand.
+_CLOSE_TIMEOUT_S: Final = 5.0
 
 
 def default_render_workers(cpu_count: int | None = None) -> int:
@@ -725,11 +726,11 @@ class MockService:
         baseline: The scorer the pipeline scores with (§ 4.1 ``scorer``).
         auto_export_top: How many top candidates are exported, with the results page's default
             request, as soon as a job finishes (#187); 0 turns it off.
-        max_queued_auto_exports: How many automatic exports may wait on the render worker;
+        max_queued_auto_exports: How many automatic exports may wait on the render workers;
             the oldest waiting ones beyond it are dropped (#187).
         render_workers: How many renders (exports and highlights videos) run at once (#243).
-            Each worker takes the queue's next item, so user work still starts first. 1 runs
-            one render at a time.
+            Each worker takes the queue's next item, so user work still starts first. With 1,
+            renders run one after another.
     """
 
     samples: SampleMedia
@@ -960,8 +961,11 @@ class MockService:
                 work.put(None)
             for _ in range(self.render_workers):  # one stop per render worker
                 self._render_queue.put(_RENDER_STOP)
+            # One deadline for all of them: with eight render workers, joining each for 5 s in
+            # turn could take 40 s.
+            deadline = time.monotonic() + _CLOSE_TIMEOUT_S
             for thread in self._threads:
-                thread.join(timeout=5)
+                thread.join(timeout=max(0.0, deadline - time.monotonic()))
         with self._lock:
             detached = list(self._detached_segments)
             self._detached_segments.clear()
@@ -2605,7 +2609,7 @@ class MockService:
         self._queue_top_exports(job_id)
 
     def _queue_top_exports(self, job_id: str) -> None:
-        """Export a finished job's top candidates on the render worker (#187).
+        """Export a finished job's top candidates on the render workers (#187).
 
         Each request is exactly the one the results page sends for a card by default, so when
         the page opens, `create_export` returns these renders instead of starting new ones
