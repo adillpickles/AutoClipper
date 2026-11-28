@@ -77,7 +77,9 @@ def results(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path
     monkeypatch.setenv("AUTOCLIPPER_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
     get_settings.cache_clear()
     monkeypatch.setattr(script, "_clip_renderer", lambda layout, captions: fake_render)
-    ours = tmp_path / "ours.json"
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "analysis").mkdir()
+    ours = tmp_path / "analysis" / "ours.json"
     ours.write_text(result("lightgbm", OURS).model_dump_json(), encoding="utf-8")
     base = tmp_path / "base.json"
     base.write_text(result("chat_spike", BASE).model_dump_json(), encoding="utf-8")
@@ -102,7 +104,9 @@ def test_build_then_score(results: tuple[Path, Path, Path], tmp_path: Path) -> N
     assert (test_dir / "page" / "index.html").is_file()
     assert len(list((tmp_path / "artifacts" / "taste-tests" / "clips").iterdir())) == 8
     key = json.loads((test_dir / "key.json").read_text(encoding="utf-8"))
-    assert key["sources"][0]["ours"] == ours.as_posix()
+    # Paths relative to the working directory, else the bare file name: no local folders.
+    assert key["sources"][0]["ours"] == "analysis/ours.json"
+    assert key["sources"][0]["baseline"] == "base.json"
     answers = answers_for_ours(key, test_dir / "answers" / "a.json")
     out = tmp_path / "experiments" / "exp-999"
 
@@ -112,8 +116,11 @@ def test_build_then_score(results: tuple[Path, Path, Path], tmp_path: Path) -> N
     )  # fmt: skip
 
     assert scored.exit_code == 0, scored.output
-    assert "| lightgbm vs chat_spike | 4 | 4 | 4 / 0 / 0 | 100 %" in scored.output
-    summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+    assert "| lightgbm vs chat_spike | 4 (1) | 4 | 4 / 0 / 0 | 100 %" in scored.output
+    text = (out / "summary.json").read_text(encoding="utf-8")
+    assert tmp_path.as_posix() not in text
+    assert str(tmp_path).replace("\\", "\\\\") not in text
+    summary = json.loads(text)
     assert summary["format"] == tt.SUMMARY_FORMAT
     assert summary["seed"] == 3
 

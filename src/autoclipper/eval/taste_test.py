@@ -22,13 +22,14 @@ import csv
 import hashlib
 import html
 import json
+import logging
 import math
 import os
 import random
 import shutil
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from importlib import resources
 from itertools import combinations
@@ -37,7 +38,10 @@ from typing import Any, Final, Literal
 
 import numpy as np
 
+from autoclipper import __version__
 from autoclipper.analysis import AnalysisResult, Candidate
+
+logger = logging.getLogger(__name__)
 
 KEY_FORMAT: Final = "autoclipper-taste-key/1"
 ANSWERS_FORMAT: Final = "autoclipper-taste-answers/1"
@@ -47,6 +51,13 @@ SHARED_IOU: Final = 0.5
 """Two candidates with at least this temporal IoU are the same moment."""
 Z_95: Final = 1.959963984540054
 N_RESAMPLES: Final = 1000
+ALPHA: Final = 0.05
+"""Significance level of the success criterion's sign tests."""
+MIN_PAIRS: Final = 10
+MIN_VODS: Final = 2
+"""The success criterion needs at least this many rated pairs from at least this many VODs."""
+CLIP_CACHE_VERSION: Final = "1"
+"""Bump when rendering changes in a way the export settings don't capture."""
 
 type Role = Literal["ours", "baseline"]
 type Choice = Literal["A", "B", "tie"]
@@ -69,7 +80,8 @@ class MethodPair:
         baseline: The result it is compared with; same VOD.
         video: The VOD's video file (starting at VOD time 0), or None when every clip is
             already rendered in the clip cache.
-        ours_path, baseline_path: Where the results came from, recorded in the key.
+        ours_path, baseline_path: Where the results came from, recorded in the key and the
+            summary; give `portable_path` values, never absolute paths.
     """
 
     ours: AnalysisResult
@@ -91,6 +103,9 @@ class BuildOptions:
             shared moment and are left out.
         layout: Export layout recorded for the renders (the renderer applies it).
         captions: Whether the renders have burned-in captions (recorded the same way).
+        render_settings: Any other setting the renderer uses (export region, facecam region,
+            detection); JSON-serializable. Part of the clip cache name with `layout` and
+            `captions`, so a render made with other settings is never reused.
     """
 
     test_id: str
@@ -99,6 +114,7 @@ class BuildOptions:
     shared_iou: float = SHARED_IOU
     layout: str = "center_crop"
     captions: bool = False
+    render_settings: Mapping[str, object] = field(default_factory=dict[str, object])
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,10 +183,64 @@ def shared_moments(
     return ours_only, baseline_only, shared
 
 
-def clip_cache_name(video_id: str, candidate: Candidate, layout: str, captions: bool) -> str:
-    """The clip cache's file name for one render: VOD, exact interval and render settings."""
-    suffix = "_captions" if captions else ""
-    return f"{video_id}_{candidate.start_s:.3f}-{candidate.end_s:.3f}_{layout}{suffix}.mp4"
+def portable_path(path: Path, base: Path | None = None) -> str:
+    """`path` relative to `base` (default: the working directory), else just its file name.
+
+    Keys and summaries record where results came from without the local folders (such as a
+    user's home) an absolute path would show.
+    """
+    root = (base or Path.cwd()).resolve()
+    try:
+        return path.resolve().relative_to(root).as_posix()
+    except ValueError:
+        return path.name
+
+
+def _short_hash(value: object) -> str:
+    text = json.dumps(value, sort_keys=True, default=str)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+
+
+def settings_hash(options: BuildOptions) -> str:
+    """A short hash of everything that changes a render except its source and interval.
+
+    Covers the layout, captions, `BuildOptions.render_settings`, the package version and
+    `CLIP_CACHE_VERSION`.
+    """
+    return _short_hash(
+        {
+            "cache_version": CLIP_CACHE_VERSION,
+            "autoclipper": __version__,
+            "layout": options.layout,
+            "captions": options.captions,
+            "render_settings": dict(options.render_settings),
+        }
+    )
+
+
+def source_hash(video: Path) -> str:
+    """A short hash naming a source video by file name and size (hashing GBs is too slow)."""
+    return _short_hash({"name": video.name, "size": video.stat().st_size})
+
+
+def clip_cache_prefix(video_id: str, candidate: Candidate, settings: str) -> str:
+    """The clip cache name of one render up to its source hash (see `clip_cache_name`)."""
+    return f"{video_id}_{candidate.start_s:.3f}-{candidate.end_s:.3f}_{settings}"
+
+
+def clip_cache_name(video_id: str, candidate: Candidate, settings: str, source: str) -> str:
+    """The clip cache's file name: VOD, exact interval, `settings_hash` and `source_hash`."""
+    return f"{clip_cache_prefix(video_id, candidate, settings)}_{source}.mp4"
+
+
+def _find_cached(cache: Path, prefix: str) -> Path | None:
+    """The one cached render starting with `prefix`, for builds without the source video."""
+    found = sorted(cache.glob(f"{prefix}_*.mp4"))
+    if len(found) > 1:
+        raise TasteTestError(
+            f"{len(found)} cached renders of {prefix} from different source files; pass --video"
+        )
+    return found[0] if found else None
 
 
 def _clip_record(role: Role, result: AnalysisResult, candidate: Candidate) -> dict[str, Any]:
@@ -186,15 +256,16 @@ def _clip_record(role: Role, result: AnalysisResult, candidate: Candidate) -> di
     }
 
 
-def _place_media(source: Path, target: Path) -> None:
-    """Hard-link `source` to `target`, or copy it where links don't work."""
+def _place_media(source: Path, target: Path, stamp: float) -> None:
+    """Copy `source` to `target` (never a link) and give it the timestamp `stamp`.
+
+    Renders are made ours-first and cached ones are older, so their own timestamps or a shared
+    file would tell a rater which method made which clip. Every media file of a page gets the
+    same access and modification time instead.
+    """
     target.parent.mkdir(parents=True, exist_ok=True)
-    if target.exists():
-        target.unlink()
-    try:
-        os.link(source, target)
-    except OSError:
-        shutil.copyfile(source, target)
+    shutil.copyfile(source, target)
+    os.utime(target, (stamp, stamp))
 
 
 def page_html(test_id: str, pairs: Sequence[Mapping[str, str]]) -> str:
@@ -284,24 +355,38 @@ def build_test(
 
     # Render or reuse every clip before writing anything a rater would see.
     n_rendered = n_reused = 0
+    settings = settings_hash(options)
     for pair in pairs:
+        video: Path | None = pair["video"]
+        if video is not None and not video.is_file():
+            raise TasteTestError(f"video {video} isn't a file")
         for role, cand in zip(("ours", "baseline"), pair["_cands"], strict=True):
-            path = cache / clip_cache_name(pair["video_id"], cand, options.layout, options.captions)
+            prefix = clip_cache_prefix(pair["video_id"], cand, settings)
+            if video is None:
+                found = _find_cached(cache, prefix)
+                if found is None:
+                    raise TasteTestError(
+                        f"clip {prefix} isn't rendered and no video was given for VOD "
+                        f"{pair['video_id']}"
+                    )
+                pair[role]["clip"] = found
+                n_reused += 1
+                continue
+            path = cache / clip_cache_name(pair["video_id"], cand, settings, source_hash(video))
             pair[role]["clip"] = path
             if path.is_file():
                 n_reused += 1
                 continue
-            if renderer is None or pair["video"] is None:
-                raise TasteTestError(
-                    f"clip {path.name} isn't rendered and no video was given for VOD "
-                    f"{pair['video_id']}"
-                )
+            if renderer is None:
+                raise TasteTestError(f"clip {path.name} isn't rendered and there's no renderer")
             path.parent.mkdir(parents=True, exist_ok=True)
-            renderer(pair["video"], cand.start_s, cand.end_s, path)
+            renderer(video, cand.start_s, cand.end_s, path)
             if not path.is_file():
                 raise TasteTestError(f"rendering {path.name} produced no file")
             n_rendered += 1
 
+    built_at = (now or datetime.now(UTC)).astimezone(UTC)
+    stamp = built_at.timestamp()
     rng = random.Random(options.seed)
     rng.shuffle(pairs)
     key_pairs: list[dict[str, Any]] = []
@@ -313,7 +398,7 @@ def build_test(
         media = {}
         for side, role in (("a", a_role), ("b", b_role)):
             name = f"{pair_id}-{side}.mp4"
-            _place_media(pair[role]["clip"], page_dir / "media" / name)
+            _place_media(pair[role]["clip"], page_dir / "media" / name, stamp)
             media[side] = f"media/{name}"
         clean = {r: {k: v for k, v in pair[r].items() if k != "clip"} for r in ("ours", "baseline")}
         for r in ("ours", "baseline"):
@@ -330,7 +415,8 @@ def build_test(
 
     page = page_dir / "index.html"
     page.write_text(page_html(options.test_id, page_pairs), encoding="utf-8")
-    created = (now or datetime.now(UTC)).astimezone(UTC).isoformat().replace("+00:00", "Z")
+    os.utime(page, (stamp, stamp))
+    created = built_at.isoformat().replace("+00:00", "Z")
     key = {
         "format": KEY_FORMAT,
         "test_id": options.test_id,
@@ -341,6 +427,8 @@ def build_test(
         "shared_iou": options.shared_iou,
         "layout": options.layout,
         "captions": options.captions,
+        "render_settings": dict(options.render_settings),
+        "settings_hash": settings,
         "sources": sources,
         "shared": shared_records,
         "pairs": key_pairs,
@@ -363,14 +451,18 @@ def build_test(
 
 @dataclass(frozen=True, slots=True)
 class Judgment:
-    """One rater's answer for one pair, resolved to methods."""
+    """One rater's answer for one pair, resolved to methods.
+
+    `choice` and `winner` are None when the rater rated the clips 1-5 but didn't choose; such
+    answers count for the mean ratings only.
+    """
 
     rater: str
     pair_id: str
     video_id: str
     comparison: str
-    choice: Choice
-    winner: Role | Literal["tie"]
+    choice: Choice | None
+    winner: Role | Literal["tie"] | None
     rating_ours: int | None
     rating_baseline: int | None
     note: str
@@ -407,43 +499,93 @@ def load_key(path: Path) -> dict[str, Any]:
     return key
 
 
-def load_answers(paths: Sequence[Path], test_id: str) -> list[dict[str, Any]]:
+@dataclass(frozen=True, slots=True)
+class AnswerSheets:
+    """The answer files `load_answers` kept.
+
+    Attributes:
+        sheets: One answer file's content per rater, ordered by the SHA-256 of the file's
+            bytes: a fixed order that doesn't follow the raters' names, so ``rater_N`` can't
+            be matched back to a name by sorting.
+        replaced: ``(dropped, kept)`` file pairs where a later file by the same rater (names
+            compared case-insensitively) replaced an earlier one.
+    """
+
+    sheets: list[dict[str, Any]]
+    replaced: list[tuple[Path, Path]]
+
+
+def _check_sheet(file: Path, data: object, test_id: str) -> dict[str, Any]:
+    """`data` as an answer file of test `test_id`, or a `TasteTestError` saying what's wrong."""
+    if not isinstance(data, dict) or data.get("format") != ANSWERS_FORMAT:  # pyright: ignore[reportUnknownMemberType]
+        raise TasteTestError(f"{file} isn't a taste test answer file ({ANSWERS_FORMAT})")
+    sheet: dict[str, Any] = data  # pyright: ignore[reportUnknownVariableType]
+    if sheet.get("test_id") != test_id:
+        raise TasteTestError(f"{file} is for test {sheet.get('test_id')!r}, not {test_id!r}")
+    if not isinstance(sheet.get("rater"), str) or not sheet["rater"].strip():
+        raise TasteTestError(f"{file} has no rater name")
+    if not isinstance(sheet.get("submitted_at", ""), str):
+        raise TasteTestError(f"{file}: submitted_at must be a string")
+    answers = sheet.get("answers")
+    if not isinstance(answers, list):
+        raise TasteTestError(f"{file}: answers must be a list")
+    for position, answer in enumerate(answers, start=1):  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+        where = f"{file}: answer {position}"
+        if not isinstance(answer, dict):
+            raise TasteTestError(f"{where} must be an object")
+        if not isinstance(answer.get("pair_id"), str):  # pyright: ignore[reportUnknownMemberType]
+            raise TasteTestError(f"{where} has no pair_id")
+        if not isinstance(answer.get("note") or "", str):  # pyright: ignore[reportUnknownMemberType]
+            raise TasteTestError(f"{where}: note must be text")
+    return sheet
+
+
+def load_answers(paths: Sequence[Path], test_id: str) -> AnswerSheets:
     """Read answer files (directories mean their ``*.json``), one per rater.
 
-    A rater who sent several files keeps only the latest by ``submitted_at``.
+    A rater who sent several files keeps only the latest by ``submitted_at`` (the later file
+    on a tie); each replacement is logged and returned.
 
     Raises:
-        TasteTestError: A file that isn't an answer file, belongs to another test, or no files.
+        TasteTestError: A file that isn't a well-formed answer file, belongs to another test,
+            or no files.
     """
     files: list[Path] = []
     for path in paths:
         files.extend(sorted(path.glob("*.json")) if path.is_dir() else [path])
-    by_rater: dict[str, dict[str, Any]] = {}
+    by_rater: dict[str, tuple[Path, dict[str, Any], str]] = {}
+    replaced: list[tuple[Path, Path]] = []
     for file in files:
         try:
-            data = json.loads(file.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+            raw = file.read_bytes()
+            data = json.loads(raw.decode("utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise TasteTestError(f"can't read answers {file}: {exc}") from None
-        if not isinstance(data, dict) or data.get("format") != ANSWERS_FORMAT:
-            raise TasteTestError(f"{file} isn't a taste test answer file ({ANSWERS_FORMAT})")
-        if data.get("test_id") != test_id:
-            raise TasteTestError(f"{file} is for test {data.get('test_id')!r}, not {test_id!r}")
-        rater = str(data.get("rater") or "").strip().casefold()
-        if not rater:
-            raise TasteTestError(f"{file} has no rater name")
+        sheet = _check_sheet(file, data, test_id)
+        rater = sheet["rater"].strip().casefold()
+        digest = hashlib.sha256(raw).hexdigest()
         old = by_rater.get(rater)
-        if old is None or str(data.get("submitted_at", "")) > str(old.get("submitted_at", "")):
-            by_rater[rater] = data
+        if old is None:
+            by_rater[rater] = (file, sheet, digest)
+            continue
+        if str(sheet.get("submitted_at", "")) >= str(old[1].get("submitted_at", "")):
+            dropped, kept = old[0], file
+            by_rater[rater] = (file, sheet, digest)
+        else:
+            dropped, kept = file, old[0]
+        replaced.append((dropped, kept))
+        logger.warning("answers %s replaced by the same rater's later %s", dropped, kept)
     if not by_rater:
         raise TasteTestError("no answer files found")
-    return [by_rater[r] for r in sorted(by_rater)]
+    ordered = sorted(by_rater.values(), key=lambda entry: entry[2])
+    return AnswerSheets([sheet for _, sheet, _ in ordered], replaced)
 
 
-def _rating(value: object) -> int | None:
+def _rating(value: object, where: str) -> int | None:
     if value is None or value == "":
         return None
     if isinstance(value, bool) or not isinstance(value, int | float) or value not in range(1, 6):
-        raise TasteTestError(f"rating {value!r} isn't 1-5")
+        raise TasteTestError(f"{where}: rating {value!r} isn't 1-5")
     return int(value)
 
 
@@ -455,7 +597,8 @@ def comparison_name(ours_scorer: str, baseline_scorer: str) -> str:
 def resolve(key: Mapping[str, Any], answers: Sequence[Mapping[str, Any]]) -> list[Judgment]:
     """Turn the raters' A/B/tie answers into judgments about methods, using the key.
 
-    Raters are renamed ``rater_1``, ``rater_2``... in the order of their (case-folded) names.
+    Raters are renamed ``rater_1``, ``rater_2``... in the order given (`AnswerSheets.sheets`).
+    An answer with neither a choice nor a rating is a skipped pair and left out.
     """
     pairs = {p["pair_id"]: p for p in key["pairs"]}
     judgments: list[Judgment] = []
@@ -470,17 +613,22 @@ def resolve(key: Mapping[str, Any], answers: Sequence[Mapping[str, Any]]) -> lis
             if pair_id in seen:
                 raise TasteTestError(f"{rater} answered {pair_id} twice")
             seen.add(pair_id)
+            where = f"{rater}, {pair_id}"
             choice = answer.get("choice")
-            if choice in (None, ""):
-                continue  # skipped pair
-            if choice not in CHOICES:
-                raise TasteTestError(f"{rater}'s choice {choice!r} for {pair_id} isn't A/B/tie")
+            if choice == "":
+                choice = None
+            if choice is not None and choice not in CHOICES:
+                raise TasteTestError(f"{where}: choice {choice!r} isn't A/B/tie")
             a, b = pair["A"], pair["B"]
-            winner = "tie" if choice == "tie" else (a if choice == "A" else b)["role"]
             ratings = {
-                a["role"]: _rating(answer.get("rating_a")),
-                b["role"]: _rating(answer.get("rating_b")),
+                a["role"]: _rating(answer.get("rating_a"), where),
+                b["role"]: _rating(answer.get("rating_b"), where),
             }
+            if choice is None and ratings["ours"] is None and ratings["baseline"] is None:
+                continue  # skipped pair
+            winner = None
+            if choice is not None:
+                winner = "tie" if choice == "tie" else (a if choice == "A" else b)["role"]
             ours = a if a["role"] == "ours" else b
             base = b if ours is a else a
             judgments.append(
@@ -517,7 +665,8 @@ def _pair_bootstrap(
     """Percentile 95% interval of `stat` over judgments, resampling pairs with replacement.
 
     A pair's judgments by different raters aren't independent; resampling whole pairs keeps
-    that in the interval.
+    that in the interval. It doesn't resample raters, so a rater's own leaning (one person
+    judging many pairs) isn't in it.
     """
     keys = sorted(by_pair)
     if not keys:
@@ -537,16 +686,17 @@ def _pair_bootstrap(
 
 
 def _win_rate(judgments: Sequence[Judgment]) -> float | None:
-    decisive = [j for j in judgments if j.winner != "tie"]
+    decisive = [j for j in judgments if j.winner in ("ours", "baseline")]
     return sum(j.winner == "ours" for j in decisive) / len(decisive) if decisive else None
 
 
 def _ties_half(judgments: Sequence[Judgment]) -> float | None:
-    if not judgments:
+    chosen = [j for j in judgments if j.winner is not None]
+    if not chosen:
         return None
     return sum(
-        1.0 if j.winner == "ours" else 0.5 if j.winner == "tie" else 0.0 for j in judgments
-    ) / len(judgments)
+        1.0 if j.winner == "ours" else 0.5 if j.winner == "tie" else 0.0 for j in chosen
+    ) / len(chosen)
 
 
 def _mean_rating(role: Role) -> Callable[[Sequence[Judgment]], float | None]:
@@ -561,8 +711,24 @@ def _mean_rating(role: Role) -> Callable[[Sequence[Judgment]], float | None]:
     return stat
 
 
+def pair_majorities(judgments: Sequence[Judgment]) -> tuple[int, int, int]:
+    """Per pair, which method most raters chose (ties don't count as votes).
+
+    Returns:
+        ``(ours, baseline, even)``: pairs ours won, pairs the baseline won, and pairs with as
+        many votes each way (including pairs with only ties).
+    """
+    votes: dict[str, Counter[str]] = defaultdict(Counter)
+    for j in judgments:
+        if j.winner is not None:
+            votes[j.pair_id][j.winner] += 1
+    ours = sum(v["ours"] > v["baseline"] for v in votes.values())
+    base = sum(v["baseline"] > v["ours"] for v in votes.values())
+    return ours, base, len(votes) - ours - base
+
+
 def agreement(judgments: Sequence[Judgment]) -> tuple[float | None, int]:
-    """Mean pairwise percent agreement over pairs with at least two judgments.
+    """Mean pairwise percent agreement over pairs with at least two choices.
 
     Returns:
         ``(agreement, n_pairs)``: the share of rater pairs giving the same answer (A, B or
@@ -570,8 +736,9 @@ def agreement(judgments: Sequence[Judgment]) -> tuple[float | None, int]:
     """
     by_pair: dict[str, list[Choice]] = defaultdict(list)
     for j in judgments:
-        by_pair[j.pair_id].append(j.choice)
-    shares = []
+        if j.choice is not None:
+            by_pair[j.pair_id].append(j.choice)
+    shares: list[float] = []
     for choices in by_pair.values():
         if len(choices) < 2:
             continue
@@ -580,17 +747,58 @@ def agreement(judgments: Sequence[Judgment]) -> tuple[float | None, int]:
     return (sum(shares) / len(shares) if shares else None, len(shares))
 
 
+def verdict(comparison: Mapping[str, Any]) -> dict[str, Any]:
+    """The success criterion of docs/ml/evaluation.md § 7, set before any rating.
+
+    Ours is ``better`` when, with at least `MIN_PAIRS` judged pairs from at least `MIN_VODS`
+    VODs, both win-rate intervals (Wilson and pair bootstrap) lie above 0.5, the sign test on
+    judgments gives p < `ALPHA` and so does the sign test on per-pair majorities. ``worse`` is
+    the same the other way round. Anything else is ``inconclusive``, with the reasons.
+    """
+    reasons: list[str] = []
+    if comparison["n_pairs"] < MIN_PAIRS:
+        reasons.append(f"only {comparison['n_pairs']} pairs judged (need {MIN_PAIRS})")
+    if comparison["n_vods"] < MIN_VODS:
+        reasons.append(f"only {comparison['n_vods']} VODs (need {MIN_VODS})")
+    wilson = comparison["win_rate_ci95_wilson"]
+    boot = comparison["win_rate_ci95_pair_bootstrap"]
+    direction = None
+    if wilson is not None and boot is not None:
+        if wilson[0] > 0.5 and boot[0] > 0.5:
+            direction = "better"
+        elif wilson[1] < 0.5 and boot[1] < 0.5:
+            direction = "worse"
+    if direction is None:
+        reasons.append("a win-rate interval includes 50 %")
+    for name in ("sign_test_p", "pair_majority_sign_test_p"):
+        p = comparison[name]
+        if p is None or p >= ALPHA:
+            reasons.append(f"{name} = {p} (need < {ALPHA})")
+    return {
+        "result": direction if direction is not None and not reasons else "inconclusive",
+        "reasons": reasons,
+        "rule": f"both 95% intervals beyond 50 %, both sign tests p < {ALPHA}, at least "
+        f"{MIN_PAIRS} pairs from {MIN_VODS} VODs",
+    }
+
+
 def summarize(judgments: Sequence[Judgment], *, seed: int) -> dict[str, Any]:
     """Per-comparison results and the checks on the raters (module docs)."""
     comparisons: dict[str, Any] = {}
+    chosen_all = [j for j in judgments if j.choice is not None]
     for name in sorted({j.comparison for j in judgments}):
         group = [j for j in judgments if j.comparison == name]
+        chosen = [j for j in group if j.winner is not None]
         by_pair: dict[str, list[Judgment]] = defaultdict(list)
         for j in group:
             by_pair[j.pair_id].append(j)
-        counts = Counter(j.winner for j in group)
+        chosen_by_pair: dict[str, list[Judgment]] = defaultdict(list)
+        for j in chosen:
+            chosen_by_pair[j.pair_id].append(j)
+        counts = Counter(j.winner for j in chosen)
         wins, losses, ties = counts["ours"], counts["baseline"], counts["tie"]
         decisive = wins + losses
+        pair_wins, pair_losses, pair_even = pair_majorities(chosen)
         ratings: dict[str, Any] = {}
         for role in ("ours", "baseline"):
             stat = _mean_rating(role)
@@ -602,28 +810,35 @@ def summarize(judgments: Sequence[Judgment], *, seed: int) -> dict[str, Any]:
                 "mean": _round(stat(group)),
                 "ci95_pair_bootstrap": _interval(_pair_bootstrap(by_pair, stat, seed=seed)),
             }
-        comparisons[name] = {
-            "n_pairs": len(by_pair),
-            "n_raters": len({j.rater for j in group}),
-            "n_judgments": len(group),
+        result: dict[str, Any] = {
+            "n_pairs": len(chosen_by_pair),
+            "n_vods": len({j.video_id for j in chosen}),
+            "n_raters": len({j.rater for j in chosen}),
+            "n_judgments": len(chosen),
+            "n_ratings_without_choice": len(group) - len(chosen),
             "ours_wins": wins,
             "baseline_wins": losses,
             "ties": ties,
             "win_rate": _round(wins / decisive if decisive else None),
             "win_rate_ci95_wilson": _interval(wilson_interval(wins, decisive)),
             "win_rate_ci95_pair_bootstrap": _interval(
-                _pair_bootstrap(by_pair, _win_rate, seed=seed)
+                _pair_bootstrap(chosen_by_pair, _win_rate, seed=seed)
             ),
             "sign_test_p": _round(sign_test_p(wins, decisive)),
-            "win_rate_ties_half": _round(_ties_half(group)),
+            "win_rate_ties_half": _round(_ties_half(chosen)),
+            "pair_majority": {"ours": pair_wins, "baseline": pair_losses, "even": pair_even},
+            "pair_majority_sign_test_p": _round(sign_test_p(pair_wins, pair_wins + pair_losses)),
             "mean_rating": ratings,
         }
-    decisive_all = [j for j in judgments if j.choice != "tie"]
+        result["verdict"] = verdict(result)
+        comparisons[name] = result
+    decisive_all = [j for j in chosen_all if j.choice != "tie"]
     chose_a = sum(j.choice == "A" for j in decisive_all)
     agree, n_agree = agreement(judgments)
     return {
         "n_raters": len({j.rater for j in judgments}),
-        "n_judgments": len(judgments),
+        "n_judgments": len(chosen_all),
+        "n_ratings_without_choice": len(judgments) - len(chosen_all),
         "n_notes": sum(bool(j.note) for j in judgments),
         "comparisons": comparisons,
         "position_bias": {
@@ -652,25 +867,29 @@ def summary_markdown(summary: Mapping[str, Any]) -> str:
     lines = [
         f"# Taste test {summary['test_id']}",
         "",
-        f"{summary['n_raters']} raters, {summary['n_judgments']} judgments, seed "
+        f"{summary['n_raters']} raters, {summary['n_judgments']} judgments "
+        f"({summary['n_ratings_without_choice']} more answers with ratings only), seed "
         f"{summary['seed']}, scored at `{summary['git_sha']}`.",
         "",
-        "| Comparison | Pairs | Judgments | Ours / baseline / tie | Win rate (95% Wilson) "
-        "| Pair bootstrap | Sign test p | Ties as half |",
-        "|---|---|---|---|---|---|---|---|",
+        "| Comparison | Pairs (VODs) | Judgments | Ours / baseline / tie | Win rate (95% Wilson) "
+        "| Pair bootstrap | Sign test p | Pair majorities (p) | Ties as half | Verdict |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for name, c in summary["comparisons"].items():
+        m = c["pair_majority"]
         lines.append(
-            f"| {name} | {c['n_pairs']} | {c['n_judgments']} | {c['ours_wins']} / "
-            f"{c['baseline_wins']} / {c['ties']} | {_fmt(c['win_rate'], True)} "
-            f"({_fmt_ci(c['win_rate_ci95_wilson'], True)}) | "
+            f"| {name} | {c['n_pairs']} ({c['n_vods']}) | {c['n_judgments']} | "
+            f"{c['ours_wins']} / {c['baseline_wins']} / {c['ties']} | "
+            f"{_fmt(c['win_rate'], True)} ({_fmt_ci(c['win_rate_ci95_wilson'], True)}) | "
             f"{_fmt_ci(c['win_rate_ci95_pair_bootstrap'], True)} | {_fmt(c['sign_test_p'])} | "
-            f"{_fmt(c['win_rate_ties_half'], True)} |"
+            f"{m['ours']} / {m['baseline']} / {m['even']} "
+            f"({_fmt(c['pair_majority_sign_test_p'])}) | "
+            f"{_fmt(c['win_rate_ties_half'], True)} | {c['verdict']['result']} |"
         )
     lines += ["", "| Comparison | Mean rating, ours (95% CI) | Mean rating, baseline (95% CI) |"]
     lines.append("|---|---|---|")
     for name, c in summary["comparisons"].items():
-        cells = []
+        cells: list[str] = []
         for role in ("ours", "baseline"):
             r = c["mean_rating"][role]
             cells.append(f"{_fmt(r['mean'])} ({_fmt_ci(r['ci95_pair_bootstrap'])}, n = {r['n']})")
@@ -684,7 +903,10 @@ def summary_markdown(summary: Mapping[str, Any]) -> str:
         f"{agree['n_pairs']} pairs rated at least twice.",
         "",
     ]
-    return "\n".join(lines)
+    for name, c in summary["comparisons"].items():
+        if c["verdict"]["reasons"]:
+            lines.append(f"{name} inconclusive because: {'; '.join(c['verdict']['reasons'])}.")
+    return "\n".join(lines) + "\n"
 
 
 @dataclass(frozen=True, slots=True)
@@ -696,6 +918,7 @@ class ScoredTest:
     ratings_path: Path
     markdown_path: Path
     notes_path: Path | None
+    replaced: list[tuple[Path, Path]]
 
 
 def _sha256(path: Path) -> str:
@@ -715,7 +938,8 @@ def score_test(
 
     ``ratings.csv`` holds every judgment without names or notes, so the README's numbers can
     be reproduced from it. Notes (with ``rater_N`` labels) go to `notes_path` only, by default
-    ``notes.md`` next to the key, which stays in the git-ignored artifacts.
+    ``notes.md`` next to the key, which stays in the git-ignored artifacts; a notes file left
+    from an earlier scoring is removed when there are no notes now.
 
     Args:
         key_path: The test's ``key.json``.
@@ -729,8 +953,8 @@ def score_test(
         TasteTestError: A bad key or answer file, or no answers at all.
     """
     key = load_key(key_path)
-    answers = load_answers(answer_paths, key["test_id"])
-    judgments = resolve(key, answers)
+    loaded = load_answers(answer_paths, key["test_id"])
+    judgments = resolve(key, loaded.sheets)
     if not judgments:
         raise TasteTestError("the answer files hold no answers")
     used_seed = key["seed"] if seed is None else seed
@@ -742,18 +966,27 @@ def score_test(
         "git_sha": git_sha,
         "seed": used_seed,
         "build": {
-            k: key[k] for k in ("seed", "clips_per_method", "shared_iou", "layout", "captions")
+            k: key.get(k)
+            for k in (
+                "seed",
+                "clips_per_method",
+                "shared_iou",
+                "layout",
+                "captions",
+                "settings_hash",
+            )
         },
         "sources": key["sources"],
         "n_pairs_built": len(key["pairs"]),
         "n_shared_left_out": len(key["shared"]),
+        "n_answer_files_replaced": len(loaded.replaced),
         **summarize(judgments, seed=used_seed),
     }
     out_dir.mkdir(parents=True, exist_ok=True)
     summary_path = out_dir / "summary.json"
-    summary_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    summary_path.write_bytes((json.dumps(summary, indent=2) + "\n").encode("utf-8"))
     markdown_path = out_dir / "summary.md"
-    markdown_path.write_text(summary_markdown(summary), encoding="utf-8")
+    markdown_path.write_bytes(summary_markdown(summary).encode("utf-8"))
     ratings_path = out_dir / "ratings.csv"
     with ratings_path.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle, lineterminator="\n")
@@ -776,8 +1009,8 @@ def score_test(
                     j.pair_id,
                     j.video_id,
                     j.comparison,
-                    j.choice,
-                    j.winner,
+                    j.choice or "",
+                    j.winner or "",
                     "" if j.rating_ours is None else j.rating_ours,
                     "" if j.rating_baseline is None else j.rating_baseline,
                 ]
@@ -787,7 +1020,9 @@ def score_test(
     written: Path | None = None
     if notes:
         body = ["# Rater notes (private: keep out of git)", ""]
-        body += [f"- {j.rater}, {j.pair_id} ({j.winner}): {j.note}" for j in notes]
-        target.write_text("\n".join(body) + "\n", encoding="utf-8")
+        body += [f"- {j.rater}, {j.pair_id} ({j.winner or 'no choice'}): {j.note}" for j in notes]
+        target.write_bytes(("\n".join(body) + "\n").encode("utf-8"))
         written = target
-    return ScoredTest(summary, summary_path, ratings_path, markdown_path, written)
+    else:
+        target.unlink(missing_ok=True)
+    return ScoredTest(summary, summary_path, ratings_path, markdown_path, written, loaded.replaced)

@@ -5,11 +5,14 @@ renderer, so nothing here needs FFmpeg or real media.
 """
 
 import csv
+import hashlib
 import json
+import os
 import re
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
@@ -89,11 +92,15 @@ def build(
     renderer: tt.Renderer | None = _DEFAULT,
     pairs: list[tt.MethodPair] | None = None,
     captions: bool = False,
+    render_settings: dict[str, object] | None = None,
 ) -> tt.BuiltTest:
+    options = tt.BuildOptions(
+        test_id=test_id, seed=seed, captions=captions, render_settings=render_settings or {}
+    )
     return tt.build_test(
         pairs or inputs(tmp_path),
         tmp_path / "tests" / test_id,
-        tt.BuildOptions(test_id=test_id, seed=seed, captions=captions),
+        options,
         renderer=FakeRenderer() if renderer is _DEFAULT else renderer,
         clip_cache=tmp_path / "clips",
         git_sha="abc1234",
@@ -394,3 +401,245 @@ def test_score_rejects_a_file_that_is_not_a_key(tmp_path: Path) -> None:
 
     with pytest.raises(tt.TasteTestError, match="isn't a taste test key"):
         tt.score_test(path, [], tmp_path / "out")
+
+
+# --- review fixes ----------------------------------------------------------------------------
+
+
+def media_files(built: tt.BuiltTest) -> list[Path]:
+    return sorted((built.page.parent / "media").iterdir())
+
+
+def test_page_media_are_unlinked_copies_with_one_timestamp(tmp_path: Path) -> None:
+    build(tmp_path, "tt-a")
+    # Make the cached renders' own times differ, as renders made one after another do.
+    for offset, clip in enumerate(sorted((tmp_path / "clips").iterdir())):
+        os.utime(clip, (1_000_000 + offset * 60, 1_000_000 + offset * 60))
+
+    built = build(tmp_path, "tt-b")
+
+    files = [*media_files(built), built.page]
+    assert {f.stat().st_mtime for f in files} == {NOW.timestamp()}
+    assert {f.stat().st_atime for f in files} == {NOW.timestamp()}
+    assert {f.stat().st_nlink for f in files} == {1}
+    # The cache keeps its own times.
+    assert {c.stat().st_mtime for c in (tmp_path / "clips").iterdir()} != {NOW.timestamp()}
+
+
+def test_the_page_offers_a_new_rater_reset(tmp_path: Path) -> None:
+    text = build(tmp_path).page.read_text(encoding="utf-8")
+
+    assert 'id="reset"' in text
+    assert "localStorage.removeItem(STORE)" in text
+
+
+def test_the_clip_cache_name_covers_render_settings_and_source(tmp_path: Path) -> None:
+    build(tmp_path, "tt-a")
+    again = FakeRenderer()
+    build(tmp_path, "tt-b", renderer=again)
+    other_region = FakeRenderer()
+    build(tmp_path, "tt-c", renderer=other_region, render_settings={"region": [0, 0, 0.5, 1]})
+    other_source = FakeRenderer()
+    pairs = inputs(tmp_path)
+    assert pairs[0].video is not None
+    pairs[0].video.write_text("a different, longer source file", encoding="utf-8")
+    build(tmp_path, "tt-d", renderer=other_source, pairs=pairs)
+
+    assert again.calls == []
+    assert len(other_region.calls) == 8
+    assert len(other_source.calls) == 8
+    # Without the video, two cached sources for one clip are ambiguous.
+    no_video = [tt.MethodPair(result("lightgbm", OURS), result("chat_spike", BASE), None)]
+    with pytest.raises(tt.TasteTestError, match="different source files"):
+        build(tmp_path, "tt-e", pairs=no_video, renderer=None)
+
+
+def test_a_build_without_video_reuses_the_matching_render(tmp_path: Path) -> None:
+    build(tmp_path, "tt-a")
+    no_video = [tt.MethodPair(result("lightgbm", OURS), result("chat_spike", BASE), None)]
+
+    built = build(tmp_path, "tt-b", pairs=no_video, renderer=None)
+
+    assert built.n_reused == 8
+    with pytest.raises(tt.TasteTestError, match="isn't rendered and no video"):
+        build(tmp_path, "tt-c", pairs=no_video, renderer=None, captions=True)
+
+
+def test_portable_path(tmp_path: Path) -> None:
+    inside = tmp_path / "artifacts" / "analysis" / "a.json"
+
+    assert tt.portable_path(inside, tmp_path) == "artifacts/analysis/a.json"
+    assert tt.portable_path(Path("/elsewhere/b.json").resolve(), tmp_path) == "b.json"
+
+
+def test_rater_numbers_follow_file_hashes_not_names(tmp_path: Path) -> None:
+    built = build(tmp_path)
+    key = json.loads(built.key.read_text(encoding="utf-8"))
+    names = ["Aaron", "Beth", "Chris", "Dana", "Eve", "Finn"]
+    files: dict[str, Path] = {}
+    for index, name in enumerate(names):
+        data = sheet(key, name, "ours" if index % 2 else "baseline")
+        files[name] = write(tmp_path / "answers" / f"{index}.json", data)
+    by_hash = sorted(names, key=lambda n: hashlib.sha256(files[n].read_bytes()).hexdigest())
+    assert by_hash != names  # the fixture would prove nothing otherwise
+
+    tt.score_test(built.key, [tmp_path / "answers"], tmp_path / "out")
+
+    with (tmp_path / "out" / "ratings.csv").open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    for number, name in enumerate(by_hash, start=1):
+        expected = "ours" if names.index(name) % 2 else "baseline"
+        assert {r["winner"] for r in rows if r["rater"] == f"rater_{number}"} == {expected}
+
+
+@pytest.mark.parametrize(
+    ("answers", "message"),
+    [
+        ("not a list", "answers must be a list"),
+        (["not an object"], "must be an object"),
+        ([{"choice": "A"}], "has no pair_id"),
+        ([{"pair_id": "pair-01", "choice": "A", "note": 5}], "note must be text"),
+    ],
+)
+def test_malformed_answer_files_are_errors(tmp_path: Path, answers: object, message: str) -> None:
+    built = build(tmp_path)
+    key = json.loads(built.key.read_text(encoding="utf-8"))
+    data = {**sheet(key, "a", "ours"), "answers": answers}
+
+    with pytest.raises(tt.TasteTestError, match=message):
+        tt.score_test(built.key, [write(tmp_path / "a.json", data)], tmp_path / "out")
+
+
+def test_ratings_without_a_choice_count_for_the_mean_ratings(tmp_path: Path) -> None:
+    built = build(tmp_path)
+    key = json.loads(built.key.read_text(encoding="utf-8"))
+    data = sheet(key, "a", "ours")
+    first = data["answers"][0]
+    first["choice"] = None
+    ours_side = "a" if key["pairs"][0]["A"]["role"] == "ours" else "b"
+    first[f"rating_{ours_side}"] = 1  # the ours clip of pair 1, rated without a choice
+
+    summary = tt.score_test(built.key, [write(tmp_path / "a.json", data)], tmp_path / "o").summary
+
+    c = summary["comparisons"]["lightgbm vs chat_spike"]
+    assert summary["n_judgments"] == 3
+    assert summary["n_ratings_without_choice"] == 1
+    assert c["n_ratings_without_choice"] == 1
+    assert (c["ours_wins"], c["n_pairs"]) == (3, 3)
+    assert c["mean_rating"]["ours"]["n"] == 4
+    assert c["mean_rating"]["ours"]["mean"] == pytest.approx((4 + 4 + 4 + 1) / 4)
+
+
+def test_a_replaced_answer_file_is_reported(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    built = build(tmp_path)
+    key = json.loads(built.key.read_text(encoding="utf-8"))
+    old = write(tmp_path / "a" / "1.json", sheet(key, "Sam", "baseline", "2026-11-28T10:00:00Z"))
+    new = write(tmp_path / "a" / "2.json", sheet(key, "sam", "ours", "2026-11-28T11:00:00Z"))
+
+    with caplog.at_level("WARNING"):
+        scored = tt.score_test(built.key, [tmp_path / "a"], tmp_path / "out")
+
+    assert scored.replaced == [(old, new)]
+    assert scored.summary["n_answer_files_replaced"] == 1
+    assert scored.summary["n_raters"] == 1
+    assert scored.summary["comparisons"]["lightgbm vs chat_spike"]["ours_wins"] == 4
+    assert "replaced" in caplog.text
+
+
+def test_rescoring_without_notes_removes_old_notes(tmp_path: Path) -> None:
+    built = build(tmp_path)
+    key = json.loads(built.key.read_text(encoding="utf-8"))
+    data = sheet(key, "a", "ours")
+    data["answers"][0]["note"] = "private remark"
+    path = write(tmp_path / "a.json", data)
+    assert tt.score_test(built.key, [path], tmp_path / "out").notes_path is not None
+    data["answers"][0]["note"] = ""
+    write(path, data)
+
+    scored = tt.score_test(built.key, [path], tmp_path / "out")
+
+    assert scored.notes_path is None
+    assert not (built.key.parent / "notes.md").exists()
+
+
+def judgment(
+    pair: str, winner: tt.Role | Literal["tie"] | None, video: str = "v1", rater: str = "r1"
+) -> tt.Judgment:
+    choice: tt.Choice | None = None if winner is None else ("tie" if winner == "tie" else "A")
+    return tt.Judgment(
+        rater=rater,
+        pair_id=pair,
+        video_id=video,
+        comparison="x vs y",
+        choice=choice,
+        winner=winner,
+        rating_ours=None,
+        rating_baseline=None,
+        note="",
+    )
+
+
+def test_pair_majorities() -> None:
+    judgments = [
+        judgment("p1", "ours"),
+        judgment("p1", "ours", rater="r2"),
+        judgment("p1", "baseline", rater="r3"),
+        judgment("p2", "baseline"),
+        judgment("p3", "ours"),
+        judgment("p3", "baseline", rater="r2"),
+        judgment("p4", "tie"),
+        judgment("p5", None),
+    ]
+
+    assert tt.pair_majorities(judgments) == (1, 1, 2)
+
+
+def grid(winner: Callable[[int, int], tt.Role], vods: int = 2) -> list[tt.Judgment]:
+    """12 pairs from `vods` VODs, 10 raters each; `winner(pair, rater)` says who wins."""
+    return [
+        judgment(f"p{p}", winner(p, r), video=f"v{p % vods}", rater=f"r{r}")
+        for p in range(12)
+        for r in range(10)
+    ]
+
+
+def comparison(judgments: list[tt.Judgment]) -> dict[str, Any]:
+    return tt.summarize(judgments, seed=0)["comparisons"]["x vs y"]
+
+
+def test_the_verdict_needs_enough_pairs_vods_and_both_sign_tests() -> None:
+    def eight_in_ten(p: int, r: int) -> tt.Role:
+        return "ours" if r < 8 else "baseline"
+
+    def seven_pairs(p: int, r: int) -> tt.Role:
+        # Lopsided judgments overall, but pairs split only 7 to 5.
+        return "ours" if p < 7 or r < 4 else "baseline"
+
+    good = comparison(grid(eight_in_ten))
+    one_vod = comparison(grid(eight_in_ten, vods=1))
+    split = comparison(grid(seven_pairs))
+    worse = comparison(grid(lambda p, r: "baseline"))
+
+    assert good["verdict"]["result"] == "better"
+    assert good["verdict"]["reasons"] == []
+    assert one_vod["verdict"]["result"] == "inconclusive"
+    assert one_vod["verdict"]["reasons"] == ["only 1 VODs (need 2)"]
+    assert split["pair_majority"] == {"ours": 7, "baseline": 5, "even": 0}
+    assert split["sign_test_p"] < 0.05
+    assert split["verdict"]["result"] == "inconclusive"
+    assert any("pair_majority_sign_test_p" in r for r in split["verdict"]["reasons"])
+    assert worse["verdict"]["result"] == "worse"
+
+
+def test_a_small_test_is_inconclusive(tmp_path: Path) -> None:
+    built = build(tmp_path)
+    key = json.loads(built.key.read_text(encoding="utf-8"))
+    path = write(tmp_path / "a.json", sheet(key, "a", "ours"))
+
+    summary = tt.score_test(built.key, [path], tmp_path / "o").summary
+    verdict = summary["comparisons"]["lightgbm vs chat_spike"]["verdict"]
+
+    assert verdict["result"] == "inconclusive"
+    assert "only 4 pairs judged (need 10)" in verdict["reasons"]

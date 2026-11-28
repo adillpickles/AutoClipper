@@ -81,10 +81,12 @@
     <button id="next" class="primary">Next</button>
     <span class="grow"></span>
     <button id="download">Download answers</button>
+    <button id="reset">New rater / start over</button>
   </div>
   <p id="status" class="muted"></p>
   <p class="muted">Answers are saved in this browser as you go. When you are done, press
-    <em>Download answers</em> and send the JSON file back.</p>
+    <em>Download answers</em> and send the JSON file back. If someone else will rate on this
+    browser afterwards, press <em>New rater / start over</em> so they start with no answers.</p>
 </main>
 
 <script>
@@ -97,7 +99,11 @@ function emptyAnswer(id) {
   return { pair_id: id, choice: null, rating_a: null, rating_b: null, note: "" };
 }
 
-let state = { rater: "", index: 0, answers: TEST.pairs.map((p) => emptyAnswer(p.id)) };
+function emptyState() {
+  return { rater: "", index: 0, answers: TEST.pairs.map((p) => emptyAnswer(p.id)) };
+}
+
+let state = emptyState();
 try {
   const saved = JSON.parse(localStorage.getItem(STORE) || "null");
   if (saved && Array.isArray(saved.answers)) {
@@ -205,7 +211,19 @@ $("download").addEventListener("click", () => {
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-  $("status").textContent = "Saved " + link.download + ".";
+  $("status").textContent = "Saved " + link.download + ". If someone else will rate on this " +
+    "browser, press New rater / start over.";
+});
+$("reset").addEventListener("click", () => {
+  if (answered() > 0 &&
+      !confirm("Clear all answers in this browser and start over for a new rater? " +
+               "Download the current answers first if you haven't.")) return;
+  try { localStorage.removeItem(STORE); } catch (e) { /* ignore */ }
+  state = emptyState();
+  $("rater").value = "";
+  show(0);
+  $("status").textContent = "Started over: no answers yet.";
+  $("rater").focus();
 });
 
 $("test-id").textContent = TEST.test_id;

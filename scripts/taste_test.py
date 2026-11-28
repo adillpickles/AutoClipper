@@ -160,8 +160,8 @@ def build(
             ours=_read_result(o),
             baseline=_read_result(b),
             video=videos[i] if videos else None,
-            ours_path=o.as_posix(),
-            baseline_path=b.as_posix(),
+            ours_path=tt.portable_path(o),
+            baseline_path=tt.portable_path(b),
         )
         for i, (o, b) in enumerate(zip(ours, baseline, strict=True))
     ]
@@ -172,6 +172,12 @@ def build(
         shared_iou=shared_iou,
         layout=layout,
         captions=captions,
+        # Everything else `_clip_renderer` reads, so the cache never mixes renders.
+        render_settings={
+            "region": settings.export_region,
+            "facecam_region": settings.export_facecam_region,
+            "detect_facecam": True,
+        },
     )
     try:
         built = tt.build_test(
@@ -210,6 +216,8 @@ def score(
         scored = tt.score_test(key, answers, out, seed=seed, git_sha=current_git_sha())
     except tt.TasteTestError as exc:
         raise _fail(str(exc)) from None
+    for dropped, kept in scored.replaced:
+        typer.echo(f"Note: {kept.name} replaces {dropped.name} (same rater)", err=True)
     typer.echo(tt.summary_markdown(scored.summary))
     typer.echo(
         f"Wrote {scored.summary_path}, {scored.markdown_path.name}, {scored.ratings_path.name}"
