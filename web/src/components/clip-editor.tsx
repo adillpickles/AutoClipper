@@ -17,7 +17,7 @@ import {
   getApiClient,
   POLL_INTERVAL_MS,
 } from "@/lib/api/client";
-import { schedulePoll, waitForPoll } from "@/lib/poll";
+import { createPollWaiter, schedulePoll } from "@/lib/poll";
 import { EXPORT_STAGES } from "@/lib/api/stages";
 import type {
   AnalysisResult,
@@ -107,6 +107,8 @@ export function ClipEditor() {
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const pollRunRef = useRef(0);
+  // The export poll's pending waits, cancelled on unmount or when a newer run starts.
+  const [exportPolls] = useState(createPollWaiter);
   const captionsTouchedRef = useRef(false);
 
   // Check whether the server has captioning installed; keep captions off while checking so
@@ -243,7 +245,7 @@ export function ClipEditor() {
           setMediaError("Can't reach the server to load media details.");
           return;
         }
-        timer = schedulePoll(pollMedia, backoff);
+        timer = schedulePoll(pollMedia, backoff, { backoff: true });
         backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
       }
     }
@@ -259,8 +261,9 @@ export function ClipEditor() {
   useEffect(() => {
     return () => {
       pollRunRef.current += 1;
+      exportPolls.cancelAll();
     };
-  }, []);
+  }, [exportPolls]);
 
   if (loaded.kind === "loading") {
     return (
@@ -384,6 +387,7 @@ export function ClipEditor() {
     // Invalidate any in-flight poll too so an earlier trim's export never publishes under a
     // newer selection.
     pollRunRef.current += 1;
+    exportPolls.cancelAll();
     setRender((current) =>
       current.kind === "idle" ? current : { kind: "idle" },
     );
@@ -491,7 +495,8 @@ export function ClipEditor() {
     persistTrim(effective);
     const runId = ++pollRunRef.current;
     captionsTouchedRef.current = true;
-    const wait = (ms: number) => waitForPoll(ms, () => {});
+    // A new run makes the previous one's pending wait pointless.
+    exportPolls.cancelAll();
 
     try {
       const captionsAllowed =
@@ -528,7 +533,7 @@ export function ClipEditor() {
           return;
         }
         setRender({ kind: "active", export: current });
-        await wait(POLL_INTERVAL_MS);
+        await exportPolls.wait(POLL_INTERVAL_MS);
         if (pollRunRef.current !== runId) return;
 
         try {
@@ -549,7 +554,7 @@ export function ClipEditor() {
             });
             return;
           }
-          await wait(backoff);
+          await exportPolls.wait(backoff, { backoff: true });
           backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
         }
       }

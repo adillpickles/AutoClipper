@@ -98,7 +98,7 @@ export function JobProgress() {
           setView({ kind: "offline" });
           return;
         }
-        timer = schedulePoll(poll, backoff);
+        timer = schedulePoll(poll, backoff, { backoff: true });
         backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
       }
     }

@@ -279,8 +279,8 @@ export function LibraryView() {
     let backoff = FIRST_BACKOFF_MS;
     const params = listFilters(appliedQuery, stateFilter);
 
-    function schedulePoll(delay = POLL_INTERVAL_MS) {
-      timer = pollAfter(() => void pollOnce(), delay);
+    function schedulePoll(delay = POLL_INTERVAL_MS, backoff = false) {
+      timer = pollAfter(() => void pollOnce(), delay, { backoff });
     }
 
     async function pollOnce() {
@@ -336,7 +336,7 @@ export function LibraryView() {
           setPollOffline(true);
           return;
         }
-        schedulePoll(backoff);
+        schedulePoll(backoff, true);
         backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
       }
     }

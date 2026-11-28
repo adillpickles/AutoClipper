@@ -27,6 +27,31 @@ vi.mock("@/lib/clip-poster", async (importOriginal) => ({
   clipPoster: poster.clipPoster,
 }));
 
+// The export poll's waiters, so a test can check that unmounting cancels the pending wait.
+const waiters = vi.hoisted(
+  () =>
+    [] as {
+      wait: ReturnType<typeof vi.fn>;
+      cancelAll: ReturnType<typeof vi.fn>;
+    }[],
+);
+
+vi.mock("@/lib/poll", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/poll")>();
+  return {
+    ...actual,
+    createPollWaiter: () => {
+      const waiter = actual.createPollWaiter();
+      const spied = {
+        wait: vi.fn(waiter.wait),
+        cancelAll: vi.fn(waiter.cancelAll),
+      };
+      waiters.push(spied);
+      return spied;
+    },
+  };
+});
+
 vi.mock("next/navigation", () => ({
   useParams: () => params,
 }));
@@ -172,6 +197,7 @@ function trimControls(): (HTMLInputElement | HTMLButtonElement)[] {
 describe("ClipEditor", () => {
   beforeEach(() => {
     window.localStorage.clear();
+    waiters.length = 0;
     api.getHealth.mockResolvedValue(HEALTH_WITH_CAPTIONS);
   });
 
@@ -1105,5 +1131,32 @@ describe("ClipEditor", () => {
     expect(
       screen.getByText("Start and end aligned to speech pauses"),
     ).toBeTruthy();
+  });
+
+  it("cancels the export poll's pending wait when it unmounts (#254)", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    api.createExport.mockResolvedValue({
+      export: makeExport("running"),
+      created: true,
+    });
+    api.getExport.mockResolvedValue(makeExport("running"));
+
+    const { unmount } = render(<ClipEditor />);
+    await waitForMediaLimits();
+    fireEvent.click(screen.getByRole("button", { name: "Re-render clip" }));
+    // Every mount makes one waiter; the export loop waits on it between polls.
+    await vi.waitFor(() =>
+      expect(waiters.some((waiter) => waiter.wait.mock.calls.length > 0)).toBe(
+        true,
+      ),
+    );
+    const waiter = waiters.find((w) => w.wait.mock.calls.length > 0)!;
+    unmount();
+
+    expect(waiter.cancelAll).toHaveBeenCalled();
+    const polls = api.getExport.mock.calls.length;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(api.getExport.mock.calls.length).toBe(polls);
   });
 });
