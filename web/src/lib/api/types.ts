@@ -19,6 +19,10 @@ export interface Progress {
   stage_count: number;
   stage_fraction: number | null;
   message: string;
+  /** Estimated 0-1 over the whole job or render (#259); null without an estimate. */
+  overall_fraction?: number | null;
+  /** Estimated seconds left (#259); null without an estimate. */
+  eta_s?: number | null;
 }
 
 export interface AnalysisWarning {
@@ -44,12 +48,68 @@ export interface UploadVideoOptions {
   signal?: AbortSignal;
 }
 
+/** Request layouts (§ 6.1); `ExportAvailability.layouts` says which a server renders. */
+export type Layout =
+  "center_crop" | "configured_region" | "stacked" | "fit" | "screenshare";
+
+/** Caption looks (§ 6.6); `Health.caption_styles` says which a server renders. */
+export type CaptionStyle = "classic" | "bold" | "karaoke" | "boxed" | "minimal";
+
+/** Every caption style the contract defines, in display order (§ 6.6). */
+export const CAPTION_STYLES: readonly CaptionStyle[] = [
+  "classic",
+  "bold",
+  "karaoke",
+  "boxed",
+  "minimal",
+];
+
+/** Clip length presets (§ 3.1): auto 20-45 s, short 15-30, medium 30-60, long 60-90. */
+export type ClipLength = "auto" | "short" | "medium" | "long";
+
+/** Target clip duration range of each `clip_length`, in seconds (§ 3.1). */
+export const CLIP_LENGTHS_S: Readonly<Record<ClipLength, [number, number]>> = {
+  auto: [20, 45],
+  short: [15, 30],
+  medium: [30, 60],
+  long: [60, 90],
+};
+
+/** The shortest analysis range a job may ask for (§ 3.1, `invalid_range`). */
+export const MIN_RANGE_S = 60;
+
+/** What a job produces when it finishes (§ 3.1). */
+export interface JobOutputs {
+  clips: boolean;
+  highlights: boolean;
+}
+
+/** A job's options as stored and echoed (§ 3.2); defaults are today's behaviour. */
+export interface JobOptions {
+  range_start_s: number | null;
+  range_end_s: number | null;
+  clip_length: ClipLength;
+  outputs: JobOutputs;
+  layout: Layout | null;
+  caption_style: CaptionStyle | null;
+  captions: boolean | null;
+}
+
 export interface CreateJobRequest {
   vod: string;
   video_path?: string | null;
   upload_id?: string | null;
   /** Always start a new analysis instead of reusing one for the same input (§ 3.1, #187). */
   reanalyze?: boolean;
+  /** Analyze only part of the VOD (#259); at least 60 s, else `422 invalid_range`. */
+  range_start_s?: number | null;
+  range_end_s?: number | null;
+  clip_length?: ClipLength;
+  outputs?: Partial<JobOutputs>;
+  /** What the automatic exports use (#259); null is the server's default. */
+  layout?: Layout | null;
+  caption_style?: CaptionStyle | null;
+  captions?: boolean | null;
 }
 
 export interface Job {
@@ -64,6 +124,10 @@ export interface Job {
   started_at: string | null;
   updated_at: string;
   finished_at: string | null;
+  /** The options it was created with (#259); defaults on older servers' jobs. */
+  options?: JobOptions;
+  /** 1-based place in the analysis queue while queued (1 = starts next), else null. */
+  queue_position?: number | null;
 }
 
 export interface JobRenderSummary {
@@ -103,6 +167,11 @@ export interface JobSummary {
   started_at: string | null;
   updated_at: string;
   finished_at: string | null;
+  // #259; missing from older servers.
+  options?: JobOptions;
+  queue_position?: number | null;
+  broadcaster_login?: string | null;
+  profile_image_url?: string | null;
 }
 
 export interface ListJobsParams {
@@ -151,6 +220,12 @@ export interface SignalDetail {
   detail: string;
 }
 
+/** Peak chat and audio z-scores inside a candidate (#259), for the results grades. */
+export interface SignalStrength {
+  chat_z: number | null;
+  audio_z: number | null;
+}
+
 export interface Candidate {
   candidate_id: string;
   rank: number;
@@ -163,6 +238,8 @@ export interface Candidate {
   title?: string | null;
   reason?: string | null;
   signal_details?: SignalDetail[];
+  /** Omitted on results saved before #259. */
+  signal_strength?: SignalStrength | null;
 }
 
 /**
@@ -219,7 +296,16 @@ export interface CandidateMedia {
   export: ExportAvailability;
 }
 
-export type Layout = "center_crop" | "configured_region" | "stacked";
+/** A normalized source rectangle: fractions 0-1 of the frame (§ 6.1). */
+export interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** Smallest width or height of a crop rectangle, as a fraction of the frame (§ 6.1). */
+export const MIN_RECT_SIZE = 0.05;
 
 export interface CreateExportRequest {
   job_id: string;
@@ -228,6 +314,12 @@ export interface CreateExportRequest {
   end_s: number;
   layout: Layout;
   captions: boolean;
+  /** The main pane's source region (#259); null lets the layout decide. */
+  crop?: Rect | null;
+  /** The facecam's source region, `stacked` and `screenshare` only (#259). */
+  facecam_crop?: Rect | null;
+  /** Must be one of `Health.caption_styles` (#259); null is classic. */
+  caption_style?: CaptionStyle | null;
 }
 
 export interface Export {
@@ -248,6 +340,10 @@ export interface Export {
   effective_layout?: string | null;
   /** One sentence saying why the layout fell back (#218); null when it rendered as asked. */
   layout_note?: string | null;
+  // Echoed from the request (#259).
+  crop?: Rect | null;
+  facecam_crop?: Rect | null;
+  caption_style?: CaptionStyle | null;
   created_at: string;
   started_at: string | null;
   updated_at: string;
@@ -266,6 +362,7 @@ export interface CreateHighlightsRequest {
   count?: number;
   order?: "chronological" | "rank";
   captions?: boolean;
+  caption_style?: CaptionStyle | null;
 }
 
 export interface HighlightsVideo {
@@ -285,6 +382,7 @@ export interface HighlightsVideo {
   started_at: string | null;
   updated_at: string;
   finished_at: string | null;
+  caption_style?: CaptionStyle | null;
 }
 
 // A job's ZIP download (§ 7.6): what it would contain right now.
@@ -329,6 +427,8 @@ export interface Health {
   schema_version: string;
   job_runner: "mock" | "pipeline";
   captions_available: boolean;
+  /** Caption styles this server renders (#259, open enum); older servers omit it (classic). */
+  caption_styles?: string[];
 }
 
 export type PreflightStatus = "ok" | "warn" | "fail";
@@ -399,3 +499,96 @@ export interface ChannelVodsResponse {
   vods: ChannelVod[];
   truncated: boolean;
 }
+
+// --- UI overhaul additions (#259) ------------------------------------------------------------
+
+/** `GET /vods/lookup`: what the setup page shows about one VOD (§ 3.10). */
+export interface VodInfo {
+  video_id: string;
+  title: string;
+  broadcaster_id: string;
+  broadcaster_login: string;
+  broadcaster_display_name: string;
+  profile_image_url: string | null;
+  created_at: string;
+  duration_s: number;
+  thumbnail_url: string | null;
+  /** The newest finished job of this VOD (any source or options), or null. */
+  existing_job_id: string | null;
+}
+
+export type MediaStatus = "ready" | "preparing" | "unavailable";
+
+/** `GET /jobs/{job_id}/candidates/{candidate_id}/framing` (§ 6.7). */
+export interface Framing {
+  status: MediaStatus;
+  source_width: number | null;
+  source_height: number | null;
+  facecam: Rect | null;
+  /** Open enum: "detected" | "estimated" | "preset" | "configured". */
+  facecam_source: string | null;
+  /** Open enum: a layout name. */
+  default_layout: string;
+  message: string | null;
+}
+
+/** One horizontal sprite of frame thumbnails across a timeline span (§ 6.8). */
+export interface Filmstrip {
+  status: MediaStatus;
+  url: string | null;
+  frame_count: number;
+  frame_times_s: number[];
+  tile_width: number | null;
+  tile_height: number | null;
+}
+
+/** `GET /jobs/{job_id}/candidates/{candidate_id}/timeline` (§ 6.8). */
+export interface ClipTimeline {
+  status: "ready" | "unavailable";
+  message: string | null;
+  start_s: number;
+  end_s: number;
+  step_s: number;
+  /** 0-1 audio peaks per step; null without audio. */
+  waveform: number[] | null;
+  /** Chat messages per second per step; null without chat, a null entry where unmeasured. */
+  chat: (number | null)[] | null;
+  filmstrip: Filmstrip;
+}
+
+export interface ClipTimelineParams {
+  start_s?: number;
+  end_s?: number;
+}
+
+/** A saved set of job options (§ 9.10). */
+export interface Profile {
+  profile_id: string;
+  name: string;
+  /** The three built-ins (`clips`, `clips_highlights`, `highlights`) can't be deleted. */
+  builtin: boolean;
+  outputs: JobOutputs;
+  layout: Layout | null;
+  caption_style: CaptionStyle | null;
+  captions: boolean | null;
+  clip_length: ClipLength;
+}
+
+/** `GET`/`PUT /profiles` (§ 9.10). */
+export interface ProfileSettings {
+  profiles: Profile[];
+  default_profile_id: string;
+}
+
+/** The body of `PUT /profiles`: the complete new list (1-8 profiles). */
+export type UpdateProfilesRequest = ProfileSettings;
+
+/** IDs of the built-in profiles, in their seeded order (§ 9.10). */
+export const BUILTIN_PROFILE_IDS: readonly string[] = [
+  "clips",
+  "clips_highlights",
+  "highlights",
+];
+
+/** Most profiles `PUT /profiles` accepts. */
+export const MAX_PROFILES = 8;

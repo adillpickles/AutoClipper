@@ -11,12 +11,15 @@ import type {
   AppSettings,
   CandidateMedia,
   ChannelVodsResponse,
+  ClipTimeline,
+  ClipTimelineParams,
   CreateExportRequest,
   CreateHighlightsRequest,
   CreateJobRequest,
   DeleteJobResponse,
   Export,
   ArchiveStatus,
+  Framing,
   Health,
   HighlightsVideo,
   Job,
@@ -24,11 +27,14 @@ import type {
   JobSummary,
   ListJobsParams,
   PreflightReport,
+  ProfileSettings,
   ToolSetupRequest,
   ToolSetupStatus,
+  UpdateProfilesRequest,
   UploadVideoOptions,
   VideoUpload,
   UpdateSettingsRequest,
+  VodInfo,
 } from "@/lib/api/types";
 
 export interface ApiClient {
@@ -46,8 +52,14 @@ export interface ApiClient {
   getSettings(): Promise<AppSettings>;
   /** `PUT /settings`: set or clear the output folder (422 `invalid_output_folder`). */
   updateSettings(request: UpdateSettingsRequest): Promise<AppSettings>;
+  /** `GET /profiles`: the saved job option profiles, or the built-ins (§ 9.10). */
+  getProfiles(): Promise<ProfileSettings>;
+  /** `PUT /profiles`: replace the profiles (422 `invalid_profiles` names the broken rule). */
+  updateProfiles(request: UpdateProfilesRequest): Promise<ProfileSettings>;
   /** `GET /channels/vods`: resolve a channel URL or login and list recent archive VODs (§ 9.7). */
   getChannelVods(channel: string, limit?: number): Promise<ChannelVodsResponse>;
+  /** `GET /vods/lookup`: a VOD's title, channel, length and earlier analysis (§ 3.10). */
+  lookupVod(vod: string): Promise<VodInfo>;
   /** `GET /jobs`: list persisted analysis jobs newest first (§ 3.7). */
   listJobs(params?: ListJobsParams): Promise<JobListResponse>;
   /** `POST /jobs/status`: look up the current summaries of specific jobs (§ 3.7). */
@@ -75,6 +87,17 @@ export interface ApiClient {
     jobId: string,
     candidateId: string,
   ): Promise<CandidateMedia>;
+  /** `GET /jobs/{job_id}/candidates/{candidate_id}/framing`: the facecam box (§ 6.7). */
+  getFraming(jobId: string, candidateId: string): Promise<Framing>;
+  /**
+   * `GET /jobs/{job_id}/candidates/{candidate_id}/timeline`: waveform, chat and filmstrip
+   * (§ 6.8). Without a span, the candidate plus 30 s on each side.
+   */
+  getClipTimeline(
+    jobId: string,
+    candidateId: string,
+    params?: ClipTimelineParams,
+  ): Promise<ClipTimeline>;
   /** `POST /exports`. */
   createExport(
     request: CreateExportRequest,

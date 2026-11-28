@@ -15,24 +15,43 @@ import type {
   AnalysisWarning,
   ApiError,
   CandidateMedia,
+  CaptionStyle,
   ChannelVod,
   ChannelVodsResponse,
+  ClipTimeline,
+  ClipTimelineParams,
   CreateExportRequest,
   CreateHighlightsRequest,
   CreateJobRequest,
   DeleteJobResponse,
   Export,
+  Filmstrip,
+  Framing,
   HighlightsSegment,
   HighlightsVideo,
   Job,
   JobListResponse,
+  JobOptions,
   JobRenderSummary,
   JobSummary,
   ListJobsParams,
+  Profile,
+  ProfileSettings,
   Progress,
+  Rect,
   State,
+  UpdateProfilesRequest,
   UploadVideoOptions,
   VideoUpload,
+  VodInfo,
+} from "@/lib/api/types";
+import {
+  BUILTIN_PROFILE_IDS,
+  CAPTION_STYLES,
+  CLIP_LENGTHS_S,
+  MAX_PROFILES,
+  MIN_RANGE_S,
+  MIN_RECT_SIZE,
 } from "@/lib/api/types";
 import { INVALID_CHANNEL_MESSAGE, parseChannel } from "@/lib/api/channel";
 import { EXPORT_STAGES, HIGHLIGHTS_STAGES, JOB_STAGES } from "@/lib/api/stages";
@@ -136,6 +155,8 @@ interface StoredJob {
   seq?: number;
   /** Fixed FIFO start time preserved across deletions of finished jobs (§ 9.3). */
   start_ms?: number;
+  /** The options it was created with (#259); missing on jobs saved before them. */
+  options?: JobOptions;
 }
 
 interface StoredUpload {
@@ -195,6 +216,8 @@ interface Store {
   highlights: Record<string, StoredHighlights>;
   /** One enqueue counter across both render kinds, so equal timestamps stay first in, first out. */
   next_seq: number;
+  /** Saved profiles (§ 9.10); null until the first `PUT /profiles`. */
+  profiles: ProfileSettings | null;
 }
 
 let memory: Store = {
@@ -203,6 +226,7 @@ let memory: Store = {
   exports: {},
   highlights: {},
   next_seq: 0,
+  profiles: null,
 };
 
 function load(): Store {
@@ -216,6 +240,7 @@ function load(): Store {
         exports: parsed.exports ?? {},
         highlights: parsed.highlights ?? {},
         next_seq: parsed.next_seq ?? 0,
+        profiles: parsed.profiles ?? null,
       };
     }
   } catch {
@@ -258,6 +283,7 @@ const JOB_NOT_FOUND = () =>
  * measured fraction, so it lasts several polls and the progress bar visibly moves.
  */
 const STAGE_STEPS: readonly number[] = [1, 1, 1, 4, 1, 1];
+const TOTAL_STEPS = STAGE_STEPS.reduce((a, b) => a + b, 0);
 
 function runSteps(videoId: string): number {
   const lastStage = scenarioFor(videoId).failAtStage ?? JOB_STAGES.length;
@@ -297,6 +323,7 @@ export function jobAt(
   now: number,
   startMs = stored.created_ms + MOCK_STEP_MS,
   stepMs = MOCK_STEP_MS,
+  queuePosition: number | null = 1,
 ): Job {
   const scenario = scenarioFor(stored.video_id);
   const lastStage = scenario.failAtStage ?? JOB_STAGES.length;
@@ -305,7 +332,12 @@ export function jobAt(
     video_id: stored.video_id,
     video_path: stored.video_path,
     created_at: iso(stored.created_ms),
+    options: stored.options ?? DEFAULT_JOB_OPTIONS,
+    queue_position: null,
   };
+  // The estimate assumes the whole job runs, as a real server's would (#259).
+  const estimate = (at: number) =>
+    estimateAt(at - startMs, TOTAL_STEPS * stepMs);
   if (now < startMs) {
     return {
       ...base,
@@ -316,6 +348,7 @@ export function jobAt(
       started_at: null,
       updated_at: base.created_at,
       finished_at: null,
+      queue_position: queuePosition,
     };
   }
   const startedAt = iso(startMs);
@@ -331,7 +364,7 @@ export function jobAt(
       return {
         ...base,
         state: "running",
-        progress: progress(JOB_STAGES, index, fraction),
+        progress: progress(JOB_STAGES, index, fraction, estimate(now)),
         warnings: [],
         error: null,
         started_at: startedAt,
@@ -346,7 +379,7 @@ export function jobAt(
     return {
       ...base,
       state: "failed",
-      progress: progress(JOB_STAGES, lastStage, null),
+      progress: progress(JOB_STAGES, lastStage, null, estimate(stageStart)),
       warnings: scenario.warnings,
       error: scenario.error,
       started_at: startedAt,
@@ -369,13 +402,59 @@ export function jobAt(
 function jobNow(store: Store, jobId: string, now: number): Job | null {
   const stored = store.jobs[jobId];
   if (!stored) return null;
-  return jobAt(stored, now, schedule(store.jobs).get(jobId));
+  const starts = schedule(store.jobs);
+  const positions = queuePositions(store.jobs, starts, now);
+  return jobAt(
+    stored,
+    now,
+    starts.get(jobId),
+    MOCK_STEP_MS,
+    positions.get(jobId) ?? null,
+  );
+}
+
+/**
+ * The 1-based place of each queued job in the analysis queue at `now` (#259): jobs that
+ * haven't started yet, in the order they will start.
+ */
+export function queuePositions(
+  jobs: Record<string, StoredJob>,
+  starts: Map<string, number>,
+  now: number,
+): Map<string, number> {
+  const startOf = (job: StoredJob) =>
+    starts.get(job.job_id) ?? job.created_ms + MOCK_STEP_MS;
+  const queued = Object.values(jobs)
+    .filter((job) => now < startOf(job))
+    .sort(
+      (a, b) =>
+        startOf(a) - startOf(b) ||
+        (a.seq ?? 0) - (b.seq ?? 0) ||
+        a.job_id.localeCompare(b.job_id),
+    );
+  return new Map(queued.map((job, index) => [job.job_id, index + 1]));
+}
+
+/** An overall estimate after `elapsedMs` of work expected to take `totalMs` (#259). */
+function estimateAt(
+  elapsedMs: number,
+  totalMs: number,
+): Pick<Progress, "overall_fraction" | "eta_s"> {
+  const elapsed = Math.min(Math.max(0, elapsedMs), totalMs);
+  return {
+    overall_fraction: Math.round((elapsed / totalMs) * 1000) / 1000,
+    eta_s: Math.round((totalMs - elapsed) / 100) / 10,
+  };
 }
 
 function progress(
   stages: ReadonlyArray<{ stage: string; message: string }>,
   index: number,
   fraction: number | null,
+  estimate: Pick<Progress, "overall_fraction" | "eta_s"> = {
+    overall_fraction: null,
+    eta_s: null,
+  },
 ): Progress {
   const { stage, message } = stages[index - 1];
   return {
@@ -384,6 +463,7 @@ function progress(
     stage_count: stages.length,
     stage_fraction: fraction,
     message,
+    ...estimate,
   };
 }
 
@@ -472,9 +552,10 @@ function mediaFor(
       min_start_s: 0,
       max_end_s: duration,
       max_duration_s: 90,
-      // Like `autoclipper serve` without AUTOCLIPPER_EXPORT_REGION: `stacked` is always
-      // offered because the facecam is detected per clip (contract § 5, § 6.1).
-      layouts: ["center_crop", "stacked"],
+      // Like `autoclipper serve --jobs mock` without AUTOCLIPPER_EXPORT_REGION: `stacked` is
+      // always offered because the facecam is detected per clip (contract § 5, § 6.1), and
+      // the mock offers fit and screenshare so the editor can be built (#259).
+      layouts: ["center_crop", "stacked", "fit", "screenshare"],
     },
   };
 }
@@ -485,6 +566,10 @@ function mediaFor(
  */
 export const MOCK_STACKED_FALLBACK_NOTE =
   "No facecam found in this part of the stream, so this clip is a center crop.";
+
+/** What a finished `fit` or `screenshare` export reports in the mock until #260 (#259). */
+export const MOCK_LAYOUT_NOTE =
+  "The mock server renders this layout as a center crop until the real one is available.";
 
 /** Length of one render step: renders are quick in the mock so the cards fill in visibly. */
 export const MOCK_RENDER_STEP_MS = 800;
@@ -592,6 +677,7 @@ export function exportAt(
         stage_count: EXPORT_STAGES.length,
         stage_fraction: null,
         message: current.message,
+        ...estimateAt(now - startMs, stages.length * stepMs),
       },
       error: null,
       download_url: null,
@@ -604,7 +690,12 @@ export function exportAt(
   const finishedAt = iso(startMs + stages.length * stepMs);
   const resolvedFilename =
     filename ?? mockClipFilename(base, scenarioFor(base.video_id).result);
-  const fellBack = base.layout === "stacked";
+  const note =
+    base.layout === "stacked"
+      ? MOCK_STACKED_FALLBACK_NOTE
+      : base.layout === "fit" || base.layout === "screenshare"
+        ? MOCK_LAYOUT_NOTE
+        : null;
   return {
     ...base,
     state: "done",
@@ -612,8 +703,8 @@ export function exportAt(
     error: null,
     download_url: CLIP_URL,
     filename: resolvedFilename,
-    effective_layout: fellBack ? "center_crop" : null,
-    layout_note: fellBack ? MOCK_STACKED_FALLBACK_NOTE : null,
+    effective_layout: note !== null ? "center_crop" : null,
+    layout_note: note,
     started_at: iso(startMs),
     updated_at: finishedAt,
     finished_at: finishedAt,
@@ -757,6 +848,7 @@ export function highlightsAt(
         stage_count: HIGHLIGHTS_STAGES.length,
         stage_fraction: null,
         message: current.message,
+        ...estimateAt(now - startMs, stages.length * stepMs),
       },
       error: null,
       download_url: null,
@@ -824,11 +916,25 @@ const MOCK_CHANNEL_VODS: ReadonlyArray<{
   { video_id: "9000000007", view_count: 1210 },
 ];
 
-type JobSource = Pick<StoredJob, "video_id" | "video_path" | "upload_id">;
+type JobSource = Pick<
+  StoredJob,
+  "video_id" | "video_path" | "upload_id" | "options"
+>;
 
-/** What makes two analyses the same: the VOD and the video source it reads (§ 3.1). */
+/**
+ * What makes two analyses the same: the VOD, the video source it reads (§ 3.1), and the range
+ * and clip length it analyzes (#259). Output options don't change the analysis.
+ */
 function jobSourceKey(job: JobSource): string {
-  return JSON.stringify([job.video_id, job.video_path, job.upload_id ?? null]);
+  const options = job.options ?? DEFAULT_JOB_OPTIONS;
+  return JSON.stringify([
+    job.video_id,
+    job.video_path,
+    job.upload_id ?? null,
+    options.range_start_s,
+    options.range_end_s,
+    options.clip_length,
+  ]);
 }
 
 /** Library order (§ 3.7): negative when `a` is newer than `b`. */
@@ -881,6 +987,7 @@ function insertJob(store: Store, source: JobSource, at: number): Job {
     upload_id: source.upload_id ?? null,
     created_ms: at,
     seq,
+    options: source.options ?? DEFAULT_JOB_OPTIONS,
   };
   const next = {
     ...store,
@@ -939,9 +1046,10 @@ export function createMockClient(
     async getHealth() {
       return {
         status: "ok" as const,
-        schema_version: "1.1",
+        schema_version: "1.2",
         job_runner: "mock" as const,
         captions_available: true,
+        caption_styles: [...CAPTION_STYLES],
       };
     },
 
@@ -1061,7 +1169,7 @@ export function createMockClient(
             title: vod.title,
             created_at: vod.created_at,
             duration_s: vod.duration_s,
-            thumbnail_url: null,
+            thumbnail_url: mockThumbnailUrl(entry.video_id, vod.title),
             url: `https://www.twitch.tv/videos/${entry.video_id}`,
             view_count: entry.view_count,
             analyzed:
@@ -1076,7 +1184,7 @@ export function createMockClient(
           broadcaster_id: "9100000001",
           login,
           display_name: login === "user_001" ? "User_001" : login,
-          profile_image_url: null,
+          profile_image_url: mockAvatarUrl(login),
         },
         vods,
         truncated: MOCK_CHANNEL_VODS.length > limit,
@@ -1145,6 +1253,7 @@ export function createMockClient(
       const store = load();
       const at = now();
       const jobStarts = schedule(store.jobs);
+      const positions = queuePositions(store.jobs, jobStarts, at);
       const needle = params?.q?.trim().toLowerCase() ?? "";
 
       const matched: Array<{
@@ -1158,16 +1267,23 @@ export function createMockClient(
             .map((id) => store.jobs[id])
         : libraryRows(Object.values(store.jobs), at, jobStarts);
       for (const stored of jobs) {
-        const job = jobAt(stored, at, jobStarts.get(stored.job_id));
+        const job = jobAt(
+          stored,
+          at,
+          jobStarts.get(stored.job_id),
+          MOCK_STEP_MS,
+          positions.get(stored.job_id) ?? null,
+        );
         if (stateFilter !== undefined && job.state !== stateFilter) continue;
         const result =
           job.state === "done"
             ? (scenarioFor(stored.video_id).result ?? null)
             : null;
         if (needle) {
+          const vod = mockVodInfo(stored.video_id);
           const haystack = [
-            result?.vod.title ?? "",
-            result?.vod.broadcaster_display_name ?? "",
+            vod?.title ?? "",
+            vod?.broadcaster_display_name ?? "",
             stored.video_id,
           ]
             .filter(Boolean)
@@ -1203,6 +1319,9 @@ export function createMockClient(
         : new Map<string, number>();
 
       const items: JobSummary[] = page.map(({ stored, job, result }) => {
+        // Like the mock server, the VOD is known from the start (#259); Twitch has no
+        // 9000000004, so that one stays unknown.
+        const vod = mockVodInfo(stored.video_id);
         const jobExports = Object.values(store.exports)
           .filter((entry) => entry.export.job_id === stored.job_id)
           .sort(
@@ -1267,12 +1386,11 @@ export function createMockClient(
           video_path: job.video_path,
           state: job.state,
           progress: job.progress,
-          title: result?.vod.title ?? null,
-          broadcaster_id: result?.vod.broadcaster_id ?? null,
-          broadcaster_display_name:
-            result?.vod.broadcaster_display_name ?? null,
-          duration_s: result?.vod.duration_s ?? null,
-          thumbnail_url: null,
+          title: vod?.title ?? null,
+          broadcaster_id: vod?.broadcaster_id ?? null,
+          broadcaster_display_name: vod?.broadcaster_display_name ?? null,
+          duration_s: vod?.duration_s ?? null,
+          thumbnail_url: vod?.thumbnail_url ?? null,
           candidate_count: result ? result.candidates.length : null,
           result_available: job.state === "done",
           export_count: jobExports.filter((e) => e.file_available).length,
@@ -1288,6 +1406,10 @@ export function createMockClient(
           started_at: job.started_at,
           updated_at: job.updated_at,
           finished_at: job.finished_at,
+          options: job.options ?? DEFAULT_JOB_OPTIONS,
+          queue_position: job.queue_position ?? null,
+          broadcaster_login: vod?.broadcaster_login ?? null,
+          profile_image_url: vod?.profile_image_url ?? null,
         };
       });
 
@@ -1369,6 +1491,8 @@ export function createMockClient(
           details: null,
         });
       }
+      // The server's order (§ 3.1): the link, then the options, then the video source.
+      const options = jobOptionsFrom(request);
       const videoPath = request.video_path?.trim()
         ? request.video_path.trim()
         : null;
@@ -1405,6 +1529,7 @@ export function createMockClient(
         video_id: videoId,
         video_path: videoPath,
         upload_id: uploadId,
+        options,
       };
       // Reuse the newest analysis of the same VOD and source that hasn't failed (§ 3.1, #186),
       // unless the request asks for a fresh one (#187). Failed jobs are retried.
@@ -1422,7 +1547,12 @@ export function createMockClient(
             reusable = { job, stored };
           }
         }
-        if (reusable) return { job: reusable.job, created: false };
+        if (reusable) {
+          return {
+            job: jobNow(store, reusable.stored.job_id, at) as Job,
+            created: false,
+          };
+        }
       }
       return { job: insertJob(store, source, at), created: true };
     },
@@ -1445,7 +1575,12 @@ export function createMockClient(
         )
           active = { job, stored };
       }
-      if (active) return { job: active.job, created: false };
+      if (active) {
+        return {
+          job: jobNow(store, active.stored.job_id, at) as Job,
+          created: false,
+        };
+      }
       return { job: insertJob(store, original, at), created: true };
     },
 
@@ -1562,6 +1697,21 @@ export function createMockClient(
           details: { fields: ["layout"] },
         });
       }
+      checkRect(request.crop, "crop");
+      checkRect(request.facecam_crop, "facecam_crop");
+      if (
+        (request.facecam_crop ?? null) !== null &&
+        request.layout !== "stacked" &&
+        request.layout !== "screenshare"
+      ) {
+        throw new ApiRequestError(422, {
+          code: "invalid_request",
+          message:
+            "The request is invalid: facecam_crop applies only to the stacked and screenshare layouts.",
+          details: { fields: ["facecam_crop"] },
+        });
+      }
+      checkCaptionStyle(request.caption_style);
       const min = media.min_start_s ?? 0;
       const max = media.max_end_s ?? 0;
       const longest = media.max_duration_s ?? 0;
@@ -1613,7 +1763,15 @@ export function createMockClient(
             "captions",
           ] as const
         ).every((key) => existing.export[key] === request[key]);
-        if (!same) continue;
+        if (
+          !same ||
+          !sameRect(existing.export.crop, request.crop) ||
+          !sameRect(existing.export.facecam_crop, request.facecam_crop) ||
+          (existing.export.caption_style ?? null) !==
+            (request.caption_style ?? null)
+        ) {
+          continue;
+        }
         const state = exportStateAt(
           existing,
           at,
@@ -1635,6 +1793,9 @@ export function createMockClient(
           video_id: stored.video_id,
           created_at: iso(at),
           ...request,
+          crop: request.crop ?? null,
+          facecam_crop: request.facecam_crop ?? null,
+          caption_style: request.caption_style ?? null,
         },
         created_ms: at,
         seq,
@@ -1739,6 +1900,7 @@ export function createMockClient(
           });
         }
       }
+      checkCaptionStyle(request.caption_style);
       const rank = (id: string) =>
         byId.get(id)?.rank ?? Number.MAX_SAFE_INTEGER;
       segments.sort((a, b) =>
@@ -1789,6 +1951,7 @@ export function createMockClient(
         });
       }
       const captions = request.captions ?? false;
+      const captionStyle = request.caption_style ?? null;
       const store = load();
       const at = now();
       const starts = renderSchedule(store.exports, store.highlights);
@@ -1797,6 +1960,7 @@ export function createMockClient(
           existing.highlights.job_id === request.job_id &&
           existing.highlights.order === order &&
           existing.highlights.captions === captions &&
+          (existing.highlights.caption_style ?? null) === captionStyle &&
           existing.highlights.segments.length === segments.length &&
           existing.highlights.segments.every(
             (segment, i) =>
@@ -1830,6 +1994,7 @@ export function createMockClient(
           segments,
           order,
           captions,
+          caption_style: captionStyle,
           created_at: iso(at),
         },
         created_ms: at,
@@ -1865,6 +2030,98 @@ export function createMockClient(
       return video;
     },
 
+    async lookupVod(vod: string): Promise<VodInfo> {
+      const videoId = parseVod(vod);
+      if (videoId === null) {
+        throw new ApiRequestError(422, {
+          code: "invalid_vod_link",
+          message: INVALID_VOD_MESSAGE,
+          details: null,
+        });
+      }
+      const failure = LOOKUP_FAILURES[videoId];
+      if (failure) throw new ApiRequestError(failure.status, failure.error);
+      const info = mockVodInfo(videoId);
+      if (info === null) {
+        throw notFound(
+          "vod_unavailable",
+          "This VOD isn't available on Twitch. It may have been deleted, expired or made private.",
+        );
+      }
+      return {
+        ...info,
+        existing_job_id: doneJobsByVideo(load(), now()).get(videoId) ?? null,
+      };
+    },
+
+    async getFraming(jobId: string, candidateId: string): Promise<Framing> {
+      const { stored, result } = doneJob(jobId, now());
+      findCandidate(result, candidateId);
+      return mockFraming(hasVideo(stored));
+    },
+
+    async getClipTimeline(
+      jobId: string,
+      candidateId: string,
+      params?: ClipTimelineParams,
+    ): Promise<ClipTimeline> {
+      const at = now();
+      const { stored, result } = doneJob(jobId, at);
+      const candidate = findCandidate(result, candidateId);
+      const duration = result.vod.duration_s;
+      const start =
+        params?.start_s ??
+        Math.max(0, candidate.start_s - TIMELINE_DEFAULT_MARGIN_S);
+      const end =
+        params?.end_s ??
+        Math.min(duration, candidate.end_s + TIMELINE_DEFAULT_MARGIN_S);
+      if (
+        !Number.isFinite(start) ||
+        !Number.isFinite(end) ||
+        !(0 <= start && start < end && end <= duration) ||
+        end - start > MAX_TIMELINE_SPAN_S
+      ) {
+        throw new ApiRequestError(422, {
+          code: "invalid_timeline_bounds",
+          message:
+            "The timeline has to stay inside the VOD and cover at most 10 minutes.",
+          details: { duration_s: duration, max_span_s: MAX_TIMELINE_SPAN_S },
+        });
+      }
+      const step = timelineStepS(end - start);
+      const points = timelinePoints(end - start, step);
+      const { waveform, chat } = mockTimelineSeries(
+        result,
+        start,
+        step,
+        points,
+      );
+      return {
+        status: "ready",
+        message: null,
+        start_s: start,
+        end_s: end,
+        step_s: step,
+        waveform,
+        chat,
+        filmstrip: hasVideo(stored)
+          ? mockFilmstrip(`${jobId}|${start}|${end}`, start, end, at)
+          : NO_FILMSTRIP,
+      };
+    },
+
+    async getProfiles(): Promise<ProfileSettings> {
+      return structuredClone(load().profiles ?? defaultProfiles());
+    },
+
+    async updateProfiles(
+      request: UpdateProfilesRequest,
+    ): Promise<ProfileSettings> {
+      const settings = checkedProfiles(request);
+      save({ ...load(), profiles: settings });
+      return structuredClone(settings);
+    },
+
     resolveUrl(url: string) {
       return url; // the mock's files are served by the app itself
     },
@@ -1874,5 +2131,630 @@ export function createMockClient(
 
 /** Forget every mock job, upload, export and highlights video (tests). */
 export function resetMockStore(): void {
-  save({ jobs: {}, uploads: {}, exports: {}, highlights: {}, next_seq: 0 });
+  save({
+    jobs: {},
+    uploads: {},
+    exports: {},
+    highlights: {},
+    next_seq: 0,
+    profiles: null,
+  });
+  filmstripRequests.clear();
+}
+
+// --- UI overhaul mock data (#259) ------------------------------------------------------------
+// The same scenarios as `autoclipper serve --jobs mock` (contract § 11). Image URLs are small
+// generated SVG `data:` URLs, so the mock needs no files.
+
+/** A job's options when it was created without any (§ 3.1). */
+export const DEFAULT_JOB_OPTIONS: JobOptions = {
+  range_start_s: null,
+  range_end_s: null,
+  clip_length: "auto",
+  outputs: { clips: true, highlights: false },
+  layout: null,
+  caption_style: null,
+  captions: null,
+};
+
+const LAYOUTS: readonly string[] = [
+  "center_crop",
+  "configured_region",
+  "stacked",
+  "fit",
+  "screenshare",
+];
+
+function invalidRequest(field: string, what: string): ApiRequestError {
+  return new ApiRequestError(422, {
+    code: "invalid_request",
+    message: `The request is invalid: ${what}.`,
+    details: { fields: [field] },
+  });
+}
+
+function optionalNumber(value: unknown, field: string): number | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw invalidRequest(field, `${field} has an invalid value`);
+  }
+  return value;
+}
+
+function optionalEnum<T extends string>(
+  value: unknown,
+  allowed: readonly string[],
+  field: string,
+): T | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string" || !allowed.includes(value)) {
+    throw invalidRequest(field, `${field} has an invalid value`);
+  }
+  return value as T;
+}
+
+function optionalBoolean(value: unknown, field: string): boolean | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "boolean") {
+    throw invalidRequest(field, `${field} must be true or false`);
+  }
+  return value;
+}
+
+function outputsFrom(value: unknown, field: string): JobOptions["outputs"] {
+  if (value === undefined) return { ...DEFAULT_JOB_OPTIONS.outputs };
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw invalidRequest(field, `${field} has an invalid value`);
+  }
+  const outputs = value as Record<string, unknown>;
+  for (const key of Object.keys(outputs)) {
+    if (key !== "clips" && key !== "highlights") {
+      throw invalidRequest(
+        `${field}.${key}`,
+        `${field}.${key} isn't a known field`,
+      );
+    }
+  }
+  return {
+    clips: optionalBoolean(outputs.clips, `${field}.clips`) ?? true,
+    highlights:
+      optionalBoolean(outputs.highlights, `${field}.highlights`) ?? false,
+  };
+}
+
+/** The job options a create request asks for, checked like the server (§ 3.1). */
+function jobOptionsFrom(request: CreateJobRequest): JobOptions {
+  const start = optionalNumber(request.range_start_s, "range_start_s");
+  const end = optionalNumber(request.range_end_s, "range_end_s");
+  const options: JobOptions = {
+    range_start_s: start === 0 ? null : start,
+    range_end_s: end,
+    clip_length:
+      optionalEnum(
+        request.clip_length,
+        Object.keys(CLIP_LENGTHS_S),
+        "clip_length",
+      ) ?? "auto",
+    outputs: outputsFrom(request.outputs, "outputs"),
+    layout: optionalEnum(request.layout, LAYOUTS, "layout"),
+    caption_style: optionalEnum(
+      request.caption_style,
+      CAPTION_STYLES,
+      "caption_style",
+    ),
+    captions: optionalBoolean(request.captions, "captions"),
+  };
+  let message: string | null = null;
+  if (start !== null && start < 0) {
+    message = "The range can't start before the beginning of the VOD.";
+  } else if (start !== null && end !== null && end <= start) {
+    message = "The range has to end after it starts.";
+  } else if (end !== null && end - (start ?? 0) < MIN_RANGE_S) {
+    message = "Pick a range of at least one minute.";
+  }
+  if (message !== null) {
+    throw new ApiRequestError(422, {
+      code: "invalid_range",
+      message,
+      details: { min_range_s: MIN_RANGE_S },
+    });
+  }
+  return options;
+}
+
+function checkCaptionStyle(style: unknown): void {
+  optionalEnum<CaptionStyle>(style, CAPTION_STYLES, "caption_style");
+}
+
+/** `422 invalid_request` unless `rect` is null or a rectangle inside the frame (§ 6.1). */
+function checkRect(rect: Rect | null | undefined, field: string): void {
+  if (rect === undefined || rect === null) return;
+  const { x, y, w, h } = rect;
+  const numbers = [x, y, w, h].every(
+    (v) => typeof v === "number" && Number.isFinite(v),
+  );
+  if (
+    !numbers ||
+    x < 0 ||
+    y < 0 ||
+    w < MIN_RECT_SIZE ||
+    h < MIN_RECT_SIZE ||
+    x + w > 1 + 1e-6 ||
+    y + h > 1 + 1e-6
+  ) {
+    throw invalidRequest(field, `${field} must stay inside the frame`);
+  }
+}
+
+function sameRect(
+  a: Rect | null | undefined,
+  b: Rect | null | undefined,
+): boolean {
+  if (!a || !b) return (a ?? null) === (b ?? null);
+  return a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
+}
+
+function findCandidate(result: AnalysisResult, candidateId: string) {
+  const candidate = result.candidates.find(
+    (c) => c.candidate_id === candidateId,
+  );
+  if (!candidate) {
+    throw notFound(
+      "candidate_not_found",
+      "This moment isn't part of the analysis.",
+    );
+  }
+  return candidate;
+}
+
+/** Whether the mock has video for a job: every VOD but 9000000007, unless it has a file. */
+function hasVideo(stored: StoredJob): boolean {
+  const hasLocalSource =
+    stored.video_path !== null || (stored.upload_id ?? null) !== null;
+  return stored.video_id !== NO_MEDIA_VIDEO_ID || hasLocalSource;
+}
+
+function hue(text: string): number {
+  let sum = 0;
+  for (const char of text) sum += char.codePointAt(0) ?? 0;
+  return (sum * 37) % 360;
+}
+
+function escapeXml(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function svgDataUrl(svg: string): string {
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
+
+/** A made-up channel avatar: the login's first letters on a colour from its name. */
+export function mockAvatarUrl(login: string): string {
+  const initials = escapeXml(
+    login.replace(/^_+/, "").slice(0, 2).toUpperCase() || "?",
+  );
+  return svgDataUrl(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">` +
+      `<rect width="96" height="96" fill="hsl(${hue(login)} 55% 42%)"/>` +
+      `<text x="48" y="60" font-family="sans-serif" font-size="36" font-weight="700" ` +
+      `text-anchor="middle" fill="#ffffff">${initials}</text></svg>`,
+  );
+}
+
+/** A made-up 320x180 VOD thumbnail: a gradient, the title and a facecam box. */
+export function mockThumbnailUrl(videoId: string, title: string): string {
+  const h = hue(videoId);
+  return svgDataUrl(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180" viewBox="0 0 320 180">` +
+      `<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">` +
+      `<stop offset="0" stop-color="hsl(${h} 45% 30%)"/>` +
+      `<stop offset="1" stop-color="hsl(${(h + 60) % 360} 50% 16%)"/>` +
+      `</linearGradient></defs><rect width="320" height="180" fill="url(#g)"/>` +
+      `<rect x="8" y="114" width="80" height="58" rx="4" fill="#000000" fill-opacity="0.35" ` +
+      `stroke="#ffffff" stroke-opacity="0.5"/>` +
+      `<text x="160" y="84" font-family="sans-serif" font-size="18" font-weight="700" ` +
+      `text-anchor="middle" fill="#ffffff">${escapeXml(title)}</text></svg>`,
+  );
+}
+
+const MOCK_LOGINS: Readonly<Record<string, string>> = {
+  "9100000001": "user_001",
+};
+
+/** The VOD a mock scenario describes, or null for the one Twitch doesn't have (§ 11). */
+function mockVodInfo(videoId: string): Omit<VodInfo, "existing_job_id"> | null {
+  const scenario = scenarioFor(videoId);
+  let vod = scenario.result?.vod;
+  if (!vod) {
+    if (scenario.error?.code === "vod_unavailable") return null;
+    vod = {
+      video_id: videoId,
+      title: `Synthetic stream ${videoId.at(-1)}`,
+      broadcaster_id: "9100000001",
+      broadcaster_display_name: "user_001",
+      duration_s: 360,
+      created_at: "2026-10-12T18:00:00Z",
+    };
+  }
+  const login =
+    MOCK_LOGINS[vod.broadcaster_id] ??
+    vod.broadcaster_display_name.toLowerCase();
+  return {
+    video_id: videoId,
+    title: vod.title,
+    broadcaster_id: vod.broadcaster_id,
+    broadcaster_login: login,
+    broadcaster_display_name: vod.broadcaster_display_name,
+    profile_image_url: mockAvatarUrl(login),
+    created_at: vod.created_at,
+    duration_s: vod.duration_s,
+    thumbnail_url: mockThumbnailUrl(videoId, vod.title),
+  };
+}
+
+/** VOD IDs whose lookup fails in mock mode (§ 11); their jobs behave like any other ID's. */
+const LOOKUP_FAILURES: Readonly<
+  Record<string, { status: number; error: ApiError }>
+> = {
+  "9000000090": {
+    status: 503,
+    error: {
+      code: "twitch_credentials_missing",
+      message:
+        "Twitch API credentials aren't configured on this server. Set TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET in .env to look up VODs.",
+      details: { missing: ["TWITCH_CLIENT_ID", "TWITCH_CLIENT_SECRET"] },
+    },
+  },
+  "9000000091": {
+    status: 502,
+    error: {
+      code: "upstream_unavailable",
+      message: "Twitch isn't responding right now. Try again in a moment.",
+      details: null,
+    },
+  },
+  "9000000092": {
+    status: 422,
+    error: {
+      code: "vod_unsupported",
+      message:
+        "This video is a highlight or upload. AutoClipper analyzes past broadcasts only.",
+      details: null,
+    },
+  },
+};
+
+/** Where the mock's streamer sits: a webcam box in the bottom-left of a 1080p frame. */
+export const MOCK_FACECAM: Rect = { x: 0.02, y: 0.64, w: 0.25, h: 0.32 };
+
+function mockFraming(videoAvailable: boolean): Framing {
+  if (!videoAvailable) {
+    return {
+      status: "unavailable",
+      source_width: null,
+      source_height: null,
+      facecam: null,
+      facecam_source: null,
+      default_layout: "center_crop",
+      message:
+        "The framing can't be shown: this VOD's video isn't available. Analyze it again with the video file to adjust the crop.",
+    };
+  }
+  return {
+    status: "ready",
+    source_width: 1920,
+    source_height: 1080,
+    facecam: { ...MOCK_FACECAM },
+    facecam_source: "detected",
+    default_layout: "stacked",
+    message: null,
+  };
+}
+
+const MAX_TIMELINE_SPAN_S = 600;
+const TIMELINE_DEFAULT_MARGIN_S = 30;
+const TIMELINE_STEPS_S = [0.1, 0.25, 0.5, 1];
+const FILMSTRIP_TILE_WIDTH = 160;
+const FILMSTRIP_TILE_HEIGHT = 90;
+
+/** Seconds per waveform and chat point: the finest step keeping at most 1000 (§ 6.8). */
+export function timelineStepS(spanS: number): number {
+  return (
+    TIMELINE_STEPS_S.find((step) => Math.ceil(spanS / step - 1e-9) <= 1000) ?? 1
+  );
+}
+
+function timelinePoints(spanS: number, stepS: number): number {
+  return Math.max(1, Math.ceil(spanS / stepS - 1e-9));
+}
+
+/** One filmstrip tile per ~4 s, 2-30 tiles, each in the middle of its slice (§ 6.8). */
+export function filmstripFrameTimes(startS: number, endS: number): number[] {
+  const span = endS - startS;
+  const count = Math.min(30, Math.max(2, Math.ceil(span / 4)));
+  const slice = span / count;
+  return Array.from(
+    { length: count },
+    (_, k) => Math.round((startS + (k + 0.5) * slice) * 1000) / 1000,
+  );
+}
+
+function noise(t: number): number {
+  const value = Math.sin(t * 12.9898 + 78.233) * 43758.5453;
+  return value - Math.floor(value);
+}
+
+function activityAt<T>(series: T[], stepS: number, t: number): T {
+  const index = Math.min(series.length - 1, Math.max(0, Math.floor(t / stepS)));
+  return series[index];
+}
+
+/**
+ * Made-up waveform peaks (0-1) and chat rates that follow the result's activity, so a loud or
+ * busy moment there is loud or busy here, with speech-like wobble on top.
+ */
+function mockTimelineSeries(
+  result: AnalysisResult,
+  startS: number,
+  stepS: number,
+  points: number,
+): Pick<ClipTimeline, "waveform" | "chat"> {
+  const activity = result.activity;
+  if (!activity) return { waveform: null, chat: null };
+  const times = Array.from(
+    { length: points },
+    (_, i) => startS + (i + 0.5) * stepS,
+  );
+  const round = (value: number, digits: number) =>
+    Math.round(value * 10 ** digits) / 10 ** digits;
+  const loudness = activity.loudness;
+  const waveform = loudness
+    ? times.map((t) => {
+        const db = activityAt(loudness, activity.step_s, t);
+        const level =
+          db === null ? 0 : Math.min(1, Math.max(0, (db + 60) / 45));
+        const envelope =
+          0.35 +
+          0.65 * Math.abs(Math.sin(t * 5.1)) * (0.7 + 0.3 * Math.sin(t * 1.3));
+        return round(
+          Math.min(1, level * envelope * (0.85 + 0.3 * noise(t))),
+          3,
+        );
+      })
+    : null;
+  const rates = activity.chat;
+  const chat = rates
+    ? times.map((t) => {
+        const rate = activityAt(rates, activity.step_s, t);
+        return rate === null
+          ? null
+          : round(rate * (0.6 + 0.8 * noise(t + 0.37)), 2);
+      })
+    : null;
+  return { waveform, chat };
+}
+
+const NO_FILMSTRIP: Filmstrip = {
+  status: "unavailable",
+  url: null,
+  frame_count: 0,
+  frame_times_s: [],
+  tile_width: null,
+  tile_height: null,
+};
+
+/** When each timeline span's filmstrip was first asked for; it's "built" one render step later. */
+const filmstripRequests = new Map<string, number>();
+
+function timecode(seconds: number): string {
+  const whole = Math.floor(seconds);
+  const h = Math.floor(whole / 3600);
+  const m = Math.floor((whole % 3600) / 60);
+  const s = String(whole % 60).padStart(2, "0");
+  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
+}
+
+/** A horizontal SVG sprite with one test-pattern tile per frame time, labelled with it. */
+function filmstripSprite(times: number[]): string {
+  const w = FILMSTRIP_TILE_WIDTH;
+  const h = FILMSTRIP_TILE_HEIGHT;
+  const tiles = times
+    .map((t, i) => {
+      const x = i * w;
+      const bar = (t * 16) % w;
+      return (
+        `<rect x="${x}" width="${w}" height="${h}" fill="hsl(${Math.round(t * 3) % 360} 40% 28%)"/>` +
+        `<rect x="${x + 6}" y="${h - 34}" width="40" height="28" fill="#000" fill-opacity="0.4"/>` +
+        `<rect x="${x + bar}" y="0" width="3" height="${h}" fill="#fff" fill-opacity="0.35"/>` +
+        `<text x="${x + w - 6}" y="16" font-family="sans-serif" font-size="12" text-anchor="end" fill="#fff">${timecode(t)}</text>`
+      );
+    })
+    .join("");
+  return svgDataUrl(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${w * times.length}" height="${h}">${tiles}</svg>`,
+  );
+}
+
+function mockFilmstrip(
+  key: string,
+  startS: number,
+  endS: number,
+  at: number,
+): Filmstrip {
+  const first = filmstripRequests.get(key) ?? at;
+  filmstripRequests.set(key, first);
+  const times = filmstripFrameTimes(startS, endS);
+  const ready = at - first >= MOCK_RENDER_STEP_MS;
+  return {
+    status: ready ? "ready" : "preparing",
+    url: ready ? filmstripSprite(times) : null,
+    frame_count: times.length,
+    frame_times_s: times,
+    tile_width: FILMSTRIP_TILE_WIDTH,
+    tile_height: FILMSTRIP_TILE_HEIGHT,
+  };
+}
+
+/** The seeded profiles (§ 9.10). */
+export const BUILTIN_PROFILES: readonly Profile[] = [
+  {
+    profile_id: "clips",
+    name: "Clips",
+    builtin: true,
+    outputs: { clips: true, highlights: false },
+    layout: "stacked",
+    caption_style: "classic",
+    captions: true,
+    clip_length: "auto",
+  },
+  {
+    profile_id: "clips_highlights",
+    name: "Clips + highlights",
+    builtin: true,
+    outputs: { clips: true, highlights: true },
+    layout: "stacked",
+    caption_style: "classic",
+    captions: true,
+    clip_length: "auto",
+  },
+  {
+    profile_id: "highlights",
+    name: "Highlights",
+    builtin: true,
+    outputs: { clips: false, highlights: true },
+    layout: "stacked",
+    caption_style: "classic",
+    captions: true,
+    clip_length: "auto",
+  },
+];
+
+function defaultProfiles(): ProfileSettings {
+  return {
+    profiles: structuredClone([...BUILTIN_PROFILES]),
+    default_profile_id: "clips",
+  };
+}
+
+const PROFILE_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const PROFILE_FIELDS = new Set([
+  "profile_id",
+  "name",
+  "builtin",
+  "outputs",
+  "layout",
+  "caption_style",
+  "captions",
+  "clip_length",
+]);
+
+function profileFrom(raw: unknown, index: number): Profile {
+  const field = (name: string) => `profiles.${index}.${name}`;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw invalidRequest(
+      `profiles.${index}`,
+      `profiles.${index} has an invalid value`,
+    );
+  }
+  const profile = raw as Record<string, unknown>;
+  for (const key of Object.keys(profile)) {
+    if (!PROFILE_FIELDS.has(key)) {
+      throw invalidRequest(field(key), `${field(key)} isn't a known field`);
+    }
+  }
+  if (
+    typeof profile.profile_id !== "string" ||
+    !PROFILE_ID.test(profile.profile_id)
+  ) {
+    throw invalidRequest(
+      field("profile_id"),
+      `${field("profile_id")} has an invalid value`,
+    );
+  }
+  const name = typeof profile.name === "string" ? profile.name.trim() : "";
+  if (name.length === 0 || (profile.name as string).length > 40) {
+    throw invalidRequest(
+      field("name"),
+      `${field("name")} has an invalid value`,
+    );
+  }
+  return {
+    profile_id: profile.profile_id,
+    name,
+    builtin: optionalBoolean(profile.builtin, field("builtin")) ?? false,
+    outputs: outputsFrom(profile.outputs, field("outputs")),
+    layout: optionalEnum(profile.layout, LAYOUTS, field("layout")),
+    caption_style: optionalEnum(
+      profile.caption_style,
+      CAPTION_STYLES,
+      field("caption_style"),
+    ),
+    captions: optionalBoolean(profile.captions, field("captions")),
+    clip_length:
+      optionalEnum(
+        profile.clip_length,
+        Object.keys(CLIP_LENGTHS_S),
+        field("clip_length"),
+      ) ?? "auto",
+  };
+}
+
+/** The profiles to save, checked like the server: shape first, then the rules (§ 9.10). */
+function checkedProfiles(request: UpdateProfilesRequest): ProfileSettings {
+  if (
+    !Array.isArray(request.profiles) ||
+    request.profiles.length < 1 ||
+    request.profiles.length > MAX_PROFILES
+  ) {
+    throw invalidRequest(
+      "profiles",
+      `profiles needs 1 to ${MAX_PROFILES} profiles`,
+    );
+  }
+  if (
+    typeof request.default_profile_id !== "string" ||
+    !PROFILE_ID.test(request.default_profile_id)
+  ) {
+    throw invalidRequest(
+      "default_profile_id",
+      "default_profile_id has an invalid value",
+    );
+  }
+  const profiles = request.profiles.map(profileFrom);
+  const ids = profiles.map((p) => p.profile_id);
+  let problem: [string, string] | null = null;
+  if (new Set(ids).size !== ids.length) {
+    problem = ["duplicate_profile_id", "Two profiles have the same ID."];
+  } else if (
+    profiles.some(
+      (p) => BUILTIN_PROFILE_IDS.includes(p.profile_id) !== p.builtin,
+    )
+  ) {
+    problem = [
+      "builtin_mismatch",
+      "Only the Clips, Clips + highlights and Highlights profiles are built in.",
+    ];
+  } else if (BUILTIN_PROFILE_IDS.some((id) => !ids.includes(id))) {
+    problem = [
+      "builtin_profile_missing",
+      "Built-in profiles can be edited but not deleted.",
+    ];
+  } else if (!ids.includes(request.default_profile_id)) {
+    problem = [
+      "unknown_default_profile",
+      "The default profile isn't in the list.",
+    ];
+  }
+  if (problem !== null) {
+    throw new ApiRequestError(422, {
+      code: "invalid_profiles",
+      message: problem[1],
+      details: { reason: problem[0] },
+    });
+  }
+  return { profiles, default_profile_id: request.default_profile_id };
 }

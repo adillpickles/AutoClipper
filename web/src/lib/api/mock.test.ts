@@ -83,6 +83,9 @@ describe("jobAt", () => {
       stage_count: 6,
       stage_fraction: null,
       message: "Downloading audio",
+      // The estimate where it stopped: 7 of the full job's 9 steps, 2 steps (4 s) left (#259).
+      overall_fraction: 0.778,
+      eta_s: 4,
     });
     expect(job.warnings.map((w) => w.code)).toEqual([
       "chat_missing",
