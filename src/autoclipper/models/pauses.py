@@ -103,7 +103,7 @@ def find_pauses_in_samples(
     # Runs of quiet frames, found with one diff instead of a Python loop over every frame: a
     # run is ``[first, stop)`` in frame indices. Only the (few) runs go through Python, with the
     # same integer sample bounds and float arithmetic as a frame-by-frame scan.
-    edges = np.diff(np.concatenate(([0], quiet.view(np.int8), [0])))
+    edges = np.diff(np.concatenate(([0], quiet.astype(np.int8), [0])))
     firsts = np.flatnonzero(edges == 1).tolist()
     stops = np.flatnonzero(edges == -1).tolist()
     n_quiet_frames = quiet.size
