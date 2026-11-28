@@ -1,12 +1,16 @@
 """How much of a VOD its chat replay covers, so a replay with holes can't pass unnoticed (#240).
 
 The VOD is cut into five-minute stretches (`STRETCH_S`). A stretch is *covered* when it holds at
-least one message. A replay is *partly missing* (`ChatCoverage.partly_missing`) when the VOD
-clearly has chat (on average at least `MIN_MESSAGES_PER_STRETCH` messages per stretch) and a run
-of empty stretches spans at least `MIN_GAP_S`. A busy chat doesn't stop for a quarter of an
-hour, so a gap like that means the download lost messages: TwitchDownloaderCLI's parallel
-chunking returned about an eighth of the demo VOD's chat, with half an hour missing at a time
-and no error. A quiet stream (few messages overall) is never flagged; its gaps can be real.
+least one message. A *gap* is a run of empty stretches at least `MIN_GAP_S` long. A gap is
+*suspect* when chat is busy right at its edges: the stretch before it and the stretch after it
+each hold at least `MIN_EDGE_MESSAGES` messages (a gap at the start or end of the VOD has one
+edge). A busy chat doesn't stop dead for a quarter of an hour and then resume busy, so a suspect
+gap means the download lost messages: TwitchDownloaderCLI's parallel chunking returned about an
+eighth of the demo VOD's chat, with half an hour missing at a time and no error. A replay with a
+suspect gap is *partly missing* (`ChatCoverage.partly_missing`).
+
+Gaps are judged by their edges, not by the VOD's average rate, so a quiet stream that ends in a
+raid burst isn't flagged: its gaps sit between quiet stretches.
 
 Everything here works on message offsets only (float seconds from VOD start), never chat text.
 """
@@ -20,10 +24,10 @@ STRETCH_S: Final = 300.0
 """Length of one stretch, in seconds."""
 
 MIN_GAP_S: Final = 900.0
-"""The shortest run of empty stretches that makes a busy replay partly missing (15 minutes)."""
+"""The shortest run of empty stretches that counts as a gap (15 minutes)."""
 
-MIN_MESSAGES_PER_STRETCH: Final = 10.0
-"""Mean messages per stretch from which a VOD clearly has chat (two a minute)."""
+MIN_EDGE_MESSAGES: Final = 10
+"""Messages a stretch next to a gap needs for the gap to be suspect (two a minute)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +40,7 @@ class ChatCoverage:
         n_stretches: Five-minute stretches of the VOD (the last one may be shorter).
         n_covered: Stretches with at least one message.
         gaps: Runs of empty stretches at least `MIN_GAP_S` long, as ``(start_s, end_s)``.
+        suspect_gaps: The gaps with busy chat at every edge they have (see the module docstring).
     """
 
     duration_s: float
@@ -43,6 +48,7 @@ class ChatCoverage:
     n_stretches: int
     n_covered: int
     gaps: tuple[tuple[float, float], ...]
+    suspect_gaps: tuple[tuple[float, float], ...]
 
     @property
     def share_covered(self) -> float:
@@ -50,35 +56,28 @@ class ChatCoverage:
         return self.n_covered / self.n_stretches
 
     @property
-    def has_busy_chat(self) -> bool:
-        """Whether the VOD clearly has chat: enough messages that long silences are suspicious."""
-        return self.n_messages >= MIN_MESSAGES_PER_STRETCH * self.n_stretches
-
-    @property
     def partly_missing(self) -> bool:
-        """Whether a busy replay has a long gap, so messages were most likely lost."""
-        return self.has_busy_chat and bool(self.gaps)
+        """Whether a gap has busy chat at its edges, so messages were most likely lost."""
+        return bool(self.suspect_gaps)
 
     @property
     def missing_s(self) -> float:
-        """Seconds of the VOD inside `gaps`."""
-        return sum(end - start for start, end in self.gaps)
+        """Seconds of the VOD inside `suspect_gaps`."""
+        return sum(end - start for start, end in self.suspect_gaps)
 
-    def describe_gaps(self) -> str:
-        """The gaps as minutes, e.g. ``"5-30, 45-65 min"``."""
-        return f"{self._spans()} min"
-
-    def _spans(self) -> str:
-        return ", ".join(f"{_minutes(start)}-{_minutes(end)}" for start, end in self.gaps)
+    def describe_gaps(self, *, compact: bool = False) -> str:
+        """The suspect gaps in minutes: ``"5-30, 45-65 min"``, or ``"5-30,45-65"`` for logs."""
+        spans = [f"{_minutes(start)}-{_minutes(end)}" for start, end in self.suspect_gaps]
+        return ",".join(spans) if compact else f"{', '.join(spans)} min"
 
     def warning_message(self) -> str:
         """The ``chat_partly_missing`` analysis warning: where chat is missing, and the fix."""
+        spans = self.describe_gaps()[: -len(" min")]
         return (
-            f"The chat replay has no messages for minutes {self._spans()} of the "
-            "VOD although the rest of it has busy chat, so the download most likely lost them "
-            f"(chat in {self.n_covered} of {self.n_stretches} five-minute stretches); chat "
-            "signals are missing there. Delete the VOD's file in interim/chat of the data "
-            "directory and analyze again to download the chat again"
+            f"The chat replay has no messages for minutes {spans} of the VOD although chat is "
+            "busy right before and after, so the download most likely lost them (chat in "
+            f"{self.n_covered} of {self.n_stretches} five-minute stretches); chat signals are "
+            "missing there. Analyzing the VOD again downloads its chat again"
         )
 
 
@@ -100,6 +99,7 @@ def chat_coverage(offsets_s: Iterable[float], duration_s: float) -> ChatCoverage
             counts[min(int(offset // STRETCH_S), n_stretches - 1)] += 1
             n_messages += 1
     gaps: list[tuple[float, float]] = []
+    suspect: list[tuple[float, float]] = []
     run_start: int | None = None
     for index, count in enumerate([*counts, 1]):  # the sentinel closes a trailing run
         if count == 0 and run_start is None:
@@ -109,6 +109,9 @@ def chat_coverage(offsets_s: Iterable[float], duration_s: float) -> ChatCoverage
             end_s = min(index * STRETCH_S, duration_s)
             if end_s - start_s >= MIN_GAP_S:
                 gaps.append((start_s, end_s))
+                edges = [counts[i] for i in (run_start - 1, index) if 0 <= i < n_stretches]
+                if edges and all(edge >= MIN_EDGE_MESSAGES for edge in edges):
+                    suspect.append((start_s, end_s))
             run_start = None
     return ChatCoverage(
         duration_s=duration_s,
@@ -116,7 +119,19 @@ def chat_coverage(offsets_s: Iterable[float], duration_s: float) -> ChatCoverage
         n_stretches=n_stretches,
         n_covered=sum(1 for count in counts if count > 0),
         gaps=tuple(gaps),
+        suspect_gaps=tuple(suspect),
     )
+
+
+def partly_missing_warning(offsets_s: Iterable[float], duration_s: float) -> str | None:
+    """The ``chat_partly_missing`` warning message for a replay, or None when there's none.
+
+    A VOD without a positive length (Helix reports ``0s`` for some) can't be measured: None.
+    """
+    if not (math.isfinite(duration_s) and duration_s > 0):
+        return None
+    coverage = chat_coverage(offsets_s, duration_s)
+    return coverage.warning_message() if coverage.partly_missing else None
 
 
 def _minutes(seconds: float) -> str:

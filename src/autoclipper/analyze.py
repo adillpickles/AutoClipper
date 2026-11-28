@@ -78,7 +78,7 @@ from autoclipper.features.speech import (
 )
 from autoclipper.ffmpeg import FFmpegError, MediaInfo, Runner, probe
 from autoclipper.ingest.catalog import CatalogEntry, read_catalog
-from autoclipper.ingest.chat_coverage import chat_coverage
+from autoclipper.ingest.chat_coverage import partly_missing_warning
 from autoclipper.ingest.media import normalized_audio_path, validate_video_id
 from autoclipper.ingest.twitch_api import Vod
 from autoclipper.ingest.vod import (
@@ -442,10 +442,10 @@ def analyze_vod(
     if chat_ok:
         messages = pl.read_parquet(chat_path(data_dir, video_id))
         n_chat_messages = messages.height
-        if vod.duration_s > 0:  # a replay with long holes on a busy VOD (#240)
-            coverage = chat_coverage(messages["offset_s"].to_list(), vod.duration_s)
-            if coverage.partly_missing:
-                add_warning("chat_partly_missing", coverage.warning_message())
+        # A replay with long holes inside busy chat (#240).
+        gappy = partly_missing_warning(messages["offset_s"].to_list(), vod.duration_s)
+        if gappy is not None:
+            add_warning("chat_partly_missing", gappy)
         chat_features = _timed(
             "chat_features", lambda: compute_chat_features(windows, messages, lexicon=lexicon)
         )

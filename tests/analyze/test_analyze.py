@@ -1748,18 +1748,22 @@ def test_the_optional_title_polisher_sends_only_aggregates_and_keeps_the_ranking
 def test_a_gappy_chat_replay_warns_chat_partly_missing(
     tmp_path: Path, lexicon: Lexicon, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#240: a busy replay with long holes still ranks, and the result says chat is missing there.
+    """#240, through the real coverage check: a replay with a hole inside busy chat still ranks,
+    and the result says chat is missing there.
 
-    The synthetic VOD is a few minutes long, shorter than a gap, so the coverage is replaced with
-    the demo VOD's; `tests/ingest/test_chat_coverage.py` tests the measurement itself.
+    The synthetic VOD is 256 s long, so the check runs at a smaller scale (20 s stretches, 60 s
+    gaps, 5 messages at each edge). No salt is configured, so ingest can't download the chat
+    again and keeps the saved replay.
     """
-    import autoclipper.analyze as analyze_module
-    from autoclipper.ingest.chat_coverage import ChatCoverage
+    from autoclipper.ingest import chat_coverage as coverage_module
 
     root = tmp_path / "synthetic"
     generate_dataset(root, seed=1)
     video_id = str(pl.read_parquet(root / "processed" / "vods.parquet")["video_id"][0])
     _adapt_clip_snapshot(root, video_id)
+    monkeypatch.setattr(coverage_module, "STRETCH_S", 20.0)
+    monkeypatch.setattr(coverage_module, "MIN_GAP_S", 60.0)
+    monkeypatch.setattr(coverage_module, "MIN_EDGE_MESSAGES", 5)
 
     def run(name: str) -> AnalysisResult:
         return analyze_vod(
@@ -1773,16 +1777,45 @@ def test_a_gappy_chat_replay_warns_chat_partly_missing(
 
     assert "chat_partly_missing" not in {w.code for w in run("whole").warnings}
 
-    seen: list[float] = []
-
-    def gappy(offsets_s: Sequence[float], duration_s: float) -> ChatCoverage:
-        seen.append(duration_s)
-        return ChatCoverage(7873.0, 5218, 27, 10, ((300.0, 1800.0), (2700.0, 3900.0)))
-
-    monkeypatch.setattr(analyze_module, "chat_coverage", gappy)
+    chat_file = chat_path(root, video_id)
+    messages = pl.read_parquet(chat_file)
+    gappy = messages.filter(~pl.col("offset_s").is_between(80.0, 200.0, closed="left"))
+    assert gappy.height < messages.height
+    gappy.write_parquet(chat_file)
     result = run("gappy")
 
-    assert seen == [result.vod.duration_s]
     warnings = {w.code: w.message for w in result.warnings}
-    assert "minutes 5-30, 45-65 of the VOD" in warnings["chat_partly_missing"]
+    assert "minutes 1-3 of the VOD" in warnings["chat_partly_missing"]  # 80-200 s
     assert result.candidates  # chat signals degrade, the job still ranks
+    assert pl.read_parquet(chat_file).height == gappy.height  # kept, not deleted
+
+
+def test_a_vod_without_a_length_gets_no_coverage_warning(
+    tmp_path: Path, lexicon: Lexicon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The coverage check is skipped for a non-positive VOD length instead of raising."""
+    import autoclipper.analyze as analyze_module
+
+    root = tmp_path / "synthetic"
+    generate_dataset(root, seed=1)
+    video_id = str(pl.read_parquet(root / "processed" / "vods.parquet")["video_id"][0])
+    _adapt_clip_snapshot(root, video_id)
+    durations: list[float] = []
+    real = analyze_module.partly_missing_warning
+
+    def spy(offsets_s: Sequence[float], duration_s: float) -> str | None:
+        durations.append(duration_s)
+        return real(offsets_s, 0.0)  # as if Helix had reported no length
+
+    monkeypatch.setattr(analyze_module, "partly_missing_warning", spy)
+    result = analyze_vod(
+        video_id,
+        data_dir=root,
+        artifacts_dir=tmp_path / "out",
+        tools=IngestTools(),
+        lexicon=lexicon,
+        clock=lambda: NOW,
+    )
+
+    assert durations == [result.vod.duration_s]
+    assert "chat_partly_missing" not in {w.code for w in result.warnings}
