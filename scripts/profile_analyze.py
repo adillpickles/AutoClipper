@@ -1,32 +1,36 @@
 """Time `autoclipper analyze` per stage on an ingested data dir or a long synthetic VOD (#245).
 
-Runs the real `analyze_vod` offline (every ingest step must already be done, so no client is
-called) and prints the wall time of each stage it logs (ingest, windows, chat_features,
-audio_features, scoring, candidates, explain, activity). With ``--profile`` it also prints the
-top cProfile hot spots.
+Runs the real `analyze_vod` offline (every ingest step must already be done: there is no Twitch
+client and every download tool raises) and prints the wall time of each stage it logs (ingest,
+windows, chat_features, audio_features, scoring, candidates, explain, activity). With
+``--profile`` it also prints the top cProfile hot spots.
 
 Without ``--data-dir`` it builds a long synthetic VOD in a temporary directory first: the
 ``autoclipper synth --seed 1`` dataset with its first VOD stretched to ``--hours`` of audio and
 chat at ``--chat-rate`` messages per second, with planted bursts and viewer clips around them.
 
-A data dir is read and written (the broadcaster cache): point ``--data-dir`` at a scratch copy,
-never at the only copy of real data. The result JSON goes to a temporary directory.
+With ``--data-dir`` the VOD's ingested inputs (catalog, tables, clip snapshot, chat replay and
+WAV) are first copied into a temporary data dir, the large files hard-linked when possible, so
+``--data-dir`` itself is only read. The result JSON also goes to the temporary directory.
 
 Usage:
     uv run python scripts/profile_analyze.py                       # 5 h synthetic, ~100k msgs
     uv run python scripts/profile_analyze.py --hours 6 --chat-rate 8 --profile
-    uv run python scripts/profile_analyze.py --data-dir /tmp/data-copy --video-id 2941757172
+    uv run python scripts/profile_analyze.py --data-dir data --video-id 2941757172
 """
 
 import argparse
 import cProfile
 import json
+import os
 import pstats
+import shutil
 import tempfile
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Final, NoReturn
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -35,12 +39,54 @@ from profile_pipeline import _generate_chat_df, _generate_clips_df, _write_long_
 import autoclipper.analyze as analyze_module
 from autoclipper import tables
 from autoclipper.features.chat import load_lexicon
-from autoclipper.ingest.vod import IngestTools
+from autoclipper.ingest.media import normalized_audio_path, validate_video_id
+from autoclipper.ingest.vod import (
+    IngestTools,
+    broadcasters_path,
+    chat_path,
+    clips_dir,
+    vods_path,
+)
 from autoclipper.synthetic import generate_dataset
 
 REPO = Path(__file__).resolve().parents[1]
 LEXICON_PATH = REPO / "configs" / "lexicon.yaml"
 SNAPSHOT_AT = "2026-10-10T12:00:00Z"
+
+
+def _offline(*_args: object, **_kwargs: object) -> NoReturn:
+    raise RuntimeError(
+        "profile_analyze runs offline: an ingest step isn't done in the data dir, so analyze "
+        "tried to download or run a tool; ingest the VOD with `autoclipper ingest` first"
+    )
+
+
+OFFLINE_TOOLS: Final = IngestTools(chat_runner=_offline, downloader=_offline, runner=_offline)
+"""No Twitch client, and every download tool raises: a step not done fails instead of fetching."""
+
+
+def copy_inputs(source: Path, target: Path, video_id: str) -> None:
+    """Copy one VOD's ingested inputs from data dir `source` into a fresh data dir `target`.
+
+    Analyze writes to its data dir (the catalog for a step it runs, the broadcaster cache), so
+    it runs on the copy and the source is never written. The tables are copied; the chat replay
+    and the WAV, which nothing rewrites in place, are hard-linked when the filesystem allows it.
+    """
+    copies = [source / "catalog.parquet", vods_path(source), broadcasters_path(source)]
+    copies += sorted(clips_dir(source).glob(f"{video_id}-*"))
+    links = [chat_path(source, video_id), normalized_audio_path(source, video_id)]
+    for path in copies + links:
+        if not path.is_file():
+            continue
+        dest = target / path.relative_to(source)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if path in links:
+            try:
+                os.link(path, dest)
+                continue
+            except OSError:  # another volume, or links unsupported
+                pass
+        shutil.copy2(path, dest)
 
 
 def build_long_vod(root: Path, *, hours: float, chat_rate: float, seed: int) -> str:
@@ -107,7 +153,7 @@ def run_analyze(data_dir: Path, video_id: str, out_dir: Path, *, profile: bool) 
             video_id,
             data_dir=data_dir,
             artifacts_dir=out_dir,
-            tools=IngestTools(),
+            tools=OFFLINE_TOOLS,
             lexicon=lexicon,
             clock=lambda: datetime(2026, 11, 28, tzinfo=UTC),
         )
@@ -154,7 +200,9 @@ def main() -> None:
         else:
             if args.video_id is None:
                 raise SystemExit("--video-id is required with --data-dir")
-            data_dir, video_id = args.data_dir, args.video_id
+            video_id = validate_video_id(args.video_id)
+            data_dir = tmp / "data"
+            copy_inputs(args.data_dir, data_dir, video_id)
         run_analyze(data_dir, video_id, tmp / "artifacts", profile=args.profile)
 
 
