@@ -69,6 +69,11 @@ log = logging.getLogger(__name__)
 STAGE_VERSION: Final = "1"
 """Bump when a step's output changes for the same input."""
 
+CHAT_STAGE_VERSION: Final = "2"
+"""The chat step's catalog ``stage_version``. ``"2"`` (#240): downloaded with ``--threads 1``
+and coverage-checked, so a partly missing replay was already retried; ``"1"`` rows predate
+that, and a partly missing replay saved under one is downloaded again once."""
+
 STEPS: Final = ("vod_meta", "clips", "chat", "audio")
 # Pilot VODs must be at least this old when their clips are captured (labeling.md § 7).
 MIN_VOD_AGE: Final = timedelta(days=7)
@@ -229,7 +234,8 @@ def ingest_vod(
         step: StepName, status: Status, tool: str, detail: str, *, fire: bool = True
     ) -> StepResult:
         error = None if status == "ok" else detail
-        entry = CatalogEntry(step, video_id, status, tool, STAGE_VERSION, tools.clock(), error)
+        version = CHAT_STAGE_VERSION if step == "chat" else STAGE_VERSION
+        entry = CatalogEntry(step, video_id, status, tool, version, tools.clock(), error)
         record(data_dir, entry)
         catalog[(step, video_id)] = entry
         log.info("ingest step=%s video_id=%s status=%s", step, video_id, status)
@@ -313,15 +319,23 @@ def ingest_vod(
     chat_file = chat_path(data_dir, video_id)
     chat_entry = done_before("chat", chat_file.is_file())
     duration_s = None if vod is None or vod.duration_s <= 0 else vod.duration_s
-    # A saved replay that is partly missing (e.g. saved before #240's fix) is downloaded again
-    # when a download can run; it stays in place, and the step `ok`, unless a better one arrives.
-    redo_from: tuple[CatalogEntry, ChatCoverage] | None = None
+    # A replay saved by an older chat stage (before #240's --threads 1) that is partly missing
+    # is downloaded again, once: whatever happens, the step's new row carries the current
+    # `CHAT_STAGE_VERSION`, so a replay that is gappy on Twitch's side isn't fetched forever.
+    # The saved file stays in place unless the new download covers more of the VOD.
+    redo_from: ChatCoverage | None = None
     can_download = tools.salt is not None and not vod_gone
-    if chat_entry is not None and chat_entry.status == "ok" and duration_s and can_download:
+    if (
+        chat_entry is not None
+        and chat_entry.status == "ok"
+        and chat_entry.stage_version != CHAT_STAGE_VERSION
+        and duration_s
+        and can_download
+    ):
         saved = _saved_chat_coverage(chat_file, duration_s)
         if saved is not None and saved.partly_missing:
-            _log_partly_missing(video_id, saved, "the saved replay; downloading it again")
-            redo_from, chat_entry = (chat_entry, saved), None
+            _log_partly_missing(video_id, saved, "saved by an older stage; downloading it again")
+            redo_from, chat_entry = saved, None
     tool = f"{chat_module.TOOL_NAME}@{chat_module.PINNED_TOOL_VERSION}"
     if chat_entry is not None:
         skip("chat", chat_entry)
@@ -356,23 +370,36 @@ def ingest_vod(
             if (
                 redo_from is not None
                 and coverage is not None
-                and not _covers_more(coverage, redo_from[1])
+                and not _covers_more(coverage, redo_from)
             ):
-                raise _KeepSavedChat
+                raise _KeepSavedChat(coverage)
             _write_chat(chat_file, replay)
         except Exception as exc:  # recorded, not fatal
             if redo_from is None:
                 finish("chat", "failed", tool, _describe(exc))
-            else:  # the saved replay is still the best chat there is
-                log.warning(
-                    "kept the saved chat replay video_id=%s reason=%s",
-                    video_id,
-                    "no_better_download" if isinstance(exc, _KeepSavedChat) else type(exc).__name__,
+            else:  # the saved replay is still the best chat there is; never redo it again
+                why = (
+                    f"downloading it again found no more chat (chat in {exc.coverage.n_covered} "
+                    f"of {exc.coverage.n_stretches} stretches)"
+                    if isinstance(exc, _KeepSavedChat)
+                    else f"downloading it again failed ({type(exc).__name__})"
                 )
-                skip("chat", redo_from[0])
+                log.warning("kept the saved chat replay video_id=%s reason=%s", video_id, why)
+                finish(
+                    "chat",
+                    "ok",
+                    tool,
+                    f"kept the saved replay in {chat_file}: {why}"
+                    + _chat_coverage_note(video_id, redo_from),
+                )
         else:
             version = replay.tool_version or chat_module.PINNED_TOOL_VERSION
             detail = f"{len(replay.messages)} messages in {chat_file}"
+            if redo_from is not None:
+                detail = (
+                    f"downloaded again (the saved replay had chat in {redo_from.n_covered} of "
+                    f"{redo_from.n_stretches} stretches): {detail}"
+                )
             if coverage is not None:
                 detail += _chat_coverage_note(video_id, coverage)
             finish("chat", "ok", f"{chat_module.TOOL_NAME}@{version}", detail)
@@ -749,6 +776,10 @@ def _iso(value: datetime) -> str:
 
 class _KeepSavedChat(Exception):
     """A fresh download of a partly missing saved replay covered no more of the VOD."""
+
+    def __init__(self, coverage: ChatCoverage) -> None:
+        super().__init__("the new download covers no more of the VOD")
+        self.coverage = coverage
 
 
 def _covers_more(new: ChatCoverage, old: ChatCoverage) -> bool:

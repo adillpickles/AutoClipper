@@ -22,7 +22,12 @@ from typer.testing import CliRunner
 from autoclipper import tables
 from autoclipper.cli import ExitCode, app
 from autoclipper.config import TwitchCredentials
-from autoclipper.ingest.catalog import catalog_path, read_catalog, write_table_atomically
+from autoclipper.ingest.catalog import (
+    catalog_path,
+    read_catalog,
+    record,
+    write_table_atomically,
+)
 from autoclipper.ingest.chat import (
     PINNED_TOOL_VERSION,
     ChatReplay,
@@ -38,6 +43,7 @@ from autoclipper.ingest.media import (
 )
 from autoclipper.ingest.twitch_api import Broadcaster, HelixClient
 from autoclipper.ingest.vod import (
+    CHAT_STAGE_VERSION,
     IngestReport,
     IngestTools,
     StepResult,
@@ -381,12 +387,45 @@ def test_a_failed_retry_keeps_the_first_download(tmp_path: Path, chat_binary: Pa
     assert not raw_chat_path(data, VIDEO_ID).exists()
 
 
-def test_a_saved_gappy_replay_is_downloaded_again_on_the_next_run(
+# Chat in stretches 0, 1, 5, 10 and 11: more than GAPPY's 4, still with two 15+ minute holes.
+LESS_GAPPY = busy_chat_payload(
+    [i * 1.0 for i in range(600)]
+    + [1500.0 + i for i in range(300)]
+    + [3000.0 + i for i in range(600)]
+)
+
+
+def save_legacy_gappy_replay(data: Path, chat_binary: Path) -> bytes:
+    """A gappy replay saved under a pre-#240 chat row (stage_version "1"); its file's bytes."""
+    ingest_chat(data, chat_binary, SequenceChatTool(GAPPY))
+    entry = read_catalog(data)[("chat", VIDEO_ID)]
+    assert entry.stage_version == CHAT_STAGE_VERSION == "2"
+    record(data, dataclasses.replace(entry, stage_version="1"))
+    return chat_path(data, VIDEO_ID).read_bytes()
+
+
+def test_a_fresh_gappy_replay_is_not_downloaded_again_on_later_runs(
+    tmp_path: Path, chat_binary: Path
+) -> None:
+    """Review of #251: a replay gappy on Twitch's side was fetched twice on every analysis."""
+    data = tmp_path / "data"
+    first = SequenceChatTool(GAPPY)
+    ingest_chat(data, chat_binary, first)
+    later = SequenceChatTool(WHOLE)
+
+    step = chat_step(ingest_chat(data, chat_binary, later))
+
+    assert first.calls == 2  # the download and its one retry
+    assert later.calls == 0
+    assert step.outcome == "skipped"
+
+
+def test_a_legacy_gappy_replay_is_downloaded_again_once(
     tmp_path: Path, chat_binary: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A replay saved before #240's fix is repaired by ingesting (or analyzing) again."""
     data = tmp_path / "data"
-    ingest_chat(data, chat_binary, SequenceChatTool(GAPPY))
+    save_legacy_gappy_replay(data, chat_binary)
     again = SequenceChatTool(WHOLE)
 
     with caplog.at_level("WARNING", logger="autoclipper.ingest.vod"):
@@ -394,39 +433,88 @@ def test_a_saved_gappy_replay_is_downloaded_again_on_the_next_run(
 
     assert again.calls == 1
     assert step.outcome == "ok"
+    assert step.detail.startswith("downloaded again (the saved replay had chat in 4 of 12")
     assert step.detail.endswith("; chat in 12 of 12 five-minute stretches")
-    assert "the saved replay; downloading it again" in caplog.text
+    assert "saved by an older stage; downloading it again" in caplog.text
+    assert read_catalog(data)[("chat", VIDEO_ID)].stage_version == CHAT_STAGE_VERSION
+    third = SequenceChatTool(WHOLE)
+    assert chat_step(ingest_chat(data, chat_binary, third)).outcome == "skipped"
+    assert third.calls == 0
+
+
+def test_a_better_but_still_gappy_redownload_replaces_the_saved_replay(
+    tmp_path: Path, chat_binary: Path
+) -> None:
+    data = tmp_path / "data"
+    saved = save_legacy_gappy_replay(data, chat_binary)
+    again = SequenceChatTool(LESS_GAPPY)
+
+    step = chat_step(ingest_chat(data, chat_binary, again))
+
+    assert again.calls == 2  # the redo is gappy too, so it gets its one retry
+    assert step.outcome == "ok"
+    assert chat_path(data, VIDEO_ID).read_bytes() != saved
+    assert pl.read_parquet(chat_path(data, VIDEO_ID)).height == 1500
+    assert step.detail.startswith("downloaded again (the saved replay had chat in 4 of 12")
+    assert "chat in 5 of 12 five-minute stretches, none in 10-25, 30-50 min" in step.detail
 
 
 @pytest.mark.parametrize(
-    ("second", "calls"), [(b"not json", 1), (GAPPY, 2)], ids=["download fails", "no better"]
+    ("second", "calls", "why"),
+    [
+        (b"not json", 1, "downloading it again failed (ChatDownloadError)"),
+        (GAPPY, 2, "downloading it again found no more chat (chat in 4 of 12 stretches)"),
+    ],
+    ids=["download fails", "no better"],
 )
-def test_a_saved_gappy_replay_is_kept_when_downloading_again_does_not_help(
-    tmp_path: Path, chat_binary: Path, second: bytes, calls: int
+def test_a_legacy_gappy_replay_is_kept_and_never_retried_when_downloading_again_does_not_help(
+    tmp_path: Path, chat_binary: Path, second: bytes, calls: int, why: str
 ) -> None:
-    """The gappy replay is still the best chat there is: the step stays ok, the file stays.
-
-    A failed download isn't retried; a gappy one is, once."""
+    """The gappy replay is still the best chat there is: the step stays ok, the file stays,
+    and the new row's stage version stops later runs from downloading it again."""
     data = tmp_path / "data"
-    ingest_chat(data, chat_binary, SequenceChatTool(GAPPY))
-    saved = chat_path(data, VIDEO_ID).read_bytes()
+    saved = save_legacy_gappy_replay(data, chat_binary)
     again = SequenceChatTool(second)
 
     step = chat_step(ingest_chat(data, chat_binary, again))
 
-    assert again.calls == calls
-    assert step.outcome == "skipped"
+    assert again.calls == calls  # a failed download isn't retried; a gappy one is, once
+    assert step.outcome == "ok"
+    assert step.detail.startswith(f"kept the saved replay in {chat_path(data, VIDEO_ID)}: {why}")
+    assert "none in 10-50 min" in step.detail
     assert chat_path(data, VIDEO_ID).read_bytes() == saved
-    assert read_catalog(data)[("chat", VIDEO_ID)].status == "ok"
+    entry = read_catalog(data)[("chat", VIDEO_ID)]
+    assert (entry.status, entry.stage_version) == ("ok", CHAT_STAGE_VERSION)
     assert not raw_chat_path(data, VIDEO_ID).exists()
+    third = SequenceChatTool(WHOLE)
+    ingest_chat(data, chat_binary, third)
+    assert third.calls == 0
 
 
-def test_a_saved_gappy_replay_is_left_alone_without_the_salt(
+def test_a_vod_deleted_after_the_first_ingest_keeps_its_saved_replay(
+    tmp_path: Path, chat_binary: Path
+) -> None:
+    """The metadata step is done, so ingest only learns from the chat tool that the VOD is gone:
+    one failed call, and the saved replay is kept."""
+    data = tmp_path / "data"
+    saved = save_legacy_gappy_replay(data, chat_binary)
+    deleted = SequenceChatTool(WHOLE)
+    deleted.returncode = 1  # TwitchDownloaderCLI fails on a deleted VOD
+
+    step = chat_step(ingest_chat(data, chat_binary, deleted))
+
+    assert deleted.calls == 1
+    assert step.outcome == "ok"
+    assert "downloading it again failed (ChatDownloadError)" in step.detail
+    assert chat_path(data, VIDEO_ID).read_bytes() == saved
+
+
+def test_a_legacy_gappy_replay_is_left_alone_without_the_salt(
     tmp_path: Path, chat_binary: Path
 ) -> None:
     """No download can run, so the saved replay isn't thrown away for a step that would fail."""
     data = tmp_path / "data"
-    ingest_chat(data, chat_binary, SequenceChatTool(GAPPY))
+    save_legacy_gappy_replay(data, chat_binary)
     again = SequenceChatTool(WHOLE)
 
     report = ingest_vod(

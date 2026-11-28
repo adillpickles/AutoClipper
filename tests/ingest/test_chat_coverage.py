@@ -45,7 +45,8 @@ def test_a_busy_replay_with_long_gaps_is_partly_missing() -> None:
     message = coverage.warning_message()
     assert "minutes 5-30, 40-55 of the VOD" in message
     assert "4 of 12 five-minute stretches" in message
-    assert "Analyzing the VOD again" in message
+    assert "delete the VOD's file in interim/chat" in message
+    assert "Analyzing the VOD again" not in message  # analyze alone doesn't refetch it
 
 
 def test_a_quiet_stream_ending_in_a_raid_burst_is_not_flagged() -> None:

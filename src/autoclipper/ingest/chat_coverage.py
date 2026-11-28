@@ -77,7 +77,8 @@ class ChatCoverage:
             f"The chat replay has no messages for minutes {spans} of the VOD although chat is "
             "busy right before and after, so the download most likely lost them (chat in "
             f"{self.n_covered} of {self.n_stretches} five-minute stretches); chat signals are "
-            "missing there. Analyzing the VOD again downloads its chat again"
+            "missing there. Ingest already downloaded it a second time; to try once more, "
+            "delete the VOD's file in interim/chat of the data directory and analyze again"
         )
 
 
