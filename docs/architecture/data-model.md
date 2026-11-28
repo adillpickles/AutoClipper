@@ -203,7 +203,7 @@ Candidate generation rules (peaks, 20–45 s default length, a shortlist of the 
 | `object_key` | str | Usually `video_id` |
 | `status` | str | `ok`, `failed`, `unavailable` (e.g. VOD deleted or subscriber-only) |
 | `tool` | str | e.g. `helix`, `twitchdownloader@1.x`, `yt-dlp@2026.x` |
-| `stage_version` | str | |
+| `stage_version` | str | The ingest stage's version: `"1"`; chat rows `"2"` since #240 (downloaded with `--threads 1` and coverage-checked; a partly missing chat replay under a `"1"` row is downloaded again once, [data sources § 2](../data/data-sources.md#2-chat-replay-twitchdownloader-unofficial)) |
 | `created_at` | timestamp | |
 | `error` | str, *nullable* | |
 
