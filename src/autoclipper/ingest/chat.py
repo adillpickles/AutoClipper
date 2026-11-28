@@ -211,6 +211,10 @@ def run_command(args: Sequence[str], *, timeout_s: float | None = None) -> Comma
     return CommandResult(completed.returncode, completed.stdout, completed.stderr)
 
 
+CHAT_DOWNLOAD_THREADS: Final = 1
+"""``chatdownload --threads``: one sequential pass. The default 4 parallel chunks lose most of a
+busy VOD's chat without reporting an error (#240); one thread took about 75 s per VOD-hour."""
+
 CHAT_TIMEOUT_BASE_S: Final = 15 * 60.0
 """How long one chatdownload may run before scaling (even a short VOD's chat takes minutes)."""
 
@@ -272,9 +276,12 @@ def build_chatdownload_command(
 ) -> list[str]:
     """Return the TwitchDownloaderCLI ``chatdownload`` argument list for one VOD's chat as JSON.
 
-    ``--collision Overwrite`` keeps the tool from prompting when ``output_path`` exists (stdin is
-    closed). ``--embed-images`` also embeds the BTTV/FFZ/7TV emote lists, which makes third-party
-    emotes countable, at the cost of downloading every emote image into the file.
+    ``--threads 1`` (`CHAT_DOWNLOAD_THREADS`) downloads the replay in one pass: with the tool's
+    default of 4 parallel chunks, 1.56.5 silently returned about an eighth of the demo VOD's
+    chat, with half-hour holes and exit code 0 (#240). ``--collision Overwrite`` keeps the tool
+    from prompting when ``output_path`` exists (stdin is closed). ``--embed-images`` also embeds
+    the BTTV/FFZ/7TV emote lists, which makes third-party emotes countable, at the cost of
+    downloading every emote image into the file.
 
     Raises:
         ValueError: ``video_id`` is not all digits, or ``output_path`` does not end in ``.json``
@@ -283,7 +290,7 @@ def build_chatdownload_command(
     _check_video_id(video_id)
     _check_output_path(output_path)
     command = [str(binary), "chatdownload", "--id", video_id, "--output", str(output_path)]
-    command += ["--collision", "Overwrite"]
+    command += ["--threads", str(CHAT_DOWNLOAD_THREADS), "--collision", "Overwrite"]
     if embed_images:
         command.append("--embed-images")
     return command

@@ -531,6 +531,7 @@ def raw_path(tmp_path: Path) -> Path:
 
 
 def test_builds_the_chatdownload_command(fake_binary: Path, raw_path: Path) -> None:
+    # --threads 1: the tool's default 4 parallel chunks silently lose most of the chat (#240).
     command = build_chatdownload_command(fake_binary, VIDEO_ID, raw_path)
 
     assert command == [
@@ -540,6 +541,8 @@ def test_builds_the_chatdownload_command(fake_binary: Path, raw_path: Path) -> N
         VIDEO_ID,
         "--output",
         str(raw_path),
+        "--threads",
+        "1",
         "--collision",
         "Overwrite",
     ]
