@@ -1185,7 +1185,13 @@ def serve(
     except FFmpegError as exc:
         typer.echo(f"Error: can't generate the sample videos: {exc}", err=True)
         raise typer.Exit(ExitCode.EXTERNAL_FAILURE) from None
-    options: dict[str, Any] = {"job_runner": jobs.value, "step_s": step_s}
+    from autoclipper.api.service import default_render_workers
+
+    options: dict[str, Any] = {
+        "job_runner": jobs.value,
+        "step_s": step_s,
+        "render_workers": settings.render_workers or default_render_workers(),
+    }
     if jobs == JobRunner.PIPELINE:
         from autoclipper.config import MissingSettingError
         from autoclipper.features.chat import LexiconError, load_lexicon

@@ -2,8 +2,8 @@
 
 `MockService` persists job, export and highlights records in a SQLite store under `output_dir`
 (`autoclipper.api.store`, § 9.3), validates requests in the contract's order and raises
-`ApiException` with the contract's codes. Two worker threads run the work: one for analysis jobs,
-one shared by exports and highlights videos (one render at a time), each first in, first out.
+`ApiException` with the contract's codes. Worker threads run the work: one for analysis jobs and
+`render_workers` (#243) sharing one priority queue of exports and highlights videos.
 
 Jobs run one of two runners (`job_runner`, reported by the health endpoint): ``mock`` walks
 through the six analysis stages and finishes with the § 11 scenario keyed by the VOD ID, for
@@ -24,6 +24,7 @@ import contextlib
 import itertools
 import json
 import logging
+import os
 import queue
 import re
 import secrets
@@ -176,7 +177,26 @@ MAX_QUEUED_AUTO_EXPORTS: Final = 20
 _USER_PRIORITY: Final = 0
 _AUTO_PRIORITY: Final = 1
 _RENDER_STOP: Final = (-1, -1, None)
-"""Put on the render queue by `close()`; sorts before any work so the worker stops first."""
+"""Put on the render queue by `close()`, once per worker; sorts before any work."""
+# The most renders that may run at once (#243); each one is an FFmpeg encode with its own threads.
+MAX_RENDER_WORKERS: Final = 8
+
+
+def default_render_workers(cpu_count: int | None = None) -> int:
+    """How many renders to run at once on a machine with `cpu_count` logical CPUs (#243).
+
+    A captioned render is a faster-whisper transcription and then an x264 encode. Two workers
+    overlap one clip's transcription with another's encode. A third adds nothing measurable:
+    the encodes already use every core, and the shared faster-whisper model runs one
+    transcription at a time. 1 below 4 CPUs, else 2.
+
+    Args:
+        cpu_count: Logical CPUs; defaults to `os.cpu_count()` (1 when unknown).
+    """
+    cpus = (os.cpu_count() or 1) if cpu_count is None else cpu_count
+    return 1 if cpus < 4 else 2
+
+
 # Same one-output-frame slack that `render_clip` and `render_highlights` allow at segment ends.
 _RENDER_END_TOLERANCE_S: Final = 1.0 / EncodeSettings().frame_rate
 # How ``missing.txt`` in a ZIP download describes each omission reason.
@@ -707,6 +727,9 @@ class MockService:
             request, as soon as a job finishes (#187); 0 turns it off.
         max_queued_auto_exports: How many automatic exports may wait on the render worker;
             the oldest waiting ones beyond it are dropped (#187).
+        render_workers: How many renders (exports and highlights videos) run at once (#243).
+            Each worker takes the queue's next item, so user work still starts first. 1 runs
+            one render at a time.
     """
 
     samples: SampleMedia
@@ -733,6 +756,7 @@ class MockService:
     store_path: Path | None = field(default=None, kw_only=True)
     auto_export_top: int = field(default=AUTO_EXPORT_TOP, kw_only=True)
     max_queued_auto_exports: int = field(default=MAX_QUEUED_AUTO_EXPORTS, kw_only=True)
+    render_workers: int = field(default=1, kw_only=True)
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False)
     _store: JobStore = field(init=False)
     _next_seq: int = field(default=0, init=False)
@@ -769,6 +793,10 @@ class MockService:
     _threads: list[threading.Thread] = field(default_factory=list, init=False)
 
     def __post_init__(self) -> None:
+        if not 1 <= self.render_workers <= MAX_RENDER_WORKERS:
+            raise ValueError(
+                f"render_workers must be 1-{MAX_RENDER_WORKERS}, got {self.render_workers!r}"
+            )
         if self.job_runner == "pipeline":
             missing = [
                 name
@@ -799,9 +827,14 @@ class MockService:
         self._media[self._preview_media_id] = self.samples.preview
         if self.synchronous:
             return
+        renders = (
+            [("render", self._run_renders)]
+            if self.render_workers == 1
+            else [(f"render-{n}", self._run_renders) for n in range(1, self.render_workers + 1)]
+        )
         workers = (
             ("analysis", self._run_jobs),
-            ("render", self._run_renders),
+            *renders,
             ("fetch", self._run_fetches),
             # Copies get their own worker so a long copy never holds up the next render.
             ("copy", self._run_copies),
@@ -925,7 +958,8 @@ class MockService:
                         break
             for work in queues:
                 work.put(None)
-            self._render_queue.put(_RENDER_STOP)
+            for _ in range(self.render_workers):  # one stop per render worker
+                self._render_queue.put(_RENDER_STOP)
             for thread in self._threads:
                 thread.join(timeout=5)
         with self._lock:

@@ -1085,7 +1085,7 @@ The results screen sends `segments` explicitly: the ticked moments (all of the t
 | 2 | `transcribing` | Speech-to-text for captions; skipped when `captions` is false |
 | 3 | `rendering` | Cut, scale, burn in captions, join with fades and encode |
 
-`stage_count` is 3 whether or not captions are on. Failure codes are the export ones (§ 6.3): `media_unavailable`, `captioning_failed`, `render_failed` (FFmpeg failed to cut, scale, join or encode), `interrupted` and `internal_error`. Highlights share the export worker: one render (export or highlights video) runs at a time (§ 9.3).
+`stage_count` is 3 whether or not captions are on. Failure codes are the export ones (§ 6.3): `media_unavailable`, `captioning_failed`, `render_failed` (FFmpeg failed to cut, scale, join or encode), `interrupted` and `internal_error`. Highlights share the export workers and their queue (§ 9.3).
 
 ### 7.4 Download
 
@@ -1276,7 +1276,7 @@ Job failure codes (§ 3.5, including `video_mismatch`), export failure codes (§
 
 ### 9.3 Worker, concurrency and restarts
 
-- Long work runs in an in-process background worker, never in the request handler ([overview § 4.7](overview.md#47-interfaces)). One analysis job and one render run at a time; exports and highlights videos share the render queue. Others wait in `queued`: exports and highlights videos a user asked for first in, first out, then the automatic exports of finished jobs (§ 6.1a), also first in, first out.
+- Long work runs in an in-process background worker, never in the request handler ([overview § 4.7](overview.md#47-interfaces)). One analysis job runs at a time, and up to `AUTOCLIPPER_RENDER_WORKERS` renders (2 from 4 CPUs, else 1; #243); exports and highlights videos share the render queue, and each free worker takes its next item. Others wait in `queued`: exports and highlights videos a user asked for first in, first out, then the automatic exports of finished jobs (§ 6.1a), also first in, first out.
 - There is no cancel endpoint in v1; a later cancel endpoint that fails a job with a new `cancelled` code would be a minor change (§ 10). Finished jobs can be listed via `GET /api/v1/jobs` (§ 3.7) and removed via `DELETE /api/v1/jobs/{job_id}` (§ 3.8).
 - Job, export and highlights records are persisted in a SQLite index (`<artifacts_dir>/library.db` for `pipeline` jobs and `<artifacts_dir>/library-mock.db` for `mock` jobs, WAL mode) and each finished job's `AnalysisResult` is written atomically to `<artifacts_dir>/analysis/<job_id>.json`. On restart, past `done` and `failed` jobs, results, exports, highlights and downloads keep working without mixing mock and pipeline media sources.
 - A render's download name is assigned when the render finishes and stored with the render. Older renders receive a name on first access. If their analysis JSON is unavailable, the server uses the saved channel or VOD ID, the job submission date and, for a clip, its saved start time.

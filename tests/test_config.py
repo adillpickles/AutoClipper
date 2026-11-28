@@ -652,6 +652,25 @@ def test_whisper_model_defaults_to_base_and_can_be_set(monkeypatch: pytest.Monke
     assert get_settings().whisper_model == "small"
 
 
+def test_render_workers_default_to_unset_and_can_be_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert get_settings().render_workers is None
+
+    get_settings.cache_clear()
+    monkeypatch.setenv("AUTOCLIPPER_RENDER_WORKERS", "3")
+
+    assert get_settings().render_workers == 3
+
+
+@pytest.mark.parametrize("value", ["0", "9", "two"])
+def test_invalid_render_workers_is_a_config_error(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("AUTOCLIPPER_RENDER_WORKERS", value)
+
+    with pytest.raises(ConfigError, match="AUTOCLIPPER_RENDER_WORKERS"):
+        get_settings()
+
+
 def test_empty_whisper_model_means_the_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AUTOCLIPPER_WHISPER_MODEL", "")
 
