@@ -1743,3 +1743,46 @@ def test_the_optional_title_polisher_sends_only_aggregates_and_keeps_the_ranking
     assert polished.candidates[0].title_source == "llm"
     assert all(c.title_source is None for c in polished.candidates[1:])
     assert [c.title for c in polished.candidates[1:]] == [c.title for c in plain.candidates[1:]]
+
+
+def test_a_gappy_chat_replay_warns_chat_partly_missing(
+    tmp_path: Path, lexicon: Lexicon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#240: a busy replay with long holes still ranks, and the result says chat is missing there.
+
+    The synthetic VOD is a few minutes long, shorter than a gap, so the coverage is replaced with
+    the demo VOD's; `tests/ingest/test_chat_coverage.py` tests the measurement itself.
+    """
+    import autoclipper.analyze as analyze_module
+    from autoclipper.ingest.chat_coverage import ChatCoverage
+
+    root = tmp_path / "synthetic"
+    generate_dataset(root, seed=1)
+    video_id = str(pl.read_parquet(root / "processed" / "vods.parquet")["video_id"][0])
+    _adapt_clip_snapshot(root, video_id)
+
+    def run(name: str) -> AnalysisResult:
+        return analyze_vod(
+            video_id,
+            data_dir=root,
+            artifacts_dir=tmp_path / name,
+            tools=IngestTools(),
+            lexicon=lexicon,
+            clock=lambda: NOW,
+        )
+
+    assert "chat_partly_missing" not in {w.code for w in run("whole").warnings}
+
+    seen: list[float] = []
+
+    def gappy(offsets_s: Sequence[float], duration_s: float) -> ChatCoverage:
+        seen.append(duration_s)
+        return ChatCoverage(7873.0, 5218, 27, 10, ((300.0, 1800.0), (2700.0, 3900.0)))
+
+    monkeypatch.setattr(analyze_module, "chat_coverage", gappy)
+    result = run("gappy")
+
+    assert seen == [result.vod.duration_s]
+    warnings = {w.code: w.message for w in result.warnings}
+    assert "minutes 5-30, 45-65 of the VOD" in warnings["chat_partly_missing"]
+    assert result.candidates  # chat signals degrade, the job still ranks

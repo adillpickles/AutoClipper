@@ -294,6 +294,57 @@ def test_a_failed_chat_parse_leaves_no_raw_file(tmp_path: Path, chat_binary: Pat
     assert "ChatDownloadError" in (read_catalog(data)[("chat", VIDEO_ID)].error or "")
 
 
+def busy_chat_payload(offsets_s: Sequence[float]) -> bytes:
+    """The chat fixture with its first comment copied to each of `offsets_s`."""
+    root = json.loads((FIXTURES / "chat_replay.json").read_text(encoding="utf-8"))
+    template = root["comments"][0]
+    root["comments"] = [
+        {**template, "_id": f"comment-{i}", "content_offset_seconds": offset}
+        for i, offset in enumerate(offsets_s)
+    ]
+    return json.dumps(root).encode()
+
+
+def test_a_busy_replay_with_a_long_gap_is_logged_and_noted(
+    tmp_path: Path, chat_binary: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#240: busy chat in the first and last 10 minutes of the hour-long VOD, none in between."""
+    data = tmp_path / "data"
+    offsets = [i * 1.0 for i in range(600)] + [3000.0 + i for i in range(600)]
+    chat = FakeChatTool(payload=busy_chat_payload(offsets))
+
+    with caplog.at_level("WARNING", logger="autoclipper.ingest.vod"):
+        report = ingest_vod(
+            VIDEO_ID,
+            data_dir=data,
+            tools=tools(chat_binary, chat=chat, downloader=FakeDownloader(None, OSError("off"))),
+        )
+
+    (step,) = [s for s in report.steps if s.step == "chat"]
+    assert step.outcome == "ok"  # recorded, not failed: analyze warns chat_partly_missing
+    assert "chat in 4 of 12 five-minute stretches, none in 10-50 min" in step.detail
+    assert "chat replay partly missing" in caplog.text
+    assert "hello" not in caplog.text  # counts only, never chat text
+
+
+def test_a_replay_covering_the_vod_is_noted_without_a_warning(
+    tmp_path: Path, chat_binary: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    data = tmp_path / "data"
+    chat = FakeChatTool(payload=busy_chat_payload([i * 3.0 for i in range(1200)]))
+
+    with caplog.at_level("WARNING", logger="autoclipper.ingest.vod"):
+        report = ingest_vod(
+            VIDEO_ID,
+            data_dir=data,
+            tools=tools(chat_binary, chat=chat, downloader=FakeDownloader(None, OSError("off"))),
+        )
+
+    (step,) = [s for s in report.steps if s.step == "chat"]
+    assert step.detail.endswith("; chat in 12 of 12 five-minute stretches")
+    assert "partly missing" not in caplog.text
+
+
 # --- Re-runs -----------------------------------------------------------------------------------
 
 

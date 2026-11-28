@@ -45,6 +45,7 @@ from autoclipper.ffmpeg import Runner, probe
 from autoclipper.ingest import chat as chat_module
 from autoclipper.ingest.catalog import CatalogEntry, Status, read_catalog, record
 from autoclipper.ingest.catalog import write_table_atomically as _write_table
+from autoclipper.ingest.chat_coverage import chat_coverage
 from autoclipper.ingest.clips import VodClips, fetch_vod_clips
 from autoclipper.ingest.media import (
     Downloader,
@@ -341,12 +342,10 @@ def ingest_vod(
             finish("chat", "failed", tool, _describe(exc))
         else:
             version = replay.tool_version or chat_module.PINNED_TOOL_VERSION
-            finish(
-                "chat",
-                "ok",
-                f"{chat_module.TOOL_NAME}@{version}",
-                f"{len(replay.messages)} messages in {chat_file}",
-            )
+            detail = f"{len(replay.messages)} messages in {chat_file}"
+            if vod is not None and vod.duration_s > 0:
+                detail += _chat_coverage_note(video_id, replay, vod.duration_s)
+            finish("chat", "ok", f"{chat_module.TOOL_NAME}@{version}", detail)
 
     # 4. Audio.
     wav = normalized_audio_path(data_dir, video_id)
@@ -716,6 +715,25 @@ def _take_snapshot(
 
 def _iso(value: datetime) -> str:
     return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _chat_coverage_note(video_id: str, replay: chat_module.ChatReplay, duration_s: float) -> str:
+    """The chat step's coverage note; logs a warning when a busy replay has long gaps (#240)."""
+    coverage = chat_coverage((m.offset_s for m in replay.messages), duration_s)
+    note = f"; chat in {coverage.n_covered} of {coverage.n_stretches} five-minute stretches"
+    if coverage.partly_missing:
+        log.warning(
+            "chat replay partly missing video_id=%s messages=%d covered=%d stretches=%d "
+            "gaps=%s missing_s=%.0f",
+            video_id,
+            coverage.n_messages,
+            coverage.n_covered,
+            coverage.n_stretches,
+            coverage.describe_gaps(),
+            coverage.missing_s,
+        )
+        note += f", none in {coverage.describe_gaps()}"
+    return note
 
 
 def _write_chat(path: Path, replay: chat_module.ChatReplay) -> None:
