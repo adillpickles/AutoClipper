@@ -116,6 +116,17 @@ class SpeechFeatures(_Model):
     speech_peak_loudness_align: FiniteFloat = Field(ge=0, le=1)
 
 
+class SignalStrength(_Model):
+    """How strongly chat and audio peaked inside a candidate (api-contract.md § 4.2, #259).
+
+    The peak window z-scores the results screen grades from. A family that didn't arrive (no
+    chat replay, no audio) is ``None``.
+    """
+
+    chat_z: FiniteFloat | None = None
+    audio_z: FiniteFloat | None = None
+
+
 class Candidate(_Model):
     """One ranked candidate moment (api-contract.md § 4.2)."""
 
@@ -133,6 +144,9 @@ class Candidate(_Model):
     speech_features: SpeechFeatures | None = Field(default=None, exclude_if=lambda v: v is None)
     # "llm" when the optional title polisher rewrote `title`; omitted for the deterministic one.
     title_source: TitleSource | None = Field(default=None, exclude_if=lambda v: v is None)
+    # Peak chat and audio z-scores for the results grades (#259); omitted when not computed,
+    # so results saved before it existed load unchanged.
+    signal_strength: SignalStrength | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @field_validator("title", "reason")
     @classmethod

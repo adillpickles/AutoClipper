@@ -38,6 +38,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final, Literal, Protocol, TypeVar
 
+from pydantic import ValidationError
+
 from autoclipper.analysis import AnalysisResult, AnalysisWarning, Candidate
 from autoclipper.analyze import DEFAULT_SCORER, AnalyzeError, analyze_vod
 from autoclipper.api import mock
@@ -58,6 +60,7 @@ from autoclipper.export.clip import (
     MAX_CLIP_DURATION_S,
     ClipSpec,
     IntervalOutsideMediaError,
+    LayoutName,
     LayoutWarning,
     SourceMissingError,
     available_layouts,
@@ -131,31 +134,51 @@ from autoclipper.ingest.media import (
 )
 from autoclipper.ingest.vod import IngestTools
 from autoclipper.schemas import (
+    BUILTIN_PROFILE_IDS,
+    BUILTIN_PROFILES,
+    CAPTION_STYLES,
+    DEFAULT_PROFILE_ID,
+    FACECAM_LAYOUTS,
+    FILMSTRIP_TILE_HEIGHT,
+    MAX_TIMELINE_SPAN_S,
+    MIN_RANGE_S,
+    TIMELINE_DEFAULT_MARGIN_S,
     ApiError,
     AppSettings,
     ArchiveKind,
     ArchiveOmission,
     CandidateMedia,
+    CaptionStyle,
+    ClipTimeline,
     CreateExportRequest,
     CreateHighlightsRequest,
     CreateJobRequest,
     DeleteJobResponse,
     Export,
     ExportAvailability,
+    Filmstrip,
+    Framing,
     HighlightsSegment,
     HighlightsVideo,
     Job,
     JobListResponse,
+    JobOptions,
     JobRenderSummary,
     JobSummary,
     Layout,
     OutputCopy,
     PreviewMedia,
+    ProfileSettings,
     Progress,
     State,
+    UpdateProfilesRequest,
     UpdateSettingsRequest,
     VideoUpload,
+    VodInfo,
+    filmstrip_frame_times,
     parse_vod,
+    timeline_points,
+    timeline_step_s,
 )
 
 log = logging.getLogger(__name__)
@@ -341,6 +364,23 @@ class AnalyzeRunner(Protocol):
         ...
 
 
+class FilmstripBuilder(Protocol):
+    """Writes a filmstrip sprite (#259); `mock.build_filmstrip` is the real one, tests fake it."""
+
+    def __call__(
+        self,
+        source: Path,
+        frame_times_s: Sequence[float],
+        output: Path,
+        /,
+        *,
+        tile_width: int,
+        tile_height: int,
+    ) -> None:
+        """Write `output` or raise."""
+        ...
+
+
 class ToolsFactory(Protocol):
     """Builds the ingest tools for one pipeline job; the CLI builds them from settings."""
 
@@ -459,8 +499,12 @@ class _JobRecord:
     thumbnail_url: str | None = None
     candidate_count: int | None = None
     result_path: Path | None = None
+    # #259: the options it was created with, and the channel's login and avatar once known.
+    options: JobOptions = field(default_factory=JobOptions)
+    broadcaster_login: str | None = None
+    profile_image_url: str | None = None
 
-    def model(self) -> Job:
+    def model(self, *, queue_position: int | None = None) -> Job:
         return Job(
             job_id=self.job_id,
             video_id=self.video_id,
@@ -473,6 +517,8 @@ class _JobRecord:
             started_at=self.times.started_at,
             updated_at=self.times.updated_at,
             finished_at=self.times.finished_at,
+            options=self.options,
+            queue_position=queue_position,
         )
 
     def to_stored(self) -> StoredJobRecord:
@@ -498,6 +544,9 @@ class _JobRecord:
             started_at=self.times.started_at,
             updated_at=self.times.updated_at,
             finished_at=self.times.finished_at,
+            options=self.options,
+            broadcaster_login=self.broadcaster_login,
+            profile_image_url=self.profile_image_url,
         )
 
 
@@ -525,6 +574,8 @@ class _RenderRecord:
     # from the render's `LayoutWarning`; None when it rendered as asked.
     effective_layout: str | None = None
     layout_note: str | None = None
+    # A highlights video's caption style (#259); an export's is in `request`.
+    caption_style: CaptionStyle | None = None
     # Queued automatically when its job finished (#187): runs after user work and may be
     # dropped while still queued. Not persisted; a restart fails queued renders anyway.
     auto: bool = False
@@ -553,6 +604,9 @@ class _RenderRecord:
             started_at=self.times.started_at,
             updated_at=self.times.updated_at,
             finished_at=self.times.finished_at,
+            crop=self.request.crop,
+            facecam_crop=self.request.facecam_crop,
+            caption_style=self.request.caption_style,
         )
 
     def highlights_model(self, *, filename: str | None = None) -> HighlightsVideo:
@@ -574,6 +628,7 @@ class _RenderRecord:
             started_at=self.times.started_at,
             updated_at=self.times.updated_at,
             finished_at=self.times.finished_at,
+            caption_style=self.caption_style,
         )
 
     def summary_model(self) -> JobRenderSummary:
@@ -623,7 +678,19 @@ class _RenderRecord:
             layout_key=self.layout_key,
             effective_layout=self.effective_layout,
             layout_note=self.layout_note,
+            caption_style=self.caption_style,
         )
+
+
+@dataclass(frozen=True, slots=True)
+class _FilmstripState:
+    """A mock timeline's filmstrip sprite (#259): being built, built, or failed."""
+
+    status: Literal["preparing", "ready", "failed"]
+    frame_times_s: tuple[float, ...]
+    tile_width: int
+    tile_height: int
+    media_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -663,10 +730,14 @@ class _FileMediaState:
     coverage: Interval | None = None
 
 
+type _FilmstripKey = tuple[str, float, float]
+"""A filmstrip's source file and VOD-time span."""
+
 type _FetchWork = (
     tuple[Literal["segment"], str, str]
     | tuple[Literal["segment_preview"], str, str]
     | tuple[Literal["file"], str]
+    | tuple[Literal["filmstrip"], str, float, float]
 )
 
 
@@ -758,6 +829,9 @@ class MockService:
     auto_export_top: int = field(default=AUTO_EXPORT_TOP, kw_only=True)
     max_queued_auto_exports: int = field(default=MAX_QUEUED_AUTO_EXPORTS, kw_only=True)
     render_workers: int = field(default=1, kw_only=True)
+    # Builds the mock timeline's filmstrip sprites (#259); None means FFmpeg via
+    # `mock.build_filmstrip`.
+    filmstrip_builder: FilmstripBuilder | None = field(default=None, kw_only=True)
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False)
     _store: JobStore = field(init=False)
     _next_seq: int = field(default=0, init=False)
@@ -769,6 +843,9 @@ class MockService:
     _preview_media_id: str = field(default="", init=False)
     _file_media: dict[str, _FileMediaState] = field(default_factory=dict, init=False)
     _segments: dict[tuple[str, str], _SegmentState] = field(default_factory=dict, init=False)
+    _filmstrips: dict[_FilmstripKey, _FilmstripState] = field(default_factory=dict, init=False)
+    # Recent VOD lookups (#259), newest last, so a job created right after one knows its VOD.
+    _vod_infos: dict[str, VodInfo] = field(default_factory=dict, init=False)
     _active_segment_paths: Counter[Path] = field(default_factory=Counter, init=False)
     _pending_invalidations: set[Path] = field(default_factory=set, init=False)
     _detached_segments: list[Path] = field(default_factory=list, init=False)
@@ -877,6 +954,9 @@ class MockService:
                 thumbnail_url=stored.thumbnail_url,
                 candidate_count=stored.candidate_count,
                 result_path=stored.result_path,
+                options=stored.options,
+                broadcaster_login=stored.broadcaster_login,
+                profile_image_url=stored.profile_image_url,
             )
             if record.state in ("queued", "running"):
                 record.state = "failed"
@@ -919,6 +999,7 @@ class MockService:
                 layout_key=stored_render.layout_key,
                 effective_layout=stored_render.effective_layout,
                 layout_note=stored_render.layout_note,
+                caption_style=stored_render.caption_style,
             )
             if render.state in ("queued", "running"):
                 render.state = "failed"
@@ -945,6 +1026,25 @@ class MockService:
         if self.captions_supported is not None:
             return self.captions_supported
         return self.transcriber is not None or captions_available()
+
+    @property
+    def caption_styles(self) -> tuple[CaptionStyle, ...]:
+        """The caption styles this server accepts and renders (§ 9.5, #259).
+
+        The mock offers all of them so the screens can be built (it renders them as classic
+        until #261); the pipeline renders classic only until #261 lands.
+        """
+        return CAPTION_STYLES if self.job_runner == "mock" else ("classic",)
+
+    def _check_caption_style(self, style: str | None) -> None:
+        """`422 invalid_request` for a caption style this server doesn't render."""
+        if style is not None and style not in self.caption_styles:
+            raise ApiException(
+                422,
+                "invalid_request",
+                f"The request is invalid: caption style {style} isn't available.",
+                {"fields": ["caption_style"]},
+            )
 
     def close(self) -> None:
         """Stop the workers: queued work is dropped, the work in hand finishes."""
@@ -1107,6 +1207,49 @@ class MockService:
         log.info("output folder %s", f"set to {folder}" if folder else "cleared")
         return self.get_settings()
 
+    def get_profiles(self) -> ProfileSettings:
+        """The saved profiles, or the built-ins when none are saved (§ 9.10)."""
+        with self._lock:
+            raw = self._store.get_setting(_PROFILES_KEY)
+        return _load_profiles(raw)
+
+    def update_profiles(self, request: UpdateProfilesRequest) -> ProfileSettings:
+        """Replace the saved profiles (`422 invalid_profiles` if the list breaks a rule)."""
+        settings = _checked_profiles(request)
+        with self._lock:
+            self._store.set_setting(_PROFILES_KEY, settings.model_dump(mode="json"))
+        return settings
+
+    # --- VOD lookup ----------------------------------------------------------------------------
+
+    def remember_vod_info(self, info: VodInfo) -> None:
+        """Keep a looked-up VOD so a job created for it shows its title and channel at once."""
+        with self._lock:
+            self._vod_infos.pop(info.video_id, None)
+            self._vod_infos[info.video_id] = info
+            while len(self._vod_infos) > _MAX_VOD_INFOS:
+                self._vod_infos.pop(next(iter(self._vod_infos)))
+
+    def _prefill_vod_locked(self, record: "_JobRecord") -> None:
+        """Fill a new job's VOD and channel fields from what the server already knows.
+
+        The mock knows its scenarios' VODs; the pipeline knows VODs looked up recently. The
+        worker overwrites them with the result's values when the job finishes.
+        """
+        if self.job_runner == "mock":
+            info = mock.vod_lookup_for(record.video_id, existing_job_id=None).info
+        else:
+            info = self._vod_infos.get(record.video_id)
+        if info is None:
+            return
+        record.title = info.title
+        record.broadcaster_id = info.broadcaster_id
+        record.broadcaster_display_name = info.broadcaster_display_name
+        record.duration_s = info.duration_s
+        record.thumbnail_url = info.thumbnail_url
+        record.broadcaster_login = info.broadcaster_login
+        record.profile_image_url = info.profile_image_url
+
     # --- Jobs ----------------------------------------------------------------------------------
 
     def create_job(self, request: CreateJobRequest) -> tuple[Job, bool]:
@@ -1118,12 +1261,17 @@ class MockService:
         return self._create_job(request)
 
     def _create_job(
-        self, request: CreateJobRequest, *, reuse_active_only: bool = False
+        self,
+        request: CreateJobRequest,
+        *,
+        reuse_active_only: bool = False,
+        options: JobOptions | None = None,
     ) -> tuple[Job, bool]:
         """`create_job`; with `reuse_active_only`, only a queued or running job is reused.
 
-        The check for a job to reuse and the insert happen under one lock, so two requests
-        racing for the same input create one job.
+        `options` replaces the request's own (a re-analysis keeps its job's). The check for a
+        job to reuse and the insert happen under one lock, so two requests racing for the same
+        input create one job.
         """
         video_id = parse_vod(request.vod)
         if video_id is None:
@@ -1133,6 +1281,9 @@ class MockService:
                 "That isn't a Twitch VOD link. Paste a link like twitch.tv/videos/<id> or just the "
                 "numeric ID.",
             )
+        job_options = request.options() if options is None else options
+        _check_range(job_options)
+        self._check_caption_style(job_options.caption_style)
         if request.video_path is not None and request.upload_id is not None:
             raise ApiException(
                 422,
@@ -1160,13 +1311,13 @@ class MockService:
                     "again.",
                 )
         with self._lock:
-            key = (video_id, request.video_path, request.upload_id)
+            key = _key_for(video_id, request.video_path, request.upload_id, job_options)
             if reuse_active_only:
                 reusable = self._active_job(key)
             else:
                 reusable = None if request.reanalyze else self._reusable_job(key)
             if reusable is not None:
-                return reusable.model(), False
+                return self._job_model(reusable), False
             now = self.clock()
             next_seq = self._next_seq + 1
             record = _JobRecord(
@@ -1177,11 +1328,13 @@ class MockService:
                 seq=next_seq,
                 runner=self.job_runner,
                 upload_id=request.upload_id,
+                options=job_options,
             )
+            self._prefill_vod_locked(record)
             self._persist_job(record)
             self._next_seq = next_seq
             self._jobs[record.job_id] = record
-            model = record.model()
+            model = self._job_model(record)
         self._enqueue(self._analysis_queue, record.job_id, self._run_job_safely)
         return model, True
 
@@ -1200,9 +1353,25 @@ class MockService:
                 upload_id=record.upload_id,
                 reanalyze=True,
             )
-        return self._create_job(request, reuse_active_only=True)
+            options = record.options
+        return self._create_job(request, reuse_active_only=True, options=options)
 
-    def _active_job(self, key: tuple[str, str | None, str | None]) -> _JobRecord | None:
+    def _job_model(self, record: _JobRecord) -> Job:
+        """The job as the API shows it, with its queue position (call with the lock held)."""
+        return record.model(queue_position=self._queue_position(record))
+
+    def _queue_position(self, record: _JobRecord) -> int | None:
+        """1-based place of a queued job in the analysis queue (first in, first out), else None."""
+        if record.state != "queued":
+            return None
+        mine = (record.seq, record.job_id)
+        return 1 + sum(
+            1
+            for other in self._jobs.values()
+            if other.state == "queued" and (other.seq, other.job_id) < mine
+        )
+
+    def _active_job(self, key: "_JobKey") -> _JobRecord | None:
         """The newest queued or running job for `key` (call with the lock held)."""
         active = [
             record
@@ -1211,7 +1380,7 @@ class MockService:
         ]
         return max(active, key=_job_sort_key) if active else None
 
-    def _reusable_job(self, key: tuple[str, str | None, str | None]) -> _JobRecord | None:
+    def _reusable_job(self, key: "_JobKey") -> _JobRecord | None:
         """The job a new request for `key` should reuse, with the service lock held (#186).
 
         The newest job that is `queued`, `running`, or `done` with its result still on disk. A
@@ -1243,7 +1412,7 @@ class MockService:
         job that is `queued`, `running`, or `done` with its result on disk, else the newest job.
         Deleting that row reveals the next one.
         """
-        groups: dict[tuple[str, str | None, str | None], list[_JobRecord]] = {}
+        groups: dict[_JobKey, list[_JobRecord]] = {}
         for record in jobs:
             groups.setdefault(_job_key(record), []).append(record)
         rows: list[_JobRecord] = []
@@ -1258,7 +1427,7 @@ class MockService:
     def get_job(self, job_id: str) -> Job:
         """The job (`404 job_not_found` if unknown)."""
         with self._lock:
-            return self._job(job_id).model()
+            return self._job_model(self._job(job_id))
 
     def get_result(self, job_id: str) -> AnalysisResult:
         """Result of a done job (`409 job_not_done` before, `404 result_file_missing` if gone)."""
@@ -1480,6 +1649,10 @@ class MockService:
             started_at=record.times.started_at,
             updated_at=record.times.updated_at,
             finished_at=record.times.finished_at,
+            options=record.options,
+            queue_position=self._queue_position(record),
+            broadcaster_login=record.broadcaster_login,
+            profile_image_url=record.profile_image_url,
         )
 
     def _result_available(self, record: _JobRecord) -> bool:
@@ -1627,6 +1800,127 @@ class MockService:
             )
         return path
 
+    # --- Framing and clip timeline (#259) ------------------------------------------------------
+
+    def candidate_framing(self, job_id: str, candidate_id: str) -> Framing:
+        """Where the facecam is in a candidate's source frame (§ 6.7).
+
+        The mock reports a detected bottom-left facecam; pipeline mode answers ``unavailable``
+        until #260 wires the facecam detector in.
+        """
+        with self._lock:
+            record = self._done_job(job_id)
+            self._candidate(record, candidate_id)
+            if self.job_runner == "mock" and not self._needs_segment(record):
+                video = record.video_id != mock.NO_MEDIA_VIDEO_ID or self._has_local_source(record)
+                return mock.mock_framing(video_available=video)
+        return Framing(
+            status="unavailable",
+            source_width=None,
+            source_height=None,
+            facecam=None,
+            facecam_source=None,
+            default_layout="center_crop",
+            message=_FRAMING_PENDING,
+        )
+
+    def candidate_timeline(
+        self,
+        job_id: str,
+        candidate_id: str,
+        start_s: float | None = None,
+        end_s: float | None = None,
+    ) -> ClipTimeline:
+        """The clip editor's waveform, chat and filmstrip over a span of the VOD (§ 6.8).
+
+        Without `start_s`/`end_s` the span is the candidate plus 30 s on each side, inside the
+        VOD. The mock makes the lanes up from the result's activity and builds the filmstrip
+        from its sample video (or the job's own file) in the background, reporting
+        ``preparing`` until it's ready; pipeline mode answers ``unavailable`` until #269.
+        """
+        work: _FetchWork | None = None
+        with self._lock:
+            record = self._done_job(job_id)
+            candidate = self._candidate(record, candidate_id)
+            result = self._job_result(record)
+            start, end = _timeline_span(candidate, result.vod.duration_s, start_s, end_s)
+            step = timeline_step_s(end - start)
+            if self.job_runner != "mock" or self._needs_segment(record):
+                return ClipTimeline(
+                    status="unavailable",
+                    message=_TIMELINE_PENDING,
+                    start_s=start,
+                    end_s=end,
+                    step_s=step,
+                    waveform=None,
+                    chat=None,
+                    filmstrip=_NO_FILMSTRIP,
+                )
+            waveform, chat = mock.mock_timeline_series(
+                result, start, step, timeline_points(end - start, step)
+            )
+            source = self._source_video_path_locked(record)
+            if source is None and record.video_id != mock.NO_MEDIA_VIDEO_ID:
+                source = self.samples.preview
+            filmstrip = _NO_FILMSTRIP
+            if source is not None and source.is_file():
+                key = (str(source), start, end)
+                state = self._filmstrips.get(key)
+                if state is None:
+                    tile_height = FILMSTRIP_TILE_HEIGHT
+                    state = _FilmstripState(
+                        "preparing",
+                        filmstrip_frame_times(start, end),
+                        tile_width=round(tile_height * 16 / 9),
+                        tile_height=tile_height,
+                    )
+                    self._filmstrips[key] = state
+                    work = ("filmstrip", *key)
+                filmstrip = _filmstrip_model(state)
+        if work is not None:  # enqueued outside the lock, like every worker item
+            self._enqueue(self._fetch_queue, work, self._run_fetch_item_safely)
+            if self.synchronous:
+                with self._lock:
+                    state = self._filmstrips.get((work[1], start, end))
+                if state is not None:
+                    filmstrip = _filmstrip_model(state)
+        return ClipTimeline(
+            status="ready",
+            message=None,
+            start_s=start,
+            end_s=end,
+            step_s=step,
+            waveform=waveform,
+            chat=chat,
+            filmstrip=filmstrip,
+        )
+
+    def _build_filmstrip(self, key: _FilmstripKey) -> None:
+        """Build one mock filmstrip sprite on the fetch worker and register its media ID."""
+        with self._lock:
+            state = self._filmstrips.get(key)
+        if state is None or state.status != "preparing":
+            return
+        media_id = new_id("med")
+        target = self.output_dir / "media" / f"{media_id}.jpg"
+        builder = self.filmstrip_builder or mock.build_filmstrip
+        try:
+            builder(
+                Path(key[0]),
+                state.frame_times_s,
+                target,
+                tile_width=state.tile_width,
+                tile_height=state.tile_height,
+            )
+        except (FFmpegError, OSError) as exc:
+            log.warning("filmstrip failed source=%s: %s", key[0], exc)
+            with self._lock:
+                self._filmstrips[key] = replace(state, status="failed")
+            return
+        with self._lock:
+            self._media[media_id] = target
+            self._filmstrips[key] = replace(state, status="ready", media_id=media_id)
+
     # --- Exports -------------------------------------------------------------------------------
 
     def create_export(
@@ -1656,6 +1950,15 @@ class MockService:
                     f"The request is invalid: layout {request.layout} isn't available.",
                     {"fields": ["layout"]},
                 )
+            if request.facecam_crop is not None and request.layout not in FACECAM_LAYOUTS:
+                raise ApiException(
+                    422,
+                    "invalid_request",
+                    "The request is invalid: facecam_crop applies only to the stacked and "
+                    "screenshare layouts.",
+                    {"fields": ["facecam_crop"]},
+                )
+            self._check_caption_style(request.caption_style)
             if not _within(
                 export,
                 request.start_s,
@@ -1773,6 +2076,7 @@ class MockService:
                 self._require_available(
                     self._media_for(job, candidates[segment.candidate_id]).export
                 )
+            self._check_caption_style(request.caption_style)
             ordered = _ordered(segments, candidates, request.order)
             limits = {
                 "max_duration_s": MAX_EXPORT_DURATION_S,
@@ -1814,6 +2118,7 @@ class MockService:
                     and record.segments == resolved
                     and record.order == request.order
                     and record.captions == request.captions
+                    and record.caption_style == request.caption_style
                     and (
                         record.state in ("queued", "running")
                         or (
@@ -1837,6 +2142,7 @@ class MockService:
                 segments=resolved,
                 order=request.order,
                 duration_s=total,
+                caption_style=request.caption_style,
             )
             self._persist_render(record)
             self._renders[record.render_id] = record
@@ -2238,7 +2544,12 @@ class MockService:
     def _layouts_for(self, job: _JobRecord) -> tuple[str, ...]:
         # `stacked` needs no configuration: the facecam is detected in the clip, with the
         # channel preset or center_crop as fallbacks (#191).
-        return available_layouts(self.export_region, facecam_detection=True)
+        layouts: tuple[str, ...] = available_layouts(self.export_region, facecam_detection=True)
+        if self.job_runner == "mock":
+            # The mock offers every layout so the editor can be built (#259); until #260 it
+            # renders fit and screenshare as a center crop and says so (§ 11).
+            layouts = (*layouts, *_MOCK_ONLY_LAYOUTS)
+        return layouts
 
     def _whole_vod_export(self, job: _JobRecord, duration_s: float) -> ExportAvailability:
         """Export availability over a source that covers the whole VOD."""
@@ -2463,7 +2774,8 @@ class MockService:
             scenario = mock.scenario_for(record.video_id)
             now = self.clock()
             record.state = "running"
-            record.progress = mock.stage_progress(1)  # never running without progress (§ 3.4)
+            # Never running without progress (§ 3.4); the mock estimates the rest (#259).
+            record.progress = mock.mock_stage_progress(1, self.step_s)
             record.times.started_at = record.times.updated_at = now
             self._persist_job(record)
         for index in range(1, len(mock.JOB_STAGES) + 1):
@@ -2472,7 +2784,7 @@ class MockService:
                     record = self._jobs.get(job_id)
                     if record is None:
                         return
-                    record.progress = mock.stage_progress(index)
+                    record.progress = mock.mock_stage_progress(index, self.step_s)
                     record.times.updated_at = self.clock()
                     self._persist_job(record)
             self._sleep()
@@ -2766,6 +3078,17 @@ class MockService:
             self._run_fetch_item_safely(item)
 
     def _run_fetch_item_safely(self, item: _FetchWork) -> None:
+        if item[0] == "filmstrip":
+            key = (item[1], item[2], item[3])
+            try:
+                self._build_filmstrip(key)
+            except Exception:  # a bug: fail the filmstrip, keep the worker alive
+                log.exception("filmstrip failed source=%s", key[0])
+                with self._lock:
+                    state = self._filmstrips.get(key)
+                    if state is not None and state.status != "ready":
+                        self._filmstrips[key] = replace(state, status="failed")
+            return
         if item[0] == "file":
             job_id = item[1]
             try:
@@ -3619,13 +3942,20 @@ class MockService:
         try:
             folder = self.output_dir / "exports"
             target = folder / f"{record.render_id}.mp4"
+            # Only the mock offers fit and screenshare before #260; it renders a center crop.
+            mock_layout_note: str | None = None
+            if request.layout == "fit" or request.layout == "screenshare":
+                render_layout: LayoutName = "center_crop"
+                mock_layout_note = _MOCK_LAYOUT_NOTE
+            else:
+                render_layout = request.layout
             # A downloaded segment starts at VOD time `offset_s`; the trim is VOD time, so the
             # cut's interval is the trim shifted into the file (#46).
             spec = ClipSpec(
                 source=source,
                 interval=Interval(request.start_s - offset_s, request.end_s - offset_s),
                 output=target,
-                layout=request.layout,
+                layout=render_layout,
                 captions=request.captions,
                 # An explicit facecam region wins; otherwise the facecam is detected in the clip
                 # and the channel preset is the fallback (#191).
@@ -3683,10 +4013,21 @@ class MockService:
                 last = warnings[-1]
                 record.effective_layout = last.effective_layout
                 record.layout_note = last.note or last.message
+            elif mock_layout_note is not None:
+                record.effective_layout = "center_crop"
+                record.layout_note = mock_layout_note
         self._finish_render(record, file=target)
 
 
 _INTERNAL: Final = "Something went wrong on the server. Try again."
+_PROFILES_KEY: Final = "profiles"
+_MAX_VOD_INFOS: Final = 256
+_MOCK_ONLY_LAYOUTS: Final = ("fit", "screenshare")
+_MOCK_LAYOUT_NOTE: Final = (
+    "The mock server renders this layout as a center crop until the real one is available."
+)
+_FRAMING_PENDING: Final = "Facecam framing isn't available on this server yet."
+_TIMELINE_PENDING: Final = "Clip timeline data isn't available on this server yet."
 _RESULT_FILE_MISSING: Final = "This analysis result is no longer on disk. Analyze the VOD again."
 _DELETE_FAILED: Final = (
     "Some files for this job couldn't be removed from disk. Let any download of them finish, "
@@ -3710,9 +4051,77 @@ _HIGHLIGHTS_INTERRUPTED: Final = ApiError(
 )
 
 
-def _job_key(record: _JobRecord) -> tuple[str, str | None, str | None]:
-    """What makes two analyses the same: the VOD and the video source it reads (#186)."""
-    return record.video_id, record.video_path, record.upload_id
+type _JobKey = tuple[str, str | None, str | None, float | None, float | None, str]
+"""What makes two analyses the same (`_job_key`)."""
+
+
+def _key_for(
+    video_id: str, video_path: str | None, upload_id: str | None, options: JobOptions
+) -> _JobKey:
+    return (
+        video_id,
+        video_path,
+        upload_id,
+        options.range_start_s,
+        options.range_end_s,
+        options.clip_length,
+    )
+
+
+def _job_key(record: _JobRecord) -> _JobKey:
+    """What makes two analyses the same.
+
+    The VOD, the video source it reads (#186), and the range and clip length it analyzes
+    (#259). Output options don't change the analysis.
+    """
+    return _key_for(record.video_id, record.video_path, record.upload_id, record.options)
+
+
+def _check_range(options: JobOptions) -> None:
+    """`422 invalid_range` unless the requested range is at least a minute of the VOD (§ 3.1)."""
+    start, end = options.range_start_s, options.range_end_s
+    message: str | None = None
+    if start is not None and start < 0:
+        message = "The range can't start before the beginning of the VOD."
+    elif start is not None and end is not None and end <= start:
+        message = "The range has to end after it starts."
+    elif end is not None and end - (start or 0.0) < MIN_RANGE_S:
+        message = "Pick a range of at least one minute."
+    if message is not None:
+        raise ApiException(422, "invalid_range", message, {"min_range_s": MIN_RANGE_S})
+
+
+def _checked_profiles(request: UpdateProfilesRequest) -> ProfileSettings:
+    """The profiles to save, or `422 invalid_profiles` naming the rule they break (§ 9.10)."""
+    ids = [profile.profile_id for profile in request.profiles]
+    problem: tuple[str, str] | None = None
+    if len(set(ids)) != len(ids):
+        problem = ("duplicate_profile_id", "Two profiles have the same ID.")
+    elif any((p.profile_id in BUILTIN_PROFILE_IDS) != p.builtin for p in request.profiles):
+        problem = (
+            "builtin_mismatch",
+            "Only the Clips, Clips + highlights and Highlights profiles are built in.",
+        )
+    elif any(builtin not in ids for builtin in BUILTIN_PROFILE_IDS):
+        problem = ("builtin_profile_missing", "Built-in profiles can be edited but not deleted.")
+    elif request.default_profile_id not in ids:
+        problem = ("unknown_default_profile", "The default profile isn't in the list.")
+    if problem is not None:
+        reason, message = problem
+        raise ApiException(422, "invalid_profiles", message, {"reason": reason})
+    return ProfileSettings(
+        profiles=tuple(request.profiles), default_profile_id=request.default_profile_id
+    )
+
+
+def _load_profiles(raw: object) -> ProfileSettings:
+    """Saved profiles, falling back to the built-ins when unset or unreadable."""
+    if raw is not None:
+        try:
+            return _checked_profiles(UpdateProfilesRequest.model_validate_json(json.dumps(raw)))
+        except (ValidationError, ApiException, TypeError, ValueError) as exc:
+            log.warning("ignoring unreadable saved profiles: %s", exc)
+    return ProfileSettings(profiles=BUILTIN_PROFILES, default_profile_id=DEFAULT_PROFILE_ID)
 
 
 def _job_sort_key(record: _JobRecord) -> tuple[datetime, int, str]:
@@ -3954,3 +4363,44 @@ def _ordered(
     if order == "chronological":
         return sorted(segments, key=lambda s: (s.start_s, s.end_s, candidates[s.candidate_id].rank))
     return sorted(segments, key=lambda s: (candidates[s.candidate_id].rank, s.start_s))
+
+
+_NO_FILMSTRIP: Final = Filmstrip(
+    status="unavailable",
+    url=None,
+    frame_count=0,
+    frame_times_s=(),
+    tile_width=None,
+    tile_height=None,
+)
+
+
+def _filmstrip_model(state: _FilmstripState) -> Filmstrip:
+    """The API's view of a filmstrip being built (`preparing`), built or failed."""
+    if state.status == "failed":
+        return _NO_FILMSTRIP
+    ready = state.status == "ready" and state.media_id is not None
+    return Filmstrip(
+        status="ready" if ready else "preparing",
+        url=f"/api/v1/media/{state.media_id}" if ready else None,
+        frame_count=len(state.frame_times_s),
+        frame_times_s=state.frame_times_s,
+        tile_width=state.tile_width,
+        tile_height=state.tile_height,
+    )
+
+
+def _timeline_span(
+    candidate: Candidate, duration_s: float, start_s: float | None, end_s: float | None
+) -> tuple[float, float]:
+    """The timeline's span, or `422 invalid_timeline_bounds` (§ 6.8)."""
+    start = max(0.0, candidate.start_s - TIMELINE_DEFAULT_MARGIN_S) if start_s is None else start_s
+    end = min(duration_s, candidate.end_s + TIMELINE_DEFAULT_MARGIN_S) if end_s is None else end_s
+    if not (0.0 <= start < end <= duration_s) or end - start > MAX_TIMELINE_SPAN_S:
+        raise ApiException(
+            422,
+            "invalid_timeline_bounds",
+            "The timeline has to stay inside the VOD and cover at most 10 minutes.",
+            {"duration_s": duration_s, "max_span_s": MAX_TIMELINE_SPAN_S},
+        )
+    return start, end

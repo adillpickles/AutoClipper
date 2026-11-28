@@ -6,10 +6,11 @@ extra="forbid")`, enums as `Literal`); responses always serialize every field, `
 empty optional value.
 """
 
+import math
 import re
-from typing import Annotated, Final, Literal
+from typing import Annotated, Final, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from autoclipper.analysis import (
     AnalysisResult,
@@ -17,6 +18,7 @@ from autoclipper.analysis import (
     Candidate,
     FiniteFloat,
     ScorerInfo,
+    SignalStrength,
     UtcDatetime,
     VodSummary,
 )
@@ -31,9 +33,12 @@ __all__ = [
     "ArchiveStatus",
     "Candidate",
     "CandidateMedia",
+    "CaptionStyle",
     "ChannelInfo",
     "ChannelVod",
     "ChannelVodsResponse",
+    "ClipLength",
+    "ClipTimeline",
     "CreateExportRequest",
     "CreateHighlightsRequest",
     "CreateJobRequest",
@@ -41,11 +46,15 @@ __all__ = [
     "ErrorResponse",
     "Export",
     "ExportAvailability",
+    "Filmstrip",
+    "Framing",
     "Health",
     "HighlightsSegment",
     "HighlightsVideo",
     "Job",
     "JobListResponse",
+    "JobOptions",
+    "JobOutputs",
     "JobRenderSummary",
     "JobSummary",
     "OutputCopy",
@@ -53,26 +62,59 @@ __all__ = [
     "PreflightReport",
     "PreflightStatus",
     "PreviewMedia",
+    "Profile",
+    "ProfileSettings",
     "Progress",
+    "Rect",
     "ScorerInfo",
+    "SignalStrength",
     "ToolSetupItem",
     "ToolSetupName",
     "ToolSetupRequest",
     "ToolSetupState",
     "ToolSetupStatus",
+    "UpdateProfilesRequest",
     "UpdateSettingsRequest",
     "VideoUpload",
+    "VodInfo",
     "VodSummary",
     "parse_channel",
     "parse_vod",
 ]
 
-SCHEMA_VERSION: Final = "1.1"
+# The API's version as `/health` reports it (§ 9.5, § 10): 1.2 adds the UI overhaul's
+# endpoints and fields (#259), so a client can tell an older backend from a newer one.
+SCHEMA_VERSION: Final = "1.2"
 
 type State = Literal["queued", "running", "done", "failed"]
 type ArchiveKind = Literal["clips", "highlights"]
-type Layout = Literal["center_crop", "configured_region", "stacked"]
+# Request layouts (§ 6.1). The open enum of `export.layouts` lists which ones a server renders.
+type Layout = Literal["center_crop", "configured_region", "stacked", "fit", "screenshare"]
+# Caption looks (§ 6.6); `Health.caption_styles` lists which ones a server renders.
+type CaptionStyle = Literal["classic", "bold", "karaoke", "boxed", "minimal"]
+# Clip length presets for analysis (§ 3.1); `auto` is the default 20-45 s.
+type ClipLength = Literal["auto", "short", "medium", "long"]
 type Order = Literal["chronological", "rank"]
+
+CAPTION_STYLES: Final[tuple[CaptionStyle, ...]] = ("classic", "bold", "karaoke", "boxed", "minimal")
+"""Every caption style the contract defines, in display order (§ 6.6)."""
+
+CLIP_LENGTHS_S: Final[dict[ClipLength, tuple[float, float]]] = {
+    "auto": (20.0, 45.0),
+    "short": (15.0, 30.0),
+    "medium": (30.0, 60.0),
+    "long": (60.0, 90.0),
+}
+"""Target clip duration range of each `clip_length` preset, in seconds (§ 3.1)."""
+
+MIN_RANGE_S: Final = 60.0
+"""The shortest analysis range a job may ask for (§ 3.1, ``invalid_range``)."""
+
+MIN_RECT_SIZE: Final = 0.05
+"""Smallest width or height of a crop rectangle, as a fraction of the frame (§ 6.1)."""
+
+_RECT_TOLERANCE: Final = 1e-6
+_ID_PATTERN: Final = r"^[A-Za-z0-9_-]{1,64}$"
 type PreflightStatus = Literal["ok", "warn", "fail"]
 type ToolSetupState = Literal["idle", "running", "done", "failed"]
 type ToolSetupName = Literal["ffmpeg", "twitch_downloader"]
@@ -160,6 +202,64 @@ class _Request(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
 
+def _finite_or_none(value: float | None) -> float | None:
+    if value is not None and not math.isfinite(value):
+        raise ValueError("must be a finite number")
+    return value
+
+
+class Rect(BaseModel):
+    """A normalized source rectangle: fractions 0-1 of the frame's width and height (§ 6.1).
+
+    Strict in requests (export crops) and echoed in responses (exports, framing).
+    """
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    x: float = Field(ge=0, le=1)
+    y: float = Field(ge=0, le=1)
+    w: float = Field(ge=MIN_RECT_SIZE, le=1)
+    h: float = Field(ge=MIN_RECT_SIZE, le=1)
+
+    @model_validator(mode="after")
+    def _inside_frame(self) -> Self:
+        if self.x + self.w > 1 + _RECT_TOLERANCE or self.y + self.h > 1 + _RECT_TOLERANCE:
+            raise ValueError("the rectangle must stay inside the frame (x + w <= 1, y + h <= 1)")
+        return self
+
+
+class JobOutputs(BaseModel):
+    """What a job produces once it finishes (§ 3.1): the top clips, a highlights video, or both."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    clips: bool = True
+    highlights: bool = False
+
+
+class JobOptions(BaseModel):
+    """A job's analysis and output options, as stored and echoed on `Job` (§ 3.1, § 3.2).
+
+    The defaults are the behaviour before #259: the whole VOD, 20-45 s clips, the top clips
+    rendered with the server's default layout and captions.
+    """
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    range_start_s: float | None = None
+    range_end_s: float | None = None
+    clip_length: ClipLength = "auto"
+    outputs: JobOutputs = JobOutputs()
+    layout: Layout | None = None
+    caption_style: CaptionStyle | None = None
+    captions: bool | None = None
+
+    @field_validator("range_start_s", "range_end_s")
+    @classmethod
+    def _finite(cls, value: float | None) -> float | None:
+        return _finite_or_none(value)
+
+
 class ApiError(_Response):
     """The inner error object (§ 8)."""
 
@@ -182,6 +282,10 @@ class Progress(_Response):
     stage_count: int = Field(ge=1)
     stage_fraction: Annotated[float, Field(ge=0, le=1)] | None = None
     message: str
+    # Estimates over the whole job or render (#259), for progress pills; null when the server
+    # has no estimate. Never a measurement: show them as approximate.
+    overall_fraction: Annotated[float, Field(ge=0, le=1)] | None = None
+    eta_s: Annotated[float, Field(ge=0)] | None = None
 
 
 class VideoUpload(_Response):
@@ -194,12 +298,36 @@ class VideoUpload(_Response):
 
 
 class CreateJobRequest(_Request):
-    """``POST /api/v1/jobs`` (§ 3.1)."""
+    """``POST /api/v1/jobs`` (§ 3.1). Every option is optional; the defaults are `JobOptions`'s."""
 
     vod: str
     video_path: str | None = None
     upload_id: str | None = None
     reanalyze: bool = False
+    range_start_s: float | None = None
+    range_end_s: float | None = None
+    clip_length: ClipLength = "auto"
+    outputs: JobOutputs = JobOutputs()
+    layout: Layout | None = None
+    caption_style: CaptionStyle | None = None
+    captions: bool | None = None
+
+    @field_validator("range_start_s", "range_end_s")
+    @classmethod
+    def _finite(cls, value: float | None) -> float | None:
+        return _finite_or_none(value)
+
+    def options(self) -> JobOptions:
+        """The job options this request asks for, with an open start (0) written as null."""
+        return JobOptions(
+            range_start_s=None if self.range_start_s == 0 else self.range_start_s,
+            range_end_s=self.range_end_s,
+            clip_length=self.clip_length,
+            outputs=self.outputs,
+            layout=self.layout,
+            caption_style=self.caption_style,
+            captions=self.captions,
+        )
 
 
 class Job(_Response):
@@ -216,6 +344,10 @@ class Job(_Response):
     started_at: UtcDatetime | None
     updated_at: UtcDatetime
     finished_at: UtcDatetime | None
+    # The options it was created with (#259); defaults for jobs saved before options existed.
+    options: JobOptions = JobOptions()
+    # 1-based place in the analysis queue while queued (1 = starts next), else null.
+    queue_position: int | None = Field(default=None, ge=1)
 
 
 class JobRenderSummary(_Response):
@@ -278,6 +410,11 @@ class JobSummary(_Response):
     started_at: UtcDatetime | None
     updated_at: UtcDatetime
     finished_at: UtcDatetime | None
+    # #259: the job's options, its queue place, and the channel's login and avatar once known.
+    options: JobOptions = JobOptions()
+    queue_position: int | None = Field(default=None, ge=1)
+    broadcaster_login: str | None = None
+    profile_image_url: str | None = None
 
 
 class JobListResponse(_Response):
@@ -348,6 +485,11 @@ class CreateExportRequest(_Request):
     end_s: float
     layout: Layout
     captions: bool
+    # #259: overrides from the clip editor. Null means the server picks (detected facecam,
+    # the layout's own crop, classic captions).
+    crop: Rect | None = None
+    facecam_crop: Rect | None = None
+    caption_style: CaptionStyle | None = None
 
     @field_validator("start_s", "end_s")
     @classmethod
@@ -355,6 +497,10 @@ class CreateExportRequest(_Request):
         if value != value or value in (float("inf"), float("-inf")):
             raise ValueError("must be a finite number")
         return value
+
+
+FACECAM_LAYOUTS: Final = frozenset({"stacked", "screenshare"})
+"""Layouts with a facecam pane: the only ones `CreateExportRequest.facecam_crop` applies to."""
 
 
 class Export(_Response):
@@ -381,6 +527,10 @@ class Export(_Response):
     started_at: UtcDatetime | None
     updated_at: UtcDatetime
     finished_at: UtcDatetime | None
+    # Echoed from the request (#259); null when not sent.
+    crop: Rect | None = None
+    facecam_crop: Rect | None = None
+    caption_style: CaptionStyle | None = None
 
 
 class HighlightsSegment(BaseModel):
@@ -412,6 +562,7 @@ class CreateHighlightsRequest(_Request):
     count: Annotated[int, Field(ge=1, le=20)] = 10
     order: Order = "chronological"
     captions: bool = False
+    caption_style: CaptionStyle | None = None
 
 
 class HighlightsVideo(_Response):
@@ -433,6 +584,7 @@ class HighlightsVideo(_Response):
     started_at: UtcDatetime | None
     updated_at: UtcDatetime
     finished_at: UtcDatetime | None
+    caption_style: CaptionStyle | None = None
 
 
 class Health(_Response):
@@ -442,6 +594,8 @@ class Health(_Response):
     schema_version: str = SCHEMA_VERSION
     job_runner: Literal["mock", "pipeline"]
     captions_available: bool = False
+    # The caption styles this server renders (§ 6.6, open enum); requests must use one of them.
+    caption_styles: tuple[str, ...] = ("classic",)
 
 
 class PreflightCheck(_Response):
@@ -546,3 +700,187 @@ class ToolSetupStatus(_Response):
     started_at: UtcDatetime | None
     updated_at: UtcDatetime
     finished_at: UtcDatetime | None
+
+
+# --- UI overhaul additions (#259) ---------------------------------------------------------------
+
+
+class VodInfo(_Response):
+    """``GET /api/v1/vods/lookup``: what the setup page shows about one VOD (§ 3.10)."""
+
+    video_id: str
+    title: str
+    broadcaster_id: str
+    broadcaster_login: str
+    broadcaster_display_name: str
+    profile_image_url: str | None
+    created_at: UtcDatetime
+    duration_s: FiniteFloat = Field(gt=0)
+    thumbnail_url: str | None
+    # The newest job of this VOD that is done with its result on disk (any source or options).
+    existing_job_id: str | None
+
+
+type MediaStatus = Literal["ready", "preparing", "unavailable"]
+
+
+class Framing(_Response):
+    """``GET /jobs/{job_id}/candidates/{candidate_id}/framing``: the source frame (§ 6.7).
+
+    Where the facecam is in the candidate's source frame, so the editor can lay out its crop
+    boxes. ``facecam_source`` is an open enum: ``detected``, ``estimated``, ``preset`` or
+    ``configured``.
+    """
+
+    status: MediaStatus
+    source_width: int | None = Field(ge=1)
+    source_height: int | None = Field(ge=1)
+    facecam: Rect | None
+    facecam_source: str | None
+    default_layout: str
+    message: str | None = None
+
+
+class Filmstrip(_Response):
+    """One horizontal sprite of frame thumbnails across a timeline span (§ 6.8)."""
+
+    status: MediaStatus
+    url: str | None
+    frame_count: int = Field(ge=0)
+    frame_times_s: tuple[FiniteFloat, ...]
+    tile_width: int | None = Field(ge=1)
+    tile_height: int | None = Field(ge=1)
+
+
+MAX_TIMELINE_SPAN_S: Final = 600.0
+"""The longest span one timeline request may cover (§ 6.8)."""
+TIMELINE_DEFAULT_MARGIN_S: Final = 30.0
+"""Without `start_s`/`end_s`, the timeline covers the candidate plus this much on each side."""
+_TIMELINE_STEPS_S: Final = (0.1, 0.25, 0.5, 1.0)
+_MAX_TIMELINE_POINTS: Final = 1000
+MAX_FILMSTRIP_FRAMES: Final = 30
+FILMSTRIP_SECONDS_PER_FRAME: Final = 4.0
+FILMSTRIP_TILE_HEIGHT: Final = 90
+
+
+def timeline_step_s(span_s: float) -> float:
+    """Seconds per waveform and chat point (§ 6.8).
+
+    The finest of 0.1, 0.25, 0.5 or 1 s that keeps the span at most 1000 points.
+    """
+    for step in _TIMELINE_STEPS_S:
+        if math.ceil(span_s / step - 1e-9) <= _MAX_TIMELINE_POINTS:
+            return step
+    return _TIMELINE_STEPS_S[-1]
+
+
+def timeline_points(span_s: float, step_s: float) -> int:
+    """How many points a span has: point ``i`` covers ``[i * step_s, (i + 1) * step_s)``."""
+    return max(1, math.ceil(span_s / step_s - 1e-9))
+
+
+def filmstrip_frame_times(start_s: float, end_s: float) -> tuple[float, ...]:
+    """The VOD times a span's filmstrip tiles show (§ 6.8).
+
+    One tile per ~4 s, 2-30 tiles, each at the middle of its equal slice of the span.
+    """
+    span = end_s - start_s
+    count = min(MAX_FILMSTRIP_FRAMES, max(2, math.ceil(span / FILMSTRIP_SECONDS_PER_FRAME)))
+    slice_s = span / count
+    return tuple(round(start_s + (k + 0.5) * slice_s, 3) for k in range(count))
+
+
+class ClipTimeline(_Response):
+    """``GET /jobs/{job_id}/candidates/{candidate_id}/timeline``: the editor's lanes (§ 6.8)."""
+
+    status: Literal["ready", "unavailable"]
+    message: str | None = None
+    start_s: FiniteFloat = Field(ge=0)
+    end_s: FiniteFloat
+    step_s: FiniteFloat = Field(gt=0)
+    # 0-1 audio peaks per step; null when there's no audio.
+    waveform: tuple[Annotated[float, Field(ge=0, le=1)], ...] | None
+    # Chat messages per second per step; null when there's no chat replay, a null entry where
+    # nothing was measured.
+    chat: tuple[Annotated[float, Field(ge=0)] | None, ...] | None
+    filmstrip: Filmstrip
+
+
+PROFILE_ID_PATTERN: Final = _ID_PATTERN
+MAX_PROFILES: Final = 8
+MAX_PROFILE_NAME_LENGTH: Final = 40
+BUILTIN_PROFILE_IDS: Final = ("clips", "clips_highlights", "highlights")
+
+
+class Profile(BaseModel):
+    """A saved set of job options the start and setup pages apply (§ 9.10).
+
+    Strict in ``PUT /profiles``, echoed by ``GET``. `builtin` is derived from `profile_id`: the
+    three built-ins can be edited but not deleted.
+    """
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    profile_id: Annotated[str, Field(pattern=PROFILE_ID_PATTERN)]
+    name: Annotated[str, Field(min_length=1, max_length=MAX_PROFILE_NAME_LENGTH)]
+    builtin: bool = False
+    outputs: JobOutputs = JobOutputs()
+    layout: Layout | None = None
+    caption_style: CaptionStyle | None = None
+    captions: bool | None = None
+    clip_length: ClipLength = "auto"
+
+    @field_validator("name")
+    @classmethod
+    def _non_blank_name(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be blank")
+        return value.strip()
+
+
+class ProfileSettings(_Response):
+    """``GET``/``PUT /api/v1/profiles`` (§ 9.10)."""
+
+    profiles: tuple[Profile, ...]
+    default_profile_id: str
+
+
+class UpdateProfilesRequest(_Request):
+    """``PUT /api/v1/profiles``: the complete new list, replacing the saved one."""
+
+    profiles: Annotated[list[Profile], Field(min_length=1, max_length=MAX_PROFILES)]
+    default_profile_id: Annotated[str, Field(pattern=PROFILE_ID_PATTERN)]
+
+
+BUILTIN_PROFILES: Final = (
+    Profile(
+        profile_id="clips",
+        name="Clips",
+        builtin=True,
+        outputs=JobOutputs(clips=True, highlights=False),
+        layout="stacked",
+        caption_style="classic",
+        captions=True,
+    ),
+    Profile(
+        profile_id="clips_highlights",
+        name="Clips + highlights",
+        builtin=True,
+        outputs=JobOutputs(clips=True, highlights=True),
+        layout="stacked",
+        caption_style="classic",
+        captions=True,
+    ),
+    Profile(
+        profile_id="highlights",
+        name="Highlights",
+        builtin=True,
+        outputs=JobOutputs(clips=False, highlights=True),
+        layout="stacked",
+        caption_style="classic",
+        captions=True,
+    ),
+)
+"""The seeded profiles (§ 9.10): what a fresh library offers."""
+
+DEFAULT_PROFILE_ID: Final = "clips"
