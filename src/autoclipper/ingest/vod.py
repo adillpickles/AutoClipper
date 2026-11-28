@@ -20,6 +20,12 @@ A step whose catalog row is ``ok`` (and whose output is still there) or ``unavai
 skipped, so running again picks up only what failed. A failing step is recorded as ``failed``
 with its reason and the other steps still run; the clip snapshot needs the metadata, so it is
 recorded as failed (or unavailable) when the metadata is.
+
+Different VODs can be ingested at once from several threads (#262): the tables they share
+(the catalog, ``processed/vods.parquet`` and ``processed/broadcasters.parquet``) are read and
+rewritten under `autoclipper.ingest.catalog.SHARED_TABLES_LOCK`, and every other file is the
+VOD's own. Two runs for the same VOD at once aren't supported; the API runs them one after
+another.
 """
 
 import contextlib
@@ -27,7 +33,6 @@ import dataclasses
 import hashlib
 import json
 import logging
-import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -43,7 +48,13 @@ from pydantic import SecretStr
 from autoclipper import tables
 from autoclipper.ffmpeg import Runner, probe
 from autoclipper.ingest import chat as chat_module
-from autoclipper.ingest.catalog import CatalogEntry, Status, read_catalog, record
+from autoclipper.ingest.catalog import (
+    SHARED_TABLES_LOCK,
+    CatalogEntry,
+    Status,
+    read_catalog,
+    record,
+)
 from autoclipper.ingest.catalog import write_table_atomically as _write_table
 from autoclipper.ingest.chat_coverage import ChatCoverage, chat_coverage
 from autoclipper.ingest.clips import VodClips, fetch_vod_clips
@@ -634,19 +645,27 @@ def _vod_row(vod: Vod) -> dict[str, object]:
 
 
 def _write_vod(data_dir: Path, vod: Vod) -> None:
+    """Upsert `vod` into ``processed/vods.parquet`` (under `SHARED_TABLES_LOCK`, #262)."""
     path = vods_path(data_dir)
-    rows = [] if not path.is_file() else pq.read_table(path, schema=tables.VODS).to_pylist()
-    rows = [row for row in rows if row["video_id"] != vod.video_id] + [_vod_row(vod)]
-    rows.sort(key=lambda row: str(row["video_id"]))
-    _write_table(pa.Table.from_pylist(rows, schema=tables.VODS), path)
+    with SHARED_TABLES_LOCK:
+        rows = (
+            []
+            if not path.is_file()
+            else pq.read_table(path, schema=tables.VODS, memory_map=False).to_pylist()
+        )
+        rows = [row for row in rows if row["video_id"] != vod.video_id] + [_vod_row(vod)]
+        rows.sort(key=lambda row: str(row["video_id"]))
+        _write_table(pa.Table.from_pylist(rows, schema=tables.VODS), path)
 
 
 def read_vod(data_dir: Path, video_id: str) -> Vod | None:
     """The VOD's row from ``processed/vods.parquet``, or None when it isn't there."""
     path = vods_path(data_dir)
-    if not path.is_file():
-        return None
-    for row in pq.read_table(path, schema=tables.VODS).to_pylist():
+    with SHARED_TABLES_LOCK:
+        if not path.is_file():
+            return None
+        rows = pq.read_table(path, schema=tables.VODS, memory_map=False).to_pylist()
+    for row in rows:
         if row["video_id"] == video_id:
             segments = tuple(MutedSegment(**s) for s in row["muted_segments"])
             game_ids = None if row["game_ids"] is None else tuple(row["game_ids"])
@@ -654,13 +673,10 @@ def read_vod(data_dir: Path, video_id: str) -> Vod | None:
     return None
 
 
-_BROADCASTER_TABLE_LOCK: Final = threading.RLock()
-
-
 def write_broadcaster(data_dir: Path, broadcaster: Broadcaster) -> None:
     """Upsert `broadcaster` into ``processed/broadcasters.parquet`` by ``broadcaster_id``."""
     path = broadcasters_path(data_dir)
-    with _BROADCASTER_TABLE_LOCK:
+    with SHARED_TABLES_LOCK:
         rows = (
             []
             if not path.is_file()
@@ -684,7 +700,7 @@ def write_broadcaster(data_dir: Path, broadcaster: Broadcaster) -> None:
 def read_broadcaster(data_dir: Path, broadcaster_id: str) -> Broadcaster | None:
     """The broadcaster's row from ``processed/broadcasters.parquet``, or None when absent."""
     path = broadcasters_path(data_dir)
-    with _BROADCASTER_TABLE_LOCK:
+    with SHARED_TABLES_LOCK:
         if not path.is_file():
             return None
         for row in pq.read_table(path, schema=tables.BROADCASTERS, memory_map=False).to_pylist():
@@ -696,7 +712,7 @@ def read_broadcaster(data_dir: Path, broadcaster_id: str) -> Broadcaster | None:
 def read_broadcaster_login(data_dir: Path, broadcaster_id: str) -> str | None:
     """The canonical lowercased login for `broadcaster_id` from ``broadcasters.parquet``, if any."""
     path = broadcasters_path(data_dir)
-    with _BROADCASTER_TABLE_LOCK:
+    with SHARED_TABLES_LOCK:
         if not path.is_file():
             return None
         table = pq.read_table(path, columns=["broadcaster_id", "login"], memory_map=False)
