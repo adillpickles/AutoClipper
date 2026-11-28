@@ -502,9 +502,13 @@ export function ChannelBrowser() {
         }
         const delay = backoff;
         backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
-        timer = schedulePoll(() => {
-          void pollOnce();
-        }, delay);
+        timer = schedulePoll(
+          () => {
+            void pollOnce();
+          },
+          delay,
+          { backoff: true },
+        );
         return;
       }
 

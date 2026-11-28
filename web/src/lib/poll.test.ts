@@ -4,7 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { sameClipExport } from "@/lib/clip-export";
 import type { Export } from "@/lib/api/types";
-import { HIDDEN_POLL_INTERVAL_MS, schedulePoll, waitForPoll } from "@/lib/poll";
+import {
+  createPollWaiter,
+  HIDDEN_POLL_INTERVAL_MS,
+  schedulePoll,
+  waitForPoll,
+} from "@/lib/poll";
 
 function setVisibility(state: "visible" | "hidden") {
   Object.defineProperty(document, "visibilityState", {
@@ -75,6 +80,60 @@ describe("schedulePoll", () => {
     setVisibility("visible");
     vi.advanceTimersByTime(HIDDEN_POLL_INTERVAL_MS);
     expect(callback).not.toHaveBeenCalled();
+  });
+
+  it("doesn't cut a network-error backoff short when a hidden page is shown (#254)", () => {
+    setVisibility("hidden");
+    const callback = vi.fn();
+    schedulePoll(callback, 4000, { backoff: true });
+    vi.advanceTimersByTime(1000);
+    setVisibility("visible");
+    expect(callback).not.toHaveBeenCalled();
+    // Shown again, it runs when the backoff itself is over, not at the hidden-tab floor.
+    vi.advanceTimersByTime(2999);
+    expect(callback).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(callback).toHaveBeenCalledTimes(1);
+  });
+
+  it("runs an overdue backoff at once when the page is shown again", () => {
+    setVisibility("hidden");
+    const callback = vi.fn();
+    schedulePoll(callback, 2000, { backoff: true });
+    vi.advanceTimersByTime(5000);
+    expect(callback).not.toHaveBeenCalled();
+    setVisibility("visible");
+    vi.advanceTimersByTime(0);
+    expect(callback).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(HIDDEN_POLL_INTERVAL_MS);
+    expect(callback).toHaveBeenCalledTimes(1);
+  });
+
+  it("never runs a cancelled backoff", () => {
+    setVisibility("hidden");
+    const callback = vi.fn();
+    const cancel = schedulePoll(callback, 2000, { backoff: true });
+    setVisibility("visible");
+    cancel();
+    vi.advanceTimersByTime(HIDDEN_POLL_INTERVAL_MS);
+    expect(callback).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("a poll waiter cancels its pending waits and forgets finished ones", async () => {
+    const waiter = createPollWaiter();
+    const first = vi.fn();
+    void waiter.wait(500).then(first);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(first).toHaveBeenCalledTimes(1);
+
+    const second = vi.fn();
+    void waiter.wait(500).then(second);
+    expect(vi.getTimerCount()).toBe(1);
+    waiter.cancelAll();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(HIDDEN_POLL_INTERVAL_MS);
+    expect(second).not.toHaveBeenCalled();
   });
 
   it("waitForPoll resolves after the delay and hands out its cancel function", async () => {
