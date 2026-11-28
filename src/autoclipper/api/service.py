@@ -2,7 +2,8 @@
 
 `MockService` persists job, export and highlights records in a SQLite store under `output_dir`
 (`autoclipper.api.store`, § 9.3), validates requests in the contract's order and raises
-`ApiException` with the contract's codes. Worker threads run the work: one for analysis jobs and
+`ApiException` with the contract's codes. Worker threads run the work: `analysis_workers` (#262)
+for analysis jobs, each taking the oldest queued job whose VOD no other worker has in hand, and
 `render_workers` (#243) sharing one priority queue of exports and highlights videos.
 
 Jobs run one of two runners (`job_runner`, reported by the health endpoint): ``mock`` walks
@@ -54,7 +55,7 @@ from autoclipper.api.store import (
     write_result_json,
 )
 from autoclipper.api.uploads import UPLOAD_ID_PATTERN, validate_video_file
-from autoclipper.config import MAX_RENDER_WORKERS
+from autoclipper.config import MAX_ANALYSIS_WORKERS, MAX_RENDER_WORKERS
 from autoclipper.export.archive import ArchiveMember, ArchivePlan
 from autoclipper.export.captions import (
     CaptioningError,
@@ -817,6 +818,10 @@ class MockService:
         render_workers: How many renders (exports and highlights videos) run at once (#243).
             Each worker takes the queue's next item, so user work still starts first. With 1,
             renders run one after another.
+        analysis_workers: How many analysis jobs run at once (#262). A free worker takes the
+            oldest queued job whose VOD isn't being analyzed by another worker, so two jobs for
+            one VOD (different video sources) never share its ingest files at the same time.
+            With 1, jobs run one after another, first in, first out.
     """
 
     samples: SampleMedia
@@ -844,6 +849,7 @@ class MockService:
     auto_export_top: int = field(default=AUTO_EXPORT_TOP, kw_only=True)
     max_queued_auto_exports: int = field(default=MAX_QUEUED_AUTO_EXPORTS, kw_only=True)
     render_workers: int = field(default=1, kw_only=True)
+    analysis_workers: int = field(default=1, kw_only=True)
     # Builds the mock timeline's filmstrip sprites (#259); None means FFmpeg via
     # `mock.build_filmstrip`.
     filmstrip_builder: FilmstripBuilder | None = field(default=None, kw_only=True)
@@ -869,7 +875,12 @@ class MockService:
     _fetch_done: threading.Condition = field(
         default_factory=lambda: threading.Condition(), init=False
     )
-    _analysis_queue: "queue.Queue[str | None]" = field(default_factory=queue.Queue, init=False)
+    # Queued analysis job IDs, oldest first, and the VODs workers have in hand (#262); both
+    # guarded by `_lock`, which `_analysis_ready` (made in __post_init__) wraps.
+    _analysis_pending: list[str] = field(default_factory=list, init=False)
+    _analyzing: set[str] = field(default_factory=set, init=False)
+    _analysis_ready: threading.Condition = field(init=False)
+    _analysis_stopped: bool = field(default=False, init=False)
     # (priority, sequence, render ID): user work first, then first in, first out (#187).
     _render_queue: "queue.PriorityQueue[tuple[int, int, str | None]]" = field(
         default_factory=queue.PriorityQueue, init=False
@@ -890,6 +901,11 @@ class MockService:
             raise ValueError(
                 f"render_workers must be 1-{MAX_RENDER_WORKERS}, got {self.render_workers!r}"
             )
+        if not 1 <= self.analysis_workers <= MAX_ANALYSIS_WORKERS:
+            raise ValueError(
+                f"analysis_workers must be 1-{MAX_ANALYSIS_WORKERS}, got {self.analysis_workers!r}"
+            )
+        self._analysis_ready = threading.Condition(self._lock)
         if self.job_runner == "pipeline":
             missing = [
                 name
@@ -925,8 +941,13 @@ class MockService:
             if self.render_workers == 1
             else [(f"render-{n}", self._run_renders) for n in range(1, self.render_workers + 1)]
         )
+        analyses = (
+            [("analysis", self._run_jobs)]
+            if self.analysis_workers == 1
+            else [(f"analysis-{n}", self._run_jobs) for n in range(1, self.analysis_workers + 1)]
+        )
         workers = (
-            ("analysis", self._run_jobs),
+            *analyses,
             *renders,
             ("fetch", self._run_fetches),
             # Copies get their own worker so a long copy never holds up the next render.
@@ -1084,7 +1105,11 @@ class MockService:
         """Stop the workers: queued work is dropped, the work in hand finishes."""
         self._copy_stop.set()
         if not self.synchronous:
-            queues = (self._analysis_queue, self._fetch_queue, self._copy_queue)
+            with self._analysis_ready:  # queued jobs are dropped like any queued work
+                self._analysis_pending.clear()
+                self._analysis_stopped = True
+                self._analysis_ready.notify_all()
+            queues = (self._fetch_queue, self._copy_queue)
             for work in (*queues, self._render_queue):
                 while True:  # queued work is dropped; on next startup it becomes interrupted
                     try:
@@ -1385,7 +1410,7 @@ class MockService:
             self._next_seq = next_seq
             self._jobs[record.job_id] = record
             model = self._job_model(record)
-        self._enqueue(self._analysis_queue, record.job_id, self._run_job_safely)
+        self._enqueue_job(record.job_id)
         return model, True
 
     def reanalyze_job(self, job_id: str) -> tuple[Job, bool]:
@@ -2822,9 +2847,47 @@ class MockService:
         else:
             work.put(item)
 
-    def _run_jobs(self) -> None:
-        while (job_id := self._analysis_queue.get()) is not None:
+    def _enqueue_job(self, job_id: str) -> None:
+        """Queue an analysis job behind the ones already waiting (#262)."""
+        if self.synchronous:
             self._run_job_safely(job_id)
+            return
+        with self._analysis_ready:
+            self._analysis_pending.append(job_id)
+            self._analysis_ready.notify_all()
+
+    def _run_jobs(self) -> None:
+        """One analysis worker: run jobs until `close()` stops the workers."""
+        while (taken := self._take_job()) is not None:
+            job_id, video_id = taken
+            try:
+                self._run_job_safely(job_id)
+            finally:
+                with self._analysis_ready:
+                    self._analyzing.discard(video_id)
+                    self._analysis_ready.notify_all()  # a job for this VOD may be waiting
+
+    def _take_job(self) -> tuple[str, str] | None:
+        """The oldest queued job whose VOD no worker has in hand, and its VOD; None once stopped.
+
+        Waits while every queued job's VOD is being analyzed, or nothing is queued. Two jobs
+        for one VOD (a local file and a download, say) would write the same ingest files, so
+        they run one after the other; jobs queued behind them for other VODs go first (#262).
+        """
+        with self._analysis_ready:
+            while not self._analysis_stopped:
+                # Every queued job stays in `_jobs` (deleting one is refused), but be safe.
+                self._analysis_pending[:] = [
+                    job_id for job_id in self._analysis_pending if job_id in self._jobs
+                ]
+                for index, job_id in enumerate(self._analysis_pending):
+                    video_id = self._jobs[job_id].video_id
+                    if video_id not in self._analyzing:
+                        del self._analysis_pending[index]
+                        self._analyzing.add(video_id)
+                        return job_id, video_id
+                self._analysis_ready.wait()
+            return None
 
     def _run_job_safely(self, job_id: str) -> None:
         try:

@@ -1317,6 +1317,7 @@ def serve(
         "job_runner": jobs.value,
         "step_s": step_s,
         "render_workers": settings.render_workers or default_render_workers(),
+        "analysis_workers": settings.analysis_workers,
     }
     if jobs == JobRunner.PIPELINE:
         from autoclipper.config import MissingSettingError

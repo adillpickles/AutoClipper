@@ -11,6 +11,7 @@ import shutil
 import threading
 import time
 import zipfile
+from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,6 +29,7 @@ from autoclipper.api import mock
 from autoclipper.api import service as service_mod
 from autoclipper.api.app import create_app
 from autoclipper.api.service import (
+    MAX_ANALYSIS_WORKERS,
     MAX_RENDER_WORKERS,
     MockService,
     SampleMedia,
@@ -3181,6 +3183,201 @@ def test_pipeline_jobs_need_their_configuration(samples: SampleMedia, tmp_path: 
             artifacts_dir=tmp_path / "artifacts",
             tools_for=IngestTools,
         )
+
+
+# --- Several analysis workers (#262) -----------------------------------------------------------
+
+
+class GatedAnalysis:
+    """A fake `analyze_vod` that holds every run until `release` is set, recording overlap."""
+
+    def __init__(self) -> None:
+        self.release = threading.Event()
+        self._lock = threading.Lock()
+        self.active: list[str] = []  # VOD IDs being analyzed right now
+        self.started: list[tuple[str, Path | None]] = []
+        self.max_active = 0
+        self.max_active_per_vod: Counter[str] = Counter()
+
+    def __call__(
+        self,
+        video_id: str,
+        *,
+        data_dir: Path,
+        artifacts_dir: Path,
+        tools: IngestTools,
+        lexicon: Lexicon,
+        video_file: Path | None,
+        baseline: str,
+        clock: Callable[[], datetime],
+        on_stage: Callable[[str], None],
+        on_warnings: Callable[[Sequence[AnalysisWarning]], None],
+    ) -> AnalysisResult:
+        del data_dir, artifacts_dir, tools, lexicon, baseline, clock, on_warnings
+        with self._lock:
+            self.started.append((video_id, video_file))
+            self.active.append(video_id)
+            self.max_active = max(self.max_active, len(self.active))
+            same = self.active.count(video_id)
+            self.max_active_per_vod[video_id] = max(self.max_active_per_vod[video_id], same)
+        try:
+            on_stage("downloading_chat")
+            assert self.release.wait(timeout=10.0), "the test never released the analysis"
+        finally:
+            with self._lock:
+                self.active.remove(video_id)
+        result = _scenario_result("9000000001")
+        vod = result.vod.model_copy(update={"video_id": video_id})
+        return result.model_copy(update={"vod": vod})
+
+    def running(self) -> int:
+        with self._lock:
+            return len(self.active)
+
+
+def gated_pipeline_client(
+    make_client: Callable[..., tuple[TestClient, MockService]],
+    tmp_path: Path,
+    analysis: GatedAnalysis,
+    **options: object,
+) -> tuple[TestClient, MockService]:
+    return make_client(
+        job_runner="pipeline",
+        data_dir=tmp_path / "data",
+        artifacts_dir=tmp_path / "artifacts",
+        lexicon=load_lexicon(LEXICON_PATH),
+        tools_for=IngestTools,
+        analyze=analysis,
+        segment_fetcher=unused_fetcher,
+        synchronous=False,
+        **options,
+    )
+
+
+def job_state(client: TestClient, job_id: str) -> str:
+    return client.get(f"{API}/jobs/{job_id}").json()["state"]
+
+
+def test_two_analysis_workers_run_two_vods_at_once_and_a_third_waits(
+    make_client: Callable[..., tuple[TestClient, MockService]], tmp_path: Path
+) -> None:
+    analysis = GatedAnalysis()
+    client, _ = gated_pipeline_client(make_client, tmp_path, analysis, analysis_workers=2)
+
+    ids = [
+        client.post(f"{API}/jobs", json={"vod": vod}).json()["job_id"]
+        for vod in ("9000000101", "9000000102", "9000000103")
+    ]
+
+    try:
+        wait_until(lambda: analysis.running() == 2)
+        assert [job_state(client, job_id) for job_id in ids] == ["running", "running", "queued"]
+        running = client.get(f"{API}/jobs/{ids[0]}").json()
+        assert running["progress"]["stage"] == "downloading_chat"  # each reports its own stage
+        assert client.get(f"{API}/jobs/{ids[2]}").json()["progress"] is None
+    finally:
+        analysis.release.set()
+    wait_until(lambda: all(job_state(client, job_id) == "done" for job_id in ids))
+    assert analysis.max_active == 2  # never more than the workers
+    assert [vod for vod, _ in analysis.started][:2] == ["9000000101", "9000000102"]
+
+
+def test_jobs_for_one_vod_never_run_at_once_and_others_go_ahead(
+    make_client: Callable[..., tuple[TestClient, MockService]], tmp_path: Path
+) -> None:
+    analysis = GatedAnalysis()
+    client, _ = gated_pipeline_client(make_client, tmp_path, analysis, analysis_workers=2)
+    video = tmp_path / "vod.mp4"
+    video.write_bytes(b"x")
+
+    # Two sources for one VOD are two jobs (§ 3.1), but they share the VOD's ingest files.
+    download = client.post(f"{API}/jobs", json={"vod": "9000000101"}).json()["job_id"]
+    local = client.post(f"{API}/jobs", json={"vod": "9000000101", "video_path": str(video)}).json()[
+        "job_id"
+    ]
+    other = client.post(f"{API}/jobs", json={"vod": "9000000102"}).json()["job_id"]
+
+    try:
+        wait_until(lambda: analysis.running() == 2)
+        # The second worker skipped the job that waits for its VOD and took the next one.
+        assert job_state(client, download) == "running"
+        assert job_state(client, local) == "queued"
+        assert job_state(client, other) == "running"
+    finally:
+        analysis.release.set()
+    wait_until(lambda: all(job_state(client, j) == "done" for j in (download, local, other)))
+    assert analysis.max_active_per_vod == Counter({"9000000101": 1, "9000000102": 1})
+    assert analysis.started[-1] == ("9000000101", video)  # the waiting job ran last
+
+
+def test_one_analysis_worker_runs_jobs_one_after_another(
+    make_client: Callable[..., tuple[TestClient, MockService]], tmp_path: Path
+) -> None:
+    analysis = GatedAnalysis()
+    client, _ = gated_pipeline_client(make_client, tmp_path, analysis, analysis_workers=1)
+
+    ids = [
+        client.post(f"{API}/jobs", json={"vod": vod}).json()["job_id"]
+        for vod in ("9000000101", "9000000102")
+    ]
+
+    try:
+        wait_until(lambda: analysis.running() == 1)
+        assert [job_state(client, job_id) for job_id in ids] == ["running", "queued"]
+    finally:
+        analysis.release.set()
+    wait_until(lambda: all(job_state(client, job_id) == "done" for job_id in ids))
+    assert analysis.max_active == 1
+    assert [vod for vod, _ in analysis.started] == ["9000000101", "9000000102"]
+
+
+@pytest.mark.parametrize("workers", [0, MAX_ANALYSIS_WORKERS + 1])
+def test_analysis_workers_out_of_range_is_an_error(
+    make_client: Callable[..., tuple[TestClient, MockService]], workers: int
+) -> None:
+    with pytest.raises(ValueError, match="analysis_workers"):
+        make_client(analysis_workers=workers)
+
+
+def test_closing_stops_every_analysis_worker(
+    make_client: Callable[..., tuple[TestClient, MockService]],
+) -> None:
+    _, service = make_client(synchronous=False, analysis_workers=3)
+    names = sorted(t.name for t in service._threads if "analysis" in t.name)  # pyright: ignore[reportPrivateUsage]
+    assert names == [f"autoclipper-analysis-{n}" for n in (1, 2, 3)]
+
+    service.close()
+
+    assert not any(t.is_alive() for t in service._threads)  # pyright: ignore[reportPrivateUsage]
+
+
+def test_a_restart_marks_every_running_and_queued_analysis_interrupted(
+    make_client: Callable[..., tuple[TestClient, MockService]], tmp_path: Path
+) -> None:
+    analysis = GatedAnalysis()
+    client, _ = gated_pipeline_client(make_client, tmp_path, analysis, analysis_workers=2)
+    ids = [
+        client.post(f"{API}/jobs", json={"vod": vod}).json()["job_id"]
+        for vod in ("9000000101", "9000000102", "9000000103")
+    ]
+    try:
+        wait_until(lambda: analysis.running() == 2)
+
+        # The server stops with two analyses in hand and one waiting, and starts again.
+        restarted, _ = make_client(
+            job_runner="pipeline",
+            data_dir=tmp_path / "data",
+            artifacts_dir=tmp_path / "artifacts",
+            lexicon=load_lexicon(LEXICON_PATH),
+            tools_for=IngestTools,
+            segment_fetcher=unused_fetcher,
+        )
+        jobs = [restarted.get(f"{API}/jobs/{job_id}").json() for job_id in ids]
+    finally:
+        analysis.release.set()
+
+    assert [job["state"] for job in jobs] == ["failed"] * 3
+    assert [job["error"]["code"] for job in jobs] == ["interrupted"] * 3
 
 
 # The fakes for the real-pipeline test: a scripted Helix, the chat fixture as the tool's
