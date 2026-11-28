@@ -49,7 +49,10 @@ HOP_LENGTH: Final = 512  # samples: 32 ms
 # Frames per read: about 65 seconds. Smaller blocks stay cache-friendly and keep peak memory
 # bounded across worker threads while amortizing Python/FFT overhead.
 BLOCK_FRAMES: Final = 1 << 11
-_MAX_WORKERS: Final = 4
+# The FFT and the log spectrum release the GIL, so blocks scale across cores; results don't
+# depend on the thread count (each block is computed alone, stored in order). At most this many
+# (and never more than the CPU count): about 25 MB of temporaries per busy worker.
+_MAX_WORKERS: Final = 8
 _INV_32768: Final = np.float32(1.0 / 32768.0)
 
 SILENCE_RMS: Final = 10 ** (-60 / 20)  # -60 dBFS, full scale = 1.0
@@ -270,19 +273,28 @@ def _process_block(
     )
 
     frames = np.lib.stride_tricks.sliding_window_view(samples, FRAME_LENGTH)[::HOP_LENGTH]
-    spec = np.fft.rfft(frames * window, axis=1)
+    windowed = frames * window
+    spec = np.fft.rfft(windowed, axis=1)
+    del windowed
     magnitude = np.abs(spec)
+    del spec
     power = magnitude.sum(axis=1)
     centroid_b = np.divide(
         magnitude @ freqs, power, out=np.zeros(count, dtype=np.float32), where=power > 0
     )
     # Same log-magnitude and the same per-frame sum as the single-pass formula. The first
     # frame's flux (against the previous block) is filled in by the caller with this sum, so a
-    # block edge cannot change a later onset.
-    log_mag = np.maximum(np.log10(np.maximum(magnitude, 1e-30)), _LOG_FLOOR)
+    # block edge cannot change a later onset. The steps run in place on `magnitude` (no longer
+    # needed): the same values as the out-of-place formula, without four block-sized temporaries.
+    log_mag = magnitude
+    np.maximum(log_mag, 1e-30, out=log_mag)
+    np.log10(log_mag, out=log_mag)
+    np.maximum(log_mag, _LOG_FLOOR, out=log_mag)
     flux_b = np.zeros(count, dtype=np.float64)
     if count > 1:
-        flux_b[1:] = np.maximum(log_mag[1:] - log_mag[:-1], 0.0).sum(axis=1)
+        rise = np.subtract(log_mag[1:], log_mag[:-1])
+        np.maximum(rise, 0.0, out=rise)
+        flux_b[1:] = rise.sum(axis=1)
     return rms_b, zcr_b, centroid_b, flux_b, np.array(log_mag[0]), np.array(log_mag[-1])
 
 
