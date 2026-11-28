@@ -213,16 +213,19 @@ def run_command(args: Sequence[str], *, timeout_s: float | None = None) -> Comma
 
 CHAT_DOWNLOAD_THREADS: Final = 1
 """``chatdownload --threads``: one sequential pass. The default 4 parallel chunks lose most of a
-busy VOD's chat without reporting an error (#240); one thread took about 75 s per VOD-hour."""
+busy VOD's chat without reporting an error (#240). One thread is bound by the message count: about
+256 messages per second (38,897 in 152 s on the demo VOD)."""
 
 CHAT_TIMEOUT_BASE_S: Final = 15 * 60.0
 """How long one chatdownload may run before scaling (even a short VOD's chat takes minutes)."""
 
-CHAT_TIMEOUT_PER_VOD_HOUR_S: Final = 5 * 60.0
-"""Additional seconds allowed per hour of VOD, about the tool's own running time per hour."""
+CHAT_TIMEOUT_PER_VOD_HOUR_S: Final = 15 * 60.0
+"""Additional seconds allowed per hour of VOD (#240). One thread runs at about 256 messages per
+second, so a busy 100k-messages-an-hour chat needs about 6.5 minutes per VOD-hour; 15 leaves
+more than twice that, and a 12-hour subathon gets 3 h 15 min."""
 
-CHAT_TIMEOUT_UNKNOWN_VOD_S: Final = 60 * 60.0
-"""The bound when the VOD's length is unknown (its metadata step failed): one hour."""
+CHAT_TIMEOUT_UNKNOWN_VOD_S: Final = 4 * 60 * 60.0
+"""The bound when the VOD's length is unknown (its metadata step failed): four hours."""
 
 
 def chat_download_timeout_s(vod_duration_s: float | None) -> float:
@@ -320,7 +323,7 @@ def download_chat(
         binary: The TwitchDownloaderCLI executable; see `find_twitchdownloader`.
         runner: Runs the command; the default starts a subprocess.
         timeout_s: How long the tool may run; None leaves it unbounded (a caller's explicit
-            choice). No entry point is unbounded by default: the default is the one-hour cap
+            choice). No entry point is unbounded by default: the default is the four-hour cap
             (`CHAT_TIMEOUT_UNKNOWN_VOD_S`), and `ingest_vod` passes `chat_download_timeout_s`
             of the VOD's length (#89).
         embed_images: Pass ``--embed-images`` so third-party emotes can be counted.

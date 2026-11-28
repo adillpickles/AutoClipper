@@ -706,15 +706,18 @@ def test_a_timed_out_download_fails_with_a_clear_message_and_no_raw_file(
 def test_the_bound_scales_with_the_vods_length() -> None:
     """The chatdownload bound is generous, grows with the VOD and falls back when unknown."""
     assert chat_download_timeout_s(None) == CHAT_TIMEOUT_UNKNOWN_VOD_S
-    assert chat_download_timeout_s(3600.0) == pytest.approx(1200.0)  # 15 min + 5 min/hour
-    assert chat_download_timeout_s(7200.0) == pytest.approx(1500.0)
+    assert chat_download_timeout_s(3600.0) == pytest.approx(1800.0)  # 15 min + 15 min/hour
+    assert chat_download_timeout_s(7200.0) == pytest.approx(2700.0)
+    # A 12-hour subathon at ~100k messages/hour needs ~78 min at 256 msg/s (#240).
+    assert chat_download_timeout_s(12 * 3600.0) == pytest.approx(11700.0)
+    assert chat_download_timeout_s(12 * 3600.0) > 12 * 100_000 / 256 * 2
 
 
 def test_a_download_without_an_explicit_bound_still_gets_one(
     fake_binary: Path, raw_path: Path
 ) -> None:
     """A direct `download_chat` caller that passes no timeout still runs bounded (#89): the
-    default is the one-hour cap, and an explicit timeout is forwarded unchanged."""
+    default is the four-hour cap, and an explicit timeout is forwarded unchanged."""
     runner = FakeRunner(payload=_dump(_fixture()))
 
     download_chat(VIDEO_ID, raw_path, salt=SALT, binary=fake_binary, runner=runner)
