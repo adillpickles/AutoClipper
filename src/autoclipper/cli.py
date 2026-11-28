@@ -387,6 +387,8 @@ class ExportLayout(StrEnum):
     CENTER_CROP = "center_crop"
     CONFIGURED_REGION = "configured_region"
     STACKED = "stacked"
+    FIT = "fit"
+    SCREENSHARE = "screenshare"
 
 
 class CaptionStyleOption(StrEnum):
@@ -426,15 +428,33 @@ def export(
     layout: Annotated[
         ExportLayout,
         typer.Option(
-            help="center_crop, configured_region (AUTOCLIPPER_EXPORT_REGION), or "
-            "stacked (facecam over gameplay)."
+            help="center_crop, configured_region (AUTOCLIPPER_EXPORT_REGION), stacked "
+            "(facecam over gameplay), fit (the whole frame over a blurred fill), or "
+            "screenshare (the whole frame over the facecam)."
         ),
     ] = ExportLayout.CENTER_CROP,
+    crop: Annotated[
+        str | None,
+        typer.Option(
+            help="Source area x,y,width,height (fractions 0-1) of the main pane for --layout "
+            "center_crop, or of the gameplay pane for stacked; trimmed to the pane's shape "
+            "around its center and moved inside the frame.",
+            show_default=False,
+        ),
+    ] = None,
+    facecam_crop: Annotated[
+        str | None,
+        typer.Option(
+            help="Source area x,y,width,height (fractions 0-1) of the facecam pane for --layout "
+            "stacked or screenshare; used instead of detection, the env region and --channel.",
+            show_default=False,
+        ),
+    ] = None,
     facecam_region: Annotated[
         str | None,
         typer.Option(
-            help="Facecam x,y,width,height fractions (0-1) for --layout stacked; overrides "
-            "detection, AUTOCLIPPER_EXPORT_FACECAM_REGION and --channel.",
+            help="Facecam x,y,width,height fractions (0-1) for --layout stacked or screenshare; "
+            "overrides detection, AUTOCLIPPER_EXPORT_FACECAM_REGION and --channel.",
             show_default=False,
         ),
     ] = None,
@@ -442,7 +462,8 @@ def export(
         str | None,
         typer.Option(
             help="Pilot channel login from --channels (default configs/channels.yaml) whose "
-            "stacked_layout preset --layout stacked uses when no facecam is detected.",
+            "stacked_layout preset --layout stacked or screenshare uses when no facecam is "
+            "detected.",
             show_default=False,
         ),
     ] = None,
@@ -453,8 +474,8 @@ def export(
     detect_facecam: Annotated[
         bool,
         typer.Option(
-            help="For --layout stacked without a region, find the facecam in the clip; "
-            "results are cached in <artifacts dir>/cache/facecam."
+            help="For --layout stacked or screenshare without a region, find the facecam in "
+            "the clip; results are cached in <artifacts dir>/cache/facecam."
         ),
     ] = True,
     captions: Annotated[
@@ -483,7 +504,9 @@ def export(
     from autoclipper.export.facecam import FacecamCache
     from autoclipper.export.facecam import detect_facecam as find_facecam
     from autoclipper.export.reframe import (
+        ScreenShareLayout,
         StackedLayout,
+        crop_override,
         stacked_layout_for_channel,
         stacked_layout_from_region,
     )
@@ -491,6 +514,23 @@ def export(
     if end <= start:
         typer.echo("Error: --end must be after --start", err=True)
         raise typer.Exit(ExitCode.USER_ERROR)
+    if facecam_crop is not None and facecam_region is not None:
+        typer.echo("Error: pass --facecam-crop or --facecam-region, not both", err=True)
+        raise typer.Exit(ExitCode.USER_ERROR)
+    crops: dict[str, tuple[float, float, float, float] | None] = {
+        "--crop": None,
+        "--facecam-crop": None,
+    }
+    for flag, value in (("--crop", crop), ("--facecam-crop", facecam_crop)):
+        if value is None:
+            continue
+        try:
+            rect = _parse_region_option(value)
+            crop_override(rect, what=flag)  # checked before any work; render_clip takes numbers
+        except (ValueError, ExportError) as exc:
+            typer.echo(f"Error: invalid {flag}: {exc}", err=True)
+            raise typer.Exit(ExitCode.USER_ERROR) from None
+        crops[flag] = rect
     settings = get_settings()
     stacked = None
     preset = None
@@ -524,6 +564,8 @@ def export(
         stacked_layout=stacked,
         stacked_fallback=preset,
         detect_facecam=detect_facecam,
+        crop=crops["--crop"],
+        facecam_crop=crops["--facecam-crop"],
     )
     cache = FacecamCache(settings.artifacts_dir / "cache" / "facecam")
     try:
@@ -546,7 +588,7 @@ def export(
     except FFmpegError as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(ExitCode.EXTERNAL_FAILURE) from None
-    if isinstance(result.layout, StackedLayout):
+    if isinstance(result.layout, StackedLayout | ScreenShareLayout):
         cam = result.layout.facecam
         typer.echo(f"Facecam region: {cam.x:.4g},{cam.y:.4g},{cam.width:.4g},{cam.height:.4g}")
     typer.echo(f"Wrote {result.output} ({result.duration_s:.2f} s, {result.width}x{result.height})")

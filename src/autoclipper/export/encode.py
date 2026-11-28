@@ -63,6 +63,7 @@ from autoclipper.export.reframe import (
     OUTPUT_WIDTH,
     AnyReframePlan,
     CenterCrop,
+    FitReframePlan,
     Layout,
     ReframePlan,
     StackedReframePlan,
@@ -313,7 +314,7 @@ def build_export_command(
     if audio is None:
         silence = f"anullsrc=channel_layout=stereo:sample_rate={encode.audio_sample_rate_hz}"
         inputs += ["-f", "lavfi", "-i", silence]
-    if isinstance(reframe, StackedReframePlan):
+    if isinstance(reframe, StackedReframePlan | FitReframePlan):
         graph = reframe.filter_complex(f"0:{video.index}", pre_filters, post_filters, "ac_vout")
         video_args: tuple[str, ...] = (
             "-filter_complex",
