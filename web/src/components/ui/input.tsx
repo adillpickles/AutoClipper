@@ -3,9 +3,9 @@ import type { InputHTMLAttributes, ReactNode, Ref } from "react";
 export type InputSize = "sm" | "md" | "lg";
 
 const SIZE_CLASS: Record<InputSize, string> = {
-  sm: "min-h-9 px-2.5 py-1.5 text-sm",
-  md: "min-h-11 px-3.5 py-2.5 text-sm",
-  lg: "min-h-12 px-4 py-3 text-base",
+  sm: "h-8 px-2.5 text-sm",
+  md: "h-9 px-3 text-sm",
+  lg: "h-11 px-4 text-label",
 };
 
 export function inputClasses({
@@ -22,7 +22,7 @@ export function inputClasses({
 } = {}): string {
   return [
     fullWidth ? "w-full" : "",
-    "min-w-0 rounded-control border border-border-control bg-surface-canvas text-ink-primary shadow-[0_1px_0_rgb(0_0_0/0.35)_inset] transition-[border-color,box-shadow] duration-150 placeholder:text-ink-tertiary hover:border-ink-tertiary/70 focus-visible:border-accent focus-visible:shadow-[0_0_0_3px_rgb(167_139_250/0.22)] focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-danger aria-invalid:focus-visible:shadow-[0_0_0_3px_rgb(248_113_113/0.22)]",
+    "min-w-0 rounded-control border border-border-strong bg-surface-control text-ink-primary transition-[border-color,background-color] duration-150 placeholder:text-ink-tertiary hover:bg-surface-elevated focus-visible:border-accent focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-45 aria-invalid:border-status-failed",
     SIZE_CLASS[size],
     mono ? "font-mono tabular-nums" : "",
     className,
@@ -68,7 +68,7 @@ export function Label({
   return (
     <label
       htmlFor={htmlFor}
-      className={`text-sm font-semibold text-ink-primary ${className}`}
+      className={`text-sm font-medium text-ink-primary ${className}`}
     >
       {children}
       {optional && (
@@ -94,15 +94,15 @@ export function FieldMessage({
 }) {
   const toneClass =
     tone === "error"
-      ? "font-medium text-danger"
+      ? "text-status-failed"
       : tone === "success"
-        ? "text-success-soft-ink"
+        ? "text-status-done"
         : "text-ink-secondary";
   return (
     <p
       id={id}
       role={role}
-      className={`text-sm leading-6 text-pretty ${toneClass} ${className}`}
+      className={`text-sm text-pretty ${toneClass} ${className}`}
     >
       {children}
     </p>

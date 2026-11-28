@@ -1,0 +1,364 @@
+// @vitest-environment jsdom
+
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { placeFloating } from "@/components/ui/floating";
+import { IconButton } from "@/components/ui/icon-button";
+import { InfoTip } from "@/components/ui/info-tip";
+import { Menu, MenuItem, MenuLabel, MenuSeparator } from "@/components/ui/menu";
+import { Popover, usePopoverClose } from "@/components/ui/popover";
+import { Tooltip } from "@/components/ui/tooltip";
+
+vi.mock("next/link", () => ({
+  default: ({
+    href,
+    children,
+    ...rest
+  }: { href: string; children: React.ReactNode } & Record<string, unknown>) => (
+    <a href={href} {...rest}>
+      {children}
+    </a>
+  ),
+}));
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+describe("placeFloating", () => {
+  const viewport = { width: 1000, height: 800 };
+  const anchor = { top: 100, left: 100, width: 40, height: 20 };
+  const panel = { width: 200, height: 100 };
+
+  it("places a panel below, aligned to the anchor's start", () => {
+    expect(
+      placeFloating(anchor, panel, viewport, "bottom", "start", 8),
+    ).toEqual({
+      top: 128,
+      left: 100,
+      side: "bottom",
+    });
+  });
+
+  it("aligns to the end and centers on the right side", () => {
+    const wide = { top: 100, left: 500, width: 40, height: 20 };
+    expect(placeFloating(wide, panel, viewport, "bottom", "end", 8).left).toBe(
+      500 + 40 - 200,
+    );
+    const right = placeFloating(anchor, panel, viewport, "right", "center", 8);
+    expect(right).toEqual({ top: 60, left: 148, side: "right" });
+  });
+
+  it("flips to the other side when there isn't room", () => {
+    const low = { top: 750, left: 100, width: 40, height: 20 };
+    expect(placeFloating(low, panel, viewport, "bottom").side).toBe("top");
+  });
+
+  it("keeps the panel inside the viewport", () => {
+    const edge = { top: 100, left: 980, width: 10, height: 20 };
+    const placed = placeFloating(edge, panel, viewport, "bottom", "start");
+    expect(placed.left).toBe(1000 - 8 - 200);
+  });
+});
+
+describe("Tooltip", () => {
+  it("shows on keyboard focus and hides on Escape and blur", () => {
+    render(
+      <Tooltip content="Download">
+        <button type="button">D</button>
+      </Tooltip>,
+    );
+    const button = screen.getByRole("button", { name: "D" });
+    act(() => button.focus());
+    const tooltip = screen.getByRole("tooltip", { hidden: true });
+    expect(tooltip.textContent).toBe("Download");
+    expect(tooltip.dataset.placed).toBe("true");
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull();
+
+    act(() => button.blur());
+    act(() => button.focus());
+    expect(screen.getByRole("tooltip", { hidden: true })).toBeTruthy();
+    act(() => button.blur());
+    expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull();
+  });
+
+  it("opens after a short hover delay and never when disabled", () => {
+    vi.useFakeTimers();
+    const { rerender } = render(
+      <Tooltip content="Home" side="right">
+        <a href="#home">H</a>
+      </Tooltip>,
+    );
+    fireEvent.mouseEnter(screen.getByRole("link"));
+    expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull();
+    act(() => vi.advanceTimersByTime(400));
+    expect(screen.getByRole("tooltip", { hidden: true })).toBeTruthy();
+    fireEvent.mouseLeave(screen.getByRole("link"));
+    expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull();
+
+    rerender(
+      <Tooltip content="Home" side="right" disabled>
+        <a href="#home">H</a>
+      </Tooltip>,
+    );
+    fireEvent.mouseEnter(screen.getByRole("link"));
+    act(() => vi.advanceTimersByTime(400));
+    expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull();
+  });
+
+  it("describes its trigger when asked", () => {
+    render(
+      <Tooltip content="Runs on sample data" describe>
+        <button type="button">Mock</button>
+      </Tooltip>,
+    );
+    const button = screen.getByRole("button", { name: "Mock" });
+    expect(
+      document.getElementById(button.getAttribute("aria-describedby") ?? "")
+        ?.textContent,
+    ).toBe("Runs on sample data");
+  });
+});
+
+describe("IconButton", () => {
+  it("is named by its label, round, and shows the label as a tooltip", () => {
+    const onClick = vi.fn();
+    render(
+      <IconButton label="Share" onClick={onClick}>
+        <svg />
+      </IconButton>,
+    );
+    const button = screen.getByRole("button", { name: "Share" });
+    expect(button.className).toContain("rounded-pill");
+    fireEvent.click(button);
+    expect(onClick).toHaveBeenCalledOnce();
+    act(() => button.focus());
+    expect(screen.getByRole("tooltip", { hidden: true }).textContent).toBe(
+      "Share",
+    );
+  });
+});
+
+function CloseButton() {
+  const close = usePopoverClose();
+  return (
+    <button type="button" onClick={close}>
+      Done
+    </button>
+  );
+}
+
+function PopoverHarness() {
+  return (
+    <div>
+      <Popover
+        label="Layout picker"
+        trigger={(props) => (
+          <button type="button" {...props}>
+            Layout
+          </button>
+        )}
+      >
+        <button type="button">Fill</button>
+        <CloseButton />
+      </Popover>
+      <button type="button">After</button>
+    </div>
+  );
+}
+
+describe("Popover", () => {
+  it("opens with focus inside, closes on Escape and gives focus back", () => {
+    render(<PopoverHarness />);
+    const trigger = screen.getByRole("button", { name: "Layout" });
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(trigger);
+
+    const dialog = screen.getByRole("dialog", { name: "Layout picker" });
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(trigger.getAttribute("aria-controls")).toBe(dialog.id);
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Fill" }),
+    );
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("closes on an outside click, from inside, and when Tab leaves it", () => {
+    render(<PopoverHarness />);
+    const trigger = screen.getByRole("button", { name: "Layout" });
+
+    fireEvent.click(trigger);
+    fireEvent.mouseDown(screen.getByRole("button", { name: "After" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    fireEvent.click(trigger);
+    const done = screen.getByRole("button", { name: "Done" });
+    done.focus();
+    fireEvent.keyDown(done, { key: "Tab" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // The browser's own Tab then moves on from the trigger.
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("InfoTip opens its explanation from an (i) button", () => {
+    render(
+      <InfoTip label="About the range">Only this part is analyzed.</InfoTip>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "About the range" }));
+    expect(
+      screen.getByRole("dialog", { name: "About the range" }).textContent,
+    ).toBe("Only this part is analyzed.");
+  });
+});
+
+function MenuHarness({
+  onRename = () => undefined,
+  onDelete = () => undefined,
+}: {
+  onRename?: () => void;
+  onDelete?: () => void;
+}) {
+  return (
+    <Menu
+      label="More actions"
+      trigger={(props) => (
+        <button type="button" {...props}>
+          More
+        </button>
+      )}
+    >
+      <MenuLabel>Clip</MenuLabel>
+      <MenuItem onSelect={onRename}>Rename</MenuItem>
+      <MenuItem onSelect={() => undefined} disabled>
+        Duplicate
+      </MenuItem>
+      <MenuItem href="https://twitch.tv" external>
+        Open on Twitch
+      </MenuItem>
+      <MenuSeparator />
+      <MenuItem onSelect={onDelete} tone="danger">
+        Delete
+      </MenuItem>
+    </Menu>
+  );
+}
+
+describe("Menu", () => {
+  it("opens from the keyboard on the first or last item", () => {
+    render(<MenuHarness />);
+    const trigger = screen.getByRole("button", { name: "More" });
+    expect(trigger.getAttribute("aria-haspopup")).toBe("menu");
+
+    fireEvent.keyDown(trigger, { key: "ArrowDown" });
+    expect(screen.getByRole("menu", { name: "More actions" })).toBeTruthy();
+    expect(document.activeElement?.textContent).toBe("Rename");
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    fireEvent.keyDown(trigger, { key: "ArrowUp" });
+    expect(document.activeElement?.textContent).toBe("Delete");
+  });
+
+  it("moves with arrows (wrapping, skipping disabled items), Home, End and letters", () => {
+    render(<MenuHarness />);
+    fireEvent.keyDown(screen.getByRole("button", { name: "More" }), {
+      key: "Enter",
+    });
+    const menu = screen.getByRole("menu");
+    const focused = () => document.activeElement?.textContent;
+
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(focused()).toBe("Open on Twitch");
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(focused()).toBe("Delete");
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(focused()).toBe("Rename");
+    fireEvent.keyDown(menu, { key: "ArrowUp" });
+    expect(focused()).toBe("Delete");
+    fireEvent.keyDown(menu, { key: "Home" });
+    expect(focused()).toBe("Rename");
+    fireEvent.keyDown(menu, { key: "End" });
+    expect(focused()).toBe("Delete");
+    fireEvent.keyDown(menu, { key: "o" });
+    expect(focused()).toBe("Open on Twitch");
+
+    const link = screen.getByRole("menuitem", { name: "Open on Twitch" });
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(
+      screen
+        .getByRole("menuitem", { name: "Duplicate" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+  });
+
+  it("activates with Enter or a click, then closes and returns focus", () => {
+    const onRename = vi.fn();
+    const onDelete = vi.fn();
+    render(<MenuHarness onRename={onRename} onDelete={onDelete} />);
+    const trigger = screen.getByRole("button", { name: "More" });
+
+    fireEvent.click(trigger);
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Enter" });
+    expect(onRename).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
+    expect(onDelete).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Duplicate" }));
+    expect(screen.getByRole("menu")).toBeTruthy();
+  });
+
+  it("closes when Tab leaves it", () => {
+    render(<MenuHarness />);
+    const trigger = screen.getByRole("button", { name: "More" });
+    fireEvent.click(trigger);
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Tab" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("marks the chosen option in a picker menu", () => {
+    render(
+      <Menu
+        label="Layout"
+        trigger={(props) => (
+          <button type="button" {...props}>
+            Layout
+          </button>
+        )}
+      >
+        <MenuItem checked>Split facecam</MenuItem>
+        <MenuItem checked={false}>Fill</MenuItem>
+      </Menu>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Layout" }));
+    const [split, fill] = screen.getAllByRole("menuitemradio");
+    expect(split.getAttribute("aria-checked")).toBe("true");
+    expect(fill.getAttribute("aria-checked")).toBe("false");
+  });
+});

@@ -125,7 +125,7 @@ Keyword arguments: `duration_s`, `video_size` (`(width, height)`, or `None` for 
 
 ## End-to-end tests (web)
 
-Playwright specs in `web/e2e/` walk the demo path in headless Chromium: start page → the demo VOD link → progress → results (one clip card per moment found) → highlights dialog → clip editor → back to the start page, where the form must work again without a reload (regression for #184). The library spec checks that the page loads and lists a submitted VOD.
+Playwright specs in `web/e2e/` walk the demo path in headless Chromium: start page → the demo VOD link → progress → results (one clip card per moment found) → highlights dialog → clip editor → back to the start page, where the form must work again without a reload (regression for #184). The library spec checks that the page loads and lists a submitted VOD. The shell spec checks that the sidebar starts collapsed, remembers being expanded across a reload and works from the keyboard, and that below 768px it opens as a drawer from the top bar.
 
 - **No backend by default.** `web/playwright.config.ts` builds the app and starts it on port 3197 (`E2E_PORT` changes it) in in-browser mock mode, so a run needs only Node and Chromium. A mock job takes about 20 seconds (`MOCK_STEP_MS`), and the whole suite about 35 seconds plus the build.
 - **Against the backend.** With `E2E_API_ORIGIN=http://127.0.0.1:8000`, the app is built with `NEXT_PUBLIC_API_ORIGIN` set to it, and Playwright also starts `uv run autoclipper serve --jobs mock` from the repo root (it needs `uv sync` and FFmpeg for the sample videos, and allows the test origin through `AUTOCLIPPER_CORS_ORIGINS`). The specs are the same.

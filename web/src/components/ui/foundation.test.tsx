@@ -165,8 +165,9 @@ describe("form and surface primitives", () => {
 
   it("renders cards, badges and notices", () => {
     expect(cardClasses({ tone: "elevated", padding: "none" })).toContain(
-      "bg-surface-elevated",
+      "bg-surface-control",
     );
+    expect(cardClasses()).not.toMatch(/shadow-/);
     render(
       <Card as="section" aria-label="Panel">
         <Badge tone="accent" live>

@@ -132,7 +132,7 @@ export function Dialog({
     <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-6">
       <div
         aria-hidden="true"
-        className="absolute inset-0 bg-scrim backdrop-blur-[2px] motion-safe:animate-scrim-in"
+        className="absolute inset-0 bg-scrim motion-safe:animate-scrim-in"
       />
       <div
         ref={panelRef}
@@ -142,7 +142,7 @@ export function Dialog({
         aria-describedby={describedBy}
         tabIndex={-1}
         onKeyDown={handleKeyDown}
-        className={`relative flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-panel border border-border-strong bg-surface-panel shadow-dialog focus:outline-none motion-safe:animate-dialog-in sm:max-h-[min(88dvh,52rem)] sm:rounded-panel ${
+        className={`relative flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-large border border-border-strong bg-surface-panel focus:outline-none motion-safe:animate-dialog-in sm:max-h-[min(88dvh,52rem)] sm:rounded-large ${
           size === "lg" ? "sm:max-w-2xl" : "sm:max-w-lg"
         } ${className}`}
       >
@@ -169,18 +169,15 @@ export function DialogHeader({
   closeLabel?: string;
 }) {
   return (
-    <div className="flex items-start justify-between gap-4 border-b border-border-subtle px-5 pt-5 pb-4 sm:px-6">
+    <div className="flex items-start justify-between gap-4 px-5 pt-5 pb-3 sm:px-6">
       <div className="flex min-w-0 flex-col gap-1">
-        <h2
-          id={titleId}
-          className="font-display text-xl font-semibold tracking-[-0.02em] text-ink-primary"
-        >
+        <h2 id={titleId} className="text-base font-semibold text-ink-primary">
           {title}
         </h2>
         {description && (
           <p
             id={descriptionId}
-            className="text-sm leading-6 text-pretty text-ink-secondary"
+            className="text-sm text-pretty text-ink-secondary"
           >
             {description}
           </p>
@@ -190,13 +187,13 @@ export function DialogHeader({
         type="button"
         onClick={onClose}
         aria-label={closeLabel}
-        className="-mt-1 -mr-2 inline-flex size-10 shrink-0 items-center justify-center rounded-control text-ink-tertiary transition-colors hover:bg-surface-elevated hover:text-ink-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+        className="-mt-1 -mr-2 inline-flex size-8 shrink-0 items-center justify-center rounded-pill text-ink-secondary transition-colors hover:bg-surface-control hover:text-ink-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
       >
         <svg
           viewBox="0 0 20 20"
           fill="none"
           aria-hidden="true"
-          className="size-5"
+          className="size-4"
           stroke="currentColor"
           strokeWidth="1.8"
           strokeLinecap="round"

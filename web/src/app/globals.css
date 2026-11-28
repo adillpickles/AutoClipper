@@ -1,68 +1,124 @@
 @import "tailwindcss";
 
 /*
- * AutoClipper design system: "Broadcast Edit Bay".
+ * AutoClipper design tokens (the UI overhaul, #258).
  *
- * The app is an edit suite: one dark theme (shared with the landing page in site/), quiet
- * hairline surfaces, Broadcast Violet for the one action that matters on a screen and Peak
- * Amber for signal (peaks, live work, warnings). Space Grotesk carries headings, Plus Jakarta
- * Sans the body, and JetBrains Mono only timecodes, durations and file names.
+ * One dark theme. Surfaces step up in gray (canvas → sidebar → panel → control → elevated) and
+ * there are no shadows anywhere: depth comes from the gray steps and 1px borders. The solid
+ * main action on a screen is a white pill with black text. The AutoClipper violet (`accent`) is
+ * used sparingly: the active nav item, selected outlines, timeline selections, the focus ring
+ * and the logo. Amber (`signal`) is data only: the chat-activity lane and curve.
  *
- * Every text/surface pairing targets WCAG AA (>= 4.5:1). Token names are a public contract:
- * screens use them through Tailwind (bg-surface-panel, text-ink-secondary, ...).
+ * Token names are a public contract: screens use them through Tailwind (`bg-surface-panel`,
+ * `text-ink-secondary`, `bg-status-running-soft`, `rounded-card`, ...). The "Legacy aliases"
+ * block keeps names from the previous system working until each screen's own redesign lane
+ * migrates it; don't use those names in new code.
  */
 
 /* Legacy `dark:` classes in older screens always apply: the app has one, dark theme. */
 @custom-variant dark (&:where(:root, :root *));
 
+/* The sidebar's remembered state, set on <html> before first paint (see layout.tsx). */
+@custom-variant sidebar-expanded (&:where([data-sidebar="expanded"], [data-sidebar="expanded"] *));
+
 :root {
   /* Surfaces, darkest to lightest */
-  --surface-canvas: #0b0d12;
-  --surface-panel: #11141c;
-  --surface-elevated: #181c27;
-  --surface-subtle: #212635;
-  --surface-media: #06070a;
+  --surface-canvas: #0e0e10;
+  --surface-sidebar: #141416;
+  --surface-panel: #1a1a1d;
+  --surface-control: #232327;
+  --surface-elevated: #2c2c31;
+  --surface-media: #000000;
 
-  /* Borders: hairlines, not boxes */
-  --border-subtle: #222838;
-  --border-strong: #343c52;
-  /* Edges of form controls: >= 3:1 against panels and canvas (WCAG 1.4.11) */
-  --border-control: #5d6784;
+  /* Borders */
+  --border-subtle: rgb(255 255 255 / 0.07);
+  --border-strong: rgb(255 255 255 / 0.14);
 
-  /* Ink (text) */
-  --ink-primary: #f2f4f9;
-  --ink-secondary: #aab3c6;
-  --ink-tertiary: #8f9ab0;
+  /* Ink (text). Tertiary stays >= 4.5:1 on canvas, panel and control. */
+  --ink-primary: #fafafa;
+  --ink-secondary: #a1a1aa;
+  --ink-tertiary: #8b8b94;
 
-  /* Broadcast Violet: the primary action (8.5:1 canvas ink on #a78bfa) */
+  /* The solid main action: a white pill with black text */
+  --primary: #fafafa;
+  --primary-hover: #e4e4e7;
+  --primary-ink: #0e0e10;
+
+  /* AutoClipper violet, used sparingly */
   --accent: #a78bfa;
   --accent-hover: #c4b5fd;
-  --accent-ink: #0b0d12;
+  --accent-ink: #0e0e10;
   --accent-soft: rgb(167 139 250 / 0.14);
   --accent-soft-ink: #ddd6fe;
   --accent-border: rgb(167 139 250 / 0.38);
 
-  /* Peak Amber: signal, live work and warnings */
+  /* Data colors: chat activity (amber) and loudness (blue). Never UI colors. */
   --signal: #f5a524;
+  --loudness: rgb(96 165 250 / 0.7);
+
+  /* Status: a tint, colored text and a 6px dot */
+  --status-neutral: #a1a1aa;
+  --status-neutral-soft: rgb(161 161 170 / 0.12);
+  --status-running: #60a5fa;
+  --status-running-soft: rgb(96 165 250 / 0.14);
+  --status-queued: #facc15;
+  --status-queued-soft: rgb(250 204 21 / 0.14);
+  --status-done: #4ade80;
+  --status-done-soft: rgb(74 222 128 / 0.14);
+  --status-failed: #f87171;
+  --status-failed-soft: rgb(248 113 113 / 0.14);
+  --status-warning: #fb923c;
+  --status-warning-soft: rgb(251 146 60 / 0.14);
+
+  /* Scores: >= 80 lime, 60-79 yellow, < 60 orange */
+  --score-high: #a3e635;
+  --score-mid: #facc15;
+  --score-low: #fb923c;
+
+  /* Focus ring and the scrim behind dialogs and the mobile drawer */
+  --focus-ring: var(--accent);
+  --focus-ring-media: #ffffff;
+  --scrim: rgb(0 0 0 / 0.64);
+
+  /* Radii: controls and chips, cards and popovers, large containers, every button */
+  --radius-control: 0.5rem;
+  --radius-card: 0.75rem;
+  --radius-large: 1.25rem;
+  --radius-pill: 9999px;
+
+  /* Shell sizes */
+  --sidebar-width: 200px;
+  --sidebar-rail: 56px;
+  --topbar-height: 48px;
+
+  /* Motion: 150-250ms, one curve. Everything is off under prefers-reduced-motion. */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --duration-fast: 150ms;
+  --duration-base: 200ms;
+  --duration-slow: 250ms;
+
+  /* ---- Legacy aliases (pre-overhaul names still used by screens; migrate, then delete) ---- */
+  --surface-subtle: #35353b;
+  --border-control: var(--border-strong);
+
   --signal-ink: #120c02;
   --signal-soft: rgb(245 165 36 / 0.13);
   --signal-soft-ink: #fde3a7;
   --signal-border: rgb(245 165 36 / 0.36);
 
-  /* Candidate source semantics */
-  --source-both: #34d399;
-  --source-both-hover: #6ee7b7;
+  --source-both: var(--status-done);
+  --source-both-hover: #86efac;
   --source-both-ink: #07140f;
-  --source-both-soft: rgb(52 211 153 / 0.13);
-  --source-both-soft-ink: #a7f3d0;
-  --source-both-border: rgb(52 211 153 / 0.34);
+  --source-both-soft: var(--status-done-soft);
+  --source-both-soft-ink: #bbf7d0;
+  --source-both-border: rgb(74 222 128 / 0.34);
 
-  --source-discovered: #38bdf8;
-  --source-discovered-hover: #7dd3fc;
+  --source-discovered: var(--status-running);
+  --source-discovered-hover: #93c5fd;
   --source-discovered-ink: #06131c;
-  --source-discovered-soft: rgb(56 189 248 / 0.13);
-  --source-discovered-soft-ink: #bae6fd;
-  --source-discovered-border: rgb(56 189 248 / 0.34);
+  --source-discovered-soft: var(--status-running-soft);
+  --source-discovered-soft-ink: #bfdbfe;
+  --source-discovered-border: rgb(96 165 250 / 0.34);
 
   --source-viewer: #c084fc;
   --source-viewer-hover: #d8b4fe;
@@ -71,51 +127,27 @@
   --source-viewer-soft-ink: #e9d5ff;
   --source-viewer-border: rgb(192 132 252 / 0.34);
 
-  /* Success (done, installed, saved) */
-  --success: #34d399;
-  --success-soft: rgb(52 211 153 / 0.12);
-  --success-soft-ink: #a7f3d0;
-  --success-border: rgb(52 211 153 / 0.32);
+  --success: var(--status-done);
+  --success-soft: var(--status-done-soft);
+  --success-soft-ink: #bbf7d0;
+  --success-border: rgb(74 222 128 / 0.3);
 
-  /* Danger / error */
-  --danger: #f87171;
+  --danger: var(--status-failed);
   --danger-ink: #1a0707;
-  --danger-soft: rgb(239 68 68 / 0.12);
+  --danger-soft: var(--status-failed-soft);
   --danger-soft-ink: #fecaca;
-  --danger-border: rgb(248 113 113 / 0.36);
+  --danger-border: rgb(248 113 113 / 0.34);
 
-  /* Focus ring */
-  --focus-ring: #c4b5fd;
-  --focus-ring-media: #c4b5fd;
+  --radius-panel: var(--radius-large);
 
-  /* Overlay behind dialogs */
-  --scrim: rgb(4 5 8 / 0.72);
+  /* No shadows: the old shadow utilities render nothing. */
+  --shadow-panel: 0 0 #0000;
+  --shadow-card: 0 0 #0000;
+  --shadow-dialog: 0 0 #0000;
 
-  /* Radii: panels > cards > controls, so nesting reads */
-  --radius-panel: 1rem;
-  --radius-card: 0.75rem;
-  --radius-control: 0.5rem;
-  --radius-pill: 9999px;
+  --type-display: clamp(1.75rem, 4vw, 2.5rem);
+  --type-title: 1.25rem;
 
-  --shadow-panel:
-    0 1px 0 rgb(255 255 255 / 0.035) inset, 0 18px 40px -24px rgb(0 0 0 / 0.75);
-  --shadow-card:
-    0 1px 0 rgb(255 255 255 / 0.03) inset, 0 8px 22px -14px rgb(0 0 0 / 0.6);
-  --shadow-dialog:
-    0 1px 0 rgb(255 255 255 / 0.05) inset, 0 32px 80px -24px rgb(0 0 0 / 0.85);
-
-  /* Type scale (major third from 15px body) */
-  --type-display: clamp(2.25rem, 5.2vw, 3.75rem);
-  --type-title: clamp(1.625rem, 3vw, 2.25rem);
-  --type-heading: 1.1875rem;
-  --type-body: 0.9375rem;
-  --type-caption: 0.8125rem;
-  --type-micro: 0.75rem;
-
-  /* Motion */
-  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
-
-  /* Legacy aliases retained for components not yet migrated to surface/ink tokens */
   --background: var(--surface-canvas);
   --foreground: var(--ink-primary);
 
@@ -127,18 +159,22 @@
   --color-foreground: var(--ink-primary);
 
   --color-surface-canvas: var(--surface-canvas);
+  --color-surface-sidebar: var(--surface-sidebar);
   --color-surface-panel: var(--surface-panel);
+  --color-surface-control: var(--surface-control);
   --color-surface-elevated: var(--surface-elevated);
-  --color-surface-subtle: var(--surface-subtle);
   --color-surface-media: var(--surface-media);
 
   --color-border-subtle: var(--border-subtle);
   --color-border-strong: var(--border-strong);
-  --color-border-control: var(--border-control);
 
   --color-ink-primary: var(--ink-primary);
   --color-ink-secondary: var(--ink-secondary);
   --color-ink-tertiary: var(--ink-tertiary);
+
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-ink: var(--primary-ink);
 
   --color-accent: var(--accent);
   --color-accent-hover: var(--accent-hover);
@@ -148,65 +184,90 @@
   --color-accent-border: var(--accent-border);
 
   --color-signal: var(--signal);
+  --color-loudness: var(--loudness);
+
+  --color-status-neutral: var(--status-neutral);
+  --color-status-neutral-soft: var(--status-neutral-soft);
+  --color-status-running: var(--status-running);
+  --color-status-running-soft: var(--status-running-soft);
+  --color-status-queued: var(--status-queued);
+  --color-status-queued-soft: var(--status-queued-soft);
+  --color-status-done: var(--status-done);
+  --color-status-done-soft: var(--status-done-soft);
+  --color-status-failed: var(--status-failed);
+  --color-status-failed-soft: var(--status-failed-soft);
+  --color-status-warning: var(--status-warning);
+  --color-status-warning-soft: var(--status-warning-soft);
+
+  --color-score-high: var(--score-high);
+  --color-score-mid: var(--score-mid);
+  --color-score-low: var(--score-low);
+
+  --color-focus-ring: var(--focus-ring);
+  --color-focus-ring-media: var(--focus-ring-media);
+  --color-scrim: var(--scrim);
+
+  /* Legacy color aliases */
+  --color-surface-subtle: var(--surface-subtle);
+  --color-border-control: var(--border-control);
   --color-signal-ink: var(--signal-ink);
   --color-signal-soft: var(--signal-soft);
   --color-signal-soft-ink: var(--signal-soft-ink);
   --color-signal-border: var(--signal-border);
-
   --color-source-both: var(--source-both);
   --color-source-both-hover: var(--source-both-hover);
   --color-source-both-ink: var(--source-both-ink);
   --color-source-both-soft: var(--source-both-soft);
   --color-source-both-soft-ink: var(--source-both-soft-ink);
   --color-source-both-border: var(--source-both-border);
-
   --color-source-discovered: var(--source-discovered);
   --color-source-discovered-hover: var(--source-discovered-hover);
   --color-source-discovered-ink: var(--source-discovered-ink);
   --color-source-discovered-soft: var(--source-discovered-soft);
   --color-source-discovered-soft-ink: var(--source-discovered-soft-ink);
   --color-source-discovered-border: var(--source-discovered-border);
-
   --color-source-viewer: var(--source-viewer);
   --color-source-viewer-hover: var(--source-viewer-hover);
   --color-source-viewer-ink: var(--source-viewer-ink);
   --color-source-viewer-soft: var(--source-viewer-soft);
   --color-source-viewer-soft-ink: var(--source-viewer-soft-ink);
   --color-source-viewer-border: var(--source-viewer-border);
-
   --color-success: var(--success);
   --color-success-soft: var(--success-soft);
   --color-success-soft-ink: var(--success-soft-ink);
   --color-success-border: var(--success-border);
-
   --color-danger: var(--danger);
   --color-danger-ink: var(--danger-ink);
   --color-danger-soft: var(--danger-soft);
   --color-danger-soft-ink: var(--danger-soft-ink);
   --color-danger-border: var(--danger-border);
 
-  --color-focus-ring: var(--focus-ring);
-  --color-focus-ring-media: var(--focus-ring-media);
-  --color-scrim: var(--scrim);
+  /* One font. `font-display` and `font-mono` are legacy aliases of it; numbers in
+     `font-mono` text stay tabular (see the rule below). */
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-sans);
+  --font-mono: var(--font-sans);
 
-  --font-display:
-    "Space Grotesk Variable", ui-sans-serif, system-ui, sans-serif;
-  --font-sans:
-    "Plus Jakarta Sans Variable", ui-sans-serif, system-ui, sans-serif;
-  --font-mono:
-    "JetBrains Mono Variable", ui-monospace, SFMono-Regular, monospace;
-
+  /* Type scale: 11px chips, 13px body and controls (text-sm), 14px emphasized labels,
+     16px section labels, 20px the occasional page heading. */
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem;
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.25rem;
+  --text-label: 0.875rem;
+  --text-label--line-height: 1.25rem;
   --text-display: var(--type-display);
-  --text-display--line-height: 1.02;
-  --text-display--letter-spacing: -0.035em;
+  --text-display--line-height: 1.1;
+  --text-display--letter-spacing: -0.025em;
   --text-title: var(--type-title);
-  --text-title--line-height: 1.1;
-  --text-title--letter-spacing: -0.025em;
+  --text-title--line-height: 1.3;
+  --text-title--letter-spacing: -0.015em;
 
-  --radius-panel: var(--radius-panel);
-  --radius-card: var(--radius-card);
   --radius-control: var(--radius-control);
+  --radius-card: var(--radius-card);
+  --radius-large: var(--radius-large);
   --radius-pill: var(--radius-pill);
+  --radius-panel: var(--radius-panel);
 
   --shadow-panel: var(--shadow-panel);
   --shadow-card: var(--shadow-card);
@@ -214,24 +275,28 @@
 
   --ease-out: var(--ease-out);
 
+  --animate-rise-in: rise-in 250ms var(--ease-out) both;
+  --animate-dialog-in: dialog-in 200ms var(--ease-out) both;
+  --animate-scrim-in: scrim-in 150ms ease-out both;
+  --animate-pop-in: pop-in 150ms var(--ease-out) both;
+  --animate-drawer-in: drawer-in 250ms var(--ease-out) both;
+  --animate-sheen: sheen 1.6s ease-in-out infinite;
   --animate-signal-rise: signal-rise 700ms var(--ease-out) both;
-  --animate-dialog-in: dialog-in 220ms var(--ease-out) both;
-  --animate-scrim-in: scrim-in 180ms ease-out both;
 
-  @keyframes signal-rise {
+  @keyframes rise-in {
     from {
-      transform: scaleY(0.04);
-      opacity: 0.2;
+      transform: translateY(6px);
+      opacity: 0;
     }
     to {
-      transform: scaleY(1);
+      transform: none;
       opacity: 1;
     }
   }
 
   @keyframes dialog-in {
     from {
-      transform: translateY(10px) scale(0.985);
+      transform: translateY(8px) scale(0.985);
       opacity: 0;
     }
     to {
@@ -248,6 +313,46 @@
       opacity: 1;
     }
   }
+
+  @keyframes pop-in {
+    from {
+      transform: scale(0.97);
+      opacity: 0;
+    }
+    to {
+      transform: none;
+      opacity: 1;
+    }
+  }
+
+  @keyframes drawer-in {
+    from {
+      transform: translateX(-100%);
+    }
+    to {
+      transform: none;
+    }
+  }
+
+  @keyframes sheen {
+    from {
+      transform: translateX(-100%);
+    }
+    to {
+      transform: translateX(250%);
+    }
+  }
+
+  @keyframes signal-rise {
+    from {
+      transform: scaleY(0.04);
+      opacity: 0.2;
+    }
+    to {
+      transform: scaleY(1);
+      opacity: 1;
+    }
+  }
 }
 
 html {
@@ -258,14 +363,29 @@ body {
   background: var(--surface-canvas);
   color: var(--ink-primary);
   font-family: var(--font-sans);
-  font-size: var(--type-body);
+  font-size: var(--text-sm);
+  line-height: 1.5385;
   text-rendering: optimizeLegibility;
   overflow-x: clip;
+}
+
+/* Timecodes, durations and scores: the one font with tabular numbers, never a mono face. */
+.font-mono {
+  font-variant-numeric: tabular-nums;
 }
 
 ::selection {
   background: var(--accent-soft);
   color: var(--accent-soft-ink);
+}
+
+/* The sidebar's width follows the remembered state from the first paint. */
+.app-sidebar {
+  width: var(--sidebar-rail);
+  transition: width var(--duration-slow) var(--ease-out);
+}
+[data-sidebar="expanded"] .app-sidebar {
+  width: var(--sidebar-width);
 }
 
 /* Progress screen stage visuals (#188). Only applied while motion is allowed; the component also
@@ -335,6 +455,11 @@ body {
 input[type="checkbox"],
 input[type="radio"] {
   accent-color: var(--accent);
+}
+
+/* The browser's own clear button on search fields; SearchField draws its own. */
+input[type="search"]::-webkit-search-cancel-button {
+  appearance: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

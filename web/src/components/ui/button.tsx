@@ -6,6 +6,12 @@ import type {
   Ref,
 } from "react";
 
+/**
+ * `primary` is the one solid main action on a screen (a white pill). `secondary` is every other
+ * action, `ghost` is for toolbars, `danger` is red text (never a solid red button). `subtle`
+ * and `media` are kept for older screens: a quieter secondary, and a translucent pill over
+ * video.
+ */
 export type ButtonVariant =
   "primary" | "secondary" | "subtle" | "ghost" | "danger" | "media";
 
@@ -15,23 +21,26 @@ export type ButtonSize = "sm" | "md" | "lg";
 export const FOCUS_RING =
   "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring";
 
-const BASE = `inline-flex items-center justify-center gap-2 rounded-control font-semibold whitespace-nowrap transition-[background-color,border-color,color,box-shadow] duration-150 disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50`;
+/** The focus ring for controls drawn over video and thumbnails. */
+export const MEDIA_FOCUS_RING =
+  "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring-media";
+
+const BASE =
+  "inline-flex items-center justify-center gap-1.5 rounded-pill font-medium whitespace-nowrap transition-[background-color,color,opacity] duration-150 ease-out select-none disabled:cursor-not-allowed disabled:opacity-45 aria-disabled:cursor-not-allowed aria-disabled:opacity-45";
 
 const VARIANT_CLASS: Record<ButtonVariant, string> = {
-  // The one action a screen is about: filled violet with a soft glow.
-  primary: `bg-accent text-accent-ink shadow-[0_1px_0_rgb(255_255_255/0.28)_inset,0_8px_24px_-12px_rgb(167_139_250/0.7)] hover:bg-accent-hover disabled:shadow-none ${FOCUS_RING}`,
-  secondary: `border border-border-strong bg-surface-elevated text-ink-primary hover:border-ink-tertiary hover:bg-surface-subtle ${FOCUS_RING}`,
-  subtle: `border border-border-subtle bg-surface-elevated text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary ${FOCUS_RING}`,
-  ghost: `text-ink-secondary hover:bg-surface-elevated hover:text-ink-primary ${FOCUS_RING}`,
-  danger: `bg-danger text-danger-ink hover:brightness-110 ${FOCUS_RING}`,
-  media:
-    "border border-white/25 bg-white/10 text-white backdrop-blur-sm hover:bg-white/20 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring-media",
+  primary: `bg-primary text-primary-ink font-semibold hover:bg-primary-hover disabled:hover:bg-primary ${FOCUS_RING}`,
+  secondary: `bg-surface-control text-ink-primary hover:bg-surface-elevated disabled:hover:bg-surface-control ${FOCUS_RING}`,
+  subtle: `bg-surface-control text-ink-secondary hover:bg-surface-elevated hover:text-ink-primary ${FOCUS_RING}`,
+  ghost: `text-ink-secondary hover:bg-surface-control hover:text-ink-primary ${FOCUS_RING}`,
+  danger: `text-status-failed hover:bg-status-failed-soft ${FOCUS_RING}`,
+  media: `bg-black/55 text-white backdrop-blur-sm hover:bg-black/75 ${MEDIA_FOCUS_RING}`,
 };
 
 const SIZE_CLASS: Record<ButtonSize, string> = {
-  sm: "min-h-9 px-3 py-1.5 text-xs",
-  md: "min-h-10 px-4 py-2 text-sm",
-  lg: "min-h-12 px-5 py-3 text-[0.9375rem]",
+  sm: "h-8 px-3 text-sm",
+  md: "h-9 px-4 text-sm",
+  lg: "h-10 px-5 text-label",
 };
 
 export function buttonClasses({
@@ -93,5 +102,5 @@ export function ButtonLink({
   );
 }
 
-/** Inline text link in the accent color, for links inside sentences. */
-export const TEXT_LINK = `font-semibold text-accent underline decoration-accent/40 underline-offset-[3px] transition-colors hover:text-accent-hover hover:decoration-accent-hover rounded-[3px] ${FOCUS_RING}`;
+/** Inline text link for links inside sentences. */
+export const TEXT_LINK = `font-medium text-ink-primary underline decoration-ink-tertiary/60 underline-offset-[3px] transition-colors hover:decoration-ink-primary rounded-[3px] ${FOCUS_RING}`;

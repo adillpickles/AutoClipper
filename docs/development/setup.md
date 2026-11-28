@@ -107,7 +107,7 @@ uv run autoclipper setup-tools --show-urls        # list pinned URLs, filenames,
 uv run autoclipper setup-tools --from-dir ./pkg   # offline install from pre-downloaded archives (SHA-256 verified)
 ```
 
-When running the web app against `autoclipper serve`, missing tools can also be installed directly from the preflight banner on the start page (calls `POST` / `GET /api/v1/tools/setup` and refreshes preflight automatically).
+When running the web app against `autoclipper serve`, missing tools can also be installed directly from the setup status icon in the app's top bar (calls `POST` / `GET /api/v1/tools/setup` and refreshes preflight automatically).
 
 ### Git hooks
 

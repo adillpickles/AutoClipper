@@ -1,6 +1,6 @@
 # AutoClipper web app
 
-The Next.js frontend for AutoClipper ([app stack](../docs/decisions/0007-web-application-stack.md)). It has the start screen (`/`), the channel browser (`/channels`), the library (`/library`), the progress screen (`/jobs/<job_id>`), the results screen (`/jobs/<job_id>/results`), and the clip editor (`/jobs/<job_id>/results/<candidate_id>`). By default it runs in **mock mode** inside the browser so no backend is needed; set `NEXT_PUBLIC_API_ORIGIN` (e.g. `http://127.0.0.1:8000` in `web/.env.local`, see `web/.env.example`) to talk to a running `autoclipper serve` backend (#33).
+The Next.js frontend for AutoClipper ([app stack](../docs/decisions/0007-web-application-stack.md)). Every page sits in the [app shell](#app-shell). It has the start screen (`/`), the channel browser (`/channels`), the library (`/library`), the progress screen (`/jobs/<job_id>`), the results screen (`/jobs/<job_id>/results`), and the clip editor (`/jobs/<job_id>/results/<candidate_id>`). By default it runs in **mock mode** inside the browser so no backend is needed; set `NEXT_PUBLIC_API_ORIGIN` (e.g. `http://127.0.0.1:8000` in `web/.env.local`, see `web/.env.example`) to talk to a running `autoclipper serve` backend (#33).
 
 The Library loads history in 20-row pages with a cursor. While loaded analyses or renders are active, it checks those jobs together in one request per poll.
 
@@ -43,7 +43,7 @@ npm run lint && npm run typecheck && npm run format:check && npm test && npm run
 
 ## End-to-end tests
 
-`npm run test:e2e` walks the demo path in headless Chromium with [Playwright](https://playwright.dev): start page → demo VOD link → progress → results → highlights dialog → clip editor → back to a working start form (#184), plus the library. Playwright builds the app and serves it on port 3197 in mock mode, so no backend is needed. Install the browser once per Playwright version first:
+`npm run test:e2e` walks the demo path in headless Chromium with [Playwright](https://playwright.dev): start page → demo VOD link → progress → results → highlights dialog → clip editor → back to a working start form (#184), plus the library and the app shell (sidebar state, mobile drawer). Playwright builds the app and serves it on port 3197 in mock mode, so no backend is needed. Install the browser once per Playwright version first:
 
 ```bash
 npx playwright install chromium
@@ -59,17 +59,24 @@ Selectors live in `e2e/selectors.ts` and go by role and accessible name; when a 
 ```text
 web/
 ├── src/
-│   ├── app/                 # App Router: routes, layouts, global styles
-│   │   ├── layout.tsx       # root layout and page metadata
-│   │   ├── page.tsx         # start screen: VOD link and optional file upload or local path
-│   │   ├── jobs/[jobId]/    # progress screen; results/ holds the results screen
-│   │   ├── icon.svg         # favicon
-│   │   └── globals.css      # Tailwind entry point, design tokens and keyframes
-│   ├── components/          # start form, job progress, results and clip cards, header
-│   │   └── ui/              # shared primitives: button, card, badge, input, dialog, progress, …
-│   └── lib/api/             # the typed API client: types, mock mode, fixtures
-├── e2e/                     # Playwright specs and the shared selectors (npm run test:e2e)
-├── AGENTS.md           # maintained by Next.js; see below
+│   ├── app/                     # App Router: routes, layouts, global styles
+│   │   ├── layout.tsx           # root layout: document, font, page metadata, skip link
+│   │   ├── (app)/               # pages with the sidebar (route group; not in the URL)
+│   │   │   ├── layout.tsx       # the app shell: sidebar, top bar, page
+│   │   │   ├── page.tsx         # start screen: VOD link and optional file upload or local path
+│   │   │   ├── channels/ library/ settings/
+│   │   │   └── jobs/[jobId]/    # progress screen; results/ holds the results screen
+│   │   ├── (focus)/             # focus pages without the sidebar (route group)
+│   │   │   ├── layout.tsx
+│   │   │   └── jobs/[jobId]/results/[candidateId]/   # the clip editor
+│   │   ├── icon.svg             # favicon
+│   │   └── globals.css          # Tailwind entry point, design tokens and keyframes
+│   ├── components/              # start form, job progress, results and clip cards, …
+│   │   ├── shell/               # app shell: sidebar, top bar, drawer, focus top bar, setup status
+│   │   └── ui/                  # shared primitives (see Design system)
+│   └── lib/api/                 # the typed API client: types, mock mode, fixtures
+├── e2e/                         # Playwright specs and the shared selectors (npm run test:e2e)
+├── AGENTS.md                    # maintained by Next.js; see below
 ├── eslint.config.mjs
 ├── next.config.ts
 ├── playwright.config.ts
@@ -79,11 +86,71 @@ web/
 
 New code follows the frontend conventions in [docs/development/conventions.md § 10](../docs/development/conventions.md#10-frontend). That's where components and the typed API client will live.
 
+## App shell
+
+Every page renders inside one of two layouts, picked by its [route group](https://nextjs.org/docs/app/api-reference/file-conventions/route-groups) (the folder in parentheses doesn't appear in the URL):
+
+- **`app/(app)/`** gets `AppShell` (`components/shell/app-shell.tsx`):
+  - a **left sidebar**: 56px icon rail with tooltips on the right, or 200px with labels. It starts collapsed and remembers the choice in `localStorage` (`autoclipper.sidebar`). An inline script in the root layout copies that onto `<html data-sidebar>` before the first paint, so CSS (`.app-sidebar` and the `sidebar-expanded:` variant) sizes it with no flash. It holds the logo, a white "New" button (`/`), Home, Channels, Library, Settings and a **running-jobs indicator** ("2 running", linking to `/library?state=running`; it polls `GET /api/v1/jobs?state=running` every 10 s while the page is visible).
+  - Below 768px the sidebar is a **drawer** opened from the top bar's menu button.
+  - a **48px top bar**: a breadcrumb slot on the left, and on the right the mock-data chip (browser mock mode or a `--jobs mock` server) and the **setup status** (an icon when `GET /api/v1/preflight` reports a problem; it opens the checks and the one-click tool download).
+- **`app/(focus)/`** gets `FocusShell`: no sidebar, for the setup page and the clip editor. A focus page renders `FocusTopBar` first, with a back arrow, the title and its main action:
+
+  ```tsx
+  <FocusTopBar back={{ href: `/jobs/${jobId}/results`, label: "Back to results" }} title={clip.title} actions={<Button>Export</Button>} />
+  ```
+
+  To add a focus page, put it under `app/(focus)/`; everything else goes under `app/(app)/`. A URL may only exist in one group.
+
+**Top-bar title.** A page under the app shell fills the top bar's left side with `TopBarTitle` (a portal, so it can sit anywhere in the page's tree and use its data):
+
+```tsx
+<TopBarTitle>
+  <Breadcrumbs items={[{ label: "Library", href: "/library" }, { label: vodTitle }]} />
+</TopBarTitle>
+```
+
+Pages don't restate their own name there (the nav already shows it); the browser tab does, through each page's `metadata.title` and the root layout's `"%s · AutoClipper"` template.
+
+`components/preflight-banner.tsx`, the old full-width setup banner, is no longer rendered. It shares `use-preflight-setup.ts` and `preflight-details.tsx` with the top bar's setup status, and its tests still cover the download flow until the start page redesign (#263) removes it.
+
 ## Design system
 
-The look is "Broadcast Edit Bay": one dark theme, matching the landing page in `site/`. Surfaces are quiet with hairline borders. Broadcast Violet (`accent`) marks the one primary action on a screen. Peak Amber (`signal`) marks peaks, live work and warnings. Headings use Space Grotesk, body text Plus Jakarta Sans, and JetBrains Mono is kept for timecodes, durations and file names. The chat-signal strip (`SignalStrip`, grey bars with amber spikes and violet rank pins) is the brand motif shared with the landing page. It animates once on the start screen, and only when the OS allows motion.
+One dark theme. Surfaces step up in gray (`surface-canvas` #0e0e10 → `sidebar` → `panel` → `control` → `elevated`, plus `surface-media` black behind video) and **there are no shadows**: depth comes from the gray steps and 1px borders (`border-subtle` 7 %, `border-strong` 14 % white). Text is `ink-primary` / `ink-secondary` / `ink-tertiary`.
 
-Tokens live in `src/app/globals.css` and reach Tailwind as `bg-surface-*`, `text-ink-*`, `border-border-*`, `bg-accent*`, `bg-signal*`, `bg-success*`, `bg-danger*` and `bg-source-*`. Build screens from `src/components/ui/` rather than raw Tailwind palette colors. Text pairings target WCAG AA, and focus is a visible violet outline.
+- **The main action** on a screen is a white pill with black text (`bg-primary text-primary-ink`, `Button variant="primary"`). Every button is a pill.
+- **Violet (`accent`)** is for selection only: the active nav item, selected outlines, timeline selections, the focus ring and the logo.
+- **Amber (`signal`)** is data only: the chat-activity lane and curve. Loudness is `loudness` (blue at 70 %).
+- **Status** colors are quiet: a 12–14 % tint, colored text and a 6px dot (`bg-status-running-soft text-status-running`, `StatusChip`, `StatusDot`) for neutral, running, queued, done, failed and warning. Scores use `score-high` (≥ 80), `score-mid` (60–79) and `score-low`.
+- **Radii:** `rounded-control` 8px (inputs, chips), `rounded-card` 12px (cards, tiles, popovers), `rounded-large` 20px (big containers), `rounded-pill` (buttons, badges, toggles).
+- **Type:** Inter Variable only. `text-2xs` 11px for chips, `text-sm` 13px body and controls (the body default), `text-label` 14px, `text-base` 16px section labels, `text-title` 20px for the rare page heading. Times, durations and scores use `tabular-nums` (the legacy `font-mono` class now means exactly that).
+- **Motion:** 150–250ms with `ease-out` (`cubic-bezier(0.16, 1, 0.3, 1)`); `animate-rise-in`, `animate-pop-in`, `animate-sheen`, `animate-drawer-in`. Gate animations on `motion-safe:`; `prefers-reduced-motion` turns everything off.
+
+Names from the previous system (`surface-subtle`, `border-control`, `signal-soft*`, `success*`, `danger*`, `source-*`, `rounded-panel`, `shadow-*`, `font-display`, `font-mono`, `text-display`) are **aliased** in `globals.css` so older screens keep working until their own redesign. Don't use them in new code.
+
+### Primitives (`src/components/ui/`)
+
+| Primitive                                                                                                                                          | What it is                                                                                                                                                                           |
+| -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `Button`, `ButtonLink`                                                                                                                             | Pills: `primary` (white, one per screen), `secondary`, `ghost`, `danger` (red text, never solid), plus legacy `subtle` and `media`. Sizes 32/36/40px.                                |
+| `IconButton`, `IconLink`                                                                                                                           | Round icon-only button or link (`ghost`, `control`, `media`); `label` is the accessible name and the tooltip.                                                                        |
+| `Tooltip`                                                                                                                                          | Label on hover (after 350ms) and keyboard focus, Escape dismisses. `describe` links it as the trigger's description.                                                                 |
+| `InfoTip`                                                                                                                                          | An (i) button with a popover of explanation, instead of help paragraphs.                                                                                                             |
+| `Popover`, `usePopoverClose`                                                                                                                       | Non-modal panel anchored to a trigger: focus moves in, Escape, outside click or Tab out closes it, focus returns.                                                                    |
+| `Menu`, `MenuItem`, `MenuSeparator`, `MenuLabel`                                                                                                   | Action menu: ↑/↓ wrap, Home/End, type-ahead, Enter/Space, Escape, Tab closes. `checked` items are radio choices with a check mark; `href` items navigate.                            |
+| `StatusChip`, `StatusDot`                                                                                                                          | Quiet status tint with a dot that pulses while running.                                                                                                                              |
+| `SegmentedToggle`                                                                                                                                  | Small single-choice switcher (text or `iconOnly` with tooltips); a radio group with arrow keys.                                                                                      |
+| `FilterChips`                                                                                                                                      | Status-colored filter chips with counts and an animated active state; a radio group with arrow keys.                                                                                 |
+| `ThumbPicker`                                                                                                                                      | Row or grid of selectable thumbnails (layouts, caption styles) with a white outline and check mark.                                                                                  |
+| `Switch`                                                                                                                                           | On/off `role="switch"` toggle.                                                                                                                                                       |
+| `Avatar`                                                                                                                                           | Round image with an initials fallback.                                                                                                                                               |
+| `SearchField`                                                                                                                                      | Rounded search box: magnifier, clear button, no submit; Escape clears, `shortcut` binds `/`.                                                                                         |
+| `MediaTile`, `MediaChip`                                                                                                                           | 16:9 or 9:16 cover with overlay slots (corners and center), title and meta lines, optional checkbox, dimmed, highlighted and failed states; the whole tile opens `href` or `onOpen`. |
+| `ProgressPill`                                                                                                                                     | Over-the-thumbnail status: running ("56% · ~4 min left" or "Rendering 40%", with a sheen), queued ("Queued · 2nd"), a done check and failed.                                         |
+| `Card`, `Badge`, `Input`/`Label`/`FieldMessage`, `Notice`, `Dialog`, `ProgressBar`/`Spinner`, `Skeleton`, `EmptyState`, `ErrorState`, `PageHeader` | The earlier primitives, restyled: no shadows or accent strips, `EmptyState` is an icon and a line with no box.                                                                       |
+| `icons.tsx`                                                                                                                                        | Inline SVG icons on a 24px grid (`HomeIcon`, `DownloadIcon`, `MoreIcon`, …) and the `BrandMark`. No icon dependency.                                                                 |
+
+The chat-signal strip (`SignalStrip`) stays for the current start screen.
 
 ## Mock mode
 

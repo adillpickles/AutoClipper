@@ -56,11 +56,15 @@ export function editorPage(page: Page) {
   };
 }
 
-export function siteHeader(page: Page) {
-  const banner = page.getByRole("banner");
+/** The app shell's sidebar (a 56px icon rail by default; links keep their names). */
+export function appNav(page: Page) {
+  const nav = page.getByRole("navigation", { name: /^primary$/i });
   return {
-    home: banner.getByRole("link", { name: /autoclipper home/i }),
-    library: banner.getByRole("link", { name: /^library$/i }),
+    nav,
+    home: nav.getByRole("link", { name: /^home$/i }),
+    library: nav.getByRole("link", { name: /^library$/i }),
+    expand: nav.getByRole("button", { name: /expand sidebar/i }),
+    collapse: nav.getByRole("button", { name: /collapse sidebar/i }),
   };
 }
 

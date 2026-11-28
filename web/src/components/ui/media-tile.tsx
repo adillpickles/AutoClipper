@@ -1,0 +1,206 @@
+import Link from "next/link";
+import type { ReactNode } from "react";
+
+export interface MediaTileOverlays {
+  topLeft?: ReactNode;
+  topRight?: ReactNode;
+  bottomLeft?: ReactNode;
+  bottomRight?: ReactNode;
+  /** Centered over the cover (a ProgressPill, a play button). */
+  center?: ReactNode;
+}
+
+/** A duration or other short label for a cover corner ("2:14:07"). */
+export function MediaChip({
+  children,
+  className = "",
+}: {
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <span
+      className={`inline-flex h-5 items-center rounded-[0.3125rem] bg-black/70 px-1.5 text-2xs font-semibold text-white tabular-nums backdrop-blur-sm ${className}`}
+    >
+      {children}
+    </span>
+  );
+}
+
+/**
+ * A 16:9 or 9:16 cover with overlay slots, then a title line and a meta line: the building
+ * block of the library, channel and results grids.
+ *
+ * With `href` (or `onOpen`) the whole tile opens it: the title is the link or button and its
+ * hit area stretches over the cover. Interactive things in `overlays` or `actions` sit above
+ * that area, so they stay clickable. `selection` adds a checkbox in the top-left corner.
+ */
+export function MediaTile({
+  aspect = "16/9",
+  src,
+  alt = "",
+  cover,
+  title,
+  meta,
+  href,
+  onOpen,
+  overlays = {},
+  actions,
+  selection,
+  dimmed = false,
+  highlighted = false,
+  tint,
+  titleLines = 1,
+  appear = false,
+  className = "",
+}: {
+  aspect?: "16/9" | "9/16";
+  /** The cover image. */
+  src?: string | null;
+  alt?: string;
+  /** Custom cover content instead of `src` (a video poster, a skeleton). */
+  cover?: ReactNode;
+  title: ReactNode;
+  meta?: ReactNode;
+  href?: string;
+  onOpen?: () => void;
+  overlays?: MediaTileOverlays;
+  /** Controls beside the title (a ⋯ menu, icon buttons). */
+  actions?: ReactNode;
+  selection?: {
+    checked: boolean;
+    onCheckedChange: (checked: boolean) => void;
+    /** The checkbox's accessible name ("Select Synthetic stream 1"). */
+    label: string;
+  };
+  /** Already handled (an analyzed VOD): the cover fades to 70 %. */
+  dimmed?: boolean;
+  /** Briefly outline the tile in the accent (a just-created job). */
+  highlighted?: boolean;
+  /** A failed job's red tint over the cover. */
+  tint?: "failed";
+  titleLines?: 1 | 2;
+  /** Rise in when mounted (motion-safe only). */
+  appear?: boolean;
+  className?: string;
+}) {
+  const openable = Boolean(href || onOpen);
+  const titleClass = `text-left text-sm font-medium text-ink-primary ${
+    titleLines === 2 ? "line-clamp-2" : "truncate"
+  } ${openable ? "outline-none before:absolute before:inset-0 before:z-[1] before:content-['']" : ""}`;
+
+  return (
+    <article
+      className={`group/tile relative flex min-w-0 flex-col gap-2 ${
+        appear ? "motion-safe:animate-rise-in" : ""
+      } ${className}`}
+    >
+      <div
+        className={`relative overflow-hidden rounded-card bg-surface-media outline-2 outline-offset-2 transition-[outline-color] duration-200 ${
+          aspect === "9/16" ? "aspect-[9/16]" : "aspect-video"
+        } ${
+          highlighted ? "outline-accent" : "outline-transparent"
+        } group-has-[[data-tile-open]:focus-visible]/tile:outline-focus-ring`}
+      >
+        {cover ??
+          (src ? (
+            // Thumbnails are remote Twitch images or local media URLs.
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={src}
+              alt={alt}
+              loading="lazy"
+              className={`size-full object-cover transition-[opacity,transform] duration-200 ease-out ${
+                openable ? "group-hover/tile:scale-[1.02]" : ""
+              }`}
+            />
+          ) : (
+            <span
+              aria-hidden="true"
+              className="block size-full bg-surface-control"
+            />
+          ))}
+        {dimmed && (
+          <span
+            aria-hidden="true"
+            className="absolute inset-0 bg-surface-canvas/30"
+          />
+        )}
+        {tint === "failed" && (
+          <span
+            aria-hidden="true"
+            className="absolute inset-0 bg-status-failed/20"
+          />
+        )}
+        {overlays.center && (
+          <div className="absolute inset-0 flex items-center justify-center p-2">
+            {overlays.center}
+          </div>
+        )}
+        {overlays.topLeft && !selection && (
+          <div className="absolute top-2 left-2 z-[2] flex items-center gap-1">
+            {overlays.topLeft}
+          </div>
+        )}
+        {overlays.topRight && (
+          <div className="absolute top-2 right-2 z-[2] flex items-center gap-1">
+            {overlays.topRight}
+          </div>
+        )}
+        {overlays.bottomLeft && (
+          <div className="absolute bottom-2 left-2 z-[2] flex items-center gap-1">
+            {overlays.bottomLeft}
+          </div>
+        )}
+        {overlays.bottomRight && (
+          <div className="absolute right-2 bottom-2 z-[2] flex items-center gap-1">
+            {overlays.bottomRight}
+          </div>
+        )}
+        {selection && (
+          <label className="absolute top-2 left-2 z-[2] inline-flex size-6 cursor-pointer items-center justify-center rounded-control bg-black/60 backdrop-blur-sm">
+            <input
+              type="checkbox"
+              aria-label={selection.label}
+              checked={selection.checked}
+              onChange={(event) =>
+                selection.onCheckedChange(event.target.checked)
+              }
+              className="size-4 cursor-pointer"
+            />
+          </label>
+        )}
+      </div>
+      <div className="flex min-w-0 items-start gap-2">
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          {href ? (
+            <Link href={href} data-tile-open="" className={titleClass}>
+              {title}
+            </Link>
+          ) : onOpen ? (
+            <button
+              type="button"
+              data-tile-open=""
+              onClick={onOpen}
+              className={titleClass}
+            >
+              {title}
+            </button>
+          ) : (
+            <p className={titleClass}>{title}</p>
+          )}
+          {meta && (
+            <p className="truncate text-xs text-ink-tertiary tabular-nums">
+              {meta}
+            </p>
+          )}
+        </div>
+        {actions && (
+          <div className="relative z-[2] flex shrink-0 items-center gap-0.5">
+            {actions}
+          </div>
+        )}
+      </div>
+    </article>
+  );
+}

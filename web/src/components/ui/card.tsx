@@ -5,20 +5,18 @@ export type CardPadding = "none" | "sm" | "md" | "lg";
 
 const TONE_CLASS: Record<CardTone, string> = {
   // A top-level section of a screen.
-  panel:
-    "rounded-panel border border-border-subtle bg-surface-panel shadow-panel",
-  // An item inside a panel, or a standalone tile.
-  elevated:
-    "rounded-card border border-border-subtle bg-surface-elevated shadow-card",
+  panel: "rounded-large bg-surface-panel",
+  // A standalone card or tile.
+  elevated: "rounded-card bg-surface-control",
   // A recessed well inside a panel (rows, readouts).
-  inset: "rounded-card border border-border-subtle bg-surface-canvas/60",
+  inset: "rounded-card bg-surface-canvas",
 };
 
 const PADDING_CLASS: Record<CardPadding, string> = {
   none: "",
-  sm: "p-3 sm:p-4",
-  md: "p-4 sm:p-5",
-  lg: "p-5 sm:p-7",
+  sm: "p-3",
+  md: "p-4",
+  lg: "p-5 sm:p-6",
 };
 
 export function cardClasses({
@@ -75,14 +73,11 @@ export function CardHeader({
       className={`flex flex-wrap items-start justify-between gap-x-4 gap-y-3 ${className}`}
     >
       <div className="flex min-w-0 flex-col gap-1">
-        <Heading
-          id={id}
-          className="font-display text-[1.0625rem] font-semibold tracking-[-0.01em] text-ink-primary"
-        >
+        <Heading id={id} className="text-base font-semibold text-ink-primary">
           {title}
         </Heading>
         {description && (
-          <p className="max-w-prose text-sm leading-6 text-pretty text-ink-secondary">
+          <p className="max-w-prose text-sm text-pretty text-ink-secondary">
             {description}
           </p>
         )}

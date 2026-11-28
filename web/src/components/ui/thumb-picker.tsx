@@ -1,0 +1,119 @@
+"use client";
+
+import type { ReactNode } from "react";
+
+import { CheckIcon } from "./icons";
+import { handleRovingKey } from "./roving";
+
+export interface ThumbOption<T extends string> {
+  value: T;
+  label: string;
+  /** The picture: an image, a CSS sample (a caption style), a layout diagram. */
+  thumb: ReactNode;
+  disabled?: boolean;
+}
+
+const ASPECT_CLASS = {
+  "9/16": "aspect-[9/16]",
+  "3/4": "aspect-[3/4]",
+  "1/1": "aspect-square",
+  "16/9": "aspect-video",
+} as const;
+
+/**
+ * A row or grid of selectable thumbnails (layouts, caption styles). The selected one gets a
+ * white outline and a check mark. It's a radio group: one Tab stop, arrows move and select.
+ */
+export function ThumbPicker<T extends string>({
+  label,
+  options,
+  value,
+  onChange,
+  aspect = "9/16",
+  layout = "row",
+  columns = 4,
+  thumbClassName = "w-20",
+  className = "",
+}: {
+  /** The group's accessible name ("Caption style"). */
+  label: string;
+  options: readonly ThumbOption<T>[];
+  value: T;
+  onChange: (value: T) => void;
+  aspect?: keyof typeof ASPECT_CLASS;
+  /** `row` scrolls sideways when it doesn't fit; `grid` wraps into `columns`. */
+  layout?: "row" | "grid";
+  columns?: number;
+  /** Width of each thumbnail in a row. */
+  thumbClassName?: string;
+  className?: string;
+}) {
+  const values = options.map((option) => option.value);
+  const disabled = (v: T) =>
+    options.find((option) => option.value === v)?.disabled ?? false;
+
+  return (
+    <div
+      role="radiogroup"
+      aria-label={label}
+      onKeyDown={(event) =>
+        handleRovingKey(event, values, value, onChange, disabled)
+      }
+      className={`${
+        layout === "grid"
+          ? "grid gap-3"
+          : "flex [scrollbar-width:thin] gap-3 overflow-x-auto pb-1"
+      } ${className}`}
+      style={
+        layout === "grid"
+          ? { gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }
+          : undefined
+      }
+    >
+      {options.map((option) => {
+        const selected = option.value === value;
+        return (
+          <button
+            key={option.value}
+            type="button"
+            role="radio"
+            aria-checked={selected}
+            aria-label={option.label}
+            tabIndex={selected ? 0 : -1}
+            disabled={option.disabled}
+            onClick={() => onChange(option.value)}
+            className={`group flex shrink-0 flex-col items-center gap-1.5 rounded-card text-center outline-none disabled:cursor-not-allowed disabled:opacity-45 ${
+              layout === "row" ? thumbClassName : ""
+            }`}
+          >
+            <span
+              className={`relative block w-full overflow-hidden rounded-control bg-surface-control outline-offset-2 transition-[outline-color] duration-150 ${ASPECT_CLASS[aspect]} ${
+                selected
+                  ? "outline-2 outline-primary"
+                  : "outline-2 outline-transparent group-hover:outline-border-strong"
+              } group-focus-visible:outline-focus-ring`}
+            >
+              {option.thumb}
+              {selected && (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-1.5 right-1.5 inline-flex size-4 items-center justify-center rounded-full bg-primary text-primary-ink"
+                >
+                  <CheckIcon className="size-3" strokeWidth={2.5} />
+                </span>
+              )}
+            </span>
+            <span
+              aria-hidden="true"
+              className={`max-w-full truncate text-xs ${
+                selected ? "text-ink-primary" : "text-ink-secondary"
+              }`}
+            >
+              {option.label}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}

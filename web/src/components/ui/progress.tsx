@@ -1,9 +1,11 @@
-export type ProgressTone = "accent" | "signal" | "success";
+/** `accent` and `running` fill in the running blue; `signal` is kept for older screens. */
+export type ProgressTone = "accent" | "running" | "signal" | "success";
 
 const FILL_CLASS: Record<ProgressTone, string> = {
-  accent: "bg-accent",
-  signal: "bg-signal",
-  success: "bg-success",
+  accent: "bg-status-running",
+  running: "bg-status-running",
+  signal: "bg-status-queued",
+  success: "bg-status-done",
 };
 
 /** Clamp a percentage to 0–100 and round it; `null` and non-finite values stay `null`. */
@@ -39,8 +41,8 @@ export function ProgressBar({
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={percent ?? undefined}
-      className={`relative w-full overflow-hidden rounded-pill bg-surface-subtle ${
-        size === "sm" ? "h-1.5" : "h-2"
+      className={`relative w-full overflow-hidden rounded-pill bg-surface-elevated ${
+        size === "sm" ? "h-1" : "h-1.5"
       } ${className}`}
     >
       {percent === null ? (
@@ -49,9 +51,16 @@ export function ProgressBar({
         />
       ) : (
         <div
-          className={`h-full rounded-pill ${FILL_CLASS[tone]} transition-[width] duration-300 ease-out`}
+          className={`relative h-full overflow-hidden rounded-pill ${FILL_CLASS[tone]} transition-[width] duration-300 ease-out`}
           style={{ width: `${percent}%` }}
-        />
+        >
+          {percent > 0 && percent < 100 && (
+            <span
+              aria-hidden="true"
+              className="absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-white/25 to-transparent motion-safe:animate-sheen motion-reduce:hidden"
+            />
+          )}
+        </div>
       )}
     </div>
   );
@@ -67,10 +76,10 @@ export function Spinner({
 }) {
   const border =
     tone === "signal"
-      ? "border-signal"
+      ? "border-status-queued"
       : tone === "success"
-        ? "border-success"
-        : "border-accent";
+        ? "border-status-done"
+        : "border-ink-secondary";
   return (
     <span
       aria-hidden="true"

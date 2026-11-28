@@ -4,7 +4,7 @@ export function Skeleton({ className = "" }: { className?: string }) {
   return (
     <div
       aria-hidden="true"
-      className={`rounded-control bg-surface-subtle motion-safe:animate-pulse ${className}`}
+      className={`rounded-control bg-surface-control motion-safe:animate-pulse ${className}`}
     />
   );
 }
@@ -24,7 +24,7 @@ export function JobProgressSkeleton({
       <div
         aria-busy="true"
         aria-label={label}
-        className="flex flex-col gap-6 rounded-panel border border-border-subtle bg-surface-panel p-5 shadow-panel sm:p-8"
+        className="flex flex-col gap-6 rounded-large bg-surface-panel p-5 sm:p-8"
       >
         <div className="flex flex-col gap-3">
           <Skeleton className="h-6 w-28 rounded-pill" />
@@ -32,7 +32,7 @@ export function JobProgressSkeleton({
           <Skeleton className="h-4 w-56 max-w-full" />
         </div>
 
-        <div className="flex flex-col gap-2 rounded-card border border-border-subtle bg-surface-elevated p-4">
+        <div className="flex flex-col gap-2 rounded-card bg-surface-control p-4">
           <Skeleton className="h-2 w-full rounded-pill" />
           <Skeleton className="h-3.5 w-28" />
         </div>
@@ -58,7 +58,7 @@ export function ClipCardSkeleton() {
   return (
     <li
       aria-hidden="true"
-      className="flex flex-col overflow-hidden rounded-card border border-border-subtle bg-surface-panel shadow-card"
+      className="flex flex-col overflow-hidden rounded-card bg-surface-panel"
     >
       <div className="relative aspect-[9/16] w-full bg-surface-media">
         <div className="absolute top-3 left-3 size-9 rounded-pill bg-white/10 motion-safe:animate-pulse" />
@@ -157,7 +157,7 @@ export function ClipEditorSkeleton({
           <div className="flex flex-col gap-4 lg:col-span-7">
             <div
               aria-hidden="true"
-              className="aspect-video w-full rounded-panel border border-border-subtle bg-surface-media motion-safe:animate-pulse"
+              className="aspect-video w-full rounded-large bg-surface-media motion-safe:animate-pulse"
             />
             <div className="flex flex-wrap gap-2">
               <Skeleton className="h-10 w-32" />
@@ -165,7 +165,7 @@ export function ClipEditorSkeleton({
               <Skeleton className="h-10 w-36" />
             </div>
           </div>
-          <div className="flex flex-col gap-5 rounded-panel border border-border-subtle bg-surface-panel p-5 shadow-panel sm:p-6 lg:col-span-5">
+          <div className="flex flex-col gap-5 rounded-large bg-surface-panel p-5 sm:p-6 lg:col-span-5">
             <div className="flex items-center justify-between gap-2">
               <Skeleton className="h-6 w-32" />
               <Skeleton className="h-9 w-16" />

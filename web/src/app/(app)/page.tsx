@@ -1,5 +1,3 @@
-import { PreflightBanner } from "@/components/preflight-banner";
-import { SiteHeader } from "@/components/site-header";
 import { StartForm } from "@/components/start-form";
 import { SignalStrip } from "@/components/ui/signal-strip";
 
@@ -25,11 +23,10 @@ const STEPS = [
 export default function Home() {
   return (
     <div className="mx-auto flex w-full max-w-5xl flex-1 flex-col px-4 sm:px-8">
-      <SiteHeader />
       <main
         id="main-content"
         tabIndex={-1}
-        className="grid flex-1 grid-cols-1 content-start gap-x-12 gap-y-8 py-8 focus:outline-none sm:py-14 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]"
+        className="grid flex-1 grid-cols-1 content-start gap-x-12 gap-y-8 pt-6 pb-10 focus:outline-none sm:pt-10 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]"
       >
         <section
           aria-labelledby="home-heading"
@@ -37,11 +34,11 @@ export default function Home() {
         >
           <h1
             id="home-heading"
-            className="max-w-[15ch] font-display text-display font-semibold text-balance text-ink-primary"
+            className="max-w-[15ch] text-display font-semibold text-balance text-ink-primary"
           >
             Find the moments worth posting.
           </h1>
-          <p className="max-w-[36rem] text-base/7 text-pretty text-ink-secondary sm:text-[1.0625rem]/8">
+          <p className="max-w-[36rem] text-label text-pretty text-ink-secondary">
             AutoClipper reads a Twitch VOD&apos;s chat, its audio and the clips
             viewers already made, then hands back the top moments as captioned
             vertical clips and a highlights video.
@@ -49,11 +46,10 @@ export default function Home() {
         </section>
 
         <div className="flex min-w-0 flex-col gap-4 lg:col-start-2 lg:row-span-2 lg:row-start-2">
-          <PreflightBanner />
           <StartForm />
         </div>
 
-        <figure className="flex flex-col gap-2.5 rounded-card border border-border-subtle bg-surface-panel/70 p-4 shadow-card lg:col-start-1 lg:row-start-2 lg:self-start">
+        <figure className="flex flex-col gap-2.5 rounded-large bg-surface-panel p-4 lg:col-start-1 lg:row-start-2 lg:self-start">
           <SignalStrip className="h-20 sm:h-24" />
           <figcaption className="flex items-center justify-between gap-3 border-t border-border-subtle pt-2.5 text-xs text-ink-tertiary">
             <span className="min-w-0 truncate">
@@ -71,7 +67,7 @@ export default function Home() {
         >
           <h2
             id="steps-heading"
-            className="font-display text-sm font-semibold text-ink-secondary"
+            className="text-sm font-semibold text-ink-secondary"
           >
             How it works
           </h2>
