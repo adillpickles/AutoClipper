@@ -83,11 +83,14 @@ Subscriber-only VODs are skipped: the downloader tools can't fetch them without 
 - The wrapper runs ([`ChatDownloadArgs.cs`][td-args], [`IFileCollisionArgs.cs`][td-collision]):
 
   ```bash
-  TwitchDownloaderCLI chatdownload --id <video_id> --output data/raw/chat/<video_id>.json --collision Overwrite
+  TwitchDownloaderCLI chatdownload --id <video_id> --output data/raw/chat/<video_id>.json --threads 1 --collision Overwrite
   ```
+
+  `--threads 1` matters (#240). With the tool's default of 4 parallel chunks, 1.56.5 returned 5,200 of the demo VOD 2941757172's 38,897 messages: chat in 9 of its 27 five-minute stretches, half-hour holes, exit code 0 and nothing in the log. One thread got chat in all 27 stretches in about 2.5 minutes for the 2.2-hour VOD.
 
   Optional `--embed-images` also embeds the BTTV/FFZ/7TV emote lists (with images), the only way the file reveals third-party emotes.
 - **Timeout (#89):** the wrapper ends the tool when a run exceeds `chat_download_timeout_s` (15 min plus 5 min per VOD-hour, an hour when the VOD's length is unknown), deletes the partial raw file and raises `ChatDownloadError`, so ingest records a failed step instead of waiting forever. `chatdownload` is a single process, so ending it ends the download.
+- **Coverage check (#240):** after parsing, ingest cuts the VOD into five-minute stretches and counts the ones with any chat (`autoclipper.ingest.chat_coverage`); the chat step's catalog detail says how many. A replay is *partly missing* when the VOD clearly has chat (on average at least 10 messages per stretch) and a run of empty stretches spans 15 minutes or more. Ingest then logs a warning, and `analyze` adds the `chat_partly_missing` warning ([API contract § 3.5](../architecture/api-contract.md#35-degraded-results-and-failures)). A quiet stream is never flagged. A chat file downloaded before the fix keeps its gaps until it is downloaded again: delete `interim/chat/<video_id>.parquet` and ingest or analyze the VOD again. `uv run python scripts/chat_coverage.py [--data-dir DIR]` prints the coverage of every saved chat file (counts only, never chat text).
 - **Fields we read** (all from [`ChatRoot.cs`][td-root] unless noted; how the downloader fills them: [`ChatDownloader.cs`][td-dl]):
 
   | JSON field | Becomes | Source |
