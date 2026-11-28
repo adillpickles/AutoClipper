@@ -1035,3 +1035,10 @@ def test_ingest_a_real_vod(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     assert result.exit_code == ExitCode.SUCCESS, result.output
     catalog = read_catalog(tmp_path / "data")
     assert {entry.status for entry in catalog.values()} <= {"ok", "unavailable"}
+
+
+def test_chat_message_fields_match_the_chat_table_columns() -> None:
+    # `_write_chat` reads each column by attribute name, so the two must stay in step.
+    from autoclipper.ingest.chat import ChatMessage
+
+    assert [f.name for f in dataclasses.fields(ChatMessage)] == tables.CHAT_MESSAGES.names
