@@ -189,11 +189,16 @@ def snap_interval_to_pauses(
     min_len_s: float,
     max_len_s: float,
     params: PauseSnapParams | None = None,
+    bounds: tuple[float, float] | None = None,
 ) -> tuple[float, float]:
     """Nudge `start_s` and `end_s` to nearby pauses while protecting `peak` and length limits.
 
+    `bounds` is the span the interval must stay inside (the analyzed part of the VOD, #265);
+    None, the default, is ``(0.0, duration_s)``.
+
     Guaranteed invariants:
-    - ``0.0 <= new_start < new_end <= duration_s``
+    - ``lo <= new_start < new_end <= hi`` for ``(lo, hi) = bounds`` (``0.0`` and
+      `duration_s` by default)
     - ``new_start <= peak[0]`` (when ``start_s <= peak[0]``) and ``new_end >= peak[1]`` (when
       ``end_s >= peak[1]``), so the peak moment is never cut out.
     - Length stays inside ``[min(min_len_s, orig_len), max(max_len_s, orig_len)]``.
@@ -203,6 +208,7 @@ def snap_interval_to_pauses(
     if params.max_shift_s == 0:
         return float(start_s), float(end_s)
 
+    lo, hi = bounds if bounds is not None else (0.0, duration_s)
     orig_len = end_s - start_s
     eff_min = min(min_len_s, orig_len)
     eff_max = max(max_len_s, orig_len)
@@ -211,10 +217,10 @@ def snap_interval_to_pauses(
     start_limit = min(peak[0], end_s - eff_min) if start_s <= peak[0] else start_s
     end_limit = max(peak[1], start_s + eff_min) if end_s >= peak[1] else end_s
 
-    start_lo = max(0.0, start_s - params.max_shift_s)
+    start_lo = max(lo, start_s - params.max_shift_s)
     start_hi = min(start_limit, start_s + params.max_shift_s)
     end_lo = max(end_limit, end_s - params.max_shift_s)
-    end_hi = min(duration_s, end_s + params.max_shift_s)
+    end_hi = min(hi, end_s + params.max_shift_s)
 
     snapped_start = _pick_boundary(
         start_s, start_lo, start_hi, start_pauses, edge="start", margin_s=params.margin_s
@@ -223,16 +229,16 @@ def snap_interval_to_pauses(
         end_s, end_lo, end_hi, end_pauses, edge="end", margin_s=params.margin_s
     )
 
-    if _valid_pair(snapped_start, snapped_end, eff_min, eff_max, duration_s):
-        return _clean(snapped_start, duration_s), _clean(snapped_end, duration_s)
+    if _valid_pair(snapped_start, snapped_end, eff_min, eff_max, lo, hi):
+        return _clean(snapped_start, lo, hi), _clean(snapped_end, lo, hi)
 
     # Snapping both independently pushed the length outside [eff_min, eff_max]: pick the best
     # constrained alternative (either snapping one edge, or re-snapping the second inside the
     # remaining length budget) that moves boundaries the least.
     candidates: list[tuple[float, float]] = []
-    if _valid_pair(snapped_start, end_s, eff_min, eff_max, duration_s):
+    if _valid_pair(snapped_start, end_s, eff_min, eff_max, lo, hi):
         candidates.append((snapped_start, end_s))
-    if _valid_pair(start_s, snapped_end, eff_min, eff_max, duration_s):
+    if _valid_pair(start_s, snapped_end, eff_min, eff_max, lo, hi):
         candidates.append((start_s, snapped_end))
 
     # Try keeping snapped_start and re-picking end within the length budget.
@@ -244,7 +250,7 @@ def snap_interval_to_pauses(
         edge="end",
         margin_s=params.margin_s,
     )
-    if _valid_pair(snapped_start, alt_end, eff_min, eff_max, duration_s):
+    if _valid_pair(snapped_start, alt_end, eff_min, eff_max, lo, hi):
         candidates.append((snapped_start, alt_end))
 
     # Try keeping snapped_end and re-picking start within the length budget.
@@ -256,7 +262,7 @@ def snap_interval_to_pauses(
         edge="start",
         margin_s=params.margin_s,
     )
-    if _valid_pair(alt_start, snapped_end, eff_min, eff_max, duration_s):
+    if _valid_pair(alt_start, snapped_end, eff_min, eff_max, lo, hi):
         candidates.append((alt_start, snapped_end))
 
     if not candidates:
@@ -270,7 +276,7 @@ def snap_interval_to_pauses(
             abs(pair[0] - start_s) + abs(pair[1] - end_s),
         ),
     )
-    return _clean(best_start, duration_s), _clean(best_end, duration_s)
+    return _clean(best_start, lo, hi), _clean(best_end, lo, hi)
 
 
 def snap_interval_to_wav(
@@ -283,8 +289,13 @@ def snap_interval_to_wav(
     min_len_s: float,
     max_len_s: float,
     params: PauseSnapParams | None = None,
+    bounds: tuple[float, float] | None = None,
 ) -> tuple[float, float]:
-    """Snap ``[start_s, end_s)`` to pauses detected in `wav_path` around each boundary."""
+    """Snap ``[start_s, end_s)`` to pauses detected in `wav_path` around each boundary.
+
+    The pauses are looked for in the VOD's audio around each edge; `bounds` (default the whole
+    VOD) only limits where the snapped edges may land (`snap_interval_to_pauses`).
+    """
     params = params or PauseSnapParams()
     if params.max_shift_s == 0:
         return float(start_s), float(end_s)
@@ -305,6 +316,7 @@ def snap_interval_to_wav(
         min_len_s=min_len_s,
         max_len_s=max_len_s,
         params=params,
+        bounds=bounds,
     )
 
 
@@ -343,13 +355,10 @@ def _pick_boundary(
 
 
 def _valid_pair(
-    start_s: float, end_s: float, min_len_s: float, max_len_s: float, duration_s: float
+    start_s: float, end_s: float, min_len_s: float, max_len_s: float, lo: float, hi: float
 ) -> bool:
-    return (
-        0.0 <= start_s < end_s <= duration_s
-        and min_len_s - 1e-6 <= (end_s - start_s) <= max_len_s + 1e-6
-    )
+    return lo <= start_s < end_s <= hi and min_len_s - 1e-6 <= (end_s - start_s) <= max_len_s + 1e-6
 
 
-def _clean(value: float, duration_s: float) -> float:
-    return float(min(duration_s, max(0.0, round(value, 3))))
+def _clean(value: float, lo: float, hi: float) -> float:
+    return float(min(hi, max(lo, round(value, 3))))

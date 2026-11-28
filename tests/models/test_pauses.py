@@ -308,3 +308,33 @@ def test_snap_expanding_into_viewer_moment_marks_both_even_past_shortlist(tmp_pa
     assert merged.score == 5.0
     assert merged.end_s > 129.0
     assert merged.n_viewer_clips == 1
+
+
+def test_snapped_edges_stay_inside_the_bounds() -> None:
+    """An analyzed range (#265) limits where snapped edges may land, even with a pause just
+    outside it."""
+    snapped_start, snapped_end = snap_interval_to_pauses(
+        600.0,
+        630.0,
+        peak=(605.0, 615.0),
+        duration_s=3600.0,
+        start_pauses=[(597.0, 599.0)],  # just before the range starts
+        end_pauses=[(631.0, 632.0)],
+        min_len_s=20.0,
+        max_len_s=45.0,
+        bounds=(600.0, 631.5),
+    )
+
+    assert snapped_start == 600.0
+    assert 630.0 < snapped_end <= 631.5
+    unbounded = snap_interval_to_pauses(
+        600.0,
+        630.0,
+        peak=(605.0, 615.0),
+        duration_s=3600.0,
+        start_pauses=[(597.0, 599.0)],
+        end_pauses=[(631.0, 632.0)],
+        min_len_s=20.0,
+        max_len_s=45.0,
+    )
+    assert unbounded[0] < 600.0  # without bounds it would have snapped into the pause

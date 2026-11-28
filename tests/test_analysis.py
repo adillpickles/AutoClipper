@@ -1,17 +1,21 @@
 """Tests for the AnalysisResult models and the invariants of api-contract.md § 4.5."""
 
+import json
 from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
 from autoclipper.analysis import (
     Activity,
+    AnalysisRange,
     AnalysisResult,
     AnalysisWarning,
     Candidate,
     ScorerInfo,
     SignalDetail,
+    SignalStrength,
     SpeechFeatures,
     VodSummary,
 )
@@ -290,3 +294,59 @@ def test_activity_must_tile_the_vod(n_points: int) -> None:
 def test_activity_covers_the_vod_up_to_a_tail_too_short_for_a_window() -> None:
     # A 360 s VOD: the last window starts at 350 s, so 36 points of 10 s.
     assert result(activity=Activity(step_s=10.0, chat=(0.0,) * 36)).activity is not None
+
+
+# --- Analysis range and signal strength (#265) ---------------------------------------------------
+
+WEB_FIXTURES = Path(__file__).parents[1] / "web" / "src" / "lib" / "api" / "fixtures"
+
+
+def test_signal_strength_and_analysis_range_are_omitted_when_absent() -> None:
+    plain = result(candidate(1, 1.0))
+    dumped = plain.model_dump(mode="json")
+    assert "analysis_range" not in dumped
+    assert "signal_strength" not in dumped["candidates"][0]
+
+    strong = SignalStrength(chat_z=3.4, audio_z=None)
+    ranged = result(
+        candidate(1, 1.0, start=120.0, signal_strength=strong),
+        analysis_range=AnalysisRange(start_s=100.0, end_s=300.0),
+    )
+    data = ranged.model_dump(mode="json")
+    assert data["analysis_range"] == {"start_s": 100.0, "end_s": 300.0}
+    assert data["candidates"][0]["signal_strength"] == {"chat_z": 3.4, "audio_z": None}
+    assert AnalysisResult.model_validate_json(ranged.model_dump_json()) == ranged
+
+
+@pytest.mark.parametrize(
+    ("span", "start", "message"),
+    [
+        ((100.0, 300.0), 90.0, "outside analysis_range"),  # starts before the range
+        ((100.0, 300.0), 280.0, "outside analysis_range"),  # ends after it
+        ((100.0, 400.0), 120.0, "ends after the VOD"),
+        ((300.0, 100.0), 120.0, "end_s must be after start_s"),
+    ],
+)
+def test_candidates_must_lie_inside_the_analysis_range(
+    span: tuple[float, float], start: float, message: str
+) -> None:
+    with pytest.raises(ValidationError, match=message):
+        result(
+            candidate(1, 1.0, start=start),
+            analysis_range={"start_s": span[0], "end_s": span[1]},
+        )
+
+
+@pytest.mark.parametrize("name", sorted(p.name for p in WEB_FIXTURES.glob("result-*.json")))
+def test_saved_results_without_the_new_fields_still_load(name: str) -> None:
+    """Results saved before #265 load unchanged, and serialize back without the new fields."""
+    raw = json.loads((WEB_FIXTURES / name).read_text(encoding="utf-8"))
+    raw.pop("analysis_range", None)  # as a file saved before #265
+    for item in raw["candidates"]:
+        item.pop("signal_strength", None)
+
+    loaded = AnalysisResult.model_validate(raw)
+
+    assert loaded.analysis_range is None
+    assert all(c.signal_strength is None for c in loaded.candidates)
+    assert loaded.model_dump(mode="json") == raw
