@@ -4,7 +4,14 @@
 // loads the results show a placeholder, and a chunk that fails to load shows a retry instead of
 // crashing the page (#254). The chunks are mocked with factories the test holds open or fails.
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ResultsScreen } from "@/components/results-screen";
@@ -15,10 +22,15 @@ import type {
   Export,
 } from "@/lib/api/types";
 
-/** One lazily loaded chunk: each import waits for `gate`, then fails while `fail` is set. */
+/**
+ * One lazily loaded chunk. The first import waits for `gate`; after that every load (each read
+ * of the component, which is what the page's loader does) fails with a `ChunkLoadError` while
+ * `fail` is set. The error comes from the export rather than the mock factory because Vitest
+ * wraps errors thrown by a factory, and the page only offers a retry for real chunk errors.
+ */
 function chunkControl() {
   return {
-    imports: 0,
+    loads: 0,
     gate: Promise.withResolvers<void>(),
     fail: false,
   };
@@ -27,22 +39,39 @@ function chunkControl() {
 const chunks = vi.hoisted(() => ({
   timeline: null as ReturnType<typeof chunkControl> | null,
   highlights: null as ReturnType<typeof chunkControl> | null,
+  /** What webpack and Turbopack throw when a chunk doesn't download. */
+  loadError: (chunk: string) =>
+    Object.assign(new Error(`Failed to load chunk ${chunk}`), {
+      name: "ChunkLoadError",
+    }),
 }));
 
 vi.mock("@/components/stream-timeline", async () => {
-  const chunk = chunks.timeline!;
-  chunk.imports += 1;
-  await chunk.gate.promise;
-  if (chunk.fail) throw new Error("Loading chunk stream-timeline failed");
-  return { StreamTimeline: () => <p>The timeline view</p> };
+  await chunks.timeline!.gate.promise;
+  return {
+    get StreamTimeline() {
+      const chunk = chunks.timeline!;
+      chunk.loads += 1;
+      if (chunk.fail) throw chunks.loadError("stream-timeline");
+      return function StreamTimeline() {
+        return <p>The timeline view</p>;
+      };
+    },
+  };
 });
 
 vi.mock("@/components/highlights-dialog", async () => {
-  const chunk = chunks.highlights!;
-  chunk.imports += 1;
-  await chunk.gate.promise;
-  if (chunk.fail) throw new Error("Loading chunk highlights-dialog failed");
-  return { HighlightsDialog: () => <p>The highlights dialog</p> };
+  await chunks.highlights!.gate.promise;
+  return {
+    get HighlightsDialog() {
+      const chunk = chunks.highlights!;
+      chunk.loads += 1;
+      if (chunk.fail) throw chunks.loadError("highlights-dialog");
+      return function HighlightsDialog() {
+        return <p>The highlights dialog</p>;
+      };
+    },
+  };
 });
 
 const api = vi.hoisted(() => ({
@@ -187,7 +216,6 @@ describe("ResultsScreen lazy views", () => {
 
     // Placeholder: the clip-list skeleton, labelled for screen readers.
     expect(await screen.findByLabelText("Loading the timeline…")).toBeTruthy();
-    expect(timeline.imports).toBe(1);
 
     // The chunk fails: an error with a retry, and the rest of the page is still there.
     timeline.gate.resolve();
@@ -209,32 +237,65 @@ describe("ResultsScreen lazy views", () => {
     ).toBe("true");
     expect(screen.queryByText("Couldn't load the timeline")).toBeNull();
 
-    // Back on the timeline it fails again; Try again imports the chunk afresh and it loads.
+    // Back on the timeline it fails again; Try again loads the chunk afresh and it loads.
     fireEvent.click(screen.getByRole("button", { name: "Timeline" }));
     await screen.findByRole("heading", { name: "Couldn't load the timeline" });
-    const importsBefore = timeline.imports;
+    const loadsBefore = timeline.loads;
     timeline.fail = false;
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("The timeline view")).toBeTruthy();
-    expect(timeline.imports).toBe(importsBefore + 1);
+    expect(timeline.loads).toBe(loadsBefore + 1);
     expect(screen.queryByText("Couldn't load the timeline")).toBeNull();
+
+    // Once loaded, switching back to the timeline is instant: no placeholder flash.
+    fireEvent.click(screen.getByRole("button", { name: "Clip cards" }));
+    fireEvent.click(screen.getByRole("button", { name: "Timeline" }));
+    expect(screen.getByText("The timeline view")).toBeTruthy();
+    expect(screen.queryByLabelText("Loading the timeline…")).toBeNull();
+    expect(timeline.loads).toBe(loadsBefore + 1);
   });
 
   it("shows a retry in a dialog when the highlights dialog can't load", async () => {
     const highlights = chunks.highlights!;
     await showResults();
-    highlights.fail = true;
-    highlights.gate.resolve();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Make highlights video" }),
-    );
+    const open = screen.getByRole("button", { name: "Make highlights video" });
 
-    const dialog = await screen.findByRole("dialog", {
+    // While the chunk loads, the dialog's frame is already open: focus is trapped inside it and
+    // Escape closes it.
+    open.focus();
+    fireEvent.click(open);
+    const loading = screen.getByRole("dialog", {
       name: "Make highlights video",
     });
-    expect(dialog.textContent).toContain(
-      "Couldn't open the highlights video maker",
+    expect(within(loading).getByRole("status").textContent).toContain(
+      "Loading the highlights video maker",
     );
+    expect(loading.contains(document.activeElement)).toBe(true);
+    expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(open);
+
+    // The load that was under way fails after the dialog closed: nothing pops open.
+    highlights.fail = true;
+    await act(async () => {
+      highlights.gate.resolve();
+      await highlights.gate.promise;
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    // Opened again, the failed chunk is fetched afresh and fails again.
+    const loadsBefore = highlights.loads;
+    fireEvent.click(open);
+    expect(
+      await screen.findByRole("heading", {
+        name: "Couldn't open the highlights video maker",
+      }),
+    ).toBeTruthy();
+    expect(highlights.loads).toBe(loadsBefore + 1);
+    expect(
+      screen.getByRole("dialog", { name: "Make highlights video" }),
+    ).toBeTruthy();
 
     // Back to the results closes it.
     fireEvent.click(
@@ -246,8 +307,8 @@ describe("ResultsScreen lazy views", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Make highlights video" }),
     );
-    await screen.findByRole("dialog", {
-      name: "Make highlights video",
+    await screen.findByRole("heading", {
+      name: "Couldn't open the highlights video maker",
     });
     highlights.fail = false;
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));

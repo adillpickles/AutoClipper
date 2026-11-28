@@ -1,7 +1,14 @@
 "use client";
 
 import { useParams } from "next/navigation";
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import { ArchiveDownloads } from "@/components/archive-downloads";
 import { ClipCard, type ClipExport } from "@/components/clip-card";
@@ -12,7 +19,7 @@ import { Dialog, DialogHeader } from "@/components/ui/dialog";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ErrorState } from "@/components/ui/error-state";
 import { Notice } from "@/components/ui/notice";
-import { ProgressBar } from "@/components/ui/progress";
+import { ProgressBar, Spinner } from "@/components/ui/progress";
 import { ClipListSkeleton } from "@/components/ui/skeleton";
 import {
   ApiRequestError,
@@ -53,9 +60,10 @@ const LOAD_FAILED_MESSAGE =
   "This part of the page didn't download. Check your connection and try again.";
 
 function preloadWhenIdle(): () => void {
+  // A failed prefetch is fine: opening the view loads the chunk again, with a retry.
   const preload = () => {
-    void loadTimeline();
-    void loadHighlights();
+    loadTimeline().catch(() => undefined);
+    loadHighlights().catch(() => undefined);
   };
   if (typeof window.requestIdleCallback === "function") {
     const id = window.requestIdleCallback(preload, { timeout: 3000 });
@@ -712,7 +720,19 @@ export function ResultsScreen() {
       {highlightsOpen && (
         <LazyView
           load={loadHighlights}
-          fallback={null}
+          fallback={
+            <HighlightsShell onClose={() => setHighlightsOpen(false)}>
+              <div
+                role="status"
+                className="flex items-center gap-3 rounded-card border border-border-subtle bg-surface-elevated p-4 text-sm"
+              >
+                <Spinner />
+                <p className="font-medium text-ink-primary">
+                  Loading the highlights video maker…
+                </p>
+              </div>
+            </HighlightsShell>
+          }
           failure={(retryLoad) => (
             <HighlightsLoadFailed
               onRetry={retryLoad}
@@ -761,7 +781,30 @@ export function ResultsScreen() {
   );
 }
 
-/** The highlights dialog's chunk didn't load: say so in a dialog, with a retry (#254). */
+/**
+ * The highlights dialog's frame while its chunk loads or after it failed (#254): the shared
+ * Dialog, so the focus trap, Escape and the close button work before the real dialog arrives.
+ */
+function HighlightsShell({
+  onClose,
+  children,
+}: {
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <Dialog labelledBy="highlights-load-title" onClose={onClose} size="lg">
+      <DialogHeader
+        titleId="highlights-load-title"
+        title="Make highlights video"
+        onClose={onClose}
+      />
+      <div className="px-5 py-5 sm:px-6">{children}</div>
+    </Dialog>
+  );
+}
+
+/** The highlights dialog's chunk didn't load: say so in its frame, with a retry (#254). */
 function HighlightsLoadFailed({
   onRetry,
   onClose,
@@ -770,29 +813,22 @@ function HighlightsLoadFailed({
   onClose: () => void;
 }) {
   return (
-    <Dialog labelledBy="highlights-load-title" onClose={onClose}>
-      <DialogHeader
-        titleId="highlights-load-title"
-        title="Make highlights video"
-        onClose={onClose}
+    <HighlightsShell onClose={onClose}>
+      <ErrorState
+        alert
+        title="Couldn't open the highlights video maker"
+        message={LOAD_FAILED_MESSAGE}
+        primaryAction={
+          <Button size="sm" onClick={onRetry}>
+            Try again
+          </Button>
+        }
+        secondaryAction={
+          <Button variant="ghost" size="sm" onClick={onClose}>
+            Back to the results
+          </Button>
+        }
       />
-      <div className="px-5 py-5 sm:px-6">
-        <ErrorState
-          alert
-          title="Couldn't open the highlights video maker"
-          message={LOAD_FAILED_MESSAGE}
-          primaryAction={
-            <Button size="sm" onClick={onRetry}>
-              Try again
-            </Button>
-          }
-          secondaryAction={
-            <Button variant="ghost" size="sm" onClick={onClose}>
-              Back to the results
-            </Button>
-          }
-        />
-      </div>
-    </Dialog>
+    </HighlightsShell>
   );
 }

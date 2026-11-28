@@ -380,8 +380,9 @@ describe("ResultsScreen captions capability and fallback", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Make highlights video" }),
     );
-    // The dialog loads in its own chunk (#241).
-    await screen.findByRole("dialog");
+    // The dialog loads in its own chunk (#241), behind a loading frame (#254): wait for the
+    // real dialog's content, not just a dialog.
+    await screen.findByRole("list", { name: "Play order" });
     const startInput = document.getElementById(
       "start-c001",
     ) as HTMLInputElement;
@@ -433,8 +434,9 @@ describe("ResultsScreen captions capability and fallback", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Make highlights video" }),
     );
-    // The dialog loads in its own chunk (#241).
-    await screen.findByRole("dialog");
+    // The dialog loads in its own chunk (#241), behind a loading frame (#254): wait for the
+    // real dialog's content, not just a dialog.
+    await screen.findByRole("list", { name: "Play order" });
     const startInput = document.getElementById(
       "start-c001",
     ) as HTMLInputElement;
