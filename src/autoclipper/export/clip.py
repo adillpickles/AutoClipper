@@ -107,8 +107,8 @@ class ClipSpec:
         output: Where to write the MP4.
         layout: ``center_crop``, ``configured_region``, or ``stacked`` (#68).
         captions: Burn in captions of the speech.
-        caption_style: How the captions look (``classic`` by default, #261); ignored without
-            `captions`.
+        caption_style: How the captions look (``classic`` by default, #261); used only with
+            `captions`, though an unknown name is always rejected.
         overwrite: Replace an existing file at `output`.
         stacked_layout: An explicit `StackedLayout` for ``stacked``, used as is (no detection).
         stacked_fallback: A `StackedLayout` for ``stacked`` used only when facecam detection

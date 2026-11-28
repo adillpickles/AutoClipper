@@ -143,8 +143,8 @@ class HighlightsRequest:
         order: As resolved, recorded in the result.
         captions: Burn in captions of each segment's speech.
         overwrite: Replace an existing file at `output`.
-        caption_style: How the captions look (``classic`` by default, #261); ignored without
-            `captions`.
+        caption_style: How the captions look (``classic`` by default, #261); used only with
+            `captions`, though an unknown name is always rejected.
     """
 
     source: Path
