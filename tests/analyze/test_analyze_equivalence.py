@@ -1,9 +1,9 @@
 """The analyze speed-ups (#245) change nothing: features and ranked candidates stay identical.
 
 Each optimized function is checked against the code it replaced, kept here as a reference:
-the out-of-place, single-threaded audio block math and the frame-by-frame pause scan. The
-synthetic dataset then runs through the whole `analyze_vod` with the reference code patched
-in and with the optimized code, and the two results must be equal, field for field.
+the out-of-place, single-threaded audio block math, the WAV pause read and the frame-by-frame
+pause scan. The synthetic dataset then runs through the whole `analyze_vod` with the reference
+code patched in and with the optimized code, and the two results must be equal, field for field.
 """
 
 import json
@@ -23,7 +23,7 @@ from autoclipper.features import audio
 from autoclipper.features.chat import load_lexicon
 from autoclipper.ingest.vod import IngestTools, read_vod
 from autoclipper.labels.windows import make_windows
-from autoclipper.models import pauses
+from autoclipper.models import explain, pauses
 from autoclipper.models.pauses import PauseSnapParams
 from autoclipper.synthetic import generate_dataset
 
@@ -124,11 +124,43 @@ def reference_find_pauses_in_samples(
     return found
 
 
+def reference_find_pauses_in_wav(
+    wav_path: Path,
+    start_s: float,
+    end_s: float,
+    *,
+    params: PauseSnapParams | None = None,
+) -> list[tuple[float, float]]:
+    """`pauses.find_pauses_in_wav` before #245: the samples are scaled into a new array."""
+    params = params or PauseSnapParams()
+    if end_s <= start_s:
+        return []
+    with wave.open(str(wav_path), "rb") as wav:
+        if wav.getsampwidth() != 2:
+            raise ValueError(f"expected 16-bit PCM WAV, got {wav.getsampwidth() * 8}-bit")
+        sr = wav.getframerate()
+        n_channels = wav.getnchannels()
+        total_frames = wav.getnframes()
+        first = max(0, min(total_frames, math.floor(start_s * sr)))
+        last = max(first, min(total_frames, math.ceil(end_s * sr)))
+        if last <= first:
+            return []
+        wav.setpos(first)
+        raw = wav.readframes(last - first)
+    data = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
+    if n_channels > 1:
+        data = data.reshape(-1, n_channels).mean(axis=1)
+    return reference_find_pauses_in_samples(data, sr, offset_s=first / sr, params=params)
+
+
 def use_reference_code(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Patch the replaced code back in: one audio worker, the old block math and pause scan."""
+    """Patch the replaced code back in: one audio worker, the old block math, WAV pause reads
+    (where candidate snapping and the explanations look them up) and pause scan."""
     monkeypatch.setattr(audio, "_MAX_WORKERS", 1)
     monkeypatch.setattr(audio, "_process_block", reference_process_block)
     monkeypatch.setattr(pauses, "find_pauses_in_samples", reference_find_pauses_in_samples)
+    monkeypatch.setattr(pauses, "find_pauses_in_wav", reference_find_pauses_in_wav)
+    monkeypatch.setattr(explain, "find_pauses_in_wav", reference_find_pauses_in_wav)
 
 
 # --- The synthetic VOD ----------------------------------------------------------------------------
@@ -249,6 +281,54 @@ def test_pause_runs_on_the_synthetic_wav_are_identical(dataset: tuple[Path, str]
         assert pauses.find_pauses_in_samples(
             samples, 16_000, offset_s=offset_s
         ) == reference_find_pauses_in_samples(samples, 16_000, offset_s=offset_s)
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        PauseSnapParams(),
+        # A floor near the synthetic audio's quiet level: which frames count as quiet then
+        # hinges on the exact sample scale, not only on the ratio to the loud level.
+        PauseSnapParams(abs_floor_rms=0.02, quiet_ratio=0.01),
+        PauseSnapParams(abs_floor_rms=0.05, quiet_ratio=0.01, min_pause_s=0.05),
+    ],
+    ids=["default", "floor-0.02", "floor-0.05"],
+)
+def test_wav_pause_reads_are_identical(dataset: tuple[Path, str], params: PauseSnapParams) -> None:
+    """The WAV read as candidate snapping and the explanations call it, including both ends."""
+    root, video_id = dataset
+    wav = _wav(root, video_id)
+    with wave.open(str(wav), "rb") as reader:
+        duration_s = reader.getnframes() / reader.getframerate()
+    spans = [(start_s, start_s + 6.4) for start_s in np.arange(0.0, duration_s, 1.3).tolist()]
+    spans += [(-1.0, 2.0), (duration_s - 2.0, duration_s + 1.0), (5.0, 5.0)]
+    for start_s, end_s in spans:
+        assert pauses.find_pauses_in_wav(
+            wav, start_s, end_s, params=params
+        ) == reference_find_pauses_in_wav(wav, start_s, end_s, params=params), (start_s, end_s)
+
+
+def test_wav_pause_reads_keep_the_exact_sample_scale(tmp_path: Path) -> None:
+    """Quiet stretches whose RMS is exactly the floor: a sample scale even 1 part in 32768 off
+    (1/32767) moves them above it, so only the exact 16-bit scale finds these pauses."""
+    quiet_amplitude, loud_amplitude = 256, 4096  # RMS exactly 2**-7 and 2**-3 of full scale
+    second = np.ones(16_000, dtype="<i2")
+    second[1::2] = -1
+    pcm = np.concatenate(
+        [second * (quiet_amplitude if i % 2 else loud_amplitude) for i in range(8)]
+    )
+    wav = tmp_path / "floor.wav"
+    with wave.open(str(wav), "wb") as writer:
+        writer.setnchannels(1)
+        writer.setsampwidth(2)
+        writer.setframerate(16_000)
+        writer.writeframes(pcm.tobytes())
+    params = PauseSnapParams(abs_floor_rms=quiet_amplitude / 32768, quiet_ratio=0.01)
+
+    found = pauses.find_pauses_in_wav(wav, 0.0, 8.0, params=params)
+
+    assert len(found) == 4
+    assert found == reference_find_pauses_in_wav(wav, 0.0, 8.0, params=params)
 
 
 def test_analyze_returns_the_same_result_as_the_replaced_code(
