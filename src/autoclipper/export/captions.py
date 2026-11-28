@@ -400,10 +400,21 @@ def caption_lines_for(
     ]
 
 
-@functools.cache
+_TRANSCRIBERS: dict[str, FasterWhisperTranscriber] = {}
+_TRANSCRIBERS_LOCK = threading.Lock()
+
+
 def transcriber_for(model_size: str) -> FasterWhisperTranscriber:
-    """One shared `FasterWhisperTranscriber` per model size, so the model loads once per process."""
-    return FasterWhisperTranscriber(model_size)
+    """One shared `FasterWhisperTranscriber` per model size, so the model loads once per process.
+
+    Thread-safe: render workers asking at the same time (#243) get the same instance, so they
+    never load two copies of the model.
+    """
+    with _TRANSCRIBERS_LOCK:
+        transcriber = _TRANSCRIBERS.get(model_size)
+        if transcriber is None:
+            transcriber = _TRANSCRIBERS[model_size] = FasterWhisperTranscriber(model_size)
+        return transcriber
 
 
 @functools.cache

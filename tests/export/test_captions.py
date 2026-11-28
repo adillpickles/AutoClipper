@@ -133,6 +133,20 @@ def test_one_transcriber_is_shared_per_model_size() -> None:
     assert captions.transcriber_for("tiny") is not captions.transcriber_for("base")
 
 
+def test_concurrent_first_requests_share_one_transcriber() -> None:
+    size = "concurrency-test-model"  # never loaded: only the instance is compared
+    gate = threading.Barrier(8)
+
+    def get() -> FasterWhisperTranscriber:
+        gate.wait(timeout=5)
+        return captions.transcriber_for(size)
+
+    with ThreadPoolExecutor(8) as pool:
+        found = list(pool.map(lambda _: get(), range(8)))
+
+    assert all(t is found[0] for t in found)
+
+
 def test_concurrent_first_calls_load_the_model_once(monkeypatch: pytest.MonkeyPatch) -> None:
     loads: list[str] = []
     gate = threading.Barrier(4)
