@@ -962,6 +962,95 @@ def test_the_cli_reports_steps_and_fails_without_credentials(
     assert read_catalog(tmp_path / "data")[("chat", VIDEO_ID)].status == "failed"
 
 
+def test_write_chat_columnar_roundtrip(tmp_path: Path) -> None:
+    import pyarrow.parquet as pq
+
+    from autoclipper import tables
+    from autoclipper.ingest.chat import ChatMessage, ChatReplay
+    from autoclipper.ingest.vod import _write_chat
+
+    empty_out = tmp_path / "empty.parquet"
+    _write_chat(
+        empty_out,
+        ChatReplay(
+            video_id=VIDEO_ID,
+            messages=(),
+            malformed_reasons={},
+            format_version="1.0",
+            third_party_emotes_detectable=False,
+        ),
+    )
+    empty_table = pq.read_table(empty_out)
+    assert empty_table.schema.equals(tables.CHAT_MESSAGES)
+    assert empty_table.num_rows == 0
+
+    msgs = (
+        ChatMessage(
+            video_id=VIDEO_ID,
+            offset_s=1.5,
+            user_hash="u1",
+            text="hi",
+            emote_ids=("25", "425618"),
+            n_emotes=2,
+            is_subscriber=None,
+            is_moderator=None,
+            bits=0,
+            source="replay",
+        ),
+        ChatMessage(
+            video_id=VIDEO_ID,
+            offset_s=3.0,
+            user_hash="u2",
+            text="yo",
+            emote_ids=(),
+            n_emotes=0,
+            is_subscriber=True,
+            is_moderator=False,
+            bits=100,
+            source="replay",
+        ),
+    )
+    full_out = tmp_path / "full.parquet"
+    _write_chat(
+        full_out,
+        ChatReplay(
+            video_id=VIDEO_ID,
+            messages=msgs,
+            malformed_reasons={},
+            format_version="1.0",
+            third_party_emotes_detectable=False,
+        ),
+    )
+    full_table = pq.read_table(full_out)
+    assert full_table.schema.equals(tables.CHAT_MESSAGES)
+    assert full_table.to_pylist() == [
+        {
+            "video_id": VIDEO_ID,
+            "offset_s": 1.5,
+            "user_hash": "u1",
+            "text": "hi",
+            "emote_ids": ["25", "425618"],
+            "n_emotes": 2,
+            "is_subscriber": None,
+            "is_moderator": None,
+            "bits": 0,
+            "source": "replay",
+        },
+        {
+            "video_id": VIDEO_ID,
+            "offset_s": 3.0,
+            "user_hash": "u2",
+            "text": "yo",
+            "emote_ids": [],
+            "n_emotes": 0,
+            "is_subscriber": True,
+            "is_moderator": False,
+            "bits": 100,
+            "source": "replay",
+        },
+    ]
+
+
 # --- Live --------------------------------------------------------------------------------------
 
 

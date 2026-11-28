@@ -718,8 +718,20 @@ def _iso(value: datetime) -> str:
 
 
 def _write_chat(path: Path, replay: chat_module.ChatReplay) -> None:
-    rows = [
-        {**dataclasses.asdict(message), "emote_ids": list(message.emote_ids)}
-        for message in replay.messages
-    ]
-    _write_table(pa.Table.from_pylist(rows, schema=tables.CHAT_MESSAGES), path)
+    messages = replay.messages
+    table = pa.Table.from_pydict(
+        {
+            "video_id": [m.video_id for m in messages],
+            "offset_s": [m.offset_s for m in messages],
+            "user_hash": [m.user_hash for m in messages],
+            "text": [m.text for m in messages],
+            "emote_ids": [list(m.emote_ids) for m in messages],
+            "n_emotes": [m.n_emotes for m in messages],
+            "is_subscriber": [m.is_subscriber for m in messages],
+            "is_moderator": [m.is_moderator for m in messages],
+            "bits": [m.bits for m in messages],
+            "source": [m.source for m in messages],
+        },
+        schema=tables.CHAT_MESSAGES,
+    )
+    _write_table(table, path)
