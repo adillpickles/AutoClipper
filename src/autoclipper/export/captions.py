@@ -25,6 +25,7 @@ import logging
 import math
 import re
 import tempfile
+import threading
 import wave
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -109,7 +110,9 @@ class TranscriptWordCache(Protocol):
 class FasterWhisperTranscriber:
     """faster-whisper on the CPU (int8), with word timestamps and voice-activity filtering.
 
-    The model is loaded on first use and kept, so one instance can caption many clips.
+    The model is loaded on first use and kept, so one instance can caption many clips. Calls
+    from several threads (concurrent render workers, #243) share the one model: the load is
+    guarded by a lock, and CTranslate2 serializes concurrent calls to it.
 
     Args:
         model_size: A faster-whisper model name such as ``base`` or ``small``.
@@ -117,6 +120,9 @@ class FasterWhisperTranscriber:
 
     model_size: str = DEFAULT_MODEL
     _model: object = field(default=None, init=False, repr=False)
+    _load_lock: threading.Lock = field(
+        default_factory=threading.Lock, init=False, repr=False, compare=False
+    )
 
     def __call__(self, wav: Path, /) -> list[Word]:
         """Transcribe `wav`.
@@ -144,6 +150,10 @@ class FasterWhisperTranscriber:
         return words
 
     def _load(self) -> object:
+        with self._load_lock:  # two workers captioning at once load the model once
+            return self._load_locked()
+
+    def _load_locked(self) -> object:
         if self._model is None:
             try:
                 module = importlib.import_module("faster_whisper")
@@ -390,10 +400,21 @@ def caption_lines_for(
     ]
 
 
-@functools.cache
+_TRANSCRIBERS: dict[str, FasterWhisperTranscriber] = {}
+_TRANSCRIBERS_LOCK = threading.Lock()
+
+
 def transcriber_for(model_size: str) -> FasterWhisperTranscriber:
-    """One shared `FasterWhisperTranscriber` per model size, so the model loads once per process."""
-    return FasterWhisperTranscriber(model_size)
+    """One shared `FasterWhisperTranscriber` per model size, so the model loads once per process.
+
+    Thread-safe: render workers asking at the same time (#243) get the same instance, so they
+    never load two copies of the model.
+    """
+    with _TRANSCRIBERS_LOCK:
+        transcriber = _TRANSCRIBERS.get(model_size)
+        if transcriber is None:
+            transcriber = _TRANSCRIBERS[model_size] = FasterWhisperTranscriber(model_size)
+        return transcriber
 
 
 @functools.cache

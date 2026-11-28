@@ -25,8 +25,15 @@ from pydantic import SecretStr
 from autoclipper.analysis import AnalysisResult, AnalysisWarning
 from autoclipper.analyze import AnalyzeError
 from autoclipper.api import mock
+from autoclipper.api import service as service_mod
 from autoclipper.api.app import create_app
-from autoclipper.api.service import MockService, SampleMedia, ensure_sample_media
+from autoclipper.api.service import (
+    MAX_RENDER_WORKERS,
+    MockService,
+    SampleMedia,
+    default_render_workers,
+    ensure_sample_media,
+)
 from autoclipper.config import TwitchCredentials
 from autoclipper.export.captions import CaptioningError, Stage, Transcriber, Word
 from autoclipper.export.clip import (
@@ -1636,6 +1643,164 @@ def test_exports_and_highlights_share_one_render_queue(
     for before, after in itertools.pairwise(finished):
         started = datetime.fromisoformat(after["started_at"])
         assert started >= datetime.fromisoformat(before["finished_at"])
+
+
+class ConcurrentRenderer(FakeRenderer):
+    """A `FakeRenderer` that holds each render until `release` lets it finish (#243).
+
+    `entered` lists the export IDs in the order the workers started them; `release(n)` lets
+    `n` held renders finish, so a test decides exactly when a worker becomes free.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._gate = threading.Semaphore(0)
+        self._lock = threading.Lock()
+        self.entered: list[str] = []
+        self.running = 0
+        self.peak = 0
+
+    def __call__(
+        self,
+        spec: ClipSpec,
+        /,
+        *,
+        region: tuple[float, float, float, float] | None,
+        transcriber: Transcriber | None,
+        on_stage: Callable[[Stage], None],
+        on_warning: object = None,
+    ) -> object:
+        with self._lock:
+            self.entered.append(spec.output.stem)
+            self.running += 1
+            self.peak = max(self.peak, self.running)
+        try:
+            assert self._gate.acquire(timeout=10)
+            return super().__call__(
+                spec,
+                region=region,
+                transcriber=transcriber,
+                on_stage=on_stage,
+                on_warning=on_warning,
+            )
+        finally:
+            with self._lock:
+                self.running -= 1
+
+    def release(self, n: int = 1) -> None:
+        self._gate.release(n)
+
+
+def test_render_workers_run_that_many_renders_at_once_and_each_only_once(
+    make_client: Callable[..., tuple[TestClient, MockService]],
+) -> None:
+    renderer = ConcurrentRenderer()
+    client, _ = make_client(render=renderer, render_workers=2, synchronous=False, step_s=0.01)
+    job = _finished_job(client, "9000000001")
+
+    ids = [
+        client.post(f"{API}/exports", json=export_body(job, end_s=140.0 + n)).json()["export_id"]
+        for n in range(3)
+    ]
+
+    # Two render at once; the third waits for a free worker.
+    wait_until(lambda: renderer.running == 2)
+    assert client.get(f"{API}/exports/{ids[2]}").json()["state"] == "queued"
+    renderer.release(3)
+    wait_until(lambda: all(client.get(f"{API}/exports/{i}").json()["state"] == "done" for i in ids))
+    assert renderer.peak == 2
+    assert sorted(renderer.entered) == sorted(ids)  # nothing rendered twice
+
+
+def test_with_several_render_workers_user_work_still_goes_before_auto_exports(
+    make_client: Callable[..., tuple[TestClient, MockService]],
+) -> None:
+    renderer = ConcurrentRenderer()
+    client, _ = make_client(
+        render=renderer,
+        render_workers=2,
+        auto_export_top=3,
+        captions_supported=True,
+        synchronous=False,
+        step_s=0.01,
+    )
+    job = _finished_job(client, "9000000001")
+    wait_until(lambda: renderer.running == 2)  # two auto exports hold both workers
+    wait_until(lambda: len(_exports_of(client, job)) == 3)
+    waiting = [r["render_id"] for r in _exports_of(client, job).values() if r["state"] == "queued"]
+    assert len(waiting) == 1
+
+    trim = client.post(f"{API}/exports", json=export_body(job, start_s=120.0, end_s=140.0))
+    assert trim.status_code == 201
+    # Free exactly one worker: the next render it starts must be the trim, not the auto export.
+    renderer.release(1)
+    wait_until(lambda: len(renderer.entered) == 3)
+    assert renderer.entered[2] == trim.json()["export_id"]
+
+    renderer.release(3)
+    wait_until(lambda: len(renderer.entered) == 4)
+    assert renderer.entered[3] == waiting[0]
+    assert len(set(renderer.entered)) == 4
+
+
+def test_closing_the_service_stops_every_render_worker(
+    make_client: Callable[..., tuple[TestClient, MockService]],
+) -> None:
+    renderer = ConcurrentRenderer()
+    client, service = make_client(render=renderer, render_workers=3, synchronous=False, step_s=0.01)
+    threads = service._threads  # pyright: ignore[reportPrivateUsage]
+    render_threads = [t for t in threads if t.name.startswith("autoclipper-render-")]
+    assert len(render_threads) == 3
+    assert all(t.is_alive() for t in render_threads)
+    job = _finished_job(client, "9000000001")
+    ids = [
+        client.post(f"{API}/exports", json=export_body(job, end_s=140.0 + n)).json()["export_id"]
+        for n in range(4)
+    ]
+    wait_until(lambda: renderer.running == 3)  # three held, the fourth queued
+
+    closer = threading.Thread(target=service.close)
+    closer.start()
+    renderer.release(3)  # the work in hand finishes; the queued render is dropped
+    closer.join(timeout=10)
+
+    assert not closer.is_alive()
+    assert not any(t.is_alive() for t in threads)
+    assert sorted(renderer.entered) == sorted(ids[:3])
+
+
+def test_closing_waits_for_all_workers_against_one_deadline(
+    make_client: Callable[..., tuple[TestClient, MockService]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    renderer = ConcurrentRenderer()
+    client, service = make_client(render=renderer, render_workers=3, synchronous=False, step_s=0.01)
+    job = _finished_job(client, "9000000001")
+    for n in range(3):
+        client.post(f"{API}/exports", json=export_body(job, end_s=140.0 + n))
+    wait_until(lambda: renderer.running == 3)
+    monkeypatch.setattr(service_mod, "_CLOSE_TIMEOUT_S", 0.3)
+
+    started = time.monotonic()
+    service.close()  # three stuck renders: one shared 0.3 s wait, not 0.3 s each
+    elapsed = time.monotonic() - started
+
+    renderer.release(3)
+    assert elapsed < 0.8
+
+
+@pytest.mark.parametrize("workers", [0, MAX_RENDER_WORKERS + 1])
+def test_render_workers_out_of_range_is_an_error(
+    make_client: Callable[..., tuple[TestClient, MockService]], workers: int
+) -> None:
+    with pytest.raises(ValueError, match="render_workers"):
+        make_client(render_workers=workers)
+
+
+@pytest.mark.parametrize(("cpus", "workers"), [(1, 1), (3, 1), (4, 2), (16, 2), (64, 2)])
+def test_default_render_workers_fit_the_cpu(cpus: int, workers: int) -> None:
+    assert default_render_workers(cpus) == workers
+    assert 1 <= default_render_workers() <= MAX_RENDER_WORKERS
 
 
 # --- Highlights --------------------------------------------------------------------------------

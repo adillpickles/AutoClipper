@@ -685,6 +685,38 @@ def test_serve_mock_starts_without_lexicon_or_credentials(
     assert uvicorn_calls == [("127.0.0.1", 8123)]
 
 
+@pytest.mark.parametrize(("env", "expected"), [(None, 7), ("3", 3)])
+def test_serve_passes_the_render_worker_count_to_the_service(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, env: str | None, expected: int
+) -> None:
+    sample_path = tmp_path / "preview.mp4"
+    sample_path.write_bytes(b"stub")
+    captured: dict[str, Any] = {}
+    monkeypatch.setattr(
+        api_service_mod,
+        "ensure_sample_media",
+        lambda _dir: api_service_mod.SampleMedia(sample_path),
+    )
+
+    class _FakeService:
+        def __init__(self, **kwargs: Any) -> None:  # noqa: ANN401
+            captured.update(kwargs)
+
+    monkeypatch.setattr(api_service_mod, "MockService", _FakeService)
+    # Unset, serve asks the CPU-based default; a sentinel shows that value is the one passed.
+    monkeypatch.setattr(api_service_mod, "default_render_workers", lambda: 7)
+    monkeypatch.setattr(api_app_mod, "create_app", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(uvicorn, "run", lambda *_args, **_kwargs: None)
+    if env is not None:
+        monkeypatch.setenv("AUTOCLIPPER_RENDER_WORKERS", env)
+    cli_mod.get_settings.cache_clear()
+
+    result = runner.invoke(app, ["serve", "--jobs", "mock"])
+
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    assert captured["render_workers"] == expected
+
+
 def test_serve_pipeline_wires_tools_for_and_segment_fetcher(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
