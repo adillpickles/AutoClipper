@@ -1,13 +1,14 @@
 "use client";
 
-import dynamic from "next/dynamic";
 import { useParams } from "next/navigation";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 
 import { ArchiveDownloads } from "@/components/archive-downloads";
 import { ClipCard, type ClipExport } from "@/components/clip-card";
+import { LazyView } from "@/components/lazy-view";
 import { ReanalyzeAction } from "@/components/reanalyze-action";
 import { Button, ButtonLink } from "@/components/ui/button";
+import { Dialog, DialogHeader } from "@/components/ui/dialog";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ErrorState } from "@/components/ui/error-state";
 import { Notice } from "@/components/ui/notice";
@@ -35,20 +36,21 @@ import {
   rememberedTrims,
   type SavedTrim,
 } from "@/lib/job-state";
-import { waitForPoll } from "@/lib/poll";
+import { createPollWaiter } from "@/lib/poll";
 import { TOP_CLIPS } from "@/lib/top-clips";
 
 export { TOP_CLIPS } from "@/lib/top-clips";
 
 // The timeline view and the highlights dialog aren't on screen when the results first show, so
 // they load in their own chunks (#241), fetched once the browser is idle so opening them stays
-// instant.
+// instant. `LazyView` shows a placeholder while a chunk loads and a retry if it fails (#254).
 const loadTimeline = () =>
   import("@/components/stream-timeline").then((m) => m.StreamTimeline);
 const loadHighlights = () =>
   import("@/components/highlights-dialog").then((m) => m.HighlightsDialog);
-const StreamTimeline = dynamic(loadTimeline, { ssr: false });
-const HighlightsDialog = dynamic(loadHighlights, { ssr: false });
+
+const LOAD_FAILED_MESSAGE =
+  "This part of the page didn't download. Check your connection and try again.";
 
 function preloadWhenIdle(): () => void {
   const preload = () => {
@@ -186,9 +188,7 @@ export function ResultsScreen() {
           : { ...current, [candidateId]: clip },
       );
     };
-    const cancels: (() => void)[] = [];
-    const wait = (ms: number) =>
-      waitForPoll(ms, (cancel) => cancels.push(cancel));
+    const polls = createPollWaiter();
 
     // Check `/health` once (bounded by a timeout so a hung health endpoint never blocks
     // automatic exports) so servers without captioning export cleanly without captions.
@@ -383,7 +383,7 @@ export function ResultsScreen() {
             : null;
           set(candidate.candidate_id, { kind: "export", export: current, url });
           if (current.state === "done" || current.state === "failed") return;
-          await wait(POLL_INTERVAL_MS);
+          await polls.wait(POLL_INTERVAL_MS);
         } catch (error) {
           if (cancelled) return;
           if (error instanceof ApiRequestError) {
@@ -402,7 +402,7 @@ export function ResultsScreen() {
             });
             return;
           }
-          await wait(backoff);
+          await polls.wait(backoff, { backoff: true });
           backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
         }
       }
@@ -415,7 +415,7 @@ export function ResultsScreen() {
       cancelled = true;
       renderRef.current = null;
       timers.forEach(clearTimeout);
-      cancels.forEach((cancel) => cancel());
+      polls.cancelAll();
     };
   }, [result, jobId]);
 
@@ -642,18 +642,51 @@ export function ResultsScreen() {
             </div>
           </div>
           {viewMode === "timeline" ? (
-            <StreamTimeline
-              jobId={jobId}
-              videoId={vod.video_id}
-              vod={vod}
-              durationS={vod.duration_s}
-              candidates={view.result.candidates}
-              selectedId={selectedCandidateId}
-              onSelect={selectTimelineCandidate}
-              clips={clips}
-              onRetry={retry}
-              activity={view.result.activity}
-            />
+            <LazyView
+              load={loadTimeline}
+              fallback={
+                <ClipListSkeleton
+                  heading="none"
+                  label="Loading the timeline…"
+                />
+              }
+              failure={(retryLoad) => (
+                <ErrorState
+                  alert
+                  title="Couldn't load the timeline"
+                  message={LOAD_FAILED_MESSAGE}
+                  primaryAction={
+                    <Button size="sm" onClick={retryLoad}>
+                      Try again
+                    </Button>
+                  }
+                  secondaryAction={
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setViewMode("cards")}
+                    >
+                      Show clip cards
+                    </Button>
+                  }
+                />
+              )}
+            >
+              {(StreamTimeline) => (
+                <StreamTimeline
+                  jobId={jobId}
+                  videoId={vod.video_id}
+                  vod={vod}
+                  durationS={vod.duration_s}
+                  candidates={view.result.candidates}
+                  selectedId={selectedCandidateId}
+                  onSelect={selectTimelineCandidate}
+                  clips={clips}
+                  onRetry={retry}
+                  activity={view.result.activity}
+                />
+              )}
+            </LazyView>
           ) : (
             <ol
               role="list"
@@ -677,40 +710,89 @@ export function ResultsScreen() {
       )}
 
       {highlightsOpen && (
-        <HighlightsDialog
-          jobId={jobId}
-          videoId={vod.video_id}
-          channelName={vod.broadcaster_display_name}
-          vodCreatedAt={vod.created_at}
-          vodDurationS={vod.duration_s}
-          candidates={top}
-          initialTrims={(() => {
-            const savedTrims = rememberedTrims(jobId);
-            const merged: Record<string, SavedTrim> = {};
-            for (const candidate of top) {
-              const saved = savedTrims[candidate.candidate_id];
-              if (saved) {
-                merged[candidate.candidate_id] = saved;
-                continue;
-              }
-              if (isTrimReset(jobId, candidate.candidate_id)) {
-                continue;
-              }
-              const clip = clips[candidate.candidate_id];
-              if (clip?.kind === "export") {
-                merged[candidate.candidate_id] = {
-                  start_s: clip.export.start_s,
-                  end_s: clip.export.end_s,
-                };
-              }
-            }
-            return merged;
-          })()}
-          exportBounds={exportBoundsByCandidate}
-          captionsStatus={captionsStatus}
-          onClose={() => setHighlightsOpen(false)}
-        />
+        <LazyView
+          load={loadHighlights}
+          fallback={null}
+          failure={(retryLoad) => (
+            <HighlightsLoadFailed
+              onRetry={retryLoad}
+              onClose={() => setHighlightsOpen(false)}
+            />
+          )}
+        >
+          {(HighlightsDialog) => (
+            <HighlightsDialog
+              jobId={jobId}
+              videoId={vod.video_id}
+              channelName={vod.broadcaster_display_name}
+              vodCreatedAt={vod.created_at}
+              vodDurationS={vod.duration_s}
+              candidates={top}
+              initialTrims={(() => {
+                const savedTrims = rememberedTrims(jobId);
+                const merged: Record<string, SavedTrim> = {};
+                for (const candidate of top) {
+                  const saved = savedTrims[candidate.candidate_id];
+                  if (saved) {
+                    merged[candidate.candidate_id] = saved;
+                    continue;
+                  }
+                  if (isTrimReset(jobId, candidate.candidate_id)) {
+                    continue;
+                  }
+                  const clip = clips[candidate.candidate_id];
+                  if (clip?.kind === "export") {
+                    merged[candidate.candidate_id] = {
+                      start_s: clip.export.start_s,
+                      end_s: clip.export.end_s,
+                    };
+                  }
+                }
+                return merged;
+              })()}
+              exportBounds={exportBoundsByCandidate}
+              captionsStatus={captionsStatus}
+              onClose={() => setHighlightsOpen(false)}
+            />
+          )}
+        </LazyView>
       )}
     </div>
+  );
+}
+
+/** The highlights dialog's chunk didn't load: say so in a dialog, with a retry (#254). */
+function HighlightsLoadFailed({
+  onRetry,
+  onClose,
+}: {
+  onRetry: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <Dialog labelledBy="highlights-load-title" onClose={onClose}>
+      <DialogHeader
+        titleId="highlights-load-title"
+        title="Make highlights video"
+        onClose={onClose}
+      />
+      <div className="px-5 py-5 sm:px-6">
+        <ErrorState
+          alert
+          title="Couldn't open the highlights video maker"
+          message={LOAD_FAILED_MESSAGE}
+          primaryAction={
+            <Button size="sm" onClick={onRetry}>
+              Try again
+            </Button>
+          }
+          secondaryAction={
+            <Button variant="ghost" size="sm" onClick={onClose}>
+              Back to the results
+            </Button>
+          }
+        />
+      </div>
+    </Dialog>
   );
 }
