@@ -4,7 +4,10 @@ from pathlib import Path
 
 import chat_coverage as cc
 import polars as pl
+import pytest
 from typer.testing import CliRunner
+
+from autoclipper.cli import ExitCode
 
 SECRET_TEXT = "a message nobody should see"
 
@@ -40,7 +43,7 @@ def test_reports_each_replay_and_flags_the_gappy_one(tmp_path: Path) -> None:
 
     result = CliRunner().invoke(cc.app, ["--data-dir", str(tmp_path)])
 
-    assert result.exit_code == 1, result.output
+    assert result.exit_code == cc.PARTLY_MISSING_EXIT == 4, result.output
     lines = {line.split()[0]: line for line in result.output.splitlines()}
     assert "12/12" in lines["111"]
     assert " ok " in lines["111"]
@@ -53,8 +56,43 @@ def test_reports_each_replay_and_flags_the_gappy_one(tmp_path: Path) -> None:
     assert "a" * 64 not in result.output
 
 
-def test_a_directory_without_chat_says_so(tmp_path: Path) -> None:
+def test_a_chat_folder_without_files_says_so(tmp_path: Path) -> None:
+    (tmp_path / "interim" / "chat").mkdir(parents=True)
+
     result = CliRunner().invoke(cc.app, ["--data-dir", str(tmp_path)])
 
     assert result.exit_code == 0
     assert "No chat files" in result.output
+
+
+def test_whole_replays_exit_zero(tmp_path: Path) -> None:
+    write_chat(tmp_path, "111", [i * 2.0 for i in range(1800)])
+    write_vods(tmp_path, {"111": 3600.0})
+
+    result = CliRunner().invoke(cc.app, ["--data-dir", str(tmp_path)])
+
+    assert result.exit_code == 0, result.output
+    assert "1 replays, 0 partly missing." in result.output
+
+
+def test_a_quiet_stream_ending_in_a_raid_is_ok(tmp_path: Path) -> None:
+    trickle = [float(minute * 60) for minute in range(0, 170, 25)]
+    raid = [10_200.0 + i * 0.25 for i in range(2400)]
+    write_chat(tmp_path, "444", trickle + raid)
+    write_vods(tmp_path, {"444": 10_800.0})
+
+    result = CliRunner().invoke(cc.app, ["--data-dir", str(tmp_path)])
+
+    assert result.exit_code == 0, result.output
+
+
+@pytest.mark.parametrize("make_data_dir", [False, True], ids=["no data dir", "no chat folder"])
+def test_a_missing_folder_is_a_user_error(tmp_path: Path, make_data_dir: bool) -> None:
+    data_dir = tmp_path / "data"
+    if make_data_dir:
+        data_dir.mkdir()
+
+    result = CliRunner().invoke(cc.app, ["--data-dir", str(data_dir)])
+
+    assert result.exit_code == ExitCode.USER_ERROR
+    assert "doesn't exist" in result.output
