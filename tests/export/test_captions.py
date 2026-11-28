@@ -4,7 +4,11 @@ import importlib
 import importlib.util
 import subprocess
 import sys
+import threading
+import time
+import types
 import wave
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -127,6 +131,36 @@ def test_the_default_transcriber_uses_the_configured_model(
 def test_one_transcriber_is_shared_per_model_size() -> None:
     assert captions.transcriber_for("tiny") is captions.transcriber_for("tiny")
     assert captions.transcriber_for("tiny") is not captions.transcriber_for("base")
+
+
+def test_concurrent_first_calls_load_the_model_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    loads: list[str] = []
+    gate = threading.Barrier(4)
+
+    class FakeModel:
+        def __init__(self, size: str, **_: object) -> None:
+            time.sleep(0.05)  # long enough for the other threads to arrive
+            loads.append(size)
+
+    real = importlib.import_module
+
+    def fake_import(name: str, package: str | None = None) -> object:
+        if name == "faster_whisper":
+            return types.SimpleNamespace(WhisperModel=FakeModel)
+        return real(name, package)
+
+    monkeypatch.setattr(captions.importlib, "import_module", fake_import)
+    transcriber = FasterWhisperTranscriber("tiny")
+
+    def load() -> object:
+        gate.wait(timeout=5)
+        return transcriber._load()  # pyright: ignore[reportPrivateUsage]
+
+    with ThreadPoolExecutor(4) as pool:
+        models = list(pool.map(lambda _: load(), range(4)))
+
+    assert loads == ["tiny"]
+    assert all(model is models[0] for model in models)
 
 
 def test_missing_faster_whisper_is_a_captioning_error(
