@@ -94,9 +94,9 @@ Observed clips are incomplete and may be poor standalone highlights, so people j
 
 **Pairing.** Per held-out VOD, take each method's top 10. A moment both methods picked (temporal IoU ≥ 0.5) says nothing about which is better, so it is left out of both lists and counted. The rest are paired by rank: our best unshared moment against the baseline's best unshared moment, and so on.
 
-**Statistics.** Per comparison: the Wilson 95% interval and an exact two-sided sign test on the decisive judgments (ties left out), the win rate with ties counted as half, and a 95% bootstrap interval that resamples pairs (1,000 resamples, seeded). Several raters judging the same pair aren't independent, so the Wilson interval is too narrow when raters overlap; quote the pair bootstrap next to it. Also report position bias (how often A was picked; about 50% expected) and inter-rater agreement (mean pairwise percent agreement over pairs rated at least twice). At least 10 raters, each rating every pair, is the target (#69).
+**Statistics.** Per comparison: the Wilson 95% interval and an exact two-sided sign test on the decisive judgments (ties left out), the win rate with ties counted as half, a 95% bootstrap interval that resamples pairs (1,000 resamples, seeded), and a sign test on per-pair majorities (for each pair, the method most of its raters chose; even pairs left out). Several raters judging the same pair aren't independent, so the Wilson interval and the judgment-level sign test are too optimistic when raters overlap; the pair bootstrap and the pair-majority test account for that. Neither accounts for **rater clustering**: one person judging every pair, with their own taste, counts as many judgments, and no interval here resamples raters. With about 10 raters, say so next to the result. Answers that rate the clips 1-5 without choosing count for the mean ratings only, and their number is reported. Also report position bias (how often A was picked; about 50% expected) and inter-rater agreement (mean pairwise percent agreement over pairs rated at least twice). At least 10 raters, each rating every pair, is the target (#69).
 
-**Success criterion (set before rating):** ours is better if the lower bounds of both its win-rate intervals (Wilson and pair bootstrap) are above 50%, worse if both upper bounds are below 50%, and otherwise inconclusive.
+**Success criterion (set before rating):** ours is **better** only if all of these hold: at least 10 judged pairs from at least 2 VODs; the lower bounds of both win-rate intervals (Wilson and pair bootstrap) above 50%; the judgment-level sign test p < 0.05; and the pair-majority sign test p < 0.05. **Worse** is the same the other way round, and anything else is **inconclusive**. `score` applies this rule (`verdict` in `summary.json`, with the reasons when inconclusive).
 
 ### Running a taste test
 
@@ -112,20 +112,22 @@ Code: `autoclipper.eval.taste_test` and `scripts/taste_test.py`. Everything it w
 2. **Build the test.** Repeat `--ours`, `--baseline` and `--video` once per VOD, in the same order. The seed fixes the pair order and the A/B sides. The test ID is shown to raters, so it must not hint at the methods.
 
    ```bash
-   uv run python scripts/taste_test.py build --test-id tt-1 --seed 7        --ours artifacts/analysis/<id>-ours.json --baseline artifacts/analysis/<id>-chat_spike.json --video <vod.mp4>
+   uv run python scripts/taste_test.py build --test-id tt-1 --seed 7 \
+       --ours artifacts/analysis/<id>-ours.json --baseline artifacts/analysis/<id>-chat_spike.json --video <vod.mp4>
    ```
 
-   Clips are rendered like `autoclipper export` (default `center_crop`, no captions; `--layout` and `--captions` apply to every clip) into the cache `artifacts/taste-tests/clips/`, and later builds reuse them. The test's folder `artifacts/taste-tests/tt-1/` gets `page/` (the rating page `index.html` and the clips as `media/pair-NN-a.mp4`) and `key.json`, the private map from A/B to methods.
+   Clips are rendered like `autoclipper export` (default `center_crop`, no captions; `--layout` and `--captions` apply to every clip) into the cache `artifacts/taste-tests/clips/`. A cached clip's name holds the VOD, the interval, a hash of the render settings (layout, captions, export and facecam regions, package version) and a hash of the source file's name and size, so later builds reuse a clip only when all of those match; a build without `--video` reuses the one cached clip with matching settings. The test's folder `artifacts/taste-tests/tt-1/` gets `page/` (the rating page `index.html` and the clips as `media/pair-NN-a.mp4`) and `key.json`, the private map from A/B to methods. The page's clips are copies (never links to the cache) with one shared timestamp, so file dates don't show which method made which clip. Paths in the key are relative to the working directory (else just the file name).
 
-3. **Send raters the `page/` folder** (zipped), never `key.json`. A rater opens `index.html` in a browser, with no server or install, enters a name or initials, and goes through the pairs. Answers are saved in the browser as they go; *Download answers* saves `answers-tt-1-<name>.json` to send back. Put the files in `artifacts/taste-tests/tt-1/answers/`. A rater who sends two files counts once, with the later one.
+3. **Send raters the `page/` folder** (zipped), never `key.json`. A rater opens `index.html` in a browser, with no server or install, enters a name or initials, and goes through the pairs. Answers are saved in the browser as they go; *Download answers* saves `answers-tt-1-<name>.json` to send back. Before the next person rates on the same browser, press *New rater / start over*, which clears the saved answers. Put the files in `artifacts/taste-tests/tt-1/answers/`. A rater who sends two files (same name, ignoring case) counts once, with the later one; `score` prints which file replaced which. Ask raters for distinct names.
 
 4. **Score** into a new experiment folder (`exp-NNN`, [experiments](experiments.md)):
 
    ```bash
-   uv run python scripts/taste_test.py score --key artifacts/taste-tests/tt-1/key.json        --answers artifacts/taste-tests/tt-1/answers --out experiments/exp-NNN-blind-taste-test
+   uv run python scripts/taste_test.py score --key artifacts/taste-tests/tt-1/key.json \
+       --answers artifacts/taste-tests/tt-1/answers --out experiments/exp-NNN-blind-taste-test
    ```
 
-   This writes `summary.json` (every number above, the key's SHA-256 and the build settings), `summary.md` (the tables for the README) and `ratings.csv` (one row per judgment, raters as `rater_1`, `rater_2`, ...), from which the README's numbers can be reproduced. Names and notes never reach `experiments/`: notes go to `notes.md` next to the key. Write the README from the [template](experiments.md#results-readme-template) and record the VODs, the number of shared moments left out, the raters and how they were recruited.
+   This writes `summary.json` (every number above, the key's SHA-256 and the build settings), `summary.md` (the tables for the README) and `ratings.csv` (one row per answer, raters as `rater_1`, `rater_2`, ... numbered in the order of their answer files' SHA-256, not their names), from which the README's numbers can be reproduced. Names and notes never reach `experiments/`: notes go to `notes.md` next to the key (removed when a rescoring has none). Write the README from the [template](experiments.md#results-readme-template) and record the VODs, the number of shared moments left out, the raters and how they were recruited.
 
 ## 8. Reporting format
 
