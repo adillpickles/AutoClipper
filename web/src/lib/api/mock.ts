@@ -501,7 +501,7 @@ function highlightsStages(captions: boolean) {
   );
 }
 
-/** One queued render of either kind: what the shared render worker (§ 9.3) needs to plan. */
+/** One queued render of either kind: what the mock's render schedule (§ 9.3) needs to plan. */
 interface RenderSlot {
   id: string;
   created_ms: number;
@@ -534,7 +534,9 @@ function renderSlots(
 
 /**
  * When each render starts: one render at a time, first in first out across exports and
- * highlights videos (§ 9.3), after being queued for at least one step.
+ * highlights videos, after being queued for at least one step. The real server may run a few at
+ * once (`AUTOCLIPPER_RENDER_WORKERS`, § 9.3); one at a time is the simplest schedule the
+ * contract allows, and enough for frontend work.
  */
 export function renderSchedule(
   exports: Record<string, StoredExport>,
