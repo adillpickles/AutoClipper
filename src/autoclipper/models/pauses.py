@@ -83,8 +83,13 @@ def find_pauses_in_samples(
         rms = np.array([float(np.sqrt(np.mean(np.square(samples, dtype=np.float64))))])
     else:
         n_frames = 1 + (samples.size - frame_len) // hop_len
-        sq = np.square(samples.astype(np.float64, copy=False))
-        cumsum = np.concatenate(([0.0], np.cumsum(sq)))
+        # The running sum is written straight after a leading 0 (no concatenated copy) and the
+        # squares in place: the same values as ``concatenate(([0], cumsum(square(x))))``.
+        sq = samples.astype(np.float64, copy=True)
+        np.square(sq, out=sq)
+        cumsum = np.empty(sq.size + 1)
+        cumsum[0] = 0.0
+        np.cumsum(sq, out=cumsum[1:])
         starts = np.arange(n_frames) * hop_len
         rms = np.sqrt(np.maximum(0.0, (cumsum[starts + frame_len] - cumsum[starts]) / frame_len))
 
@@ -95,25 +100,18 @@ def find_pauses_in_samples(
     threshold = max(params.abs_floor_rms, params.quiet_ratio * loud_rms)
     quiet = rms <= threshold
 
+    # Runs of quiet frames, found with one diff instead of a Python loop over every frame: a
+    # run is ``[first, stop)`` in frame indices. Only the (few) runs go through Python, with the
+    # same integer sample bounds and float arithmetic as a frame-by-frame scan.
+    edges = np.diff(np.concatenate(([0], quiet.view(np.int8), [0])))
+    firsts = np.flatnonzero(edges == 1).tolist()
+    stops = np.flatnonzero(edges == -1).tolist()
+    n_quiet_frames = quiet.size
     pauses: list[tuple[float, float]] = []
-    run_start: int | None = None
-    for idx, is_quiet in enumerate(quiet):
-        if is_quiet and run_start is None:
-            run_start = idx
-        elif not is_quiet and run_start is not None:
-            start_sample = run_start * hop_len
-            end_sample = (idx - 1) * hop_len + frame_len
-            if (end_sample - start_sample) / sample_rate_hz >= params.min_pause_s:
-                pauses.append(
-                    (
-                        offset_s + start_sample / sample_rate_hz,
-                        offset_s + end_sample / sample_rate_hz,
-                    )
-                )
-            run_start = None
-    if run_start is not None:
-        start_sample = run_start * hop_len
-        end_sample = samples.size
+    for first, stop in zip(firsts, stops, strict=True):
+        start_sample = first * hop_len
+        # A run that reaches the last frame lasts to the end of the samples.
+        end_sample = samples.size if stop == n_quiet_frames else (stop - 1) * hop_len + frame_len
         if (end_sample - start_sample) / sample_rate_hz >= params.min_pause_s:
             pauses.append(
                 (
@@ -147,7 +145,8 @@ def find_pauses_in_wav(
             return []
         wav.setpos(first)
         raw = wav.readframes(last - first)
-    data = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
+    data = np.frombuffer(raw, dtype="<i2").astype(np.float32)
+    data /= 32768.0
     if n_channels > 1:
         data = data.reshape(-1, n_channels).mean(axis=1)
     return find_pauses_in_samples(data, sr, offset_s=first / sr, params=params)
