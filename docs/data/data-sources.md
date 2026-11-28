@@ -83,11 +83,21 @@ Subscriber-only VODs are skipped: the downloader tools can't fetch them without 
 - The wrapper runs ([`ChatDownloadArgs.cs`][td-args], [`IFileCollisionArgs.cs`][td-collision]):
 
   ```bash
-  TwitchDownloaderCLI chatdownload --id <video_id> --output data/raw/chat/<video_id>.json --collision Overwrite
+  TwitchDownloaderCLI chatdownload --id <video_id> --output data/raw/chat/<video_id>.json --threads 1 --collision Overwrite
   ```
 
+  `--threads 1` matters (#240). With the tool's default of 4 parallel chunks, 1.56.5 returned 5,200 of the demo VOD 2941757172's 38,897 messages: chat in 9 of its 27 five-minute stretches, half-hour holes, exit code 0 and nothing in the log. One thread got chat in all 27 stretches in about 2.5 minutes for the 2.2-hour VOD.
+
   Optional `--embed-images` also embeds the BTTV/FFZ/7TV emote lists (with images), the only way the file reveals third-party emotes.
-- **Timeout (#89):** the wrapper ends the tool when a run exceeds `chat_download_timeout_s` (15 min plus 5 min per VOD-hour, an hour when the VOD's length is unknown), deletes the partial raw file and raises `ChatDownloadError`, so ingest records a failed step instead of waiting forever. `chatdownload` is a single process, so ending it ends the download.
+- **Timeout (#89):** the wrapper ends the tool when a run exceeds `chat_download_timeout_s` (15 min plus 15 min per VOD-hour, four hours when the VOD's length is unknown; one thread runs at about 256 messages per second, so a 100k-messages-an-hour chat needs about 6.5 min per VOD-hour, #240), deletes the partial raw file and raises `ChatDownloadError`, so ingest records a failed step instead of waiting forever. `chatdownload` is a single process, so ending it ends the download.
+- **Coverage check (#240):** after parsing, ingest cuts the VOD into five-minute stretches and counts the ones with any chat (`autoclipper.ingest.chat_coverage`); the chat step's catalog detail says how many. A *gap* is a run of empty stretches 15 minutes or longer. A gap is *suspect* when the stretch on each side of it has at least 10 messages (one side for a gap at the start or end of the VOD): busy chat doesn't stop dead for a quarter of an hour and then resume busy. Gaps are judged by their edges rather than by the VOD's average, so a quiet stream that ends in a raid burst isn't flagged. A replay with a suspect gap is *partly missing*, and ingest then:
+  - downloads it once more right away and keeps whichever download covers more stretches (logged, counts only);
+  - on a later run, re-downloads a saved partly missing replay **once** if its catalog row predates the fix (chat `stage_version` `"1"`), so a file saved with the old command is repaired by analyzing the VOD again (the API's Re-analyze too). The saved file is replaced only if the new download covers more; whether it helped, found no more chat or failed (for example because the VOD was deleted), the step's new row carries chat `stage_version` `"2"` and its detail says what happened, so that replay is never downloaded again by itself. A replay that is gappy on Twitch's side therefore costs one extra download, not one per analysis;
+  - saves a replay that is still partly missing after the retry, with the gaps in the step's detail; `analyze` then adds the `chat_partly_missing` warning ([API contract § 3.5](../architecture/api-contract.md#35-degraded-results-and-failures)). To try again by hand, delete `interim/chat/<video_id>.parquet` and analyze or ingest the VOD.
+
+  Known limit: the raw replay has one fixed path per VOD (`raw/chat/<video_id>.json`), and ingest deletes a leftover one when it starts. Two ingests of the same VOD at once (the CLI and the backend, say) can delete each other's raw file and fail that chat step; run it again.
+
+  `uv run python scripts/chat_coverage.py [--data-dir DIR]` prints the coverage of every saved chat file (counts only, never chat text). It exits 0 when every replay is whole, 4 when any is partly missing, and 1 when the data directory or its `interim/chat` folder doesn't exist.
 - **Fields we read** (all from [`ChatRoot.cs`][td-root] unless noted; how the downloader fills them: [`ChatDownloader.cs`][td-dl]):
 
   | JSON field | Becomes | Source |

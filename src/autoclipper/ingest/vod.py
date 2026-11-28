@@ -45,6 +45,7 @@ from autoclipper.ffmpeg import Runner, probe
 from autoclipper.ingest import chat as chat_module
 from autoclipper.ingest.catalog import CatalogEntry, Status, read_catalog, record
 from autoclipper.ingest.catalog import write_table_atomically as _write_table
+from autoclipper.ingest.chat_coverage import ChatCoverage, chat_coverage
 from autoclipper.ingest.clips import VodClips, fetch_vod_clips
 from autoclipper.ingest.media import (
     Downloader,
@@ -67,6 +68,11 @@ log = logging.getLogger(__name__)
 
 STAGE_VERSION: Final = "1"
 """Bump when a step's output changes for the same input."""
+
+CHAT_STAGE_VERSION: Final = "2"
+"""The chat step's catalog ``stage_version``. ``"2"`` (#240): downloaded with ``--threads 1``
+and coverage-checked, so a partly missing replay was already retried; ``"1"`` rows predate
+that, and a partly missing replay saved under one is downloaded again once."""
 
 STEPS: Final = ("vod_meta", "clips", "chat", "audio")
 # Pilot VODs must be at least this old when their clips are captured (labeling.md § 7).
@@ -228,7 +234,8 @@ def ingest_vod(
         step: StepName, status: Status, tool: str, detail: str, *, fire: bool = True
     ) -> StepResult:
         error = None if status == "ok" else detail
-        entry = CatalogEntry(step, video_id, status, tool, STAGE_VERSION, tools.clock(), error)
+        version = CHAT_STAGE_VERSION if step == "chat" else STAGE_VERSION
+        entry = CatalogEntry(step, video_id, status, tool, version, tools.clock(), error)
         record(data_dir, entry)
         catalog[(step, video_id)] = entry
         log.info("ingest step=%s video_id=%s status=%s", step, video_id, status)
@@ -311,6 +318,24 @@ def ingest_vod(
     # 3. Chat.
     chat_file = chat_path(data_dir, video_id)
     chat_entry = done_before("chat", chat_file.is_file())
+    duration_s = None if vod is None or vod.duration_s <= 0 else vod.duration_s
+    # A replay saved by an older chat stage (before #240's --threads 1) that is partly missing
+    # is downloaded again, once: whatever happens, the step's new row carries the current
+    # `CHAT_STAGE_VERSION`, so a replay that is gappy on Twitch's side isn't fetched forever.
+    # The saved file stays in place unless the new download covers more of the VOD.
+    redo_from: ChatCoverage | None = None
+    can_download = tools.salt is not None and not vod_gone
+    if (
+        chat_entry is not None
+        and chat_entry.status == "ok"
+        and chat_entry.stage_version != CHAT_STAGE_VERSION
+        and duration_s
+        and can_download
+    ):
+        saved = _saved_chat_coverage(chat_file, duration_s)
+        if saved is not None and saved.partly_missing:
+            _log_partly_missing(video_id, saved, "saved by an older stage; downloading it again")
+            redo_from, chat_entry = saved, None
     tool = f"{chat_module.TOOL_NAME}@{chat_module.PINNED_TOOL_VERSION}"
     if chat_entry is not None:
         skip("chat", chat_entry)
@@ -319,34 +344,65 @@ def ingest_vod(
     elif tools.salt is None:
         finish("chat", "failed", tool, tools.missing_salt)
     else:
-        try:
+        salt = tools.salt
+
+        def download() -> chat_module.ChatReplay:
             try:
-                replay = chat_module.download_chat(
+                return chat_module.download_chat(
                     video_id,
                     raw_chat,
-                    salt=tools.salt,
+                    salt=salt,
                     binary=tools.chat_binary,
                     runner=tools.chat_runner,
                     # A stalled tool fails the step instead of hanging the run (#89).
-                    timeout_s=chat_module.chat_download_timeout_s(
-                        None if vod is None else vod.duration_s
-                    ),
+                    timeout_s=chat_module.chat_download_timeout_s(duration_s),
                 )
-                _write_chat(chat_file, replay)
             finally:
                 # The raw replay holds usernames: never leave it behind, not after a failure
                 # and not after an interrupt (Ctrl+C) either.
                 raw_chat.unlink(missing_ok=True)
+
+        try:
+            replay = download()
+            coverage = None if duration_s is None else _replay_coverage(replay, duration_s)
+            if coverage is not None and coverage.partly_missing:
+                replay, coverage = _retry_partly_missing(video_id, replay, coverage, download)
+            if (
+                redo_from is not None
+                and coverage is not None
+                and not _covers_more(coverage, redo_from)
+            ):
+                raise _KeepSavedChat(coverage)
+            _write_chat(chat_file, replay)
         except Exception as exc:  # recorded, not fatal
-            finish("chat", "failed", tool, _describe(exc))
+            if redo_from is None:
+                finish("chat", "failed", tool, _describe(exc))
+            else:  # the saved replay is still the best chat there is; never redo it again
+                why = (
+                    f"downloading it again found no more chat (chat in {exc.coverage.n_covered} "
+                    f"of {exc.coverage.n_stretches} stretches)"
+                    if isinstance(exc, _KeepSavedChat)
+                    else f"downloading it again failed ({type(exc).__name__})"
+                )
+                log.warning("kept the saved chat replay video_id=%s reason=%s", video_id, why)
+                finish(
+                    "chat",
+                    "ok",
+                    tool,
+                    f"kept the saved replay in {chat_file}: {why}"
+                    + _chat_coverage_note(video_id, redo_from),
+                )
         else:
             version = replay.tool_version or chat_module.PINNED_TOOL_VERSION
-            finish(
-                "chat",
-                "ok",
-                f"{chat_module.TOOL_NAME}@{version}",
-                f"{len(replay.messages)} messages in {chat_file}",
-            )
+            detail = f"{len(replay.messages)} messages in {chat_file}"
+            if redo_from is not None:
+                detail = (
+                    f"downloaded again (the saved replay had chat in {redo_from.n_covered} of "
+                    f"{redo_from.n_stretches} stretches): {detail}"
+                )
+            if coverage is not None:
+                detail += _chat_coverage_note(video_id, coverage)
+            finish("chat", "ok", f"{chat_module.TOOL_NAME}@{version}", detail)
 
     # 4. Audio.
     wav = normalized_audio_path(data_dir, video_id)
@@ -716,6 +772,86 @@ def _take_snapshot(
 
 def _iso(value: datetime) -> str:
     return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+class _KeepSavedChat(Exception):
+    """A fresh download of a partly missing saved replay covered no more of the VOD."""
+
+    def __init__(self, coverage: ChatCoverage) -> None:
+        super().__init__("the new download covers no more of the VOD")
+        self.coverage = coverage
+
+
+def _covers_more(new: ChatCoverage, old: ChatCoverage) -> bool:
+    """Whether `new` covers more stretches than `old` (more messages breaks a tie)."""
+    return (new.n_covered, new.n_messages) > (old.n_covered, old.n_messages)
+
+
+def _replay_coverage(replay: chat_module.ChatReplay, duration_s: float) -> ChatCoverage:
+    return chat_coverage((m.offset_s for m in replay.messages), duration_s)
+
+
+def _saved_chat_coverage(path: Path, duration_s: float) -> ChatCoverage | None:
+    """The coverage of a saved chat table, or None when it can't be read (left to analyze)."""
+    try:
+        offsets = pq.read_table(path, columns=["offset_s"], memory_map=False)["offset_s"]
+    except Exception as exc:  # an unreadable file is analyze's to report, not a reason to refetch
+        log.warning("saved chat unreadable path=%s error=%s", path, type(exc).__name__)
+        return None
+    return chat_coverage((o for o in offsets.to_pylist() if o is not None), duration_s)
+
+
+def _log_partly_missing(video_id: str, coverage: ChatCoverage, what: str) -> None:
+    """Log a partly missing replay (#240) by counts only, as ``key=value`` pairs and a note."""
+    log.warning(
+        "chat replay partly missing video_id=%s messages=%d covered=%d stretches=%d "
+        "gaps_min=%s missing_s=%.0f (%s)",
+        video_id,
+        coverage.n_messages,
+        coverage.n_covered,
+        coverage.n_stretches,
+        coverage.describe_gaps(compact=True),
+        coverage.missing_s,
+        what,
+    )
+
+
+def _retry_partly_missing(
+    video_id: str,
+    replay: chat_module.ChatReplay,
+    coverage: ChatCoverage,
+    download: Callable[[], chat_module.ChatReplay],
+) -> tuple[chat_module.ChatReplay, ChatCoverage]:
+    """Download a partly missing replay once more; keep whichever covers more of the VOD."""
+    _log_partly_missing(video_id, coverage, "the download; trying once more")
+    try:
+        second = download()
+    except Exception as exc:  # the first download still counts
+        log.warning(
+            "chat retry failed video_id=%s error=%s; keeping the first download",
+            video_id,
+            type(exc).__name__,
+        )
+        return replay, coverage
+    second_coverage = _replay_coverage(second, coverage.duration_s)
+    better = _covers_more(second_coverage, coverage)
+    log.info(
+        "chat retry done video_id=%s messages=%d covered=%d kept=%s",
+        video_id,
+        second_coverage.n_messages,
+        second_coverage.n_covered,
+        "retry" if better else "first",
+    )
+    return (second, second_coverage) if better else (replay, coverage)
+
+
+def _chat_coverage_note(video_id: str, coverage: ChatCoverage) -> str:
+    """The chat step's coverage note; logs a warning when the replay is still partly missing."""
+    note = f"; chat in {coverage.n_covered} of {coverage.n_stretches} five-minute stretches"
+    if coverage.partly_missing:
+        _log_partly_missing(video_id, coverage, "saved anyway; analyze warns chat_partly_missing")
+        note += f", none in {coverage.describe_gaps()}"
+    return note
 
 
 def _write_chat(path: Path, replay: chat_module.ChatReplay) -> None:

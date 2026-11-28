@@ -22,7 +22,12 @@ from typer.testing import CliRunner
 from autoclipper import tables
 from autoclipper.cli import ExitCode, app
 from autoclipper.config import TwitchCredentials
-from autoclipper.ingest.catalog import catalog_path, read_catalog, write_table_atomically
+from autoclipper.ingest.catalog import (
+    catalog_path,
+    read_catalog,
+    record,
+    write_table_atomically,
+)
 from autoclipper.ingest.chat import (
     PINNED_TOOL_VERSION,
     ChatReplay,
@@ -38,8 +43,10 @@ from autoclipper.ingest.media import (
 )
 from autoclipper.ingest.twitch_api import Broadcaster, HelixClient
 from autoclipper.ingest.vod import (
+    CHAT_STAGE_VERSION,
     IngestReport,
     IngestTools,
+    StepResult,
     _write_chat,  # pyright: ignore[reportPrivateUsage]
     audio_source_path,
     broadcasters_path,
@@ -292,6 +299,277 @@ def test_a_failed_chat_parse_leaves_no_raw_file(tmp_path: Path, chat_binary: Pat
     assert not raw_chat_path(data, VIDEO_ID).exists()
     assert not chat_path(data, VIDEO_ID).exists()
     assert "ChatDownloadError" in (read_catalog(data)[("chat", VIDEO_ID)].error or "")
+
+
+def busy_chat_payload(offsets_s: Sequence[float]) -> bytes:
+    """The chat fixture with its first comment copied to each of `offsets_s`."""
+    root = json.loads((FIXTURES / "chat_replay.json").read_text(encoding="utf-8"))
+    template = root["comments"][0]
+    root["comments"] = [
+        {**template, "_id": f"comment-{i}", "content_offset_seconds": offset}
+        for i, offset in enumerate(offsets_s)
+    ]
+    return json.dumps(root).encode()
+
+
+class SequenceChatTool(FakeChatTool):
+    """Writes the next payload of `payloads` on each call (the last one repeats)."""
+
+    def __init__(self, *payloads: bytes) -> None:
+        super().__init__(payload=payloads[0])
+        self.payloads = payloads
+        self.timeout_s: float | None = None
+
+    def __call__(self, args: Sequence[str], *, timeout_s: float | None = None) -> CommandResult:
+        self.timeout_s = timeout_s
+        self.payload = self.payloads[min(self.calls, len(self.payloads) - 1)]
+        return super().__call__(args, timeout_s=timeout_s)
+
+
+# Busy chat in the first and last 10 minutes of the hour-long fake VOD, none in between.
+GAPPY = busy_chat_payload([i * 1.0 for i in range(600)] + [3000.0 + i for i in range(600)])
+WHOLE = busy_chat_payload([i * 3.0 for i in range(1200)])
+
+
+def chat_step(report: IngestReport) -> StepResult:
+    (step,) = [s for s in report.steps if s.step == "chat"]
+    return step
+
+
+def ingest_chat(data: Path, chat_binary: Path, chat: FakeChatTool) -> IngestReport:
+    return ingest_vod(
+        VIDEO_ID,
+        data_dir=data,
+        tools=tools(chat_binary, chat=chat, downloader=FakeDownloader(None, OSError("off"))),
+    )
+
+
+def test_a_replay_that_stays_gappy_is_retried_once_then_saved_and_noted(
+    tmp_path: Path, chat_binary: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#240: a busy replay with a 40-minute hole is downloaded once more, then kept."""
+    chat = SequenceChatTool(GAPPY)
+
+    with caplog.at_level("WARNING", logger="autoclipper.ingest.vod"):
+        report = ingest_chat(tmp_path / "data", chat_binary, chat)
+
+    step = chat_step(report)
+    assert chat.calls == 2  # one retry, not more
+    assert step.outcome == "ok"  # recorded, not failed: analyze warns chat_partly_missing
+    assert "chat in 4 of 12 five-minute stretches, none in 10-50 min" in step.detail
+    assert "gaps_min=10-50 " in caplog.text  # one key=value token, parseable
+    assert "trying once more" in caplog.text
+    assert "hello" not in caplog.text  # counts only, never chat text
+    assert not raw_chat_path(tmp_path / "data", VIDEO_ID).exists()
+
+
+def test_a_retry_that_fills_the_gaps_is_kept(tmp_path: Path, chat_binary: Path) -> None:
+    data = tmp_path / "data"
+    chat = SequenceChatTool(GAPPY, WHOLE)
+
+    step = chat_step(ingest_chat(data, chat_binary, chat))
+
+    assert chat.calls == 2
+    assert step.detail.endswith("; chat in 12 of 12 five-minute stretches")
+    assert pl.read_parquet(chat_path(data, VIDEO_ID)).height == 1200
+
+
+def test_a_failed_retry_keeps_the_first_download(tmp_path: Path, chat_binary: Path) -> None:
+    data = tmp_path / "data"
+    chat = SequenceChatTool(GAPPY, b"not json")
+
+    step = chat_step(ingest_chat(data, chat_binary, chat))
+
+    assert chat.calls == 2
+    assert step.outcome == "ok"
+    assert "none in 10-50 min" in step.detail
+    assert pl.read_parquet(chat_path(data, VIDEO_ID)).height == 1200
+    assert not raw_chat_path(data, VIDEO_ID).exists()
+
+
+# Chat in stretches 0, 1, 5, 10 and 11: more than GAPPY's 4, still with two 15+ minute holes.
+LESS_GAPPY = busy_chat_payload(
+    [i * 1.0 for i in range(600)]
+    + [1500.0 + i for i in range(300)]
+    + [3000.0 + i for i in range(600)]
+)
+
+
+def save_legacy_gappy_replay(data: Path, chat_binary: Path) -> bytes:
+    """A gappy replay saved under a pre-#240 chat row (stage_version "1"); its file's bytes."""
+    ingest_chat(data, chat_binary, SequenceChatTool(GAPPY))
+    entry = read_catalog(data)[("chat", VIDEO_ID)]
+    assert entry.stage_version == CHAT_STAGE_VERSION == "2"
+    record(data, dataclasses.replace(entry, stage_version="1"))
+    return chat_path(data, VIDEO_ID).read_bytes()
+
+
+def test_a_fresh_gappy_replay_is_not_downloaded_again_on_later_runs(
+    tmp_path: Path, chat_binary: Path
+) -> None:
+    """Review of #251: a replay gappy on Twitch's side was fetched twice on every analysis."""
+    data = tmp_path / "data"
+    first = SequenceChatTool(GAPPY)
+    ingest_chat(data, chat_binary, first)
+    later = SequenceChatTool(WHOLE)
+
+    step = chat_step(ingest_chat(data, chat_binary, later))
+
+    assert first.calls == 2  # the download and its one retry
+    assert later.calls == 0
+    assert step.outcome == "skipped"
+
+
+def test_a_legacy_gappy_replay_is_downloaded_again_once(
+    tmp_path: Path, chat_binary: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A replay saved before #240's fix is repaired by ingesting (or analyzing) again."""
+    data = tmp_path / "data"
+    save_legacy_gappy_replay(data, chat_binary)
+    again = SequenceChatTool(WHOLE)
+
+    with caplog.at_level("WARNING", logger="autoclipper.ingest.vod"):
+        step = chat_step(ingest_chat(data, chat_binary, again))
+
+    assert again.calls == 1
+    assert step.outcome == "ok"
+    assert step.detail.startswith("downloaded again (the saved replay had chat in 4 of 12")
+    assert step.detail.endswith("; chat in 12 of 12 five-minute stretches")
+    assert "saved by an older stage; downloading it again" in caplog.text
+    assert read_catalog(data)[("chat", VIDEO_ID)].stage_version == CHAT_STAGE_VERSION
+    third = SequenceChatTool(WHOLE)
+    assert chat_step(ingest_chat(data, chat_binary, third)).outcome == "skipped"
+    assert third.calls == 0
+
+
+def test_a_better_but_still_gappy_redownload_replaces_the_saved_replay(
+    tmp_path: Path, chat_binary: Path
+) -> None:
+    data = tmp_path / "data"
+    saved = save_legacy_gappy_replay(data, chat_binary)
+    again = SequenceChatTool(LESS_GAPPY)
+
+    step = chat_step(ingest_chat(data, chat_binary, again))
+
+    assert again.calls == 2  # the redo is gappy too, so it gets its one retry
+    assert step.outcome == "ok"
+    assert chat_path(data, VIDEO_ID).read_bytes() != saved
+    assert pl.read_parquet(chat_path(data, VIDEO_ID)).height == 1500
+    assert step.detail.startswith("downloaded again (the saved replay had chat in 4 of 12")
+    assert "chat in 5 of 12 five-minute stretches, none in 10-25, 30-50 min" in step.detail
+
+
+@pytest.mark.parametrize(
+    ("second", "calls", "why"),
+    [
+        (b"not json", 1, "downloading it again failed (ChatDownloadError)"),
+        (GAPPY, 2, "downloading it again found no more chat (chat in 4 of 12 stretches)"),
+    ],
+    ids=["download fails", "no better"],
+)
+def test_a_legacy_gappy_replay_is_kept_and_never_retried_when_downloading_again_does_not_help(
+    tmp_path: Path, chat_binary: Path, second: bytes, calls: int, why: str
+) -> None:
+    """The gappy replay is still the best chat there is: the step stays ok, the file stays,
+    and the new row's stage version stops later runs from downloading it again."""
+    data = tmp_path / "data"
+    saved = save_legacy_gappy_replay(data, chat_binary)
+    again = SequenceChatTool(second)
+
+    step = chat_step(ingest_chat(data, chat_binary, again))
+
+    assert again.calls == calls  # a failed download isn't retried; a gappy one is, once
+    assert step.outcome == "ok"
+    assert step.detail.startswith(f"kept the saved replay in {chat_path(data, VIDEO_ID)}: {why}")
+    assert "none in 10-50 min" in step.detail
+    assert chat_path(data, VIDEO_ID).read_bytes() == saved
+    entry = read_catalog(data)[("chat", VIDEO_ID)]
+    assert (entry.status, entry.stage_version) == ("ok", CHAT_STAGE_VERSION)
+    assert not raw_chat_path(data, VIDEO_ID).exists()
+    third = SequenceChatTool(WHOLE)
+    ingest_chat(data, chat_binary, third)
+    assert third.calls == 0
+
+
+def test_a_vod_deleted_after_the_first_ingest_keeps_its_saved_replay(
+    tmp_path: Path, chat_binary: Path
+) -> None:
+    """The metadata step is done, so ingest only learns from the chat tool that the VOD is gone:
+    one failed call, and the saved replay is kept."""
+    data = tmp_path / "data"
+    saved = save_legacy_gappy_replay(data, chat_binary)
+    deleted = SequenceChatTool(WHOLE)
+    deleted.returncode = 1  # TwitchDownloaderCLI fails on a deleted VOD
+
+    step = chat_step(ingest_chat(data, chat_binary, deleted))
+
+    assert deleted.calls == 1
+    assert step.outcome == "ok"
+    assert "downloading it again failed (ChatDownloadError)" in step.detail
+    assert chat_path(data, VIDEO_ID).read_bytes() == saved
+
+
+def test_a_legacy_gappy_replay_is_left_alone_without_the_salt(
+    tmp_path: Path, chat_binary: Path
+) -> None:
+    """No download can run, so the saved replay isn't thrown away for a step that would fail."""
+    data = tmp_path / "data"
+    save_legacy_gappy_replay(data, chat_binary)
+    again = SequenceChatTool(WHOLE)
+
+    report = ingest_vod(
+        VIDEO_ID,
+        data_dir=data,
+        tools=tools(chat_binary, chat=again, salt=None, downloader=FakeDownloader(None, OSError())),
+    )
+
+    assert again.calls == 0
+    assert chat_step(report).outcome == "skipped"
+    assert read_catalog(data)[("chat", VIDEO_ID)].status == "ok"
+
+
+def test_a_saved_whole_replay_is_skipped_on_the_next_run(tmp_path: Path, chat_binary: Path) -> None:
+    data = tmp_path / "data"
+    ingest_chat(data, chat_binary, SequenceChatTool(WHOLE))
+    again = SequenceChatTool(WHOLE)
+
+    step = chat_step(ingest_chat(data, chat_binary, again))
+
+    assert again.calls == 0
+    assert step.outcome == "skipped"
+
+
+def test_without_vod_metadata_the_chat_step_has_no_coverage_note(
+    tmp_path: Path, chat_binary: Path
+) -> None:
+    """The VOD's length is unknown: nothing to measure, no retry, the unknown-length bound."""
+    data = tmp_path / "data"
+    chat = SequenceChatTool(GAPPY)
+    no_helix = IngestTools(
+        helix=None, salt=SALT, chat_runner=chat, chat_binary=chat_binary, clock=lambda: NOW
+    )
+
+    report = ingest_vod(VIDEO_ID, data_dir=data, tools=no_helix)
+
+    step = chat_step(report)
+    assert outcomes(report)["vod_meta"] == "failed"
+    assert step.outcome == "ok"
+    assert step.detail == f"1200 messages in {chat_path(data, VIDEO_ID)}"
+    assert chat.calls == 1
+    assert chat.timeout_s == chat_download_timeout_s(None)
+
+
+def test_a_replay_covering_the_vod_is_noted_without_a_warning(
+    tmp_path: Path, chat_binary: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    chat = SequenceChatTool(WHOLE)
+
+    with caplog.at_level("WARNING", logger="autoclipper.ingest.vod"):
+        step = chat_step(ingest_chat(tmp_path / "data", chat_binary, chat))
+
+    assert chat.calls == 1
+    assert step.detail.endswith("; chat in 12 of 12 five-minute stretches")
+    assert "partly missing" not in caplog.text
 
 
 # --- Re-runs -----------------------------------------------------------------------------------
