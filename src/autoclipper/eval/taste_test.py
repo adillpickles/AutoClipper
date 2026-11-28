@@ -491,7 +491,7 @@ def sign_test_p(successes: int, n: int) -> float | None:
 def load_key(path: Path) -> dict[str, Any]:
     """Read and check a key file."""
     try:
-        key = json.loads(path.read_text(encoding="utf-8"))
+        key = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError) as exc:
         raise TasteTestError(f"can't read key {path}: {exc}") from None
     if not isinstance(key, dict) or key.get("format") != KEY_FORMAT:
@@ -507,12 +507,19 @@ class AnswerSheets:
         sheets: One answer file's content per rater, ordered by the SHA-256 of the file's
             bytes: a fixed order that doesn't follow the raters' names, so ``rater_N`` can't
             be matched back to a name by sorting.
+        files: The file each sheet came from, in the same order (for error messages, which
+            only the person scoring sees).
         replaced: ``(dropped, kept)`` file pairs where a later file by the same rater (names
             compared case-insensitively) replaced an earlier one.
+        shared_sessions: Groups of files with one ``session_id`` but different rater names:
+            likely one browser handed to a second rater without starting over, so the second
+            file may still hold the first rater's answers.
     """
 
     sheets: list[dict[str, Any]]
+    files: list[Path]
     replaced: list[tuple[Path, Path]]
+    shared_sessions: list[list[Path]] = field(default_factory=list[list[Path]])
 
 
 def _check_sheet(file: Path, data: object, test_id: str) -> dict[str, Any]:
@@ -526,6 +533,8 @@ def _check_sheet(file: Path, data: object, test_id: str) -> dict[str, Any]:
         raise TasteTestError(f"{file} has no rater name")
     if not isinstance(sheet.get("submitted_at", ""), str):
         raise TasteTestError(f"{file}: submitted_at must be a string")
+    if not isinstance(sheet.get("session_id", ""), str):
+        raise TasteTestError(f"{file}: session_id must be a string")
     answers = sheet.get("answers")
     if not isinstance(answers, list):
         raise TasteTestError(f"{file}: answers must be a list")
@@ -558,7 +567,7 @@ def load_answers(paths: Sequence[Path], test_id: str) -> AnswerSheets:
     for file in files:
         try:
             raw = file.read_bytes()
-            data = json.loads(raw.decode("utf-8"))
+            data = json.loads(raw.decode("utf-8-sig"))  # a BOM is fine
         except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise TasteTestError(f"can't read answers {file}: {exc}") from None
         sheet = _check_sheet(file, data, test_id)
@@ -578,7 +587,27 @@ def load_answers(paths: Sequence[Path], test_id: str) -> AnswerSheets:
     if not by_rater:
         raise TasteTestError("no answer files found")
     ordered = sorted(by_rater.values(), key=lambda entry: entry[2])
-    return AnswerSheets([sheet for _, sheet, _ in ordered], replaced)
+    by_session: dict[str, list[tuple[str, Path]]] = defaultdict(list)
+    for file, sheet, _ in ordered:
+        if sheet.get("session_id"):
+            by_session[sheet["session_id"]].append((sheet["rater"].strip().casefold(), file))
+    shared = [
+        sorted(file for _, file in entries)
+        for entries in by_session.values()
+        if len({name for name, _ in entries}) > 1
+    ]
+    for group in shared:
+        logger.warning(
+            "answers %s share one browser session under different names; the later rater may "
+            "not have started over",
+            ", ".join(f.name for f in group),
+        )
+    return AnswerSheets(
+        [sheet for _, sheet, _ in ordered],
+        [file for file, _, _ in ordered],
+        replaced,
+        shared,
+    )
 
 
 def _rating(value: object, where: str) -> int | None:
@@ -594,26 +623,37 @@ def comparison_name(ours_scorer: str, baseline_scorer: str) -> str:
     return f"{ours_scorer} vs {baseline_scorer}"
 
 
-def resolve(key: Mapping[str, Any], answers: Sequence[Mapping[str, Any]]) -> list[Judgment]:
+def resolve(
+    key: Mapping[str, Any],
+    answers: Sequence[Mapping[str, Any]],
+    sources: Sequence[str] | None = None,
+) -> list[Judgment]:
     """Turn the raters' A/B/tie answers into judgments about methods, using the key.
 
     Raters are renamed ``rater_1``, ``rater_2``... in the order given (`AnswerSheets.sheets`).
     An answer with neither a choice nor a rating is a skipped pair and left out.
+
+    Args:
+        key: The test's key.
+        answers: One answer sheet per rater.
+        sources: What to call each sheet in error messages (its file name); default
+            ``rater_N``. Errors only reach the person scoring.
     """
     pairs = {p["pair_id"]: p for p in key["pairs"]}
     judgments: list[Judgment] = []
     for number, sheet in enumerate(answers, start=1):
         rater = f"rater_{number}"
+        source = sources[number - 1] if sources is not None else rater
         seen: set[str] = set()
         for answer in sheet.get("answers", []):
             pair_id = answer.get("pair_id")
             pair = pairs.get(pair_id)
             if pair is None:
-                raise TasteTestError(f"{rater} answered unknown pair {pair_id!r}")
+                raise TasteTestError(f"{source} answered unknown pair {pair_id!r}")
             if pair_id in seen:
-                raise TasteTestError(f"{rater} answered {pair_id} twice")
+                raise TasteTestError(f"{source} answered {pair_id} twice")
             seen.add(pair_id)
-            where = f"{rater}, {pair_id}"
+            where = f"{source}, {pair_id}"
             choice = answer.get("choice")
             if choice == "":
                 choice = None
@@ -752,8 +792,10 @@ def verdict(comparison: Mapping[str, Any]) -> dict[str, Any]:
 
     Ours is ``better`` when, with at least `MIN_PAIRS` judged pairs from at least `MIN_VODS`
     VODs, both win-rate intervals (Wilson and pair bootstrap) lie above 0.5, the sign test on
-    judgments gives p < `ALPHA` and so does the sign test on per-pair majorities. ``worse`` is
-    the same the other way round. Anything else is ``inconclusive``, with the reasons.
+    judgments gives p < `ALPHA`, and so does the sign test on per-pair majorities with more
+    pairs won by ours than by the baseline (the test is two-sided, so its direction is checked
+    here). ``worse`` is the same the other way round. Anything else is ``inconclusive``, with
+    the reasons.
     """
     reasons: list[str] = []
     if comparison["n_pairs"] < MIN_PAIRS:
@@ -770,6 +812,17 @@ def verdict(comparison: Mapping[str, Any]) -> dict[str, Any]:
             direction = "worse"
     if direction is None:
         reasons.append("a win-rate interval includes 50 %")
+    majority = comparison["pair_majority"]
+    if direction == "better" and majority["ours"] <= majority["baseline"]:
+        reasons.append(
+            f"ours won the majority of only {majority['ours']} pairs against "
+            f"{majority['baseline']} for the baseline"
+        )
+    if direction == "worse" and majority["baseline"] <= majority["ours"]:
+        reasons.append(
+            f"the baseline won the majority of only {majority['baseline']} pairs against "
+            f"{majority['ours']} for ours"
+        )
     for name in ("sign_test_p", "pair_majority_sign_test_p"):
         p = comparison[name]
         if p is None or p >= ALPHA:
@@ -777,8 +830,8 @@ def verdict(comparison: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "result": direction if direction is not None and not reasons else "inconclusive",
         "reasons": reasons,
-        "rule": f"both 95% intervals beyond 50 %, both sign tests p < {ALPHA}, at least "
-        f"{MIN_PAIRS} pairs from {MIN_VODS} VODs",
+        "rule": f"both 95% intervals beyond 50 %, both sign tests p < {ALPHA} with most "
+        f"pair majorities the same way, at least {MIN_PAIRS} pairs from {MIN_VODS} VODs",
     }
 
 
@@ -919,6 +972,7 @@ class ScoredTest:
     markdown_path: Path
     notes_path: Path | None
     replaced: list[tuple[Path, Path]]
+    shared_sessions: list[list[Path]] = field(default_factory=list[list[Path]])
 
 
 def _sha256(path: Path) -> str:
@@ -954,7 +1008,7 @@ def score_test(
     """
     key = load_key(key_path)
     loaded = load_answers(answer_paths, key["test_id"])
-    judgments = resolve(key, loaded.sheets)
+    judgments = resolve(key, loaded.sheets, [f.name for f in loaded.files])
     if not judgments:
         raise TasteTestError("the answer files hold no answers")
     used_seed = key["seed"] if seed is None else seed
@@ -980,6 +1034,7 @@ def score_test(
         "n_pairs_built": len(key["pairs"]),
         "n_shared_left_out": len(key["shared"]),
         "n_answer_files_replaced": len(loaded.replaced),
+        "n_shared_sessions": len(loaded.shared_sessions),
         **summarize(judgments, seed=used_seed),
     }
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1025,4 +1080,12 @@ def score_test(
         written = target
     else:
         target.unlink(missing_ok=True)
-    return ScoredTest(summary, summary_path, ratings_path, markdown_path, written, loaded.replaced)
+    return ScoredTest(
+        summary,
+        summary_path,
+        ratings_path,
+        markdown_path,
+        written,
+        loaded.replaced,
+        loaded.shared_sessions,
+    )

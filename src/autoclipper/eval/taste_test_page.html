@@ -99,8 +99,20 @@ function emptyAnswer(id) {
   return { pair_id: id, choice: null, rating_a: null, rating_b: null, note: "" };
 }
 
-function emptyState() {
-  return { rater: "", index: 0, answers: TEST.pairs.map((p) => emptyAnswer(p.id)) };
+// A random ID per rater session in this browser; starting over makes a new one, so the
+// scorer can tell when two names came from one session that never started over.
+function newSession() {
+  if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+  return Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 12);
+}
+
+function emptyState(rater) {
+  return {
+    rater: rater || "",
+    session_id: newSession(),
+    index: 0,
+    answers: TEST.pairs.map((p) => emptyAnswer(p.id)),
+  };
 }
 
 let state = emptyState();
@@ -109,6 +121,7 @@ try {
   if (saved && Array.isArray(saved.answers)) {
     const byId = Object.fromEntries(saved.answers.map((a) => [a.pair_id, a]));
     state.rater = saved.rater || "";
+    state.session_id = saved.session_id || state.session_id;
     state.index = Math.min(Math.max(0, saved.index | 0), TEST.pairs.length - 1);
     state.answers = TEST.pairs.map((p) => Object.assign(emptyAnswer(p.id), byId[p.id] || {}));
   }
@@ -183,7 +196,22 @@ for (const side of ["a", "b"]) {
 }
 $("note").addEventListener("input", (event) => { current().note = event.target.value; save(); });
 $("rater").value = state.rater;
-$("rater").addEventListener("input", (event) => { state.rater = event.target.value.trim(); save(); });
+// A different name over answers already given most likely means a new person: offer to
+// start over so they don't inherit the previous rater's answers.
+$("rater").addEventListener("change", (event) => {
+  const name = event.target.value.trim();
+  const before = state.rater;
+  if (name && before && name.toLowerCase() !== before.toLowerCase() && answered() > 0) {
+    if (confirm("Start over for a new rater? This clears the " + answered() + " answers " +
+                "saved for " + before + ". Download them first if you haven't. Press Cancel " +
+                "to keep them and only correct the name.")) {
+      startOver(name);
+      return;
+    }
+  }
+  state.rater = name;
+  save();
+});
 $("prev").addEventListener("click", () => show(state.index - 1));
 $("next").addEventListener("click", () => {
   if (state.index < TEST.pairs.length - 1) { show(state.index + 1); return; }
@@ -199,6 +227,7 @@ $("download").addEventListener("click", () => {
     format: TEST.format,
     test_id: TEST.test_id,
     rater: state.rater,
+    session_id: state.session_id,
     submitted_at: new Date().toISOString(),
     answers: state.answers,
   };
@@ -206,7 +235,9 @@ $("download").addEventListener("click", () => {
   const link = document.createElement("a");
   const safe = state.rater.replace(/[^A-Za-z0-9_-]+/g, "_").slice(0, 40) || "rater";
   link.href = URL.createObjectURL(blob);
-  link.download = "answers-" + TEST.test_id + "-" + safe + ".json";
+  // The session suffix keeps names that differ only in non-ASCII letters apart (Zoë, Zoé).
+  const suffix = state.session_id.replace(/[^A-Za-z0-9]/g, "").slice(0, 6);
+  link.download = "answers-" + TEST.test_id + "-" + safe + "-" + suffix + ".json";
   document.body.appendChild(link);
   link.click();
   link.remove();
@@ -214,16 +245,19 @@ $("download").addEventListener("click", () => {
   $("status").textContent = "Saved " + link.download + ". If someone else will rate on this " +
     "browser, press New rater / start over.";
 });
+function startOver(rater) {
+  try { localStorage.removeItem(STORE); } catch (e) { /* ignore */ }
+  state = emptyState(rater);
+  $("rater").value = state.rater;
+  show(0);
+  $("status").textContent = "Started over: no answers yet.";
+  if (!rater) $("rater").focus();
+}
 $("reset").addEventListener("click", () => {
   if (answered() > 0 &&
       !confirm("Clear all answers in this browser and start over for a new rater? " +
                "Download the current answers first if you haven't.")) return;
-  try { localStorage.removeItem(STORE); } catch (e) { /* ignore */ }
-  state = emptyState();
-  $("rater").value = "";
-  show(0);
-  $("status").textContent = "Started over: no answers yet.";
-  $("rater").focus();
+  startOver("");
 });
 
 $("test-id").textContent = TEST.test_id;

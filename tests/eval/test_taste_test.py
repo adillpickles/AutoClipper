@@ -643,3 +643,76 @@ def test_a_small_test_is_inconclusive(tmp_path: Path) -> None:
 
     assert verdict["result"] == "inconclusive"
     assert "only 4 pairs judged (need 10)" in verdict["reasons"]
+
+
+# --- second review ---------------------------------------------------------------------------
+
+
+def test_the_verdict_checks_which_way_the_pair_majorities_go() -> None:
+    # 10 pairs where 20 raters all pick ours, and 40 pairs where one rater picks the baseline:
+    # the judgments favor ours, but most pairs went to the baseline.
+    many = [
+        judgment(f"p{p}", "ours", video=f"v{p % 2}", rater=f"r{r}")
+        for p in range(10)
+        for r in range(20)
+    ]
+    single = [judgment(f"q{p}", "baseline", video=f"v{p % 2}") for p in range(40)]
+
+    c = comparison(many + single)
+
+    assert c["pair_majority"] == {"ours": 10, "baseline": 40, "even": 0}
+    assert c["win_rate_ci95_wilson"][0] > 0.5
+    assert c["pair_majority_sign_test_p"] < 0.05
+    assert c["verdict"]["result"] == "inconclusive"
+    assert any("majority of only 10 pairs" in r for r in c["verdict"]["reasons"])
+
+
+def test_the_page_tracks_a_session_per_rater(tmp_path: Path) -> None:
+    text = build(tmp_path).page.read_text(encoding="utf-8")
+
+    assert "session_id: state.session_id" in text
+    assert "Start over for a new rater?" in text
+
+
+def test_one_session_under_two_names_is_flagged(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    built = build(tmp_path)
+    key = json.loads(built.key.read_text(encoding="utf-8"))
+    first = {**sheet(key, "Ann", "ours"), "session_id": "s-1"}
+    second = {**sheet(key, "Ben", "ours"), "session_id": "s-1"}
+    third = {**sheet(key, "Cat", "baseline"), "session_id": "s-2"}
+    files = [
+        write(tmp_path / "a" / "1.json", first),
+        write(tmp_path / "a" / "2.json", second),
+        write(tmp_path / "a" / "3.json", third),
+    ]
+
+    with caplog.at_level("WARNING"):
+        scored = tt.score_test(built.key, [tmp_path / "a"], tmp_path / "out")
+
+    assert scored.shared_sessions == [files[:2]]
+    assert scored.summary["n_shared_sessions"] == 1
+    assert "share one browser session" in caplog.text
+
+
+def test_answer_errors_name_the_file(tmp_path: Path) -> None:
+    built = build(tmp_path)
+    key = json.loads(built.key.read_text(encoding="utf-8"))
+    data = sheet(key, "a", "ours")
+    data["answers"][1]["rating_b"] = 9
+    path = write(tmp_path / "answers-tt-a-a.json", data)
+
+    with pytest.raises(tt.TasteTestError, match=r"answers-tt-a-a\.json, pair-0\d: rating 9"):
+        tt.score_test(built.key, [path], tmp_path / "out")
+
+
+def test_answer_files_with_a_byte_order_mark_are_read(tmp_path: Path) -> None:
+    built = build(tmp_path)
+    key = json.loads(built.key.read_text(encoding="utf-8"))
+    path = tmp_path / "bom.json"
+    path.write_bytes(b"\xef\xbb\xbf" + json.dumps(sheet(key, "a", "ours")).encode("utf-8"))
+
+    summary = tt.score_test(built.key, [path], tmp_path / "out").summary
+
+    assert summary["n_judgments"] == 4

@@ -142,3 +142,30 @@ def test_build_checks_its_options(results: tuple[Path, Path, Path]) -> None:
     assert "--test-id" in bad_id.output
     assert not_cached.exit_code == ExitCode.USER_ERROR
     assert "isn't rendered" in not_cached.output
+
+
+def test_captions_put_the_whisper_model_in_the_cache_key(
+    results: tuple[Path, Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ours, base, video = results
+    runner = CliRunner()
+
+    def build(test_id: str, *extra: str) -> dict[str, object]:
+        args = ["build", "--ours", str(ours), "--baseline", str(base), "--video", str(video)]
+        outcome = runner.invoke(script.app, [*args, "--test-id", test_id, *extra])
+        assert outcome.exit_code == 0, outcome.output
+        key_path = tmp_path / "artifacts" / "taste-tests" / test_id / "key.json"
+        return json.loads(key_path.read_text(encoding="utf-8"))
+
+    plain = build("tt-plain")
+    monkeypatch.setenv("AUTOCLIPPER_WHISPER_MODEL", "tiny")
+    get_settings.cache_clear()
+    tiny = build("tt-tiny", "--captions")
+    monkeypatch.setenv("AUTOCLIPPER_WHISPER_MODEL", "small")
+    get_settings.cache_clear()
+    small = build("tt-small", "--captions")
+
+    assert "whisper_model" not in plain["render_settings"]  # type: ignore[operator]
+    assert tiny["render_settings"]["whisper_model"] == "tiny"  # type: ignore[index]
+    assert small["render_settings"]["whisper_model"] == "small"  # type: ignore[index]
+    assert len({plain["settings_hash"], tiny["settings_hash"], small["settings_hash"]}) == 3

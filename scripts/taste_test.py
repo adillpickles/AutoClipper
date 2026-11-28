@@ -177,6 +177,8 @@ def build(
             "region": settings.export_region,
             "facecam_region": settings.export_facecam_region,
             "detect_facecam": True,
+            # Captions come from this faster-whisper model (`autoclipper.export.captions`).
+            **({"whisper_model": settings.whisper_model} if captions else {}),
         },
     )
     try:
@@ -218,6 +220,13 @@ def score(
         raise _fail(str(exc)) from None
     for dropped, kept in scored.replaced:
         typer.echo(f"Note: {kept.name} replaces {dropped.name} (same rater)", err=True)
+    for group in scored.shared_sessions:
+        names = ", ".join(f.name for f in group)
+        typer.echo(
+            f"Warning: {names} come from one browser session under different names; check "
+            "that the later rater started over",
+            err=True,
+        )
     typer.echo(tt.summary_markdown(scored.summary))
     typer.echo(
         f"Wrote {scored.summary_path}, {scored.markdown_path.name}, {scored.ratings_path.name}"
