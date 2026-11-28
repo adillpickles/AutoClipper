@@ -133,7 +133,7 @@ testpaths = ["tests"]
 # rename of a file it had just written ("Access is denied", e.g. antivirus scanning it); any
 # other failure fails at once. Drop `--reruns` and `only_rerun` once #246 makes those renames
 # retry.
-addopts = ["-ra", "--import-mode=importlib", "-n", "auto", "--reruns", "2"]
+addopts = ["-raR", "--import-mode=importlib", "-n", "auto", "--reruns", "2"]
 only_rerun = ['\[WinError 5\] Access is denied']
 # Lets tests/scripts/ import the helper scripts in scripts/ by module name.
 pythonpath = ["scripts"]

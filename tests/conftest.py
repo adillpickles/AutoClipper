@@ -61,6 +61,8 @@ def _available_cpus() -> int:
 def pytest_xdist_auto_num_workers(config: pytest.Config) -> int | None:
     """The worker count for `-n auto` (the default in pyproject.toml): half the CPUs, at least 4.
 
+    Never more than the CPU count, so a 2-CPU machine gets 2 workers.
+
     One worker per CPU starves the tests that give a child process or thread about a second to
     make progress (the timeout tests), on a laptop that is also running other things. Half the
     CPUs lost little speed when measured (#242), and GitHub's 4-CPU runners still get 4 workers.
