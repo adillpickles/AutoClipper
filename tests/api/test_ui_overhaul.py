@@ -32,6 +32,7 @@ from autoclipper.ingest.twitch_api import HelixClient, RetryPolicy
 from autoclipper.ingest.vod import IngestTools
 from autoclipper.schemas import (
     BUILTIN_PROFILES,
+    FrameRegion,
     JobOptions,
     JobOutputs,
     filmstrip_frame_times,
@@ -368,7 +369,11 @@ def test_reuse_depends_on_range_and_clip_length_but_not_outputs(client: TestClie
     )
     assert same.status_code == 200
     assert same.json()["job_id"] == first["job_id"]
-    assert same.json()["options"] == DEFAULT_OPTIONS  # a reused job keeps its own options
+    # A reused job keeps its layout and captions; its outputs gain the ones asked for now.
+    assert same.json()["options"] == {
+        **DEFAULT_OPTIONS,
+        "outputs": {"clips": True, "highlights": True},
+    }
 
     ranged = client.post(f"{API}/jobs", json={"vod": "9000000001", "range_end_s": 200.0})
     longer = client.post(f"{API}/jobs", json={"vod": "9000000001", "clip_length": "long"})
@@ -632,7 +637,9 @@ def test_the_pipeline_lookup_asks_twitch_and_prefills_the_next_job(
 ) -> None:
     client = pipeline(
         helix_factory=lambda: _fake_helix(
-            _videos(), httpx.Response(200, json=_fixture("helix_users.json"))
+            _videos(),
+            httpx.Response(200, json={"data": []}),  # Get Streams: the channel isn't live
+            httpx.Response(200, json=_fixture("helix_users.json")),
         )
     )
 
@@ -1004,6 +1011,7 @@ def test_mock_framing_has_a_bottom_left_facecam(client: TestClient) -> None:
         "facecam": {"x": 0.02, "y": 0.64, "w": 0.25, "h": 0.32},
         "facecam_source": "detected",
         "default_layout": "stacked",
+        "stacked_facecam_fraction": 0.35,
         "message": None,
     }
 
@@ -1211,3 +1219,229 @@ def test_filmstrip_frames_sit_in_the_middle_of_equal_slices() -> None:
 
 def test_job_outputs_default_to_clips_only() -> None:
     assert JobOutputs() == JobOutputs(clips=True, highlights=False)
+
+
+# --- Review follow-ups -------------------------------------------------------------------------
+
+
+def test_reuse_adds_new_outputs_and_keeps_them_after_a_restart(
+    make: Callable[..., TestClient],
+) -> None:
+    client = make()
+    first = _done_job(client, outputs={"clips": True, "highlights": False}, layout="stacked")
+
+    again = client.post(
+        f"{API}/jobs",
+        json={
+            "vod": "9000000001",
+            "outputs": {"clips": False, "highlights": True},
+            "layout": "fit",
+            "caption_style": "bold",
+            "captions": False,
+        },
+    )
+
+    assert (again.status_code, again.json()["job_id"]) == (200, first["job_id"])
+    assert again.json()["options"] == {
+        **DEFAULT_OPTIONS,
+        "outputs": {"clips": True, "highlights": True},
+        "layout": "stacked",
+    }
+    restarted = make()
+    assert restarted.get(f"{API}/jobs/{first['job_id']}").json()["options"]["outputs"] == {
+        "clips": True,
+        "highlights": True,
+    }
+
+
+def test_job_and_profile_layouts_must_be_ones_the_server_renders(
+    pipeline: Callable[..., TestClient],
+) -> None:
+    client = pipeline()
+
+    job = client.post(f"{API}/jobs", json={"vod": "9000000001", "layout": "fit"})
+    body = _profiles_body(client)
+    body["profiles"][0]["layout"] = "screenshare"
+    profile = client.put(f"{API}/profiles", json=body)
+    body["profiles"][0]["layout"] = "stacked"
+    body["profiles"][1]["caption_style"] = "karaoke"
+    styled = client.put(f"{API}/profiles", json=body)
+
+    assert job.status_code == 422
+    assert job.json()["error"]["details"] == {"fields": ["layout"]}
+    assert profile.status_code == 422
+    assert profile.json()["error"]["details"] == {"fields": ["profiles.0.layout"]}
+    assert styled.json()["error"]["details"] == {"fields": ["profiles.1.caption_style"]}
+    assert client.get(f"{API}/health").json()["layouts"] == ["center_crop", "stacked"]
+    region = pipeline(export_region=(0.25, 0.0, 0.5, 1.0))
+    assert region.get(f"{API}/health").json()["layouts"] == [
+        "center_crop",
+        "configured_region",
+        "stacked",
+    ]
+
+
+def test_ranges_are_rounded_to_milliseconds_for_reuse(client: TestClient) -> None:
+    first = client.post(f"{API}/jobs", json={"vod": "9000000001", "range_end_s": 300})
+    again = client.post(f"{API}/jobs", json={"vod": "9000000001", "range_end_s": 300.0000001})
+
+    assert first.json()["options"]["range_end_s"] == 300.0
+    assert (again.status_code, again.json()["job_id"]) == (200, first.json()["job_id"])
+
+
+def test_a_mock_range_past_the_vod_fails_with_invalid_range(client: TestClient) -> None:
+    job = _done_job(client, "9000000003", range_start_s=250.0)  # a 300 s VOD
+
+    assert job["state"] == "failed"
+    assert job["error"]["code"] == "invalid_range"
+    assert job["progress"]["stage"] == "resolving_vod"
+    assert _done_job(client, "9000000003", range_start_s=240.0)["state"] == "done"
+
+
+def test_mock_renders_estimate_their_progress_by_stage(
+    tmp_path: Path, samples: SampleMedia
+) -> None:
+    seen: list[float | None] = []
+    services: list[MockService] = []
+
+    class Watching(_Renderer):
+        def __call__(self, spec: ClipSpec, /, **kwargs: object) -> object:
+            on_stage = kwargs["on_stage"]
+            assert callable(on_stage)
+            for stage in ("transcribing", "rendering"):
+                on_stage(stage)
+                (export,) = services[0]._renders.values()
+                assert export.progress is not None
+                seen.append(export.progress.overall_fraction)
+            return super().__call__(spec, **kwargs)
+
+    service = MockService(
+        samples=samples,
+        output_dir=tmp_path / "artifacts",
+        step_s=0.0,
+        synchronous=True,
+        render=Watching(),
+        auto_export_top=0,
+    )
+    services.append(service)
+    with TestClient(create_app(service)) as client:
+        job = _done_job(client)
+        client.post(f"{API}/exports", json=_export(job["job_id"], captions=True))
+
+    assert seen == [0.333, 0.667]
+
+
+def test_export_reuse_ignores_the_caption_style_without_captions(client: TestClient) -> None:
+    job = _done_job(client)
+
+    plain = client.post(f"{API}/exports", json=_export(job["job_id"], captions=False))
+    styled = client.post(
+        f"{API}/exports", json=_export(job["job_id"], captions=False, caption_style="bold")
+    )
+    captioned = client.post(
+        f"{API}/exports", json=_export(job["job_id"], captions=True, caption_style="bold")
+    )
+    other_style = client.post(
+        f"{API}/exports", json=_export(job["job_id"], captions=True, caption_style="boxed")
+    )
+
+    assert (styled.status_code, styled.json()["export_id"]) == (200, plain.json()["export_id"])
+    assert (captioned.status_code, other_style.status_code) == (201, 201)
+
+
+def test_profile_names_are_limited_after_trimming(client: TestClient) -> None:
+    body = _profiles_body(client)
+    body["profiles"][0]["name"] = "   " + "x" * 40 + "   "
+
+    saved = client.put(f"{API}/profiles", json=body)
+
+    assert saved.status_code == 200
+    assert saved.json()["profiles"][0]["name"] == "x" * 40
+
+
+def test_a_detected_facecam_is_clamped_into_the_frame() -> None:
+    region = FrameRegion.clamped(-0.01, 0.7, 0.02, 0.4)
+
+    assert (region.x, region.y, region.w) == (0.0, 0.7, 0.01)
+    assert region.h == pytest.approx(0.3)
+    assert FrameRegion.clamped(float("nan"), 0.0, 0.5, 0.5).x == 0.0
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf"])
+def test_a_timeline_bound_that_isnt_finite_is_an_invalid_request(
+    client: TestClient, value: str
+) -> None:
+    job = _done_job(client)
+
+    response = client.get(
+        f"{API}/jobs/{job['job_id']}/candidates/c001/timeline", params={"start_s": value}
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "invalid_request"
+
+
+def test_channel_vods_report_active_jobs_and_prefill_queued_jobs(
+    make: Callable[..., TestClient], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = threading.Event()
+    release = threading.Event()
+
+    def hold(self: MockService) -> None:
+        del self
+        started.set()
+        release.wait(timeout=10)
+
+    monkeypatch.setattr(MockService, "_sleep", hold)
+    client = make(step_s=0.01, synchronous=False)
+    try:
+        running = client.post(f"{API}/jobs", json={"vod": "9000000001"}).json()
+        assert started.wait(timeout=5)
+        listing = client.get(f"{API}/channels/vods", params={"channel": "user_001"}).json()
+        by_id = {vod["video_id"]: vod for vod in listing["vods"]}
+        assert by_id["9000000001"]["active_job_id"] == running["job_id"]
+        assert by_id["9000000003"]["active_job_id"] is None
+    finally:
+        release.set()
+
+
+def test_pipeline_channel_listing_remembers_its_vods(
+    pipeline: Callable[..., TestClient],
+) -> None:
+    client = pipeline(
+        helix_factory=lambda: _fake_helix(
+            httpx.Response(200, json=_fixture("helix_users.json")),
+            httpx.Response(200, json={"data": []}),
+            httpx.Response(200, json=_fixture("helix_videos_archive_page1.json")),
+            httpx.Response(200, json=_fixture("helix_videos_archive_page2.json")),
+        )
+    )
+    listing = client.get(f"{API}/channels/vods", params={"channel": "user_001"}).json()
+    first = listing["vods"][0]
+
+    job = client.post(f"{API}/jobs", json={"vod": first["video_id"]}).json()
+    (summary,) = client.post(f"{API}/jobs/status", json={"job_ids": [job["job_id"]]}).json()
+
+    assert first["active_job_id"] is None
+    assert summary["broadcaster_login"] == "user_001"
+    assert summary["profile_image_url"] == "https://example.invalid/profile.png"
+    assert summary["thumbnail_url"] == first["thumbnail_url"]
+
+
+def test_a_vod_that_is_still_recording_is_unsupported(
+    pipeline: Callable[..., TestClient], client: TestClient
+) -> None:
+    live = pipeline(
+        helix_factory=lambda: _fake_helix(
+            _videos(),
+            httpx.Response(200, json={"data": [{"id": "9200000001", "type": "live"}]}),
+        )
+    )
+
+    response = live.get(f"{API}/vods/lookup", params={"vod": "9100000001"})
+    mocked = client.get(f"{API}/vods/lookup", params={"vod": "9000000093"})
+
+    for answer in (response, mocked):
+        assert answer.status_code == 422
+        assert answer.json()["error"]["code"] == "vod_unsupported"
+        assert answer.json()["error"]["details"] == {"reason": "live"}

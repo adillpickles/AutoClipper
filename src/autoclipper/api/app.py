@@ -6,6 +6,7 @@ marks status responses ``Cache-Control: no-store`` (§ 9.1).
 """
 
 import logging
+import math
 from collections.abc import AsyncIterator, Awaitable, Callable, Generator, Sequence
 from contextlib import asynccontextmanager
 from typing import Annotated, Final
@@ -15,7 +16,7 @@ from fastapi import FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import Receive, Scope, Send
@@ -88,6 +89,13 @@ class _TimelineQuery(BaseModel):
 
     start_s: float | None = None
     end_s: float | None = None
+
+    @field_validator("start_s", "end_s")
+    @classmethod
+    def _finite(cls, value: float | None) -> float | None:
+        if value is not None and not math.isfinite(value):
+            raise ValueError("must be a finite number")
+        return value
 
 
 # What `/media/{media_id}` serves, by file suffix: preview videos, and filmstrip sprites (#259).
@@ -259,6 +267,7 @@ def create_app(
                 job_runner=service.job_runner,
                 captions_available=service.captions_available,
                 caption_styles=service.caption_styles,
+                layouts=service.layouts,
             )
         )
 

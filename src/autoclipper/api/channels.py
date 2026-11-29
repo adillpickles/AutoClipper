@@ -166,7 +166,10 @@ def list_channel_vods(
 
     if helix_factory is None and service.job_runner == "mock":
         outcome = mock.channel_scenario_for(
-            login, limit=limit, done_jobs=service.done_jobs_by_video()
+            login,
+            limit=limit,
+            done_jobs=service.done_jobs_by_video(),
+            active_jobs=service.active_jobs_by_video(),
         )
         if outcome.error is not None:
             assert outcome.error_status is not None
@@ -242,6 +245,7 @@ def list_channel_vods(
 
     # Read completed jobs after the Twitch round trip so jobs that finished mid-lookup are shown.
     done_jobs = service.done_jobs_by_video()
+    active_jobs = service.active_jobs_by_video()
     artifacts_dir = (
         service.artifacts_dir if service.artifacts_dir is not None else service.output_dir
     )
@@ -260,9 +264,27 @@ def list_channel_vods(
                 vod.video_id in done_jobs or _has_saved_analysis(artifacts_dir, vod.video_id)
             ),
             last_job_id=done_jobs.get(vod.video_id),
+            active_job_id=active_jobs.get(vod.video_id),
         )
         for vod in vod_items
     )
+    # Remembered like a lookup (#259), so jobs queued from the channel page show the VOD and
+    # channel in the Library while they wait.
+    for vod in vods:
+        service.remember_vod_info(
+            VodInfo(
+                video_id=vod.video_id,
+                title=vod.title,
+                broadcaster_id=broadcaster.broadcaster_id,
+                broadcaster_login=broadcaster.login,
+                broadcaster_display_name=broadcaster.display_name,
+                profile_image_url=broadcaster.profile_image_url,
+                created_at=vod.created_at,
+                duration_s=vod.duration_s,
+                thumbnail_url=vod.thumbnail_url,
+                existing_job_id=vod.last_job_id,
+            )
+        )
     return ChannelVodsResponse(
         channel=ChannelInfo(
             broadcaster_id=broadcaster.broadcaster_id,
@@ -329,15 +351,22 @@ def lookup_vod(
         assert outcome.info is not None
         return outcome.info
 
-    def _fetch(helix: HelixClient) -> tuple[Vod, Broadcaster | None]:
+    def _fetch(helix: HelixClient) -> tuple[Vod, Broadcaster | None, bool]:
         (video,) = helix.get_videos([video_id])
         if video.type != "archive":
-            return video, None  # no channel lookup for a video that can't be analyzed
+            return video, None, False  # no channel lookup for a video that can't be analyzed
+        # An archive whose stream is still live is still recording, as the channel list
+        # checks (§ 9.7).
+        live_stream_id = helix.get_live_stream_id(video.broadcaster_id)
+        if live_stream_id is not None and video.stream_id == live_stream_id:
+            return video, None, True
         (user,) = helix.get_users_by_id([video.broadcaster_id])
-        return video, user
+        return video, user, False
 
     try:
-        video, user = _run_helix(_fetch, helix_factory=helix_factory, shared_helix=shared_helix)
+        video, user, recording = _run_helix(
+            _fetch, helix_factory=helix_factory, shared_helix=shared_helix
+        )
     except MissingSettingError as exc:
         raise ApiException(
             503,
@@ -370,6 +399,9 @@ def lookup_vod(
             "upstream_unavailable",
             "Twitch isn't responding right now. Try again in a moment.",
         ) from None
+    if recording:
+        error = mock.VOD_RECORDING
+        raise ApiException(422, error.code, error.message, error.details)
     if user is None:
         raise ApiException(422, mock.VOD_UNSUPPORTED.code, mock.VOD_UNSUPPORTED.message)
     info = VodInfo(

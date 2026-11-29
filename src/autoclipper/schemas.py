@@ -47,6 +47,7 @@ __all__ = [
     "Export",
     "ExportAvailability",
     "Filmstrip",
+    "FrameRegion",
     "Framing",
     "Health",
     "HighlightsSegment",
@@ -202,6 +203,10 @@ class _Request(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
 
+def _round_ms(value: float | None) -> float | None:
+    return None if value is None else round(value, 3)
+
+
 def _finite_or_none(value: float | None) -> float | None:
     if value is not None and not math.isfinite(value):
         raise ValueError("must be a finite number")
@@ -318,10 +323,14 @@ class CreateJobRequest(_Request):
         return _finite_or_none(value)
 
     def options(self) -> JobOptions:
-        """The job options this request asks for, with an open start (0) written as null."""
+        """The job options this request asks for, normalized so equal requests compare equal.
+
+        The range is rounded to milliseconds and an open start (0) is written as null.
+        """
+        start = _round_ms(self.range_start_s)
         return JobOptions(
-            range_start_s=None if self.range_start_s == 0 else self.range_start_s,
-            range_end_s=self.range_end_s,
+            range_start_s=None if start == 0 else start,
+            range_end_s=_round_ms(self.range_end_s),
             clip_length=self.clip_length,
             outputs=self.outputs,
             layout=self.layout,
@@ -596,6 +605,8 @@ class Health(_Response):
     captions_available: bool = False
     # The caption styles this server renders (§ 6.6, open enum); requests must use one of them.
     caption_styles: tuple[str, ...] = ("classic",)
+    # The layouts this server renders (§ 6.1, open enum); job and profile layouts must be one.
+    layouts: tuple[str, ...] = ("center_crop", "stacked")
 
 
 class PreflightCheck(_Response):
@@ -637,6 +648,8 @@ class ChannelVod(_Response):
     view_count: int = Field(ge=0)
     analyzed: bool
     last_job_id: str | None
+    # The newest queued or running job of this VOD (#259), so a tile can show its progress.
+    active_job_id: str | None = None
 
 
 class ChannelVodsResponse(_Response):
@@ -724,6 +737,31 @@ class VodInfo(_Response):
 type MediaStatus = Literal["ready", "preparing", "unavailable"]
 
 
+class FrameRegion(_Response):
+    """A region of the source frame the server found (§ 6.7), in fractions 0-1.
+
+    Looser than the request `Rect`: a detected box may be tiny or touch the frame's edge.
+    `clamped` keeps a measured box inside the frame, so a detector's rounding never fails a
+    response.
+    """
+
+    x: float = Field(ge=0, le=1)
+    y: float = Field(ge=0, le=1)
+    w: float = Field(ge=0, le=1)
+    h: float = Field(ge=0, le=1)
+
+    @classmethod
+    def clamped(cls, x: float, y: float, w: float, h: float) -> "FrameRegion":
+        """The part of ``(x, y, w, h)`` inside the frame; NaN counts as 0."""
+
+        def unit(value: float) -> float:
+            return min(1.0, max(0.0, value)) if math.isfinite(value) else 0.0
+
+        left, top = unit(x), unit(y)
+        right, bottom = unit(x + w), unit(y + h)
+        return cls(x=left, y=top, w=max(0.0, right - left), h=max(0.0, bottom - top))
+
+
 class Framing(_Response):
     """``GET /jobs/{job_id}/candidates/{candidate_id}/framing``: the source frame (§ 6.7).
 
@@ -735,9 +773,12 @@ class Framing(_Response):
     status: MediaStatus
     source_width: int | None = Field(ge=1)
     source_height: int | None = Field(ge=1)
-    facecam: Rect | None
+    facecam: FrameRegion | None
     facecam_source: str | None
     default_layout: str
+    # Share of the 1920 px output height the facecam pane gets in a `stacked` export with crop
+    # overrides (§ 6.1), so the editor can lock its boxes to the panes' shapes.
+    stacked_facecam_fraction: float = Field(gt=0, lt=1)
     message: str | None = None
 
 
@@ -822,7 +863,7 @@ class Profile(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
     profile_id: Annotated[str, Field(pattern=PROFILE_ID_PATTERN)]
-    name: Annotated[str, Field(min_length=1, max_length=MAX_PROFILE_NAME_LENGTH)]
+    name: str
     builtin: bool = False
     outputs: JobOutputs = JobOutputs()
     layout: Layout | None = None
@@ -832,10 +873,11 @@ class Profile(BaseModel):
 
     @field_validator("name")
     @classmethod
-    def _non_blank_name(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("must not be blank")
-        return value.strip()
+    def _trimmed_name(cls, value: str) -> str:
+        name = value.strip()
+        if not 1 <= len(name) <= MAX_PROFILE_NAME_LENGTH:
+            raise ValueError(f"must be 1 to {MAX_PROFILE_NAME_LENGTH} characters after trimming")
+        return name
 
 
 class ProfileSettings(_Response):

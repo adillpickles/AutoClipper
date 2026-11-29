@@ -24,15 +24,17 @@ from autoclipper.analysis import (
     SignalStrength,
     VodSummary,
 )
+from autoclipper.export.reframe import DEFAULT_FACECAM_FRACTION
 from autoclipper.ffmpeg import ffmpeg_command, run_command
 from autoclipper.schemas import (
     ApiError,
     ChannelInfo,
     ChannelVod,
     ChannelVodsResponse,
+    FrameRegion,
     Framing,
+    JobOptions,
     Progress,
-    Rect,
     VodInfo,
 )
 
@@ -444,7 +446,9 @@ _MOCK_CHANNEL_VODS: Final = (
 )
 
 
-def _mock_channel_vod(entry: _MockVodEntry, finished: Mapping[str, str]) -> ChannelVod:
+def _mock_channel_vod(
+    entry: _MockVodEntry, finished: Mapping[str, str], active: Mapping[str, str]
+) -> ChannelVod:
     scenario = scenario_for(entry.video_id)
     assert scenario.result is not None
     vod = scenario.result.vod
@@ -458,6 +462,7 @@ def _mock_channel_vod(entry: _MockVodEntry, finished: Mapping[str, str]) -> Chan
         view_count=entry.view_count,
         analyzed=(entry.video_id in finished or entry.video_id in MOCK_PREANALYZED_VIDEO_IDS),
         last_job_id=finished.get(entry.video_id),
+        active_job_id=active.get(entry.video_id),
     )
 
 
@@ -466,6 +471,7 @@ def channel_scenario_for(
     *,
     limit: int = 20,
     done_jobs: Mapping[str, str] | None = None,
+    active_jobs: Mapping[str, str] | None = None,
 ) -> MockChannelOutcome:
     """The § 11 channel VOD listing scenario for a normalized lowercase channel login."""
     if login == "unknown_channel":
@@ -513,7 +519,7 @@ def channel_scenario_for(
         )
     finished = done_jobs or {}
     selected = _MOCK_CHANNEL_VODS[:limit]
-    vods = tuple(_mock_channel_vod(entry, finished) for entry in selected)
+    vods = tuple(_mock_channel_vod(entry, finished, active_jobs or {}) for entry in selected)
     display_name = "User_001" if login == "user_001" else login
     return MockChannelOutcome(
         response=ChannelVodsResponse(
@@ -589,6 +595,7 @@ class MockLookupOutcome:
 LOOKUP_NO_CREDENTIALS_VIDEO_ID: Final = "9000000090"
 LOOKUP_TWITCH_ERROR_VIDEO_ID: Final = "9000000091"
 LOOKUP_UNSUPPORTED_VIDEO_ID: Final = "9000000092"
+LOOKUP_RECORDING_VIDEO_ID: Final = "9000000093"
 
 
 def mock_vod_summary(video_id: str) -> VodSummary | None:
@@ -626,6 +633,8 @@ def vod_lookup_for(video_id: str, *, existing_job_id: str | None) -> MockLookupO
         )
     if video_id == LOOKUP_UNSUPPORTED_VIDEO_ID:
         return MockLookupOutcome(error_status=422, error=VOD_UNSUPPORTED)
+    if video_id == LOOKUP_RECORDING_VIDEO_ID:
+        return MockLookupOutcome(error_status=422, error=VOD_RECORDING)
     vod = mock_vod_summary(video_id)
     if vod is None:
         return MockLookupOutcome(error_status=404, error=VOD_UNAVAILABLE)
@@ -656,10 +665,32 @@ VOD_UNSUPPORTED: Final = ApiError(
     code="vod_unsupported",
     message="This video is a highlight or upload. AutoClipper analyzes past broadcasts only.",
 )
+VOD_RECORDING: Final = ApiError(
+    code="vod_unsupported",
+    message="This stream is still live. Analyze the VOD once the stream has ended.",
+    details={"reason": "live"},
+)
+RANGE_PAST_END: Final = ApiError(
+    code="invalid_range",
+    message=(
+        "The range starts too close to the end of this VOD. Pick a range with at least a "
+        "minute of the VOD in it."
+    ),
+)
+
+
+def range_failure(video_id: str, options: JobOptions) -> ApiError | None:
+    """The mock worker's `invalid_range` failure (§ 3.5): under a minute left after the start."""
+    vod = mock_vod_summary(video_id)
+    start = options.range_start_s
+    if vod is None or start is None:
+        return None
+    return RANGE_PAST_END if vod.duration_s - start < 60.0 else None
+
 
 MOCK_SOURCE_WIDTH: Final = 1920
 MOCK_SOURCE_HEIGHT: Final = 1080
-MOCK_FACECAM: Final = Rect(x=0.02, y=0.64, w=0.25, h=0.32)
+MOCK_FACECAM: Final = FrameRegion(x=0.02, y=0.64, w=0.25, h=0.32)
 """Where the mock's streamer sits: a webcam box in the bottom-left corner."""
 NO_FRAMING_MESSAGE: Final = (
     "The framing can't be shown: this VOD's video isn't available. Analyze it again with the "
@@ -680,6 +711,7 @@ def mock_framing(*, video_available: bool) -> Framing:
             facecam=None,
             facecam_source=None,
             default_layout="center_crop",
+            stacked_facecam_fraction=DEFAULT_FACECAM_FRACTION,
             message=NO_FRAMING_MESSAGE,
         )
     return Framing(
@@ -689,6 +721,7 @@ def mock_framing(*, video_available: bool) -> Framing:
         facecam=MOCK_FACECAM,
         facecam_source="detected",
         default_layout="stacked",
+        stacked_facecam_fraction=DEFAULT_FACECAM_FRACTION,
         message=None,
     )
 

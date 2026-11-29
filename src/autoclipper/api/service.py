@@ -99,6 +99,7 @@ from autoclipper.export.output_folder import (
     validate_output_folder,
 )
 from autoclipper.export.reframe import (
+    DEFAULT_FACECAM_FRACTION,
     STACKED_PLAN_VERSION,
     StackedLayout,
     stacked_layout_from_region,
@@ -163,6 +164,7 @@ from autoclipper.schemas import (
     Job,
     JobListResponse,
     JobOptions,
+    JobOutputs,
     JobRenderSummary,
     JobSummary,
     Layout,
@@ -1036,14 +1038,37 @@ class MockService:
         """
         return CAPTION_STYLES if self.job_runner == "mock" else ("classic",)
 
-    def _check_caption_style(self, style: str | None) -> None:
+    def _check_caption_style(self, style: str | None, field: str = "caption_style") -> None:
         """`422 invalid_request` for a caption style this server doesn't render."""
         if style is not None and style not in self.caption_styles:
             raise ApiException(
                 422,
                 "invalid_request",
                 f"The request is invalid: caption style {style} isn't available.",
-                {"fields": ["caption_style"]},
+                {"fields": [field]},
+            )
+
+    @property
+    def layouts(self) -> tuple[str, ...]:
+        """The layouts this server renders (§ 9.5, #259); every candidate's `export.layouts`.
+
+        `stacked` needs no configuration: the facecam is detected in the clip, with the channel
+        preset or center_crop as fallbacks (#191). The mock offers fit and screenshare too so the
+        editor can be built; until #260 it renders them as a center crop and says so (§ 11).
+        """
+        layouts: tuple[str, ...] = available_layouts(self.export_region, facecam_detection=True)
+        if self.job_runner == "mock":
+            layouts = (*layouts, *_MOCK_ONLY_LAYOUTS)
+        return layouts
+
+    def _check_layout(self, layout: str | None, field: str = "layout") -> None:
+        """`422 invalid_request` for a layout this server doesn't render (§ 3.1, § 9.10)."""
+        if layout is not None and layout not in self.layouts:
+            raise ApiException(
+                422,
+                "invalid_request",
+                f"The request is invalid: layout {layout} isn't available.",
+                {"fields": [field]},
             )
 
     def close(self) -> None:
@@ -1215,6 +1240,9 @@ class MockService:
 
     def update_profiles(self, request: UpdateProfilesRequest) -> ProfileSettings:
         """Replace the saved profiles (`422 invalid_profiles` if the list breaks a rule)."""
+        for index, profile in enumerate(request.profiles):
+            self._check_layout(profile.layout, f"profiles.{index}.layout")
+            self._check_caption_style(profile.caption_style, f"profiles.{index}.caption_style")
         settings = _checked_profiles(request)
         with self._lock:
             self._store.set_setting(_PROFILES_KEY, settings.model_dump(mode="json"))
@@ -1282,8 +1310,10 @@ class MockService:
                 "numeric ID.",
             )
         job_options = request.options() if options is None else options
-        _check_range(job_options)
-        self._check_caption_style(job_options.caption_style)
+        if options is None:  # a re-analysis keeps its job's options as they were
+            _check_range(job_options)
+            self._check_layout(job_options.layout)
+            self._check_caption_style(job_options.caption_style)
         if request.video_path is not None and request.upload_id is not None:
             raise ApiException(
                 422,
@@ -1317,6 +1347,17 @@ class MockService:
             else:
                 reusable = None if request.reanalyze else self._reusable_job(key)
             if reusable is not None:
+                # The analysis is shared; outputs asked for now are added to the job's (#259),
+                # and #268 queues the ones a finished job hasn't made yet.
+                outputs = reusable.options.outputs
+                merged = JobOutputs(
+                    clips=outputs.clips or job_options.outputs.clips,
+                    highlights=outputs.highlights or job_options.outputs.highlights,
+                )
+                if merged != outputs:
+                    reusable.options = reusable.options.model_copy(update={"outputs": merged})
+                    reusable.times.updated_at = self.clock()
+                    self._persist_job(reusable)
                 return self._job_model(reusable), False
             now = self.clock()
             next_seq = self._next_seq + 1
@@ -1672,6 +1713,18 @@ class MockService:
             raise ApiException(404, "result_file_missing", _RESULT_FILE_MISSING)
         return record.result
 
+    def active_jobs_by_video(self) -> dict[str, str]:
+        """Map each video ID with a queued or running job to the newest such job (#259)."""
+        with self._lock:
+            newest: dict[str, _JobRecord] = {}
+            for record in self._jobs.values():
+                if record.state not in ("queued", "running"):
+                    continue
+                prev = newest.get(record.video_id)
+                if prev is None or _job_sort_key(record) > _job_sort_key(prev):
+                    newest[record.video_id] = record
+            return {video_id: record.job_id for video_id, record in newest.items()}
+
     def done_jobs_by_video(self) -> dict[str, str]:
         """Map each video ID with a finished job whose result is available to its most recent ID."""
         with self._lock:
@@ -1821,6 +1874,7 @@ class MockService:
             facecam=None,
             facecam_source=None,
             default_layout="center_crop",
+            stacked_facecam_fraction=DEFAULT_FACECAM_FRACTION,
             message=_FRAMING_PENDING,
         )
 
@@ -1990,7 +2044,8 @@ class MockService:
             for existing in self._renders.values():
                 if (
                     existing.kind == "export"
-                    and existing.request == request
+                    and existing.request is not None
+                    and _reuse_form(existing.request) == _reuse_form(request)
                     and _same_layout(existing.layout_key, layout_key, request.layout)
                     and (
                         existing.state in ("queued", "running")
@@ -2118,7 +2173,8 @@ class MockService:
                     and record.segments == resolved
                     and record.order == request.order
                     and record.captions == request.captions
-                    and record.caption_style == request.caption_style
+                    # The style only matters with captions on (§ 6.6).
+                    and (not request.captions or record.caption_style == request.caption_style)
                     and (
                         record.state in ("queued", "running")
                         or (
@@ -2542,14 +2598,7 @@ class MockService:
         return layout
 
     def _layouts_for(self, job: _JobRecord) -> tuple[str, ...]:
-        # `stacked` needs no configuration: the facecam is detected in the clip, with the
-        # channel preset or center_crop as fallbacks (#191).
-        layouts: tuple[str, ...] = available_layouts(self.export_region, facecam_detection=True)
-        if self.job_runner == "mock":
-            # The mock offers every layout so the editor can be built (#259); until #260 it
-            # renders fit and screenshare as a center crop and says so (§ 11).
-            layouts = (*layouts, *_MOCK_ONLY_LAYOUTS)
-        return layouts
+        return self.layouts
 
     def _whole_vod_export(self, job: _JobRecord, duration_s: float) -> ExportAvailability:
         """Export availability over a source that covers the whole VOD."""
@@ -2772,6 +2821,9 @@ class MockService:
             if record is None:
                 return
             scenario = mock.scenario_for(record.video_id)
+            range_error = mock.range_failure(record.video_id, record.options)
+            if range_error is not None:  # the worker's check of § 3.5, which the mock can make
+                scenario = mock.Scenario(error=range_error, fail_at_stage=1)
             now = self.clock()
             record.state = "running"
             # Never running without progress (§ 3.4); the mock estimates the rest (#259).
@@ -3871,12 +3923,15 @@ class MockService:
         if record.state == "queued":  # running and its first progress together (§ 3.4)
             record.state = "running"
             record.times.started_at = now
+        # The mock estimates renders by stage (#259) so progress pills work against it.
+        estimate = (index - 1) / len(RENDER_STAGES) if self.job_runner == "mock" else None
         record.progress = Progress(
             stage=stage,
             stage_index=index,
             stage_count=len(RENDER_STAGES),
             stage_fraction=None,
             message=message,
+            overall_fraction=None if estimate is None else round(estimate, 3),
         )
         record.times.updated_at = now
         self._persist_render(record)
@@ -4053,6 +4108,11 @@ _HIGHLIGHTS_INTERRUPTED: Final = ApiError(
 
 type _JobKey = tuple[str, str | None, str | None, float | None, float | None, str]
 """What makes two analyses the same (`_job_key`)."""
+
+
+def _reuse_form(request: CreateExportRequest) -> CreateExportRequest:
+    """An export request as reuse compares it: the caption style counts only with captions."""
+    return request if request.captions else request.model_copy(update={"caption_style": None})
 
 
 def _key_for(

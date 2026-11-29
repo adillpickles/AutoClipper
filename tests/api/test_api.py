@@ -232,6 +232,7 @@ def test_health_reports_the_mock_runner(
         "job_runner": "mock",
         "captions_available": False,
         "caption_styles": ["classic", "bold", "karaoke", "boxed", "minimal"],
+        "layouts": ["center_crop", "stacked", "fit", "screenshare"],
     }
 
 
@@ -3093,6 +3094,7 @@ def test_the_health_endpoint_reports_the_pipeline_runner(
         "job_runner": "pipeline",
         "captions_available": False,
         "caption_styles": ["classic"],
+        "layouts": ["center_crop", "stacked"],
     }
 
 
