@@ -275,10 +275,47 @@ def test_screenshare_on_a_tall_source_keeps_room_for_the_facecam() -> None:
     plan = plan_reframe(layout, 1080, 1920)
 
     assert plan.bottom.output_height == round(OUTPUT_HEIGHT * DEFAULT_FACECAM_FRACTION)
-    assert plan.top.output_height == OUTPUT_HEIGHT - plan.bottom.output_height
-    # The frame is fit into the top pane with black bars at its sides.
+    assert plan.top.output_height == OUTPUT_HEIGHT - plan.bottom.output_height == 1248
+    # The frame is fit into the top pane at its sides' expense, and a blurred copy of the
+    # frame's middle fills them as `fit` does, not black bars.
     assert plan.top.scaled_height == plan.top.output_height
-    assert plan.top.pad_x > 0
+    assert (plan.top.scaled_width, plan.top.pad_x, plan.top.pad_y) == (702, 188, 0)
+    assert plan.top_fill == PixelRect(0, 336, 1080, 1248)
+
+
+def test_screenshare_on_a_tall_source_blurs_the_top_panes_sides(tmp_path: Path) -> None:
+    layout = ScreenShareLayout(facecam=FixedRegion(0.0, 0.8, 0.4, 0.2, fit="crop"))
+    plan = plan_reframe(layout, 1080, 1920)
+    command = build_export_command(
+        tmp_path / "vod.mp4",
+        Interval(10.0, 20.0),
+        VideoStream(index=0, codec_name="h264", width=1080, height=1920),
+        None,
+        plan,
+        tmp_path / "out.mp4",
+        seek_s=8.0,
+    )
+    args = list(command.args)
+    graph = args[args.index("-filter_complex") + 1]
+
+    # The top pane is a blurred fill (a fifth of the pane's size) with the frame over it,
+    # stacked over the facecam pane.
+    assert "crop=w=1080:h=1248:x=0:y=336,scale=w=216:h=248,gblur=sigma=12:steps=4" in graph
+    assert "scale=w=702:h=1248:flags=lanczos" in graph
+    assert "overlay=x=188:y=0[ac_top]" in graph
+    assert "[ac_top][ac_bot]vstack=inputs=2" in graph
+
+
+def test_a_wide_or_cropped_screenshare_top_pane_needs_no_fill() -> None:
+    cam = FixedRegion(*BOTTOM_LEFT_CAM, fit="crop")
+    for size in ((1920, 1080), (1440, 1080), (321, 181)):
+        plan = plan_reframe(ScreenShareLayout(facecam=cam), *size)
+        assert plan.top_fill is None
+        assert (plan.top.pad_x, plan.top.pad_y) == (0, 0)
+    cropped = ScreenShareLayout(facecam=cam, crop=FixedRegion(0.0, 0.0, 1.0, 0.5, fit="crop"))
+    assert plan_reframe(cropped, 1080, 1920).top_fill is None
+    # `stacked` never has one.
+    assert plan_reframe(StackedLayout(facecam=cam), 1080, 1920).top_fill is None
 
 
 def test_a_screenshare_crop_zooms_the_top_pane_keeping_its_shape() -> None:
@@ -604,6 +641,48 @@ def test_a_failed_detection_renders_screenshare_as_fit(
     assert warnings[0].detection_failed
     assert warnings[0].effective_layout == "fit"
     assert "whole frame" in warnings[0].note
+
+
+# Mostly past the right edge: 0.005 of the width (about 10 px of 1920) is inside the frame.
+SLIVER = _detection("found", (0.995, 0.5, 0.2, 0.3), (0.996, 0.55, 0.003, 0.05))
+
+
+def test_a_detected_sliver_of_the_frame_counts_as_no_detection() -> None:
+    asked: list[int] = []
+
+    def frame_size() -> tuple[int, int]:
+        asked.append(1)
+        return (1920, 1080)
+
+    assert choose_facecam(SLIVER, None, frame_size=frame_size) == (None, None)
+    assert choose_facecam(SLIVER, PRESET, frame_size=frame_size) == (PRESET, "preset")
+    assert len(asked) == 2
+    # On a frame where the part inside is wide enough, or without the frame's size, it's kept.
+    kept, source = choose_facecam(SLIVER, None, frame_size=lambda: (7680, 4320))
+    assert source == "detected"
+    assert kept is not None
+    assert kept.facecam.width == pytest.approx(0.005)
+    assert choose_facecam(SLIVER, None)[1] == "detected"
+    # A box inside the frame never needs the frame's size.
+    inside = _detection("found", BOTTOM_LEFT_CAM, BOTTOM_LEFT_FACE)
+    assert choose_facecam(inside, None, frame_size=lambda: pytest.fail("not asked"))[1] == (
+        "detected"
+    )
+
+
+@pytest.mark.ffmpeg
+def test_a_render_falls_back_instead_of_failing_on_a_sliver(
+    make_test_media: Callable[..., Path], tmp_path: Path, rendered: list[ExportRequest]
+) -> None:
+    source = make_test_media("vod.mp4", duration_s=2.0, video_size=(320, 180))
+    warnings: list[LayoutWarning] = []
+    spec = ClipSpec(source, Interval(0.5, 1.5), tmp_path / "out.mp4", layout="stacked")
+
+    render_clip(spec, facecam_detector=lambda *_: SLIVER, on_warning=warnings.append)
+
+    # 0.005 of 320 px is under 2 px: no pane could show it, so the clip is a center crop.
+    assert rendered[-1].layout == CenterCrop()
+    assert [w.effective_layout for w in warnings] == ["center_crop"]
 
 
 def test_screenshare_with_detection_off_needs_a_facecam(

@@ -60,11 +60,12 @@ from autoclipper.export.reframe import (
     Rect,
     ScreenShareLayout,
     StackedLayout,
+    covers_min_crop,
     crop_override,
     layout_from_settings,
     stacked_layout_from_region,
 )
-from autoclipper.ffmpeg import Runner
+from autoclipper.ffmpeg import FFmpegError, Runner, probe
 
 log = logging.getLogger(__name__)
 
@@ -89,6 +90,9 @@ MAX_CLIP_DURATION_S: Final = 90.0
 
 # Finds the facecam overlay in a source over an interval (file times); tests pass a fake.
 type FacecamDetector = Callable[[Path, Interval], FacecamDetection]
+# The source frame's width and height in pixels, or None if it can't be read; asked for only
+# when a detected facecam reaches past the frame's edge (`choose_facecam`).
+type FrameSize = Callable[[], tuple[int, int] | None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -248,7 +252,10 @@ def _screenshare(facecam: StackedLayout, crop: FixedRegion | None = None) -> Scr
 
 
 def choose_facecam(
-    detection: FacecamDetection | None, preset: StackedLayout | None
+    detection: FacecamDetection | None,
+    preset: StackedLayout | None,
+    *,
+    frame_size: FrameSize | None = None,
 ) -> tuple[StackedLayout | None, FacecamSource | None]:
     """The facecam a ``stacked`` or ``screenshare`` render uses, and where it came from.
 
@@ -258,12 +265,16 @@ def choose_facecam(
     center is inside the preset's facecam region (the preset is then trimmed around the face)
     and wins otherwise. Without either, the preset is used, except for a full-screen camera. A
     detected region reaching past the frame's edge is clamped to the frame, not rejected; one
-    with nothing inside the frame counts as no detection.
+    with nothing inside the frame, or with less than `MIN_CROP_PX` of the frame inside it on a
+    side, counts as no detection, so a render falls back instead of failing.
 
     Args:
         detection: What `detect_facecam` found in the clip; None when detection failed, which
             leaves the preset.
         preset: The channel's `stacked_layout` preset, if any.
+        frame_size: The source frame's size, asked for only when a detected region reaches
+            past the frame's edge; without it (or when it answers None) any part inside the
+            frame is kept.
 
     Returns:
         The facecam as a `StackedLayout` and its source (``detected``, ``estimated`` or
@@ -271,7 +282,7 @@ def choose_facecam(
     """
     if detection is None:
         return (None, None) if preset is None else (preset, "preset")
-    region = None if detection.region is None else _in_frame(detection.region)
+    region = None if detection.region is None else _in_frame(detection.region, frame_size)
     if detection.status == "found" and region is not None:
         return _stacked_from_detection(region, detection.face, preset), "detected"
     if detection.status == "found_padded" and region is not None:
@@ -291,6 +302,7 @@ def _detected_facecam(
     name: FacecamLayoutName,
     detector: FacecamDetector,
     on_warning: Callable[[LayoutWarning], None] | None,
+    frame_size: FrameSize | None,
 ) -> StackedLayout | None:
     """The facecam from detection, else the fallback preset; None renders without a facecam.
 
@@ -346,7 +358,7 @@ def _detected_facecam(
             effective=fallback.layout,
         )
         return None
-    facecam, source = choose_facecam(detection, preset)
+    facecam, source = choose_facecam(detection, preset, frame_size=frame_size)
     if source == "detected":
         return facecam
     if source == "estimated":
@@ -425,8 +437,12 @@ def _face_in(face: tuple[float, float, float, float] | None, region: FixedRegion
     return region.x <= cx <= region.x + region.width and region.y <= cy <= region.y + region.height
 
 
-def _in_frame(region: Rect) -> Rect | None:
-    """The part of a normalized `region` inside the frame; None if nothing (or NaN) is."""
+def _in_frame(region: Rect, frame_size: FrameSize | None = None) -> Rect | None:
+    """The part of a normalized `region` inside the frame; None if nothing (or NaN) is.
+
+    When the region reaches past the frame's edge and `frame_size` gives the frame's size, a
+    part under `MIN_CROP_PX` on a side is None too: no pane can show such a sliver.
+    """
     if not all(math.isfinite(v) for v in region):
         return None
     x, y, width, height = region
@@ -434,7 +450,13 @@ def _in_frame(region: Rect) -> Rect | None:
     right, bottom = min(max(x + width, 0.0), 1.0), min(max(y + height, 0.0), 1.0)
     if right <= left or bottom <= top:
         return None
-    return (left, top, right - left, bottom - top)
+    part = (left, top, right - left, bottom - top)
+    clamped = x < 0 or y < 0 or x + width > 1 or y + height > 1
+    if clamped and frame_size is not None:
+        size = frame_size()
+        if size is not None and not covers_min_crop(part, *size):
+            return None
+    return part
 
 
 def _stacked_from_detection(
@@ -465,6 +487,7 @@ def _resolve_layout(
     stacked_layout: StackedLayout | None,
     detector: FacecamDetector,
     on_warning: Callable[[LayoutWarning], None] | None,
+    frame_size: FrameSize | None = None,
 ) -> Layout:
     """The `Layout` `spec` renders with: its name, regions, detection and crop overrides."""
     # Checked whichever layout uses them, so a bad override is never silently dropped.
@@ -486,7 +509,7 @@ def _resolve_layout(
     elif facecam_region is not None:
         facecam = stacked_layout_from_region(facecam_region)
     else:
-        facecam = _detected_facecam(spec, name, detector, on_warning)
+        facecam = _detected_facecam(spec, name, detector, on_warning, frame_size)
     if name == "screenshare":
         return FitLayout() if facecam is None else _screenshare(facecam, crop=main)
     if facecam is None:
@@ -554,6 +577,14 @@ def render_clip(
         )
     if not spec.source.is_file():
         raise SourceMissingError(f"video file not found: {spec.source}")
+
+    def frame_size() -> tuple[int, int] | None:
+        try:
+            video = probe(spec.source, runner=runner).video_streams[0]
+        except (FFmpegError, OSError, IndexError):
+            return None  # the export itself reports an unreadable source
+        return video.width, video.height
+
     layout = _resolve_layout(
         spec,
         region=region,
@@ -562,6 +593,7 @@ def render_clip(
         detector=facecam_detector
         or (lambda source, interval: detect_facecam(source, interval, runner=runner)),
         on_warning=on_warning,
+        frame_size=frame_size,
     )
     request = ExportRequest(spec.source, interval, spec.output, layout, overwrite=spec.overwrite)
     tolerance_s = 1.0 / (settings or EncodeSettings()).frame_rate
@@ -593,7 +625,8 @@ def render_clip(
     )
     if not spec.captions:
 
-        def exact_only(actual: Interval) -> Sequence[str]:
+        def exact_only(actual: Interval, plan: object) -> Sequence[str]:
+            del plan
             check_exact(actual)
             return ()
 

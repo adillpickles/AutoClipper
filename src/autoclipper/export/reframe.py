@@ -26,8 +26,10 @@ Layouts:
   copy of the frame's center that fills 1080x1920.
 - `ScreenShareLayout` (``"screenshare"``, "ScreenShare" in the app, #260): the whole frame
   scaled to the 1080 px width at the top, with the facecam region enlarged to fill the rest of
-  the frame below it. With a crop override the top pane shows that area instead of the whole
-  frame, in the same pane.
+  the frame below it. The top pane is at most 1248 px high, so the facecam keeps at least 35 %
+  of the height; a frame too narrow to fill that pane (a portrait source) is centered in it
+  over a blurred copy of its middle, as in `FitLayout`. With a crop override the top pane shows
+  that area instead of the whole frame, in the same pane.
 
 Crop overrides (#260): a per-clip normalized rectangle for the main pane (``center_crop``), the
 gameplay pane (``stacked``) or the top pane (``screenshare``), and one for the facecam pane
@@ -89,9 +91,11 @@ MIN_SCREENSHARE_FACECAM_FRACTION: Final = DEFAULT_FACECAM_FRACTION
 # `fit`: the background is blurred at this size, then scaled up to 1080x1920. Blurring a fifth of
 # the frame costs a twenty-fifth of blurring all of it, and the upscale smooths it further. A sigma
 # of 12 px here is about 60 px at full size; gblur needs a few steps to get close to a Gaussian
-# (with its default single step, detail a few pixels wide shows through).
+# (with its default single step, detail a few pixels wide shows through). A smaller pane (the
+# `screenshare` top pane of a portrait source) is blurred at a fifth of its own size.
 FIT_BLUR_WIDTH: Final = 216
 FIT_BLUR_HEIGHT: Final = 384
+_FIT_BLUR_SCALE: Final = 5
 FIT_BLUR_SIGMA: Final = 12.0
 FIT_BLUR_STEPS: Final = 4
 
@@ -273,9 +277,11 @@ class FitLayout:
 class ScreenShareLayout:
     """Show the whole frame at the top and the facecam enlarged below it ("ScreenShare", #260).
 
-    The frame is scaled to the 1080 px output width (608 px high for 16:9); the facecam region
-    fills the rest of the 1920 px height, trimmed to that pane's shape like the ``stacked``
-    facecam pane (around the face when it's known).
+    The frame is scaled to the 1080 px output width (608 px high for 16:9), in a pane at most
+    1248 px high (`MIN_SCREENSHARE_FACECAM_FRACTION`); a frame too narrow for that pane is
+    centered in it over a blurred fill. The facecam region fills the rest of the 1920 px height,
+    trimmed to that pane's shape like the ``stacked`` facecam pane (around the face when it's
+    known).
 
     Attributes:
         facecam: Normalized region of the streamer's facecam.
@@ -453,12 +459,21 @@ class ReframePlan:
 
 @dataclass(frozen=True, slots=True)
 class StackedReframePlan:
-    """Exact geometry that stacks a facecam pane above a gameplay pane in 1080x1920 (#68)."""
+    """Exact geometry that stacks two panes in 1080x1920: ``stacked`` (#68), ``screenshare``.
+
+    Attributes:
+        top: The top pane: the facecam (``stacked``) or the frame (``screenshare``).
+        bottom: The bottom pane: the gameplay (``stacked``) or the facecam (``screenshare``).
+        top_fill: The part of the source blurred behind the top pane where its scaled crop
+            doesn't reach, instead of black padding, as `FitLayout` fills its frame: set for a
+            frame too narrow for the ``screenshare`` top pane (a portrait source, #260).
+    """
 
     top: ReframePlan
     bottom: ReframePlan
     output_width: int = OUTPUT_WIDTH
     output_height: int = OUTPUT_HEIGHT
+    top_fill: PixelRect | None = None
 
     def filter_complex(
         self,
@@ -469,12 +484,26 @@ class StackedReframePlan:
     ) -> str:
         """Build an FFmpeg ``-filter_complex`` graph that splits, crops, scales, and vstacks."""
         pre = ",".join((*pre_filters, "split=2"))
-        top_chain = ",".join(self.top.filters())
+        if self.top_fill is None:
+            top_graph = f"[ac_top_in]{','.join(self.top.filters())}[ac_top]"
+        else:
+            t = self.top
+            filled = FitReframePlan(
+                frame=t.crop,
+                scaled_width=t.scaled_width,
+                scaled_height=t.scaled_height,
+                x=t.pad_x,
+                y=t.pad_y,
+                background=self.top_fill,
+                output_width=t.output_width,
+                output_height=t.output_height,
+            )
+            top_graph = filled.filter_complex("ac_top_in", (), (), "ac_top")
         bot_chain = ",".join(self.bottom.filters())
         tail = ",".join(("vstack=inputs=2", *post_filters))
         return (
             f"[{input_stream}]{pre}[ac_top_in][ac_bot_in];"
-            f"[ac_top_in]{top_chain}[ac_top];"
+            f"{top_graph};"
             f"[ac_bot_in]{bot_chain}[ac_bot];"
             f"[ac_top][ac_bot]{tail}[{output_label}]"
         )
@@ -513,10 +542,15 @@ class FitReframePlan:
         """Build an FFmpeg ``-filter_complex`` graph: blur a fill, overlay the scaled frame."""
         pre = ",".join((*pre_filters, "split=2"))
         b, f = self.background, self.frame
+        if (self.output_width, self.output_height) == (OUTPUT_WIDTH, OUTPUT_HEIGHT):
+            blur_width, blur_height = FIT_BLUR_WIDTH, FIT_BLUR_HEIGHT
+        else:
+            blur_width = max(2, _even(self.output_width // _FIT_BLUR_SCALE))
+            blur_height = max(2, _even(self.output_height // _FIT_BLUR_SCALE))
         background = ",".join(
             (
                 f"crop=w={b.width}:h={b.height}:x={b.x}:y={b.y}",
-                f"scale=w={FIT_BLUR_WIDTH}:h={FIT_BLUR_HEIGHT}",
+                f"scale=w={blur_width}:h={blur_height}",
                 f"gblur=sigma={FIT_BLUR_SIGMA:g}:steps={FIT_BLUR_STEPS}",
                 f"scale=w={self.output_width}:h={self.output_height}",
                 "setsar=1",
@@ -597,8 +631,13 @@ def plan_reframe(layout: Layout, source_width: int, source_height: int) -> AnyRe
         # The whole frame at the output width, leaving the facecam pane at least its minimum.
         top_max = OUTPUT_HEIGHT - _even(round(OUTPUT_HEIGHT * MIN_SCREENSHARE_FACECAM_FRACTION))
         top_h = min(top_max, max(2, _even(round(OUTPUT_WIDTH * frame.height / frame.width))))
+        fill: PixelRect | None = None
         if layout.crop is None:
             top = _fit_with_padding(frame, OUTPUT_WIDTH, top_h)
+            if (top.scaled_width, top.scaled_height) != (OUTPUT_WIDTH, top_h):
+                # A frame too narrow for the pane (a portrait source, with the pane at its cap)
+                # is centered over a blurred copy of its middle, as `fit` shows it, not on black.
+                fill = _crop_to_aspect(frame, OUTPUT_WIDTH, top_h)
         else:
             top = _plan_region(
                 replace(layout.crop, fit="crop"), source_width, source_height, OUTPUT_WIDTH, top_h
@@ -611,7 +650,7 @@ def plan_reframe(layout: Layout, source_width: int, source_height: int) -> AnyRe
             OUTPUT_HEIGHT - top_h,
             focus=_focus(layout.face, source_width, source_height),
         )
-        return StackedReframePlan(top=top, bottom=bottom)
+        return StackedReframePlan(top=top, bottom=bottom, top_fill=fill)
     if isinstance(layout, StackedLayout):
         top_h = _even(round(OUTPUT_HEIGHT * layout.facecam_fraction))
         bot_h = OUTPUT_HEIGHT - top_h
@@ -703,12 +742,28 @@ def _even(value: int) -> int:
     return value - value % 2
 
 
+def covers_min_crop(region: Rect, source_width: int, source_height: int) -> bool:
+    """Whether a normalized in-frame `region` is at least `MIN_CROP_PX` on each side.
+
+    Measured in source pixels as the panes cut it (even offsets and sizes), so a pane given a
+    region this accepts never fails for the region alone being too small.
+    """
+    rect = _pixel_rect(*region, source_width, source_height)
+    return rect.width >= MIN_CROP_PX and rect.height >= MIN_CROP_PX
+
+
+def _pixel_rect(
+    x: float, y: float, width: float, height: float, source_width: int, source_height: int
+) -> PixelRect:
+    left = _even(round(x * source_width))
+    top = _even(round(y * source_height))
+    right = min(source_width, round((x + width) * source_width))
+    bottom = min(source_height, round((y + height) * source_height))
+    return PixelRect(left, top, _even(right - left), _even(bottom - top))
+
+
 def _region_pixels(region: FixedRegion, source_width: int, source_height: int) -> PixelRect:
-    left = _even(round(region.x * source_width))
-    top = _even(round(region.y * source_height))
-    right = min(source_width, round((region.x + region.width) * source_width))
-    bottom = min(source_height, round((region.y + region.height) * source_height))
-    rect = PixelRect(left, top, _even(right - left), _even(bottom - top))
+    rect = _pixel_rect(region.x, region.y, region.width, region.height, source_width, source_height)
     if rect.width < MIN_CROP_PX or rect.height < MIN_CROP_PX:
         raise InvalidLayoutError(
             f"region {region._describe()} is {max(rect.width, 0)}x{max(rect.height, 0)} px of the "
