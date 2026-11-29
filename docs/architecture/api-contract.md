@@ -148,7 +148,7 @@ The digits become `video_id`. Not accepted in v1: clip links, channel pages, oth
 | `updated_at` | timestamp | Last change to any field |
 | `finished_at` | timestamp \| null | Entered `done` or `failed` |
 | `options` | `JobOptions` | The options it was created with (§ 3.1, #259), normalized: an open start is `null`. Jobs saved before 1.2 load with the defaults. |
-| `queue_position` | int \| null | 1-based place in the analysis queue while `queued` (1 starts next, first in, first out), `null` in every other state (#259) |
+| `queue_position` | int \| null | 1-based place in the order the analysis workers will start the queued jobs while `queued` (1 starts next), `null` in every other state (#259). Jobs start first in, first out, except that a job waits while a worker analyzes its VOD, so a newer job for another VOD can come first (§ 9.3, #262). |
 
 `JobOptions` has the request's option fields, always present: `range_start_s` and `range_end_s` (float \| null), `clip_length`, `outputs` (`JobOutputs`: `clips` and `highlights`, both bool), `layout`, `caption_style` and `captions` (each nullable, `null` meaning the server's default).
 
@@ -181,7 +181,15 @@ stateDiagram-v2
 | `overall_fraction` | float \| null | An **estimate** of the whole job or render done, 0–1 (#259). `null` when the server has no estimate. |
 | `eta_s` | float \| null | An **estimate** of the seconds left (#259), ≥ 0. `null` when the server has no estimate. |
 
-`overall_fraction` and `eta_s` are estimates, not measurements: show them as approximate ("56% · ~4 min left") and fall back to the stage ("Step 4 of 6") when they're `null`. In 1.2 the mock runner estimates its jobs (each stage takes the same time, so the fraction rises by a sixth per stage and the ETA counts down) and pipeline mode reports `null` until #262 adds a real estimate; for exports and highlights videos the mock backend estimates by stage (the share of the three render stages begun before the current one, no `eta_s`), the fixture mode by time, and pipeline mode reports `null`. Stage durations vary too much for an exact number, so show the current stage too ("Downloading audio · step 4 of 6"), with its share only when `stage_fraction` isn't `null`. The web app's results page does both while a job is queued or running (#264); a cached VOD can pass every stage between two polls, so the page may go straight from queued to the finished clips.
+`overall_fraction` and `eta_s` are estimates, not measurements: show them as approximate ("56% · ~4 min left") and fall back to the stage ("Step 4 of 6") when they're `null`. In 1.2 the mock runner estimates its jobs (each stage takes the same time, so the fraction rises by a sixth per stage and the ETA counts down) and pipeline mode estimates them from measured stage durations (below, #262); for exports and highlights videos the mock backend estimates by stage (the share of the three render stages begun before the current one, no `eta_s`), the fixture mode by time, and pipeline mode reports `null`. Stage durations vary too much for an exact number, so show the current stage too ("Downloading audio · step 4 of 6"), with its share only when `stage_fraction` isn't `null`. The web app's results page does both while a job is queued or running (#264); a cached VOD can pass every stage between two polls, so the page may go straight from queued to the finished clips.
+
+**The pipeline's estimate (#262).** Each analysis stage has an expected duration: a fixed part plus a part per hour of the VOD the job analyzes (its `range_start_s`–`range_end_s` clamped to the VOD when set, else the whole VOD). The figures come from measured runs, the pilot ingest ([pilot report § 9](../data/pilot-report.md#9-ingestion-performance-and-memory), 103 VOD-hours) and the analysis profile of #252: per VOD-hour, about 7.6 s for the viewer clips, 29 s for the chat, 90 s to download and convert the audio (5 s when the job has its own video file) and 1 s for the features, plus a few fixed seconds per stage (`autoclipper.api.estimate.STAGE_COSTS`). A stage whose ingest step the data directory already holds (its catalog row is done, so ingest passes over it) is expected to take no time. While the job runs, the server refines this:
+
+- A stage that has begun means every earlier one is done, however long it was expected to take.
+- The stages that actually ran (a stage over in under a second was served from the cache and doesn't count) give a speed factor, their actual over their expected time, for the stages ahead. It applies once at least 10 s of expected work has run, clamped to 0.2–5×.
+- In the current stage, a measured `stage_fraction` projects the stage's length. Without one, a stage running past its expected time is assumed to need a quarter more than it has run so far, so `eta_s` grows instead of sitting at zero.
+
+`eta_s` is the time left, and `overall_fraction` is elapsed / (elapsed + `eta_s`). Both are worked out when the job is read, so they move between stages. `overall_fraction` is never lower than a value reported before and at most 0.99 while `running`; once the job is `done`, `progress` is `null`. Both are `null` until the length of what the job analyzes is known, from a recent VOD lookup (§ 3.10) or from the VOD's saved metadata once `resolving_vod` ends. Until #265 applies the range to the analysis itself, a ranged job still downloads the whole VOD, so its first estimate is low and the speed factor corrects part of it.
 
 `progress` is `null` while `queued` and once `done`. While `running` it describes the current stage. When `failed` it keeps the last value (or `null` if the job never started), so the UI can say where it stopped.
 
@@ -1780,8 +1788,8 @@ Every 1.2 change is a minor change: new endpoints, new response fields and optio
 | `ChannelVod.active_job_id` (§ 9.7) | Real | Real | — |
 | Range and `clip_length` in the analysis (§ 3.1, `analysis_range` § 4.1) | Not applied (scenario results) | Applied | #265 |
 | Output options in the automatic exports (§ 6.1a) | Not applied | Not applied | #268 |
-| `Progress.overall_fraction`, `eta_s` (§ 3.4) | Estimated for jobs and renders | `null` | #262 |
-| `queue_position` (§ 3.2) | Real | Real | — |
+| `Progress.overall_fraction`, `eta_s` (§ 3.4) | Estimated for jobs and renders | Estimated for jobs (#262); `null` for renders | — |
+| `queue_position` (§ 3.2) | Real | Real, in the order the analysis workers will start the jobs (§ 9.3, #262) | — |
 | `JobSummary.broadcaster_login`, `profile_image_url` (§ 3.7) | From the scenario | From a recent lookup or channel listing, else the analysis's Get Users call once it finishes | #265 |
 | `Candidate.signal_strength` (§ 4.2) | On every scenario candidate | On every candidate | #265 |
 | `fit`, `screenshare` layouts (§ 6.1) | Listed, rendered as `center_crop` with a `layout_note` | Not listed | #260 |

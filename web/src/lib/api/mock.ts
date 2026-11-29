@@ -319,8 +319,10 @@ function jobScenario(job: StoredJob): Scenario {
 }
 
 /**
- * When each job starts running: one analysis at a time, first in first out (§ 9.3), and never
- * before it has been queued for one step.
+ * When each job starts running: one analysis at a time, first in first out, and never before it
+ * has been queued for one step. The real server runs a few at once (`AUTOCLIPPER_ANALYSIS_WORKERS`,
+ * 2 by default, § 9.3), with jobs for one VOD one after another; one at a time is the simplest
+ * schedule the contract allows, and enough for frontend work.
  */
 export function schedule(
   jobs: Record<string, StoredJob>,

@@ -33,7 +33,7 @@ import secrets
 import sqlite3
 import threading
 import time
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -45,6 +45,7 @@ from pydantic import ValidationError
 from autoclipper.analysis import AnalysisResult, AnalysisWarning, Candidate
 from autoclipper.analyze import DEFAULT_SCORER, AnalyzeError, analyze_vod
 from autoclipper.api import mock
+from autoclipper.api.estimate import JobEstimate, analyzed_span_s, cached_stages
 from autoclipper.api.store import (
     DEFAULT_DB_NAME,
     DEFAULT_MOCK_DB_NAME,
@@ -128,6 +129,7 @@ from autoclipper.ffmpeg import (
     probe,
     run_command,
 )
+from autoclipper.ingest.catalog import read_catalog
 from autoclipper.ingest.chat import (
     PINNED_TOOL_VERSION as TWITCHDOWNLOADER_VERSION,
 )
@@ -142,7 +144,7 @@ from autoclipper.ingest.media import (
     VodUnavailableError,
 )
 from autoclipper.ingest.twitch_api import Broadcaster
-from autoclipper.ingest.vod import IngestTools
+from autoclipper.ingest.vod import IngestTools, read_vod
 from autoclipper.schemas import (
     BUILTIN_PROFILE_IDS,
     BUILTIN_PROFILES,
@@ -850,6 +852,8 @@ class MockService:
     max_queued_auto_exports: int = field(default=MAX_QUEUED_AUTO_EXPORTS, kw_only=True)
     render_workers: int = field(default=1, kw_only=True)
     analysis_workers: int = field(default=1, kw_only=True)
+    # The clock pipeline jobs' progress estimates are timed with (#262); tests pass a fake.
+    monotonic: Callable[[], float] = field(default=time.monotonic, kw_only=True)
     # Builds the mock timeline's filmstrip sprites (#259); None means FFmpeg via
     # `mock.build_filmstrip`.
     filmstrip_builder: FilmstripBuilder | None = field(default=None, kw_only=True)
@@ -878,9 +882,11 @@ class MockService:
     # Queued analysis job IDs, oldest first, and the VODs workers have in hand (#262); both
     # guarded by `_lock`, which `_analysis_ready` (made in __post_init__) wraps.
     _analysis_pending: list[str] = field(default_factory=list, init=False)
-    _analyzing: set[str] = field(default_factory=set, init=False)
+    _analyzing: dict[str, str] = field(default_factory=dict, init=False)  # VOD ID -> job ID
     _analysis_ready: threading.Condition = field(init=False)
     _analysis_stopped: bool = field(default=False, init=False)
+    # Running pipeline jobs' progress estimates (#262), guarded by `_lock`.
+    _estimates: dict[str, JobEstimate] = field(default_factory=dict, init=False)
     # (priority, sequence, render ID): user work first, then first in, first out (#187).
     _render_queue: "queue.PriorityQueue[tuple[int, int, str | None]]" = field(
         default_factory=queue.PriorityQueue, init=False
@@ -1433,18 +1439,77 @@ class MockService:
 
     def _job_model(self, record: _JobRecord) -> Job:
         """The job as the API shows it, with its queue position (call with the lock held)."""
+        self._current_progress_locked(record)
         return record.model(queue_position=self._queue_position(record))
 
     def _queue_position(self, record: _JobRecord) -> int | None:
-        """1-based place of a queued job in the analysis queue (first in, first out), else None."""
+        """1-based place of a queued job in the order the workers will start it, else None."""
         if record.state != "queued":
             return None
-        mine = (record.seq, record.job_id)
-        return 1 + sum(
-            1
-            for other in self._jobs.values()
-            if other.state == "queued" and (other.seq, other.job_id) < mine
+        return self._queue_positions_locked().get(record.job_id)
+
+    def _queue_positions_locked(self) -> dict[str, int]:
+        """Each queued job's place in the order the analysis workers will start them (#262).
+
+        A free worker takes the oldest queued job whose VOD no other worker has in hand
+        (`_take_job`), so the order is played out: the jobs in hand finish oldest first, each
+        freeing its worker and its VOD for the next job that worker may take. A job waiting
+        behind a running job of its VOD therefore comes after jobs for other VODs that free
+        workers can start first. A job a worker has just taken comes first; a job just created
+        and not yet in the queue, last.
+        """
+        queued = {job_id: rec for job_id, rec in self._jobs.items() if rec.state == "queued"}
+        if not queued:
+            return {}
+        order = [job_id for job_id in self._analyzing.values() if job_id in queued]
+        waiting = [job_id for job_id in self._analysis_pending if job_id in queued]
+        placed = {*order, *waiting}
+        waiting += sorted(
+            (job_id for job_id in queued if job_id not in placed),
+            key=lambda job_id: (queued[job_id].seq, job_id),
         )
+
+        def began(item: tuple[str, str]) -> tuple[bool, datetime, int]:
+            rec = self._jobs.get(item[1])
+            if rec is None:
+                return (True, datetime.max.replace(tzinfo=UTC), 0)
+            started = rec.times.started_at
+            return (started is None, started or rec.times.created_at, rec.seq)
+
+        busy = deque(video_id for video_id, _ in sorted(self._analyzing.items(), key=began))
+        held = set(busy)
+        free = max(self.analysis_workers - len(busy), 0)
+        while waiting:
+            while free and (
+                pick := next((j for j in waiting if queued[j].video_id not in held), None)
+            ):
+                waiting.remove(pick)
+                order.append(pick)
+                busy.append(queued[pick].video_id)
+                held.add(queued[pick].video_id)
+                free -= 1
+            if not waiting:
+                break
+            if not busy:  # nothing in hand to wait for; can't happen, but never loop forever
+                order += waiting
+                break
+            held.discard(busy.popleft())
+            free += 1
+        return {job_id: place for place, job_id in enumerate(order, start=1)}
+
+    def _current_progress_locked(self, record: _JobRecord) -> Progress | None:
+        """The job's progress, with a fresh estimate while a pipeline job runs (#262)."""
+        if record.state == "running" and record.progress is not None:
+            record.progress = self._estimated_progress_locked(record.job_id, record.progress)
+        return record.progress
+
+    def _estimated_progress_locked(self, job_id: str, progress: Progress) -> Progress:
+        """`progress` with the job's `overall_fraction` and `eta_s` (call with the lock held)."""
+        estimate = self._estimates.get(job_id)
+        if estimate is None:
+            return progress
+        fraction, eta_s = estimate.estimate(self.monotonic(), progress.stage_fraction)
+        return progress.model_copy(update={"overall_fraction": fraction, "eta_s": eta_s})
 
     def _active_job(self, key: "_JobKey") -> _JobRecord | None:
         """The newest queued or running job for `key` (call with the lock held)."""
@@ -1704,7 +1769,7 @@ class MockService:
             video_id=record.video_id,
             video_path=record.video_path,
             state=record.state,
-            progress=record.progress,
+            progress=self._current_progress_locked(record),
             title=record.title,
             broadcaster_id=record.broadcaster_id,
             broadcaster_display_name=record.broadcaster_display_name,
@@ -2864,7 +2929,7 @@ class MockService:
                 self._run_job_safely(job_id)
             finally:
                 with self._analysis_ready:
-                    self._analyzing.discard(video_id)
+                    self._analyzing.pop(video_id, None)
                     self._analysis_ready.notify_all()  # a job for this VOD may be waiting
 
     def _take_job(self) -> tuple[str, str] | None:
@@ -2884,7 +2949,7 @@ class MockService:
                     video_id = self._jobs[job_id].video_id
                     if video_id not in self._analyzing:
                         del self._analysis_pending[index]
-                        self._analyzing.add(video_id)
+                        self._analyzing[video_id] = job_id
                         return job_id, video_id
                 self._analysis_ready.wait()
             return None
@@ -2895,6 +2960,9 @@ class MockService:
         except Exception:  # a bug: fail the job, keep the worker alive
             log.exception("job failed job_id=%s", job_id)
             self._fail_job(job_id, ApiError(code="internal_error", message=_INTERNAL))
+        finally:
+            with self._lock:  # a failed job keeps its last progress (§ 3.4)
+                self._estimates.pop(job_id, None)
 
     def _run_job(self, job_id: str) -> None:
         if self.job_runner == "pipeline":
@@ -2972,8 +3040,17 @@ class MockService:
             missing_upload = record.upload_id is not None and (
                 source_file is None or not source_file.is_file()
             )
+            options = record.options
+            self._estimates[job_id] = JobEstimate(
+                started=self.monotonic(),
+                span_s=analyzed_span_s(
+                    record.duration_s, options.range_start_s, options.range_end_s
+                ),
+                local_audio=source_file is not None,
+            )
             record.state = "running"
-            record.progress = mock.stage_progress(1)  # never running without progress (§ 3.4)
+            # Never running without progress (§ 3.4).
+            record.progress = self._estimated_progress_locked(job_id, mock.stage_progress(1))
             record.times.started_at = record.times.updated_at = now
             self._persist_job(record)
         if missing_upload:
@@ -2989,13 +3066,20 @@ class MockService:
             )
             return
 
+        self._update_estimate_inputs(job_id, video_id, options, catalog=True)
+
         def stage(name: str) -> None:
             index = _STAGE_INDEX[name]
+            if name == "fetching_clips":  # the VOD's metadata is saved: its length is known
+                self._update_estimate_inputs(job_id, video_id, options, catalog=False)
             with self._lock:
                 rec = self._jobs.get(job_id)
                 if rec is None:
                     return
-                rec.progress = mock.stage_progress(index)
+                estimate = self._estimates.get(job_id)
+                if estimate is not None:
+                    estimate.stage_began(name, self.monotonic())
+                rec.progress = self._estimated_progress_locked(job_id, mock.stage_progress(index))
                 rec.times.updated_at = self.clock()
                 self._persist_job(rec)
 
@@ -3078,6 +3162,46 @@ class MockService:
             len(result.warnings),
         )
         self._queue_top_exports(job_id)
+
+    def _update_estimate_inputs(
+        self, job_id: str, video_id: str, options: JobOptions, *, catalog: bool
+    ) -> None:
+        """Tell a running job's estimate what the data directory knows about its VOD (#262).
+
+        The length of what it analyzes, from the VOD's saved metadata, unless a recent lookup
+        already gave it; and with `catalog`, the stages ingest will pass over because they're
+        done. Read outside the service lock (the tables have their own); a table that can't be
+        read only costs the estimate.
+        """
+        assert self.data_dir is not None
+        with self._lock:
+            estimate = self._estimates.get(job_id)
+            if estimate is None:
+                return
+            need_span = estimate.span_s is None
+            local_audio = estimate.local_audio
+        span_s: float | None = None
+        cached: frozenset[str] | None = None
+        try:
+            if need_span:
+                vod = read_vod(self.data_dir, video_id)
+                if vod is not None:
+                    span_s = analyzed_span_s(
+                        vod.duration_s, options.range_start_s, options.range_end_s
+                    )
+            if catalog:
+                entries = read_catalog(self.data_dir)
+                cached = cached_stages(entries, video_id, local_audio=local_audio)
+        except Exception as exc:  # the estimate is a nicety; the analysis reads them again
+            log.warning("progress estimate inputs unreadable job_id=%s error=%r", job_id, exc)
+        with self._lock:
+            estimate = self._estimates.get(job_id)
+            if estimate is None:
+                return
+            if span_s is not None and estimate.span_s is None:
+                estimate.span_s = span_s
+            if cached is not None:
+                estimate.cached = cached
 
     def _queue_top_exports(self, job_id: str) -> None:
         """Export a finished job's top candidates on the render workers (#187).
