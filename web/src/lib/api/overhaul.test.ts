@@ -748,6 +748,40 @@ describe("review follow-ups in the mock", () => {
     expect([captioned.created, boxed.created]).toEqual([true, true]);
   });
 
+  it("reuses a classic render for a request without a caption style", async () => {
+    const { job } = await client.createJob({ vod: "9000000001" });
+    now += 60_000;
+    const body = {
+      job_id: job.job_id,
+      candidate_id: "c001",
+      start_s: 118,
+      end_s: 148,
+      layout: "center_crop" as const,
+      captions: true,
+    };
+    const unstyled = await client.createExport(body);
+    const classic = await client.createExport({
+      ...body,
+      caption_style: "classic",
+    });
+    const reel = await client.createHighlights({
+      job_id: job.job_id,
+      captions: true,
+    });
+    const classicReel = await client.createHighlights({
+      job_id: job.job_id,
+      captions: true,
+      caption_style: "classic",
+    });
+
+    expect(classic.created).toBe(false);
+    expect(classic.export.export_id).toBe(unstyled.export.export_id);
+    expect(classicReel.created).toBe(false);
+    expect(classicReel.highlights.highlights_id).toBe(
+      reel.highlights.highlights_id,
+    );
+  });
+
   it("reports a VOD that is still live and the jobs channel tiles are waiting on", async () => {
     const live = await apiError(client.lookupVod("9000000093"));
     expect([live.status, live.code, live.details]).toEqual([

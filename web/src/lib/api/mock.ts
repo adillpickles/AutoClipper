@@ -35,6 +35,7 @@ import type {
   JobRenderSummary,
   JobSummary,
   ListJobsParams,
+  OpenCaptionStyle,
   Profile,
   ProfileSettings,
   Progress,
@@ -1841,10 +1842,10 @@ export function createMockClient(
           !same ||
           !sameRect(existing.export.crop, request.crop) ||
           !sameRect(existing.export.facecam_crop, request.facecam_crop) ||
-          // The style only matters with captions on (§ 6.6).
+          // The style only matters with captions on, and null is classic (§ 6.6).
           (request.captions &&
-            (existing.export.caption_style ?? null) !==
-              (request.caption_style ?? null))
+            captionLook(existing.export.caption_style) !==
+              captionLook(request.caption_style))
         ) {
           continue;
         }
@@ -2037,7 +2038,8 @@ export function createMockClient(
           existing.highlights.order === order &&
           existing.highlights.captions === captions &&
           (!captions ||
-            (existing.highlights.caption_style ?? null) === captionStyle) &&
+            captionLook(existing.highlights.caption_style) ===
+              captionLook(captionStyle)) &&
           existing.highlights.segments.length === segments.length &&
           existing.highlights.segments.every(
             (segment, i) =>
@@ -2362,6 +2364,13 @@ function jobOptionsFrom(request: CreateJobRequest): JobOptions {
 
 function checkCaptionStyle(style: unknown): void {
   optionalEnum<CaptionStyle>(style, CAPTION_STYLES, "caption_style");
+}
+
+/** The style a render uses: `null` (or none) is classic (§ 6.6). */
+function captionLook(
+  style: OpenCaptionStyle | null | undefined,
+): OpenCaptionStyle {
+  return style ?? "classic";
 }
 
 /** `422 invalid_request` unless `rect` is null or a rectangle inside the frame (§ 6.1). */
