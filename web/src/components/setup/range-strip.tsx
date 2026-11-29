@@ -305,6 +305,14 @@ export function RangeStrip({
           disabled ? "opacity-60" : "cursor-pointer"
         }`}
       >
+        {ticks.slice(1, -1).map((tick) => (
+          <span
+            key={tick.seconds}
+            aria-hidden="true"
+            className="absolute inset-y-0 w-px bg-white/[0.06]"
+            style={{ left: `${tick.pct}%` }}
+          />
+        ))}
         <ChatActivity activity={activity} durationS={durationS} />
         <span
           aria-hidden="true"

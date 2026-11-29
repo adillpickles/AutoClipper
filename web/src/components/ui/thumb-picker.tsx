@@ -77,7 +77,7 @@ export function ThumbPicker<T extends string>({
       className={`${
         layout === "grid"
           ? "grid gap-3"
-          : "flex [scrollbar-width:thin] gap-3 overflow-x-auto pb-1"
+          : "-m-1 flex [scrollbar-width:thin] gap-3 overflow-x-auto p-1"
       } ${className}`}
       style={
         layout === "grid"

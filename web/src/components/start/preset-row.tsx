@@ -52,7 +52,7 @@ export function PresetRow({
         onKeyDown={(event) => {
           if (!disabled) handleRovingKey(event, ids, current, onChange);
         }}
-        className="-m-1 flex min-w-0 flex-1 [scrollbar-width:none] gap-2 overflow-x-auto p-1"
+        className="-m-1 flex min-w-0 flex-1 [scrollbar-width:none] gap-2 overflow-x-auto p-1 max-sm:[mask-image:linear-gradient(to_right,black_80%,transparent)]"
       >
         {profiles.map((profile) => {
           const selected = profile.profile_id === current;

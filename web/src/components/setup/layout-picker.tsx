@@ -31,7 +31,6 @@ function LayoutChoices({
         label="Layout"
         value={value}
         onChange={onChange}
-        thumbClassName="w-16"
         options={layouts.map((layout) => ({
           value: layout,
           label: LAYOUT_LABELS[layout],

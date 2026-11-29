@@ -13,6 +13,7 @@ import {
 import { Menu, MenuItem, MenuSeparator } from "@/components/ui/menu";
 import { Spinner } from "@/components/ui/progress";
 import type { Profile } from "@/lib/api/types";
+import { formatTime } from "@/lib/format";
 
 import { formatSpan, summaryItems, type SetupDraft } from "./setup-options";
 
@@ -169,7 +170,7 @@ export function SetupSummary({
           </div>
         ))}
       </dl>
-      <hr className="border-border-subtle" />
+      <hr className="border-border-subtle max-[899px]:hidden" />
       <FindMomentsButton
         phase={phase}
         disabled={!canSubmit}
@@ -216,12 +217,6 @@ export function MobileSubmitBar({
   canSubmit: boolean;
   onSubmit: () => void;
 }) {
-  const outputs = [
-    draft.clips ? "Clips" : null,
-    draft.highlights ? "Highlights" : null,
-  ]
-    .filter(Boolean)
-    .join(" + ");
   return (
     <div
       data-testid="mobile-submit-bar"
@@ -233,8 +228,8 @@ export function MobileSubmitBar({
             {profile.name}
           </p>
           <p className="truncate text-xs text-ink-secondary tabular-nums">
+            {formatTime(draft.rangeStartS)}–{formatTime(draft.rangeEndS)} ·{" "}
             {formatSpan(draft.rangeEndS - draft.rangeStartS)}
-            {outputs && ` · ${outputs}`}
           </p>
         </div>
         <FindMomentsButton
