@@ -788,16 +788,15 @@ export function ClipEditor() {
   }
 
   async function exportClip() {
-    const effective = trim;
     if (
       exportInfo?.status !== "available" ||
       !layouts.includes(layout) ||
-      trimError(effective, bounds) !== null ||
+      trimError(trim, bounds) !== null ||
       render.kind === "active"
     ) {
       return;
     }
-    persistTrim(effective);
+    persistTrim(trim);
     const runId = ++pollRunRef.current;
     // A new run makes the previous one's pending wait pointless.
     exportPolls.cancelAll();
@@ -805,8 +804,8 @@ export function ClipEditor() {
     const request: CreateExportRequest = {
       job_id: jobId,
       candidate_id: candidate.candidate_id,
-      start_s: effective.startS,
-      end_s: effective.endS,
+      start_s: trim.startS,
+      end_s: trim.endS,
       layout,
       captions,
     };

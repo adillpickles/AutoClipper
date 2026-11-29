@@ -24,7 +24,11 @@ export function useLiveTime(
       setLiveS(mediaStartS + lead.currentTime);
       frame = requestAnimationFrame(tick);
     });
-    return () => cancelAnimationFrame(frame);
+    return () => {
+      cancelAnimationFrame(frame);
+      // The next play starts from the resting playhead, not where this one left off.
+      setLiveS(null);
+    };
   }, [playing, lead, mediaStartS]);
   return playing && liveS !== null ? liveS : restingS;
 }

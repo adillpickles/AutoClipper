@@ -511,7 +511,7 @@ export function ClipTimeline(props: ClipTimelineProps) {
       className="border-t border-border-subtle bg-surface-canvas select-none"
     >
       <div
-        role="toolbar"
+        role="group"
         aria-label="Timeline controls"
         className="grid h-11 grid-cols-[1fr_auto_1fr] items-center gap-2 px-2 sm:px-4"
       >
