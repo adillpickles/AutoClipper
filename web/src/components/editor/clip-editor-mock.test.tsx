@@ -93,7 +93,13 @@ it("exports the chosen layout, crop boxes and caption style, which the mock acce
   const canvas = screen.getByTestId("editor-canvas");
   expect(canvas.getAttribute("data-layout")).toBe("screenshare");
   expect(screen.getByRole("button", { name: "Captions: Boxed" })).toBeTruthy();
-  await screen.findByText(/^Allowed range:/);
+  await vi.waitFor(() =>
+    expect(
+      screen
+        .getByRole("slider", { name: "Clip start" })
+        .getAttribute("aria-disabled"),
+    ).toBeNull(),
+  );
 
   // Move the facecam box 5 % right, and shrink the screen box once.
   fireEvent.click(screen.getByRole("button", { name: "Crop" }));

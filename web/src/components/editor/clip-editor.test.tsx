@@ -15,6 +15,8 @@ import { ClipEditor } from "@/components/editor/clip-editor";
 import type {
   AnalysisResult,
   CandidateMedia,
+  ClipTimeline,
+  ClipTimelineParams,
   Export,
   Framing,
   Health,
@@ -42,6 +44,7 @@ const api = vi.hoisted(() => ({
   getResult: vi.fn(),
   getCandidateMedia: vi.fn(),
   getFraming: vi.fn(),
+  getClipTimeline: vi.fn(),
   createExport: vi.fn(),
   getExport: vi.fn(),
   resolveUrl: vi.fn((url: string) => url),
@@ -262,12 +265,77 @@ const FILL_CROP = toRequestRect(
   defaultMainCrop("center_crop", null, DEFAULT_FACECAM_FRACTION, null)!,
 );
 
+/** A trim handle on the timeline: a slider at one end of the trimmed range. */
+function trimHandle(edge: "start" | "end"): HTMLElement {
+  return screen.getByRole("slider", {
+    name: edge === "start" ? "Clip start" : "Clip end",
+  });
+}
+
+/** Where an edge of the trim is, from its handle. */
+function trimValue(edge: "start" | "end"): number {
+  return Number(trimHandle(edge).getAttribute("aria-valuenow"));
+}
+
+/** Move an edge by whole seconds from its handle: Shift+arrow moves it 1 s per press. */
+function nudge(edge: "start" | "end", seconds: number) {
+  for (let i = 0; i < Math.abs(seconds); i += 1) {
+    fireEvent.keyDown(trimHandle(edge), {
+      key: seconds < 0 ? "ArrowLeft" : "ArrowRight",
+      shiftKey: true,
+    });
+  }
+}
+
+/** A trim control is locked: a disabled button, or a handle marked `aria-disabled`. */
+function isLocked(control: HTMLElement): boolean {
+  return (
+    control.getAttribute("aria-disabled") === "true" ||
+    (control as HTMLButtonElement).disabled === true
+  );
+}
+
 /**
- * The trim controls stay locked until candidate media (the export limits) has loaded; the
- * "Allowed range" line replaces the loading status at that point. Wait for it before editing.
+ * The trim handles stay locked until candidate media (the export limits) has loaded. Wait for
+ * them to unlock before editing; `reach` also waits for how far the start and end can go.
  */
-async function waitForMediaLimits(range: RegExp = /^Allowed range:/) {
-  await screen.findByText(range);
+async function waitForMediaLimits(reach?: { start: number; end: number }) {
+  await vi.waitFor(() => {
+    expect(isLocked(trimHandle("start"))).toBe(false);
+    if (reach) {
+      expect(Number(trimHandle("start").getAttribute("aria-valuemin"))).toBe(
+        reach.start,
+      );
+      expect(Number(trimHandle("end").getAttribute("aria-valuemax"))).toBe(
+        reach.end,
+      );
+    }
+  });
+}
+
+/** A timeline answer for the span asked for: flat lanes and a three-tile filmstrip. */
+function makeTimeline(startS: number, endS: number): ClipTimeline {
+  const points = Math.ceil(endS - startS);
+  const slice = (endS - startS) / 3;
+  return {
+    status: "ready",
+    message: null,
+    start_s: startS,
+    end_s: endS,
+    step_s: 1,
+    waveform: Array.from({ length: points }, () => 0.5),
+    chat: Array.from({ length: points }, () => 2),
+    filmstrip: {
+      status: "ready",
+      url: "/mock-media/filmstrip.jpg",
+      frame_count: 3,
+      frame_times_s: [0, 1, 2].map((k) => startS + (k + 0.5) * slice),
+      tile_width: 160,
+      tile_height: 90,
+      reason: null,
+      message: null,
+    },
+  };
 }
 
 /** Export availability for "unavailable": the contract sends null limits and no layouts. */
@@ -282,22 +350,9 @@ const UNAVAILABLE_EXPORT: CandidateMedia["export"] = {
   layouts: [],
 };
 
-/** Both time inputs and the eight nudge buttons. */
-function trimControls(): (HTMLInputElement | HTMLButtonElement)[] {
-  return [
-    screen.getByLabelText("Start (seconds)") as HTMLInputElement,
-    screen.getByLabelText("End (seconds)") as HTMLInputElement,
-    ...[
-      "Move start 5 seconds earlier",
-      "Move start 1 second earlier",
-      "Move start 1 second later",
-      "Move start 5 seconds later",
-      "Move end 5 seconds earlier",
-      "Move end 1 second earlier",
-      "Move end 1 second later",
-      "Move end 5 seconds later",
-    ].map((label) => screen.getByLabelText(label) as HTMLButtonElement),
-  ];
+/** Both trim handles. */
+function trimControls(): HTMLElement[] {
+  return [trimHandle("start"), trimHandle("end")];
 }
 
 function exportButton(): HTMLButtonElement {
@@ -326,6 +381,13 @@ describe("ClipEditor", () => {
     api.getHealth.mockResolvedValue(HEALTH);
     api.getJob.mockResolvedValue(makeJob(undefined));
     api.getFraming.mockResolvedValue(FRAMING_UNAVAILABLE);
+    api.getClipTimeline.mockImplementation(
+      async (
+        _jobId: string,
+        _candidateId: string,
+        request?: ClipTimelineParams,
+      ) => makeTimeline(request?.start_s ?? 88, request?.end_s ?? 178),
+    );
   });
 
   afterEach(() => {
@@ -333,7 +395,7 @@ describe("ClipEditor", () => {
     vi.clearAllMocks();
   });
 
-  it("nudges start/end, resets, picks a layout and captions, and exports to done", async () => {
+  it("trims with the handles, resets, picks a layout and captions, and exports to done", async () => {
     api.getResult.mockResolvedValue(RESULT);
     api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
     api.createExport.mockResolvedValue({
@@ -346,27 +408,23 @@ describe("ClipEditor", () => {
 
     render(<ClipEditor />);
 
-    const startInput = (await screen.findByLabelText(
-      "Start (seconds)",
-    )) as HTMLInputElement;
-    const endInput = screen.getByLabelText("End (seconds)") as HTMLInputElement;
-    expect(startInput.value).toBe("118");
-    expect(endInput.value).toBe("148");
     await waitForMediaLimits();
+    expect(trimValue("start")).toBe(118);
+    expect(trimValue("end")).toBe(148);
     await readyCanvas();
 
-    fireEvent.click(screen.getByLabelText("Move start 5 seconds earlier"));
-    fireEvent.click(screen.getByLabelText("Move end 1 second later"));
-    expect(startInput.value).toBe("113");
-    expect(endInput.value).toBe("149");
+    nudge("start", -5);
+    nudge("end", 1);
+    expect(trimValue("start")).toBe(113);
+    expect(trimValue("end")).toBe(149);
 
     // Reset restores the candidate's original bounds, then trim again for the export.
     fireEvent.click(screen.getByRole("button", { name: "Reset" }));
-    expect(startInput.value).toBe("118");
-    expect(endInput.value).toBe("148");
+    expect(trimValue("start")).toBe(118);
+    expect(trimValue("end")).toBe(148);
 
-    fireEvent.click(screen.getByLabelText("Move start 5 seconds earlier"));
-    fireEvent.click(screen.getByLabelText("Move end 1 second later"));
+    nudge("start", -5);
+    nudge("end", 1);
     await pickLayout("Split facecam");
     fireEvent.click(screen.getByRole("button", { name: "Captions: Classic" }));
     fireEvent.click(screen.getByRole("menuitemradio", { name: "Off" }));
@@ -1257,7 +1315,7 @@ describe("ClipEditor", () => {
     expect(api.getCandidateMedia.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
 
-  it("clamps typed trim inputs on blur instead of each keystroke and clears stale renders", async () => {
+  it("keeps the handles inside the export bounds and clears stale renders", async () => {
     api.getResult.mockResolvedValue(RESULT);
     api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
     api.createExport.mockResolvedValue({
@@ -1267,32 +1325,22 @@ describe("ClipEditor", () => {
 
     render(<ClipEditor />);
 
-    const startInput = (await screen.findByLabelText(
-      "Start (seconds)",
-    )) as HTMLInputElement;
-    const endInput = screen.getByLabelText("End (seconds)") as HTMLInputElement;
-    // Wait for candidate media bounds (min_start_s = 88, max_end_s = 178) to load.
-    await waitForMediaLimits();
+    // Candidate media bounds: min_start_s = 88, max_end_s = 178, max_duration_s = 90.
+    await waitForMediaLimits({ start: 88, end: 178 });
 
-    // Typing an intermediate out-of-range prefix ("1", "12") must not clamp mid-keystroke.
-    fireEvent.change(startInput, { target: { value: "1" } });
-    expect(startInput.value).toBe("1");
-    fireEvent.change(startInput, { target: { value: "12" } });
-    expect(startInput.value).toBe("12");
-    fireEvent.change(startInput, { target: { value: "50" } });
-    expect(startInput.value).toBe("50");
+    // Home takes the start as far back as the bounds allow; more presses stay there.
+    fireEvent.keyDown(trimHandle("start"), { key: "Home" });
+    expect(trimValue("start")).toBe(88);
+    nudge("start", -3);
+    expect(trimValue("start")).toBe(88);
 
-    // Blurring clamps 50 up to min_start_s (88).
-    fireEvent.blur(startInput);
-    expect(startInput.value).toBe("88");
+    // End takes the end to start + max_duration_s (88 + 90 = 178), the bounds' end too.
+    fireEvent.keyDown(trimHandle("end"), { key: "End" });
+    expect(trimValue("end")).toBe(178);
+    nudge("end", 3);
+    expect(trimValue("end")).toBe(178);
 
-    // Typing an end beyond start + max_duration_s (88 + 90 = 178) clamps on blur.
-    fireEvent.change(endInput, { target: { value: "250" } });
-    expect(endInput.value).toBe("250");
-    fireEvent.blur(endInput);
-    expect(endInput.value).toBe("178");
-
-    // Export once so the finished clip appears; blurring an untouched field keeps it, while
+    // Export once so the finished clip appears; a key that changes nothing keeps it, while
     // changing the trim clears it.
     await readyCanvas();
     fireEvent.click(exportButton());
@@ -1300,10 +1348,10 @@ describe("ClipEditor", () => {
       await screen.findByRole("link", { name: "Download clip" }),
     ).toBeTruthy();
 
-    fireEvent.blur(startInput);
+    fireEvent.keyDown(trimHandle("end"), { key: "End" });
     expect(screen.getByRole("link", { name: "Download clip" })).toBeTruthy();
 
-    fireEvent.click(screen.getByLabelText("Move end 5 seconds earlier"));
+    nudge("end", -5);
     expect(screen.queryByRole("link", { name: "Download clip" })).toBeNull();
   });
 
@@ -1349,7 +1397,7 @@ describe("ClipEditor", () => {
 
     // Wait until polling is in flight, then change the trim before the old poll resolves.
     await vi.waitFor(() => expect(resolvePoll).not.toBeNull());
-    fireEvent.click(screen.getByLabelText("Move start 1 second earlier"));
+    nudge("start", -1);
     resolvePoll!(makeExport("done"));
     await new Promise((r) => setTimeout(r, 40));
 
@@ -1461,16 +1509,14 @@ describe("ClipEditor", () => {
     expect(retryButton).toBeTruthy();
 
     // Trim before retrying to verify retry keeps the user's edits intact.
-    fireEvent.click(screen.getByLabelText("Move start 5 seconds earlier"));
-    const startInput = screen.getByLabelText(
-      "Start (seconds)",
-    ) as HTMLInputElement;
-    expect(startInput.value).toBe("113");
+    await waitForMediaLimits();
+    nudge("start", -5);
+    expect(trimValue("start")).toBe(113);
 
     fireEvent.click(retryButton);
 
     expect(await screen.findByLabelText("Preview of clip 1")).toBeTruthy();
-    expect(startInput.value).toBe("113");
+    expect(trimValue("start")).toBe(113);
     expect(api.getCandidateMedia).toHaveBeenCalledTimes(3);
   });
 
@@ -1513,9 +1559,7 @@ describe("ClipEditor", () => {
       ),
     ).toBeTruthy();
     expect(screen.queryByText(/Retry to check again/)).toBeNull();
-    expect(
-      (screen.getByLabelText("Start (seconds)") as HTMLInputElement).disabled,
-    ).toBe(true);
+    expect(isLocked(trimHandle("start"))).toBe(true);
     const localLink = screen.getByRole("link", {
       name: "Analyze with a local file",
     });
@@ -1621,14 +1665,11 @@ describe("ClipEditor", () => {
 
     render(<ClipEditor />);
 
-    const endInput = (await screen.findByLabelText(
-      "End (seconds)",
-    )) as HTMLInputElement;
     await waitForMediaLimits();
     await readyCanvas();
 
-    fireEvent.click(screen.getByLabelText("Move end 5 seconds later"));
-    expect(endInput.value).toBe("159.96");
+    nudge("end", 5);
+    expect(trimValue("end")).toBe(159.96);
     expect(
       (screen.getByRole("button", { name: "Reset" }) as HTMLButtonElement)
         .disabled,
@@ -1652,20 +1693,17 @@ describe("ClipEditor", () => {
     api.getResult.mockResolvedValue(nearLimitResult);
     api.getCandidateMedia.mockResolvedValue(probedMedia);
     render(<ClipEditor />);
-    const endInput2 = (await screen.findByLabelText(
-      "End (seconds)",
-    )) as HTMLInputElement;
-    // The input appears with the analysis result; the probed 159.96 s limit arrives with
-    // candidate media afterwards. Nudge only once that limit is on screen (#171).
-    await waitForMediaLimits(/^Allowed range: 1:20–2:39/);
-    fireEvent.click(screen.getByLabelText("Move end 1 second later"));
-    expect(endInput2.value).toBe("159.96");
+    // The handles appear with the analysis result; the probed 159.96 s limit arrives with
+    // candidate media afterwards. Nudge only once the handles reach it (#171).
+    await waitForMediaLimits({ start: 80, end: 159.96 });
+    nudge("end", 1);
+    expect(trimValue("end")).toBe(159.96);
     const resetBtn = screen.getByRole("button", {
       name: "Reset",
     }) as HTMLButtonElement;
     expect(resetBtn.disabled).toBe(false);
     fireEvent.click(resetBtn);
-    expect(endInput2.value).toBe("159.94");
+    expect(trimValue("end")).toBe(159.94);
   });
 
   it("locks trim edits until candidate media loads, then clamps nudges to the probed limits", async () => {
@@ -1688,36 +1726,45 @@ describe("ClipEditor", () => {
 
     render(<ClipEditor />);
 
-    const endInput = (await screen.findByLabelText(
-      "End (seconds)",
-    )) as HTMLInputElement;
+    await screen.findByRole("slider", { name: "Clip end" });
     await vi.waitFor(() => expect(resolveMedia).not.toBeNull());
 
-    // While media is pending, every trim control is disabled and points at the reason.
+    // While media is pending, every trim control is locked and points at the reason.
     const status = screen.getByText(
       "Loading media limits… Trimming unlocks when they arrive.",
     );
-    const lockedControls = trimControls();
+    const lockedControls = [
+      ...trimControls(),
+      ...["Set start to playhead", "Set end to playhead"].map((name) =>
+        screen.getByRole("button", { name }),
+      ),
+    ];
     for (const control of lockedControls) {
-      expect(control.disabled).toBe(true);
+      expect(isLocked(control)).toBe(true);
       expect(control.getAttribute("aria-describedby")).toBe(status.id);
     }
-    // The whole-VOD fallback is never presented as the allowed range.
-    expect(screen.queryByText(/^Allowed range:/)).toBeNull();
+    // The timeline isn't asked for until it's known what to ask for.
+    expect(api.getClipTimeline).not.toHaveBeenCalled();
 
-    // A locked nudge neither moves nor saves the trim past the real limit.
-    fireEvent.click(screen.getByLabelText("Move end 1 second later"));
-    expect(endInput.value).toBe("159.94");
+    // A locked nudge or I/O key neither moves nor saves the trim past the real limit.
+    nudge("end", 1);
+    fireEvent.keyDown(window, { key: "o" });
+    expect(trimValue("end")).toBe(159.94);
     expect(rememberedTrim("job_1", "c001")).toBeNull();
 
     resolveMedia!(probedMedia);
-    await waitForMediaLimits(/^Allowed range: 1:20–2:39/);
+    await waitForMediaLimits({ start: 80, end: 159.96 });
     for (const control of lockedControls) {
-      expect(control.disabled).toBe(false);
+      expect(isLocked(control)).toBe(false);
       expect(control.getAttribute("aria-describedby")).toBeNull();
     }
-    fireEvent.click(screen.getByLabelText("Move end 1 second later"));
-    expect(endInput.value).toBe("159.96");
+    // The timeline is asked for the trim handles' reach.
+    expect(api.getClipTimeline).toHaveBeenCalledWith("job_1", "c001", {
+      start_s: 80,
+      end_s: 159.96,
+    });
+    nudge("end", 1);
+    expect(trimValue("end")).toBe(159.96);
   });
 
   it("explains why trimming is unavailable when the media request fails and unlocks after Retry preview", async () => {
@@ -1748,14 +1795,10 @@ describe("ClipEditor", () => {
         "Trimming and export are paused until the media limits load. Retry to load them.",
       ),
     ).toBeTruthy();
-    const startInput = screen.getByLabelText(
-      "Start (seconds)",
-    ) as HTMLInputElement;
-    expect(startInput.disabled).toBe(true);
+    expect(isLocked(trimHandle("start"))).toBe(true);
 
     fireEvent.click(screen.getByRole("button", { name: "Retry preview" }));
-    await waitForMediaLimits(/^Allowed range: 1:28–2:58/);
-    expect(startInput.disabled).toBe(false);
+    await waitForMediaLimits({ start: 88, end: 178 });
     expect(screen.queryByText(/Trimming is unavailable/)).toBeNull();
   });
 
@@ -1783,14 +1826,12 @@ describe("ClipEditor", () => {
       ),
     ];
     for (const control of lockedControls) {
-      expect(control.disabled).toBe(true);
+      expect(isLocked(control)).toBe(true);
       // Reset's tooltip describes it too ("Reset trim, layout, captions and framing").
       expect(control.getAttribute("aria-describedby")?.split(" ")).toContain(
         status.id,
       );
     }
-    // The whole-VOD fallback is never presented as the allowed range.
-    expect(screen.queryByText(/^Allowed range:/)).toBeNull();
     // Playing doesn't edit the trim, so it stays usable.
     expect(
       (
@@ -1800,12 +1841,13 @@ describe("ClipEditor", () => {
       ).disabled,
     ).toBe(false);
 
-    const endInput = screen.getByLabelText("End (seconds)") as HTMLInputElement;
-    fireEvent.click(screen.getByLabelText("Move end 5 seconds later"));
+    nudge("end", 5);
     fireEvent.click(
       screen.getByRole("button", { name: "Set end to playhead" }),
     );
-    expect(endInput.value).toBe("148");
+    fireEvent.keyDown(window, { key: "i" });
+    expect(trimValue("end")).toBe(148);
+    expect(trimValue("start")).toBe(118);
     expect(rememberedTrim("job_1", "c001")).toBeNull();
   });
 
@@ -1843,33 +1885,32 @@ describe("ClipEditor", () => {
       ),
     ).toBeTruthy();
     for (const control of trimControls()) {
-      expect(control.disabled).toBe(true);
+      expect(isLocked(control)).toBe(true);
       expect(control.getAttribute("aria-describedby")).toBe(status.id);
     }
 
     // The #180 repro: before the fix this nudge clamped only to the VOD's length (360 s) and
     // saved 149 s, past the real 148.5 s limit that arrives after the retry.
-    const endInput = screen.getByLabelText("End (seconds)") as HTMLInputElement;
-    fireEvent.click(screen.getByLabelText("Move end 1 second later"));
-    expect(endInput.value).toBe("148");
+    nudge("end", 1);
+    expect(trimValue("end")).toBe(148);
     expect(rememberedTrim("job_1", "c001")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Retry preview" }));
-    await waitForMediaLimits(/^Allowed range: 1:28–2:28/);
+    await waitForMediaLimits({ start: 88, end: 148.5 });
     expect(screen.queryByText(/Trimming is unavailable/)).toBeNull();
     for (const control of trimControls()) {
-      expect(control.disabled).toBe(false);
+      expect(isLocked(control)).toBe(false);
       expect(control.getAttribute("aria-describedby")).toBeNull();
     }
-    fireEvent.click(screen.getByLabelText("Move end 1 second later"));
-    expect(endInput.value).toBe("148.5");
+    nudge("end", 1);
+    expect(trimValue("end")).toBe(148.5);
     expect(rememberedTrim("job_1", "c001")).toEqual({
       start_s: 118,
       end_s: 148.5,
     });
   });
 
-  it("enforces the 0.5 s minimum for manual entries and short initial candidates", async () => {
+  it("enforces the 0.5 s minimum for handle moves and short initial candidates", async () => {
     const shortResult: AnalysisResult = {
       ...RESULT,
       candidates: [{ ...RESULT.candidates[0], start_s: 120, end_s: 120.1 }],
@@ -1884,11 +1925,9 @@ describe("ClipEditor", () => {
     await waitForMediaLimits();
     await readyCanvas();
 
-    // Manually entering a 0.1 s selection clamps to 0.5 s on blur and enables export.
-    const endInput = screen.getByLabelText("End (seconds)") as HTMLInputElement;
-    fireEvent.change(endInput, { target: { value: "120.2" } });
-    fireEvent.blur(endInput);
-    expect(endInput.value).toBe("120.5");
+    // Moving the end handle by a tenth lengthens the 0.1 s selection to 0.5 s and enables export.
+    fireEvent.keyDown(trimHandle("end"), { key: "ArrowRight" });
+    expect(trimValue("end")).toBe(120.5);
     expect(screen.queryByText(/at least 0\.5 seconds/)).toBeNull();
     expect(exportButton().disabled).toBe(false);
   });
@@ -1899,13 +1938,10 @@ describe("ClipEditor", () => {
     api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
 
     const { unmount } = render(<ClipEditor />);
-    const startInput = (await screen.findByLabelText(
-      "Start (seconds)",
-    )) as HTMLInputElement;
     await waitForMediaLimits();
 
-    fireEvent.click(screen.getByLabelText("Move start 5 seconds earlier"));
-    expect(startInput.value).toBe("113");
+    nudge("start", -5);
+    expect(trimValue("start")).toBe(113);
     expect(rememberedTrim("job_1", "c001")).toEqual({
       start_s: 113,
       end_s: 148,
@@ -1914,15 +1950,12 @@ describe("ClipEditor", () => {
     // Reopening the clip editor restores the saved trim.
     unmount();
     render(<ClipEditor />);
-    const reopenedStart = (await screen.findByLabelText(
-      "Start (seconds)",
-    )) as HTMLInputElement;
-    expect(reopenedStart.value).toBe("113");
     await waitForMediaLimits();
+    expect(trimValue("start")).toBe(113);
 
     // Resetting restores original candidate bounds and clears the saved trim.
     fireEvent.click(screen.getByRole("button", { name: "Reset" }));
-    expect(reopenedStart.value).toBe("118");
+    expect(trimValue("start")).toBe(118);
     expect(rememberedTrim("job_1", "c001")).toBeNull();
   });
 
