@@ -131,7 +131,10 @@ const MAIN_BOX_LABEL: Record<SetupLayout, string> = {
 
 /** A quiet line saying where the facecam box started (`Framing.facecam_source`). */
 function facecamNote(framing: FramingState): string {
-  if (framing.status !== "ready" || framing.framing.facecam === null) {
+  if (framing.status !== "ready") {
+    return "The facecam box starts in the bottom-left corner: move it onto the webcam.";
+  }
+  if (framing.framing.facecam === null) {
     return "No facecam was found, so its box starts in the bottom-left corner.";
   }
   switch (framing.framing.facecam_source) {
