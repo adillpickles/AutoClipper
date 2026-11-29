@@ -199,14 +199,14 @@ describe("SettingsView: profiles", () => {
 
     expect(
       within(row("Recap")).getByText(
-        "Clips + highlights · Split facecam · Bold captions · Auto length",
+        "Clips + highlights · Split facecam · Bold captions · Auto",
       ),
     ).toBeTruthy();
     expect(within(row("Recap")).getByText("Default")).toBeTruthy();
     expect(within(row("Clips")).queryByText("Default")).toBeNull();
     expect(
       within(row("Highlights")).getByText(
-        "Highlights · Classic captions · Auto length",
+        "Highlights · Classic captions · Auto",
       ),
     ).toBeTruthy();
 
@@ -214,7 +214,12 @@ describe("SettingsView: profiles", () => {
     const selected = within(row("Recap")).getByRole("button", {
       name: /^Recap/,
     });
-    expect(selected.getAttribute("aria-current")).toBe("true");
+    expect(selected.getAttribute("aria-pressed")).toBe("true");
+    expect(
+      within(row("Highlights"))
+        .getByRole("button", { name: /^Highlights/ })
+        .getAttribute("aria-pressed"),
+    ).toBe("false");
     expect(screen.getByRole("region", { name: "Recap options" })).toBeTruthy();
 
     fireEvent.click(
@@ -255,7 +260,7 @@ describe("SettingsView: profiles", () => {
     // The row shows the change at once; the save waits for the pause.
     expect(
       within(row("Clips")).getByText(
-        "Clips + highlights · Fill · Bold captions · Auto length",
+        "Clips + highlights · Fill · Bold captions · Auto",
       ),
     ).toBeTruthy();
     expect(state.updateProfiles).not.toHaveBeenCalled();
@@ -297,7 +302,7 @@ describe("SettingsView: profiles", () => {
     });
     expect(
       within(row("Clips")).getByText(
-        "Clips · Split facecam · No captions · Long length",
+        "Clips · Split facecam · No captions · Long",
       ),
     ).toBeTruthy();
   });
@@ -326,6 +331,56 @@ describe("SettingsView: profiles", () => {
     expect(lastSaved().profiles[0].outputs.highlights).toBe(true);
   });
 
+  it("saves a waiting edit on pagehide instead of after the pause", async () => {
+    render(<SettingsView />);
+    await profileList();
+
+    fireEvent.click(
+      within(editor()).getByRole("switch", { name: "Highlights video" }),
+    );
+    expect(state.updateProfiles).not.toHaveBeenCalled();
+    window.dispatchEvent(new Event("pagehide"));
+    expect(state.updateProfiles).toHaveBeenCalledTimes(1);
+    expect(lastSaved().profiles[0].outputs.highlights).toBe(true);
+  });
+
+  it("brings back edits that couldn't be saved on leaving, with Retry", async () => {
+    state.updateProfiles.mockRejectedValue(new TypeError("Failed to fetch"));
+    const first = render(<SettingsView />);
+    await profileList();
+
+    fireEvent.click(
+      within(editor()).getByRole("switch", { name: "Highlights video" }),
+    );
+    // Leaving before the pause ends: the save on the way out fails too.
+    first.unmount();
+    await waitFor(() => expect(state.updateProfiles).toHaveBeenCalledTimes(1));
+
+    state.updateProfiles.mockImplementation(async (body: ProfileSettings) =>
+      structuredClone(body),
+    );
+    render(<SettingsView />);
+    await profileList();
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("Changes not saved.");
+    expect(alert.textContent).toContain("Couldn't reach the server.");
+    expect(
+      within(editor())
+        .getByRole("switch", { name: "Highlights video" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+
+    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("Saved")).toBeTruthy();
+    expect(lastSaved().profiles[0].outputs.highlights).toBe(true);
+
+    // Shown once: the next visit starts from what the server has.
+    cleanup();
+    render(<SettingsView />);
+    await profileList();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("renames a profile in its row from the ⋯ menu", async () => {
     render(<SettingsView />);
     await profileList();
@@ -349,7 +404,7 @@ describe("SettingsView: profiles", () => {
       builtin: true,
     });
     expect(row("Recaps")).toBeTruthy();
-    expect(document.activeElement?.getAttribute("aria-current")).toBe("true");
+    expect(document.activeElement?.getAttribute("aria-pressed")).toBe("true");
 
     // Escape keeps the old name.
     fireEvent.click(
@@ -466,17 +521,29 @@ describe("SettingsView: profiles", () => {
     expect(
       screen.getByRole("region", { name: "Clips copy options" }),
     ).toBeTruthy();
+    // Focus follows the copy.
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(row("Clips copy")).getByRole("button", { name: /^Clips copy/ }),
+      ),
+    );
 
+    // At the limit the reason is on screen, not only in a hover tip.
     const add = screen.getByRole("button", { name: "New profile" });
     expect(add.getAttribute("aria-disabled")).toBe("true");
-    expect(screen.getByText("You can have up to 8 profiles.")).toBeTruthy();
+    const note = screen.getByText("You can have up to 8 profiles.");
+    expect(add.getAttribute("aria-describedby")).toBe(note.id);
     fireEvent.click(add);
     expect(screen.queryByRole("textbox", { name: "Profile name" })).toBeNull();
+    const menu = openMenu("Highlights");
     expect(
-      within(openMenu("Highlights"))
+      within(menu)
         .getByRole("menuitem", { name: "Duplicate" })
         .getAttribute("aria-disabled"),
     ).toBe("true");
+    expect(
+      within(menu).getByText("You can have up to 8 profiles."),
+    ).toBeTruthy();
   });
 
   it("follows what the server can render", async () => {
@@ -518,7 +585,7 @@ describe("SettingsView: profiles", () => {
     ).toBeTruthy();
     expect(
       within(row("Wide")).getByText(
-        "Clips · Split facecam · No captions · Auto length",
+        "Clips · Split facecam · No captions · Auto",
       ),
     ).toBeTruthy();
 

@@ -4,6 +4,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 
 import { FOCUS_RING } from "@/components/ui/button";
+import { useEdgeFade } from "@/components/ui/edge-fade";
 import { FilmIcon, ScissorsIcon, SparkIcon } from "@/components/ui/icons";
 import { handleRovingKey } from "@/components/ui/roving";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -19,7 +20,8 @@ export function profileIcon(profile: Profile, className = "size-4"): ReactNode {
 
 /**
  * The presets under the link box: one small card per profile (`GET /profiles`), the chosen one
- * outlined. A radio group: one Tab stop, arrows move and pick. Scrolls sideways on a phone.
+ * outlined. A radio group: one Tab stop, arrows move and pick. With more presets than fit (up to
+ * 8), the row scrolls sideways with a fade on the side that has more, and "Edit" stays in view.
  */
 export function PresetRow({
   profiles,
@@ -33,6 +35,7 @@ export function PresetRow({
   onChange: (profileId: string) => void;
   disabled?: boolean;
 }) {
+  const [fadeTarget, fadeStyle] = useEdgeFade<HTMLDivElement>();
   if (profiles === null) {
     return (
       <div aria-hidden="true" className="flex gap-2">
@@ -47,12 +50,14 @@ export function PresetRow({
   return (
     <div className="flex min-w-0 items-center gap-3">
       <div
+        ref={fadeTarget}
         role="radiogroup"
         aria-label="Preset"
         onKeyDown={(event) => {
           if (!disabled) handleRovingKey(event, ids, current, onChange);
         }}
-        className="-m-1 flex min-w-0 [scrollbar-width:none] gap-2 overflow-x-auto p-1 max-sm:[mask-image:linear-gradient(to_right,black_80%,transparent)]"
+        style={fadeStyle}
+        className="-m-1 flex min-w-0 [scrollbar-width:none] gap-2 overflow-x-auto p-1"
       >
         {profiles.map((profile) => {
           const selected = profile.profile_id === current;

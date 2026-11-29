@@ -23,7 +23,6 @@ import { InfoTip } from "@/components/ui/info-tip";
 import { inputClasses } from "@/components/ui/input";
 import { Menu, MenuItem, MenuLabel, MenuSeparator } from "@/components/ui/menu";
 import { Spinner } from "@/components/ui/progress";
-import { Tooltip } from "@/components/ui/tooltip";
 import {
   MAX_PROFILES,
   type Profile,
@@ -41,7 +40,11 @@ import {
   ProfileEditor,
   type ProfileChange,
 } from "./profile-editor";
-import { ProfileAutosaver, type SaveStatus } from "./profile-autosave";
+import {
+  ProfileAutosaver,
+  type SaveStatus,
+  type UnsavedProfiles,
+} from "./profile-autosave";
 import {
   addProfile,
   canAddProfile,
@@ -60,7 +63,10 @@ const WIDE_QUERY = "(min-width: 1024px)";
 /** How long the "Saved" tick stays. */
 const SAVED_TICK_MS = 2000;
 
-/** "Saving…", a "Saved" tick that fades, or nothing. A failure is its own line (`SaveFailure`). */
+/** Why "+ New profile" and Duplicate are off. */
+const LIMIT_NOTE = `You can have up to ${MAX_PROFILES} profiles.`;
+
+/** "Saving…", a "Saved" tick that fades, or nothing. A failure shows `SaveFailure` instead. */
 function SaveIndicator({ status }: { status: SaveStatus }) {
   const [hiddenAt, setHiddenAt] = useState<number | null>(null);
   const savedAt = status.kind === "saved" ? status.at : null;
@@ -95,6 +101,10 @@ function SaveIndicator({ status }: { status: SaveStatus }) {
   );
 }
 
+/**
+ * A failed save, in the header where the "Saved" tick goes so the list doesn't move: the
+ * server's reason and Retry.
+ */
 function SaveFailure({
   message,
   onRetry,
@@ -105,16 +115,21 @@ function SaveFailure({
   return (
     <div
       role="alert"
-      className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-ink-secondary"
+      className="flex min-w-0 items-center justify-end gap-2 text-xs text-ink-secondary"
     >
-      <AlertCircleIcon className="size-4 shrink-0 text-status-failed" />
-      <span className="min-w-0">
+      <p className="min-w-0 text-right">
+        <AlertCircleIcon className="mr-1 inline size-3.5 -translate-y-px align-middle text-status-failed" />
         <span className="font-medium text-status-failed">
           Changes not saved.
         </span>{" "}
         {message}
-      </span>
-      <Button variant="ghost" size="sm" onClick={onRetry} className="-my-1">
+      </p>
+      <Button
+        variant="secondary"
+        size="sm"
+        onClick={onRetry}
+        className="-my-1.5 shrink-0"
+      >
         Retry
       </Button>
     </div>
@@ -206,14 +221,17 @@ function ProfileRow({
   /** The editor, when it opens under this row (below the list breakpoint). */
   children?: ReactNode;
 }) {
+  // With the editor inside (a phone), the row stays flat and the editor sits between dividers,
+  // so it isn't a card inside the list's panel.
+  const look = children
+    ? "border-transparent"
+    : selected
+      ? "border-white/25 bg-surface-control"
+      : "border-transparent hover:bg-surface-control/60";
   return (
     <li
       data-testid="profile-row"
-      className={`relative rounded-card border transition-colors duration-150 ${
-        selected
-          ? "border-white/25 bg-surface-control"
-          : "border-transparent hover:bg-surface-control/60"
-      }`}
+      className={`relative rounded-card border transition-colors duration-150 ${look}`}
     >
       {renaming ? (
         <RenameField profile={profile} onDone={onRenameDone} />
@@ -222,9 +240,10 @@ function ProfileRow({
           <button
             ref={buttonRef}
             type="button"
-            aria-current={selected || undefined}
+            aria-pressed={selected}
             onClick={onSelect}
-            className={`flex w-full min-w-0 items-center gap-3 rounded-card py-2.5 pr-12 pl-2.5 text-left ${FOCUS_RING}`}
+            // Clear of the 48px sticky top bar when it's scrolled to on a phone.
+            className={`flex w-full min-w-0 scroll-mt-14 items-center gap-3 rounded-card py-2.5 pr-2.5 pl-2.5 text-left ${FOCUS_RING}`}
           >
             <span
               aria-hidden="true"
@@ -237,23 +256,28 @@ function ProfileRow({
               {profileIcon(profile)}
             </span>
             <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <span className="flex min-w-0 items-center gap-2">
+              <span className="flex min-w-0 items-center gap-2 pr-8">
                 <span className="truncate text-sm font-medium text-ink-primary">
                   {profile.name}
                 </span>
                 {isDefault && <DefaultChip />}
               </span>
-              <span className="line-clamp-2 text-xs text-ink-secondary">
+              <span
+                title={summary}
+                className="truncate text-xs text-ink-secondary"
+              >
                 {summary}
               </span>
             </span>
           </button>
-          <div className="absolute top-2.5 right-2">
+          {/* Beside the name line; the summary runs on under it. */}
+          <div className="absolute top-1.5 right-1.5">
             <Menu
               label={`${profile.name} actions`}
               trigger={(props) => (
                 <IconButton
                   {...props}
+                  size="sm"
                   label={`More actions for ${profile.name}`}
                   tooltip={false}
                 >
@@ -265,6 +289,7 @@ function ProfileRow({
               <MenuItem disabled={!canAdd} onSelect={onDuplicate}>
                 Duplicate
               </MenuItem>
+              {!canAdd && <MenuLabel>{LIMIT_NOTE}</MenuLabel>}
               {!isDefault && (
                 <MenuItem onSelect={onMakeDefault}>Make default</MenuItem>
               )}
@@ -337,23 +362,31 @@ function DeleteDialog({
  */
 export function ProfilesSection({
   initial,
+  unsaved = null,
   capabilities,
 }: {
+  /** The profiles as the server has them. */
   initial: ProfileSettings;
+  /** Edits the last visit couldn't save: they show, unsaved, with the failure and Retry. */
+  unsaved?: UnsavedProfiles | null;
   capabilities: ServerCapabilities;
 }) {
   const headingId = useId();
-  const [settings, setSettings] = useState(initial);
-  const [status, setStatus] = useState<SaveStatus>({ kind: "idle" });
-  const [saver] = useState(
-    () =>
-      new ProfileAutosaver(initial, {
-        settings: setSettings,
-        status: setStatus,
-      }),
+  const limitNoteId = useId();
+  const [settings, setSettings] = useState(unsaved?.settings ?? initial);
+  const [status, setStatus] = useState<SaveStatus>(() =>
+    unsaved ? { kind: "failed", message: unsaved.message } : { kind: "idle" },
   );
+  const [saver] = useState(() => {
+    const autosaver = new ProfileAutosaver(initial, {
+      settings: setSettings,
+      status: setStatus,
+    });
+    if (unsaved) autosaver.restore(unsaved.settings);
+    return autosaver;
+  });
   const [selectedId, setSelectedId] = useState(
-    () => pickProfile(initial, null).profile_id,
+    () => pickProfile(unsaved?.settings ?? initial, null).profile_id,
   );
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -374,15 +407,22 @@ export function ProfilesSection({
     }
   });
 
-  // Save anything waiting when the page is left or hidden.
+  // Save anything waiting when the tab is hidden, the page unloads (`pagehide` comes first, and
+  // it's the one Safari sends reliably) or Settings is left. Unload saves use `keepalive`.
   useEffect(() => {
+    saver.attach();
     function onVisibility() {
-      if (document.visibilityState === "hidden") saver.dispose();
+      if (document.visibilityState === "hidden") saver.saveWaiting();
+    }
+    function onPageHide() {
+      saver.saveWaiting();
     }
     document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", onPageHide);
     return () => {
       document.removeEventListener("visibilitychange", onVisibility);
-      saver.dispose();
+      window.removeEventListener("pagehide", onPageHide);
+      saver.detach();
     };
   }, [saver]);
 
@@ -409,6 +449,8 @@ export function ProfilesSection({
     if (!copy) return;
     saver.edit(() => copy.settings, { now: true });
     select(copy.profileId);
+    // Focus follows the copy (the menu hands it back to the original's ⋯ first).
+    focusRow.current = copy.profileId;
   }
 
   function finishRename(id: string, name: string | null) {
@@ -448,19 +490,17 @@ export function ProfilesSection({
     />
   );
 
+  // At the limit the reason shows beside the button (not in a hover tip, so touch sees it too).
   const newProfile = (
-    <Tooltip
-      content={`You can have up to ${MAX_PROFILES} profiles.`}
-      disabled={canAdd}
-      describe
-    >
+    <div className="flex items-center gap-2">
       <button
         type="button"
         aria-disabled={!canAdd || undefined}
+        aria-describedby={canAdd ? undefined : limitNoteId}
         onClick={() => {
           if (canAdd) createProfile();
         }}
-        className={`flex h-11 w-full items-center gap-3 rounded-card px-2.5 text-sm font-medium text-ink-secondary transition-colors hover:bg-surface-control/60 hover:text-ink-primary aria-disabled:cursor-not-allowed aria-disabled:opacity-45 aria-disabled:hover:bg-transparent aria-disabled:hover:text-ink-secondary ${FOCUS_RING}`}
+        className={`flex h-11 min-w-0 flex-1 items-center gap-3 rounded-card px-2.5 text-sm font-medium text-ink-secondary transition-colors hover:bg-surface-control/60 hover:text-ink-primary aria-disabled:cursor-not-allowed aria-disabled:opacity-45 aria-disabled:hover:bg-transparent aria-disabled:hover:text-ink-secondary ${FOCUS_RING}`}
       >
         <span
           aria-hidden="true"
@@ -470,13 +510,21 @@ export function ProfilesSection({
         </span>
         New profile
       </button>
-    </Tooltip>
+      {!canAdd && (
+        <p
+          id={limitNoteId}
+          className="shrink-0 pr-2.5 text-xs text-ink-tertiary"
+        >
+          {LIMIT_NOTE}
+        </p>
+      )}
+    </div>
   );
 
   return (
     <section aria-labelledby={headingId} className="flex flex-col gap-3">
       <div className="flex min-h-6 items-center justify-between gap-3">
-        <div className="flex items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1">
           <h2
             id={headingId}
             className="text-base font-semibold text-ink-primary"
@@ -488,16 +536,17 @@ export function ProfilesSection({
             default one is picked first. Changes save on their own.
           </InfoTip>
         </div>
-        <SaveIndicator status={status} />
+        {status.kind === "failed" ? (
+          <SaveFailure
+            message={status.message}
+            onRetry={() => void saver.flush()}
+          />
+        ) : (
+          <SaveIndicator status={status} />
+        )}
       </div>
-      {status.kind === "failed" && (
-        <SaveFailure
-          message={status.message}
-          onRetry={() => void saver.flush()}
-        />
-      )}
 
-      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[19rem_minmax(0,1fr)]">
+      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[22rem_minmax(0,1fr)]">
         <div className="flex flex-col gap-1 rounded-large bg-surface-panel p-1.5">
           <ul aria-labelledby={headingId} className="flex flex-col gap-1">
             {settings.profiles.map((profile) => {
@@ -529,7 +578,7 @@ export function ProfilesSection({
                   onDelete={() => setDeletingId(id)}
                 >
                   {!wide && isSelected && (
-                    <div className="border-t border-border-subtle px-0.5 pt-1 pb-1.5">
+                    <div className="mt-1 border-y border-border-subtle px-0.5 pt-1 pb-1.5">
                       {editor}
                     </div>
                   )}

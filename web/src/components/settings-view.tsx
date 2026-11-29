@@ -3,6 +3,10 @@
 import { useEffect, useState } from "react";
 
 import { OutputFolder } from "@/components/settings/output-folder";
+import {
+  takeUnsavedProfiles,
+  type UnsavedProfiles,
+} from "@/components/settings/profile-autosave";
 import { ProfilesSection } from "@/components/settings/profiles-section";
 import { Button } from "@/components/ui/button";
 import { ErrorState } from "@/components/ui/error-state";
@@ -12,6 +16,7 @@ import type { AppSettings, ProfileSettings } from "@/lib/api/types";
 import {
   DEFAULT_PROFILE_SETTINGS,
   profileForServer,
+  profileSavesSettled,
   serverCapabilities,
   type ServerCapabilities,
 } from "@/lib/profiles";
@@ -24,6 +29,8 @@ type Load =
       settings: AppSettings;
       /** Null on a server older than 1.2, which has no profiles. */
       profiles: ProfileSettings | null;
+      /** Edits the last visit to Settings couldn't save. */
+      unsaved: UnsavedProfiles | null;
       capabilities: ServerCapabilities;
     };
 
@@ -64,7 +71,7 @@ function SettingsSkeleton() {
       <span className="sr-only">Loading settings…</span>
       <div className="flex flex-col gap-3">
         <Skeleton className="h-5 w-24" />
-        <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[19rem_minmax(0,1fr)]">
+        <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[22rem_minmax(0,1fr)]">
           <div className="flex flex-col gap-2 rounded-large bg-surface-panel p-3">
             {[0, 1, 2].map((i) => (
               <div key={i} className="flex items-center gap-3">
@@ -83,7 +90,7 @@ function SettingsSkeleton() {
             ))}
             <div className="flex gap-3">
               {[0, 1, 2, 3].map((i) => (
-                <Skeleton key={i} className="aspect-[9/16] w-20" />
+                <Skeleton key={i} className="aspect-[9/16] w-12" />
               ))}
             </div>
             <Skeleton className="h-8" />
@@ -111,19 +118,27 @@ export function SettingsView() {
     const client = getApiClient();
     Promise.all([
       client.getSettings(),
-      client.getProfiles().catch((error: unknown) => {
-        if (noProfilesEndpoint(error)) return null;
-        throw error;
-      }),
+      // Coming back right after leaving: the save sent on the way out comes first.
+      profileSavesSettled().then(() =>
+        client.getProfiles().catch((error: unknown) => {
+          if (noProfilesEndpoint(error)) return null;
+          throw error;
+        }),
+      ),
       client.getHealth(),
     ])
       .then(([settings, profiles, health]) => {
         if (cancelled) return;
         const capabilities = serverCapabilities(health);
+        const unsaved = profiles ? takeUnsavedProfiles() : null;
         setLoad({
           kind: "ready",
           settings,
           profiles: profiles && editableProfiles(profiles, capabilities),
+          unsaved: unsaved && {
+            ...unsaved,
+            settings: editableProfiles(unsaved.settings, capabilities),
+          },
           capabilities,
         });
       })
@@ -165,6 +180,7 @@ export function SettingsView() {
           {load.profiles && (
             <ProfilesSection
               initial={load.profiles}
+              unsaved={load.unsaved}
               capabilities={load.capabilities}
             />
           )}

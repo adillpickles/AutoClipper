@@ -8,14 +8,20 @@ import type { SetupLayout } from "@/lib/profiles";
 /** A thin black outline around white caption text. */
 const STROKE = "[-webkit-text-stroke:2px_#000] [paint-order:stroke_fill]";
 
-const CENTERED =
-  "absolute inset-x-1.5 top-1/2 -translate-y-1/2 text-center leading-[1.1]";
-
 /**
  * Sample words in `style`, as the renderer draws it (§ 6.6), on a plain dark card: large enough
- * that each style reads differently at thumbnail size.
+ * that each style reads differently at thumbnail size. `compact` (a short landscape tile) sits
+ * the words a little below the middle, clear of the picker's check mark.
  */
-export function CaptionStyleThumb({ style }: { style: CaptionStyle }) {
+export function CaptionStyleThumb({
+  style,
+  compact = false,
+}: {
+  style: CaptionStyle;
+  compact?: boolean;
+}) {
+  const middle = compact ? "top-[60%]" : "top-1/2";
+  const centered = `absolute inset-x-1.5 ${middle} -translate-y-1/2 text-center leading-[1.1]`;
   return (
     <span
       aria-hidden="true"
@@ -23,27 +29,29 @@ export function CaptionStyleThumb({ style }: { style: CaptionStyle }) {
     >
       {style === "classic" && (
         <span
-          className={`${CENTERED} text-[13px] font-bold text-white ${STROKE}`}
+          className={`${centered} text-[13px] font-bold text-white ${STROKE}`}
         >
           What a play
         </span>
       )}
       {style === "bold" && (
         <span
-          className={`${CENTERED} text-[15px] font-black tracking-tight text-white uppercase [-webkit-text-stroke:3px_#000] [paint-order:stroke_fill]`}
+          className={`${centered} text-[15px] font-black tracking-tight text-white uppercase [-webkit-text-stroke:3px_#000] [paint-order:stroke_fill]`}
         >
           What a <span className="text-[#facc15]">play</span>
         </span>
       )}
       {style === "karaoke" && (
-        <span className={`${CENTERED} text-[13px] font-bold ${STROKE}`}>
+        <span className={`${centered} text-[13px] font-bold ${STROKE}`}>
           <span className="text-white">What </span>
           <span className="text-[#7dd3fc]">a</span>
           <span className="text-white/40"> play</span>
         </span>
       )}
       {style === "boxed" && (
-        <span className="absolute inset-x-1 top-1/2 flex -translate-y-1/2 justify-center">
+        <span
+          className={`absolute inset-x-1 ${middle} flex -translate-y-1/2 justify-center`}
+        >
           <span className="rounded-[5px] bg-black px-1.5 py-1 text-center text-[12px] leading-[1.15] font-semibold text-white">
             What a play
           </span>

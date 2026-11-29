@@ -28,9 +28,29 @@ function failureMessage(error: unknown): string {
     : "Couldn't reach the server.";
 }
 
+/** Edits a save couldn't keep after Settings was left, and why. */
+export interface UnsavedProfiles {
+  settings: ProfileSettings;
+  message: string;
+}
+
+/**
+ * Edits the save on leaving Settings failed to keep. They stay in this tab (a reload drops them)
+ * and come back, with the failure line and Retry, the next time Settings opens.
+ */
+let leftUnsaved: UnsavedProfiles | null = null;
+
+/** The edits left unsaved when Settings was last left, once; null if there are none. */
+export function takeUnsavedProfiles(): UnsavedProfiles | null {
+  const unsaved = leftUnsaved;
+  leftUnsaved = null;
+  return unsaved;
+}
+
 /**
  * Holds the latest profile list and saves it. `edit` applies a change and schedules a save;
  * `flush` saves now. Created once per settings page; the listener mirrors it into React state.
+ * `detach` (leaving the page) saves what's waiting, and keeps it for the next visit if that fails.
  */
 export class ProfileAutosaver {
   private latest: ProfileSettings;
@@ -38,6 +58,8 @@ export class ProfileAutosaver {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private saving = false;
   private again = false;
+  /** Settings was left: nobody sees the status any more. */
+  private left = false;
 
   constructor(
     initial: ProfileSettings,
@@ -53,6 +75,14 @@ export class ProfileAutosaver {
 
   get current(): ProfileSettings {
     return this.latest;
+  }
+
+  /**
+   * Start from edits a previous visit couldn't save (`takeUnsavedProfiles`): they show, and stay
+   * unsaved until the next edit or Retry. Call before the first render; the listener isn't told.
+   */
+  restore(edited: ProfileSettings): void {
+    this.latest = edited;
   }
 
   get dirty(): boolean {
@@ -97,9 +127,12 @@ export class ProfileAutosaver {
         this.latest = saved;
         this.listener.settings(saved);
       }
+      if (this.left && !this.dirty) leftUnsaved = null;
     } catch (error) {
       failed = true;
-      this.listener.status({ kind: "failed", message: failureMessage(error) });
+      const message = failureMessage(error);
+      this.listener.status({ kind: "failed", message });
+      if (this.left) leftUnsaved = { settings: this.latest, message };
     } finally {
       this.saving = false;
     }
@@ -113,9 +146,26 @@ export class ProfileAutosaver {
     }
   }
 
-  /** Stop waiting: save anything unsaved now (leaving the page). */
-  dispose(): void {
+  /**
+   * Save anything waiting now instead of after the pause (the tab is hidden or the page is
+   * unloading). A save already in flight is followed by one with the latest edits.
+   */
+  saveWaiting(): void {
     if (this.timer !== null || (this.dirty && !this.saving)) void this.flush();
+  }
+
+  /** The page shows this saver again (mounting; React may detach and attach it in development). */
+  attach(): void {
+    this.left = false;
+  }
+
+  /**
+   * Leaving Settings: save anything waiting now. If that save fails, the edits are kept for the
+   * next visit (`takeUnsavedProfiles`), since nothing here can show the failure any more.
+   */
+  detach(): void {
+    this.left = true;
+    this.saveWaiting();
   }
 
   private cancelTimer(): void {

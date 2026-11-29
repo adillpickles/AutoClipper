@@ -180,6 +180,59 @@ describe("ThumbPicker", () => {
     fireEvent.keyDown(screen.getByRole("radiogroup"), { key: "ArrowRight" });
     expect(onChange).toHaveBeenLastCalledWith("minimal");
   });
+
+  it("fades a row's ends while there's more to scroll to on that side", () => {
+    render(
+      <ThumbPicker
+        label="Layout"
+        value="a"
+        onChange={() => {}}
+        options={["a", "b", "c", "d"].map((value) => ({
+          value,
+          label: value,
+          thumb: <span />,
+        }))}
+      />,
+    );
+    const row = screen.getByRole("radiogroup", { name: "Layout" });
+    // It fits (jsdom lays nothing out): no fade.
+    expect(row.style.maskImage).toBe("");
+
+    // Wider than its box, scrolled to the start: the end fades.
+    Object.defineProperty(row, "scrollWidth", { value: 400 });
+    Object.defineProperty(row, "clientWidth", { value: 200 });
+    fireEvent.scroll(row);
+    expect(row.style.maskImage).toContain(
+      "black calc(100% - 1.5rem), transparent)",
+    );
+    expect(row.style.maskImage).toMatch(/^linear-gradient\(to right, black,/);
+
+    // In the middle both ends fade; at the end only the start does.
+    row.scrollLeft = 100;
+    fireEvent.scroll(row);
+    expect(row.style.maskImage).toMatch(
+      /^linear-gradient\(to right, transparent,.*transparent\)$/,
+    );
+    row.scrollLeft = 200;
+    fireEvent.scroll(row);
+    expect(row.style.maskImage).toMatch(/black\)$/);
+  });
+
+  it("can draw a picture narrower than its option, keeping the label's width", () => {
+    render(
+      <ThumbPicker
+        label="Layout"
+        value="a"
+        onChange={() => {}}
+        pictureClassName="w-12"
+        options={[{ value: "a", label: "Split facecam", thumb: <span /> }]}
+      />,
+    );
+    const option = screen.getByRole("radio", { name: "Split facecam" });
+    expect(option.className).toContain("w-20");
+    expect(option.firstElementChild?.className).toContain("w-12");
+    expect(option.firstElementChild?.className).not.toContain("w-full");
+  });
 });
 
 describe("Switch", () => {

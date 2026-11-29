@@ -55,10 +55,25 @@ test("a profile made in settings is kept and offered on the start page", async (
   // Kept across a reload.
   await page.reload();
   await expect(
-    settings
-      .row(name)
-      .getByText(/^Clips \+ highlights · Fill · .+ · Long length$/),
+    settings.row(name).getByText(/^Clips \+ highlights · Fill · .+ · Long$/),
   ).toBeVisible();
+
+  // An edit made just before a reload is kept too: it's saved as the page unloads (with
+  // `keepalive`, so the browser doesn't cancel it). The reloaded page may read the list before
+  // that save lands, so look again until it shows. (The reload selected the default again.)
+  await settings
+    .row(name)
+    .getByRole("button", { name: new RegExp(`^${name}`) })
+    .click();
+  await expect(settings.editor.getByRole("heading", { name })).toBeVisible();
+  await settings.editor.getByRole("button", { name: /^clip length/i }).click();
+  await page.getByRole("menuitemradio", { name: /^medium/i }).click();
+  await page.reload();
+  const medium = settings.row(name).getByText(/ · Medium$/);
+  await expect(async () => {
+    if (!(await medium.isVisible())) await page.reload();
+    await expect(medium).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: 15_000 });
 
   // Offered as a preset on the start page.
   await page.goto("/");
@@ -87,10 +102,19 @@ test("on a phone the editor opens under the selected profile", async ({
   const settings = settingsPage(page);
   await expect(settings.profiles).toBeVisible();
 
+  // Scrolled down past the open editor, picking a row below it: the editor above closes, and the
+  // row must end up below the 48px sticky top bar, not under it.
   const highlights = settings.row("Highlights");
-  await highlights.getByRole("button", { name: /^highlights/i }).click();
+  const select = highlights.getByRole("button", { name: /^highlights/i });
+  await select.evaluate((element) =>
+    window.scrollBy(0, element.getBoundingClientRect().top - 300),
+  );
+  await select.click();
   await expect(highlights.getByTestId("profile-editor")).toBeVisible();
   await expect(settings.editor).toHaveCount(1);
+  await expect
+    .poll(async () => (await select.boundingBox())?.y ?? -1)
+    .toBeGreaterThanOrEqual(48);
   // Nothing is wider than the screen.
   const overflow = await page.evaluate(
     () => document.documentElement.scrollWidth - window.innerWidth,

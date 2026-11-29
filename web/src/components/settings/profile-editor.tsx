@@ -231,6 +231,8 @@ export function ProfileEditor({
       <GroupLabel level={groupLevel}>Look</GroupLabel>
       <OptionRow icon={<LayoutIcon />} title="Layout" dimmed={!clips}>
         <LayoutThumbPicker
+          // Compact: small diagrams in label-wide slots, so the editor fits beside the list.
+          pictureClassName="w-12"
           layouts={capabilities.layouts}
           value={supportedLayout(profile.layout, capabilities)}
           onChange={(layout) => onChange({ layout })}
@@ -256,6 +258,7 @@ export function ProfileEditor({
         dimmed={available && !captions}
       >
         <CaptionStylePicker
+          compact
           styles={capabilities.captionStyles}
           value={supportedCaptionStyle(profile.caption_style, capabilities)}
           disabled={!available}

@@ -42,24 +42,29 @@ export function LayoutThumbPicker({
   );
 }
 
-/** Sample words in each of `styles` (what the server renders). */
+/**
+ * Sample words in each of `styles` (what the server renders): 3:4 cards, or `compact` 84px
+ * landscape tiles where space is short (settings' editor).
+ */
 export function CaptionStylePicker({
   styles,
   label = "Caption style",
+  compact = false,
   ...rest
 }: PickerProps<CaptionStyle> & {
   styles: readonly CaptionStyle[];
   label?: string;
+  compact?: boolean;
 }) {
   return (
     <ThumbPicker
       label={label}
-      aspect="3/4"
-      thumbClassName="w-[4.75rem]"
+      aspect={compact ? "4/3" : "3/4"}
+      thumbClassName={compact ? "w-[5.25rem]" : "w-[4.75rem]"}
       options={styles.map((style) => ({
         value: style,
         label: CAPTION_STYLE_LABELS[style],
-        thumb: <CaptionStyleThumb style={style} />,
+        thumb: <CaptionStyleThumb style={style} compact={compact} />,
       }))}
       {...rest}
     />

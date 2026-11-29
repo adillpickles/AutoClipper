@@ -170,9 +170,12 @@ export function settingsPage(page: Page) {
         .getByTestId("profile-row")
         .filter({ has: page.getByRole("button", { name: startsWith(name) }) }),
     rows: page.getByTestId("profile-row"),
-    /** The ⋯ menu button on a profile's row. */
+    /** The ⋯ menu button on a profile's row ("Clips" doesn't match "Clips + highlights"). */
     actions: (name: string) =>
-      page.getByRole("button", { name: `More actions for ${name}` }),
+      page.getByRole("button", {
+        name: `More actions for ${name}`,
+        exact: true,
+      }),
     newProfile: page.getByRole("button", { name: /^new profile$/i }),
     nameField: page.getByRole("textbox", { name: /^profile name$/i }),
     editor: page.getByTestId("profile-editor"),

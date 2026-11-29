@@ -70,6 +70,45 @@ describe("saveProfiles", () => {
     await expect(load).resolves.toEqual(saved);
   });
 
+  it("makes a load wait for a save chained onto the one in flight", async () => {
+    const first = {
+      profiles: [{ ...BUILTIN_PROFILES[0], name: "Shorts" }],
+      default_profile_id: "clips",
+    };
+    const second = { ...first, default_profile_id: "clips_highlights" };
+    const finish: Array<() => void> = [];
+    let stored: unknown = DEFAULT_PROFILE_SETTINGS;
+    updateProfiles.mockImplementation(
+      (body: unknown) =>
+        new Promise((resolve) => {
+          finish.push(() => {
+            stored = body;
+            resolve(body);
+          });
+        }),
+    );
+    getProfiles.mockImplementation(async () => stored);
+
+    const save = saveProfiles(first);
+    const load = loadProfiles();
+    // As the auto-saver does: the next save goes out as soon as the first one settles.
+    let chained: Promise<unknown> | null = null;
+    void save.then(() => {
+      chained = saveProfiles(second);
+    });
+
+    finish[0]();
+    await save;
+    await vi.waitFor(() => expect(chained).not.toBeNull());
+    // The load is still waiting: reading now would give the list between the two saves.
+    await Promise.resolve();
+    expect(getProfiles).not.toHaveBeenCalled();
+
+    finish[1]();
+    await expect(load).resolves.toEqual(second);
+    expect(getProfiles).toHaveBeenCalledTimes(1);
+  });
+
   it("doesn't hold up loads after a failed save", async () => {
     updateProfiles.mockRejectedValue(new Error("offline"));
     getProfiles.mockResolvedValue(DEFAULT_PROFILE_SETTINGS);
@@ -200,20 +239,20 @@ describe("profileForServer and profileSummary", () => {
   it("sums a profile up in one line", () => {
     expect(
       profileSummary({ ...BUILTIN_PROFILES[1], caption_style: "bold" }, ALL),
-    ).toBe("Clips + highlights · Split facecam · Bold captions · Auto length");
+    ).toBe("Clips + highlights · Split facecam · Bold captions · Auto");
     expect(
       profileSummary(
         { ...BUILTIN_PROFILES[2], captions: false, clip_length: "long" },
         ALL,
       ),
-    ).toBe("Highlights · No captions · Long length");
+    ).toBe("Highlights · No captions · Long");
     // As this server would make it.
     expect(
       profileSummary(
         { ...BUILTIN_PROFILES[0], layout: "fit", caption_style: "bold" },
         { ...OLD, captionsAvailable: false },
       ),
-    ).toBe("Clips · Split facecam · No captions · Auto length");
+    ).toBe("Clips · Split facecam · No captions · Auto");
   });
 });
 

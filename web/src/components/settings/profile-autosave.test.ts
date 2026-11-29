@@ -4,7 +4,11 @@ import { ApiRequestError } from "@/lib/api/client";
 import type { ProfileSettings } from "@/lib/api/types";
 import { DEFAULT_PROFILE_SETTINGS } from "@/lib/profiles";
 
-import { ProfileAutosaver, type SaveStatus } from "./profile-autosave";
+import {
+  ProfileAutosaver,
+  takeUnsavedProfiles,
+  type SaveStatus,
+} from "./profile-autosave";
 import { renameProfile, updateProfile } from "./profile-edits";
 
 const DELAY = 500;
@@ -37,6 +41,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+  takeUnsavedProfiles();
 });
 
 describe("ProfileAutosaver", () => {
@@ -145,13 +150,63 @@ describe("ProfileAutosaver", () => {
   it("saves a waiting edit when the page is left", async () => {
     const { saver, saveFn } = setup();
     saver.edit(longClips);
-    saver.dispose();
+    saver.detach();
     await vi.advanceTimersByTimeAsync(0);
     expect(saveFn).toHaveBeenCalledTimes(1);
     // Nothing left to save: leaving again does nothing.
-    saver.dispose();
+    saver.detach();
     await vi.advanceTimersByTimeAsync(DELAY);
     expect(saveFn).toHaveBeenCalledTimes(1);
+    expect(takeUnsavedProfiles()).toBeNull();
+  });
+
+  it("saves a waiting edit at once when the tab is hidden, without a second save", async () => {
+    const { saver, saveFn } = setup();
+    saver.edit(longClips);
+    // Chromium sends `pagehide` and then `visibilitychange` on a reload.
+    saver.saveWaiting();
+    saver.saveWaiting();
+    await vi.advanceTimersByTimeAsync(DELAY);
+    expect(saveFn).toHaveBeenCalledTimes(1);
+    expect(saveFn.mock.calls[0][0].profiles[0].clip_length).toBe("long");
+  });
+
+  it("keeps edits for the next visit when the save on leaving fails", async () => {
+    const save = vi
+      .fn<(s: ProfileSettings) => Promise<ProfileSettings>>()
+      .mockRejectedValue(new TypeError("Failed to fetch"));
+    const saver = new ProfileAutosaver(
+      structuredClone(DEFAULT_PROFILE_SETTINGS),
+      { settings: () => {}, status: () => {} },
+      save,
+      DELAY,
+    );
+    saver.attach();
+    saver.edit(longClips, { now: true });
+    await vi.advanceTimersByTimeAsync(0);
+    // A failure while the page is open shows there, so nothing is kept for later.
+    expect(takeUnsavedProfiles()).toBeNull();
+
+    saver.detach();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(save).toHaveBeenCalledTimes(2);
+    const unsaved = takeUnsavedProfiles();
+    expect(unsaved?.message).toBe("Couldn't reach the server.");
+    expect(unsaved?.settings.profiles[0].clip_length).toBe("long");
+    // Taken once.
+    expect(takeUnsavedProfiles()).toBeNull();
+  });
+
+  it("starts from restored edits that stay unsaved until saved", async () => {
+    const { saver, saveFn } = setup();
+    saver.restore(longClips(structuredClone(DEFAULT_PROFILE_SETTINGS)));
+    expect(saver.dirty).toBe(true);
+    expect(saver.current.profiles[0].clip_length).toBe("long");
+    await vi.advanceTimersByTimeAsync(DELAY);
+    expect(saveFn).not.toHaveBeenCalled();
+    await saver.flush();
+    expect(saveFn.mock.calls[0][0].profiles[0].clip_length).toBe("long");
+    expect(saver.dirty).toBe(false);
   });
 
   it("doesn't save an edit that was undone", async () => {
