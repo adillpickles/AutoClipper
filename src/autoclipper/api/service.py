@@ -2074,9 +2074,9 @@ class MockService:
             if isinstance(located, str):
                 return _framing_without("unavailable", located), None
             if located is None:  # the candidate's segment isn't downloaded yet
-                return _framing_without("preparing"), self._start_segment_fetch_locked(
-                    record, candidate
-                )
+                # Claimed as a media request claims it, so its preview shares the download.
+                work = self._start_media_work_locked(record, candidate)
+                return _framing_without("preparing"), work
             source, interval = located
             key = (job_id, candidate_id)
             state = self._framings.get(key)
@@ -2114,17 +2114,6 @@ class MockService:
         return state.path, Interval(
             max(0.0, candidate.start_s - state.begin_s), candidate.end_s - state.begin_s
         )
-
-    def _start_segment_fetch_locked(
-        self, job: _JobRecord, candidate: Candidate
-    ) -> _FetchWork | None:
-        """Start downloading the candidate's segment (#46) unless that has begun already."""
-        key = (job.job_id, candidate.candidate_id)
-        if key in self._segments:
-            return None
-        span = self._segment_span(job, candidate.start_s, candidate.end_s)
-        self._segments[key] = _SegmentState("preparing", *span)
-        return ("segment", job.job_id, candidate.candidate_id)
 
     def _find_framing(self, job_id: str, candidate_id: str) -> None:
         """Measure a candidate's frame and find its facecam, on the fetch worker (§ 6.7).
