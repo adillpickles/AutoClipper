@@ -32,10 +32,12 @@ import {
 } from "@/components/results/use-clip-exports";
 import { useJobResult } from "@/components/results/use-job-result";
 import { Breadcrumbs, TopBarTitle } from "@/components/shell/top-bar-title";
-import { Button, ButtonLink } from "@/components/ui/button";
+import { Button, ButtonLink, FOCUS_RING } from "@/components/ui/button";
 import { Dialog, DialogHeader } from "@/components/ui/dialog";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ErrorState } from "@/components/ui/error-state";
+import { IconButton } from "@/components/ui/icon-button";
+import { CloseIcon } from "@/components/ui/icons";
 import { Spinner } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { AnalysisResult, Candidate } from "@/lib/api/types";
@@ -86,14 +88,14 @@ function storedView(): ResultsView {
 }
 
 /**
- * Put `?clip=` in the address bar without a navigation: Next's router picks up
- * `history.replaceState`, so `useSearchParams` follows and nothing is fetched again. The state
- * must be `null`: Next skips (as its own) a call that passes its state object back.
+ * Set or remove a query parameter (`?clip=`, `?reused=`) without a navigation: Next's router
+ * picks up `history.replaceState`, so `useSearchParams` follows and nothing is fetched again.
+ * The state must be `null`: Next skips (as its own) a call that passes its state object back.
  */
-function replaceClipParam(candidateId: string | null) {
+function replaceParam(name: "clip" | "reused", value: string | null) {
   const url = new URL(window.location.href);
-  if (candidateId) url.searchParams.set("clip", candidateId);
-  else url.searchParams.delete("clip");
+  if (value) url.searchParams.set(name, value);
+  else url.searchParams.delete(name);
   window.history.replaceState(null, "", url);
 }
 
@@ -279,9 +281,11 @@ function ResultsView({
   }, [openClip, ensure]);
 
   const open = useCallback((candidate: Candidate) => {
-    replaceClipParam(candidate.candidate_id);
+    replaceParam("clip", candidate.candidate_id);
   }, []);
-  const close = useCallback(() => replaceClipParam(null), []);
+  const close = useCallback(() => replaceParam("clip", null), []);
+  // The setup page opens an earlier finished analysis of the same VOD with `?reused=1`.
+  const reused = searchParams.get("reused") === "1";
 
   function changeView(next: ResultsView) {
     setView(next);
@@ -306,6 +310,12 @@ function ResultsView({
         onOpenHighlights={() => setHighlightsOpen(true)}
         onReanalyze={() => setReanalyzeOpen(true)}
       />
+      {reused && (
+        <ReusedNote
+          onReanalyze={() => setReanalyzeOpen(true)}
+          onDismiss={() => replaceParam("reused", null)}
+        />
+      )}
 
       {top.length === 0 ? (
         <EmptyState
@@ -397,6 +407,34 @@ function ResultsView({
           onClose={() => setReanalyzeOpen(false)}
         />
       )}
+    </div>
+  );
+}
+
+/** One quiet line (not a banner) when an earlier analysis of this VOD was opened. */
+function ReusedNote({
+  onReanalyze,
+  onDismiss,
+}: {
+  onReanalyze: () => void;
+  onDismiss: () => void;
+}) {
+  return (
+    <div
+      role="status"
+      className="-mt-2 flex flex-wrap items-center gap-x-1 text-sm text-ink-secondary"
+    >
+      <span>Opened your earlier analysis of this VOD.</span>
+      <button
+        type="button"
+        onClick={onReanalyze}
+        className={`rounded-[4px] px-0.5 font-medium text-ink-primary underline decoration-ink-tertiary/60 underline-offset-[3px] hover:decoration-ink-primary ${FOCUS_RING}`}
+      >
+        Re-analyze
+      </button>
+      <IconButton label="Dismiss" size="sm" tooltip={false} onClick={onDismiss}>
+        <CloseIcon />
+      </IconButton>
     </div>
   );
 }

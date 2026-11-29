@@ -586,6 +586,41 @@ describe("ResultsScreen re-analyze", () => {
     expect(router.push).not.toHaveBeenCalled();
   });
 
+  it("says quietly when an earlier analysis was opened, with Re-analyze and a dismiss", async () => {
+    startAt("/jobs/job_1/results?reused=1&clip=c001");
+    api.reanalyzeJob.mockResolvedValue({
+      job: { job_id: "job_new", state: "queued" },
+      created: true,
+    });
+    render(<ResultsScreen />);
+    await findReady(1);
+    // The pop-up from `?clip=` is open too; close it first.
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    const note = screen.getByText("Opened your earlier analysis of this VOD.")
+      .parentElement as HTMLElement;
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(within(note).getByRole("button", { name: "Re-analyze" }));
+    const confirm = screen.getByRole("dialog", {
+      name: "Analyze this VOD again?",
+    });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
+
+    fireEvent.click(within(note).getByRole("button", { name: "Dismiss" }));
+    expect(
+      screen.queryByText("Opened your earlier analysis of this VOD."),
+    ).toBeNull();
+    expect(window.location.search).toBe("");
+  });
+
+  it("shows no note without ?reused=1", async () => {
+    render(<ResultsScreen />);
+    await findReady(1);
+    expect(
+      screen.queryByText("Opened your earlier analysis of this VOD."),
+    ).toBeNull();
+  });
+
   it("links the VOD on Twitch from the ⋯ menu", async () => {
     render(<ResultsScreen />);
     await findReady(1);
