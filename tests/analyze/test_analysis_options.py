@@ -18,8 +18,9 @@ from autoclipper.analysis import AnalysisRange, AnalysisResult
 from autoclipper.analyze import AnalyzeError, analyze_vod, result_path
 from autoclipper.cli import ExitCode, app, parse_range, parse_time_s
 from autoclipper.features.chat import Lexicon, load_lexicon
+from autoclipper.ingest.twitch_api import Broadcaster
 from autoclipper.ingest.vod import IngestTools
-from autoclipper.models.candidates import CLIP_LENGTHS, ClipLength
+from autoclipper.schemas import CLIP_LENGTHS_S, ClipLength
 from autoclipper.synthetic import generate_dataset
 
 LEXICON_PATH = Path(__file__).parents[2] / "configs" / "lexicon.yaml"
@@ -201,13 +202,13 @@ def test_a_range_starting_after_the_vod_ends_is_invalid_range_at_resolving_vod(
 # --- Clip length and signal strength --------------------------------------------------------------
 
 
-@pytest.mark.parametrize("clip_length", list(CLIP_LENGTHS))
+@pytest.mark.parametrize("clip_length", list(CLIP_LENGTHS_S))
 def test_each_clip_length_yields_candidates_within_its_bounds(
     dataset: tuple[Path, str, float], lexicon: Lexicon, tmp_path: Path, clip_length: ClipLength
 ) -> None:
     result = run(dataset, lexicon, tmp_path, clip_length=clip_length)
 
-    min_len_s, max_len_s = CLIP_LENGTHS[clip_length]
+    min_len_s, max_len_s = CLIP_LENGTHS_S[clip_length]
     assert result.candidates
     assert any(c.source != "discovered" for c in result.candidates)  # viewer clips too
     for candidate in result.candidates:
@@ -323,3 +324,18 @@ def test_the_cli_analyzes_part_of_a_vod_at_a_clip_length(
     for candidate in saved.candidates:
         assert 60.0 <= candidate.start_s < candidate.end_s <= 200.0
         assert 15.0 <= candidate.end_s - candidate.start_s <= 30.0
+
+
+def test_the_channel_is_reported_before_the_result_is_written(
+    dataset: tuple[Path, str, float], lexicon: Lexicon, tmp_path: Path
+) -> None:
+    """`on_broadcaster` gets the channel the result names; without Helix, the cached row."""
+    seen: list[object] = []
+
+    result = run(dataset, lexicon, tmp_path, on_broadcaster=seen.append)
+
+    (channel,) = seen
+    assert isinstance(channel, Broadcaster)
+    assert channel.broadcaster_id == result.vod.broadcaster_id
+    assert channel.display_name == result.vod.broadcaster_display_name
+    assert channel.login

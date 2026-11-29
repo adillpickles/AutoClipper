@@ -45,7 +45,7 @@ if TYPE_CHECKING:
     # Only needed to match the signatures overridden in _RootGroup.
     from typer._click import Context
 
-    from autoclipper.models.candidates import ClipLength
+    from autoclipper.schemas import ClipLength
 
 
 # Report folder names: one path segment, safe on every OS.
@@ -903,7 +903,7 @@ def analyze(
     ] = None,
 ) -> None:
     """Analyze one VOD: ingest it, score its windows and write the ranked candidates."""
-    from autoclipper.analyze import MIN_RANGE_S, AnalyzeError, analyze_vod, result_path
+    from autoclipper.analyze import AnalyzeError, analyze_vod, result_path
     from autoclipper.config import MissingSettingError
     from autoclipper.features.chat import LexiconError, load_lexicon
     from autoclipper.features.speech import (
@@ -916,7 +916,7 @@ def analyze(
     from autoclipper.models.base import ScorerError
     from autoclipper.models.ranking_rules import RankingRulesError, resolve_ranking_rules
     from autoclipper.models.title_polish import title_polisher_config
-    from autoclipper.schemas import parse_vod
+    from autoclipper.schemas import MIN_RANGE_S, parse_vod
 
     video_id = parse_vod(vod)
     if video_id is None:

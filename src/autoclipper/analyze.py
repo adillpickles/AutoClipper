@@ -91,7 +91,7 @@ from autoclipper.ffmpeg import FFmpegError, MediaInfo, Runner, probe
 from autoclipper.ingest.catalog import CatalogEntry, read_catalog
 from autoclipper.ingest.chat_coverage import partly_missing_warning
 from autoclipper.ingest.media import normalized_audio_path, validate_video_id
-from autoclipper.ingest.twitch_api import Vod
+from autoclipper.ingest.twitch_api import Broadcaster, Vod
 from autoclipper.ingest.vod import (
     IngestTools,
     StepResult,
@@ -107,7 +107,6 @@ from autoclipper.labels.windows import make_windows
 from autoclipper.models.base import Scorer, ScorerError, load_scorer, make_scorer
 from autoclipper.models.baselines import ChatLoudness, ChatSpike, Loudness
 from autoclipper.models.candidates import (
-    ClipLength,
     MomentInput,
     candidate_params_for,
     generate_candidates,
@@ -121,6 +120,7 @@ from autoclipper.models.ranking_rules import (
     silent_seconds,
 )
 from autoclipper.models.title_polish import TitlePolisherConfig, polish_titles
+from autoclipper.schemas import MIN_RANGE_S, ClipLength
 
 log = logging.getLogger(__name__)
 
@@ -129,11 +129,6 @@ DEFAULT_SCORER: Final = "chat_loudness"
 
 VIDEO_MISMATCH_TOLERANCE_S: Final = 2.0
 """How far a --video file's duration may be from the VOD's (api-contract.md § 3.1)."""
-
-MIN_RANGE_S: Final = 60.0
-"""The shortest range a user may ask for (api-contract.md § 3.1, ``invalid_range``). Checked
-where a range is asked for (the CLI, the API's request); `analyze_vod` itself accepts any
-range, since the end it gets clamped to the VOD's can make it shorter."""
 
 type FailureCode = Literal[
     "invalid_range",
@@ -204,6 +199,7 @@ def analyze_vod(
     range_start_s: float | None = None,
     range_end_s: float | None = None,
     clip_length: ClipLength = "auto",
+    on_broadcaster: Callable[[Broadcaster], None] | None = None,
 ) -> AnalysisResult:
     """Run the whole pipeline for one VOD and write its ranked candidates.
 
@@ -247,7 +243,13 @@ def analyze_vod(
         range_start_s: Analyze only the VOD from here on (seconds; None is the start, #265).
         range_end_s: Analyze only the VOD up to here (seconds; None, or past the VOD's end, is
             its end).
-        clip_length: The candidates' length bounds (`CLIP_LENGTHS`); ``auto`` is 20-45 s.
+        clip_length: The candidates' length bounds (`autoclipper.schemas.CLIP_LENGTHS_S`);
+            ``auto`` is 20-45 s.
+        on_broadcaster: Called with the channel (login, display name and, from Get Users, the
+            avatar) once it's known, just before the result is written: from the Get Users call,
+            else from the channel's row cached on disk (no avatar). Not called when neither has
+            it. An exception it raises propagates and fails the run. The API worker uses it for
+            the job's ``broadcaster_login`` and ``profile_image_url`` (#265).
 
     Returns:
         The written `AnalysisResult`, ranked candidates first.
@@ -255,8 +257,9 @@ def analyze_vod(
     Raises:
         ValueError: `video_id` isn't a Twitch video ID, or `clip_length` isn't a clip length.
         AnalyzeError: The analysis failed with a contract code (§ 3.5); nothing is written.
-            A range that isn't a span from 0 on, or that starts at or after the VOD's end, is
-            ``invalid_range`` (the latter at ``resolving_vod``, before anything is downloaded).
+            A range that isn't a span from 0 on is ``invalid_range``, and so is one that leaves
+            less than `MIN_RANGE_S` of the VOD once its end is clamped to the VOD's (§ 3.5; at
+            ``resolving_vod``, before anything is downloaded).
         ScorerError: `baseline` isn't a known scorer name, or `model_dir` isn't a saved run.
     """
     validate_video_id(video_id)
@@ -286,12 +289,7 @@ def analyze_vod(
             raise AnalyzeError(
                 "vod_unsupported", f"the video is a {vod.type}, not a past broadcast"
             )
-        if range_start_s is not None and range_start_s >= vod.duration_s:
-            raise AnalyzeError(
-                "invalid_range",
-                f"the range starts at {_clock(range_start_s)}, but the VOD is only "
-                f"{_clock(vod.duration_s)} long",
-            )
+        _check_range_fits(vod.duration_s, range_start_s, range_end_s)
         if video_info is not None:
             assert video_file is not None
             # ffprobe's container duration spans the first to the last raw timestamp, so a
@@ -632,13 +630,16 @@ def analyze_vod(
         candidates = _timed(
             "polish_titles", lambda: polish_titles(explained, stats, title_polisher)
         )
+    display_name, broadcaster = _broadcaster(vod.broadcaster_id, data_dir, tools)
+    if broadcaster is not None and on_broadcaster is not None:
+        on_broadcaster(broadcaster)
     result = AnalysisResult(
         generated_at=clock(),
         vod=VodSummary(
             video_id=video_id,
             title=vod.title,
             broadcaster_id=vod.broadcaster_id,
-            broadcaster_display_name=_broadcaster_display_name(vod.broadcaster_id, data_dir, tools),
+            broadcaster_display_name=display_name,
             duration_s=vod.duration_s,
             created_at=vod.created_at,
         ),
@@ -731,6 +732,29 @@ def _check_range(range_start_s: float | None, range_end_s: float | None) -> None
     start = 0.0 if range_start_s is None else range_start_s
     if range_end_s is not None and range_end_s <= start:
         raise AnalyzeError("invalid_range", "the range must end after it starts")
+
+
+def _check_range_fits(
+    duration_s: float, range_start_s: float | None, range_end_s: float | None
+) -> None:
+    """``invalid_range`` when the range, its end clamped to the VOD's, leaves under a minute.
+
+    A range covering the whole VOD is the whole VOD, however short the VOD is (§ 3.5).
+    """
+    span = _analysis_span(duration_s, range_start_s, range_end_s)
+    if span is None or span[1] - span[0] >= MIN_RANGE_S:
+        return
+    if span[0] >= duration_s:
+        message = (
+            f"The range starts at {_clock(span[0])}, after the VOD ends "
+            f"({_clock(duration_s)}). Pick a range with at least a minute of the VOD in it."
+        )
+    else:
+        message = (
+            f"The range leaves only {_clock(max(span[1] - span[0], 0.0))} of the VOD "
+            f"({_clock(duration_s)} long). Pick a range with at least a minute of the VOD in it."
+        )
+    raise AnalyzeError("invalid_range", message)
 
 
 def _analysis_span(
@@ -1006,12 +1030,15 @@ def _nothing_to_rank(
     )
 
 
-def _broadcaster_display_name(broadcaster_id: str, data_dir: Path, tools: IngestTools) -> str:
-    """The channel's display name (Get Users by ID), persisting its canonical login on disk.
+def _broadcaster(
+    broadcaster_id: str, data_dir: Path, tools: IngestTools
+) -> tuple[str, Broadcaster | None]:
+    """The channel's display name and row (Get Users by ID), persisting its login on disk.
 
     Upserts the fetched `Broadcaster` row into ``processed/broadcasters.parquet`` on a best-effort
     basis so downstream preset lookup resolves the canonical login even on a fresh data directory.
-    Falls back to a cached row in ``broadcasters.parquet`` or to `broadcaster_id`.
+    Falls back to a cached row in ``broadcasters.parquet`` (which keeps no avatar), or to
+    `broadcaster_id` as the name and no row.
     """
     if tools.helix is not None:
         try:
@@ -1033,7 +1060,7 @@ def _broadcaster_display_name(broadcaster_id: str, data_dir: Path, tools: Ingest
                     type(exc).__name__,
                     str(exc),
                 )
-            return user.display_name
+            return user.display_name, user
     try:
         cached = read_broadcaster(data_dir, broadcaster_id)
     except Exception as exc:
@@ -1043,8 +1070,8 @@ def _broadcaster_display_name(broadcaster_id: str, data_dir: Path, tools: Ingest
             type(exc).__name__,
             str(exc),
         )
-        return broadcaster_id
-    return cached.display_name if cached is not None else broadcaster_id
+        return broadcaster_id, None
+    return (cached.display_name, cached) if cached is not None else (broadcaster_id, None)
 
 
 def result_path(artifacts_dir: Path, video_id: str, out_path: Path | None = None) -> Path:
@@ -1070,7 +1097,6 @@ def _write_result(path: Path, result: AnalysisResult) -> None:
 
 __all__ = [
     "DEFAULT_SCORER",
-    "MIN_RANGE_S",
     "VIDEO_MISMATCH_TOLERANCE_S",
     "AnalyzeError",
     "FailureCode",

@@ -1107,6 +1107,7 @@ def test_delete_rejects_in_progress_job_and_cors_allows_delete(tmp_path: Path) -
         clock: object,
         on_stage: object,
         on_warnings: object,
+        **options: object,
     ) -> AnalysisResult:
         del data_dir, artifacts_dir, tools, lexicon, video_file, baseline, clock, on_stage
         del on_warnings
@@ -1177,6 +1178,7 @@ def test_runner_stores_stay_isolated_and_shared_store_never_swaps_media(tmp_path
         clock: object,
         on_stage: object,
         on_warnings: object,
+        **options: object,
     ) -> AnalysisResult:
         del data_dir, artifacts_dir, tools, lexicon, video_file, baseline, clock, on_stage
         del on_warnings

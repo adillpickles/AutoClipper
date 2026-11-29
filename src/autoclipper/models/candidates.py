@@ -14,7 +14,8 @@ The same rules apply to every scorer, baselines included:
    measured from that baseline). The length is then clamped to ``[min_len_s, max_len_s]`` with
    the peak window kept inside, and the interval moved inside the VOD (or inside the analyzed
    range, `bounds_s`, when only part of the VOD is analyzed). The user's clip length picks
-   ``[min_len_s, max_len_s]`` (`candidate_params_for`, `CLIP_LENGTHS`).
+   ``[min_len_s, max_len_s]`` (`candidate_params_for`, the contract's
+   `autoclipper.schemas.CLIP_LENGTHS_S`).
 5. **Shortlist:** the ``shortlist_k`` best peaks by score (the peak window's raw score; ties to
    the earlier start). The top 10 are rendered and evaluated.
 6. **Viewer clips (product mode only):** a viewer-clip moment overlapping a discovered candidate
@@ -34,26 +35,16 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Final, Literal
+from typing import Final
 
 import numpy as np
 import polars as pl
 
 from autoclipper.analysis import MAX_CANDIDATES, Candidate, Source
 from autoclipper.models.pauses import PauseSnapParams, snap_interval_to_wav
+from autoclipper.schemas import CLIP_LENGTHS_S, ClipLength
 
 log = logging.getLogger(__name__)
-
-type ClipLength = Literal["auto", "short", "medium", "long"]
-"""The clip length a user picks (api-contract.md § 3.1); ``auto`` is the documented default."""
-
-CLIP_LENGTHS: Final[dict[ClipLength, tuple[float, float]]] = {
-    "auto": (20.0, 45.0),
-    "short": (15.0, 30.0),
-    "medium": (30.0, 60.0),
-    "long": (60.0, 90.0),
-}
-"""``[min_len_s, max_len_s]`` of each clip length; ``auto`` is `CandidateParams`' default."""
 
 EXPORT_MAX_LEN_S: Final = 90.0
 """The longest clip export renders (`autoclipper.export.clip.MAX_CLIP_DURATION_S`); no clip
@@ -108,17 +99,18 @@ def candidate_params_for(
     """`params` (default `CandidateParams()`) with the length bounds of `clip_length`.
 
     ``auto`` keeps `params` unchanged. The other lengths set ``[min_len_s, max_len_s]`` from
-    `CLIP_LENGTHS`, with ``max_len_s`` capped at `EXPORT_MAX_LEN_S`.
+    `CLIP_LENGTHS_S` (api-contract.md § 3.1), with ``max_len_s`` capped at
+    `EXPORT_MAX_LEN_S`.
 
     Raises:
-        ValueError: `clip_length` isn't one of `CLIP_LENGTHS`.
+        ValueError: `clip_length` isn't one of `CLIP_LENGTHS_S`.
     """
-    if clip_length not in CLIP_LENGTHS:
-        raise ValueError(f"unknown clip length {clip_length!r}; use one of {list(CLIP_LENGTHS)}")
+    if clip_length not in CLIP_LENGTHS_S:
+        raise ValueError(f"unknown clip length {clip_length!r}; use one of {list(CLIP_LENGTHS_S)}")
     params = params or CandidateParams()
     if clip_length == "auto":
         return params
-    min_len_s, max_len_s = CLIP_LENGTHS[clip_length]
+    min_len_s, max_len_s = CLIP_LENGTHS_S[clip_length]
     max_len_s = min(max_len_s, EXPORT_MAX_LEN_S)
     return replace(params, min_len_s=min(min_len_s, max_len_s), max_len_s=max_len_s)
 

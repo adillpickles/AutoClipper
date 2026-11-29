@@ -12,14 +12,13 @@ from autoclipper.analysis import AnalysisResult, ScorerInfo, VodSummary
 from autoclipper.labels.moments import merge_clips_into_moments
 from autoclipper.labels.windows import make_windows, windows_for_vods
 from autoclipper.models.candidates import (
-    CLIP_LENGTHS,
     EXPORT_MAX_LEN_S,
     CandidateParams,
-    ClipLength,
     MomentInput,
     candidate_params_for,
     generate_candidates,
 )
+from autoclipper.schemas import CLIP_LENGTHS_S, ClipLength
 from autoclipper.synthetic import generate_dataset
 
 
@@ -373,7 +372,7 @@ def test_the_export_maximum_caps_every_clip_length() -> None:
 
     assert EXPORT_MAX_LEN_S == MAX_CLIP_DURATION_S
     assert candidate_params_for("auto") == CandidateParams()
-    for clip_length, (min_len_s, max_len_s) in CLIP_LENGTHS.items():
+    for clip_length, (min_len_s, max_len_s) in CLIP_LENGTHS_S.items():
         params = candidate_params_for(clip_length)
         assert (params.min_len_s, params.max_len_s) == (min_len_s, max_len_s)
         assert params.max_len_s <= EXPORT_MAX_LEN_S
@@ -381,7 +380,7 @@ def test_the_export_maximum_caps_every_clip_length() -> None:
         candidate_params_for("huge")  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("clip_length", list(CLIP_LENGTHS))
+@pytest.mark.parametrize("clip_length", list(CLIP_LENGTHS_S))
 def test_each_clip_length_s_bounds_hold(clip_length: ClipLength) -> None:
     """Spikes, long stretches, a peak at either edge and viewer-clip moments of every size."""
     duration_s = 3000.0
@@ -396,7 +395,7 @@ def test_each_clip_length_s_bounds_hold(clip_length: ClipLength) -> None:
 
     candidates = generate_candidates(scores, duration_s=duration_s, moments=moments, params=params)
 
-    min_len_s, max_len_s = CLIP_LENGTHS[clip_length]
+    min_len_s, max_len_s = CLIP_LENGTHS_S[clip_length]
     assert {c.source for c in candidates} >= {"discovered", "viewer_clips"}
     for candidate in candidates:
         assert min_len_s <= candidate.end_s - candidate.start_s <= max_len_s, candidate
@@ -414,7 +413,7 @@ def test_candidates_stay_inside_the_analyzed_range() -> None:
         MomentInput("v:m1", 1300.0, 1330.0, ("b",)),
     ]
 
-    for clip_length in CLIP_LENGTHS:
+    for clip_length in CLIP_LENGTHS_S:
         candidates = generate_candidates(
             scores,
             duration_s=duration_s,
