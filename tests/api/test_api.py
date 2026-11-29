@@ -3213,8 +3213,13 @@ class GatedAnalysis:
         clock: Callable[[], datetime],
         on_stage: Callable[[str], None],
         on_warnings: Callable[[Sequence[AnalysisWarning]], None],
+        range_start_s: float | None = None,
+        range_end_s: float | None = None,
+        clip_length: str = "auto",
+        on_broadcaster: Callable[[Broadcaster], None] | None = None,
     ) -> AnalysisResult:
         del data_dir, artifacts_dir, tools, lexicon, baseline, clock, on_warnings
+        del range_start_s, range_end_s, clip_length, on_broadcaster
         with self._lock:
             self.started.append((video_id, video_file))
             self.active.append(video_id)
@@ -3407,8 +3412,13 @@ class ScriptedAnalysis:
         clock: Callable[[], datetime],
         on_stage: Callable[[str], None],
         on_warnings: Callable[[Sequence[AnalysisWarning]], None],
+        range_start_s: float | None = None,
+        range_end_s: float | None = None,
+        clip_length: str = "auto",
+        on_broadcaster: Callable[[Broadcaster], None] | None = None,
     ) -> AnalysisResult:
         del data_dir, artifacts_dir, tools, lexicon, video_file, baseline, clock, on_warnings
+        del range_start_s, range_end_s, clip_length, on_broadcaster
         assert self.service is not None
         jobs = self.service._jobs.items()  # pyright: ignore[reportPrivateUsage]
         (job_id,) = [job_id for job_id, record in jobs if record.state == "running"]

@@ -3040,7 +3040,6 @@ class MockService:
             missing_upload = record.upload_id is not None and (
                 source_file is None or not source_file.is_file()
             )
-            options = record.options
             self._estimates[job_id] = JobEstimate(
                 started=self.monotonic(),
                 vod_s=record.duration_s,
