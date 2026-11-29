@@ -565,14 +565,13 @@ def analyze_vod(
             scores = ruled.scores
         audio_wav = normalized_audio_path(data_dir, video_id) if audio_ok else None
         ranked_scores = scores
-        ranked_moments = moments if span is None else _moments_on(moments, ranked_windows, video_id)
         candidates = _timed(
             "candidates",
             lambda: generate_candidates(
                 ranked_scores,
                 duration_s=vod.duration_s,
                 features=features,
-                moments=ranked_moments,
+                moments=moments,
                 audio_path=audio_wav,
                 params=candidate_params,
                 bounds_s=span,
@@ -875,30 +874,6 @@ def _moments_of(
             len(moments) - len(inside),
         )
     return inside
-
-
-def _moments_on(
-    moments: Sequence[MomentInput], windows: pl.DataFrame, video_id: str
-) -> list[MomentInput]:
-    """The moments overlapping the ranked windows of a range (`_windows_in`).
-
-    A moment can overlap the range only inside a window that straddles its edge, which isn't
-    ranked; it can't become a candidate, so it is dropped here (logged at info) instead of
-    reaching `generate_candidates`, which warns about a moment outside the scored windows.
-    The ranked windows are one unbroken run, so overlapping their extent is overlapping one.
-    """
-    if windows.height == 0 or not moments:
-        return list(moments)
-    lo = min(windows["start_s"].to_list())
-    hi = max(windows["end_s"].to_list())
-    kept = [m for m in moments if m.start_s < hi and m.end_s > lo]
-    if len(kept) < len(moments):
-        log.info(
-            "viewer-clip moments on the range's edge dropped video_id=%s n=%d",
-            video_id,
-            len(moments) - len(kept),
-        )
-    return kept
 
 
 def _feature_frame(

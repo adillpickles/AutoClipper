@@ -284,9 +284,10 @@ def test_the_cli_rejects_a_bad_range(value: str, message: str) -> None:
     assert message in result.output
 
 
-def test_a_time_too_large_for_a_float_is_rejected() -> None:
+@pytest.mark.parametrize("text", ["9" * 400, "9" * 400 + ":00", "9" * 400 + ":00:00"])
+def test_a_time_too_large_for_a_float_is_rejected(text: str) -> None:
     with pytest.raises(ValueError, match="too large"):
-        parse_time_s("9" * 400)
+        parse_time_s(text)
 
 
 @pytest.mark.parametrize(

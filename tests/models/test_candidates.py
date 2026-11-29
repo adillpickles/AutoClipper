@@ -318,6 +318,39 @@ def test_empty_and_out_of_range_moments_are_skipped() -> None:
     assert {c.source for c in candidates} == {"discovered"}
 
 
+def test_a_moment_reaching_into_a_range_by_less_than_a_window_still_marks_its_candidate(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A range edge off the 10 s grid leaves a strip before the first ranked window. A moment
+    ending in that strip can't become a candidate, but a discovered one stretched into the
+    strip still overlaps it and is `both`. Its drop is logged at info, not warned about."""
+    import logging
+
+    caplog.set_level(logging.INFO)
+    span = (1004.37, 1800.0)
+    starts = [float(s) for s in range(1010, 1800, 10)]  # the windows fully inside the range
+    scores = pl.DataFrame(
+        {
+            "window_id": [f"w{int(s)}" for s in starts],
+            "start_s": starts,
+            "end_s": [s + 10.0 for s in starts],
+            "score": [5.0 if s == 1010.0 else 0.0 for s in starts],
+        }
+    )
+    moment = MomentInput("m1", 985.0, 1008.0, ("clip_a",))
+
+    candidates = generate_candidates(scores, duration_s=3600.0, moments=[moment], bounds_s=span)
+
+    top = candidates[0]
+    assert top.start_s < 1008.0
+    assert (top.source, top.n_viewer_clips) == ("both", 1)
+    assert not [
+        r
+        for r in caplog.records
+        if r.name == "autoclipper.models.candidates" and r.levelno >= logging.WARNING
+    ]
+
+
 def test_duplicate_feature_rows_are_rejected() -> None:
     scores = scores_with_peaks(100.0, {5: 1.0})
     features = pl.concat([scores.select("window_id")] * 2).with_columns(chat_msg_rate_z=pl.lit(1.0))

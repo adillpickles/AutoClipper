@@ -255,7 +255,10 @@ def generate_candidates(
             continue
         inside = np.flatnonzero((starts < moment.end_s) & (ends > moment.start_s))
         if not len(inside):
-            log.warning(
+            # With a range, a moment reaching into it by less than a window is routine: it
+            # can still mark an overlapping candidate `both` above, but can't become one.
+            log.log(
+                logging.INFO if bounds_s is not None else logging.WARNING,
                 "viewer-clip moment outside the scored windows moment_id=%s start_s=%.1f",
                 moment.moment_id,
                 moment.start_s,

@@ -798,8 +798,11 @@ def parse_time_s(text: str) -> float:
     if any(value >= 60 for value in fields[1:]):
         raise ValueError(f"{text!r} isn't a time: minutes and seconds go up to 59")
     seconds = 0.0
-    for value in fields:
-        seconds = seconds * 60 + value
+    try:
+        for value in fields:
+            seconds = seconds * 60 + value
+    except OverflowError:
+        raise ValueError(f"{text!r} isn't a time: it's too large") from None
     if not math.isfinite(seconds):
         raise ValueError(f"{text!r} isn't a time: it's too large")
     return seconds

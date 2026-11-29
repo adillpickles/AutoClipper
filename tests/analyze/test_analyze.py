@@ -381,8 +381,7 @@ def test_a_ranged_run_ranks_only_the_range_and_says_where_its_edges_are(
     middle = next(c for c in result.candidates if c.start_s <= 1205.0 < c.end_s)
     assert middle.source == "both"
     assert middle.rank == 1
-    # The edge clip can't become a candidate: dropped at info, not warned about.
-    assert "viewer-clip moments on the range's edge dropped" in caplog.text
+    # The edge clip can't become a candidate of its own, and isn't warned about.
     assert not [
         r
         for r in caplog.records
