@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Current conventions. Background: [language and tooling](../decisions/0002-language-and-tooling.md). Tool config in `pyproject.toml` is authoritative for anything automated. |
-| **Last updated** | 2026-10-21 |
+| **Last updated** | 2026-11-29 |
 
 These conventions exist so that code written by different people and different agents looks like it was written by one careful person. **When in doubt, match the surrounding code.** If the surrounding code contradicts this doc, flag it.
 
@@ -16,6 +16,7 @@ src/autoclipper/
 ├── config.py             # Settings loaded from env (.env); single source of config
 ├── logging.py            # logging setup
 ├── ffmpeg.py             # FFmpeg/FFprobe runner and media probe; every FFmpeg call goes through it
+├── fsutil.py             # file steps that wait out a brief Windows lock (#246)
 ├── ingest/               # twitch_api.py, chat.py, media.py, catalog.py
 ├── labels/               # moments.py, windows.py, splits.py
 ├── features/             # chat.py, audio.py, video.py, registry.py
@@ -78,6 +79,7 @@ These rules prevent the most common silent bugs in this project:
 - **Never silently drop rows.** If you filter, log how many rows were dropped and why.
 - Validate inputs at stage boundaries: required columns present, dtypes correct, IDs unique where expected. Fail with a clear message.
 - Paths come from `pathlib.Path` and the config's data/artifact roots. They must work on Windows.
+- On Windows a file can't be replaced while anything (often antivirus) has it open. Move a finished temporary file into place with `autoclipper.fsutil.replace_with_retry`, which retries that for up to 0.75 s (#246).
 
 ## 6. Errors and logging
 

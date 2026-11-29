@@ -1321,6 +1321,95 @@ def test_concurrent_writes_of_the_shared_tables_keep_every_row(tmp_path: Path) -
     assert not list((data / "processed").glob(".*.part"))  # no temporary file left behind
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows file locking")
+@pytest.mark.parametrize("table", ["catalog", "broadcasters"])
+def test_a_shared_table_another_process_holds_open_is_still_updated(
+    tmp_path: Path, table: str
+) -> None:
+    """A scanner holding a shared table open for a moment delays its update, never fails it.
+
+    Windows refuses to replace a file while any handle has it open (#246); a plain open from
+    another thread stands in for the antivirus scanner or search indexer.
+    """
+    import threading
+
+    from autoclipper.fsutil import LOCK_RETRY_DELAYS_S
+
+    data = tmp_path / "data"
+
+    def write(n: int) -> None:
+        if table == "catalog":
+            record(data, CatalogEntry("chat", f"{VIDEO_ID}{n}", "ok", "test", "1", NOW, None))
+        else:
+            write_broadcaster(data, Broadcaster(f"{n}", f"login_{n}", "Name", "partner", NOW))
+
+    write(0)
+    path = catalog_path(data) if table == "catalog" else broadcasters_path(data)
+    opened, release = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with path.open("rb"):
+            opened.set()
+            release.wait(timeout=5.0)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    assert opened.wait(timeout=5.0)
+    timer = threading.Timer(LOCK_RETRY_DELAYS_S[0] + LOCK_RETRY_DELAYS_S[1] / 2, release.set)
+    timer.start()
+    try:
+        write(1)
+    finally:
+        release.set()
+        timer.cancel()
+        holder.join(timeout=5.0)
+
+    if table == "catalog":
+        assert len(read_catalog(data)) == 2
+    else:
+        assert read_broadcaster_login(data, "1") == "login_1"
+        assert read_broadcaster(data, "0") is not None
+    assert not list(path.parent.glob(f".{path.name}.*.part"))
+
+
+def test_shared_table_reads_wait_out_a_brief_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each reader of a shared table tries again when Windows refuses to open it (#246)."""
+    from autoclipper import fsutil
+
+    data = tmp_path / "data"
+    twitch = FakeTwitch()
+    (vod,) = helix_for(twitch).get_videos([VIDEO_ID])
+    record(data, CatalogEntry("vod_meta", VIDEO_ID, "ok", "helix", "1", NOW, None))
+    _write_vod(data, vod)
+    write_broadcaster(data, Broadcaster("1", "login_1", "Name", "partner", NOW))
+
+    monkeypatch.setattr(fsutil, "_RETRIES_LOCKS", True)  # the Windows behaviour, everywhere
+    real_read = pq.read_table
+    refused: list[str] = []
+
+    def read_once_refused(source: object, *args: object, **kwargs: object) -> pa.Table:
+        name = Path(str(source)).name
+        if name not in refused:
+            refused.append(name)
+            raise PermissionError(13, "[WinError 32] being used by another process")
+        return real_read(source, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(pq, "read_table", read_once_refused)
+
+    assert read_catalog(data)[("vod_meta", VIDEO_ID)].status == "ok"
+    vod_read = read_vod(data, VIDEO_ID)
+    assert vod_read is not None
+    assert vod_read.video_id == VIDEO_ID
+    assert read_broadcaster_login(data, "1") == "login_1"
+    refused.remove("broadcasters.parquet")  # refuse the other broadcaster reader once too
+    broadcaster = read_broadcaster(data, "1")
+    assert broadcaster is not None
+    assert broadcaster.login == "login_1"
+    assert sorted(refused) == ["broadcasters.parquet", "catalog.parquet", "vods.parquet"]
+
+
 def test_two_vods_ingested_at_once_are_both_in_the_shared_tables(
     tmp_path: Path, chat_binary: Path
 ) -> None:

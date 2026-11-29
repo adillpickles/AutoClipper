@@ -25,7 +25,8 @@ Different VODs can be ingested at once from several threads (#262): the tables t
 (the catalog, ``processed/vods.parquet`` and ``processed/broadcasters.parquet``) are read and
 rewritten under `autoclipper.ingest.catalog.SHARED_TABLES_LOCK`, and every other file is the
 VOD's own. Two runs for the same VOD at once aren't supported; the API runs them one after
-another.
+another. On Windows, reads and atomic writes of these tables wait out a file another process
+holds open for a moment (`autoclipper.ingest.catalog.read_table`, #246).
 """
 
 import contextlib
@@ -33,7 +34,6 @@ import dataclasses
 import hashlib
 import json
 import logging
-import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -53,6 +53,7 @@ from autoclipper.ingest.catalog import (
     CatalogEntry,
     Status,
     read_catalog,
+    read_table,
     record,
 )
 from autoclipper.ingest.catalog import write_table_atomically as _write_table
@@ -648,11 +649,7 @@ def _write_vod(data_dir: Path, vod: Vod) -> None:
     """Upsert `vod` into ``processed/vods.parquet`` (under `SHARED_TABLES_LOCK`, #262)."""
     path = vods_path(data_dir)
     with SHARED_TABLES_LOCK:
-        rows = (
-            []
-            if not path.is_file()
-            else pq.read_table(path, schema=tables.VODS, memory_map=False).to_pylist()
-        )
+        rows = [] if not path.is_file() else read_table(path, schema=tables.VODS).to_pylist()
         rows = [row for row in rows if row["video_id"] != vod.video_id] + [_vod_row(vod)]
         rows.sort(key=lambda row: str(row["video_id"]))
         _write_table(pa.Table.from_pylist(rows, schema=tables.VODS), path)
@@ -664,7 +661,7 @@ def read_vod(data_dir: Path, video_id: str) -> Vod | None:
     with SHARED_TABLES_LOCK:
         if not path.is_file():
             return None
-        rows = pq.read_table(path, schema=tables.VODS, memory_map=False).to_pylist()
+        rows = read_table(path, schema=tables.VODS).to_pylist()
     for row in rows:
         if row["video_id"] == video_id:
             segments = tuple(MutedSegment(**s) for s in row["muted_segments"])
@@ -678,23 +675,13 @@ def write_broadcaster(data_dir: Path, broadcaster: Broadcaster) -> None:
     path = broadcasters_path(data_dir)
     with SHARED_TABLES_LOCK:
         rows = (
-            []
-            if not path.is_file()
-            else pq.read_table(path, schema=tables.BROADCASTERS, memory_map=False).to_pylist()
+            [] if not path.is_file() else read_table(path, schema=tables.BROADCASTERS).to_pylist()
         )
         rows = [row for row in rows if row["broadcaster_id"] != broadcaster.broadcaster_id] + [
             dataclasses.asdict(broadcaster)
         ]
         rows.sort(key=lambda row: str(row["broadcaster_id"]))
-        table = pa.Table.from_pylist(rows, schema=tables.BROADCASTERS)
-        for attempt in range(5):
-            try:
-                _write_table(table, path)
-                return
-            except PermissionError:
-                if attempt == 4:
-                    raise
-                time.sleep(0.01 * (attempt + 1))
+        _write_table(pa.Table.from_pylist(rows, schema=tables.BROADCASTERS), path)
 
 
 def read_broadcaster(data_dir: Path, broadcaster_id: str) -> Broadcaster | None:
@@ -703,7 +690,7 @@ def read_broadcaster(data_dir: Path, broadcaster_id: str) -> Broadcaster | None:
     with SHARED_TABLES_LOCK:
         if not path.is_file():
             return None
-        for row in pq.read_table(path, schema=tables.BROADCASTERS, memory_map=False).to_pylist():
+        for row in read_table(path, schema=tables.BROADCASTERS).to_pylist():
             if row["broadcaster_id"] == broadcaster_id:
                 return Broadcaster(**row)
     return None
@@ -715,7 +702,7 @@ def read_broadcaster_login(data_dir: Path, broadcaster_id: str) -> str | None:
     with SHARED_TABLES_LOCK:
         if not path.is_file():
             return None
-        table = pq.read_table(path, columns=["broadcaster_id", "login"], memory_map=False)
+        table = read_table(path, columns=["broadcaster_id", "login"])
         for row in table.to_pylist():
             if row["broadcaster_id"] == broadcaster_id:
                 raw = row["login"]
