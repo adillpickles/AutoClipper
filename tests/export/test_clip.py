@@ -26,8 +26,8 @@ runner = CliRunner()
 
 
 def test_layouts_offer_configured_region_only_with_a_region() -> None:
-    assert available_layouts(None) == ("center_crop",)
-    assert available_layouts((0.25, 0.0, 0.5, 1.0)) == ("center_crop", "configured_region")
+    assert available_layouts(None) == ("center_crop", "fit")
+    assert available_layouts((0.25, 0.0, 0.5, 1.0)) == ("center_crop", "configured_region", "fit")
     assert isinstance(layout_named("center_crop", None), CenterCrop)
     assert isinstance(layout_named("configured_region", (0.25, 0.0, 0.5, 1.0)), FixedRegion)
     with pytest.raises(NoRegionConfiguredError, match="AUTOCLIPPER_EXPORT_REGION"):

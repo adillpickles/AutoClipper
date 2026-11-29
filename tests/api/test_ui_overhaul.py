@@ -932,22 +932,6 @@ def test_a_facecam_crop_needs_a_facecam_layout(client: TestClient) -> None:
     assert fit.json()["error"]["details"] == {"fields": ["crop"]}
 
 
-def test_the_mock_renders_fit_and_screenshare_as_center_crop_and_says_so(
-    make: Callable[..., TestClient],
-) -> None:
-    renderer = _Renderer()
-    client = make(render=renderer)
-    job = _done_job(client)
-
-    created = client.post(f"{API}/exports", json=_export(job["job_id"], layout="screenshare"))
-
-    done = client.get(f"{API}/exports/{created.json()['export_id']}").json()
-    assert done["layout"] == "screenshare"
-    assert done["effective_layout"] == "center_crop"
-    assert "center crop" in done["layout_note"]
-    assert renderer.specs[-1].layout == "center_crop"
-
-
 class _HighlightsRenderer:
     """Records each highlights request and renders it like `_highlights`."""
 
@@ -1030,20 +1014,6 @@ def test_an_unknown_caption_style_is_still_an_invalid_request(
     assert (renderer.specs, highlights.requests) == ([], [])
 
 
-def test_the_pipeline_does_not_offer_fit_or_screenshare_yet(
-    pipeline: Callable[..., TestClient], tmp_path: Path
-) -> None:
-    video = tmp_path / "vod.mp4"
-    video.write_bytes(b"video")
-    client = pipeline()
-    job = _done_job(client, "9000000001", video_path=str(video))
-
-    layouts = client.get(f"{API}/jobs/{job['job_id']}/candidates/c001/media").json()["export"]
-
-    assert "fit" not in layouts["layouts"]
-    assert "screenshare" not in layouts["layouts"]
-
-
 def test_highlights_caption_style_is_echoed_reused_and_persisted(
     make: Callable[..., TestClient],
 ) -> None:
@@ -1090,9 +1060,7 @@ def test_mock_framing_has_a_bottom_left_facecam(client: TestClient) -> None:
     }
 
 
-def test_framing_is_unavailable_without_video_and_in_the_pipeline(
-    client: TestClient, pipeline: Callable[..., TestClient], tmp_path: Path
-) -> None:
+def test_mock_framing_is_unavailable_without_video(client: TestClient) -> None:
     no_media = _done_job(client, "9000000007")
     framing = client.get(f"{API}/jobs/{no_media['job_id']}/candidates/c001/framing").json()
     assert (framing["status"], framing["facecam"], framing["default_layout"]) == (
@@ -1101,14 +1069,6 @@ def test_framing_is_unavailable_without_video_and_in_the_pipeline(
         "center_crop",
     )
     assert framing["message"]
-
-    video = tmp_path / "vod.mp4"
-    video.write_bytes(b"video")
-    pipeline_client = pipeline()
-    job = _done_job(pipeline_client, video_path=str(video))
-    interim = pipeline_client.get(f"{API}/jobs/{job['job_id']}/candidates/c001/framing").json()
-    assert interim["status"] == "unavailable"
-    assert interim["message"] == "Facecam framing isn't available on this server yet."
 
 
 def test_framing_and_timeline_check_the_job_and_candidate(client: TestClient) -> None:
@@ -1333,9 +1293,10 @@ def test_job_and_profile_layouts_must_be_ones_the_server_renders(
 ) -> None:
     client = pipeline()
 
-    job = client.post(f"{API}/jobs", json={"vod": "9000000001", "layout": "fit"})
+    # configured_region is rendered only with AUTOCLIPPER_EXPORT_REGION set.
+    job = client.post(f"{API}/jobs", json={"vod": "9000000001", "layout": "configured_region"})
     body = _profiles_body(client)
-    body["profiles"][0]["layout"] = "screenshare"
+    body["profiles"][0]["layout"] = "configured_region"
     profile = client.put(f"{API}/profiles", json=body)
     body["profiles"][0]["layout"] = "stacked"
     body["profiles"][1]["caption_style"] = "neon"
@@ -1350,12 +1311,19 @@ def test_job_and_profile_layouts_must_be_ones_the_server_renders(
     assert unknown_style.status_code == 422
     assert unknown_style.json()["error"]["details"] == {"fields": ["profiles.1.caption_style"]}
     assert styled.status_code == 200, styled.text  # every caption style renders (#261)
-    assert client.get(f"{API}/health").json()["layouts"] == ["center_crop", "stacked"]
+    assert client.get(f"{API}/health").json()["layouts"] == [
+        "center_crop",
+        "stacked",
+        "fit",
+        "screenshare",
+    ]
     region = pipeline(export_region=(0.25, 0.0, 0.5, 1.0))
     assert region.get(f"{API}/health").json()["layouts"] == [
         "center_crop",
         "configured_region",
         "stacked",
+        "fit",
+        "screenshare",
     ]
 
 

@@ -68,11 +68,13 @@ from autoclipper.export.captions import (
 from autoclipper.export.clip import (
     MAX_CLIP_DURATION_S,
     ClipSpec,
+    FacecamDetector,
+    FacecamSource,
     IntervalOutsideMediaError,
-    LayoutName,
     LayoutWarning,
     SourceMissingError,
     available_layouts,
+    choose_facecam,
     render_clip,
 )
 from autoclipper.export.cut import (
@@ -83,7 +85,7 @@ from autoclipper.export.cut import (
 )
 from autoclipper.export.encode import EncodeSettings, encode_timeout_s
 from autoclipper.export.errors import ExportError
-from autoclipper.export.facecam import DETECTOR_VERSION
+from autoclipper.export.facecam import DETECTOR_VERSION, FacecamDetection, detect_facecam
 from autoclipper.export.filenames import (
     build_archive_filename,
     build_clip_filename,
@@ -108,8 +110,10 @@ from autoclipper.export.output_folder import (
     validate_output_folder,
 )
 from autoclipper.export.reframe import (
+    CROP_OVERRIDE_VERSION,
     DEFAULT_FACECAM_FRACTION,
     STACKED_PLAN_VERSION,
+    WHOLE_FRAME_PLAN_VERSION,
     StackedLayout,
     stacked_layout_from_region,
 )
@@ -170,6 +174,7 @@ from autoclipper.schemas import (
     Export,
     ExportAvailability,
     Filmstrip,
+    FrameRegion,
     Framing,
     HighlightsSegment,
     HighlightsVideo,
@@ -184,6 +189,7 @@ from autoclipper.schemas import (
     PreviewMedia,
     ProfileSettings,
     Progress,
+    Rect,
     State,
     UpdateProfilesRequest,
     UpdateSettingsRequest,
@@ -748,6 +754,27 @@ class _FileMediaState:
     coverage: Interval | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class _FramingState:
+    """One candidate's framing (§ 6.7, #260): being looked for, found, or unreadable.
+
+    `source` and `interval` (file times) are what the facecam is looked for in: the job's own
+    video file or the candidate's downloaded segment, over the candidate's interval, so the
+    detection is the one a render of the untrimmed candidate finds in the facecam cache.
+    """
+
+    status: Literal["preparing", "ready", "failed"]
+    source: Path
+    interval: Interval
+    width: int | None = None
+    height: int | None = None
+    # The facecam a render would use, as normalized ``(x, y, width, height)``.
+    facecam: tuple[float, float, float, float] | None = None
+    facecam_source: FacecamSource | None = None
+    # Detection raised: report the preset (or no facecam) once, then look again.
+    retry: bool = False
+
+
 type _FilmstripKey = tuple[str, float, float]
 """A filmstrip's source file and VOD-time span."""
 
@@ -756,6 +783,7 @@ type _FetchWork = (
     | tuple[Literal["segment_preview"], str, str]
     | tuple[Literal["file"], str]
     | tuple[Literal["filmstrip"], str, float, float]
+    | tuple[Literal["framing"], str, str]
 )
 
 
@@ -824,6 +852,9 @@ class MockService:
             oldest queued job whose VOD isn't being analyzed by another worker, so two jobs for
             one VOD (different video sources) never share its ingest files at the same time.
             With 1, jobs run one after another, first in, first out.
+        facecam_detector: Finds the facecam for the framing endpoint (§ 6.7, #260); None means
+            `detect_facecam` with its process-wide cache, which `render_clip` also uses, so a
+            render of a framed candidate doesn't detect again. Tests pass a fake.
     """
 
     samples: SampleMedia
@@ -857,6 +888,7 @@ class MockService:
     # Builds the mock timeline's filmstrip sprites (#259); None means FFmpeg via
     # `mock.build_filmstrip`.
     filmstrip_builder: FilmstripBuilder | None = field(default=None, kw_only=True)
+    facecam_detector: FacecamDetector | None = field(default=None, kw_only=True)
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False)
     _store: JobStore = field(init=False)
     _next_seq: int = field(default=0, init=False)
@@ -869,6 +901,8 @@ class MockService:
     _file_media: dict[str, _FileMediaState] = field(default_factory=dict, init=False)
     _segments: dict[tuple[str, str], _SegmentState] = field(default_factory=dict, init=False)
     _filmstrips: dict[_FilmstripKey, _FilmstripState] = field(default_factory=dict, init=False)
+    # Per (job ID, candidate ID): where the facecam is (§ 6.7, #260).
+    _framings: dict[tuple[str, str], _FramingState] = field(default_factory=dict, init=False)
     # Recent VOD lookups (#259), newest last, so a job created right after one knows its VOD.
     _vod_infos: dict[str, VodInfo] = field(default_factory=dict, init=False)
     _active_segment_paths: Counter[Path] = field(default_factory=Counter, init=False)
@@ -1088,14 +1122,10 @@ class MockService:
     def layouts(self) -> tuple[str, ...]:
         """The layouts this server renders (§ 9.5, #259); every candidate's `export.layouts`.
 
-        `stacked` needs no configuration: the facecam is detected in the clip, with the channel
-        preset or center_crop as fallbacks (#191). The mock offers fit and screenshare too so the
-        editor can be built; until #260 it renders them as a center crop and says so (§ 11).
+        `stacked` and `screenshare` need no configuration: the facecam is detected in the clip,
+        with the channel preset, or center_crop and fit, as fallbacks (#191, #260).
         """
-        layouts: tuple[str, ...] = available_layouts(self.export_region, facecam_detection=True)
-        if self.job_runner == "mock":
-            layouts = (*layouts, *_MOCK_ONLY_LAYOUTS)
-        return layouts
+        return available_layouts(self.export_region, facecam_detection=True)
 
     def _check_layout(self, layout: str | None, field: str = "layout") -> None:
         """`422 invalid_request` for a layout this server doesn't render (§ 3.1, § 9.10)."""
@@ -1736,6 +1766,8 @@ class MockService:
                 self._file_media.pop(job_id, None)
                 for seg_key in [key for key in self._segments if key[0] == job_id]:
                     self._segments.pop(seg_key, None)
+                for framing_key in [key for key in self._framings if key[0] == job_id]:
+                    self._framings.pop(framing_key, None)
         finally:
             with self._lock:
                 self._deleting.discard(job_id)
@@ -1967,27 +1999,135 @@ class MockService:
     # --- Framing and clip timeline (#259) ------------------------------------------------------
 
     def candidate_framing(self, job_id: str, candidate_id: str) -> Framing:
-        """Where the facecam is in a candidate's source frame (§ 6.7).
+        """Where the facecam is in a candidate's source frame (§ 6.7, #260).
 
-        The mock reports a detected bottom-left facecam; pipeline mode answers ``unavailable``
-        until #260 wires the facecam detector in.
+        The mock scenarios report a detected bottom-left facecam. Pipeline jobs look for it in
+        the video a render of the candidate would cut, the job's own file or the candidate's
+        downloaded segment, with the facecam order `render_clip` uses: the configured region,
+        then the facecam detected over the candidate (with `detect_facecam`'s cache, which the
+        render shares), then the channel preset. The video's frame size and the detection come
+        from the background fetch worker, so the first request answers ``preparing`` (and
+        starts the segment's download if nothing else has); poll until it's ``ready`` or
+        ``unavailable`` (no video, or one that can't be read).
         """
+        framing, work = self._framing_step(job_id, candidate_id)
+        for _ in range(2):  # at most a segment fetch, then the detection
+            if work is None:
+                break
+            self._enqueue(self._fetch_queue, work, self._run_fetch_item_safely)
+            if not self.synchronous:
+                break
+            framing, work = self._framing_step(job_id, candidate_id)
+        return framing
+
+    def _framing_step(self, job_id: str, candidate_id: str) -> tuple[Framing, _FetchWork | None]:
+        """The framing as it stands, and the fetch work that moves it on, if any."""
         with self._lock:
             record = self._done_job(job_id)
-            self._candidate(record, candidate_id)
+            candidate = self._candidate(record, candidate_id)
             if self.job_runner == "mock" and not self._needs_segment(record):
                 video = record.video_id != mock.NO_MEDIA_VIDEO_ID or self._has_local_source(record)
-                return mock.mock_framing(video_available=video)
-        return Framing(
-            status="unavailable",
-            source_width=None,
-            source_height=None,
-            facecam=None,
-            facecam_source=None,
-            default_layout="center_crop",
-            stacked_facecam_fraction=DEFAULT_FACECAM_FRACTION,
-            message=_FRAMING_PENDING,
+                return mock.mock_framing(video_available=video), None
+            located = self._framing_source_locked(record, candidate)
+            if isinstance(located, str):
+                return _framing_without("unavailable", located), None
+            if located is None:  # the candidate's segment isn't downloaded yet
+                return _framing_without("preparing"), self._start_segment_fetch_locked(
+                    record, candidate
+                )
+            source, interval = located
+            key = (job_id, candidate_id)
+            state = self._framings.get(key)
+            if state is None or (state.source, state.interval) != (source, interval):
+                state = _FramingState("preparing", source, interval)
+                self._framings[key] = state
+                return _framing_without("preparing"), ("framing", job_id, candidate_id)
+            if state.retry:  # detection raised: this answer once, then look again
+                self._framings.pop(key, None)
+            return _framing_model(state), None
+
+    def _framing_source_locked(
+        self, job: _JobRecord, candidate: Candidate
+    ) -> tuple[Path, Interval] | str | None:
+        """The file and interval (file times) to frame, None while fetching, or why not."""
+        if self._has_local_source(job):
+            source = self._source_video_path_locked(job)
+            if source is None or not source.is_file():
+                return _FRAMING_FILE_MISSING
+            return source, Interval(candidate.start_s, candidate.end_s)
+        if self.segment_fetcher is None:
+            return _PIPELINE_MEDIA_IN_MOCK
+        state = self._segments.get((job.job_id, candidate.candidate_id))
+        if state is None or state.status == "preparing":
+            return None
+        if state.status == "failed":
+            if state.reason == "source_unavailable":
+                return mock.NO_FRAMING_MESSAGE
+            return _FRAMING_FETCH_FAILED
+        assert state.path is not None
+        assert state.begin_s is not None
+        return state.path, Interval(
+            max(0.0, candidate.start_s - state.begin_s), candidate.end_s - state.begin_s
         )
+
+    def _start_segment_fetch_locked(
+        self, job: _JobRecord, candidate: Candidate
+    ) -> _FetchWork | None:
+        """Start downloading the candidate's segment (#46) unless that has begun already."""
+        key = (job.job_id, candidate.candidate_id)
+        if key in self._segments:
+            return None
+        span = self._segment_span(job, candidate.start_s, candidate.end_s)
+        self._segments[key] = _SegmentState("preparing", *span)
+        return ("segment", job.job_id, candidate.candidate_id)
+
+    def _find_framing(self, job_id: str, candidate_id: str) -> None:
+        """Measure a candidate's frame and find its facecam, on the fetch worker (§ 6.7)."""
+        key = (job_id, candidate_id)
+        with self._lock:
+            state = self._framings.get(key)
+            job = self._jobs.get(job_id)
+        if state is None or state.status != "preparing" or job is None:
+            return
+        try:
+            video = probe(state.source).video_streams[0]
+        except (FFmpegError, OSError, IndexError) as exc:
+            log.warning("framing probe failed source=%s: %s", state.source, exc)
+            found = replace(state, status="failed")
+        else:
+            facecam, source, retry = self._framing_facecam(job, state.source, state.interval)
+            found = replace(
+                state,
+                status="ready",
+                width=video.width,
+                height=video.height,
+                facecam=facecam,
+                facecam_source=source,
+                retry=retry,
+            )
+        with self._lock:
+            if self._framings.get(key) is state:  # not replaced or dropped meanwhile
+                self._framings[key] = found
+
+    def _framing_facecam(
+        self, job: _JobRecord, source: Path, interval: Interval
+    ) -> tuple[tuple[float, float, float, float] | None, FacecamSource | None, bool]:
+        """The facecam region a render would use, its source, and whether detection raised."""
+        if self.export_facecam_region is not None:  # wins over detection, as in renders
+            return self.export_facecam_region, "configured", False
+        preset = self._stacked_layout_for(job, self._channel_login(job))
+        detector = self.facecam_detector or _detect_facecam_cached
+        detection: FacecamDetection | None
+        try:
+            detection = detector(source, interval)
+        except Exception:  # best effort, as in renders: fall back to the preset
+            log.warning("framing facecam detection failed source=%s", source, exc_info=True)
+            detection = None
+        layout, facecam_source = choose_facecam(detection, preset)
+        if layout is None:
+            return None, None, detection is None
+        f = layout.facecam
+        return (f.x, f.y, f.width, f.height), facecam_source, detection is None
 
     def candidate_timeline(
         self,
@@ -2103,7 +2243,7 @@ class MockService:
             known = self._jobs.get(request.job_id)
         login = (
             self._channel_login(known)
-            if known is not None and request.layout == "stacked"
+            if known is not None and request.layout in FACECAM_LAYOUTS
             else None
         )
         with self._lock:
@@ -2167,7 +2307,7 @@ class MockService:
             # that asks for its top clips again doesn't render them twice. A failed render, or a
             # finished one whose file was removed, is retried with a new export, and so is one
             # whose layout region changed (#191).
-            layout_key = self._layout_key(job, request.layout, login)
+            layout_key = self._layout_key(job, request, login)
             reused: Export | None = None
             for existing in self._renders.values():
                 if (
@@ -2721,23 +2861,39 @@ class MockService:
         except Exception:
             return None
 
-    def _layout_key(self, job: _JobRecord, layout: str, login: str | None) -> str:
-        """What `layout` resolves from at render time, so a changed region isn't reused.
+    def _layout_key(self, job: _JobRecord, request: CreateExportRequest, login: str | None) -> str:
+        """What a request's layout resolves from at render time, so a changed one isn't reused.
 
-        ``stacked`` resolves from the env facecam region, the facecam detected in the clip (the
-        same for the same media and detector version), the channel preset (#191, found with the
-        channel's `login`) and the stacked planner version (#229);
-        ``configured_region`` from the env region.
+        Only what the layout reads counts. ``stacked`` and ``screenshare`` resolve from the env
+        facecam region, the facecam detected in the clip (the same for the same media and
+        detector version) and the channel preset (#191, found with the channel's `login`),
+        unless a `facecam_crop` replaces all three (#260), and from their planner versions
+        (#229, #260); ``configured_region`` from the env region unless a `crop` replaces it;
+        ``fit`` from its planner version. With an override the crop planner's version counts
+        too. The overrides themselves are compared with the rest of the request (`_reuse_form`);
+        ones a layout doesn't use are refused (§ 6.1). Requests without overrides keep the keys
+        renders saved before #260 have.
         """
-        if layout == "stacked":
-            preset = self._stacked_layout_for(job, login)
-            return (
-                f"stacked:v{DETECTOR_VERSION}:plan{STACKED_PLAN_VERSION}:"
-                f"{self.export_facecam_region!r}:{preset!r}"
+        layout = request.layout
+        overrides = request.crop is not None or request.facecam_crop is not None
+        if layout in FACECAM_LAYOUTS:
+            plan = (
+                f"plan{STACKED_PLAN_VERSION}"
+                if layout == "stacked"
+                else f"plan{STACKED_PLAN_VERSION}.{WHOLE_FRAME_PLAN_VERSION}"
             )
-        if layout == "configured_region":
-            return f"configured_region:{self.export_region!r}"
-        return layout
+            if request.facecam_crop is not None:
+                key = f"{layout}:{plan}"
+            else:
+                preset = _preset_key(self._stacked_layout_for(job, login))
+                key = f"{layout}:v{DETECTOR_VERSION}:{plan}:{self.export_facecam_region!r}:{preset}"
+        elif layout == "configured_region" and request.crop is None:
+            key = f"configured_region:{self.export_region!r}"
+        elif layout == "fit":
+            key = f"fit:plan{WHOLE_FRAME_PLAN_VERSION}"
+        else:
+            key = layout
+        return f"{key}:crop{CROP_OVERRIDE_VERSION}" if overrides else key
 
     def _layouts_for(self, job: _JobRecord) -> tuple[str, ...]:
         return self.layouts
@@ -3387,6 +3543,17 @@ class MockService:
             self._run_fetch_item_safely(item)
 
     def _run_fetch_item_safely(self, item: _FetchWork) -> None:
+        if item[0] == "framing":
+            key = (item[1], item[2])
+            try:
+                self._find_framing(*key)
+            except Exception:  # a bug: fail the framing, keep the worker alive
+                log.exception("framing failed job_id=%s candidate_id=%s", *key)
+                with self._lock:
+                    state = self._framings.get(key)
+                    if state is not None and state.status == "preparing":
+                        self._framings[key] = replace(state, status="failed")
+            return
         if item[0] == "filmstrip":
             key = (item[1], item[2], item[3])
             try:
@@ -4255,34 +4422,31 @@ class MockService:
         try:
             folder = self.output_dir / "exports"
             target = folder / f"{record.render_id}.mp4"
-            # Only the mock offers fit and screenshare before #260; it renders a center crop.
-            mock_layout_note: str | None = None
-            if request.layout == "fit" or request.layout == "screenshare":
-                render_layout: LayoutName = "center_crop"
-                mock_layout_note = _MOCK_LAYOUT_NOTE
-            else:
-                render_layout = request.layout
+            facecam_layout = request.layout in FACECAM_LAYOUTS
             # A downloaded segment starts at VOD time `offset_s`; the trim is VOD time, so the
-            # cut's interval is the trim shifted into the file (#46).
+            # cut's interval is the trim shifted into the file (#46). Crop overrides are
+            # fractions of the frame, the same in a segment as in the whole VOD (#260).
             spec = ClipSpec(
                 source=source,
                 interval=Interval(request.start_s - offset_s, request.end_s - offset_s),
                 output=target,
-                layout=render_layout,
+                layout=request.layout,
                 captions=request.captions,
                 caption_style=caption_style_named(request.caption_style),
-                # An explicit facecam region wins; otherwise the facecam is detected in the clip
-                # and the channel preset is the fallback (#191).
+                # A facecam crop wins, then an explicit facecam region; otherwise the facecam
+                # is detected in the clip and the channel preset is the fallback (#191).
                 stacked_layout=(
                     stacked_layout_from_region(self.export_facecam_region)
-                    if request.layout == "stacked" and self.export_facecam_region is not None
+                    if facecam_layout and self.export_facecam_region is not None
                     else None
                 ),
                 stacked_fallback=(
                     self._stacked_layout_for(job, self._channel_login(job))
-                    if request.layout == "stacked"
+                    if facecam_layout
                     else None
                 ),
+                crop=_rect_tuple(request.crop),
+                facecam_crop=_rect_tuple(request.facecam_crop),
             )
             warnings: list[LayoutWarning] = []
             try:
@@ -4325,24 +4489,24 @@ class MockService:
                 # would get next time; don't reuse it (#191).
                 record.layout_key = f"{record.layout_key}:detect-error"
             if warnings:
-                # Tell the user the stacked layout fell back, and why (#218); the last word wins.
+                # Tell the user a facecam layout fell back, and why (#218); the last word wins.
                 last = warnings[-1]
                 record.effective_layout = last.effective_layout
                 record.layout_note = last.note or last.message
-            elif mock_layout_note is not None:
-                record.effective_layout = "center_crop"
-                record.layout_note = mock_layout_note
         self._finish_render(record, file=target)
 
 
 _INTERNAL: Final = "Something went wrong on the server. Try again."
 _PROFILES_KEY: Final = "profiles"
 _MAX_VOD_INFOS: Final = 256
-_MOCK_ONLY_LAYOUTS: Final = ("fit", "screenshare")
-_MOCK_LAYOUT_NOTE: Final = (
-    "The mock server renders this layout as a center crop until the real one is available."
+_FRAMING_FILE_MISSING: Final = (
+    "The framing can't be shown: this analysis's video file is missing or can't be read. Put "
+    "it back and try again."
 )
-_FRAMING_PENDING: Final = "Facecam framing isn't available on this server yet."
+_FRAMING_FETCH_FAILED: Final = (
+    "The framing can't be shown: the video for this moment couldn't be fetched. Try again later."
+)
+_FRAMING_UNREADABLE: Final = "The framing can't be shown: this moment's video couldn't be read."
 _TIMELINE_PENDING: Final = "Clip timeline data isn't available on this server yet."
 _RESULT_FILE_MISSING: Final = "This analysis result is no longer on disk. Analyze the VOD again."
 _DELETE_FAILED: Final = (
@@ -4462,6 +4626,68 @@ def _same_layout(recorded: str | None, current: str, layout: str) -> bool:
     can be reused then.
     """
     return recorded == current or (recorded is None and layout == "center_crop")
+
+
+def _rect_tuple(rect: Rect | None) -> tuple[float, float, float, float] | None:
+    """A request's `Rect` as the renderer's normalized ``(x, y, width, height)``."""
+    return None if rect is None else (rect.x, rect.y, rect.w, rect.h)
+
+
+def _preset_key(preset: StackedLayout | None) -> str:
+    """A channel preset in a layout key, written as renders saved before #260 have it.
+
+    `StackedLayout` gained `avoid_facecam` in #260, which every preset leaves on; spelling the
+    other fields out keeps the key, and so the reuse of those renders, unchanged.
+    """
+    if preset is None:
+        return "None"
+    return (
+        f"StackedLayout(facecam={preset.facecam!r}, gameplay={preset.gameplay!r}, "
+        f"facecam_fraction={preset.facecam_fraction!r}, face={preset.face!r})"
+    )
+
+
+def _detect_facecam_cached(source: Path, interval: Interval) -> FacecamDetection:
+    """`detect_facecam` with the process-wide cache `render_clip` uses too."""
+    return detect_facecam(source, interval)
+
+
+def _framing_without(
+    status: Literal["preparing", "unavailable"], message: str | None = None
+) -> Framing:
+    """A framing with no frame yet (``preparing``) or none at all (``unavailable``, why)."""
+    return Framing(
+        status=status,
+        source_width=None,
+        source_height=None,
+        facecam=None,
+        facecam_source=None,
+        default_layout="center_crop",
+        stacked_facecam_fraction=DEFAULT_FACECAM_FRACTION,
+        message=message if status == "unavailable" else None,
+    )
+
+
+def _framing_model(state: _FramingState) -> Framing:
+    """The § 6.7 response for a framing the fetch worker has looked at (or still is)."""
+    if state.status == "preparing":
+        return _framing_without("preparing")
+    if state.status == "failed":
+        return _framing_without("unavailable", _FRAMING_UNREADABLE)
+    # A detected box may reach a little past an edge, or be smaller than a request's `Rect`.
+    facecam = None if state.facecam is None else FrameRegion.clamped(*state.facecam)
+    if facecam is not None and (facecam.w == 0 or facecam.h == 0):
+        facecam = None
+    return Framing(
+        status="ready",
+        source_width=state.width,
+        source_height=state.height,
+        facecam=facecam,
+        facecam_source=None if facecam is None else state.facecam_source,
+        default_layout="stacked" if facecam is not None else "center_crop",
+        stacked_facecam_fraction=DEFAULT_FACECAM_FRACTION,
+        message=None,
+    )
 
 
 def _is_within(path: Path, root: Path) -> bool:

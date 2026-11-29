@@ -352,15 +352,19 @@ def test_all_pilot_channels_have_valid_stacked_layouts_in_channels_yaml() -> Non
 
 
 def test_available_layouts_and_layout_named_for_stacked() -> None:
-    assert available_layouts(None) == ("center_crop",)
+    assert available_layouts(None) == ("center_crop", "fit")
     assert available_layouts(None, facecam_region=(0.0, 0.0, 0.25, 0.3)) == (
         "center_crop",
         "stacked",
+        "fit",
+        "screenshare",
     )
     assert available_layouts((0.25, 0.0, 0.5, 1.0), facecam_region=(0.0, 0.0, 0.25, 0.3)) == (
         "center_crop",
         "configured_region",
         "stacked",
+        "fit",
+        "screenshare",
     )
 
     with pytest.raises(NoFacecamConfiguredError):

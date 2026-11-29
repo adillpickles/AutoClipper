@@ -437,8 +437,9 @@ def export(
         str | None,
         typer.Option(
             help="Source area x,y,width,height (fractions 0-1) of the main pane for --layout "
-            "center_crop, or of the gameplay pane for stacked; trimmed to the pane's shape "
-            "around its center and moved inside the frame.",
+            "center_crop or configured_region, the gameplay pane for stacked, or the top pane "
+            "for screenshare; trimmed to the pane's shape around its center and moved inside "
+            "the frame. fit ignores it.",
             show_default=False,
         ),
     ] = None,

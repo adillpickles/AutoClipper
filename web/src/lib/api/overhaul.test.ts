@@ -11,8 +11,8 @@ import {
   filmstripFrameTimes,
   jobAt,
   MOCK_FACECAM,
-  MOCK_LAYOUT_NOTE,
   MOCK_RENDER_STEP_MS,
+  MOCK_SCREENSHARE_FALLBACK_NOTE,
   MOCK_STEP_MS,
   queuePositions,
   resetMockStore,
@@ -447,24 +447,36 @@ describe("mock exports, highlights and health", () => {
     expect(fit.details).toEqual({ fields: ["crop"] });
   });
 
-  it("renders fit and screenshare as a center crop and says so", async () => {
+  it("renders fit as asked and screenshare as fit, without a facecam", async () => {
     const jobId = await doneJob();
-    const { export: created } = await client.createExport({
+    const body = {
       job_id: jobId,
       candidate_id: "c001",
       start_s: 118,
       end_s: 148,
-      layout: "fit",
       captions: false,
+    };
+    const { export: fit } = await client.createExport({
+      ...body,
+      layout: "fit",
     });
-    now += 10 * MOCK_RENDER_STEP_MS;
+    const { export: screenshare } = await client.createExport({
+      ...body,
+      layout: "screenshare",
+    });
+    now += 20 * MOCK_RENDER_STEP_MS;
 
-    const done = await client.getExport(created.export_id);
-    expect(done).toMatchObject({
+    expect(await client.getExport(fit.export_id)).toMatchObject({
       state: "done",
       layout: "fit",
-      effective_layout: "center_crop",
-      layout_note: MOCK_LAYOUT_NOTE,
+      effective_layout: null,
+      layout_note: null,
+    });
+    expect(await client.getExport(screenshare.export_id)).toMatchObject({
+      state: "done",
+      layout: "screenshare",
+      effective_layout: "fit",
+      layout_note: MOCK_SCREENSHARE_FALLBACK_NOTE,
     });
   });
 

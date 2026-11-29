@@ -17,16 +17,23 @@ overlay `autoclipper.export.facecam` detects in the clip, then the channel prese
 around, so the facecam pane is trimmed around the face instead of the overlay's center and never
 cuts it off.
 
-Crop overrides (#260): `ClipSpec.crop` is the source area of the main pane (``center_crop``) or
-the gameplay pane (``stacked``, shown where it was put instead of being moved off the facecam),
-and `ClipSpec.facecam_crop` that of the facecam pane (``stacked``, ``screenshare``). Each is
-moved inside the frame if it reaches past an edge and trimmed to its pane's shape around its
-center (`autoclipper.export.reframe.crop_override`). With either override, ``stacked`` uses the
-default pane split (`DEFAULT_FACECAM_FRACTION`), not a channel preset's, so the clip matches
-what the clip editor shows. Layouts that don't use an override ignore it.
+`choose_facecam` is that order's detection-and-preset part, shared with the API's framing
+endpoint so the facecam the clip editor starts from is the one a render would use.
+
+Crop overrides (#260): `ClipSpec.crop` is the source area of the main pane (``center_crop``,
+and ``configured_region``, which then renders like ``center_crop``), the gameplay pane
+(``stacked``, shown where it was put instead of being moved off the facecam) or the top pane
+(``screenshare``), and `ClipSpec.facecam_crop` that of the facecam pane (``stacked``,
+``screenshare``). Each is moved inside the frame if it reaches past an edge and trimmed to its
+pane's shape around its center (`autoclipper.export.reframe.crop_override`). With either
+override, ``stacked`` uses the default pane split (`DEFAULT_FACECAM_FRACTION`), not a channel
+preset's, so the clip matches what the clip editor shows. ``fit`` shows the whole frame and
+ignores both; ``center_crop`` and ``configured_region`` ignore `facecam_crop`. A
+``screenshare`` that falls back to ``fit`` drops its crop with the facecam.
 """
 
 import logging
+import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -65,6 +72,10 @@ type LayoutName = Literal["center_crop", "configured_region", "stacked", "fit", 
 # The layouts that need a facecam, and what each renders without one.
 type FacecamLayoutName = Literal["stacked", "screenshare"]
 type EffectiveLayout = Literal["stacked", "center_crop", "screenshare", "fit"]
+# Where a facecam layout's facecam region comes from (`choose_facecam`; the API's
+# `Framing.facecam_source`): found in the clip, estimated around a borderless webcam's face, the
+# channel preset, or the configured region (``AUTOCLIPPER_EXPORT_FACECAM_REGION``).
+type FacecamSource = Literal["detected", "estimated", "preset", "configured"]
 
 LAYOUT_NAMES: Final[tuple[LayoutName, ...]] = (
     "center_crop",
@@ -141,8 +152,9 @@ class ClipSpec:
             facecam detection finds no face (a channel preset, #191).
         detect_facecam: Look for the facecam in the clip for ``stacked`` and ``screenshare``
             when no facecam crop or explicit layout is given.
-        crop: Crop override (#260) for the main pane (``center_crop``) or the gameplay pane
-            (``stacked``), as normalized ``(x, y, width, height)``; other layouts ignore it.
+        crop: Crop override (#260) for the main pane (``center_crop``, ``configured_region``),
+            the gameplay pane (``stacked``) or the top pane (``screenshare``), as normalized
+            ``(x, y, width, height)``; ``fit`` ignores it.
         facecam_crop: Crop override (#260) for the facecam pane (``stacked``,
             ``screenshare``): used instead of detection, regions and presets; other layouts
             ignore it.
@@ -171,14 +183,19 @@ def available_layouts(
 ) -> tuple[LayoutName, ...]:
     """The layouts that can be rendered given the configured regions and channel preset.
 
-    With `facecam_detection`, ``stacked`` is always offered: `render_clip` finds the facecam
-    in the clip or falls back to a preset or ``center_crop`` (#191).
+    With `facecam_detection`, ``stacked`` and ``screenshare`` are always offered: `render_clip`
+    finds the facecam in the clip or falls back to a preset, or to ``center_crop`` and ``fit``
+    (#191, #260). ``fit`` needs nothing.
     """
     layouts: list[LayoutName] = ["center_crop"]
     if region is not None:
         layouts.append("configured_region")
-    if facecam_detection or stacked_layout is not None or facecam_region is not None:
+    facecam = facecam_detection or stacked_layout is not None or facecam_region is not None
+    if facecam:
         layouts.append("stacked")
+    layouts.append("fit")
+    if facecam:
+        layouts.append("screenshare")
     return tuple(layouts)
 
 
@@ -225,9 +242,48 @@ def _no_facecam_error(name: FacecamLayoutName) -> NoFacecamConfiguredError:
     )
 
 
-def _screenshare(facecam: StackedLayout) -> ScreenShareLayout:
-    """``screenshare`` with the facecam (and face) a `StackedLayout` found."""
-    return ScreenShareLayout(facecam=facecam.facecam, face=facecam.face)
+def _screenshare(facecam: StackedLayout, crop: FixedRegion | None = None) -> ScreenShareLayout:
+    """``screenshare`` with the facecam (and face) a `StackedLayout` found, and a top crop."""
+    return ScreenShareLayout(facecam=facecam.facecam, face=facecam.face, crop=crop)
+
+
+def choose_facecam(
+    detection: FacecamDetection | None, preset: StackedLayout | None
+) -> tuple[StackedLayout | None, FacecamSource | None]:
+    """The facecam a ``stacked`` or ``screenshare`` render uses, and where it came from.
+
+    This is the detection-and-preset part of the order in the module docs (#191): a detected
+    overlay (``found``) beats the preset, keeping the preset's gameplay region and split. A box
+    estimated around a borderless webcam (``found_padded``) loses to the preset when the face's
+    center is inside the preset's facecam region (the preset is then trimmed around the face)
+    and wins otherwise. Without either, the preset is used, except for a full-screen camera. A
+    detected region reaching past the frame's edge is clamped to the frame, not rejected; one
+    with nothing inside the frame counts as no detection.
+
+    Args:
+        detection: What `detect_facecam` found in the clip; None when detection failed, which
+            leaves the preset.
+        preset: The channel's `stacked_layout` preset, if any.
+
+    Returns:
+        The facecam as a `StackedLayout` and its source (``detected``, ``estimated`` or
+        ``preset``), or ``(None, None)`` when the clip renders without a facecam.
+    """
+    if detection is None:
+        return (None, None) if preset is None else (preset, "preset")
+    region = None if detection.region is None else _in_frame(detection.region)
+    if detection.status == "found" and region is not None:
+        return _stacked_from_detection(region, detection.face, preset), "detected"
+    if detection.status == "found_padded" and region is not None:
+        # A box estimated around a borderless webcam is a guess; a measured preset is better,
+        # but only when the face is in it. Streamers move the camera between scenes.
+        if preset is not None and _face_in(detection.face, preset.facecam):
+            # The face is known here, so trim the preset's pane around it too.
+            return replace(preset, face=detection.face), "preset"
+        return _stacked_from_detection(region, detection.face, None), "estimated"
+    if preset is not None and detection.status != "full_camera":
+        return preset, "preset"
+    return None, None
 
 
 def _detected_facecam(
@@ -290,14 +346,10 @@ def _detected_facecam(
             effective=fallback.layout,
         )
         return None
-    if detection.status == "found" and detection.region is not None:
-        return _stacked_from_detection(detection, preset)
-    if detection.status == "found_padded" and detection.region is not None:
-        # A box estimated around a borderless webcam is a guess; a measured preset is better,
-        # but only when the face is in it. Streamers move the camera between scenes.
-        if preset is not None and _face_in(detection.face, preset.facecam):
-            # The face is known here, so trim the preset's pane around it too.
-            return replace(preset, face=detection.face)
+    facecam, source = choose_facecam(detection, preset)
+    if source == "detected":
+        return facecam
+    if source == "estimated":
         if preset is not None:
             message = (
                 f"{detection.message}; the face isn't in the channel's stacked_layout preset, "
@@ -306,11 +358,13 @@ def _detected_facecam(
         else:
             message = f"{detection.message}; using that estimate"
         warn(message, _NOTE_ESTIMATED)
-        return _stacked_from_detection(detection, None)
+        return facecam
+    if source == "preset" and detection.status == "found_padded":
+        return facecam  # the estimated face is inside the preset: as good as a detection
     reason = f"no facecam detected: {detection.message}"
-    if preset is not None and detection.status != "full_camera":
+    if source == "preset":
         warn(f"{reason}; using the channel's stacked_layout preset", _NOTE_PRESET)
-        return preset
+        return facecam
     note = fallback.full_camera if detection.status == "full_camera" else fallback.no_facecam
     warn(f"{reason}; {instead}", note, effective=fallback.layout)
     return None
@@ -371,19 +425,30 @@ def _face_in(face: tuple[float, float, float, float] | None, region: FixedRegion
     return region.x <= cx <= region.x + region.width and region.y <= cy <= region.y + region.height
 
 
+def _in_frame(region: Rect) -> Rect | None:
+    """The part of a normalized `region` inside the frame; None if nothing (or NaN) is."""
+    if not all(math.isfinite(v) for v in region):
+        return None
+    x, y, width, height = region
+    left, top = min(max(x, 0.0), 1.0), min(max(y, 0.0), 1.0)
+    right, bottom = min(max(x + width, 0.0), 1.0), min(max(y + height, 0.0), 1.0)
+    if right <= left or bottom <= top:
+        return None
+    return (left, top, right - left, bottom - top)
+
+
 def _stacked_from_detection(
-    detection: FacecamDetection, preset: StackedLayout | None
+    region: Rect, face: Rect | None, preset: StackedLayout | None
 ) -> StackedLayout:
-    """The detected facecam over the preset's gameplay region and pane split, if any.
+    """The detected facecam `region` over the preset's gameplay region and pane split, if any.
 
     The detected face goes with it, so the top pane is trimmed around the face.
     """
-    assert detection.region is not None
     return stacked_layout_from_region(
-        detection.region,
+        region,
         gameplay_region=None if preset is None else _region_tuple(preset),
         facecam_fraction=DEFAULT_FACECAM_FRACTION if preset is None else preset.facecam_fraction,
-        face=detection.face,
+        face=face,
     )
 
 
@@ -408,7 +473,8 @@ def _resolve_layout(
         None if spec.facecam_crop is None else crop_override(spec.facecam_crop, what="facecam_crop")
     )
     name = spec.layout
-    if name == "center_crop":
+    if name == "center_crop" or (name == "configured_region" and main is not None):
+        # A crop replaces the configured region, which is only a default 9:16 area.
         return CenterCrop(crop=main)
     if name not in ("stacked", "screenshare"):
         return layout_named(name, region)
@@ -422,7 +488,7 @@ def _resolve_layout(
     else:
         facecam = _detected_facecam(spec, name, detector, on_warning)
     if name == "screenshare":
-        return FitLayout() if facecam is None else _screenshare(facecam)
+        return FitLayout() if facecam is None else _screenshare(facecam, crop=main)
     if facecam is None:
         return CenterCrop(crop=main)
     if main is not None:

@@ -7,6 +7,7 @@ clips (colored boxes and stripes, never stream footage) and read pixels back fro
 import math
 import statistics
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,7 @@ from autoclipper.export.clip import (
     ClipSpec,
     LayoutWarning,
     NoFacecamConfiguredError,
+    choose_facecam,
     layout_named,
     render_clip,
 )
@@ -279,6 +281,27 @@ def test_screenshare_on_a_tall_source_keeps_room_for_the_facecam() -> None:
     assert plan.top.pad_x > 0
 
 
+def test_a_screenshare_crop_zooms_the_top_pane_keeping_its_shape() -> None:
+    crop = FixedRegion(0.5, 0.5, 0.5, 0.5, fit="crop")  # the bottom-right quarter
+    layout = ScreenShareLayout(facecam=FixedRegion(*BOTTOM_LEFT_CAM, fit="crop"), crop=crop)
+
+    plan = plan_reframe(layout, 1920, 1080)
+
+    assert isinstance(plan, StackedReframePlan)
+    # The pane is still the frame's shape at the full width; only its source changes.
+    assert (plan.top.output_width, plan.top.output_height) == (1080, 608)
+    assert (plan.top.scaled_width, plan.top.scaled_height) == (1080, 608)
+    top = plan.top.crop
+    _assert_even_inside(top, 1920, 1080)
+    assert top.x >= 960
+    assert top.y >= 540
+    assert _center(top) == pytest.approx((1440, 810), abs=2)
+    assert top.width / top.height == pytest.approx(1080 / 608, abs=0.01)
+    # The facecam pane below is unchanged by the crop.
+    whole = plan_reframe(replace(layout, crop=None), 1920, 1080)
+    assert plan.bottom == whole.bottom
+
+
 def test_screenshare_and_its_face_are_validated() -> None:
     with pytest.raises(InvalidLayoutError, match="face"):
         ScreenShareLayout(facecam=FixedRegion(0, 0, 0.3, 0.3), face=(0.0, 0.0, 0.0, 0.1))
@@ -423,7 +446,7 @@ def test_a_stacked_fallback_to_center_crop_keeps_the_fill_crop(
 
 
 @pytest.mark.parametrize("layout", ["fit", "configured_region", "screenshare"])
-def test_layouts_without_a_main_pane_ignore_the_crop(
+def test_fit_ignores_crops_and_the_others_use_the_ones_they_have_panes_for(
     tmp_path: Path, rendered: list[ExportRequest], layout: str
 ) -> None:
     source = tmp_path / "vod.mp4"
@@ -440,12 +463,42 @@ def test_layouts_without_a_main_pane_ignore_the_crop(
     render_clip(spec, region=(0.25, 0.0, 0.5, 1.0), facecam_detector=_never)
 
     resolved = rendered[-1].layout
+    crop = FixedRegion(0.3, 0.0, 0.6, 0.9, fit="crop")
     expected = {
         "fit": FitLayout(),
-        "configured_region": FixedRegion(0.25, 0.0, 0.5, 1.0, fit="crop"),
-        "screenshare": ScreenShareLayout(facecam=FixedRegion(*BOTTOM_LEFT_CAM, fit="crop")),
+        # The crop replaces the configured region, as for center_crop.
+        "configured_region": CenterCrop(crop=crop),
+        "screenshare": ScreenShareLayout(
+            facecam=FixedRegion(*BOTTOM_LEFT_CAM, fit="crop"), crop=crop
+        ),
     }
     assert resolved == expected[layout]
+
+
+def test_configured_region_without_a_crop_keeps_the_region(
+    tmp_path: Path, rendered: list[ExportRequest]
+) -> None:
+    source = tmp_path / "vod.mp4"
+    source.write_bytes(b"video")
+    spec = ClipSpec(source, Interval(10.0, 40.0), tmp_path / "out.mp4", layout="configured_region")
+
+    render_clip(spec, region=(0.25, 0.0, 0.5, 1.0), facecam_detector=_never)
+
+    assert rendered[-1].layout == FixedRegion(0.25, 0.0, 0.5, 1.0, fit="crop")
+
+
+def test_a_screenshare_that_falls_back_to_fit_drops_its_crop(
+    tmp_path: Path, rendered: list[ExportRequest]
+) -> None:
+    layout = _resolve(
+        tmp_path,
+        rendered,
+        "screenshare",
+        detector=lambda *_: _detection("not_found"),
+        crop=(0.5, 0.0, 0.5, 0.5),
+    )
+
+    assert layout == FitLayout()
 
 
 @pytest.mark.parametrize("layout", ["center_crop", "fit", "stacked"])
@@ -562,6 +615,82 @@ def test_screenshare_with_detection_off_needs_a_facecam(
         tmp_path, rendered, "screenshare", detect_facecam=False, stacked_fallback=PRESET
     )
     assert layout == ScreenShareLayout(facecam=PRESET.facecam)
+
+
+@pytest.mark.parametrize(
+    ("detection", "preset", "facecam", "source"),
+    [
+        pytest.param(None, None, None, None, id="failed-without-a-preset"),
+        pytest.param(None, PRESET, PRESET.facecam, "preset", id="failed-with-a-preset"),
+        pytest.param(
+            _detection("found", BOTTOM_LEFT_CAM, BOTTOM_LEFT_FACE),
+            PRESET,
+            FixedRegion(*BOTTOM_LEFT_CAM, fit="crop"),
+            "detected",
+            id="found",
+        ),
+        pytest.param(
+            _detection("found_padded", BOTTOM_LEFT_CAM, BOTTOM_LEFT_FACE),
+            PRESET,
+            FixedRegion(*BOTTOM_LEFT_CAM, fit="crop"),
+            "estimated",
+            id="estimate-outside-the-preset",
+        ),
+        pytest.param(
+            _detection("found_padded", BOTTOM_LEFT_CAM, (0.8, 0.1, 0.05, 0.08)),
+            PRESET,
+            PRESET.facecam,
+            "preset",
+            id="estimate-inside-the-preset",
+        ),
+        pytest.param(_detection("not_found"), PRESET, PRESET.facecam, "preset", id="preset"),
+        pytest.param(_detection("inconsistent"), None, None, None, id="none"),
+        pytest.param(_detection("full_camera"), PRESET, None, None, id="full-camera"),
+        pytest.param(
+            _detection("found", (0.8, 0.75, 0.3, 0.3)),
+            None,
+            FixedRegion(0.8, 0.75, 0.2, 0.25, fit="crop"),
+            "detected",
+            id="clamped-to-the-frame",
+        ),
+        pytest.param(
+            _detection("found", (1.2, 0.0, 0.2, 0.2)), PRESET, PRESET.facecam, "preset", id="off"
+        ),
+    ],
+)
+def test_choose_facecam_follows_the_render_order(
+    detection: FacecamDetection | None,
+    preset: StackedLayout | None,
+    facecam: FixedRegion | None,
+    source: str | None,
+) -> None:
+    layout, chosen = choose_facecam(detection, preset)
+
+    assert chosen == source
+    if facecam is None:
+        assert layout is None
+    else:
+        assert layout is not None
+        assert _numbers(layout.facecam) == pytest.approx(_numbers(facecam))
+        # A detection keeps the preset's split; the estimate drops the preset altogether.
+        expected_fraction = PRESET.facecam_fraction if source in ("detected", "preset") else 0.35
+        if preset is not None:
+            assert layout.facecam_fraction == expected_fraction
+
+
+def test_a_detected_box_past_the_frame_still_renders(
+    tmp_path: Path, rendered: list[ExportRequest]
+) -> None:
+    detection = _detection("found", (0.8, 0.75, 0.3, 0.3), (0.85, 0.8, 0.1, 0.1))
+
+    layout = _resolve(tmp_path, rendered, "stacked", detector=lambda *_: detection)
+
+    assert isinstance(layout, StackedLayout)
+    assert _numbers(layout.facecam) == pytest.approx((0.8, 0.75, 0.2, 0.25))
+
+
+def _numbers(region: FixedRegion) -> tuple[float, float, float, float]:
+    return (region.x, region.y, region.width, region.height)
 
 
 # --- CLI flags -------------------------------------------------------------------------------
@@ -758,6 +887,28 @@ def test_screenshare_shows_the_whole_frame_over_the_facecam(artifacts: Path) -> 
     assert _is("blue", _pixel(out, 540, 300))
     assert _is("green", _pixel(out, 60, 560))
     # Below, 1080x1312: the webcam enlarged to fill the pane.
+    for x, y in ((20, 620), (540, 1264), (1060, 1900)):
+        assert _is("green", _pixel(out, x, y))
+
+
+@pytest.mark.ffmpeg
+def test_a_screenshare_crop_fills_the_top_pane_with_that_area(artifacts: Path) -> None:
+    cam: Rect = (0.0, 0.6, 0.3, 0.4)
+    corner: Rect = (0.8, 0.0, 0.2, 0.2)  # the frame's shape, so it fills the pane exactly
+    source = _make_source(artifacts / "screen.mp4", f"{_box(cam, 'green')},{_box(corner, 'red')}")
+    out = artifacts / "zoomed.mp4"
+
+    _export(
+        str(source),
+        *("--layout", "screenshare"),
+        *("--facecam-crop", ",".join(map(str, cam))),
+        *("--crop", ",".join(map(str, corner))),
+        *("--output", str(out)),
+    )
+
+    # Top 1080x608: only the red corner, enlarged; below, the webcam as before.
+    for x, y in ((20, 20), (540, 300), (1060, 590)):
+        assert _is("red", _pixel(out, x, y))
     for x, y in ((20, 620), (540, 1264), (1060, 1900)):
         assert _is("green", _pixel(out, x, y))
 

@@ -26,12 +26,14 @@ Layouts:
   copy of the frame's center that fills 1080x1920.
 - `ScreenShareLayout` (``"screenshare"``, "ScreenShare" in the app, #260): the whole frame
   scaled to the 1080 px width at the top, with the facecam region enlarged to fill the rest of
-  the frame below it.
+  the frame below it. With a crop override the top pane shows that area instead of the whole
+  frame, in the same pane.
 
-Crop overrides (#260): a per-clip normalized rectangle for the main or gameplay pane and one for
-the facecam pane (`crop_override`). A rectangle reaching past a frame edge is moved back inside
-the frame, keeping its size; the pane then shows the largest area of its own shape at the
-rectangle's center, so a rectangle of the wrong shape loses a little on two sides.
+Crop overrides (#260): a per-clip normalized rectangle for the main pane (``center_crop``), the
+gameplay pane (``stacked``) or the top pane (``screenshare``), and one for the facecam pane
+(`crop_override`). A rectangle reaching past a frame edge is moved back inside the frame,
+keeping its size; the pane then shows the largest area of its own shape at the rectangle's
+center, so a rectangle of the wrong shape loses a little on two sides.
 
 Pixel geometry uses the stored frame size from `probe`. Crop offsets and sizes are rounded down to
 even numbers, which yuv420p needs, so odd source sizes (e.g. 321x181) lose at most one pixel row or
@@ -64,6 +66,10 @@ MAX_FACECAM_FRACTION: Final = 0.70
 # so the API doesn't reuse stacked renders made the old way (its layout key includes it).
 # 2: the gameplay pane is moved off the facecam (#229).
 STACKED_PLAN_VERSION: Final = 2
+# The same for the layouts that show the whole frame, ``fit`` and ``screenshare`` (#260), and
+# for crop overrides (#260): the API's layout key includes them too.
+WHOLE_FRAME_PLAN_VERSION: Final = 1
+CROP_OVERRIDE_VERSION: Final = 1
 # Margin kept between the facecam overlay and the gameplay pane, as a fraction of the source
 # width and height, so the overlay's border or a slightly tight detection doesn't show (#229).
 FACECAM_CLEARANCE: Final = 0.005
@@ -274,12 +280,16 @@ class ScreenShareLayout:
     Attributes:
         facecam: Normalized region of the streamer's facecam.
         face: Where the face is, when it's known (as `StackedLayout.face`).
+        crop: A crop override (#260, `crop_override`) for the top pane: the area of the pane's
+            shape at its center fills the pane instead of the whole frame. The pane keeps the
+            frame's shape, so the crop zooms in.
     """
 
     name: ClassVar[str] = "screenshare"
 
     facecam: FixedRegion
     face: Rect | None = None
+    crop: FixedRegion | None = None
 
     def __post_init__(self) -> None:
         _check_face(self.face)
@@ -587,7 +597,12 @@ def plan_reframe(layout: Layout, source_width: int, source_height: int) -> AnyRe
         # The whole frame at the output width, leaving the facecam pane at least its minimum.
         top_max = OUTPUT_HEIGHT - _even(round(OUTPUT_HEIGHT * MIN_SCREENSHARE_FACECAM_FRACTION))
         top_h = min(top_max, max(2, _even(round(OUTPUT_WIDTH * frame.height / frame.width))))
-        top = _fit_with_padding(frame, OUTPUT_WIDTH, top_h)
+        if layout.crop is None:
+            top = _fit_with_padding(frame, OUTPUT_WIDTH, top_h)
+        else:
+            top = _plan_region(
+                replace(layout.crop, fit="crop"), source_width, source_height, OUTPUT_WIDTH, top_h
+            )
         bottom = _plan_region(
             layout.facecam,
             source_width,
