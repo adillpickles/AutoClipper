@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Current (2026-11-04). The mock backend (#28) implements every endpoint: `autoclipper serve`, `autoclipper.api` and the FastAPI-free models in `autoclipper.schemas` / `autoclipper.analysis`. Update this contract and its examples alongside implementation changes; see [§ 10](#10-versioning). |
-| **Last updated** | 2026-10-31 |
+| **Last updated** | 2026-11-28 (1.2: the UI overhaul additions, #259; see § 10.1) |
 | **Related** | [Application stack](../decisions/0007-web-application-stack.md) · [Modeling plan](../ml/modeling-plan.md) · [Data sources and delivery defaults](../decisions/0011-data-sources-and-local-delivery.md) · [Data model § candidates](data-model.md#candidates-apicli-output-json) · [Overview § 4.6–4.7](overview.md#46-export) |
 
 The shared contract between the FastAPI backend (`src/autoclipper/api/`) and the Next.js app (`web/`), and the JSON that `autoclipper analyze` writes. It lets the mock job API (#28), the screens (#29–#31), the export endpoint (#32), the highlights video (#71, #72) and the integration (#33) be built in parallel from this page alone, and gives real analysis and media (#44–#46) a fixed target.
@@ -35,7 +35,7 @@ The initial setup uses `autoclipper serve` on a development machine and the app 
 | nullable | `T \| None`, always serialized | `T \| null` |
 | enum | `Literal[...]` (always in request models, § 1) or `StrEnum` | string-literal union |
 
-Model names used below: `CreateJobRequest`, `VideoUpload`, `Job`, `JobRenderSummary`, `JobSummary`, `JobListResponse`, `DeleteJobResponse`, `Progress`, `AnalysisWarning`, `ApiError`, `ErrorResponse`, `AnalysisResult`, `VodSummary`, `ScorerInfo`, `Candidate`, `SignalDetail`, `CandidateMedia`, `PreviewMedia`, `ExportAvailability`, `CreateExportRequest`, `Export`, `CreateHighlightsRequest`, `HighlightsSegment`, `HighlightsVideo`, `Health`, `PreflightCheck`, `PreflightReport`, `ChannelInfo`, `ChannelVod`, `ChannelVodsResponse`.
+Model names used below: `CreateJobRequest`, `VideoUpload`, `Job`, `JobRenderSummary`, `JobSummary`, `JobListResponse`, `DeleteJobResponse`, `Progress`, `AnalysisWarning`, `ApiError`, `ErrorResponse`, `AnalysisResult`, `VodSummary`, `ScorerInfo`, `Candidate`, `SignalDetail`, `CandidateMedia`, `PreviewMedia`, `ExportAvailability`, `CreateExportRequest`, `Export`, `CreateHighlightsRequest`, `HighlightsSegment`, `HighlightsVideo`, `Health`, `PreflightCheck`, `PreflightReport`, `ChannelInfo`, `ChannelVod`, `ChannelVodsResponse`, and from 1.2 (#259) `JobOptions`, `JobOutputs`, `VodInfo`, `SignalStrength`, `Rect`, `Framing`, `Filmstrip`, `ClipTimeline`, `Profile`, `ProfileSettings`, `UpdateProfilesRequest`.
 
 ## 2. Endpoints
 
@@ -49,6 +49,9 @@ Model names used below: `CreateJobRequest`, `VideoUpload`, `Job`, `JobRenderSumm
 | `POST` | `/api/v1/uploads` | Stream an already-downloaded VOD video file to disk for a job (§ 3.1a) | `201` `VideoUpload` |
 | `GET` | `/api/v1/settings` | App settings: the output folder and the latest copy into it (§ 9.9) | `200` `AppSettings` |
 | `PUT` | `/api/v1/settings` | Set or clear the output folder finished renders are copied to (§ 9.9) | `200` `AppSettings` |
+| `GET` | `/api/v1/profiles` | Saved job option profiles, or the three built-ins (§ 9.10) | `200` `ProfileSettings` |
+| `PUT` | `/api/v1/profiles` | Replace the profiles (§ 9.10) | `200` `ProfileSettings` |
+| `GET` | `/api/v1/vods/lookup` | A VOD's title, channel, length and earlier analysis, before analyzing it (§ 3.10) | `200` `VodInfo` |
 | `GET` | `/api/v1/jobs` | List analysis jobs (newest first, paginated, optional `q` and `state` filters, § 3.7) | `200` `JobListResponse` |
 | `POST` | `/api/v1/jobs/status` | Look up current library summaries for a batch of job IDs (§ 3.7) | `200` list of `JobSummary` |
 | `POST` | `/api/v1/jobs` | Start analyzing a VOD | `201` new `Job`; `200` if the same VOD and video source is already analyzed or queued/running (unless `reanalyze`) |
@@ -57,7 +60,9 @@ Model names used below: `CreateJobRequest`, `VideoUpload`, `Job`, `JobRenderSumm
 | `DELETE` | `/api/v1/jobs/{job_id}` | Remove a finished job from the library index and optionally delete its rendered files (§ 3.8) | `200` `DeleteJobResponse` |
 | `GET` | `/api/v1/jobs/{job_id}/result` | Ranked candidates of a `done` job | `200` `AnalysisResult` |
 | `GET` | `/api/v1/jobs/{job_id}/candidates/{candidate_id}/media` | Preview and export availability for one candidate | `200` `CandidateMedia` |
-| `GET` | `/api/v1/media/{media_id}` | Preview video file, reached only through `PreviewMedia.url` (§ 5.1) | `200`/`206` `video/mp4` |
+| `GET` | `/api/v1/jobs/{job_id}/candidates/{candidate_id}/framing` | Where the facecam is in the candidate's source frame (§ 6.7) | `200` `Framing` |
+| `GET` | `/api/v1/jobs/{job_id}/candidates/{candidate_id}/timeline` | The clip editor's waveform, chat and filmstrip over a span (§ 6.8) | `200` `ClipTimeline` |
+| `GET` | `/api/v1/media/{media_id}` | Preview video or filmstrip sprite, reached only through `PreviewMedia.url` or `Filmstrip.url` (§ 5.1) | `200`/`206` `video/mp4` or `image/jpeg` |
 | `POST` | `/api/v1/exports` | Start exporting a trimmed candidate | `201` new `Export`; `200` if an identical export is queued/running or finished with its file on disk |
 | `GET` | `/api/v1/exports/{export_id}` | Export status (poll this) | `200` `Export` |
 | `GET` | `/api/v1/exports/{export_id}/file` | Download the finished MP4 | `200` `video/mp4` |
@@ -67,7 +72,7 @@ Model names used below: `CreateJobRequest`, `VideoUpload`, `Job`, `JobRenderSumm
 | `GET` | `/api/v1/jobs/{job_id}/archives/{kind}` | What the job's ZIP of finished clips (`kind=clips`) or highlights videos (`kind=highlights`) would contain (§ 7.6) | `200` `ArchiveStatus` |
 | `GET` | `/api/v1/jobs/{job_id}/archives/{kind}/file` | Download that ZIP, streamed (§ 7.6), reached only through `ArchiveStatus.download_url` | `200` `application/zip` |
 
-Clients never build media or file URLs; they use `PreviewMedia.url`, `Export.download_url`, `HighlightsVideo.download_url` and `ArchiveStatus.download_url` as returned (§ 1). Errors for every endpoint are in § 8. There is no cancel endpoint in v1 (§ 9.3).
+Clients never build media or file URLs; they use `PreviewMedia.url`, `Filmstrip.url`, `Export.download_url`, `HighlightsVideo.download_url` and `ArchiveStatus.download_url` as returned (§ 1). Errors for every endpoint are in § 8. There is no cancel endpoint in v1 (§ 9.3).
 
 ## 3. Jobs
 
@@ -81,8 +86,19 @@ Clients never build media or file URLs; they use `PreviewMedia.url`, `Export.dow
 | `video_path` | str \| null | Optional, default `null`. Absolute path on the server machine to a video file of this VOD the user already downloaded. Mutually exclusive with `upload_id`. When given, preview and export read this file instead of downloading video (§ 5). |
 | `upload_id` | str \| null | Optional, default `null`. Opaque upload ID returned by `POST /api/v1/uploads` (§ 3.1a). Mutually exclusive with `video_path`. Keeps `Job.video_path` as `null` so server paths are never exposed over HTTP. |
 | `reanalyze` | bool | Optional, default `false`. `true` always creates a new job instead of reusing one for the same input (#187), e.g. after training a new model. To re-analyze an existing job, including one from an upload, use § 3.9. |
+| `range_start_s` | float \| null | Optional, default `null` (the VOD's start, #259). Analyze only from here. `0` is the same as `null`, and `Job.options` echoes it as `null`. Effective from #265. |
+| `range_end_s` | float \| null | Optional, default `null` (the VOD's end, #259). Analyze only up to here. The worker clamps it to the VOD's `duration_s`; send `null` for "to the end" so equal analyses are reused. Effective from #265. |
+| `clip_length` | `auto` \| `short` \| `medium` \| `long` | Optional, default `auto` (#259). The length candidates aim for: `auto` 20–45 s (the behaviour before 1.2), `short` 15–30 s, `medium` 30–60 s, `long` 60–90 s. Effective from #265. |
+| `outputs` | `JobOutputs` | Optional, default `{ "clips": true, "highlights": false }` (#259). What the job produces once it's done: the automatic top clips (§ 6.1a) and/or a highlights video. A field left out keeps its default. Effective from #268; until then every job queues its clips as before. |
+| `layout` | layout \| null | Optional, default `null` (the server's default, #259). The layout of the automatic exports (§ 6.1 values). Effective from #268. |
+| `caption_style` | str \| null | Optional, default `null` (classic, #259). The caption style of the automatic exports and highlights video; one of `Health.caption_styles` (§ 6.6), else `422 invalid_request`. Effective from #268. |
+| `captions` | bool \| null | Optional, default `null` (captions iff `Health.captions_available`, #259). Whether the automatic exports burn in captions. Effective from #268. |
 
-The request handler validates and normalizes `vod` and checks `video_path` or `upload_id`; it makes no Twitch calls. Whether the VOD exists, is a past broadcast and matches the video file is checked by the worker, and those problems arrive as job failures (§ 3.5). Passing both `video_path` and `upload_id` fails with `422 invalid_request`.
+**Range.** The range must be at least a minute of the VOD: `range_start_s ≥ 0`, `range_start_s < range_end_s` when both are set, and `range_end_s − (range_start_s or 0) ≥ 60`; anything else is `422 invalid_range` with `details.min_range_s` (60) and no job is created. The handler doesn't know the VOD's length, so a start past the VOD's end is reported by the worker as the job failure `invalid_range` (§ 3.5, from #265). Like every numeric field, the range must be a finite JSON number (`422 invalid_request` otherwise).
+
+**Until the later issues land**, pipeline mode validates, stores and echoes every option but doesn't act on them yet: #265 applies the range and `clip_length` to the analysis, #268 the output options to the automatic exports, and #260/#261 render the new layouts and caption styles. Pipeline mode accepts only `"classic"` (or `null`) as `caption_style` until #261, because that's all `Health.caption_styles` lists.
+
+The request handler validates and normalizes `vod`, checks the options and then `video_path` or `upload_id`, in that order; it makes no Twitch calls. Whether the VOD exists, is a past broadcast and matches the video file is checked by the worker, and those problems arrive as job failures (§ 3.5). Passing both `video_path` and `upload_id` fails with `422 invalid_request`.
 
 **Accepted inputs** (anything else is `422 invalid_vod_link`). Matching is case-insensitive, after trimming surrounding whitespace:
 
@@ -97,7 +113,7 @@ The digits become `video_id`. Not accepted in v1: clip links, channel pages, oth
 
 **Local video file.** If `video_path` is not `null`, it must be an absolute path to an existing, readable file with a supported video extension (`.mp4`, `.mkv`, `.ts`, `.mts`, `.m2ts`, `.mov`, `.webm`, `.flv`, `.m4v`, `.avi`, `.mpg`, `.mpeg`, `.wmv`, `.ogv`) that the shared media probe (#51) reads as a video with a known duration; otherwise the request fails with `422 invalid_video_path` (without exposing local filesystem paths in `message`) and no job is created. If `upload_id` is not `null`, it must refer to a validated upload from `POST /api/v1/uploads`; otherwise the request fails with `422 invalid_video_upload`. Comparing the file with the VOD needs Twitch's duration, so the worker does it while resolving the VOD: if the file's duration differs from the VOD's `duration_s` by more than 2 s, the job fails with `video_mismatch` (§ 3.5). The pipeline may also take the VOD's audio from this file instead of downloading it (#44).
 
-**Responses.** `201 Created` with the new `Job` (`queued`) and `Location: /api/v1/jobs/{job_id}`. If a job with the same `video_id`, `video_path`, and `upload_id` (the same VOD and video source) already exists, nothing new is created and that job comes back with `200 OK` (no `Location`), so double-clicks, reloads and analyzing a VOD again don't start duplicate work or add a second Library entry (#186). The newest job that is `queued`, `running`, or `done` with its saved result still on disk is returned, so a re-analysis (§ 3.9) wins over the analysis it replaces from the moment it is created. A `failed` job, or a `done` job whose result file is gone, is never reused: posting again re-analyzes. This is the "caching analyzed VODs" Should item in the [PRD](../product/prd.md#scope-at-a-glance). To re-analyze a VOD from scratch (e.g. after training a new model), pass `reanalyze: true` or use § 3.9. A new upload has a new `upload_id`, so it counts as a new source.
+**Responses.** `201 Created` with the new `Job` (`queued`) and `Location: /api/v1/jobs/{job_id}`. If a job with the same `video_id`, `video_path`, and `upload_id` (the same VOD and video source) and the same `range_start_s`, `range_end_s` and `clip_length` (the same analysis, #259) already exists, nothing new is created and that job comes back with `200 OK` (no `Location`), so double-clicks, reloads and analyzing a VOD again don't start duplicate work or add a second Library entry (#186). The newest job that is `queued`, `running`, or `done` with its saved result still on disk is returned, so a re-analysis (§ 3.9) wins over the analysis it replaces from the moment it is created. A `failed` job, or a `done` job whose result file is gone, is never reused: posting again re-analyzes. This is the "caching analyzed VODs" Should item in the [PRD](../product/prd.md#scope-at-a-glance). To re-analyze a VOD from scratch (e.g. after training a new model), pass `reanalyze: true` or use § 3.9. A new upload has a new `upload_id`, so it counts as a new source. The output options (`outputs`, `layout`, `caption_style`, `captions`) don't change the analysis, so they never stop a reuse; a reused job keeps the options it was created with, and `Job.options` says which.
 
 ### 3.1a Upload a VOD video file
 
@@ -129,6 +145,10 @@ The digits become `video_id`. Not accepted in v1: clip links, channel pages, oth
 | `started_at` | timestamp \| null | Entered `running` |
 | `updated_at` | timestamp | Last change to any field |
 | `finished_at` | timestamp \| null | Entered `done` or `failed` |
+| `options` | `JobOptions` | The options it was created with (§ 3.1, #259), normalized: an open start is `null`. Jobs saved before 1.2 load with the defaults. |
+| `queue_position` | int \| null | 1-based place in the analysis queue while `queued` (1 starts next, first in, first out), `null` in every other state (#259) |
+
+`JobOptions` has the request's option fields, always present: `range_start_s` and `range_end_s` (float \| null), `clip_length`, `outputs` (`JobOutputs`: `clips` and `highlights`, both bool), `layout`, `caption_style` and `captions` (each nullable, `null` meaning the server's default).
 
 ### 3.3 States
 
@@ -156,8 +176,10 @@ stateDiagram-v2
 | `stage_count` | int | Number of stages for this resource type: 6 for jobs, 3 for exports and highlights videos |
 | `stage_fraction` | float \| null | Fraction of **the current stage** done, 0–1, only when actually measured (e.g. bytes downloaded of a known total, windows scored of the total). `null` when unknown. |
 | `message` | str | Short status for display, e.g. "Downloading chat replay" |
+| `overall_fraction` | float \| null | An **estimate** of the whole job or render done, 0–1 (#259). `null` when the server has no estimate. |
+| `eta_s` | float \| null | An **estimate** of the seconds left (#259), ≥ 0. `null` when the server has no estimate. |
 
-There's no overall percentage: stage durations vary too much for one honest number. Show a stepper ("Step 4 of 6") and add a bar only when `stage_fraction` isn't `null`. A cached VOD can pass every stage between two polls, so the web app's stepper walks forward one stage at a time and keeps each on screen for at least 1 s (#188), also when `POST /jobs` returned an already finished job for a VOD the user just asked to analyze (§ 3.1); that pacing is display-only and never changes what the server reports.
+`overall_fraction` and `eta_s` are estimates, not measurements: show them as approximate ("56% · ~4 min left") and fall back to the stepper when they're `null`. In 1.2 the mock runner estimates its jobs (each stage takes the same time, so the fraction rises by a sixth per stage and the ETA counts down) and pipeline mode reports `null` until #262 adds a real estimate; renders report `null` on both servers (the in-browser fixture mode estimates them too). Stage durations vary too much for an exact number, so the stepper stays: show "Step 4 of 6" and add a bar for the stage only when `stage_fraction` isn't `null`. A cached VOD can pass every stage between two polls, so the web app's stepper walks forward one stage at a time and keeps each on screen for at least 1 s (#188), also when `POST /jobs` returned an already finished job for a VOD the user just asked to analyze (§ 3.1); that pacing is display-only and never changes what the server reports.
 
 `progress` is `null` while `queued` and once `done`. While `running` it describes the current stage. When `failed` it keeps the last value (or `null` if the job never started), so the UI can say where it stopped.
 
@@ -195,6 +217,7 @@ A job **fails** only when it can't produce a meaningful result. `Job.error.code`
 | `vod_unavailable` | Twitch has no accessible video with this ID: not found, deleted or expired, or not publicly viewable (e.g. subscriber-only) | `resolving_vod` |
 | `vod_unsupported` | The video exists but isn't a past broadcast (Helix `type` other than `archive`, e.g. a highlight or upload) | `resolving_vod` |
 | `video_mismatch` | A file supplied via `upload_id` or `video_path` differs from the VOD's duration by more than 2 s | `resolving_vod` |
+| `invalid_range` | The job's `range_start_s` leaves less than 60 s of the VOD once the end is clamped to `duration_s` (§ 3.1). Reported by pipeline mode from #265; until then ranges aren't applied. | `resolving_vod` |
 | `no_usable_signals` | Nothing to rank (chat and audio both missing, no viewer clips with VOD offsets) and none of those inputs failed transiently, so trying again won't help | `downloading_audio` (after the last input) |
 | `upstream_unavailable` | Twitch or a download tool kept failing after retries (network, rate limit, tool breakage) while resolving the VOD, or while fetching inputs that left nothing to rank. Trying again later may work. | `resolving_vod` or `downloading_audio` |
 | `interrupted` | The server stopped while the job was queued or running (§ 9.3) | any |
@@ -234,7 +257,17 @@ Content-Type: application/json
   "created_at": "2026-10-19T15:00:00Z",
   "started_at": null,
   "updated_at": "2026-10-19T15:00:00Z",
-  "finished_at": null
+  "finished_at": null,
+  "options": {
+    "range_start_s": null,
+    "range_end_s": null,
+    "clip_length": "auto",
+    "outputs": { "clips": true, "highlights": false },
+    "layout": null,
+    "caption_style": null,
+    "captions": null
+  },
+  "queue_position": 1
 }
 ```
 
@@ -251,18 +284,30 @@ Content-Type: application/json
     "stage_index": 4,
     "stage_count": 6,
     "stage_fraction": 0.35,
-    "message": "Downloading audio"
+    "message": "Downloading audio",
+    "overall_fraction": 0.56,
+    "eta_s": 240.0
   },
   "warnings": [],
   "error": null,
   "created_at": "2026-10-19T15:00:00Z",
   "started_at": "2026-10-19T15:00:01Z",
   "updated_at": "2026-10-19T15:01:30Z",
-  "finished_at": null
+  "finished_at": null,
+  "options": {
+    "range_start_s": null,
+    "range_end_s": null,
+    "clip_length": "auto",
+    "outputs": { "clips": true, "highlights": false },
+    "layout": null,
+    "caption_style": null,
+    "captions": null
+  },
+  "queue_position": null
 }
 ```
 
-When it finishes, the same job has `"state": "done"`, `"progress": null` and `"finished_at": "2026-10-19T15:02:41Z"`. A degraded job (another VOD) finishes `done` with warnings:
+When it finishes, the same job has `"state": "done"`, `"progress": null` and `"finished_at": "2026-10-19T15:02:41Z"`. The examples below leave out `options` and `queue_position`, which are the defaults above and `null`. A degraded job (another VOD) finishes `done` with warnings:
 
 ```json
 {
@@ -354,7 +399,7 @@ HTTP errors for jobs use the envelope from § 8:
 
 `GET /api/v1/jobs` returns a paginated `JobListResponse` with `Cache-Control: no-store`, ordered by `created_at`, creation sequence, and `job_id`, all descending.
 
-The list has **one row per VOD and video source** (`video_id`, `video_path`, `upload_id`). Libraries from before #186 can hold several jobs for the same source, and a re-analysis (§ 3.9) adds a newer one; the list shows only the newest job that is `queued`, `running`, or `done` with its result on disk, or the newest job if none is. So a re-analysis is the row as soon as it is created, and if it fails, the row goes back to the previous finished analysis. The others are hidden, not deleted: they and their renders still answer by ID (`GET /jobs/{job_id}`, `POST /jobs/status`, result and file downloads), and deleting the shown row (§ 3.8) reveals the next one. Collapsing happens before the `q` and `state` filters, and `total` counts rows, not jobs.
+The list has **one row per VOD, video source and analysis** (`video_id`, `video_path`, `upload_id`, and from 1.2 the range and `clip_length`, § 3.1). Libraries from before #186 can hold several jobs for the same source, and a re-analysis (§ 3.9) adds a newer one; the list shows only the newest job that is `queued`, `running`, or `done` with its result on disk, or the newest job if none is. So a re-analysis is the row as soon as it is created, and if it fails, the row goes back to the previous finished analysis. The others are hidden, not deleted: they and their renders still answer by ID (`GET /jobs/{job_id}`, `POST /jobs/status`, result and file downloads), and deleting the shown row (§ 3.8) reveals the next one. Collapsing happens before the `q` and `state` filters, and `total` counts rows, not jobs.
 
 Query parameters (unknown or out-of-range values return `422 invalid_request`):
 
@@ -390,9 +435,11 @@ To continue browsing, pass the last page's `next_cursor` as `before`. The cursor
 | `video_path` | str \| null | As requested |
 | `state` | `queued` \| `running` \| `done` \| `failed` | |
 | `progress` | `Progress` \| null | Current stage while `running`, last stage on `failed` (if started), `null` otherwise (§ 3.4) |
-| `title` | str \| null | VOD title once known; `null` before completion |
+| `title` | str \| null | VOD title once known: from a VOD lookup of this server (§ 3.10) or the mock's scenario when the job is created, else when it finishes; `null` until then |
 | `broadcaster_id` | str \| null | Channel ID once known |
 | `broadcaster_display_name` | str \| null | Channel display name once known |
+| `broadcaster_login` | str \| null | Channel login once known, like `title` (#259). Pipeline jobs created without a lookup get it from #265. |
+| `profile_image_url` | str \| null | Channel avatar URL once known, like `broadcaster_login` (#259) |
 | `duration_s` | float \| null | VOD duration in seconds once known |
 | `thumbnail_url` | str \| null | VOD thumbnail URL if known |
 | `candidate_count` | int \| null | Number of ranked candidates once `done` |
@@ -409,6 +456,8 @@ To continue browsing, pass the last page's `next_cursor` as `before`. The cursor
 | `started_at` | timestamp \| null | |
 | `updated_at` | timestamp | |
 | `finished_at` | timestamp \| null | |
+| `options` | `JobOptions` | As on `Job` (§ 3.2, #259) |
+| `queue_position` | int \| null | As on `Job` (§ 3.2, #259) |
 
 `JobRenderSummary`:
 
@@ -439,6 +488,43 @@ To continue browsing, pass the last page's `next_cursor` as `before`. The cursor
 - `201 Created` with the new `Job` (`queued`) and `Location: /api/v1/jobs/{new_job_id}`. It is a normal job: it runs, finishes and queues its top exports (§ 6.1a) like any other.
 - `200 OK` (no `Location`) with the newest `queued` or `running` job of the same VOD and source, if there is one, so a double click starts one re-analysis.
 - Errors: `404 job_not_found`, `403 origin_not_allowed` (a browser `Origin` outside `AUTOCLIPPER_CORS_ORIGINS`: a body-less POST is a simple cross-origin request, so the server checks it as for settings, § 9.9), and the source checks of § 3.1 (`422 invalid_video_path`, `invalid_video_upload`) if the file is gone.
+- The new job has the same options (§ 3.1) as `job_id`.
+
+### 3.10 Look up a VOD
+
+`GET /api/v1/vods/lookup?vod=<link or ID>` (#259) returns `200` `VodInfo` with `Cache-Control: no-store`: what the setup page shows before a job exists. `vod` is required and takes the inputs of § 3.1; another query parameter is `422 invalid_request`. Pipeline mode asks Twitch (Helix Get Videos, then Get Users for the channel); the mock serves its scenarios (§ 11). A successful pipeline lookup is remembered for a while, so a job created for that VOD right after it shows its title, channel, avatar and thumbnail in the Library from the start (§ 3.7).
+
+`VodInfo`:
+
+| Field | Type | Notes |
+|---|---|---|
+| `video_id` | str | Twitch video ID |
+| `title` | str | Broadcast title |
+| `broadcaster_id` | str | Channel ID |
+| `broadcaster_login` | str | Lowercase channel login |
+| `broadcaster_display_name` | str | Channel display name |
+| `profile_image_url` | str \| null | Channel avatar URL when Twitch has one |
+| `created_at` | timestamp | Twitch's video creation time |
+| `duration_s` | float | VOD length, greater than 0 |
+| `thumbnail_url` | str \| null | Ready-to-display 320×180 thumbnail URL, or `null` |
+| `existing_job_id` | str \| null | The newest job of this VOD that is `done` with its result on disk, whatever its video source or options, else `null`. The setup page uses it to offer "Open results" and to draw that result's `activity` on the range strip. |
+
+Errors: `422 invalid_vod_link` (not a VOD link or ID), `404 vod_unavailable` (Twitch has no viewable video with this ID), `422 vod_unsupported` (a highlight or upload, not a past broadcast), `503 twitch_credentials_missing` (`details.missing` names the unset variables), `502 twitch_auth_failed`, `503 upstream_unavailable` (rate limit exhausted) and `502 upstream_unavailable` (other Twitch or network errors), as for § 9.7. Only `vod_unavailable` and `vod_unsupported` mean analyzing the VOD would fail; the others may pass on a retry.
+
+```json
+{
+  "video_id": "9000000001",
+  "title": "Synthetic stream 1",
+  "broadcaster_id": "9100000001",
+  "broadcaster_login": "user_001",
+  "broadcaster_display_name": "user_001",
+  "profile_image_url": "https://example.invalid/profile.png",
+  "created_at": "2026-10-12T18:00:00Z",
+  "duration_s": 360.0,
+  "thumbnail_url": "https://example.invalid/thumb-320x180.jpg",
+  "existing_job_id": "job_3f9c2b7a1d4e4c8b"
+}
+```
 
 ## 4. Results and candidates
 
@@ -504,6 +590,7 @@ At least one of `chat` and `loudness` is set, both have the same length, at most
 | `reason` | str \| null | Deterministic plain-English one-line "why this moment" explanation from aggregate signals (chat rate/reaction categories, audio loudness lookback, viewer clip counts, optional audio events, pause-snapped edges), e.g. `"Chat jumped to 6× its usual rate with lots of laugh reactions; loudest moment in the last 20 minutes; 3 viewer clips"`. Never alters rank or score; never contains raw chat text or usernames. `null` only on older `"1.0"` results or raw pre-explanation candidates. |
 | `signal_details` | list<`SignalDetail`> | Structured contributing signals behind `reason`, for UI "why" tooltips/expanders. Always present; `[]` when no explanation details are attached. |
 | `speech_features` | `SpeechFeatures` \| omitted | Optional Phase 2 shortlist Whisper features (`speech_word_rate`, `speech_exclaim_density`, `speech_question_density`, `speech_keyword_rate`, `speech_frac`, `speech_peak_loudness_align`; [features § Phase 2](../ml/features.md#phase-2-features-after-the-mvp-works), #64). Omitted from JSON when opt-in speech features were not computed for this candidate. |
+| `signal_strength` | `SignalStrength` \| omitted | How strongly chat and audio peaked inside the candidate (#259), for the results screen's grades. Omitted on results saved before it and when the scorer didn't compute it; pipeline results carry it from #265. |
 | `title_source` | `"llm"` \| omitted | Omitted when `title` is the deterministic one. `"llm"` when the optional, off-by-default title polisher (`autoclipper.models.title_polish`, #65) reworded `title`; `reason`, `signal_details`, ranking and scores are never changed by it. Open enum: show an unknown value like an omitted one. |
 
 `SignalDetail`:
@@ -513,6 +600,8 @@ At least one of `chat` and `loudness` is set, both have the same length, at most
 | `kind` | str (open enum) | Stable signal category, e.g. `chat_rate`, `chat_laugh`, `chat_hype`, `chat_shock`, `chat_keyword`, `chat_unique`, `chat_events`, `chat_emotes`, `chat_caps`, `audio_loudness`, `audio_onset`, `audio_event`, `viewer_clips`, `pause_snap`, `ranking_rule` (the default ranking lowered this candidate's score; `detail` says why) |
 | `label` | str | Short human-readable label, e.g. `"Chat rate"`, `"Audio loudness"`, `"Viewer clips"` |
 | `detail` | str | Concrete aggregate summary, e.g. `"6× usual stream rate (z=3.4)"`, `"Loudest in the last 20 min (z=2.6)"`, `"3 viewer clips overlap this moment"` |
+
+`SignalStrength`: `chat_z` and `audio_z` (float \| null), the highest window z-score of the chat message rate and of the audio loudness among the windows inside the candidate. A family that didn't arrive (`chat_missing`, `audio_missing`) is `null`. Like `score`, they compare moments within one result, not across VODs.
 
 `start_s` and `end_s` are the interval exactly as the candidate generator produced it, including any context padding it chose. They're already source time: a chat-time heuristic was converted once during generation ([labeling § 5](../data/labeling.md#5-chat-lag)). Preview, export and highlights use them as given; the server never shifts or pads them again.
 
@@ -599,7 +688,8 @@ Candidates may overlap each other; the timeline has to cope with overlapping mar
         { "kind": "chat_laugh", "label": "Chat reaction", "detail": "High laugh-reaction activity" },
         { "kind": "audio_loudness", "label": "Audio loudness", "detail": "Loudest moment of the stream (z=2.6)" },
         { "kind": "viewer_clips", "label": "Viewer clips", "detail": "3 viewer clips overlap this moment" }
-      ]
+      ],
+      "signal_strength": { "chat_z": 3.4, "audio_z": 2.6 }
     },
     {
       "candidate_id": "c002",
@@ -615,7 +705,8 @@ Candidates may overlap each other; the timeline has to cope with overlapping mar
       "signal_details": [
         { "kind": "audio_loudness", "label": "Audio loudness", "detail": "Sudden spike vs. last 5 min (rz=2.9)" },
         { "kind": "pause_snap", "label": "Speech boundaries", "detail": "Start and end aligned to speech pauses" }
-      ]
+      ],
+      "signal_strength": { "chat_z": 0.8, "audio_z": 2.9 }
     },
     {
       "candidate_id": "c003",
@@ -630,7 +721,8 @@ Candidates may overlap each other; the timeline has to cope with overlapping mar
       "reason": "1 viewer clip",
       "signal_details": [
         { "kind": "viewer_clips", "label": "Viewer clips", "detail": "1 viewer clip overlaps this moment" }
-      ]
+      ],
+      "signal_strength": { "chat_z": 0.6, "audio_z": 0.4 }
     }
   ],
   "n_chat_messages": 2418,
@@ -679,7 +771,8 @@ Degraded result for `job_8d2e6f0a9b1c4d7e` (chat missing):
       "reason": "Loudest moment of the stream",
       "signal_details": [
         { "kind": "audio_loudness", "label": "Audio loudness", "detail": "Loudest moment of the stream (z=2.1)" }
-      ]
+      ],
+      "signal_strength": { "chat_z": null, "audio_z": 2.1 }
     },
     {
       "candidate_id": "c002",
@@ -694,7 +787,8 @@ Degraded result for `job_8d2e6f0a9b1c4d7e` (chat missing):
       "reason": "1 viewer clip",
       "signal_details": [
         { "kind": "viewer_clips", "label": "Viewer clips", "detail": "1 viewer clip overlaps this moment" }
-      ]
+      ],
+      "signal_strength": { "chat_z": null, "audio_z": 0.7 }
     }
   ],
   "n_windows": 30,
@@ -706,7 +800,7 @@ Degraded result for `job_8d2e6f0a9b1c4d7e` (chat missing):
 }
 ```
 
-A VOD with no viewer clips has the same shape with `"n_viewer_clips_total": 0` and only `discovered` candidates, e.g. `{ "candidate_id": "c001", "rank": 1, "score": 1.8, "start_s": 12.0, "end_s": 40.0, "source": "discovered", "n_viewer_clips": 0, "top_signals": ["chat_msg_rate_z"], "title": "Hype chat surge", "reason": "Chat jumped to 4× its usual rate with lots of hype reactions", "signal_details": [{ "kind": "chat_rate", "label": "Chat rate", "detail": "4× usual stream rate (z=2.4)" }, { "kind": "chat_hype", "label": "Chat reaction", "detail": "High hype-reaction activity" }] }`. A result with no candidates has `"candidates": []`.
+A VOD with no viewer clips has the same shape with `"n_viewer_clips_total": 0` and only `discovered` candidates, e.g. `{ "candidate_id": "c001", "rank": 1, "score": 1.8, "start_s": 12.0, "end_s": 40.0, "source": "discovered", "n_viewer_clips": 0, "top_signals": ["chat_msg_rate_z"], "title": "Hype chat surge", "reason": "Chat jumped to 4× its usual rate with lots of hype reactions", "signal_details": [{ "kind": "chat_rate", "label": "Chat rate", "detail": "4× usual stream rate (z=2.4)" }, { "kind": "chat_hype", "label": "Chat reaction", "detail": "High hype-reaction activity" }], "signal_strength": { "chat_z": 2.4, "audio_z": 1.1 } }`. A result with no candidates has `"candidates": []`.
 
 ## 5. Media (preview)
 
@@ -748,7 +842,7 @@ When the user selects a candidate, the client calls `GET /api/v1/jobs/{job_id}/c
 | `min_start_s` | float \| null | Earliest export `start_s` allowed; non-null iff `available` |
 | `max_end_s` | float \| null | Latest export `end_s` allowed; non-null iff `available` |
 | `max_duration_s` | float \| null | Longest export allowed (`end_s - start_s`); non-null iff `available`. Server-configured; default 90 s, the export preset in [labeling § 2](../data/labeling.md#2-from-clips-to-moments). |
-| `layouts` | list<str> | Layouts the server can render now (§ 6.1); `[]` iff `unavailable`. `configured_region` is listed only when `AUTOCLIPPER_EXPORT_REGION` is set; `stacked` is always listed: the server detects the facecam in the clip, falling back to the channel preset in `configs/channels.yaml` or to a center crop (#68, #191). Clients ignore values they don't know. |
+| `layouts` | list<str> | Layouts the server can render now (§ 6.1); `[]` iff `unavailable`. `configured_region` is listed only when `AUTOCLIPPER_EXPORT_REGION` is set; `stacked` is always listed: the server detects the facecam in the clip, falling back to the channel preset in `configs/channels.yaml` or to a center crop (#68, #191). `fit` and `screenshare` are listed once the renderer supports them (#260); the mock lists them already (§ 11). Clients ignore values they don't know and hide layouts that aren't listed. |
 
 `MediaUnavailableReason` (open enum):
 
@@ -766,7 +860,7 @@ When the user selects a candidate, the client calls `GET /api/v1/jobs/{job_id}/c
 
 ### 5.1 Media files
 
-`GET /api/v1/media/{media_id}` serves the file behind a `video_file` URL. `media_id` is opaque and random (§ 1); the server looks it up in its own records. It returns `200`, or `206 Partial Content` for a `Range` request, with `Content-Type: video/mp4` and `Accept-Ranges: bytes`. An unknown or no longer available media ID gives `404 media_not_found`. This route and the export and highlights file routes (§ 6.4, § 7.4) resolve IDs only through server records and never join request text into a filesystem path. On all three file routes, a `Range` header that can't be satisfied gets `416` and a malformed one `400`, as plain responses from the file server (Starlette's `FileResponse` builds them inside the response, where error handlers can't wrap them); these are the only non-2xx responses without an `ErrorResponse` body (§ 8). Clients treat them as a failed load.
+`GET /api/v1/media/{media_id}` serves the file behind a `video_file` URL or a `Filmstrip.url` (§ 6.8). `media_id` is opaque and random (§ 1); the server looks it up in its own records. It returns `200`, or `206 Partial Content` for a `Range` request, with `Content-Type: video/mp4` (`image/jpeg` for a filmstrip sprite) and `Accept-Ranges: bytes`. An unknown or no longer available media ID gives `404 media_not_found`. This route and the export and highlights file routes (§ 6.4, § 7.4) resolve IDs only through server records and never join request text into a filesystem path. On all three file routes, a `Range` header that can't be satisfied gets `416` and a malformed one `400`, as plain responses from the file server (Starlette's `FileResponse` builds them inside the response, where error handlers can't wrap them); these are the only non-2xx responses without an `ErrorResponse` body (§ 8). Clients treat them as a failed load.
 
 ### 5.2 Examples
 
@@ -852,8 +946,13 @@ The VOD's video can't be downloaded (mock `9000000007`):
 | `candidate_id` | str | A candidate in that job's result |
 | `start_s` | float | Trimmed start, source time |
 | `end_s` | float | Trimmed end (exclusive) |
-| `layout` | `center_crop` \| `configured_region` \| `stacked` | Must be in the candidate's `export.layouts` |
+| `layout` | `center_crop` \| `configured_region` \| `stacked` \| `fit` \| `screenshare` | Must be in the candidate's `export.layouts` |
 | `captions` | bool | Burn in speech-to-text captions |
+| `crop` | `Rect` \| null | Optional, default `null` (#259). The source region the main pane shows: the 9:16 frame of `center_crop` and `configured_region`, the gameplay pane of `stacked`, the frame `fit` fits to width, the top pane of `screenshare`. `null` lets the layout pick it, as before 1.2. Effective from #260. |
+| `facecam_crop` | `Rect` \| null | Optional, default `null` (#259). The facecam's source region for `stacked` and `screenshare`, overriding detection; any other layout with a non-null `facecam_crop` is `422 invalid_request`. Effective from #260. |
+| `caption_style` | str \| null | Optional, default `null` (classic, #259). One of `Health.caption_styles` (§ 6.6), else `422 invalid_request`. Used only when `captions` is true. |
+
+`Rect` is a normalized source rectangle: `x`, `y`, `w`, `h`, fractions 0–1 of the source frame's width and height (§ 6.7 gives the frame's size), with `x`, `y` ≥ 0, `w`, `h` ≥ 0.05 and the rectangle inside the frame (`x + w ≤ 1`, `y + h ≤ 1`); anything else is `422 invalid_request` naming the field. The server fits `crop` to the aspect of the pane it fills: it uses the largest rectangle of the pane's aspect inside `crop`, centred on it (for `fit` and the top pane of `screenshare`, whose aspect is free, `crop` is used as given). `facecam_crop` is scaled to fill its pane, cropped around its centre like a detected facecam. Clients that lock their crop boxes to the pane's aspect see no adjustment.
 
 Layouts ([PRD § Export](../product/prd.md#export), #20, #68):
 
@@ -861,15 +960,18 @@ Layouts ([PRD § Export](../product/prd.md#export), #20, #68):
 - `configured_region`: one fixed 9:16 source region set in server configuration (e.g. where a streamer's layout puts the action). It isn't chosen per request in v1.
 - `stacked`: facecam region stacked above gameplay inside 1080×1920 (#68), always listed. The facecam region is `AUTOCLIPPER_EXPORT_FACECAM_REGION` when set, otherwise the webcam overlay detected in the clip, otherwise the channel's `stacked_layout` preset in `configs/channels.yaml`; a full-screen camera, or no facecam and no preset, renders a center crop instead (#191). The gameplay pane below is moved off the facecam when it would otherwise show part of it (#229). The export still succeeds in those cases; the fallback is logged on the server, and the finished `Export` reports it in `effective_layout` and `layout_note` (§ 6.2, #218).
 
+- `fit` (#259, rendered from #260): the whole frame (or `crop`) fit to the 1080 px width, over a blurred, scaled-up copy of itself that fills the rest of the 1080×1920 frame. For gameplay without a facecam.
+- `screenshare` (#259, rendered from #260): the whole frame (or `crop`) fit to width at the top, and the facecam enlarged to fill the space below. For screen sharing, browsing or tutorials. Without a facecam it renders as `fit` and says so in `layout_note`.
+
 Further layouts (e.g. automatic smart crop, optional polish) would be added as new values (§ 10).
 
 **Exact trim.** The export covers exactly `[start_s, end_s)` of the source as sent, to within one video frame. The server adds **no chat-lag shift and no padding**; a user who wants context trims wider ([overview § 4.6](overview.md#46-export), [labeling § 5](../data/labeling.md#5-chat-lag)). The interval may extend beyond the candidate's own bounds but must satisfy `export.min_start_s ≤ start_s < end_s ≤ export.max_end_s` and `0.5 s ≤ end_s - start_s ≤ export.max_duration_s` (matching the default cutter minimum in [overview § 4.6](overview.md#46-export); otherwise `422 invalid_export_bounds`). Output is always an MP4, H.264/AAC, 1080×1920 ([PRD § Export](../product/prd.md#export)).
 
-**Responses.** `201 Created` with the new `Export` (`queued`) and `Location: /api/v1/exports/{export_id}`. If an export with the same six request fields is `queued` or `running`, or `done` with its file still on disk, it comes back with `200 OK` instead, so opening a results page again never renders its clips twice (#186). The region its layout resolves from must also be unchanged: for `stacked` the `AUTOCLIPPER_EXPORT_FACECAM_REGION`, the channel preset, the facecam detector version and the stacked planner version (#229), for `configured_region` the `AUTOCLIPPER_EXPORT_REGION` (#191); otherwise a new export is rendered. This fingerprint is saved with the render, so reuse survives a server restart; renders saved before #191 have none and are reused only for `center_crop`. A `stacked` export whose facecam detection raised an error (rather than finding no facecam) is never reused. A `failed` export, or a `done` one whose file was removed, is never reused: posting again renders a new one. Errors: `404 job_not_found` or `candidate_not_found`, `409 job_not_done`, `409 media_unavailable` (export isn't available now; `details.reason` holds the `MediaUnavailableReason`), `422 invalid_request` (including a layout not in `export.layouts`) or `invalid_export_bounds`. Checks run in this order and the first failure is returned: the body's shape and types (`422 invalid_request`), the job (`404 job_not_found`, then `409 job_not_done`), the candidate (`404 candidate_not_found`), export availability (`409 media_unavailable`), the layout (`422 invalid_request`), then the bounds (`422 invalid_export_bounds`). So when export is unavailable, an empty `export.layouts` and null bounds never produce a `422`.
+**Responses.** `201 Created` with the new `Export` (`queued`) and `Location: /api/v1/exports/{export_id}`. If an export with the same request fields (the six above plus, from 1.2, `crop`, `facecam_crop` and `caption_style`, compared as sent) is `queued` or `running`, or `done` with its file still on disk, it comes back with `200 OK` instead, so opening a results page again never renders its clips twice (#186). The region its layout resolves from must also be unchanged: for `stacked` the `AUTOCLIPPER_EXPORT_FACECAM_REGION`, the channel preset, the facecam detector version and the stacked planner version (#229), for `configured_region` the `AUTOCLIPPER_EXPORT_REGION` (#191); otherwise a new export is rendered. This fingerprint is saved with the render, so reuse survives a server restart; renders saved before #191 have none and are reused only for `center_crop`. A `stacked` export whose facecam detection raised an error (rather than finding no facecam) is never reused. A `failed` export, or a `done` one whose file was removed, is never reused: posting again renders a new one. Errors: `404 job_not_found` or `candidate_not_found`, `409 job_not_done`, `409 media_unavailable` (export isn't available now; `details.reason` holds the `MediaUnavailableReason`), `422 invalid_request` (including a layout not in `export.layouts`) or `invalid_export_bounds`. Checks run in this order and the first failure is returned: the body's shape and types (`422 invalid_request`, including a `Rect` outside the frame), the job (`404 job_not_found`, then `409 job_not_done`), the candidate (`404 candidate_not_found`), export availability (`409 media_unavailable`), the layout, then `facecam_crop` against the layout, then `caption_style` (each `422 invalid_request`), then the bounds (`422 invalid_export_bounds`). So when export is unavailable, an empty `export.layouts` and null bounds never produce a `422`.
 
 ### 6.1a Automatic exports when a job finishes
 
-When a job enters `done`, the server itself queues exports of its top 10 candidates on the render workers (#187, [PRD § Export](../product/prd.md#export)), so clips render before the results page is opened. Each one is exactly the results page's default request: the candidate's own `start_s` and `end_s` as in the result, `layout: "center_crop"` (or `configured_region` if `center_crop` isn't offered), and `captions` equal to `/health`'s `captions_available` (§ 9.5). Candidates whose export isn't available, or that are longer than `export.max_duration_s`, are skipped. Because § 6.1 reuses identical requests, the results page's requests return these renders (`200`) and render nothing new; a client that wants them sends the same six fields. These exports are ordinary: they show in `JobSummary.exports`, download like any other, and once finished are copied into the output folder like every render (§ 9.9). A problem queuing them is logged and never changes the job's state.
+When a job enters `done`, the server itself queues exports of its top 10 candidates on the render workers (#187, [PRD § Export](../product/prd.md#export)), so clips render before the results page is opened. Each one is exactly the results page's default request: the candidate's own `start_s` and `end_s` as in the result, `layout: "center_crop"` (or `configured_region` if `center_crop` isn't offered), and `captions` equal to `/health`'s `captions_available` (§ 9.5), with no `crop`, `facecam_crop` or `caption_style`. From #268 they follow the job's `options` instead (`outputs.clips`, `layout`, `caption_style`, `captions`, falling back to the defaults above when the layout isn't offered), and `outputs.highlights` also queues a highlights video; until then the options are stored but not used here. Candidates whose export isn't available, or that are longer than `export.max_duration_s`, are skipped. Because § 6.1 reuses identical requests, the results page's requests return these renders (`200`) and render nothing new; a client that wants them sends the same six fields. These exports are ordinary: they show in `JobSummary.exports`, download like any other, and once finished are copied into the output folder like every render (§ 9.9). A problem queuing them is logged and never changes the job's state.
 
 - **Priority.** Automatic exports render after everything a user asked for: exports and highlights videos created through the API always go first (§ 9.3). When a request matches a waiting automatic export (e.g. the results page opens), that export moves up to user priority.
 - **Cap.** At most 20 automatic exports wait at a time. When more jobs finish (e.g. a channel queue), the oldest waiting ones are dropped: their records are removed, nothing was rendered, and the results page renders them when it's opened, as for any clip. Exports already rendering or finished are never dropped.
@@ -892,7 +994,10 @@ When a job enters `done`, the server itself queues exports of its top 10 candida
 | `error` | `ApiError` \| null | Non-null iff `failed` |
 | `download_url` | str \| null | Root-relative URL (§ 1) of the file endpoint. Non-null iff `done`. |
 | `filename` | str \| null | Sanitized human download filename (`<channel>_<YYYY-MM-DD>_<moment>_<hh-mm-ss>.mp4`, deduplicated per job). Non-null iff `done`. |
-| `effective_layout` | str \| null | Set only on a `done` `stacked` export that didn't use a detected facecam (#218): `center_crop` when it was rendered as a center crop (no facecam, a full-screen camera, or detection failed without a preset), `stacked` when it fell back to the channel preset or used an estimated facecam box (a preset chosen because the detected face is inside it counts as a detected facecam, so null). Null otherwise, including while queued or running. Optional: older servers omit it. |
+| `effective_layout` | str \| null | Set only on a `done` `stacked` export that didn't use a detected facecam (#218): `center_crop` when it was rendered as a center crop (no facecam, a full-screen camera, or detection failed without a preset), `stacked` when it fell back to the channel preset or used an estimated facecam box (a preset chosen because the detected face is inside it counts as a detected facecam, so null). Null otherwise, including while queued or running. Also set (to `center_crop`) on a mock `fit` or `screenshare` export until #260 (§ 11). Optional: older servers omit it. |
+| `crop` | `Rect` \| null | As requested (#259) |
+| `facecam_crop` | `Rect` \| null | As requested (#259) |
+| `caption_style` | str \| null | As requested (#259) |
 | `layout_note` | str \| null | One short sentence for the user saying why, set exactly when `effective_layout` is, e.g. `"No facecam found in this part of the stream, so this clip is a center crop."` or `"Facecam position estimated from the streamer's face, since the webcam has no clear border."`. Display text; don't parse it. Optional, like `effective_layout`. Both are saved with the render and survive a restart. |
 | `created_at` | timestamp | |
 | `started_at` | timestamp \| null | |
@@ -959,7 +1064,10 @@ Content-Type: application/json
   "created_at": "2026-10-19T15:05:00Z",
   "started_at": null,
   "updated_at": "2026-10-19T15:05:00Z",
-  "finished_at": null
+  "finished_at": null,
+  "crop": null,
+  "facecam_crop": null,
+  "caption_style": null
 }
 ```
 
@@ -985,7 +1093,10 @@ While running, `"state": "running"` and, for example, `"progress": { "stage": "t
   "created_at": "2026-10-19T15:05:00Z",
   "started_at": "2026-10-19T15:05:01Z",
   "updated_at": "2026-10-19T15:05:48Z",
-  "finished_at": "2026-10-19T15:05:48Z"
+  "finished_at": "2026-10-19T15:05:48Z",
+  "crop": null,
+  "facecam_crop": null,
+  "caption_style": null
 }
 ```
 
@@ -1023,6 +1134,97 @@ HTTP errors for exports:
 { "error": { "code": "export_file_missing", "message": "This exported file is no longer on disk. Export the clip again.", "details": null } }
 ```
 
+### 6.6 Caption styles
+
+`caption_style` (on exports, highlights videos, job options and profiles, #259) is an open enum of looks for burned-in captions:
+
+| Value | Look |
+|---|---|
+| `classic` | Today's captions: the default, used for `null` |
+| `bold` | Large uppercase words with a heavy outline; the word being spoken in yellow |
+| `karaoke` | Each word lights up as it's spoken |
+| `boxed` | White text on a rounded dark box |
+| `minimal` | Smaller text, lower on the frame, with a light shadow |
+
+`Health.caption_styles` (§ 9.5) lists the styles a server renders, and a request with any other style is `422 invalid_request` (`details.fields: ["caption_style"]`), like a layout the server doesn't list. A style only matters when captions are on; it's still echoed, and part of the reuse check, as sent. Pipeline mode lists `classic` only until #261 renders the rest. Clients show unknown styles by name and hide styles the server doesn't list.
+
+### 6.7 Framing
+
+`GET /api/v1/jobs/{job_id}/candidates/{candidate_id}/framing` (#259) returns `200` `Framing` with `Cache-Control: no-store`: the candidate's source frame and where the facecam sits in it, so the editor can start its crop boxes there. Errors: `404 job_not_found`/`candidate_not_found`, `409 job_not_done`, `404 result_file_missing`.
+
+| Field | Type | Notes |
+|---|---|---|
+| `status` | `ready` \| `preparing` \| `unavailable` | `preparing`: the server is still looking (e.g. getting the video); poll again (§ 9.1). `unavailable`: there's no framing; the editor falls back to its own guess (a bottom-left box). |
+| `source_width` | int \| null | Width of the VOD's source frame in pixels; non-null iff `ready` |
+| `source_height` | int \| null | Height in pixels; non-null iff `ready` |
+| `facecam` | `Rect` \| null | The facecam's region in the source frame (§ 6.1), or `null` when there's none (a full-screen camera or no webcam) or the status isn't `ready` |
+| `facecam_source` | str \| null | Open enum: `detected` (found in this moment), `estimated` (from the streamer's face, the webcam has no clear border), `preset` (the channel's `stacked_layout` preset), `configured` (`AUTOCLIPPER_EXPORT_FACECAM_REGION`); `null` iff `facecam` is |
+| `default_layout` | str | The layout the editor starts with: `stacked` with a facecam, else `center_crop` |
+| `message` | str \| null | Why it's `unavailable`, safe to show; `null` otherwise |
+
+**In 1.2** pipeline mode answers `"status": "unavailable"` with the message "Facecam framing isn't available on this server yet." until #260 wires in the facecam detector and its cache. The mock reports a detected bottom-left facecam (§ 11).
+
+```json
+{
+  "status": "ready",
+  "source_width": 1920,
+  "source_height": 1080,
+  "facecam": { "x": 0.02, "y": 0.64, "w": 0.25, "h": 0.32 },
+  "facecam_source": "detected",
+  "default_layout": "stacked",
+  "message": null
+}
+```
+
+### 6.8 Clip timeline
+
+`GET /api/v1/jobs/{job_id}/candidates/{candidate_id}/timeline?start_s=&end_s=` (#259) returns `200` `ClipTimeline` with `Cache-Control: no-store`: the lanes under the clip editor's trim handles. `start_s` and `end_s` are optional floats, VOD time; without them the span is the candidate's own interval plus 30 s on each side, inside the VOD. The span must satisfy `0 ≤ start_s < end_s ≤ vod.duration_s` and be at most 600 s, else `422 invalid_timeline_bounds` (`details`: `duration_s`, `max_span_s`); a value that isn't a number, or another query parameter, is `422 invalid_request`. Other errors as for § 6.7. The editor asks for the span its trim handles may cover (`export.min_start_s` to `export.max_end_s`, cut to 600 s around the clip).
+
+| Field | Type | Notes |
+|---|---|---|
+| `status` | `ready` \| `unavailable` | `unavailable`: no timeline data on this server; every lane below is empty |
+| `message` | str \| null | Why it's `unavailable`; `null` otherwise |
+| `start_s`, `end_s` | float | The span, as requested or defaulted |
+| `step_s` | float | Seconds per waveform and chat point: the finest of 0.1, 0.25, 0.5 or 1 s that keeps the span at most 1000 points. Point `i` covers `[start_s + i·step_s, start_s + (i+1)·step_s)`; there are `ceil((end_s − start_s) / step_s)` points. |
+| `waveform` | list<float> \| null | Audio peak per point, 0–1 (loudest in the span is not necessarily 1); `null` without audio |
+| `chat` | list<float \| null> \| null | Chat messages per second per point; `null` without a chat replay, a `null` entry where nothing was measured |
+| `filmstrip` | `Filmstrip` | Frame thumbnails across the span |
+
+`Filmstrip`:
+
+| Field | Type | Notes |
+|---|---|---|
+| `status` | `ready` \| `preparing` \| `unavailable` | `preparing`: the sprite is being built in the background; poll again (§ 9.1). `unavailable`: there's no video (or building it failed). |
+| `url` | str \| null | Root-relative URL (§ 1) of one horizontal JPEG sprite (`image/jpeg` from the media route, § 5.1); non-null iff `ready`. Tile `k` is at `x = k · tile_width`. |
+| `frame_count` | int | Tiles in the sprite: one per ~4 s of the span, 2–30. `0` when `unavailable`. |
+| `frame_times_s` | list<float> | VOD time each tile shows, in order: the middle of `frame_count` equal slices of the span. Known while `preparing`, so placeholders can be laid out; `[]` when `unavailable`. |
+| `tile_width`, `tile_height` | int \| null | One tile's size in pixels (160×90 for a 16:9 source); `null` when `unavailable` |
+
+The server builds the sprite with FFmpeg from the preview media and caches it per span. **In 1.2** pipeline mode answers `"status": "unavailable"` (message "Clip timeline data isn't available on this server yet.", with `start_s`, `end_s` and `step_s` still filled in) until #269 fills in the lanes. The mock makes the lanes up and builds a real sprite from its sample video (§ 11).
+
+```json
+{
+  "status": "ready",
+  "message": null,
+  "start_s": 88.0,
+  "end_s": 178.0,
+  "step_s": 0.1,
+  "waveform": [0.42, 0.38, 0.51, "…900 values"],
+  "chat": [2.1, 1.84, null, "…900 values"],
+  "filmstrip": {
+    "status": "ready",
+    "url": "/api/v1/media/med_4d2c9e1b7a3f5e60",
+    "frame_count": 23,
+    "frame_times_s": [89.957, 93.87, 97.783, "…23 values"],
+    "tile_width": 160,
+    "tile_height": 90
+  }
+}
+```
+
+(The `"…"` strings stand for the rest of each list; real bodies have numbers only.)
+
+
 ## 7. Highlights video
 
 The second product output, for someone who wants to watch the best of a stream: the chosen moments joined into one 16:9 video ([PRD § Export](../product/prd.md#export)). It's rendered only on request, from the "Make highlights video" button on the results screen (#72); unlike the top 10 vertical clips, which are rendered automatically after analysis, nothing renders a highlights video by itself. The renderer is #71; the mock backend serves the same endpoints (#28, § 11).
@@ -1038,6 +1240,7 @@ The second product output, for someone who wants to watch the best of a stream: 
 | `count` | int | Default 10, 1–20. Used only when `segments` is `null`; if the result has fewer candidates, all of them are used. |
 | `order` | `chronological` \| `rank` | Default `chronological` (stream order); `rank` puts the best first |
 | `captions` | bool | Default `false`. Burn in speech-to-text captions. |
+| `caption_style` | str \| null | Default `null` (classic, #259). One of `Health.caption_styles` (§ 6.6), else `422 invalid_request`. Used only when `captions` is true. |
 
 `HighlightsSegment`:
 
@@ -1055,7 +1258,7 @@ The results screen sends `segments` explicitly: the ticked moments (all of the t
 
 **Bounds.** Every segment must satisfy its candidate's export bounds: `export.min_start_s ≤ start_s < end_s ≤ export.max_end_s` and `end_s - start_s ≤ export.max_duration_s` (§ 5). The total duration must not exceed a server-configured maximum, default 900 s (15 minutes). A violation, or `segments: null` on a result with no candidates, is `422 invalid_highlights_bounds`. Its `details` name the first offending segment (0-based index into the resolved, ordered list; `null` when the total or an empty result is the problem) and the limits.
 
-**Responses.** `201 Created` with the new `HighlightsVideo` (`queued`) and `Location: /api/v1/highlights/{highlights_id}`. If one with the same `job_id`, resolved `segments` (the same moments in the same order with the same trims), `order` and `captions` is `queued` or `running`, or `done` with its file still on disk, it comes back with `200 OK` instead (no `Location`), so pressing "Make highlights video" again renders nothing new and a `null` request and its explicit equivalent deduplicate (#230). A `failed` highlights video, or a `done` one whose file was removed, is never reused: posting again renders a new one. Checks run in this order and the first failure is returned: the body's shape and types (`422 invalid_request`), the job (`404 job_not_found`, then `409 job_not_done`), each segment's candidate (`404 candidate_not_found`), export availability for those candidates (`409 media_unavailable`), then the bounds (`422 invalid_highlights_bounds`).
+**Responses.** `201 Created` with the new `HighlightsVideo` (`queued`) and `Location: /api/v1/highlights/{highlights_id}`. If one with the same `job_id`, resolved `segments` (the same moments in the same order with the same trims), `order`, `captions` and `caption_style` is `queued` or `running`, or `done` with its file still on disk, it comes back with `200 OK` instead (no `Location`), so pressing "Make highlights video" again renders nothing new and a `null` request and its explicit equivalent deduplicate (#230). A `failed` highlights video, or a `done` one whose file was removed, is never reused: posting again renders a new one. Checks run in this order and the first failure is returned: the body's shape and types (`422 invalid_request`), the job (`404 job_not_found`, then `409 job_not_done`), each segment's candidate (`404 candidate_not_found`), export availability for those candidates (`409 media_unavailable`), `caption_style` (`422 invalid_request`), then the bounds (`422 invalid_highlights_bounds`).
 
 ### 7.2 The `HighlightsVideo` resource
 
@@ -1067,6 +1270,7 @@ The results screen sends `segments` explicitly: the ticked moments (all of the t
 | `segments` | list<`HighlightsSegment`> | Resolved: explicit segments as sent, or the top `count` candidates' own bounds; in the order they appear in the video |
 | `order` | `chronological` \| `rank` | As requested |
 | `captions` | bool | As requested |
+| `caption_style` | str \| null | As requested (#259) |
 | `state` | `queued` \| `running` \| `done` \| `failed` | Same lifecycle as jobs (§ 3.3) |
 | `progress` | `Progress` \| null | Highlights stages (§ 7.3); same rules as § 3.4 |
 | `error` | `ApiError` \| null | Non-null iff `failed` |
@@ -1133,7 +1337,8 @@ Content-Type: application/json
   "created_at": "2026-10-19T15:20:00Z",
   "started_at": "2026-10-19T15:20:01Z",
   "updated_at": "2026-10-19T15:21:10Z",
-  "finished_at": "2026-10-19T15:21:10Z"
+  "finished_at": "2026-10-19T15:21:10Z",
+  "caption_style": null
 }
 ```
 
@@ -1195,16 +1400,17 @@ FastAPI's default `{"detail": …}` bodies for validation errors, unknown routes
 | 404 | `not_found` | Unknown path | `null` |
 | 404 | `job_not_found` | `/jobs/{job_id}…` (including ZIP downloads), `POST /exports`, `POST /highlights` | `null` |
 | 404 | `result_file_missing` | `/jobs/{job_id}/result`, media, `POST /exports`, `POST /highlights` (saved result JSON removed from disk) | `null` |
-| 404 | `candidate_not_found` | Media endpoint, `POST /exports`, `POST /highlights` | `null` |
+| 404 | `candidate_not_found` | Media, framing and timeline endpoints, `POST /exports`, `POST /highlights` | `null` |
 | 404 | `export_not_found` | `/exports/{export_id}…` | `null` |
 | 404 | `export_file_missing` | Export file | `null` |
 | 404 | `highlights_not_found` | `/highlights/{highlights_id}…` | `null` |
 | 404 | `highlights_file_missing` | Highlights file | `null` |
 | 404 | `media_not_found` | `/media/{media_id}` | `null` |
 | 404 | `channel_not_found` | `GET /channels/vods` | `null` |
-| 403 | `origin_not_allowed` | `POST /tools/setup`, `PUT /settings`, `POST /jobs/{job_id}/reanalyze` from a browser origin outside `AUTOCLIPPER_CORS_ORIGINS` | `null` |
+| 404 | `vod_unavailable` | `GET /vods/lookup` (Twitch has no viewable video with this ID; the same meaning as the job failure, § 3.5) | `null` |
+| 403 | `origin_not_allowed` | `POST /tools/setup`, `PUT /settings`, `PUT /profiles`, `POST /jobs/{job_id}/reanalyze` from a browser origin outside `AUTOCLIPPER_CORS_ORIGINS` | `null` |
 | 405 | `method_not_allowed` | Known path, wrong method | `null` |
-| 409 | `job_not_done` | Result, media, `POST /exports`, `POST /highlights` | `{ "state": "<job state>" }` |
+| 409 | `job_not_done` | Result, media, framing, timeline, `POST /exports`, `POST /highlights` | `{ "state": "<job state>" }` |
 | 409 | `job_in_progress` | `DELETE /jobs/{job_id}` (the job is `queued` or `running`, or one of its renders is `running`) | `null` |
 | 409 | `export_not_done` | Export file | `{ "state": "<export state>" }` |
 | 409 | `highlights_not_done` | Highlights file | `{ "state": "<highlights state>" }` |
@@ -1212,7 +1418,11 @@ FastAPI's default `{"detail": …}` bodies for validation errors, unknown routes
 | 409 | `media_unavailable` | `POST /exports`, `POST /highlights` | `{ "reason": "<MediaUnavailableReason>" }` |
 | 422 | `invalid_request` | Any body or query: malformed JSON, missing or unknown field, wrong type, invalid or unavailable enum value | `{ "fields": ["<field>", …] }` |
 | 422 | `invalid_channel` | `GET /channels/vods` | `null` |
-| 422 | `invalid_vod_link` | `POST /jobs` | `null` |
+| 422 | `invalid_vod_link` | `POST /jobs`, `GET /vods/lookup` | `null` |
+| 422 | `vod_unsupported` | `GET /vods/lookup` (a highlight or upload, not a past broadcast; as the job failure, § 3.5) | `null` |
+| 422 | `invalid_range` | `POST /jobs` (§ 3.1) | `{ "min_range_s": 60.0 }` |
+| 422 | `invalid_profiles` | `PUT /profiles` (§ 9.10) | `{ "reason": "duplicate_profile_id" \| "builtin_mismatch" \| "builtin_profile_missing" \| "unknown_default_profile" }` |
+| 422 | `invalid_timeline_bounds` | `GET …/timeline` (§ 6.8) | `{ "duration_s": …, "max_span_s": 600.0 }` |
 | 422 | `invalid_video_path` | `POST /jobs` | `null` |
 | 422 | `invalid_video_upload` | `POST /uploads`, `POST /jobs` | `null` |
 | 422 | `invalid_output_folder` | `PUT /settings` (§ 9.9) | `{ "reason": "not_absolute" \| "not_a_directory" \| "not_creatable" \| "not_writable" }` |
@@ -1221,10 +1431,10 @@ FastAPI's default `{"detail": …}` bodies for validation errors, unknown routes
 | 500 | `delete_failed` | `DELETE /jobs/{job_id}` (one or more files couldn't be removed from disk; record kept for retry) | `null` |
 | 500 | `upload_failed` | `POST /uploads` (disk I/O failure saving upload) | `null` |
 | 500 | `internal_error` | Any | `null` |
-| 502 | `twitch_auth_failed` | `GET /channels/vods` | `null` |
-| 502 | `upstream_unavailable` | `GET /channels/vods` (Twitch server, network or response error) | `null` |
-| 503 | `twitch_credentials_missing` | `GET /channels/vods` | `{ "missing": ["TWITCH_CLIENT_ID", …] }` |
-| 503 | `upstream_unavailable` | `GET /channels/vods` (Twitch rate limit exhausted) | `null` |
+| 502 | `twitch_auth_failed` | `GET /channels/vods`, `GET /vods/lookup` | `null` |
+| 502 | `upstream_unavailable` | `GET /channels/vods`, `GET /vods/lookup` (Twitch server, network or response error) | `null` |
+| 503 | `twitch_credentials_missing` | `GET /channels/vods`, `GET /vods/lookup` | `{ "missing": ["TWITCH_CLIENT_ID", …] }` |
+| 503 | `upstream_unavailable` | `GET /channels/vods`, `GET /vods/lookup` (Twitch rate limit exhausted) | `null` |
 
 Job failure codes (§ 3.5, including `video_mismatch`), export failure codes (§ 6.3) and highlights failure codes (§ 7.3) are reported inside `Job.error`, `Export.error` or `HighlightsVideo.error` of a `200` status response, because fetching the status itself succeeded. Two codes are also HTTP errors and mean the same in both places: `media_unavailable` (`409` when `POST /exports` or `POST /highlights` can't start; a render failure when media is lost after it started) and `internal_error` (`500` for a request; a job, export or highlights failure for background work). Examples for each HTTP code are in § 3.6, § 6.5 and § 7.5; the rest are:
 
@@ -1260,7 +1470,7 @@ Job failure codes (§ 3.5, including `video_mismatch`), export failure codes (§
 
 - Poll `GET /jobs/{job_id}`, `GET /exports/{export_id}` and `GET /highlights/{highlights_id}` every 2 s while `queued` or `running`, and stop at `done` or `failed`. Then fetch the result (jobs) or offer the download (exports and highlights).
 - The Library polls `POST /jobs/status` every 2 s with the IDs of loaded jobs that have a queued or running analysis or render. It updates those rows in place and reloads the loaded range if a tracked job disappears or leaves the current filter. Polling stops when the loaded list is idle.
-- Poll the media endpoint every 2 s while `preview.status` is `preparing`.
+- Poll the media endpoint every 2 s while `preview.status` is `preparing`, the framing endpoint while its `status` is `preparing`, and the timeline endpoint while `filmstrip.status` is `preparing` (§ 6.7, § 6.8).
 - In a hidden browser tab the web app polls these endpoints at most every 10 s, and polls again as soon as the tab is shown (#241). A network-error backoff (next point) is not cut short when the tab is shown: the retry runs when the backoff itself is over (#254).
 - On network errors, back off (e.g. 2, 4, 8 s, capped at 10 s). After about a minute of failures, show "Can't reach the server" with a retry button.
 - Status responses send `Cache-Control: no-store`.
@@ -1269,10 +1479,10 @@ Job failure codes (§ 3.5, including `video_mismatch`), export failure codes (§
 
 ### 9.2 Duplicates
 
-- `POST /jobs` for a `video_id`, `video_path` and `upload_id` that already have a `done` job with its result, or a `queued` or `running` one, returns the newest such job (`200`, § 3.1). Failed jobs are retried. `reanalyze: true` always creates a new job; `POST /jobs/{job_id}/reanalyze` (§ 3.9) creates one unless an analysis of that source is already queued or running.
+- `POST /jobs` for a `video_id`, `video_path`, `upload_id`, range and `clip_length` that already have a `done` job with its result, or a `queued` or `running` one, returns the newest such job (`200`, § 3.1). Failed jobs are retried. `reanalyze: true` always creates a new job; `POST /jobs/{job_id}/reanalyze` (§ 3.9) creates one unless an analysis of that source is already queued or running.
 - A finished job's automatic top-10 exports (§ 6.1a) are the same requests the results page sends, so opening it returns them.
-- `POST /exports` with the same six fields as an export that's `queued`, `running` or `done` with its file on disk returns it (`200`, § 6.1), unless the region its layout resolves from changed. Failed exports are retried.
-- `POST /highlights` with the same `job_id`, resolved `segments`, `order` and `captions` as a highlights video that's `queued` or `running` returns it (`200`).
+- `POST /exports` with the same request fields (§ 6.1) as an export that's `queued`, `running` or `done` with its file on disk returns it (`200`, § 6.1), unless the region its layout resolves from changed. Failed exports are retried.
+- `POST /highlights` with the same `job_id`, resolved `segments`, `order`, `captions` and `caption_style` as a highlights video that's `queued` or `running` returns it (`200`).
 - `GET` requests are safe and idempotent. There's no `Idempotency-Key` header: matching on content is enough for one local user.
 
 ### 9.3 Worker, concurrency and restarts
@@ -1296,10 +1506,16 @@ Job failure codes (§ 3.5, including `video_mismatch`), export failure codes (§
 `GET /api/v1/health` returns `200`:
 
 ```json
-{ "status": "ok", "schema_version": "1.1", "job_runner": "mock", "captions_available": true }
+{
+  "status": "ok",
+  "schema_version": "1.2",
+  "job_runner": "mock",
+  "captions_available": true,
+  "caption_styles": ["classic", "bold", "karaoke", "boxed", "minimal"]
+}
 ```
 
-`job_runner` is `mock` (#28) or `pipeline` (#45), so the UI can show a "mock data" badge. Which runner is active is server configuration, not part of a job request; both produce the same shapes. `captions_available` reports whether the server can burn in speech-to-text captions (`faster-whisper` installed via `uv sync --extra captions` and FFmpeg built with the libass `subtitles` filter, or a configured transcriber), so clients can fall back to uncaptioned exports and disable caption toggles when captioning isn't available.
+`job_runner` is `mock` (#28) or `pipeline` (#45), so the UI can show a "mock data" badge. Which runner is active is server configuration, not part of a job request; both produce the same shapes. `captions_available` reports whether the server can burn in speech-to-text captions (`faster-whisper` installed via `uv sync --extra captions` and FFmpeg built with the libass `subtitles` filter, or a configured transcriber), so clients can fall back to uncaptioned exports and disable caption toggles when captioning isn't available. `caption_styles` (#259, open enum) lists the caption styles the server renders (§ 6.6): all five in the mock, `["classic"]` in pipeline mode until #261. A server older than 1.2 omits it; treat that as `["classic"]`. `schema_version` `"1.2"` tells a client the server has the 1.2 endpoints (§ 10.1); an older backend reports `"1.1"`.
 
 ### 9.6 Preflight
 
@@ -1483,12 +1699,72 @@ The server validates the folder before saving: the path must be absolute, the fo
 
 **Copying.** When an export or highlights video finishes (`done`), the server queues a copy of its MP4 into the folder set at that moment. A dedicated copy worker does the copying, so a large highlights video never delays the next render or a request. If the folder is cleared or changed before a queued copy starts, that copy is dropped. The copy keeps the download name (§ 6.4, § 7.4). It's written to a temporary `.autoclipper-*.part` file in the folder first and then linked or renamed into place, so a half-written MP4 never appears under its final name and an existing file is never replaced: a name already in the folder (compared case-insensitively) gets `_2`, `_3`, ... A missing folder (for example an unplugged drive) is not recreated. When the server shuts down mid-copy, the copy stops and removes its `.part` file. A `.part` file left by a crash or power loss is deleted once it's an hour old, at the next server start or before the next copy into that folder. A failed copy never changes the render's state; it's logged and reported in `last_copy`. Renders that finished before a folder was set aren't copied, and deleting a job (§ 3.8) never touches the copies.
 
+### 9.10 Profiles
+
+Profiles (#259) are saved sets of job options (§ 3.1) the start and setup pages apply in one click. They live in the library database's `settings` table like the output folder (§ 9.9), so each runner has its own, and they survive restarts. Both runners implement them for real.
+
+`GET /api/v1/profiles` returns `200` `ProfileSettings` (`Cache-Control: no-store`). `PUT /api/v1/profiles` with `UpdateProfilesRequest` replaces the whole list and returns the saved `ProfileSettings`. A browser `Origin` outside `AUTOCLIPPER_CORS_ORIGINS` gets `403 origin_not_allowed`, as for settings.
+
+`ProfileSettings` (the request has the same two fields):
+
+| Field | Type | Notes |
+|---|---|---|
+| `profiles` | list<`Profile`> | In display order; 1–8 profiles |
+| `default_profile_id` | str | The profile the start page preselects; one of `profiles` |
+
+`Profile`:
+
+| Field | Type | Notes |
+|---|---|---|
+| `profile_id` | str | Matches `^[A-Za-z0-9_-]{1,64}$`; the client picks it for a new profile |
+| `name` | str | 1–40 characters, trimmed; not blank |
+| `builtin` | bool | `true` exactly for `clips`, `clips_highlights` and `highlights`. In a request it may be left out for a custom profile (default `false`). |
+| `outputs` | `JobOutputs` | As in § 3.1; default `{ "clips": true, "highlights": false }` |
+| `layout` | layout \| null | As in § 3.1 |
+| `caption_style` | caption style \| null | As in § 3.1. Not checked against `Health.caption_styles`: a profile is a preference, and the setup page uses `classic` for a style the server doesn't list. |
+| `captions` | bool \| null | As in § 3.1; `true` means "on when the server can caption" |
+| `clip_length` | `auto` \| `short` \| `medium` \| `long` | As in § 3.1; default `auto` |
+
+A fresh library has the three built-ins, with `clips` as the default:
+
+| `profile_id` | `name` | `outputs` | `layout` | `caption_style` | `captions` | `clip_length` |
+|---|---|---|---|---|---|---|
+| `clips` | Clips | clips | `stacked` | `classic` | `true` | `auto` |
+| `clips_highlights` | Clips + highlights | clips and highlights | `stacked` | `classic` | `true` | `auto` |
+| `highlights` | Highlights | highlights | `stacked` | `classic` | `true` | `auto` |
+
+**Rules.** The body's shape and types (unknown fields, a blank or long name, a bad ID or enum value, no profiles or more than 8) are `422 invalid_request`. Then the list must keep every built-in (they can be edited, renamed included, but not deleted), mark exactly the built-ins `builtin`, have unique IDs, and name one of them as the default; otherwise `422 invalid_profiles` with `details.reason` one of `duplicate_profile_id`, `builtin_mismatch`, `builtin_profile_missing`, `unknown_default_profile`, and nothing is saved. Saved profiles that can't be read (a hand-edited database) are ignored and the built-ins come back.
+
+
 ## 10. Versioning
 
-- The path prefix `/api/v1` is the major version. `schema_version` (`"MAJOR.MINOR"`) appears in `AnalysisResult` (`"1.1"`, adding `title`, `reason`, and `signal_details` on `Candidate`; `"1.0"` files without those fields remain loadable; the optional `speech_features` and `title_source` fields, and the optional result counts `n_chat_messages` and `n_windows` (#188), and the optional timeline `activity` (#213), were added later as minor changes and are omitted when unset, so files without them load unchanged) and `Health` (`"1.1"`, adding `captions_available`).
+- The path prefix `/api/v1` is the major version. `schema_version` (`"MAJOR.MINOR"`) appears in `AnalysisResult` (`"1.1"`, adding `title`, `reason`, and `signal_details` on `Candidate`; `"1.0"` files without those fields remain loadable; the optional `speech_features` and `title_source` fields, and the optional result counts `n_chat_messages` and `n_windows` (#188), and the optional timeline `activity` (#213), were added later as minor changes and are omitted when unset, so files without them load unchanged) and `Health` (`"1.2"`: `"1.1"` added `captions_available`, `"1.2"` the UI overhaul additions of § 10.1 and `caption_styles`). `AnalysisResult` stays `"1.1"`: its `signal_strength` (#259) is optional and omitted when unset, like the other later fields.
 - **Minor change** (same path, `1.x`): a new endpoint, a new response field, an optional request field with a default, or a new value in an **open** enum. Clients must already ignore unknown fields and handle unknown open-enum values with a default branch.
 - **Major change** (`/api/v2`): anything else, such as renaming or removing a field, changing a type, unit or meaning, adding a required request field, or adding a value to a **closed** enum.
-- **Open enums:** error `code`, warning `code`, `progress.stage`, `MediaUnavailableReason`, `PreviewMedia.kind`, `PreflightCheck.name`, `PreflightCheck.source`, `SignalDetail.kind`, `Candidate.title_source`, and layouts listed in `export.layouts`. **Closed enums:** job, export and highlights `state`, `source`, `preview.status`, `export.status`, `scorer.kind`, highlights `order`, and preflight `status`. A request's `layout` must be one the server lists.
+- **Open enums:** error `code`, warning `code`, `progress.stage`, `MediaUnavailableReason`, `PreviewMedia.kind`, `PreflightCheck.name`, `PreflightCheck.source`, `SignalDetail.kind`, `Candidate.title_source`, layouts listed in `export.layouts` (and so `Framing.default_layout`), caption styles (`Health.caption_styles` and every `caption_style`), and `Framing.facecam_source`. **Closed enums:** job, export and highlights `state`, `source`, `preview.status`, `export.status`, `scorer.kind`, highlights `order`, preflight `status`, `clip_length`, `Framing.status`, `Filmstrip.status` and `ClipTimeline.status`. A request's `layout` must be one the server lists, and its `caption_style` one of `Health.caption_styles`.
+
+### 10.1 The 1.2 additions (#259)
+
+Every 1.2 change is a minor change: new endpoints, new response fields and optional request fields whose defaults keep the 1.1 behaviour. Old clients keep working, and jobs, renders and results saved before 1.2 load with the defaults (`JobOptions()`, no `caption_style`, no `signal_strength`). The contract is complete in 1.2; what each server does with it is:
+
+| Addition | Mock (`--jobs mock` and the fixture mode) | Pipeline mode in 1.2 | Made effective by |
+|---|---|---|---|
+| VOD lookup (§ 3.10) | Scenarios (§ 11) | Real (Helix) | — |
+| Profiles (§ 9.10) | Real | Real | — |
+| Job options stored, echoed, part of reuse (§ 3.1) | Yes | Yes | — |
+| Range and `clip_length` in the analysis | Not applied (scenario results) | Not applied | #265 |
+| Output options in the automatic exports (§ 6.1a) | Not applied | Not applied | #268 |
+| `Progress.overall_fraction`, `eta_s` (§ 3.4) | Estimated for jobs | `null` | #262 |
+| `queue_position` (§ 3.2) | Real | Real | — |
+| `JobSummary.broadcaster_login`, `profile_image_url` (§ 3.7) | From the scenario | From a recent lookup, else `null` | #265 |
+| `Candidate.signal_strength` (§ 4.2) | On every scenario candidate | Omitted | #265 |
+| `fit`, `screenshare` layouts (§ 6.1) | Listed, rendered as `center_crop` with a `layout_note` | Not listed | #260 |
+| Export `crop`, `facecam_crop` (§ 6.1) | Stored and echoed, not rendered | Stored and echoed, not rendered | #260 |
+| Caption styles (§ 6.6) | All five listed, rendered as classic | `classic` only | #261 |
+| Framing (§ 6.7) | Bottom-left facecam | `unavailable` | #260 |
+| Clip timeline (§ 6.8) | Made-up lanes, real sprite from the sample | `unavailable` | #269 |
+
+
 - Update this doc, its examples and [data model § candidates](data-model.md#candidates-apicli-output-json) with the implementation in the same PR ([AGENTS.md § 6](../../AGENTS.md#6-engineering-basics), rule 4).
 
 ## 11. Mock scenarios (#28)
@@ -1518,7 +1794,26 @@ Mock channel scenarios for `GET /api/v1/channels/vods` (in `--jobs mock` mode, n
 
 Each mock job should take a few seconds so `queued` and `running` are visible, and report `scorer.kind: "mock"`. The mock applies the normal `video_path` check (`422 invalid_video_path`), never reports `video_mismatch`, and always serves its own sample video. Exports are rendered for real (#32): the request validates exactly as in § 6, and a shared render worker cuts the requested interval from the job's `video_path`, or from the sample preview video when the job has none, with the export pipeline (exact interval, layout, captions if asked) and reports the § 6.3 stages. Highlights videos are rendered for real too (#72): a request validates exactly as in § 7, and the same worker joins the resolved segments from the job's `video_path`, or the sample preview video, with the highlights pipeline (exact cuts, the source's own framing at 1920×1080, fades, captions if asked) and reports the § 7.3 stages. So every scenario with candidates and available export can make a clip and a highlights video. The mock lists `configured_region` only when `AUTOCLIPPER_EXPORT_REGION` is set (§ 5); its examples above show a server with a region configured. A `stacked` export of the sample preview video finds no facecam, so it renders a center crop and reports `effective_layout` and `layout_note` (§ 6.2, #218); the in-browser fixture mode does the same for every finished `stacked` export. ZIP downloads (§ 7.6) work the same against the mock backend; the in-browser fixture mode has no files to zip, so its client answers `getArchiveStatus` with an `archive_backend_required` error that asks the user to connect the local backend.
 
-**Fixture mode.** The frontend can also run without any backend, from static JSON fixtures (#29–#31). Fixtures follow the examples in this document and the scenarios above. Parity with the mock backend means the same shapes, states, codes and business values (`video_id`, `vod`, candidate fields and order, warnings, failure codes, availability and bounds). It does not cover volatile values, which differ per run and must never be hard-coded or compared: `job_id`, `export_id`, `highlights_id`, `media_id` and every URL containing them, the server-clock timestamps (`created_at`, `started_at`, `updated_at` and `finished_at` on jobs, exports and highlights videos, and `generated_at`; `vod.created_at` is a business value), and progress timing. A fixture's `PreviewMedia.url` is any root-relative URL the frontend's dev setup serves a locally generated, git-ignored MP4 from (or the mock backend's media route when it's running); media files are never committed. The table above and the examples it points to fix the business values of each scenario's job, result and media, with one exception: the `warnings` of `9000000005`'s failed job. So fixtures written by hand before #28 exists already match the mock. For that exception, and anything else this page leaves open, the mock's response is canonical: until #28 exists a fixture may use any value the field tables and § 4.5 allow, and it's updated to match the mock afterward.
+**1.2 additions in the mock (#259).** Both mocks implement every 1.2 endpoint and field (§ 10.1) so the screens can be built against them:
+
+- **Jobs** store and echo their options and reuse jobs like the server (§ 3.1); a mock job's analysis ignores the range and `clip_length`. While a job runs, `Progress.overall_fraction` rises and `eta_s` falls (the mock backend counts six equal stages of `--step-s` each; the fixture mode the job's whole run), queued jobs report `queue_position`, and a job's summary has the scenario's `title`, channel, `broadcaster_login`, avatar and thumbnail from the moment it's created (except `9000000004`, which Twitch doesn't have). The mock's avatars and thumbnails are small generated SVG `data:` URLs; clients use them like any image URL.
+- **Candidates** of every scenario carry `signal_strength`, matching their `signal_details` (e.g. `c001` of the first § 4.7 result has `chat_z` 3.4 and `audio_z` 2.6; `9000000003` has `chat_z: null`).
+- **VOD lookup** (§ 3.10) returns the scenario's VOD for any valid ID, with `existing_job_id` set once a job of that VOD is done, and these lookup failures (the jobs of these IDs behave like any other ID's):
+
+| `vod` | Lookup outcome |
+|---|---|
+| `9000000004` | `404 vod_unavailable` |
+| `9000000090` | `503 twitch_credentials_missing` |
+| `9000000091` | `502 upstream_unavailable` |
+| `9000000092` | `422 vod_unsupported` |
+
+- **Layouts and captions:** `export.layouts` adds `fit` and `screenshare`, and `Health.caption_styles` lists all five styles. Until #260 and #261 a mock export renders `fit` and `screenshare` as a center crop (its `effective_layout` is `center_crop` and `layout_note` says so) and every caption style as classic. `crop` and `facecam_crop` are validated, stored, echoed and part of reuse.
+- **Framing** (§ 6.7) is `ready` with a 1920×1080 source and a detected facecam at `{ "x": 0.02, "y": 0.64, "w": 0.25, "h": 0.32 }` (bottom left), `default_layout` `stacked`; for `9000000007` without a video file of its own it's `unavailable`.
+- **Clip timeline** (§ 6.8): the waveform and chat lanes are made up from the result's `activity` (so they peak at its moments; `9000000003` has no chat lane). The mock backend builds a real JPEG sprite from its sample video (or the job's own file) on its background worker, `preparing` until it's done; the fixture mode reports `preparing` for one render step, then a generated SVG sprite with each tile's time on it. `9000000007` without a file has no filmstrip.
+- **Profiles** (§ 9.10) work as on the server: the mock backend keeps them in its own library database, the fixture mode in the browser's storage.
+
+
+**Fixture mode.** The frontend can also run without any backend, from static JSON fixtures (#29–#31). Fixtures follow the examples in this document and the scenarios above. Parity with the mock backend means the same shapes, states, codes and business values (`video_id`, `vod`, candidate fields and order, warnings, failure codes, availability and bounds). It does not cover volatile values, which differ per run and must never be hard-coded or compared: `job_id`, `export_id`, `highlights_id`, `media_id` and every URL containing them, the server-clock timestamps (`created_at`, `started_at`, `updated_at` and `finished_at` on jobs, exports and highlights videos, and `generated_at`; `vod.created_at` is a business value), progress timing (including `overall_fraction`, `eta_s` and `queue_position`), the generated `data:` images (avatars, thumbnails and the fixture mode's filmstrip), and the timeline's made-up `waveform` and `chat` values. A fixture's `PreviewMedia.url` is any root-relative URL the frontend's dev setup serves a locally generated, git-ignored MP4 from (or the mock backend's media route when it's running); media files are never committed. The table above and the examples it points to fix the business values of each scenario's job, result and media, with one exception: the `warnings` of `9000000005`'s failed job. So fixtures written by hand before #28 exists already match the mock. For that exception, and anything else this page leaves open, the mock's response is canonical: until #28 exists a fixture may use any value the field tables and § 4.5 allow, and it's updated to match the mock afterward.
 
 ## 12. Defined elsewhere
 
