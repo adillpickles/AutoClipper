@@ -26,6 +26,7 @@ const FULL = serverCapabilities({
   job_runner: "mock",
   captions_available: true,
   caption_styles: ["classic", "bold", "karaoke", "boxed", "minimal"],
+  layouts: ["center_crop", "stacked", "fit", "screenshare"],
 });
 const [CLIPS, BOTH, HIGHLIGHTS] = BUILTIN_PROFILES;
 const HOUR = 3600;

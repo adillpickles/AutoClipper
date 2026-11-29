@@ -220,13 +220,14 @@ describe("SetupView", () => {
     ).toBe(true);
   });
 
-  it("turns captions off when the server can't burn them in", async () => {
+  it("turns captions off and offers only the server's layouts", async () => {
     state.client!.getHealth = async () => ({
       status: "ok",
       schema_version: "1.2",
       job_runner: "pipeline",
       captions_available: false,
       caption_styles: ["classic"],
+      layouts: ["center_crop", "stacked"],
     });
     await renderSetup("vod=9000000001");
     await ready();
@@ -240,6 +241,16 @@ describe("SetupView", () => {
     ).toBeTruthy();
     expect(screen.queryByRole("radio", { name: "Karaoke" })).toBeNull();
     expect(summaryValue("Captions")).toBe("Off");
+    // Only the layouts the server lists are offered.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Layout: Split facecam" }),
+    );
+    const picker = screen.getByRole("dialog", { name: "Layout" });
+    expect(
+      within(picker)
+        .getAllByRole("radio")
+        .map((radio) => radio.getAttribute("aria-label")),
+    ).toEqual(["Split facecam", "Fill"]);
   });
 
   it("explains missing Twitch credentials with a link to the setup docs", async () => {

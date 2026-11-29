@@ -145,6 +145,14 @@ describe("StartComposer", () => {
     );
     expect(state.push).not.toHaveBeenCalled();
     expect(continueButton().disabled).toBe(false);
+
+    // A VOD whose stream is still live can't be analyzed yet either.
+    typeLink("9000000093");
+    fireEvent.click(continueButton());
+    await waitFor(() =>
+      expect(linkInput().getAttribute("aria-invalid")).toBe("true"),
+    );
+    expect(state.push).not.toHaveBeenCalled();
   });
 
   it("goes on to the setup page when the lookup fails for another reason", async () => {

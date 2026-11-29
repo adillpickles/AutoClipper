@@ -198,8 +198,17 @@ export function formatSpan(seconds: number): string {
 
 // --- Request --------------------------------------------------------------------------------
 
+/** The job options of a draft: `JobOptions` with the layout and style this page offers. */
+export type DraftOptions = Omit<JobOptions, "layout" | "caption_style"> & {
+  layout: SetupLayout;
+  caption_style: CaptionStyle;
+};
+
 /** The job options the draft asks for, normalized like the server echoes them (§ 3.2). */
-export function draftOptions(draft: SetupDraft, durationS: number): JobOptions {
+export function draftOptions(
+  draft: SetupDraft,
+  durationS: number,
+): DraftOptions {
   const duration = wholeDuration(durationS);
   return {
     range_start_s: draft.rangeStartS > 0 ? draft.rangeStartS : null,

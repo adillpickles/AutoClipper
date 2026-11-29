@@ -130,7 +130,7 @@ An attached file starts uploading at once. **`lib/upload-store.ts`** keeps uploa
 
 The **setup page** (`/new?vod=<id>&profile=<id>[&upload=<key>|&path=<path>]`, `components/setup/`) is a focus page: the VOD with its range strip (two slider handles, editable times, the chat activity of an earlier analysis) and layout picker, the outputs (clips with their length, captions with a style picker, the highlights video), and a summary with the preset menu and "Find moments" (a bar at the bottom below 900px). It posts the job with its options (`setup-options.ts` builds the request) and opens `/library?highlight=<job_id>`, or the results when a finished analysis came back.
 
-**`lib/profiles.ts`** loads the profiles (the built-ins when the server can't answer), picks one, names layouts, caption styles and clip lengths, and works out which captions, styles and layouts the server offers (`serverCapabilities`). Settings (#270) shares it.
+**`lib/profiles.ts`** loads the profiles (the built-ins when the server can't answer), picks one, names layouts, caption styles and clip lengths, and works out which captions, caption styles and layouts the server offers from `GET /api/v1/health` (`serverCapabilities`; a job or profile with anything else is refused). Settings (#270) shares it.
 
 ## Design system
 

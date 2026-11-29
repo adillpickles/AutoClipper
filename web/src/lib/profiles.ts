@@ -8,6 +8,8 @@ import type {
   ClipLength,
   Health,
   Layout,
+  OpenCaptionStyle,
+  OpenLayout,
   Profile,
   ProfileSettings,
 } from "@/lib/api/types";
@@ -153,16 +155,11 @@ export interface ServerCapabilities {
 
 const KNOWN_STYLES = new Set<string>(Object.keys(CAPTION_STYLE_LABELS));
 
-function isAtLeast12(version: string | undefined): boolean {
-  const [major, minor] = (version ?? "").split(".").map((part) => Number(part));
-  if (!Number.isFinite(major) || !Number.isFinite(minor)) return false;
-  return major > 1 || (major === 1 && minor >= 2);
-}
-
 /**
- * Captions, caption styles and layouts the server takes. A server older than 1.2 renders only
- * classic captions and has neither the `fit` nor the `screenshare` layout; unknown style names
- * from a newer server are left out. Without health (unreachable), assume an older server.
+ * Captions, caption styles and layouts the server takes (`Health.caption_styles` and
+ * `Health.layouts`, § 9.5); a job asking for anything else is refused. A server older than 1.2
+ * lists neither: it renders classic captions and the stacked and center-crop layouts. Names
+ * this client doesn't know are left out. Without health (unreachable), assume an older server.
  */
 export function serverCapabilities(
   health: Health | null | undefined,
@@ -170,32 +167,35 @@ export function serverCapabilities(
   const styles = (health?.caption_styles ?? ["classic"]).filter(
     (style): style is CaptionStyle => KNOWN_STYLES.has(style),
   );
+  const listed = health?.layouts ?? ["stacked", "center_crop"];
+  const layouts = SETUP_LAYOUTS.filter((layout) => listed.includes(layout));
   return {
     captionsAvailable: health?.captions_available ?? true,
     captionStyles: styles.length > 0 ? styles : ["classic"],
-    layouts: isAtLeast12(health?.schema_version)
-      ? SETUP_LAYOUTS
-      : ["stacked", "center_crop"],
+    layouts: layouts.length > 0 ? layouts : ["center_crop"],
   };
 }
 
 /** The profile's caption style if the server renders it, else classic (§ 9.10). */
 export function supportedCaptionStyle(
-  style: CaptionStyle | null,
+  style: OpenCaptionStyle | null,
   capabilities: ServerCapabilities,
 ): CaptionStyle {
-  return style && capabilities.captionStyles.includes(style)
-    ? style
-    : "classic";
+  const offered = capabilities.captionStyles as readonly string[];
+  return style && offered.includes(style) ? (style as CaptionStyle) : "classic";
 }
 
-/** The profile's layout if the setup page offers it on this server, else Split facecam. */
+/**
+ * The profile's layout if the setup page offers it on this server, else Split facecam (or the
+ * first layout offered, if the server doesn't list that).
+ */
 export function supportedLayout(
-  layout: Layout | null,
+  layout: OpenLayout | null,
   capabilities: ServerCapabilities,
 ): SetupLayout {
   const offered = capabilities.layouts as readonly string[];
-  return layout && offered.includes(layout)
-    ? (layout as SetupLayout)
-    : "stacked";
+  if (layout && offered.includes(layout)) return layout as SetupLayout;
+  return capabilities.layouts.includes("stacked")
+    ? "stacked"
+    : (capabilities.layouts[0] ?? "stacked");
 }

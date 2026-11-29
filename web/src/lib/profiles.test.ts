@@ -58,7 +58,7 @@ describe("pickProfile", () => {
 });
 
 describe("serverCapabilities", () => {
-  it("offers every style and layout a 1.2 server lists", () => {
+  it("offers the styles and layouts the server lists, in the picker's order", () => {
     expect(
       serverCapabilities({
         status: "ok",
@@ -66,12 +66,30 @@ describe("serverCapabilities", () => {
         job_runner: "mock",
         captions_available: true,
         caption_styles: ["classic", "bold", "neon"],
+        layouts: [
+          "screenshare",
+          "center_crop",
+          "stacked",
+          "fit",
+          "configured_region",
+        ],
       }),
     ).toEqual({
       captionsAvailable: true,
       captionStyles: ["classic", "bold"],
       layouts: ["stacked", "center_crop", "fit", "screenshare"],
     });
+    // Pipeline mode before the new layouts render.
+    expect(
+      serverCapabilities({
+        status: "ok",
+        schema_version: "1.2",
+        job_runner: "pipeline",
+        captions_available: true,
+        caption_styles: ["classic"],
+        layouts: ["center_crop", "stacked"],
+      }).layouts,
+    ).toEqual(["stacked", "center_crop"]);
   });
 
   it("assumes classic captions and the two old layouts on an older server", () => {
@@ -93,10 +111,20 @@ describe("serverCapabilities", () => {
   it("replaces what the server can't do", () => {
     const old = serverCapabilities(null);
     expect(supportedCaptionStyle("karaoke", old)).toBe("classic");
+    expect(supportedCaptionStyle("neon", old)).toBe("classic");
     expect(supportedCaptionStyle(null, old)).toBe("classic");
     expect(supportedLayout("screenshare", old)).toBe("stacked");
     expect(supportedLayout("center_crop", old)).toBe("center_crop");
+    expect(supportedLayout("hologram", old)).toBe("stacked");
     expect(supportedLayout(null, old)).toBe("stacked");
+    const cropOnly = serverCapabilities({
+      status: "ok",
+      schema_version: "1.2",
+      job_runner: "pipeline",
+      captions_available: true,
+      layouts: ["center_crop"],
+    });
+    expect(supportedLayout("stacked", cropOnly)).toBe("center_crop");
   });
 });
 
