@@ -1,61 +1,61 @@
 // The results screen's score and letter grades (#264).
 //
 // A candidate's `score` only compares moments within one result (api-contract.md § 4.3), so the
-// screen shows it as a 0–100 number relative to this result: 50 + 49 × its percentile among all
-// candidates (rank 1 → 99). It is never a percentage or a chance and never labelled as one.
+// screen shows it as a 0–100 number scaled within this result, from its median to its best:
+// p = (score − median) / (best − median), clamped to [0, 1], and the display is 50 + 49 × p. The
+// best moment gets 99, anything at or below the median 50, and the moments in between spread out
+// by how far above the median they scored (so a clear winner stands apart from a close second).
+// It is never a percentage or a chance and never labelled as one.
 //
 // The grades say which signal family carried a moment: Chat and Audio from the peak window
 // z-scores in `signal_strength` (§ 4.2, #259), Viewer clips from `n_viewer_clips`. Results saved
-// before `signal_strength` existed fall back to whether the family appears in the explanation.
+// before `signal_strength` existed fall back to whether the family appears in the explanation,
+// and to the result's warnings for a family that never arrived.
 
-import type { Candidate, SignalDetail } from "@/lib/api/types";
+import type { AnalysisWarning, Candidate, SignalDetail } from "@/lib/api/types";
 
-/** The display score's range: the lowest-ranked moment of a result gets 50, the best 99. */
+/** The display score's range: the median moment of a result (and below) gets 50, the best 99. */
 export const SCORE_FLOOR = 50;
 export const SCORE_SPAN = 49;
 
-/**
- * Inclusive percentile of each score among `scores`: the share of the other scores at or below
- * it, from 0 (the lowest) to 1 (the highest). Tied scores share the higher value, so moments
- * tied for first all get 1. A single score gets 1.
- */
-function percentiles(scores: readonly number[]): number[] {
-  const n = scores.length;
-  if (n === 0) return [];
-  if (n === 1) return [1];
-  const sorted = [...scores].sort((a, b) => a - b);
-  return scores.map((score) => {
-    // Number of scores <= score: the first index whose value is greater.
-    let low = 0;
-    let high = n;
-    while (low < high) {
-      const mid = (low + high) >> 1;
-      if (sorted[mid] <= score) low = mid + 1;
-      else high = mid;
-    }
-    return (low - 1) / (n - 1);
-  });
+/** The median of `values` (the mean of the middle two for an even count); `NaN` when empty. */
+function median(values: readonly number[]): number {
+  if (values.length === 0) return Number.NaN;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = sorted.length >> 1;
+  return sorted.length % 2 === 1
+    ? sorted[mid]
+    : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
-/** The 0–100 display score for a percentile `p` in [0, 1]. */
-export function scoreFromPercentile(p: number): number {
+/** The 0–100 display score for a position `p` in [0, 1] between the median and the best. */
+export function scoreFromPosition(p: number): number {
   const clamped = Number.isFinite(p) ? Math.min(1, Math.max(0, p)) : 0;
   return Math.round(SCORE_FLOOR + SCORE_SPAN * clamped);
 }
 
 /**
- * Every candidate's display score, keyed by `candidate_id`, from its percentile among all the
- * result's candidates (not just the top 10 on screen).
+ * Every candidate's display score, keyed by `candidate_id`, scaled between the median and the
+ * best score of all the result's candidates (not just the top 10 on screen). Equal scores get
+ * equal values. When the best equals the median (one moment, or a tie at the top of most of
+ * them), everything at or above the median gets 99.
  */
 export function displayScores(
   candidates: readonly Pick<Candidate, "candidate_id" | "score">[],
 ): Map<string, number> {
-  const ps = percentiles(candidates.map((c) => c.score));
+  const finite = candidates.map((c) => c.score).filter(Number.isFinite);
+  const mid = median(finite);
+  const best = finite.length > 0 ? Math.max(...finite) : Number.NaN;
+  const spread = best - mid;
   return new Map(
-    candidates.map((c, index) => [
-      c.candidate_id,
-      scoreFromPercentile(ps[index]),
-    ]),
+    candidates.map((c) => {
+      const score = c.score;
+      let p: number;
+      if (!Number.isFinite(score) || !Number.isFinite(mid)) p = 0;
+      else if (spread > 0) p = (score - mid) / spread;
+      else p = score >= mid ? 1 : 0;
+      return [c.candidate_id, scoreFromPosition(p)];
+    }),
   );
 }
 
@@ -204,8 +204,21 @@ function familyReason(
   return GENERIC[family][grade];
 }
 
-/** Grades for Chat, Audio and Viewer clips, in that order. */
-export function gradesFor(candidate: GradedCandidate): SignalGrade[] {
+/** The warning that says a whole signal family never arrived (api-contract.md § 3.5). */
+const MISSING_WARNING: Record<"chat" | "audio", string> = {
+  chat: "chat_missing",
+  audio: "audio_missing",
+};
+
+/**
+ * Grades for Chat, Audio and Viewer clips, in that order. `warnings` are the result's: for
+ * results without `signal_strength` they tell a family that never arrived from one that was
+ * there but quiet.
+ */
+export function gradesFor(
+  candidate: GradedCandidate,
+  warnings: readonly Pick<AnalysisWarning, "code">[] = [],
+): SignalGrade[] {
   const details = candidate.signal_details ?? [];
   const strength = candidate.signal_strength ?? null;
 
@@ -215,9 +228,18 @@ export function gradesFor(candidate: GradedCandidate): SignalGrade[] {
         ? strength.chat_z
         : strength.audio_z
       : undefined;
-    const grade = strength ? gradeFromZ(z) : gradeFromPresence(candidate, key);
-    // With `signal_strength`, a null z means the family never arrived (§ 4.2).
-    const measured = strength ? z !== null && z !== undefined : null;
+    // With `signal_strength`, a null z means the family never arrived (§ 4.2); without it, the
+    // result's warnings say so.
+    const measured = strength
+      ? z !== null && z !== undefined
+      : warnings.some((w) => w.code === MISSING_WARNING[key])
+        ? false
+        : null;
+    const grade = strength
+      ? gradeFromZ(z)
+      : measured === false
+        ? "–"
+        : gradeFromPresence(candidate, key);
     return {
       family: key,
       label: key === "chat" ? "Chat" : "Audio",

@@ -6,7 +6,7 @@ import {
   gradeFromZ,
   gradesFor,
   gradeTone,
-  scoreFromPercentile,
+  scoreFromPosition,
   scoreTone,
 } from "@/lib/score";
 
@@ -16,7 +16,7 @@ const candidate = (id: string, score: number) => ({
 });
 
 describe("displayScores", () => {
-  it("maps the percentile among all candidates onto 50–99", () => {
+  it("scales each score between the result's median (50) and its best (99)", () => {
     const scores = displayScores([
       candidate("a", 3.4),
       candidate("b", 2.9),
@@ -24,32 +24,93 @@ describe("displayScores", () => {
       candidate("d", -0.5),
       candidate("e", -2),
     ]);
-    // Percentiles 1, 0.75, 0.5, 0.25, 0 → 50 + 49 p, rounded.
-    expect([...scores.values()]).toEqual([99, 87, 75, 62, 50]);
+    // Median 1.0, best 3.4: b is (2.9 − 1) / 2.4 of the way up; c and below get 50.
+    expect([...scores.values()]).toEqual([
+      99,
+      Math.round(50 + 49 * (1.9 / 2.4)),
+      50,
+      50,
+      50,
+    ]);
   });
 
   it("gives the top of a one-moment result 99", () => {
     expect(displayScores([candidate("only", -4)]).get("only")).toBe(99);
   });
 
-  it("gives tied scores the same, higher value", () => {
+  it("gives tied scores the same value", () => {
     const scores = displayScores([
-      candidate("a", 2),
-      candidate("b", 2),
-      candidate("c", 1),
+      candidate("a", 4),
+      candidate("b", 4),
+      candidate("c", 3),
+      candidate("d", 3),
+      candidate("e", 1),
+      candidate("f", 0),
+      candidate("g", -1),
+      candidate("h", -2),
     ]);
+    // Median (1 + 3) / 2 = 2, best 4.
     expect(scores.get("a")).toBe(99);
     expect(scores.get("b")).toBe(99);
-    expect(scores.get("c")).toBe(50);
+    expect(scores.get("c")).toBe(Math.round(50 + 49 * 0.5));
+    expect(scores.get("d")).toBe(scores.get("c"));
+    expect(scores.get("e")).toBe(50);
+    expect(scores.get("h")).toBe(50);
   });
 
-  it("ranks within the whole result, not just the top 10", () => {
+  it("gives 99 to everything at the median when the best is the median too", () => {
+    const scores = displayScores([
+      candidate("a", 1.5),
+      candidate("b", 1.5),
+      candidate("c", 1.5),
+    ]);
+    expect([...scores.values()]).toEqual([99, 99, 99]);
+
+    const mostlyTied = displayScores([
+      candidate("a", 2),
+      candidate("b", 2),
+      candidate("c", 2),
+      candidate("d", -1),
+    ]);
+    expect([...mostlyTied.values()]).toEqual([99, 99, 99, 50]);
+  });
+
+  it("works with negative scores", () => {
+    const scores = displayScores([
+      candidate("a", -1),
+      candidate("b", -2),
+      candidate("c", -3),
+      candidate("d", -4),
+      candidate("e", -5),
+    ]);
+    // Median −3, best −1: b is halfway up.
+    expect([...scores.values()]).toEqual([99, 75, 50, 50, 50]);
+  });
+
+  it("lets an outlier stand apart instead of squeezing the rest to the top", () => {
+    const scores = displayScores([
+      candidate("outlier", 20),
+      candidate("a", 3),
+      candidate("b", 2),
+      candidate("c", 1),
+      candidate("d", 0),
+    ]);
+    expect(scores.get("outlier")).toBe(99);
+    // Median 2, best 20: a is 1/18 of the way up.
+    expect(scores.get("a")).toBe(Math.round(50 + 49 / 18));
+    expect(scores.get("b")).toBe(50);
+  });
+
+  it("scales within the whole result, not just the top 10", () => {
     const many = Array.from({ length: 50 }, (_, i) =>
       candidate(`c${i}`, 100 - i),
     );
     const scores = displayScores(many);
+    // Median 75.5, best 100.
     expect(scores.get("c0")).toBe(99);
-    expect(scores.get("c9")).toBe(Math.round(50 + 49 * (40 / 49)));
+    expect(scores.get("c9")).toBe(Math.round(50 + 49 * (15.5 / 24.5)));
+    expect(scores.get("c24")).toBe(51);
+    expect(scores.get("c25")).toBe(50);
     expect(scores.get("c49")).toBe(50);
   });
 
@@ -58,7 +119,7 @@ describe("displayScores", () => {
   });
 });
 
-describe("scoreFromPercentile", () => {
+describe("scoreFromPosition", () => {
   it.each([
     [0, 50],
     [0.5, 75],
@@ -67,7 +128,7 @@ describe("scoreFromPercentile", () => {
     [2, 99],
     [Number.NaN, 50],
   ])("%d → %d", (p, expected) => {
-    expect(scoreFromPercentile(p)).toBe(expected);
+    expect(scoreFromPosition(p)).toBe(expected);
   });
 });
 
@@ -218,6 +279,23 @@ describe("gradesFor", () => {
     expect(chat.reason).toBe("Chat didn't stand out here");
     expect(audio.grade).toBe("B");
     expect(audio.reason).toBe("Audio activity: Busy");
+  });
+
+  it("says the chat replay was missing, from the result's warnings, for results without signal_strength", () => {
+    const [chat, audio] = gradesFor(
+      { top_signals: ["audio_rms_max_z"], n_viewer_clips: 0 },
+      [{ code: "chat_missing" }],
+    );
+    expect(chat.grade).toBe("–");
+    expect(chat.reason).toBe("No chat replay was available for this VOD");
+    expect(audio.grade).toBe("A");
+
+    const [, noAudio] = gradesFor(
+      { top_signals: ["chat_msg_rate_z"], n_viewer_clips: 0 },
+      [{ code: "audio_missing" }, { code: "viewer_clips_missing" }],
+    );
+    expect(noAudio.grade).toBe("–");
+    expect(noAudio.reason).toBe("No audio was available for this VOD");
   });
 
   it("treats a null signal_strength like a missing one", () => {
