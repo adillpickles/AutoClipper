@@ -3,7 +3,11 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ArchiveDownloads } from "@/components/archive-downloads";
+import {
+  ArchiveDownloadMenu,
+  ArchiveStatusText,
+  useArchiveDownloads,
+} from "@/components/archive-downloads";
 import { ApiRequestError } from "@/lib/api/client";
 import type { ArchiveStatus } from "@/lib/api/types";
 
@@ -36,6 +40,26 @@ function status(overrides: Partial<ArchiveStatus>): ArchiveStatus {
 
 let clicked: HTMLAnchorElement[];
 
+/** The results toolbar's Download menu and the status line under it. */
+function ArchiveDownloads({ jobId }: { jobId: string }) {
+  const archives = useArchiveDownloads(jobId);
+  return (
+    <>
+      <ArchiveDownloadMenu
+        busy={archives.busy}
+        onDownload={(kind) => void archives.download(kind)}
+      />
+      <ArchiveStatusText status={archives.status} />
+    </>
+  );
+}
+
+/** Download ▾ → an item. */
+function choose(item: "All clips (ZIP)" | "All highlights (ZIP)") {
+  fireEvent.click(screen.getByRole("button", { name: "Download" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: item }));
+}
+
 beforeEach(() => {
   clicked = [];
   vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
@@ -61,9 +85,7 @@ describe("ArchiveDownloads", () => {
     );
     render(<ArchiveDownloads jobId="job_1" />);
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "Download all clips (ZIP)" }),
-    );
+    choose("All clips (ZIP)");
 
     expect(
       await screen.findByText(
@@ -76,7 +98,9 @@ describe("ArchiveDownloads", () => {
       "http://127.0.0.1:8000/api/v1/jobs/job_1/archives/clips/file",
     );
     expect(clicked[0].download).toBe("user_001_2026-10-12_clips.zip");
-    expect(screen.queryByRole("listitem")).toBeNull();
+    expect(screen.getByRole("status").textContent).toBe(
+      "Downloading 3 clips as user_001_2026-10-12_clips.zip.",
+    );
   });
 
   it("lists the renders a partial ZIP leaves out", async () => {
@@ -102,18 +126,12 @@ describe("ArchiveDownloads", () => {
     );
     render(<ArchiveDownloads jobId="job_1" />);
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "Download all clips (ZIP)" }),
-    );
+    choose("All clips (ZIP)");
 
-    expect(
-      await screen.findByText(
-        "Downloading 1 clip. Left out (listed in missing.txt):",
-      ),
-    ).toBeTruthy();
-    expect(
-      screen.getAllByRole("listitem").map((item) => item.textContent),
-    ).toEqual(["Clip 2: still rendering", "Clip 3: render failed"]);
+    await screen.findByText(/^Downloading 1 clip\./);
+    expect(screen.getByRole("status").textContent).toBe(
+      "Downloading 1 clip. Left out (listed in missing.txt): Clip 2: still rendering; Clip 3: render failed.",
+    );
     expect(clicked).toHaveLength(1);
   });
 
@@ -134,17 +152,11 @@ describe("ArchiveDownloads", () => {
     );
     render(<ArchiveDownloads jobId="job_1" />);
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "Download all highlights (ZIP)" }),
-    );
+    choose("All highlights (ZIP)");
 
-    expect(
-      await screen.findByText(
-        "None of the highlights videos have finished yet:",
-      ),
-    ).toBeTruthy();
-    expect(screen.getByRole("listitem").textContent).toBe(
-      "Highlights video: waiting to render",
+    await screen.findByText(/^None of the highlights videos/);
+    expect(screen.getByRole("status").textContent).toBe(
+      "None of the highlights videos have finished yet: Highlights video: waiting to render.",
     );
     expect(state.getArchiveStatus).toHaveBeenCalledWith("job_1", "highlights");
     expect(clicked).toHaveLength(0);
@@ -154,9 +166,7 @@ describe("ArchiveDownloads", () => {
     state.getArchiveStatus.mockResolvedValue(status({}));
     render(<ArchiveDownloads jobId="job_1" />);
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "Download all clips (ZIP)" }),
-    );
+    choose("All clips (ZIP)");
 
     expect(
       await screen.findByText("There are no clips to download yet."),
@@ -174,9 +184,7 @@ describe("ArchiveDownloads", () => {
     );
     render(<ArchiveDownloads jobId="job_1" />);
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "Download all clips (ZIP)" }),
-    );
+    choose("All clips (ZIP)");
 
     expect(
       await screen.findByText("This analysis no longer exists."),

@@ -29,14 +29,25 @@ export function ScoreValue({
         size === "lg" ? "text-[1.75rem] leading-8" : "text-lg leading-6"
       } ${className}`}
     >
-      <span className="sr-only">Score </span>
-      {value}
-      {size === "md" && <span className="sr-only"> out of 100</span>}
+      <span className="sr-only">Score</span> {value}
+      {size === "md" && (
+        <>
+          {" "}
+          <span className="sr-only">out of 100</span>
+        </>
+      )}
     </span>
   );
 }
 
-function GradeRow({ grade }: { grade: SignalGrade }) {
+function GradeRow({
+  grade,
+  inline,
+}: {
+  grade: SignalGrade;
+  /** In a row (narrow screens): "A Chat" side by side instead of a two-column line. */
+  inline: boolean;
+}) {
   const tone = SCORE_TEXT[gradeTone(grade.grade)];
   return (
     <li>
@@ -56,7 +67,11 @@ function GradeRow({ grade }: { grade: SignalGrade }) {
       >
         <span
           tabIndex={0}
-          className="-mx-1.5 grid cursor-default grid-cols-[1.75rem_minmax(0,1fr)] items-baseline gap-1 rounded-control px-1.5 py-0.5 text-xs outline-none hover:bg-surface-control focus-visible:outline-2 focus-visible:outline-focus-ring"
+          className={`-mx-1.5 cursor-default items-baseline rounded-control px-1.5 py-0.5 text-xs outline-none hover:bg-surface-control focus-visible:outline-2 focus-visible:outline-focus-ring ${
+            inline
+              ? "inline-flex gap-1"
+              : "grid grid-cols-[1.75rem_minmax(0,1fr)] gap-1"
+          }`}
         >
           <span className={`font-semibold tabular-nums ${tone}`}>
             {grade.grade === "–" ? (
@@ -68,7 +83,9 @@ function GradeRow({ grade }: { grade: SignalGrade }) {
               grade.grade
             )}
           </span>
-          <span className="truncate text-right text-ink-secondary">
+          <span
+            className={`truncate text-ink-secondary ${inline ? "" : "text-right"}`}
+          >
             {grade.label}
           </span>
           <span className="sr-only">: {grade.reason}</span>
@@ -95,23 +112,25 @@ export function ScorePanel({
       className={`flex shrink-0 gap-2 ${
         layout === "row"
           ? "flex-row items-center gap-4"
-          : "w-24 flex-col items-stretch"
+          : "w-28 flex-col items-stretch"
       }`}
     >
       <p className="flex items-baseline gap-0.5">
         <ScoreValue value={score} size="lg" />
-        <span className="text-xs font-medium text-ink-tertiary">
-          /100
-        </span>
+        <span className="text-xs font-medium text-ink-tertiary">/100</span>
       </p>
       <ul
         aria-label="Grades"
         className={
-          layout === "row" ? "flex flex-wrap gap-x-3" : "flex flex-col"
+          layout === "row" ? "flex flex-wrap gap-x-2" : "flex flex-col"
         }
       >
         {grades.map((grade) => (
-          <GradeRow key={grade.family} grade={grade} />
+          <GradeRow
+            key={grade.family}
+            grade={grade}
+            inline={layout === "row"}
+          />
         ))}
       </ul>
     </div>

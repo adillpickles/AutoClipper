@@ -121,18 +121,43 @@ export function rulerTicks(durationS: number, maxTicks = 4): RulerTick[] {
   return ticks;
 }
 
+/** Closest two rank labels may be (in % of the track) before the second moves to another lane. */
+export const RANK_LABEL_GAP_PCT = 3;
+
+/** How many rows of rank labels fit inside the track: top, bottom, then the middle. */
+export const RANK_LABEL_LANES = 3;
+
 /**
- * Where to pin a span's rank label so it stays inside the track: centered on the span, except
- * near the edges, where it is pinned to that edge instead of being cut off.
+ * A lane for each moment's rank label, so labels of moments close together don't cover each
+ * other: in stream order, each label takes the first lane whose last label is at least
+ * `RANK_LABEL_GAP_PCT` behind it, or else the lane whose last label is furthest behind.
  */
-export function rankLabelAnchor(
-  leftPct: number,
-  widthPct: number,
-): "left" | "right" | "center" {
-  const center = leftPct + widthPct / 2;
-  if (center < 3) return "left";
-  if (center > 97) return "right";
-  return "center";
+export function rankLabelLanes(
+  candidates: readonly Pick<Candidate, "candidate_id" | "start_s" | "end_s">[],
+  durationS: number,
+): Map<string, number> {
+  const centers = candidates
+    .map((candidate) => {
+      const { leftPct, widthPct } = spanGeometry(candidate, durationS);
+      return { id: candidate.candidate_id, center: leftPct + widthPct / 2 };
+    })
+    .sort((a, b) => a.center - b.center || a.id.localeCompare(b.id));
+  const lastInLane: number[] = Array.from(
+    { length: RANK_LABEL_LANES },
+    () => Number.NEGATIVE_INFINITY,
+  );
+  const lanes = new Map<string, number>();
+  for (const { id, center } of centers) {
+    let lane = lastInLane.findIndex(
+      (last) => center - last >= RANK_LABEL_GAP_PCT,
+    );
+    if (lane === -1) {
+      lane = lastInLane.indexOf(Math.min(...lastInLane));
+    }
+    lastInLane[lane] = center;
+    lanes.set(id, lane);
+  }
+  return lanes;
 }
 
 export type PopoverPlacement = "above" | "beside-left" | "beside-right";

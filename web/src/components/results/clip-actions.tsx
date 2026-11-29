@@ -6,7 +6,11 @@
 
 import { ShareMenu } from "@/components/share-menu";
 import { buttonClasses, ButtonLink } from "@/components/ui/button";
-import { IconButton, iconButtonClasses, IconLink } from "@/components/ui/icon-button";
+import {
+  IconButton,
+  iconButtonClasses,
+  IconLink,
+} from "@/components/ui/icon-button";
 import { DownloadIcon, EditIcon, ShareIcon } from "@/components/ui/icons";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { Candidate, VodSummary } from "@/lib/api/types";
@@ -91,7 +95,11 @@ export function ClipIconActions({ jobId, candidate, clip, vod }: ActionProps) {
           align="end"
         />
       ) : (
-        <IconButton size="sm" label={`Share ${subject} (not ready yet)`} disabled>
+        <IconButton
+          size="sm"
+          label={`Share ${subject} (not ready yet)`}
+          disabled
+        >
           <ShareIcon />
         </IconButton>
       )}
@@ -121,13 +129,12 @@ export function ClipTextActions({ jobId, candidate, clip, vod }: ActionProps) {
       {ready ? (
         <a href={clip.url} download={filename} className={ghost}>
           <DownloadIcon />
-          Download<span className="sr-only"> {subject}</span>
+          Download <span className="sr-only">{subject}</span>
         </a>
       ) : (
         <button type="button" disabled className={ghost}>
           <DownloadIcon />
-          Download
-          <span className="sr-only"> {subject} (not ready yet)</span>
+          Download <span className="sr-only">{subject} (not ready yet)</span>
         </button>
       )}
       {ready ? (
@@ -146,7 +153,7 @@ export function ClipTextActions({ jobId, candidate, clip, vod }: ActionProps) {
       ) : (
         <button type="button" disabled className={ghost}>
           <ShareIcon />
-          Share<span className="sr-only"> {subject} (not ready yet)</span>
+          Share <span className="sr-only">{subject} (not ready yet)</span>
         </button>
       )}
       <ButtonLink
@@ -156,7 +163,7 @@ export function ClipTextActions({ jobId, candidate, clip, vod }: ActionProps) {
         className="justify-start"
       >
         <EditIcon />
-        Edit<span className="sr-only"> {subject}</span>
+        Edit <span className="sr-only">{subject}</span>
       </ButtonLink>
     </div>
   );

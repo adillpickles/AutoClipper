@@ -6,20 +6,26 @@
 
 import { Button } from "@/components/ui/button";
 import { ProgressPill } from "@/components/ui/progress-pill";
-import {
-  clipFailure,
-  renderPercent,
-  type ClipExport,
-} from "@/lib/clip-export";
+import { clipFailure, renderPercent, type ClipExport } from "@/lib/clip-export";
 
 /** A pill for a clip that's still on its way: queued or "Rendering 40%". */
-export function ClipProgressPill({ clip }: { clip: ClipExport }) {
-  if (clip.kind === "pending") return <ProgressPill state="queued" />;
+export function ClipProgressPill({
+  clip,
+  size = "md",
+}: {
+  clip: ClipExport;
+  size?: "sm" | "md";
+}) {
+  if (clip.kind === "pending")
+    return <ProgressPill size={size} state="queued" />;
   if (clip.kind !== "export") return null;
-  if (clip.export.state === "queued") return <ProgressPill state="queued" />;
+  if (clip.export.state === "queued") {
+    return <ProgressPill size={size} state="queued" />;
+  }
   if (clip.export.state !== "running") return null;
   return (
     <ProgressPill
+      size={size}
       state="running"
       label="Rendering"
       percent={renderPercent(clip.export.progress)}
@@ -58,7 +64,9 @@ export function ClipStatus({
   }
   if (clip.kind === "unavailable") {
     return compact ? (
-      <ProgressPill state="failed" label="No video" />
+      <span className="inline-flex h-6 items-center rounded-pill bg-black/70 px-2 text-2xs font-semibold text-white/80 backdrop-blur-md">
+        No video
+      </span>
     ) : (
       <p
         role="status"
@@ -72,21 +80,25 @@ export function ClipStatus({
   if (failure !== null) {
     return (
       <div role="alert" className="flex flex-col items-center gap-2.5">
-        <ProgressPill state="failed" label="Render failed" />
+        <ProgressPill
+          size={compact ? "sm" : "md"}
+          state="failed"
+          label="Render failed"
+        />
         {!compact && (
           <p className="max-w-48 text-center text-xs text-pretty text-white/80">
             {failure}
           </p>
         )}
         <Button variant="media" size="sm" onClick={onRetry}>
-          Try again<span className="sr-only"> rendering {subject}</span>
+          Try again <span className="sr-only">rendering {subject}</span>
         </Button>
       </div>
     );
   }
   return (
     <div role="status">
-      <ClipProgressPill clip={clip} />
+      <ClipProgressPill clip={clip} size={compact ? "sm" : "md"} />
     </div>
   );
 }

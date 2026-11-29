@@ -51,10 +51,7 @@ function isKnownLayout(value: string): value is Layout {
 }
 
 export type CaptionsStatus =
-  | "checking"
-  | "available"
-  | "unavailable"
-  | "unknown";
+  "checking" | "available" | "unavailable" | "unknown";
 
 export type CaptionsFallback = "none" | "retrying" | "done";
 

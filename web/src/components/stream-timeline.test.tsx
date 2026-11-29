@@ -9,9 +9,8 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ClipExport } from "@/components/clip-card";
 import { StreamTimeline } from "@/components/stream-timeline";
-import type { Candidate, CandidateMedia, Export } from "@/lib/api/types";
+import type { Candidate, CandidateMedia } from "@/lib/api/types";
 
 const api = vi.hoisted(() => ({
   getCandidateMedia: vi.fn(),
@@ -88,44 +87,18 @@ function media(
   };
 }
 
-function readyClip(candidate: Candidate): ClipExport {
-  const exp: Export = {
-    export_id: `exp_${candidate.candidate_id}`,
-    job_id: "job_1",
-    candidate_id: candidate.candidate_id,
-    video_id: "9000000001",
-    start_s: candidate.start_s,
-    end_s: candidate.end_s,
-    layout: "center_crop",
-    captions: true,
-    state: "done",
-    progress: null,
-    error: null,
-    download_url: `/mock-media/${candidate.candidate_id}.mp4`,
-    created_at: "2026-11-20T12:00:00Z",
-    started_at: "2026-11-20T12:00:01Z",
-    updated_at: "2026-11-20T12:00:02Z",
-    finished_at: "2026-11-20T12:00:02Z",
-  };
-  return { kind: "export", export: exp, url: exp.download_url };
-}
-
+/** `onSelect` is the timeline's `onOpen`: it opens the moment's clip pop-up. */
 function renderTimeline(
-  overrides: Partial<
-    Omit<Parameters<typeof StreamTimeline>[0], "onSelect">
-  > = {},
+  overrides: Partial<Omit<Parameters<typeof StreamTimeline>[0], "onOpen">> = {},
 ) {
   const onSelect = vi.fn();
   const props = {
     jobId: "job_1",
-    videoId: "9000000001",
     durationS: 360,
     candidates: OVERLAPPING_CANDIDATES,
     selectedId: "c001" as string | null,
-    clips: {} as Record<string, ClipExport>,
-    onRetry: vi.fn(),
     ...overrides,
-    onSelect,
+    onOpen: onSelect,
   };
   const view = render(<StreamTimeline {...props} />);
   return { ...view, props, onSelect };
@@ -166,7 +139,7 @@ describe("StreamTimeline", () => {
     vi.clearAllMocks();
   });
 
-  it("draws each moment's span at its true time with a rank label", () => {
+  it("draws each moment's span at its true time with its rank inside", () => {
     renderTimeline();
 
     const span1 = document.querySelector(
@@ -189,31 +162,22 @@ describe("StreamTimeline", () => {
       3,
     );
 
-    // Overlapping c001 and c002 rank chips sit in different rows; c003 reuses row 0.
-    expect(
-      screen
-        .getByRole("button", { name: /^Rank #1/ })
-        .getAttribute("data-lane"),
-    ).toBe("0");
-    expect(
-      screen
-        .getByRole("button", { name: /^Rank #2/ })
-        .getAttribute("data-lane"),
-    ).toBe("1");
-    expect(
-      screen
-        .getByRole("button", { name: /^Rank #3/ })
-        .getAttribute("data-lane"),
-    ).toBe("0");
+    // No rank pins hang under the track: the labels sit inside it, in lanes.
+    for (const id of ["c001", "c002", "c003"]) {
+      const label = document.querySelector(`[data-rank-label="${id}"]`);
+      expect(label?.getAttribute("data-lane")).toBe("0");
+      expect(screen.getByTestId("scrub-track").contains(label)).toBe(true);
+    }
+    expect(screen.queryByRole("button", { name: /^Rank #/ })).toBeNull();
 
     // The legend explains the spans; no made-up activity curve is drawn.
     const legend = screen.getByRole("list", { name: "Timeline legend" });
-    expect(legend.textContent).toContain("Top moment (#1 = best)");
+    expect(legend.textContent).toContain("Top moment");
     expect(legend.textContent).not.toMatch(/chat|loudness/i);
-    expect(document.querySelector("svg path")).toBeNull();
+    expect(screen.queryByTestId("activity-curve")).toBeNull();
   });
 
-  it("keeps rank labels inside the track at the stream's start and end", () => {
+  it("centres each rank label on its span, even at the stream's start and end", () => {
     const edges: Candidate[] = [
       { ...OVERLAPPING_CANDIDATES[0], start_s: 0, end_s: 8 },
       { ...OVERLAPPING_CANDIDATES[1], start_s: 352, end_s: 360 },
@@ -221,20 +185,14 @@ describe("StreamTimeline", () => {
     ];
     renderTimeline({ candidates: edges });
 
-    const first = document.querySelector(
-      '[data-rank-label="c001"]',
-    ) as HTMLElement;
-    const last = document.querySelector(
-      '[data-rank-label="c002"]',
-    ) as HTMLElement;
-    const middle = document.querySelector(
-      '[data-rank-label="c003"]',
-    ) as HTMLElement;
-    expect(first.getAttribute("data-anchor")).toBe("left");
-    expect(first.style.left).toBe("2px");
-    expect(last.getAttribute("data-anchor")).toBe("right");
-    expect(last.style.right).toBe("2px");
-    expect(middle.getAttribute("data-anchor")).toBe("center");
+    const centre = (id: string) =>
+      document
+        .querySelector(`[data-rank-label="${id}"]`)
+        ?.getAttribute("data-center-pct");
+    // The label's CSS keeps these off the track's very edges (`clamp`).
+    expect(centre("c001")).toBe(((4 / 360) * 100).toFixed(2));
+    expect(centre("c002")).toBe(((356 / 360) * 100).toFixed(2));
+    expect(centre("c003")).toBe(((275 / 360) * 100).toFixed(2));
   });
 
   it("counts a moment that runs to the end when the playhead is at End", () => {
@@ -368,32 +326,29 @@ describe("StreamTimeline", () => {
     expect(slider.getAttribute("aria-valuenow")).toBe("360");
   });
 
-  it("moves between rank chips with arrows, keeps one tab stop, and opens on click", () => {
-    const { onSelect } = renderTimeline();
-    const chip1 = screen.getByRole("button", { name: /^Rank #1/ });
-    const chip2 = screen.getByRole("button", { name: /^Rank #2/ });
-    const chip3 = screen.getByRole("button", { name: /^Rank #3/ });
+  it("lists the top moments in stream order under the track, each opening its clip", () => {
+    const { onSelect } = renderTimeline({
+      scores: new Map([
+        ["c001", 99],
+        ["c002", 75],
+        ["c003", 50],
+      ]),
+    });
+    const rows = screen.getAllByRole("button", { name: /^Open clip/ });
+    expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual([
+      "Open clip 1, 1:58–2:28: Loud audio & laughing chat",
+      "Open clip 2, 2:10–2:45: Loud audio spike",
+      "Open clip 3, 4:20–4:50: Viewer-clipped moment",
+    ]);
+    expect(rows[0].textContent).toContain("Score 99");
+    expect(rows[0].getAttribute("aria-current")).toBe("true");
+    expect(rows[1].getAttribute("aria-current")).toBeNull();
 
-    expect(chip1.tabIndex).toBe(0);
-    expect(chip2.tabIndex).toBe(-1);
-    expect(chip1.getAttribute("aria-pressed")).toBe("true");
-
-    chip1.focus();
-    fireEvent.keyDown(chip1, { key: "ArrowRight" });
-    expect(document.activeElement).toBe(chip2);
-    fireEvent.keyDown(chip2, { key: "End", ctrlKey: true });
-    expect(document.activeElement).toBe(chip2);
-    fireEvent.keyDown(chip2, { key: "End" });
-    expect(document.activeElement).toBe(chip3);
-    fireEvent.keyDown(chip3, { key: "Home" });
-    expect(document.activeElement).toBe(chip1);
-    expect(onSelect).not.toHaveBeenCalled();
-
-    fireEvent.click(chip3);
+    fireEvent.click(rows[2]);
     expect(onSelect).toHaveBeenCalledWith(OVERLAPPING_CANDIDATES[2]);
   });
 
-  it("shows the chip's label on keyboard focus but not when a mouse press focuses it", () => {
+  it("shows a row's moment over the track on keyboard focus but not when a mouse press focuses it", () => {
     let focusVisible = false;
     const original = Element.prototype.matches;
     const spy = vi
@@ -405,16 +360,16 @@ describe("StreamTimeline", () => {
       });
     try {
       renderTimeline();
-      const chip2 = screen.getByRole("button", { name: /^Rank #2/ });
+      const row2 = screen.getByRole("button", { name: /^Open clip 2/ });
       const preview = () =>
         screen.getByTestId("scrub-preview").getAttribute("data-visible");
 
-      fireEvent.focus(chip2);
+      fireEvent.focus(row2);
       expect(preview()).toBe("false");
 
-      fireEvent.blur(chip2);
+      fireEvent.blur(row2);
       focusVisible = true;
-      fireEvent.focus(chip2);
+      fireEvent.focus(row2);
       expect(preview()).toBe("true");
       expect(screen.getByTestId("scrub-preview").textContent).toContain(
         "#2 · Loud audio spike",
@@ -424,30 +379,20 @@ describe("StreamTimeline", () => {
     }
   });
 
-  it("opens the selected moment's clip card below the timeline", () => {
-    const clips: Record<string, ClipExport> = {
-      c001: readyClip(OVERLAPPING_CANDIDATES[0]),
-      c002: readyClip(OVERLAPPING_CANDIDATES[1]),
-    };
-    const { rerender, props } = renderTimeline({ clips });
-
-    fireEvent.error(screen.getByLabelText(/^Clip 1,/));
-    expect(screen.getByText(/ready but can't be played here/i)).toBeTruthy();
+  it("outlines the moment whose clip is open", () => {
+    const { rerender, props } = renderTimeline();
+    const span = (id: string) =>
+      document.querySelector(`[data-span-id="${id}"]`) as HTMLElement;
+    expect(span("c001").className).toContain("border-ink-primary");
+    expect(span("c002").className).not.toContain("border-ink-primary");
 
     rerender(<StreamTimeline {...props} selectedId="c002" />);
-
+    expect(span("c002").className).toContain("border-ink-primary");
     expect(
       screen
-        .getByRole("button", { name: /^Rank #2/ })
-        .getAttribute("aria-pressed"),
+        .getByRole("button", { name: /^Open clip 2/ })
+        .getAttribute("aria-current"),
     ).toBe("true");
-    expect(screen.queryByText(/ready but can't be played here/i)).toBeNull();
-    expect(screen.getByLabelText(/^Clip 2,/).getAttribute("src")).toBe(
-      "/mock-media/c002.mp4",
-    );
-    expect(
-      screen.getByRole("link", { name: /Edit clip 2/ }).getAttribute("href"),
-    ).toBe("/jobs/job_1/results/c002");
   });
 
   it("shows a preview frame while scrubbing when one preview covers the whole VOD", async () => {
@@ -627,7 +572,7 @@ describe("StreamTimeline", () => {
     expect(screen.queryByTestId("activity-curve")).toBeNull();
     expect(screen.queryByTestId("activity-summary")).toBeNull();
     const legend = screen.getByRole("list", { name: "Timeline legend" });
-    expect(legend.textContent).not.toContain("Chat rate");
+    expect(legend.textContent).not.toContain("Chat activity");
     expect(legend.textContent).not.toContain("Loudness");
   });
 
@@ -646,7 +591,7 @@ describe("StreamTimeline", () => {
       2,
     );
     const legend = screen.getByRole("list", { name: "Timeline legend" });
-    expect(legend.textContent).toContain("Chat rate");
+    expect(legend.textContent).toContain("Chat activity");
     expect(legend.textContent).toContain("Loudness");
     expect(screen.getByTestId("activity-summary").textContent).toContain(
       "chat is busiest around 2:05, at 8.0 messages a second",
@@ -664,14 +609,14 @@ describe("StreamTimeline", () => {
       1,
     );
     const legend = screen.getByRole("list", { name: "Timeline legend" });
-    expect(legend.textContent).not.toContain("Chat rate");
+    expect(legend.textContent).not.toContain("Chat activity");
     expect(screen.getByTestId("activity-summary").textContent).toContain(
       "No chat was measured.",
     );
   });
 
   it("renders an empty state when there are no candidates", () => {
-    renderTimeline({ candidates: [], selectedId: null, videoId: "9000000006" });
+    renderTimeline({ candidates: [], selectedId: null });
 
     expect(
       screen.getByRole("heading", {

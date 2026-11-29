@@ -6,7 +6,7 @@ import {
   pctOf,
   popoverAlign,
   popoverPosition,
-  rankLabelAnchor,
+  rankLabelLanes,
   rulerTicks,
   spanGeometry,
   timeAtClientX,
@@ -68,10 +68,24 @@ describe("timeline geometry", () => {
     ).toBeNull();
   });
 
-  it("pins rank labels to the track's edges instead of cutting them off", () => {
-    expect(rankLabelAnchor(0, 2)).toBe("left");
-    expect(rankLabelAnchor(98, 2)).toBe("right");
-    expect(rankLabelAnchor(40, 10)).toBe("center");
+  it("moves rank labels of moments close together into separate lanes", () => {
+    const lanes = rankLabelLanes(
+      [
+        { candidate_id: "a", start_s: 100, end_s: 130 },
+        { candidate_id: "b", start_s: 110, end_s: 140 },
+        { candidate_id: "c", start_s: 120, end_s: 150 },
+        { candidate_id: "d", start_s: 125, end_s: 155 },
+        { candidate_id: "e", start_s: 2000, end_s: 2030 },
+      ],
+      3600,
+    );
+    expect(lanes.get("a")).toBe(0);
+    expect(lanes.get("b")).toBe(1);
+    expect(lanes.get("c")).toBe(2);
+    // Every lane is taken nearby: the one whose last label is furthest back.
+    expect(lanes.get("d")).toBe(0);
+    // Far away from the rest: back to the top lane.
+    expect(lanes.get("e")).toBe(0);
   });
 
   it("jumps to the next and previous moment start", () => {

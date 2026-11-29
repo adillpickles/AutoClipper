@@ -28,8 +28,7 @@ export function clipLengthS(candidate: Candidate, clip: ClipExport): number {
 export function DurationChip({ seconds }: { seconds: number }) {
   return (
     <MediaChip>
-      <span className="sr-only">Length </span>
-      {formatTime(seconds)}
+      <span className="sr-only">Length</span> {formatTime(seconds)}
     </MediaChip>
   );
 }
