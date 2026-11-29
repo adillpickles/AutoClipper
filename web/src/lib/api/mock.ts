@@ -2174,17 +2174,21 @@ export function createMockClient(
           );
         }
       }
-      const start =
+      const requestedStart =
         params?.start_s ??
         Math.max(0, candidate.start_s - TIMELINE_DEFAULT_MARGIN_S);
-      const end =
+      const requestedEnd =
         params?.end_s ??
         Math.min(duration, candidate.end_s + TIMELINE_DEFAULT_MARGIN_S);
       if (
-        !Number.isFinite(start) ||
-        !Number.isFinite(end) ||
-        !(0 <= start && start < end && end <= duration) ||
-        end - start > MAX_TIMELINE_SPAN_S
+        !Number.isFinite(requestedStart) ||
+        !Number.isFinite(requestedEnd) ||
+        !(
+          0 <= requestedStart &&
+          requestedStart < requestedEnd &&
+          requestedEnd <= duration
+        ) ||
+        requestedEnd - requestedStart > MAX_TIMELINE_SPAN_S
       ) {
         throw new ApiRequestError(422, {
           code: "invalid_timeline_bounds",
@@ -2193,6 +2197,31 @@ export function createMockClient(
           details: { duration_s: duration, max_span_s: MAX_TIMELINE_SPAN_S },
         });
       }
+      const media = mediaFor(stored, result, candidateId);
+      const bounds: [number, number] | null =
+        media.export.min_start_s !== null && media.export.max_end_s !== null
+          ? [media.export.min_start_s, media.export.max_end_s]
+          : null;
+      const served = servedTimelineSpan(
+        requestedStart,
+        requestedEnd,
+        candidate,
+        bounds,
+      );
+      if (served === null) {
+        throw new ApiRequestError(422, {
+          code: "invalid_timeline_bounds",
+          message:
+            "The timeline has to overlap the part of the VOD this clip can be trimmed in.",
+          details: {
+            duration_s: duration,
+            max_span_s: MAX_TIMELINE_SPAN_S,
+            min_start_s: bounds?.[0] ?? null,
+            max_end_s: bounds?.[1] ?? null,
+          },
+        });
+      }
+      const [start, end] = served;
       const step = timelineStepS(end - start);
       const points = timelinePoints(end - start, step);
       const { waveform, chat } = mockTimelineSeries(
@@ -2211,7 +2240,11 @@ export function createMockClient(
         chat,
         filmstrip: hasVideo(stored)
           ? mockFilmstrip(`${jobId}|${start}|${end}`, start, end, at)
-          : NO_FILMSTRIP,
+          : {
+              ...NO_FILMSTRIP,
+              reason: media.preview.reason,
+              message: media.preview.message,
+            },
       };
     },
 
@@ -2607,6 +2640,8 @@ function mockFraming(videoAvailable: boolean): Framing {
 }
 
 const MAX_TIMELINE_SPAN_S = 600;
+/** The longest span a timeline response covers: twice the longest export (§ 6.8). */
+export const MAX_TIMELINE_SERVED_S = 180;
 const TIMELINE_DEFAULT_MARGIN_S = 30;
 const TIMELINE_STEPS_S = [0.1, 0.25, 0.5, 1];
 const FILMSTRIP_TILE_WIDTH = 160;
@@ -2621,6 +2656,33 @@ export function timelineStepS(spanS: number): number {
 
 function timelinePoints(spanS: number, stepS: number): number {
   return Math.max(1, Math.ceil(spanS / stepS - 1e-9));
+}
+
+/**
+ * The part of a requested timeline span a response covers (§ 6.8): cut to the candidate's
+ * export bounds (when known), then to 180 s centred on the clip where the span allows.
+ * Null when the span and the bounds don't overlap.
+ */
+export function servedTimelineSpan(
+  startS: number,
+  endS: number,
+  clip: { start_s: number; end_s: number },
+  bounds: [number, number] | null,
+): [number, number] | null {
+  let start = startS;
+  let end = endS;
+  if (bounds !== null) {
+    start = Math.max(start, bounds[0]);
+    end = Math.min(end, bounds[1]);
+    if (!(start < end)) return null;
+  }
+  if (end - start <= MAX_TIMELINE_SERVED_S) return [start, end];
+  const middle = (clip.start_s + clip.end_s) / 2;
+  const cut = Math.min(
+    Math.max(start, middle - MAX_TIMELINE_SERVED_S / 2),
+    end - MAX_TIMELINE_SERVED_S,
+  );
+  return [cut, cut + MAX_TIMELINE_SERVED_S];
 }
 
 /** One filmstrip tile per ~4 s, 2-30 tiles, each in the middle of its slice (§ 6.8). */
@@ -2696,6 +2758,8 @@ const NO_FILMSTRIP: Filmstrip = {
   frame_times_s: [],
   tile_width: null,
   tile_height: null,
+  reason: null,
+  message: null,
 };
 
 /** When each timeline span's filmstrip was first asked for; it's "built" one render step later. */
@@ -2747,6 +2811,8 @@ function mockFilmstrip(
     frame_times_s: times,
     tile_width: FILMSTRIP_TILE_WIDTH,
     tile_height: FILMSTRIP_TILE_HEIGHT,
+    reason: null,
+    message: null,
   };
 }
 

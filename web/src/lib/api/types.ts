@@ -565,15 +565,21 @@ export interface Filmstrip {
   status: MediaStatus;
   url: string | null;
   frame_count: number;
+  /** While preparing, each tile's slot middle; once ready, the frame each tile shows. */
   frame_times_s: number[];
   tile_width: number | null;
   tile_height: number | null;
+  /** `MediaUnavailableReason` (§ 5) when `unavailable`; optional on older servers. */
+  reason?: string | null;
+  /** Why it's `unavailable`, for the user; optional on older servers. */
+  message?: string | null;
 }
 
 /** `GET /jobs/{job_id}/candidates/{candidate_id}/timeline` (§ 6.8). */
 export interface ClipTimeline {
   status: "ready" | "unavailable";
   message: string | null;
+  /** The span served: the request cut to the export bounds and to at most 180 s. */
   start_s: number;
   end_s: number;
   step_s: number;
