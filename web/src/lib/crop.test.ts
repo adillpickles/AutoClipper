@@ -338,6 +338,15 @@ describe("scaleRect and keyboardChange", () => {
     expect(keyboardChange(box, "=", false, shape)!.w).toBeGreaterThan(box.w);
     expect(keyboardChange(box, "-", false, shape)!.w).toBeLessThan(box.w);
     expect(keyboardChange(box, "Enter", false, shape)).toBeNull();
+    // "+" is Shift+= on many keyboards and "−" needs no Shift, so Shift doesn't change the
+    // resize step: one step bigger undoes one step smaller.
+    const grown = keyboardChange(box, "+", true, shape)!;
+    expect(grown.w).toBeCloseTo(keyboardChange(box, "=", false, shape)!.w, 9);
+    expect(keyboardChange(box, "_", true, shape)!.w).toBeCloseTo(
+      keyboardChange(box, "-", false, shape)!.w,
+      9,
+    );
+    expect(keyboardChange(grown, "-", false, shape)!.w).toBeCloseTo(box.w, 9);
     // Stops at the edge.
     const edge = { ...box, x: 0.795 };
     expect(keyboardChange(edge, "ArrowRight", true, shape)?.x).toBeCloseTo(0.8);

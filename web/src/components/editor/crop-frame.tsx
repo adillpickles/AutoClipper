@@ -83,14 +83,19 @@ function CropBox({
   box,
   frameRef,
   hintId,
+  raised,
   onChange,
   onKeyboardChange,
+  onFocusChange,
 }: {
   box: CropBoxSpec;
   frameRef: RefObject<HTMLDivElement | null>;
   hintId: string;
+  /** Drawn above the other box, handles and all: the box with focus. */
+  raised: boolean;
   onChange: (rect: Rect) => void;
   onKeyboardChange: (rect: Rect) => void;
+  onFocusChange: (focused: boolean) => void;
 }) {
   const drag = useRef<Drag | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -193,9 +198,11 @@ function CropBox({
       onPointerCancel={end}
       onLostPointerCapture={end}
       onKeyDown={handleKeyDown}
+      onFocus={() => onFocusChange(true)}
+      onBlur={() => onFocusChange(false)}
       className={`group absolute touch-none outline-none ${
         dragging ? "cursor-grabbing" : "cursor-grab"
-      } ${box.id === "facecam" ? "z-20" : "z-10"}`}
+      } ${raised ? "z-30" : box.id === "facecam" ? "z-20" : "z-10"}`}
       style={rectPlacement(box.rect)}
     >
       <span
@@ -251,12 +258,16 @@ export function CropFrame({
   const hintId = useId();
   const maskId = `crop-mask-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const [announcement, setAnnouncement] = useState("");
+  // The focused box (the one last touched or tabbed to) sits on top, so its corner handles stay
+  // reachable where the boxes meet, as they do on a phone.
+  const [focusedId, setFocusedId] = useState<CropBoxSpec["id"] | null>(null);
 
   return (
     <div
       ref={frameRef}
       data-testid="crop-frame"
-      className={`relative shrink-0 select-none ${className}`}
+      // `isolate` keeps the boxes' z-indices inside the frame (under the sticky top bar).
+      className={`relative isolate shrink-0 select-none ${className}`}
       style={{ aspectRatio: String(sourceAspect(source)), ...style }}
     >
       <div className="absolute inset-0 overflow-hidden rounded-control bg-surface-media">
@@ -303,6 +314,12 @@ export function CropFrame({
           box={box}
           frameRef={frameRef}
           hintId={hintId}
+          raised={focusedId === box.id}
+          onFocusChange={(focused) =>
+            setFocusedId((current) =>
+              focused ? box.id : current === box.id ? null : current,
+            )
+          }
           onChange={(rect) => onChange(box.id, rect)}
           onKeyboardChange={(rect) => {
             onChange(box.id, rect);

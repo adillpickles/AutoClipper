@@ -22,9 +22,7 @@ import type {
 } from "@/lib/api/types";
 import {
   DEFAULT_FACECAM_FRACTION,
-  FACECAM_GUESS,
   defaultMainCrop,
-  initialFacecam,
   toRequestRect,
 } from "@/lib/crop";
 
@@ -357,8 +355,8 @@ describe("ClipEditor", () => {
     const download = await screen.findByRole("link", { name: "Download clip" });
     expect(download.getAttribute("href")).toBe("/mock-media/clip.mp4");
     expect(screen.getByRole("button", { name: /^Share/ })).toBeTruthy();
-    // Without framing the facecam box is the bottom-left guess, and the gameplay box sits
-    // beside it.
+    // Nobody moved a box, so the export sends none: the server frames the clip itself (its
+    // facecam detection, preset and fallback note), not from the editor's bottom-left guess.
     expect(api.createExport).toHaveBeenCalledWith({
       job_id: "job_1",
       candidate_id: "c001",
@@ -366,10 +364,6 @@ describe("ClipEditor", () => {
       end_s: 149,
       layout: "stacked",
       captions: false,
-      crop: toRequestRect(
-        defaultMainCrop("stacked", null, 0.35, FACECAM_GUESS)!,
-      ),
-      facecam_crop: toRequestRect(FACECAM_GUESS),
     });
   });
 
@@ -424,18 +418,7 @@ describe("ClipEditor", () => {
         layout: "stacked",
         captions: true,
         caption_style: "bold",
-        // The gameplay box starts beside the detected facecam, the facecam box on it.
-        crop: toRequestRect(
-          defaultMainCrop(
-            "stacked",
-            { width: 1920, height: 1080 },
-            0.35,
-            MOCK_FACECAM,
-          )!,
-        ),
-        facecam_crop: toRequestRect(
-          initialFacecam(MOCK_FACECAM, { width: 1920, height: 1080 }),
-        ),
+        // The boxes start on the server's framing and weren't moved, so none are sent.
       }),
     );
   });
@@ -470,7 +453,7 @@ describe("ClipEditor", () => {
     ).toBe("false");
   });
 
-  it("previews each layout on the canvas and sends a crop only where it applies", async () => {
+  it("previews each layout on the canvas and sends only the boxes the user moved", async () => {
     api.getResult.mockResolvedValue(RESULT);
     api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
     api.getFraming.mockResolvedValue(FRAMING_READY);
@@ -509,11 +492,10 @@ describe("ClipEditor", () => {
     expect(within(canvas).getByTestId("facecam-pane")).toBeTruthy();
     fireEvent.click(exportButton());
     await vi.waitFor(() => expect(api.createExport).toHaveBeenCalledTimes(2));
-    expect(api.createExport.mock.calls[1][0]).toMatchObject({
-      layout: "screenshare",
-      crop: { x: 0, y: 0, w: 1, h: 1 },
-      facecam_crop: MOCK_FACECAM,
-    });
+    const screenshareRequest = api.createExport.mock.calls[1][0];
+    expect(screenshareRequest.layout).toBe("screenshare");
+    expect(screenshareRequest.crop).toBeUndefined();
+    expect(screenshareRequest.facecam_crop).toBeUndefined();
 
     fireEvent.click(within(picker).getByRole("radio", { name: "Fill" }));
     expect(canvas.getAttribute("data-layout")).toBe("center_crop");
@@ -521,17 +503,60 @@ describe("ClipEditor", () => {
     fireEvent.click(exportButton());
     await vi.waitFor(() => expect(api.createExport).toHaveBeenCalledTimes(3));
     const fillRequest = api.createExport.mock.calls[2][0];
-    expect(fillRequest).toMatchObject({
-      layout: "center_crop",
-      crop: FILL_CROP,
-    });
+    expect(fillRequest.layout).toBe("center_crop");
+    expect(fillRequest.crop).toBeUndefined();
     expect(fillRequest.facecam_crop).toBeUndefined();
 
-    // The panel closes with its ✕ or Escape.
-    fireEvent.keyDown(within(panel).getByRole("radio", { name: "Fill" }), {
-      key: "Escape",
+    // Moving the Fill box sends it; Fill has no facecam box.
+    fireEvent.click(screen.getByRole("button", { name: "Crop" }));
+    fireEvent.keyDown(screen.getByRole("group", { name: "Frame box" }), {
+      key: "ArrowLeft",
     });
+    fireEvent.click(exportButton());
+    await vi.waitFor(() => expect(api.createExport).toHaveBeenCalledTimes(4));
+    const movedRequest = api.createExport.mock.calls[3][0];
+    expect(movedRequest.crop).toMatchObject({
+      y: FILL_CROP.y,
+      w: FILL_CROP.w,
+      h: FILL_CROP.h,
+    });
+    expect(movedRequest.crop.x).toBeCloseTo(FILL_CROP.x - 0.01, 4);
+    expect(movedRequest.facecam_crop).toBeUndefined();
+  });
+
+  it("closes a tool panel with Escape or its ✕ and returns focus to its strip button", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+
+    render(<ClipEditor />);
+    await readyCanvas();
+    const layoutTool = screen.getByRole("button", { name: "Layout" });
+    const captionsTool = screen.getByRole("button", { name: "Captions" });
+
+    // Escape inside the panel.
+    fireEvent.click(layoutTool);
+    const panel = screen.getByRole("region", { name: "Layout" });
+    const fill = within(panel).getByRole("radio", { name: "Fill" });
+    fill.focus();
+    fireEvent.keyDown(fill, { key: "Escape" });
     expect(screen.queryByRole("region", { name: "Layout" })).toBeNull();
+    expect(document.activeElement).toBe(layoutTool);
+
+    // The ✕.
+    fireEvent.click(captionsTool);
+    fireEvent.click(screen.getByRole("button", { name: "Close captions" }));
+    expect(screen.queryByRole("region", { name: "Captions" })).toBeNull();
+    expect(document.activeElement).toBe(captionsTool);
+
+    // Escape on the strip button that opened it.
+    fireEvent.click(captionsTool);
+    captionsTool.focus();
+    fireEvent.keyDown(captionsTool, { key: "Escape" });
+    expect(screen.queryByRole("region", { name: "Captions" })).toBeNull();
+    expect(document.activeElement).toBe(captionsTool);
+    // With no panel open, Escape on a strip button does nothing.
+    fireEvent.keyDown(layoutTool, { key: "Escape" });
+    expect(layoutTool.getAttribute("aria-pressed")).toBe("false");
   });
 
   it("drags and resizes the crop boxes within the frame and exports them", async () => {
@@ -584,6 +609,11 @@ describe("ClipEditor", () => {
     fireEvent.pointerUp(gameplay, { pointerId: 1, clientX: 600, clientY: 300 });
     expect(gameplay.style.left).toBe("37%");
     expect(gameplay.style.top).toBe("0%");
+    // The box being worked on is drawn on top, so its handles stay reachable where the boxes
+    // meet.
+    expect(document.activeElement).toBe(gameplay);
+    expect(gameplay.className).toContain("z-30");
+    expect(facecam.className).not.toContain("z-30");
     fireEvent.pointerDown(gameplay, {
       button: 0,
       pointerType: "mouse",
@@ -623,6 +653,9 @@ describe("ClipEditor", () => {
     expect(parseFloat(gameplay.style.top)).toBe(0);
 
     // Keyboard: arrows move the facecam box 1 %, 5 % with Shift.
+    facecam.focus();
+    expect(facecam.className).toContain("z-30");
+    expect(gameplay.className).not.toContain("z-30");
     fireEvent.keyDown(facecam, { key: "ArrowRight" });
     expect(facecam.style.left).toBe("3%");
     fireEvent.keyDown(facecam, { key: "ArrowUp", shiftKey: true });
@@ -852,6 +885,35 @@ describe("ClipEditor", () => {
     );
   });
 
+  it("keeps a finished export when the current caption option is picked again", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    api.createExport.mockResolvedValue({
+      export: makeExport("done"),
+      created: true,
+    });
+
+    render(<ClipEditor />);
+    await readyCanvas();
+    await waitForMediaLimits();
+    fireEvent.click(exportButton());
+    await screen.findByRole("link", { name: "Download clip" });
+
+    // The toolbar menu's current style, and the panel's switch and style, change nothing.
+    fireEvent.click(screen.getByRole("button", { name: "Captions: Classic" }));
+    const menu = screen.getByRole("menu", { name: "Captions" });
+    fireEvent.click(within(menu).getByRole("menuitemradio", { name: "Classic" }));
+    expect(screen.getByRole("link", { name: "Download clip" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Captions" }));
+    const panel = screen.getByRole("region", { name: "Captions" });
+    fireEvent.click(within(panel).getByRole("radio", { name: "Classic" }));
+    expect(screen.getByRole("link", { name: "Download clip" })).toBeTruthy();
+
+    // A real change drops it.
+    fireEvent.click(within(panel).getByRole("radio", { name: "Bold" }));
+    expect(screen.queryByRole("link", { name: "Download clip" })).toBeNull();
+  });
+
   it("shows the video unavailable state with contract reasons and disables export", async () => {
     for (const [reason, label] of [
       ["source_unavailable", "Source unavailable"],
@@ -1024,7 +1086,6 @@ describe("ClipEditor", () => {
         layout: "center_crop",
         captions: true,
         caption_style: "classic",
-        crop: FILL_CROP,
       }),
     );
 

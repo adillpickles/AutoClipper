@@ -153,7 +153,7 @@ export function EditorCanvas({
             <FollowerVideo
               lead={lead}
               src={src}
-              className="absolute inset-0 size-full scale-110 object-cover opacity-60 blur-xl"
+              className="absolute inset-0 size-full scale-110 object-cover blur-xl"
             />
           ) : null}
           <div
@@ -195,11 +195,13 @@ export function EditorCanvas({
             </div>
           ) : null}
           {captionStyle && (
+            // Where the renderer puts captions (export/captions.py): centred about 74 % down,
+            // and `minimal` 370 px above the bottom of the 1920 px frame (19.3 %).
             <span className="pointer-events-none absolute inset-0 text-[7.8cqw]">
               <CaptionSample
                 style={captionStyle}
                 centerY={74}
-                minimalBottom={14}
+                minimalBottom={19.3}
               />
             </span>
           )}

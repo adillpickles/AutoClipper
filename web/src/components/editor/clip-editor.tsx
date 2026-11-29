@@ -22,6 +22,7 @@ import { Button, ButtonLink, buttonClasses } from "@/components/ui/button";
 import { iconButtonClasses } from "@/components/ui/icon-button";
 import { DownloadIcon, RefreshIcon } from "@/components/ui/icons";
 import { InfoTip } from "@/components/ui/info-tip";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip } from "@/components/ui/tooltip";
 import {
   ApiRequestError,
@@ -47,6 +48,7 @@ import {
   facecamBoxShape,
   initialFacecam,
   mainBoxShape,
+  sameRect,
   sourceAspect,
   toRequestRect,
   usesFacecam,
@@ -203,6 +205,10 @@ export function ClipEditor() {
   const panelId = useId();
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  // The tool strip's buttons, so closing a panel returns focus to the one that opened it.
+  const toolButtonsRef = useRef<
+    Partial<Record<ToolPanelId, HTMLButtonElement | null>>
+  >({});
   const pollRunRef = useRef(0);
   // The export poll's pending waits, cancelled on unmount or when a newer run starts.
   const [exportPolls] = useState(createPollWaiter);
@@ -516,16 +522,37 @@ export function ClipEditor() {
   const startingFacecam = initialFacecam(framingReady?.facecam, source);
   const mainShape = mainBoxShape(layout, source, facecamFraction);
   const mainEdit = mainEdits[layout];
-  const mainCrop: Rect | null =
+  const startingMainCrop: Rect | null =
     mainShape === null
       ? null
-      : mainEdit
-        ? conformRect(mainEdit, mainShape)
-        : defaultMainCrop(layout, source, facecamFraction, startingFacecam);
+      : defaultMainCrop(layout, source, facecamFraction, startingFacecam);
+  const mainCrop: Rect | null =
+    mainShape !== null && mainEdit
+      ? conformRect(mainEdit, mainShape)
+      : startingMainCrop;
   const facecamShape = facecamBoxShape(source);
-  const facecamCrop: Rect | null = usesFacecam(layout)
-    ? conformRect(facecamEdit ?? startingFacecam, facecamShape)
+  const startingFacecamCrop: Rect | null = usesFacecam(layout)
+    ? conformRect(startingFacecam, facecamShape)
     : null;
+  const facecamCrop: Rect | null =
+    usesFacecam(layout) && facecamEdit !== null
+      ? conformRect(facecamEdit, facecamShape)
+      : startingFacecamCrop;
+  // An export sends only the boxes the user moved away from where they started. An untouched
+  // box leaves the framing to the server (its facecam detection, preset and fallback note, and
+  // its own placement of the gameplay pane), and the request can reuse the automatic export.
+  const requestCrop =
+    mainEdit !== undefined &&
+    mainCrop !== null &&
+    !sameRect(mainCrop, startingMainCrop)
+      ? toRequestRect(mainCrop)
+      : null;
+  const requestFacecamCrop =
+    facecamEdit !== null &&
+    facecamCrop !== null &&
+    !sameRect(facecamCrop, startingFacecamCrop)
+      ? toRequestRect(facecamCrop)
+      : null;
   const framingEdited =
     Object.keys(mainEdits).length > 0 || facecamEdit !== null;
   const cropActive = cropMode && usesMainCrop(layout);
@@ -726,6 +753,8 @@ export function ClipEditor() {
   }
 
   function chooseCaptions(on: boolean, style: CaptionStyle) {
+    // Picking what's already shown changes nothing, so a finished export stays.
+    if (on === captions && (!on || style === captionStyle)) return;
     setCaptionsChoice(on);
     setStyleChoice(style);
     clearStaleRender();
@@ -738,6 +767,13 @@ export function ClipEditor() {
       setFacecamEdit(rect);
     }
     clearStaleRender();
+  }
+
+  /** Close the open panel (Escape or ✕) and put focus back on its strip button. */
+  function closePanel() {
+    const opener = panel;
+    setPanel(null);
+    if (opener) toolButtonsRef.current[opener]?.focus();
   }
 
   function resetFraming() {
@@ -809,8 +845,8 @@ export function ClipEditor() {
       layout,
       captions,
     };
-    if (mainCrop) request.crop = toRequestRect(mainCrop);
-    if (facecamCrop) request.facecam_crop = toRequestRect(facecamCrop);
+    if (requestCrop) request.crop = requestCrop;
+    if (requestFacecamCrop) request.facecam_crop = requestFacecamCrop;
     if (captions) request.caption_style = captionStyle;
 
     try {
@@ -896,18 +932,19 @@ export function ClipEditor() {
       fallbackId: result.vod.video_id,
     });
 
+  // On a phone the score moves into the (i), so the rank and title keep their room.
   const title = (
     <div className="flex min-w-0 items-center gap-1.5">
-      <h1 className="flex min-w-0 items-baseline gap-2 text-sm font-medium">
+      <h1 className="flex min-w-0 items-baseline gap-2 overflow-hidden text-sm font-medium">
         <span className="shrink-0 text-ink-secondary tabular-nums">
           #{candidate.rank}
         </span>
-        <span className="truncate">{clipTitle}</span>
+        <span className="min-w-0 truncate">{clipTitle}</span>
       </h1>
       {score !== undefined && (
         <span
           data-testid="clip-score"
-          className={`shrink-0 text-sm font-semibold tabular-nums ${SCORE_TEXT[scoreTone(score)]}`}
+          className={`shrink-0 text-sm font-semibold tabular-nums max-sm:hidden ${SCORE_TEXT[scoreTone(score)]}`}
         >
           <span className="sr-only">Score </span>
           {score}
@@ -915,6 +952,13 @@ export function ClipEditor() {
       )}
       <InfoTip label="Why this moment">
         <span className="flex flex-col gap-2">
+          {score !== undefined && (
+            <span
+              className={`text-xs font-semibold tabular-nums sm:hidden ${SCORE_TEXT[scoreTone(score)]}`}
+            >
+              Score {score}
+            </span>
+          )}
           <span className="text-ink-primary">{clipReason}</span>
           {signalDetails.length > 0 && (
             <dl
@@ -940,18 +984,25 @@ export function ClipEditor() {
 
   const actions = (
     <>
-      <Button
-        variant="ghost"
-        size="sm"
-        onClick={resetAll}
-        disabled={!canReset}
-        aria-describedby={
-          trimLocked && !lookModified ? trimStatusId : undefined
-        }
+      {/* Reset can't be undone, so the tooltip says everything it puts back. */}
+      <Tooltip
+        content="Reset trim, layout, captions and framing"
+        side="bottom"
+        describe
       >
-        <RefreshIcon className="size-4 sm:hidden" />
-        <span className="max-sm:sr-only">Reset</span>
-      </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={resetAll}
+          disabled={!canReset}
+          aria-describedby={
+            trimLocked && !lookModified ? trimStatusId : undefined
+          }
+        >
+          <RefreshIcon className="size-4 sm:hidden" />
+          <span className="max-sm:sr-only">Reset</span>
+        </Button>
+      </Tooltip>
       <ExportButton
         rendering={render.kind === "active" ? render.export : null}
         disabled={!canExport}
@@ -1083,11 +1134,13 @@ export function ClipEditor() {
       </div>
     );
   } else if (!framingSettled || jobOptions === undefined) {
+    // Opaque, so the unframed video never shows through; only the inner block pulses.
     overlay = (
       <div
         data-testid="framing-skeleton"
-        className="absolute inset-0 flex items-end justify-center bg-surface-panel p-4 motion-safe:animate-pulse"
+        className="absolute inset-0 flex flex-col items-center gap-3 bg-surface-panel p-4"
       >
+        <Skeleton className="w-full flex-1" />
         <p role="status" className="text-xs text-ink-secondary">
           {framing.status === "preparing"
             ? (framing.message ?? "Finding the facecam…")
@@ -1267,13 +1320,17 @@ export function ClipEditor() {
             onToggle={(tool) =>
               setPanel((current) => (current === tool ? null : tool))
             }
+            onClose={closePanel}
+            buttonRef={(tool, button) => {
+              toolButtonsRef.current[tool] = button;
+            }}
           />
           {panel && (
             <div className="contents sm:order-2 sm:flex sm:pr-3">
               <ToolPanel
                 id={panelId}
                 title={panel === "layout" ? "Layout" : "Captions"}
-                onClose={() => setPanel(null)}
+                onClose={closePanel}
               >
                 {panel === "layout" ? (
                   <LayoutPanelContent

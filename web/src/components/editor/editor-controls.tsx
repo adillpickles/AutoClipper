@@ -2,7 +2,10 @@
 
 import { useId, type KeyboardEvent, type ReactNode } from "react";
 
-import { LayoutGlyph } from "@/components/pickers/style-samples";
+import {
+  CaptionGlyph,
+  LayoutGlyph,
+} from "@/components/pickers/style-samples";
 import {
   CaptionStylePicker,
   LayoutThumbPicker,
@@ -170,13 +173,18 @@ export function CaptionsMenu({
           </button>
         )}
       >
-        <MenuItem checked={!captions} onSelect={() => onChange(false, style)}>
+        <MenuItem
+          icon={<CaptionGlyph style={null} />}
+          checked={!captions}
+          onSelect={() => onChange(false, style)}
+        >
           Off
         </MenuItem>
         <MenuSeparator />
         {styles.map((option) => (
           <MenuItem
             key={option}
+            icon={<CaptionGlyph style={option} />}
             checked={captions && option === style}
             onSelect={() => onChange(true, option)}
           >
@@ -202,32 +210,44 @@ const TOOLS: readonly { id: ToolPanelId; label: string; icon: ReactNode }[] = [
 
 /**
  * The tool strip: a vertical column of tools on the right (a bar along the bottom on a phone),
- * each opening its panel.
+ * each opening its panel. Escape on the open tool's button closes its panel. `buttonRef` hands
+ * the editor each button, so closing a panel can return focus to the one that opened it.
  */
 export function ToolStrip({
   active,
   panelId,
   onToggle,
+  onClose,
+  buttonRef,
 }: {
   active: ToolPanelId | null;
   panelId: string;
   onToggle: (tool: ToolPanelId) => void;
+  onClose: () => void;
+  buttonRef?: (tool: ToolPanelId, button: HTMLButtonElement | null) => void;
 }) {
   return (
     <div
       role="group"
       aria-label="Editor tools"
-      className="flex shrink-0 gap-1 border-border-subtle max-sm:fixed max-sm:inset-x-0 max-sm:bottom-0 max-sm:z-40 max-sm:h-14 max-sm:justify-around max-sm:border-t max-sm:bg-surface-sidebar max-sm:px-4 sm:order-3 sm:w-16 sm:flex-col sm:items-center sm:border-l sm:py-3"
+      className="flex shrink-0 gap-1 max-sm:fixed max-sm:inset-x-0 max-sm:bottom-0 max-sm:z-40 max-sm:h-14 max-sm:justify-around max-sm:border-t max-sm:border-border-subtle max-sm:bg-surface-sidebar max-sm:px-4 sm:order-3 sm:w-16 sm:flex-col sm:items-center sm:py-3"
     >
       {TOOLS.map((tool) => {
         const pressed = active === tool.id;
         return (
           <button
             key={tool.id}
+            ref={(button) => buttonRef?.(tool.id, button)}
             type="button"
             aria-pressed={pressed}
             aria-controls={pressed ? panelId : undefined}
             onClick={() => onToggle(tool.id)}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape" || !pressed || event.defaultPrevented)
+                return;
+              event.preventDefault();
+              onClose();
+            }}
             className={`flex w-14 flex-col items-center justify-center gap-1 rounded-control py-1.5 text-2xs font-medium transition-colors max-sm:h-12 max-sm:w-20 ${
               pressed
                 ? "bg-surface-control text-ink-primary"

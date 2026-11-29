@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
 // The clip editor against the in-browser mock server (§ 11): the export it sends carries the
-// layout, both crop boxes and the caption style, and the mock accepts and echoes them.
+// layout, the crop boxes the user moved and the caption style, and the mock accepts and echoes
+// them. An untouched clip sends no boxes, so it reuses the clip's automatic export.
 
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { MouseEvent, ReactNode } from "react";
@@ -135,4 +136,52 @@ it("exports the chosen layout, crop boxes and caption style, which the mock acce
   expect(download.getAttribute("href")).toBeTruthy();
   // Until #260 the mock renders ScreenShare as a centre crop and says so under the canvas.
   expect(await screen.findByText(MOCK_LAYOUT_NOTE)).toBeTruthy();
+});
+
+it("exports an untouched clip without crop boxes, reusing its automatic export", async () => {
+  const client = state.client!;
+  const { job } = await client.createJob({
+    vod: "9000000001",
+    layout: "center_crop",
+    caption_style: "classic",
+    captions: true,
+  });
+  now += 10 * 60_000;
+  const result = await client.getResult(job.job_id);
+  const candidate = result.candidates[0];
+  state.params = { jobId: job.job_id, candidateId: candidate.candidate_id };
+  // The clip's automatic export: the server's own framing, so no boxes.
+  const { export: automatic } = await client.createExport({
+    job_id: job.job_id,
+    candidate_id: candidate.candidate_id,
+    start_s: candidate.start_s,
+    end_s: candidate.end_s,
+    layout: "center_crop",
+    captions: true,
+    caption_style: "classic",
+  });
+  const createExport = vi.spyOn(client, "createExport");
+
+  render(<ClipEditor />);
+  await screen.findByLabelText(`Preview of clip ${candidate.rank}`);
+  await vi.waitFor(() =>
+    expect(screen.queryByTestId("framing-skeleton")).toBeNull(),
+  );
+  expect(screen.getByTestId("editor-canvas").getAttribute("data-layout")).toBe(
+    "center_crop",
+  );
+  await screen.findByText(/^Allowed range:/);
+
+  fireEvent.click(screen.getByRole("button", { name: "Export" }));
+  await vi.waitFor(() => expect(createExport).toHaveBeenCalledTimes(1));
+  const request = createExport.mock.calls[0][0];
+  expect(request).not.toHaveProperty("crop");
+  expect(request).not.toHaveProperty("facecam_crop");
+  // The mock answers as the server does for a match (200, `created: false`).
+  const reply = (await createExport.mock.results[0].value) as {
+    export: Export;
+    created: boolean;
+  };
+  expect(reply.created).toBe(false);
+  expect(reply.export.export_id).toBe(automatic.export_id);
 });

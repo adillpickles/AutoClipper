@@ -107,7 +107,8 @@ export function fitToWidthFraction(source: SourceSize | null): number {
 
 /**
  * The share of the output height the ScreenShare top pane takes: the frame fit to width, capped
- * at `SCREENSHARE_MAX_TOP_HEIGHT` (0.316 for a 16:9 source, 0.65 for a 1:1 or taller one).
+ * at `SCREENSHARE_MAX_TOP_HEIGHT` (0.316 for a 16:9 source, 0.5625 for a 1:1 one). The 1248 px
+ * cap (0.65) only applies to sources narrower than about 0.865:1.
  */
 export function screenshareTopFraction(source: SourceSize | null): number {
   return (
@@ -346,8 +347,9 @@ export function scaleRect(rect: Rect, factor: number, shape: BoxShape): Rect {
 }
 
 /**
- * What a key does to a box: arrows move it by 1 % (5 % with Shift), + and − resize it. Null for
- * any other key.
+ * What a key does to a box: arrows move it by 1 % (5 % with Shift), + and − resize it by one
+ * step each way. Shift doesn't change the resize step: many keyboards need Shift to type "+"
+ * (Shift+=) but not "−", so it would make the two uneven. Null for any other key.
  */
 export function keyboardChange(
   rect: Rect,
@@ -367,14 +369,10 @@ export function keyboardChange(
       return moveRect(rect, 0, step);
     case "+":
     case "=":
-      return scaleRect(rect, shiftKey ? SCALE_STEP ** 3 : SCALE_STEP, shape);
+      return scaleRect(rect, SCALE_STEP, shape);
     case "-":
     case "_":
-      return scaleRect(
-        rect,
-        shiftKey ? SCALE_STEP ** -3 : 1 / SCALE_STEP,
-        shape,
-      );
+      return scaleRect(rect, 1 / SCALE_STEP, shape);
     default:
       return null;
   }

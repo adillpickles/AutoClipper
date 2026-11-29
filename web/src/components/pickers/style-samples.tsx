@@ -1,8 +1,8 @@
 // Caption samples and layout icons at any size, for the clip editor's canvas and menus. The
 // caption sample draws each style (contract § 6.6) in `em`, so the parent's font size scales it;
 // it matches `CaptionStyleThumb` in `style-thumbs.tsx` (13px there), so a style looks the same
-// on a thumbnail and over the preview. The layout icon is a small line drawing of each layout's
-// split, like `LayoutThumb`.
+// on a thumbnail and over the preview. The menu icons are small line drawings: each layout's
+// split, like `LayoutThumb`, and each caption style's look.
 
 import type { CaptionStyle } from "@/lib/api/types";
 import type { SetupLayout } from "@/lib/profiles";
@@ -85,6 +85,60 @@ export function CaptionSample({
     >
       <CaptionSampleText style={style} />
     </span>
+  );
+}
+
+/**
+ * A small icon of a caption style for menu rows (24px grid, `currentColor`): a 16:9 frame with
+ * the caption drawn the way the style looks (a heavy bar for Bold, a lit first word for
+ * Karaoke, a filled box for Boxed, a thin low line for Minimal). `null` is captions off: the
+ * empty frame, struck through.
+ */
+export function CaptionGlyph({
+  style,
+  className = "size-4",
+}: {
+  style: CaptionStyle | null;
+  className?: string;
+}) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.75}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+      className={`shrink-0 ${className}`}
+    >
+      <rect x="2.5" y="5" width="19" height="14" rx="2.5" />
+      {style === null && <path d="M4.5 20.5 19.5 3.5" />}
+      {style === "classic" && <path d="M7.5 14.5h9" />}
+      {style === "bold" && <path d="M7 14.5h10" strokeWidth={3.25} />}
+      {style === "karaoke" && (
+        <>
+          <path d="M7.5 14.5h4" strokeWidth={2.25} />
+          <path d="M14 14.5h2.5" strokeWidth={2.25} opacity="0.45" />
+        </>
+      )}
+      {style === "boxed" && (
+        <rect
+          x="6.5"
+          y="12"
+          width="11"
+          height="4.5"
+          rx="1.25"
+          fill="currentColor"
+          stroke="none"
+          opacity="0.7"
+        />
+      )}
+      {style === "minimal" && (
+        <path d="M9 16h6" strokeWidth={1.25} opacity="0.8" />
+      )}
+    </svg>
   );
 }
 

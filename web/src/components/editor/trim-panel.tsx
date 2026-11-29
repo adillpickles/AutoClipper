@@ -79,7 +79,9 @@ function TrimField({
           {formatTime(shownS)}
         </span>
       </div>
-      <div className="flex items-center gap-1">
+      {/* Wraps on a phone, so "Set … to playhead" drops to its own line instead of widening
+          the page. */}
+      <div className="flex flex-wrap items-center gap-1">
         {[-5, -1].map((delta) => (
           <button
             key={delta}
@@ -126,7 +128,7 @@ function TrimField({
             className={buttonClasses({
               variant: "ghost",
               size: "sm",
-              className: "ml-1",
+              className: "sm:ml-1",
             })}
             {...lockProps}
           >
