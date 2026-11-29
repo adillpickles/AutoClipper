@@ -11,8 +11,21 @@ in captions of what is said in it:
 2. `group_words` groups the words into short lines sized for a 1080x1920 frame: at most
    `MAX_LINE_CHARS` characters and `MAX_LINE_WORDS` words, broken at pauses, each shown from its
    first word's start to its last word's end.
-3. `ass_subtitles` writes the lines as an ASS file in one clean style (bold white text with a
-   black outline in the lower third), and FFmpeg's ``subtitles`` filter (libass) burns it in.
+3. `ass_subtitles` writes the lines as an ASS file in one of the `CAPTION_STYLES` (#261), and
+   FFmpeg's ``subtitles`` filter (libass) burns it in:
+
+   - ``classic`` (the default): bold white text with a black outline in the lower third.
+   - ``bold``: larger uppercase text with a heavy outline; the word being spoken is yellow.
+   - ``karaoke``: each word lights up green as it's spoken and stays lit for the line.
+   - ``boxed``: white text on a rounded, translucent dark box.
+   - ``minimal``: smaller regular-weight text, a little lower in the frame, with a soft dark
+     halo.
+
+   Every style uses Arial, the font captions have always asked for. Windows and macOS ship
+   it. On Linux, fontconfig maps it to the metric-compatible Liberation Sans or Arimo only
+   when one is installed (``fonts-liberation``, docs/development/setup.md); otherwise it
+   falls back to a wider font such as DejaVu Sans. The word-timed looks (``bold``,
+   ``karaoke``) follow each line's word timestamps.
 
 Times are seconds from the clip's start. A clip without speech is exported without captions.
 """
@@ -28,9 +41,9 @@ import tempfile
 import threading
 import wave
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Final, Literal, Protocol
+from typing import Final, Literal, Protocol, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -40,6 +53,7 @@ from autoclipper.export.cut import Interval
 from autoclipper.export.encode import EncodeSettings, ExportRequest, ExportResult, export_clip
 from autoclipper.export.errors import ExportError
 from autoclipper.export.reframe import OUTPUT_HEIGHT, OUTPUT_WIDTH
+from autoclipper.export.text_width import bold_text_width
 from autoclipper.export.timeline import timeline_window
 from autoclipper.ffmpeg import (
     TIMELINE_AUDIO_FILTER,
@@ -50,6 +64,7 @@ from autoclipper.ffmpeg import (
     probe,
     run_command,
 )
+from autoclipper.schemas import CAPTION_STYLES, CaptionStyle
 
 log = logging.getLogger(__name__)
 
@@ -67,9 +82,33 @@ DEFAULT_MODEL: Final = "base"
 # The export stages a captioned export goes through (api-contract.md § 6.3).
 type Stage = Literal["transcribing", "rendering"]
 
+# `CaptionStyle` and `CAPTION_STYLES` (every style the renderer draws, in the order a picker
+# shows them) come from the API contract (api-contract.md § 6.6), so the two can't drift.
+DEFAULT_CAPTION_STYLE: Final[CaptionStyle] = "classic"
+"""The style when none is given: today's look, so older clients see no change."""
+
 
 class CaptioningError(ExportError):
     """Transcription failed, or faster-whisper isn't installed (api-contract.md § 6.3)."""
+
+
+class UnknownCaptionStyleError(ExportError, ValueError):
+    """A caption style that isn't one of `CAPTION_STYLES`."""
+
+
+def caption_style_named(name: str | None) -> CaptionStyle:
+    """The `CaptionStyle` called `name`; None means `DEFAULT_CAPTION_STYLE`.
+
+    Raises:
+        UnknownCaptionStyleError: `name` isn't one of `CAPTION_STYLES`.
+    """
+    if name is None:
+        return DEFAULT_CAPTION_STYLE
+    if name not in CAPTION_STYLES:
+        raise UnknownCaptionStyleError(
+            f"unknown caption style {name!r}; choose one of {', '.join(CAPTION_STYLES)}"
+        )
+    return cast(CaptionStyle, name)
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,11 +122,16 @@ class Word:
 
 @dataclass(frozen=True, slots=True)
 class CaptionLine:
-    """One caption on screen, in seconds from the clip's start."""
+    """One caption on screen, in seconds from the clip's start.
+
+    `words` are the timed words the line was grouped from (`group_words`), used by the
+    word-timed styles; a line without them is drawn as plain text in any style.
+    """
 
     text: str
     start_s: float
     end_s: float
+    words: tuple[Word, ...] = ()
 
 
 class Transcriber(Protocol):
@@ -232,24 +276,28 @@ def group_words(
         groups.append([word])
     lines = [
         CaptionLine(
-            " ".join(w.text.strip() for w in g), g[0].start_s, max(g[-1].end_s, g[0].start_s + 0.2)
+            " ".join(w.text.strip() for w in g),
+            g[0].start_s,
+            max(g[-1].end_s, g[0].start_s + 0.2),
+            tuple(g),
         )
         for g in groups
     ]
     for i in range(len(lines) - 1):
         gap = lines[i + 1].start_s - lines[i].end_s
         if 0 < gap < HOLD_S:
-            lines[i] = CaptionLine(lines[i].text, lines[i].start_s, lines[i + 1].start_s)
+            lines[i] = replace(lines[i], end_s=lines[i + 1].start_s)
         elif gap < 0:  # overlapping word times: end where the next line starts
-            lines[i] = CaptionLine(
-                lines[i].text, lines[i].start_s, max(lines[i].start_s + 0.05, lines[i + 1].start_s)
-            )
+            lines[i] = replace(lines[i], end_s=max(lines[i].start_s + 0.05, lines[i + 1].start_s))
     return lines
 
 
+def _centis(seconds: float) -> int:
+    return max(0, round(seconds * 100))
+
+
 def _ass_time(seconds: float) -> str:
-    centis = max(0, round(seconds * 100))
-    h, rest = divmod(centis, 360_000)
+    h, rest = divmod(_centis(seconds), 360_000)
     m, rest = divmod(rest, 6000)
     s, cs = divmod(rest, 100)
     return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
@@ -260,20 +308,246 @@ def _ass_text(text: str) -> str:
     return re.sub(r"[{}\\]", "", text).replace("\n", " ")
 
 
+@dataclass(frozen=True, slots=True)
+class _Look:
+    r"""One caption style's ASS ``Default`` style.
+
+    Sizes are frame pixels at the vertical clip's 1920 px height and scale with the frame
+    height. Colours are ASS ``&HAABBGGRR`` (alpha 00 is opaque).
+
+    Attributes:
+        blur: A ``\blur`` at the start of every event. With an outline, libass blurs only the
+            outline and shadow, so the text stays sharp in a soft halo.
+        fixed_borders: Keep the outline, shadow and side margins at these values whatever the
+            frame (``classic`` only, so its output stays exactly as before #261).
+    """
+
+    font_size: float
+    bold: bool
+    primary: str
+    secondary: str
+    outline_colour: str
+    back_colour: str
+    outline: float
+    shadow: float
+    margin_v: float
+    margin_h: float = 80
+    upper: bool = False
+    blur: float = 0
+    fixed_borders: bool = False
+
+
+_WHITE: Final = "&H00FFFFFF"
+_BLACK: Final = "&H00000000"
+_LOOKS: Final[dict[CaptionStyle, _Look]] = {
+    "classic": _Look(84, True, _WHITE, _WHITE, _BLACK, "&H64000000", 7, 2, 460, fixed_borders=True),
+    "bold": _Look(100, True, _WHITE, _WHITE, _BLACK, "&H80000000", 10, 3, 460, upper=True),
+    # Lit words take the primary colour (green #4ADE80); words still to come, the secondary.
+    "karaoke": _Look(88, True, "&H0080DE4A", _WHITE, _BLACK, "&H64000000", 6, 2, 460),
+    "boxed": _Look(72, True, _WHITE, _WHITE, _BLACK, _BLACK, 0, 0, 460),
+    # A 50 % black outline, blurred into a halo, keeps the light text readable on bright video;
+    # 370 px up keeps it above most of the platforms' bottom overlays, still lower than the rest.
+    "minimal": _Look(64, False, _WHITE, _WHITE, "&H80000000", "&H66000000", 3, 2, 370, blur=3),
+}
+# ``bold``: the word being spoken (inline colour, &HBBGGRR&): yellow #FFE600.
+_ACTIVE_WORD_COLOUR: Final = "&H00E6FF&"
+# ``boxed``: the box, as fractions of the font size, and its colour (#141414, 85 % opaque).
+_BOX_PAD_X: Final = 0.45
+_BOX_PAD_Y: Final = 0.22
+_BOX_RADIUS: Final = 0.32
+_BOX_COLOUR: Final = "&H141414&"
+_BOX_ALPHA: Final = "&H26&"
+# The box is sized for text this much wider than Arial's widths, so a wider fallback font
+# (Linux without Liberation Sans or Arimo) still leaves padding inside it.
+_BOX_SLACK: Final = 0.08
+# The circle's cubic Bezier constant, for the box's rounded corners.
+_KAPPA: Final = 0.5523
+
+
+def _num(value: float) -> str:
+    return f"{round(value, 1):g}"
+
+
+def _dialogue(start_cs: int, end_cs: int, text: str, *, layer: int = 0) -> str:
+    return (
+        f"Dialogue: {layer},{_ass_time(start_cs / 100)},{_ass_time(end_cs / 100)},Default,,0,0,0,,"
+        f"{text}"
+    )
+
+
+def _word_texts(line: CaptionLine, *, upper: bool) -> list[tuple[str, float]]:
+    """The line's words as ASS-safe text with their start times; empty if it has none."""
+    words: list[tuple[str, float]] = []
+    for word in line.words:
+        text = _ass_text(word.text).strip()
+        if text:
+            words.append((text.upper() if upper else text, word.start_s))
+    return words
+
+
+def _word_offsets(starts: Sequence[float], start_cs: int, end_cs: int) -> list[int]:
+    """Each word's start in centiseconds from the line's start, in order, inside the line."""
+    offsets: list[int] = []
+    for start_s in starts:
+        offset = min(max(_centis(start_s) - start_cs, 0), end_cs - start_cs)
+        offsets.append(max(offset, offsets[-1]) if offsets else offset)
+    return offsets
+
+
+def _plain_text(line: CaptionLine, look: _Look) -> str:
+    text = _ass_text(line.text)
+    return text.upper() if look.upper else text
+
+
+def _shrink_to_fit(text: str, font_size: int, outline: float, max_width: float) -> str:
+    r"""A ``\fscx``/``\fscy`` override that shrinks `text`'s widest word to fit `max_width`.
+
+    The word fits with its outline on both sides. The override is empty if it already fits.
+    libass wraps a line between words but never inside one, so a word wider than the frame
+    (a long shout like "NOOOOOOOOOOOOOOO") would run off its edges. The scale is conservative
+    whether or not libass scales the outline with the text.
+    """
+    widest = max((bold_text_width(word, font_size) for word in text.split()), default=0.0)
+    if widest <= 0 or widest + 2 * outline <= max_width:
+        return ""
+    percent = math.floor(1000 * max(max_width - 2 * outline, 1.0) / widest) / 10
+    return f"\\fscx{_num(percent)}\\fscy{_num(percent)}"
+
+
+def _active_word_events(line: CaptionLine, look: _Look, lead: str) -> list[str]:
+    """``bold``: one event per word, from its start to the next word's, with it highlighted.
+
+    `lead` holds override tags for the start of every event (and after each reset).
+    """
+    start_cs, end_cs = _centis(line.start_s), _centis(line.end_s)
+    opening = f"{{{lead}}}" if lead else ""
+    words = _word_texts(line, upper=look.upper)
+    if not words:
+        return [_dialogue(start_cs, end_cs, opening + _plain_text(line, look))]
+    offsets = _word_offsets([start for _, start in words], start_cs, end_cs)
+    # The first word is lit from the line's start, and the last stays lit to its end.
+    bounds = [start_cs, *(start_cs + o for o in offsets[1:]), end_cs]
+    events: list[str] = []
+    for i in range(len(words)):
+        if bounds[i + 1] <= bounds[i]:  # a word spoken within the same centisecond
+            continue
+        # \r resets every override to the style's, so the lead is set again after it.
+        text = " ".join(
+            f"{{\\1c{_ACTIVE_WORD_COLOUR}}}{word}{{\\r{lead}}}" if j == i else word
+            for j, (word, _) in enumerate(words)
+        )
+        events.append(_dialogue(bounds[i], bounds[i + 1], opening + text))
+    return events
+
+
+def _karaoke_events(line: CaptionLine, look: _Look, lead: str) -> list[str]:
+    r"""``karaoke``: one event whose ``\k`` tags light each word at its start time.
+
+    `lead` holds override tags for the start of the event.
+    """
+    start_cs, end_cs = _centis(line.start_s), _centis(line.end_s)
+    opening = f"{{{lead}}}" if lead else ""
+    words = _word_texts(line, upper=look.upper)
+    if not words:
+        return [_dialogue(start_cs, end_cs, opening + _plain_text(line, look))]
+    offsets = _word_offsets([start for _, start in words], start_cs, end_cs)
+    # A \k syllable turns from the secondary to the primary colour when it starts; each starts
+    # where the previous one's duration ends, so the durations are the gaps between starts.
+    parts = [f"{{\\k{offsets[0]}}}"] if offsets[0] > 0 else []
+    for i, (word, _) in enumerate(words):
+        last = i == len(words) - 1
+        duration = (end_cs - start_cs if last else offsets[i + 1]) - offsets[i]
+        parts.append(f"{{\\k{duration}}}{word}{'' if last else ' '}")
+    return [_dialogue(start_cs, end_cs, opening + "".join(parts))]
+
+
+def _rows(text: str, font_size: float, max_width: float) -> list[str]:
+    """`text` on one row, or split into the two rows whose wider one is narrowest."""
+    words = text.split()
+    if len(words) < 2 or bold_text_width(text, font_size) <= max_width:
+        return [text]
+    splits = [(" ".join(words[:i]), " ".join(words[i:])) for i in range(1, len(words))]
+    return list(min(splits, key=lambda rows: max(bold_text_width(row, font_size) for row in rows)))
+
+
+def _rounded_rect(width: float, height: float, radius: float) -> str:
+    r"""An ASS drawing (``\p1`` units) of a `width` x `height` box with rounded corners."""
+    w, h = round(width), round(height)
+    r = round(min(radius, w / 2, h / 2))
+    c = round(r * (1 - _KAPPA))  # from a corner's end to its control point, along the edge
+    return (
+        f"m {r} 0 l {w - r} 0 b {w - c} 0 {w} {c} {w} {r} "
+        f"l {w} {h - r} b {w} {h - c} {w - c} {h} {w - r} {h} "
+        f"l {r} {h} b {c} {h} 0 {h - c} 0 {h - r} "
+        f"l 0 {r} b 0 {c} {c} 0 {r} 0"
+    )
+
+
+def _boxed_events(
+    line: CaptionLine, font_size: int, margin_v: int, margin_h: int, play_res: tuple[int, int]
+) -> list[str]:
+    """``boxed``: a rounded box (layer 0) sized to the text, and the text on it (layer 1).
+
+    The text is laid out here rather than by libass, so the box fits it: one row, or two
+    balanced rows when one would be too wide, shrunk to fit when even those are. The box
+    leaves `_BOX_SLACK` of extra room for a font wider than Arial. Its bottom sits `margin_v`
+    above the frame's bottom, like the other styles' text.
+    """
+    width, height = play_res
+    start_cs, end_cs = _centis(line.start_s), _centis(line.end_s)
+    pad_x, pad_y = _BOX_PAD_X * font_size, _BOX_PAD_Y * font_size
+    # The widest text (in Arial's widths) whose box, slack included, fits between the margins.
+    max_text_width = max(1.0, width - 2 * margin_h - 2 * pad_x) / (1 + _BOX_SLACK)
+    rows = _rows(_ass_text(line.text), font_size, max_text_width)
+    text_width = max(bold_text_width(row, font_size) for row in rows)
+    scale = min(1.0, max_text_width / text_width) if text_width > 0 else 1.0
+    box_width = text_width * scale * (1 + _BOX_SLACK) + 2 * pad_x
+    box_height = len(rows) * font_size * scale + 2 * pad_y
+    x, y = round(width / 2), round(height - margin_v - box_height / 2)
+    shrink = "" if scale == 1.0 else f"\\fscx{_num(scale * 100)}\\fscy{_num(scale * 100)}"
+    box = (
+        f"{{\\an5\\pos({x},{y})\\bord0\\shad0\\1c{_BOX_COLOUR}\\1a{_BOX_ALPHA}\\p1}}"
+        f"{_rounded_rect(box_width, box_height, _BOX_RADIUS * font_size)}"
+    )
+    text = f"{{\\an5\\pos({x},{y})\\q2{shrink}}}" + "\\N".join(rows)
+    return [
+        _dialogue(start_cs, end_cs, box, layer=0),
+        _dialogue(start_cs, end_cs, text, layer=1),
+    ]
+
+
 def ass_subtitles(
     lines: Sequence[CaptionLine],
     *,
     play_res: tuple[int, int] = (OUTPUT_WIDTH, OUTPUT_HEIGHT),
+    style: CaptionStyle = DEFAULT_CAPTION_STYLE,
 ) -> str:
-    """An ASS document showing `lines` on one frame, in one clean default style.
+    """An ASS document showing `lines` on one frame in `style` (module docs).
 
     `play_res` is the frame the ASS coordinates are written for: the vertical clip's
-    1080x1920 by default, or the highlights video's 1920x1080. The font and margins scale
-    with the frame height, so the style suits either.
+    1080x1920 by default, or the highlights video's 1920x1080. Font sizes and margins scale
+    with the frame height, so every style suits either.
+
+    Raises:
+        UnknownCaptionStyleError: `style` isn't one of `CAPTION_STYLES`.
     """
+    name = caption_style_named(style)
+    look = _LOOKS[name]
     width, height = play_res
-    font_size = max(16, round(84 * height / OUTPUT_HEIGHT))
-    margin_v = max(10, round(460 * height / OUTPUT_HEIGHT))
+
+    def scaled(size: float) -> float:
+        # Multiply before dividing, as captions always have, so ``classic`` rounds exactly as
+        # it did before #261 at every frame height.
+        return size * height / OUTPUT_HEIGHT
+
+    def border(size: float) -> float:
+        return size if look.fixed_borders else scaled(size)
+
+    font_size = max(16, round(scaled(look.font_size)))
+    margin_v = max(10, round(scaled(look.margin_v)))
+    margin_h = round(border(look.margin_h))
+    outline, shadow = border(look.outline), border(look.shadow)
+    blur = f"\\blur{_num(border(look.blur))}" if look.blur else ""
     header = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {width}
@@ -283,17 +557,34 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,Arial,{font_size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,7,2,2,80,80,{margin_v},1
+Style: Default,Arial,{font_size},{look.primary},{look.secondary},{look.outline_colour},{look.back_colour},{-1 if look.bold else 0},0,0,0,100,100,0,0,1,{_num(outline)},{_num(shadow)},2,{margin_h},{margin_h},{margin_v},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """  # noqa: E501 - ASS format lines can't be wrapped
-    events = [
-        f"Dialogue: 0,{_ass_time(line.start_s)},{_ass_time(line.end_s)},Default,,0,0,0,,"
-        f"{_ass_text(line.text)}"
-        for line in lines
-        if line.end_s > line.start_s
-    ]
+    events: list[str] = []
+    for line in lines:
+        if line.end_s <= line.start_s:
+            continue
+        if name == "boxed":
+            events.extend(_boxed_events(line, font_size, margin_v, margin_h, play_res))
+        elif name in ("bold", "karaoke"):
+            # The big word-timed looks shrink a line whose widest word wouldn't fit.
+            shrink = _shrink_to_fit(
+                _plain_text(line, look), font_size, outline, width - 2 * margin_h
+            )
+            lead = blur + shrink
+            if name == "bold":
+                events.extend(_active_word_events(line, look, lead))
+            else:
+                events.extend(_karaoke_events(line, look, lead))
+        else:
+            opening = f"{{{blur}}}" if blur else ""
+            events.append(
+                _dialogue(
+                    _centis(line.start_s), _centis(line.end_s), opening + _plain_text(line, look)
+                )
+            )
     return header + "\n".join(events) + ("\n" if events else "")
 
 
@@ -395,9 +686,7 @@ def caption_lines_for(
             w for w in transcriber(wav) if w.start_s < interval.duration_s
         ]  # nothing past the clip's end
     lines = group_words(words)
-    return [
-        CaptionLine(line.text, line.start_s, min(line.end_s, interval.duration_s)) for line in lines
-    ]
+    return [replace(line, end_s=min(line.end_s, interval.duration_s)) for line in lines]
 
 
 _TRANSCRIBERS: dict[str, FasterWhisperTranscriber] = {}
@@ -444,6 +733,7 @@ def export_clip_with_captions(
     check_cut: Callable[[Interval], None] | None = None,
     on_stage: Callable[[Stage], None] | None = None,
     transcript_cache: TranscriptWordCache | None = None,
+    caption_style: CaptionStyle = DEFAULT_CAPTION_STYLE,
 ) -> ExportResult:
     """Export `request` with burned-in captions of its speech.
 
@@ -460,12 +750,16 @@ def export_clip_with_captions(
         on_stage: Called with ``transcribing`` before transcription and ``rendering`` after it.
         transcript_cache: Optional transcript cache checked before extracting audio or running
             `transcriber` (#64).
+        caption_style: How the captions look (`CAPTION_STYLES`).
 
     Raises:
+        UnknownCaptionStyleError: `caption_style` isn't one of `CAPTION_STYLES`; raised before
+            any work.
         CaptioningError: The audio couldn't be extracted or transcribed; nothing is written
             (the contract never delivers an uncaptioned file when captions were asked for).
         The exceptions of `export_clip`.
     """
+    style = caption_style_named(caption_style)
     transcribe = (
         transcriber if transcriber is not None else transcriber_for(get_settings().whisper_model)
     )
@@ -493,11 +787,11 @@ def export_clip_with_captions(
             )
             if on_stage is not None:
                 on_stage("rendering")
-            log.info("captions lines=%d start_s=%.3f", len(lines), actual.start_s)
+            log.info("captions lines=%d start_s=%.3f style=%s", len(lines), actual.start_s, style)
             if not lines:
                 return []
             ass = work / "captions.ass"
-            ass.write_text(ass_subtitles(lines), encoding="utf-8")
+            ass.write_text(ass_subtitles(lines, style=style), encoding="utf-8")
             return [subtitles_filter(ass)]
 
         result = export_clip(request, settings=settings, filters_for_cut=filters, runner=runner)

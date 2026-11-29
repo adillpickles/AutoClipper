@@ -389,6 +389,21 @@ class ExportLayout(StrEnum):
     STACKED = "stacked"
 
 
+class CaptionStyleOption(StrEnum):
+    """The caption styles of docs/architecture/api-contract.md (`CaptionStyle`, #261)."""
+
+    CLASSIC = "classic"
+    BOLD = "bold"
+    KARAOKE = "karaoke"
+    BOXED = "boxed"
+    MINIMAL = "minimal"
+
+
+_CAPTION_STYLE_HELP = (
+    "Caption look: classic (default), bold, karaoke, boxed or minimal. Implies --captions."
+)
+
+
 def _parse_region_option(value: str) -> tuple[float, float, float, float]:
     """Parse ``x,y,width,height`` normalized coordinates from a CLI flag."""
     parts = value.split(",")
@@ -446,6 +461,10 @@ def export(
         bool,
         typer.Option(help="Burn in captions of the speech (needs `uv sync --extra captions`)."),
     ] = False,
+    caption_style: Annotated[
+        CaptionStyleOption | None,
+        typer.Option(help=_CAPTION_STYLE_HELP, show_default=False),
+    ] = None,
     output: Annotated[
         Path | None,
         typer.Option(
@@ -499,7 +518,8 @@ def export(
         interval=Interval(start, end),
         output=target,
         layout=layout.value,
-        captions=captions,
+        captions=captions or caption_style is not None,
+        caption_style=(caption_style or CaptionStyleOption.CLASSIC).value,
         overwrite=overwrite,
         stacked_layout=stacked,
         stacked_fallback=preset,
@@ -558,6 +578,10 @@ def highlights(
     captions: Annotated[
         bool, typer.Option(help="Burn in captions of each segment's speech.")
     ] = False,
+    caption_style: Annotated[
+        CaptionStyleOption | None,
+        typer.Option(help=_CAPTION_STYLE_HELP, show_default=False),
+    ] = None,
     segments: Annotated[
         Path | None,
         typer.Option(
@@ -672,8 +696,9 @@ def highlights(
             segments=chosen,
             output=target,
             order=order.value,  # type: ignore[arg-type]
-            captions=captions,
+            captions=captions or caption_style is not None,
             overwrite=overwrite,
+            caption_style=(caption_style or CaptionStyleOption.CLASSIC).value,
         )
         rendered = render_highlights(request)
     except InvalidHighlightsBoundsError as exc:

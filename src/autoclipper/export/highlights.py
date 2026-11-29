@@ -6,7 +6,8 @@ framing in a 1920x1080 frame (a source that isn't 16:9 is scaled to fit and lett
 joined with a 0.5 s fade through black — the last 0.25 s of one segment fades out and the
 first 0.25 s of the next fades in, picture and sound together, so the video lasts exactly
 the sum of its segments. Optional captions are burned in per segment with the same
-captioning as clip exports (#21). The result is one H.264/AAC MP4, written atomically.
+captioning and caption styles as clip exports (#21, #261). The result is one H.264/AAC MP4,
+written atomically.
 
 `resolve_segments` applies § 7.1 to a saved `AnalysisResult`: the explicit segments, or the
 top `count` candidates' own bounds, ordered chronologically (stream order) or by rank. The
@@ -28,9 +29,12 @@ from typing import Final, Literal
 from autoclipper.analysis import AnalysisResult
 from autoclipper.config import get_settings
 from autoclipper.export.captions import (
+    DEFAULT_CAPTION_STYLE,
+    CaptionStyle,
     Transcriber,
     ass_subtitles,
     caption_lines_for,
+    caption_style_named,
     subtitles_filter,
     transcriber_for,
 )
@@ -139,6 +143,8 @@ class HighlightsRequest:
         order: As resolved, recorded in the result.
         captions: Burn in captions of each segment's speech.
         overwrite: Replace an existing file at `output`.
+        caption_style: How the captions look (``classic`` by default, #261); used only with
+            `captions`, though an unknown name is always rejected.
     """
 
     source: Path
@@ -147,6 +153,7 @@ class HighlightsRequest:
     order: Order = "chronological"
     captions: bool = False
     overwrite: bool = False
+    caption_style: CaptionStyle = DEFAULT_CAPTION_STYLE
 
 
 @dataclass(frozen=True, slots=True)
@@ -290,6 +297,7 @@ def render_highlights(
         runner: Executes FFmpeg and FFprobe. Defaults to `run_subprocess`; tests pass a fake.
 
     Raises:
+        UnknownCaptionStyleError: `request.caption_style` isn't a known caption style.
         FileNotFoundError: An effective segment source file (`segment.source or request.source`)
             isn't a file.
         FileExistsError: `request.output` exists and `request.overwrite` is False.
@@ -304,6 +312,7 @@ def render_highlights(
     """
     encode = EncodeSettings() if settings is None else settings
     output = request.output.absolute()
+    caption_style_named(request.caption_style)  # an unknown style fails before any work
     _check_bounds(request.segments)
     sources = {segment.source or request.source for segment in request.segments}
     for source in sources:
@@ -321,11 +330,12 @@ def render_highlights(
             on_stage(stage)
 
     log.info(
-        "highlights start source=%s segments=%d order=%s captions=%s out=%s",
+        "highlights start source=%s segments=%d order=%s captions=%s caption_style=%s out=%s",
         request.source,
         len(request.segments),
         request.order,
         request.captions,
+        request.caption_style,
         output,
     )
     report("obtaining_media")
@@ -586,7 +596,11 @@ def _render_segment(
             )
             ass = work_dir / f"captions-{index:03d}.ass"
             ass.write_text(
-                ass_subtitles(lines, play_res=(HIGHLIGHTS_WIDTH, HIGHLIGHTS_HEIGHT)),
+                ass_subtitles(
+                    lines,
+                    play_res=(HIGHLIGHTS_WIDTH, HIGHLIGHTS_HEIGHT),
+                    style=request.caption_style,
+                ),
                 encoding="utf-8",
                 newline="\n",
             )

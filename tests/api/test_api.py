@@ -3099,7 +3099,7 @@ def test_the_health_endpoint_reports_the_pipeline_runner(
         "schema_version": "1.2",
         "job_runner": "pipeline",
         "captions_available": False,
-        "caption_styles": ["classic"],
+        "caption_styles": ["classic", "bold", "karaoke", "boxed", "minimal"],
         "layouts": ["center_crop", "stacked"],
     }
 

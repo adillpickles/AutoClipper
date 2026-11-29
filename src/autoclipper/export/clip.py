@@ -22,7 +22,14 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final, Literal
 
-from autoclipper.export.captions import Stage, Transcriber, export_clip_with_captions
+from autoclipper.export.captions import (
+    DEFAULT_CAPTION_STYLE,
+    CaptionStyle,
+    Stage,
+    Transcriber,
+    caption_style_named,
+    export_clip_with_captions,
+)
 from autoclipper.export.cut import Interval
 from autoclipper.export.encode import EncodeSettings, ExportRequest, ExportResult, export_clip
 from autoclipper.export.errors import ExportError
@@ -100,6 +107,8 @@ class ClipSpec:
         output: Where to write the MP4.
         layout: ``center_crop``, ``configured_region``, or ``stacked`` (#68).
         captions: Burn in captions of the speech.
+        caption_style: How the captions look (``classic`` by default, #261); used only with
+            `captions`, though an unknown name is always rejected.
         overwrite: Replace an existing file at `output`.
         stacked_layout: An explicit `StackedLayout` for ``stacked``, used as is (no detection).
         stacked_fallback: A `StackedLayout` for ``stacked`` used only when facecam detection
@@ -113,6 +122,7 @@ class ClipSpec:
     output: Path
     layout: LayoutName = "center_crop"
     captions: bool = False
+    caption_style: CaptionStyle = DEFAULT_CAPTION_STYLE
     overwrite: bool = False
     stacked_layout: StackedLayout | None = None
     stacked_fallback: StackedLayout | None = None
@@ -338,6 +348,7 @@ def render_clip(
             failed; the warning is also logged.
 
     Raises:
+        UnknownCaptionStyleError: `spec.caption_style` isn't a known caption style.
         ClipTooLongError: The interval is longer than `max_duration_s`.
         SourceMissingError: `spec.source` isn't a file.
         NoRegionConfiguredError: ``configured_region`` without a region.
@@ -346,6 +357,7 @@ def render_clip(
         ExportError, FFmpegError: As raised by `export_clip`.
     """
     interval = spec.interval
+    caption_style = caption_style_named(spec.caption_style)
     if interval.duration_s > max_duration_s:
         raise ClipTooLongError(
             f"clips can be at most {max_duration_s:g} s long; this one is {interval.duration_s:g} s"
@@ -403,4 +415,5 @@ def render_clip(
         runner=runner,
         check_cut=check_exact,
         on_stage=report,
+        caption_style=caption_style,
     )
