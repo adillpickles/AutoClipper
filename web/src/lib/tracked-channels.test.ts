@@ -1,0 +1,265 @@
+// @vitest-environment jsdom
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  isNewVod,
+  markVodsSeen,
+  MAX_SEEN_VODS,
+  MAX_TRACKED_CHANNELS,
+  parseTrackedChannels,
+  readTrackedChannels,
+  subscribeTrackedChannels,
+  trackChannel,
+  TRACKED_CHANNELS_KEY,
+  UNTRACKED_KEY,
+  untrackChannel,
+  updateChannelInfo,
+  VISIT_BASELINE_KEY,
+  visitBaseline,
+  wasUntrackedThisSession,
+} from "@/lib/tracked-channels";
+
+function channel(login: string, display = login) {
+  return { login, display_name: display, profile_image_url: null };
+}
+
+function stored(): unknown {
+  return JSON.parse(
+    window.localStorage.getItem(TRACKED_CHANNELS_KEY) ?? "null",
+  );
+}
+
+describe("tracked channels", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+  });
+
+  it("starts empty and keeps channels in the order they were tracked", () => {
+    expect(readTrackedChannels()).toEqual([]);
+    const now = new Date("2026-11-28T12:00:00Z");
+    expect(trackChannel(channel("user_001", "User_001"), now)).toBe("added");
+    expect(trackChannel(channel("other"), now)).toBe("added");
+
+    expect(readTrackedChannels().map((entry) => entry.login)).toEqual([
+      "user_001",
+      "other",
+    ]);
+    expect(readTrackedChannels()[0]).toEqual({
+      login: "user_001",
+      display_name: "User_001",
+      profile_image_url: null,
+      added_at: "2026-11-28T12:00:00.000Z",
+      seen_vod_ids: null,
+    });
+    expect(stored()).toHaveLength(2);
+  });
+
+  it("returns the same array until the list changes", () => {
+    trackChannel(channel("user_001"));
+    const first = readTrackedChannels();
+    expect(readTrackedChannels()).toBe(first);
+    trackChannel(channel("other"));
+    expect(readTrackedChannels()).not.toBe(first);
+  });
+
+  it("lowercases logins and updates a channel that is already tracked", () => {
+    trackChannel(channel("User_001", "User_001"));
+    expect(
+      trackChannel({
+        login: "user_001",
+        display_name: "Renamed",
+        profile_image_url: "https://example.invalid/a.png",
+      }),
+    ).toBe("updated");
+    expect(readTrackedChannels()).toHaveLength(1);
+    expect(readTrackedChannels()[0]).toMatchObject({
+      login: "user_001",
+      display_name: "Renamed",
+      profile_image_url: "https://example.invalid/a.png",
+    });
+  });
+
+  it(`keeps at most ${MAX_TRACKED_CHANNELS} channels`, () => {
+    for (let i = 0; i < MAX_TRACKED_CHANNELS; i += 1) {
+      expect(trackChannel(channel(`streamer_${i}`))).toBe("added");
+    }
+    expect(trackChannel(channel("one_more"))).toBe("full");
+    expect(readTrackedChannels()).toHaveLength(MAX_TRACKED_CHANNELS);
+    // An already tracked channel can still be refreshed when the list is full.
+    expect(trackChannel(channel("streamer_3", "Streamer 3"))).toBe("updated");
+  });
+
+  it("untracks a channel and clears the key when the list empties", () => {
+    trackChannel(channel("user_001"));
+    trackChannel(channel("other"));
+    untrackChannel("USER_001");
+    expect(readTrackedChannels().map((entry) => entry.login)).toEqual([
+      "other",
+    ]);
+    untrackChannel("other");
+    expect(readTrackedChannels()).toEqual([]);
+    expect(window.localStorage.getItem(TRACKED_CHANNELS_KEY)).toBeNull();
+  });
+
+  it("updates the name and avatar only of tracked channels", () => {
+    updateChannelInfo(channel("nobody"));
+    expect(readTrackedChannels()).toEqual([]);
+
+    trackChannel(channel("user_001"));
+    const before = readTrackedChannels();
+    updateChannelInfo(channel("user_001"));
+    expect(readTrackedChannels()).toBe(before);
+    updateChannelInfo({
+      login: "user_001",
+      display_name: "User_001",
+      profile_image_url: "https://example.invalid/b.png",
+    });
+    expect(readTrackedChannels()[0].profile_image_url).toBe(
+      "https://example.invalid/b.png",
+    );
+  });
+
+  it("remembers seen VODs newest first, without duplicates and capped", () => {
+    trackChannel(channel("user_001"));
+    markVodsSeen("user_001", ["3", "2", "1"]);
+    expect(readTrackedChannels()[0].seen_vod_ids).toEqual(["3", "2", "1"]);
+    markVodsSeen("user_001", ["4", "3"]);
+    expect(readTrackedChannels()[0].seen_vod_ids).toEqual(["4", "3", "2", "1"]);
+
+    const many = Array.from({ length: MAX_SEEN_VODS + 10 }, (_, i) => `v${i}`);
+    markVodsSeen("user_001", many);
+    expect(readTrackedChannels()[0].seen_vod_ids).toHaveLength(MAX_SEEN_VODS);
+    expect(readTrackedChannels()[0].seen_vod_ids?.[0]).toBe("v0");
+
+    // Untracked channels are ignored.
+    markVodsSeen("other", ["9"]);
+    expect(readTrackedChannels()).toHaveLength(1);
+  });
+
+  it("keeps the stored order when every VOD is already remembered", () => {
+    trackChannel(channel("user_001"));
+    markVodsSeen("user_001", ["3", "2", "1"]);
+    const before = readTrackedChannels();
+    markVodsSeen("user_001", ["2", "1"]);
+    expect(readTrackedChannels()).toBe(before);
+    expect(readTrackedChannels()[0].seen_vod_ids).toEqual(["3", "2", "1"]);
+  });
+
+  it("keeps this tab's before-the-visit set while VODs are marked seen", () => {
+    trackChannel(channel("user_001"));
+    // Never listed: nothing is new on the first visit.
+    expect(visitBaseline("user_001")).toBeNull();
+
+    window.sessionStorage.clear();
+    markVodsSeen("user_001", ["2", "1"]);
+    expect([...(visitBaseline("USER_001") ?? [])]).toEqual(["2", "1"]);
+    // Seeing more later in this tab (opening a VOD and coming back) keeps the set.
+    markVodsSeen("user_001", ["3"]);
+    expect([...(visitBaseline("user_001") ?? [])]).toEqual(["2", "1"]);
+    // A new tab starts from what's stored.
+    window.sessionStorage.clear();
+    expect([...(visitBaseline("user_001") ?? [])]).toEqual(["3", "2", "1"]);
+  });
+
+  it("remembers in this tab which channels it untracked until tracked again", () => {
+    trackChannel(channel("user_001"));
+    expect(wasUntrackedThisSession("user_001")).toBe(false);
+    visitBaseline("user_001");
+    untrackChannel("user_001");
+    expect(wasUntrackedThisSession("User_001")).toBe(true);
+    // Its baseline is forgotten, so tracking it again starts fresh.
+    expect(window.sessionStorage.getItem(VISIT_BASELINE_KEY)).toBe("{}");
+    trackChannel(channel("user_001"));
+    expect(wasUntrackedThisSession("user_001")).toBe(false);
+  });
+
+  it("ignores broken per-tab records", () => {
+    window.sessionStorage.setItem(UNTRACKED_KEY, "not json");
+    window.sessionStorage.setItem(VISIT_BASELINE_KEY, '["x"]');
+    expect(wasUntrackedThisSession("user_001")).toBe(false);
+    trackChannel(channel("user_001"));
+    markVodsSeen("user_001", ["1"]);
+    expect([...(visitBaseline("user_001") ?? [])]).toEqual(["1"]);
+  });
+
+  it("marks an empty first listing as a visit", () => {
+    trackChannel(channel("user_001"));
+    markVodsSeen("user_001", []);
+    expect(readTrackedChannels()[0].seen_vod_ids).toEqual([]);
+  });
+
+  it("calls a VOD new only when an earlier visit didn't list it", () => {
+    expect(isNewVod(null, "1")).toBe(false);
+    expect(isNewVod(new Set(["1"]), "1")).toBe(false);
+    expect(isNewVod(new Set(["1"]), "2")).toBe(true);
+  });
+
+  it("notifies subscribers on changes and on other tabs' writes", () => {
+    const listener = vi.fn();
+    const unsubscribe = subscribeTrackedChannels(listener);
+    trackChannel(channel("user_001"));
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    window.dispatchEvent(
+      new StorageEvent("storage", { key: TRACKED_CHANNELS_KEY }),
+    );
+    expect(listener).toHaveBeenCalledTimes(2);
+    window.dispatchEvent(new StorageEvent("storage", { key: "unrelated" }));
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    unsubscribe();
+    untrackChannel("user_001");
+    expect(listener).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads what another tab wrote", () => {
+    trackChannel(channel("user_001"));
+    window.localStorage.setItem(
+      TRACKED_CHANNELS_KEY,
+      JSON.stringify([
+        {
+          login: "other",
+          display_name: "Other",
+          profile_image_url: null,
+          added_at: "",
+          seen_vod_ids: null,
+        },
+      ]),
+    );
+    expect(readTrackedChannels().map((entry) => entry.login)).toEqual([
+      "other",
+    ]);
+  });
+
+  it("drops broken, duplicate and extra entries when parsing", () => {
+    expect(parseTrackedChannels(null)).toEqual([]);
+    expect(parseTrackedChannels("not json")).toEqual([]);
+    expect(parseTrackedChannels('{"login":"x"}')).toEqual([]);
+
+    const raw = JSON.stringify([
+      { login: "Good_One", display_name: "", seen_vod_ids: ["1", 2, ""] },
+      { login: "good_one" },
+      { login: "bad login!" },
+      { display_name: "no login" },
+      null,
+      ...Array.from({ length: 20 }, (_, i) => ({ login: `extra_${i}` })),
+    ]);
+    const parsed = parseTrackedChannels(raw);
+    expect(parsed).toHaveLength(MAX_TRACKED_CHANNELS);
+    expect(parsed[0]).toEqual({
+      login: "good_one",
+      display_name: "good_one",
+      profile_image_url: null,
+      added_at: "",
+      seen_vod_ids: ["1"],
+    });
+    expect(parsed[1].login).toBe("extra_0");
+  });
+});
