@@ -1127,15 +1127,30 @@ def test_the_timeline_defaults_to_the_candidate_plus_margins(
 
 def test_the_timeline_uses_the_requested_span(client: TestClient) -> None:
     job = _done_job(client)
+    url = f"{API}/jobs/{job['job_id']}/candidates/c001/timeline"
 
-    timeline = client.get(
-        f"{API}/jobs/{job['job_id']}/candidates/c001/timeline",
-        params={"start_s": 0, "end_s": 360},
-    ).json()
+    timeline = client.get(url, params={"start_s": 0, "end_s": 100}).json()
+    assert (timeline["start_s"], timeline["end_s"], timeline["step_s"]) == (0.0, 100.0, 0.1)
+    assert len(timeline["waveform"]) == 1000
+    assert timeline["filmstrip"]["frame_count"] == 25
 
-    assert (timeline["start_s"], timeline["end_s"], timeline["step_s"]) == (0.0, 360.0, 0.5)
-    assert len(timeline["waveform"]) == 720
-    assert timeline["filmstrip"]["frame_count"] == 30
+
+def test_the_timeline_serves_at_most_180_s_around_the_clip(client: TestClient) -> None:
+    job = _done_job(client)
+    url = f"{API}/jobs/{job['job_id']}/candidates/c001/timeline"
+
+    # c001 is 118-148 s: the whole 360 s VOD is cut to 180 s centred on its middle (133 s).
+    wide = client.get(url, params={"start_s": 0, "end_s": 360}).json()
+    assert (wide["start_s"], wide["end_s"], wide["step_s"]) == (43.0, 223.0, 0.25)
+    assert len(wide["waveform"]) == len(wide["chat"]) == 720
+    assert wide["filmstrip"]["frame_count"] == 30
+    assert wide["filmstrip"]["frame_times_s"] == list(filmstrip_frame_times(43.0, 223.0))
+
+    # A span that can't be centred on the clip keeps the 180 s nearest it.
+    later = client.get(url, params={"start_s": 120, "end_s": 360}).json()
+    assert (later["start_s"], later["end_s"]) == (120.0, 300.0)
+    away = client.get(url, params={"start_s": 160, "end_s": 360}).json()
+    assert (away["start_s"], away["end_s"]) == (160.0, 340.0)
 
 
 def test_the_timeline_reports_preparing_until_the_filmstrip_is_built(
@@ -1189,7 +1204,20 @@ def test_a_failed_filmstrip_is_unavailable_but_the_lanes_still_come(
         "frame_times_s": [],
         "tile_width": None,
         "tile_height": None,
+        "reason": "fetch_failed",
+        "message": "The frame thumbnails couldn't be made from this video.",
     }
+
+
+def test_a_vod_without_video_has_no_filmstrip_and_says_why(client: TestClient) -> None:
+    job = _done_job(client, "9000000007")
+
+    timeline = client.get(f"{API}/jobs/{job['job_id']}/candidates/c001/timeline").json()
+
+    assert timeline["waveform"]
+    filmstrip = timeline["filmstrip"]
+    assert (filmstrip["status"], filmstrip["reason"]) == ("unavailable", "source_unavailable")
+    assert filmstrip["message"].startswith("Preview isn't available")
 
 
 def test_a_vod_without_chat_has_no_chat_lane(client: TestClient) -> None:
@@ -1219,23 +1247,6 @@ def test_timeline_bounds_are_checked(client: TestClient, params: dict[str, int |
     assert response.status_code == 422
     expected = "invalid_request" if params.get("start_s") == "soon" else "invalid_timeline_bounds"
     assert response.json()["error"]["code"] == expected
-
-
-def test_the_pipeline_timeline_is_unavailable_until_269(
-    pipeline: Callable[..., TestClient], tmp_path: Path
-) -> None:
-    video = tmp_path / "vod.mp4"
-    video.write_bytes(b"video")
-    client = pipeline()
-    job = _done_job(client, video_path=str(video))
-
-    timeline = client.get(f"{API}/jobs/{job['job_id']}/candidates/c001/timeline").json()
-
-    assert timeline["status"] == "unavailable"
-    assert timeline["message"] == "Clip timeline data isn't available on this server yet."
-    assert (timeline["start_s"], timeline["end_s"], timeline["step_s"]) == (88.0, 178.0, 0.1)
-    assert (timeline["waveform"], timeline["chat"]) == (None, None)
-    assert timeline["filmstrip"]["status"] == "unavailable"
 
 
 @pytest.mark.parametrize(

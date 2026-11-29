@@ -176,8 +176,10 @@ def make_test_media(tmp_path: Path) -> Callable[..., Path]:
       test pattern encoded as H.264 (libx264, yuv420p); None for an audio-only file.
     - ``frame_rate`` (int, default 25): video frames per second.
     - ``sample_rate_hz`` (int, default 48000), ``channels`` (int, default 2), ``tone_hz``
-      (float, default 440.0): a constant ``sine`` tone. Its codec is the container's FFmpeg
-      default (AAC for ``.mp4``/``.m4a``, 16-bit PCM for ``.wav``).
+      (float or None, default 440.0): a constant ``sine`` tone, or silence for None. Its codec
+      is the container's FFmpeg default (AAC for ``.mp4``/``.m4a``, 16-bit PCM for ``.wav``).
+      FFmpeg's AAC encoder is slow on a pure tone (about 9 s for 6 minutes, far longer on a
+      busy CI runner), so long files whose audio the test doesn't listen to should use None.
 
     Media is generated at test time and never committed (AGENTS.md § 6 rule 1). Generating a
     file that already exists raises `FFmpegExitError` instead of overwriting it.
@@ -191,7 +193,7 @@ def make_test_media(tmp_path: Path) -> Callable[..., Path]:
         frame_rate: int = 25,
         sample_rate_hz: int = 48_000,
         channels: int = 2,
-        tone_hz: float = 440.0,
+        tone_hz: float | None = 440.0,
     ) -> Path:
         output = tmp_path / name
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -202,7 +204,11 @@ def make_test_media(tmp_path: Path) -> Callable[..., Path]:
             pattern = f"testsrc2=size={width}x{height}:rate={frame_rate}:duration={duration_s}"
             inputs += ["-f", "lavfi", "-i", pattern]
             video_options += ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"]
-        tone = f"sine=frequency={tone_hz}:sample_rate={sample_rate_hz}:duration={duration_s}"
+        if tone_hz is None:
+            layout = "mono" if channels == 1 else "stereo"
+            tone = f"anullsrc=r={sample_rate_hz}:cl={layout}:d={duration_s}"
+        else:
+            tone = f"sine=frequency={tone_hz}:sample_rate={sample_rate_hz}:duration={duration_s}"
         inputs += ["-f", "lavfi", "-i", tone]
         command = ffmpeg_command("-n", *inputs, *video_options, "-ac", str(channels), output)
         run_command(command, timeout_s=TEST_MEDIA_TIMEOUT_S)

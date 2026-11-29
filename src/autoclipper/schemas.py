@@ -783,7 +783,11 @@ class Framing(_Response):
 
 
 class Filmstrip(_Response):
-    """One horizontal sprite of frame thumbnails across a timeline span (§ 6.8)."""
+    """One horizontal sprite of frame thumbnails across a timeline span (§ 6.8).
+
+    ``reason`` is a `MediaUnavailableReason` (§ 5) and ``message`` says why, both set only
+    when the filmstrip is ``unavailable``.
+    """
 
     status: MediaStatus
     url: str | None
@@ -791,10 +795,14 @@ class Filmstrip(_Response):
     frame_times_s: tuple[FiniteFloat, ...]
     tile_width: int | None = Field(ge=1)
     tile_height: int | None = Field(ge=1)
+    reason: str | None = None
+    message: str | None = None
 
 
 MAX_TIMELINE_SPAN_S: Final = 600.0
 """The longest span one timeline request may cover (§ 6.8)."""
+MAX_TIMELINE_SERVED_S: Final = 180.0
+"""The longest span a timeline response covers: twice the longest export (§ 6.8)."""
 TIMELINE_DEFAULT_MARGIN_S: Final = 30.0
 """Without `start_s`/`end_s`, the timeline covers the candidate plus this much on each side."""
 _TIMELINE_STEPS_S: Final = (0.1, 0.25, 0.5, 1.0)
@@ -818,6 +826,34 @@ def timeline_step_s(span_s: float) -> float:
 def timeline_points(span_s: float, step_s: float) -> int:
     """How many points a span has: point ``i`` covers ``[i * step_s, (i + 1) * step_s)``."""
     return max(1, math.ceil(span_s / step_s - 1e-9))
+
+
+def served_timeline_span(
+    start_s: float,
+    end_s: float,
+    *,
+    clip_start_s: float,
+    clip_end_s: float,
+    bounds: tuple[float, float] | None,
+) -> tuple[float, float] | None:
+    """The part of a requested timeline span that a response covers (§ 6.8).
+
+    The span is cut to `bounds` (the candidate's export bounds, when export is available) and
+    then to `MAX_TIMELINE_SERVED_S`, keeping the clip's middle at its centre where the span
+    allows (otherwise the end nearest the clip).
+
+    Returns:
+        ``(start_s, end_s)``, or None when the span and `bounds` don't overlap.
+    """
+    if bounds is not None:
+        start_s, end_s = max(start_s, bounds[0]), min(end_s, bounds[1])
+        if not start_s < end_s:
+            return None
+    if end_s - start_s <= MAX_TIMELINE_SERVED_S:
+        return start_s, end_s
+    middle = (clip_start_s + clip_end_s) / 2
+    start = min(max(start_s, middle - MAX_TIMELINE_SERVED_S / 2), end_s - MAX_TIMELINE_SERVED_S)
+    return start, start + MAX_TIMELINE_SERVED_S
 
 
 def filmstrip_frame_times(start_s: float, end_s: float) -> tuple[float, ...]:

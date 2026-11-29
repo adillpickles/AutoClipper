@@ -17,6 +17,7 @@ import {
   queuePositions,
   resetMockStore,
   schedule,
+  servedTimelineSpan,
   timelineStepS,
 } from "@/lib/api/mock";
 import type { ApiClient } from "@/lib/api/client";
@@ -628,6 +629,8 @@ describe("mock framing and clip timeline", () => {
       frame_count: 23,
       tile_width: 160,
       tile_height: 90,
+      reason: null,
+      message: null,
     });
     expect(first.filmstrip.frame_times_s).toEqual(filmstripFrameTimes(88, 178));
 
@@ -640,11 +643,26 @@ describe("mock framing and clip timeline", () => {
 
   it("checks the span and leaves lanes out that the VOD lacks", async () => {
     const jobId = await doneJob();
+    const inside = await client.getClipTimeline(jobId, "c001", {
+      start_s: 0,
+      end_s: 100,
+    });
+    expect([inside.start_s, inside.end_s, inside.step_s]).toEqual([
+      0, 100, 0.1,
+    ]);
+    // At most 180 s are served, centred on the clip (118-148 s) where the span allows.
     const wide = await client.getClipTimeline(jobId, "c001", {
       start_s: 0,
       end_s: 360,
     });
-    expect([wide.step_s, wide.waveform?.length]).toEqual([0.5, 720]);
+    expect([wide.start_s, wide.end_s, wide.step_s]).toEqual([43, 223, 0.25]);
+    expect(wide.waveform).toHaveLength(720);
+    expect(wide.filmstrip.frame_times_s).toEqual(filmstripFrameTimes(43, 223));
+    const away = await client.getClipTimeline(jobId, "c001", {
+      start_s: 160,
+      end_s: 360,
+    });
+    expect([away.start_s, away.end_s]).toEqual([160, 340]);
 
     for (const params of [
       { start_s: 200, end_s: 100 },
@@ -666,8 +684,24 @@ describe("mock framing and clip timeline", () => {
       await doneJob("9000000007"),
       "c001",
     );
-    expect(noVideo.filmstrip.status).toBe("unavailable");
+    expect(noVideo.filmstrip).toMatchObject({
+      status: "unavailable",
+      reason: "source_unavailable",
+    });
+    expect(noVideo.filmstrip.message).toMatch(/^Preview isn't available/);
     expect(timelineStepS(250)).toBe(0.25);
+  });
+
+  it("cuts the served span to the export bounds and to 180 s around the clip", () => {
+    const clip = { start_s: 118, end_s: 148 };
+    expect(servedTimelineSpan(88, 178, clip, null)).toEqual([88, 178]);
+    expect(servedTimelineSpan(0, 360, clip, null)).toEqual([43, 223]);
+    expect(servedTimelineSpan(0, 360, clip, [88, 178])).toEqual([88, 178]);
+    expect(servedTimelineSpan(100, 400, clip, [0, 360])).toEqual([100, 280]);
+    expect(
+      servedTimelineSpan(0, 360, { start_s: 330, end_s: 350 }, null),
+    ).toEqual([180, 360]);
+    expect(servedTimelineSpan(0, 80, clip, [88, 178])).toBeNull();
   });
 
   it("checks the job and the candidate first", async () => {
