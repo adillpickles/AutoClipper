@@ -1,7 +1,12 @@
+import type { Metadata } from "next";
 import { Suspense } from "react";
 
 import { JobProgress } from "@/components/job-progress";
 import { JobProgressSkeleton } from "@/components/ui/skeleton";
+
+export const metadata: Metadata = {
+  title: "Analysis",
+};
 
 export default function JobPage() {
   return (

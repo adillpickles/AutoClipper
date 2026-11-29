@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { appNav } from "./selectors";
+import { appNav, DEMO_VOD_URL, JOB_URL, startPage } from "./selectors";
 
 // The app shell (#258): the sidebar remembers its state, and below 768px it's a drawer.
 
@@ -22,11 +22,27 @@ test("the sidebar starts collapsed and remembers being expanded", async ({
   await expect(html).toHaveAttribute("data-sidebar", "expanded");
   await expect(nav.collapse).toBeVisible();
 
-  // Keyboard: the collapse control works with Enter.
+  // Keyboard: the toggle works with Enter and keeps focus both ways.
   await nav.collapse.focus();
   await page.keyboard.press("Enter");
   await expect(html).toHaveAttribute("data-sidebar", "collapsed");
   await expect(nav.expand).toBeVisible();
+  await expect(nav.expand).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(html).toHaveAttribute("data-sidebar", "expanded");
+  await expect(nav.collapse).toBeFocused();
+});
+
+test("the sidebar shows a new analysis right away", async ({ page }) => {
+  await page.goto("/");
+  const start = startPage(page);
+  await start.vodInput.fill(DEMO_VOD_URL);
+  await start.submit.click();
+  await page.waitForURL(JOB_URL);
+  // Refreshed by the job being created and by the navigation, not the 10 s poll.
+  await expect(
+    appNav(page).nav.getByRole("link", { name: /\d+ (running|queued)/ }),
+  ).toBeVisible({ timeout: 3_000 });
 });
 
 test("on a phone the sidebar is a drawer from the top bar", async ({

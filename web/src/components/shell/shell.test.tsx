@@ -8,13 +8,13 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import type { MouseEvent, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AppShell } from "@/components/shell/app-shell";
 import { FocusTopBar } from "@/components/shell/focus-shell";
-import { PreflightStatus } from "@/components/shell/preflight-status";
 import {
-  RUNNING_JOBS_HREF,
+  ACTIVE_JOBS_POLL_MS,
   RUNNING_JOBS_POLL_MS,
 } from "@/components/shell/running-jobs";
 import {
@@ -22,29 +22,44 @@ import {
   SIDEBAR_STORAGE_KEY,
 } from "@/components/shell/sidebar-state";
 import { Breadcrumbs, TopBarTitle } from "@/components/shell/top-bar-title";
-import type { PreflightReport } from "@/lib/api/types";
+import { JOBS_CHANGED_EVENT } from "@/lib/api/events";
+import type { ListJobsParams } from "@/lib/api/types";
 
 const state = vi.hoisted(() => ({
   mockMode: true,
   pathname: "/",
+  running: 0,
+  queued: 0,
   listJobs: vi.fn(),
   getHealth: vi.fn(),
   getPreflight: vi.fn(),
   getToolSetup: vi.fn(),
-  startToolSetup: vi.fn(),
 }));
 
 vi.mock("next/navigation", () => ({
   usePathname: () => state.pathname,
 }));
 
+// Links render as anchors that never navigate (jsdom can't).
 vi.mock("next/link", () => ({
   default: ({
     href,
     children,
+    onClick,
     ...rest
-  }: { href: string; children: React.ReactNode } & Record<string, unknown>) => (
-    <a href={href} {...rest}>
+  }: {
+    href: string;
+    children: ReactNode;
+    onClick?: (event: MouseEvent<HTMLAnchorElement>) => void;
+  } & Record<string, unknown>) => (
+    <a
+      href={href}
+      onClick={(event) => {
+        onClick?.(event);
+        event.preventDefault();
+      }}
+      {...rest}
+    >
       {children}
     </a>
   ),
@@ -57,7 +72,6 @@ vi.mock("@/lib/api/client", () => ({
     getHealth: state.getHealth,
     getPreflight: state.getPreflight,
     getToolSetup: state.getToolSetup,
-    startToolSetup: state.startToolSetup,
   }),
 }));
 
@@ -73,11 +87,16 @@ function jobsPage(total: number) {
 }
 
 const sidebar = () => screen.getByRole("navigation", { name: "Primary" });
+const flush = () => act(async () => undefined);
 
 beforeEach(() => {
   state.mockMode = true;
   state.pathname = "/";
-  state.listJobs.mockResolvedValue(jobsPage(0));
+  state.running = 0;
+  state.queued = 0;
+  state.listJobs.mockImplementation(async (params?: ListJobsParams) =>
+    jobsPage(params?.state === "queued" ? state.queued : state.running),
+  );
   state.getToolSetup.mockResolvedValue({ state: "idle", items: [] });
   localStorage.clear();
   document.documentElement.dataset.sidebar = "collapsed";
@@ -108,7 +127,7 @@ describe("sidebar", () => {
         .getAllByRole("link", { name: "New analysis" })
         .every((a) => a.getAttribute("href") === "/"),
     ).toBe(true);
-    await act(async () => undefined);
+    await flush();
   });
 
   it("marks Library on a job's pages", async () => {
@@ -119,7 +138,7 @@ describe("sidebar", () => {
         .getByRole("link", { name: /^Library$/ })
         .getAttribute("aria-current"),
     ).toBe("page");
-    await act(async () => undefined);
+    await flush();
   });
 
   it("starts collapsed, shows rail tooltips, and remembers expanding", async () => {
@@ -150,7 +169,30 @@ describe("sidebar", () => {
     );
     expect(document.documentElement.dataset.sidebar).toBe("collapsed");
     expect(localStorage.getItem(SIDEBAR_STORAGE_KEY)).toBe("collapsed");
-    await act(async () => undefined);
+    await flush();
+  });
+
+  it("keeps keyboard focus on the toggle when it expands and collapses", async () => {
+    render(<AppShell>page</AppShell>);
+    await flush();
+    const toggle = within(sidebar()).getByRole("button", {
+      name: "Expand sidebar",
+    });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    act(() => toggle.focus());
+
+    fireEvent.click(toggle);
+    expect(document.activeElement).toBe(toggle);
+    expect(toggle.getAttribute("aria-label")).toBe("Collapse sidebar");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+
+    fireEvent.click(toggle);
+    expect(document.activeElement).toBe(toggle);
+    expect(toggle.getAttribute("aria-label")).toBe("Expand sidebar");
+    // One toggle in the sidebar, whatever the state.
+    expect(
+      within(sidebar()).getAllByRole("button", { name: /sidebar/i }),
+    ).toHaveLength(1);
   });
 
   it("restores the remembered state before the first paint", () => {
@@ -165,33 +207,80 @@ describe("sidebar", () => {
   });
 });
 
-describe("running jobs indicator", () => {
-  it("shows the running count, links to running analyses and polls while visible", async () => {
+describe("active jobs indicator", () => {
+  it("shows the running count, links to running analyses and keeps polling", async () => {
     vi.useFakeTimers();
-    state.listJobs.mockResolvedValue(jobsPage(2));
+    state.running = 2;
     render(<AppShell>page</AppShell>);
-    await act(async () => undefined);
+    await flush();
 
     expect(state.listJobs).toHaveBeenCalledWith({ state: "running", limit: 1 });
+    expect(state.listJobs).toHaveBeenCalledWith({ state: "queued", limit: 1 });
     const links = within(sidebar()).getAllByRole("link", { name: "2 running" });
     expect(links.length).toBeGreaterThan(0);
-    expect(links[0].getAttribute("href")).toBe(RUNNING_JOBS_HREF);
+    expect(links[0].getAttribute("href")).toBe("/library?state=running");
 
-    state.listJobs.mockResolvedValue(jobsPage(0));
+    // Something is active, so the next check comes sooner.
+    state.running = 0;
     await act(async () => {
-      vi.advanceTimersByTime(RUNNING_JOBS_POLL_MS);
+      vi.advanceTimersByTime(ACTIVE_JOBS_POLL_MS);
     });
-    expect(state.listJobs).toHaveBeenCalledTimes(2);
+    expect(state.listJobs).toHaveBeenCalledTimes(4);
     expect(
-      within(sidebar()).queryByRole("link", { name: /running/ }),
+      within(sidebar()).queryByRole("link", { name: /running|queued/ }),
     ).toBeNull();
+
+    // Idle: every 10 s.
+    await act(async () => {
+      vi.advanceTimersByTime(RUNNING_JOBS_POLL_MS - 1);
+    });
+    expect(state.listJobs).toHaveBeenCalledTimes(4);
+    await act(async () => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(state.listJobs).toHaveBeenCalledTimes(6);
+  });
+
+  it("shows queued work when nothing runs yet", async () => {
+    state.queued = 1;
+    render(<AppShell>page</AppShell>);
+    await flush();
+    const link = within(sidebar()).getAllByRole("link", {
+      name: "1 queued",
+    })[0];
+    expect(link.getAttribute("href")).toBe("/library?state=queued");
+  });
+
+  it("refreshes at once when jobs change and after navigating", async () => {
+    const { rerender } = render(<AppShell>page</AppShell>);
+    await flush();
+    expect(state.listJobs).toHaveBeenCalledTimes(2);
+
+    state.queued = 1;
+    await act(async () => {
+      window.dispatchEvent(new Event(JOBS_CHANGED_EVENT));
+    });
+    expect(state.listJobs).toHaveBeenCalledTimes(4);
+    expect(
+      within(sidebar()).getAllByRole("link", { name: "1 queued" }).length,
+    ).toBeGreaterThan(0);
+
+    state.pathname = "/jobs/job_1";
+    state.queued = 0;
+    state.running = 1;
+    rerender(<AppShell>page</AppShell>);
+    await flush();
+    expect(state.listJobs).toHaveBeenCalledTimes(6);
+    expect(
+      within(sidebar()).getAllByRole("link", { name: "1 running" }).length,
+    ).toBeGreaterThan(0);
   });
 
   it("stops polling while the page is hidden", async () => {
     vi.useFakeTimers();
     render(<AppShell>page</AppShell>);
-    await act(async () => undefined);
-    expect(state.listJobs).toHaveBeenCalledTimes(1);
+    await flush();
+    expect(state.listJobs).toHaveBeenCalledTimes(2);
 
     const visibility = vi
       .spyOn(document, "visibilityState", "get")
@@ -200,13 +289,13 @@ describe("running jobs indicator", () => {
       document.dispatchEvent(new Event("visibilitychange"));
       vi.advanceTimersByTime(RUNNING_JOBS_POLL_MS * 3);
     });
-    expect(state.listJobs).toHaveBeenCalledTimes(1);
+    expect(state.listJobs).toHaveBeenCalledTimes(2);
 
     visibility.mockReturnValue("visible");
     await act(async () => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
-    expect(state.listJobs).toHaveBeenCalledTimes(2);
+    expect(state.listJobs).toHaveBeenCalledTimes(4);
     visibility.mockRestore();
   });
 });
@@ -219,15 +308,22 @@ describe("top bar", () => {
           <Breadcrumbs
             items={[
               { label: "Library", href: "/library" },
-              { label: "Synthetic stream 1" },
+              {
+                label: "Synthetic stream 1",
+                icon: <span data-testid="thumb" />,
+              },
             ]}
           />
         </TopBarTitle>
       </AppShell>,
     );
-    await act(async () => undefined);
+    await flush();
     const banner = screen.getByRole("banner");
-    expect(within(banner).getByText("Mock data")).toBeTruthy();
+    const chip = within(banner).getByText("Mock data");
+    const describedBy = chip.parentElement?.getAttribute("aria-describedby");
+    expect(document.getElementById(describedBy ?? "")?.textContent).toMatch(
+      /no server/i,
+    );
     const crumbs = within(banner).getByRole("navigation", {
       name: "Breadcrumb",
     });
@@ -241,27 +337,44 @@ describe("top bar", () => {
         .getByText("Synthetic stream 1")
         .getAttribute("aria-current"),
     ).toBe("page");
+    expect(within(crumbs).getByTestId("thumb")).toBeTruthy();
   });
 
-  it("asks the server whether it runs mock jobs", async () => {
+  it("names a mock server differently from browser mock mode", async () => {
+    state.mockMode = false;
+    state.getHealth.mockResolvedValue({ job_runner: "mock" });
+    state.getPreflight.mockResolvedValue({ status: "ok", checks: [] });
+    render(<AppShell>page</AppShell>);
+    await flush();
+    const chip = within(screen.getByRole("banner")).getByText("Mock data");
+    const describedBy = chip.parentElement?.getAttribute("aria-describedby");
+    expect(document.getElementById(describedBy ?? "")?.textContent).toMatch(
+      /--jobs mock/,
+    );
+  });
+
+  it("hides the chip for a server running real analyses", async () => {
     state.mockMode = false;
     state.getHealth.mockResolvedValue({ job_runner: "pipeline" });
     state.getPreflight.mockResolvedValue({ status: "ok", checks: [] });
     render(<AppShell>page</AppShell>);
-    await act(async () => undefined);
+    await flush();
     expect(state.getHealth).toHaveBeenCalledOnce();
     expect(screen.queryByText("Mock data")).toBeNull();
   });
 
   it("opens the navigation drawer on mobile and closes it with Escape", async () => {
     render(<AppShell>page</AppShell>);
-    await act(async () => undefined);
+    await flush();
     const open = screen.getByRole("button", { name: "Open navigation" });
+    expect(open.getAttribute("aria-expanded")).toBe("false");
     open.focus();
     fireEvent.click(open);
 
     const drawer = screen.getByRole("dialog", { name: "Navigation" });
     expect(drawer.getAttribute("aria-modal")).toBe("true");
+    expect(open.getAttribute("aria-expanded")).toBe("true");
+    expect(open.getAttribute("aria-controls")).toBe(drawer.id);
     expect(drawer.contains(document.activeElement)).toBe(true);
     // The drawer always shows labels and has the same links.
     expect(
@@ -295,7 +408,7 @@ describe("focus top bar", () => {
         actions={<button type="button">Export</button>}
       />,
     );
-    await act(async () => undefined);
+    await flush();
     expect(
       screen
         .getByRole("link", { name: "Back to results" })
@@ -303,105 +416,5 @@ describe("focus top bar", () => {
     ).toBe("/jobs/job_1/results");
     expect(screen.getByText("Clutch 1v4")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Export" })).toBeTruthy();
-  });
-});
-
-const FAILING_REPORT: PreflightReport = {
-  status: "fail",
-  checks: [
-    {
-      name: "ffmpeg",
-      label: "FFmpeg & FFprobe",
-      status: "fail",
-      message: "FFmpeg was not found.",
-      fix: "Run uv run autoclipper setup-tools",
-      source: "path",
-    },
-    {
-      name: "captions",
-      label: "Captions extra",
-      status: "warn",
-      message: "faster-whisper is not installed.",
-      fix: null,
-      source: null,
-    },
-  ],
-} as unknown as PreflightReport;
-
-describe("setup status", () => {
-  beforeEach(() => {
-    state.mockMode = false;
-  });
-
-  it("shows nothing in browser mock mode or when every check passes", async () => {
-    state.mockMode = true;
-    const { container, unmount } = render(<PreflightStatus />);
-    expect(container.textContent).toBe("");
-    expect(state.getPreflight).not.toHaveBeenCalled();
-    unmount();
-
-    state.mockMode = false;
-    state.getPreflight.mockResolvedValue({ status: "ok", checks: [] });
-    render(<PreflightStatus />);
-    await act(async () => undefined);
-    expect(screen.queryByRole("button")).toBeNull();
-  });
-
-  it("announces failures and opens the checks and the tool download", async () => {
-    state.getPreflight.mockResolvedValue(FAILING_REPORT);
-    state.startToolSetup.mockResolvedValue({
-      setup: { state: "running", items: [] },
-      started: true,
-    });
-    render(<PreflightStatus />);
-    await act(async () => undefined);
-
-    expect(screen.getByRole("alert").textContent).toBe(
-      "Setup issues need attention",
-    );
-    const icon = screen.getByRole("button", {
-      name: "Setup: Setup issues need attention",
-    });
-    fireEvent.click(icon);
-    const popover = screen.getByRole("dialog", { name: "Setup status" });
-    const items = within(popover).getAllByRole("listitem");
-    expect(items[0].textContent).toContain("FFmpeg & FFprobe");
-    expect(items[1].textContent).toContain("Captions extra");
-
-    await act(async () => {
-      fireEvent.click(
-        within(popover).getByRole("button", {
-          name: "Download FFmpeg & FFprobe",
-        }),
-      );
-    });
-    expect(state.startToolSetup).toHaveBeenCalledWith({ tools: ["ffmpeg"] });
-
-    fireEvent.keyDown(document, { key: "Escape" });
-    expect(screen.queryByRole("dialog", { name: "Setup status" })).toBeNull();
-  });
-
-  it("is a quiet warning when only optional items are missing", async () => {
-    state.getPreflight.mockResolvedValue({
-      status: "warn",
-      checks: [FAILING_REPORT.checks[1]],
-    });
-    render(<PreflightStatus />);
-    await act(async () => undefined);
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.getByRole("status").textContent).toBe(
-      "Optional setup items missing",
-    );
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "Setup: Optional setup items missing",
-      }),
-    );
-    expect(
-      within(screen.getByRole("dialog", { name: "Setup status" })).queryByRole(
-        "button",
-        { name: /download/i },
-      ),
-    ).toBeNull();
   });
 });

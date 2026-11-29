@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { Avatar, initials } from "@/components/ui/avatar";
 import { buttonClasses } from "@/components/ui/button";
-import { FilterChips } from "@/components/ui/filter-chips";
+import { FilterChips, FilterTag } from "@/components/ui/filter-chips";
 import { MediaChip, MediaTile } from "@/components/ui/media-tile";
 import {
   formatEta,
@@ -358,5 +358,81 @@ describe("MediaTile", () => {
     render(<MediaTile title="Clip 1" onOpen={onOpen} />);
     fireEvent.click(screen.getByRole("button", { name: "Clip 1" }));
     expect(onOpen).toHaveBeenCalledOnce();
+  });
+});
+
+describe("primitive options for the screen redesigns", () => {
+  it("MediaTile has a row under the cover and a tooltip on the title", () => {
+    render(
+      <MediaTile
+        aspect="9/16"
+        title="Clutch 1v4"
+        titleTooltip="Chat jumped to 6x its usual rate"
+        onOpen={() => undefined}
+        dimmed
+        belowCover={
+          <>
+            <span>92</span>
+            <button type="button">Download clip</button>
+          </>
+        }
+      />,
+    );
+    const open = screen.getByRole("button", { name: "Clutch 1v4" });
+    expect(
+      document.getElementById(open.getAttribute("aria-describedby") ?? "")
+        ?.textContent,
+    ).toBe("Chat jumped to 6x its usual rate");
+    const download = screen.getByRole("button", { name: "Download clip" });
+    // The row sits above the tile's stretched click area.
+    expect(download.parentElement?.className).toContain("z-[2]");
+    expect(document.querySelector(".opacity-70")).toBeTruthy();
+  });
+
+  it("ProgressPill comes in a small size and says the place in line", () => {
+    render(
+      <div>
+        <ProgressPill state="queued" position={2} inLine size="sm" />
+        <ProgressPill state="done" size="sm" />
+      </div>,
+    );
+    const queued = screen.getByText("Queued · 2nd in line");
+    expect(queued.className).toContain("h-6");
+    expect(screen.getByRole("img", { name: "Done" }).className).toContain(
+      "size-5",
+    );
+  });
+
+  it("ThumbPicker can be turned off as a whole and sized", () => {
+    const onChange = vi.fn();
+    render(
+      <ThumbPicker
+        label="Caption style"
+        value="classic"
+        onChange={onChange}
+        size="sm"
+        disabled
+        options={[
+          { value: "classic", label: "Classic", thumb: <span /> },
+          { value: "bold", label: "Bold", thumb: <span /> },
+        ]}
+      />,
+    );
+    const group = screen.getByRole("radiogroup", { name: "Caption style" });
+    expect(group.getAttribute("aria-disabled")).toBe("true");
+    const bold = screen.getByRole("radio", { name: "Bold" });
+    expect(bold.hasAttribute("disabled")).toBe(true);
+    expect(bold.className).toContain("w-14");
+    fireEvent.keyDown(group, { key: "ArrowRight" });
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("FilterTag removes its filter", () => {
+    const onRemove = vi.fn();
+    render(<FilterTag label="Jynxzi" onRemove={onRemove} />);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Remove filter: Jynxzi" }),
+    );
+    expect(onRemove).toHaveBeenCalledOnce();
   });
 });

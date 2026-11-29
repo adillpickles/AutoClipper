@@ -28,8 +28,16 @@ export function formatEta(seconds: number): string {
   return rest === 0 ? `~${hours} h left` : `~${hours} h ${rest} min left`;
 }
 
+/** `md` for 16:9 library and channel tiles, `sm` for 9:16 clip tiles and small thumbnails. */
+export type ProgressPillSize = "sm" | "md";
+
+interface PillBase {
+  size?: ProgressPillSize;
+  className?: string;
+}
+
 export type ProgressPillProps =
-  | {
+  | (PillBase & {
       state: "running";
       /** 0–100, or null while the share isn't known yet. */
       percent: number | null;
@@ -37,19 +45,24 @@ export type ProgressPillProps =
       etaS?: number | null;
       /** Text before the percentage ("Rendering"). Without it the pill reads "56% · ~4 min left". */
       label?: string;
-      className?: string;
-    }
-  | {
+    })
+  | (PillBase & {
       state: "queued";
       /** 1-based place in line, when known. */
       position?: number | null;
-      className?: string;
-    }
-  | { state: "done"; label?: string; className?: string }
-  | { state: "failed"; label?: string; className?: string };
+      /** "Queued · 2nd in line" instead of "Queued · 2nd". */
+      inLine?: boolean;
+    })
+  | (PillBase & { state: "done"; label?: string })
+  | (PillBase & { state: "failed"; label?: string });
 
-const PILL =
-  "relative inline-flex h-7 items-center gap-1.5 overflow-hidden rounded-pill border px-2.5 text-xs font-semibold whitespace-nowrap tabular-nums backdrop-blur-md";
+const PILL_BASE =
+  "relative inline-flex items-center overflow-hidden rounded-pill border font-semibold whitespace-nowrap tabular-nums backdrop-blur-md";
+
+const PILL_SIZE: Record<ProgressPillSize, string> = {
+  sm: "h-6 gap-1 px-2 text-2xs [&_svg]:size-3",
+  md: "h-7 gap-1.5 px-2.5 text-xs [&_svg]:size-3.5",
+};
 
 /**
  * The status pill drawn over a thumbnail: running ("56% · ~4 min left", filled to the
@@ -57,6 +70,8 @@ const PILL =
  */
 export function ProgressPill(props: ProgressPillProps) {
   const className = props.className ?? "";
+  const size = props.size ?? "md";
+  const PILL = `${PILL_BASE} ${PILL_SIZE[size]}`;
 
   if (props.state === "done") {
     const label = props.label ?? "Done";
@@ -64,9 +79,14 @@ export function ProgressPill(props: ProgressPillProps) {
       <span
         role="img"
         aria-label={label}
-        className={`inline-flex size-6 items-center justify-center rounded-full bg-status-done text-primary-ink ${className}`}
+        className={`inline-flex items-center justify-center rounded-full bg-status-done text-primary-ink ${
+          size === "sm" ? "size-5" : "size-6"
+        } ${className}`}
       >
-        <CheckIcon className="size-3.5" strokeWidth={2.75} />
+        <CheckIcon
+          className={size === "sm" ? "size-3" : "size-3.5"}
+          strokeWidth={2.75}
+        />
       </span>
     );
   }
@@ -88,13 +108,13 @@ export function ProgressPill(props: ProgressPillProps) {
   if (props.state === "queued") {
     const text =
       props.position && props.position > 0
-        ? `Queued · ${ordinal(props.position)}`
+        ? `Queued · ${ordinal(props.position)}${props.inLine ? " in line" : ""}`
         : "Queued";
     return (
       <span
         className={`${PILL} border-status-queued/35 bg-black/70 text-status-queued ${className}`}
       >
-        <ClockIcon className="size-3.5" />
+        <ClockIcon className="" />
         {text}
       </span>
     );
@@ -128,7 +148,7 @@ export function ProgressPill(props: ProgressPillProps) {
         aria-hidden="true"
         className="absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-white/10 to-transparent motion-safe:animate-sheen motion-reduce:hidden"
       />
-      <ClockIcon className="relative size-3.5" />
+      <ClockIcon className="relative" />
       <span className="relative">{text}</span>
     </span>
   );

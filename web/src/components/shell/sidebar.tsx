@@ -5,7 +5,6 @@ import { usePathname } from "next/navigation";
 import { Suspense } from "react";
 
 import { buttonClasses, FOCUS_RING } from "@/components/ui/button";
-import { IconButton } from "@/components/ui/icon-button";
 import {
   BrandMark,
   PlusIcon,
@@ -20,7 +19,7 @@ import {
   SETTINGS_NAV,
   type NavItem,
 } from "./nav-items";
-import { RunningJobsIndicator, useRunningJobCount } from "./running-jobs";
+import { RunningJobsIndicator } from "./running-jobs";
 import { setSidebarExpanded, useSidebarExpanded } from "./sidebar-state";
 
 /**
@@ -56,19 +55,17 @@ function NavLink({
       href={item.href}
       aria-current={active ? "page" : undefined}
       onClick={onNavigate}
-      className={`flex h-9 items-center gap-2.5 rounded-control text-sm font-medium transition-colors duration-150 ${
+      className={`flex h-8 items-center gap-2.5 rounded-control text-sm font-medium transition-colors duration-150 ${
         mode === "drawer"
           ? "w-full px-2.5"
-          : "w-10 justify-center sidebar-expanded:w-full sidebar-expanded:justify-start sidebar-expanded:px-2.5"
+          : "w-9 justify-center sidebar-expanded:w-full sidebar-expanded:justify-start sidebar-expanded:px-2.5"
       } ${
         active
           ? "bg-accent-soft text-ink-primary"
           : "text-ink-secondary hover:bg-surface-control hover:text-ink-primary"
       } ${FOCUS_RING}`}
     >
-      <Icon
-        className={`size-[1.125rem] ${active ? "text-accent" : "text-current"}`}
-      />
+      <Icon className={`size-4 ${active ? "text-accent" : "text-current"}`} />
       <span className={labelClass(mode)}>{item.label}</span>
     </Link>
   );
@@ -95,7 +92,7 @@ function NavList({
   onNavigate?: () => void;
 }) {
   return (
-    <ul className="flex flex-col gap-0.5">
+    <ul className="flex flex-col">
       {items.map((item) => (
         <li key={item.href}>
           <NavLink
@@ -128,6 +125,37 @@ function Nav(props: Omit<Parameters<typeof NavList>[0], "pathname">) {
   );
 }
 
+/**
+ * The one button that collapses and expands the desktop sidebar. It stays the same element in
+ * both states (only its name and icon change), so keyboard focus stays on it. On the rail it
+ * shows the logo, which turns into the expand icon on hover and focus.
+ */
+function SidebarToggle({ expanded }: { expanded: boolean }) {
+  const label = expanded ? "Collapse sidebar" : "Expand sidebar";
+  return (
+    <Tooltip content={label} side="right">
+      <button
+        type="button"
+        aria-label={label}
+        aria-controls="app-sidebar"
+        aria-expanded={expanded}
+        onClick={() => setSidebarExpanded(!expanded)}
+        className={`group/toggle relative inline-flex size-8 shrink-0 items-center justify-center rounded-control text-ink-secondary transition-colors hover:bg-surface-control hover:text-ink-primary ${FOCUS_RING}`}
+      >
+        <BrandMark className="size-6 group-hover/toggle:opacity-0 group-focus-visible/toggle:opacity-0 sidebar-expanded:hidden" />
+        <SidebarExpandIcon className="absolute size-4 opacity-0 group-hover/toggle:opacity-100 group-focus-visible/toggle:opacity-100 sidebar-expanded:hidden" />
+        <SidebarCollapseIcon className="hidden size-4 sidebar-expanded:block" />
+      </button>
+    </Tooltip>
+  );
+}
+
+const NEW_PILL = buttonClasses({
+  variant: "primary",
+  size: "sm",
+  className: "w-full justify-start px-3",
+});
+
 /** The sidebar's contents: logo, the New button, navigation, running jobs and Settings. */
 export function SidebarContent({
   mode,
@@ -139,20 +167,19 @@ export function SidebarContent({
   const expandedState = useSidebarExpanded();
   // The drawer always shows labels; the rail follows the remembered choice.
   const expanded = mode === "drawer" || expandedState;
-  const runningCount = useRunningJobCount();
   const rail = mode === "rail";
 
   return (
     <div
       className={`flex h-full flex-col gap-3 pb-3 ${
-        rail ? "items-center px-2 sidebar-expanded:items-stretch" : "px-3"
+        rail ? "items-center px-2.5 sidebar-expanded:items-stretch" : "px-3"
       }`}
     >
       {/* Top row: the logo, and the collapse control on the desktop sidebar. */}
       <div
         className={`flex h-12 shrink-0 items-center ${
           rail
-            ? "justify-center sidebar-expanded:justify-between sidebar-expanded:pl-1.5"
+            ? "justify-center sidebar-expanded:justify-between sidebar-expanded:pl-1"
             : "pl-1"
         }`}
       >
@@ -160,44 +187,14 @@ export function SidebarContent({
           href="/"
           aria-label="AutoClipper home"
           onClick={onNavigate}
-          className={`items-center gap-2 rounded-control text-[0.9375rem] font-semibold tracking-[-0.01em] text-ink-primary ${FOCUS_RING} ${
+          className={`items-center gap-2 rounded-control text-sm font-semibold tracking-[-0.01em] text-ink-primary ${FOCUS_RING} ${
             rail ? "hidden sidebar-expanded:inline-flex" : "inline-flex"
           }`}
         >
           <BrandMark className="size-6" />
           <span>AutoClipper</span>
         </Link>
-        {rail && (
-          <>
-            <span className="sidebar-expanded:hidden">
-              <Tooltip content="Expand sidebar" side="right">
-                <button
-                  type="button"
-                  aria-label="Expand sidebar"
-                  aria-controls="app-sidebar"
-                  aria-expanded={false}
-                  onClick={() => setSidebarExpanded(true)}
-                  className={`group/expand relative inline-flex size-9 items-center justify-center rounded-control text-ink-secondary hover:bg-surface-control hover:text-ink-primary ${FOCUS_RING}`}
-                >
-                  <BrandMark className="size-6 group-hover/expand:opacity-0 group-focus-visible/expand:opacity-0" />
-                  <SidebarExpandIcon className="absolute size-[1.125rem] opacity-0 group-hover/expand:opacity-100 group-focus-visible/expand:opacity-100" />
-                </button>
-              </Tooltip>
-            </span>
-            <span className="hidden sidebar-expanded:inline-flex">
-              <IconButton
-                label="Collapse sidebar"
-                aria-controls="app-sidebar"
-                aria-expanded={true}
-                tooltip={false}
-                size="md"
-                onClick={() => setSidebarExpanded(false)}
-              >
-                <SidebarCollapseIcon />
-              </IconButton>
-            </span>
-          </>
-        )}
+        {rail && <SidebarToggle expanded={expandedState} />}
       </div>
 
       {/* The main action: start a new analysis. */}
@@ -211,11 +208,11 @@ export function SidebarContent({
                 onClick={onNavigate}
                 className={buttonClasses({
                   variant: "primary",
-                  size: "md",
-                  className: "w-9 px-0",
+                  size: "sm",
+                  className: "w-8 px-0",
                 })}
               >
-                <PlusIcon className="size-[1.125rem]" strokeWidth={2.25} />
+                <PlusIcon className="size-4" strokeWidth={2.25} />
               </Link>
             </Tooltip>
           </span>
@@ -224,11 +221,7 @@ export function SidebarContent({
               href="/"
               aria-label="New analysis"
               onClick={onNavigate}
-              className={buttonClasses({
-                variant: "primary",
-                size: "md",
-                className: "justify-start px-3",
-              })}
+              className={NEW_PILL}
             >
               <PlusIcon className="size-4" strokeWidth={2.25} />
               New
@@ -240,11 +233,7 @@ export function SidebarContent({
           href="/"
           aria-label="New analysis"
           onClick={onNavigate}
-          className={buttonClasses({
-            variant: "primary",
-            size: "md",
-            className: "justify-start px-3",
-          })}
+          className={NEW_PILL}
         >
           <PlusIcon className="size-4" strokeWidth={2.25} />
           New
@@ -265,7 +254,6 @@ export function SidebarContent({
           }
         >
           <RunningJobsIndicator
-            count={runningCount}
             mode={rail ? "auto" : "full"}
             onNavigate={onNavigate}
           />
@@ -287,7 +275,7 @@ export function Sidebar() {
     <nav
       id="app-sidebar"
       aria-label="Primary"
-      className="app-sidebar sticky top-0 hidden h-dvh shrink-0 overflow-x-hidden overflow-y-auto border-r border-border-subtle bg-surface-sidebar md:block"
+      className="app-sidebar sticky top-0 hidden h-dvh shrink-0 overflow-x-hidden overflow-y-auto bg-surface-sidebar md:block"
     >
       <SidebarContent mode="rail" />
     </nav>

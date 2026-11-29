@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 
+import { FOCUS_RING } from "@/components/ui/button";
 import { StatusChip } from "@/components/ui/status";
 import { Tooltip } from "@/components/ui/tooltip";
 import { getApiClient, isMockMode } from "@/lib/api/client";
@@ -12,10 +13,10 @@ import { PreflightStatus } from "./preflight-status";
 const subscribeNever = () => () => {};
 
 /**
- * Whether the app is showing sample data: browser mock mode, or a backend started with
- * `--jobs mock`.
+ * Where sample data comes from, if anywhere: `browser` (browser mock mode, no server) or
+ * `server` (a backend started with `--jobs mock`). Null for real analyses.
  */
-export function useMockData(): boolean {
+export function useMockData(): "browser" | "server" | null {
   // Read after hydration, never while hydrating: the server render and the browser's first
   // render must match even if their view of the API mode differs (#217).
   const browserMock = useSyncExternalStore(
@@ -41,8 +42,15 @@ export function useMockData(): boolean {
     };
   }, [browserMock]);
 
-  return browserMock || serverMock;
+  if (browserMock) return "browser";
+  return serverMock ? "server" : null;
 }
+
+const MOCK_EXPLANATION = {
+  browser: "No server: the app is running on built-in sample data.",
+  server:
+    "The server runs sample jobs (started with --jobs mock), not real analyses.",
+} as const;
 
 /** The right side of the top bar: the mock-data chip and the setup status. */
 export function ShellStatus() {
@@ -50,15 +58,8 @@ export function ShellStatus() {
   return (
     <div className="flex shrink-0 items-center gap-1.5">
       {mock && (
-        <Tooltip
-          content="No server: the app is running on built-in sample data."
-          side="bottom"
-          describe
-        >
-          <span
-            tabIndex={0}
-            className="rounded-pill outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-          >
+        <Tooltip content={MOCK_EXPLANATION[mock]} side="bottom" describe>
+          <span tabIndex={0} className={`rounded-pill ${FOCUS_RING}`}>
             <StatusChip status="neutral">Mock data</StatusChip>
           </span>
         </Tooltip>

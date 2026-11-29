@@ -8,6 +8,8 @@ import { CloseIcon } from "@/components/ui/icons";
 
 import { SidebarContent } from "./sidebar";
 
+export const MOBILE_DRAWER_ID = "mobile-navigation";
+
 /**
  * The sidebar as an off-canvas drawer below 768px, opened from the top bar's menu button. It's
  * a modal: focus moves in and stays in, Escape or a tap on the scrim closes it, following a
@@ -72,12 +74,13 @@ export function MobileDrawer({ onClose }: { onClose: () => void }) {
       />
       <div
         ref={panelRef}
+        id={MOBILE_DRAWER_ID}
         role="dialog"
         aria-modal="true"
         aria-label="Navigation"
         tabIndex={-1}
         onKeyDown={trapTab}
-        className="absolute inset-y-0 left-0 flex w-64 max-w-[85vw] flex-col border-r border-border-subtle bg-surface-sidebar focus:outline-none motion-safe:animate-drawer-in"
+        className="absolute inset-y-0 left-0 flex w-64 max-w-[85vw] flex-col bg-surface-sidebar focus:outline-none motion-safe:animate-drawer-in"
       >
         <div className="absolute top-2 right-2 z-10">
           <IconButton

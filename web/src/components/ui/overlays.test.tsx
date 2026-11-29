@@ -362,3 +362,47 @@ describe("Menu", () => {
     expect(fill.getAttribute("aria-checked")).toBe("false");
   });
 });
+
+describe("nested overlays", () => {
+  it("closes only the topmost one on Escape or an outside press", () => {
+    render(
+      <div>
+        <Popover
+          label="Setup status"
+          trigger={(props) => (
+            <button type="button" {...props}>
+              Setup
+            </button>
+          )}
+        >
+          <InfoTip label="About the download">Pinned builds.</InfoTip>
+          <button type="button">Download</button>
+        </Popover>
+        <button type="button">Elsewhere</button>
+      </div>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Setup" }));
+    const info = screen.getByRole("button", { name: "About the download" });
+    fireEvent.click(info);
+    expect(
+      screen.getByRole("dialog", { name: "About the download" }),
+    ).toBeTruthy();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(
+      screen.queryByRole("dialog", { name: "About the download" }),
+    ).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Setup status" })).toBeTruthy();
+    expect(document.activeElement).toBe(info);
+
+    fireEvent.click(info);
+    fireEvent.mouseDown(screen.getByRole("button", { name: "Elsewhere" }));
+    expect(
+      screen.queryByRole("dialog", { name: "About the download" }),
+    ).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Setup status" })).toBeTruthy();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Setup status" })).toBeNull();
+  });
+});

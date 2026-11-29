@@ -107,6 +107,8 @@ export function Menu({
   }
 
   function handleMenuKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    // Keys from a nested overlay (a portal, so React bubbles them here) are its own business.
+    if (!menuRef.current?.contains(event.target as Node)) return;
     const items = menuItems(menuRef.current);
     const index = items.indexOf(document.activeElement as HTMLElement);
     const focusAt = (next: number) => {
@@ -284,7 +286,7 @@ export function MenuLabel({ children }: { children: ReactNode }) {
   return (
     <div
       role="presentation"
-      className="px-2.5 pt-1.5 pb-1 text-2xs font-medium text-ink-tertiary"
+      className="px-2.5 pt-1.5 pb-1 text-2xs font-medium text-ink-secondary"
     >
       {children}
     </div>

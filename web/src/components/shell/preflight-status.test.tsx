@@ -6,10 +6,11 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { PreflightBanner } from "@/components/preflight-banner";
+import { PreflightStatus } from "@/components/shell/preflight-status";
 import type {
   PreflightReport,
   ToolSetupRequest,
@@ -46,7 +47,14 @@ vi.mock("@/lib/api/client", () => ({
   }),
 }));
 
-describe("PreflightBanner", () => {
+/** Open the setup popover from the top-bar icon once the checks have loaded. */
+async function openSetup(): Promise<HTMLElement> {
+  fireEvent.click(await screen.findByRole("button", { name: /^Setup:/ }));
+  return screen.getByRole("dialog", { name: "Setup status" });
+}
+
+// The download, polling and backoff flow moved here from the start page's old banner (#258).
+describe("PreflightStatus", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
@@ -56,7 +64,7 @@ describe("PreflightBanner", () => {
 
   it("stays hidden and skips the request in browser mock mode", () => {
     state.mockMode = true;
-    const { container } = render(<PreflightBanner />);
+    const { container } = render(<PreflightStatus />);
 
     expect(container.firstChild).toBeNull();
     expect(state.getPreflight).not.toHaveBeenCalled();
@@ -70,7 +78,7 @@ describe("PreflightBanner", () => {
       }),
     );
 
-    render(<PreflightBanner />);
+    render(<PreflightStatus />);
 
     const region = screen.getByRole("status");
     expect(region.getAttribute("aria-live")).toBe("polite");
@@ -109,19 +117,20 @@ describe("PreflightBanner", () => {
       ],
     });
 
-    render(<PreflightBanner />);
+    render(<PreflightStatus />);
     await vi.waitFor(() => expect(state.getPreflight).toHaveBeenCalledTimes(1));
 
     const region = screen.getByRole("status");
     expect(region.textContent).toBe("");
     expect(region.className).toContain("sr-only");
     expect(screen.queryByText("FFmpeg & FFprobe")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
   });
 
   it("stays visually empty when the preflight request fails", async () => {
     state.getPreflight.mockRejectedValue(new Error("offline"));
 
-    render(<PreflightBanner />);
+    render(<PreflightStatus />);
     await vi.waitFor(() => expect(state.getPreflight).toHaveBeenCalledTimes(1));
 
     expect(screen.getByRole("status").textContent).toBe("");
@@ -149,19 +158,29 @@ describe("PreflightBanner", () => {
       ],
     });
 
-    render(<PreflightBanner />);
+    render(<PreflightStatus />);
 
-    const banner = await screen.findByRole("status");
-    expect(banner.getAttribute("aria-live")).toBe("polite");
-    expect(screen.getByText("Optional setup items missing")).toBeTruthy();
-    expect(screen.getByText("Captions extra")).toBeTruthy();
-    expect(screen.getByText("faster-whisper is not installed.")).toBeTruthy();
     expect(
-      screen.getByText(
+      await screen.findByText("Optional setup items missing"),
+    ).toBeTruthy();
+    expect(screen.getByRole("status").getAttribute("aria-live")).toBe("polite");
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    const popover = await openSetup();
+    expect(within(popover).getByText("Captions extra")).toBeTruthy();
+    expect(
+      within(popover).getByText("faster-whisper is not installed."),
+    ).toBeTruthy();
+    expect(
+      within(popover).getByText(
         "Fix: Install the captions extra with: uv sync --extra captions",
       ),
     ).toBeTruthy();
-    expect(screen.queryByText("FFmpeg & FFprobe")).toBeNull();
+    expect(within(popover).queryByText("FFmpeg & FFprobe")).toBeNull();
+    // Nothing the server can download: no download button.
+    expect(
+      within(popover).queryByRole("button", { name: /download/i }),
+    ).toBeNull();
   });
 
   it("renders an alert banner when any check fails and lists failures first", async () => {
@@ -185,19 +204,20 @@ describe("PreflightBanner", () => {
       ],
     });
 
-    render(<PreflightBanner />);
+    render(<PreflightStatus />);
 
-    const banner = await screen.findByRole("alert");
-    expect(banner.hasAttribute("aria-live")).toBe(false);
-    expect(screen.getByText("Setup issues need attention")).toBeTruthy();
-    const items = screen.getAllByRole("listitem");
+    const alert = await screen.findByRole("alert");
+    expect(alert.hasAttribute("aria-live")).toBe(false);
+    expect(alert.textContent).toBe("Setup issues need attention");
+    const popover = await openSetup();
+    const items = within(popover).getAllByRole("listitem");
     expect(items).toHaveLength(2);
     expect(items[0].textContent).toContain("Twitch API credentials");
     expect(items[1].textContent).toContain("Captions extra");
   });
 
-  it("can be dismissed via the dismiss button and via Escape", async () => {
-    const warningReport: PreflightReport = {
+  it("closes with Escape and gives focus back to the setup icon", async () => {
+    state.getPreflight.mockResolvedValue({
       status: "warn",
       checks: [
         {
@@ -208,37 +228,18 @@ describe("PreflightBanner", () => {
           fix: "Add TwitchDownloaderCLI 1.56.5 to PATH.",
         },
       ],
-    };
-    state.getPreflight.mockResolvedValue(warningReport);
-
-    render(
-      <>
-        <PreflightBanner />
-        <input name="vod" />
-      </>,
-    );
-    const button = await screen.findByRole("button", {
-      name: "Dismiss setup notice",
     });
-    expect(button.getAttribute("type")).toBe("button");
 
-    fireEvent.click(button);
-    expect(screen.queryByRole("status")).toBeNull();
-    expect(document.activeElement).toBe(screen.getByRole("textbox"));
+    render(<PreflightStatus />);
+    const popover = await openSetup();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(popover.contains(document.activeElement)).toBe(true);
 
-    cleanup();
-    render(
-      <>
-        <PreflightBanner />
-        <input name="vod" />
-      </>,
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Setup status" })).toBeNull();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: /^Setup:/ }),
     );
-    const secondButton = await screen.findByRole("button", {
-      name: "Dismiss setup notice",
-    });
-    fireEvent.keyDown(secondButton, { key: "Escape" });
-    expect(screen.queryByRole("status")).toBeNull();
-    expect(document.activeElement).toBe(screen.getByRole("textbox"));
   });
 
   it("offers one-click tool download, polls progress, and refreshes preflight when done", async () => {
@@ -332,9 +333,10 @@ describe("PreflightBanner", () => {
     });
     state.getToolSetup.mockResolvedValue(doneStatus);
 
-    render(<PreflightBanner />);
+    render(<PreflightStatus />);
 
-    const downloadBtn = await screen.findByRole("button", {
+    const popover = await openSetup();
+    const downloadBtn = within(popover).getByRole("button", {
       name: "Download missing tools",
     });
     fireEvent.click(downloadBtn);
@@ -350,9 +352,12 @@ describe("PreflightBanner", () => {
     expect(screen.getByText(/50%/)).toBeTruthy();
 
     expect(
-      await screen.findByText("Managed tools installed", undefined, {
+      await within(popover).findByText("Managed tools installed", undefined, {
         timeout: 3000,
       }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Setup: Managed tools installed" }),
     ).toBeTruthy();
     expect(state.getPreflight).toHaveBeenCalledTimes(2);
   });
@@ -376,9 +381,10 @@ describe("PreflightBanner", () => {
       new Error("Unsupported platform for pinned builds."),
     );
 
-    render(<PreflightBanner />);
+    render(<PreflightStatus />);
 
-    const downloadBtn = await screen.findByRole("button", {
+    const popover = await openSetup();
+    const downloadBtn = within(popover).getByRole("button", {
       name: "Download FFmpeg & FFprobe",
     });
     fireEvent.click(downloadBtn);
@@ -410,10 +416,13 @@ describe("PreflightBanner", () => {
       ],
     });
 
-    render(<PreflightBanner />);
+    render(<PreflightStatus />);
 
     await screen.findByText("Setup issues need attention");
-    expect(screen.queryByRole("button", { name: /Download/i })).toBeNull();
+    const popover = await openSetup();
+    expect(
+      within(popover).queryByRole("button", { name: /Download/i }),
+    ).toBeNull();
   });
 
   it("keeps deferred preflight refresh alive after polling stops", async () => {
@@ -482,8 +491,9 @@ describe("PreflightBanner", () => {
       finished_at: "2026-11-26T00:00:02Z",
     });
 
-    render(<PreflightBanner />);
-    const btn = await screen.findByRole("button", {
+    render(<PreflightStatus />);
+    const popover = await openSetup();
+    const btn = within(popover).getByRole("button", {
       name: "Download FFmpeg & FFprobe",
     });
     fireEvent.click(btn);
@@ -511,7 +521,9 @@ describe("PreflightBanner", () => {
       ],
     });
 
-    expect(await screen.findByText("Managed tools installed")).toBeTruthy();
+    expect(
+      await within(popover).findByText("Managed tools installed"),
+    ).toBeTruthy();
   });
 
   it("ignores a late initial setup GET once the user starts a download", async () => {
@@ -557,8 +569,9 @@ describe("PreflightBanner", () => {
       started: true,
     });
 
-    render(<PreflightBanner />);
-    const btn = await screen.findByRole("button", {
+    render(<PreflightStatus />);
+    const popover = await openSetup();
+    const btn = within(popover).getByRole("button", {
       name: "Download FFmpeg & FFprobe",
     });
     fireEvent.click(btn);
@@ -619,10 +632,11 @@ describe("PreflightBanner", () => {
     });
     state.getToolSetup.mockRejectedValue(new Error("network down"));
 
-    render(<PreflightBanner />);
+    render(<PreflightStatus />);
     await act(async () => {
       await Promise.resolve();
     });
+    fireEvent.click(screen.getByRole("button", { name: /^Setup:/ }));
     const btn = screen.getByRole("button", {
       name: "Download FFmpeg & FFprobe",
     });

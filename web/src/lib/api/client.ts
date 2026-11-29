@@ -3,6 +3,7 @@
 // `NEXT_PUBLIC_API_ORIGIN` (e.g. `http://127.0.0.1:8000`) to talk to `autoclipper serve`; leave
 // it unset (or set `NEXT_PUBLIC_API_MODE=mock`) to stay in browser mock mode (#33).
 
+import { withJobEvents } from "@/lib/api/events";
 import { createHttpClient } from "@/lib/api/http";
 import type {
   AnalysisResult,
@@ -157,9 +158,12 @@ function createLazyMockClient(): ApiClient {
 
 let client: ApiClient | null = null;
 
-/** The app's API client: HTTP when `NEXT_PUBLIC_API_ORIGIN` is set, mock otherwise (#33). */
+/**
+ * The app's API client: HTTP when `NEXT_PUBLIC_API_ORIGIN` is set, mock otherwise (#33).
+ * Creating, re-analyzing or deleting a job fires `JOBS_CHANGED_EVENT` (`@/lib/api/events`).
+ */
 export function getApiClient(): ApiClient {
-  client ??= createApiClient();
+  client ??= withJobEvents(createApiClient());
   return client;
 }
 

@@ -29,6 +29,8 @@ export interface Crumb {
   label: string;
   /** Omit on the last crumb, the current page. */
   href?: string;
+  /** A small leading picture: a channel avatar or a thumbnail on the current page. */
+  icon?: ReactNode;
 }
 
 /** "Library / Synthetic stream 1": earlier crumbs are links, the last one is the page. */
@@ -45,7 +47,18 @@ export function Breadcrumbs({ items }: { items: readonly Crumb[] }) {
                   /
                 </li>
               )}
-              <li className={last ? "min-w-0 truncate" : "shrink-0"}>
+              <li
+                className={
+                  last
+                    ? "flex min-w-0 items-center gap-1.5"
+                    : "flex shrink-0 items-center gap-1.5"
+                }
+              >
+                {item.icon && (
+                  <span aria-hidden="true" className="inline-flex shrink-0">
+                    {item.icon}
+                  </span>
+                )}
                 {item.href && !last ? (
                   <Link
                     href={item.href}
@@ -56,7 +69,7 @@ export function Breadcrumbs({ items }: { items: readonly Crumb[] }) {
                 ) : (
                   <span
                     aria-current={last ? "page" : undefined}
-                    className="font-medium text-ink-primary"
+                    className="truncate font-medium text-ink-primary"
                   >
                     {item.label}
                   </span>

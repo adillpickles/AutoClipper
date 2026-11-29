@@ -20,9 +20,17 @@ const ASPECT_CLASS = {
   "16/9": "aspect-video",
 } as const;
 
+/** Thumbnail widths in a row: `sm` for popover pickers, `md` for sections, `lg` for panels. */
+const SIZE_CLASS = {
+  sm: "w-14",
+  md: "w-20",
+  lg: "w-28",
+} as const;
+
 /**
  * A row or grid of selectable thumbnails (layouts, caption styles). The selected one gets a
  * white outline and a check mark. It's a radio group: one Tab stop, arrows move and select.
+ * `disabled` turns the whole group off (captions when the server can't render them).
  */
 export function ThumbPicker<T extends string>({
   label,
@@ -32,7 +40,9 @@ export function ThumbPicker<T extends string>({
   aspect = "9/16",
   layout = "row",
   columns = 4,
-  thumbClassName = "w-20",
+  size = "md",
+  thumbClassName,
+  disabled: groupDisabled = false,
   className = "",
 }: {
   /** The group's accessible name ("Caption style"). */
@@ -45,17 +55,22 @@ export function ThumbPicker<T extends string>({
   layout?: "row" | "grid";
   columns?: number;
   /** Width of each thumbnail in a row. */
+  size?: keyof typeof SIZE_CLASS;
+  /** A custom width class for each thumbnail in a row, instead of `size`. */
   thumbClassName?: string;
+  disabled?: boolean;
   className?: string;
 }) {
   const values = options.map((option) => option.value);
   const disabled = (v: T) =>
-    options.find((option) => option.value === v)?.disabled ?? false;
+    groupDisabled ||
+    (options.find((option) => option.value === v)?.disabled ?? false);
 
   return (
     <div
       role="radiogroup"
       aria-label={label}
+      aria-disabled={groupDisabled || undefined}
       onKeyDown={(event) =>
         handleRovingKey(event, values, value, onChange, disabled)
       }
@@ -80,10 +95,10 @@ export function ThumbPicker<T extends string>({
             aria-checked={selected}
             aria-label={option.label}
             tabIndex={selected ? 0 : -1}
-            disabled={option.disabled}
+            disabled={groupDisabled || option.disabled}
             onClick={() => onChange(option.value)}
             className={`group flex shrink-0 flex-col items-center gap-1.5 rounded-card text-center outline-none disabled:cursor-not-allowed disabled:opacity-45 ${
-              layout === "row" ? thumbClassName : ""
+              layout === "row" ? (thumbClassName ?? SIZE_CLASS[size]) : ""
             }`}
           >
             <span

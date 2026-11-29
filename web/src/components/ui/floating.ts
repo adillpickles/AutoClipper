@@ -134,7 +134,15 @@ export function useFloatingPosition(
   }, [open, anchorRef, panelRef, side, align, offset]);
 }
 
-/** Calls `onDismiss` on Escape and on a pointer press outside every element in `refs`. */
+// Open popovers and menus, oldest first. Only the newest one answers Escape and outside
+// presses, so an InfoTip inside the setup popover closes on its own without taking the
+// popover with it.
+const layers: object[] = [];
+
+/**
+ * Calls `onDismiss` on Escape and on a pointer press outside every element in `refs`, while
+ * this is the topmost open overlay.
+ */
 export function useDismiss(
   open: boolean,
   refs: { current: Element | null }[],
@@ -151,13 +159,19 @@ export function useDismiss(
 
   useEffect(() => {
     if (!open) return;
+    const layer = {};
+    layers.push(layer);
+    const isTop = () => layers[layers.length - 1] === layer;
+
     function keydown(event: KeyboardEvent) {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && isTop()) {
+        // Keep a surrounding Dialog (listening on window) open.
         event.stopPropagation();
         dismissRef.current("escape");
       }
     }
     function pointerdown(event: PointerEvent | MouseEvent) {
+      if (!isTop()) return;
       const target = event.target;
       const inside = refsRef.current.some(
         (ref) => target instanceof Node && ref.current?.contains(target),
@@ -167,6 +181,7 @@ export function useDismiss(
     document.addEventListener("keydown", keydown);
     document.addEventListener("mousedown", pointerdown);
     return () => {
+      layers.splice(layers.indexOf(layer), 1);
       document.removeEventListener("keydown", keydown);
       document.removeEventListener("mousedown", pointerdown);
     };

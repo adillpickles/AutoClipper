@@ -1,7 +1,12 @@
+import type { Metadata } from "next";
 import { Suspense } from "react";
 
 import { ResultsScreen } from "@/components/results-screen";
 import { ClipListSkeleton } from "@/components/ui/skeleton";
+
+export const metadata: Metadata = {
+  title: "Results",
+};
 
 export default function ResultsPage() {
   return (

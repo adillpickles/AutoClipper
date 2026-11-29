@@ -1,5 +1,9 @@
+"use client";
+
 import Link from "next/link";
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
+
+import { Tooltip } from "./tooltip";
 
 export interface MediaTileOverlays {
   topLeft?: ReactNode;
@@ -32,8 +36,10 @@ export function MediaChip({
  * block of the library, channel and results grids.
  *
  * With `href` (or `onOpen`) the whole tile opens it: the title is the link or button and its
- * hit area stretches over the cover. Interactive things in `overlays` or `actions` sit above
- * that area, so they stay clickable. `selection` adds a checkbox in the top-left corner.
+ * hit area stretches over the cover. Interactive things in `overlays`, `belowCover` or
+ * `actions` sit above that area, so they stay clickable. `selection` adds a checkbox in the
+ * top-left corner. `titleTooltip` shows a line of explanation (a clip's reason) on hover and
+ * keyboard focus, and is also the link's description for screen readers.
  */
 export function MediaTile({
   aspect = "16/9",
@@ -45,6 +51,8 @@ export function MediaTile({
   href,
   onOpen,
   overlays = {},
+  belowCover,
+  titleTooltip,
   actions,
   selection,
   dimmed = false,
@@ -52,6 +60,8 @@ export function MediaTile({
   tint,
   titleLines = 1,
   appear = false,
+  id,
+  ref,
   className = "",
 }: {
   aspect?: "16/9" | "9/16";
@@ -65,6 +75,13 @@ export function MediaTile({
   href?: string;
   onOpen?: () => void;
   overlays?: MediaTileOverlays;
+  /**
+   * A row between the cover and the title, e.g. a clip's colored score on the left and round
+   * download, share and edit buttons on the right.
+   */
+  belowCover?: ReactNode;
+  /** One line shown in a tooltip on the title (a clip's reason). */
+  titleTooltip?: ReactNode;
   /** Controls beside the title (a ⋯ menu, icon buttons). */
   actions?: ReactNode;
   selection?: {
@@ -82,6 +99,9 @@ export function MediaTile({
   titleLines?: 1 | 2;
   /** Rise in when mounted (motion-safe only). */
   appear?: boolean;
+  /** For `?highlight=` deep links: scroll the tile into view by id or ref. */
+  id?: string;
+  ref?: Ref<HTMLElement>;
   className?: string;
 }) {
   const openable = Boolean(href || onOpen);
@@ -89,8 +109,29 @@ export function MediaTile({
     titleLines === 2 ? "line-clamp-2" : "truncate"
   } ${openable ? "outline-none before:absolute before:inset-0 before:z-[1] before:content-['']" : ""}`;
 
+  const titleElement = href ? (
+    <Link href={href} data-tile-open="" className={titleClass}>
+      {title}
+    </Link>
+  ) : onOpen ? (
+    <button
+      type="button"
+      data-tile-open=""
+      onClick={onOpen}
+      className={titleClass}
+    >
+      {title}
+    </button>
+  ) : (
+    <p tabIndex={titleTooltip ? 0 : undefined} className={titleClass}>
+      {title}
+    </p>
+  );
+
   return (
     <article
+      id={id}
+      ref={ref}
       className={`group/tile relative flex min-w-0 flex-col gap-2 ${
         appear ? "motion-safe:animate-rise-in" : ""
       } ${className}`}
@@ -102,30 +143,30 @@ export function MediaTile({
           highlighted ? "outline-accent" : "outline-transparent"
         } group-has-[[data-tile-open]:focus-visible]/tile:outline-focus-ring`}
       >
-        {cover ??
-          (src ? (
-            // Thumbnails are remote Twitch images or local media URLs.
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={src}
-              alt={alt}
-              loading="lazy"
-              className={`size-full object-cover transition-[opacity,transform] duration-200 ease-out ${
-                openable ? "group-hover/tile:scale-[1.02]" : ""
-              }`}
-            />
-          ) : (
-            <span
-              aria-hidden="true"
-              className="block size-full bg-surface-control"
-            />
-          ))}
-        {dimmed && (
-          <span
-            aria-hidden="true"
-            className="absolute inset-0 bg-surface-canvas/30"
-          />
-        )}
+        <div
+          className={`size-full transition-opacity duration-200 ${
+            dimmed ? "opacity-70" : ""
+          }`}
+        >
+          {cover ??
+            (src ? (
+              // Thumbnails are remote Twitch images or local media URLs.
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={src}
+                alt={alt}
+                loading="lazy"
+                className={`size-full object-cover transition-transform duration-200 ease-out ${
+                  openable ? "group-hover/tile:scale-[1.02]" : ""
+                }`}
+              />
+            ) : (
+              <span
+                aria-hidden="true"
+                className="block size-full bg-surface-control"
+              />
+            ))}
+        </div>
         {tint === "failed" && (
           <span
             aria-hidden="true"
@@ -171,23 +212,19 @@ export function MediaTile({
           </label>
         )}
       </div>
+      {belowCover && (
+        <div className="relative z-[2] flex min-w-0 items-center gap-2">
+          {belowCover}
+        </div>
+      )}
       <div className="flex min-w-0 items-start gap-2">
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          {href ? (
-            <Link href={href} data-tile-open="" className={titleClass}>
-              {title}
-            </Link>
-          ) : onOpen ? (
-            <button
-              type="button"
-              data-tile-open=""
-              onClick={onOpen}
-              className={titleClass}
-            >
-              {title}
-            </button>
+          {titleTooltip ? (
+            <Tooltip content={titleTooltip} side="bottom" describe>
+              {titleElement}
+            </Tooltip>
           ) : (
-            <p className={titleClass}>{title}</p>
+            titleElement
           )}
           {meta && (
             <p className="truncate text-xs text-ink-tertiary tabular-nums">

@@ -125,6 +125,8 @@ export function Popover({
 
   function handlePanelKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (event.key !== "Tab" || !panelRef.current) return;
+    // Keys from a nested popover (a portal, so React bubbles them here) are its own business.
+    if (!panelRef.current.contains(event.target as Node)) return;
     const items = focusableWithin(panelRef.current);
     const first = items[0];
     const last = items[items.length - 1];

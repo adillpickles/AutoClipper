@@ -1,6 +1,9 @@
 "use client";
 
+import type { ReactNode } from "react";
+
 import { FOCUS_RING } from "./button";
+import { CloseIcon } from "./icons";
 import { handleRovingKey } from "./roving";
 import {
   STATUS_DOT_BG,
@@ -83,5 +86,40 @@ export function FilterChips<T extends string>({
         );
       })}
     </div>
+  );
+}
+
+/**
+ * A removable filter next to the chips ("Jynxzi ✕"): a quiet pill with an optional leading
+ * avatar or icon and a remove button named "Remove filter: Jynxzi".
+ */
+export function FilterTag({
+  label,
+  onRemove,
+  leading,
+  className = "",
+}: {
+  label: string;
+  onRemove: () => void;
+  leading?: ReactNode;
+  className?: string;
+}) {
+  return (
+    <span
+      className={`inline-flex h-8 items-center gap-1.5 rounded-pill bg-surface-control pr-1 text-sm font-medium text-ink-primary ${
+        leading ? "pl-1.5" : "pl-3"
+      } ${className}`}
+    >
+      {leading}
+      <span className="max-w-40 truncate">{label}</span>
+      <button
+        type="button"
+        aria-label={`Remove filter: ${label}`}
+        onClick={onRemove}
+        className={`inline-flex size-6 items-center justify-center rounded-pill text-ink-secondary transition-colors hover:bg-surface-elevated hover:text-ink-primary ${FOCUS_RING}`}
+      >
+        <CloseIcon className="size-3.5" />
+      </button>
+    </span>
   );
 }
