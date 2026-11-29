@@ -74,6 +74,8 @@ dataset and checks:
 - The dataset manifest and saved split are identical copies.
 - Output paths stay within the dataset directory and table checksums match.
 - Actual table/class counts agree with the frozen report.
+- Label keys are unique, cover exactly the complete-coverage windows and match
+  the saved primary streamer fold's assignments.
 - Chat/audio features each have one row per window and no missing or non-finite values.
 - When comparing a second build: source hashes, selected population, seed, rules,
   parameters, versions, coverage, folds, quality and output hashes agree.
@@ -350,6 +352,10 @@ Before treating issue #40 as fully closed, complete the full-playback viewing
 check and the team-storage handoff. The bundles are still local and have not been
 uploaded to Drive. The existing private Drive
 collection remains the reusable source for rebuilding.
+The [acceptance handoff](dataset-v1-acceptance.md) now supplies exact playback and
+teammate rebuild instructions and private record templates. The attempted bundle
+upload returned HTTP 403 (`insufficientParentPermissions`), so the local bundles
+still need a writable team destination.
 
 For #41, use the saved fold's validation streamer for iteration and reserve test
 numbers for the final write-up. Generate baseline candidates from chat/audio

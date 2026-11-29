@@ -48,7 +48,7 @@ def test_verifier_rejects_a_rebuild_with_different_folds(tmp_path: Path) -> None
     first, second = (dataset(tmp_path / name) for name in ("first", "second"))
     split = second / "splits/v1.json"
     manifest = json.loads(split.read_text())
-    manifest["folds"] = list(reversed(manifest["folds"]))
+    manifest["folds"][1:] = reversed(manifest["folds"][1:])
     text = json.dumps(manifest)
     split.write_text(text)
     (second / "processed/datasets/v1/manifest.json").write_text(text)
@@ -98,6 +98,54 @@ def test_verifier_recomputes_frozen_counts(tmp_path: Path) -> None:
     save_manifest(root, manifest)
     with pytest.raises(ValueError, match="table counts differ"):
         verify_dataset(root, version="v1")
+
+
+@pytest.mark.parametrize(
+    ("damage", "error"),
+    [
+        ("duplicate", "label keys must be non-null and unique"),
+        ("unknown window", "labels must cover exactly"),
+        ("missing label", "labels must cover exactly"),
+        ("wrong split", "label splits differ"),
+        ("null split", "label splits differ"),
+    ],
+)
+def test_verifier_rejects_broken_labels_even_when_hashes_match(
+    tmp_path: Path, damage: str, error: str
+) -> None:
+    root = dataset(tmp_path)
+    table = root / "processed/datasets/v1/window_labels.parquet"
+    frame = pl.read_parquet(table)
+    if damage == "missing label":
+        frame = frame.slice(1)
+    elif damage in ("wrong split", "null split"):
+        frame = frame.with_columns(split=pl.lit(None if damage == "null split" else "train"))
+    else:
+        keys = frame["window_id"].to_list()
+        keys[0] = keys[1] if damage == "duplicate" else "unknown-vod:0"
+        frame = frame.with_columns(pl.Series("window_id", keys))
+    frame.write_parquet(table)
+    manifest = json.loads((root / "splits/v1.json").read_bytes())
+    for entry in manifest["outputs"]:
+        if entry["path"].endswith("/window_labels.parquet"):
+            entry["sha256"] = hashlib.sha256(table.read_bytes()).hexdigest()
+    save_manifest(root, manifest)
+    with pytest.raises(ValueError, match=error):
+        verify_dataset(root, version="v1")
+
+
+def test_verifier_accepts_partial_annotation_coverage(tmp_path: Path) -> None:
+    generate_dataset(tmp_path, seed=1, pilot=True)
+    source = tmp_path / "manifest.json"
+    info = json.loads(source.read_bytes())["clips_snapshot"]
+    source.unlink()
+    video_id = pl.read_parquet(tmp_path / "processed/vods.parquet")["video_id"][0]
+    (tmp_path / "processed/clips" / f"{info['snapshot_id']}.json").write_text(
+        json.dumps({**info, "video_id": video_id, "complete": True})
+    )
+    build_dataset(tmp_path, version="v1", seed=42, lexicon_path=LEXICON)
+    counts = verify_dataset(tmp_path, version="v1")["counts"]
+    assert 0 < counts["labeled_windows"] < counts["windows"]
 
 
 def test_verifier_rejects_output_paths_outside_the_dataset(tmp_path: Path) -> None:

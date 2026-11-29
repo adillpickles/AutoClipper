@@ -236,7 +236,10 @@ inventory and its hashes, and equality of `quality.json` with the manifest's
 QC object. Any pinned capture requires a clip table, even an empty one.
 The verifier checks its observation count, snapshot membership and uniqueness
 of the (snapshot ID, clip ID) pair. It also checks window and label counts,
-feature/window alignment and finite feature values.
+feature/window alignment and finite feature values. VOD, window and label keys
+must be non-null and unique. Labels must cover exactly the windows of VODs with
+complete clip coverage; missing coverage supplies no annotations. Each label's
+`split` must match its broadcaster's role in the saved primary 3/1/1 fold.
 
 Rebuild comparisons match digests to data-root-relative input paths. New builds
 record a `role` on the lexicon and active VOD list so either file can move

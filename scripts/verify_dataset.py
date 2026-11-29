@@ -68,6 +68,7 @@ def _verified_manifest(root: Path, version: str) -> dict:
     windows = pl.read_parquet(directory / "windows.parquet")
     labels = pl.read_parquet(directory / "window_labels.parquet")
     moments = pl.read_parquet(directory / "moments.parquet")
+    _verify_labels(vods, windows, labels, manifest)
     counts = {
         "vods": vods.height,
         "streamers": vods["broadcaster_id"].n_unique(),
@@ -94,6 +95,47 @@ def _verified_manifest(root: Path, version: str) -> dict:
         ):
             raise ValueError(f"{family} features contain missing or non-finite values")
     return manifest
+
+
+def _verify_labels(
+    vods: pl.DataFrame, windows: pl.DataFrame, labels: pl.DataFrame, manifest: dict
+) -> None:
+    """Require unique label keys, covered-window alignment and the saved primary roles."""
+    for name, frame, key in (
+        ("VOD", vods, "video_id"),
+        ("window", windows, "window_id"),
+        ("label", labels, "window_id"),
+    ):
+        if frame[key].null_count() or frame[key].n_unique() != frame.height:
+            raise ValueError(f"{name} keys must be non-null and unique")
+    if windows["video_id"].null_count() or not set(windows["video_id"]).issubset(vods["video_id"]):
+        raise ValueError("windows refer to an unknown VOD")
+    covered = [row["video_id"] for row in manifest["coverage"] if row["complete"]]
+    expected = set(windows.filter(pl.col("video_id").is_in(covered))["window_id"])
+    if set(labels["window_id"]) != expected:
+        raise ValueError("labels must cover exactly the windows with complete clip coverage")
+    fold = manifest["folds"][manifest["primary_fold"]]
+    roles = [(b, role) for role in ("train", "val", "test") for b in fold[role]]
+    if (
+        [len(fold[role]) for role in ("train", "val", "test")] != [3, 1, 1]
+        or len({b for b, _ in roles}) != 5
+        or {b for b, _ in roles} != set(vods["broadcaster_id"])
+    ):
+        raise ValueError("primary fold must assign the five streamers disjoint 3/1/1 roles")
+    assigned = (
+        labels.select("window_id", "split")
+        .join(windows.select("window_id", "video_id"), on="window_id")
+        .join(vods.select("video_id", "broadcaster_id"), on="video_id")
+        .join(
+            pl.DataFrame(roles, schema=["broadcaster_id", "expected_split"], orient="row"),
+            on="broadcaster_id",
+        )
+    )
+    if (
+        labels["split"].null_count()
+        or assigned.filter(pl.col("split") != pl.col("expected_split")).height
+    ):
+        raise ValueError("label splits differ from the saved primary streamer fold")
 
 
 def _input_hashes(manifest: dict, *, use_roles: bool) -> dict[tuple[str, str], str]:
@@ -132,7 +174,7 @@ def _input_hashes(manifest: dict, *, use_roles: bool) -> dict[tuple[str, str], s
 
 
 def verify_dataset(data_dir: Path, *, version: str, compare_data_dir: Path | None = None) -> dict:
-    """Check hashes, manifest copies, counts and feature alignment; compare a saved rebuild.
+    """Check hashes, counts, label/split contracts and features; compare a saved rebuild.
 
     Reads derived outputs only. Source hashes remain pinned by the builder, which checks
     them before publication. A review README may be updated without rewriting that manifest.

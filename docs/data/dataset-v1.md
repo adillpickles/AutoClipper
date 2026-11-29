@@ -4,6 +4,8 @@ For the implementation changes, findings and step-by-step process, see the
 [v1 build breakdown](dataset-v1-build-breakdown.md).
 The [issue #40 audit](dataset-v1-audit.md) records the reproduced defects,
 their fixes and the remaining acceptance checks.
+The [acceptance handoff](dataset-v1-acceptance.md) lists the exact playback and
+teammate rebuild steps, prepared bundles and evidence locations.
 
 **Built locally on 2026-11-28; pending merge.** The source is the team's private
 `pilot-v1-2026-11-06` Drive collection (#35). That collection version and this
@@ -31,7 +33,9 @@ hashes, feature/rule versions, coverage, parameters, folds and derived-table has
 All 106 downloaded input files (25 WAVs plus metadata, chat and clip files) matched
 their archive sizes and SHA-256 values. Raw compressed audio and collection logs
 were not needed for this build. All seven output tables passed checksum checks;
-both feature tables have one finite-valued row per window.
+both feature tables have one finite-valued row per window. The strengthened
+verifier also checks unique label keys, complete-coverage window alignment and
+label assignments against the saved primary streamer fold.
 
 ## Quality checks and exceptions
 
@@ -77,7 +81,10 @@ contains `processed/datasets/v1/`, `splits/v1.json`, the active list and lexicon
 review notes and checksums. It has the tables needed by #41–#43, without source
 audio, chat messages or review media. It has not been uploaded to Drive. Keep it
 within the team's approved project storage/access; the private Drive collection
-remains the reusable source for a complete rebuild.
+remains the reusable source for a complete rebuild. The connector's upload to
+the team folder returned HTTP 403 (`insufficientParentPermissions`); bundle
+publication needs a writable destination. See the acceptance handoff for the
+prepared files and checksums.
 
 With locked dependencies and a fresh copy of the source collection's `data/` root:
 

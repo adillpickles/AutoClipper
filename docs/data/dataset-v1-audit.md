@@ -2,9 +2,11 @@
 
 The frozen pilot dataset reproduced locally. The audit covered the original
 implementation through `5649dde`, using the pilot inventory from the team's
-Drive collection. Two builder defects and three verifier defects were reproduced
+Drive collection. Two builder defects and four verifier defects were reproduced
 on disposable roots. The branch includes a fix and regression coverage for each.
 Full playback and a teammate rebuild remain open. [Issue #40](https://github.com/adillpickles/AutoClipper/issues/40)
+The [acceptance handoff](dataset-v1-acceptance.md) contains the steps and private
+evidence templates for completing those checks.
 
 ## What reproduced
 
@@ -27,6 +29,7 @@ the original builder revision, manifest digest and reproduction commands.
 | Removing the excluded diagnostic capture reproduced every output but caused the rebuild comparison to fail. | Discovery pins only selected capture manifests. The verifier recognizes the discovery-only JSON in the original pilot lineage when comparing against a fresh build. |
 | Replacing the standalone quality report with an empty object still passed verification. | Verification reads the saved QC file and compares it with the frozen manifest, including the seeded review windows. |
 | Swapping two input hashes between files still passed the rebuild comparison. | Each digest is compared with its data-relative path or configuration role. Regression tests cover swapped digests and relocated configurations. |
+| Duplicate label keys and labels incorrectly assigned to training passed when the output hash was refreshed. | Verification now requires unique keys, exactly the covered-window population and label roles matching the saved primary fold. Tests also cover missing/unknown label keys, null roles and valid partial annotation coverage. |
 
 Six merged moments end one second past the corresponding VOD's reported
 duration. Each follows the endpoint in its source clip. The build report records
@@ -35,12 +38,15 @@ the playable window boundaries.
 
 ## Verification after the fixes
 
-All 57 dataset builder and verifier tests passed. The updated verifier accepted
+All 63 dataset builder and verifier tests passed. The full Python suite passed
+with 2,749 tests and 19 Windows-only skips on macOS ARM64. The updated verifier accepted
 the frozen pilot and its extracted handoff bundle. Two fresh builds used the
 same metadata, chat, audio, config and seed. One root contained all 26 capture
 manifests and the other contained only the 25 active captures. Their new
 manifests matched byte for byte. Each build also matched the original frozen
 dataset on the consumed inputs, seven table hashes, folds and QC.
+All twenty review MP4s contain video and audio and passed full FFmpeg decoding.
+That media-integrity check does not establish perceptual playback review.
 
 ## Evidence needed to close the issue
 
@@ -52,6 +58,9 @@ dataset on the consumed inputs, seven table hashes, folds and QC.
   and comparison. The local bundle is reusable, and the shared Drive folder
   contains the source collection. Local verification on one machine establishes
   same-host reproducibility.
+- **Bundle access.** The connector upload to the team folder was rejected with
+  HTTP 403 (`insufficientParentPermissions`). The three handoff ZIPs are prepared
+  locally; a writable team destination or an editor's upload is still needed.
 
 The frozen dataset and review media stay in project storage. The repository
 contains the code, regression tests and aggregate results.

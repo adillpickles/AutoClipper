@@ -29,6 +29,9 @@ unverified. The local bundle has not been uploaded. See the
 [v1 build report](../data/dataset-v1.md) for counts and reuse, and the
 [issue #40 audit](../data/dataset-v1-audit.md) for the verifier and builder fixes.
 No real-data baseline/model results were produced; those remain #41–#43.
+The [acceptance handoff](../data/dataset-v1-acceptance.md) records the remaining
+human checks and prepared bundles. The verifier now checks label keys and saved
+primary-fold roles; team-folder upload is blocked by Drive write permissions.
 
 ## What exists
 
