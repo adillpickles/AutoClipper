@@ -97,9 +97,13 @@ export function editorPage(page: Page) {
     exportButton: page.getByRole("button", { name: /^export$/i }),
     /** The finished export's download, in the top bar. */
     download: page.getByRole("link", { name: /^download clip$/i }),
-    startInput: page.getByRole("spinbutton", { name: /^start/i }),
-    endInput: page.getByRole("spinbutton", { name: /^end/i }),
-    /** Shown only while the preview can play. */
+    reset: page.getByRole("button", { name: /^reset$/i }),
+    /** The timeline under the canvas, its filmstrip (`data-status`) and the trim handles. */
+    timeline: page.getByTestId("editor-timeline"),
+    filmstrip: page.getByTestId("timeline-filmstrip"),
+    trimStart: page.getByRole("slider", { name: /^clip start$/i }),
+    trimEnd: page.getByRole("slider", { name: /^clip end$/i }),
+    /** In the timeline's toolbar, beside "Set end to playhead". */
     setStartToPlayhead: page.getByRole("button", {
       name: /set start to playhead/i,
     }),
