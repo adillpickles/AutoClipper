@@ -20,7 +20,7 @@ function LayoutChoices({
   layouts: readonly SetupLayout[];
   value: SetupLayout;
   onChange: (layout: SetupLayout) => void;
-  /** A 2 × 2 grid instead of a row, so the picker fits a phone's width. */
+  /** A 2 × 2 grid of shorter thumbnails instead of a row, so the picker fits a phone. */
   phone: boolean;
 }) {
   const close = usePopoverClose();
@@ -37,6 +37,7 @@ function LayoutChoices({
         onChange={onChange}
         layout={phone ? "grid" : "row"}
         columns={2}
+        aspect={phone ? "3/4" : "9/16"}
         options={layouts.map((layout) => ({
           value: layout,
           label: LAYOUT_LABELS[layout],
@@ -66,7 +67,7 @@ export function LayoutPicker({
       <Popover
         label="Layout"
         align="start"
-        className={`max-w-[calc(100vw-1rem)] ${phone ? "w-56" : ""}`}
+        className={`max-w-[calc(100vw-1rem)] ${phone ? "w-52" : ""}`}
         trigger={(props) => (
           <button
             type="button"
