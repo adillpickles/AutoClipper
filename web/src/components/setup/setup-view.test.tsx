@@ -173,7 +173,9 @@ describe("SetupView", () => {
 
     fireEvent.click(findMoments());
     await waitFor(() =>
-      expect(state.push).toHaveBeenCalledWith(`/jobs/${job.job_id}/results`),
+      expect(state.push).toHaveBeenCalledWith(
+        `/jobs/${job.job_id}/results?reused=1`,
+      ),
     );
   });
 
@@ -211,8 +213,12 @@ describe("SetupView", () => {
     fireEvent.click(screen.getByRole("switch", { name: "Clips" }));
     expect(findMoments().disabled).toBe(true);
     expect(
-      screen.getByText("Turn on clips or the highlights video."),
-    ).toBeTruthy();
+      screen.getAllByText("Turn on clips or the highlights video."),
+    ).toHaveLength(2);
+    // The phone bar says it too, next to its button.
+    expect(screen.getByTestId("mobile-submit-message").textContent).toBe(
+      "Turn on clips or the highlights video.",
+    );
     // The layout only applies to clips.
     expect(
       (screen.getByRole("button", { name: /^Layout:/ }) as HTMLButtonElement)
@@ -268,6 +274,8 @@ describe("SetupView", () => {
     expect(
       screen.getByRole("link", { name: "Go back" }).getAttribute("href"),
     ).toBe("/");
+    // The top bar has the page's one h1; the failure is a section under it.
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
   });
 
   it("retries a failed lookup", async () => {
@@ -345,6 +353,39 @@ describe("SetupView", () => {
     );
   });
 
+  it("shows a submit error in the summary and in the phone bar", async () => {
+    state.client!.createJob = async () => {
+      throw new TypeError("offline");
+    };
+    await renderSetup("vod=9000000001&profile=clips");
+    await ready();
+    fireEvent.click(findMoments());
+    expect((await screen.findByRole("alert")).textContent).toMatch(
+      /Can't reach the server/,
+    );
+    expect(screen.getByTestId("mobile-submit-message").textContent).toMatch(
+      /Can't reach the server/,
+    );
+    expect(findMoments().disabled).toBe(false);
+  });
+
+  it("gives each range handle the bounds the other one leaves it", async () => {
+    await renderSetup("vod=9000000001");
+    await ready();
+    const start = screen.getByRole("slider", { name: "Range start" });
+    const end = screen.getByRole("slider", { name: "Range end" });
+    expect(start.getAttribute("aria-valuemin")).toBe("0");
+    expect(start.getAttribute("aria-valuemax")).toBe("300");
+    expect(end.getAttribute("aria-valuemin")).toBe("60");
+    expect(end.getAttribute("aria-valuemax")).toBe("360");
+    fireEvent.keyDown(end, { key: "Home" });
+    expect(end.getAttribute("aria-valuenow")).toBe("60");
+    expect(start.getAttribute("aria-valuemax")).toBe("0");
+    // A visible focus ring: Tailwind 4's `outline-none` would hide the focus-visible outline.
+    expect(start.className).not.toMatch(/(^|\s)outline-none(\s|$)/);
+    expect(start.className).toContain("focus-visible:outline-2");
+  });
+
   it("drags the range handles and ignores times that aren't times", async () => {
     await renderSetup("vod=9000000001");
     await ready();
@@ -362,10 +403,12 @@ describe("SetupView", () => {
     strip.hasPointerCapture = () => true;
     strip.releasePointerCapture = () => {};
     const end = screen.getByRole("slider", { name: "Range end" });
-    fireEvent.pointerDown(end, { button: 0, clientX: 360, pointerId: 1 });
+    // Grabbed 6 s left of its value: the handle keeps that offset instead of jumping.
+    fireEvent.pointerDown(end, { button: 0, clientX: 354, pointerId: 1 });
+    expect(end.getAttribute("aria-valuenow")).toBe("360");
     fireEvent.pointerMove(strip, { clientX: 200, pointerId: 1 });
     fireEvent.pointerUp(strip, { pointerId: 1 });
-    expect(end.getAttribute("aria-valuenow")).toBe("200");
+    expect(end.getAttribute("aria-valuenow")).toBe("206");
 
     const startField = screen.getByLabelText("Start time") as HTMLInputElement;
     fireEvent.change(startField, { target: { value: "later" } });

@@ -1,6 +1,11 @@
 import { expect, test } from "@playwright/test";
 
-import { freshVodUrl, openSetup, startAnalysis } from "./flows";
+import {
+  freshVodUrl,
+  highlightedJobId,
+  openSetup,
+  startAnalysis,
+} from "./flows";
 import {
   appNav,
   EDITOR_URL,
@@ -28,13 +33,18 @@ test("demo path: set up, analyze, review clips, open highlights, edit a clip, st
   const vod = freshVodUrl();
   expect(await startAnalysis(page, vod)).toBe("library");
 
-  // Library: the new job is there; open it to follow its progress.
+  // Library: the new job is listed. Open that job (not just the newest tile: tests run in
+  // parallel against one backend) to follow its progress.
   const library = libraryPage(page);
   await expect(library.jobs).toBeVisible();
-  await library.openNewest.click();
-  await page.waitForURL(JOB_URL);
+  const jobId = highlightedJobId(page);
+  await page.goto(`/jobs/${jobId}`);
 
-  // Progress: the job runs through its stages, then the results open by themselves (#187).
+  // Progress: the job runs through its stages, then the results open by themselves (#187). A
+  // fast backend may already be done, and the progress page then opens the results at once.
+  await page.waitForURL(
+    (url) => JOB_URL.test(url.pathname) || RESULTS_URL.test(url.pathname),
+  );
   await page.waitForURL(RESULTS_URL, { timeout: 90_000 });
   const resultsUrl = page.url();
   const results = resultsPage(page);
@@ -66,15 +76,19 @@ test("demo path: set up, analyze, review clips, open highlights, edit a clip, st
   await page.waitForURL(resultsUrl);
   await expect(results.editLinks).toHaveCount(momentCount);
 
-  // Back on the start page the form works again without a reload (regression for #184), and
-  // the same VOD with the same options opens the finished analysis (api-contract.md § 3.1).
+  // Back on the start page the form works again without a reload (regression for #184) and
+  // starts empty, not with the last analysis's link. The same VOD with the same options opens
+  // the finished analysis (api-contract.md § 3.1), marked as reused for the results page.
   await appNav(page).home.click();
   await page.waitForURL((url) => url.pathname === "/");
   const start = startPage(page);
   await expect(start.vodInput).toBeEnabled();
+  await expect(start.vodInput).toHaveValue("");
   await expect(start.recent).toBeVisible();
   expect(await startAnalysis(page, vod)).toBe("results");
-  expect(page.url()).toBe(resultsUrl);
+  const reused = new URL(page.url());
+  expect(reused.pathname).toBe(new URL(resultsUrl).pathname);
+  expect(reused.searchParams.get("reused")).toBe("1");
 });
 
 test("browser back leaves the start and setup pages usable (#184)", async ({
@@ -107,14 +121,20 @@ test("the setup page's options and the phone layout", async ({ page }) => {
   await openSetup(page, freshVodUrl());
   const setup = setupPage(page);
 
-  // Keyboard on the range handles.
+  // Keyboard on the range handles, with a visible focus ring.
+  await page.keyboard.press("Shift");
   await setup.rangeStart.focus();
+  await expect(setup.rangeStart).toHaveCSS("outline-style", "solid");
+  await expect(setup.rangeStart).toHaveCSS("outline-width", "2px");
   await page.keyboard.press("PageUp");
   await expect(setup.rangeStart).toHaveAttribute("aria-valuenow", "60");
 
-  // The layout picker opens as a popover of thumbnails and closes on a pick.
+  // The layout picker opens as a popover of thumbnails that fits the screen, and closes on a
+  // pick.
   await setup.layout.click();
   await expect(setup.layoutPicker).toBeVisible();
+  const box = await setup.layoutPicker.boundingBox();
+  expect(box && box.x >= 0 && box.x + box.width <= 375).toBe(true);
   await setup.layoutPicker.getByRole("radio", { name: /gameplay/i }).click();
   await expect(setup.layoutPicker).toBeHidden();
   await expect(setup.layout).toHaveAccessibleName(/gameplay/i);

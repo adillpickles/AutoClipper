@@ -42,6 +42,8 @@ import {
   startUpload,
   useUpload,
 } from "@/lib/upload-store";
+import { useAnalysesStarted } from "@/lib/start-session";
+import { PHONE_QUERY, useMediaQuery } from "@/lib/use-media-query";
 import { LINK_ERROR_CODES, lookupVod } from "@/lib/vod-lookup";
 
 import { AttachedFile } from "./attached-file";
@@ -62,8 +64,16 @@ function hasFiles(event: DragEvent<HTMLElement>): boolean {
  * or by its path on this computer, and the whole card takes a dropped file), the presets under
  * it, and Continue, which looks the VOD up and opens the setup page. An upload starts as soon
  * as the file is attached and keeps going on the setup page (`lib/upload-store.ts`).
+ *
+ * Once an analysis has started from the setup page, the next visit starts from an empty form:
+ * the form is keyed on the count of analyses started, so the last link and file don't carry
+ * over into the next analysis. Going back from the setup page keeps them.
  */
 export function StartComposer() {
+  return <ComposerForm key={useAnalysesStarted()} />;
+}
+
+function ComposerForm() {
   const router = useRouter();
   const vodId = useId();
   const errorId = useId();
@@ -88,6 +98,9 @@ export function StartComposer() {
   const [pathError, setPathError] = useState<string | null>(null);
 
   const upload = useUpload(uploadKey);
+  // The setup page can remove the file; then the key no longer names an upload.
+  const activeUploadKey = upload ? uploadKey : null;
+  const phone = useMediaQuery(PHONE_QUERY);
   const channelLogin =
     vodError !== null && parseVod(vod) === null ? parseChannel(vod) : null;
 
@@ -225,7 +238,7 @@ export function StartComposer() {
     const params = new URLSearchParams({ vod: videoId });
     const profile = settings ? pickProfile(settings, profileId) : null;
     if (profile) params.set("profile", profile.profile_id);
-    if (uploadKey) params.set("upload", uploadKey);
+    if (activeUploadKey) params.set("upload", activeUploadKey);
     else if (pathMode && trimmedPath) params.set("path", trimmedPath);
     const target = `/new?${params.toString()}`;
 
@@ -314,7 +327,9 @@ export function StartComposer() {
                 aria-label="Twitch VOD link"
                 aria-invalid={vodError !== null}
                 aria-describedby={describedBy || undefined}
-                placeholder="Paste a Twitch VOD link"
+                placeholder={
+                  phone ? "Twitch VOD link" : "Paste a Twitch VOD link"
+                }
                 value={vod}
                 onChange={(event) => {
                   setVod(event.target.value);
@@ -331,18 +346,18 @@ export function StartComposer() {
                 size="lg"
                 disabled={vod.trim() === "" || looking}
                 aria-busy={looking || undefined}
-                className="shrink-0"
+                className="shrink-0 disabled:text-primary-ink/40 disabled:opacity-100"
               >
                 {looking && <Spinner className="size-4" />}
                 Continue
               </Button>
             </div>
-            {upload && uploadKey && (
+            {upload && activeUploadKey && (
               <div className="px-2 pb-2">
                 <AttachedFile
                   entry={upload}
-                  canRetry={canRetryUpload(uploadKey)}
-                  onRetry={() => retryUpload(uploadKey)}
+                  canRetry={canRetryUpload(activeUploadKey)}
+                  onRetry={() => retryUpload(activeUploadKey)}
                   onRemove={detach}
                 />
               </div>

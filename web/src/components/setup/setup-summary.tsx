@@ -203,20 +203,30 @@ export function SetupSummary({
   );
 }
 
-/** Below 900px: a bar stuck to the bottom with the length, the outputs and the button. */
+/**
+ * Below 900px: a bar stuck to the bottom with the preset, the range and the button. A submit
+ * error or the reason the button is off replaces the range line, so it's seen next to the
+ * button (the summary that also says it is further up the page). Screen readers get the error
+ * from the summary's alert, so the bar's copy isn't announced again.
+ */
 export function MobileSubmitBar({
   profile,
   draft,
   phase,
   canSubmit,
+  blockedReason,
+  error,
   onSubmit,
 }: {
   profile: Profile;
   draft: SetupDraft;
   phase: SubmitPhase;
   canSubmit: boolean;
+  blockedReason: string | null;
+  error: string | null;
   onSubmit: () => void;
 }) {
+  const message = error ?? blockedReason;
   return (
     <div
       data-testid="mobile-submit-bar"
@@ -227,10 +237,21 @@ export function MobileSubmitBar({
           <p className="truncate text-sm font-medium text-ink-primary">
             {profile.name}
           </p>
-          <p className="truncate text-xs text-ink-secondary tabular-nums">
-            {formatTime(draft.rangeStartS)}–{formatTime(draft.rangeEndS)} ·{" "}
-            {formatSpan(draft.rangeEndS - draft.rangeStartS)}
-          </p>
+          {message ? (
+            <p
+              data-testid="mobile-submit-message"
+              className={`line-clamp-2 text-xs ${
+                error ? "text-status-failed" : "text-ink-secondary"
+              }`}
+            >
+              {message}
+            </p>
+          ) : (
+            <p className="truncate text-xs text-ink-secondary tabular-nums">
+              {formatTime(draft.rangeStartS)}–{formatTime(draft.rangeEndS)} ·{" "}
+              {formatSpan(draft.rangeEndS - draft.rangeStartS)}
+            </p>
+          )}
         </div>
         <FindMomentsButton
           phase={phase}

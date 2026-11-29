@@ -23,6 +23,7 @@ import {
 } from "@/components/timeline/geometry";
 import { inputClasses } from "@/components/ui/input";
 import type { Activity } from "@/lib/api/types";
+import { MIN_RANGE_S } from "@/lib/api/types";
 import { formatTime } from "@/lib/format";
 
 import {
@@ -33,8 +34,8 @@ import {
 } from "./setup-options";
 
 type Edge = "start" | "end";
-type Drag =
-  { mode: "start" } | { mode: "end" } | { mode: "move"; offsetS: number };
+/** What a pointer drags, and how far (s) it grabbed from that thing's start, so it doesn't jump. */
+type Drag = { mode: Edge | "move"; offsetS: number };
 
 /** The chat-rate area of an earlier analysis, behind the strip (decorative). */
 function ChatActivity({
@@ -122,7 +123,6 @@ function ClockField({
       <input
         id={id}
         type="text"
-        inputMode="numeric"
         autoComplete="off"
         spellCheck={false}
         disabled={disabled}
@@ -193,8 +193,8 @@ export function RangeStrip({
   }
 
   function applyDrag(drag: Drag, clientX: number) {
-    const at = timeAt(clientX);
-    if (drag.mode === "move") onMove(at - drag.offsetS);
+    const at = timeAt(clientX) - drag.offsetS;
+    if (drag.mode === "move") onMove(at);
     else if (drag.mode === "start") onStart(at);
     else onEnd(at);
   }
@@ -214,8 +214,8 @@ export function RangeStrip({
     const at = timeAt(event.clientX);
     const edge: Edge =
       Math.abs(at - startS) <= Math.abs(at - endS) ? "start" : "end";
-    beginDrag(event, { mode: edge });
-    applyDrag({ mode: edge }, event.clientX);
+    beginDrag(event, { mode: edge, offsetS: 0 });
+    applyDrag({ mode: edge, offsetS: 0 }, event.clientX);
   }
 
   function handlePointerMove(event: PointerEvent<HTMLDivElement>) {
@@ -264,20 +264,32 @@ export function RangeStrip({
 
   function handle(edge: Edge) {
     const value = edge === "start" ? startS : endS;
+    // Each handle's bounds leave the other at least a minute away (two-thumb slider).
+    const [min, max] =
+      edge === "start"
+        ? [0, Math.max(0, endS - MIN_RANGE_S)]
+        : [Math.min(durationS, startS + MIN_RANGE_S), durationS];
     return (
       <div
         role="slider"
         tabIndex={disabled ? -1 : 0}
         aria-label={edge === "start" ? "Range start" : "Range end"}
-        aria-valuemin={0}
-        aria-valuemax={Math.round(durationS)}
+        aria-valuemin={Math.round(min)}
+        aria-valuemax={Math.round(max)}
         aria-valuenow={Math.round(value)}
         aria-valuetext={formatTime(value)}
         aria-orientation="horizontal"
         aria-disabled={disabled || undefined}
         onKeyDown={(event) => handleKey(edge, event)}
-        onPointerDown={(event) => beginDrag(event, { mode: edge })}
-        className={`absolute inset-y-0 flex w-3 cursor-ew-resize touch-none items-center justify-center bg-primary outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring ${
+        onPointerDown={(event) =>
+          beginDrag(event, {
+            mode: edge,
+            offsetS: timeAt(event.clientX) - value,
+          })
+        }
+        // No `outline-none` here: in Tailwind 4 it would also hide the focus-visible outline.
+        // The strip doesn't clip, so the ring shows outside the handle.
+        className={`absolute inset-y-0 flex w-3 cursor-ew-resize touch-none items-center justify-center bg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring ${
           edge === "start"
             ? "rounded-l-[6px]"
             : "-translate-x-full rounded-r-[6px]"
@@ -301,29 +313,32 @@ export function RangeStrip({
         onPointerMove={handlePointerMove}
         onPointerUp={endDrag}
         onPointerCancel={endDrag}
-        className={`relative h-11 touch-none overflow-hidden rounded-[6px] bg-surface-control select-none ${
+        className={`relative h-8 touch-none select-none ${
           disabled ? "opacity-60" : "cursor-pointer"
         }`}
       >
-        {ticks.slice(1, -1).map((tick) => (
+        {/* The background layer clips to the strip's corners; the handles sit above it. */}
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 overflow-hidden rounded-[6px] bg-surface-control"
+        >
+          {ticks.slice(1, -1).map((tick) => (
+            <span
+              key={tick.seconds}
+              className="absolute bottom-0 h-2 w-px bg-white/20"
+              style={{ left: `${tick.pct}%` }}
+            />
+          ))}
+          <ChatActivity activity={activity} durationS={durationS} />
           <span
-            key={tick.seconds}
-            aria-hidden="true"
-            className="absolute inset-y-0 w-px bg-white/[0.06]"
-            style={{ left: `${tick.pct}%` }}
+            className="absolute inset-y-0 left-0 bg-surface-canvas/70"
+            style={{ width: `${startPct}%` }}
           />
-        ))}
-        <ChatActivity activity={activity} durationS={durationS} />
-        <span
-          aria-hidden="true"
-          className="absolute inset-y-0 left-0 bg-surface-canvas/70"
-          style={{ width: `${startPct}%` }}
-        />
-        <span
-          aria-hidden="true"
-          className="absolute inset-y-0 right-0 bg-surface-canvas/70"
-          style={{ width: `${100 - endPct}%` }}
-        />
+          <span
+            className="absolute inset-y-0 right-0 bg-surface-canvas/70"
+            style={{ width: `${100 - endPct}%` }}
+          />
+        </div>
         <span
           aria-hidden="true"
           onPointerDown={(event) =>

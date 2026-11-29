@@ -54,6 +54,7 @@ import {
   type ServerCapabilities,
 } from "@/lib/profiles";
 import { markJustRequested } from "@/lib/stage-pacing";
+import { noteAnalysisStarted } from "@/lib/start-session";
 import {
   canRetryUpload,
   removeUpload,
@@ -177,7 +178,7 @@ function SetupSkeleton() {
       className="grid gap-6 min-[900px]:grid-cols-[minmax(0,35rem)_15rem] min-[900px]:justify-center min-[900px]:gap-10"
     >
       <div className="flex flex-col gap-3">
-        <div className="grid gap-4 rounded-large bg-surface-panel p-4 sm:grid-cols-[13.5rem_minmax(0,1fr)]">
+        <div className="grid gap-4 rounded-large bg-surface-panel p-4 sm:grid-cols-[15rem_minmax(0,1fr)]">
           <Skeleton className="aspect-video" />
           <div className="flex flex-col gap-2.5">
             <Skeleton className="h-4 w-20" />
@@ -219,7 +220,7 @@ function LookupFailure({
   if (code === "twitch_credentials_missing") {
     return (
       <ErrorState
-        heading="h1"
+        heading="h2"
         alert
         title="Twitch credentials are missing"
         message={error?.message ?? ""}
@@ -251,7 +252,7 @@ function LookupFailure({
     code === "vod_unsupported";
   return (
     <ErrorState
-      heading="h1"
+      heading="h2"
       alert
       title={
         linkProblem ? "This VOD can't be analyzed" : "Couldn't look up the VOD"
@@ -444,10 +445,14 @@ export function SetupView() {
         );
         if (seq !== submitSeq.current) return;
         markJustRequested(job.job_id);
-        // A finished job came back (the same analysis was done before): open its results.
+        // The next visit to the start page begins with an empty form.
+        noteAnalysisStarted();
+        // A finished job came back (the same analysis was done before): open its results, and
+        // say so there (`reused=1`), since a new layout or caption style isn't applied to the
+        // clips it already has (the results page re-exports them).
         router.push(
           job.state === "done"
-            ? `/jobs/${job.job_id}/results`
+            ? `/jobs/${job.job_id}/results?reused=1`
             : `/library?highlight=${encodeURIComponent(job.job_id)}`,
         );
       } catch (error) {
@@ -475,8 +480,9 @@ export function SetupView() {
               aria-label="Source"
               className="flex flex-col gap-4 rounded-large bg-surface-panel p-4"
             >
-              <div className="grid gap-4 sm:grid-cols-[13.5rem_minmax(0,1fr)]">
-                <div className="relative aspect-video overflow-hidden rounded-control bg-surface-media">
+              <div className="grid gap-4 sm:grid-cols-[15rem_minmax(0,1fr)]">
+                {/* As tall as the range column beside it (at least 16:9), so the two line up. */}
+                <div className="relative aspect-video overflow-hidden rounded-control bg-surface-media sm:aspect-auto sm:h-full sm:min-h-[8.4375rem]">
                   {info.thumbnail_url ? (
                     // Twitch thumbnails are remote images.
                     // eslint-disable-next-line @next/next/no-img-element
@@ -717,6 +723,8 @@ export function SetupView() {
           draft={current}
           phase={shownPhase}
           canSubmit={canSubmit}
+          blockedReason={blockedReason}
+          error={submitError}
           onSubmit={() => void submit()}
         />
       </>

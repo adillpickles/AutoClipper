@@ -7,6 +7,7 @@ import { ChevronDownIcon, LayoutIcon } from "@/components/ui/icons";
 import { Popover, usePopoverClose } from "@/components/ui/popover";
 import { ThumbPicker } from "@/components/ui/thumb-picker";
 import { LAYOUT_LABELS, type SetupLayout } from "@/lib/profiles";
+import { PHONE_QUERY, useMediaQuery } from "@/lib/use-media-query";
 
 import { LayoutThumb } from "./style-thumbs";
 
@@ -14,10 +15,13 @@ function LayoutChoices({
   layouts,
   value,
   onChange,
+  phone,
 }: {
   layouts: readonly SetupLayout[];
   value: SetupLayout;
   onChange: (layout: SetupLayout) => void;
+  /** A 2 × 2 grid instead of a row, so the picker fits a phone's width. */
+  phone: boolean;
 }) {
   const close = usePopoverClose();
   // Arrow keys move the choice; a click, Enter or Space on a thumbnail also closes the picker.
@@ -31,6 +35,8 @@ function LayoutChoices({
         label="Layout"
         value={value}
         onChange={onChange}
+        layout={phone ? "grid" : "row"}
+        columns={2}
         options={layouts.map((layout) => ({
           value: layout,
           label: LAYOUT_LABELS[layout],
@@ -53,12 +59,14 @@ export function LayoutPicker({
   onChange: (layout: SetupLayout) => void;
   disabled?: boolean;
 }) {
+  const phone = useMediaQuery(PHONE_QUERY);
   return (
     <div className="flex items-center gap-2 text-sm">
       <span className="text-ink-secondary">Layout</span>
       <Popover
         label="Layout"
         align="start"
+        className={`max-w-[calc(100vw-1rem)] ${phone ? "w-56" : ""}`}
         trigger={(props) => (
           <button
             type="button"
@@ -73,7 +81,12 @@ export function LayoutPicker({
           </button>
         )}
       >
-        <LayoutChoices layouts={layouts} value={value} onChange={onChange} />
+        <LayoutChoices
+          layouts={layouts}
+          value={value}
+          onChange={onChange}
+          phone={phone}
+        />
       </Popover>
     </div>
   );

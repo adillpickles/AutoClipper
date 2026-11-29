@@ -90,15 +90,10 @@ export function appNav(page: Page) {
 }
 
 export function libraryPage(page: Page) {
-  const jobs = page.getByRole("list", { name: /analysis jobs/i });
   return {
     heading: page.getByRole("main").getByRole("heading", { level: 1 }),
     search: page.getByRole("searchbox", { name: /search/i }),
-    jobs,
-    /** The newest job's link to its progress or results (the list is newest first). */
-    openNewest: jobs
-      .getByRole("link", { name: /view progress|open results|view status/i })
-      .first(),
+    jobs: page.getByRole("list", { name: /analysis jobs/i }),
   };
 }
 

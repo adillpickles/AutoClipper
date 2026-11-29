@@ -4,56 +4,53 @@
 import type { CaptionStyle } from "@/lib/api/types";
 import type { SetupLayout } from "@/lib/profiles";
 
-/** A dim, blurry stand-in for a stream frame behind the caption samples. */
-function Scene() {
-  return (
-    <span aria-hidden="true" className="absolute inset-0 bg-[#202027]">
-      <span className="absolute inset-x-0 top-0 h-3/5 bg-[#2b2b34]" />
-      <span className="absolute top-[18%] left-[22%] size-6 rounded-full bg-[#3a3a46]" />
-      <span className="absolute top-[42%] left-[12%] h-8 w-3/4 rounded-t-[40%] bg-[#33333e]" />
-    </span>
-  );
-}
+/** A thin black outline around white caption text. */
+const STROKE = "[-webkit-text-stroke:2px_#000] [paint-order:stroke_fill]";
 
-const OUTLINE =
-  "[text-shadow:0_0_2px_#000,0_0_2px_#000,0_1px_2px_#000] [paint-order:stroke_fill]";
+const CENTERED =
+  "absolute inset-x-1.5 top-1/2 -translate-y-1/2 text-center leading-[1.1]";
 
-/** Sample text in `style`, as the renderer draws it (§ 6.6), over a stand-in frame. */
+/**
+ * Sample words in `style`, as the renderer draws it (§ 6.6), on a plain dark card: large enough
+ * that each style reads differently at thumbnail size.
+ */
 export function CaptionStyleThumb({ style }: { style: CaptionStyle }) {
   return (
-    <span aria-hidden="true" className="absolute inset-0 overflow-hidden">
-      <Scene />
+    <span
+      aria-hidden="true"
+      className="absolute inset-0 overflow-hidden bg-[#26262b]"
+    >
       {style === "classic" && (
         <span
-          className={`absolute inset-x-1.5 bottom-[30%] text-center text-[11px] leading-tight font-semibold text-white ${OUTLINE}`}
+          className={`${CENTERED} text-[13px] font-bold text-white ${STROKE}`}
         >
-          No way he hit that
+          What a play
         </span>
       )}
       {style === "bold" && (
-        <span className="absolute inset-x-1 bottom-[28%] text-center text-[13px] leading-[1.05] font-black tracking-tight text-white uppercase [-webkit-text-stroke:2.5px_#000] [paint-order:stroke_fill]">
-          No way he <span className="text-[#facc15]">hit</span> that
+        <span
+          className={`${CENTERED} text-[15px] font-black tracking-tight text-white uppercase [-webkit-text-stroke:3px_#000] [paint-order:stroke_fill]`}
+        >
+          What a <span className="text-[#facc15]">play</span>
         </span>
       )}
       {style === "karaoke" && (
-        <span
-          className={`absolute inset-x-1.5 bottom-[30%] text-center text-[11px] leading-tight font-bold ${OUTLINE}`}
-        >
-          <span className="text-white">No way he </span>
-          <span className="text-[#7dd3fc]">hit</span>
-          <span className="text-white/45"> that</span>
+        <span className={`${CENTERED} text-[13px] font-bold ${STROKE}`}>
+          <span className="text-white">What </span>
+          <span className="text-[#7dd3fc]">a</span>
+          <span className="text-white/40"> play</span>
         </span>
       )}
       {style === "boxed" && (
-        <span className="absolute inset-x-1.5 bottom-[28%] flex justify-center">
-          <span className="rounded-[5px] bg-black/85 px-1.5 py-0.5 text-center text-[10px] leading-tight font-semibold text-white">
-            No way he hit that
+        <span className="absolute inset-x-1 top-1/2 flex -translate-y-1/2 justify-center">
+          <span className="rounded-[5px] bg-black px-1.5 py-1 text-center text-[12px] leading-[1.15] font-semibold text-white">
+            What a play
           </span>
         </span>
       )}
       {style === "minimal" && (
-        <span className="absolute inset-x-2 bottom-[12%] text-center text-[9px] leading-tight font-medium text-white/95 [text-shadow:0_1px_2px_rgb(0_0_0/0.6)]">
-          No way he hit that
+        <span className="absolute inset-x-2 bottom-[16%] text-center text-[11px] leading-tight font-medium text-white/95 [text-shadow:0_1px_2px_rgb(0_0_0/0.7)]">
+          What a play
         </span>
       )}
     </span>

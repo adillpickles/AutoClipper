@@ -14,7 +14,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ApiClient } from "@/lib/api/client";
 import { createMockClient, resetMockStore } from "@/lib/api/mock";
 import type { VodInfo } from "@/lib/api/types";
-import { resetUploadStore } from "@/lib/upload-store";
+import { noteAnalysisStarted } from "@/lib/start-session";
+import { removeUpload, resetUploadStore } from "@/lib/upload-store";
 import { clearVodLookups } from "@/lib/vod-lookup";
 
 import { StartComposer } from "./start-composer";
@@ -291,5 +292,56 @@ describe("StartComposer", () => {
     expect(continueButton().disabled).toBe(false);
     expect(continueButton().getAttribute("aria-busy")).toBeNull();
     expect((linkInput() as HTMLInputElement).value).toBe("9000000001");
+  });
+
+  it("starts empty again once an analysis was started from the setup page", async () => {
+    await renderReady();
+    typeLink("9000000001");
+    fireEvent.change(screen.getByLabelText("Choose a VOD video file"), {
+      target: { files: [video()] },
+    });
+    expect(screen.getByTestId("attached-file")).toBeTruthy();
+
+    act(() => noteAnalysisStarted());
+    await screen.findByRole("radio", { name: "Clips" });
+    expect((linkInput() as HTMLInputElement).value).toBe("");
+    expect(screen.queryByTestId("attached-file")).toBeNull();
+  });
+
+  it("doesn't pass on a file the setup page removed", async () => {
+    const view = render(
+      <Activity mode="visible">
+        <StartComposer />
+      </Activity>,
+    );
+    await screen.findByRole("radio", { name: "Clips" });
+    fireEvent.change(screen.getByLabelText("Choose a VOD video file"), {
+      target: { files: [video()] },
+    });
+    const url = () =>
+      new URL(state.push.mock.lastCall?.[0] ?? "", "http://app");
+    typeLink("9000000001");
+    fireEvent.click(continueButton());
+    await waitFor(() => expect(state.push).toHaveBeenCalledTimes(1));
+    const key = url().searchParams.get("upload") ?? "";
+    expect(key).toMatch(/^local_/);
+
+    // On the setup page the user removes the file, then goes back to the start page.
+    view.rerender(
+      <Activity mode="hidden">
+        <StartComposer />
+      </Activity>,
+    );
+    act(() => removeUpload(key));
+    view.rerender(
+      <Activity mode="visible">
+        <StartComposer />
+      </Activity>,
+    );
+    await flush();
+    expect(screen.queryByTestId("attached-file")).toBeNull();
+    fireEvent.click(continueButton());
+    await waitFor(() => expect(state.push).toHaveBeenCalledTimes(2));
+    expect(url().searchParams.has("upload")).toBe(false);
   });
 });

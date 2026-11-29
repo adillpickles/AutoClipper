@@ -24,6 +24,13 @@ export function vodIdOf(url: string): string {
   return url.slice(url.lastIndexOf("/") + 1);
 }
 
+/** The job the library was opened to outline (`/library?highlight=<job_id>`). */
+export function highlightedJobId(page: Page): string {
+  const id = new URL(page.url()).searchParams.get("highlight");
+  if (!id) throw new Error(`No highlighted job in ${page.url()}`);
+  return id;
+}
+
 /** Paste `vod` on the start page and continue to the setup page. */
 export async function openSetup(page: Page, vod: string): Promise<void> {
   const start = startPage(page);
