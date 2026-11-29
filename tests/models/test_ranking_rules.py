@@ -143,6 +143,38 @@ def test_a_short_range_skips_the_edge_rules() -> None:
     assert ruled.flags == {}
 
 
+def test_a_window_near_both_ends_of_a_range_is_lowered_once() -> None:
+    """Review of #280: a range just over 6 minutes long, its start off the 10 s window grid, has
+    one window in both its first and its last 3 minutes. It is lowered once, by its start side."""
+    features = vod()
+    # Windows 1010-1360 s are ranked. 1180-1190 s starts before 1184.37 s (span start + 180 s)
+    # and ends after 1188.5 s (span end - 180 s).
+    span = (1004.37, 1368.5)
+    scores = in_range(scores_of(features, {118: 5.0}), *span)
+
+    ruled = apply_ranking_rules(
+        scores, features, duration_s=DURATION_S, rules=RankingRules(), analysis_range=span
+    )
+
+    assert score_at(ruled, 1180.0) == pytest.approx(2.5)  # 0.5, not 0.25
+    assert ruled.flags == {"v:118": ("range_start",)}
+
+
+def test_a_window_near_a_range_s_start_and_the_stream_s_end_is_lowered_once() -> None:
+    duration = DURATION_S + 5.3  # off the window grid, so the end-side cutoff is too
+    features = vod()
+    span = (duration - 365.1, duration)
+    window = 342  # 3420-3430 s: before span start + 180 s and after the VOD's end - 180 s
+    scores = in_range(scores_of(features, {window: 5.0}), *span)
+
+    ruled = apply_ranking_rules(
+        scores, features, duration_s=duration, rules=RankingRules(), analysis_range=span
+    )
+
+    assert score_at(ruled, window * 10.0) == pytest.approx(2.5)
+    assert ruled.flags == {f"v:{window}": ("range_start",)}
+
+
 def test_the_whole_vod_as_the_range_changes_nothing() -> None:
     features = vod(audio_silence_frac={2: 1.0})
     scores = scores_of(features, {2: 5.0, 4: 6.0, 100: 5.0, N_WINDOWS - 2: 4.0})

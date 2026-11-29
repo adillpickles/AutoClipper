@@ -10,10 +10,11 @@ The same rules apply to every scorer, baselines included:
    with a higher raw score (the same score that ranks candidates).
 4. **Boundaries:** start ``pre_s`` before the peak window's start; end ``post_s`` after the last
    consecutive window whose smoothed score stays at or above half the peak's height above the
-   VOD's median smoothed score (scores can be negative z-score sums, so "half the peak" is
-   measured from that baseline). The length is then clamped to ``[min_len_s, max_len_s]`` with
-   the peak window kept inside, and the interval moved inside the VOD (or inside the analyzed
-   range, `bounds_s`, when only part of the VOD is analyzed). The user's clip length picks
+   VOD's median smoothed score (the analyzed range's, when `scores` holds only a range's
+   windows; scores can be negative z-score sums, so "half the peak" is measured from that
+   baseline). The length is then clamped to ``[min_len_s, max_len_s]`` with the peak window
+   kept inside, and the interval moved inside the VOD (or inside the analyzed range,
+   `bounds_s`, when only part of the VOD is analyzed). The user's clip length picks
    ``[min_len_s, max_len_s]`` (`candidate_params_for`, the contract's
    `autoclipper.schemas.CLIP_LENGTHS_S`).
 5. **Shortlist:** the ``shortlist_k`` best peaks by score (the peak window's raw score; ties to

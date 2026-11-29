@@ -42,8 +42,15 @@ Windows Twitch reports as muted keep the baselines' rule (their audio counts as 
 where the stream really begins or ends, so the first ``intro_s`` and last ``outro_s`` seconds of
 the part are its intro and outro: ``range_start`` and ``range_end`` lower them with
 ``edge_factor``, and ``greetings`` looks there as well. Each side counts once: a window near both
-the stream's start and the part's start is ``stream_start`` only, never lowered twice. The range
+the stream's start and the part's start is ``stream_start`` only, never lowered twice. A window
+counts as one edge only, too: in a part barely longer than ``intro_s + outro_s`` one window can
+sit in both its first ``intro_s`` and its last ``outro_s`` seconds, and it keeps just its
+start-side flag. The range
 flags exist so a reason never calls a moment an hour in "near the start of the stream".
+
+With a part, the statistics behind the rules are the part's: the median a window's height is
+measured from and the ``answer_rate_quantile`` "busy for its VOD" chat rate are computed over the
+windows being ranked (`scores`), not the whole VOD.
 
 The rules apply to the app's default ranking only (``chat_loudness`` and what it degrades to,
 `autoclipper.analyze`). The evaluation's baselines stay the plain sums of evaluation.md § 2, and a
@@ -104,8 +111,9 @@ class RankingRules:
         answer_min_msg_rate: Messages per second a window needs before it can be answer spam (a
             few messages in a quiet window aren't spam).
         answer_min_msgs: Messages a window needs before it can be answer spam.
-        answer_rate_quantile: The window's chat rate must also reach this quantile of the VOD's
-            windows with chat, so the floor scales with the channel's own chat.
+        answer_rate_quantile: The window's chat rate must also reach this quantile of the ranked
+            windows with chat (the VOD's, or the analyzed part's), so the floor scales with the
+            channel's own chat.
         answer_factor: Share an answer-spam window keeps; 1.0 (the default) turns the rule off.
         silent_warning_min_s: Seconds of silent audio at which the result carries the
             ``audio_partly_silent`` warning.
@@ -253,11 +261,13 @@ def apply_ranking_rules(
     lo, hi = analysis_range if analysis_range is not None else (0.0, duration_s)
     edges = hi - lo > rules.intro_s + rules.outro_s
     near_stream_start = starts < rules.intro_s
-    near_stream_end = ends > duration_s - rules.outro_s
     # A part's edge that is also the stream's is the stream's (one flag, one factor per side).
     near_range_start = (starts < lo + rules.intro_s) & ~near_stream_start
-    near_range_end = (ends > hi - rules.outro_s) & ~near_stream_end
     near_start = near_stream_start | near_range_start
+    # A window near both ends (a part barely longer than intro_s + outro_s, its start off the
+    # 10 s window grid) is an edge once: its start side.
+    near_stream_end = (ends > duration_s - rules.outro_s) & ~near_start
+    near_range_end = (ends > hi - rules.outro_s) & ~near_stream_end & ~near_start
     near_end = near_stream_end | near_range_end
     matches: dict[str, np.ndarray] = {
         "stream_start": near_stream_start if edges else none,
