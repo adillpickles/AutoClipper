@@ -23,6 +23,7 @@ from autoclipper.export.captions import (
     UnknownCaptionStyleError,
     Word,
     ass_subtitles,
+    caption_center_y,
     caption_lines_for,
     caption_style_named,
     group_words,
@@ -36,7 +37,16 @@ from autoclipper.export.highlights import (
     Segment,
     render_highlights,
 )
-from autoclipper.export.reframe import FixedRegion, PixelRect, ReframePlan
+from autoclipper.export.reframe import (
+    CenterCrop,
+    FitLayout,
+    FixedRegion,
+    PixelRect,
+    ReframePlan,
+    ScreenShareLayout,
+    StackedLayout,
+    plan_reframe,
+)
 from autoclipper.export.text_width import bold_text_width
 from autoclipper.ffmpeg import MediaInfo, VideoStream, ffmpeg_command, run_command
 
@@ -809,3 +819,64 @@ def test_highlights_passes_the_caption_style(
 
     assert result.exit_code == ExitCode.SUCCESS, result.output
     assert [(r.captions, r.caption_style) for r in seen] == [(True, "karaoke")]
+
+
+# --- On the screenshare layout (#260) ----------------------------------------------------------
+
+# A 16:9 frame fit to the 1080 px width ends here; the enlarged facecam fills the rest below.
+SEAM = 608
+
+
+@pytest.mark.parametrize("style", CAPTION_STYLES)
+def test_screenshare_captions_are_centered_on_the_seam_between_the_panes(
+    style: CaptionStyle,
+) -> None:
+    plain = styled(style)
+    centered = ass_subtitles(group_words(SPOKEN), style=style, center_y=SEAM)
+
+    # The style itself (font, colours, outline, margins) doesn't change; each event is placed
+    # with its middle on the seam instead of its style's margin above the bottom.
+    assert style_line(centered) == style_line(plain)
+    events = dialogues(centered)
+    assert len(events) == len(dialogues(plain)) > 0
+    for event in events:
+        assert event[5:8] == ["0", "0", "0"]  # no per-event margins
+        assert event[9].startswith(f"{{\\an5\\pos(540,{SEAM})")
+    if style != "boxed":  # the box is always positioned; the rest only on the seam
+        assert "\\pos" not in plain
+
+
+def test_only_screenshare_moves_the_captions() -> None:
+    cam = FixedRegion(0.0, 0.6, 0.3, 0.4, fit="crop")
+    screenshare = ScreenShareLayout(facecam=cam)
+
+    assert caption_center_y(screenshare, plan_reframe(screenshare, 1920, 1080)) == SEAM
+    assert caption_center_y(screenshare, plan_reframe(screenshare, 1440, 1080)) == 810
+    # A portrait source's frame pane stops at 1248 px, keeping 35 % for the facecam.
+    assert caption_center_y(screenshare, plan_reframe(screenshare, 1080, 1920)) == 1248
+    # Every other layout keeps each style's own place, so its captions are written as before.
+    for layout in (CenterCrop(), FitLayout(), StackedLayout(facecam=cam), cam):
+        assert caption_center_y(layout, plan_reframe(layout, 1920, 1080)) is None
+
+
+@pytest.mark.ffmpeg
+@pytest.mark.parametrize("style", CAPTION_STYLES)
+def test_every_style_sits_on_the_screenshare_seam_off_the_face(
+    style: CaptionStyle, tmp_path: Path
+) -> None:
+    source = gray_video_with_tone(tmp_path / "vod.mp4")
+    spec = ClipSpec(
+        source,
+        Interval(0.5, 3.5),
+        tmp_path / f"{style}.mp4",
+        layout="screenshare",
+        captions=True,
+        caption_style=style,
+    )
+    video = render_clip(spec, facecam_region=(0.0, 0.5, 0.4, 0.5), transcriber=FixedWords())
+
+    rgb = frame(video.output, 1.2, tmp_path)
+    top, bottom, _, _ = bbox(white(rgb) | yellow(rgb) | green(rgb))
+    assert (top + bottom) / 2 == pytest.approx(SEAM, abs=12)
+    # Well above the middle of the facecam pane (608-1920 px), where the face is.
+    assert bottom < SEAM + 100

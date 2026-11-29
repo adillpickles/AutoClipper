@@ -27,6 +27,11 @@ in captions of what is said in it:
    falls back to a wider font such as DejaVu Sans. The word-timed looks (``bold``,
    ``karaoke``) follow each line's word timestamps.
 
+   Each style sits at its own height above the frame's bottom, except on the ``screenshare``
+   layout (#260), whose enlarged facecam fills the lower part of the frame: there every style
+   is centered on the seam between the frame on top and the facecam below
+   (`caption_center_y`), so it covers neither the middle of the screen nor the face.
+
 Times are seconds from the clip's start. A clip without speech is exported without captions.
 """
 
@@ -52,7 +57,14 @@ from autoclipper.config import get_settings
 from autoclipper.export.cut import Interval
 from autoclipper.export.encode import EncodeSettings, ExportRequest, ExportResult, export_clip
 from autoclipper.export.errors import ExportError
-from autoclipper.export.reframe import OUTPUT_HEIGHT, OUTPUT_WIDTH
+from autoclipper.export.reframe import (
+    OUTPUT_HEIGHT,
+    OUTPUT_WIDTH,
+    AnyReframePlan,
+    Layout,
+    ScreenShareLayout,
+    StackedReframePlan,
+)
 from autoclipper.export.text_width import bold_text_width
 from autoclipper.export.timeline import timeline_window
 from autoclipper.ffmpeg import (
@@ -414,13 +426,14 @@ def _shrink_to_fit(text: str, font_size: int, outline: float, max_width: float) 
     return f"\\fscx{_num(percent)}\\fscy{_num(percent)}"
 
 
-def _active_word_events(line: CaptionLine, look: _Look, lead: str) -> list[str]:
+def _active_word_events(line: CaptionLine, look: _Look, lead: str, position: str = "") -> list[str]:
     """``bold``: one event per word, from its start to the next word's, with it highlighted.
 
-    `lead` holds override tags for the start of every event (and after each reset).
+    `lead` holds override tags for the start of every event (and after each reset);
+    `position`, tags that place the event, only at its start.
     """
     start_cs, end_cs = _centis(line.start_s), _centis(line.end_s)
-    opening = f"{{{lead}}}" if lead else ""
+    opening = f"{{{position}{lead}}}" if position or lead else ""
     words = _word_texts(line, upper=look.upper)
     if not words:
         return [_dialogue(start_cs, end_cs, opening + _plain_text(line, look))]
@@ -440,13 +453,13 @@ def _active_word_events(line: CaptionLine, look: _Look, lead: str) -> list[str]:
     return events
 
 
-def _karaoke_events(line: CaptionLine, look: _Look, lead: str) -> list[str]:
+def _karaoke_events(line: CaptionLine, look: _Look, lead: str, position: str = "") -> list[str]:
     r"""``karaoke``: one event whose ``\k`` tags light each word at its start time.
 
-    `lead` holds override tags for the start of the event.
+    `lead` and `position` hold override tags for the start of the event.
     """
     start_cs, end_cs = _centis(line.start_s), _centis(line.end_s)
-    opening = f"{{{lead}}}" if lead else ""
+    opening = f"{{{position}{lead}}}" if position or lead else ""
     words = _word_texts(line, upper=look.upper)
     if not words:
         return [_dialogue(start_cs, end_cs, opening + _plain_text(line, look))]
@@ -484,14 +497,19 @@ def _rounded_rect(width: float, height: float, radius: float) -> str:
 
 
 def _boxed_events(
-    line: CaptionLine, font_size: int, margin_v: int, margin_h: int, play_res: tuple[int, int]
+    line: CaptionLine,
+    font_size: int,
+    margin_v: int,
+    margin_h: int,
+    play_res: tuple[int, int],
+    center_y: int | None = None,
 ) -> list[str]:
     """``boxed``: a rounded box (layer 0) sized to the text, and the text on it (layer 1).
 
     The text is laid out here rather than by libass, so the box fits it: one row, or two
     balanced rows when one would be too wide, shrunk to fit when even those are. The box
     leaves `_BOX_SLACK` of extra room for a font wider than Arial. Its bottom sits `margin_v`
-    above the frame's bottom, like the other styles' text.
+    above the frame's bottom, like the other styles' text, or its middle on `center_y`.
     """
     width, height = play_res
     start_cs, end_cs = _centis(line.start_s), _centis(line.end_s)
@@ -503,7 +521,8 @@ def _boxed_events(
     scale = min(1.0, max_text_width / text_width) if text_width > 0 else 1.0
     box_width = text_width * scale * (1 + _BOX_SLACK) + 2 * pad_x
     box_height = len(rows) * font_size * scale + 2 * pad_y
-    x, y = round(width / 2), round(height - margin_v - box_height / 2)
+    x = round(width / 2)
+    y = round(height - margin_v - box_height / 2) if center_y is None else center_y
     shrink = "" if scale == 1.0 else f"\\fscx{_num(scale * 100)}\\fscy{_num(scale * 100)}"
     box = (
         f"{{\\an5\\pos({x},{y})\\bord0\\shad0\\1c{_BOX_COLOUR}\\1a{_BOX_ALPHA}\\p1}}"
@@ -521,12 +540,18 @@ def ass_subtitles(
     *,
     play_res: tuple[int, int] = (OUTPUT_WIDTH, OUTPUT_HEIGHT),
     style: CaptionStyle = DEFAULT_CAPTION_STYLE,
+    center_y: int | None = None,
 ) -> str:
     """An ASS document showing `lines` on one frame in `style` (module docs).
 
     `play_res` is the frame the ASS coordinates are written for: the vertical clip's
     1080x1920 by default, or the highlights video's 1920x1080. Font sizes and margins scale
     with the frame height, so every style suits either.
+
+    `center_y` is the row a layout wants its captions on (`caption_center_y`): each caption
+    is then centered on that row, still between the side margins, instead of sitting its
+    style's margin above the bottom. None, as on every layout but ``screenshare``, writes
+    exactly the document captions had before the option existed.
 
     Raises:
         UnknownCaptionStyleError: `style` isn't one of `CAPTION_STYLES`.
@@ -548,6 +573,8 @@ def ass_subtitles(
     margin_h = round(border(look.margin_h))
     outline, shadow = border(look.outline), border(look.shadow)
     blur = f"\\blur{_num(border(look.blur))}" if look.blur else ""
+    # Centered on the row; libass still wraps a positioned line between the side margins.
+    position = "" if center_y is None else f"\\an5\\pos({round(width / 2)},{center_y})"
     header = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {width}
@@ -567,7 +594,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         if line.end_s <= line.start_s:
             continue
         if name == "boxed":
-            events.extend(_boxed_events(line, font_size, margin_v, margin_h, play_res))
+            events.extend(_boxed_events(line, font_size, margin_v, margin_h, play_res, center_y))
         elif name in ("bold", "karaoke"):
             # The big word-timed looks shrink a line whose widest word wouldn't fit.
             shrink = _shrink_to_fit(
@@ -575,17 +602,30 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             )
             lead = blur + shrink
             if name == "bold":
-                events.extend(_active_word_events(line, look, lead))
+                events.extend(_active_word_events(line, look, lead, position))
             else:
-                events.extend(_karaoke_events(line, look, lead))
+                events.extend(_karaoke_events(line, look, lead, position))
         else:
-            opening = f"{{{blur}}}" if blur else ""
+            opening = f"{{{position}{blur}}}" if position or blur else ""
             events.append(
                 _dialogue(
                     _centis(line.start_s), _centis(line.end_s), opening + _plain_text(line, look)
                 )
             )
     return header + "\n".join(events) + ("\n" if events else "")
+
+
+def caption_center_y(layout: Layout, plan: AnyReframePlan) -> int | None:
+    """The output row a layout's captions are centered on, or None for their usual place.
+
+    ``screenshare`` (#260) fills the lower part of the frame with the enlarged facecam, where
+    the captions would cover the face, so they go on the seam between the frame on top and
+    the facecam below: the top pane's height, 608 px for a 16:9 source. Every other layout
+    keeps each style's own height above the frame's bottom.
+    """
+    if isinstance(layout, ScreenShareLayout) and isinstance(plan, StackedReframePlan):
+        return plan.top.output_height
+    return None
 
 
 def subtitles_filter(ass_path: Path) -> str:
@@ -771,7 +811,7 @@ def export_clip_with_captions(
     with tempfile.TemporaryDirectory(prefix="autoclipper-captions-") as temp:
         work = Path(temp)
 
-        def filters(actual: Interval) -> list[str]:
+        def filters(actual: Interval, plan: AnyReframePlan) -> list[str]:
             if check_cut is not None:
                 check_cut(actual)
             if on_stage is not None:
@@ -791,7 +831,10 @@ def export_clip_with_captions(
             if not lines:
                 return []
             ass = work / "captions.ass"
-            ass.write_text(ass_subtitles(lines, style=style), encoding="utf-8")
+            document = ass_subtitles(
+                lines, style=style, center_y=caption_center_y(request.layout, plan)
+            )
+            ass.write_text(document, encoding="utf-8")
             return [subtitles_filter(ass)]
 
         result = export_clip(request, settings=settings, filters_for_cut=filters, runner=runner)
