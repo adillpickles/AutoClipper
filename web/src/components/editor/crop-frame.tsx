@@ -91,13 +91,14 @@ function CropBox({
   box: CropBoxSpec;
   frameRef: RefObject<HTMLDivElement | null>;
   hintId: string;
-  /** Drawn above the other box, handles and all: the box with focus. */
+  /** The box with focus: its corner handles are drawn above the other box's. */
   raised: boolean;
   onChange: (rect: Rect) => void;
   onKeyboardChange: (rect: Rect) => void;
   onFocusChange: (focused: boolean) => void;
 }) {
   const drag = useRef<Drag | null>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
   const [dragging, setDragging] = useState(false);
 
   function pointIn(event: PointerEvent<HTMLElement>): { x: number; y: number } {
@@ -114,11 +115,7 @@ function CropBox({
     if (event.pointerType === "mouse" && event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
-    (
-      event.currentTarget.closest("[data-crop-box]") as HTMLElement | null
-    )?.focus({
-      preventScroll: true,
-    });
+    bodyRef.current?.focus({ preventScroll: true });
     try {
       event.currentTarget.setPointerCapture(event.pointerId);
     } catch {
@@ -183,51 +180,68 @@ function CropBox({
     onKeyboardChange(next);
   }
 
+  const dragEvents = {
+    onPointerMove: move,
+    onPointerUp: end,
+    onPointerCancel: end,
+    onLostPointerCapture: end,
+  };
+
   return (
-    <div
-      data-crop-box={box.id}
-      data-testid={`crop-box-${box.id}`}
-      role="group"
-      aria-roledescription="crop box"
-      aria-label={`${box.label} box`}
-      aria-describedby={hintId}
-      tabIndex={0}
-      onPointerDown={(event) => begin(event, null)}
-      onPointerMove={move}
-      onPointerUp={end}
-      onPointerCancel={end}
-      onLostPointerCapture={end}
-      onKeyDown={handleKeyDown}
-      onFocus={() => onFocusChange(true)}
-      onBlur={() => onFocusChange(false)}
-      className={`group absolute touch-none outline-none ${
-        dragging ? "cursor-grabbing" : "cursor-grab"
-      } ${raised ? "z-30" : box.id === "facecam" ? "z-20" : "z-10"}`}
-      style={rectPlacement(box.rect)}
-    >
-      <span
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 border-[1.5px] border-white group-focus-visible:border-accent group-focus-visible:outline-2 group-focus-visible:outline-offset-2 group-focus-visible:outline-focus-ring"
-      />
-      <span
-        aria-hidden="true"
-        className="pointer-events-none absolute top-1.5 left-1.5 rounded-[5px] bg-black/65 px-1.5 py-0.5 text-2xs font-medium text-white"
+    <>
+      <div
+        ref={bodyRef}
+        data-crop-box={box.id}
+        data-testid={`crop-box-${box.id}`}
+        role="group"
+        aria-roledescription="crop box"
+        aria-label={`${box.label} box`}
+        aria-describedby={hintId}
+        tabIndex={0}
+        onPointerDown={(event) => begin(event, null)}
+        {...dragEvents}
+        onKeyDown={handleKeyDown}
+        onFocus={() => onFocusChange(true)}
+        onBlur={() => onFocusChange(false)}
+        className={`group absolute touch-none outline-none ${
+          dragging ? "cursor-grabbing" : "cursor-grab"
+        } ${box.id === "facecam" ? "z-20" : "z-10"}`}
+        style={rectPlacement(box.rect)}
       >
-        {box.label}
-      </span>
-      {CORNERS.map((corner) => (
         <span
-          key={corner}
-          data-corner={corner}
           aria-hidden="true"
-          title={`Resize from the ${CORNER_NAME[corner]} corner`}
-          onPointerDown={(event) => begin(event, corner)}
-          className={`absolute flex size-8 touch-none items-center justify-center sm:size-6 ${CORNER_CLASS[corner]}`}
+          className="pointer-events-none absolute inset-0 border-[1.5px] border-white group-focus-visible:border-accent group-focus-visible:outline-2 group-focus-visible:outline-offset-2 group-focus-visible:outline-focus-ring"
+        />
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute top-1.5 left-1.5 rounded-[5px] bg-black/65 px-1.5 py-0.5 text-2xs font-medium text-white"
         >
-          <span className="size-3 rounded-full border border-black/40 bg-white" />
+          {box.label}
         </span>
-      ))}
-    </div>
+      </div>
+      {/* The corner handles sit in their own layer above both boxes, the focused box's on top,
+          so a corner stays reachable where the boxes meet (as they do on a phone) while each
+          box's body keeps its place. */}
+      <div
+        aria-hidden="true"
+        data-crop-handles={box.id}
+        {...dragEvents}
+        className={`pointer-events-none absolute ${raised ? "z-40" : "z-30"}`}
+        style={rectPlacement(box.rect)}
+      >
+        {CORNERS.map((corner) => (
+          <span
+            key={corner}
+            data-corner={corner}
+            title={`Resize from the ${CORNER_NAME[corner]} corner`}
+            onPointerDown={(event) => begin(event, corner)}
+            className={`pointer-events-auto absolute flex size-8 touch-none items-center justify-center sm:size-6 ${CORNER_CLASS[corner]}`}
+          >
+            <span className="size-3 rounded-full border border-black/40 bg-white" />
+          </span>
+        ))}
+      </div>
+    </>
   );
 }
 
@@ -258,15 +272,14 @@ export function CropFrame({
   const hintId = useId();
   const maskId = `crop-mask-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const [announcement, setAnnouncement] = useState("");
-  // The focused box (the one last touched or tabbed to) sits on top, so its corner handles stay
-  // reachable where the boxes meet, as they do on a phone.
+  // The focused box (the one last touched or tabbed to) draws its corner handles on top.
   const [focusedId, setFocusedId] = useState<CropBoxSpec["id"] | null>(null);
 
   return (
     <div
       ref={frameRef}
       data-testid="crop-frame"
-      // `isolate` keeps the boxes' z-indices inside the frame (under the sticky top bar).
+      // `isolate` keeps the boxes' and handles' z-indices inside the frame (under the top bar).
       className={`relative isolate shrink-0 select-none ${className}`}
       style={{ aspectRatio: String(sourceAspect(source)), ...style }}
     >

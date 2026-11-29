@@ -87,6 +87,13 @@ export function editorPage(page: Page) {
     /** Crop mode's source frame and its boxes. */
     cropFrame: page.getByTestId("crop-frame"),
     cropBoxes: page.getByTestId("crop-frame").getByRole("group"),
+    cropBox: (name: RegExp) =>
+      page.getByTestId("crop-frame").getByRole("group", { name }),
+    /** A box's corner handle ("main" or "facecam"; "nw", "ne", "sw" or "se"). */
+    cropHandle: (box: "main" | "facecam", corner: "nw" | "ne" | "sw" | "se") =>
+      page
+        .getByTestId("crop-frame")
+        .locator(`[data-crop-handles="${box}"] [data-corner="${corner}"]`),
     exportButton: page.getByRole("button", { name: /^export$/i }),
     /** The finished export's download, in the top bar. */
     download: page.getByRole("link", { name: /^download clip$/i }),

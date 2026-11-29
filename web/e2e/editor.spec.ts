@@ -78,6 +78,8 @@ test("the clip editor fits a phone screen with a playable preview", async ({
   await expect(captionsTool).toBeFocused();
 
   // Crop mode: the source frame and the live preview fit too.
+  await editor.layout.click();
+  await editor.layoutOption(/^split facecam$/i).click();
   await editor.crop.click();
   await expect(editor.cropFrame).toBeVisible();
   const frame = await editor.cropFrame.boundingBox();
@@ -85,6 +87,35 @@ test("the clip editor fits a phone screen with a playable preview", async ({
     true,
   );
   await expectNoSidewaysScroll(page);
+
+  // The boxes meet at the facecam's right edge. Touching the gameplay box puts its corner
+  // handles on top, so its bottom-left one can be grabbed there, and the facecam box itself
+  // can still be touched.
+  const gameplay = editor.cropBox(/^gameplay box$/i);
+  const facecam = editor.cropBox(/^facecam box$/i);
+  await gameplay.click();
+  await expect(gameplay).toBeFocused();
+  const corner = await editor.cropHandle("main", "sw").boundingBox();
+  expect(corner).not.toBeNull();
+  const topmost = await page.evaluate(
+    ({ x, y }) =>
+      document
+        .elementFromPoint(x, y)
+        ?.closest("[data-crop-handles]")
+        ?.getAttribute("data-crop-handles") ?? null,
+    { x: corner!.x + corner!.width / 2, y: corner!.y + corner!.height / 2 },
+  );
+  expect(topmost).toBe("main");
+  await facecam.click();
+  await expect(facecam).toBeFocused();
+  // ScreenShare's screen box starts as the whole frame, around the facecam box: focusing it
+  // must not cover the facecam box.
+  await editor.layout.click();
+  await editor.layoutOption(/^screenshare$/i).click();
+  await editor.cropBox(/^screen box$/i).click({ position: { x: 4, y: 40 } });
+  await expect(editor.cropBox(/^screen box$/i)).toBeFocused();
+  await facecam.click();
+  await expect(facecam).toBeFocused();
   await editor.crop.click();
 
   // After an export the top bar also holds the download and Share; the rank and title keep

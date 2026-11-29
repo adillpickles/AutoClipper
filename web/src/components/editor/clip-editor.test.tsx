@@ -610,11 +610,14 @@ describe("ClipEditor", () => {
     fireEvent.pointerUp(gameplay, { pointerId: 1, clientX: 600, clientY: 300 });
     expect(gameplay.style.left).toBe("37%");
     expect(gameplay.style.top).toBe("0%");
-    // The box being worked on is drawn on top, so its handles stay reachable where the boxes
-    // meet.
+    // The box being worked on draws its corner handles above the other box's, so they stay
+    // reachable where the boxes meet; the bodies keep their order.
+    const handles = (id: string) =>
+      frame.querySelector(`[data-crop-handles="${id}"]`) as HTMLElement;
     expect(document.activeElement).toBe(gameplay);
-    expect(gameplay.className).toContain("z-30");
-    expect(facecam.className).not.toContain("z-30");
+    expect(handles("main").className).toContain("z-40");
+    expect(handles("facecam").className).not.toContain("z-40");
+    expect(facecam.className).toContain("z-20");
     fireEvent.pointerDown(gameplay, {
       button: 0,
       pointerType: "mouse",
@@ -633,7 +636,9 @@ describe("ClipEditor", () => {
     expect(right).toBeCloseTo(100, 3);
 
     // Resize from the bottom-left handle: the box keeps the gameplay pane's shape.
-    const handle = gameplay.querySelector('[data-corner="sw"]') as HTMLElement;
+    const handle = handles("main").querySelector(
+      '[data-corner="sw"]',
+    ) as HTMLElement;
     fireEvent.pointerDown(handle, {
       button: 0,
       pointerType: "touch",
@@ -655,8 +660,8 @@ describe("ClipEditor", () => {
 
     // Keyboard: arrows move the facecam box 1 %, 5 % with Shift.
     act(() => facecam.focus());
-    expect(facecam.className).toContain("z-30");
-    expect(gameplay.className).not.toContain("z-30");
+    expect(handles("facecam").className).toContain("z-40");
+    expect(handles("main").className).not.toContain("z-40");
     fireEvent.keyDown(facecam, { key: "ArrowRight" });
     expect(facecam.style.left).toBe("3%");
     fireEvent.keyDown(facecam, { key: "ArrowUp", shiftKey: true });
