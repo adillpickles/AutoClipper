@@ -1,6 +1,7 @@
 // The Library's logic that doesn't need React: what a job is called, where it opens, how far
 // along it is, how jobs group by channel, and the list and count requests (§ 3.7).
 
+import { ordinal } from "@/components/ui/progress-pill";
 import type { Status } from "@/components/ui/status";
 import { getApiClient } from "@/lib/api/client";
 import type {
@@ -118,8 +119,22 @@ export function channelKey(job: JobSummary): string {
   return job.broadcaster_id || job.broadcaster_login || NO_CHANNEL;
 }
 
+/**
+ * Whether a job is of the channel named by a `?channel=` value: its login (any case), its
+ * broadcaster ID, or `NO_CHANNEL` for jobs without one.
+ */
+export function matchesChannel(job: JobSummary, value: string): boolean {
+  if (value === NO_CHANNEL) return channelKey(job) === NO_CHANNEL;
+  return (
+    job.broadcaster_id === value ||
+    (job.broadcaster_login ?? "").toLowerCase() === value.toLowerCase()
+  );
+}
+
 export interface ChannelGroup {
   key: string;
+  /** The `?channel=` value: the login when known, else the key. */
+  param: string;
   name: string;
   avatarUrl: string | null;
   /** Analyses of this channel. */
@@ -151,6 +166,7 @@ export function groupByChannel(jobs: readonly JobSummary[]): ChannelGroup[] {
     if (!group) {
       groups.set(key, {
         key,
+        param: job.broadcaster_login || key,
         name: key === NO_CHANNEL ? UNKNOWN_CHANNEL_NAME : channelName(job),
         avatarUrl: job.profile_image_url ?? null,
         count: 1,
@@ -167,6 +183,9 @@ export function groupByChannel(jobs: readonly JobSummary[]): ChannelGroup[] {
     } else if (!group.avatarUrl && job.profile_image_url) {
       group.avatarUrl = job.profile_image_url;
     }
+    if (group.param === key && job.broadcaster_login) {
+      group.param = job.broadcaster_login;
+    }
   }
   return [...groups.values()].sort((a, b) => {
     if ((a.key === NO_CHANNEL) !== (b.key === NO_CHANNEL)) {
@@ -176,7 +195,10 @@ export function groupByChannel(jobs: readonly JobSummary[]): ChannelGroup[] {
   });
 }
 
-/** The server's `q` match (§ 3.7): a case-insensitive substring of title, channel or VOD ID. */
+/**
+ * The server's `q` match (§ 3.7): a case-insensitive substring of the title, channel and VOD
+ * ID joined by spaces, so a search can span the title and the channel.
+ */
 export function matchesQuery(job: JobSummary, query: string): boolean {
   if (!query) return true;
   return [job.title, job.broadcaster_display_name, job.video_id]
@@ -184,6 +206,71 @@ export function matchesQuery(job: JobSummary, query: string): boolean {
     .join(" ")
     .toLowerCase()
     .includes(query.toLowerCase());
+}
+
+/**
+ * The jobs of a fully loaded library that a view shows: narrowed to a channel and search
+ * text, then to a state; `counts` are per state before the state filter (the chips).
+ */
+export function filterJobs(
+  jobs: readonly JobSummary[],
+  {
+    query,
+    filter,
+    channel,
+  }: { query: string; filter: StateFilter; channel: string | null },
+): { items: JobSummary[]; counts: StatusCounts } {
+  const scoped = jobs.filter(
+    (job) =>
+      (channel === null || matchesChannel(job, channel)) &&
+      matchesQuery(job, query),
+  );
+  return {
+    items:
+      filter === "all" ? scoped : scoped.filter((job) => job.state === filter),
+    counts: countByState(scoped),
+  };
+}
+
+/** A rough time left in words, for screen readers: "about 4 minutes left". */
+function spokenEta(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return "";
+  if (seconds < 60) return "less than a minute left";
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) {
+    return `about ${minutes} ${minutes === 1 ? "minute" : "minutes"} left`;
+  }
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  const hoursText = `${hours} ${hours === 1 ? "hour" : "hours"}`;
+  return rest === 0
+    ? `about ${hoursText} left`
+    : `about ${hoursText} ${rest} min left`;
+}
+
+/**
+ * What a tile's cover shows, in words for screen readers: "Running, 56%, about 4 minutes
+ * left", "Queued, 2nd in line", "Done", "Failed".
+ */
+export function spokenStatus(job: JobSummary): string {
+  switch (job.state) {
+    case "running": {
+      const percent = jobPercent(job.progress);
+      const eta =
+        job.progress?.eta_s != null ? spokenEta(job.progress.eta_s) : "";
+      return ["Running", percent === null ? null : `${percent}%`, eta]
+        .filter(Boolean)
+        .join(", ");
+    }
+    case "queued":
+      return job.queue_position
+        ? `Queued, ${ordinal(job.queue_position)} in line`
+        : "Queued";
+    case "failed":
+      return job.error?.code === "interrupted" ? "Interrupted" : "Failed";
+    default:
+      return "Done";
+  }
 }
 
 /** "1 analysis", "23 analyses". */

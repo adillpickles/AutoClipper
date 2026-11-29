@@ -53,6 +53,7 @@ export function MediaTile({
   overlays = {},
   belowCover,
   titleTooltip,
+  describedBy,
   actions,
   selection,
   dimmed = false,
@@ -82,6 +83,11 @@ export function MediaTile({
   belowCover?: ReactNode;
   /** One line shown in a tooltip on the title (a clip's reason). */
   titleTooltip?: ReactNode;
+  /**
+   * The id of an element that describes the tile to screen readers (a job's status, which the
+   * cover only shows visually). Without `titleTooltip`.
+   */
+  describedBy?: string;
   /** Controls beside the title (a ⋯ menu, icon buttons). */
   actions?: ReactNode;
   selection?: {
@@ -94,7 +100,7 @@ export function MediaTile({
   dimmed?: boolean;
   /** Briefly outline the tile in the accent (a just-created job). */
   highlighted?: boolean;
-  /** A failed job's red tint over the cover. */
+  /** A failed job's red tint over the cover image (a tile without one stays neutral). */
   tint?: "failed";
   titleLines?: 1 | 2;
   /** Rise in when mounted (motion-safe only). */
@@ -110,13 +116,19 @@ export function MediaTile({
   } ${openable ? "outline-none before:absolute before:inset-0 before:z-[1] before:content-['']" : ""}`;
 
   const titleElement = href ? (
-    <Link href={href} data-tile-open="" className={titleClass}>
+    <Link
+      href={href}
+      data-tile-open=""
+      aria-describedby={describedBy}
+      className={titleClass}
+    >
       {title}
     </Link>
   ) : onOpen ? (
     <button
       type="button"
       data-tile-open=""
+      aria-describedby={describedBy}
       onClick={onOpen}
       className={titleClass}
     >
@@ -167,7 +179,7 @@ export function MediaTile({
               />
             ))}
         </div>
-        {tint === "failed" && (
+        {tint === "failed" && (cover || src) && (
           <span
             aria-hidden="true"
             className="absolute inset-0 bg-status-failed/20"

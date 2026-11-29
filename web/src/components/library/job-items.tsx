@@ -7,6 +7,7 @@ import { Avatar } from "@/components/ui/avatar";
 import { FOCUS_RING } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import {
+  FileVideoIcon,
   InfoIcon,
   MoreIcon,
   RefreshIcon,
@@ -27,6 +28,8 @@ import {
   jobDisplayTitle,
   jobHref,
   jobPercent,
+  NO_CHANNEL,
+  spokenStatus,
   vodsLabel,
   type ChannelGroup,
 } from "@/lib/library";
@@ -40,6 +43,23 @@ export interface JobActions {
 /** The DOM id of a job's tile or row, for `?highlight=` scrolling. */
 export function jobElementId(jobId: string): string {
   return `library-job-${jobId}`;
+}
+
+/** The id of the hidden text that tells screen readers a job's status. */
+function jobStatusId(jobId: string): string {
+  return `${jobElementId(jobId)}-status`;
+}
+
+/**
+ * A job's status in words ("Running, 56%, about 4 minutes left"), hidden: it describes the
+ * tile's or row's link, since the status on the cover or in the row is only drawn.
+ */
+function SpokenStatus({ job }: { job: JobSummary }) {
+  return (
+    <span id={jobStatusId(job.job_id)} hidden>
+      {spokenStatus(job)}
+    </span>
+  );
 }
 
 /** For end-to-end tests: a tile or row by its VOD ("library-job-2941757172"). */
@@ -108,6 +128,20 @@ function JobMenu({
   );
 }
 
+/** The avatar of jobs without a known channel: a neutral file icon instead of initials. */
+export function UnknownChannelAvatar({ size }: { size: "xs" | "lg" }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={`inline-flex shrink-0 items-center justify-center rounded-full bg-surface-elevated text-ink-tertiary ${
+        size === "xs" ? "size-5" : "size-10"
+      }`}
+    >
+      <FileVideoIcon className={size === "xs" ? "size-3" : "size-5"} />
+    </span>
+  );
+}
+
 /** A gallery tile: thumbnail with the job's status on it, title, channel; opens the results. */
 export function JobTile({
   job,
@@ -143,20 +177,25 @@ export function JobTile({
 
   return (
     <li data-testid={jobTestId(job)} className="group/item min-w-0">
+      <SpokenStatus job={job} />
       <MediaTile
         id={jobElementId(job.job_id)}
         src={job.thumbnail_url}
         title={title}
         meta={jobMeta(job)}
         href={jobHref(job)}
+        describedBy={jobStatusId(job.job_id)}
         highlighted={highlighted}
         tint={job.state === "failed" ? "failed" : undefined}
         appear
         overlays={{
-          center,
+          // The link's description says the status; the pills only draw it.
+          center: center && <span aria-hidden="true">{center}</span>,
           topRight:
             job.state === "done" ? (
-              <ProgressPill state="done" size="sm" />
+              <span aria-hidden="true" className="flex">
+                <ProgressPill state="done" size="sm" />
+              </span>
             ) : undefined,
           bottomRight:
             job.duration_s !== null ? (
@@ -222,6 +261,7 @@ export function JobRow({
   const statusClass = `items-center gap-1.5 text-xs tabular-nums ${
     status === "done" ? "text-ink-secondary" : STATUS_TEXT[status]
   }`;
+  // Drawn only: the link's description says the status.
   const statusContent = (
     <>
       <StatusDot status={status} />
@@ -252,17 +292,20 @@ export function JobRow({
             className="block size-full bg-surface-control"
           />
         )}
-        {job.state === "failed" && (
+        {/* The red tint goes over a real thumbnail only; a bare placeholder stays neutral. */}
+        {job.state === "failed" && job.thumbnail_url && (
           <span
             aria-hidden="true"
             className="absolute inset-0 bg-status-failed/20"
           />
         )}
       </span>
+      <SpokenStatus job={job} />
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <Link
           href={jobHref(job)}
           data-row-open=""
+          aria-describedby={jobStatusId(job.job_id)}
           className="truncate text-sm font-medium text-ink-primary outline-none before:absolute before:inset-0 before:z-[1] before:content-['']"
         >
           {title}
@@ -273,14 +316,21 @@ export function JobRow({
           </p>
         )}
         {/* Phones: the status goes under the title instead of in its own column. */}
-        <p className={`flex min-w-0 sm:hidden ${statusClass}`}>
+        <p
+          aria-hidden="true"
+          className={`flex min-w-0 sm:hidden ${statusClass}`}
+        >
           {statusContent}
         </p>
       </div>
-      <span className="hidden w-28 shrink-0 text-xs text-ink-tertiary tabular-nums md:block">
+      {/* The date only from 1024px, so titles keep their room on tablets. */}
+      <span className="hidden w-28 shrink-0 text-xs text-ink-tertiary tabular-nums lg:block">
         {formatBroadcastDate(job.created_at)}
       </span>
-      <span className={`hidden w-36 shrink-0 sm:flex ${statusClass}`}>
+      <span
+        aria-hidden="true"
+        className={`hidden shrink-0 sm:flex sm:w-28 lg:w-36 ${statusClass}`}
+      >
         {statusContent}
       </span>
       <span className="hidden w-16 shrink-0 text-right text-xs text-ink-tertiary tabular-nums sm:block">
@@ -310,12 +360,16 @@ export function ChannelCard({
         onClick={() => onSelect(channel)}
         className={`flex w-full min-w-0 items-center gap-3 rounded-card bg-surface-panel p-3 text-left transition-colors duration-150 hover:bg-surface-control motion-safe:animate-rise-in ${FOCUS_RING}`}
       >
-        <Avatar
-          src={channel.avatarUrl}
-          name={channel.name}
-          size="lg"
-          decorative
-        />
+        {channel.key === NO_CHANNEL ? (
+          <UnknownChannelAvatar size="lg" />
+        ) : (
+          <Avatar
+            src={channel.avatarUrl}
+            name={channel.name}
+            size="lg"
+            decorative
+          />
+        )}
         <span className="flex min-w-0 flex-col gap-0.5">
           <span className="truncate text-label font-medium text-ink-primary">
             {channel.name}

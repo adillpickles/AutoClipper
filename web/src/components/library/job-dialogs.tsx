@@ -67,7 +67,8 @@ type WarningsView =
 
 /**
  * A job's details: when it was analyzed, the VOD ID, how many moments and renders it has, its
- * warnings (loaded from `GET /jobs/{job_id}`, which lists them) and the file it used.
+ * warnings (loaded from `GET /jobs/{job_id}`, which lists them) and the local file it used, if
+ * any.
  */
 export function JobDetailsDialog({
   job,
@@ -188,13 +189,12 @@ export function JobDetailsDialog({
                 </ul>
               ))}
           </Field>
-          <Field label="File">
-            {fileName ? (
+          {/* Downloads and uploads both leave `video_path` null, so only a local file shows. */}
+          {fileName && (
+            <Field label="File">
               <span title={job.video_path ?? undefined}>{fileName}</span>
-            ) : (
-              <span className="text-ink-secondary">Downloaded from Twitch</span>
-            )}
-          </Field>
+            </Field>
+          )}
           {!job.result_available && job.state === "done" && (
             <Field label="Result">
               <span className="text-status-warning">
@@ -279,7 +279,7 @@ export function DeleteJobDialog({
               checked={deleteExports}
               disabled={pending}
               onChange={(event) => onChange(event.target.checked)}
-              className="mt-0.5 size-4 shrink-0 rounded accent-status-failed"
+              className="mt-0.5 size-4 shrink-0"
             />
             <span className="text-pretty">
               Also delete {renderFiles} rendered{" "}
