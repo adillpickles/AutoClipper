@@ -46,7 +46,7 @@ from pydantic import ValidationError
 
 from autoclipper.analysis import AnalysisResult, AnalysisWarning, Candidate
 from autoclipper.analyze import DEFAULT_SCORER, AnalyzeError, analyze_vod
-from autoclipper.api import mock
+from autoclipper.api import mock, timeline_media
 from autoclipper.api.estimate import JobEstimate, cached_stages
 from autoclipper.api.store import (
     DEFAULT_DB_NAME,
@@ -57,6 +57,7 @@ from autoclipper.api.store import (
     read_result_json,
     write_result_json,
 )
+from autoclipper.api.timeline_media import FilmstripCache, TimelineFilmstrips
 from autoclipper.api.uploads import UPLOAD_ID_PATTERN, validate_video_file
 from autoclipper.config import MAX_ANALYSIS_WORKERS, MAX_RENDER_WORKERS
 from autoclipper.export.archive import ArchiveMember, ArchivePlan
@@ -199,6 +200,7 @@ from autoclipper.schemas import (
     VodInfo,
     filmstrip_frame_times,
     parse_vod,
+    served_timeline_span,
     timeline_points,
     timeline_step_s,
 )
@@ -786,6 +788,8 @@ type _FetchWork = (
     | tuple[Literal["file"], str]
     | tuple[Literal["filmstrip"], str, float, float]
     | tuple[Literal["framing"], str, str]
+    # A pipeline timeline's sprite (#269), by its `TimelineFilmstrips` key.
+    | tuple[Literal["clip_filmstrip"], str]
 )
 
 
@@ -906,6 +910,8 @@ class MockService:
     _filmstrips: dict[_FilmstripKey, _FilmstripState] = field(default_factory=dict, init=False)
     # Per (job ID, candidate ID): where the facecam is (§ 6.7, #260).
     _framings: dict[tuple[str, str], _FramingState] = field(default_factory=dict, init=False)
+    # Pipeline timelines' sprites (#269), cached under `output_dir/media/filmstrips`.
+    _timeline_filmstrips: TimelineFilmstrips = field(init=False)
     # Recent VOD lookups (#259), newest last, so a job created right after one knows its VOD.
     _vod_infos: dict[str, VodInfo] = field(default_factory=dict, init=False)
     _active_segment_paths: Counter[Path] = field(default_factory=Counter, init=False)
@@ -964,6 +970,9 @@ class MockService:
             if missing:
                 raise ValueError(f"pipeline jobs need {', '.join(missing)}")
         self.output_dir = self.output_dir.resolve()
+        self._timeline_filmstrips = TimelineFilmstrips(
+            FilmstripCache(self.output_dir / "media" / "filmstrips"), self._register_media
+        )
         default_name = DEFAULT_DB_NAME if self.job_runner == "pipeline" else DEFAULT_MOCK_DB_NAME
         db_path = (
             self.store_path.resolve()
@@ -1894,30 +1903,9 @@ class MockService:
         or `unavailable`. Transient `fetch_failed` outcomes are evicted once reported so a
         later request retries instead of caching the failure.
         """
-        work: _FetchWork | None = None
         with self._lock:
             record = self._done_job(job_id)
-            candidate = self._candidate(record, candidate_id)
-            if self._has_local_source(record):
-                source = self._source_video_path_locked(record)
-                if source is not None and source.is_file() and job_id not in self._file_media:
-                    self._file_media[job_id] = _FileMediaState("preparing")
-                    work = ("file", job_id)
-            elif self._needs_segment(record) and self.segment_fetcher is not None:
-                seg_key = (job_id, candidate_id)
-                existing = self._segments.get(seg_key)
-                if existing is None:
-                    span = self._segment_span(record, candidate.start_s, candidate.end_s)
-                    self._segments[seg_key] = _SegmentState("preparing", *span)
-                    work = ("segment", job_id, candidate_id)
-                elif (
-                    existing.status == "ready"
-                    and existing.media_id is None
-                    and not existing.preview_preparing
-                    and not existing.preview_failed
-                ):
-                    self._segments[seg_key] = replace(existing, preview_preparing=True)
-                    work = ("segment_preview", job_id, candidate_id)
+            work = self._start_media_work_locked(record, self._candidate(record, candidate_id))
         if work is not None:  # enqueued outside the lock, like every worker item
             self._enqueue(self._fetch_queue, work, self._run_fetch_item_safely)
         with self._lock:
@@ -1946,6 +1934,55 @@ class MockService:
             if file_state is not None and file_state.status == "failed":
                 self._file_media.pop(job_id, None)
             return media
+
+    def _start_media_work_locked(
+        self, record: _JobRecord, candidate: Candidate
+    ) -> _FetchWork | None:
+        """Claim the background work a candidate's preview media still needs, if any (#46).
+
+        A job's own video file gets its playable copy prepared; a pipeline job without one gets
+        the segment around the candidate downloaded, or its preview prepared again after a
+        failure. The caller enqueues the returned item once it has released the lock.
+        """
+        job_id, candidate_id = record.job_id, candidate.candidate_id
+        if self._has_local_source(record):
+            source = self._source_video_path_locked(record)
+            if source is not None and source.is_file() and job_id not in self._file_media:
+                self._file_media[job_id] = _FileMediaState("preparing")
+                return ("file", job_id)
+        elif self._needs_segment(record) and self.segment_fetcher is not None:
+            seg_key = (job_id, candidate_id)
+            existing = self._segments.get(seg_key)
+            if existing is None:
+                span = self._segment_span(record, candidate.start_s, candidate.end_s)
+                self._segments[seg_key] = _SegmentState("preparing", *span)
+                return ("segment", job_id, candidate_id)
+            if (
+                existing.status == "ready"
+                and existing.media_id is None
+                and not existing.preview_preparing
+                and not existing.preview_failed
+            ):
+                self._segments[seg_key] = replace(existing, preview_preparing=True)
+                return ("segment_preview", job_id, candidate_id)
+        return None
+
+    def _preview_file_locked(self, record: _JobRecord, candidate: Candidate) -> Path | None:
+        """The file behind a candidate's prepared preview, or None before it's ready (§ 5)."""
+        state: _FileMediaState | _SegmentState | None = (
+            self._file_media.get(record.job_id)
+            if self._has_local_source(record)
+            else self._segments.get((record.job_id, candidate.candidate_id))
+        )
+        media_id = None if state is None else state.media_id
+        return None if media_id is None else self._media.get(media_id)
+
+    def _register_media(self, path: Path) -> str:
+        """Serve `path` under a new media ID (§ 5.1)."""
+        media_id = new_id("med")
+        with self._lock:
+            self._media[media_id] = path
+        return media_id
 
     def _prepare_file_media(self, job_id: str) -> None:
         """Prepare a browser-playable copy of the job's own video file in the background (#46)."""
@@ -2165,56 +2202,49 @@ class MockService:
         """The clip editor's waveform, chat and filmstrip over a span of the VOD (§ 6.8).
 
         Without `start_s`/`end_s` the span is the candidate plus 30 s on each side, inside the
-        VOD. The mock makes the lanes up from the result's activity and builds the filmstrip
-        from its sample video (or the job's own file) in the background, reporting
-        ``preparing`` until it's ready; pipeline mode answers ``unavailable`` until #269.
+        VOD; either way the response covers at most 180 s of it inside the candidate's export
+        bounds (`served_timeline_span`). A mock job's lanes are made up from the result's
+        activity and its filmstrip comes from the sample video (or the job's own file). A
+        pipeline job's lanes come from the VOD's WAV and chat table (#269) and its filmstrip
+        from the candidate's preview media, whose download or preparation the request starts
+        like a media request does. Sprites are built on the fetch worker, ``preparing`` until
+        they're ready.
         """
         work: _FetchWork | None = None
         with self._lock:
             record = self._done_job(job_id)
             candidate = self._candidate(record, candidate_id)
+            if record.runner == "pipeline":
+                work = self._start_media_work_locked(record, candidate)
+        if work is not None:  # enqueued outside the lock, like every worker item
+            self._enqueue(self._fetch_queue, work, self._run_fetch_item_safely)
+        with self._lock:
+            record = self._done_job(job_id)
+            candidate = self._candidate(record, candidate_id)
             result = self._job_result(record)
-            start, end = _timeline_span(candidate, result.vod.duration_s, start_s, end_s)
-            step = timeline_step_s(end - start)
-            if self.job_runner != "mock" or self._needs_segment(record):
-                return ClipTimeline(
-                    status="unavailable",
-                    message=_TIMELINE_PENDING,
-                    start_s=start,
-                    end_s=end,
-                    step_s=step,
-                    waveform=None,
-                    chat=None,
-                    filmstrip=_NO_FILMSTRIP,
+            media = self._media_for(record, candidate)
+            preview_file = (
+                self._preview_file_locked(record, candidate)
+                if record.runner == "pipeline"
+                else None
+            )
+        duration_s = result.vod.duration_s
+        start, end = _timeline_span(candidate, duration_s, media.export, start_s, end_s)
+        step = timeline_step_s(end - start)
+        if record.runner == "pipeline":
+            filmstrip = self._clip_filmstrip(media.preview, preview_file, start, end)
+            waveform, chat = (
+                (None, None)
+                if self.data_dir is None
+                else timeline_media.lanes(
+                    self.data_dir, record.video_id, start, end, step, duration_s=duration_s
                 )
+            )
+        else:
+            filmstrip = self._mock_filmstrip(record, media.preview, start, end)
             waveform, chat = mock.mock_timeline_series(
                 result, start, step, timeline_points(end - start, step)
             )
-            source = self._source_video_path_locked(record)
-            if source is None and record.video_id != mock.NO_MEDIA_VIDEO_ID:
-                source = self.samples.preview
-            filmstrip = _NO_FILMSTRIP
-            if source is not None and source.is_file():
-                key = (str(source), start, end)
-                state = self._filmstrips.get(key)
-                if state is None:
-                    tile_height = FILMSTRIP_TILE_HEIGHT
-                    state = _FilmstripState(
-                        "preparing",
-                        filmstrip_frame_times(start, end),
-                        tile_width=round(tile_height * 16 / 9),
-                        tile_height=tile_height,
-                    )
-                    self._filmstrips[key] = state
-                    work = ("filmstrip", *key)
-                filmstrip = _filmstrip_model(state)
-        if work is not None:  # enqueued outside the lock, like every worker item
-            self._enqueue(self._fetch_queue, work, self._run_fetch_item_safely)
-            if self.synchronous:
-                with self._lock:
-                    state = self._filmstrips.get((work[1], start, end))
-                if state is not None:
-                    filmstrip = _filmstrip_model(state)
         return ClipTimeline(
             status="ready",
             message=None,
@@ -2225,6 +2255,84 @@ class MockService:
             chat=chat,
             filmstrip=filmstrip,
         )
+
+    def _clip_filmstrip(
+        self, preview: PreviewMedia, preview_file: Path | None, start_s: float, end_s: float
+    ) -> Filmstrip:
+        """A pipeline job's filmstrip, from the candidate's preview media once it's ready (#269).
+
+        ``preparing`` while the preview is, and ``unavailable`` with the preview's reason when
+        there is none. A sprite is built on the fetch worker, at most once per media and span.
+        """
+        times = filmstrip_frame_times(start_s, end_s)
+        if preview.status == "preparing":
+            return _preparing_filmstrip(times)
+        if preview.status != "available":
+            return _no_filmstrip(preview)
+        if preview_file is None:  # the prepared file was registered, then lost
+            return _FILMSTRIP_FAILED
+        origin_s = preview.media_start_s or 0.0
+        try:
+            state, key = self._timeline_filmstrips.get(
+                preview_file, start_s, end_s, len(times), FILMSTRIP_TILE_HEIGHT, origin_s=origin_s
+            )
+            if key is not None:
+                self._enqueue(
+                    self._fetch_queue, ("clip_filmstrip", key), self._run_fetch_item_safely
+                )
+                if self.synchronous:  # built inside this request: report how it went
+                    state, _ = self._timeline_filmstrips.get(
+                        preview_file,
+                        start_s,
+                        end_s,
+                        len(times),
+                        FILMSTRIP_TILE_HEIGHT,
+                        origin_s=origin_s,
+                    )
+        except (OSError, ValueError) as exc:  # the preview file went away, or a span bug
+            log.warning("filmstrip unavailable source=%s: %s", preview_file, exc)
+            return _FILMSTRIP_FAILED
+        if state.status == "failed":
+            return _FILMSTRIP_FAILED
+        ready = state.status == "ready" and state.media_id is not None
+        return Filmstrip(
+            status="ready" if ready else "preparing",
+            url=f"/api/v1/media/{state.media_id}" if ready else None,
+            frame_count=len(state.frame_times_s),
+            frame_times_s=state.frame_times_s,
+            tile_width=state.tile_width,
+            tile_height=state.tile_height,
+        )
+
+    def _mock_filmstrip(
+        self, record: _JobRecord, preview: PreviewMedia, start_s: float, end_s: float
+    ) -> Filmstrip:
+        """A mock job's filmstrip, from its own file or the sample video (§ 11)."""
+        work: _FetchWork | None = None
+        with self._lock:
+            source = self._source_video_path_locked(record)
+            if source is None and record.video_id != mock.NO_MEDIA_VIDEO_ID:
+                source = self.samples.preview
+            if source is None or not source.is_file():
+                return _no_filmstrip(preview)
+            key = (str(source), start_s, end_s)
+            state = self._filmstrips.get(key)
+            if state is None:
+                tile_height = FILMSTRIP_TILE_HEIGHT
+                state = _FilmstripState(
+                    "preparing",
+                    filmstrip_frame_times(start_s, end_s),
+                    tile_width=round(tile_height * 16 / 9),
+                    tile_height=tile_height,
+                )
+                self._filmstrips[key] = state
+                work = ("filmstrip", *key)
+        if work is not None:  # enqueued outside the lock, like every worker item
+            self._enqueue(self._fetch_queue, work, self._run_fetch_item_safely)
+            if self.synchronous:
+                with self._lock:
+                    state = self._filmstrips.get(key, state)
+        return _filmstrip_model(state)
 
     def _build_filmstrip(self, key: _FilmstripKey) -> None:
         """Build one mock filmstrip sprite on the fetch worker and register its media ID."""
@@ -3592,6 +3700,13 @@ class MockService:
                     if state is not None and state.status == "preparing":
                         self._framings[key] = replace(state, status="failed")
             return
+        if item[0] == "clip_filmstrip":
+            try:
+                self._timeline_filmstrips.build(item[1])
+            except Exception:  # a bug: fail the filmstrip, keep the worker alive
+                log.exception("filmstrip failed key=%s", item[1])
+                self._timeline_filmstrips.fail(item[1])
+            return
         if item[0] == "filmstrip":
             key = (item[1], item[2], item[3])
             try:
@@ -4549,7 +4664,6 @@ _FRAMING_FETCH_FAILED: Final = (
     "The framing can't be shown: the video for this moment couldn't be fetched. Try again later."
 )
 _FRAMING_UNREADABLE: Final = "The framing can't be shown: this moment's video couldn't be read."
-_TIMELINE_PENDING: Final = "Clip timeline data isn't available on this server yet."
 _RESULT_FILE_MISSING: Final = "This analysis result is no longer on disk. Analyze the VOD again."
 _DELETE_FAILED: Final = (
     "Some files for this job couldn't be removed from disk. Let any download of them finish, "
@@ -5001,20 +5115,43 @@ def _ordered(
     return sorted(segments, key=lambda s: (candidates[s.candidate_id].rank, s.start_s))
 
 
-_NO_FILMSTRIP: Final = Filmstrip(
+_FILMSTRIP_FAILED: Final = Filmstrip(
     status="unavailable",
     url=None,
     frame_count=0,
     frame_times_s=(),
     tile_width=None,
     tile_height=None,
+    reason="fetch_failed",
+    message="The frame thumbnails couldn't be made from this video.",
 )
 
 
+def _no_filmstrip(preview: PreviewMedia) -> Filmstrip:
+    """No filmstrip, for the reason the candidate has no preview video (§ 5.2)."""
+    if preview.status != "unavailable" or preview.reason is None:
+        return _FILMSTRIP_FAILED
+    return _FILMSTRIP_FAILED.model_copy(
+        update={"reason": preview.reason, "message": preview.message}
+    )
+
+
+def _preparing_filmstrip(frame_times_s: tuple[float, ...]) -> Filmstrip:
+    """A filmstrip waiting for its video: the tiles are known, their size assumed 16:9."""
+    return Filmstrip(
+        status="preparing",
+        url=None,
+        frame_count=len(frame_times_s),
+        frame_times_s=frame_times_s,
+        tile_width=round(FILMSTRIP_TILE_HEIGHT * 16 / 9),
+        tile_height=FILMSTRIP_TILE_HEIGHT,
+    )
+
+
 def _filmstrip_model(state: _FilmstripState) -> Filmstrip:
-    """The API's view of a filmstrip being built (`preparing`), built or failed."""
+    """The API's view of a mock filmstrip being built (`preparing`), built or failed."""
     if state.status == "failed":
-        return _NO_FILMSTRIP
+        return _FILMSTRIP_FAILED
     ready = state.status == "ready" and state.media_id is not None
     return Filmstrip(
         status="ready" if ready else "preparing",
@@ -5027,9 +5164,17 @@ def _filmstrip_model(state: _FilmstripState) -> Filmstrip:
 
 
 def _timeline_span(
-    candidate: Candidate, duration_s: float, start_s: float | None, end_s: float | None
+    candidate: Candidate,
+    duration_s: float,
+    export: ExportAvailability,
+    start_s: float | None,
+    end_s: float | None,
 ) -> tuple[float, float]:
-    """The timeline's span, or `422 invalid_timeline_bounds` (§ 6.8)."""
+    """The span a timeline response covers, or `422 invalid_timeline_bounds` (§ 6.8).
+
+    The request (or the candidate plus its margins) is checked against the VOD, then cut to
+    the candidate's export bounds and to at most 180 s around the clip.
+    """
     start = max(0.0, candidate.start_s - TIMELINE_DEFAULT_MARGIN_S) if start_s is None else start_s
     end = min(duration_s, candidate.end_s + TIMELINE_DEFAULT_MARGIN_S) if end_s is None else end_s
     if not (0.0 <= start < end <= duration_s) or end - start > MAX_TIMELINE_SPAN_S:
@@ -5039,4 +5184,25 @@ def _timeline_span(
             "The timeline has to stay inside the VOD and cover at most 10 minutes.",
             {"duration_s": duration_s, "max_span_s": MAX_TIMELINE_SPAN_S},
         )
-    return start, end
+    bounds = (
+        (export.min_start_s, export.max_end_s)
+        if export.min_start_s is not None and export.max_end_s is not None
+        else None
+    )
+    served = served_timeline_span(
+        start, end, clip_start_s=candidate.start_s, clip_end_s=candidate.end_s, bounds=bounds
+    )
+    if served is None:
+        assert bounds is not None  # only bounds can leave nothing
+        raise ApiException(
+            422,
+            "invalid_timeline_bounds",
+            "The timeline has to overlap the part of the VOD this clip can be trimmed in.",
+            {
+                "duration_s": duration_s,
+                "max_span_s": MAX_TIMELINE_SPAN_S,
+                "min_start_s": bounds[0],
+                "max_end_s": bounds[1],
+            },
+        )
+    return served

@@ -1,8 +1,8 @@
 """Timeline data for the clip editor (#269): waveform peaks, chat rate and a filmstrip sprite.
 
 The editor's timeline draws three lanes under its ruler for the clip's trimmable span: frame
-thumbnails, the audio waveform and chat activity. This module computes them from files the
-pipeline already has; the API route resolves which files (api-contract.md § 5).
+thumbnails, the audio waveform and chat activity (api-contract.md § 6.8). This module computes
+them from files the pipeline already has; the API service resolves which files (§ 5).
 
 - `waveform` reads the VOD's normalized 16 kHz WAV (``data/interim/audio/<video_id>.wav``) and
   returns the peak amplitude per step, scaled to 0-1 against the span's own loud level
@@ -12,13 +12,15 @@ pipeline already has; the API route resolves which files (api-contract.md § 5).
   only its ``offset_s`` column) and returns messages per second per step, 0 where chat was quiet
   and None where chat is missing: no table at all, or a stretch inside a suspect gap of the
   replay (`autoclipper.ingest.chat_coverage`).
+- `lanes` reads both for one VOD, leaving out a lane whose file is missing or unreadable.
 - `filmstrip` builds one horizontal JPEG sprite of evenly spaced frames from a video file with a
-  single FFmpeg run, and caches it on disk (`FilmstripCache`).
+  single FFmpeg run, and caches it on disk (`FilmstripCache`). `TimelineFilmstrips` tracks the
+  sprites the API asks for, so each is built once, on a background worker.
 
-Positions are float seconds of VOD time (``*_s``). A step ``k`` of ``n`` covers
-``[start_s + k * step_s, start_s + (k + 1) * step_s)`` with ``step_s = (end_s - start_s) / n``.
-Every input is bounded: at most `MAX_STEPS` steps, `MAX_FRAMES` frames and `MAX_SPAN_S` seconds
-(a longer span is cut to its first `MAX_SPAN_S` seconds).
+Positions are float seconds of VOD time (``*_s``). Step ``k`` covers
+``[start_s + k * step_s, start_s + (k + 1) * step_s)``, the last one cut at ``end_s``, as in the
+contract's points. Every input is bounded: at most `MAX_STEPS` steps, `MAX_FRAMES` frames and
+`MAX_SPAN_S` seconds (a longer span is cut to its first `MAX_SPAN_S` seconds).
 
 **How the filmstrip picks frames.** Decoding every frame of a 90 s 1080p60 span takes seconds;
 decoding only its keyframes (Twitch sends one every 2 s) takes a fraction of one. So the sprite is
@@ -43,7 +45,7 @@ import logging
 import math
 import threading
 import wave
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Literal
@@ -55,6 +57,7 @@ import polars as pl
 from autoclipper.ffmpeg import (
     PROBE_TIMEOUT_S,
     TIMELINE_OPTIONS,
+    FFmpegError,
     FFmpegOutputError,
     Runner,
     ffmpeg_command,
@@ -62,20 +65,24 @@ from autoclipper.ffmpeg import (
     run_command,
 )
 from autoclipper.ingest.chat_coverage import chat_coverage
+from autoclipper.ingest.media import normalized_audio_path
+from autoclipper.ingest.vod import chat_path
+from autoclipper.schemas import MAX_FILMSTRIP_FRAMES, MAX_TIMELINE_SERVED_S
 
 log = logging.getLogger(__name__)
 
-MAX_STEPS: Final = 600
-"""Most waveform and chat steps per request: about one per 2 px of a wide timeline."""
+MAX_STEPS: Final = 1000
+"""Most waveform and chat steps per request: the contract's most points (§ 6.8)."""
 
-MAX_FRAMES: Final = 40
-"""Most filmstrip frames per sprite."""
+MAX_FRAMES: Final = MAX_FILMSTRIP_FRAMES
+"""Most filmstrip frames per sprite (§ 6.8)."""
 
-MAX_SPAN_S: Final = 180.0
+MAX_SPAN_S: Final = MAX_TIMELINE_SERVED_S
 """Longest span served: twice the longest export (api-contract.md § 5, ``max_duration_s``)."""
 
 MIN_FRAME_SPACING_S: Final = 0.25
-"""Closest spacing of filmstrip frames; fewer frames are made for a shorter span."""
+"""Closest spacing of filmstrip frames; fewer frames (but at least 2) are made for a shorter
+span."""
 
 MIN_TILE_HEIGHT: Final = 16
 MAX_TILE_HEIGHT: Final = 240
@@ -165,7 +172,7 @@ def step_count(start_s: float, end_s: float, step_s: float) -> int:
 # --- Waveform ----------------------------------------------------------------------------------
 
 
-def waveform(wav_path: Path, start_s: float, end_s: float, steps: int) -> tuple[float, ...]:
+def waveform(wav_path: Path, start_s: float, end_s: float, step_s: float) -> tuple[float, ...]:
     """Peak amplitude per step of a 16-bit PCM WAV, scaled to 0-1.
 
     Each step's peak is the largest absolute sample in it (of any channel), as a fraction of full
@@ -177,25 +184,25 @@ def waveform(wav_path: Path, start_s: float, end_s: float, steps: int) -> tuple[
         wav_path: The WAV whose time 0 is VOD time 0 (``data/interim/audio/<video_id>.wav``).
         start_s: Span start, seconds from VOD start.
         end_s: Span end; the span is cut to `MAX_SPAN_S` (`checked_span`).
-        steps: How many steps, capped to ``[1, MAX_STEPS]``; that many values are returned.
+        step_s: Step length; `step_count` steps are returned (at most `MAX_STEPS`).
 
     Returns:
         One value per step, rounded to `WAVEFORM_DECIMALS`.
 
     Raises:
-        ValueError: An invalid span.
+        ValueError: An invalid span or step.
         OSError: The WAV can't be read.
         wave.Error: The file isn't a PCM WAV, or isn't 16-bit.
     """
     start_s, end_s = checked_span(start_s, end_s)
-    n = min(MAX_STEPS, max(1, steps))
+    n = step_count(start_s, end_s, step_s)
     with wave.open(str(wav_path), "rb") as wav:
         if wav.getsampwidth() != 2:
             raise wave.Error(f"{wav_path} isn't 16-bit PCM ({8 * wav.getsampwidth()}-bit)")
         rate = wav.getframerate()
         channels = wav.getnchannels()
         total = wav.getnframes()
-        edges_s = start_s + (end_s - start_s) * np.arange(n + 1) / n
+        edges_s = np.minimum(start_s + step_s * np.arange(n + 1), end_s)
         edges = np.minimum(np.round(edges_s * rate).astype(np.int64), total)
         first = int(edges[0])
         wav.setpos(first)
@@ -304,6 +311,44 @@ def _suspect_gaps(
     path: str, size: int, mtime_ns: int, duration_s: float
 ) -> tuple[tuple[float, float], ...]:
     return chat_coverage(_chat_offsets(path, size, mtime_ns).tolist(), duration_s).suspect_gaps
+
+
+type Lanes = tuple[tuple[float, ...] | None, tuple[float | None, ...] | None]
+"""A span's ``(waveform, chat)``; a lane is None when its source is missing."""
+
+
+def lanes(
+    data_dir: Path, video_id: str, start_s: float, end_s: float, step_s: float, *, duration_s: float
+) -> Lanes:
+    """The waveform and chat lanes of one VOD's span, from the files ingest wrote.
+
+    The waveform is None without the VOD's WAV (no audio arrived) and the chat lane None
+    without its chat table (no chat replay arrived). A lane whose file can't be read is None
+    too, and logged: the timeline still shows the other lanes.
+
+    Args:
+        data_dir: The pipeline's data directory (``interim/audio`` and ``interim/chat``).
+        video_id: The VOD.
+        start_s: Span start, VOD time.
+        end_s: Span end.
+        step_s: Seconds per point.
+        duration_s: The VOD's length, to find suspect gaps in its chat replay.
+    """
+    wav = normalized_audio_path(data_dir, video_id)
+    table = chat_path(data_dir, video_id)
+    peaks: tuple[float, ...] | None = None
+    rates: tuple[float | None, ...] | None = None
+    if wav.is_file():
+        try:
+            peaks = waveform(wav, start_s, end_s, step_s)
+        except Exception:  # an unreadable WAV leaves out its lane, never the timeline
+            log.warning("timeline waveform failed video_id=%s", video_id, exc_info=True)
+    if table.is_file():
+        try:
+            rates = chat_rate(table, start_s, end_s, step_s, duration_s=duration_s)
+        except Exception:  # an unreadable chat table leaves out its lane, never the timeline
+            log.warning("timeline chat failed video_id=%s", video_id, exc_info=True)
+    return peaks, rates
 
 
 # --- Filmstrip ---------------------------------------------------------------------------------
@@ -420,8 +465,8 @@ class FilmstripCache:
         """Bound the inputs and identify the video file.
 
         The span is checked and cut (`checked_span`) and must start at or after `origin_s`;
-        `frames` is capped to `MAX_FRAMES` and to one per `MIN_FRAME_SPACING_S`, and
-        `tile_height` is clamped to the tile bounds and made even.
+        `frames` is capped to `MAX_FRAMES` and to one per `MIN_FRAME_SPACING_S` (but 2 are
+        always allowed), and `tile_height` is clamped to the tile bounds and made even.
 
         Raises:
             ValueError: An invalid span, or one that starts before the file does.
@@ -430,7 +475,7 @@ class FilmstripCache:
         start_s, end_s = checked_span(start_s, end_s)
         if not (math.isfinite(origin_s) and 0 <= origin_s <= start_s):
             raise ValueError(f"origin_s must be within [0, start_s], got {origin_s!r}")
-        most = max(1, math.floor((end_s - start_s) / MIN_FRAME_SPACING_S))
+        most = max(2, math.floor((end_s - start_s) / MIN_FRAME_SPACING_S))
         frames = min(MAX_FRAMES, most, max(1, frames))
         height = min(MAX_TILE_HEIGHT, max(MIN_TILE_HEIGHT, tile_height)) // 2 * 2
         return FilmstripRequest(
@@ -551,6 +596,157 @@ def filmstrip(
     return cache.build(
         cache.request(video_path, start_s, end_s, frames, tile_height, origin_s=origin_s)
     )
+
+
+MAX_TRACKED_FILMSTRIPS: Final = 512
+"""Sprite states `TimelineFilmstrips` remembers; the oldest finished ones beyond it are dropped
+(a dropped sprite is found on disk again by its next request)."""
+
+
+@dataclass(frozen=True, slots=True)
+class FilmstripState:
+    """Where one requested sprite stands (`TimelineFilmstrips.get`).
+
+    Attributes:
+        status: ``preparing`` (queued or being built), ``ready`` or ``failed``.
+        frame_times_s: VOD time each tile shows: while preparing, the middle of each tile's
+            slot; once ready, the frame the tile holds (`Filmstrip.frame_times_s`).
+        tile_width: While preparing, `tile_height` at 16:9; once ready, the sprite's own.
+        tile_height: One tile's height in pixels.
+        media_id: The media ID the sprite is served under, once ready.
+        path: The sprite, once ready.
+    """
+
+    status: Literal["preparing", "ready", "failed"]
+    frame_times_s: tuple[float, ...]
+    tile_width: int
+    tile_height: int
+    media_id: str | None = None
+    path: Path | None = None
+
+
+class TimelineFilmstrips:
+    """The sprites timeline requests ask for, each built once on a background worker.
+
+    `get` never runs FFmpeg. It reports a sprite already on disk (`FilmstripCache`) as ready,
+    giving it a media ID through `register`, and a new one as ``preparing`` with a key for the
+    caller's worker to pass to `build`. A failure is reported once and then forgotten, so a
+    later request tries again.
+
+    Thread-safe. `register` runs with this object's lock held, so it must not call back here,
+    and callers must not hold a lock `register` takes while calling in.
+
+    Args:
+        cache: Where sprites are stored.
+        register: Gives a sprite file a media ID the media route serves.
+    """
+
+    def __init__(self, cache: FilmstripCache, register: Callable[[Path], str]) -> None:
+        self.cache = cache
+        self._register = register
+        self._lock = threading.Lock()
+        self._states: dict[str, FilmstripState] = {}
+        self._requests: dict[str, FilmstripRequest] = {}
+
+    def get(
+        self,
+        video_path: Path,
+        start_s: float,
+        end_s: float,
+        frames: int,
+        tile_height: int,
+        *,
+        origin_s: float = 0.0,
+    ) -> tuple[FilmstripState, str | None]:
+        """The state of a sprite of `frames` tiles over ``[start_s, end_s)`` of `video_path`.
+
+        The arguments are bounded as in `FilmstripCache.request`; `origin_s` is the VOD time
+        at the file's time 0.
+
+        Returns:
+            The state, and the key to pass to `build` when the caller has to queue the build
+            (None when the sprite is ready, failed or already queued).
+
+        Raises:
+            ValueError: An invalid span, or one that starts before the file does.
+            OSError: The video file can't be read.
+        """
+        request = self.cache.request(
+            video_path, start_s, end_s, frames, tile_height, origin_s=origin_s
+        )
+        key = request.key
+        with self._lock:
+            state = self._states.get(key)
+            if state is not None and state.status == "failed":
+                del self._states[key]  # reported once: the next request tries again
+                return state, None
+            if state is not None and (
+                state.status == "preparing" or (state.path is not None and state.path.is_file())
+            ):
+                return state, None
+            built = self.cache.lookup(request)  # a sprite made earlier, or before a restart
+            if built is not None:
+                return self._ready_locked(key, built), None
+            n = request.frames
+            slot_s = (request.end_s - request.start_s) / n
+            state = FilmstripState(
+                "preparing",
+                tuple(round(request.start_s + (k + 0.5) * slot_s, 3) for k in range(n)),
+                tile_width=max(2, round(request.tile_height * 16 / 9 / 2) * 2),
+                tile_height=request.tile_height,
+            )
+            self._remember_locked(key, state)
+            self._requests[key] = request
+            return state, key
+
+    def build(self, key: str) -> None:
+        """Build the sprite `get` queued under `key` (on a worker): ready, or failed."""
+        with self._lock:
+            request = self._requests.get(key)
+            state = self._states.get(key)
+        if request is None or state is None or state.status != "preparing":
+            return
+        try:
+            built = self.cache.build(request)
+        except (FFmpegError, OSError, ValueError) as exc:
+            log.warning("filmstrip failed source=%s: %s", request.video_path, exc)
+            self.fail(key)
+            return
+        with self._lock:
+            self._requests.pop(key, None)
+            if self._states.get(key) is state:
+                self._ready_locked(key, built)
+
+    def fail(self, key: str) -> None:
+        """Mark the sprite queued under `key` failed (its build raised)."""
+        with self._lock:
+            self._requests.pop(key, None)
+            state = self._states.get(key)
+            if state is not None and state.status == "preparing":
+                self._states[key] = FilmstripState(
+                    "failed", state.frame_times_s, state.tile_width, state.tile_height
+                )
+
+    def _ready_locked(self, key: str, built: Filmstrip) -> FilmstripState:
+        state = FilmstripState(
+            "ready",
+            built.frame_times_s,
+            built.tile_width,
+            built.tile_height,
+            media_id=self._register(built.path),
+            path=built.path,
+        )
+        self._remember_locked(key, state)
+        return state
+
+    def _remember_locked(self, key: str, state: FilmstripState) -> None:
+        self._states.pop(key, None)  # newest last, so the oldest are dropped first
+        self._states[key] = state
+        excess = len(self._states) - MAX_TRACKED_FILMSTRIPS
+        if excess > 0:
+            finished = [k for k, s in self._states.items() if s.status != "preparing" and k != key]
+            for old in finished[:excess]:
+                del self._states[old]
 
 
 @dataclass(frozen=True, slots=True)

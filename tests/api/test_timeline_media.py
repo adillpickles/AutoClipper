@@ -19,9 +19,11 @@ from autoclipper.api.timeline_media import (
     MAX_TILE_HEIGHT,
     MIN_TILE_HEIGHT,
     FilmstripCache,
+    TimelineFilmstrips,
     chat_rate,
     checked_span,
     filmstrip,
+    lanes,
     step_count,
     waveform,
 )
@@ -33,6 +35,7 @@ from autoclipper.ffmpeg import (
     run_command,
     run_subprocess,
 )
+from autoclipper.schemas import served_timeline_span, timeline_points
 from autoclipper.synthetic import generate_dataset
 
 RATE = 16_000
@@ -83,6 +86,19 @@ def test_long_spans_are_cut_and_steps_capped() -> None:
         step_count(0.0, 1.0, 0.0)
 
 
+def test_the_served_span_is_cut_to_the_bounds_then_to_180_s_around_the_clip() -> None:
+    clip = {"clip_start_s": 118.0, "clip_end_s": 148.0}
+    assert served_timeline_span(88.0, 178.0, bounds=None, **clip) == (88.0, 178.0)
+    assert served_timeline_span(0.0, 360.0, bounds=None, **clip) == (43.0, 223.0)
+    assert served_timeline_span(0.0, 360.0, bounds=(88.0, 178.0), **clip) == (88.0, 178.0)
+    assert served_timeline_span(100.0, 400.0, bounds=(0.0, 360.0), **clip) == (100.0, 280.0)
+    # A clip near the end keeps the last 180 s of the span.
+    late = {"clip_start_s": 330.0, "clip_end_s": 350.0}
+    assert served_timeline_span(0.0, 360.0, bounds=None, **late) == (180.0, 360.0)
+    assert served_timeline_span(0.0, 80.0, bounds=(88.0, 178.0), **clip) is None
+    assert served_timeline_span(0.0, 88.0, bounds=(88.0, 178.0), **clip) is None
+
+
 # --- Waveform ----------------------------------------------------------------------------------
 
 
@@ -90,7 +106,7 @@ def test_waveform_has_one_peak_per_step_scaled_to_the_span(tmp_path: Path) -> No
     samples = np.concatenate([noise(2.0, 0.001), tone(6.0, 0.4), noise(2.0, 0.001)])
     wav = write_wav(tmp_path / "a.wav", samples)
 
-    peaks = waveform(wav, 0.0, 10.0, 100)
+    peaks = waveform(wav, 0.0, 10.0, 0.1)
 
     assert len(peaks) == 100
     assert all(0.0 <= p <= 1.0 for p in peaks)
@@ -102,38 +118,49 @@ def test_waveform_has_one_peak_per_step_scaled_to_the_span(tmp_path: Path) -> No
 def test_a_quiet_clip_is_scaled_up_but_near_silence_stays_low(tmp_path: Path) -> None:
     # A clip whose loudest sound is -24 dBFS: scaled against itself, not full scale.
     quiet = write_wav(tmp_path / "quiet.wav", np.concatenate([tone(5.0, 0.06), noise(5.0, 0.002)]))
-    peaks = waveform(quiet, 0.0, 10.0, 50)
+    peaks = waveform(quiet, 0.0, 10.0, 0.2)
     assert min(peaks[:24]) > 0.95
     assert max(peaks[26:]) < 0.3
 
     # Room tone only (about -48 dBFS peaks): the reference floor keeps it near 0.
     silent = write_wav(tmp_path / "silent.wav", noise(10.0, 0.001))
-    assert max(waveform(silent, 0.0, 10.0, 50)) < 0.15
+    assert max(waveform(silent, 0.0, 10.0, 0.2)) < 0.15
 
 
 def test_one_transient_does_not_flatten_the_waveform(tmp_path: Path) -> None:
     samples = tone(10.0, 0.2)
     samples[RATE * 5 : RATE * 5 + 400] = 0.99  # a 25 ms clap
-    peaks = waveform(write_wav(tmp_path / "clap.wav", samples), 0.0, 10.0, 300)
+    peaks = waveform(write_wav(tmp_path / "clap.wav", samples), 0.0, 10.0, 10.0 / 300)
     assert peaks[150] == 1.0
     assert min(peaks[:150] + peaks[151:]) > 0.95  # the tone isn't squashed by the clap
 
 
 def test_waveform_past_the_end_of_the_wav_is_zero(tmp_path: Path) -> None:
     wav = write_wav(tmp_path / "short.wav", tone(4.0, 0.5))
-    peaks = waveform(wav, 2.0, 6.0, 40)
+    peaks = waveform(wav, 2.0, 6.0, 0.1)
     assert len(peaks) == 40
     assert min(peaks[:19]) > 0.95
     assert set(peaks[20:]) == {0.0}
-    assert waveform(wav, 10.0, 12.0, 5) == (0.0,) * 5  # entirely past the end
+    assert waveform(wav, 10.0, 12.0, 0.4) == (0.0,) * 5  # entirely past the end
 
 
 def test_waveform_bounds_steps_and_span(tmp_path: Path) -> None:
     wav = write_wav(tmp_path / "a.wav", tone(2.0, 0.5))
-    assert len(waveform(wav, 0.0, 2.0, 10_000)) == MAX_STEPS
-    assert len(waveform(wav, 0.0, 2.0, 0)) == 1
+    assert len(waveform(wav, 0.0, 2.0, 0.0001)) == MAX_STEPS
+    assert len(waveform(wav, 0.0, 2.0, 5.0)) == 1
     with pytest.raises(ValueError, match="end_s must be after start_s"):
-        waveform(wav, 2.0, 1.0, 10)
+        waveform(wav, 2.0, 1.0, 0.1)
+    with pytest.raises(ValueError, match="step_s"):
+        waveform(wav, 0.0, 2.0, 0.0)
+
+
+def test_waveform_points_match_the_contract(tmp_path: Path) -> None:
+    # Point i covers [start + i * step, start + (i + 1) * step); the last one is cut at the end.
+    wav = write_wav(tmp_path / "a.wav", np.concatenate([np.zeros(RATE), tone(1.05, 0.5)]))
+    peaks = waveform(wav, 0.0, 2.05, 0.25)
+    assert len(peaks) == timeline_points(2.05, 0.25) == 9
+    assert peaks[:4] == (0.0,) * 4
+    assert min(peaks[4:]) > 0.95  # the short last point [2.0, 2.05) still holds the tone
 
 
 def test_waveform_reads_every_channel(tmp_path: Path) -> None:
@@ -141,7 +168,7 @@ def test_waveform_reads_every_channel(tmp_path: Path) -> None:
     right = np.concatenate([np.zeros(RATE), tone(1.0, 0.5)])
     interleaved = np.column_stack([np.zeros(2 * RATE), right]).reshape(-1)
     wav = write_wav(tmp_path / "stereo.wav", interleaved, channels=2)
-    peaks = waveform(wav, 0.0, 2.0, 4)
+    peaks = waveform(wav, 0.0, 2.0, 0.5)
     assert peaks[:2] == (0.0, 0.0)
     assert peaks[2:] == (1.0, 1.0)
 
@@ -154,7 +181,7 @@ def test_waveform_rejects_non_16_bit_audio(tmp_path: Path) -> None:
         wav.setframerate(RATE)
         wav.writeframes(bytes(RATE))
     with pytest.raises(wave.Error):
-        waveform(path, 0.0, 1.0, 10)
+        waveform(path, 0.0, 1.0, 0.1)
 
 
 # --- Chat --------------------------------------------------------------------------------------
@@ -208,6 +235,32 @@ def test_chat_rate_rereads_a_replaced_table(tmp_path: Path) -> None:
     assert chat_rate(table, 0.0, 2.0, 1.0) == (2.0, 2.0)
 
 
+def test_lanes_read_the_vods_wav_and_chat_table(tmp_path: Path) -> None:
+    audio = tmp_path / "interim" / "audio"
+    chat = tmp_path / "interim" / "chat"
+    audio.mkdir(parents=True)
+    chat.mkdir(parents=True)
+    write_wav(audio / "123.wav", np.concatenate([noise(5.0, 0.001), tone(5.0, 0.5)]))
+    write_chat(chat / "123.parquet", [6.0, 6.5, 7.0])
+
+    peaks, rates = lanes(tmp_path, "123", 0.0, 10.0, 1.0, duration_s=10.0)
+
+    assert peaks is not None
+    assert rates is not None
+    assert (len(peaks), len(rates)) == (10, 10)
+    assert max(peaks[:5]) < 0.05
+    assert min(peaks[5:]) > 0.95
+    assert rates[6] == 1.5  # [5.5, 7.5) holds all three
+
+
+def test_lanes_without_their_files_are_null(tmp_path: Path) -> None:
+    assert lanes(tmp_path, "123", 0.0, 10.0, 1.0, duration_s=10.0) == (None, None)
+    audio = tmp_path / "interim" / "audio"
+    audio.mkdir(parents=True)
+    (audio / "123.wav").write_bytes(b"not a wav")  # unreadable: left out, not an error
+    assert lanes(tmp_path, "123", 0.0, 10.0, 1.0, duration_s=10.0) == (None, None)
+
+
 # --- Synthetic dataset -------------------------------------------------------------------------
 
 
@@ -227,7 +280,7 @@ def test_synthetic_waveform_shows_bursts_and_muted_audio(
         for event in vod["planted_events"]:
             burst_start, burst_end = event["audio_burst_s"]
             start_s = max(0.0, burst_start - 30.0)
-            peaks = waveform(wav, start_s, start_s + 60.0, 600)
+            peaks = waveform(wav, start_s, start_s + 60.0, 0.1)
             assert len(peaks) == 600
             first, last = round((burst_start - start_s) * 10), round((burst_end - start_s) * 10)
             assert max(peaks[first:last]) == 1.0, (video_id, event["case"])
@@ -235,7 +288,7 @@ def test_synthetic_waveform_shows_bursts_and_muted_audio(
             assert np.median(peaks[: first - 10] + peaks[last + 10 :]) < 0.5
         if vod["muted_s"]:
             offset_s, duration_s = vod["muted_s"]
-            muted = waveform(wav, offset_s + 0.5, offset_s + duration_s - 0.5, 100)
+            muted = waveform(wav, offset_s + 0.5, offset_s + duration_s - 0.5, 0.1)
             assert set(muted) == {0.0}
 
 
@@ -432,3 +485,77 @@ def test_a_failed_filmstrip_leaves_nothing_behind(tmp_path: Path) -> None:
 def test_a_missing_video_raises_before_running_anything(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         filmstrip(tmp_path / "gone.mp4", 0.0, 4.0, 4, 36, cache_dir=tmp_path / "cache")
+
+
+# --- Building sprites for the API --------------------------------------------------------------
+
+
+class _Registry:
+    """Stands in for the media route: hands out a media ID per registered file."""
+
+    def __init__(self) -> None:
+        self.files: dict[str, Path] = {}
+
+    def __call__(self, path: Path) -> str:
+        media_id = f"med_{len(self.files):016x}"
+        self.files[media_id] = path
+        return media_id
+
+
+@pytest.mark.ffmpeg
+def test_sprites_are_preparing_until_built_then_ready(tmp_path: Path) -> None:
+    video = make_blink_video(tmp_path / "v.mp4", gop=25)
+    registry = _Registry()
+    sprites = TimelineFilmstrips(FilmstripCache(tmp_path / "cache"), registry)
+
+    state, key = sprites.get(video, 2.2, 18.2, 4, 36)
+
+    assert key is not None
+    assert (state.status, state.media_id) == ("preparing", None)
+    assert state.frame_times_s == (4.2, 8.2, 12.2, 16.2)  # the slot middles
+    assert (state.tile_width, state.tile_height) == (64, 36)  # 16:9 until it's built
+    assert sprites.get(video, 2.2, 18.2, 4, 36) == (state, None)  # queued once
+
+    sprites.build(key)
+    ready, again = sprites.get(video, 2.2, 18.2, 4, 36)
+
+    assert again is None
+    assert ready.status == "ready"
+    assert ready.media_id is not None
+    assert registry.files[ready.media_id] == ready.path
+    assert ready.frame_times_s == (4.0, 8.0, 12.0, 16.0)  # the keyframes the tiles show
+    assert sprites.get(video, 2.2, 18.2, 4, 36) == (ready, None)
+
+    # A new tracker (a restart) finds the sprite on disk without building it again.
+    restarted = TimelineFilmstrips(FilmstripCache(tmp_path / "cache"), registry)
+    found, none = restarted.get(video, 2.2, 18.2, 4, 36)
+    assert (found.status, found.path, none) == ("ready", ready.path, None)
+
+    # A sprite the cache pruned is built again.
+    assert ready.path is not None
+    ready.path.unlink()
+    ready.path.with_suffix(".json").unlink()
+    rebuilt, key = sprites.get(video, 2.2, 18.2, 4, 36)
+    assert (rebuilt.status, key is not None) == ("preparing", True)
+
+
+@pytest.mark.ffmpeg
+def test_a_failed_sprite_is_reported_once_then_tried_again(tmp_path: Path) -> None:
+    not_video = tmp_path / "v.mp4"
+    not_video.write_bytes(b"not a video")
+    sprites = TimelineFilmstrips(FilmstripCache(tmp_path / "cache"), _Registry())
+
+    _, key = sprites.get(not_video, 0.0, 8.0, 2, 36)
+    assert key is not None
+    sprites.build(key)
+
+    failed, none = sprites.get(not_video, 0.0, 8.0, 2, 36)
+    assert (failed.status, none) == ("failed", None)
+    retry, key = sprites.get(not_video, 0.0, 8.0, 2, 36)
+    assert (retry.status, key is not None) == ("preparing", True)
+
+
+def test_a_sprite_of_a_missing_video_raises(tmp_path: Path) -> None:
+    sprites = TimelineFilmstrips(FilmstripCache(tmp_path / "cache"), _Registry())
+    with pytest.raises(FileNotFoundError):
+        sprites.get(tmp_path / "gone.mp4", 0.0, 8.0, 2, 36)
