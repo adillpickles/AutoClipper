@@ -389,8 +389,9 @@ describe("ResultsScreen captions capability and fallback", () => {
     expect(await findReady(1)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Highlights video" }));
     // The dialog loads in its own chunk (#241), behind a loading frame (#254): wait for the
-    // real dialog's content, not just a dialog.
-    await screen.findByRole("list", { name: "Play order" });
+    // real dialog's content, not just a dialog. Loading the chunk can take over a second on a
+    // busy machine, so allow longer than `findBy`'s default.
+    await screen.findByRole("list", { name: "Play order" }, { timeout: 5000 });
     const startInput = document.getElementById(
       "start-c001",
     ) as HTMLInputElement;
@@ -872,16 +873,17 @@ describe("ResultsScreen views and the clip pop-up", () => {
 
     startAt("/jobs/job_1/results?clip=m11");
     render(<ResultsScreen />);
-    const dialog = await screen.findByRole("dialog", { name: /Moment 11/ });
-    expect(within(dialog).getByText("Clip 11 of 12")).toBeTruthy();
+    // Query the dialog again after each step: it may re-render as a new element.
+    let dialog = await screen.findByRole("dialog", { name: /Moment 11/ });
+    expect(await within(dialog).findByText("Clip 11 of 12")).toBeTruthy();
 
     fireEvent.keyDown(window, { key: "ArrowUp" });
-    await screen.findByRole("dialog", { name: /Moment 10/ });
-    expect(within(dialog).getByText("Clip 10 of 12")).toBeTruthy();
+    dialog = await screen.findByRole("dialog", { name: /Moment 10/ });
+    expect(await within(dialog).findByText("Clip 10 of 12")).toBeTruthy();
 
     fireEvent.keyDown(window, { key: "ArrowDown" });
     await screen.findByRole("dialog", { name: /Moment 11/ });
-    expect(window.location.search).toBe("?clip=m11");
+    await vi.waitFor(() => expect(window.location.search).toBe("?clip=m11"));
   });
 
   it("opens the clip named in the URL, so a link or a reload shows it", async () => {
@@ -892,7 +894,8 @@ describe("ResultsScreen views and the clip pop-up", () => {
     });
     expect(within(dialog).getByText("Clip 3 of 3")).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
-    expect(screen.queryByRole("dialog")).toBeNull();
+    // Closing lands a moment later (it updates the URL first).
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(window.location.search).toBe("");
   });
 
