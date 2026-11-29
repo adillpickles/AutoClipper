@@ -1,0 +1,330 @@
+"use client";
+
+import Link from "next/link";
+import type { ReactNode, Ref } from "react";
+
+import { Avatar } from "@/components/ui/avatar";
+import { FOCUS_RING } from "@/components/ui/button";
+import { IconButton } from "@/components/ui/icon-button";
+import {
+  InfoIcon,
+  MoreIcon,
+  RefreshIcon,
+  TrashIcon,
+} from "@/components/ui/icons";
+import { MediaChip, MediaTile } from "@/components/ui/media-tile";
+import { Menu, MenuItem, MenuSeparator } from "@/components/ui/menu";
+import {
+  formatEta,
+  ordinal,
+  ProgressPill,
+} from "@/components/ui/progress-pill";
+import { STATUS_TEXT, StatusDot, type Status } from "@/components/ui/status";
+import type { JobSummary } from "@/lib/api/types";
+import { formatBroadcastDate, formatTime } from "@/lib/format";
+import {
+  channelName,
+  jobDisplayTitle,
+  jobHref,
+  jobPercent,
+  vodsLabel,
+  type ChannelGroup,
+} from "@/lib/library";
+
+export interface JobActions {
+  onDetails: (job: JobSummary) => void;
+  onReanalyze: (job: JobSummary) => void;
+  onDelete: (job: JobSummary) => void;
+}
+
+/** The DOM id of a job's tile or row, for `?highlight=` scrolling. */
+export function jobElementId(jobId: string): string {
+  return `library-job-${jobId}`;
+}
+
+function isInterrupted(job: JobSummary): boolean {
+  return job.state === "failed" && job.error?.code === "interrupted";
+}
+
+/** The line under a tile's title: the channel, or the VOD ID when the title isn't it already. */
+function jobMeta(job: JobSummary): string | null {
+  if (job.broadcaster_display_name || job.broadcaster_login) {
+    return channelName(job);
+  }
+  return job.title || job.video_path ? `VOD ${job.video_id}` : null;
+}
+
+/** The ⋯ menu of a tile or row: Details, Re-analyze, Delete. Shown on hover and focus. */
+function JobMenu({
+  job,
+  title,
+  actions,
+}: {
+  job: JobSummary;
+  title: string;
+  actions: JobActions;
+}) {
+  const working = job.state === "queued" || job.state === "running";
+  return (
+    <Menu
+      label={`Actions for ${title}`}
+      trigger={(props) => (
+        <IconButton
+          {...props}
+          label={`More actions for ${title}`}
+          tooltip={false}
+          size="sm"
+          className="opacity-0 group-focus-within/item:opacity-100 group-hover/item:opacity-100 aria-expanded:opacity-100 pointer-coarse:opacity-100"
+        >
+          <MoreIcon />
+        </IconButton>
+      )}
+    >
+      <MenuItem icon={<InfoIcon />} onSelect={() => actions.onDetails(job)}>
+        Details
+      </MenuItem>
+      <MenuItem
+        icon={<RefreshIcon />}
+        disabled={working}
+        onSelect={() => actions.onReanalyze(job)}
+      >
+        Re-analyze
+      </MenuItem>
+      <MenuSeparator />
+      <MenuItem
+        icon={<TrashIcon />}
+        tone="danger"
+        disabled={working}
+        onSelect={() => actions.onDelete(job)}
+      >
+        Delete
+      </MenuItem>
+    </Menu>
+  );
+}
+
+/** A gallery tile: thumbnail with the job's status on it, title, channel; opens the results. */
+export function JobTile({
+  job,
+  actions,
+  highlighted,
+  ref,
+}: {
+  job: JobSummary;
+  actions: JobActions;
+  highlighted: boolean;
+  ref?: Ref<HTMLElement>;
+}) {
+  const title = jobDisplayTitle(job);
+  let center: ReactNode;
+  if (job.state === "running") {
+    center = (
+      <ProgressPill
+        state="running"
+        percent={jobPercent(job.progress)}
+        etaS={job.progress?.eta_s}
+      />
+    );
+  } else if (job.state === "queued") {
+    center = (
+      <ProgressPill state="queued" position={job.queue_position} inLine />
+    );
+  } else if (job.state === "failed") {
+    center = (
+      <ProgressPill
+        state="failed"
+        label={isInterrupted(job) ? "Interrupted" : "Failed"}
+      />
+    );
+  }
+
+  return (
+    <li className="group/item min-w-0">
+      <MediaTile
+        id={jobElementId(job.job_id)}
+        ref={ref}
+        src={job.thumbnail_url}
+        title={title}
+        meta={jobMeta(job)}
+        href={jobHref(job)}
+        highlighted={highlighted}
+        tint={job.state === "failed" ? "failed" : undefined}
+        appear
+        overlays={{
+          center,
+          topRight:
+            job.state === "done" ? (
+              <ProgressPill state="done" size="sm" />
+            ) : undefined,
+          bottomRight:
+            job.duration_s !== null ? (
+              <MediaChip>{formatTime(job.duration_s)}</MediaChip>
+            ) : undefined,
+        }}
+        actions={<JobMenu job={job} title={title} actions={actions} />}
+      />
+    </li>
+  );
+}
+
+/** A row's status: a dot and a short label ("56% · ~4 min left", "Queued · 2nd"). */
+function rowStatus(job: JobSummary): { status: Status; label: string } {
+  switch (job.state) {
+    case "running": {
+      const percent = jobPercent(job.progress);
+      const eta =
+        job.progress?.eta_s != null ? formatEta(job.progress.eta_s) : "";
+      return {
+        status: "running",
+        label:
+          [percent === null ? "Starting" : `${percent}%`, eta]
+            .filter(Boolean)
+            .join(" · ") || "Running",
+      };
+    }
+    case "queued":
+      return {
+        status: "queued",
+        label: job.queue_position
+          ? `Queued · ${ordinal(job.queue_position)}`
+          : "Queued",
+      };
+    case "failed":
+      return {
+        status: "failed",
+        label: isInterrupted(job) ? "Interrupted" : "Failed",
+      };
+    default:
+      return { status: "done", label: "Done" };
+  }
+}
+
+/** A compact row for the All view: small thumbnail, title, channel, length, date, status, clips. */
+export function JobRow({
+  job,
+  actions,
+  highlighted,
+  ref,
+}: {
+  job: JobSummary;
+  actions: JobActions;
+  highlighted: boolean;
+  ref?: Ref<HTMLLIElement>;
+}) {
+  const title = jobDisplayTitle(job);
+  const meta = [
+    jobMeta(job),
+    job.duration_s !== null ? formatTime(job.duration_s) : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const { status, label } = rowStatus(job);
+  const statusClass = `items-center gap-1.5 text-xs tabular-nums ${
+    status === "done" ? "text-ink-secondary" : STATUS_TEXT[status]
+  }`;
+  const statusContent = (
+    <>
+      <StatusDot status={status} />
+      <span className="truncate">{label}</span>
+    </>
+  );
+  return (
+    <li
+      id={jobElementId(job.job_id)}
+      ref={ref}
+      className={`group/item relative flex min-w-0 items-center gap-3 rounded-card px-2 py-2 outline-2 -outline-offset-2 transition-[background-color,outline-color] duration-200 hover:bg-surface-panel motion-safe:animate-rise-in sm:gap-4 ${
+        highlighted ? "outline-accent" : "outline-transparent"
+      } has-[[data-row-open]:focus-visible]:outline-focus-ring`}
+    >
+      <span className="relative aspect-video w-20 shrink-0 overflow-hidden rounded-control bg-surface-media sm:w-24">
+        {job.thumbnail_url ? (
+          // Thumbnails are remote Twitch images or generated mock images.
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={job.thumbnail_url}
+            alt=""
+            loading="lazy"
+            className="size-full object-cover"
+          />
+        ) : (
+          <span
+            aria-hidden="true"
+            className="block size-full bg-surface-control"
+          />
+        )}
+        {job.state === "failed" && (
+          <span
+            aria-hidden="true"
+            className="absolute inset-0 bg-status-failed/20"
+          />
+        )}
+      </span>
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <Link
+          href={jobHref(job)}
+          data-row-open=""
+          className="truncate text-sm font-medium text-ink-primary outline-none before:absolute before:inset-0 before:z-[1] before:content-['']"
+        >
+          {title}
+        </Link>
+        {meta && (
+          <p className="truncate text-xs text-ink-tertiary tabular-nums">
+            {meta}
+          </p>
+        )}
+        {/* Phones: the status goes under the title instead of in its own column. */}
+        <p className={`flex min-w-0 sm:hidden ${statusClass}`}>
+          {statusContent}
+        </p>
+      </div>
+      <span className="hidden w-28 shrink-0 text-xs text-ink-tertiary tabular-nums md:block">
+        {formatBroadcastDate(job.created_at)}
+      </span>
+      <span className={`hidden w-36 shrink-0 sm:flex ${statusClass}`}>
+        {statusContent}
+      </span>
+      <span className="hidden w-16 shrink-0 text-right text-xs text-ink-tertiary tabular-nums sm:block">
+        {job.state === "done"
+          ? `${job.export_count} ${job.export_count === 1 ? "clip" : "clips"}`
+          : "–"}
+      </span>
+      <div className="relative z-[2] shrink-0">
+        <JobMenu job={job} title={title} actions={actions} />
+      </div>
+    </li>
+  );
+}
+
+/** A By channel card: avatar, name and how many VODs; picking it filters the gallery. */
+export function ChannelCard({
+  channel,
+  onSelect,
+}: {
+  channel: ChannelGroup;
+  onSelect: (channel: ChannelGroup) => void;
+}) {
+  return (
+    <li className="min-w-0">
+      <button
+        type="button"
+        onClick={() => onSelect(channel)}
+        className={`flex w-full min-w-0 items-center gap-3 rounded-card bg-surface-panel p-3 text-left transition-colors duration-150 hover:bg-surface-control motion-safe:animate-rise-in ${FOCUS_RING}`}
+      >
+        <Avatar
+          src={channel.avatarUrl}
+          name={channel.name}
+          size="lg"
+          decorative
+        />
+        <span className="flex min-w-0 flex-col gap-0.5">
+          <span className="truncate text-label font-medium text-ink-primary">
+            {channel.name}
+          </span>
+          <span className="text-xs text-ink-tertiary tabular-nums">
+            {vodsLabel(channel.count)}
+          </span>
+        </span>
+      </button>
+    </li>
+  );
+}
