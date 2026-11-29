@@ -88,8 +88,21 @@ export function editorPage(page: Page) {
     cropFrame: page.getByTestId("crop-frame"),
     cropBoxes: page.getByTestId("crop-frame").getByRole("group"),
     exportButton: page.getByRole("button", { name: /^export$/i }),
+    /** The finished export's download, in the top bar. */
+    download: page.getByRole("link", { name: /^download clip$/i }),
     startInput: page.getByRole("spinbutton", { name: /^start/i }),
     endInput: page.getByRole("spinbutton", { name: /^end/i }),
+    /** Shown only while the preview can play. */
+    setStartToPlayhead: page.getByRole("button", {
+      name: /set start to playhead/i,
+    }),
+    /** The right tool strip (a bar along the bottom on a phone), its tools and their panels. */
+    toolStrip: page.getByRole("group", { name: /editor tools/i }),
+    tool: (name: RegExp) =>
+      page
+        .getByRole("group", { name: /editor tools/i })
+        .getByRole("button", { name }),
+    toolPanel: (name: RegExp) => page.getByRole("region", { name }),
     backToClips: page.getByRole("link", {
       name: /back to (the )?(clips|results)/i,
     }),
