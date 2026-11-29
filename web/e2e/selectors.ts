@@ -4,7 +4,7 @@ import type { Locator, Page } from "@playwright/test";
 // They go by role and accessible name (what a screen reader announces), not CSS classes or
 // layout. Names are case-insensitive patterns so small copy changes still match.
 
-export const JOB_URL = /\/jobs\/[^/]+$/;
+/** A job's results, which also show its progress while it runs (`/jobs/<id>` redirects here). */
 export const RESULTS_URL = /\/jobs\/[^/]+\/results$/;
 export const EDITOR_URL = /\/jobs\/[^/]+\/results\/[^/]+$/;
 /** The setup page between the start page and the analysis. */
@@ -42,12 +42,9 @@ export function setupPage(page: Page) {
 
 export function resultsPage(page: Page) {
   return {
-    /** "Top N moments" above the clip cards. */
-    momentsHeading: page.getByRole("heading", {
-      level: 2,
-      name: /top \d+ moments?/i,
-    }),
-    /** One "Edit clip N" link per clip card. */
+    /** "Top N · M ready" in the toolbar, once the analysis is done. */
+    count: page.getByTestId("results-count"),
+    /** One "Edit clip N" link per clip tile. */
     editLinks: page.getByRole("link", { name: /^edit clip \d+/i }),
     editClip: (rank: number) =>
       page.getByRole("link", {
@@ -55,7 +52,13 @@ export function resultsPage(page: Page) {
       }),
     openHighlights: page
       .getByRole("main")
-      .getByRole("button", { name: /make highlights video/i }),
+      .getByRole("button", { name: /^highlights video$/i }),
+    /** A tile's cover and title open the clip pop-up ("Clip N: title"). */
+    openClip: (rank: number) =>
+      page
+        .getByRole("main")
+        .getByRole("button", { name: new RegExp(`^clip ${rank}:`, "i") }),
+    clipDialog: page.getByRole("dialog"),
   };
 }
 
@@ -147,10 +150,10 @@ export function channelsPage(page: Page) {
   };
 }
 
-/** Parse the moment count out of "Top N moments" on the results screen. */
+/** Parse the clip count out of "Top N · M ready" on the results screen. */
 export async function readMomentCount(page: Page): Promise<number> {
-  const text = (await resultsPage(page).momentsHeading.textContent()) ?? "";
-  const match = /top (\d+) moments?/i.exec(text);
+  const text = (await resultsPage(page).count.textContent()) ?? "";
+  const match = /top (\d+)/i.exec(text);
   if (!match) throw new Error(`No moment count in ${JSON.stringify(text)}`);
   return Number(match[1]);
 }
