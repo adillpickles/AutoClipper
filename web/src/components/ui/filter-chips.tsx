@@ -17,7 +17,8 @@ export interface FilterChipOption<T extends string> {
   label: string;
   /** The status color of the chip when it's active. */
   tone?: Status;
-  count?: number;
+  /** Null while it's loading: the chip keeps room for it, so it doesn't widen when it comes. */
+  count?: number | null;
 }
 
 /**
@@ -75,11 +76,12 @@ export function FilterChips<T extends string>({
             {option.label}
             {option.count !== undefined && (
               <span
+                aria-hidden={option.count === null || undefined}
                 className={`tabular-nums transition-colors duration-200 ${
-                  active ? "opacity-80" : "text-ink-tertiary"
-                }`}
+                  option.count === null ? "invisible" : ""
+                } ${active ? "opacity-80" : "text-ink-tertiary"}`}
               >
-                {option.count}
+                {option.count ?? 0}
               </span>
             )}
           </button>
