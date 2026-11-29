@@ -220,4 +220,4 @@ uv run autoclipper build-dataset --data-dir data/synthetic/pilot-seed-1 --datase
 
 The synthetic generator manifest pins its single combined capture and explicitly
 covers the generated no-clips VOD. No real data is fetched. Real dataset assembly
-and review remain #40.
+and review are recorded in the [dataset v1 report](dataset-v1.md) (#40).

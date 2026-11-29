@@ -231,3 +231,8 @@ windows, annotated windows, positives, confident negatives and moments;
 `quality.chat_coverage_by_vod` records the ingest coverage check's five-minute
 counts and gaps, with `partly_missing` flags. Older frozen manifests need not have
 these additional reporting fields and are never rewritten to add them.
+`scripts/verify_dataset.py` checks saved manifest copies, output hashes, actual
+counts, feature/window alignment and finite feature values. With a second data
+root it also compares source hashes, configuration, coverage, folds and outputs.
+Review findings may be added to the dataset README and a separate `review.json`;
+they do not rewrite the immutable build-time quality report or saved split.

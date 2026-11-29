@@ -87,7 +87,9 @@ def test_pilot_generator_is_deterministic_and_keeps_default_scenario(tmp_path: P
 
 def write_vod_list(root: Path, ids: list[str]) -> Path:
     path = root / "active-vods.txt"
-    path.write_text("\n".join(f"https://www.twitch.tv/videos/{v}" for v in ids) + "\n")
+    path.write_text(
+        "\n".join(f"https://www.twitch.tv/videos/{v}" for v in ids) + "\n", encoding="utf-8"
+    )
     return path
 
 
@@ -132,7 +134,9 @@ def test_selection_filters_combined_capture_and_cli_accepts_links_and_ids(pilot:
     ids = sorted(set(vods["video_id"]) - {"9100000002"})
     path = write_vod_list(pilot, ids)
     path.write_text(
-        "\ufeff# active pilot\n\n" + path.read_text().replace("https://www.twitch.tv/videos/", "")
+        "\ufeff# active pilot\n\n"
+        + path.read_text(encoding="utf-8").replace("https://www.twitch.tv/videos/", ""),
+        encoding="utf-8",
     )
     result = CliRunner().invoke(
         app,
