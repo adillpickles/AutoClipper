@@ -13,7 +13,7 @@ import type { ApiClient } from "@/lib/api/client";
 import {
   createMockClient,
   MOCK_FACECAM,
-  MOCK_LAYOUT_NOTE,
+  MOCK_SCREENSHARE_FALLBACK_NOTE,
   MOCK_RENDER_STEP_MS,
   resetMockStore,
 } from "@/lib/api/mock";
@@ -134,8 +134,9 @@ it("exports the chosen layout, crop boxes and caption style, which the mock acce
   now += 10 * MOCK_RENDER_STEP_MS;
   const download = await screen.findByRole("link", { name: "Download clip" });
   expect(download.getAttribute("href")).toBeTruthy();
-  // Until #260 the mock renders ScreenShare as a centre crop and says so under the canvas.
-  expect(await screen.findByText(MOCK_LAYOUT_NOTE)).toBeTruthy();
+  // The moved facecam box is the facecam's region, so the mock renders ScreenShare as asked,
+  // with no fallback note under the canvas.
+  expect(screen.queryByText(MOCK_SCREENSHARE_FALLBACK_NOTE)).toBeNull();
 });
 
 it("exports an untouched clip without crop boxes, reusing its automatic export", async () => {
