@@ -234,7 +234,9 @@ def test_a_local_files_timeline_has_every_lane_and_a_served_sprite(
     make: Callable[..., TestClient], make_test_media: Callable[..., Path], tmp_path: Path
 ) -> None:
     _write_vod_data(tmp_path / "data")
-    video = make_test_media("vod.mp4", duration_s=360.0, video_size=(64, 36), frame_rate=5)
+    video = make_test_media(
+        "vod.mp4", duration_s=360.0, video_size=(64, 36), frame_rate=5, tone_hz=None
+    )
     client = make()
     job_id = _done_job(client, video_path=str(video))
 
@@ -272,7 +274,9 @@ def test_the_filmstrip_is_preparing_while_the_segment_downloads(
 ) -> None:
     _write_vod_data(tmp_path / "data")
     gate = threading.Event()
-    segment = make_test_media("segment.mp4", duration_s=90.0, video_size=(64, 36), frame_rate=5)
+    segment = make_test_media(
+        "segment.mp4", duration_s=90.0, video_size=(64, 36), frame_rate=5, tone_hz=None
+    )
     fetcher = _Segments(segment, tmp_path / "raw", gate=gate)
     client = make(synchronous=False, segment_fetcher=fetcher)
     job_id = _done_job(client)
@@ -311,7 +315,9 @@ def test_a_sprite_build_keeps_the_segment_it_reads_in_place(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    segment = make_test_media("segment.mp4", duration_s=90.0, video_size=(64, 36), frame_rate=5)
+    segment = make_test_media(
+        "segment.mp4", duration_s=90.0, video_size=(64, 36), frame_rate=5, tone_hz=None
+    )
     client, service = make_with_service(segment_fetcher=_Segments(segment, tmp_path / "raw"))
     job_id = _done_job(client)
     downloaded = tmp_path / "raw" / f"{VIDEO_ID}-88-178.mp4"
@@ -349,7 +355,9 @@ def test_a_filmstrip_whose_preview_moves_mid_request_is_still_preparing(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    segment = make_test_media("segment.mp4", duration_s=90.0, video_size=(64, 36), frame_rate=5)
+    segment = make_test_media(
+        "segment.mp4", duration_s=90.0, video_size=(64, 36), frame_rate=5, tone_hz=None
+    )
     client, service = make_with_service(segment_fetcher=_Segments(segment, tmp_path / "raw"))
     job_id = _done_job(client)
     client.get(f"{API}/jobs/{job_id}/candidates/c001/media")  # the segment is downloaded
@@ -446,7 +454,9 @@ def test_a_preview_that_cant_be_prepared_has_no_filmstrip(
 def test_the_span_is_cut_to_the_export_bounds_and_180_s(
     make: Callable[..., TestClient], make_test_media: Callable[..., Path], tmp_path: Path
 ) -> None:
-    segment = make_test_media("segment.mp4", duration_s=90.0, video_size=(64, 36), frame_rate=5)
+    segment = make_test_media(
+        "segment.mp4", duration_s=90.0, video_size=(64, 36), frame_rate=5, tone_hz=None
+    )
     client = make(segment_fetcher=_Segments(segment, tmp_path / "raw"))
     segment_job = _done_job(client)
 
@@ -470,7 +480,9 @@ def test_the_span_is_cut_to_the_export_bounds_and_180_s(
     }
 
     # A local file can be trimmed anywhere in the VOD: the 180 s around the clip are served.
-    video = make_test_media("vod.mp4", duration_s=360.0, video_size=(64, 36), frame_rate=5)
+    video = make_test_media(
+        "vod.mp4", duration_s=360.0, video_size=(64, 36), frame_rate=5, tone_hz=None
+    )
     local_job = _done_job(client, video_path=str(video))
     wide = _timeline(client, local_job, start_s=0, end_s=360)
     assert (wide["start_s"], wide["end_s"], wide["step_s"]) == (43.0, 223.0, 0.25)
@@ -512,7 +524,9 @@ def test_a_built_sprite_is_reused_within_a_session_and_after_a_restart(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    video = make_test_media("vod.mp4", duration_s=360.0, video_size=(64, 36), frame_rate=5)
+    video = make_test_media(
+        "vod.mp4", duration_s=360.0, video_size=(64, 36), frame_rate=5, tone_hz=None
+    )
     client = make()
     job_id = _done_job(client, video_path=str(video))
     first = _timeline(client, job_id)["filmstrip"]
