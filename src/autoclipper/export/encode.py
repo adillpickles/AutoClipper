@@ -63,6 +63,7 @@ from autoclipper.export.reframe import (
     OUTPUT_WIDTH,
     AnyReframePlan,
     CenterCrop,
+    FitReframePlan,
     Layout,
     ReframePlan,
     StackedReframePlan,
@@ -313,7 +314,7 @@ def build_export_command(
     if audio is None:
         silence = f"anullsrc=channel_layout=stereo:sample_rate={encode.audio_sample_rate_hz}"
         inputs += ["-f", "lavfi", "-i", silence]
-    if isinstance(reframe, StackedReframePlan):
+    if isinstance(reframe, StackedReframePlan | FitReframePlan):
         graph = reframe.filter_complex(f"0:{video.index}", pre_filters, post_filters, "ac_vout")
         video_args: tuple[str, ...] = (
             "-filter_complex",
@@ -374,7 +375,7 @@ def export_clip(
     *,
     settings: EncodeSettings | None = None,
     video_filters: Sequence[str] = (),
-    filters_for_cut: Callable[[Interval], Sequence[str]] | None = None,
+    filters_for_cut: Callable[[Interval, AnyReframePlan], Sequence[str]] | None = None,
     runner: Runner | None = None,
     timeout_s: float | None = None,
 ) -> ExportResult:
@@ -385,8 +386,9 @@ def export_clip(
         settings: Encoder settings; defaults to `EncodeSettings()`.
         video_filters: Extra filters on the reframed frame (see `build_export_command`).
         filters_for_cut: Called with the actual interval once it is planned (after padding and
-            clamping); returns more filters for the reframed frame, applied after
-            `video_filters`. Captions use it to time their lines to the real clip start.
+            clamping) and the reframe plan; returns more filters for the reframed frame, applied
+            after `video_filters`. Captions use it to time their lines to the real clip start,
+            and to place them by the layout's panes.
         runner: Executes FFmpeg and FFprobe. Defaults to `run_subprocess`; tests pass a fake.
         timeout_s: Seconds the encode may take; defaults to `encode_timeout_s` of the clip.
 
@@ -448,9 +450,9 @@ def export_clip(
             )
         local = replace(request, source=window.path, interval=window.local(request.interval))
 
-        def local_filters(actual: Interval) -> Sequence[str]:
+        def local_filters(actual: Interval, plan: AnyReframePlan) -> Sequence[str]:
             assert filters_for_cut is not None
-            return filters_for_cut(window.corrected(actual))
+            return filters_for_cut(window.corrected(actual), plan)
 
         try:
             result = _export(
@@ -481,7 +483,7 @@ def _export(
     *,
     settings: EncodeSettings | None,
     video_filters: Sequence[str],
-    filters_for_cut: Callable[[Interval], Sequence[str]] | None,
+    filters_for_cut: Callable[[Interval, AnyReframePlan], Sequence[str]] | None,
     runner: Runner | None,
     timeout_s: float | None,
     probed: tuple[MediaInfo, StreamTimes] | None,
@@ -515,7 +517,7 @@ def _export(
     extra_filters = (
         list(video_filters)
         if filters_for_cut is None
-        else [*video_filters, *filters_for_cut(cut.actual)]
+        else [*video_filters, *filters_for_cut(cut.actual, reframe)]
     )
     keyframe_s = find_keyframe(
         request.source,

@@ -1059,8 +1059,8 @@ def test_candidate_media_is_the_sample_video_with_full_bounds(client: TestClient
         "min_start_s": 0.0,
         "max_end_s": 360.0,
         "max_duration_s": 90.0,
-        # configured_region needs AUTOCLIPPER_EXPORT_REGION; stacked detects the facecam (#191);
-        # the mock offers fit and screenshare too (#259)
+        # configured_region needs AUTOCLIPPER_EXPORT_REGION; stacked and screenshare detect the
+        # facecam (#191, #260)
         "layouts": ["center_crop", "stacked", "fit", "screenshare"],
     }
     file = client.get(preview["url"])
@@ -3103,7 +3103,7 @@ def test_the_health_endpoint_reports_the_pipeline_runner(
         "job_runner": "pipeline",
         "captions_available": False,
         "caption_styles": ["classic", "bold", "karaoke", "boxed", "minimal"],
-        "layouts": ["center_crop", "stacked"],
+        "layouts": ["center_crop", "stacked", "fit", "screenshare"],
     }
 
 

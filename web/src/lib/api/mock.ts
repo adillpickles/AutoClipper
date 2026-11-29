@@ -597,9 +597,12 @@ function mediaFor(
 export const MOCK_STACKED_FALLBACK_NOTE =
   "No facecam found in this part of the stream, so this clip is a center crop.";
 
-/** What a finished `fit` or `screenshare` export reports in the mock until #260 (#259). */
-export const MOCK_LAYOUT_NOTE =
-  "The mock server renders this layout as a center crop until the real one is available.";
+/**
+ * What a finished `screenshare` export reports in the mock: without a facecam in the sample
+ * video it falls back to `fit`, the whole frame, as the real server does (#260).
+ */
+export const MOCK_SCREENSHARE_FALLBACK_NOTE =
+  "No facecam found in this part of the stream, so this clip shows the whole frame.";
 
 /** Length of one render step: renders are quick in the mock so the cards fill in visibly. */
 export const MOCK_RENDER_STEP_MS = 800;
@@ -720,12 +723,16 @@ export function exportAt(
   const finishedAt = iso(startMs + stages.length * stepMs);
   const resolvedFilename =
     filename ?? mockClipFilename(base, scenarioFor(base.video_id).result);
-  const note =
-    base.layout === "stacked"
-      ? MOCK_STACKED_FALLBACK_NOTE
-      : base.layout === "fit" || base.layout === "screenshare"
-        ? MOCK_LAYOUT_NOTE
-        : null;
+  // The sample video has no facecam, so a facecam layout falls back, unless the request
+  // sent the facecam's region itself: the real server renders a `facecam_crop` as asked.
+  const fallback: [string, string] | null =
+    (base.facecam_crop ?? null) !== null
+      ? null
+      : base.layout === "stacked"
+        ? ["center_crop", MOCK_STACKED_FALLBACK_NOTE]
+        : base.layout === "screenshare"
+          ? ["fit", MOCK_SCREENSHARE_FALLBACK_NOTE]
+          : null;
   return {
     ...base,
     state: "done",
@@ -733,8 +740,8 @@ export function exportAt(
     error: null,
     download_url: CLIP_URL,
     filename: resolvedFilename,
-    effective_layout: note !== null ? "center_crop" : null,
-    layout_note: note,
+    effective_layout: fallback?.[0] ?? null,
+    layout_note: fallback?.[1] ?? null,
     started_at: iso(startMs),
     updated_at: finishedAt,
     finished_at: finishedAt,
@@ -1789,6 +1796,9 @@ export function createMockClient(
         });
       }
       checkCaptionStyle(request.caption_style);
+      // Stored, echoed and compared at 4 decimals, as the server keeps them (§ 6.1).
+      const crop = quantisedRect(request.crop);
+      const facecamCrop = quantisedRect(request.facecam_crop);
       const min = media.min_start_s ?? 0;
       const max = media.max_end_s ?? 0;
       const longest = media.max_duration_s ?? 0;
@@ -1842,8 +1852,8 @@ export function createMockClient(
         ).every((key) => existing.export[key] === request[key]);
         if (
           !same ||
-          !sameRect(existing.export.crop, request.crop) ||
-          !sameRect(existing.export.facecam_crop, request.facecam_crop) ||
+          !sameRect(quantisedRect(existing.export.crop), crop) ||
+          !sameRect(quantisedRect(existing.export.facecam_crop), facecamCrop) ||
           // The style only matters with captions on, and null is classic (§ 6.6).
           (request.captions &&
             captionLook(existing.export.caption_style) !==
@@ -1872,8 +1882,8 @@ export function createMockClient(
           video_id: stored.video_id,
           created_at: iso(at),
           ...request,
-          crop: request.crop ?? null,
-          facecam_crop: request.facecam_crop ?? null,
+          crop,
+          facecam_crop: facecamCrop,
           caption_style: request.caption_style ?? null,
         },
         created_ms: at,
@@ -2393,6 +2403,24 @@ function checkRect(rect: Rect | null | undefined, field: string): void {
   ) {
     throw invalidRequest(field, `${field} must stay inside the frame`);
   }
+}
+
+/** `value` to 4 decimals, halves up, with the server's float operations (§ 6.1). */
+function quantised(value: number): number {
+  return Math.floor(value * 10_000 + 0.5) / 10_000;
+}
+
+/** `rect` as the server stores it: 4 decimals, moved back inside the frame if rounding pushed it out. */
+function quantisedRect(rect: Rect | null | undefined): Rect | null {
+  if (rect === undefined || rect === null) return null;
+  const w = quantised(rect.w);
+  const h = quantised(rect.h);
+  return {
+    x: Math.min(quantised(rect.x), quantised(1 - w)),
+    y: Math.min(quantised(rect.y), quantised(1 - h)),
+    w,
+    h,
+  };
 }
 
 function sameRect(
