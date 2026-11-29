@@ -1215,7 +1215,7 @@ export function ClipEditor() {
                 checking={captionsChecking}
               />
             </div>
-            <div className="[container-type:size] relative w-full max-lg:flex-none max-sm:h-[min(50svh,480px)] sm:max-lg:h-[min(68svh,600px)] lg:min-h-0 lg:flex-1">
+            <div className="[container-type:size] relative w-full max-lg:flex-none max-sm:h-[min(44svh,480px)] sm:max-lg:h-[min(68svh,600px)] lg:min-h-0 lg:flex-1">
               {/* Crop mode: the source frame with a small live preview beside it (below it on a
                   narrow screen). The canvas stays mounted, so playback carries on. */}
               <div

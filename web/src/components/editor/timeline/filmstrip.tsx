@@ -2,8 +2,8 @@
 
 // The filmstrip lane (#272): frame thumbnails from the timeline endpoint's sprite (contract
 // § 6.8), each tile drawn from the one image with `background-position` and placed by the time
-// of the frame it shows. Placeholder tiles while it's `preparing`; the server's message, quietly,
-// when it's unavailable.
+// of the frame it shows. Placeholder tiles while it's `preparing`; when it's unavailable the
+// lane stays dark and the timeline says why under the lanes.
 
 import type { Filmstrip } from "@/lib/api/types";
 
@@ -18,7 +18,6 @@ export function FilmstripLane({
   view,
   width,
   height,
-  note,
 }: {
   /** Null while the timeline loads. */
   filmstrip: Filmstrip | null;
@@ -27,8 +26,6 @@ export function FilmstripLane({
   view: View;
   width: number;
   height: number;
-  /** Shown instead of frames: why there are none. */
-  note: string | null;
 }) {
   const aspect =
     filmstrip?.tile_width && filmstrip.tile_height
@@ -94,15 +91,6 @@ export function FilmstripLane({
             />
           ))}
         </div>
-      ) : null}
-      {note !== null ? (
-        // Sticky, so the note stays in view however the lanes are scrolled.
-        <p
-          data-testid="filmstrip-note"
-          className="sticky left-0 flex h-full w-max max-w-[calc(100vw-2rem)] items-center px-3 text-xs text-ink-tertiary"
-        >
-          <span className="truncate">{note}</span>
-        </p>
       ) : null}
     </div>
   );

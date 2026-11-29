@@ -695,7 +695,6 @@ export function ClipTimeline(props: ClipTimelineProps) {
                 view={view}
                 width={width}
                 height={FILM_H}
-                note={filmNote}
               />
               <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-control">
                 {dim}
@@ -782,8 +781,18 @@ export function ClipTimeline(props: ClipTimelineProps) {
         </div>
       </div>
 
-      {locked || props.validationError ? (
+      {filmNote !== null || locked || props.validationError ? (
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 pb-2 text-xs">
+          {filmNote !== null ? (
+            // Why the filmstrip has no frames: quietly, under the lanes it would sit in.
+            <p
+              data-testid="filmstrip-note"
+              title={filmNote}
+              className="max-w-full truncate text-ink-tertiary"
+            >
+              {filmNote}
+            </p>
+          ) : null}
           {locked ? (
             <p id={props.statusId} role="status" className="text-ink-tertiary">
               {props.lockMessage}
