@@ -15,7 +15,10 @@ import {
   type ButtonSize,
   type ButtonVariant,
 } from "@/components/ui/button";
-import { iconButtonClasses } from "@/components/ui/icon-button";
+import {
+  iconButtonClasses,
+  type IconButtonVariant,
+} from "@/components/ui/icon-button";
 import { ShareIcon } from "@/components/ui/icons";
 import { Tooltip } from "@/components/ui/tooltip";
 import {
@@ -96,6 +99,7 @@ export function ShareMenu({
   size = "md",
   trigger = "button",
   variant = "secondary",
+  iconVariant = "ghost",
   className = "",
   environment,
 }: {
@@ -116,6 +120,8 @@ export function ShareMenu({
   trigger?: "button" | "icon";
   /** The pill's variant when `trigger` is "button". */
   variant?: ButtonVariant;
+  /** The round button's variant when `trigger` is "icon". */
+  iconVariant?: IconButtonVariant;
   className?: string;
   /** Test seam; defaults to the browser's `navigator`. */
   environment?: ShareEnvironment;
@@ -391,6 +397,7 @@ export function ShareMenu({
               aria-label={`Share ${subject}`}
               {...triggerProps}
               className={iconButtonClasses({
+                variant: iconVariant,
                 size: size === "sm" ? "sm" : "md",
               })}
             >

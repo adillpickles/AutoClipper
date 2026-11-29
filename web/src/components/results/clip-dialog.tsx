@@ -1,8 +1,9 @@
 "use client";
 
-// The clip pop-up: one clip's list row in a dialog over the results, with previous/next buttons
-// and ↑/↓ keys to step through the clips, and Escape or ✕ to close. The results screen keeps the
-// open clip in the URL (`?clip=<candidate_id>`), so it can be shared and survives a reload.
+// The clip pop-up: one clip's list row floating on a dark scrim over the results (the score
+// and grades, the clip's card, and its actions), with ↑ ↓ ✕ above the card, the ↑/↓ keys to
+// step through the clips, and Escape or ✕ to close. The results screen keeps the open clip in
+// the URL (`?clip=<candidate_id>`), so it can be shared and survives a reload, and Back closes it.
 
 import { useEffect, useId, useRef } from "react";
 
@@ -32,7 +33,7 @@ export function ClipDialog({
   onNavigate,
   onClose,
   ...row
-}: Omit<ClipRowProps, "variant" | "titleId"> & {
+}: Omit<ClipRowProps, "variant" | "titleId" | "header"> & {
   /** The clips the arrows step through, in order. */
   sequence: readonly Candidate[];
   /** Where `candidate` is in `sequence`. */
@@ -66,53 +67,49 @@ export function ClipDialog({
     return () => window.removeEventListener("keydown", keydown);
   }, []);
 
+  const header = (
+    <div className="flex items-center justify-between gap-3">
+      <p className="text-xs text-ink-secondary tabular-nums" aria-live="polite">
+        Clip {index + 1} of {sequence.length}
+      </p>
+      <div className="flex items-center gap-1.5">
+        {/* aria-disabled, not disabled: the button keeps focus at the first or last clip. */}
+        <IconButton
+          label="Previous clip"
+          variant="control"
+          aria-disabled={!previous}
+          className={EDGE}
+          onClick={() => previous && onNavigate(previous)}
+        >
+          <ArrowUpIcon />
+        </IconButton>
+        <IconButton
+          label="Next clip"
+          variant="control"
+          aria-disabled={!next}
+          className={EDGE}
+          onClick={() => next && onNavigate(next)}
+        >
+          <ArrowDownIcon />
+        </IconButton>
+        <IconButton label="Close" variant="control" onClick={onClose}>
+          <CloseIcon />
+        </IconButton>
+      </div>
+    </div>
+  );
+
   return (
     <Dialog
       labelledBy={titleId}
       onClose={onClose}
+      variant="bare"
       size="lg"
       className="sm:max-w-4xl!"
     >
-      <div className="flex items-center justify-between gap-3 border-b border-border-subtle px-4 py-2.5 sm:px-5">
-        <p
-          className="text-xs text-ink-tertiary tabular-nums"
-          aria-live="polite"
-        >
-          Clip {index + 1} of {sequence.length}
-        </p>
-        <div className="flex items-center gap-1">
-          {/* aria-disabled, not disabled: the button keeps focus at the first or last clip. */}
-          <IconButton
-            label="Previous clip"
-            variant="control"
-            aria-disabled={!previous}
-            className={EDGE}
-            onClick={() => previous && onNavigate(previous)}
-          >
-            <ArrowUpIcon />
-          </IconButton>
-          <IconButton
-            label="Next clip"
-            variant="control"
-            aria-disabled={!next}
-            className={EDGE}
-            onClick={() => next && onNavigate(next)}
-          >
-            <ArrowDownIcon />
-          </IconButton>
-          <IconButton label="Close" variant="control" onClick={onClose}>
-            <CloseIcon />
-          </IconButton>
-        </div>
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
-        <ClipRow
-          key={row.candidate.candidate_id}
-          {...row}
-          variant="dialog"
-          titleId={titleId}
-        />
-      </div>
+      {/* Not keyed by the clip: the ↑ ↓ ✕ buttons in the header keep focus while stepping. The
+          row keys its player and actions by clip instead. */}
+      <ClipRow {...row} variant="dialog" titleId={titleId} header={header} />
     </Dialog>
   );
 }

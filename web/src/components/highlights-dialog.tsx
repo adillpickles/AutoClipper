@@ -13,6 +13,7 @@ import { Button, buttonClasses } from "@/components/ui/button";
 import { Dialog, DialogHeader } from "@/components/ui/dialog";
 import { ErrorState } from "@/components/ui/error-state";
 import { CheckIcon, DownloadIcon } from "@/components/ui/icons";
+import { InfoTip } from "@/components/ui/info-tip";
 import { inputClasses } from "@/components/ui/input";
 import { ProgressBar, Spinner } from "@/components/ui/progress";
 import { SegmentedToggle } from "@/components/ui/segmented-toggle";
@@ -261,10 +262,20 @@ export function HighlightsDialog({
     totalS <= MAX_TOTAL_S &&
     invalidSegment === undefined;
 
+  // One status line under the title while the video is made. Picking explains itself behind
+  // (i) tips, and a finished video says so once, beside its player.
+  const status =
+    stage.kind === "making" && stage.highlights?.state === "queued"
+      ? "Queued to render. It will start automatically."
+      : stage.kind === "making" && stage.highlights?.state === "running"
+        ? // The stage itself is shown in the progress panel below.
+          "Rendering your highlights video."
+        : undefined;
+
   return (
     <Dialog
       labelledBy="highlights-title"
-      describedBy="highlights-status"
+      describedBy={status ? "highlights-status" : undefined}
       onClose={onClose}
       size="lg"
     >
@@ -272,16 +283,7 @@ export function HighlightsDialog({
         titleId="highlights-title"
         title="Highlights video"
         descriptionId="highlights-status"
-        description={
-          stage.kind === "done"
-            ? `Done. ${formatTime(stage.duration_s)} of highlights.`
-            : stage.kind === "making" && stage.highlights?.state === "queued"
-              ? "Queued to render. It will start automatically."
-              : stage.kind === "making" && stage.highlights?.state === "running"
-                ? // The stage itself is shown in the progress panel below.
-                  "Rendering your highlights video."
-                : "One 16:9 video from the ticked moments, joined in the chosen order."
-        }
+        description={status}
         onClose={onClose}
       />
 
@@ -297,30 +299,38 @@ export function HighlightsDialog({
               className="flex flex-col gap-3"
             >
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <SegmentedToggle
-                  label="Order"
-                  size="sm"
-                  options={ORDER_OPTIONS}
-                  value={order}
-                  onChange={setOrder}
-                />
+                <div className="flex items-center gap-1.5">
+                  <SegmentedToggle
+                    label="Order"
+                    size="sm"
+                    options={ORDER_OPTIONS}
+                    value={order}
+                    onChange={setOrder}
+                  />
+                  <InfoTip label="About the highlights video">
+                    One 16:9 video from the ticked moments, joined in the chosen
+                    order, up to {formatTime(MAX_TOTAL_S)} long.
+                  </InfoTip>
+                </div>
                 <p className="text-xs text-ink-secondary tabular-nums">
-                  {formatTime(totalS)}{" "}
-                  <span className="text-ink-tertiary">
-                    / {formatTime(MAX_TOTAL_S)} max
-                  </span>
+                  {formatTime(totalS)} / {formatTime(MAX_TOTAL_S)} max
                 </p>
               </div>
 
               <SequencePreview sequence={sequence} totalS={totalS} />
             </section>
 
-            <fieldset className="flex min-w-0 flex-col gap-2">
-              <legend className="mb-2 text-sm font-medium text-ink-primary">
-                Moments
-                <span className="ml-2 font-normal text-ink-tertiary">
-                  Untick to leave out, edit seconds to trim
-                </span>
+            {/* Named by "Moments" alone, not the (i) button's label too. */}
+            <fieldset
+              aria-labelledby="highlights-moments"
+              className="flex min-w-0 flex-col gap-2"
+            >
+              <legend className="mb-2 flex items-center gap-1 text-sm font-medium text-ink-primary">
+                <span id="highlights-moments">Moments</span>
+                <InfoTip label="About the moments">
+                  Untick a moment to leave it out, or edit its start and end
+                  seconds to trim it.
+                </InfoTip>
               </legend>
               <ul
                 role="list"

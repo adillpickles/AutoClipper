@@ -51,7 +51,7 @@ test("demo path: set up, analyze, review clips, open highlights, edit a clip, st
   await expect(results.editLinks).toHaveCount(momentCount);
 
   // The clip pop-up: opens from a tile, keeps its clip in the URL, steps with the arrow keys
-  // and closes with Escape.
+  // and closes with Escape, or with Back without leaving the results.
   await results.openClip(1).click();
   await expect(results.clipDialog).toBeVisible();
   await expect(page).toHaveURL(/\?clip=/);
@@ -63,6 +63,11 @@ test("demo path: set up, analyze, review clips, open highlights, edit a clip, st
       .not.toBe(firstClip);
   }
   await page.keyboard.press("Escape");
+  await expect(results.clipDialog).toBeHidden();
+  await expect(page).toHaveURL(RESULTS_URL);
+  await results.openClip(1).click();
+  await expect(results.clipDialog).toBeVisible();
+  await page.goBack();
   await expect(results.clipDialog).toBeHidden();
   await expect(page).toHaveURL(RESULTS_URL);
 

@@ -506,13 +506,14 @@ export function StreamTimeline({
         </div>
       </section>
 
+      {/* Capped, so each row's score stays close to its title on a wide screen. */}
       <section
         aria-labelledby={`${hintId}-moments`}
-        className="flex flex-col gap-2"
+        className="flex w-full max-w-xl flex-col gap-2"
       >
         <h2
           id={`${hintId}-moments`}
-          className="text-xs font-medium text-ink-tertiary"
+          className="text-xs font-medium text-ink-secondary"
         >
           In stream order
         </h2>

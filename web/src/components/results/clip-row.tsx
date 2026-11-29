@@ -4,12 +4,12 @@
 // title, where it is in the stream (with a link to that moment on Twitch), the reason and the
 // signals behind it, and Download, Share and Edit.
 
-import { memo } from "react";
+import { memo, type ReactNode } from "react";
 
 import { iconButtonClasses } from "@/components/ui/icon-button";
 import { ExternalLinkIcon } from "@/components/ui/icons";
 import { Tooltip } from "@/components/ui/tooltip";
-import type { Candidate, VodSummary } from "@/lib/api/types";
+import type { AnalysisWarning, Candidate, VodSummary } from "@/lib/api/types";
 import type { ClipExport } from "@/lib/clip-export";
 import { formatTime } from "@/lib/format";
 import { reasonFor, signalDetailsFor, titleFor } from "@/lib/reason";
@@ -31,10 +31,16 @@ export interface ClipRowProps {
   clip: ClipExport;
   vod: Vod;
   onRetry: (candidate: Candidate) => void;
-  /** `list` draws the player and text in a bordered panel; `dialog` leaves it out. */
+  /** A moment past the top 10 not asked for yet: the player offers "Render this clip". */
+  onRender?: () => void;
+  /** The result's warnings, so a grade can say a signal never arrived. */
+  warnings?: readonly Pick<AnalysisWarning, "code">[];
+  /** `list` draws the player and text in a bordered panel; `dialog` in a card on the scrim. */
   variant?: "list" | "dialog";
   /** Id for the title, so a dialog can be labelled by it. */
   titleId?: string;
+  /** A row above the card, lined up with it (the pop-up's position and ↑ ↓ ✕). */
+  header?: ReactNode;
 }
 
 /** The clip's place in the stream and a link to watch it there. */
@@ -76,8 +82,11 @@ export const ClipRow = memo(function ClipRow({
   clip,
   vod,
   onRetry,
+  onRender,
+  warnings,
   variant = "list",
   titleId,
+  header,
 }: ClipRowProps) {
   const details = signalDetailsFor(candidate);
   const inDialog = variant === "dialog";
@@ -86,22 +95,36 @@ export const ClipRow = memo(function ClipRow({
       data-testid="clip-row"
       className="grid grid-cols-1 items-start gap-4 sm:grid-cols-[7rem_minmax(0,1fr)_auto] sm:gap-5"
     >
+      {header && (
+        <div className="sm:col-span-3 sm:grid sm:grid-cols-subgrid">
+          <div className="sm:col-start-2">{header}</div>
+        </div>
+      )}
       <div className="hidden pt-1 sm:block">
-        <ScorePanel candidate={candidate} score={score} />
+        <ScorePanel candidate={candidate} score={score} warnings={warnings} />
       </div>
       <div className="sm:hidden">
-        <ScorePanel candidate={candidate} score={score} layout="row" />
+        <ScorePanel
+          candidate={candidate}
+          score={score}
+          warnings={warnings}
+          layout="row"
+        />
       </div>
 
       <div
-        className={`flex min-w-0 gap-4 ${
-          inDialog ? "" : "rounded-card border border-border-subtle p-2.5 pr-4"
+        className={`flex min-w-0 gap-4 rounded-card border p-2.5 pr-4 ${
+          inDialog
+            ? "border-border-strong bg-surface-panel"
+            : "border-border-subtle"
         }`}
       >
         <ClipPlayer
+          key={candidate.candidate_id}
           candidate={candidate}
           clip={clip}
           onRetry={() => onRetry(candidate)}
+          onRender={onRender}
           className={inDialog ? "w-32 sm:w-44" : "w-28 sm:w-[7.75rem]"}
         />
         <div className="flex min-w-0 flex-1 flex-col gap-2.5 py-1">
@@ -109,7 +132,7 @@ export const ClipRow = memo(function ClipRow({
             id={titleId}
             className="text-label font-semibold text-pretty break-words text-ink-primary"
           >
-            <span className="text-ink-tertiary tabular-nums">
+            <span className="text-ink-secondary tabular-nums">
               #{candidate.rank}
             </span>{" "}
             {titleFor(candidate)}
@@ -122,14 +145,14 @@ export const ClipRow = memo(function ClipRow({
           {details.length > 0 && (
             <ul
               aria-label="Signals"
-              className="flex flex-col gap-1 text-xs text-ink-tertiary"
+              className="flex flex-col gap-1 text-xs text-ink-secondary"
             >
               {details.map((item, index) => (
                 <li
                   key={`${item.kind}-${index}`}
                   className="text-pretty break-words"
                 >
-                  <span className="text-ink-secondary">{item.label}</span>
+                  <span className="font-medium">{item.label}</span>
                   <span aria-hidden="true"> · </span>
                   <span className="sr-only">:</span> {item.detail}
                 </li>
@@ -140,6 +163,7 @@ export const ClipRow = memo(function ClipRow({
       </div>
 
       <ClipTextActions
+        key={candidate.candidate_id}
         jobId={jobId}
         candidate={candidate}
         clip={clip}

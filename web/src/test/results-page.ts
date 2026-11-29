@@ -1,6 +1,6 @@
 // Helpers for tests of the results page (#264): a `useSearchParams` that follows
-// `history.replaceState` (as Next's router does in the browser), and the job a finished
-// results page polls first.
+// `history.pushState`, `replaceState` and Back (as Next's router does in the browser), and the
+// job a finished results page polls first.
 
 import { useSyncExternalStore } from "react";
 
@@ -14,18 +14,23 @@ function subscribe(listener: () => void) {
   return () => listeners.delete(listener);
 }
 
+const notify = () => listeners.forEach((listener) => listener());
+
 /**
- * Make `history.replaceState` notify `useTestSearchParams`, and start at `path`. jsdom changes
- * `location` on `replaceState` but nothing tells React, unlike Next's router.
+ * Make `history.pushState`, `replaceState` and Back notify `useTestSearchParams`, and start at
+ * `path`. jsdom changes `location` on them but nothing tells React, unlike Next's router.
  */
 export function startAt(path: string) {
   if (!patched) {
     patched = true;
-    const original = window.history.replaceState.bind(window.history);
-    window.history.replaceState = (...args) => {
-      original(...args);
-      listeners.forEach((listener) => listener());
-    };
+    for (const method of ["pushState", "replaceState"] as const) {
+      const original = window.history[method].bind(window.history);
+      window.history[method] = (...args) => {
+        original(...args);
+        notify();
+      };
+    }
+    window.addEventListener("popstate", notify);
   }
   window.history.replaceState(null, "", path);
 }

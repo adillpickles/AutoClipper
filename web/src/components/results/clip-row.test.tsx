@@ -209,6 +209,73 @@ describe("ClipRow", () => {
     expect(video?.classList.contains("object-cover")).toBe(false);
   });
 
+  it("shows one play button at rest, and the browser's controls once it plays", () => {
+    const play = vi
+      .spyOn(HTMLMediaElement.prototype, "play")
+      .mockImplementation(() => Promise.resolve());
+    const { container } = renderRow(DONE);
+    const video = container.querySelector("video")!;
+    expect(video.hasAttribute("controls")).toBe(false);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /^Play Clip 1, 1:58–2:28/ }),
+    );
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(video.hasAttribute("controls")).toBe(true);
+    expect(screen.queryByRole("button", { name: /^Play / })).toBeNull();
+    // Focus moves on to the video rather than falling to the page.
+    expect(document.activeElement).toBe(video);
+    play.mockRestore();
+  });
+
+  it("shows the controls when the video plays or takes focus another way", () => {
+    const { container } = renderRow(DONE);
+    const video = container.querySelector("video")!;
+    fireEvent.focus(video);
+    expect(video.hasAttribute("controls")).toBe(true);
+  });
+
+  it("offers to render a moment past the top 10 that hasn't been asked for", () => {
+    const onRender = vi.fn();
+    render(
+      <ClipRow
+        jobId="job_1"
+        candidate={{ ...RICH_CANDIDATE, rank: 14 }}
+        score={60}
+        clip={{ kind: "pending" }}
+        vod={VOD}
+        onRetry={vi.fn()}
+        onRender={onRender}
+      />,
+    );
+    expect(screen.queryByText("Queued")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /render this clip/i }));
+    expect(onRender).toHaveBeenCalledTimes(1);
+  });
+
+  it("says the chat replay was missing for an older result without signal_strength", () => {
+    render(
+      <ClipRow
+        jobId="job_1"
+        candidate={{
+          ...RICH_CANDIDATE,
+          top_signals: ["audio_rms_max_z"],
+          signal_details: [],
+          signal_strength: undefined,
+        }}
+        score={99}
+        clip={DONE}
+        vod={VOD}
+        onRetry={vi.fn()}
+        warnings={[{ code: "chat_missing" }]}
+      />,
+    );
+    const grades = screen.getAllByRole("list", { name: "Grades" })[0];
+    expect(grades.textContent).toContain(
+      "No chat replay was available for this VOD",
+    );
+  });
+
   it("says when the finished clip can't be played", () => {
     const { container } = renderRow(DONE);
     fireEvent.error(container.querySelector("video")!);

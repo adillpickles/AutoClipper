@@ -2,14 +2,15 @@
 
 // The results page (#30, overhauled in #264). While the analysis is queued or running it shows
 // the progress on the VOD's thumbnail and empty clip tiles; once it's done, the top 10 clips as
-// a grid, a list or the stream timeline, with a pop-up per clip (`?clip=<candidate_id>`).
-// `/jobs/<job_id>` redirects here (next.config.ts).
+// a grid, a list or the stream timeline, with a pop-up per clip (`?clip=<candidate_id>`, one
+// history entry, so Back closes it). `/jobs/<job_id>` redirects here (next.config.ts).
 
 import { useParams, useSearchParams } from "next/navigation";
 import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -87,16 +88,59 @@ function storedView(): ResultsView {
   }
 }
 
-/**
- * Set or remove a query parameter (`?clip=`, `?reused=`) without a navigation: Next's router
- * picks up `history.replaceState`, so `useSearchParams` follows and nothing is fetched again.
- * The state must be `null`: Next skips (as its own) a call that passes its state object back.
- */
-function replaceParam(name: "clip" | "reused", value: string | null) {
+/** Marks the history entry the clip pop-up added when it opened, so closing it goes back. */
+const CLIP_ENTRY = "autoclipperClip";
+
+function ownsHistoryEntry(): boolean {
+  const state: unknown = window.history.state;
+  return (
+    typeof state === "object" &&
+    state !== null &&
+    (state as Record<string, unknown>)[CLIP_ENTRY] === true
+  );
+}
+
+function urlWith(name: "clip" | "reused", value: string | null): URL {
   const url = new URL(window.location.href);
   if (value) url.searchParams.set(name, value);
   else url.searchParams.delete(name);
-  window.history.replaceState(null, "", url);
+  return url;
+}
+
+/**
+ * Set or remove a query parameter (`?clip=`, `?reused=`) without a navigation: Next's router
+ * picks up `history.pushState` and `replaceState`, so `useSearchParams` follows and nothing is
+ * fetched again. The state must not be Next's own (`history.state` passed back): Next skips
+ * those calls as its own. Our marker is kept, so the entry stays ours.
+ */
+function replaceParam(name: "clip" | "reused", value: string | null) {
+  window.history.replaceState(
+    ownsHistoryEntry() ? { [CLIP_ENTRY]: true } : null,
+    "",
+    urlWith(name, value),
+  );
+}
+
+/**
+ * Show a clip in the pop-up. Opening it adds one history entry, so Back (or a phone's back
+ * gesture) closes it; stepping to another clip replaces that entry.
+ */
+function showClipParam(candidateId: string, alreadyOpen: boolean) {
+  if (alreadyOpen) {
+    replaceParam("clip", candidateId);
+  } else {
+    window.history.pushState(
+      { [CLIP_ENTRY]: true },
+      "",
+      urlWith("clip", candidateId),
+    );
+  }
+}
+
+/** Close the pop-up: back over the entry it added, or drop `?clip=` from a link it came from. */
+function closeClipParam() {
+  if (ownsHistoryEntry()) window.history.back();
+  else replaceParam("clip", null);
 }
 
 export function ResultsScreen() {
@@ -198,7 +242,13 @@ function JobResults({ jobId }: { jobId: string }) {
       );
       break;
     case "result":
-      body = <ResultsView jobId={jobId} result={view.result} />;
+      body = (
+        <ResultsView
+          jobId={jobId}
+          result={view.result}
+          thumbnailUrl={summary?.thumbnail_url ?? null}
+        />
+      );
       break;
   }
 
@@ -228,9 +278,12 @@ function ResultsLoading() {
 function ResultsView({
   jobId,
   result,
+  thumbnailUrl,
 }: {
   jobId: string;
   result: AnalysisResult;
+  /** The VOD's thumbnail, behind the grid's covers until their clips are ready. */
+  thumbnailUrl: string | null;
 }) {
   const exports = useClipExports(jobId, result);
   const { clips, captionsStatus, captionsFallback } = exports;
@@ -275,15 +328,49 @@ function ResultsView({
   // The arrows step through the top 10, or through every moment when one beyond them is open
   // (from the timeline).
   const sequence = openClip && openClip.rank > TOP_CLIPS ? candidates : top;
-  const { ensure } = exports;
-  useEffect(() => {
-    if (openClip) ensure(openClip);
-  }, [openClip, ensure]);
 
-  const open = useCallback((candidate: Candidate) => {
-    replaceParam("clip", candidate.candidate_id);
+  // The top 10 render by themselves. A moment beyond them renders when it's opened from the
+  // timeline or from a link (`?clip=` when the page loads), not while the arrows step past it:
+  // a render takes minutes on a real server, so stepping offers "Render this clip" instead.
+  const { ensure } = exports;
+  const linkedClip = useRef(clipParam);
+  useEffect(() => {
+    const linked = candidates.find(
+      (c) => c.candidate_id === linkedClip.current,
+    );
+    if (linked) ensure(linked);
+  }, [candidates, ensure]);
+  const needsRender =
+    openClip !== null &&
+    openClip.rank > TOP_CLIPS &&
+    !(openClip.candidate_id in clips);
+
+  // Read when a clip is opened, so the callbacks (and the memoized tiles) stay the same.
+  const isOpen = useRef(false);
+  // Closing goes back a history entry, which lands a moment later: a second close in between
+  // (a double click on ✕) must not go back again and leave the page.
+  const closing = useRef(false);
+  useEffect(() => {
+    isOpen.current = openClip !== null;
+    if (openClip === null) closing.current = false;
+  });
+  const open = useCallback(
+    (candidate: Candidate) =>
+      showClipParam(candidate.candidate_id, isOpen.current),
+    [],
+  );
+  const openFromTimeline = useCallback(
+    (candidate: Candidate) => {
+      ensure(candidate);
+      showClipParam(candidate.candidate_id, isOpen.current);
+    },
+    [ensure],
+  );
+  const close = useCallback(() => {
+    if (closing.current) return;
+    closing.current = true;
+    closeClipParam();
   }, []);
-  const close = useCallback(() => replaceParam("clip", null), []);
   // The setup page opens an earlier finished analysis of the same VOD with `?reused=1`.
   const reused = searchParams.get("reused") === "1";
 
@@ -347,6 +434,7 @@ function ResultsView({
                 score={scores.get(candidate.candidate_id) ?? 50}
                 clip={clips[candidate.candidate_id] ?? PENDING_CLIP}
                 vod={vod}
+                warnings={result.warnings}
                 onRetry={exports.retry}
               />
             </li>
@@ -358,7 +446,7 @@ function ResultsView({
           result={result}
           scores={scores}
           selectedId={openClip?.candidate_id ?? null}
-          onOpen={open}
+          onOpen={openFromTimeline}
           onShowGrid={() => changeView("grid")}
         />
       ) : (
@@ -368,6 +456,7 @@ function ResultsView({
           scores={scores}
           clips={clips}
           vod={vod}
+          backdrop={thumbnailUrl}
           onOpen={open}
           onRetry={exports.retry}
         />
@@ -380,7 +469,9 @@ function ResultsView({
           score={scores.get(openClip.candidate_id) ?? 50}
           clip={clips[openClip.candidate_id] ?? PENDING_CLIP}
           vod={vod}
+          warnings={result.warnings}
           onRetry={exports.retry}
+          onRender={needsRender ? () => ensure(openClip) : undefined}
           sequence={sequence}
           index={Math.max(
             0,

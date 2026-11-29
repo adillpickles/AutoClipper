@@ -9,8 +9,10 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ChevronDownIcon, DownloadIcon } from "@/components/ui/icons";
 import { Menu, MenuItem } from "@/components/ui/menu";
+import { Tooltip } from "@/components/ui/tooltip";
 import { ApiRequestError, getApiClient } from "@/lib/api/client";
 import type { ArchiveKind, ArchiveOmission } from "@/lib/api/types";
+import { PHONE_QUERY, useMediaQuery } from "@/lib/use-media-query";
 
 const REASONS: Record<ArchiveOmission["reason"], string> = {
   queued: "waiting to render",
@@ -100,15 +102,25 @@ export function ArchiveDownloadMenu({
   busy: boolean;
   onDownload: (kind: ArchiveKind) => void;
 }) {
+  // Icon-only with a tooltip on a phone, so the results toolbar fits.
+  const phone = useMediaQuery(PHONE_QUERY);
   return (
     <Menu
       label="Download"
       trigger={(props) => (
-        <Button variant="ghost" size="sm" disabled={busy} {...props}>
-          <DownloadIcon />
-          Download
-          <ChevronDownIcon className="size-3.5 text-ink-tertiary" />
-        </Button>
+        <Tooltip content="Download" disabled={!phone}>
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={busy}
+            className="max-sm:w-8 max-sm:px-0"
+            {...props}
+          >
+            <DownloadIcon />
+            <span className="max-sm:sr-only">Download</span>
+            <ChevronDownIcon className="size-3.5 text-ink-secondary max-sm:hidden" />
+          </Button>
+        </Tooltip>
       )}
     >
       <MenuItem onSelect={() => onDownload("clips")}>All clips (ZIP)</MenuItem>

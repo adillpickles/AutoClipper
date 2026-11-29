@@ -441,9 +441,10 @@ describe("sequenceFor", () => {
     const order = screen.getByRole("list", { name: "Play order" });
     expect(order.children.length).toBe(candidates.length);
     const dialog = screen.getByRole("dialog");
-    // The order toggle's segments and the captions switch are settings, not actions.
+    // The order toggle's segments and the captions switch are settings, and the (i) tips
+    // explain; none of them are actions.
     const firstAction = dialog.querySelector(
-      'button:not([aria-label="Close"]):not([role="radio"]):not([role="switch"])',
+      'button:not([aria-label="Close"]):not([role="radio"]):not([role="switch"]):not([aria-label^="About "])',
     );
     expect(firstAction?.textContent).toBe("Make highlights video");
     fireEvent.click(screen.getByRole("radio", { name: "Best first" }));

@@ -79,6 +79,8 @@
   --focus-ring: var(--accent);
   --focus-ring-media: #ffffff;
   --scrim: rgb(0 0 0 / 0.64);
+  /* Behind content that floats on the scrim without a panel (the clip pop-up). */
+  --scrim-strong: rgb(0 0 0 / 0.86);
 
   /* Shell sizes */
   --sidebar-width: 200px;
@@ -214,6 +216,7 @@
   --color-focus-ring: var(--focus-ring);
   --color-focus-ring-media: var(--focus-ring-media);
   --color-scrim: var(--scrim);
+  --color-scrim-strong: var(--scrim-strong);
 
   /* Legacy color aliases */
   --color-surface-subtle: var(--surface-subtle);

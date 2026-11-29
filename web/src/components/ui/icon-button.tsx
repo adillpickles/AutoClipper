@@ -12,12 +12,16 @@ import { FOCUS_RING, MEDIA_FOCUS_RING } from "./button";
 import type { FloatingSide } from "./floating";
 import { Tooltip } from "./tooltip";
 
-/** `ghost` for toolbars, `control` for a filled round button, `media` over video. */
-export type IconButtonVariant = "ghost" | "control" | "media";
+/**
+ * `ghost` for toolbars, `strong` for a ghost button in primary ink at rest (the actions under
+ * a results grid cover), `control` for a filled round button, `media` over video.
+ */
+export type IconButtonVariant = "ghost" | "strong" | "control" | "media";
 export type IconButtonSize = "sm" | "md" | "lg";
 
 const VARIANT_CLASS: Record<IconButtonVariant, string> = {
   ghost: `text-ink-secondary hover:bg-surface-control hover:text-ink-primary aria-expanded:bg-surface-control aria-expanded:text-ink-primary aria-pressed:bg-surface-elevated aria-pressed:text-ink-primary ${FOCUS_RING}`,
+  strong: `text-ink-primary hover:bg-surface-control aria-expanded:bg-surface-control aria-pressed:bg-surface-elevated ${FOCUS_RING}`,
   control: `bg-surface-control text-ink-primary hover:bg-surface-elevated aria-expanded:bg-surface-elevated aria-pressed:bg-surface-elevated ${FOCUS_RING}`,
   media: `bg-black/55 text-white backdrop-blur-sm hover:bg-black/75 ${MEDIA_FOCUS_RING}`,
 };

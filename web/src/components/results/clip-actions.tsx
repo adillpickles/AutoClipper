@@ -53,7 +53,7 @@ interface ActionProps {
   vod: Vod;
 }
 
-/** The grid tile's row: round download, share and edit icon buttons. */
+/** The grid tile's row: round 32px download, share and edit icon buttons in primary ink. */
 export function ClipIconActions({ jobId, candidate, clip, vod }: ActionProps) {
   const subject = `clip ${candidate.rank}`;
   const ready = isClipReady(clip);
@@ -66,14 +66,14 @@ export function ClipIconActions({ jobId, candidate, clip, vod }: ActionProps) {
             href={clip.url}
             download={filename}
             aria-label={`Download ${subject}`}
-            className={iconButtonClasses({ size: "sm" })}
+            className={iconButtonClasses({ variant: "strong" })}
           >
             <DownloadIcon />
           </a>
         </Tooltip>
       ) : (
         <IconButton
-          size="sm"
+          variant="strong"
           label={`Download ${subject} (not ready yet)`}
           disabled
         >
@@ -90,13 +90,13 @@ export function ClipIconActions({ jobId, candidate, clip, vod }: ActionProps) {
           startS={clip.export.start_s}
           subject={subject}
           trigger="icon"
-          size="sm"
+          iconVariant="strong"
           side="top"
           align="end"
         />
       ) : (
         <IconButton
-          size="sm"
+          variant="strong"
           label={`Share ${subject} (not ready yet)`}
           disabled
         >
@@ -104,7 +104,7 @@ export function ClipIconActions({ jobId, candidate, clip, vod }: ActionProps) {
         </IconButton>
       )}
       <IconLink
-        size="sm"
+        variant="strong"
         href={editHref(jobId, candidate)}
         label={`Edit ${subject}`}
       >

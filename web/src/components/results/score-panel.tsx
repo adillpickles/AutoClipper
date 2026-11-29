@@ -4,7 +4,7 @@
 // Viewer clips, each with its one-line reason on hover and keyboard focus.
 
 import { Tooltip } from "@/components/ui/tooltip";
-import type { Candidate } from "@/lib/api/types";
+import type { AnalysisWarning, Candidate } from "@/lib/api/types";
 import {
   gradesFor,
   gradeTone,
@@ -99,14 +99,17 @@ function GradeRow({
 export function ScorePanel({
   candidate,
   score,
+  warnings = [],
   layout = "column",
 }: {
   candidate: Candidate;
   score: number;
+  /** The result's warnings (a missing chat replay changes the Chat grade's reason). */
+  warnings?: readonly Pick<AnalysisWarning, "code">[];
   /** A column (desktop list) or a row (narrow screens). */
   layout?: "column" | "row";
 }) {
-  const grades = gradesFor(candidate);
+  const grades = gradesFor(candidate, warnings);
   return (
     <div
       className={`flex shrink-0 gap-2 ${
@@ -117,7 +120,7 @@ export function ScorePanel({
     >
       <p className="flex items-baseline gap-0.5">
         <ScoreValue value={score} size="lg" />
-        <span className="text-xs font-medium text-ink-tertiary">/100</span>
+        <span className="text-xs font-medium text-ink-secondary">/100</span>
       </p>
       <ul
         aria-label="Grades"

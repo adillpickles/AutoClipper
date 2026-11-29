@@ -31,6 +31,10 @@ export function focusableWithin(root: HTMLElement): HTMLElement[] {
  * A modal dialog: a scrim, a panel that keeps keyboard focus inside it, Escape to close, and
  * focus returned to whatever opened it. Clicking the scrim does not close it, so a stray
  * click never throws away edits.
+ *
+ * `variant="bare"` drops the panel's surface and border and darkens the scrim, so the content
+ * (the clip pop-up's score, card and actions) floats on it. On a phone it fills the screen on
+ * the page's own background instead.
  */
 export function Dialog({
   labelledBy,
@@ -38,6 +42,7 @@ export function Dialog({
   onClose,
   initialFocus,
   size = "md",
+  variant = "panel",
   className = "",
   children,
 }: {
@@ -46,9 +51,11 @@ export function Dialog({
   onClose: () => void;
   initialFocus?: RefObject<HTMLElement | null>;
   size?: "md" | "lg";
+  variant?: "panel" | "bare";
   className?: string;
   children: ReactNode;
 }) {
+  const bare = variant === "bare";
   const panelRef = useRef<HTMLDivElement | null>(null);
   // Kept in a ref so parent rerenders never restart the effects below.
   const closeRef = useRef(onClose);
@@ -129,10 +136,16 @@ export function Dialog({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-6">
+    <div
+      className={`fixed inset-0 z-50 flex justify-center ${
+        bare ? "items-center" : "items-end sm:items-center sm:p-6"
+      }`}
+    >
       <div
         aria-hidden="true"
-        className="absolute inset-0 bg-scrim motion-safe:animate-scrim-in"
+        className={`absolute inset-0 motion-safe:animate-scrim-in ${
+          bare ? "bg-scrim-strong" : "bg-scrim"
+        }`}
       />
       <div
         ref={panelRef}
@@ -142,9 +155,11 @@ export function Dialog({
         aria-describedby={describedBy}
         tabIndex={-1}
         onKeyDown={handleKeyDown}
-        className={`relative flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-large border border-border-strong bg-surface-panel focus:outline-none motion-safe:animate-dialog-in sm:max-h-[min(88dvh,52rem)] sm:rounded-large ${
-          size === "lg" ? "sm:max-w-2xl" : "sm:max-w-lg"
-        } ${className}`}
+        className={`relative flex w-full flex-col focus:outline-none motion-safe:animate-dialog-in ${
+          bare
+            ? "h-dvh overflow-y-auto bg-surface-canvas p-4 sm:h-auto sm:max-h-[min(94dvh,56rem)] sm:bg-transparent sm:p-6"
+            : "max-h-[92dvh] overflow-hidden rounded-t-large border border-border-strong bg-surface-panel sm:max-h-[min(88dvh,52rem)] sm:rounded-large"
+        } ${size === "lg" ? "sm:max-w-2xl" : "sm:max-w-lg"} ${className}`}
       >
         {children}
       </div>

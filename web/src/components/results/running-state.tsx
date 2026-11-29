@@ -3,7 +3,8 @@
 // The results page while its analysis is queued or running (#264, replacing the progress
 // page): the VOD's thumbnail with a progress pill ("56% · ~4 min left" or "Queued · 2nd in
 // line"), the current step as one quiet line, and ten empty clip tiles that fill in when the
-// analysis is done. A failed analysis shows a quiet error with "Try again".
+// analysis is done. A failed analysis shows a quiet error, where it stopped, and "Try again"
+// first only when trying again can help.
 
 import type { ReactNode } from "react";
 
@@ -72,6 +73,38 @@ export function stepLine(job: Job): string {
   return `${progress.message}${measured}${step}`;
 }
 
+/**
+ * Failures that trying again can fix (api-contract.md § 3.5): Twitch or a tool failing for a
+ * while, a server restart, a bug. Unknown codes count too. The others (`vod_unavailable`,
+ * `vod_unsupported`, `video_mismatch`, `invalid_range`, `no_usable_signals`) fail the same way
+ * again.
+ */
+const PERMANENT_FAILURES = new Set([
+  "vod_unavailable",
+  "vod_unsupported",
+  "video_mismatch",
+  "invalid_range",
+  "no_usable_signals",
+]);
+
+export function retryMayHelp(job: Pick<Job, "error">): boolean {
+  const code = job.error?.code;
+  return !code || !PERMANENT_FAILURES.has(code);
+}
+
+/** "Stopped while downloading audio · step 4 of 6", from the failed job's last progress. */
+export function stoppedLine(job: Pick<Job, "progress">): string | null {
+  const progress = job.progress;
+  if (!progress) return null;
+  const message = progress.message.trim();
+  const what = message
+    ? `Stopped while ${message.charAt(0).toLowerCase()}${message.slice(1)}`
+    : "Stopped";
+  return progress.stage_count > 0
+    ? `${what} · step ${progress.stage_index} of ${progress.stage_count}`
+    : what;
+}
+
 function Thumbnail({ summary, pill }: { summary: Summary; pill: ReactNode }) {
   return (
     <div className="relative aspect-video w-40 shrink-0 overflow-hidden rounded-card bg-surface-media sm:w-56">
@@ -106,7 +139,7 @@ function JobMeta({ summary, videoId }: { summary: Summary; videoId: string }) {
         {summary?.title ?? `VOD ${videoId}`}
       </h1>
       {meta.length > 0 && (
-        <p className="text-xs text-ink-tertiary tabular-nums">
+        <p className="text-xs text-ink-secondary tabular-nums">
           {meta.join(" · ")}
         </p>
       )}
@@ -156,6 +189,22 @@ export function FailedState({
   retrying: boolean;
   retryError: string | null;
 }) {
+  const retryFirst = retryMayHelp(job);
+  const stopped = stoppedLine(job);
+  const tryAgain = (
+    <Button
+      variant={retryFirst ? "primary" : "ghost"}
+      disabled={retrying}
+      onClick={onRetry}
+    >
+      {retrying ? "Starting…" : "Try again"}
+    </Button>
+  );
+  const another = (
+    <ButtonLink href="/" variant={retryFirst ? "ghost" : "primary"}>
+      Analyze another VOD
+    </ButtonLink>
+  );
   return (
     <div className="flex flex-col gap-8">
       <header className="flex items-center gap-4 sm:gap-5">
@@ -178,18 +227,31 @@ export function FailedState({
               {job.error?.message ??
                 "Something went wrong while analyzing this VOD."}
             </p>
+            {stopped && (
+              <p
+                data-testid="job-stopped"
+                className="text-xs text-ink-secondary tabular-nums"
+              >
+                {stopped}
+              </p>
+            )}
             {retryError && (
               <p className="text-sm text-status-failed">{retryError}</p>
             )}
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 pl-7">
-          <Button variant="primary" disabled={retrying} onClick={onRetry}>
-            {retrying ? "Starting…" : "Try again"}
-          </Button>
-          <ButtonLink href="/" variant="ghost">
-            Analyze another VOD
-          </ButtonLink>
+          {retryFirst ? (
+            <>
+              {tryAgain}
+              {another}
+            </>
+          ) : (
+            <>
+              {another}
+              {tryAgain}
+            </>
+          )}
         </div>
       </section>
     </div>

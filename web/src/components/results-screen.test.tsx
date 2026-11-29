@@ -511,11 +511,21 @@ describe("ResultsScreen with exports queued when the analysis finished (#187)", 
       created: false,
     }));
     api.getExport.mockImplementation(() => new Promise(() => undefined));
+    api.getJobStatuses.mockResolvedValue([
+      makeSummary({ thumbnail_url: "/thumb.jpg" }),
+    ]);
 
     render(<ResultsScreen />);
 
     const pill = await screen.findByRole("progressbar", { name: "Rendering" });
     expect(pill.getAttribute("aria-valuetext")).toBe("Rendering 40%");
+    // Not a live region on the grid: ten tiles would announce every poll.
+    expect(pill.closest('[role="status"]')).toBeNull();
+    // The VOD's thumbnail sits behind the pill until the clip is ready.
+    const tile = screen.getByTestId("clip-tile");
+    await vi.waitFor(() =>
+      expect(tile.querySelectorAll('img[src="/thumb.jpg"]').length).toBe(2),
+    );
   });
 });
 
@@ -712,8 +722,9 @@ describe("ResultsScreen views and the clip pop-up", () => {
     const tiles = screen.getAllByTestId("clip-tile");
     expect(tiles).toHaveLength(3);
     expect(tiles[0].textContent).toContain("Top pick, rank #1");
+    // Scaled from the result's median (2.87, the second clip) to its best (3.42).
     expect(tiles[0].textContent).toContain("Score 99");
-    expect(tiles[1].textContent).toContain("Score 75");
+    expect(tiles[1].textContent).toContain("Score 50");
     expect(tiles[2].textContent).toContain("Score 50");
     expect(tiles[1].textContent).not.toContain("#1");
     expect(
@@ -729,6 +740,7 @@ describe("ResultsScreen views and the clip pop-up", () => {
   it("opens a clip in the pop-up, steps with the arrow keys and closes with Escape", async () => {
     render(<ResultsScreen />);
     await findReady(3);
+    const entries = window.history.length;
 
     fireEvent.click(screen.getByRole("button", { name: /^Clip 2:/ }));
     let dialog = await screen.findByRole("dialog", {
@@ -758,10 +770,86 @@ describe("ResultsScreen views and the clip pop-up", () => {
     expect(window.location.search).toBe("?clip=c001");
     fireEvent.click(within(dialog).getByRole("button", { name: "Next clip" }));
     await screen.findByRole("dialog", { name: /Loud audio spike/ });
+    // Opening added one history entry; stepping replaced it.
+    expect(window.history.length).toBe(entries + 1);
 
+    // Escape goes back over that entry.
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByRole("dialog")).toBeNull();
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(window.location.search).toBe("");
+  });
+
+  it("closes the pop-up with the browser's Back, staying on the results", async () => {
+    render(<ResultsScreen />);
+    await findReady(3);
+
+    fireEvent.click(screen.getByRole("button", { name: /^Clip 1:/ }));
+    await screen.findByRole("dialog", { name: /laughing chat/ });
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    await screen.findByRole("dialog", { name: /Loud audio spike/ });
+
+    act(() => window.history.back());
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(window.location.pathname).toBe("/jobs/job_1/results");
+    expect(window.location.search).toBe("");
+    expect(screen.getAllByTestId("clip-tile")).toHaveLength(3);
+  });
+
+  it("goes back only once when ✕ is pressed twice", async () => {
+    render(<ResultsScreen />);
+    await findReady(3);
+    fireEvent.click(screen.getByRole("button", { name: /^Clip 1:/ }));
+    const dialog = await screen.findByRole("dialog", { name: /laughing chat/ });
+    const back = vi.spyOn(window.history, "back");
+
+    const close = within(dialog).getByRole("button", { name: "Close" });
+    fireEvent.click(close);
+    fireEvent.click(close);
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(back).toHaveBeenCalledTimes(1);
+    back.mockRestore();
+  });
+
+  it("renders a clip past the top 10 when it's linked, but only on request while stepping", async () => {
+    const twelve: AnalysisResult = {
+      ...THREE,
+      candidates: Array.from({ length: 12 }, (_, index) => ({
+        ...THREE.candidates[1],
+        candidate_id: `m${String(index + 1).padStart(2, "0")}`,
+        rank: index + 1,
+        score: 12 - index,
+        start_s: 20 * index,
+        end_s: 20 * index + 15,
+        title: `Moment ${index + 1}`,
+      })),
+    };
+    api.getResult.mockResolvedValue(twelve);
+    api.getExport.mockImplementation(() => new Promise(() => undefined));
+    const requested = () =>
+      api.createExport.mock.calls.map(
+        ([req]) => (req as CreateExportRequest).candidate_id,
+      );
+
+    startAt("/jobs/job_1/results?clip=m11");
+    render(<ResultsScreen />);
+    const dialog = await screen.findByRole("dialog", { name: /Moment 11/ });
+    // The linked clip renders, along with the top 10.
+    await vi.waitFor(() => expect(requested()).toContain("m11"));
+    expect(requested()).toHaveLength(11);
+
+    // Stepping on to the 12th doesn't start a render; the player offers one.
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    await screen.findByRole("dialog", { name: /Moment 12/ });
+    const render12 = await within(dialog).findByRole("button", {
+      name: /render this clip/i,
+    });
+    expect(requested()).not.toContain("m12");
+
+    fireEvent.click(render12);
+    await vi.waitFor(() => expect(requested()).toContain("m12"));
+    expect(
+      within(dialog).queryByRole("button", { name: /render this clip/i }),
+    ).toBeNull();
   });
 
   it("opens the clip named in the URL, so a link or a reload shows it", async () => {
@@ -933,13 +1021,22 @@ describe("ResultsScreen while the analysis runs", () => {
     expect(pill.textContent).toContain("Step 3 of 6");
   });
 
-  it("shows a failed analysis quietly, with Try again", async () => {
+  it("shows a failed analysis quietly, with where it stopped and Try again first when it may help", async () => {
     api.getJob.mockResolvedValue(
       makeJob({
         state: "failed",
+        progress: {
+          stage: "downloading_audio",
+          stage_index: 4,
+          stage_count: 6,
+          stage_fraction: null,
+          message: "Downloading audio",
+          overall_fraction: null,
+          eta_s: null,
+        },
         error: {
-          code: "vod_unavailable",
-          message: "This VOD isn't available on Twitch.",
+          code: "upstream_unavailable",
+          message: "Twitch kept failing. Try again later.",
           details: null,
         },
       }),
@@ -951,12 +1048,51 @@ describe("ResultsScreen while the analysis runs", () => {
     render(<ResultsScreen />);
 
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("This VOD isn't available on Twitch.");
-    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+    expect(alert.textContent).toContain("Twitch kept failing.");
+    expect(screen.getByTestId("job-stopped").textContent).toBe(
+      "Stopped while downloading audio · step 4 of 6",
+    );
+    const tryAgain = within(alert).getByRole("button", { name: "Try again" });
+    expect(tryAgain.className).toContain("bg-primary");
+    expect(
+      within(alert).getByRole("link", { name: "Analyze another VOD" })
+        .className,
+    ).not.toContain("bg-primary");
+    fireEvent.click(tryAgain);
     await vi.waitFor(() =>
       expect(router.push).toHaveBeenCalledWith("/jobs/job_new/results"),
     );
     expect(api.reanalyzeJob).toHaveBeenCalledWith("job_1");
+  });
+
+  it("leads with another VOD when trying again won't help", async () => {
+    api.getJob.mockResolvedValue(
+      makeJob({
+        state: "failed",
+        error: {
+          code: "vod_unavailable",
+          message: "This VOD isn't available on Twitch.",
+          details: null,
+        },
+      }),
+    );
+    render(<ResultsScreen />);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("This VOD isn't available on Twitch.");
+    // It never started, so there's no step to name.
+    expect(screen.queryByTestId("job-stopped")).toBeNull();
+    const another = within(alert).getByRole("link", {
+      name: "Analyze another VOD",
+    });
+    const tryAgain = within(alert).getByRole("button", { name: "Try again" });
+    expect(another.className).toContain("bg-primary");
+    expect(tryAgain.className).not.toContain("bg-primary");
+    // The main action comes first.
+    expect(
+      another.compareDocumentPosition(tryAgain) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 
   it("says when the analysis doesn't exist", async () => {

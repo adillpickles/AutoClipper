@@ -26,6 +26,7 @@ import { Popover } from "@/components/ui/popover";
 import { SegmentedToggle } from "@/components/ui/segmented-toggle";
 import { Tooltip } from "@/components/ui/tooltip";
 import { vodTimestampUrl } from "@/lib/share";
+import { PHONE_QUERY, useMediaQuery } from "@/lib/use-media-query";
 
 export type ResultsView = "grid" | "list" | "timeline";
 
@@ -104,6 +105,7 @@ export function ResultsToolbar({
 }) {
   const archives = useArchiveDownloads(jobId);
   const twitch = vodTimestampUrl(videoId);
+  const phone = useMediaQuery(PHONE_QUERY);
   return (
     <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
@@ -136,14 +138,22 @@ export function ResultsToolbar({
             )}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-1">
+        <div className="ml-auto flex items-center gap-1">
           {notes.length > 0 && <WarningsButton notes={notes} />}
           {shown > 0 && (
             <>
-              <Button variant="ghost" size="sm" onClick={onOpenHighlights}>
-                <FilmIcon />
-                Highlights video
-              </Button>
+              {/* Icon-only with a tooltip on a phone, so the toolbar fits on two rows. */}
+              <Tooltip content="Highlights video" disabled={!phone}>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={onOpenHighlights}
+                  className="max-sm:w-8 max-sm:px-0"
+                >
+                  <FilmIcon />
+                  <span className="max-sm:sr-only">Highlights video</span>
+                </Button>
+              </Tooltip>
               <ArchiveDownloadMenu
                 busy={archives.busy}
                 onDownload={(kind) => void archives.download(kind)}

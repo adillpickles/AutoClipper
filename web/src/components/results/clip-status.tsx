@@ -96,8 +96,10 @@ export function ClipStatus({
       </div>
     );
   }
+  // Not a live region on grid covers: ten of them would announce every poll. The toolbar's
+  // "N ready" says when clips finish.
   return (
-    <div role="status">
+    <div role={compact ? undefined : "status"}>
       <ClipProgressPill clip={clip} size={compact ? "sm" : "md"} />
     </div>
   );
