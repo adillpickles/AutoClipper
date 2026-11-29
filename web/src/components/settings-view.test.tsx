@@ -1,15 +1,32 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SettingsView } from "@/components/settings-view";
 import { ApiRequestError } from "@/lib/api/client";
-import type { AppSettings } from "@/lib/api/types";
+import type {
+  AppSettings,
+  Health,
+  Profile,
+  ProfileSettings,
+} from "@/lib/api/types";
+import { BUILTIN_PROFILES } from "@/lib/profiles";
 
 const state = vi.hoisted(() => ({
   getSettings: vi.fn(),
   updateSettings: vi.fn(),
+  getProfiles: vi.fn(),
+  updateProfiles: vi.fn(),
+  getHealth: vi.fn(),
+  mock: false,
 }));
 
 vi.mock("@/lib/api/client", async () => {
@@ -19,31 +36,513 @@ vi.mock("@/lib/api/client", async () => {
     );
   return {
     ...actual,
+    isMockMode: () => state.mock,
     getApiClient: () => ({
       getSettings: state.getSettings,
       updateSettings: state.updateSettings,
+      getProfiles: state.getProfiles,
+      updateProfiles: state.updateProfiles,
+      getHealth: state.getHealth,
     }),
   };
 });
 
 const FOLDER = "D:\\Clips\\AutoClipper";
+/** Longer than the auto-save pause. */
+const SAVE_WAIT = { timeout: 3000 };
+
+const HEALTH: Health = {
+  status: "ok",
+  schema_version: "1.2",
+  job_runner: "mock",
+  captions_available: true,
+  caption_styles: ["classic", "bold", "karaoke", "boxed", "minimal"],
+  layouts: ["center_crop", "stacked", "fit", "screenshare"],
+};
 
 function settings(overrides: Partial<AppSettings> = {}): AppSettings {
   return { output_folder: null, last_copy: null, ...overrides };
 }
 
-function folderInput(): HTMLInputElement {
-  return screen.getByLabelText("Folder path");
+function custom(id: string, name: string, extra: Partial<Profile> = {}) {
+  return {
+    ...BUILTIN_PROFILES[0],
+    profile_id: id,
+    name,
+    builtin: false,
+    ...extra,
+  };
 }
+
+function profiles(extra: Profile[] = [], defaultId = "clips"): ProfileSettings {
+  return {
+    profiles: [...structuredClone(BUILTIN_PROFILES), ...extra],
+    default_profile_id: defaultId,
+  };
+}
+
+/** The body of the last `PUT /profiles`. */
+function lastSaved(): ProfileSettings {
+  const calls = state.updateProfiles.mock.calls;
+  return calls[calls.length - 1][0] as ProfileSettings;
+}
+
+function folderInput(): HTMLInputElement {
+  return screen.getByRole("textbox", { name: "Output folder" });
+}
+
+async function profileList() {
+  return screen.findByRole("list", { name: "Profiles" });
+}
+
+function row(name: string): HTMLElement {
+  const rows = screen.getAllByTestId("profile-row");
+  const match = rows.find(
+    (element) =>
+      within(element).queryByRole("button", { name: new RegExp(`^${name}`) }) ??
+      null,
+  );
+  if (!match) throw new Error(`No profile row named ${name}`);
+  return match;
+}
+
+function editor(): HTMLElement {
+  return screen.getByTestId("profile-editor");
+}
+
+function openMenu(name: string) {
+  fireEvent.click(
+    screen.getByRole("button", { name: `More actions for ${name}` }),
+  );
+  return screen.getByRole("menu");
+}
+
+beforeEach(() => {
+  state.mock = false;
+  state.getSettings.mockResolvedValue(settings());
+  state.getProfiles.mockResolvedValue(profiles());
+  state.getHealth.mockResolvedValue(HEALTH);
+  state.updateProfiles.mockImplementation(async (body: ProfileSettings) =>
+    structuredClone(body),
+  );
+});
 
 afterEach(() => {
   cleanup();
+  vi.clearAllMocks();
   state.getSettings.mockReset();
   state.updateSettings.mockReset();
+  state.getProfiles.mockReset();
+  state.updateProfiles.mockReset();
+  state.getHealth.mockReset();
 });
 
-describe("SettingsView", () => {
-  it("shows a loading state, then the saved folder and the last copy", async () => {
+describe("SettingsView: loading", () => {
+  it("shows a loading state, then the profiles and the folder", async () => {
+    render(<SettingsView />);
+    expect(screen.getByText("Loading settings…")).toBeTruthy();
+    // No page title on screen; the heading is for screen readers.
+    expect(screen.getByRole("heading", { level: 1 }).className).toContain(
+      "sr-only",
+    );
+
+    const list = await profileList();
+    expect(within(list).getAllByRole("listitem")).toHaveLength(3);
+    expect(folderInput()).toBeTruthy();
+  });
+
+  it("offers a retry when the settings can't be loaded", async () => {
+    state.getSettings
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValueOnce(settings());
+    render(<SettingsView />);
+
+    expect(await screen.findByText("Can't load settings")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    expect(await profileList()).toBeTruthy();
+    expect(state.getSettings).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows only the folder on a server without profiles", async () => {
+    state.getProfiles.mockRejectedValue(
+      new ApiRequestError(404, {
+        code: "internal_error",
+        message: "Server returned HTTP 404.",
+        details: null,
+      }),
+    );
+    render(<SettingsView />);
+
+    expect(
+      await screen.findByRole("textbox", { name: "Output folder" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Profiles" })).toBeNull();
+  });
+});
+
+describe("SettingsView: profiles", () => {
+  it("lists the profiles with a summary and the default, and edits the default", async () => {
+    state.getProfiles.mockResolvedValue(
+      profiles(
+        [
+          custom("recap", "Recap", {
+            outputs: { clips: true, highlights: true },
+            caption_style: "bold",
+          }),
+        ],
+        "recap",
+      ),
+    );
+    render(<SettingsView />);
+    await profileList();
+
+    expect(
+      within(row("Recap")).getByText(
+        "Clips + highlights · Split facecam · Bold captions · Auto length",
+      ),
+    ).toBeTruthy();
+    expect(within(row("Recap")).getByText("Default")).toBeTruthy();
+    expect(within(row("Clips")).queryByText("Default")).toBeNull();
+    expect(
+      within(row("Highlights")).getByText(
+        "Highlights · Classic captions · Auto length",
+      ),
+    ).toBeTruthy();
+
+    // The default is selected and open in the editor.
+    const selected = within(row("Recap")).getByRole("button", {
+      name: /^Recap/,
+    });
+    expect(selected.getAttribute("aria-current")).toBe("true");
+    expect(screen.getByRole("region", { name: "Recap options" })).toBeTruthy();
+
+    fireEvent.click(
+      within(row("Highlights")).getByRole("button", { name: /^Highlights/ }),
+    );
+    expect(
+      screen.getByRole("region", { name: "Highlights options" }),
+    ).toBeTruthy();
+  });
+
+  it("offers the layouts and caption styles the server renders", async () => {
+    render(<SettingsView />);
+    await profileList();
+
+    const layouts = within(editor()).getByRole("radiogroup", {
+      name: "Layout",
+    });
+    expect(
+      within(layouts)
+        .getAllByRole("radio")
+        .map((radio) => radio.getAttribute("aria-label")),
+    ).toEqual(["Split facecam", "Fill", "Gameplay", "ScreenShare"]);
+    const styles = within(editor()).getByRole("radiogroup", {
+      name: "Caption style",
+    });
+    expect(within(styles).getAllByRole("radio")).toHaveLength(5);
+  });
+
+  it("auto-saves edits after a pause and shows a Saved tick", async () => {
+    render(<SettingsView />);
+    await profileList();
+
+    fireEvent.click(
+      within(editor()).getByRole("switch", { name: "Highlights video" }),
+    );
+    fireEvent.click(within(editor()).getByRole("radio", { name: "Bold" }));
+    fireEvent.click(within(editor()).getByRole("radio", { name: "Fill" }));
+    // The row shows the change at once; the save waits for the pause.
+    expect(
+      within(row("Clips")).getByText(
+        "Clips + highlights · Fill · Bold captions · Auto length",
+      ),
+    ).toBeTruthy();
+    expect(state.updateProfiles).not.toHaveBeenCalled();
+
+    await waitFor(
+      () => expect(state.updateProfiles).toHaveBeenCalledTimes(1),
+      SAVE_WAIT,
+    );
+    expect(lastSaved().profiles[0]).toMatchObject({
+      profile_id: "clips",
+      outputs: { clips: true, highlights: true },
+      caption_style: "bold",
+      layout: "center_crop",
+    });
+    expect(await screen.findByText("Saved")).toBeTruthy();
+  });
+
+  it("changes the clip length and turns captions off", async () => {
+    render(<SettingsView />);
+    await profileList();
+
+    fireEvent.click(
+      within(editor()).getByRole("button", {
+        name: "Clip length: Auto (20–45s)",
+      }),
+    );
+    fireEvent.click(
+      screen.getByRole("menuitemradio", { name: "Long (60–90s)" }),
+    );
+    fireEvent.click(within(editor()).getByRole("switch", { name: "Captions" }));
+
+    await waitFor(
+      () => expect(state.updateProfiles).toHaveBeenCalled(),
+      SAVE_WAIT,
+    );
+    expect(lastSaved().profiles[0]).toMatchObject({
+      clip_length: "long",
+      captions: false,
+    });
+    expect(
+      within(row("Clips")).getByText(
+        "Clips · Split facecam · No captions · Long length",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("keeps the edits when a save fails and saves them on Retry", async () => {
+    state.updateProfiles.mockRejectedValueOnce(
+      new TypeError("Failed to fetch"),
+    );
+    render(<SettingsView />);
+    await profileList();
+
+    const highlights = within(editor()).getByRole("switch", {
+      name: "Highlights video",
+    });
+    fireEvent.click(highlights);
+
+    const alert = await screen.findByRole("alert", {}, SAVE_WAIT);
+    expect(alert.textContent).toContain("Changes not saved.");
+    expect(alert.textContent).toContain("Couldn't reach the server.");
+    expect(highlights.getAttribute("aria-checked")).toBe("true");
+
+    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("Saved")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(state.updateProfiles).toHaveBeenCalledTimes(2);
+    expect(lastSaved().profiles[0].outputs.highlights).toBe(true);
+  });
+
+  it("renames a profile in its row from the ⋯ menu", async () => {
+    render(<SettingsView />);
+    await profileList();
+
+    fireEvent.click(
+      within(openMenu("Highlights")).getByRole("menuitem", { name: "Rename" }),
+    );
+    const field = screen.getByRole<HTMLInputElement>("textbox", {
+      name: "Profile name",
+    });
+    expect(document.activeElement).toBe(field);
+    expect(field.value).toBe("Highlights");
+    fireEvent.change(field, { target: { value: "  Recaps  " } });
+    fireEvent.keyDown(field, { key: "Enter" });
+
+    // Renames save at once.
+    await waitFor(() => expect(state.updateProfiles).toHaveBeenCalledTimes(1));
+    expect(lastSaved().profiles[2]).toMatchObject({
+      profile_id: "highlights",
+      name: "Recaps",
+      builtin: true,
+    });
+    expect(row("Recaps")).toBeTruthy();
+    expect(document.activeElement?.getAttribute("aria-current")).toBe("true");
+
+    // Escape keeps the old name.
+    fireEvent.click(
+      within(openMenu("Recaps")).getByRole("menuitem", { name: "Rename" }),
+    );
+    const again = screen.getByRole("textbox", { name: "Profile name" });
+    fireEvent.change(again, { target: { value: "Nope" } });
+    fireEvent.keyDown(again, { key: "Escape" });
+    expect(row("Recaps")).toBeTruthy();
+    expect(state.updateProfiles).toHaveBeenCalledTimes(1);
+  });
+
+  it("creates a profile, makes it the default and deletes it", async () => {
+    render(<SettingsView />);
+    await profileList();
+
+    fireEvent.click(screen.getByRole("button", { name: "New profile" }));
+    const field = screen.getByRole("textbox", { name: "Profile name" });
+    fireEvent.change(field, { target: { value: "Stream recap" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    await waitFor(() =>
+      expect(lastSaved().profiles.map((p) => p.name)).toEqual([
+        "Clips",
+        "Clips + highlights",
+        "Highlights",
+        "Stream recap",
+      ]),
+    );
+    const created = lastSaved().profiles[3];
+    expect(created.builtin).toBe(false);
+    expect(created.profile_id).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
+    expect(
+      screen.getByRole("region", { name: "Stream recap options" }),
+    ).toBeTruthy();
+
+    fireEvent.click(
+      within(openMenu("Stream recap")).getByRole("menuitem", {
+        name: "Make default",
+      }),
+    );
+    await waitFor(() =>
+      expect(lastSaved().default_profile_id).toBe(created.profile_id),
+    );
+    expect(within(row("Stream recap")).getByText("Default")).toBeTruthy();
+
+    fireEvent.click(
+      within(openMenu("Stream recap")).getByRole("menuitem", {
+        name: "Delete",
+      }),
+    );
+    const dialog = screen.getByRole("dialog", {
+      name: "Delete “Stream recap”?",
+    });
+    expect(within(dialog).getByText("Clips becomes the default.")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+
+    await waitFor(() => expect(lastSaved().profiles).toHaveLength(3));
+    expect(lastSaved().default_profile_id).toBe("clips");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(within(row("Clips")).getByText("Default")).toBeTruthy();
+    expect(screen.getAllByTestId("profile-row")).toHaveLength(3);
+  });
+
+  it("asks before deleting, and Cancel keeps the profile", async () => {
+    state.getProfiles.mockResolvedValue(profiles([custom("mine", "Mine")]));
+    render(<SettingsView />);
+    await profileList();
+
+    fireEvent.click(
+      within(openMenu("Mine")).getByRole("menuitem", { name: "Delete" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Delete “Mine”?" });
+    expect(within(dialog).queryByText(/becomes the default/)).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(row("Mine")).toBeTruthy();
+    expect(state.updateProfiles).not.toHaveBeenCalled();
+  });
+
+  it("doesn't delete the built-ins", async () => {
+    render(<SettingsView />);
+    await profileList();
+
+    const menu = openMenu("Clips");
+    expect(
+      within(menu)
+        .getByRole("menuitem", { name: "Delete" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+    expect(
+      within(menu).getByText("Built-in profiles can't be deleted."),
+    ).toBeTruthy();
+    // The default has no "Make default".
+    expect(
+      within(menu).queryByRole("menuitem", { name: "Make default" }),
+    ).toBeNull();
+  });
+
+  it("duplicates a profile and stops at 8", async () => {
+    state.getProfiles.mockResolvedValue(
+      profiles(["a", "b", "c", "d"].map((id) => custom(id, `Mine ${id}`))),
+    );
+    render(<SettingsView />);
+    await profileList();
+
+    fireEvent.click(
+      within(openMenu("Clips")).getByRole("menuitem", { name: "Duplicate" }),
+    );
+    await waitFor(() => expect(lastSaved().profiles).toHaveLength(8));
+    expect(lastSaved().profiles[1]).toMatchObject({
+      name: "Clips copy",
+      builtin: false,
+    });
+    expect(
+      screen.getByRole("region", { name: "Clips copy options" }),
+    ).toBeTruthy();
+
+    const add = screen.getByRole("button", { name: "New profile" });
+    expect(add.getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByText("You can have up to 8 profiles.")).toBeTruthy();
+    fireEvent.click(add);
+    expect(screen.queryByRole("textbox", { name: "Profile name" })).toBeNull();
+    expect(
+      within(openMenu("Highlights"))
+        .getByRole("menuitem", { name: "Duplicate" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+  });
+
+  it("follows what the server can render", async () => {
+    state.getHealth.mockResolvedValue({
+      ...HEALTH,
+      schema_version: "1.2",
+      captions_available: false,
+      caption_styles: ["classic"],
+      layouts: ["center_crop", "stacked"],
+    });
+    state.getProfiles.mockResolvedValue(
+      profiles([custom("wide", "Wide", { layout: "fit" })], "wide"),
+    );
+    render(<SettingsView />);
+    await profileList();
+
+    const layouts = within(editor()).getByRole("radiogroup", {
+      name: "Layout",
+    });
+    expect(within(layouts).getAllByRole("radio")).toHaveLength(2);
+    // A layout the server no longer lists shows (and is saved) as Split facecam.
+    expect(
+      within(layouts)
+        .getByRole("radio", { name: "Split facecam" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(
+      within(editor())
+        .getByRole("switch", { name: "Captions" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    expect(
+      within(editor())
+        .getByRole("radiogroup", { name: "Caption style" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+    expect(
+      within(editor()).getByRole("button", { name: "Why captions are off" }),
+    ).toBeTruthy();
+    expect(
+      within(row("Wide")).getByText(
+        "Clips · Split facecam · No captions · Auto length",
+      ),
+    ).toBeTruthy();
+
+    fireEvent.click(
+      within(editor()).getByRole("button", {
+        name: "Clip length: Auto (20–45s)",
+      }),
+    );
+    fireEvent.click(
+      screen.getByRole("menuitemradio", { name: "Short (15–30s)" }),
+    );
+    await waitFor(
+      () => expect(state.updateProfiles).toHaveBeenCalled(),
+      SAVE_WAIT,
+    );
+    expect(lastSaved().profiles[3]).toMatchObject({
+      layout: "stacked",
+      clip_length: "short",
+    });
+  });
+});
+
+describe("SettingsView: output folder", () => {
+  it("shows the saved folder and the last copy", async () => {
     state.getSettings.mockResolvedValue(
       settings({
         output_folder: FOLDER,
@@ -59,23 +558,25 @@ describe("SettingsView", () => {
     );
     render(<SettingsView />);
 
-    expect(screen.getByText("Loading settings…")).toBeTruthy();
     expect(await screen.findByDisplayValue(FOLDER)).toBeTruthy();
     expect(
       screen.getByText("user_001_2026-10-12_Big-play_00-01-55.mp4"),
     ).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Stop copying" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Clear" }).hasAttribute("disabled"),
+    ).toBe(false);
   });
 
   it("saves a folder and confirms it", async () => {
-    state.getSettings.mockResolvedValue(settings());
     state.updateSettings.mockResolvedValue(settings({ output_folder: FOLDER }));
     render(<SettingsView />);
-    await screen.findByLabelText("Folder path");
-    expect(screen.queryByRole("button", { name: "Stop copying" })).toBeNull();
+    await screen.findByRole("textbox", { name: "Output folder" });
+    expect(
+      screen.getByRole("button", { name: "Clear" }).hasAttribute("disabled"),
+    ).toBe(true);
 
     fireEvent.change(folderInput(), { target: { value: `  ${FOLDER} ` } });
-    fireEvent.click(screen.getByRole("button", { name: "Save folder" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     expect(
       await screen.findByText(
@@ -89,7 +590,6 @@ describe("SettingsView", () => {
   });
 
   it("shows the server's reason when a folder can't be used", async () => {
-    state.getSettings.mockResolvedValue(settings());
     state.updateSettings.mockRejectedValue(
       new ApiRequestError(422, {
         code: "invalid_output_folder",
@@ -98,10 +598,10 @@ describe("SettingsView", () => {
       }),
     );
     render(<SettingsView />);
-    await screen.findByLabelText("Folder path");
+    await screen.findByRole("textbox", { name: "Output folder" });
 
     fireEvent.change(folderInput(), { target: { value: "C:\\notes.txt" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save folder" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     expect((await screen.findByRole("alert")).textContent).toBe(
       "That path is a file, not a folder.",
@@ -115,7 +615,7 @@ describe("SettingsView", () => {
     render(<SettingsView />);
     await screen.findByDisplayValue(FOLDER);
 
-    fireEvent.click(screen.getByRole("button", { name: "Stop copying" }));
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
 
     expect(
       await screen.findByText("Cleared. Finished files stay in the app only."),
@@ -124,7 +624,7 @@ describe("SettingsView", () => {
     expect(folderInput().value).toBe("");
   });
 
-  it("reports a failed copy without hiding the form", async () => {
+  it("reports a failed copy without hiding the field", async () => {
     state.getSettings.mockResolvedValue(
       settings({
         output_folder: FOLDER,
@@ -148,16 +648,19 @@ describe("SettingsView", () => {
     expect(folderInput().value).toBe(FOLDER);
   });
 
-  it("offers a retry when the settings can't be loaded", async () => {
-    state.getSettings
-      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
-      .mockResolvedValueOnce(settings());
+  it("turns the folder off in browser mock mode", async () => {
+    state.mock = true;
     render(<SettingsView />);
+    await profileList();
 
-    expect(await screen.findByText("Can't load settings")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-
-    expect(await screen.findByLabelText("Folder path")).toBeTruthy();
-    expect(state.getSettings).toHaveBeenCalledTimes(2);
+    expect(folderInput().disabled).toBe(true);
+    expect(
+      screen.getByText(
+        "Connect to the local backend to choose an output folder.",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Save" }).hasAttribute("disabled"),
+    ).toBe(true);
   });
 });

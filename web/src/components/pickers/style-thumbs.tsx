@@ -1,5 +1,6 @@
-// The setup page's picture thumbnails, drawn in CSS so they need no image files: a sample of each
-// caption style (contract § 6.6) and a diagram of each 9:16 layout (§ 6.1).
+// The picture thumbnails of the layout and caption-style pickers (setup page, settings), drawn in
+// CSS so they need no image files: a sample of each caption style (contract § 6.6) and a diagram
+// of each 9:16 layout (§ 6.1).
 
 import type { CaptionStyle } from "@/lib/api/types";
 import type { SetupLayout } from "@/lib/profiles";

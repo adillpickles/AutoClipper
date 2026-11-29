@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const getProfiles = vi.hoisted(() => vi.fn());
+const updateProfiles = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/api/client", () => ({
-  getApiClient: () => ({ getProfiles }),
+  getApiClient: () => ({ getProfiles, updateProfiles }),
 }));
 
 import {
@@ -13,6 +14,9 @@ import {
   loadProfiles,
   outputsLabel,
   pickProfile,
+  profileForServer,
+  profileSummary,
+  saveProfiles,
   serverCapabilities,
   supportedCaptionStyle,
   supportedLayout,
@@ -20,6 +24,7 @@ import {
 
 afterEach(() => {
   getProfiles.mockReset();
+  updateProfiles.mockReset();
 });
 
 describe("loadProfiles", () => {
@@ -34,6 +39,43 @@ describe("loadProfiles", () => {
 
   it("falls back to the built-ins when the server can't answer", async () => {
     getProfiles.mockRejectedValue(new Error("offline"));
+    await expect(loadProfiles()).resolves.toEqual(DEFAULT_PROFILE_SETTINGS);
+  });
+});
+
+describe("saveProfiles", () => {
+  it("makes a load that starts meanwhile wait for the save", async () => {
+    const saved = {
+      profiles: [{ ...BUILTIN_PROFILES[0], name: "Shorts" }],
+      default_profile_id: "clips",
+    };
+    let finish: () => void = () => {};
+    updateProfiles.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve(saved);
+        }),
+    );
+    // The server answers with what it has at the time of the request.
+    let stored: unknown = DEFAULT_PROFILE_SETTINGS;
+    getProfiles.mockImplementation(async () => stored);
+
+    const save = saveProfiles(saved);
+    const load = loadProfiles();
+    await Promise.resolve();
+    expect(getProfiles).not.toHaveBeenCalled();
+    stored = saved;
+    finish();
+    await expect(save).resolves.toEqual(saved);
+    await expect(load).resolves.toEqual(saved);
+  });
+
+  it("doesn't hold up loads after a failed save", async () => {
+    updateProfiles.mockRejectedValue(new Error("offline"));
+    getProfiles.mockResolvedValue(DEFAULT_PROFILE_SETTINGS);
+    await expect(saveProfiles(DEFAULT_PROFILE_SETTINGS)).rejects.toThrow(
+      "offline",
+    );
     await expect(loadProfiles()).resolves.toEqual(DEFAULT_PROFILE_SETTINGS);
   });
 });
@@ -125,6 +167,53 @@ describe("serverCapabilities", () => {
       layouts: ["center_crop"],
     });
     expect(supportedLayout("stacked", cropOnly)).toBe("center_crop");
+  });
+});
+
+describe("profileForServer and profileSummary", () => {
+  const ALL = serverCapabilities({
+    status: "ok",
+    schema_version: "1.2",
+    job_runner: "mock",
+    captions_available: true,
+    caption_styles: ["classic", "bold", "karaoke", "boxed", "minimal"],
+    layouts: ["center_crop", "stacked", "fit", "screenshare"],
+  });
+  const OLD = serverCapabilities(null);
+
+  it("replaces a layout or caption style the server no longer lists", () => {
+    const profile = {
+      ...BUILTIN_PROFILES[1],
+      layout: "screenshare",
+      caption_style: "karaoke",
+    };
+    expect(profileForServer(profile, ALL)).toEqual(profile);
+    expect(profileForServer(profile, OLD)).toMatchObject({
+      layout: "stacked",
+      caption_style: "classic",
+    });
+    expect(
+      profileForServer({ ...profile, layout: null, caption_style: null }, OLD),
+    ).toMatchObject({ layout: null, caption_style: null });
+  });
+
+  it("sums a profile up in one line", () => {
+    expect(
+      profileSummary({ ...BUILTIN_PROFILES[1], caption_style: "bold" }, ALL),
+    ).toBe("Clips + highlights · Split facecam · Bold captions · Auto length");
+    expect(
+      profileSummary(
+        { ...BUILTIN_PROFILES[2], captions: false, clip_length: "long" },
+        ALL,
+      ),
+    ).toBe("Highlights · No captions · Long length");
+    // As this server would make it.
+    expect(
+      profileSummary(
+        { ...BUILTIN_PROFILES[0], layout: "fit", caption_style: "bold" },
+        { ...OLD, captionsAvailable: false },
+      ),
+    ).toBe("Clips · Split facecam · No captions · Auto length");
   });
 });
 

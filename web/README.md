@@ -1,6 +1,6 @@
 # AutoClipper web app
 
-The Next.js frontend for AutoClipper ([app stack](../docs/decisions/0007-web-application-stack.md)). Every page sits in the [app shell](#app-shell). It has the start page (`/`), the setup page (`/new`), the channels page (`/channels`), the library (`/library`), the results screen (`/jobs/<job_id>/results`, which also shows a running analysis's progress; `/jobs/<job_id>` redirects there), and the clip editor (`/jobs/<job_id>/results/<candidate_id>`). By default it runs in **mock mode** inside the browser so no backend is needed; set `NEXT_PUBLIC_API_ORIGIN` (e.g. `http://127.0.0.1:8000` in `web/.env.local`, see `web/.env.example`) to talk to a running `autoclipper serve` backend (#33).
+The Next.js frontend for AutoClipper ([app stack](../docs/decisions/0007-web-application-stack.md)). Every page sits in the [app shell](#app-shell). It has the start page (`/`), the setup page (`/new`), the channels page (`/channels`), the library (`/library`), settings (`/settings`), the results screen (`/jobs/<job_id>/results`, which also shows a running analysis's progress; `/jobs/<job_id>` redirects there), and the clip editor (`/jobs/<job_id>/results/<candidate_id>`). By default it runs in **mock mode** inside the browser so no backend is needed; set `NEXT_PUBLIC_API_ORIGIN` (e.g. `http://127.0.0.1:8000` in `web/.env.local`, see `web/.env.example`) to talk to a running `autoclipper serve` backend (#33).
 
 The Library (`components/library-view.tsx`, its pieces in `components/library/`, its logic in `lib/library.ts`) shows analyses as a gallery of thumbnails (the default), compact rows, or channel cards. The chosen view is kept in `localStorage` (`autoclipper.library-view`); the status filter and channel are in the URL (`/library?state=running&channel=<login>`: the channel's login, else its broadcaster ID, or `none` for analyses without a channel), and `/library?highlight=<job_id>` outlines a job and scrolls to it, and drops out of the URL when the outline ends. The gallery and rows load 20 analyses at a time with a cursor, and more as you scroll. By channel, and the gallery narrowed to one channel, load the whole library once (100 per request), since the API filters only by text and state; filters, search and the chips' counts then work on it in the browser, and the jobs still show 20 at a time (a server-side channel filter is #283). Otherwise the status chips' counts are one `limit=1` request per state. A tile's or row's status is drawn on the cover or in the row and given to screen readers as its link's description. While loaded analyses or renders are active, it checks those jobs together in one request per poll, and it refreshes when the app creates, re-analyzes or deletes a job.
 
@@ -45,7 +45,7 @@ npm run lint && npm run typecheck && npm run format:check && npm test && npm run
 
 ## End-to-end tests
 
-`npm run test:e2e` walks the demo path in headless Chromium with [Playwright](https://playwright.dev): start page → a VOD link → setup page → library → results (progress, then the clips) → clip pop-up → highlights dialog → clip editor → back to a working start page (#184), plus the setup page's options and phone layout, the library (its views, Details and filters), the channels page (track a channel, select mode, bulk analyze) and the app shell (sidebar state, mobile drawer). Playwright builds the app and serves it on port 3197 in mock mode, so no backend is needed. Install the browser once per Playwright version first:
+`npm run test:e2e` walks the demo path in headless Chromium with [Playwright](https://playwright.dev): start page → a VOD link → setup page → library → results (progress, then the clips) → clip pop-up → highlights dialog → clip editor → back to a working start page (#184), plus the setup page's options and phone layout, the library (its views, Details and filters), the channels page (track a channel, select mode, bulk analyze), settings (a profile made there persists and becomes a start-page preset) and the app shell (sidebar state, mobile drawer). Playwright builds the app and serves it on port 3197 in mock mode, so no backend is needed. Install the browser once per Playwright version first:
 
 ```bash
 npx playwright install chromium
@@ -77,7 +77,9 @@ web/
 │   ├── components/              # start page, setup page, results screen, highlights dialog, …
 │   │   ├── library/             # library tiles, rows, channel cards, toolbar and dialogs
 │   │   ├── start/               # start page: composer, attached file chip, presets, recent row
-│   │   ├── setup/               # setup page: range strip, layout picker, caption thumbnails, summary
+│   │   ├── setup/               # setup page: range strip, layout picker, summary
+│   │   ├── pickers/             # layout and caption-style thumbnail pickers (setup page, settings)
+│   │   ├── settings/            # settings: profile list and editor, auto-save, output folder
 │   │   ├── results/             # results grid, list, clip pop-up, toolbar, running state
 │   │   ├── shell/               # app shell: sidebar, top bar, drawer, focus top bar, setup status
 │   │   └── ui/                  # shared primitives (see Design system)
@@ -134,7 +136,16 @@ An attached file starts uploading at once. **`lib/upload-store.ts`** keeps uploa
 
 The **setup page** (`/new?vod=<id>&profile=<id>[&upload=<key>|&path=<path>]`, `components/setup/`) is a focus page: the VOD with its range strip (two slider handles, editable times, the chat activity of an earlier analysis) and layout picker, the outputs (clips with their length, captions with a style picker, the highlights video), and a summary with the preset menu and "Find moments" (a bar at the bottom below 900px). It posts the job with its options (`setup-options.ts` builds the request) and opens `/library?highlight=<job_id>`, or `/jobs/<job_id>/results?reused=1` when a finished analysis came back (its clips keep the layout and captions they were made with). After that, the start page shows an empty form again (`lib/start-session.ts`), while going back from the setup page keeps the link and file.
 
-**`lib/profiles.ts`** loads the profiles (the built-ins when the server can't answer), picks one, names layouts, caption styles and clip lengths, and works out which captions, caption styles and layouts the server offers from `GET /api/v1/health` (`serverCapabilities`; a job or profile with anything else is refused). Settings (#270) shares it.
+**`lib/profiles.ts`** loads the profiles (the built-ins when the server can't answer), picks one, names layouts, caption styles and clip lengths, sums a profile up in one line, and works out which captions, caption styles and layouts the server offers from `GET /api/v1/health` (`serverCapabilities`; a job or profile with anything else is refused). `saveProfiles` saves the list, and a `loadProfiles` that starts meanwhile waits for it, so a page opened right after an edit in Settings sees it. The layout and caption-style thumbnails (`components/pickers/`) are the same on the setup page and in Settings.
+
+## Settings
+
+The **settings page** (`/settings`, `components/settings/`) has no title or help paragraphs, only (i) tips:
+
+- **Profiles:** a list (name, a one-line summary, a "Default" chip, a ⋯ menu to rename in place, duplicate, delete after a confirmation or make default, and "+ New profile", off with a tip at 8) and an editor for the selected profile beside it (below the selected row under 1024px): the Clips and Highlights video switches, the layout and caption-style pickers with only what `/health` lists (the style picker is off with an (i) when the server can't caption), and the clip length. The built-ins can be edited but not deleted; deleting the default makes the first built-in the default.
+- **Saving:** `ProfileAutosaver` (`profile-autosave.ts`) shows every edit at once and sends the whole list with `PUT /api/v1/profiles` after a 600ms pause (list changes like a new profile go at once), one save at a time, with a quiet "Saved" tick. A failed save keeps the edits and shows one line with Retry; anything still waiting is saved when the page is left or hidden. The list operations are pure functions in `profile-edits.ts`.
+- **Output folder:** the path field with Save and Clear, the server's reason when a folder can't be used, and the last copy as a quiet status line. The in-browser mock can't copy files, so the field is off there.
+- A server older than 1.2 has no `/profiles`; then only the output folder shows.
 
 ## Results screen
 

@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { CaptionStylePicker } from "@/components/pickers/style-pickers";
 import { FocusTopBar } from "@/components/shell/focus-shell";
 import { AttachedFile, uploadPercent } from "@/components/start/attached-file";
 import { Avatar } from "@/components/ui/avatar";
@@ -32,7 +33,6 @@ import { Menu, MenuItem } from "@/components/ui/menu";
 import { Notice } from "@/components/ui/notice";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
-import { ThumbPicker } from "@/components/ui/thumb-picker";
 import { ApiRequestError, getApiClient } from "@/lib/api/client";
 import type {
   Activity,
@@ -45,7 +45,6 @@ import type {
 import { parseVod } from "@/lib/api/vod";
 import { formatBroadcastDate, formatTime, localFileName } from "@/lib/format";
 import {
-  CAPTION_STYLE_LABELS,
   CLIP_LENGTH_ORDER,
   clipLengthLabel,
   loadProfiles,
@@ -78,7 +77,6 @@ import {
   type SetupDraft,
   type VideoSource,
 } from "./setup-options";
-import { CaptionStyleThumb } from "./style-thumbs";
 import {
   MobileSubmitBar,
   SetupSummary,
@@ -667,17 +665,10 @@ export function SetupView() {
                 disabled={!capabilities.captionsAvailable}
                 onCheckedChange={(captions) => set({ captions })}
               >
-                <ThumbPicker
-                  label="Caption style"
-                  aspect="3/4"
-                  thumbClassName="w-[4.75rem]"
+                <CaptionStylePicker
+                  styles={capabilities.captionStyles}
                   value={current.captionStyle}
                   onChange={(captionStyle) => set({ captionStyle })}
-                  options={capabilities.captionStyles.map((style) => ({
-                    value: style,
-                    label: CAPTION_STYLE_LABELS[style],
-                    thumb: <CaptionStyleThumb style={style} />,
-                  }))}
                 />
               </OutputRow>
               <OutputRow
