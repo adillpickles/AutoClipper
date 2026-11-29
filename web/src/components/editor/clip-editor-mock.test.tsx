@@ -14,6 +14,7 @@ import {
   createMockClient,
   MOCK_FACECAM,
   MOCK_SCREENSHARE_FALLBACK_NOTE,
+  MOCK_STACKED_FALLBACK_NOTE,
   MOCK_RENDER_STEP_MS,
   resetMockStore,
 } from "@/lib/api/mock";
@@ -185,4 +186,42 @@ it("exports an untouched clip without crop boxes, reusing its automatic export",
   };
   expect(reply.created).toBe(false);
   expect(reply.export.export_id).toBe(automatic.export_id);
+});
+
+it("leaves an untouched Split facecam export's framing to the server, fallback note and all", async () => {
+  const client = state.client!;
+  const { job } = await client.createJob({
+    vod: "9000000001",
+    layout: "stacked",
+    caption_style: "classic",
+    captions: true,
+  });
+  now += 10 * 60_000;
+  const result = await client.getResult(job.job_id);
+  const candidate = result.candidates[0];
+  state.params = { jobId: job.job_id, candidateId: candidate.candidate_id };
+  const createExport = vi.spyOn(client, "createExport");
+
+  render(<ClipEditor />);
+  await screen.findByLabelText(`Preview of clip ${candidate.rank}`);
+  await vi.waitFor(() =>
+    expect(screen.queryByTestId("framing-skeleton")).toBeNull(),
+  );
+  expect(screen.getByTestId("editor-canvas").getAttribute("data-layout")).toBe(
+    "stacked",
+  );
+  await screen.findByText(/^Allowed range:/);
+
+  fireEvent.click(screen.getByRole("button", { name: "Export" }));
+  await vi.waitFor(() => expect(createExport).toHaveBeenCalledTimes(1));
+  const request = createExport.mock.calls[0][0];
+  expect(request.layout).toBe("stacked");
+  expect(request).not.toHaveProperty("crop");
+  expect(request).not.toHaveProperty("facecam_crop");
+
+  // The mock's sample video has no facecam, so its render falls back and says so.
+  await screen.findByRole("progressbar", { name: "Exporting the clip" });
+  now += 10 * MOCK_RENDER_STEP_MS;
+  await screen.findByRole("link", { name: "Download clip" });
+  expect(await screen.findByText(MOCK_STACKED_FALLBACK_NOTE)).toBeTruthy();
 });
