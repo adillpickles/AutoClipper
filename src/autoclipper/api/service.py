@@ -23,9 +23,11 @@ export. Highlights videos are real too (#72): the worker joins the job's resolve
 """
 
 import contextlib
+import functools
 import itertools
 import json
 import logging
+import math
 import os
 import queue
 import re
@@ -852,7 +854,8 @@ class MockService:
             oldest queued job whose VOD isn't being analyzed by another worker, so two jobs for
             one VOD (different video sources) never share its ingest files at the same time.
             With 1, jobs run one after another, first in, first out.
-        facecam_detector: Finds the facecam for the framing endpoint (§ 6.7, #260); None means
+        facecam_detector: Finds the facecam for the framing endpoint (§ 6.7, #260) and, with
+            the default `render`, for renders, so both always agree; None means
             `detect_facecam` with its process-wide cache, which `render_clip` also uses, so a
             render of a framed candidate doesn't detect again. Tests pass a fake.
     """
@@ -2011,11 +2014,13 @@ class MockService:
         ``unavailable`` (no video, or one that can't be read).
         """
         framing, work = self._framing_step(job_id, candidate_id)
-        for _ in range(2):  # at most a segment fetch, then the detection
+        # A segment fetch, then the detection, and once more if the file moved meanwhile; work
+        # a step returns is always queued, or its `preparing` state would never move on.
+        for attempt in range(3):
             if work is None:
                 break
             self._enqueue(self._fetch_queue, work, self._run_fetch_item_safely)
-            if not self.synchronous:
+            if not self.synchronous or attempt == 2:
                 break
             framing, work = self._framing_step(job_id, candidate_id)
         return framing
@@ -2042,7 +2047,10 @@ class MockService:
                 state = _FramingState("preparing", source, interval)
                 self._framings[key] = state
                 return _framing_without("preparing"), ("framing", job_id, candidate_id)
-            if state.retry:  # detection raised: this answer once, then look again
+            if state.retry or state.status == "failed":
+                # Detection raised, or the file couldn't be read: this answer once, then look
+                # again, as the media endpoint retries a failed preview (a file replaced in place
+                # or a fixed codec is framed on the next request).
                 self._framings.pop(key, None)
             return _framing_model(state), None
 
@@ -2082,37 +2090,55 @@ class MockService:
         return ("segment", job.job_id, candidate.candidate_id)
 
     def _find_framing(self, job_id: str, candidate_id: str) -> None:
-        """Measure a candidate's frame and find its facecam, on the fetch worker (§ 6.7)."""
+        """Measure a candidate's frame and find its facecam, on the fetch worker (§ 6.7).
+
+        A downloaded segment is reserved while FFprobe and detection read it, as renders and
+        preview preparation reserve theirs, so invalidating a short segment waits until they
+        finish instead of moving the file away mid-read.
+        """
         key = (job_id, candidate_id)
         with self._lock:
             state = self._framings.get(key)
             job = self._jobs.get(job_id)
-        if state is None or state.status != "preparing" or job is None:
-            return
+            if state is None or state.status != "preparing" or job is None:
+                return
+            leased = None if self._has_local_source(job) else state.source
+            if leased is not None:
+                self._active_segment_paths[leased] += 1
         try:
-            video = probe(state.source).video_streams[0]
-        except (FFmpegError, OSError, IndexError) as exc:
-            log.warning("framing probe failed source=%s: %s", state.source, exc)
-            found = replace(state, status="failed")
-        else:
-            facecam, source, retry = self._framing_facecam(job, state.source, state.interval)
-            found = replace(
-                state,
-                status="ready",
-                width=video.width,
-                height=video.height,
-                facecam=facecam,
-                facecam_source=source,
-                retry=retry,
-            )
+            found = self._framing_found(job, state)
+        finally:
+            self._release_segment_path(leased)
         with self._lock:
             if self._framings.get(key) is state:  # not replaced or dropped meanwhile
                 self._framings[key] = found
 
+    def _framing_found(self, job: _JobRecord, state: _FramingState) -> _FramingState:
+        """`state` once its frame is measured and its facecam looked for, or failed."""
+        try:
+            video = probe(state.source).video_streams[0]
+        except (FFmpegError, OSError, IndexError) as exc:
+            log.warning("framing probe failed source=%s: %s", state.source, exc)
+            return replace(state, status="failed")
+        size = (video.width, video.height)
+        facecam, source, retry = self._framing_facecam(job, state.source, state.interval, size)
+        return replace(
+            state,
+            status="ready",
+            width=video.width,
+            height=video.height,
+            facecam=facecam,
+            facecam_source=source,
+            retry=retry,
+        )
+
     def _framing_facecam(
-        self, job: _JobRecord, source: Path, interval: Interval
+        self, job: _JobRecord, source: Path, interval: Interval, size: tuple[int, int]
     ) -> tuple[tuple[float, float, float, float] | None, FacecamSource | None, bool]:
-        """The facecam region a render would use, its source, and whether detection raised."""
+        """The facecam region a render would use, its source, and whether detection raised.
+
+        `size` is the frame's, so a detection mostly outside it is dropped as a render drops it.
+        """
         if self.export_facecam_region is not None:  # wins over detection, as in renders
             return self.export_facecam_region, "configured", False
         preset = self._stacked_layout_for(job, self._channel_login(job))
@@ -2123,7 +2149,7 @@ class MockService:
         except Exception:  # best effort, as in renders: fall back to the preset
             log.warning("framing facecam detection failed source=%s", source, exc_info=True)
             detection = None
-        layout, facecam_source = choose_facecam(detection, preset)
+        layout, facecam_source = choose_facecam(detection, preset, frame_size=lambda: size)
         if layout is None:
             return None, None, detection is None
         f = layout.facecam
@@ -2237,6 +2263,9 @@ class MockService:
         work. A user request that matches a queued automatic export moves it up to user priority.
         """
         promote: str | None = None
+        # Stored, echoed, rendered and compared at 4 decimals, so a box that moved by a
+        # fraction of a pixel reuses the render (§ 6.1).
+        request = _with_quantised_crops(request)
         # A stacked preset may need the channel's login from the shared broadcasters table, which
         # waits for the shared-tables lock (and Windows retries): read it before the service lock.
         with self._lock:
@@ -2868,25 +2897,34 @@ class MockService:
         facecam region, the facecam detected in the clip (the same for the same media and
         detector version) and the channel preset (#191, found with the channel's `login`),
         unless a `facecam_crop` replaces all three (#260), and from their planner versions
-        (#229, #260); ``configured_region`` from the env region unless a `crop` replaces it;
+        (#229, #260). ``stacked`` reads the whole preset; ``screenshare`` only its facecam
+        region and face, so a changed gameplay region or split doesn't re-render it.
+        ``configured_region`` resolves from the env region unless a `crop` replaces it, and
         ``fit`` from its planner version. With an override the crop planner's version counts
-        too. The overrides themselves are compared with the rest of the request (`_reuse_form`);
-        ones a layout doesn't use are refused (§ 6.1). Requests without overrides keep the keys
+        too. The overrides themselves (the top pane's `crop` for ``screenshare``) are compared
+        with the rest of the request (`_reuse_form`); ones a layout doesn't use are refused
+        (§ 6.1). Requests without overrides keep the keys
         renders saved before #260 have.
         """
         layout = request.layout
         overrides = request.crop is not None or request.facecam_crop is not None
-        if layout in FACECAM_LAYOUTS:
-            plan = (
-                f"plan{STACKED_PLAN_VERSION}"
-                if layout == "stacked"
-                else f"plan{STACKED_PLAN_VERSION}.{WHOLE_FRAME_PLAN_VERSION}"
-            )
+        if layout == "stacked":
+            plan = f"plan{STACKED_PLAN_VERSION}"
             if request.facecam_crop is not None:
-                key = f"{layout}:{plan}"
+                key = f"stacked:{plan}"
             else:
                 preset = _preset_key(self._stacked_layout_for(job, login))
-                key = f"{layout}:v{DETECTOR_VERSION}:{plan}:{self.export_facecam_region!r}:{preset}"
+                key = f"stacked:v{DETECTOR_VERSION}:{plan}:{self.export_facecam_region!r}:{preset}"
+        elif layout == "screenshare":
+            plan = f"plan{STACKED_PLAN_VERSION}.{WHOLE_FRAME_PLAN_VERSION}"
+            if request.facecam_crop is not None:
+                key = f"screenshare:{plan}"
+            else:
+                facecam = _preset_facecam_key(self._stacked_layout_for(job, login))
+                key = (
+                    f"screenshare:v{DETECTOR_VERSION}:{plan}:"
+                    f"{self.export_facecam_region!r}:{facecam}"
+                )
         elif layout == "configured_region" and request.crop is None:
             key = f"configured_region:{self.export_region!r}"
         elif layout == "fit":
@@ -4449,8 +4487,12 @@ class MockService:
                 facecam_crop=_rect_tuple(request.facecam_crop),
             )
             warnings: list[LayoutWarning] = []
+            render = self.render
+            if self.facecam_detector is not None and render is render_clip:
+                # The framing's detector finds the facecam for renders too, so both agree.
+                render = functools.partial(render_clip, facecam_detector=self.facecam_detector)
             try:
-                self.render(
+                render(
                     spec,
                     region=self.export_region,
                     transcriber=self.transcriber,
@@ -4539,10 +4581,42 @@ def _reuse_form(request: CreateExportRequest) -> CreateExportRequest:
     """An export request as reuse compares it (§ 6.1, § 6.6).
 
     The caption style counts only with captions on, and `null` counts as `classic`, so a
-    captioned render saved before #261 (with no style) is reused for either.
+    captioned render saved before #261 (with no style) is reused for either. Crops count at
+    4 decimals (`_quantised_rect`).
     """
     style = caption_style_named(request.caption_style) if request.captions else None
-    return request.model_copy(update={"caption_style": style})
+    return _with_quantised_crops(request).model_copy(update={"caption_style": style})
+
+
+# Crop overrides are kept to this many decimals: 1e-4 of a 1920 px frame is 0.19 px.
+_RECT_DECIMALS: Final = 4
+_RECT_SCALE: Final = 10**_RECT_DECIMALS
+
+
+def _quantised(value: float) -> float:
+    """`value` to `_RECT_DECIMALS` decimals, halves up.
+
+    Written with the same float operations as the in-browser mock's, so both round alike.
+    """
+    return math.floor(value * _RECT_SCALE + 0.5) / _RECT_SCALE
+
+
+def _quantised_rect(rect: Rect | None) -> Rect | None:
+    """`rect` with every value at `_RECT_DECIMALS` decimals, still inside the frame (§ 6.1)."""
+    if rect is None:
+        return None
+    w, h = _quantised(rect.w), _quantised(rect.h)
+    # Rounding x and w up together could reach 1e-4 past the edge; keep the size, move it in.
+    x, y = min(_quantised(rect.x), _quantised(1 - w)), min(_quantised(rect.y), _quantised(1 - h))
+    return Rect(x=x, y=y, w=w, h=h)
+
+
+def _with_quantised_crops(request: CreateExportRequest) -> CreateExportRequest:
+    """`request` with its `crop` and `facecam_crop` at `_RECT_DECIMALS` decimals."""
+    crop, facecam_crop = _quantised_rect(request.crop), _quantised_rect(request.facecam_crop)
+    if (crop, facecam_crop) == (request.crop, request.facecam_crop):
+        return request
+    return request.model_copy(update={"crop": crop, "facecam_crop": facecam_crop})
 
 
 def _key_for(
@@ -4645,6 +4719,16 @@ def _preset_key(preset: StackedLayout | None) -> str:
         f"StackedLayout(facecam={preset.facecam!r}, gameplay={preset.gameplay!r}, "
         f"facecam_fraction={preset.facecam_fraction!r}, face={preset.face!r})"
     )
+
+
+def _preset_facecam_key(preset: StackedLayout | None) -> str:
+    """What ``screenshare`` reads of a channel preset, in its layout key: the facecam and face.
+
+    Its gameplay region and split are never shown, so they don't count.
+    """
+    if preset is None:
+        return "None"
+    return f"facecam={preset.facecam!r}, face={preset.face!r}"
 
 
 def _detect_facecam_cached(source: Path, interval: Interval) -> FacecamDetection:

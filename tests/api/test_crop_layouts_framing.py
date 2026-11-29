@@ -33,7 +33,7 @@ from autoclipper.export.facecam import (
     GrayFrame,
     haar_face_detector,
 )
-from autoclipper.export.reframe import StackedLayout, stacked_layout_from_region
+from autoclipper.export.reframe import FixedRegion, StackedLayout, stacked_layout_from_region
 from autoclipper.features.chat import load_lexicon
 from autoclipper.ingest.media import VideoSegment, VodUnavailableError
 from autoclipper.ingest.vod import IngestTools
@@ -400,6 +400,68 @@ def test_only_what_the_layout_reads_decides_reuse(
     assert (again.json()["export_id"] == first["export_id"]) is reused
 
 
+@pytest.mark.parametrize(("layout", "reused"), [("screenshare", True), ("stacked", False)])
+def test_screenshare_reads_only_the_presets_facecam(
+    make: Callable[..., TestClient], video: Path, layout: str, reused: bool
+) -> None:
+    """A preset's gameplay region and split are never shown in `screenshare`."""
+    broadcaster = _broadcaster_id()
+    client = make(channel_layouts={broadcaster: PRESET})
+    job_id = _job(client, video)
+    first = client.post(f"{API}/exports", json=_export(job_id, layout)).json()
+
+    regameplayed = replace(
+        PRESET, gameplay=FixedRegion(0.0, 0.0, 0.7, 1.0, fit="crop"), facecam_fraction=0.3
+    )
+    changed = make(channel_layouts={broadcaster: regameplayed})
+    again = changed.post(f"{API}/exports", json=_export(job_id, layout))
+
+    assert again.status_code == (200 if reused else 201)
+    assert (again.json()["export_id"] == first["export_id"]) is reused
+
+
+def test_crops_are_kept_at_4_decimals_so_a_nudged_box_is_reused(
+    make: Callable[..., TestClient], video: Path
+) -> None:
+    renderer = _Renderer()
+    client = make(render=renderer)
+    job_id = _job(client, video)
+    crop = {"x": 0.300004, "y": 0.0, "w": 0.3164, "h": 1.0}
+
+    first = client.post(f"{API}/exports", json=_export(job_id, "center_crop", crop=crop))
+    nudged = client.post(
+        f"{API}/exports",
+        json=_export(job_id, "center_crop", crop={**crop, "x": 0.3 + 1e-9}),
+    )
+    moved = client.post(
+        f"{API}/exports", json=_export(job_id, "center_crop", crop={**crop, "x": 0.3002})
+    )
+
+    assert first.status_code == 201
+    # Stored, echoed and rendered rounded.
+    assert first.json()["crop"] == {"x": 0.3, "y": 0.0, "w": 0.3164, "h": 1.0}
+    assert renderer.specs[0].crop == (0.3, 0.0, 0.3164, 1.0)
+    assert (nudged.status_code, nudged.json()["export_id"]) == (200, first.json()["export_id"])
+    assert moved.status_code == 201
+
+
+def test_a_rounded_crop_stays_inside_the_frame_and_reloads(
+    make: Callable[..., TestClient], video: Path
+) -> None:
+    """Rounding x and w both up would reach past the edge; the box moves in, keeping its size."""
+    client = make()
+    job_id = _job(client, video)
+    edge = {"x": 0.6836501, "y": 0.0, "w": 0.3163505, "h": 1.0}
+
+    first = client.post(f"{API}/exports", json=_export(job_id, "center_crop", crop=edge))
+    restarted = make()  # reads the stored request back, validating it
+    again = restarted.post(f"{API}/exports", json=_export(job_id, "center_crop", crop=edge))
+
+    assert first.status_code == 201, first.text
+    assert first.json()["crop"] == {"x": 0.6836, "y": 0.0, "w": 0.3164, "h": 1.0}
+    assert (again.status_code, again.json()["export_id"]) == (200, first.json()["export_id"])
+
+
 @pytest.mark.parametrize(("crop", "reused"), [(CROP, True), (None, False)])
 def test_a_configured_region_crop_replaces_the_region_in_reuse(
     make: Callable[..., TestClient], video: Path, crop: dict[str, float] | None, reused: bool
@@ -693,6 +755,28 @@ def test_framing_is_unavailable_without_a_readable_video(
     assert detector.calls == []
 
 
+def test_a_failed_framing_looks_again_once_the_file_can_be_read(
+    make: Callable[..., TestClient], make_test_media: Callable[..., Path], tmp_path: Path
+) -> None:
+    """An unreadable file is reported once, like a failed preview; a fixed one is framed."""
+    video = tmp_path / "vod.mp4"
+    video.write_bytes(b"not a video")
+    detector = _Detector(_detection("found", BOTTOM_LEFT, FACE))
+    client = make(facecam_detector=detector)
+    job_id = _job(client, video)
+
+    failed = _framing(client, job_id)
+    shutil.copyfile(make_test_media("fixed/vod.mp4", video_size=(320, 180)), video)
+    ready = _framing(client, job_id)
+
+    assert failed["status"] == "unavailable"
+    assert "this moment's video couldn't be read" in failed["message"]
+    assert ready["status"] == "ready"
+    assert (ready["source_width"], ready["source_height"]) == (320, 180)
+    assert ready["facecam_source"] == "detected"
+    assert detector.calls == [(video, Interval(118.0, 148.0))]
+
+
 class _Fetcher:
     """Plays the segment fetcher: copies a generated video, or raises `error`."""
 
@@ -735,6 +819,44 @@ def test_framing_fetches_the_candidates_segment_and_frames_it(
     ((source, interval),) = detector.calls
     assert source.parent == tmp_path / "raw"
     assert interval == Interval(30.0, 60.0)
+
+
+def test_framing_reserves_the_segment_while_it_reads_it(
+    make: Callable[..., TestClient],
+    make_test_media: Callable[..., Path],
+    tmp_path: Path,
+    services: dict[int, MockService],
+) -> None:
+    """A short segment invalidated mid-framing waits, as it does for renders and previews."""
+    video = make_test_media("segment.mp4", duration_s=90.0, video_size=(64, 36), frame_rate=5)
+    fetcher = _Fetcher(video, tmp_path / "raw")
+    during: list[tuple[int, bool]] = []
+    service: MockService | None = None
+
+    def detector(source: Path, interval: Interval, /) -> FacecamDetection:
+        assert service is not None
+        if not during:  # the segment turns out short while the first framing reads it
+            active = service._active_segment_paths  # pyright: ignore[reportPrivateUsage]
+            service._invalidate_short_segment(source)  # pyright: ignore[reportPrivateUsage]
+            during.append((active.get(source, 0), source.exists()))
+        return _detection("found", BOTTOM_LEFT, FACE)
+
+    client = make(segment_fetcher=fetcher, facecam_detector=detector)
+    service = services[id(client)]
+    job_id = _job(client)
+    downloaded = tmp_path / "raw" / "9000000001-88-178.mp4"
+
+    _framing(client, job_id)
+
+    # Reserved while detection read it, so the invalidation waited instead of moving the file
+    # away mid-read; it ran once the framing let go, moving the file aside for the preview.
+    assert during == [(1, True)]
+    assert not service._active_segment_paths  # pyright: ignore[reportPrivateUsage]
+    assert not service._pending_invalidations  # pyright: ignore[reportPrivateUsage]
+    assert not downloaded.exists()
+    # The file moved, so the next request frames it where it is now.
+    framing = _framing(client, job_id)
+    assert (framing["status"], framing["facecam_source"]) == ("ready", "detected")
 
 
 def test_framing_is_preparing_while_the_segment_downloads(
@@ -816,6 +938,33 @@ def test_a_render_reuses_the_detection_framing_made(
     assert done["state"] == "done", done
     assert done["effective_layout"] == "center_crop"  # no webcam in a test pattern
     assert len(searches) == 1
+
+
+@pytest.mark.ffmpeg
+def test_renders_find_the_facecam_with_the_framings_detector(
+    make: Callable[..., TestClient],
+    make_test_media: Callable[..., Path],
+    short_preview_scenario: None,
+) -> None:
+    """Framing and renders always agree, also with a detector a test (or mock) passes."""
+    del short_preview_scenario  # c001 is 0.5-1.5 s, inside the test video
+    video = make_test_media("vod.mp4", duration_s=2.0, video_size=(320, 180))
+    detector = _Detector(_detection("found", BOTTOM_LEFT, FACE))
+    client = make(render=render_clip, facecam_detector=detector)
+    job_id = _job(client, video)
+
+    framing = _framing(client, job_id)
+    export = client.post(
+        f"{API}/exports",
+        json={**_export(job_id, "stacked"), "start_s": 0.5, "end_s": 1.5},
+    ).json()
+
+    assert framing["facecam_source"] == "detected"
+    done = client.get(f"{API}/exports/{export['export_id']}").json()
+    assert done["state"] == "done", done
+    # The test pattern has no webcam: only the passed detector finds one.
+    assert (done["effective_layout"], done["layout_note"]) == (None, None)
+    assert len(detector.calls) == 2
 
 
 def test_replacing_a_framing_source_looks_again(
