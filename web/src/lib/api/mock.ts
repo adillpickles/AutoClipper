@@ -2411,7 +2411,7 @@ function quantised(value: number): number {
 }
 
 /** `rect` as the server stores it: 4 decimals, moved back inside the frame if rounding pushed it out. */
-export function quantisedRect(rect: Rect | null | undefined): Rect | null {
+function quantisedRect(rect: Rect | null | undefined): Rect | null {
   if (rect === undefined || rect === null) return null;
   const w = quantised(rect.w);
   const h = quantised(rect.h);
