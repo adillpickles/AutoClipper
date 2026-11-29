@@ -56,7 +56,13 @@ from autoclipper.api.store import (
 from autoclipper.api.uploads import UPLOAD_ID_PATTERN, validate_video_file
 from autoclipper.config import MAX_RENDER_WORKERS
 from autoclipper.export.archive import ArchiveMember, ArchivePlan
-from autoclipper.export.captions import CaptioningError, Stage, Transcriber, captions_available
+from autoclipper.export.captions import (
+    CaptioningError,
+    Stage,
+    Transcriber,
+    caption_style_named,
+    captions_available,
+)
 from autoclipper.export.clip import (
     MAX_CLIP_DURATION_S,
     ClipSpec,
@@ -1038,12 +1044,8 @@ class MockService:
 
     @property
     def caption_styles(self) -> tuple[CaptionStyle, ...]:
-        """The caption styles this server accepts and renders (§ 9.5, #259).
-
-        The mock offers all of them so the screens can be built (it renders them as classic
-        until #261); the pipeline renders classic only until #261 lands.
-        """
-        return CAPTION_STYLES if self.job_runner == "mock" else ("classic",)
+        """The caption styles this server accepts and renders (§ 9.5): all of them (#261)."""
+        return CAPTION_STYLES
 
     def _check_caption_style(self, style: str | None, field: str = "caption_style") -> None:
         """`422 invalid_request` for a caption style this server doesn't render."""
@@ -2188,8 +2190,12 @@ class MockService:
                     and record.segments == resolved
                     and record.order == request.order
                     and record.captions == request.captions
-                    # The style only matters with captions on (§ 6.6).
-                    and (not request.captions or record.caption_style == request.caption_style)
+                    # The style only matters with captions on, and null is classic (§ 6.6).
+                    and (
+                        not request.captions
+                        or caption_style_named(record.caption_style)
+                        == caption_style_named(request.caption_style)
+                    )
                     and (
                         record.state in ("queued", "running")
                         or (
@@ -3912,6 +3918,7 @@ class MockService:
                 order=record.order,
                 captions=record.captions,
                 overwrite=True,
+                caption_style=caption_style_named(record.caption_style),
             )
             try:
                 result = self.highlights_render(
@@ -4050,6 +4057,7 @@ class MockService:
                 output=target,
                 layout=render_layout,
                 captions=request.captions,
+                caption_style=caption_style_named(request.caption_style),
                 # An explicit facecam region wins; otherwise the facecam is detected in the clip
                 # and the channel preset is the fallback (#191).
                 stacked_layout=(
@@ -4149,8 +4157,13 @@ type _JobKey = tuple[str, str | None, str | None, float | None, float | None, st
 
 
 def _reuse_form(request: CreateExportRequest) -> CreateExportRequest:
-    """An export request as reuse compares it: the caption style counts only with captions."""
-    return request if request.captions else request.model_copy(update={"caption_style": None})
+    """An export request as reuse compares it (§ 6.1, § 6.6).
+
+    The caption style counts only with captions on, and `null` counts as `classic`, so a
+    captioned render saved before #261 (with no style) is reused for either.
+    """
+    style = caption_style_named(request.caption_style) if request.captions else None
+    return request.model_copy(update={"caption_style": style})
 
 
 def _key_for(

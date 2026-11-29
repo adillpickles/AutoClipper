@@ -396,24 +396,21 @@ def test_reanalyze_keeps_the_jobs_options(client: TestClient) -> None:
     assert again.json()["options"] == job["options"]
 
 
-def test_the_pipeline_accepts_only_classic_captions_until_261(
+def test_the_pipeline_accepts_every_caption_style_and_lists_them(
     pipeline: Callable[..., TestClient],
 ) -> None:
     client = pipeline()
 
     bold = client.post(f"{API}/jobs", json={"vod": "9000000001", "caption_style": "bold"})
-    classic = client.post(f"{API}/jobs", json={"vod": "9000000001", "caption_style": "classic"})
+    unknown = client.post(f"{API}/jobs", json={"vod": "9000000002", "caption_style": "neon"})
 
-    assert bold.status_code == 422
-    assert bold.json()["error"] == {
-        "code": "invalid_request",
-        "message": "The request is invalid: caption style bold isn't available.",
-        "details": {"fields": ["caption_style"]},
-    }
-    assert classic.status_code == 201
-    assert classic.json()["options"]["caption_style"] == "classic"
+    assert bold.status_code == 201
+    assert bold.json()["options"]["caption_style"] == "bold"
+    assert unknown.status_code == 422
+    assert unknown.json()["error"]["code"] == "invalid_request"
+    assert unknown.json()["error"]["details"]["fields"] == ["caption_style"]
     health = client.get(f"{API}/health").json()
-    assert health["caption_styles"] == ["classic"]
+    assert health["caption_styles"] == ["classic", "bold", "karaoke", "boxed", "minimal"]
 
 
 def test_jobs_saved_before_options_existed_load_with_the_defaults(tmp_path: Path) -> None:
@@ -951,25 +948,98 @@ def test_the_mock_renders_fit_and_screenshare_as_center_crop_and_says_so(
     assert renderer.specs[-1].layout == "center_crop"
 
 
-def test_the_pipeline_rejects_new_caption_styles_on_exports_and_highlights(
+class _HighlightsRenderer:
+    """Records each highlights request and renders it like `_highlights`."""
+
+    def __init__(self) -> None:
+        self.requests: list[HighlightsRequest] = []
+
+    def __call__(self, request: HighlightsRequest, /, **kwargs: object) -> HighlightsResult:
+        self.requests.append(request)
+        return _highlights(request, **kwargs)
+
+
+@pytest.fixture(params=["pipeline", "mock"])
+def styled(
+    request: pytest.FixtureRequest,
+    make: Callable[..., TestClient],
+    pipeline: Callable[..., TestClient],
+    tmp_path: Path,
+) -> tuple[TestClient, str, _Renderer, _HighlightsRenderer]:
+    """A client of either runner, a finished job with a video file, and both renderers."""
+    video = tmp_path / "vod.mp4"
+    video.write_bytes(b"video")
+    renderer, highlights = _Renderer(), _HighlightsRenderer()
+    build = pipeline if request.param == "pipeline" else make
+    client = build(render=renderer, highlights_render=highlights)
+    job = _done_job(client, "9000000001", video_path=str(video))
+    assert job["state"] == "done", job
+    return client, job["job_id"], renderer, highlights
+
+
+@pytest.mark.parametrize("style", ["classic", "bold", "karaoke", "boxed", "minimal"])
+def test_each_caption_style_reaches_the_renderers(
+    styled: tuple[TestClient, str, _Renderer, _HighlightsRenderer], style: str
+) -> None:
+    client, job_id, renderer, highlights = styled
+
+    export = client.post(f"{API}/exports", json=_export(job_id, captions=True, caption_style=style))
+    reel = client.post(
+        f"{API}/highlights", json={"job_id": job_id, "captions": True, "caption_style": style}
+    )
+
+    assert (export.status_code, reel.status_code) == (201, 201)
+    assert (renderer.specs[-1].captions, renderer.specs[-1].caption_style) == (True, style)
+    assert (highlights.requests[-1].captions, highlights.requests[-1].caption_style) == (
+        True,
+        style,
+    )
+    assert client.get(f"{API}/exports/{export.json()['export_id']}").json()["state"] == "done"
+    assert client.get(f"{API}/highlights/{reel.json()['highlights_id']}").json()["state"] == "done"
+
+
+def test_a_null_caption_style_renders_classic(
+    styled: tuple[TestClient, str, _Renderer, _HighlightsRenderer],
+) -> None:
+    client, job_id, renderer, highlights = styled
+
+    export = client.post(f"{API}/exports", json=_export(job_id, captions=True))
+    reel = client.post(f"{API}/highlights", json={"job_id": job_id, "captions": True})
+
+    assert (export.json()["caption_style"], reel.json()["caption_style"]) == (None, None)
+    assert renderer.specs[-1].caption_style == "classic"
+    assert highlights.requests[-1].caption_style == "classic"
+
+
+def test_an_unknown_caption_style_is_still_an_invalid_request(
+    styled: tuple[TestClient, str, _Renderer, _HighlightsRenderer],
+) -> None:
+    client, job_id, renderer, highlights = styled
+
+    export = client.post(
+        f"{API}/exports", json=_export(job_id, captions=True, caption_style="neon")
+    )
+    reel = client.post(
+        f"{API}/highlights", json={"job_id": job_id, "captions": True, "caption_style": "neon"}
+    )
+
+    for response in (export, reel):
+        assert response.status_code == 422
+        assert response.json()["error"]["code"] == "invalid_request"
+        assert response.json()["error"]["details"] == {"fields": ["caption_style"]}
+    assert (renderer.specs, highlights.requests) == ([], [])
+
+
+def test_the_pipeline_does_not_offer_fit_or_screenshare_yet(
     pipeline: Callable[..., TestClient], tmp_path: Path
 ) -> None:
     video = tmp_path / "vod.mp4"
     video.write_bytes(b"video")
     client = pipeline()
     job = _done_job(client, "9000000001", video_path=str(video))
-    assert job["state"] == "done", job
 
-    export = client.post(f"{API}/exports", json=_export(job["job_id"], caption_style="bold"))
-    highlights = client.post(
-        f"{API}/highlights", json={"job_id": job["job_id"], "caption_style": "minimal"}
-    )
     layouts = client.get(f"{API}/jobs/{job['job_id']}/candidates/c001/media").json()["export"]
 
-    assert export.status_code == 422
-    assert export.json()["error"]["details"] == {"fields": ["caption_style"]}
-    assert highlights.status_code == 422
-    assert highlights.json()["error"]["details"] == {"fields": ["caption_style"]}
     assert "fit" not in layouts["layouts"]
     assert "screenshare" not in layouts["layouts"]
 
@@ -1268,6 +1338,8 @@ def test_job_and_profile_layouts_must_be_ones_the_server_renders(
     body["profiles"][0]["layout"] = "screenshare"
     profile = client.put(f"{API}/profiles", json=body)
     body["profiles"][0]["layout"] = "stacked"
+    body["profiles"][1]["caption_style"] = "neon"
+    unknown_style = client.put(f"{API}/profiles", json=body)
     body["profiles"][1]["caption_style"] = "karaoke"
     styled = client.put(f"{API}/profiles", json=body)
 
@@ -1275,7 +1347,9 @@ def test_job_and_profile_layouts_must_be_ones_the_server_renders(
     assert job.json()["error"]["details"] == {"fields": ["layout"]}
     assert profile.status_code == 422
     assert profile.json()["error"]["details"] == {"fields": ["profiles.0.layout"]}
-    assert styled.json()["error"]["details"] == {"fields": ["profiles.1.caption_style"]}
+    assert unknown_style.status_code == 422
+    assert unknown_style.json()["error"]["details"] == {"fields": ["profiles.1.caption_style"]}
+    assert styled.status_code == 200, styled.text  # every caption style renders (#261)
     assert client.get(f"{API}/health").json()["layouts"] == ["center_crop", "stacked"]
     region = pipeline(export_region=(0.25, 0.0, 0.5, 1.0))
     assert region.get(f"{API}/health").json()["layouts"] == [
@@ -1351,6 +1425,84 @@ def test_export_reuse_ignores_the_caption_style_without_captions(client: TestCli
 
     assert (styled.status_code, styled.json()["export_id"]) == (200, plain.json()["export_id"])
     assert (captioned.status_code, other_style.status_code) == (201, 201)
+
+
+def test_highlights_reuse_ignores_the_caption_style_without_captions(client: TestClient) -> None:
+    job = _done_job(client)
+    body = {"job_id": job["job_id"], "captions": False}
+
+    plain = client.post(f"{API}/highlights", json=body)
+    styled = client.post(f"{API}/highlights", json={**body, "caption_style": "karaoke"})
+    captioned = client.post(
+        f"{API}/highlights", json={**body, "captions": True, "caption_style": "karaoke"}
+    )
+    other_style = client.post(
+        f"{API}/highlights", json={**body, "captions": True, "caption_style": "boxed"}
+    )
+
+    assert (styled.status_code, styled.json()["highlights_id"]) == (
+        200,
+        plain.json()["highlights_id"],
+    )
+    assert (captioned.status_code, other_style.status_code) == (201, 201)
+
+
+def test_captioned_renders_without_a_style_are_reused_as_classic(
+    make: Callable[..., TestClient],
+) -> None:
+    # Renders made before #261 stored no caption style; they were classic, so after a restart
+    # a request for classic (or null) gets them, and any other style renders anew.
+    client = make()
+    job = _done_job(client)
+    export = client.post(f"{API}/exports", json=_export(job["job_id"], captions=True))
+    reel = client.post(f"{API}/highlights", json={"job_id": job["job_id"], "captions": True})
+    assert (export.status_code, reel.status_code) == (201, 201)
+
+    restarted = make()
+    for style in (None, "classic"):
+        again = restarted.post(
+            f"{API}/exports", json=_export(job["job_id"], captions=True, caption_style=style)
+        )
+        reel_again = restarted.post(
+            f"{API}/highlights",
+            json={"job_id": job["job_id"], "captions": True, "caption_style": style},
+        )
+        assert (again.status_code, again.json()["export_id"]) == (
+            200,
+            export.json()["export_id"],
+        )
+        assert (reel_again.status_code, reel_again.json()["highlights_id"]) == (
+            200,
+            reel.json()["highlights_id"],
+        )
+    bold = restarted.post(
+        f"{API}/exports", json=_export(job["job_id"], captions=True, caption_style="bold")
+    )
+    bold_reel = restarted.post(
+        f"{API}/highlights",
+        json={"job_id": job["job_id"], "captions": True, "caption_style": "bold"},
+    )
+    assert (bold.status_code, bold_reel.status_code) == (201, 201)
+
+
+def test_a_classic_render_is_reused_for_a_null_request(client: TestClient) -> None:
+    job = _done_job(client)
+
+    classic = client.post(
+        f"{API}/exports", json=_export(job["job_id"], captions=True, caption_style="classic")
+    )
+    null = client.post(f"{API}/exports", json=_export(job["job_id"], captions=True))
+    reel = client.post(
+        f"{API}/highlights",
+        json={"job_id": job["job_id"], "captions": True, "caption_style": "classic"},
+    )
+    reel_null = client.post(f"{API}/highlights", json={"job_id": job["job_id"], "captions": True})
+
+    assert (null.status_code, null.json()["export_id"]) == (200, classic.json()["export_id"])
+    assert (reel_null.status_code, reel_null.json()["highlights_id"]) == (
+        200,
+        reel.json()["highlights_id"],
+    )
 
 
 def test_profile_names_are_limited_after_trimming(client: TestClient) -> None:

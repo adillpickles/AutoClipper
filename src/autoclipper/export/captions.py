@@ -62,6 +62,7 @@ from autoclipper.ffmpeg import (
     probe,
     run_command,
 )
+from autoclipper.schemas import CAPTION_STYLES, CaptionStyle
 
 log = logging.getLogger(__name__)
 
@@ -79,12 +80,8 @@ DEFAULT_MODEL: Final = "base"
 # The export stages a captioned export goes through (api-contract.md § 6.3).
 type Stage = Literal["transcribing", "rendering"]
 
-type CaptionStyle = Literal["classic", "bold", "karaoke", "boxed", "minimal"]
-"""A caption look (api-contract.md `CaptionStyle`; module docs)."""
-
-CAPTION_STYLES: Final[tuple[CaptionStyle, ...]] = ("classic", "bold", "karaoke", "boxed", "minimal")
-"""Every style the renderer draws, in the order a picker shows them."""
-
+# `CaptionStyle` and `CAPTION_STYLES` (every style the renderer draws, in the order a picker
+# shows them) come from the API contract (api-contract.md § 6.6), so the two can't drift.
 DEFAULT_CAPTION_STYLE: Final[CaptionStyle] = "classic"
 """The style when none is given: today's look, so older clients see no change."""
 
