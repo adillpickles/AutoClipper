@@ -11,9 +11,11 @@ import shutil
 import threading
 import time
 import zipfile
+from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -28,6 +30,7 @@ from autoclipper.api import mock
 from autoclipper.api import service as service_mod
 from autoclipper.api.app import create_app
 from autoclipper.api.service import (
+    MAX_ANALYSIS_WORKERS,
     MAX_RENDER_WORKERS,
     MockService,
     SampleMedia,
@@ -3183,6 +3186,441 @@ def test_pipeline_jobs_need_their_configuration(samples: SampleMedia, tmp_path: 
         )
 
 
+# --- Several analysis workers (#262) -----------------------------------------------------------
+
+
+class GatedAnalysis:
+    """A fake `analyze_vod` that holds every run until `release` is set, recording overlap."""
+
+    def __init__(self) -> None:
+        self.release = threading.Event()
+        self._lock = threading.Lock()
+        self.active: list[str] = []  # VOD IDs being analyzed right now
+        self.started: list[tuple[str, Path | None]] = []
+        self.max_active = 0
+        self.max_active_per_vod: Counter[str] = Counter()
+
+    def __call__(
+        self,
+        video_id: str,
+        *,
+        data_dir: Path,
+        artifacts_dir: Path,
+        tools: IngestTools,
+        lexicon: Lexicon,
+        video_file: Path | None,
+        baseline: str,
+        clock: Callable[[], datetime],
+        on_stage: Callable[[str], None],
+        on_warnings: Callable[[Sequence[AnalysisWarning]], None],
+        range_start_s: float | None = None,
+        range_end_s: float | None = None,
+        clip_length: str = "auto",
+        on_broadcaster: Callable[[Broadcaster], None] | None = None,
+    ) -> AnalysisResult:
+        del data_dir, artifacts_dir, tools, lexicon, baseline, clock, on_warnings
+        del range_start_s, range_end_s, clip_length, on_broadcaster
+        with self._lock:
+            self.started.append((video_id, video_file))
+            self.active.append(video_id)
+            self.max_active = max(self.max_active, len(self.active))
+            same = self.active.count(video_id)
+            self.max_active_per_vod[video_id] = max(self.max_active_per_vod[video_id], same)
+        try:
+            on_stage("downloading_chat")
+            assert self.release.wait(timeout=10.0), "the test never released the analysis"
+        finally:
+            with self._lock:
+                self.active.remove(video_id)
+        result = _scenario_result("9000000001")
+        vod = result.vod.model_copy(update={"video_id": video_id})
+        return result.model_copy(update={"vod": vod})
+
+    def running(self) -> int:
+        with self._lock:
+            return len(self.active)
+
+
+def gated_pipeline_client(
+    make_client: Callable[..., tuple[TestClient, MockService]],
+    tmp_path: Path,
+    analysis: GatedAnalysis,
+    **options: object,
+) -> tuple[TestClient, MockService]:
+    return make_client(
+        job_runner="pipeline",
+        data_dir=tmp_path / "data",
+        artifacts_dir=tmp_path / "artifacts",
+        lexicon=load_lexicon(LEXICON_PATH),
+        tools_for=IngestTools,
+        analyze=analysis,
+        segment_fetcher=unused_fetcher,
+        synchronous=False,
+        **options,
+    )
+
+
+def job_state(client: TestClient, job_id: str) -> str:
+    return client.get(f"{API}/jobs/{job_id}").json()["state"]
+
+
+def test_two_analysis_workers_run_two_vods_at_once_and_a_third_waits(
+    make_client: Callable[..., tuple[TestClient, MockService]], tmp_path: Path
+) -> None:
+    analysis = GatedAnalysis()
+    client, _ = gated_pipeline_client(make_client, tmp_path, analysis, analysis_workers=2)
+
+    ids = [
+        client.post(f"{API}/jobs", json={"vod": vod}).json()["job_id"]
+        for vod in ("9000000101", "9000000102", "9000000103")
+    ]
+
+    try:
+        wait_until(lambda: analysis.running() == 2)
+        assert [job_state(client, job_id) for job_id in ids] == ["running", "running", "queued"]
+        running = client.get(f"{API}/jobs/{ids[0]}").json()
+        assert running["progress"]["stage"] == "downloading_chat"  # each reports its own stage
+        waiting = client.get(f"{API}/jobs/{ids[2]}").json()
+        assert (waiting["progress"], waiting["queue_position"]) == (None, 1)
+        assert running["queue_position"] is None
+    finally:
+        analysis.release.set()
+    wait_until(lambda: all(job_state(client, job_id) == "done" for job_id in ids))
+    assert analysis.max_active == 2  # never more than the workers
+    # The first two jobs started first, in either order: two workers race to `analyze`.
+    assert sorted(vod for vod, _ in analysis.started[:2]) == ["9000000101", "9000000102"]
+
+
+def test_jobs_for_one_vod_never_run_at_once_and_others_go_ahead(
+    make_client: Callable[..., tuple[TestClient, MockService]], tmp_path: Path
+) -> None:
+    analysis = GatedAnalysis()
+    client, _ = gated_pipeline_client(make_client, tmp_path, analysis, analysis_workers=2)
+    video = tmp_path / "vod.mp4"
+    video.write_bytes(b"x")
+
+    # Two sources for one VOD are two jobs (§ 3.1), but they share the VOD's ingest files.
+    download = client.post(f"{API}/jobs", json={"vod": "9000000101"}).json()["job_id"]
+    local = client.post(f"{API}/jobs", json={"vod": "9000000101", "video_path": str(video)}).json()[
+        "job_id"
+    ]
+    other = client.post(f"{API}/jobs", json={"vod": "9000000102"}).json()["job_id"]
+
+    try:
+        wait_until(lambda: analysis.running() == 2)
+        # The second worker skipped the job that waits for its VOD and took the next one.
+        assert job_state(client, download) == "running"
+        assert job_state(client, local) == "queued"
+        assert job_state(client, other) == "running"
+        assert client.get(f"{API}/jobs/{local}").json()["queue_position"] == 1
+    finally:
+        analysis.release.set()
+    wait_until(lambda: all(job_state(client, j) == "done" for j in (download, local, other)))
+    assert analysis.max_active_per_vod == Counter({"9000000101": 1, "9000000102": 1})
+    assert analysis.started[-1] == ("9000000101", video)  # the waiting job ran last
+
+
+def test_one_analysis_worker_runs_jobs_one_after_another(
+    make_client: Callable[..., tuple[TestClient, MockService]], tmp_path: Path
+) -> None:
+    analysis = GatedAnalysis()
+    client, _ = gated_pipeline_client(make_client, tmp_path, analysis, analysis_workers=1)
+
+    ids = [
+        client.post(f"{API}/jobs", json={"vod": vod}).json()["job_id"]
+        for vod in ("9000000101", "9000000102")
+    ]
+
+    try:
+        wait_until(lambda: analysis.running() == 1)
+        assert [job_state(client, job_id) for job_id in ids] == ["running", "queued"]
+    finally:
+        analysis.release.set()
+    wait_until(lambda: all(job_state(client, job_id) == "done" for job_id in ids))
+    assert analysis.max_active == 1
+    assert [vod for vod, _ in analysis.started] == ["9000000101", "9000000102"]
+
+
+def test_queue_positions_follow_the_order_the_workers_will_start_jobs(
+    make_client: Callable[..., tuple[TestClient, MockService]], tmp_path: Path
+) -> None:
+    analysis = GatedAnalysis()
+    client, _ = gated_pipeline_client(make_client, tmp_path, analysis, analysis_workers=2)
+    video = tmp_path / "vod.mp4"
+    video.write_bytes(b"x")
+
+    def post(body: dict[str, object]) -> str:
+        return client.post(f"{API}/jobs", json=body).json()["job_id"]
+
+    try:
+        first = post({"vod": "9000000102"})
+        wait_until(lambda: analysis.running() == 1)
+        second = post({"vod": "9000000101"})
+        wait_until(lambda: analysis.running() == 2)
+        # Queued in this order: the same VOD as the second running job, then another VOD.
+        same_vod = post({"vod": "9000000101", "video_path": str(video)})
+        other_vod = post({"vod": "9000000103"})
+
+        positions = {
+            item["job_id"]: item["queue_position"]
+            for item in client.post(
+                f"{API}/jobs/status", json={"job_ids": [first, second, same_vod, other_vod]}
+            ).json()
+        }
+        # The first worker to finish (the oldest running job) starts the other VOD's job: the
+        # older queued job waits for the second running job, which has its VOD.
+        assert positions == {first: None, second: None, same_vod: 2, other_vod: 1}
+        assert client.get(f"{API}/jobs/{same_vod}").json()["queue_position"] == 2
+    finally:
+        analysis.release.set()
+    wait_until(lambda: all(job_state(client, j) == "done" for j in (same_vod, other_vod)))
+
+
+def test_a_job_list_plays_out_the_queue_once(
+    make_client: Callable[..., tuple[TestClient, MockService]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A status poll works out every queued job's place in one pass, under the service lock."""
+    analysis = GatedAnalysis()
+    client, service = gated_pipeline_client(make_client, tmp_path, analysis, analysis_workers=1)
+    ids = [
+        client.post(f"{API}/jobs", json={"vod": vod}).json()["job_id"]
+        for vod in ("9000000101", "9000000102", "9000000103", "9000000104")
+    ]
+    real_positions = service._queue_positions_locked  # pyright: ignore[reportPrivateUsage]
+    calls: list[None] = []
+
+    def counted_positions() -> dict[str, int]:
+        calls.append(None)
+        return real_positions()
+
+    try:
+        wait_until(lambda: analysis.running() == 1)
+        monkeypatch.setattr(service, "_queue_positions_locked", counted_positions)
+
+        items = client.post(f"{API}/jobs/status", json={"job_ids": ids}).json()
+
+        assert [item["queue_position"] for item in items] == [None, 1, 2, 3]
+        assert len(calls) == 1  # once for the list, not once per queued job
+        calls.clear()
+        client.post(f"{API}/jobs/status", json={"job_ids": ids[:1]})
+        assert calls == []  # nothing on that list waits
+    finally:
+        analysis.release.set()
+    wait_until(lambda: all(job_state(client, job_id) == "done" for job_id in ids))
+
+
+class FakeMonotonic:
+    """A monotonic clock the test moves by hand."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class ScriptedAnalysis:
+    """A fake `analyze_vod` that walks the stages on a fake clock, reading the job's progress.
+
+    Each script step moves the clock, optionally begins a stage, then records the running
+    job's ``(overall_fraction, eta_s)`` from both `get_job` and `job_status`.
+    """
+
+    def __init__(self, clock: FakeMonotonic, script: Sequence[tuple[float, str | None]]) -> None:
+        self.clock = clock
+        self.script = script
+        self.service: MockService | None = None
+        self.metadata_saved = False
+        self.seen: list[tuple[float | None, float | None]] = []
+
+    def __call__(
+        self,
+        video_id: str,
+        *,
+        data_dir: Path,
+        artifacts_dir: Path,
+        tools: IngestTools,
+        lexicon: Lexicon,
+        video_file: Path | None,
+        baseline: str,
+        clock: Callable[[], datetime],
+        on_stage: Callable[[str], None],
+        on_warnings: Callable[[Sequence[AnalysisWarning]], None],
+        range_start_s: float | None = None,
+        range_end_s: float | None = None,
+        clip_length: str = "auto",
+        on_broadcaster: Callable[[Broadcaster], None] | None = None,
+    ) -> AnalysisResult:
+        del data_dir, artifacts_dir, tools, lexicon, video_file, baseline, clock, on_warnings
+        del range_start_s, range_end_s, clip_length, on_broadcaster
+        assert self.service is not None
+        jobs = self.service._jobs.items()  # pyright: ignore[reportPrivateUsage]
+        (job_id,) = [job_id for job_id, record in jobs if record.state == "running"]
+        for now, stage in self.script:
+            self.clock.now = now
+            if stage == "fetching_clips":
+                self.metadata_saved = True  # ingest saved the VOD's row before this stage
+            if stage is not None:
+                on_stage(stage)
+            progress = self.service.get_job(job_id).progress
+            (summary,) = self.service.job_status([job_id])
+            assert progress is not None
+            assert summary.progress == progress
+            self.seen.append((progress.overall_fraction, progress.eta_s))
+        return _scenario_result(video_id)
+
+
+def scripted_pipeline_client(
+    make_client: Callable[..., tuple[TestClient, MockService]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    analysis: ScriptedAnalysis,
+    *,
+    duration_s: float = 3600.0,
+) -> TestClient:
+    def read_vod(data_dir: Path, video_id: str) -> object:
+        del data_dir, video_id
+        return SimpleNamespace(duration_s=duration_s) if analysis.metadata_saved else None
+
+    monkeypatch.setattr(service_mod, "read_vod", read_vod)
+    client, service = make_client(
+        job_runner="pipeline",
+        data_dir=tmp_path / "data",
+        artifacts_dir=tmp_path / "artifacts",
+        lexicon=load_lexicon(LEXICON_PATH),
+        tools_for=IngestTools,
+        analyze=analysis,
+        segment_fetcher=unused_fetcher,
+        monotonic=analysis.clock,
+    )
+    analysis.service = service
+    return client
+
+
+def test_a_pipeline_job_estimates_its_progress_once_the_vod_length_is_known(
+    make_client: Callable[..., tuple[TestClient, MockService]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    script = [
+        (0.0, "resolving_vod"),
+        (1.0, "fetching_clips"),
+        (5.0, None),
+        (11.0, "downloading_chat"),
+        (100.0, None),  # chat takes longer than expected
+        (150.0, "downloading_audio"),
+        (240.0, None),
+        (300.0, "computing_features"),
+        (302.0, "ranking"),
+        (303.0, None),
+    ]
+    analysis = ScriptedAnalysis(FakeMonotonic(), script)
+    client = scripted_pipeline_client(make_client, tmp_path, monkeypatch, analysis)
+
+    job = done_job(client, PIPELINE_VIDEO_ID)
+
+    assert analysis.seen[0] == (None, None)  # no basis before the VOD's length is known
+    estimates = analysis.seen[1:]
+    fractions = [fraction for fraction, _ in estimates if fraction is not None]
+    etas = [eta for _, eta in estimates if eta is not None]
+    assert len(fractions) == len(etas) == len(estimates)  # an estimate at every read
+    assert all(eta >= 0 for eta in etas)
+    assert fractions == sorted(fractions)  # never backwards
+    assert all(0 < fraction < 1 for fraction in fractions)
+    assert fractions[-1] > 0.9  # ranking is all that's left
+    assert job["state"] == "done"
+    assert job["progress"] is None  # done: 100 %, no estimate needed
+
+
+def test_a_cached_vod_shortens_the_estimate_and_a_range_only_its_ranking(
+    make_client: Callable[..., tuple[TestClient, MockService]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from autoclipper.api.estimate import STAGE_COSTS
+    from autoclipper.ingest.catalog import CatalogEntry, record
+
+    data = tmp_path / "data"
+    now = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
+    steps = (("vod_meta", "helix"), ("clips", "helix"), ("chat", "tdl"), ("audio", "yt-dlp"))
+    for step, tool in steps:
+        record(data, CatalogEntry(step, PIPELINE_VIDEO_ID, "ok", tool, "1", now))
+    analysis = ScriptedAnalysis(FakeMonotonic(), [(0.0, "resolving_vod")])
+    analysis.metadata_saved = True  # the VOD's row is in the data directory already
+    client = scripted_pipeline_client(make_client, tmp_path, monkeypatch, analysis)
+
+    done_job(client, PIPELINE_VIDEO_ID)
+
+    # Every ingest stage will be passed over: only the features and the ranking are left.
+    rest = STAGE_COSTS["computing_features"].seconds(1.0) + STAGE_COSTS["ranking"].seconds(1.0)
+    assert analysis.seen == [(0.0, round(rest, 1))]
+
+    # A range of the first half of an uncached VOD shortens only the ranking: ingest and the
+    # features cover the whole VOD whatever the range (#265).
+    other = ScriptedAnalysis(FakeMonotonic(), [(0.0, "resolving_vod")])
+    other.metadata_saved = True
+    ranged = scripted_pipeline_client(make_client, tmp_path / "ranged", monkeypatch, other)
+    created = ranged.post(
+        f"{API}/jobs", json={"vod": "9000000102", "range_start_s": 0, "range_end_s": 1800}
+    )
+    assert created.status_code == 201, created.text
+    names = list(STAGE_COSTS)
+    whole_vod = sum(STAGE_COSTS[name].seconds(1.0) for name in names[:5])
+    assert names[5] == "ranking"
+    assert other.seen == [(0.0, round(whole_vod + STAGE_COSTS["ranking"].seconds(0.5), 1))]
+
+
+@pytest.mark.parametrize("workers", [0, MAX_ANALYSIS_WORKERS + 1])
+def test_analysis_workers_out_of_range_is_an_error(
+    make_client: Callable[..., tuple[TestClient, MockService]], workers: int
+) -> None:
+    with pytest.raises(ValueError, match="analysis_workers"):
+        make_client(analysis_workers=workers)
+
+
+def test_closing_stops_every_analysis_worker(
+    make_client: Callable[..., tuple[TestClient, MockService]],
+) -> None:
+    _, service = make_client(synchronous=False, analysis_workers=3)
+    names = sorted(t.name for t in service._threads if "analysis" in t.name)  # pyright: ignore[reportPrivateUsage]
+    assert names == [f"autoclipper-analysis-{n}" for n in (1, 2, 3)]
+
+    service.close()
+
+    assert not any(t.is_alive() for t in service._threads)  # pyright: ignore[reportPrivateUsage]
+
+
+def test_a_restart_marks_every_running_and_queued_analysis_interrupted(
+    make_client: Callable[..., tuple[TestClient, MockService]], tmp_path: Path
+) -> None:
+    analysis = GatedAnalysis()
+    client, _ = gated_pipeline_client(make_client, tmp_path, analysis, analysis_workers=2)
+    ids = [
+        client.post(f"{API}/jobs", json={"vod": vod}).json()["job_id"]
+        for vod in ("9000000101", "9000000102", "9000000103")
+    ]
+    try:
+        wait_until(lambda: analysis.running() == 2)
+
+        # The server stops with two analyses in hand and one waiting, and starts again.
+        restarted, _ = make_client(
+            job_runner="pipeline",
+            data_dir=tmp_path / "data",
+            artifacts_dir=tmp_path / "artifacts",
+            lexicon=load_lexicon(LEXICON_PATH),
+            tools_for=IngestTools,
+            segment_fetcher=unused_fetcher,
+        )
+        jobs = [restarted.get(f"{API}/jobs/{job_id}").json() for job_id in ids]
+    finally:
+        analysis.release.set()
+
+    assert [job["state"] for job in jobs] == ["failed"] * 3
+    assert [job["error"]["code"] for job in jobs] == ["interrupted"] * 3
+
+
 # The fakes for the real-pipeline test: a scripted Helix, the chat fixture as the tool's
 # output, and a downloader that copies a generated audio file into place.
 
@@ -5060,6 +5498,7 @@ def test_stacked_layout_resolves_on_fresh_data_dir_when_display_name_differs_fro
     make_client: Callable[..., tuple[TestClient, MockService]],
     make_test_media: Callable[..., Path],
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """On a fresh data_dir with no pre-existing broadcasters.parquet, pipeline analysis saves
     the canonical Twitch login so a login-keyed stacked preset still resolves when display_name
@@ -5067,6 +5506,7 @@ def test_stacked_layout_resolves_on_fresh_data_dir_when_display_name_differs_fro
     import sys
 
     from autoclipper.export.reframe import stacked_layout_from_region
+    from autoclipper.ingest import vod as vod_mod
 
     audio_source = make_test_media("source.m4a", duration_s=3.0, video_size=None)
     segment_video = make_test_media("segment.mp4", duration_s=90.0)
@@ -5110,7 +5550,7 @@ def test_stacked_layout_resolves_on_fresh_data_dir_when_display_name_differs_fro
     preset = stacked_layout_from_region((0.76, 0.04, 0.22, 0.28))
     renderer = FakeRenderer()
     fetcher = FakeSegmentFetcher(segment_video, output_dir=tmp_path / "raw" / "video")
-    client, _ = make_client(
+    client, service = make_client(
         job_runner="pipeline",
         data_dir=data_dir,
         artifacts_dir=tmp_path / "artifacts",
@@ -5120,6 +5560,26 @@ def test_stacked_layout_resolves_on_fresh_data_dir_when_display_name_differs_fro
         segment_fetcher=fetcher,
         channel_layouts={"caseoh_": preset},
     )
+    real_read_login = vod_mod.read_broadcaster_login
+    lock_free: list[bool] = []
+
+    def read_login(data_dir: Path, broadcaster_id: str) -> str | None:
+        # The read waits for the shared-tables lock, so it never holds the service lock (#262):
+        # another thread can take that lock meanwhile.
+        taken: list[bool] = []
+
+        def take() -> None:
+            if service._lock.acquire(timeout=2.0):  # pyright: ignore[reportPrivateUsage]
+                service._lock.release()  # pyright: ignore[reportPrivateUsage]
+                taken.append(True)
+
+        probe = threading.Thread(target=take)
+        probe.start()
+        probe.join()
+        lock_free.append(bool(taken))
+        return real_read_login(data_dir, broadcaster_id)
+
+    monkeypatch.setattr(vod_mod, "read_broadcaster_login", read_login)
 
     assert not (data_dir / "processed" / "broadcasters.parquet").exists()
     job = done_job(client, PIPELINE_VIDEO_ID)
@@ -5147,6 +5607,9 @@ def test_stacked_layout_resolves_on_fresh_data_dir_when_display_name_differs_fro
     # The preset is the fallback; the facecam detected in the clip comes first (#191).
     assert renderer.specs[0].stacked_layout is None
     assert renderer.specs[0].stacked_fallback == preset
+    # The request and the render both read the login without the service lock held.
+    assert lock_free
+    assert all(lock_free)
 
 
 def _make_forward_jump_ts(tmp_path: Path, *, audio_codec: str = "aac") -> Path:

@@ -23,6 +23,7 @@ from autoclipper import tables
 from autoclipper.cli import ExitCode, app
 from autoclipper.config import TwitchCredentials
 from autoclipper.ingest.catalog import (
+    CatalogEntry,
     catalog_path,
     read_catalog,
     record,
@@ -44,10 +45,12 @@ from autoclipper.ingest.media import (
 from autoclipper.ingest.twitch_api import Broadcaster, HelixClient
 from autoclipper.ingest.vod import (
     CHAT_STAGE_VERSION,
+    STEPS,
     IngestReport,
     IngestTools,
     StepResult,
     _write_chat,  # pyright: ignore[reportPrivateUsage]
+    _write_vod,  # pyright: ignore[reportPrivateUsage]
     audio_source_path,
     broadcasters_path,
     chat_path,
@@ -56,6 +59,7 @@ from autoclipper.ingest.vod import (
     raw_chat_path,
     read_broadcaster,
     read_broadcaster_login,
+    read_vod,
     vods_path,
     write_broadcaster,
 )
@@ -1255,6 +1259,228 @@ def test_broadcaster_cache_reads_and_writes_coordinate_across_threads(tmp_path: 
 
     assert not read_errors
     assert read_broadcaster_login(data, "2") == "channel_39"
+
+
+# --- Concurrent ingest (#262) --------------------------------------------------------------------
+
+
+def test_concurrent_writes_of_the_shared_tables_keep_every_row(tmp_path: Path) -> None:
+    """Threads upserting catalog, VOD and broadcaster rows at once lose none of them."""
+    import threading
+
+    data = tmp_path / "data"
+    writers, rounds = 8, 6
+    video_ids = [f"{9000000200 + n}" for n in range(writers)]
+    errors: list[BaseException] = []
+    start = threading.Barrier(writers + 1)
+    stop = threading.Event()
+
+    def write(video_id: str) -> None:
+        twitch = FakeTwitch(video={**video_record(), "id": video_id})
+        (vod,) = helix_for(twitch).get_videos([video_id])
+        try:
+            start.wait(timeout=10.0)
+            for n in range(rounds):
+                for step in ("vod_meta", "clips", "chat", "audio"):
+                    entry = CatalogEntry(step, video_id, "ok", "test", "1", NOW, None)
+                    record(data, entry)
+                _write_vod(data, replace(vod, view_count=n))
+                write_broadcaster(
+                    data, Broadcaster(video_id, f"login_{video_id}", "Name", "partner", NOW)
+                )
+        except BaseException as exc:
+            errors.append(exc)
+
+    def read() -> None:
+        try:
+            start.wait(timeout=10.0)
+            while not stop.is_set():
+                read_catalog(data)
+                read_vod(data, video_ids[0])
+                read_broadcaster(data, video_ids[0])
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=write, args=(video_id,)) for video_id in video_ids]
+    reader = threading.Thread(target=read)
+    for thread in (*threads, reader):
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=60.0)
+    stop.set()
+    reader.join(timeout=10.0)
+
+    assert not errors
+    catalog = read_catalog(data)
+    assert len(catalog) == writers * 4
+    assert {key[1] for key in catalog} == set(video_ids)
+    vods = pl.read_parquet(vods_path(data))
+    assert sorted(vods["video_id"].to_list()) == video_ids
+    assert set(vods["view_count"].to_list()) == {rounds - 1}  # each VOD's last write won
+    assert sorted(pl.read_parquet(broadcasters_path(data))["broadcaster_id"]) == video_ids
+    assert not list((data / "processed").glob(".*.part"))  # no temporary file left behind
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows file locking")
+@pytest.mark.parametrize("table", ["catalog", "broadcasters"])
+def test_a_shared_table_another_process_holds_open_is_still_updated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, table: str
+) -> None:
+    """A scanner holding a shared table open for a moment delays its update, never fails it.
+
+    Windows refuses to replace a file while any handle has it open (#246); a plain open from
+    another thread stands in for the antivirus scanner or search indexer. It lets go as soon as
+    the replace has been refused, so the retry succeeds without depending on timing.
+    """
+    import threading
+
+    data = tmp_path / "data"
+
+    def write(n: int) -> None:
+        if table == "catalog":
+            record(data, CatalogEntry("chat", f"{VIDEO_ID}{n}", "ok", "test", "1", NOW, None))
+        else:
+            write_broadcaster(data, Broadcaster(f"{n}", f"login_{n}", "Name", "partner", NOW))
+
+    write(0)
+    path = catalog_path(data) if table == "catalog" else broadcasters_path(data)
+    opened, release = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with path.open("rb"):
+            opened.set()
+            release.wait(timeout=5.0)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    assert opened.wait(timeout=5.0)
+    real_replace = os.replace
+    refusals: list[PermissionError] = []
+
+    def replace_then_let_go(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        try:
+            real_replace(src, dst)
+        except PermissionError as exc:  # refused while the table is open: let go, then retry
+            refusals.append(exc)
+            release.set()
+            holder.join(timeout=5.0)
+            raise
+
+    monkeypatch.setattr(os, "replace", replace_then_let_go)
+    try:
+        write(1)
+    finally:
+        release.set()
+        holder.join(timeout=5.0)
+
+    assert refusals  # the update really was refused while the table was open
+    if table == "catalog":
+        assert len(read_catalog(data)) == 2
+    else:
+        assert read_broadcaster_login(data, "1") == "login_1"
+        assert read_broadcaster(data, "0") is not None
+    assert not list(path.parent.glob(f".{path.name}.*.part"))
+
+
+def test_shared_table_reads_wait_out_a_brief_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each reader of a shared table tries again when Windows refuses to open it (#246)."""
+    from autoclipper import fsutil
+
+    data = tmp_path / "data"
+    twitch = FakeTwitch()
+    (vod,) = helix_for(twitch).get_videos([VIDEO_ID])
+    record(data, CatalogEntry("vod_meta", VIDEO_ID, "ok", "helix", "1", NOW, None))
+    _write_vod(data, vod)
+    write_broadcaster(data, Broadcaster("1", "login_1", "Name", "partner", NOW))
+
+    monkeypatch.setattr(fsutil, "_RETRIES_LOCKS", True)  # the Windows behaviour, everywhere
+    real_read = pq.read_table
+    refused: list[str] = []
+
+    def read_once_refused(source: object, *args: object, **kwargs: object) -> pa.Table:
+        name = Path(str(source)).name
+        if name not in refused:
+            refused.append(name)
+            raise PermissionError(13, "[WinError 32] being used by another process")
+        return real_read(source, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(pq, "read_table", read_once_refused)
+
+    assert read_catalog(data)[("vod_meta", VIDEO_ID)].status == "ok"
+    vod_read = read_vod(data, VIDEO_ID)
+    assert vod_read is not None
+    assert vod_read.video_id == VIDEO_ID
+    assert read_broadcaster_login(data, "1") == "login_1"
+    refused.remove("broadcasters.parquet")  # refuse the other broadcaster reader once too
+    broadcaster = read_broadcaster(data, "1")
+    assert broadcaster is not None
+    assert broadcaster.login == "login_1"
+    assert sorted(refused) == ["broadcasters.parquet", "catalog.parquet", "vods.parquet"]
+
+
+def test_two_vods_ingested_at_once_are_both_in_the_shared_tables(
+    tmp_path: Path, chat_binary: Path
+) -> None:
+    """Two `ingest_vod` runs that overlap leave both VODs' rows (the API's two workers)."""
+    import threading
+
+    data = tmp_path / "data"
+    other_id = "9000000101"
+    both_downloading = threading.Barrier(2)
+
+    class OverlappingChatTool(FakeChatTool):
+        def __call__(self, args: Sequence[str], *, timeout_s: float | None = None) -> CommandResult:
+            both_downloading.wait(timeout=10.0)  # both runs are past their metadata step
+            return super().__call__(args, timeout_s=timeout_s)
+
+    def chat_of(video_id: str) -> bytes:
+        """The chat fixture as the chat of `video_id` (ingest checks whose chat it is)."""
+        root = json.loads((FIXTURES / "chat_replay.json").read_text(encoding="utf-8"))
+        root["video"]["id"] = video_id
+        for comment in root["comments"]:
+            if isinstance(comment, dict) and comment.get("content_id") == VIDEO_ID:
+                comment["content_id"] = video_id
+        return json.dumps(root).encode()
+
+    reports: dict[str, IngestReport] = {}
+    errors: list[BaseException] = []
+
+    def run(video_id: str) -> None:
+        twitch = FakeTwitch(video={**video_record(), "id": video_id})
+        offline = FakeDownloader(None, RuntimeError("offline"))
+        try:
+            reports[video_id] = ingest_vod(
+                video_id,
+                data_dir=data,
+                tools=tools(
+                    chat_binary,
+                    twitch=twitch,
+                    chat=OverlappingChatTool(chat_of(video_id)),
+                    downloader=offline,
+                ),
+            )
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=run, args=(vid,)) for vid in (VIDEO_ID, other_id)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=60.0)
+
+    assert not errors
+    assert set(reports) == {VIDEO_ID, other_id}
+    for report in reports.values():
+        assert outcomes(report)["vod_meta"] == "ok"
+        assert outcomes(report)["chat"] == "ok"  # both chat downloads met at the barrier
+    catalog = read_catalog(data)
+    assert sorted(catalog) == sorted(
+        (step, video_id) for step in STEPS for video_id in (VIDEO_ID, other_id)
+    )
+    assert sorted(pl.read_parquet(vods_path(data))["video_id"]) == [VIDEO_ID, other_id]
+    assert read_vod(data, other_id) is not None
 
 
 # --- CLI ---------------------------------------------------------------------------------------

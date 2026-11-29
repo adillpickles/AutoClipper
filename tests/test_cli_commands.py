@@ -686,7 +686,7 @@ def test_serve_mock_starts_without_lexicon_or_credentials(
 
 
 @pytest.mark.parametrize(("env", "expected"), [(None, 7), ("3", 3)])
-def test_serve_passes_the_render_worker_count_to_the_service(
+def test_serve_passes_the_worker_counts_to_the_service(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, env: str | None, expected: int
 ) -> None:
     sample_path = tmp_path / "preview.mp4"
@@ -709,12 +709,15 @@ def test_serve_passes_the_render_worker_count_to_the_service(
     monkeypatch.setattr(uvicorn, "run", lambda *_args, **_kwargs: None)
     if env is not None:
         monkeypatch.setenv("AUTOCLIPPER_RENDER_WORKERS", env)
+        monkeypatch.setenv("AUTOCLIPPER_ANALYSIS_WORKERS", "3")
     cli_mod.get_settings.cache_clear()
 
     result = runner.invoke(app, ["serve", "--jobs", "mock"])
 
     assert result.exit_code == ExitCode.SUCCESS, result.output
     assert captured["render_workers"] == expected
+    # The analysis workers come straight from the setting (2 when unset, #262).
+    assert captured["analysis_workers"] == (2 if env is None else 3)
 
 
 def test_serve_pipeline_wires_tools_for_and_segment_fetcher(

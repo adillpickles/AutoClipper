@@ -36,6 +36,10 @@ LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 # The most renders `autoclipper serve` may run at once (#243); each is an FFmpeg encode with its
 # own threads.
 MAX_RENDER_WORKERS: Final = 8
+# How many VODs `autoclipper serve` analyzes at once (#262). Analysis is mostly waiting on
+# downloads, so two overlap well on a laptop; more mostly compete for the same connection.
+DEFAULT_ANALYSIS_WORKERS: Final = 2
+MAX_ANALYSIS_WORKERS: Final = 4
 
 ENV_FILE: Final = Path(".env")
 """The dotenv file `get_settings()` reads, relative to the current working directory."""
@@ -167,6 +171,9 @@ class Settings(BaseSettings):
         render_workers: ``AUTOCLIPPER_RENDER_WORKERS``: how many clip exports and highlights
             videos ``autoclipper serve`` renders at once (1-8, #243). None (unset) picks a
             count from the CPU (`autoclipper.api.service.default_render_workers`).
+        analysis_workers: ``AUTOCLIPPER_ANALYSIS_WORKERS``: how many VODs ``autoclipper serve``
+            analyzes at once (1-4, default 2, #262). Jobs for the same VOD still run one at a
+            time.
         tools_dir: ``AUTOCLIPPER_TOOLS_DIR``: optional override for AutoClipper's per-user
             managed tools folder (where ``autoclipper setup-tools`` installs FFmpeg, FFprobe
             and TwitchDownloaderCLI). None means use `default_tools_dir()`.
@@ -245,6 +252,12 @@ class Settings(BaseSettings):
     speech_top_n: int = Field(default=50, ge=1, validation_alias="AUTOCLIPPER_SPEECH_TOP_N")
     render_workers: int | None = Field(
         default=None, ge=1, le=MAX_RENDER_WORKERS, validation_alias="AUTOCLIPPER_RENDER_WORKERS"
+    )
+    analysis_workers: int = Field(
+        default=DEFAULT_ANALYSIS_WORKERS,
+        ge=1,
+        le=MAX_ANALYSIS_WORKERS,
+        validation_alias="AUTOCLIPPER_ANALYSIS_WORKERS",
     )
     tools_dir: Path | None = Field(default=None, validation_alias="AUTOCLIPPER_TOOLS_DIR")
     ffmpeg_path: Path | None = Field(default=None, validation_alias="AUTOCLIPPER_FFMPEG_PATH")

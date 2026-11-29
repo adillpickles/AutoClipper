@@ -671,6 +671,25 @@ def test_invalid_render_workers_is_a_config_error(
         get_settings()
 
 
+def test_analysis_workers_default_to_two_and_can_be_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert get_settings().analysis_workers == 2
+
+    get_settings.cache_clear()
+    monkeypatch.setenv("AUTOCLIPPER_ANALYSIS_WORKERS", "4")
+
+    assert get_settings().analysis_workers == 4
+
+
+@pytest.mark.parametrize("value", ["0", "5", "two"])
+def test_invalid_analysis_workers_is_a_config_error(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("AUTOCLIPPER_ANALYSIS_WORKERS", value)
+
+    with pytest.raises(ConfigError, match="AUTOCLIPPER_ANALYSIS_WORKERS"):
+        get_settings()
+
+
 def test_empty_whisper_model_means_the_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AUTOCLIPPER_WHISPER_MODEL", "")
 
