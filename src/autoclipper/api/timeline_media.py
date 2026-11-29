@@ -30,8 +30,11 @@ built in one of two ways, chosen per request from the packet list (read without 
   frames and each tile shows the keyframe nearest its slot's centre. `Filmstrip.frame_times_s`
   are those keyframes' times.
 - ``decoded``: otherwise (keyframes sparser than the tiles, as in some local recordings), every
-  frame is decoded and each tile shows the first frame at or after its slot's centre.
-  `Filmstrip.frame_times_s` are the slot centres.
+  frame is decoded and each tile shows the first frame at or after its slot's centre that an
+  earlier tile hasn't taken. After a gap in the video's timestamps (a Twitch stream that
+  reconnected) the tiles whose centres fall in the gap show the frames just after it, and
+  tiles past the end of the video repeat the last frame shown. `Filmstrip.frame_times_s` are
+  the frames the tiles hold, found by applying the same rule to the packet list.
 
 Either way the frames are picked by an FFmpeg ``select`` expression on their timestamps, scaled,
 and joined by the ``tile`` filter into a single image.
@@ -45,6 +48,7 @@ import logging
 import math
 import threading
 import wave
+import weakref
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -87,6 +91,10 @@ span."""
 MIN_TILE_HEIGHT: Final = 16
 MAX_TILE_HEIGHT: Final = 240
 """Filmstrip tile heights, in pixels (rounded down to an even number)."""
+
+MAX_TILE_ASPECT: Final = 4
+"""Widest tile, as a multiple of its height. A video with a very wide sample aspect ratio would
+otherwise make a sprite wider than a JPEG can be (65,535 px), and FFmpeg would refuse it."""
 
 WAVEFORM_REFERENCE_PERCENTILE: Final = 99.0
 """The step peak that maps to 1.0: the span's own loud level, so a quiet clip isn't flat.
@@ -418,13 +426,19 @@ class FilmstripRequest:
 
 
 # One lock per sprite file, shared by every cache object, so a sprite is built once at a time.
-_BUILD_LOCKS: dict[Path, threading.Lock] = {}
+# A lock lives only while a build holds it, so sprites built long ago don't keep theirs.
+_BUILD_LOCKS: weakref.WeakValueDictionary[Path, threading.Lock] = weakref.WeakValueDictionary()
 _BUILD_LOCKS_GUARD = threading.Lock()
 
 
 def _build_lock(path: Path) -> threading.Lock:
+    """The lock for building `path`; the caller keeps it alive by holding a reference."""
     with _BUILD_LOCKS_GUARD:
-        return _BUILD_LOCKS.setdefault(path, threading.Lock())
+        lock = _BUILD_LOCKS.get(path)
+        if lock is None:
+            lock = threading.Lock()
+            _BUILD_LOCKS[path] = lock
+        return lock
 
 
 class FilmstripCache:
@@ -520,7 +534,8 @@ class FilmstripCache:
             OSError: The cache directory can't be written.
         """
         sprite = self.sprite_path(request)
-        with _build_lock(sprite):
+        lock = _build_lock(sprite)  # held in a local so it outlives the build
+        with lock:
             cached = self.lookup(request)
             if cached is not None:
                 return cached
@@ -575,7 +590,7 @@ def filmstrip(
     """A cached sprite of `frames` evenly spaced frames of ``[start_s, end_s)`` (VOD time).
 
     The span is split into `frames` equal slots, one tile each (see the module docstring for
-    which frame a tile shows). Tiles past the end of the video repeat its last frame.
+    which frame a tile shows). Tiles past the end of the video repeat the last frame shown.
 
     Args:
         video_path: The video file.
@@ -699,12 +714,36 @@ class TimelineFilmstrips:
             self._requests[key] = request
             return state, key
 
+    def source(self, key: str) -> Path | None:
+        """The video file the sprite queued under `key` is built from (None if not queued).
+
+        The caller leases it for the build, so nothing removes it while FFmpeg reads it.
+        """
+        with self._lock:
+            request = self._requests.get(key)
+        return None if request is None else request.video_path
+
     def build(self, key: str) -> None:
-        """Build the sprite `get` queued under `key` (on a worker): ready, or failed."""
+        """Build the sprite `get` queued under `key` (on a worker): ready, or failed.
+
+        A video file moved, removed or replaced since `get` isn't built under the old file's
+        key: the sprite is forgotten instead, so the next request queues it again for whatever
+        file the media is in now.
+        """
         with self._lock:
             request = self._requests.get(key)
             state = self._states.get(key)
         if request is None or state is None or state.status != "preparing":
+            return
+        try:
+            identity = _file_identity(request.video_path)
+        except OSError:
+            identity = None
+        if identity != request.identity:
+            with self._lock:
+                self._requests.pop(key, None)
+                if self._states.get(key) is state:
+                    del self._states[key]
             return
         try:
             built = self.cache.build(request)
@@ -768,11 +807,14 @@ def _render_filmstrip(
     end_ft = request.end_s - request.origin_s
     n = request.frames
     step_s = (end_ft - start_ft) / n
-    keyframes = _keyframe_times(source, info.container_start_s, start_ft, end_ft, runner=runner)
+    frames, keyframes = _packet_times(
+        source, info.container_start_s, start_ft, end_ft, runner=runner
+    )
     chosen = _keyframe_per_slot(keyframes, start_ft, step_s, n)
 
     height = request.tile_height
-    width = max(2, round(height * info.width * info.sample_aspect / info.height / 2) * 2)
+    width = round(height * info.width * info.sample_aspect / info.height / 2) * 2
+    width = min(MAX_TILE_ASPECT * height, max(2, width))
     if chosen is not None:
         sampling: Sampling = "keyframes"
         seek_ft = max(0.0, chosen[0] - _SEEK_MARGIN_S)
@@ -785,12 +827,15 @@ def _render_filmstrip(
         frame_times_ft: Sequence[float] = chosen
     else:
         sampling = "decoded"
-        seek_ft = start_ft
-        terms = f"gte(t,{step_s / 2:.6f}+selected_n*{step_s:.6f})"
+        # Rounded as FFmpeg is given them, so the frames worked out are the ones it picks.
+        seek_ft, half_s, slot_s = (round(v, 6) for v in (start_ft, step_s / 2, step_s))
+        terms = f"gte(t,{half_s:.6f}+selected_n*{slot_s:.6f})"
         input_options = ()
         length_s = end_ft - start_ft
-        frame_times_ft = [start_ft + (k + 0.5) * step_s for k in range(n)]
-    # tpad repeats the last frame should the video end before every tile is filled.
+        frame_times_ft = _decoded_frames(frames, seek_ft, half_s, slot_s, n, length_s)
+        if not frame_times_ft:  # no packet had a time: report the slot centres
+            frame_times_ft = [start_ft + (k + 0.5) * step_s for k in range(n)]
+    # tpad repeats the last frame shown should the video end before every tile is filled.
     filters = (
         f"select='{terms}',scale={width}:{height},setsar=1,tpad=stop_mode=clone:stop={n},tile={n}x1"
     )
@@ -848,6 +893,37 @@ def _keyframe_per_slot(
     return chosen
 
 
+def _decoded_frames(
+    frames: Sequence[float], seek_ft: float, half_s: float, slot_s: float, n: int, length_s: float
+) -> list[float]:
+    """The frame each tile of a ``decoded`` sprite holds (file time), or [] without frames.
+
+    Replays the run's filters over the video's frame times: of the frames in
+    ``[seek_ft, seek_ft + length_s)``, ``select`` keeps each one at or after
+    ``half_s + selected_n * slot_s`` (its time from `seek_ft`, ``selected_n`` counting the
+    frames kept so far), and ``tpad`` fills the tiles left over with the last frame kept. So
+    after a gap in the timestamps the next tiles take the frames just after it, one each.
+
+    Args:
+        frames: Every video frame's time, file time (`_packet_times`).
+        seek_ft: Where the run starts reading, file time.
+        half_s: The first tile's offset from `seek_ft`: half a slot.
+        slot_s: Seconds per tile.
+        n: Tiles.
+        length_s: How much the run reads.
+    """
+    kept: list[float] = []
+    for time_ft in sorted(frames):
+        offset = time_ft - seek_ft
+        if offset < 0:
+            continue
+        if offset >= length_s or len(kept) == n:
+            break
+        if offset >= half_s + len(kept) * slot_s:
+            kept.append(time_ft)
+    return kept + kept[-1:] * (n - len(kept)) if kept else []
+
+
 def _probe_video(path: Path, *, runner: Runner | None) -> _VideoInfo:
     """The container start and the first video stream's size and sample aspect ratio."""
     if not path.is_file():
@@ -879,18 +955,23 @@ def _probe_video(path: Path, *, runner: Runner | None) -> _VideoInfo:
     )
 
 
-def _keyframe_times(
+def _packet_times(
     path: Path,
     container_start_s: float,
     start_ft: float,
     end_ft: float,
     *,
     runner: Runner | None,
-) -> list[float]:
-    """Video keyframe times (file time) in about ``[start_ft, end_ft]``, read from packets.
+) -> tuple[list[float], list[float]]:
+    """Video frame times and keyframe times (file time) in about ``[start_ft, end_ft]``.
 
-    The packet list is printed as CSV (``pts_time,flags`` per line): a 90 s span at 60 fps is
-    5,400 packets, which ffprobe prints as CSV in about half the time it takes as JSON.
+    Read from the packets, without decoding; a packet without a time, or one the decoder
+    discards (before the start of an MP4's edit list), is left out. The packet list is printed
+    as CSV (``pts_time,flags`` per line): a 90 s span at 60 fps is 5,400 packets, which ffprobe
+    prints as CSV in about half the time it takes as JSON.
+
+    Returns:
+        ``(frames, keyframes)``, each in the order the packets are stored (decoding order).
     """
     end = f"{container_start_s + end_ft + _READ_PAST_END_S:.6f}"
     # Without a start, ffprobe reads from the beginning of the file instead of seeking.
@@ -907,13 +988,18 @@ def _keyframe_times(
         path,
     )
     stdout = run_command(command, timeout_s=_PACKET_PROBE_TIMEOUT_S, runner=runner).stdout
-    times: list[float] = []
+    frames: list[float] = []
+    keyframes: list[float] = []
     for line in stdout.decode("utf-8", errors="replace").splitlines():
         time_text, _, flags = line.strip().partition(",")
         time_s = _seconds(time_text)
-        if flags.startswith("K") and time_s is not None:
-            times.append(time_s - container_start_s)
-    return times
+        # Flags are "K" or "_" (keyframe), then "D" or "_": the decoder drops a "D" packet.
+        if time_s is None or flags[1:2] == "D":
+            continue
+        frames.append(time_s - container_start_s)
+        if flags.startswith("K"):
+            keyframes.append(time_s - container_start_s)
+    return frames, keyframes
 
 
 def _json_object(stdout: bytes) -> dict[str, object]:

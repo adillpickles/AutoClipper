@@ -102,11 +102,13 @@ def samples(tmp_path: Path) -> SampleMedia:
 
 
 @pytest.fixture
-def make(tmp_path: Path, samples: SampleMedia) -> Iterator[Callable[..., TestClient]]:
-    """A pipeline-mode client; keyword arguments override the service's options."""
+def make_with_service(
+    tmp_path: Path, samples: SampleMedia
+) -> Iterator[Callable[..., tuple[TestClient, MockService]]]:
+    """A pipeline-mode client and its service; keyword arguments override the options."""
     clients: list[TestClient] = []
 
-    def build(**kwargs: object) -> TestClient:
+    def build(**kwargs: object) -> tuple[TestClient, MockService]:
         options: dict[str, object] = {
             "samples": samples,
             "output_dir": tmp_path / "artifacts",
@@ -123,14 +125,23 @@ def make(tmp_path: Path, samples: SampleMedia) -> Iterator[Callable[..., TestCli
             "segment_fetcher": _Segments(None, tmp_path / "raw"),
         }
         options.update(kwargs)
-        client = TestClient(create_app(MockService(**options)), raise_server_exceptions=False)  # type: ignore[arg-type]
+        service = MockService(**options)  # type: ignore[arg-type]
+        client = TestClient(create_app(service), raise_server_exceptions=False)
         client.__enter__()
         clients.append(client)
-        return client
+        return client, service
 
     yield build
     for client in clients:
         client.__exit__(None, None, None)
+
+
+@pytest.fixture
+def make(
+    make_with_service: Callable[..., tuple[TestClient, MockService]],
+) -> Callable[..., TestClient]:
+    """A pipeline-mode client; keyword arguments override the service's options."""
+    return lambda **kwargs: make_with_service(**kwargs)[0]
 
 
 def _write_vod_data(data_dir: Path, *, chat: bool = True, audio: bool = True) -> None:
@@ -291,6 +302,85 @@ def test_the_filmstrip_is_preparing_while_the_segment_downloads(
     assert fetcher.calls == [(88.0, 178.0)]  # one download, shared with the preview
     media = client.get(f"{API}/jobs/{job_id}/candidates/c001/media").json()
     assert media["preview"]["status"] == "available"
+
+
+@pytest.mark.ffmpeg
+def test_a_sprite_build_keeps_the_segment_it_reads_in_place(
+    make_with_service: Callable[..., tuple[TestClient, MockService]],
+    make_test_media: Callable[..., Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    segment = make_test_media("segment.mp4", duration_s=90.0, video_size=(64, 36), frame_rate=5)
+    client, service = make_with_service(segment_fetcher=_Segments(segment, tmp_path / "raw"))
+    job_id = _done_job(client)
+    downloaded = tmp_path / "raw" / f"{VIDEO_ID}-88-178.mp4"
+    render = timeline_media._render_filmstrip
+    present_while_built: list[bool] = []
+
+    def invalidated_while_built(
+        request: timeline_media.FilmstripRequest, sprite: Path, *, runner: object
+    ) -> timeline_media.Filmstrip:
+        if not present_while_built:
+            # A render finds the downloaded segment short and invalidates it mid-build.
+            service._invalidate_short_segment(request.video_path)
+            present_while_built.append(request.video_path == downloaded and downloaded.is_file())
+        return render(request, sprite, runner=None)
+
+    monkeypatch.setattr(timeline_media, "_render_filmstrip", invalidated_while_built)
+    first = _timeline(client, job_id)["filmstrip"]
+
+    assert present_while_built == [True]  # the segment is the preview, leased for the build
+    # Once the build let go of it, the deferred invalidation moved it aside for its preview.
+    assert not service._active_segment_paths
+    assert not downloaded.exists()
+    (pinned,) = downloaded.parent.glob(f"{downloaded.stem}.pinned-*.mp4")
+    # The file moved after it was built from, so the sprite is made again from its new path.
+    assert first["status"] == "preparing"
+    assert _timeline(client, job_id)["filmstrip"]["status"] == "ready"
+    media = client.get(f"{API}/jobs/{job_id}/candidates/c001/media").json()
+    assert client.get(media["preview"]["url"]).content == pinned.read_bytes()
+
+
+@pytest.mark.ffmpeg
+def test_a_filmstrip_whose_preview_moves_mid_request_is_still_preparing(
+    make_with_service: Callable[..., tuple[TestClient, MockService]],
+    make_test_media: Callable[..., Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    segment = make_test_media("segment.mp4", duration_s=90.0, video_size=(64, 36), frame_rate=5)
+    client, service = make_with_service(segment_fetcher=_Segments(segment, tmp_path / "raw"))
+    job_id = _done_job(client)
+    client.get(f"{API}/jobs/{job_id}/candidates/c001/media")  # the segment is downloaded
+    downloaded = tmp_path / "raw" / f"{VIDEO_ID}-88-178.mp4"
+    get = service._timeline_filmstrips.get
+
+    def moved_first(
+        video_path: Path,
+        start_s: float,
+        end_s: float,
+        frames: int,
+        tile_height: int,
+        *,
+        origin_s: float = 0.0,
+    ) -> tuple[timeline_media.FilmstripState, str | None]:
+        if video_path == downloaded and downloaded.exists():
+            service._invalidate_short_segment(downloaded)  # moved aside after it was read
+        return get(video_path, start_s, end_s, frames, tile_height, origin_s=origin_s)
+
+    monkeypatch.setattr(service._timeline_filmstrips, "get", moved_first)
+
+    moved = _timeline(client, job_id)["filmstrip"]
+    assert (moved["status"], moved["reason"]) == ("preparing", None)
+    assert _timeline(client, job_id)["filmstrip"]["status"] == "ready"  # from its new path
+
+    # A preview file that's just gone is unavailable, not preparing forever.
+    for pinned in downloaded.parent.glob(f"{downloaded.stem}.pinned-*.mp4"):
+        pinned.unlink()
+    shutil.rmtree(tmp_path / "artifacts" / "media" / "filmstrips")
+    gone = _timeline(client, job_id)["filmstrip"]
+    assert (gone["status"], gone["reason"]) == ("unavailable", "fetch_failed")
 
 
 # --- Unavailable -------------------------------------------------------------------------------

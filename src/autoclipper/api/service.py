@@ -2261,8 +2261,9 @@ class MockService:
     ) -> Filmstrip:
         """A pipeline job's filmstrip, from the candidate's preview media once it's ready (#269).
 
-        ``preparing`` while the preview is, and ``unavailable`` with the preview's reason when
-        there is none. A sprite is built on the fetch worker, at most once per media and span.
+        ``preparing`` while the preview is (or its file was moved aside since it was read), and
+        ``unavailable`` with the preview's reason when there is none. A sprite is built on the
+        fetch worker (`_build_clip_filmstrip`), at most once per media and span.
         """
         times = filmstrip_frame_times(start_s, end_s)
         if preview.status == "preparing":
@@ -2289,7 +2290,15 @@ class MockService:
                         FILMSTRIP_TILE_HEIGHT,
                         origin_s=origin_s,
                     )
-        except (OSError, ValueError) as exc:  # the preview file went away, or a span bug
+        except OSError as exc:
+            with self._lock:
+                moved = preview_file not in self._media.values()
+            if moved:  # moved aside since it was read (`_invalidate_short_segment`): poll again
+                log.info("filmstrip source moved source=%s: %s", preview_file, exc)
+                return _preparing_filmstrip(times)
+            log.warning("filmstrip unavailable source=%s: %s", preview_file, exc)
+            return _FILMSTRIP_FAILED
+        except ValueError as exc:  # a span bug
             log.warning("filmstrip unavailable source=%s: %s", preview_file, exc)
             return _FILMSTRIP_FAILED
         if state.status == "failed":
@@ -3701,11 +3710,7 @@ class MockService:
                         self._framings[key] = replace(state, status="failed")
             return
         if item[0] == "clip_filmstrip":
-            try:
-                self._timeline_filmstrips.build(item[1])
-            except Exception:  # a bug: fail the filmstrip, keep the worker alive
-                log.exception("filmstrip failed key=%s", item[1])
-                self._timeline_filmstrips.fail(item[1])
+            self._build_clip_filmstrip(item[1])
             return
         if item[0] == "filmstrip":
             key = (item[1], item[2], item[3])
@@ -3751,6 +3756,26 @@ class MockService:
                 state = self._segments.get(key)
                 if state is not None and state.status != "ready":
                     self._segments[key] = replace(state, status="failed", reason="fetch_failed")
+
+    def _build_clip_filmstrip(self, key: str) -> None:
+        """Build one clip timeline sprite on the fetch worker (#269).
+
+        The sprite is read from the preview file, which for a downloaded segment is usually the
+        segment itself, so the file is leased like a render's input: a short-segment
+        invalidation (`_invalidate_short_segment`) waits until FFmpeg is done with it.
+        """
+        source = self._timeline_filmstrips.source(key)
+        if source is None:
+            return
+        with self._lock:
+            self._active_segment_paths[source] += 1
+        try:
+            self._timeline_filmstrips.build(key)
+        except Exception:  # a bug: fail the filmstrip, keep the worker alive
+            log.exception("filmstrip failed key=%s", key)
+            self._timeline_filmstrips.fail(key)
+        finally:
+            self._release_segment_path(source)
 
     def _retry_segment_preview(self, job_id: str, candidate_id: str) -> None:
         """Retry preparing a browser-playable preview from an already downloaded segment."""

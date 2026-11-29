@@ -385,9 +385,96 @@ def test_filmstrip_decodes_every_frame_when_keyframes_are_sparse(tmp_path: Path)
     strip = filmstrip(video, 2.2, 18.2, 16, 36, cache_dir=tmp_path / "cache")
 
     assert strip.sampling == "decoded"
-    assert strip.frame_times_s == pytest.approx([2.7 + k for k in range(16)])
+    # The first 25 fps frame at or after each slot's centre (2.7 + k).
+    assert strip.frame_times_s == pytest.approx([2.72 + k for k in range(16)])
     assert sprite_luma(strip.path).shape == (36, 16 * 64)
     assert_tiles_match_times(strip.path, strip.frame_times_s, strip.tile_width)
+
+
+# A test video whose frames show their frame number as 10 bars, most significant first, each
+# white for a 1 bit, so a tile says exactly which frame it holds.
+_COUNTER_BITS = 10
+_COUNTER = (
+    f"nullsrc=s={_COUNTER_BITS}x1:r=10:d={{duration_s}},format=gray,"
+    f"geq=lum='if(bitand(N\\,pow(2\\,{_COUNTER_BITS - 1}-X))\\,255\\,0)',"
+    "scale=160:90:flags=neighbor,setsar=1{hole},format=yuv420p"
+)
+
+
+def make_counter_video(
+    path: Path, *, duration_s: float, hole: tuple[int, float] | None = None
+) -> Path:
+    """A 160x90, 10 fps H.264 video with one keyframe (so filmstrips decode every frame).
+
+    `hole` is ``(frame, seconds)``: from that frame on, frames come that many seconds later,
+    leaving a gap in the timestamps like a stream that reconnected.
+    """
+    shift = "" if hole is None else f",setpts='if(gte(N\\,{hole[0]})\\,PTS+{hole[1]}/TB\\,PTS)'"
+    command = ffmpeg_command(
+        "-n",
+        *("-f", "lavfi", "-i", _COUNTER.format(duration_s=duration_s, hole=shift)),
+        *("-c:v", "libx264", "-preset", "fast", "-g", "1000", "-sc_threshold", "0"),
+        *("-fps_mode", "passthrough"),
+        path,
+    )
+    run_command(command, timeout_s=60.0)
+    return path
+
+
+def tile_frames(strip: timeline_media.Filmstrip) -> list[int]:
+    """The frame number each tile of a counter video's sprite shows."""
+    row = sprite_luma(strip.path)[strip.tile_height // 2]
+    bar = strip.tile_width / _COUNTER_BITS
+    frames = []
+    for k in range(strip.frame_count):
+        left = k * strip.tile_width
+        bits = [int(row[int(left + (b + 0.5) * bar)] > 128) for b in range(_COUNTER_BITS)]
+        frames.append(int("".join(map(str, bits)), 2))
+    return frames
+
+
+@pytest.mark.ffmpeg
+def test_decoded_frame_times_are_the_frames_after_a_gap_in_the_video(tmp_path: Path) -> None:
+    # Frames from 150 (15 s) on are 6 s late: nothing in 15.0-21.0 s, then 21.0 s, 21.1 s, ...
+    video = make_counter_video(tmp_path / "hole.mp4", duration_s=40.0, hole=(150, 6.0))
+
+    strip = filmstrip(video, 10.05, 30.05, 10, 90, cache_dir=tmp_path / "cache")
+
+    assert strip.sampling == "decoded"
+    # Slot centres 11.05, 13.05, ...; the three in the gap take the frames just after it.
+    expected = (11.1, 13.1, 21.0, 21.1, 21.2, 21.3, 23.1, 25.1, 27.1, 29.1)
+    assert strip.frame_times_s == pytest.approx(expected)
+    assert tile_frames(strip) == [111, 131, 150, 151, 152, 153, 171, 191, 211, 231]
+
+
+@pytest.mark.ffmpeg
+def test_decoded_frame_times_past_the_end_of_the_video_repeat_the_last_tile(
+    tmp_path: Path,
+) -> None:
+    video = make_counter_video(tmp_path / "short.mp4", duration_s=12.0)
+
+    strip = filmstrip(video, 6.05, 18.05, 6, 90, cache_dir=tmp_path / "cache")
+
+    assert strip.sampling == "decoded"
+    # Slot centres 7.05, 9.05, 11.05, then 13.05 onwards, past the last frame (11.9 s).
+    assert strip.frame_times_s == pytest.approx((7.1, 9.1, 11.1, 11.1, 11.1, 11.1))
+    assert tile_frames(strip) == [71, 91, 111, 111, 111, 111]
+
+
+def test_decoded_frames_follow_the_select_and_tpad_filters() -> None:
+    frames = [k / 10 for k in range(100)]  # 0.0-9.9 s at 10 fps
+    decoded = timeline_media._decoded_frames
+
+    assert decoded(frames, 0.0, 0.45, 1.0, 5, 5.0) == [0.5, 1.5, 2.5, 3.5, 4.5]
+    assert decoded(frames, 7.0, 0.45, 1.0, 5, 5.0) == [7.5, 8.5, 9.5, 9.5, 9.5]  # the end
+    holey = [t for t in frames if not 2.0 <= t < 6.0]
+    assert decoded(holey, 0.0, 0.45, 1.0, 5, 10.0) == [0.5, 1.5, 6.0, 6.1, 6.2]  # the gap
+    assert decoded(holey, 0.0, 0.45, 1.0, 5, 5.0) == [0.5, 1.5, 1.5, 1.5, 1.5]
+    # Frames are taken in time order (packets come in decoding order), and only from the
+    # span the run reads.
+    assert decoded(frames[::-1], 0.0, 0.45, 1.0, 2, 2.0) == [0.5, 1.5]
+    assert decoded(frames, 0.0, 0.45, 1.0, 3, 1.0) == [0.5, 0.5, 0.5]
+    assert decoded([], 0.0, 0.45, 1.0, 3, 3.0) == []
 
 
 @pytest.mark.ffmpeg
@@ -413,6 +500,10 @@ def test_filmstrip_fills_every_tile_past_the_end_of_the_video(tmp_path: Path) ->
 
     assert strip.frame_count == 8
     assert sprite_luma(strip.path).shape == (36, 8 * 64)
+    # No keyframes past 10 s, so every frame is decoded; the last four tiles repeat the fourth.
+    assert strip.sampling == "decoded"
+    assert strip.frame_times_s == pytest.approx([6.52, 7.52, 8.52, 9.52, 9.52, 9.52, 9.52, 9.52])
+    assert_tiles_match_times(strip.path, strip.frame_times_s, strip.tile_width)
 
 
 @pytest.mark.ffmpeg
@@ -553,6 +644,53 @@ def test_a_failed_sprite_is_reported_once_then_tried_again(tmp_path: Path) -> No
     assert (failed.status, none) == ("failed", None)
     retry, key = sprites.get(not_video, 0.0, 8.0, 2, 36)
     assert (retry.status, key is not None) == ("preparing", True)
+
+
+@pytest.mark.ffmpeg
+def test_a_sprite_whose_video_was_replaced_is_queued_again(tmp_path: Path) -> None:
+    video = make_blink_video(tmp_path / "v.mp4", gop=25)
+    sprites = TimelineFilmstrips(FilmstripCache(tmp_path / "cache"), _Registry())
+    _, key = sprites.get(video, 2.0, 10.0, 2, 36)
+    assert key is not None
+    assert (sprites.source(key), sprites.source("unknown")) == (video, None)
+
+    # A new file at the same path (a segment downloaded again): not built under the old key.
+    os.utime(video, ns=(video.stat().st_atime_ns, video.stat().st_mtime_ns + 1_000_000_000))
+    sprites.build(key)
+
+    assert sprites.source(key) is None
+    assert not (tmp_path / "cache").exists()
+    again, new_key = sprites.get(video, 2.0, 10.0, 2, 36)
+    assert (again.status, new_key not in (None, key)) == ("preparing", True)
+    assert new_key is not None
+
+    # A file moved away before its build is forgotten the same way.
+    video.rename(tmp_path / "moved.mp4")
+    sprites.build(new_key)
+    assert sprites.source(new_key) is None
+    with pytest.raises(FileNotFoundError):
+        sprites.get(video, 2.0, 10.0, 2, 36)
+
+
+@pytest.mark.ffmpeg
+def test_a_very_wide_video_gets_tiles_a_jpeg_can_hold(tmp_path: Path) -> None:
+    # 64x36 pixels 16 times as wide as they're high: 1024x36 on screen.
+    video = tmp_path / "wide.mp4"
+    run_command(
+        ffmpeg_command(
+            "-n",
+            *("-f", "lavfi", "-i", "testsrc2=s=64x36:r=5:d=4,setsar=16,format=yuv420p"),
+            *("-c:v", "libx264", "-preset", "ultrafast"),
+            video,
+        ),
+        timeout_s=60.0,
+    )
+
+    strip = filmstrip(video, 0.0, 4.0, 2, 36, cache_dir=tmp_path / "cache")
+
+    assert (strip.tile_width, strip.tile_height) == (4 * 36, 36)
+    assert sprite_luma(strip.path).shape == (36, 2 * 4 * 36)
+    assert strip.path not in timeline_media._BUILD_LOCKS  # no lock kept once it's built
 
 
 def test_a_sprite_of_a_missing_video_raises(tmp_path: Path) -> None:
