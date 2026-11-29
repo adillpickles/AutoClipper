@@ -1,6 +1,6 @@
 # AutoClipper web app
 
-The Next.js frontend for AutoClipper ([app stack](../docs/decisions/0007-web-application-stack.md)). Every page sits in the [app shell](#app-shell). It has the start page (`/`), the setup page (`/new`), the channels page (`/channels`), the library (`/library`), the progress screen (`/jobs/<job_id>`), the results screen (`/jobs/<job_id>/results`), and the clip editor (`/jobs/<job_id>/results/<candidate_id>`). By default it runs in **mock mode** inside the browser so no backend is needed; set `NEXT_PUBLIC_API_ORIGIN` (e.g. `http://127.0.0.1:8000` in `web/.env.local`, see `web/.env.example`) to talk to a running `autoclipper serve` backend (#33).
+The Next.js frontend for AutoClipper ([app stack](../docs/decisions/0007-web-application-stack.md)). Every page sits in the [app shell](#app-shell). It has the start page (`/`), the setup page (`/new`), the channels page (`/channels`), the library (`/library`), the results screen (`/jobs/<job_id>/results`, which also shows a running analysis's progress; `/jobs/<job_id>` redirects there), and the clip editor (`/jobs/<job_id>/results/<candidate_id>`). By default it runs in **mock mode** inside the browser so no backend is needed; set `NEXT_PUBLIC_API_ORIGIN` (e.g. `http://127.0.0.1:8000` in `web/.env.local`, see `web/.env.example`) to talk to a running `autoclipper serve` backend (#33).
 
 The Library (`components/library-view.tsx`, its pieces in `components/library/`, its logic in `lib/library.ts`) shows analyses as a gallery of thumbnails (the default), compact rows, or channel cards. The chosen view is kept in `localStorage` (`autoclipper.library-view`); the status filter and channel are in the URL (`/library?state=running&channel=<login>`: the channel's login, else its broadcaster ID, or `none` for analyses without a channel), and `/library?highlight=<job_id>` outlines a job and scrolls to it, and drops out of the URL when the outline ends. The gallery and rows load 20 analyses at a time with a cursor, and more as you scroll. By channel, and the gallery narrowed to one channel, load the whole library once (100 per request), since the API filters only by text and state; filters, search and the chips' counts then work on it in the browser, and the jobs still show 20 at a time (a server-side channel filter is #283). Otherwise the status chips' counts are one `limit=1` request per state. A tile's or row's status is drawn on the cover or in the row and given to screen readers as its link's description. While loaded analyses or renders are active, it checks those jobs together in one request per poll, and it refreshes when the app creates, re-analyzes or deletes a job.
 
@@ -45,7 +45,7 @@ npm run lint && npm run typecheck && npm run format:check && npm test && npm run
 
 ## End-to-end tests
 
-`npm run test:e2e` walks the demo path in headless Chromium with [Playwright](https://playwright.dev): start page → a VOD link → setup page → library → progress → results → highlights dialog → clip editor → back to a working start page (#184), plus the setup page's options and phone layout, the library (its views, Details and filters), the channels page (track a channel, select mode, bulk analyze) and the app shell (sidebar state, mobile drawer). Playwright builds the app and serves it on port 3197 in mock mode, so no backend is needed. Install the browser once per Playwright version first:
+`npm run test:e2e` walks the demo path in headless Chromium with [Playwright](https://playwright.dev): start page → a VOD link → setup page → library → results (progress, then the clips) → clip pop-up → highlights dialog → clip editor → back to a working start page (#184), plus the setup page's options and phone layout, the library (its views, Details and filters), the channels page (track a channel, select mode, bulk analyze) and the app shell (sidebar state, mobile drawer). Playwright builds the app and serves it on port 3197 in mock mode, so no backend is needed. Install the browser once per Playwright version first:
 
 ```bash
 npx playwright install chromium
@@ -67,17 +67,18 @@ web/
 │   │   │   ├── layout.tsx       # the app shell: sidebar, top bar, page
 │   │   │   ├── page.tsx         # start page: the link composer, presets and recent analyses
 │   │   │   ├── channels/ library/ settings/
-│   │   │   └── jobs/[jobId]/    # progress screen; results/ holds the results screen
+│   │   │   └── jobs/[jobId]/results/   # results screen (and a running job's progress)
 │   │   ├── (focus)/             # focus pages without the sidebar (route group)
 │   │   │   ├── layout.tsx
 │   │   │   ├── new/             # the setup page: range, layout, outputs, captions, summary
 │   │   │   └── jobs/[jobId]/results/[candidateId]/   # the clip editor
 │   │   ├── icon.svg             # favicon
 │   │   └── globals.css          # Tailwind entry point, design tokens and keyframes
-│   ├── components/              # job progress, results and clip cards, …
+│   ├── components/              # start page, setup page, results screen, highlights dialog, …
 │   │   ├── library/             # library tiles, rows, channel cards, toolbar and dialogs
 │   │   ├── start/               # start page: composer, attached file chip, presets, recent row
 │   │   ├── setup/               # setup page: range strip, layout picker, caption thumbnails, summary
+│   │   ├── results/             # results grid, list, clip pop-up, toolbar, running state
 │   │   ├── shell/               # app shell: sidebar, top bar, drawer, focus top bar, setup status
 │   │   └── ui/                  # shared primitives (see Design system)
 │   └── lib/                     # helpers; lib/api/ is the typed API client: types, mock mode, fixtures
@@ -135,6 +136,10 @@ The **setup page** (`/new?vod=<id>&profile=<id>[&upload=<key>|&path=<path>]`, `c
 
 **`lib/profiles.ts`** loads the profiles (the built-ins when the server can't answer), picks one, names layouts, caption styles and clip lengths, and works out which captions, caption styles and layouts the server offers from `GET /api/v1/health` (`serverCapabilities`; a job or profile with anything else is refused). Settings (#270) shares it.
 
+## Results screen
+
+`components/results-screen.tsx` follows one job (`use-job-result.ts`): while it's queued or running, the VOD's thumbnail with a `ProgressPill`, the current step and ten skeleton tiles; once it's done, the toolbar (Grid / List / Timeline, "Top 10 · 7 ready", the warnings icon, Highlights video, Download ▾ and ⋯) over the chosen view, which is remembered in `localStorage` (`autoclipper.results-view`). A tile or the timeline opens the clip pop-up; the open clip is `?clip=<candidate_id>`, written with `history.replaceState(null, …)` so `useSearchParams` follows without a navigation. Scores and grades come from `lib/score.ts`: the 0–100 score is the candidate's percentile among all the result's candidates (`50 + 49 × p`), never a percentage; the Chat and Audio grades come from `signal_strength` (A ≥ 3, A- ≥ 2.5, B ≥ 2, C ≥ 1, else D), Viewer clips from the clip count, with a fallback for results saved before `signal_strength`.
+
 ## Design system
 
 One dark theme. Surfaces step up in gray (`surface-canvas` #0e0e10 → `sidebar` → `panel` → `control` → `elevated`, plus `surface-media` black behind video) and **there are no shadows**: depth comes from the gray steps and 1px borders (`border-subtle` 7 %, `border-strong` 14 % white). Text is `ink-primary` / `ink-secondary` / `ink-tertiary`.
@@ -181,7 +186,7 @@ The chat-signal strip (`SignalStrip`) is no longer on any screen since the chann
 - **Scenarios:** the VOD ID picks the outcome, as in the contract's § 11. For example, `9000000003` finishes with a chat warning, `9000000004` fails, `9000000006` finds nothing, and any other ID gets the example result.
 - **Storage:** jobs are kept in `localStorage`, so a reload or a new tab finds them.
 - **Fixtures:** the results are in `src/lib/api/fixtures/`.
-- **Exports:** the results screen asks for the top 10 exports (center crop, captions on) and remembers their IDs per job in `localStorage`, so coming back shows the same clips instead of rendering them again. The mock renders them one at a time in the order they were requested, each stage taking `MOCK_RENDER_STEP_MS` (0.8 s), so the cards fill in by rank.
+- **Exports:** the results screen asks for the top 10 exports (center crop, captions on) and remembers their IDs per job in `localStorage`, so coming back shows the same clips instead of rendering them again. The mock renders them one at a time in the order they were requested, each stage taking `MOCK_RENDER_STEP_MS` (0.8 s), so the tiles fill in by rank.
 - **Sample videos:** previews and clips play generated test-pattern MP4s from `public/mock-media/`. They're git-ignored and need FFmpeg; create them once with `npm run mock-media`.
 
 ## Notes
