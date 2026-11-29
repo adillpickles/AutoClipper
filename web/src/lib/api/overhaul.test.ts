@@ -211,7 +211,17 @@ describe("mock job options, queue positions and estimates", () => {
       range_end_s: 200,
     });
 
-    expect(sameAnalysis).toEqual({ job: first.job, created: false });
+    // The same analysis; its outputs gain the highlights video asked for now (#259).
+    expect(sameAnalysis.created).toBe(false);
+    expect(sameAnalysis.job.job_id).toBe(first.job.job_id);
+    expect(sameAnalysis.job.options).toEqual({
+      ...DEFAULT_JOB_OPTIONS,
+      outputs: { clips: true, highlights: true },
+    });
+    expect((await client.getJob(first.job.job_id)).options?.outputs).toEqual({
+      clips: true,
+      highlights: true,
+    });
     expect(ranged.created).toBe(true);
     const again = await client.reanalyzeJob(ranged.job.job_id);
     expect(again.job.options).toEqual(ranged.job.options);
@@ -484,6 +494,7 @@ describe("mock framing and clip timeline", () => {
       facecam: MOCK_FACECAM,
       facecam_source: "detected",
       default_layout: "stacked",
+      stacked_facecam_fraction: 0.35,
       message: null,
     });
 
@@ -638,5 +649,138 @@ describe("mock profiles", () => {
       }),
     );
     expect(blank.code).toBe("invalid_request");
+  });
+});
+
+describe("review follow-ups in the mock", () => {
+  let client: ApiClient;
+  let now = T0;
+
+  beforeEach(() => {
+    resetMockStore();
+    now = T0;
+    client = createMockClient(() => now);
+  });
+
+  it("lists its layouts and rejects others on jobs and profiles", async () => {
+    const health = await client.getHealth();
+    expect(health.layouts).toEqual([
+      "center_crop",
+      "stacked",
+      "fit",
+      "screenshare",
+    ]);
+    const job = await apiError(
+      client.createJob({ vod: "9000000001", layout: "configured_region" }),
+    );
+    expect(job.details).toEqual({ fields: ["layout"] });
+    const { profiles } = await client.getProfiles();
+    const profile = await apiError(
+      client.updateProfiles({
+        profiles: [
+          { ...profiles[0], layout: "upside_down" },
+          ...profiles.slice(1),
+        ],
+        default_profile_id: "clips",
+      }),
+    );
+    expect(profile.details).toEqual({ fields: ["profiles.0.layout"] });
+  });
+
+  it("rounds ranges to milliseconds so equal ranges reuse a job", async () => {
+    const first = await client.createJob({
+      vod: "9000000001",
+      range_end_s: 300,
+    });
+    const again = await client.createJob({
+      vod: "9000000001",
+      range_end_s: 300.0000001,
+    });
+    expect(again.created).toBe(false);
+    expect(again.job.job_id).toBe(first.job.job_id);
+    expect(again.job.options?.range_end_s).toBe(300);
+  });
+
+  it("fails a job whose range leaves under a minute of the VOD", async () => {
+    const { job } = await client.createJob({
+      vod: "9000000003",
+      range_start_s: 250,
+    });
+    now += 60_000;
+    const failed = await client.getJob(job.job_id);
+    expect(failed.state).toBe("failed");
+    expect(failed.error?.code).toBe("invalid_range");
+    expect(failed.progress?.stage).toBe("resolving_vod");
+  });
+
+  it("ignores the caption style for reuse when captions are off", async () => {
+    const { job } = await client.createJob({ vod: "9000000001" });
+    now += 60_000;
+    const body = {
+      job_id: job.job_id,
+      candidate_id: "c001",
+      start_s: 118,
+      end_s: 148,
+      layout: "center_crop" as const,
+      captions: false,
+    };
+    const plain = await client.createExport(body);
+    const styled = await client.createExport({
+      ...body,
+      caption_style: "bold",
+    });
+    expect(styled.created).toBe(false);
+    expect(styled.export.export_id).toBe(plain.export.export_id);
+    const captioned = await client.createExport({
+      ...body,
+      captions: true,
+      caption_style: "bold",
+    });
+    const boxed = await client.createExport({
+      ...body,
+      captions: true,
+      caption_style: "boxed",
+    });
+    expect([captioned.created, boxed.created]).toEqual([true, true]);
+  });
+
+  it("reports a VOD that is still live and the jobs channel tiles are waiting on", async () => {
+    const live = await apiError(client.lookupVod("9000000093"));
+    expect([live.status, live.code, live.details]).toEqual([
+      422,
+      "vod_unsupported",
+      { reason: "live" },
+    ]);
+
+    const { job } = await client.createJob({ vod: "9000000001" });
+    const listing = await client.getChannelVods("user_001");
+    const byId = new Map(listing.vods.map((vod) => [vod.video_id, vod]));
+    expect(byId.get("9000000001")?.active_job_id).toBe(job.job_id);
+    expect(byId.get("9000000003")?.active_job_id).toBeNull();
+    now += 60_000;
+    const later = await client.getChannelVods("user_001");
+    expect(later.vods.find((v) => v.video_id === "9000000001")).toMatchObject({
+      active_job_id: null,
+      last_job_id: job.job_id,
+    });
+  });
+
+  it("trims profile names before the 40-character limit and rejects bad bounds", async () => {
+    const { profiles } = await client.getProfiles();
+    const saved = await client.updateProfiles({
+      profiles: [
+        { ...profiles[0], name: `   ${"x".repeat(40)}   ` },
+        ...profiles.slice(1),
+      ],
+      default_profile_id: "clips",
+    });
+    expect(saved.profiles[0].name).toBe("x".repeat(40));
+
+    const { job } = await client.createJob({ vod: "9000000001" });
+    now += 60_000;
+    const nan = await apiError(
+      client.getClipTimeline(job.job_id, "c001", { start_s: Number.NaN }),
+    );
+    expect(nan.code).toBe("invalid_request");
   });
 });

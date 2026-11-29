@@ -55,6 +55,13 @@ export type Layout =
 /** Caption looks (§ 6.6); `Health.caption_styles` says which a server renders. */
 export type CaptionStyle = "classic" | "bold" | "karaoke" | "boxed" | "minimal";
 
+/**
+ * Layouts and caption styles in responses are open enums (§ 10): a newer server may send a
+ * value this client doesn't know, so handle unknown strings with a default branch.
+ */
+export type OpenLayout = Layout | (string & {});
+export type OpenCaptionStyle = CaptionStyle | (string & {});
+
 /** Every caption style the contract defines, in display order (§ 6.6). */
 export const CAPTION_STYLES: readonly CaptionStyle[] = [
   "classic",
@@ -84,14 +91,17 @@ export interface JobOutputs {
   highlights: boolean;
 }
 
-/** A job's options as stored and echoed (§ 3.2); defaults are today's behaviour. */
+/**
+ * A job's options as stored and echoed (§ 3.2); defaults are today's behaviour. On a reuse
+ * (`200`), `outputs` gains the outputs the new request asked for; the rest are kept.
+ */
 export interface JobOptions {
   range_start_s: number | null;
   range_end_s: number | null;
   clip_length: ClipLength;
   outputs: JobOutputs;
-  layout: Layout | null;
-  caption_style: CaptionStyle | null;
+  layout: OpenLayout | null;
+  caption_style: OpenCaptionStyle | null;
   captions: boolean | null;
 }
 
@@ -343,7 +353,7 @@ export interface Export {
   // Echoed from the request (#259).
   crop?: Rect | null;
   facecam_crop?: Rect | null;
-  caption_style?: CaptionStyle | null;
+  caption_style?: OpenCaptionStyle | null;
   created_at: string;
   started_at: string | null;
   updated_at: string;
@@ -382,7 +392,7 @@ export interface HighlightsVideo {
   started_at: string | null;
   updated_at: string;
   finished_at: string | null;
-  caption_style?: CaptionStyle | null;
+  caption_style?: OpenCaptionStyle | null;
 }
 
 // A job's ZIP download (§ 7.6): what it would contain right now.
@@ -429,6 +439,8 @@ export interface Health {
   captions_available: boolean;
   /** Caption styles this server renders (#259, open enum); older servers omit it (classic). */
   caption_styles?: string[];
+  /** Layouts this server renders (#259, open enum); job and profile layouts must be one. */
+  layouts?: string[];
 }
 
 export type PreflightStatus = "ok" | "warn" | "fail";
@@ -492,6 +504,8 @@ export interface ChannelVod {
   view_count: number;
   analyzed: boolean;
   last_job_id: string | null;
+  /** The newest queued or running job of this VOD (#259); missing from older servers. */
+  active_job_id?: string | null;
 }
 
 export interface ChannelVodsResponse {
@@ -529,6 +543,11 @@ export interface Framing {
   facecam_source: string | null;
   /** Open enum: a layout name. */
   default_layout: string;
+  /**
+   * Share of the 1920 px output height the facecam pane gets in a `stacked` export with crop
+   * overrides (§ 6.1): the facecam pane is 1080 x 1920·f, the gameplay pane 1080 x 1920·(1−f).
+   */
+  stacked_facecam_fraction: number;
   message: string | null;
 }
 
@@ -568,8 +587,10 @@ export interface Profile {
   /** The three built-ins (`clips`, `clips_highlights`, `highlights`) can't be deleted. */
   builtin: boolean;
   outputs: JobOutputs;
-  layout: Layout | null;
-  caption_style: CaptionStyle | null;
+  /** Must be one of `Health.layouts` when saved. */
+  layout: OpenLayout | null;
+  /** Must be one of `Health.caption_styles` when saved. */
+  caption_style: OpenCaptionStyle | null;
   captions: boolean | null;
   clip_length: ClipLength;
 }
