@@ -735,6 +735,8 @@ describe("review follow-ups in the mock", () => {
     });
     expect(styled.created).toBe(false);
     expect(styled.export.export_id).toBe(plain.export.export_id);
+    // A reused render returns the style it was made with, not the request's (§ 6.6).
+    expect(styled.export.caption_style).toBeNull();
     const captioned = await client.createExport({
       ...body,
       captions: true,
@@ -780,6 +782,9 @@ describe("review follow-ups in the mock", () => {
     expect(classicReel.highlights.highlights_id).toBe(
       reel.highlights.highlights_id,
     );
+    // The reused renders keep the style they were made with (§ 6.6).
+    expect(classic.export.caption_style).toBeNull();
+    expect(classicReel.highlights.caption_style).toBeNull();
   });
 
   it("reports a VOD that is still live and the jobs channel tiles are waiting on", async () => {

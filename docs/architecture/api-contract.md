@@ -1012,7 +1012,7 @@ When a job enters `done`, the server itself queues exports of its top 10 candida
 | `effective_layout` | str \| null | Set only on a `done` `stacked` export that didn't use a detected facecam (#218): `center_crop` when it was rendered as a center crop (no facecam, a full-screen camera, or detection failed without a preset), `stacked` when it fell back to the channel preset or used an estimated facecam box (a preset chosen because the detected face is inside it counts as a detected facecam, so null). Null otherwise, including while queued or running. Also set (to `center_crop`) on a mock `fit` or `screenshare` export until #260 (§ 11). Optional: older servers omit it. |
 | `crop` | `Rect` \| null | As requested (#259) |
 | `facecam_crop` | `Rect` \| null | As requested (#259) |
-| `caption_style` | str \| null | As requested (#259) |
+| `caption_style` | str \| null | As requested (#259); a reused render returns the style it was made with (§ 6.6) |
 | `layout_note` | str \| null | One short sentence for the user saying why, set exactly when `effective_layout` is, e.g. `"No facecam found in this part of the stream, so this clip is a center crop."` or `"Facecam position estimated from the streamer's face, since the webcam has no clear border."`. Display text; don't parse it. Optional, like `effective_layout`. Both are saved with the render and survive a restart. |
 | `created_at` | timestamp | |
 | `started_at` | timestamp \| null | |
@@ -1161,7 +1161,7 @@ HTTP errors for exports:
 | `boxed` | White text on a rounded dark box |
 | `minimal` | Smaller text, lower on the frame, with a light shadow |
 
-`Health.caption_styles` (§ 9.5) lists the styles a server renders, and a request with any other style is `422 invalid_request` (`details.fields: ["caption_style"]`), like a layout the server doesn't list. Both runners list and render all five (#261; [overview § 4.6](overview.md#46-export) gives each look's sizes and colours). A style only matters when captions are on: it's echoed as sent, and the reuse check (§ 6.1, § 7.1) ignores it when `captions` is false and otherwise counts `null` as `classic`, so a captioned render saved before #261 (which has no style) is reused for a `classic` or `null` request and never for another style. Clients show unknown styles by name and hide styles the server doesn't list.
+`Health.caption_styles` (§ 9.5) lists the styles a server renders, and a request with any other style is `422 invalid_request` (`details.fields: ["caption_style"]`), like a layout the server doesn't list. Both runners list and render all five (#261; [overview § 4.6](overview.md#46-export) gives each look's sizes and colours). A style only matters when captions are on. The reuse check (§ 6.1, § 7.1) ignores it when `captions` is false and otherwise counts `null` as `classic`, so a captioned render saved before #261 (which has no style) is reused for a `classic` or `null` request and never for another style. A new render echoes the style as sent. A reused render (`200`) returns the style it was made with, not the request's: a `classic` request can get back `null`, and an uncaptioned request for `minimal` can get back an uncaptioned render's `bold`. So clients compare styles treating `null` as `classic`, and ignore the style when `captions` is false. Clients show unknown styles by name and hide styles the server doesn't list.
 
 ### 6.7 Framing
 
@@ -1286,7 +1286,7 @@ The results screen sends `segments` explicitly: the ticked moments (all of the t
 | `segments` | list<`HighlightsSegment`> | Resolved: explicit segments as sent, or the top `count` candidates' own bounds; in the order they appear in the video |
 | `order` | `chronological` \| `rank` | As requested |
 | `captions` | bool | As requested |
-| `caption_style` | str \| null | As requested (#259) |
+| `caption_style` | str \| null | As requested (#259); a reused render returns the style it was made with (§ 6.6) |
 | `state` | `queued` \| `running` \| `done` \| `failed` | Same lifecycle as jobs (§ 3.3) |
 | `progress` | `Progress` \| null | Highlights stages (§ 7.3); same rules as § 3.4 |
 | `error` | `ApiError` \| null | Non-null iff `failed` |

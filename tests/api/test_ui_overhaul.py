@@ -1424,6 +1424,8 @@ def test_export_reuse_ignores_the_caption_style_without_captions(client: TestCli
     )
 
     assert (styled.status_code, styled.json()["export_id"]) == (200, plain.json()["export_id"])
+    # A reused render returns the style it was made with, not the request's (§ 6.6).
+    assert styled.json()["caption_style"] is None
     assert (captioned.status_code, other_style.status_code) == (201, 201)
 
 
@@ -1444,6 +1446,7 @@ def test_highlights_reuse_ignores_the_caption_style_without_captions(client: Tes
         200,
         plain.json()["highlights_id"],
     )
+    assert styled.json()["caption_style"] is None  # the reused render's own style (§ 6.6)
     assert (captioned.status_code, other_style.status_code) == (201, 201)
 
 
@@ -1503,6 +1506,8 @@ def test_a_classic_render_is_reused_for_a_null_request(client: TestClient) -> No
         200,
         reel.json()["highlights_id"],
     )
+    # A reused render returns the style it was made with, not the request's null (§ 6.6).
+    assert null.json()["caption_style"] == reel_null.json()["caption_style"] == "classic"
 
 
 def test_profile_names_are_limited_after_trimming(client: TestClient) -> None:
