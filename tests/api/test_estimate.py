@@ -1,5 +1,6 @@
 """Tests for the pipeline jobs' progress estimate (`autoclipper.api.estimate`, #262)."""
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
 
 import pytest
@@ -9,7 +10,9 @@ from autoclipper.api.estimate import (
     INGEST_STAGES,
     LOCAL_AUDIO_COST,
     MAX_RUNNING_FRACTION,
+    MIN_LEFT_SHARE,
     MIN_MEASURED_S,
+    OVERRUN_FACTOR,
     STAGE_COSTS,
     JobEstimate,
     analyzed_span_s,
@@ -121,35 +124,70 @@ def test_cached_stages_pass_over_instantly() -> None:
     assert fraction > 0.1  # most of the expected work is behind it
 
 
-def test_a_slow_start_slows_the_rest_down() -> None:
+def seconds(names: Sequence[str], hours: float = 1.0) -> float:
+    return sum(STAGE_COSTS[name].seconds(hours) for name in names)
+
+
+def test_a_slow_start_slows_the_downloads_ahead_not_the_analysis() -> None:
     estimate = JobEstimate(started=0.0, vod_s=HOUR)
-    done_s = sum(STAGE_COSTS[name].seconds(1.0) for name in STAGES[:3])
+    done_s = seconds(STAGES[:3])
     assert done_s >= MIN_MEASURED_S
-    # Resolving, clips and chat took twice their expected time.
+    # Resolving, clips and chat took twice their expected time: a slow connection.
     estimate.stage_began("downloading_audio", 2 * done_s)
 
     _, eta = estimate.estimate(2 * done_s)
 
-    assert eta == round(2 * sum(STAGE_COSTS[name].seconds(1.0) for name in STAGES[3:]), 1)
+    # The audio download is slow too; the features and ranking run on this machine.
+    assert eta == round(2 * seconds(STAGES[3:4]) + seconds(STAGES[4:]), 1)
+
+
+def test_the_analysis_stages_never_set_the_download_speed() -> None:
+    estimate = JobEstimate(started=0.0, vod_s=10 * HOUR, cached=frozenset(STAGES[:4]))
+    features_s = seconds(["computing_features"], 10.0)
+    assert features_s >= MIN_MEASURED_S
+    estimate.stage_began("computing_features", 0.5)  # ingest passed over everything
+    # The features took ten times their expected time on a slow machine.
+    began_ranking = 0.5 + 10 * features_s
+    estimate.stage_began("ranking", began_ranking)
+
+    _, eta = estimate.estimate(began_ranking)
+
+    assert estimate._speed() == 1.0  # pyright: ignore[reportPrivateUsage]
+    assert eta == round(seconds(["ranking"], 10.0), 1)
 
 
 def test_stages_passed_over_unseen_count_with_the_stage_before_them() -> None:
     estimate = JobEstimate(started=0.0, vod_s=HOUR)
-    first_two = sum(STAGE_COSTS[name].seconds(1.0) for name in STAGES[:2])
+    first_two = seconds(STAGES[:2])
     assert first_two >= MIN_MEASURED_S
     # No callback for fetching_clips: resolving and clips together took twice their time.
     estimate.stage_began("downloading_chat", 2 * first_two)
 
     _, eta = estimate.estimate(2 * first_two)
 
-    assert eta == round(2 * sum(STAGE_COSTS[name].seconds(1.0) for name in STAGES[2:]), 1)
+    assert eta == round(2 * seconds(STAGES[2:4]) + seconds(STAGES[4:]), 1)
+
+
+def test_a_stage_on_schedule_counts_down_until_its_last_tenth() -> None:
+    """The ETA falls a second per second, then holds a tenth of the stage until it ends."""
+    estimate = JobEstimate(started=0.0, vod_s=HOUR)
+    estimate.stage_began("downloading_audio", 0.0)  # earlier stages cached
+    expected_audio = seconds(["downloading_audio"])
+    rest = seconds(STAGES[4:])
+
+    for share in (0.0, 0.5, 0.8, 1.0 - MIN_LEFT_SHARE):
+        _, eta = estimate.estimate(share * expected_audio)
+        assert eta == round((1.0 - share) * expected_audio + rest, 1)
+    for share in (0.95, 1.0):
+        _, eta = estimate.estimate(share * expected_audio)
+        assert eta == round(MIN_LEFT_SHARE * expected_audio + rest, 1)
 
 
 def test_an_overrunning_stage_keeps_the_eta_growing_and_the_fraction_below_one() -> None:
     estimate = JobEstimate(started=0.0, vod_s=HOUR)
     estimate.stage_began("downloading_chat", 0.0)  # earlier stages cached
-    expected_chat = STAGE_COSTS["downloading_chat"].seconds(1.0)
-    rest = sum(STAGE_COSTS[name].seconds(1.0) for name in STAGES[3:])
+    expected_chat = seconds(["downloading_chat"])
+    rest = seconds(STAGES[3:])
 
     etas: list[float] = []
     fractions: list[float] = []
@@ -159,7 +197,8 @@ def test_an_overrunning_stage_keeps_the_eta_growing_and_the_fraction_below_one()
         assert eta is not None
         fractions.append(fraction)
         etas.append(eta)
-        assert eta == round(0.25 * now + rest, 1)
+        overrun = now - expected_chat
+        assert eta == round(MIN_LEFT_SHARE * expected_chat + OVERRUN_FACTOR * overrun + rest, 1)
 
     assert etas == sorted(etas)
     assert fractions == sorted(fractions)

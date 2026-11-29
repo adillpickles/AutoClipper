@@ -12,15 +12,18 @@ so ingest will pass over it) is expected to take no time.
 While the job runs, `JobEstimate` refines that plan:
 
 - A stage that has begun means every earlier stage is done, however long it was expected to take.
-- The finished stages' actual time against their expected time gives a speed factor (a slow
-  connection makes every download slow), applied to the stages still ahead. Only stages that
-  ran count, each against its full expected time: a stage over in under `PASSED_OVER_S` was
-  served from the cache and says nothing about speed. It is used once at least
-  `MIN_MEASURED_S` of expected work has run, and clamped to `SPEED_RANGE`.
+- The finished ingest stages' actual time against their expected time gives a speed factor (a
+  slow connection makes every download slow), applied to the ingest stages still ahead. The
+  features and ranking run on this machine, not the network, so they keep their expected time.
+  Only stages that ran count, each against its full expected time: a stage over in under
+  `PASSED_OVER_S` was served from the cache and says nothing about speed. It is used once at
+  least `MIN_MEASURED_S` of expected work has run, and clamped to `SPEED_RANGE`.
 - In the current stage, a measured ``stage_fraction`` projects the stage's total length.
-  Without one, the stage's time left is its expected length minus the time it has run; once it
-  overruns, it is assumed to need a quarter more than it has run so far, so the estimate keeps
-  growing instead of claiming the stage is about to end.
+  Without one, the stage's time left is its expected length minus the time it has run, but a
+  stage still running is assumed to need at least `MIN_LEFT_SHARE` of its expected length
+  more, plus `OVERRUN_FACTOR` of any time it has run past that length. So the countdown is
+  exact for most of a stage on schedule, and an overrunning stage makes the estimate grow
+  instead of claiming the stage is about to end; it never jumps.
 
 The overall fraction is the share of the job's expected total time that has passed: elapsed /
 (elapsed + time left). It never moves backwards and stays below 1 while the job runs (the job's
@@ -76,8 +79,15 @@ SPEED_RANGE: Final = (0.2, 5.0)
 PASSED_OVER_S: Final = 1.0
 """A finished stage shorter than this was passed over (served from the cache), not run."""
 
-OVERRUN_FACTOR: Final = 0.25
-"""A stage past its expected length is assumed to need this share of its run time more."""
+MIN_LEFT_SHARE: Final = 0.1
+"""A running stage is assumed to need at least this share of its expected length more.
+
+The downloads' real length varies (the speed factor comes from other stages), so a stage that
+reaches its expected end may well have a while to go. Without this floor the fraction would race
+to about 0.98 while a long download overruns."""
+
+OVERRUN_FACTOR: Final = 0.5
+"""A stage past its expected length is assumed to need this share of its overrun more."""
 
 MAX_RUNNING_FRACTION: Final = 0.99
 """The highest overall fraction a running job reports; 1 means done."""
@@ -185,17 +195,23 @@ class JobEstimate:
         """
         if self.vod_s is None or self.vod_s <= 0:
             return None, None
-        expected = self._expected(uncached=False)
+        speed = self._speed()
+        # Each stage's expected seconds at the measured download speed.
+        expected = [
+            seconds * (speed if name in INGEST_STAGES else 1.0)
+            for name, seconds in zip(_STAGE_NAMES, self._expected(uncached=False), strict=True)
+        ]
         current = max(self._began)
         elapsed = max(now - self.started, 0.0)
         in_stage = max(now - self._began[current], 0.0)
-        speed = self._speed()
-        stage_s = expected[current] * speed
         if stage_fraction is not None and stage_fraction >= _MIN_STAGE_FRACTION:
             stage_left = in_stage * (1.0 - stage_fraction) / stage_fraction
         else:
-            stage_left = max(stage_s - in_stage, OVERRUN_FACTOR * in_stage)
-        left = stage_left + speed * sum(expected[current + 1 :])
+            stage_s = expected[current]
+            overrun_s = max(in_stage - stage_s, 0.0)
+            floor_s = MIN_LEFT_SHARE * stage_s + OVERRUN_FACTOR * overrun_s
+            stage_left = max(stage_s - in_stage, floor_s)
+        left = stage_left + sum(expected[current + 1 :])
         total = elapsed + left
         fraction = elapsed / total if total > 0 else 0.0
         self._last_fraction = max(self._last_fraction, min(fraction, MAX_RUNNING_FRACTION))
@@ -218,13 +234,17 @@ class JobEstimate:
         ]
 
     def _speed(self) -> float:
-        """Actual over expected time of the finished stages that ran, clamped (1 until enough)."""
+        """Actual over expected time of the finished ingest stages that ran, clamped.
+
+        1 until at least `MIN_MEASURED_S` of expected work has been measured.
+        """
         full = self._expected(uncached=True)
         starts = sorted(self._began.items())
         expected_s = actual_s = 0.0
         # From one recorded begin to the next: the stages in between were passed over unseen.
         for (index, began), (following, ended) in itertools.pairwise(starts):
-            if ended - began >= PASSED_OVER_S:
+            downloads = all(name in INGEST_STAGES for name in _STAGE_NAMES[index:following])
+            if downloads and ended - began >= PASSED_OVER_S:
                 expected_s += sum(full[index:following])
                 actual_s += ended - began
         if expected_s < MIN_MEASURED_S:
