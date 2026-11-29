@@ -2,11 +2,11 @@
 
 import { useId, type KeyboardEvent, type ReactNode } from "react";
 
+import { LayoutGlyph } from "@/components/pickers/style-samples";
 import {
-  CaptionStyleThumb,
-  LayoutGlyph,
-  LayoutThumb,
-} from "@/components/pickers/style-thumbs";
+  CaptionStylePicker,
+  LayoutThumbPicker,
+} from "@/components/pickers/style-pickers";
 import { Button, FOCUS_RING } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import {
@@ -18,7 +18,6 @@ import {
 import { InfoTip } from "@/components/ui/info-tip";
 import { Menu, MenuItem, MenuLabel, MenuSeparator } from "@/components/ui/menu";
 import { Switch } from "@/components/ui/switch";
-import { ThumbPicker } from "@/components/ui/thumb-picker";
 import type { CaptionStyle } from "@/lib/api/types";
 import {
   CAPTION_STYLE_LABELS,
@@ -311,19 +310,14 @@ export function LayoutPanelContent({
 }) {
   return (
     <>
-      <ThumbPicker
-        label="Layout"
+      <LayoutThumbPicker
+        layouts={layouts}
         layout="grid"
         columns={2}
         aspect="9/16"
         value={value}
         onChange={onChange}
         disabled={disabled}
-        options={layouts.map((layout) => ({
-          value: layout,
-          label: LAYOUT_LABELS[layout],
-          thumb: <LayoutThumb layout={layout} />,
-        }))}
       />
       {framingEdited && (
         <Button
@@ -371,19 +365,14 @@ export function CaptionsPanelContent({
           onCheckedChange={(checked) => onChange(checked, style)}
         />
       </div>
-      <ThumbPicker
-        label="Caption style"
+      <CaptionStylePicker
+        styles={styles}
         layout="grid"
         columns={2}
         aspect="16/9"
         value={style}
         disabled={!usable}
         onChange={(next) => onChange(true, next)}
-        options={styles.map((option) => ({
-          value: option,
-          label: CAPTION_STYLE_LABELS[option],
-          thumb: <CaptionStyleThumb style={option} />,
-        }))}
       />
     </>
   );

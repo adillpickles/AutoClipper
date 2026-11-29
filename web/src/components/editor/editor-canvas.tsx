@@ -7,7 +7,7 @@ import {
   type ReactNode,
 } from "react";
 
-import { CaptionSample } from "@/components/pickers/style-thumbs";
+import { CaptionSample } from "@/components/pickers/style-samples";
 import type { CaptionStyle, Rect } from "@/lib/api/types";
 import {
   facecamPaneAspect,

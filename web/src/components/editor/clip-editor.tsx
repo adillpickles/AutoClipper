@@ -68,6 +68,7 @@ import {
   type SetupLayout,
 } from "@/lib/profiles";
 import { reasonFor, signalDetailsFor, titleFor } from "@/lib/reason";
+import { displayScores, SCORE_TEXT, scoreTone } from "@/lib/score";
 import {
   clampTrim,
   nudgeEnd,
@@ -77,6 +78,7 @@ import {
   type TrimBounds,
   type TrimInterval,
 } from "@/lib/trim";
+import { PHONE_QUERY, useMediaQuery } from "@/lib/use-media-query";
 
 import { CropFrame, type CropBoxSpec } from "./crop-frame";
 import {
@@ -192,6 +194,7 @@ export function ClipEditor() {
   const [playing, setPlaying] = useState(false);
   const [playheadS, setPlayheadS] = useState(0);
 
+  const phone = useMediaQuery(PHONE_QUERY);
   const trimStatusId = useId();
   const exportHintId = useId();
   const panelId = useId();
@@ -875,6 +878,8 @@ export function ClipEditor() {
   // --- Rendering -------------------------------------------------------------------------
 
   const clipTitle = titleFor(candidate);
+  // The 0–100 score scaled within this result, as on the results page (`lib/score.ts`).
+  const score = displayScores(result.candidates).get(candidate.candidate_id);
   const clipReason = reasonFor(candidate);
   const signalDetails = signalDetailsFor(candidate);
   const downloadFilename =
@@ -896,6 +901,15 @@ export function ClipEditor() {
         </span>
         <span className="truncate">{clipTitle}</span>
       </h1>
+      {score !== undefined && (
+        <span
+          data-testid="clip-score"
+          className={`shrink-0 text-sm font-semibold tabular-nums ${SCORE_TEXT[scoreTone(score)]}`}
+        >
+          <span className="sr-only">Score </span>
+          {score}
+        </span>
+      )}
       <InfoTip label="Why this moment">
         <span className="flex flex-col gap-2">
           <span className="text-ink-primary">{clipReason}</span>
@@ -965,7 +979,8 @@ export function ClipEditor() {
             subject="this clip"
             size="sm"
             align="end"
-            labelClassName="max-sm:sr-only"
+            trigger={phone ? "icon" : "button"}
+            iconVariant="control"
           />
         </>
       )}
