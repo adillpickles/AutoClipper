@@ -722,9 +722,11 @@ describe("ResultsScreen views and the clip pop-up", () => {
     const tiles = screen.getAllByTestId("clip-tile");
     expect(tiles).toHaveLength(3);
     expect(tiles[0].textContent).toContain("Top pick, rank #1");
-    // Scaled from the result's median (2.87, the second clip) to its best (3.42).
+    // Three moments: scaled from the lowest (1.05) to the best (3.42), √ of the position.
     expect(tiles[0].textContent).toContain("Score 99");
-    expect(tiles[1].textContent).toContain("Score 50");
+    expect(tiles[1].textContent).toContain(
+      `Score ${Math.round(50 + 49 * Math.sqrt((2.87 - 1.05) / (3.42 - 1.05)))}`,
+    );
     expect(tiles[2].textContent).toContain("Score 50");
     expect(tiles[1].textContent).not.toContain("#1");
     expect(
@@ -850,6 +852,36 @@ describe("ResultsScreen views and the clip pop-up", () => {
     expect(
       within(dialog).queryByRole("button", { name: /render this clip/i }),
     ).toBeNull();
+  });
+
+  it("keeps stepping through every moment after going back up into the top 10", async () => {
+    const twelve: AnalysisResult = {
+      ...THREE,
+      candidates: Array.from({ length: 12 }, (_, index) => ({
+        ...THREE.candidates[1],
+        candidate_id: `m${String(index + 1).padStart(2, "0")}`,
+        rank: index + 1,
+        score: 12 - index,
+        start_s: 20 * index,
+        end_s: 20 * index + 15,
+        title: `Moment ${index + 1}`,
+      })),
+    };
+    api.getResult.mockResolvedValue(twelve);
+    api.getExport.mockImplementation(() => new Promise(() => undefined));
+
+    startAt("/jobs/job_1/results?clip=m11");
+    render(<ResultsScreen />);
+    const dialog = await screen.findByRole("dialog", { name: /Moment 11/ });
+    expect(within(dialog).getByText("Clip 11 of 12")).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: "ArrowUp" });
+    await screen.findByRole("dialog", { name: /Moment 10/ });
+    expect(within(dialog).getByText("Clip 10 of 12")).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    await screen.findByRole("dialog", { name: /Moment 11/ });
+    expect(window.location.search).toBe("?clip=m11");
   });
 
   it("opens the clip named in the URL, so a link or a reload shows it", async () => {

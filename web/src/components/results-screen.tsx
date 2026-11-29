@@ -325,9 +325,13 @@ function ResultsView({
   const openClip = clipParam
     ? (candidates.find((c) => c.candidate_id === clipParam) ?? null)
     : null;
-  // The arrows step through the top 10, or through every moment when one beyond them is open
-  // (from the timeline).
-  const sequence = openClip && openClip.rank > TOP_CLIPS ? candidates : top;
+  // The arrows step through the top 10, or through every moment once one beyond them was opened
+  // (from the timeline or a link); stepping back up into the top 10 keeps the whole list until
+  // the pop-up closes, so ↓ can get back down.
+  const [stepsAll, setStepsAll] = useState(false);
+  const wantsAll = openClip !== null && (stepsAll || openClip.rank > TOP_CLIPS);
+  if (wantsAll !== stepsAll) setStepsAll(wantsAll);
+  const sequence = wantsAll ? candidates : top;
 
   // The top 10 render by themselves. A moment beyond them renders when it's opened from the
   // timeline or from a link (`?clip=` when the page loads), not while the arrows step past it:

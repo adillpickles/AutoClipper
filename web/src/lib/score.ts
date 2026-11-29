@@ -1,12 +1,15 @@
 // The results screen's score and letter grades (#264).
 //
 // A candidate's `score` only compares moments within one result (api-contract.md § 4.3), so the
-// screen shows it as a 0–100 number scaled within this result, from its median to its best:
-// p = (score − median) / (best − median), clamped to [0, 1], and the display is 50 + 49 × √p. The
-// best moment gets 99, anything at or below the median 50, and the moments in between spread out
-// by how far above the median they scored (so a clear winner stands apart from a close second).
-// The square root keeps one dominant moment from pushing the rest of the top 10 down to the
-// median: on real results the top 10 then read roughly 99 down to the 60s or 70s.
+// screen shows it as a 0–100 number scaled within this result, from a low anchor to its best:
+// p = (score − low) / (best − low), clamped to [0, 1], and the display is 50 + 49 × √p. The low
+// anchor is the lower of the median and the 11th-best score (the lowest score when there are 10
+// or fewer), so the top 10 always sit above it: on a big result that's the median, and a small
+// one (a short range) doesn't show half its top 10 as 50. The best moment gets 99, anything at or
+// below the anchor 50, and the moments in between spread out by how far above it they scored (so
+// a clear winner stands apart from a close second). The square root keeps one dominant moment
+// from pushing the rest of the top 10 down to the floor: on real results the top 10 then read
+// roughly 99 down to the 60s or 70s.
 // It is never a percentage or a chance and never labelled as one.
 //
 // The grades say which signal family carried a moment: Chat and Audio from the peak window
@@ -16,7 +19,7 @@
 
 import type { AnalysisWarning, Candidate, SignalDetail } from "@/lib/api/types";
 
-/** The display score's range: the median moment of a result (and below) gets 50, the best 99. */
+/** The display score's range: the low anchor (and below) gets 50, the best 99. */
 export const SCORE_FLOOR = 50;
 export const SCORE_SPAN = 49;
 
@@ -37,16 +40,19 @@ export function scoreFromPosition(p: number): number {
 }
 
 /**
- * Every candidate's display score, keyed by `candidate_id`, scaled between the median and the
+ * Every candidate's display score, keyed by `candidate_id`, scaled between the low anchor and the
  * best score of all the result's candidates (not just the top 10 on screen). Equal scores get
- * equal values. When the best equals the median (one moment, or a tie at the top of most of
- * them), everything at or above the median gets 99.
+ * equal values. When the best equals the anchor (one moment, or a tie at the top of most of
+ * them), everything at or above the anchor gets 99.
  */
 export function displayScores(
   candidates: readonly Pick<Candidate, "candidate_id" | "score">[],
 ): Map<string, number> {
   const finite = candidates.map((c) => c.score).filter(Number.isFinite);
-  const mid = median(finite);
+  const descending = [...finite].sort((a, b) => b - a);
+  // The 11th-best score, or the lowest when there are 10 or fewer: the top 10 stay above it.
+  const belowTop = descending[Math.min(10, descending.length - 1)];
+  const mid = Math.min(median(finite), belowTop ?? Number.NaN);
   const best = finite.length > 0 ? Math.max(...finite) : Number.NaN;
   const spread = best - mid;
   return new Map(

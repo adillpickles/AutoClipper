@@ -65,7 +65,7 @@ const STATUS_FOR: Partial<Record<ShareOutcome["kind"] | "blocked", Status>> = {
 
 const ITEM =
   "flex min-h-11 w-full flex-col items-start justify-center gap-0.5 rounded-control px-2.5 py-2 text-left text-sm font-medium text-ink-primary outline-none transition-colors hover:bg-white/[0.07] focus:bg-white/[0.07] disabled:cursor-wait disabled:opacity-60";
-const HINT = "text-xs font-normal text-ink-tertiary";
+const HINT = "text-xs font-normal text-ink-secondary";
 
 /** How long a success message stays before it clears. */
 export const OK_STATUS_MS = 4000;

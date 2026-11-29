@@ -15,8 +15,10 @@ const candidate = (id: string, score: number) => ({
   score,
 });
 
+const display = (p: number) => Math.round(50 + 49 * Math.sqrt(p));
+
 describe("displayScores", () => {
-  it("scales each score between the result's median (50) and its best (99)", () => {
+  it("scales a small result from its lowest score (50) to its best (99)", () => {
     const scores = displayScores([
       candidate("a", 3.4),
       candidate("b", 2.9),
@@ -24,12 +26,12 @@ describe("displayScores", () => {
       candidate("d", -0.5),
       candidate("e", -2),
     ]);
-    // Median 1.0, best 3.4: b is (2.9 − 1) / 2.4 of the way up; c and below get 50.
+    // Ten or fewer moments: the anchor is the lowest score, −2; the best is 3.4.
     expect([...scores.values()]).toEqual([
       99,
-      Math.round(50 + 49 * Math.sqrt(1.9 / 2.4)),
-      50,
-      50,
+      display(4.9 / 5.4),
+      display(3 / 5.4),
+      display(1.5 / 5.4),
       50,
     ]);
   });
@@ -49,16 +51,16 @@ describe("displayScores", () => {
       candidate("g", -1),
       candidate("h", -2),
     ]);
-    // Median (1 + 3) / 2 = 2, best 4.
+    // Anchor −2 (the lowest), best 4.
     expect(scores.get("a")).toBe(99);
     expect(scores.get("b")).toBe(99);
-    expect(scores.get("c")).toBe(Math.round(50 + 49 * Math.sqrt(0.5)));
+    expect(scores.get("c")).toBe(display(5 / 6));
     expect(scores.get("d")).toBe(scores.get("c"));
-    expect(scores.get("e")).toBe(50);
+    expect(scores.get("e")).toBe(display(3 / 6));
     expect(scores.get("h")).toBe(50);
   });
 
-  it("gives 99 to everything at the median when the best is the median too", () => {
+  it("gives 99 to everything at the anchor when the best is the anchor too", () => {
     const scores = displayScores([
       candidate("a", 1.5),
       candidate("b", 1.5),
@@ -83,11 +85,17 @@ describe("displayScores", () => {
       candidate("d", -4),
       candidate("e", -5),
     ]);
-    // Median −3, best −1: b is halfway up, √0.5 of the display range.
-    expect([...scores.values()]).toEqual([99, 85, 50, 50, 50]);
+    // Anchor −5, best −1.
+    expect([...scores.values()]).toEqual([
+      99,
+      display(0.75),
+      display(0.5),
+      display(0.25),
+      50,
+    ]);
   });
 
-  it("lets an outlier stand apart instead of squeezing the rest to the top", () => {
+  it("lets an outlier stand apart without flattening the rest", () => {
     const scores = displayScores([
       candidate("outlier", 20),
       candidate("a", 3),
@@ -96,13 +104,13 @@ describe("displayScores", () => {
       candidate("d", 0),
     ]);
     expect(scores.get("outlier")).toBe(99);
-    // Median 2, best 20: a is 1/18 of the way up, which still reads above the median.
-    expect(scores.get("a")).toBe(Math.round(50 + 49 * Math.sqrt(1 / 18)));
+    // Anchor 0, best 20: a is 3/20 of the way up, which still reads well above the floor.
+    expect(scores.get("a")).toBe(display(3 / 20));
     expect(scores.get("a")).toBeGreaterThanOrEqual(60);
-    expect(scores.get("b")).toBe(50);
+    expect(scores.get("d")).toBe(50);
   });
 
-  it("keeps a clear winner from pushing the rest of a top 10 down to the median", () => {
+  it("keeps a clear winner from pushing the rest of a top 10 down to the floor", () => {
     // Shaped like a real result: one dominant moment, then a slow decline.
     const real = [12, 5.2, 4.6, 4.5, 4.1, 3.9, 3.9, 3.6, 3.5, 3.4];
     const rest = Array.from({ length: 40 }, (_, i) => 3.2 - i * 0.05);
@@ -115,17 +123,27 @@ describe("displayScores", () => {
     expect(top10).toEqual([...top10].sort((a, b) => b - a));
   });
 
-  it("scales within the whole result, not just the top 10", () => {
+  it("anchors a big result at its median", () => {
     const many = Array.from({ length: 50 }, (_, i) =>
       candidate(`c${i}`, 100 - i),
     );
     const scores = displayScores(many);
-    // Median 75.5, best 100.
+    // Median 75.5 is below the 11th-best (90), so it's the anchor; the best is 100.
     expect(scores.get("c0")).toBe(99);
-    expect(scores.get("c9")).toBe(Math.round(50 + 49 * Math.sqrt(15.5 / 24.5)));
-    expect(scores.get("c24")).toBe(Math.round(50 + 49 * Math.sqrt(0.5 / 24.5)));
+    expect(scores.get("c9")).toBe(display(15.5 / 24.5));
+    expect(scores.get("c24")).toBe(display(0.5 / 24.5));
     expect(scores.get("c25")).toBe(50);
     expect(scores.get("c49")).toBe(50);
+  });
+
+  it("keeps a mid-sized result's top 10 above the floor", () => {
+    // 15 moments: the median (rank 8) would put ranks 8-10 at 50; the 11th-best anchors instead.
+    const scores = displayScores(
+      Array.from({ length: 15 }, (_, i) => candidate(`c${i}`, 15 - i)),
+    );
+    for (let i = 0; i < 10; i++)
+      expect(scores.get(`c${i}`)).toBeGreaterThan(50);
+    for (let i = 10; i < 15; i++) expect(scores.get(`c${i}`)).toBe(50);
   });
 
   it("is empty for a result without candidates", () => {
