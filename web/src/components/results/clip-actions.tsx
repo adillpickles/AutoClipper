@@ -1,0 +1,163 @@
+"use client";
+
+// Download, Share and Edit for one clip: round icon buttons under a grid cover, or ghost
+// text-and-icon buttons in the list and the pop-up. Download and Share wait for the finished
+// file; Edit always works.
+
+import { ShareMenu } from "@/components/share-menu";
+import { buttonClasses, ButtonLink } from "@/components/ui/button";
+import { IconButton, iconButtonClasses, IconLink } from "@/components/ui/icon-button";
+import { DownloadIcon, EditIcon, ShareIcon } from "@/components/ui/icons";
+import { Tooltip } from "@/components/ui/tooltip";
+import type { Candidate, VodSummary } from "@/lib/api/types";
+import { isClipReady, type ClipExport } from "@/lib/clip-export";
+import { buildClipFilename } from "@/lib/filenames";
+import { titleFor } from "@/lib/reason";
+
+type Vod = Pick<
+  VodSummary,
+  "video_id" | "broadcaster_display_name" | "created_at"
+>;
+
+/** The clip's download name: the server's, or the same pattern built here (#166). */
+export function clipFilename(
+  candidate: Candidate,
+  clip: ClipExport,
+  vod: Vod,
+): string {
+  return (
+    (clip.kind === "export" ? clip.export.filename : null) ??
+    buildClipFilename({
+      channel: vod.broadcaster_display_name ?? null,
+      createdAt: vod.created_at ?? null,
+      title: candidate.title ?? null,
+      rank: candidate.rank,
+      startS: clip.kind === "export" ? clip.export.start_s : candidate.start_s,
+      fallbackId: vod.video_id,
+    })
+  );
+}
+
+export function editHref(jobId: string, candidate: Candidate): string {
+  return `/jobs/${encodeURIComponent(jobId)}/results/${encodeURIComponent(candidate.candidate_id)}`;
+}
+
+interface ActionProps {
+  jobId: string;
+  candidate: Candidate;
+  clip: ClipExport;
+  vod: Vod;
+}
+
+/** The grid tile's row: round download, share and edit icon buttons. */
+export function ClipIconActions({ jobId, candidate, clip, vod }: ActionProps) {
+  const subject = `clip ${candidate.rank}`;
+  const ready = isClipReady(clip);
+  const filename = clipFilename(candidate, clip, vod);
+  return (
+    <>
+      {ready ? (
+        <Tooltip content="Download">
+          <a
+            href={clip.url}
+            download={filename}
+            aria-label={`Download ${subject}`}
+            className={iconButtonClasses({ size: "sm" })}
+          >
+            <DownloadIcon />
+          </a>
+        </Tooltip>
+      ) : (
+        <IconButton
+          size="sm"
+          label={`Download ${subject} (not ready yet)`}
+          disabled
+        >
+          <DownloadIcon />
+        </IconButton>
+      )}
+      {ready ? (
+        <ShareMenu
+          fileUrl={clip.url}
+          filename={filename}
+          title={titleFor(candidate)}
+          channel={vod.broadcaster_display_name}
+          videoId={vod.video_id}
+          startS={clip.export.start_s}
+          subject={subject}
+          trigger="icon"
+          size="sm"
+          side="top"
+          align="end"
+        />
+      ) : (
+        <IconButton size="sm" label={`Share ${subject} (not ready yet)`} disabled>
+          <ShareIcon />
+        </IconButton>
+      )}
+      <IconLink
+        size="sm"
+        href={editHref(jobId, candidate)}
+        label={`Edit ${subject}`}
+      >
+        <EditIcon />
+      </IconLink>
+    </>
+  );
+}
+
+/** The list row's and pop-up's column: ghost Download, Share and Edit buttons with text. */
+export function ClipTextActions({ jobId, candidate, clip, vod }: ActionProps) {
+  const subject = `clip ${candidate.rank}`;
+  const ready = isClipReady(clip);
+  const filename = clipFilename(candidate, clip, vod);
+  const ghost = buttonClasses({
+    variant: "ghost",
+    size: "sm",
+    className: "justify-start",
+  });
+  return (
+    <div className="flex flex-wrap items-start gap-1 sm:flex-col sm:items-stretch">
+      {ready ? (
+        <a href={clip.url} download={filename} className={ghost}>
+          <DownloadIcon />
+          Download<span className="sr-only"> {subject}</span>
+        </a>
+      ) : (
+        <button type="button" disabled className={ghost}>
+          <DownloadIcon />
+          Download
+          <span className="sr-only"> {subject} (not ready yet)</span>
+        </button>
+      )}
+      {ready ? (
+        <ShareMenu
+          fileUrl={clip.url}
+          filename={filename}
+          title={titleFor(candidate)}
+          channel={vod.broadcaster_display_name}
+          videoId={vod.video_id}
+          startS={clip.export.start_s}
+          subject={subject}
+          variant="ghost"
+          size="sm"
+          align="end"
+        />
+      ) : (
+        <button type="button" disabled className={ghost}>
+          <ShareIcon />
+          Share<span className="sr-only"> {subject} (not ready yet)</span>
+        </button>
+      )}
+      <ButtonLink
+        href={editHref(jobId, candidate)}
+        variant="ghost"
+        size="sm"
+        className="justify-start"
+      >
+        <EditIcon />
+        Edit<span className="sr-only"> {subject}</span>
+      </ButtonLink>
+    </div>
+  );
+}

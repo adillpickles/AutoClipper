@@ -1,4 +1,62 @@
-import type { ClipExport } from "@/components/clip-card";
+import type { Export, Progress } from "@/lib/api/types";
+
+/** What the results screen knows about one moment's vertical clip. */
+export type ClipExport =
+  | { kind: "pending" }
+  | { kind: "export"; export: Export; url: string | null }
+  | { kind: "unavailable"; message: string }
+  | { kind: "error"; message: string };
+
+export const PENDING_CLIP: ClipExport = { kind: "pending" };
+
+/** Whether the clip has a finished file to play and download. */
+export function isClipReady(
+  clip: ClipExport | undefined,
+): clip is { kind: "export"; export: Export; url: string } {
+  return (
+    clip?.kind === "export" && clip.export.state === "done" && clip.url !== null
+  );
+}
+
+/** Whether the clip is still on its way (requested, queued or rendering). */
+export function isClipWorking(clip: ClipExport | undefined): boolean {
+  if (!clip || clip.kind === "pending") return true;
+  return (
+    clip.kind === "export" &&
+    (clip.export.state === "queued" || clip.export.state === "running")
+  );
+}
+
+/** The failure message of a clip that couldn't be rendered, or `null`. */
+export function clipFailure(clip: ClipExport | undefined): string | null {
+  if (clip?.kind === "error") return clip.message;
+  if (clip?.kind === "export" && clip.export.state === "failed") {
+    return clip.export.error?.message ?? "Rendering failed.";
+  }
+  return null;
+}
+
+function percent(fraction: number): number {
+  return Math.round(Math.min(100, Math.max(0, fraction * 100)));
+}
+
+/**
+ * How far along a render is, 0–100, or `null` when it can't be told: the server's estimate
+ * (`overall_fraction`) when it has one, else the finished stages plus the current one's
+ * measured share.
+ */
+export function renderPercent(progress: Progress | null): number | null {
+  if (!progress) return null;
+  if (
+    progress.overall_fraction !== null &&
+    progress.overall_fraction !== undefined
+  ) {
+    return percent(progress.overall_fraction);
+  }
+  if (progress.stage_count <= 0 || progress.stage_index <= 0) return null;
+  const done = progress.stage_index - 1 + (progress.stage_fraction ?? 0);
+  return percent(done / progress.stage_count);
+}
 
 /**
  * Whether two clip states would show the same thing. Export polls bring back a new object every
