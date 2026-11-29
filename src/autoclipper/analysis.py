@@ -120,7 +120,11 @@ class SignalStrength(_Model):
     """How strongly chat and audio peaked inside a candidate (api-contract.md § 4.2, #259).
 
     The peak window z-scores the results screen grades from. A family that didn't arrive (no
-    chat replay, no audio) is ``None``.
+    chat replay, no audio) is ``None``. The pipeline (#265, `autoclipper.models.explain`) fills
+    each with its own family's peak over the candidate's windows: ``chat_msg_rate_z``, and
+    ``audio_rms_max_z`` skipping Twitch-muted windows, the same peaks ``signal_details`` quote.
+    So ``audio_z`` is also ``None`` when audio arrived but none of the candidate's windows has
+    usable audio, e.g. Twitch muted every one of them.
     """
 
     chat_z: FiniteFloat | None = None
@@ -220,6 +224,23 @@ class Activity(_Model):
         return len(series)
 
 
+class AnalysisRange(_Model):
+    """The part of the VOD an analysis ranked, ``[start_s, end_s)`` in VOD time (#265)."""
+
+    start_s: FiniteFloat = Field(ge=0)
+    end_s: FiniteFloat
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.end_s <= self.start_s:
+            raise ValueError("analysis_range end_s must be after start_s")
+        return self
+
+
+# Candidate bounds are compared with the analysis range this loosely (float rounding).
+_RANGE_TOLERANCE_S: Final = 1e-6
+
+
 class AnalysisResult(_Model):
     """One analyzed VOD (api-contract.md § 4.1), checked against § 4.5."""
 
@@ -237,9 +258,24 @@ class AnalysisResult(_Model):
     # Chat and loudness over the stream for the timeline (#213). Omitted when neither family
     # arrived, or in a file saved before it existed.
     activity: Activity | None = Field(default=None, exclude_if=lambda v: v is None)
+    # The part of the VOD that was ranked when the user picked one (#265). Omitted for the
+    # whole VOD, and in files saved before it existed. `activity` always covers the whole VOD.
+    analysis_range: AnalysisRange | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @model_validator(mode="after")
     def _check(self) -> Self:
+        if self.analysis_range is not None:
+            span = self.analysis_range
+            if span.end_s > self.vod.duration_s + _RANGE_TOLERANCE_S:
+                raise ValueError("analysis_range ends after the VOD")
+            outside = [
+                c.candidate_id
+                for c in self.candidates
+                if c.start_s < span.start_s - _RANGE_TOLERANCE_S
+                or c.end_s > span.end_s + _RANGE_TOLERANCE_S
+            ]
+            if outside:
+                raise ValueError(f"candidate {outside[0]} lies outside analysis_range")
         if self.activity is not None:
             # One point per step from 0: the last one starts before the end, and only the
             # tail too short for a window (under ACTIVITY_MIN_TAIL_S) has no point.

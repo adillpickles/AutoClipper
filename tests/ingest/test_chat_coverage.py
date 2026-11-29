@@ -139,6 +139,36 @@ def test_the_warning_helper_matches_the_coverage() -> None:
     assert partly_missing_warning(every(5.0, 0.0, HOUR_S), HOUR_S) is None
 
 
+def test_a_range_warns_only_about_the_gaps_it_overlaps() -> None:
+    """#265 review: a ranged analysis names only the holes inside its range. Gaps are still
+    found over the whole VOD: the edges that make a gap suspect can lie outside the range."""
+    gappy = every(1.0, 0.0, 300.0) + every(1.0, 1800.0, 2400.0) + every(1.0, 3300.0, HOUR_S)
+
+    both = partly_missing_warning(gappy, HOUR_S)
+    late = partly_missing_warning(gappy, HOUR_S, span=(2000.0, 3000.0))
+    inside = partly_missing_warning(gappy, HOUR_S, span=(600.0, 1200.0))  # inside the first gap
+
+    assert both is not None
+    assert "minutes 5-30, 40-55 of the VOD" in both
+    assert late is not None
+    assert "minutes 40-55 of the VOD" in late
+    assert "5-30" not in late
+    assert inside is not None
+    assert "minutes 5-30 of the VOD" in inside
+    assert partly_missing_warning(gappy, HOUR_S, span=(1800.0, 2400.0)) is None  # touches both
+    assert partly_missing_warning(gappy, HOUR_S, span=(0.0, 300.0)) is None
+    assert partly_missing_warning(gappy, HOUR_S, span=(0.0, HOUR_S)) == both
+
+
+def test_the_gaps_in_a_span_overlap_it() -> None:
+    coverage = chat_coverage(every(1.0, 0.0, 300.0) + every(1.0, 1800.0, HOUR_S), HOUR_S)
+
+    assert coverage.suspect_gaps_in(None) == ((300.0, 1800.0),)
+    assert coverage.suspect_gaps_in((1799.0, 2000.0)) == ((300.0, 1800.0),)
+    assert coverage.suspect_gaps_in((1800.0, 2000.0)) == ()  # touching isn't overlapping
+    assert coverage.describe_gaps(compact=True, span=(0.0, 400.0)) == "5-30"
+
+
 def test_an_empty_replay_covers_nothing_but_is_not_flagged() -> None:
     coverage = chat_coverage([], HOUR_S)
 

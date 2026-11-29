@@ -35,7 +35,17 @@ analyze`` writes and the API will return (#45):
    Each lowered candidate's reason says why, and a VOD with a long silent stretch gets the
    ``audio_partly_silent`` warning (whatever the scorer). Named baselines and trained models
    rank unchanged.
-6. **Candidates** (`generate_candidates`): ranked, merged with the snapshot's moments.
+6. **Candidates** (`generate_candidates`): ranked, merged with the snapshot's moments, each as
+   long as the user's clip length allows (`clip_length`, `candidate_params_for`).
+
+**Part of a VOD** (`range_start_s`, `range_end_s`, #265). Ingest and the features stay
+whole-VOD (cached and reused; the z-scores and the timeline's `activity` describe the whole
+stream), and only the windows that lie inside the range are scored, ranked and turned into
+candidates, which stay inside it. Viewer-clip moments that don't overlap the range's ranked
+windows are dropped, as are the muted segments, silent audio and chat gaps outside it from the
+warnings. The range's own edges count as the stream's start and end for the ranking rules
+(`apply_ranking_rules`). The result records the range as `analysis_range`; a range covering the
+whole VOD is the whole VOD, with exactly the result of a call without one.
 
 How long each stage took is logged. The result JSON is written atomically to
 ``<artifacts_dir>/analysis/<video_id>.json`` (or `out_path`), where ``autoclipper
@@ -56,6 +66,7 @@ import polars as pl
 
 from autoclipper.analysis import (
     MAX_CANDIDATES,
+    AnalysisRange,
     AnalysisResult,
     AnalysisWarning,
     Candidate,
@@ -80,7 +91,7 @@ from autoclipper.ffmpeg import FFmpegError, MediaInfo, Runner, probe
 from autoclipper.ingest.catalog import CatalogEntry, read_catalog
 from autoclipper.ingest.chat_coverage import partly_missing_warning
 from autoclipper.ingest.media import normalized_audio_path, validate_video_id
-from autoclipper.ingest.twitch_api import Vod
+from autoclipper.ingest.twitch_api import Broadcaster, Vod
 from autoclipper.ingest.vod import (
     IngestTools,
     StepResult,
@@ -95,7 +106,11 @@ from autoclipper.labels.moments import merge_clips_into_moments
 from autoclipper.labels.windows import make_windows
 from autoclipper.models.base import Scorer, ScorerError, load_scorer, make_scorer
 from autoclipper.models.baselines import ChatLoudness, ChatSpike, Loudness
-from autoclipper.models.candidates import MomentInput, generate_candidates
+from autoclipper.models.candidates import (
+    MomentInput,
+    candidate_params_for,
+    generate_candidates,
+)
 from autoclipper.models.explain import candidate_stats, explain_candidates
 from autoclipper.models.ranking_rules import (
     RankingRules,
@@ -105,6 +120,7 @@ from autoclipper.models.ranking_rules import (
     silent_seconds,
 )
 from autoclipper.models.title_polish import TitlePolisherConfig, polish_titles
+from autoclipper.schemas import MIN_RANGE_S, ClipLength
 
 log = logging.getLogger(__name__)
 
@@ -115,6 +131,7 @@ VIDEO_MISMATCH_TOLERANCE_S: Final = 2.0
 """How far a --video file's duration may be from the VOD's (api-contract.md § 3.1)."""
 
 type FailureCode = Literal[
+    "invalid_range",
     "invalid_video_path",
     "vod_unavailable",
     "vod_unsupported",
@@ -179,6 +196,10 @@ def analyze_vod(
     speech_transcriber: Transcriber | None = None,
     title_polisher: TitlePolisherConfig | None = None,
     ranking_rules: RankingRules | None = None,
+    range_start_s: float | None = None,
+    range_end_s: float | None = None,
+    clip_length: ClipLength = "auto",
+    on_broadcaster: Callable[[Broadcaster], None] | None = None,
 ) -> AnalysisResult:
     """Run the whole pipeline for one VOD and write its ranked candidates.
 
@@ -219,16 +240,31 @@ def analyze_vod(
         ranking_rules: The default ranking's rules (`load_ranking_rules`,
             ``configs/ranking.yaml``); None uses the built-in defaults, which equal that file.
             They apply when `baseline` is the default and no `model_dir` is given.
+        range_start_s: Analyze only the VOD from here on (seconds; None is the start, #265).
+        range_end_s: Analyze only the VOD up to here (seconds; None, or past the VOD's end, is
+            its end).
+        clip_length: The candidates' length bounds (`autoclipper.schemas.CLIP_LENGTHS_S`);
+            ``auto`` is 20-45 s.
+        on_broadcaster: Called with the channel (login, display name and, from Get Users, the
+            avatar) once it's known, just before the result is written: from the Get Users call,
+            else from the channel's row cached on disk (no avatar). Not called when neither has
+            it. An exception it raises propagates and fails the run. The API worker uses it for
+            the job's ``broadcaster_login`` and ``profile_image_url`` (#265).
 
     Returns:
         The written `AnalysisResult`, ranked candidates first.
 
     Raises:
-        ValueError: `video_id` isn't a Twitch video ID.
+        ValueError: `video_id` isn't a Twitch video ID, or `clip_length` isn't a clip length.
         AnalyzeError: The analysis failed with a contract code (§ 3.5); nothing is written.
+            A range that isn't a span from 0 on is ``invalid_range``, and so is one that leaves
+            less than `MIN_RANGE_S` of the VOD once its end is clamped to the VOD's (§ 3.5; at
+            ``resolving_vod``, before anything is downloaded).
         ScorerError: `baseline` isn't a known scorer name, or `model_dir` isn't a saved run.
     """
     validate_video_id(video_id)
+    _check_range(range_start_s, range_end_s)
+    candidate_params = candidate_params_for(clip_length)
     # The chosen scorer is validated before anything is downloaded: a bad name or model
     # directory is an input error, not something minutes of fetching should precede.
     chosen = load_scorer(model_dir) if model_dir is not None else make_scorer(baseline)
@@ -253,6 +289,7 @@ def analyze_vod(
             raise AnalyzeError(
                 "vod_unsupported", f"the video is a {vod.type}, not a past broadcast"
             )
+        _check_range_fits(vod.duration_s, range_start_s, range_end_s)
         if video_info is not None:
             assert video_file is not None
             # ffprobe's container duration spans the first to the last raw timestamp, so a
@@ -372,8 +409,16 @@ def analyze_vod(
                 "already have with --video to analyze it anyway",
             )
 
-    if vod.muted_segments:
-        spans = ", ".join(f"{s.offset_s:.0f}s+{s.duration_s:.0f}s" for s in vod.muted_segments)
+    # The part of the VOD to rank (None: all of it); checked against the VOD in `check_vod`.
+    span = _analysis_span(vod.duration_s, range_start_s, range_end_s)
+    muted_segments = [
+        segment
+        for segment in vod.muted_segments
+        if span is None
+        or (segment.offset_s < span[1] and segment.offset_s + segment.duration_s > span[0])
+    ]
+    if muted_segments:
+        spans = ", ".join(f"{s.offset_s:.0f}s+{s.duration_s:.0f}s" for s in muted_segments)
         warnings.append(
             AnalysisWarning(
                 code="audio_partly_muted",
@@ -393,7 +438,7 @@ def analyze_vod(
                 (pl.col("video_id") == video_id) & pl.col("vod_offset_s").is_not_null()
             )["clip_id"].n_unique()
         )
-        moments = _moments_of(snapshot.clips, video_id)
+        moments = _moments_of(snapshot.clips, video_id, span)
         incomplete = snapshot.manifest.get("complete") is False or bool(
             snapshot.manifest.get("saturated_ranges")
         )
@@ -436,14 +481,17 @@ def analyze_vod(
             video_id, vod.duration_s, tuple((s.offset_s, s.duration_s) for s in vod.muted_segments)
         ),
     )
+    # The windows that are scored and ranked: those inside the range. The features (and the
+    # timeline's activity) still cover every window, so the z-scores describe the whole stream.
+    ranked_windows = windows if span is None else _windows_in(windows, span)
     # The chat replay is read once: its features, and its message count for the result (#188).
     n_chat_messages: int | None = None
     chat_features: pl.DataFrame | None = None
     if chat_ok:
         messages = pl.read_parquet(chat_path(data_dir, video_id))
         n_chat_messages = messages.height
-        # A replay with long holes inside busy chat (#240).
-        gappy = partly_missing_warning(messages["offset_s"].to_list(), vod.duration_s)
+        # A replay with long holes inside busy chat (#240), counted inside the range only.
+        gappy = partly_missing_warning(messages["offset_s"].to_list(), vod.duration_s, span=span)
         if gappy is not None:
             add_warning("chat_partly_missing", gappy)
         chat_features = _timed(
@@ -468,17 +516,22 @@ def analyze_vod(
     use_rules = rules.enabled and model_dir is None and baseline == DEFAULT_SCORER
     if audio_features is not None:
         silent_s = silent_seconds(
-            audio_features.join(windows.select("window_id", "start_s", "end_s"), on="window_id"),
+            audio_features.join(
+                ranked_windows.select("window_id", "start_s", "end_s"), on="window_id"
+            ),
             rules,
         )
         if silent_s >= rules.silent_warning_min_s:
-            add_warning("audio_partly_silent", _silent_message(silent_s, ranked_lower=use_rules))
+            add_warning(
+                "audio_partly_silent",
+                _silent_message(silent_s, ranked_lower=use_rules, ranged=span is not None),
+            )
     stage("ranking")
     try:
         scored = _timed(
             "scoring",
             lambda: _score_windows(
-                windows,
+                ranked_windows,
                 chat_features,
                 audio_features,
                 baseline=baseline,
@@ -498,13 +551,17 @@ def analyze_vod(
         # Viewer-clip moments alone rank, in stream order; the scorer field records that
         # no signal scored anything (a zero score everywhere would invent a peak at 0 s).
         scorer_info = ScorerInfo(kind="heuristic", name="no_signals")
-        candidates = _timed("candidates", lambda: _moments_only(moments, vod.duration_s))
+        candidates = _timed(
+            "candidates", lambda: _moments_only(moments, span or (0.0, vod.duration_s))
+        )
     else:
         scores, scorer, run_id = scored
         scorer_info = ScorerInfo(kind=scorer.kind, name=scorer.name, run_id=run_id)
         features = _feature_frame(chat_features, audio_features)
         if use_rules:
-            ruled = apply_ranking_rules(scores, features, duration_s=vod.duration_s, rules=rules)
+            ruled = apply_ranking_rules(
+                scores, features, duration_s=vod.duration_s, rules=rules, analysis_range=span
+            )
             scores = ruled.scores
         audio_wav = normalized_audio_path(data_dir, video_id) if audio_ok else None
         ranked_scores = scores
@@ -516,6 +573,8 @@ def analyze_vod(
                 features=features,
                 moments=moments,
                 audio_path=audio_wav,
+                params=candidate_params,
+                bounds_s=span,
             ),
         )
         if ruled is not None:
@@ -571,13 +630,16 @@ def analyze_vod(
         candidates = _timed(
             "polish_titles", lambda: polish_titles(explained, stats, title_polisher)
         )
+    display_name, broadcaster = _broadcaster(vod.broadcaster_id, data_dir, tools)
+    if broadcaster is not None and on_broadcaster is not None:
+        on_broadcaster(broadcaster)
     result = AnalysisResult(
         generated_at=clock(),
         vod=VodSummary(
             video_id=video_id,
             title=vod.title,
             broadcaster_id=vod.broadcaster_id,
-            broadcaster_display_name=_broadcaster_display_name(vod.broadcaster_id, data_dir, tools),
+            broadcaster_display_name=display_name,
             duration_s=vod.duration_s,
             created_at=vod.created_at,
         ),
@@ -586,13 +648,14 @@ def analyze_vod(
         warnings=tuple(warnings),
         candidates=tuple(candidates),
         n_chat_messages=n_chat_messages,
-        n_windows=windows.height if scored is not None else None,
+        n_windows=ranked_windows.height if scored is not None else None,
         activity=_timed(
             "activity",
             lambda: timeline_activity(
                 windows, chat_features, audio_features, duration_s=vod.duration_s
             ),
         ),
+        analysis_range=None if span is None else AnalysisRange(start_s=span[0], end_s=span[1]),
     )
     path = result_path(artifacts_dir, video_id, out_path)
     _write_result(path, result)
@@ -661,6 +724,68 @@ def _probe_video_file(video_file: Path | None, runner: Runner | None) -> MediaIn
     return info
 
 
+def _check_range(range_start_s: float | None, range_end_s: float | None) -> None:
+    """Reject a range that can't be a part of any VOD (``invalid_range``, § 3.5)."""
+    for name, value in (("start", range_start_s), ("end", range_end_s)):
+        if value is not None and not (math.isfinite(value) and value >= 0):
+            raise AnalyzeError("invalid_range", f"the range's {name} must be 0 s or later")
+    start = 0.0 if range_start_s is None else range_start_s
+    if range_end_s is not None and range_end_s <= start:
+        raise AnalyzeError("invalid_range", "the range must end after it starts")
+
+
+def _check_range_fits(
+    duration_s: float, range_start_s: float | None, range_end_s: float | None
+) -> None:
+    """``invalid_range`` when the range, its end clamped to the VOD's, leaves under a minute.
+
+    A range covering the whole VOD is the whole VOD, however short the VOD is (§ 3.5).
+    """
+    span = _analysis_span(duration_s, range_start_s, range_end_s)
+    if span is None or span[1] - span[0] >= MIN_RANGE_S:
+        return
+    if span[0] >= duration_s:
+        message = (
+            f"The range starts at {_clock(span[0])}, at or after the VOD ends "
+            f"({_clock(duration_s)}). Pick a range with at least a minute of the VOD in it."
+        )
+    else:
+        message = (
+            f"The range leaves only {_clock(max(span[1] - span[0], 0.0))} of the VOD "
+            f"({_clock(duration_s)} long). Pick a range with at least a minute of the VOD in it."
+        )
+    raise AnalyzeError("invalid_range", message)
+
+
+def _analysis_span(
+    duration_s: float, range_start_s: float | None, range_end_s: float | None
+) -> tuple[float, float] | None:
+    """The part of the VOD to rank, its end clamped to the VOD's; None for the whole VOD.
+
+    A range covering the whole VOD (from 0, to its end or past it) is the whole VOD, so it
+    gives exactly the result of no range at all.
+    """
+    start = 0.0 if range_start_s is None else float(range_start_s)
+    end = duration_s if range_end_s is None else min(float(range_end_s), duration_s)
+    if start <= 0 and end >= duration_s:
+        return None
+    return start, end
+
+
+def _windows_in(windows: pl.DataFrame, span: tuple[float, float]) -> pl.DataFrame:
+    """The windows lying inside `span` (a window straddling an edge is left out)."""
+    lo, hi = span
+    return windows.filter((pl.col("start_s") >= lo) & (pl.col("end_s") <= hi))
+
+
+def _clock(seconds: float) -> str:
+    """``h:mm:ss`` (or ``m:ss``) for messages."""
+    total = max(0, math.floor(seconds))
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
+
+
 def _missing_reason(what: str, entry: CatalogEntry | None) -> str:
     """A `*_missing` warning message: what happened, and whether a retry may help."""
     return _missing_message(
@@ -668,12 +793,13 @@ def _missing_reason(what: str, entry: CatalogEntry | None) -> str:
     )
 
 
-def _silent_message(silent_s: float, *, ranked_lower: bool) -> str:
+def _silent_message(silent_s: float, *, ranked_lower: bool, ranged: bool = False) -> str:
     """The ``audio_partly_silent`` warning: how much audio is silent, and what that changed."""
     minutes = silent_s / 60
     amount = f"about {minutes:.0f} minutes" if minutes >= 1.5 else f"about {silent_s:.0f} s"
+    where = "the selected range's audio" if ranged else "the VOD's audio"
     message = (
-        f"{amount[0].upper()}{amount[1:]} of the VOD's audio is silent (often music muted out of "
+        f"{amount[0].upper()}{amount[1:]} of {where} is silent (often music muted out of "
         "the VOD, or a starting screen), so audio signals are unreliable there"
     )
     return message + ("; moments there were ranked lower" if ranked_lower else "")
@@ -718,13 +844,18 @@ def _read_snapshot(data_dir: Path, video_id: str) -> _Snapshot | None:
     return None
 
 
-def _moments_of(clips: pl.DataFrame, video_id: str) -> list[MomentInput]:
-    """The snapshot's viewer-clip moments of this VOD, for candidate generation."""
+def _moments_of(
+    clips: pl.DataFrame, video_id: str, span: tuple[float, float] | None = None
+) -> list[MomentInput]:
+    """The snapshot's viewer-clip moments of this VOD, for candidate generation.
+
+    With a `span` (the analyzed part of the VOD), only the moments overlapping it.
+    """
     merged = merge_clips_into_moments(clips.filter(pl.col("video_id") == video_id))
     skipped = merged.n_without_vod_offset + merged.n_without_video
     if skipped:
         log.info("clips without a VOD position skipped video_id=%s n=%d", video_id, skipped)
-    return [
+    moments = [
         MomentInput(
             moment_id=row["moment_id"],
             start_s=row["start_s"],
@@ -733,6 +864,16 @@ def _moments_of(clips: pl.DataFrame, video_id: str) -> list[MomentInput]:
         )
         for row in merged.moments.iter_rows(named=True)
     ]
+    if span is None:
+        return moments
+    inside = [m for m in moments if m.start_s < span[1] and m.end_s > span[0]]
+    if len(inside) < len(moments):
+        log.info(
+            "viewer-clip moments outside the range dropped video_id=%s n=%d",
+            video_id,
+            len(moments) - len(inside),
+        )
+    return inside
 
 
 def _feature_frame(
@@ -828,24 +969,26 @@ def _score_windows(
     return _with_window_bounds(scores, windows), scorer, None
 
 
-def _moments_only(moments: Sequence[MomentInput], duration_s: float) -> list[Candidate]:
+def _moments_only(moments: Sequence[MomentInput], span: tuple[float, float]) -> list[Candidate]:
     """Viewer-clip moments as candidates in stream order, when no signal scored anything.
 
-    Each keeps its own span, clamped to the VOD; a moment that no longer fits is dropped.
-    At most `MAX_CANDIDATES` rank (the first ones in stream order).
+    Each keeps its own span, clamped to `span` (the VOD, or the analyzed part of it); a moment
+    that no longer fits is dropped. At most `MAX_CANDIDATES` rank (the first ones in stream
+    order).
     """
+    lo, hi = span
     kept = [
         moment
         for moment in sorted(moments, key=lambda m: (m.start_s, m.moment_id))
-        if moment.start_s < duration_s and min(moment.end_s, duration_s) > moment.start_s
+        if max(moment.start_s, lo) < hi and min(moment.end_s, hi) > max(moment.start_s, lo)
     ][:MAX_CANDIDATES]
     return [
         Candidate(
             candidate_id=f"c{rank:03d}",
             rank=rank,
             score=0.0,
-            start_s=float(moment.start_s),
-            end_s=float(min(moment.end_s, duration_s)),
+            start_s=float(max(moment.start_s, lo)),
+            end_s=float(min(moment.end_s, hi)),
             source="viewer_clips",
             n_viewer_clips=len(moment.clip_ids),
             top_signals=(),
@@ -887,12 +1030,15 @@ def _nothing_to_rank(
     )
 
 
-def _broadcaster_display_name(broadcaster_id: str, data_dir: Path, tools: IngestTools) -> str:
-    """The channel's display name (Get Users by ID), persisting its canonical login on disk.
+def _broadcaster(
+    broadcaster_id: str, data_dir: Path, tools: IngestTools
+) -> tuple[str, Broadcaster | None]:
+    """The channel's display name and row (Get Users by ID), persisting its login on disk.
 
     Upserts the fetched `Broadcaster` row into ``processed/broadcasters.parquet`` on a best-effort
     basis so downstream preset lookup resolves the canonical login even on a fresh data directory.
-    Falls back to a cached row in ``broadcasters.parquet`` or to `broadcaster_id`.
+    Falls back to a cached row in ``broadcasters.parquet`` (which keeps no avatar), or to
+    `broadcaster_id` as the name and no row.
     """
     if tools.helix is not None:
         try:
@@ -914,7 +1060,7 @@ def _broadcaster_display_name(broadcaster_id: str, data_dir: Path, tools: Ingest
                     type(exc).__name__,
                     str(exc),
                 )
-            return user.display_name
+            return user.display_name, user
     try:
         cached = read_broadcaster(data_dir, broadcaster_id)
     except Exception as exc:
@@ -924,8 +1070,8 @@ def _broadcaster_display_name(broadcaster_id: str, data_dir: Path, tools: Ingest
             type(exc).__name__,
             str(exc),
         )
-        return broadcaster_id
-    return cached.display_name if cached is not None else broadcaster_id
+        return broadcaster_id, None
+    return (cached.display_name, cached) if cached is not None else (broadcaster_id, None)
 
 
 def result_path(artifacts_dir: Path, video_id: str, out_path: Path | None = None) -> Path:

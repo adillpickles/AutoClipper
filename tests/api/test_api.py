@@ -62,7 +62,7 @@ from autoclipper.ingest.media import (
     VideoSegment,
     VodAccessRestrictedError,
 )
-from autoclipper.ingest.twitch_api import HelixClient
+from autoclipper.ingest.twitch_api import Broadcaster, HelixClient
 from autoclipper.ingest.vod import IngestTools
 
 API = "/api/v1"
@@ -3020,8 +3020,12 @@ class PipelineProbe:
         clock: Callable[[], datetime],
         on_stage: Callable[[str], None],
         on_warnings: Callable[[Sequence[AnalysisWarning]], None],
+        range_start_s: float | None = None,
+        range_end_s: float | None = None,
+        clip_length: str = "auto",
+        on_broadcaster: Callable[[Broadcaster], None] | None = None,
     ) -> AnalysisResult:
-        del lexicon, clock  # unused by the fake; the call records the rest
+        del lexicon, clock, on_broadcaster  # unused by the fake; the call records the rest
         assert self.service is not None
         call: dict[str, object] = {
             "video_id": video_id,
@@ -3030,6 +3034,8 @@ class PipelineProbe:
             "tools": tools,
             "video_file": video_file,
             "baseline": baseline,
+            "range": (range_start_s, range_end_s),
+            "clip_length": clip_length,
         }
         self.calls.append(call)
         (record,) = list(self.service._jobs.values())

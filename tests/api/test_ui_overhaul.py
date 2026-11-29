@@ -165,8 +165,9 @@ def _fake_analyze(
     clock: Callable[[], datetime],
     on_stage: Callable[[str], None],
     on_warnings: Callable[[Sequence[AnalysisWarning]], None],
+    **options: object,
 ) -> AnalysisResult:
-    del data_dir, artifacts_dir, tools, lexicon, video_file, baseline, clock, on_warnings
+    del data_dir, artifacts_dir, tools, lexicon, video_file, baseline, clock, on_warnings, options
     on_stage("resolving_vod")
     result = mock.scenario_for("9000000001").result
     assert result is not None

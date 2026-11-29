@@ -17,7 +17,7 @@ import pytest
 from pydantic import SecretStr
 from typer.testing import CliRunner
 
-from autoclipper.analysis import AnalysisResult, ScorerInfo, VodSummary, rank_key
+from autoclipper.analysis import AnalysisRange, AnalysisResult, ScorerInfo, VodSummary, rank_key
 from autoclipper.analyze import AnalyzeError, analyze_vod, result_path
 from autoclipper.cli import ExitCode, app
 from autoclipper.config import TwitchCredentials
@@ -294,6 +294,99 @@ def test_a_full_run_ranks_candidates_and_writes_the_result(
     assert path.is_file()
     assert AnalysisResult.model_validate_json(path.read_text(encoding="utf-8")) == result
     assert not list(artifacts.rglob("*.part"))
+
+
+def chat_bursts(bursts: dict[float, int]) -> bytes:
+    """A TwitchDownloaderCLI replay of the fixture VOD: `count` messages, one every 0.1 s and
+    each from another viewer, from each burst's offset in seconds."""
+    root = json.loads((FIXTURES / "chat_replay.json").read_text(encoding="utf-8"))
+    template = root["comments"][0]
+    comments: list[dict[str, object]] = []
+    for start_s, count in bursts.items():
+        for i in range(count):
+            n = len(comments) + 1
+            comments.append(
+                {
+                    **template,
+                    "_id": f"00000000-0000-4000-8000-{n:012d}",
+                    "content_offset_seconds": start_s + i * 0.1,
+                    "commenter": {
+                        **template["commenter"],
+                        "_id": f"{9400000000 + i}",
+                        "name": f"viewer_{i:03d}",
+                        "display_name": f"Viewer_{i:03d}",
+                    },
+                    "message": {
+                        **template["message"],
+                        "body": "LUL no way",
+                        "fragments": [{"text": "LUL no way", "emoticon": None}],
+                        "emoticons": [],
+                    },
+                }
+            )
+    return json.dumps({**root, "comments": comments}).encode("utf-8")
+
+
+@pytest.mark.ffmpeg
+def test_a_ranged_run_ranks_only_the_range_and_says_where_its_edges_are(
+    tmp_path: Path,
+    chat_binary: Path,
+    audio_source: Path,
+    lexicon: Lexicon,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """#265 end to end on the 1-hour VOD: candidates stay inside 10:00.5-30:00, a burst in the
+    range's first or last 3 minutes is ranked lower with the "selected range" wording, and a
+    viewer clip reaching into the range by less than a window is dropped quietly."""
+    import logging
+
+    caplog.set_level(logging.INFO)
+    # Bursts before the range, at its start, in its middle and at its end.
+    chat = FakeChatTool(chat_bursts({300.0: 60, 700.0: 60, 1200.0: 60, 1740.0: 60}))
+    clips = [
+        {**clip_record(1, VOD_CREATED), "vod_offset": 605},  # 575-605 s: the range's edge
+        {**clip_record(2, VOD_CREATED), "vod_offset": 1215},  # 1185-1215 s: the middle burst
+    ]
+    twitch = FakeTwitch(clips=clips)
+
+    result = analyze_vod(
+        VIDEO_ID,
+        data_dir=tmp_path / "data",
+        artifacts_dir=tmp_path / "artifacts",
+        tools=tools(chat_binary, twitch=twitch, chat=chat, downloader=FakeDownloader(audio_source)),
+        lexicon=lexicon,
+        clock=lambda: NOW,
+        range_start_s=600.5,
+        range_end_s=1800.0,
+    )
+
+    assert result.analysis_range == AnalysisRange(start_s=600.5, end_s=1800.0)
+    assert result.n_windows == 119  # 610-1800 s
+    assert result.n_viewer_clips_total == 2  # whole-VOD, like the chat count
+    # The mute at 120 s is outside the range, and so is the replay's chatless last half hour
+    # (#240's check sees a gap from 30:00, which only touches the range).
+    assert warning_codes(result) == []
+    assert result.candidates
+    assert all(600.5 <= c.start_s < c.end_s <= 1800.0 for c in result.candidates)
+
+    def holding(offset_s: float) -> str:
+        (candidate,) = [c for c in result.candidates if c.start_s <= offset_s < c.end_s]
+        assert candidate.reason is not None
+        return candidate.reason
+
+    assert "ranked lower: near the start of the selected range" in holding(705.0)
+    assert "ranked lower: near the end of the selected range" in holding(1745.0)
+    assert "ranked lower" not in holding(1205.0)
+    assert not any("of the stream" in (c.reason or "") for c in result.candidates)
+    middle = next(c for c in result.candidates if c.start_s <= 1205.0 < c.end_s)
+    assert middle.source == "both"
+    assert middle.rank == 1
+    # The edge clip can't become a candidate of its own, and isn't warned about.
+    assert not [
+        r
+        for r in caplog.records
+        if r.name == "autoclipper.models.candidates" and r.levelno >= logging.WARNING
+    ]
 
 
 def test_a_vod_with_zero_viewer_clips_is_not_a_warning(
@@ -1765,7 +1858,7 @@ def test_a_gappy_chat_replay_warns_chat_partly_missing(
     monkeypatch.setattr(coverage_module, "MIN_GAP_S", 60.0)
     monkeypatch.setattr(coverage_module, "MIN_EDGE_MESSAGES", 5)
 
-    def run(name: str) -> AnalysisResult:
+    def run(name: str, range_end_s: float | None = None) -> AnalysisResult:
         return analyze_vod(
             video_id,
             data_dir=root,
@@ -1773,6 +1866,7 @@ def test_a_gappy_chat_replay_warns_chat_partly_missing(
             tools=IngestTools(),
             lexicon=lexicon,
             clock=lambda: NOW,
+            range_end_s=range_end_s,
         )
 
     assert "chat_partly_missing" not in {w.code for w in run("whole").warnings}
@@ -1788,6 +1882,11 @@ def test_a_gappy_chat_replay_warns_chat_partly_missing(
     assert "minutes 1-3 of the VOD" in warnings["chat_partly_missing"]  # 80-200 s
     assert result.candidates  # chat signals degrade, the job still ranks
     assert pl.read_parquet(chat_file).height == gappy.height  # kept, not deleted
+    # A range that ends before the hole doesn't hear about it (#265 review).
+    before = run("before", range_end_s=70.0)
+    assert before.analysis_range is not None
+    assert "chat_partly_missing" not in {w.code for w in before.warnings}
+    assert "chat_partly_missing" in {w.code for w in run("into", range_end_s=120.0).warnings}
 
 
 def test_a_vod_without_a_length_gets_no_coverage_warning(
@@ -1803,9 +1902,11 @@ def test_a_vod_without_a_length_gets_no_coverage_warning(
     durations: list[float] = []
     real = analyze_module.partly_missing_warning
 
-    def spy(offsets_s: Sequence[float], duration_s: float) -> str | None:
+    def spy(
+        offsets_s: Sequence[float], duration_s: float, *, span: tuple[float, float] | None = None
+    ) -> str | None:
         durations.append(duration_s)
-        return real(offsets_s, 0.0)  # as if Helix had reported no length
+        return real(offsets_s, 0.0, span=span)  # as if Helix had reported no length
 
     monkeypatch.setattr(analyze_module, "partly_missing_warning", spy)
     result = analyze_vod(

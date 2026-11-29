@@ -8,9 +8,10 @@
 Jobs run one of two runners (`job_runner`, reported by the health endpoint): ``mock`` walks
 through the six analysis stages and finishes with the § 11 scenario keyed by the VOD ID, for
 frontend work without credentials; ``pipeline`` (#45) calls the real analysis
-(`autoclipper.analyze.analyze_vod`) with the job's optional ``video_path``, reporting real
-progress as each stage begins and the warnings found so far, and fails the job with
-`AnalyzeError`'s § 3.5 code when the analysis can't produce a result.
+(`autoclipper.analyze.analyze_vod`) with the job's optional ``video_path``, range and clip
+length (#265), reporting real progress as each stage begins and the warnings found so far, and
+fails the job with `AnalyzeError`'s § 3.5 code when the analysis can't produce a result (a
+range leaving under a minute of the VOD is ``invalid_range``).
 
 Exports are real: a render worker cuts the requested interval from the job's ``video_path``,
 or from the sample preview video when the job has none, and renders it with
@@ -133,6 +134,7 @@ from autoclipper.ingest.media import (
     VodAccessRestrictedError,
     VodUnavailableError,
 )
+from autoclipper.ingest.twitch_api import Broadcaster
 from autoclipper.ingest.vod import IngestTools
 from autoclipper.schemas import (
     BUILTIN_PROFILE_IDS,
@@ -150,6 +152,7 @@ from autoclipper.schemas import (
     ArchiveOmission,
     CandidateMedia,
     CaptionStyle,
+    ClipLength,
     ClipTimeline,
     CreateExportRequest,
     CreateHighlightsRequest,
@@ -361,6 +364,10 @@ class AnalyzeRunner(Protocol):
         clock: Clock,
         on_stage: Callable[[str], None],
         on_warnings: Callable[[Sequence[AnalysisWarning]], None],
+        range_start_s: float | None,
+        range_end_s: float | None,
+        clip_length: ClipLength,
+        on_broadcaster: Callable[[Broadcaster], None],
     ) -> AnalysisResult:
         """Return the analysis or raise."""
         ...
@@ -2891,6 +2898,7 @@ class MockService:
                 return
             now = self.clock()
             video_id = record.video_id
+            options = record.options  # the range and clip length to analyze (#265)
             source_file = self._source_video_path_locked(record)
             missing_upload = record.upload_id is not None and (
                 source_file is None or not source_file.is_file()
@@ -2931,6 +2939,24 @@ class MockService:
                 rec.times.updated_at = self.clock()
                 self._persist_job(rec)
 
+        def broadcaster(channel: Broadcaster) -> None:
+            # The Library's channel fields (§ 3.7), where a VOD lookup didn't already fill them.
+            with self._lock:
+                rec = self._jobs.get(job_id)
+                if rec is None:
+                    return
+                login = channel.login.strip().lower() or None
+                changed = False
+                if rec.broadcaster_login is None and login is not None:
+                    rec.broadcaster_login = login
+                    changed = True
+                if rec.profile_image_url is None and channel.profile_image_url:
+                    rec.profile_image_url = channel.profile_image_url
+                    changed = True
+                if changed:
+                    rec.times.updated_at = self.clock()
+                    self._persist_job(rec)
+
         tools = self.tools_for()
         log.info("pipeline job start job_id=%s video_id=%s", job_id, video_id)
         try:
@@ -2945,6 +2971,10 @@ class MockService:
                 clock=self.clock,
                 on_stage=stage,
                 on_warnings=warnings,
+                range_start_s=options.range_start_s,
+                range_end_s=options.range_end_s,
+                clip_length=options.clip_length,
+                on_broadcaster=broadcaster,
             )
         except AnalyzeError as exc:  # the analysis failed with a § 3.5 code
             self._fail_job(job_id, ApiError(code=exc.code, message=exc.message))

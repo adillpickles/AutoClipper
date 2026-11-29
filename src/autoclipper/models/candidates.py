@@ -10,9 +10,13 @@ The same rules apply to every scorer, baselines included:
    with a higher raw score (the same score that ranks candidates).
 4. **Boundaries:** start ``pre_s`` before the peak window's start; end ``post_s`` after the last
    consecutive window whose smoothed score stays at or above half the peak's height above the
-   VOD's median smoothed score (scores can be negative z-score sums, so "half the peak" is
-   measured from that baseline). The length is then clamped to ``[min_len_s, max_len_s]`` with
-   the peak window kept inside, and the interval moved inside the VOD.
+   VOD's median smoothed score (the analyzed range's, when `scores` holds only a range's
+   windows; scores can be negative z-score sums, so "half the peak" is measured from that
+   baseline). The length is then clamped to ``[min_len_s, max_len_s]`` with the peak window
+   kept inside, and the interval moved inside the VOD (or inside the analyzed range,
+   `bounds_s`, when only part of the VOD is analyzed). The user's clip length picks
+   ``[min_len_s, max_len_s]`` (`candidate_params_for`, the contract's
+   `autoclipper.schemas.CLIP_LENGTHS_S`).
 5. **Shortlist:** the ``shortlist_k`` best peaks by score (the peak window's raw score; ties to
    the earlier start). The top 10 are rendered and evaluated.
 6. **Viewer clips (product mode only):** a viewer-clip moment overlapping a discovered candidate
@@ -30,7 +34,7 @@ over the candidate's windows is at least ``signal_min``, strongest first, at mos
 import logging
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Final
 
@@ -39,8 +43,14 @@ import polars as pl
 
 from autoclipper.analysis import MAX_CANDIDATES, Candidate, Source
 from autoclipper.models.pauses import PauseSnapParams, snap_interval_to_wav
+from autoclipper.schemas import CLIP_LENGTHS_S, ClipLength
 
 log = logging.getLogger(__name__)
+
+EXPORT_MAX_LEN_S: Final = 90.0
+"""The longest clip export renders (`autoclipper.export.clip.MAX_CLIP_DURATION_S`); no clip
+length makes a candidate longer. Kept here so candidate generation doesn't import the renderer;
+a test keeps the two equal."""
 
 SIGNAL_COLUMNS: Final = (
     "chat_msg_rate_z",
@@ -84,6 +94,28 @@ class CandidateParams:
             raise ValueError("half_peak must be between 0 and 1")
 
 
+def candidate_params_for(
+    clip_length: ClipLength, params: CandidateParams | None = None
+) -> CandidateParams:
+    """`params` (default `CandidateParams()`) with the length bounds of `clip_length`.
+
+    ``auto`` keeps `params` unchanged. The other lengths set ``[min_len_s, max_len_s]`` from
+    `CLIP_LENGTHS_S` (api-contract.md § 3.1), with ``max_len_s`` capped at
+    `EXPORT_MAX_LEN_S`.
+
+    Raises:
+        ValueError: `clip_length` isn't one of `CLIP_LENGTHS_S`.
+    """
+    if clip_length not in CLIP_LENGTHS_S:
+        raise ValueError(f"unknown clip length {clip_length!r}; use one of {list(CLIP_LENGTHS_S)}")
+    params = params or CandidateParams()
+    if clip_length == "auto":
+        return params
+    min_len_s, max_len_s = CLIP_LENGTHS_S[clip_length]
+    max_len_s = min(max_len_s, EXPORT_MAX_LEN_S)
+    return replace(params, min_len_s=min(min_len_s, max_len_s), max_len_s=max_len_s)
+
+
 @dataclass(frozen=True, slots=True)
 class MomentInput:
     """A viewer-clip moment of the VOD (from the ``moments`` table)."""
@@ -103,6 +135,7 @@ def generate_candidates(
     params: CandidateParams | None = None,
     audio_path: Path | None = None,
     pause_snap: PauseSnapParams | None = None,
+    bounds_s: tuple[float, float] | None = None,
 ) -> list[Candidate]:
     """Build the ranked candidates of one VOD.
 
@@ -117,6 +150,9 @@ def generate_candidates(
         audio_path: Optional normalized 16 kHz WAV of the VOD. When given, each candidate's
             start and end are snapped to nearby pauses without cutting the peak moment out (#66).
         pause_snap: Pause snapping settings; defaults to `PauseSnapParams()`.
+        bounds_s: ``(start_s, end_s)`` every candidate must stay inside: the analyzed part of
+            the VOD when the user picked one (#265). None, the default, is ``(0, duration_s)``.
+            `scores` should hold only that part's windows.
 
     Returns:
         Candidates in rank order (score descending, then start, then ID), ``rank`` 1..N and IDs
@@ -124,11 +160,14 @@ def generate_candidates(
 
     Raises:
         ValueError: A column is missing or null, a score or bound isn't finite, windows overlap,
-            or `duration_s` isn't positive.
+            `duration_s` isn't positive, or `bounds_s` isn't a span inside the VOD.
     """
     params = params or CandidateParams()
     if not (math.isfinite(duration_s) and duration_s > 0):
         raise ValueError(f"duration_s must be positive, got {duration_s!r}")
+    lo, hi = bounds_s if bounds_s is not None else (0.0, duration_s)
+    if not (math.isfinite(lo) and math.isfinite(hi) and 0 <= lo < hi <= duration_s):
+        raise ValueError(f"bounds_s must be a span inside [0, {duration_s}], got {bounds_s!r}")
     windows = _checked_scores(scores)
     if windows.height == 0:
         return []
@@ -171,7 +210,7 @@ def generate_candidates(
             starts[index] - params.pre_s,
             ends[last] + params.post_s,
             peak,
-            duration_s,
+            (lo, hi),
             params,
         )
         discovered.append(_Draft(float(raw[index]), start, end, peak, "discovered", set()))
@@ -202,6 +241,7 @@ def generate_candidates(
                     min_len_s=params.min_len_s,
                     max_len_s=params.max_len_s,
                     params=snap_params,
+                    bounds=(lo, hi),
                 )
 
     clipped: list[_Draft] = []
@@ -215,7 +255,10 @@ def generate_candidates(
             continue
         inside = np.flatnonzero((starts < moment.end_s) & (ends > moment.start_s))
         if not len(inside):
-            log.warning(
+            # With a range, a moment reaching into it by less than a window is routine: it
+            # can still mark an overlapping candidate `both` above, but can't become one.
+            log.log(
+                logging.INFO if bounds_s is not None else logging.WARNING,
                 "viewer-clip moment outside the scored windows moment_id=%s start_s=%.1f",
                 moment.moment_id,
                 moment.start_s,
@@ -224,7 +267,7 @@ def generate_candidates(
         best = int(inside[np.argmax(raw[inside])])
         peak = (float(starts[best]), float(ends[best]))
         start = max(moment.start_s, peak[0] - params.pre_s)
-        start, end = _bounds(start, moment.end_s, peak, duration_s, params)
+        start, end = _bounds(start, moment.end_s, peak, (lo, hi), params)
         if snap_wav is not None and snap_params is not None:
             start, end = snap_interval_to_wav(
                 snap_wav,
@@ -235,6 +278,7 @@ def generate_candidates(
                 min_len_s=params.min_len_s,
                 max_len_s=params.max_len_s,
                 params=snap_params,
+                bounds=(lo, hi),
             )
         clipped.append(
             _Draft(float(raw[best]), start, end, peak, "viewer_clips", set(moment.clip_ids))
@@ -300,10 +344,14 @@ def _bounds(
     start: float,
     end: float,
     peak: tuple[float, float],
-    duration_s: float,
+    span: tuple[float, float],
     params: CandidateParams,
 ) -> tuple[float, float]:
-    """Clamp ``[start, end)`` to the length limits, keeping `peak` inside, then into the VOD."""
+    """Clamp ``[start, end)`` to the length limits, keeping `peak` inside, then into `span`.
+
+    `span` is the VOD, or the part of it being analyzed.
+    """
+    lo, hi = span
     if end - start > params.max_len_s:
         end = start + params.max_len_s
         if end < peak[1]:  # keep the peak window inside
@@ -311,11 +359,11 @@ def _bounds(
             start = end - params.max_len_s
     if end - start < params.min_len_s:
         end = start + params.min_len_s
-    length = min(end - start, duration_s)
-    if start < 0:
-        start, end = 0.0, length
-    if end > duration_s:
-        start, end = max(0.0, duration_s - length), duration_s
+    length = min(end - start, hi - lo)
+    if start < lo:
+        start, end = lo, lo + length
+    if end > hi:
+        start, end = max(lo, hi - length), hi
     return float(start), float(end)
 
 

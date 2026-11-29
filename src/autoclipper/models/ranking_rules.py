@@ -16,21 +16,41 @@ thresholds and factors come from ``configs/ranking.yaml`` (`load_ranking_rules`)
 |---|---|
 | ``stream_start`` | it starts in the first ``intro_s`` seconds |
 | ``stream_end`` | it ends in the last ``outro_s`` seconds |
+| ``range_start`` | only part of the VOD is analyzed (#265) and it starts in the first ``intro_s`` |
+|  | seconds of that part, but not of the stream |
+| ``range_end`` | likewise, it ends in the last ``outro_s`` seconds of the analyzed part, not of |
+|  | the stream |
 | ``silent_audio`` | ``audio_silence_frac >= silence_frac_min`` and the window isn't Twitch-muted |
-| ``greetings`` | it is in the first ``intro_s`` / last ``outro_s`` seconds and whole-message |
-|  | greetings + farewells are at least ``participation_frac_min`` of its messages |
+| ``greetings`` | it is in the first ``intro_s`` / last ``outro_s`` seconds (of the stream or the |
+|  | analyzed part) and whole-message greetings + farewells are at least |
+|  | ``participation_frac_min`` of its messages |
 | ``answer_spam`` | ``chat_answer_frac >= answer_frac_min`` in a window that is busy for its VOD |
 |  | (at least ``answer_min_msgs`` messages, ``answer_min_msg_rate`` msg/s and the VOD's |
 |  | ``answer_rate_quantile`` chat rate). **Off by default** (``answer_factor`` 1.0) |
 
-The edge rules are skipped for a VOD no longer than ``intro_s + outro_s`` (every window would be
-an edge). ``greetings`` only looks at the stream's start and end, so a mid-stream "BYE BYE" kill
-wave or an outraged "HEY" stays a reaction. ``answer_spam`` stays off until it is tuned on
-dataset v1 (#40): a small channel's reactive chat ("bro what", "no shot") is answer-shaped too.
+The edge rules are skipped for a VOD (or an analyzed part) no longer than ``intro_s + outro_s``
+(every window would be an edge). ``greetings`` only looks at the start and end, so a mid-stream
+"BYE BYE" kill wave or an outraged "HEY" stays a reaction. ``answer_spam`` stays off until it is
+tuned on dataset v1 (#40): a small channel's reactive chat ("bro what", "no shot") is
+answer-shaped too.
 A rule whose factor is 1 or whose feature columns are missing (no audio, no chat) changes
 nothing and is never reported.
 Windows Twitch reports as muted keep the baselines' rule (their audio counts as missing,
 `autoclipper.models.baselines`) and aren't flagged as silent.
+
+**An analyzed part's edges are edges too** (#265). A user who skips a late start or an outro marks
+where the stream really begins or ends, so the first ``intro_s`` and last ``outro_s`` seconds of
+the part are its intro and outro: ``range_start`` and ``range_end`` lower them with
+``edge_factor``, and ``greetings`` looks there as well. Each side counts once: a window near both
+the stream's start and the part's start is ``stream_start`` only, never lowered twice. A window
+counts as one edge only, too: in a part barely longer than ``intro_s + outro_s`` one window can
+sit in both its first ``intro_s`` and its last ``outro_s`` seconds, and it keeps just its
+start-side flag. The range
+flags exist so a reason never calls a moment an hour in "near the start of the stream".
+
+With a part, the statistics behind the rules are the part's: the median a window's height is
+measured from and the ``answer_rate_quantile`` "busy for its VOD" chat rate are computed over the
+windows being ranked (`scores`), not the whole VOD.
 
 The rules apply to the app's default ranking only (``chat_loudness`` and what it degrades to,
 `autoclipper.analyze`). The evaluation's baselines stay the plain sums of evaluation.md § 2, and a
@@ -52,7 +72,15 @@ from autoclipper.analysis import Candidate
 
 log = logging.getLogger(__name__)
 
-FLAGS: Final = ("stream_start", "stream_end", "silent_audio", "greetings", "answer_spam")
+FLAGS: Final = (
+    "stream_start",
+    "range_start",
+    "stream_end",
+    "range_end",
+    "silent_audio",
+    "greetings",
+    "answer_spam",
+)
 """Every flag `apply_ranking_rules` can set, in the order explanations list them."""
 
 DEFAULT_RULES_PATH: Final = Path("configs/ranking.yaml")
@@ -83,8 +111,9 @@ class RankingRules:
         answer_min_msg_rate: Messages per second a window needs before it can be answer spam (a
             few messages in a quiet window aren't spam).
         answer_min_msgs: Messages a window needs before it can be answer spam.
-        answer_rate_quantile: The window's chat rate must also reach this quantile of the VOD's
-            windows with chat, so the floor scales with the channel's own chat.
+        answer_rate_quantile: The window's chat rate must also reach this quantile of the ranked
+            windows with chat (the VOD's, or the analyzed part's), so the floor scales with the
+            channel's own chat.
         answer_factor: Share an answer-spam window keeps; 1.0 (the default) turns the rule off.
         silent_warning_min_s: Seconds of silent audio at which the result carries the
             ``audio_partly_silent`` warning.
@@ -185,14 +214,18 @@ def apply_ranking_rules(
     *,
     duration_s: float,
     rules: RankingRules,
+    analysis_range: tuple[float, float] | None = None,
 ) -> RuledScores:
     """Lower the scores of windows that only look busy (the module docstring's table).
 
     Args:
         scores: One VOD's window scores: ``window_id``, ``start_s``, ``end_s``, ``score``.
+            With `analysis_range`, only the windows of that part.
         features: The VOD's window features keyed by ``window_id`` (any subset), or None.
         duration_s: The VOD's length in seconds.
         rules: Thresholds and factors.
+        analysis_range: ``(start_s, end_s)`` of the part of the VOD being ranked, whose edges
+            count as edges too (#265); None, the default, is the whole VOD.
 
     Returns:
         The adjusted scores in the input's row order, and the flags behind each change.
@@ -225,12 +258,22 @@ def apply_ranking_rules(
     starts = frame["start_s"].to_numpy()
     ends = frame["end_s"].to_numpy()
     none = np.zeros(n, dtype=bool)
-    edges = duration_s > rules.intro_s + rules.outro_s
-    near_start = starts < rules.intro_s
-    near_end = ends > duration_s - rules.outro_s
+    lo, hi = analysis_range if analysis_range is not None else (0.0, duration_s)
+    edges = hi - lo > rules.intro_s + rules.outro_s
+    near_stream_start = starts < rules.intro_s
+    # A part's edge that is also the stream's is the stream's (one flag, one factor per side).
+    near_range_start = (starts < lo + rules.intro_s) & ~near_stream_start
+    near_start = near_stream_start | near_range_start
+    # A window near both ends (a part barely longer than intro_s + outro_s, its start off the
+    # 10 s window grid) is an edge once: its start side.
+    near_stream_end = (ends > duration_s - rules.outro_s) & ~near_start
+    near_range_end = (ends > hi - rules.outro_s) & ~near_stream_end & ~near_start
+    near_end = near_stream_end | near_range_end
     matches: dict[str, np.ndarray] = {
-        "stream_start": near_start if edges else none,
-        "stream_end": near_end if edges else none,
+        "stream_start": near_stream_start if edges else none,
+        "range_start": near_range_start if edges else none,
+        "stream_end": near_stream_end if edges else none,
+        "range_end": near_range_end if edges else none,
         "silent_audio": none,
         "greetings": none,
         "answer_spam": none,
@@ -260,7 +303,9 @@ def apply_ranking_rules(
             )
     factors = {
         "stream_start": rules.edge_factor,
+        "range_start": rules.edge_factor,
         "stream_end": rules.edge_factor,
+        "range_end": rules.edge_factor,
         "silent_audio": rules.silence_factor,
         "greetings": rules.participation_factor,
         "answer_spam": rules.answer_factor,

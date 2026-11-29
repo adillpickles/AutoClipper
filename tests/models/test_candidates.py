@@ -11,7 +11,14 @@ import pytest
 from autoclipper.analysis import AnalysisResult, ScorerInfo, VodSummary
 from autoclipper.labels.moments import merge_clips_into_moments
 from autoclipper.labels.windows import make_windows, windows_for_vods
-from autoclipper.models.candidates import CandidateParams, MomentInput, generate_candidates
+from autoclipper.models.candidates import (
+    EXPORT_MAX_LEN_S,
+    CandidateParams,
+    MomentInput,
+    candidate_params_for,
+    generate_candidates,
+)
+from autoclipper.schemas import CLIP_LENGTHS_S, ClipLength
 from autoclipper.synthetic import generate_dataset
 
 
@@ -311,6 +318,39 @@ def test_empty_and_out_of_range_moments_are_skipped() -> None:
     assert {c.source for c in candidates} == {"discovered"}
 
 
+def test_a_moment_reaching_into_a_range_by_less_than_a_window_still_marks_its_candidate(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A range edge off the 10 s grid leaves a strip before the first ranked window. A moment
+    ending in that strip can't become a candidate, but a discovered one stretched into the
+    strip still overlaps it and is `both`. Its drop is logged at info, not warned about."""
+    import logging
+
+    caplog.set_level(logging.INFO)
+    span = (1004.37, 1800.0)
+    starts = [float(s) for s in range(1010, 1800, 10)]  # the windows fully inside the range
+    scores = pl.DataFrame(
+        {
+            "window_id": [f"w{int(s)}" for s in starts],
+            "start_s": starts,
+            "end_s": [s + 10.0 for s in starts],
+            "score": [5.0 if s == 1010.0 else 0.0 for s in starts],
+        }
+    )
+    moment = MomentInput("m1", 985.0, 1008.0, ("clip_a",))
+
+    candidates = generate_candidates(scores, duration_s=3600.0, moments=[moment], bounds_s=span)
+
+    top = candidates[0]
+    assert top.start_s < 1008.0
+    assert (top.source, top.n_viewer_clips) == ("both", 1)
+    assert not [
+        r
+        for r in caplog.records
+        if r.name == "autoclipper.models.candidates" and r.levelno >= logging.WARNING
+    ]
+
+
 def test_duplicate_feature_rows_are_rejected() -> None:
     scores = scores_with_peaks(100.0, {5: 1.0})
     features = pl.concat([scores.select("window_id")] * 2).with_columns(chat_msg_rate_z=pl.lit(1.0))
@@ -355,3 +395,83 @@ def test_independent_discovery_finds_the_planted_synthetic_highlights(tmp_path: 
             assert any(c.start_s <= t < c.end_s for c in top), (video_id, t)
         assert all(c.source == "discovered" for c in candidates)
         assert top[0].top_signals  # the strongest candidate is explained
+
+
+# --- Clip length and the analyzed range (#265) ---------------------------------------------------
+
+
+def test_the_export_maximum_caps_every_clip_length() -> None:
+    from autoclipper.export.clip import MAX_CLIP_DURATION_S
+
+    assert EXPORT_MAX_LEN_S == MAX_CLIP_DURATION_S
+    assert candidate_params_for("auto") == CandidateParams()
+    for clip_length, (min_len_s, max_len_s) in CLIP_LENGTHS_S.items():
+        params = candidate_params_for(clip_length)
+        assert (params.min_len_s, params.max_len_s) == (min_len_s, max_len_s)
+        assert params.max_len_s <= EXPORT_MAX_LEN_S
+    with pytest.raises(ValueError, match="unknown clip length"):
+        candidate_params_for("huge")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("clip_length", list(CLIP_LENGTHS_S))
+def test_each_clip_length_s_bounds_hold(clip_length: ClipLength) -> None:
+    """Spikes, long stretches, a peak at either edge and viewer-clip moments of every size."""
+    duration_s = 3000.0
+    peaks = {0: 8.0, 40: 6.0, 299: 7.0} | dict.fromkeys(range(100, 118), 5.0)
+    peaks |= {200: 9.0, 201: 8.5, 250: 4.0}
+    scores = scores_with_peaks(duration_s, peaks)
+    moments = [
+        MomentInput("v:m0", 1500.0, 1505.0, ("a",)),  # a 5 s clip
+        MomentInput("v:m1", 2000.0, 2120.0, ("b", "c")),  # a 2 min stretch of clips
+    ]
+    params = candidate_params_for(clip_length)
+
+    candidates = generate_candidates(scores, duration_s=duration_s, moments=moments, params=params)
+
+    min_len_s, max_len_s = CLIP_LENGTHS_S[clip_length]
+    assert {c.source for c in candidates} >= {"discovered", "viewer_clips"}
+    for candidate in candidates:
+        assert min_len_s <= candidate.end_s - candidate.start_s <= max_len_s, candidate
+
+
+def test_candidates_stay_inside_the_analyzed_range() -> None:
+    duration_s = 3000.0
+    span = (600.0, 1800.0)
+    # Only the range's windows are ranked; peaks right at both of its edges.
+    scores = scores_with_peaks(duration_s, {60: 9.0, 100: 5.0, 179: 8.0}).filter(
+        (pl.col("start_s") >= span[0]) & (pl.col("end_s") <= span[1])
+    )
+    moments = [
+        MomentInput("v:m0", 590.0, 615.0, ("a",)),  # straddles the start
+        MomentInput("v:m1", 1300.0, 1330.0, ("b",)),
+    ]
+
+    for clip_length in CLIP_LENGTHS_S:
+        candidates = generate_candidates(
+            scores,
+            duration_s=duration_s,
+            moments=moments,
+            params=candidate_params_for(clip_length),
+            bounds_s=span,
+        )
+
+        assert candidates
+        assert all(span[0] <= c.start_s < c.end_s <= span[1] for c in candidates)
+        top = candidates[0]
+        assert (top.score, top.start_s) == (9.0, 600.0)  # moved inside, not before the range
+
+
+def test_the_whole_vod_as_bounds_changes_nothing() -> None:
+    scores = scores_with_peaks(600.0, {0: 7.0, 30: 9.0, 59: 6.0})
+    moments = [MomentInput("v:m0", 500.0, 530.0, ("c",))]
+
+    default = generate_candidates(scores, duration_s=600.0, moments=moments)
+    whole = generate_candidates(scores, duration_s=600.0, moments=moments, bounds_s=(0.0, 600.0))
+
+    assert whole == default
+
+
+@pytest.mark.parametrize("bounds", [(-1.0, 100.0), (100.0, 100.0), (0.0, 700.0), (5.0, 1.0)])
+def test_bounds_outside_the_vod_are_rejected(bounds: tuple[float, float]) -> None:
+    with pytest.raises(ValueError, match="bounds_s"):
+        generate_candidates(scores_with_peaks(600.0, {}), duration_s=600.0, bounds_s=bounds)

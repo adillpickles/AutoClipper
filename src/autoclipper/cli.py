@@ -7,10 +7,11 @@ Subcommands are verbs (``ingest``, ``export``, ...) registered on `app` with ``@
 
 import json
 import logging
+import math
 import re
 from enum import IntEnum, StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any, cast
 
 import typer
 
@@ -44,6 +45,8 @@ from autoclipper.synthetic import (
 if TYPE_CHECKING:
     # Only needed to match the signatures overridden in _RootGroup.
     from typer._click import Context
+
+    from autoclipper.schemas import ClipLength
 
 
 # Report folder names: one path segment, safe on every OS.
@@ -769,6 +772,59 @@ def ingest(
         raise typer.Exit(ExitCode.EXTERNAL_FAILURE)
 
 
+class ClipLengthOption(StrEnum):
+    """``autoclipper analyze --clip-length``: the candidates' length bounds (#265)."""
+
+    AUTO = "auto"
+    SHORT = "short"
+    MEDIUM = "medium"
+    LONG = "long"
+
+
+def parse_time_s(text: str) -> float:
+    """Seconds from ``90``, ``90.5``, ``1:30`` (m:ss) or ``1:02:03`` (h:mm:ss).
+
+    Raises:
+        ValueError: `text` is none of those, or a minutes/seconds field after the first is 60
+            or more.
+    """
+    parts = text.strip().split(":")
+    if not 1 <= len(parts) <= 3 or not all(parts):
+        raise ValueError(f"{text!r} isn't a time (use seconds or h:mm:ss)")
+    *whole, last = parts
+    if not all(p.isdigit() for p in whole) or not re.fullmatch(r"\d+(?:\.\d+)?", last):
+        raise ValueError(f"{text!r} isn't a time (use seconds or h:mm:ss)")
+    fields = [int(p) for p in whole] + [float(last)]
+    if any(value >= 60 for value in fields[1:]):
+        raise ValueError(f"{text!r} isn't a time: minutes and seconds go up to 59")
+    seconds = 0.0
+    try:
+        for value in fields:
+            seconds = seconds * 60 + value
+    except OverflowError:
+        raise ValueError(f"{text!r} isn't a time: it's too large") from None
+    if not math.isfinite(seconds):
+        raise ValueError(f"{text!r} isn't a time: it's too large")
+    return seconds
+
+
+def parse_range(text: str) -> tuple[float | None, float | None]:
+    """``START-END`` as seconds; either side may be left out (``10:00-`` is "from 10:00 on").
+
+    Raises:
+        ValueError: Not ``START-END`` with times `parse_time_s` reads, both sides left out, or
+            the end isn't after the start.
+    """
+    start_text, separator, end_text = text.strip().partition("-")
+    if not separator or not (start_text.strip() or end_text.strip()):
+        raise ValueError(f"{text!r} isn't a range (use START-END, e.g. 10:00-1:30:00)")
+    start = parse_time_s(start_text) if start_text.strip() else None
+    end = parse_time_s(end_text) if end_text.strip() else None
+    if end is not None and end <= (start or 0.0):
+        raise ValueError("the range must end after it starts")
+    return start, end
+
+
 @app.command()
 def analyze(
     vod: Annotated[str, typer.Argument(help="A Twitch VOD link or numeric video ID.")],
@@ -829,6 +885,24 @@ def analyze(
         Path,
         typer.Option(help="Versioned spoken reaction keyword list used with --speech-features."),
     ] = Path("configs/speech_keywords.yaml"),
+    range_: Annotated[
+        str | None,
+        typer.Option(
+            "--range",
+            help="Rank only this part of the VOD, START-END in seconds or h:mm:ss (e.g. "
+            "10:00-2:30:00; 10:00- runs to the end). At least 60 s; an end past the VOD's is "
+            "its end. Ingest still covers the whole VOD.",
+            show_default=False,
+        ),
+    ] = None,
+    clip_length: Annotated[
+        ClipLengthOption,
+        typer.Option(
+            help="Clip length: auto (20-45 s), short (15-30 s), medium (30-60 s) or long "
+            "(60-90 s).",
+            case_sensitive=False,
+        ),
+    ] = ClipLengthOption.AUTO,
     out: Annotated[
         Path | None,
         typer.Option(help="Where to write the result JSON.", show_default=False),
@@ -848,7 +922,7 @@ def analyze(
     from autoclipper.models.base import ScorerError
     from autoclipper.models.ranking_rules import RankingRulesError, resolve_ranking_rules
     from autoclipper.models.title_polish import title_polisher_config
-    from autoclipper.schemas import parse_vod
+    from autoclipper.schemas import MIN_RANGE_S, CreateJobRequest, parse_vod
 
     video_id = parse_vod(vod)
     if video_id is None:
@@ -856,6 +930,27 @@ def analyze(
         raise typer.Exit(ExitCode.USER_ERROR)
     if speech_top_n is not None and not speech_features:
         typer.echo("Error: --speech-top-n requires --speech-features", err=True)
+        raise typer.Exit(ExitCode.USER_ERROR)
+    range_start_s: float | None = None
+    range_end_s: float | None = None
+    if range_ is not None:
+        try:
+            range_start_s, range_end_s = parse_range(range_)
+        except ValueError as exc:
+            typer.echo(f"Error: invalid_range: {exc}", err=True)
+            raise typer.Exit(ExitCode.USER_ERROR) from None
+    # The API's normalization (api-contract.md § 4.6): the range in milliseconds, and a start
+    # of 0 is no start.
+    job = CreateJobRequest(
+        vod=video_id,
+        range_start_s=range_start_s,
+        range_end_s=range_end_s,
+        clip_length=cast("ClipLength", clip_length.value),
+    ).options()
+    if job.range_end_s is not None and job.range_end_s - (job.range_start_s or 0.0) < MIN_RANGE_S:
+        typer.echo(
+            f"Error: invalid_range: the range must be at least {MIN_RANGE_S:.0f} s long", err=True
+        )
         raise typer.Exit(ExitCode.USER_ERROR)
     if video is not None and not video.is_file():
         typer.echo(f"Error: invalid_video_path: video file not found: {video}", err=True)
@@ -904,6 +999,9 @@ def analyze(
             speech_keywords=loaded_speech_keywords,
             title_polisher=title_polisher_config(settings),
             ranking_rules=rules_loaded,
+            range_start_s=job.range_start_s,
+            range_end_s=job.range_end_s,
+            clip_length=job.clip_length,
         )
     except AnalyzeError as exc:
         typer.echo(f"Error: {exc}", err=True)
@@ -930,8 +1028,11 @@ def analyze(
         typer.echo(f"Warning: {warning.code}: {warning.message}", err=True)
     top = result.candidates[0] if result.candidates else None
     best = f", best at {top.start_s:.0f}-{top.end_s:.0f} s" if top is not None else ""
+    span = result.analysis_range
+    part = f" in {span.start_s:.0f}-{span.end_s:.0f} s" if span is not None else ""
     typer.echo(
-        f"Analyzed {video_id} with {result.scorer.name}: {len(result.candidates)} candidates{best}"
+        f"Analyzed {video_id}{part} with {result.scorer.name}: "
+        f"{len(result.candidates)} candidates{best}"
     )
     typer.echo(f"Wrote {result_path(settings.artifacts_dir, video_id, out)}")
 

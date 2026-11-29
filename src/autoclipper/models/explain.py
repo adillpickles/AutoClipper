@@ -9,6 +9,9 @@ attach three fields to each `Candidate`:
 - ``reason``: plain-English one-line summary of why the moment stood out.
 - ``signal_details``: structured list of contributing signals (`SignalDetail`) for the UI's
   "why" breakdown.
+- ``signal_strength``: the candidate's peak ``chat_msg_rate_z`` and ``audio_rms_max_z``
+  (`SignalStrength`, #265), the same peaks the chat and loudness details quote, for the results'
+  Chat and Audio grades.
 
 When the default ranking's rules (`autoclipper.models.ranking_rules`, #192) lowered a
 candidate's score, its reason ends with what lowered it ("ranked lower: near the start of the
@@ -28,7 +31,7 @@ import numpy as np
 import numpy.typing as npt
 import polars as pl
 
-from autoclipper.analysis import Candidate, SignalDetail
+from autoclipper.analysis import Candidate, SignalDetail, SignalStrength
 from autoclipper.models.pauses import PauseSnapParams, find_pauses_in_wav
 
 log = logging.getLogger(__name__)
@@ -147,7 +150,9 @@ _TOP_SIGNAL_FALLBACKS: Final[tuple[tuple[str, str, str, str], ...]] = (
 # Ranking-rule flags (`autoclipper.models.ranking_rules.FLAGS`) in plain English.
 _RANKING_FLAG_TEXT: Final[dict[str, str]] = {
     "stream_start": "near the start of the stream",
+    "range_start": "near the start of the selected range",
     "stream_end": "near the end of the stream",
+    "range_end": "near the end of the selected range",
     "silent_audio": "the VOD's audio is silent here",
     "greetings": "chat is mostly greetings or goodbyes",
     "answer_spam": "chat is mostly different short answers, not a shared reaction",
@@ -204,7 +209,7 @@ def explain_candidates(
     pause_snap: PauseSnapParams | None = None,
     ranking_flags: Mapping[str, Sequence[str]] | None = None,
 ) -> list[Candidate]:
-    """Attach deterministic ``title``, ``reason`` and ``signal_details`` to ranked candidates.
+    """Attach deterministic ``title``, ``reason``, ``signal_details`` and ``signal_strength``.
 
     Candidate order, count, ``rank``, ``score``, bounds, ``source``, ``n_viewer_clips`` and
     ``top_signals`` are strictly preserved.
@@ -227,8 +232,8 @@ def explain_candidates(
             lowered each candidate's score (`autoclipper.models.ranking_rules.candidate_flags`).
 
     Returns:
-        New list of `Candidate` objects in the exact input order with ``title``, ``reason`` and
-        ``signal_details`` populated.
+        New list of `Candidate` objects in the exact input order with ``title``, ``reason``,
+        ``signal_details`` and ``signal_strength`` populated.
     """
     if not candidates:
         return []
@@ -276,10 +281,38 @@ def explain_candidates(
                     "title": title,
                     "reason": reason,
                     "signal_details": tuple(details),
+                    "signal_strength": _signal_strength(candidate, index),
                 }
             )
         )
     return explained
+
+
+_STRENGTH_DECIMALS: Final = 2
+
+
+def _signal_strength(candidate: Candidate, index: _FeatureIndex | None) -> SignalStrength:
+    """The candidate's peak chat and audio z-scores (`SignalStrength`).
+
+    The same peaks `_extract_chat_signals` and `_extract_audio_signals` quote: the largest
+    finite ``chat_msg_rate_z`` among the windows overlapping the candidate, and the largest
+    ``audio_rms_max_z`` among those Twitch didn't mute. None for a family that didn't arrive,
+    and for audio when no such window has a finite value (every window muted, say).
+    """
+    if index is None:
+        return SignalStrength()
+    inside = (index.starts < candidate.end_s) & (index.ends > candidate.start_s)
+    cols = index.columns
+    chat = _max_finite(cols["chat_msg_rate_z"][inside]) if "chat_msg_rate_z" in cols else None
+    audio = (
+        _max_finite(cols["audio_rms_max_z"][inside & index.unmuted])
+        if "audio_rms_max_z" in cols
+        else None
+    )
+    return SignalStrength(
+        chat_z=None if chat is None else round(chat, _STRENGTH_DECIMALS),
+        audio_z=None if audio is None else round(audio, _STRENGTH_DECIMALS),
+    )
 
 
 def candidate_stats(

@@ -65,14 +65,33 @@ class ChatCoverage:
         """Seconds of the VOD inside `suspect_gaps`."""
         return sum(end - start for start, end in self.suspect_gaps)
 
-    def describe_gaps(self, *, compact: bool = False) -> str:
-        """The suspect gaps in minutes: ``"5-30, 45-65 min"``, or ``"5-30,45-65"`` for logs."""
-        spans = [f"{_minutes(start)}-{_minutes(end)}" for start, end in self.suspect_gaps]
+    def suspect_gaps_in(self, span: tuple[float, float] | None) -> tuple[tuple[float, float], ...]:
+        """The suspect gaps overlapping ``span`` (``(start_s, end_s)``); all of them for None.
+
+        A gap that only touches the span's edge doesn't overlap it.
+        """
+        if span is None:
+            return self.suspect_gaps
+        lo, hi = span
+        return tuple((start, end) for start, end in self.suspect_gaps if start < hi and end > lo)
+
+    def describe_gaps(
+        self, *, compact: bool = False, span: tuple[float, float] | None = None
+    ) -> str:
+        """The suspect gaps in minutes: ``"5-30, 45-65 min"``, or ``"5-30,45-65"`` for logs.
+
+        With `span`, only the gaps overlapping it (`suspect_gaps_in`).
+        """
+        gaps = self.suspect_gaps_in(span)
+        spans = [f"{_minutes(start)}-{_minutes(end)}" for start, end in gaps]
         return ",".join(spans) if compact else f"{', '.join(spans)} min"
 
-    def warning_message(self) -> str:
-        """The ``chat_partly_missing`` analysis warning: where chat is missing, and the fix."""
-        spans = self.describe_gaps()[: -len(" min")]
+    def warning_message(self, *, span: tuple[float, float] | None = None) -> str:
+        """The ``chat_partly_missing`` analysis warning: where chat is missing, and the fix.
+
+        With `span` (the analyzed part of the VOD), it names only the gaps overlapping it.
+        """
+        spans = self.describe_gaps(span=span)[: -len(" min")]
         return (
             f"The chat replay has no messages for minutes {spans} of the VOD although chat is "
             "busy right before and after, so the download most likely lost them (chat in "
@@ -124,15 +143,25 @@ def chat_coverage(offsets_s: Iterable[float], duration_s: float) -> ChatCoverage
     )
 
 
-def partly_missing_warning(offsets_s: Iterable[float], duration_s: float) -> str | None:
+def partly_missing_warning(
+    offsets_s: Iterable[float],
+    duration_s: float,
+    *,
+    span: tuple[float, float] | None = None,
+) -> str | None:
     """The ``chat_partly_missing`` warning message for a replay, or None when there's none.
+
+    With `span` (``(start_s, end_s)``, the part of the VOD being analyzed, #265) only the
+    suspect gaps overlapping it count, and the message names only those. Coverage is still
+    measured over the whole VOD: whether a gap is suspect depends on the chat at both its edges,
+    which may lie outside the span.
 
     A VOD without a positive length (Helix reports ``0s`` for some) can't be measured: None.
     """
     if not (math.isfinite(duration_s) and duration_s > 0):
         return None
     coverage = chat_coverage(offsets_s, duration_s)
-    return coverage.warning_message() if coverage.partly_missing else None
+    return coverage.warning_message(span=span) if coverage.suspect_gaps_in(span) else None
 
 
 def _minutes(seconds: float) -> str:

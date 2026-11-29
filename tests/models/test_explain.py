@@ -521,3 +521,90 @@ def test_ranking_rule_flags_are_stated_in_the_reason_and_details() -> None:
     # Order and scores are untouched.
     assert [c.candidate_id for c in out] == ["c001", "c002"]
     assert [c.score for c in out] == [plain.score, lowered.score]
+
+
+def test_a_range_edge_flag_says_selected_range_not_stream() -> None:
+    n = 400
+    win = _windows(n)
+    msg_rate = np.full(n, 1.0)
+    msg_rate[310] = 8.0
+    features = pl.DataFrame(
+        {
+            "window_id": win["window_id"],
+            "chat_msg_rate": msg_rate,
+            "chat_msg_rate_z": (msg_rate - msg_rate.mean()) / msg_rate.std(),
+        }
+    )
+    lowered = _candidate(1, start_s=3090.0, end_s=3120.0, top_signals=("chat_msg_rate_z",))
+
+    (out,) = explain_candidates(
+        [lowered], windows=win, features=features, ranking_flags={"c001": ("range_start",)}
+    )
+
+    assert out.reason is not None
+    assert out.reason.endswith("; ranked lower: near the start of the selected range")
+    assert "of the stream" not in out.reason
+
+
+def test_signal_strength_is_each_family_s_peak_z_inside_the_candidate() -> None:
+    """#265: the peak chat_msg_rate_z and audio_rms_max_z of the candidate's windows (muted
+    audio skipped), the same peaks the details quote, rounded to 2 decimals."""
+    n = 60
+    win = _windows(n)
+    chat_z = np.zeros(n)
+    chat_z[11] = 3.456  # the chat peak lags the audio peak by a window
+    audio_z = np.zeros(n)
+    audio_z[10] = 2.5
+    audio_z[12] = 9.0  # louder, but Twitch muted it
+    muted = np.zeros(n)
+    muted[12] = 1.0
+    features = pl.DataFrame(
+        {
+            "window_id": win["window_id"],
+            "chat_msg_rate": np.ones(n),
+            "chat_msg_rate_z": chat_z,
+            "audio_rms_max": np.full(n, 0.1),
+            "audio_rms_max_z": audio_z,
+            "audio_is_muted": muted,
+        }
+    )
+    inside = _candidate(1, start_s=95.0, end_s=130.0)
+    elsewhere = _candidate(2, score=1.0, start_s=400.0, end_s=430.0)
+
+    out = explain_candidates([inside, elsewhere], windows=win, features=features)
+
+    assert out[0].signal_strength is not None
+    assert out[0].signal_strength.chat_z == 3.46
+    assert out[0].signal_strength.audio_z == 2.5
+    assert out[1].signal_strength is not None
+    assert out[1].signal_strength.chat_z == 0.0
+    assert out[1].signal_strength.audio_z == 0.0
+    chat_detail = next(d for d in out[0].signal_details if d.kind == "chat_rate")
+    assert "z=3.5" in chat_detail.detail  # the grade and the detail agree
+
+
+def test_signal_strength_is_null_for_a_missing_family() -> None:
+    n = 30
+    win = _windows(n)
+    chat_only = pl.DataFrame(
+        {
+            "window_id": win["window_id"],
+            "chat_msg_rate": np.ones(n),
+            "chat_msg_rate_z": np.linspace(-1.0, 2.0, n),
+        }
+    )
+    candidate = _candidate(1, start_s=10.0, end_s=40.0)
+
+    (with_chat,) = explain_candidates([candidate], windows=win, features=chat_only)
+    (without_features,) = explain_candidates([candidate])
+
+    assert with_chat.signal_strength is not None
+    assert with_chat.signal_strength.audio_z is None
+    assert with_chat.signal_strength.chat_z is not None
+    assert without_features.signal_strength is not None
+    assert without_features.signal_strength.chat_z is None
+    assert without_features.signal_strength.audio_z is None
+    # Serialized with both keys, nulls included, so the UI tells "missing" from "old result".
+    assert '"signal_strength":{"chat_z":null,"audio_z":null}' in (
+        without_features.model_dump_json()
+    )

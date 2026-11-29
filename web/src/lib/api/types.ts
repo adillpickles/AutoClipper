@@ -263,6 +263,12 @@ export interface Activity {
   loudness: (number | null)[] | null;
 }
 
+/** The part of the VOD an analysis ranked (#265, contract § 4.1), `[start_s, end_s)`. */
+export interface AnalysisRange {
+  start_s: number;
+  end_s: number;
+}
+
 export interface AnalysisResult {
   schema_version: string;
   generated_at: string;
@@ -276,6 +282,9 @@ export interface AnalysisResult {
   n_windows?: number | null;
   // Timeline activity (#213); omitted when no chat or audio arrived, and in older results.
   activity?: Activity | null;
+  // The ranked part of the VOD (#265); omitted for the whole VOD and in older results.
+  // `activity` still covers the whole stream.
+  analysis_range?: AnalysisRange | null;
 }
 
 export interface PreviewMedia {
