@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Current test guidance. pytest is configured in `pyproject.toml` (`[tool.pytest]`). Coverage target below. |
-| **Last updated** | 2026-11-28 |
+| **Last updated** | 2026-11-29 |
 
 ## Goals
 
@@ -61,6 +61,21 @@ uv run autoclipper build-dataset --data-dir data/synthetic/pilot-seed-1 --datase
 - **Determinism:** the same seed and generator version give byte-identical Parquet files, WAVs and manifest with the locked dependencies (Parquet embeds the pyarrow version, so other library versions give other bytes). Videos were byte-identical across runs with one FFmpeg build, but that is not guaranteed. Different seeds jitter positions, durations, text and IDs; the edge cases stay the same.
 - **Safety:** the command refuses a directory that isn't empty. `--force` replaces only an earlier synthetic dataset, and only if its directory holds nothing but the files its `manifest.json` lists; any other file makes it refuse. The earlier dataset is deleted only after the new one is in place, and is put back if the swap fails (e.g. one of its files is open on Windows). A failed run leaves nothing behind.
 - **In tests:** call `generate_dataset(tmp_path / "synthetic", seed=...)` from `autoclipper.synthetic` (well under a second without video).
+
+**Keep generated output separate from the working directory.** The isolation
+fixture makes `tmp_path` the current directory. The synthetic generator publishes
+by replacing its output directory, so use a child such as `tmp_path / "data"`,
+never `tmp_path` itself. Windows rejects removing the current directory with
+`[WinError 32]`; POSIX may remove it and leave the process in an unlinked directory.
+The verifier tests guard this operation on every platform, so the same setup
+mistake fails locally before a Windows CI run. This is a deterministic setup
+error; retries or platform skips would hide it. See the
+[dataset audit](../data/dataset-v1-audit.md#windows-ci-failure-on-pr-284).
+
+Record which platforms actually passed. Before reporting a published PR's CI as
+verified, inspect every job on its latest head commit; a local pass and pending
+Windows check do not establish a passing matrix. Older commits keep their
+historical results even after a new commit fixes the failure.
 
 ## Conventions
 

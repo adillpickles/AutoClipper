@@ -12,6 +12,19 @@ from autoclipper.synthetic import generate_dataset
 LEXICON = Path(__file__).resolve().parents[2] / "configs/lexicon.yaml"
 
 
+@pytest.fixture(autouse=True)
+def _preserve_working_directory(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Windows refuses this removal; catch the same setup bug on POSIX before it
+    # leaves the test running in an unlinked directory.
+    original = Path.rmdir
+
+    def checked_rmdir(path: Path) -> None:
+        assert path.resolve() != Path.cwd(), "generate datasets in a child of tmp_path"
+        original(path)
+
+    monkeypatch.setattr(Path, "rmdir", checked_rmdir)
+
+
 def dataset(root: Path) -> Path:
     generate_dataset(root, seed=1, pilot=True)
     build_dataset(root, version="v1", seed=42, lexicon_path=LEXICON)
@@ -113,7 +126,7 @@ def test_verifier_recomputes_frozen_counts(tmp_path: Path) -> None:
 def test_verifier_rejects_broken_labels_even_when_hashes_match(
     tmp_path: Path, damage: str, error: str
 ) -> None:
-    root = dataset(tmp_path)
+    root = dataset(tmp_path / "data")
     table = root / "processed/datasets/v1/window_labels.parquet"
     frame = pl.read_parquet(table)
     if damage == "missing label":
@@ -135,16 +148,17 @@ def test_verifier_rejects_broken_labels_even_when_hashes_match(
 
 
 def test_verifier_accepts_partial_annotation_coverage(tmp_path: Path) -> None:
-    generate_dataset(tmp_path, seed=1, pilot=True)
-    source = tmp_path / "manifest.json"
+    root = tmp_path / "data"
+    generate_dataset(root, seed=1, pilot=True)
+    source = root / "manifest.json"
     info = json.loads(source.read_bytes())["clips_snapshot"]
     source.unlink()
-    video_id = pl.read_parquet(tmp_path / "processed/vods.parquet")["video_id"][0]
-    (tmp_path / "processed/clips" / f"{info['snapshot_id']}.json").write_text(
+    video_id = pl.read_parquet(root / "processed/vods.parquet")["video_id"][0]
+    (root / "processed/clips" / f"{info['snapshot_id']}.json").write_text(
         json.dumps({**info, "video_id": video_id, "complete": True})
     )
-    build_dataset(tmp_path, version="v1", seed=42, lexicon_path=LEXICON)
-    counts = verify_dataset(tmp_path, version="v1")["counts"]
+    build_dataset(root, version="v1", seed=42, lexicon_path=LEXICON)
+    counts = verify_dataset(root, version="v1")["counts"]
     assert 0 < counts["labeled_windows"] < counts["windows"]
 
 
@@ -194,16 +208,17 @@ def test_verifier_requires_complete_output_and_clip_inventory(tmp_path: Path, da
 
 
 def test_no_captures_omit_the_clip_table(tmp_path: Path) -> None:
-    generate_dataset(tmp_path, seed=1, pilot=True)
-    (tmp_path / "manifest.json").unlink()
-    build_dataset(tmp_path, version="v1", seed=42, lexicon_path=LEXICON)
-    result = verify_dataset(tmp_path, version="v1")
+    root = tmp_path / "data"
+    generate_dataset(root, seed=1, pilot=True)
+    (root / "manifest.json").unlink()
+    build_dataset(root, version="v1", seed=42, lexicon_path=LEXICON)
+    result = verify_dataset(root, version="v1")
     assert result["tables_verified"] == 6
     assert result["clips"] == 0
 
 
 def test_verifier_rejects_changed_standalone_quality(tmp_path: Path) -> None:
-    root = dataset(tmp_path)
+    root = dataset(tmp_path / "data")
     (root / "processed/datasets/v1/quality.json").write_text("{}")
     with pytest.raises(ValueError, match=r"quality\.json differs"):
         verify_dataset(root, version="v1")

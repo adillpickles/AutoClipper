@@ -2,7 +2,7 @@
 
 > **The living "what exists right now" document.** Every agent session reads it first. Update it **in the same PR** that changes the state. Don't mark anything done unless it's merged to `main` and tested.
 
-**Last updated:** 2026-11-28
+**Last updated:** 2026-11-29
 **Current phase:** Demo prep: feature freeze Wed Dec 2 ([roadmap](../product/roadmap.md))
 **Next milestone:** M3 Model: dataset v1 (#40) and models trained on it (#41–#43); then M5 Demo
 **Key dates:** Feature freeze Wed Dec 2 · Demo of Demos Fri Dec 4 · dress rehearsal Fri Dec 11 · Demo Night Mon Dec 14, 2026
@@ -32,6 +32,9 @@ No real-data baseline/model results were produced; those remain #41–#43.
 The [acceptance handoff](../data/dataset-v1-acceptance.md) records the remaining
 human checks and prepared bundles. The verifier now checks label keys and saved
 primary-fold roles; team-folder upload is blocked by Drive write permissions.
+The [Windows CI audit](../data/dataset-v1-audit.md#windows-ci-failure-on-pr-284)
+traces the verifier tests' current-directory replacement failures. Their outputs
+now use child directories, with a portable guard against repeating the mistake.
 
 ## What exists
 

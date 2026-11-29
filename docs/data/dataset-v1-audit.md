@@ -48,6 +48,40 @@ dataset on the consumed inputs, seven table hashes, folds and QC.
 All twenty review MP4s contain video and audio and passed full FFmpeg decoding.
 That media-integrity check does not establish perceptual playback review.
 
+## Windows CI failure on PR #284
+
+Both reported commits failed the Windows Python job during synthetic test setup:
+
+- `13426d9`: [two failing tests](https://github.com/adillpickles/AutoClipper/actions/runs/46220271735/job/141213155998),
+  for no clip captures and changed standalone QC.
+- `950ffd3`: [eight failing cases](https://github.com/adillpickles/AutoClipper/actions/runs/46221692497/job/141217601292),
+  adding five label-damage cases and partial annotation coverage to the same two.
+
+All failures reached `synthetic.dataset._publish`, which tried to remove the
+empty output directory with `Path.rmdir`. The tests had passed `tmp_path` as that
+output, while the shared isolation fixture had already made it the process's
+working directory. Windows holds that directory open and raises
+`PermissionError: [WinError 32]`. The verifier's assertions had not run yet.
+
+The initial two tests introduced this setup mistake, and the label-validation
+follow-up copied it. macOS and Ubuntu permitted the directory removal, so their
+passes did not reveal the portability failure. The earlier handoff reported
+local verification while Windows CI was still pending; the Windows failure
+needed follow-through before treating the PR's checks as complete.
+
+The fix generates data in a child directory in every affected test. A module
+fixture also rejects removal of the current directory on all platforms. With
+this guard alone, all eight cases failed locally before the path fix, reproducing
+the setup error on macOS. The real generation, publication and verifier checks
+remain in use. No tests are skipped and no retry policy is widened.
+After the path fix, all 63 dataset builder and verifier tests pass locally with
+the guard enabled. The PR's latest check results record the platform matrix.
+
+Future dataset tests should use `tmp_path / "data"` (or another child) for
+replaceable outputs. Check all jobs on the latest PR head before calling the
+CI matrix green. The old commit indicators retain their failed history; the
+new head's check results determine whether the fix passes.
+
 ## Evidence needed to close the issue
 
 - **Playback.** The review notes cover the correct ten seeded positives and ten
