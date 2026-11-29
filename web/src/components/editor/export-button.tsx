@@ -13,12 +13,15 @@ export function ExportButton({
   disabled,
   onExport,
   describedBy,
+  className,
 }: {
   /** The export while it's queued or running; null otherwise. */
   rendering: Export | null;
   disabled: boolean;
   onExport: () => void;
   describedBy?: string;
+  /** Extra classes for the Export button (not the progress pill). */
+  className?: string;
 }) {
   if (rendering) {
     const queued = rendering.state === "queued";
@@ -60,6 +63,7 @@ export function ExportButton({
       onClick={onExport}
       disabled={disabled}
       aria-describedby={describedBy}
+      className={className}
     >
       Export
     </Button>

@@ -1003,6 +1003,9 @@ export function ClipEditor() {
           <span className="max-sm:sr-only">Reset</span>
         </Button>
       </Tooltip>
+      {/* On a phone a finished export's download and Share take Export's place: exporting the
+          same clip again would only return the same render, and the rank and title need the
+          room. Any change drops the render and brings Export back. */}
       <ExportButton
         rendering={render.kind === "active" ? render.export : null}
         disabled={!canExport}
@@ -1010,6 +1013,7 @@ export function ClipEditor() {
         describedBy={
           exportInfo?.status === "unavailable" ? exportHintId : undefined
         }
+        className={render.kind === "done" ? "max-sm:hidden" : undefined}
       />
       {render.kind === "done" && (
         <>

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -653,7 +654,7 @@ describe("ClipEditor", () => {
     expect(parseFloat(gameplay.style.top)).toBe(0);
 
     // Keyboard: arrows move the facecam box 1 %, 5 % with Shift.
-    facecam.focus();
+    act(() => facecam.focus());
     expect(facecam.className).toContain("z-30");
     expect(gameplay.className).not.toContain("z-30");
     fireEvent.keyDown(facecam, { key: "ArrowRight" });
@@ -902,7 +903,9 @@ describe("ClipEditor", () => {
     // The toolbar menu's current style, and the panel's switch and style, change nothing.
     fireEvent.click(screen.getByRole("button", { name: "Captions: Classic" }));
     const menu = screen.getByRole("menu", { name: "Captions" });
-    fireEvent.click(within(menu).getByRole("menuitemradio", { name: "Classic" }));
+    fireEvent.click(
+      within(menu).getByRole("menuitemradio", { name: "Classic" }),
+    );
     expect(screen.getByRole("link", { name: "Download clip" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Captions" }));
     const panel = screen.getByRole("region", { name: "Captions" });
@@ -1526,7 +1529,10 @@ describe("ClipEditor", () => {
     ];
     for (const control of lockedControls) {
       expect(control.disabled).toBe(true);
-      expect(control.getAttribute("aria-describedby")).toBe(status.id);
+      // Reset's tooltip describes it too ("Reset trim, layout, captions and framing").
+      expect(control.getAttribute("aria-describedby")?.split(" ")).toContain(
+        status.id,
+      );
     }
     // The whole-VOD fallback is never presented as the allowed range.
     expect(screen.queryByText(/^Allowed range:/)).toBeNull();

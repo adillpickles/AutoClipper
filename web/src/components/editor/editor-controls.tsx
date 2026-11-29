@@ -2,10 +2,7 @@
 
 import { useId, type KeyboardEvent, type ReactNode } from "react";
 
-import {
-  CaptionGlyph,
-  LayoutGlyph,
-} from "@/components/pickers/style-samples";
+import { CaptionGlyph, LayoutGlyph } from "@/components/pickers/style-samples";
 import {
   CaptionStylePicker,
   LayoutThumbPicker,
