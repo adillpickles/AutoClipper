@@ -41,11 +41,11 @@ analyze`` writes and the API will return (#45):
 **Part of a VOD** (`range_start_s`, `range_end_s`, #265). Ingest and the features stay
 whole-VOD (cached and reused; the z-scores and the timeline's `activity` describe the whole
 stream), and only the windows that lie inside the range are scored, ranked and turned into
-candidates, which stay inside it. Viewer-clip moments that don't overlap the range are dropped,
-as are the muted segments and silent audio outside it from the warnings. The range's own edges
-count as the stream's start and end for the ranking rules (`apply_ranking_rules`). The result
-records the range as `analysis_range`; a range covering the whole VOD is the whole VOD, with
-exactly the result of a call without one.
+candidates, which stay inside it. Viewer-clip moments that don't overlap the range's ranked
+windows are dropped, as are the muted segments, silent audio and chat gaps outside it from the
+warnings. The range's own edges count as the stream's start and end for the ranking rules
+(`apply_ranking_rules`). The result records the range as `analysis_range`; a range covering the
+whole VOD is the whole VOD, with exactly the result of a call without one.
 
 How long each stage took is logged. The result JSON is written atomically to
 ``<artifacts_dir>/analysis/<video_id>.json`` (or `out_path`), where ``autoclipper
@@ -490,8 +490,8 @@ def analyze_vod(
     if chat_ok:
         messages = pl.read_parquet(chat_path(data_dir, video_id))
         n_chat_messages = messages.height
-        # A replay with long holes inside busy chat (#240).
-        gappy = partly_missing_warning(messages["offset_s"].to_list(), vod.duration_s)
+        # A replay with long holes inside busy chat (#240), counted inside the range only.
+        gappy = partly_missing_warning(messages["offset_s"].to_list(), vod.duration_s, span=span)
         if gappy is not None:
             add_warning("chat_partly_missing", gappy)
         chat_features = _timed(
@@ -565,13 +565,14 @@ def analyze_vod(
             scores = ruled.scores
         audio_wav = normalized_audio_path(data_dir, video_id) if audio_ok else None
         ranked_scores = scores
+        ranked_moments = moments if span is None else _moments_on(moments, ranked_windows, video_id)
         candidates = _timed(
             "candidates",
             lambda: generate_candidates(
                 ranked_scores,
                 duration_s=vod.duration_s,
                 features=features,
-                moments=moments,
+                moments=ranked_moments,
                 audio_path=audio_wav,
                 params=candidate_params,
                 bounds_s=span,
@@ -746,7 +747,7 @@ def _check_range_fits(
         return
     if span[0] >= duration_s:
         message = (
-            f"The range starts at {_clock(span[0])}, after the VOD ends "
+            f"The range starts at {_clock(span[0])}, at or after the VOD ends "
             f"({_clock(duration_s)}). Pick a range with at least a minute of the VOD in it."
         )
     else:
@@ -874,6 +875,30 @@ def _moments_of(
             len(moments) - len(inside),
         )
     return inside
+
+
+def _moments_on(
+    moments: Sequence[MomentInput], windows: pl.DataFrame, video_id: str
+) -> list[MomentInput]:
+    """The moments overlapping the ranked windows of a range (`_windows_in`).
+
+    A moment can overlap the range only inside a window that straddles its edge, which isn't
+    ranked; it can't become a candidate, so it is dropped here (logged at info) instead of
+    reaching `generate_candidates`, which warns about a moment outside the scored windows.
+    The ranked windows are one unbroken run, so overlapping their extent is overlapping one.
+    """
+    if windows.height == 0 or not moments:
+        return list(moments)
+    lo = min(windows["start_s"].to_list())
+    hi = max(windows["end_s"].to_list())
+    kept = [m for m in moments if m.start_s < hi and m.end_s > lo]
+    if len(kept) < len(moments):
+        log.info(
+            "viewer-clip moments on the range's edge dropped video_id=%s n=%d",
+            video_id,
+            len(moments) - len(kept),
+        )
+    return kept
 
 
 def _feature_frame(
