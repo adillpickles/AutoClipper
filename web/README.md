@@ -4,7 +4,7 @@ The Next.js frontend for AutoClipper ([app stack](../docs/decisions/0007-web-app
 
 The Library loads history in 20-row pages with a cursor. While loaded analyses or renders are active, it checks those jobs together in one request per poll.
 
-The Channels page keeps the tracked channels (at most 12) in `localStorage` (`autoclipper.tracked-channels`, `src/lib/tracked-channels.ts`), with the VODs each one listed at earlier visits, which drive the "New" marks. It lists them again on window focus and every 10 minutes while visible, checks queued and running tiles together with `POST /api/v1/jobs/status`, and "Select" mode queues the chosen VODs with the default profile's options (`GET /api/v1/profiles`).
+The Channels page keeps the tracked channels (at most 12) in `localStorage` (`autoclipper.tracked-channels`, `src/lib/tracked-channels.ts`), with the VODs each one showed at earlier visits, which drive the "New" marks. Two per-tab records sit in `sessionStorage`: the seen VODs as they were when the tab first listed each channel, so the marks survive opening a VOD and coming back, and the channels untracked in the tab, so a `?channel=` link back to one (the Back button) shows the field filled in instead of tracking it again. Only a `?channel=` the URL newly brings tracks a channel. The page lists the channels at most three at a time, the selected one first, again on window focus and every 10 minutes while visible, and checks queued and running tiles together with `POST /api/v1/jobs/status`. "Select" mode queues the chosen VODs with the default profile's options (`GET /api/v1/profiles`), leaving out a layout or caption style that `/health` doesn't list and any option an `invalid_request` names in `details.fields`, with one quiet line saying so.
 
 Stack: Next.js 16 (App Router, Turbopack), React 19, TypeScript (strict), Tailwind CSS 4, ESLint 9 and Prettier 3. npm is the package manager.
 
@@ -170,7 +170,7 @@ Names from the previous system (`surface-subtle`, `border-control`, `signal-soft
 | `Card`, `Badge`, `Input`/`Label`/`FieldMessage`, `Notice`, `Dialog`, `ProgressBar`/`Spinner`, `Skeleton`, `EmptyState`, `ErrorState`, `PageHeader` | The earlier primitives, restyled: no shadows or accent strips, `EmptyState` is an icon and a line with no box.                                                                                                                                                                                                                             |
 | `icons.tsx`                                                                                                                                        | Inline SVG icons on a 24px grid (`HomeIcon`, `DownloadIcon`, `MoreIcon`, …) and the `BrandMark`. No icon dependency.                                                                                                                                                                                                                       |
 
-The chat-signal strip (`SignalStrip`) stays for the channel browser until its redesign (#267).
+The chat-signal strip (`SignalStrip`) is no longer on any screen since the channels page's redesign (#267); it stays in `ui/` until a screen needs it again.
 
 ## Mock mode
 

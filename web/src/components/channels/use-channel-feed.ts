@@ -13,8 +13,10 @@ import {
   markVodsSeen,
   readTrackedChannels,
   updateChannelInfo,
+  visitBaseline,
 } from "@/lib/tracked-channels";
 
+import { createTaskPool, type TaskPool } from "./task-pool";
 import {
   MISSING_JOB,
   tileJobFrom,
@@ -42,7 +44,7 @@ export type ChannelLoad =
   | {
       status: "loaded";
       data: ChannelVodsResponse;
-      /** VOD IDs listed before this visit; null on the channel's first listing. */
+      /** VOD IDs shown before this tab's visit; null on the channel's first listing. */
       seen: ReadonlySet<string> | null;
     }
   | { status: "error"; error: ChannelLoadError };
@@ -68,13 +70,30 @@ export function channelLoadError(error: unknown): ChannelLoadError {
   return { kind: "unavailable", message: UNREACHABLE, missing: [] };
 }
 
+/** How many channel listings run at once (the browser shares ~6 connections per host). */
+export const CHANNEL_FETCH_CONCURRENCY = 3;
+
+/** The logins in display order, with the selected channel's moved to the front. */
+function selectedFirst(
+  logins: readonly string[],
+  selected: string | null,
+): string[] {
+  return selected && logins.includes(selected)
+    ? [selected, ...logins.filter((login) => login !== selected)]
+    : [...logins];
+}
+
 /**
  * Lists every tracked channel's recent VODs: once when it's tracked, again on window focus
- * (at most every 30 s) and every 10 minutes while the page is visible. A failed background
- * refresh keeps the last listing. Each successful listing is remembered as seen, and the IDs
- * seen before this page was opened mark the new VODs.
+ * (at most every 30 s) and every 10 minutes while the page is visible. At most three listings
+ * run at once, the selected channel's first, so the status polls aren't kept waiting. A
+ * failed background refresh keeps the last listing. The VODs shown before this tab's visit
+ * mark the new ones; a channel's first listing is remembered as seen in full.
  */
-export function useChannelFeed(logins: readonly string[]): {
+export function useChannelFeed(
+  logins: readonly string[],
+  selected: string | null = null,
+): {
   loads: Readonly<Record<string, ChannelLoad>>;
   /** List one channel again (or all with no argument), showing a loading state on errors. */
   reload: (login?: string) => void;
@@ -84,13 +103,24 @@ export function useChannelFeed(logins: readonly string[]): {
   const [loads, setLoads] = useState<Record<string, ChannelLoad>>({});
   const loadsRef = useRef(loads);
   const seqRef = useRef(new Map<string, number>());
-  // The seen IDs from before this visit, captured at each channel's first listing.
-  const baselines = useRef(new Map<string, ReadonlySet<string> | null>());
+  // Listings waiting for a slot, and whether a failure may replace what's shown.
+  const queuedRef = useRef(new Map<string, { silent: boolean }>());
+  const poolRef = useRef<TaskPool<string> | null>(null);
   const lastRefreshAt = useRef(0);
   const loginsRef = useRef(logins);
+  const selectedRef = useRef(selected);
   useEffect(() => {
     loginsRef.current = logins;
-  }, [logins]);
+    selectedRef.current = selected;
+  }, [logins, selected]);
+  // Listings still queued when the page goes away don't start.
+  const alive = useRef(false);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
 
   const update = useCallback((login: string, load: ChannelLoad | undefined) => {
     // Keep the ref current synchronously, so a listing seeded in the same tick as a new
@@ -104,34 +134,30 @@ export function useChannelFeed(logins: readonly string[]): {
 
   const accept = useCallback(
     (login: string, data: ChannelVodsResponse) => {
-      if (!baselines.current.has(login)) {
-        const stored = readTrackedChannels().find(
-          (entry) => entry.login === login,
-        )?.seen_vod_ids;
-        baselines.current.set(login, stored ? new Set(stored) : null);
-      }
-      markVodsSeen(
-        login,
-        data.vods.map((vod) => vod.video_id),
+      // Read before marking anything, so a first listing has no baseline and nothing is new.
+      const seen = visitBaseline(login);
+      const stored = readTrackedChannels().find(
+        (entry) => entry.login === login,
       );
+      if (stored && stored.seen_vod_ids === null) {
+        markVodsSeen(
+          login,
+          data.vods.map((vod) => vod.video_id),
+        );
+      }
       updateChannelInfo(data.channel);
-      update(login, {
-        status: "loaded",
-        data,
-        seen: baselines.current.get(login) ?? null,
-      });
+      update(login, { status: "loaded", data, seen });
     },
     [update],
   );
 
-  const fetchChannel = useCallback(
-    async (login: string, { silent }: { silent: boolean }) => {
+  const run = useCallback(
+    async (login: string) => {
+      const silent = queuedRef.current.get(login)?.silent ?? true;
+      queuedRef.current.delete(login);
+      if (!alive.current || !loginsRef.current.includes(login)) return;
       const seq = (seqRef.current.get(login) ?? 0) + 1;
       seqRef.current.set(login, seq);
-      const current = loadsRef.current[login];
-      if (!silent || current === undefined || current.status === "error") {
-        update(login, { status: "loading" });
-      }
       try {
         const data = await getApiClient().getChannelVods(
           login,
@@ -151,33 +177,63 @@ export function useChannelFeed(logins: readonly string[]): {
     [accept, update],
   );
 
+  const request = useCallback(
+    (login: string, { silent }: { silent: boolean }) => {
+      const current = loadsRef.current[login];
+      if (!silent || current === undefined || current.status === "error") {
+        update(login, { status: "loading" });
+      }
+      const queued = queuedRef.current.get(login);
+      queuedRef.current.set(login, {
+        silent: silent && (queued?.silent ?? true),
+      });
+      poolRef.current ??= createTaskPool(CHANNEL_FETCH_CONCURRENCY, run);
+      poolRef.current.add(login, { first: login === selectedRef.current });
+    },
+    [run, update],
+  );
+
   const refreshAll = useCallback(
     (silent: boolean) => {
       lastRefreshAt.current = Date.now();
-      for (const login of loginsRef.current) {
-        void fetchChannel(login, { silent });
+      for (const login of selectedFirst(
+        loginsRef.current,
+        selectedRef.current,
+      )) {
+        request(login, { silent });
       }
     },
-    [fetchChannel],
+    [request],
   );
 
   // List newly tracked channels; forget untracked ones.
   const loginsKey = logins.join(",");
   useEffect(() => {
-    const wanted = new Set(loginsKey ? loginsKey.split(",") : []);
+    const wanted = new Set(
+      selectedFirst(loginsKey ? loginsKey.split(",") : [], selectedRef.current),
+    );
     for (const login of Object.keys(loadsRef.current)) {
       if (!wanted.has(login)) {
         seqRef.current.delete(login);
+        queuedRef.current.delete(login);
+        poolRef.current?.remove(login);
         update(login, undefined);
       }
     }
     for (const login of wanted) {
       if (loadsRef.current[login] === undefined) {
         lastRefreshAt.current = Date.now();
-        void fetchChannel(login, { silent: false });
+        request(login, { silent: false });
       }
     }
-  }, [loginsKey, fetchChannel, update]);
+  }, [loginsKey, request, update]);
+
+  // A channel picked while its listing waits for a slot goes to the front.
+  useEffect(() => {
+    if (selected && queuedRef.current.has(selected)) {
+      poolRef.current?.add(selected, { first: true });
+    }
+  }, [selected]);
 
   // Refresh on focus and every 10 minutes while visible (a hidden tab catches up when shown).
   useEffect(() => {
@@ -210,16 +266,18 @@ export function useChannelFeed(logins: readonly string[]): {
 
   const reload = useCallback(
     (login?: string) => {
-      if (login) void fetchChannel(login, { silent: false });
+      if (login) request(login, { silent: false });
       else refreshAll(false);
     },
-    [fetchChannel, refreshAll],
+    [request, refreshAll],
   );
 
   const seed = useCallback(
     (data: ChannelVodsResponse) => {
       const login = data.channel.login.toLowerCase();
       seqRef.current.set(login, (seqRef.current.get(login) ?? 0) + 1);
+      queuedRef.current.delete(login);
+      poolRef.current?.remove(login);
       accept(login, data);
     },
     [accept],

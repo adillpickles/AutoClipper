@@ -30,7 +30,7 @@ export function TrackChannelForm({
 }: {
   variant: "hero" | "popover";
   initialValue?: string;
-  /** Look `initialValue` up at once (a `?channel=` link). */
+  /** Look `initialValue` up at once (a `?channel=` link to a channel not tracked yet). */
   autoSubmit?: boolean;
   /** Called with the channel's login and, when it was looked up, its listing. */
   onTracked: (login: string, data: ChannelVodsResponse | null) => void;
@@ -42,6 +42,15 @@ export function TrackChannelForm({
   const [pending, setPending] = useState(false);
   const seq = useRef(0);
   const autoSubmitted = useRef(false);
+
+  // A lookup that answers after the field is gone (the page moved on) tracks nothing.
+  const alive = useRef(false);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
 
   async function submit(text: string) {
     const invalid = channelInputMessage(text);
@@ -69,7 +78,7 @@ export function TrackChannelForm({
         text.trim(),
         CHANNEL_VOD_LIMIT,
       );
-      if (current !== seq.current) return;
+      if (current !== seq.current || !alive.current) return;
       if (trackChannel(data.channel) === "full") {
         setError(FULL_MESSAGE);
         return;
@@ -77,11 +86,11 @@ export function TrackChannelForm({
       setValue("");
       onTracked(data.channel.login.toLowerCase(), data);
     } catch (caught) {
-      if (current !== seq.current) return;
+      if (current !== seq.current || !alive.current) return;
       setError(channelLoadError(caught).message);
       inputRef.current?.focus();
     } finally {
-      if (current === seq.current) setPending(false);
+      if (current === seq.current && alive.current) setPending(false);
     }
   }
 

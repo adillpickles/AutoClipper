@@ -52,4 +52,20 @@ test("tracks a channel and queues two of its VODs from select mode", async ({
   await expect(
     page.getByRole("link", { name: /view all from user_001/i }),
   ).toBeVisible();
+
+  // Untracking sticks: Back to the channel's `?channel=` page offers the field filled in and
+  // tracks nothing until "Track" is pressed.
+  await channels.channel(/user_001/i).hover();
+  await channels.untrack(/user_001/i).click();
+  await expect(channels.bar).toBeHidden();
+  await page.goBack();
+  await page.waitForURL(/\/channels\?channel=user_001$/);
+  await expect(channels.channelInput).toHaveValue("user_001");
+  await expect(channels.track).toHaveText(/^track$/i);
+  await expect(channels.bar).toBeHidden();
+  await channels.track.click();
+  await expect(channels.channel(/user_001/i)).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
 });

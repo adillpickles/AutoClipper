@@ -43,8 +43,8 @@ function nameClass(selected: boolean): string {
 /**
  * The row of tracked channels at the top of the page, like a stories row: "All" first, then a
  * round avatar with the name for each channel (the selected one outlined in the accent), then
- * "+" to track another. Hovering or focusing an avatar shows a ✕ that untracks it. Scrolls
- * sideways when it doesn't fit.
+ * "+" to track another. Hovering or focusing an avatar shows a ✕ that untracks it, and a white
+ * dot marks a channel with new VODs. Scrolls sideways when it doesn't fit.
  */
 export function TrackedChannelsBar({
   channels,
@@ -117,7 +117,7 @@ export function TrackedChannelsBar({
               {fresh > 0 && (
                 <span
                   aria-hidden="true"
-                  className="pointer-events-none absolute top-1.5 left-3 size-2.5 rounded-full border-2 border-surface-canvas bg-accent"
+                  className="pointer-events-none absolute top-1.5 left-3 size-3 rounded-full border-2 border-surface-canvas bg-ink-primary"
                 />
               )}
               <UntrackButton
@@ -146,19 +146,21 @@ function UntrackButton({
   selected: boolean;
   onUntrack: (channel: TrackedChannel) => void;
 }) {
+  // Hidden, it takes no clicks: a tap near an avatar's edge never untracks it. A mouse shows
+  // it on hover, the keyboard on focus, and a touch screen only on the selected channel.
   return (
-    <Tooltip content={`Untrack ${channel.display_name}`} side="bottom">
-      <button
-        type="button"
-        aria-label={`Untrack ${channel.display_name}`}
-        onClick={() => onUntrack(channel)}
-        className={`absolute top-0.5 right-1 inline-flex size-6 items-center justify-center rounded-full border border-border-strong bg-surface-elevated text-ink-secondary opacity-0 transition-[opacity,color] duration-150 group-focus-within/chan:opacity-100 group-hover/chan:opacity-100 hover:text-ink-primary focus-visible:opacity-100 ${
-          selected ? "pointer-coarse:opacity-100" : ""
-        } ${FOCUS_RING}`}
-      >
-        <CloseIcon className="size-3.5" />
-      </button>
-    </Tooltip>
+    <button
+      type="button"
+      aria-label={`Untrack ${channel.display_name}`}
+      onClick={() => onUntrack(channel)}
+      className={`pointer-events-none absolute top-0.5 right-1 inline-flex size-6 items-center justify-center rounded-full border border-border-strong bg-surface-elevated text-ink-secondary opacity-0 transition-[opacity,color] duration-150 group-has-focus-visible/chan:pointer-events-auto group-has-focus-visible/chan:opacity-100 hover:text-ink-primary pointer-fine:group-hover/chan:pointer-events-auto pointer-fine:group-hover/chan:opacity-100 ${
+        selected
+          ? "pointer-coarse:pointer-events-auto pointer-coarse:opacity-100"
+          : ""
+      } ${FOCUS_RING}`}
+    >
+      <CloseIcon className="size-3.5" />
+    </button>
   );
 }
 

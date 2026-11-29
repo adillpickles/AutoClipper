@@ -9,12 +9,15 @@ import type {
 
 import {
   defaultProfileJobOptions,
+  droppedOptionsNotice,
   isActive,
   isSelectable,
   MISSING_JOB,
+  rejectedOptionFields,
   vodHref,
   vodTileState,
   watchedJobIds,
+  withoutOptionFields,
   type TileJob,
 } from "./vod-state";
 
@@ -221,11 +224,14 @@ describe("defaultProfileJobOptions", () => {
 
   it("sends the default profile's options", () => {
     expect(defaultProfileJobOptions(settings, health)).toEqual({
-      outputs: { clips: true, highlights: true },
-      clip_length: "long",
-      captions: true,
-      layout: "screenshare",
-      caption_style: "karaoke",
+      options: {
+        outputs: { clips: true, highlights: true },
+        clip_length: "long",
+        captions: true,
+        layout: "screenshare",
+        caption_style: "karaoke",
+      },
+      dropped: [],
     });
   });
 
@@ -234,13 +240,23 @@ describe("defaultProfileJobOptions", () => {
       defaultProfileJobOptions(settings, {
         ...health,
         layouts: ["stacked"],
-        caption_styles: undefined,
+        caption_styles: ["classic"],
       }),
     ).toEqual({
-      outputs: { clips: true, highlights: true },
-      clip_length: "long",
-      captions: true,
+      options: {
+        outputs: { clips: true, highlights: true },
+        clip_length: "long",
+        captions: true,
+      },
+      dropped: ["layout", "caption_style"],
     });
+  });
+
+  it("sends the profile's layout and style when there's no list to check", () => {
+    const { options, dropped } = defaultProfileJobOptions(settings, null);
+    expect(options.layout).toBe("screenshare");
+    expect(options.caption_style).toBe("karaoke");
+    expect(dropped).toEqual([]);
   });
 
   it("uses the first profile for an unknown default and nothing without profiles", () => {
@@ -248,8 +264,53 @@ describe("defaultProfileJobOptions", () => {
       defaultProfileJobOptions(
         { ...settings, default_profile_id: "gone" },
         health,
-      ).outputs,
+      ).options.outputs,
     ).toEqual({ clips: true, highlights: false });
-    expect(defaultProfileJobOptions(null, health)).toEqual({});
+    expect(defaultProfileJobOptions(null, health)).toEqual({
+      options: {},
+      dropped: [],
+    });
+  });
+});
+
+describe("rejected profile options", () => {
+  const options = {
+    outputs: { clips: true, highlights: true },
+    clip_length: "long" as const,
+    layout: "screenshare" as const,
+  };
+
+  it("finds the sent options an invalid_request names", () => {
+    expect(rejectedOptionFields({ fields: ["layout"] }, options)).toEqual([
+      "layout",
+    ]);
+    expect(
+      rejectedOptionFields(
+        { fields: ["body.layout", "outputs.highlights", "caption_style"] },
+        options,
+      ),
+    ).toEqual(["layout", "outputs"]);
+    // Nothing it can leave out: the request was wrong for another reason.
+    expect(rejectedOptionFields({ fields: ["vod"] }, options)).toEqual([]);
+    expect(rejectedOptionFields(null, options)).toEqual([]);
+    expect(rejectedOptionFields({ fields: "layout" }, options)).toEqual([]);
+  });
+
+  it("drops only those fields", () => {
+    expect(withoutOptionFields(options, ["layout"])).toEqual({
+      outputs: { clips: true, highlights: true },
+      clip_length: "long",
+    });
+    expect(options.layout).toBe("screenshare");
+  });
+
+  it("says in one line what the server's defaults replaced", () => {
+    expect(droppedOptionsNotice([])).toBeNull();
+    expect(droppedOptionsNotice(["layout"])).toBe(
+      "Queued with the server's default layout: it doesn't offer the default profile's.",
+    );
+    expect(droppedOptionsNotice(["layout", "caption_style"])).toBe(
+      "Queued with the server's default layout and caption style: it doesn't offer the default profile's.",
+    );
   });
 });

@@ -108,6 +108,11 @@ export function channelsPage(page: Page) {
     track: page.getByRole("button", { name: /^track$/i }),
     bar,
     channel: (name: string | RegExp) => bar.getByRole("link", { name }),
+    /** A channel's ✕ (shown on hover or focus). */
+    untrack: (name: RegExp) =>
+      bar.getByRole("button", {
+        name: new RegExp(`^untrack ${name.source}`, name.flags),
+      }),
     addChannel: bar.getByRole("button", { name: /track a channel/i }),
     tiles: main.getByRole("article"),
     selectToggle: main.getByRole("button", { name: /^(select|cancel)$/i }),

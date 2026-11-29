@@ -43,7 +43,8 @@ function stateText(state: VodTileState, isNew: boolean): string {
  * One past broadcast: a 16:9 thumbnail with its length, the title and the date. Analyzed
  * VODs get a check badge, a dimmed cover and open their results; queued and running ones show
  * a progress pill and open the progress screen; the rest open the setup page. In select mode,
- * VODs that can be queued get a checkbox and the tile toggles it; the others don't open.
+ * VODs that can be queued get a checkbox, and a click anywhere on the tile toggles it (the
+ * checkbox is the tile's only tab stop); the others don't open.
  */
 export function VodTile({
   vod,
@@ -88,34 +89,42 @@ export function VodTile({
     ) : undefined;
 
   return (
-    <MediaTile
-      src={vod.thumbnail_url}
-      title={
-        <>
-          {vod.title}
-          <span className="sr-only">{stateText(state, isNew)}</span>
-        </>
-      }
-      meta={formatBroadcastDate(vod.created_at)}
-      href={selectMode ? undefined : vodHref(vod, state)}
-      onOpen={selectable ? () => onSelectedChange(!selected) : undefined}
-      overlays={{
-        center,
-        topRight,
-        bottomRight: <MediaChip>{formatTime(vod.duration_s)}</MediaChip>,
-      }}
-      selection={
-        selectable
-          ? {
-              checked: selected,
-              onCheckedChange: onSelectedChange,
-              label: `Select ${vod.title}`,
-            }
-          : undefined
-      }
-      dimmed={state.kind === "analyzed" || (selectMode && !selectable)}
-      highlighted={selectable && selected}
-      className={className}
-    />
+    <div className={`relative min-w-0 ${className}`}>
+      <MediaTile
+        src={vod.thumbnail_url}
+        title={
+          <>
+            {vod.title}
+            <span className="sr-only">{stateText(state, isNew)}</span>
+          </>
+        }
+        meta={formatBroadcastDate(vod.created_at)}
+        href={selectMode ? undefined : vodHref(vod, state)}
+        overlays={{
+          center,
+          topRight,
+          bottomRight: <MediaChip>{formatTime(vod.duration_s)}</MediaChip>,
+        }}
+        dimmed={state.kind === "analyzed" || (selectMode && !selectable)}
+        highlighted={selectable && selected}
+      />
+      {selectable && (
+        // The click layer: the whole tile is the checkbox's label.
+        <label
+          data-testid="vod-select-layer"
+          className="absolute inset-0 z-[3] cursor-pointer rounded-card"
+        >
+          <span className="absolute top-2 left-2 inline-flex size-6 items-center justify-center rounded-control bg-black/60 backdrop-blur-sm has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-focus-ring-media">
+            <input
+              type="checkbox"
+              aria-label={`Select ${vod.title}`}
+              checked={selected}
+              onChange={(event) => onSelectedChange(event.target.checked)}
+              className="size-4 cursor-pointer focus-visible:outline-none"
+            />
+          </span>
+        </label>
+      )}
+    </div>
   );
 }

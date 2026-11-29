@@ -30,15 +30,13 @@ import { InfoTip } from "@/components/ui/info-tip";
 import { Skeleton } from "@/components/ui/skeleton";
 import { parseChannel } from "@/lib/api/channel";
 import { ApiRequestError, getApiClient } from "@/lib/api/client";
-import type {
-  ChannelVod,
-  ChannelVodsResponse,
-  CreateJobRequest,
-} from "@/lib/api/types";
+import type { ChannelVod, ChannelVodsResponse, Job } from "@/lib/api/types";
 import {
   isNewVod,
+  markVodsSeen,
   untrackChannel,
   useTrackedChannels,
+  wasUntrackedThisSession,
   type TrackedChannel,
 } from "@/lib/tracked-channels";
 
@@ -53,9 +51,13 @@ import {
 } from "./use-channel-feed";
 import {
   defaultProfileJobOptions,
+  droppedOptionsNotice,
   isSelectable,
+  rejectedOptionFields,
   tileJobFrom,
   vodTileState,
+  withoutOptionFields,
+  type JobOptionField,
   type TileJobEntry,
   type VodTileState,
 } from "./vod-state";
@@ -116,16 +118,46 @@ export function ChannelsView() {
     () => channels.map((channel) => channel.login),
     [channels],
   );
-  const { loads, reload, seed } = useChannelFeed(logins);
-
-  const param = searchParams.get("channel")?.trim() || null;
+  const rawParam = searchParams.get("channel")?.trim() || null;
+  // A `?channel=` this page is leaving because its channel was just untracked here.
+  const [leaving, setLeaving] = useState<string | null>(null);
+  // The `?channel=` the URL last brought, and whether to track its channel. Only a link that
+  // brings a channel not tracked yet tracks it (the start page links to
+  // `/channels?channel=<login>`): never a URL that stayed while the list changed (an untrack
+  // here or in another tab), and never a channel this tab untracked (Back to it shows the
+  // field filled in instead).
+  const [arrived, setArrived] = useState<{
+    param: string | null;
+    track: boolean;
+  } | null>(null);
+  if (mounted && (arrived === null || arrived.param !== rawParam)) {
+    const login = rawParam ? parseChannel(rawParam) : null;
+    setArrived({
+      param: rawParam,
+      track:
+        rawParam !== null &&
+        !(
+          login !== null &&
+          (channels.some((entry) => entry.login === login) ||
+            wasUntrackedThisSession(login))
+        ),
+    });
+    if (leaving !== rawParam) setLeaving(null);
+  }
+  const param = rawParam !== null && rawParam === leaving ? null : rawParam;
   const paramLogin = param ? parseChannel(param) : null;
   const selectedChannel =
     (paramLogin && channels.find((entry) => entry.login === paramLogin)) ||
     null;
   const selected = selectedChannel?.login ?? null;
-  // A `/channels?channel=…` link to a channel that isn't tracked yet: look it up and track it.
-  const pendingParam = mounted && param && !selectedChannel ? param : null;
+  const { loads, reload, seed } = useChannelFeed(logins, selected);
+  // A `?channel=` whose channel isn't tracked: the field, filled in (and looked up at once
+  // when the URL just brought it).
+  const orphanParam = mounted && param && !selectedChannel ? param : null;
+  const autoTrack =
+    orphanParam !== null &&
+    arrived?.param === orphanParam &&
+    arrived.track === true;
 
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(
@@ -133,6 +165,8 @@ export function ChannelsView() {
   );
   const [queuing, setQueuing] = useState(false);
   const [queueError, setQueueError] = useState<string | null>(null);
+  // A quiet line when Analyze had to leave some of the profile's options out.
+  const [queueNotice, setQueueNotice] = useState<string | null>(null);
   // Jobs this page queued, by VOD: newer than the listing's `active_job_id`.
   const [localJobs, setLocalJobs] = useState<Record<string, string>>({});
 
@@ -143,6 +177,7 @@ export function ChannelsView() {
     setSelectMode(false);
     setSelectedIds(new Set());
     setQueueError(null);
+    setQueueNotice(null);
   }
 
   const jobIds = useMemo(() => {
@@ -216,58 +251,71 @@ export function ChannelsView() {
 
   function handleTracked(login: string, data: ChannelVodsResponse | null) {
     if (data) seed(data);
+    // Tracked: the link that asked for it never tracks anything again.
+    setArrived((previous) => previous && { ...previous, track: false });
     const href = channelHref(login);
-    if (pendingParam) router.replace(href, { scroll: false });
+    if (orphanParam) router.replace(href, { scroll: false });
     else router.push(href, { scroll: false });
   }
 
   function handleUntrack(channel: TrackedChannel) {
-    untrackChannel(channel.login);
-    if (selected === channel.login)
+    // Leave its page first, so the `?channel=` left behind can't track it again.
+    if (selected === channel.login && rawParam) {
+      setLeaving(rawParam);
       router.replace("/channels", { scroll: false });
+    }
+    untrackChannel(channel.login);
   }
 
   async function analyzeChosen() {
     if (chosen.length === 0 || queuing) return;
     setQueuing(true);
     setQueueError(null);
+    setQueueNotice(null);
     const client = getApiClient();
     const [profiles, health] = await Promise.all([
       client.getProfiles().catch(() => null),
       client.getHealth().catch(() => null),
     ]);
-    const options = defaultProfileJobOptions(profiles, health);
+    const profile = defaultProfileJobOptions(profiles, health);
+    let options = profile.options;
+    const dropped = new Set<JobOptionField>(profile.dropped);
+    const created: Job[] = [];
+    const queued: Record<string, string> = {};
     const failed = new Set<string>();
     let serverMessage: string | null = null;
     for (const vod of chosen) {
-      const request: CreateJobRequest = { vod: vod.url, ...options };
       try {
-        let created;
-        try {
-          created = await client.createJob(request);
-        } catch (error) {
-          // A profile option the server rejects shouldn't block the analysis: use its defaults.
-          if (
-            error instanceof ApiRequestError &&
-            error.error.code === "invalid_request" &&
-            Object.keys(options).length > 0
-          ) {
-            created = await client.createJob({ vod: vod.url });
-          } else {
-            throw error;
+        let job: Job | null = null;
+        while (job === null) {
+          try {
+            job = (await client.createJob({ vod: vod.url, ...options })).job;
+          } catch (error) {
+            // An option the server rejects shouldn't block the analysis: leave out only the
+            // fields it names (for the rest of the batch too) and send the others again.
+            const rejected =
+              error instanceof ApiRequestError &&
+              error.error.code === "invalid_request"
+                ? rejectedOptionFields(error.error.details, options)
+                : [];
+            if (rejected.length === 0) throw error;
+            options = withoutOptionFields(options, rejected);
+            for (const field of rejected) dropped.add(field);
           }
         }
-        const { job } = created;
-        remember(tileJobFrom(job));
-        setLocalJobs((previous) => ({
-          ...previous,
-          [vod.video_id]: job.job_id,
-        }));
+        created.push(job);
+        queued[vod.video_id] = job.job_id;
       } catch (error) {
         failed.add(vod.video_id);
         if (error instanceof ApiRequestError)
           serverMessage = error.error.message;
       }
+    }
+    // One update for the whole batch, so the status poll restarts once.
+    for (const job of created) remember(tileJobFrom(job));
+    if (created.length > 0) {
+      setLocalJobs((previous) => ({ ...previous, ...queued }));
+      setQueueNotice(droppedOptionsNotice([...dropped]));
     }
     setQueuing(false);
     if (failed.size === 0) {
@@ -289,10 +337,38 @@ export function ChannelsView() {
     return counts;
   }, [logins, loads]);
 
+  const totalNew = Object.values(newCounts).reduce((sum, n) => sum + n, 0);
+
   const credentialsError = Object.values(loads).find(
     (load): load is { status: "error"; error: ChannelLoadError } =>
       load.status === "error" && load.error.kind === "no_credentials",
   )?.error;
+  // In "All", one notice for the page when no channel could be listed (the server is down).
+  const listingErrors = channels.map(({ login }) => loads[login]);
+  const allListingsFailed =
+    !selectedChannel &&
+    listingErrors.length > 0 &&
+    listingErrors.every(
+      (load) => load?.status === "error" && load.error.kind === "unavailable",
+    );
+  const pageError =
+    allListingsFailed && listingErrors[0]?.status === "error"
+      ? listingErrors[0].error
+      : undefined;
+
+  // The VODs on screen count as seen for the next visit's "New" marks (not the rest of the
+  // listing, which a row doesn't show).
+  const tilesOnScreen = mounted && !orphanParam && !credentialsError;
+  useEffect(() => {
+    if (!tilesOnScreen) return;
+    for (const [login, vods] of Object.entries(shown)) {
+      if (vods.length === 0) continue;
+      markVodsSeen(
+        login,
+        vods.map(({ vod }) => vod.video_id),
+      );
+    }
+  }, [tilesOnScreen, shown]);
 
   if (!mounted) return <PageSkeleton />;
 
@@ -302,7 +378,7 @@ export function ChannelsView() {
     </h1>
   );
 
-  if (channels.length === 0 || pendingParam) {
+  if (channels.length === 0 || orphanParam) {
     return (
       <div className="flex flex-1 flex-col gap-6">
         {heading}
@@ -316,8 +392,10 @@ export function ChannelsView() {
           />
         )}
         <TrackFirstChannel
-          key={pendingParam ?? ""}
-          initialValue={pendingParam ?? ""}
+          key={`${orphanParam ?? ""}:${autoTrack}`}
+          initialValue={orphanParam ?? ""}
+          autoSubmit={autoTrack}
+          belowBar={channels.length > 0}
           onTracked={handleTracked}
         />
       </div>
@@ -360,15 +438,19 @@ export function ChannelsView() {
 
       <div className="flex min-h-9 items-center justify-between gap-3">
         <p className="min-w-0 truncate text-sm text-ink-secondary tabular-nums">
-          {selectedLoad?.status === "loaded" &&
-            selectedLoad.data.vods.length > 0 &&
-            (selectedLoad.data.truncated
-              ? `${selectedLoad.data.vods.length} most recent past broadcasts`
-              : plural(
-                  selectedLoad.data.vods.length,
-                  "past broadcast",
-                  "past broadcasts",
-                ))}
+          {selectedChannel
+            ? selectedLoad?.status === "loaded" &&
+              selectedLoad.data.vods.length > 0 &&
+              (selectedLoad.data.truncated
+                ? `${selectedLoad.data.vods.length} most recent past broadcasts`
+                : plural(
+                    selectedLoad.data.vods.length,
+                    "past broadcast",
+                    "past broadcasts",
+                  ))
+            : `${plural(channels.length, "channel", "channels")}${
+                totalNew > 0 ? ` · ${totalNew} new` : ""
+              }`}
         </p>
         <div className="flex shrink-0 items-center gap-1">
           {selectedChannel && (
@@ -394,7 +476,10 @@ export function ChannelsView() {
             disabled={!selectMode && !anySelectable}
             onClick={() => {
               if (selectMode) exitSelectMode();
-              else setSelectMode(true);
+              else {
+                setQueueNotice(null);
+                setSelectMode(true);
+              }
             }}
           >
             <CheckCircleIcon />
@@ -402,9 +487,26 @@ export function ChannelsView() {
           </Button>
         </div>
       </div>
+      {queueNotice && (
+        <p role="status" className="-mt-3 text-xs text-ink-tertiary">
+          {queueNotice}
+        </p>
+      )}
 
       {credentialsError ? (
         <CredentialsMissing error={credentialsError} onRetry={() => reload()} />
+      ) : pageError ? (
+        <ErrorState
+          alert
+          title="Couldn't load your channels"
+          message={pageError.message}
+          primaryAction={
+            <Button variant="primary" size="md" onClick={() => reload()}>
+              Try again
+            </Button>
+          }
+          className="mx-auto w-full max-w-2xl"
+        />
       ) : selectedChannel ? (
         <ChannelGrid
           channel={selectedChannel}
@@ -454,15 +556,24 @@ export function ChannelsView() {
 
 function TrackFirstChannel({
   initialValue,
+  autoSubmit,
+  belowBar,
   onTracked,
 }: {
   initialValue: string;
+  autoSubmit: boolean;
+  /** The tracked channels bar is above, so the field sits higher. */
+  belowBar: boolean;
   onTracked: (login: string, data: ChannelVodsResponse | null) => void;
 }) {
   return (
     <section
       aria-labelledby="track-channel-heading"
-      className="flex flex-1 flex-col items-center justify-center gap-5 px-1 py-16 sm:py-24"
+      // Level with the start page's composer (its top at 16vh), so the field sits about 30 %
+      // down the window.
+      className={`flex flex-col items-center gap-5 px-1 pb-16 ${
+        belowBar ? "pt-8 sm:pt-12" : "pt-4 sm:pt-[calc(16vh-1.25rem)]"
+      }`}
     >
       <span aria-hidden="true" className="text-ink-tertiary">
         <ChannelsIcon className="size-8" />
@@ -484,7 +595,7 @@ function TrackFirstChannel({
         <TrackChannelForm
           variant="hero"
           initialValue={initialValue}
-          autoSubmit={initialValue !== ""}
+          autoSubmit={autoSubmit}
           onTracked={onTracked}
         />
       </div>
@@ -653,7 +764,6 @@ function RowMessage({
   return (
     <div className="flex min-h-14 flex-wrap items-center gap-x-3 gap-y-1 rounded-card bg-surface-panel px-4 py-3">
       <p
-        role={tone === "error" ? "alert" : undefined}
         className={`text-sm ${tone === "error" ? "text-ink-primary" : "text-ink-secondary"}`}
       >
         {text}

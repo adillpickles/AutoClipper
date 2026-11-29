@@ -12,8 +12,12 @@ import {
   subscribeTrackedChannels,
   trackChannel,
   TRACKED_CHANNELS_KEY,
+  UNTRACKED_KEY,
   untrackChannel,
   updateChannelInfo,
+  VISIT_BASELINE_KEY,
+  visitBaseline,
+  wasUntrackedThisSession,
 } from "@/lib/tracked-channels";
 
 function channel(login: string, display = login) {
@@ -29,10 +33,12 @@ function stored(): unknown {
 describe("tracked channels", () => {
   beforeEach(() => {
     window.localStorage.clear();
+    window.sessionStorage.clear();
   });
 
   afterEach(() => {
     window.localStorage.clear();
+    window.sessionStorage.clear();
   });
 
   it("starts empty and keeps channels in the order they were tracked", () => {
@@ -135,6 +141,52 @@ describe("tracked channels", () => {
     // Untracked channels are ignored.
     markVodsSeen("other", ["9"]);
     expect(readTrackedChannels()).toHaveLength(1);
+  });
+
+  it("keeps the stored order when every VOD is already remembered", () => {
+    trackChannel(channel("user_001"));
+    markVodsSeen("user_001", ["3", "2", "1"]);
+    const before = readTrackedChannels();
+    markVodsSeen("user_001", ["2", "1"]);
+    expect(readTrackedChannels()).toBe(before);
+    expect(readTrackedChannels()[0].seen_vod_ids).toEqual(["3", "2", "1"]);
+  });
+
+  it("keeps this tab's before-the-visit set while VODs are marked seen", () => {
+    trackChannel(channel("user_001"));
+    // Never listed: nothing is new on the first visit.
+    expect(visitBaseline("user_001")).toBeNull();
+
+    window.sessionStorage.clear();
+    markVodsSeen("user_001", ["2", "1"]);
+    expect([...(visitBaseline("USER_001") ?? [])]).toEqual(["2", "1"]);
+    // Seeing more later in this tab (opening a VOD and coming back) keeps the set.
+    markVodsSeen("user_001", ["3"]);
+    expect([...(visitBaseline("user_001") ?? [])]).toEqual(["2", "1"]);
+    // A new tab starts from what's stored.
+    window.sessionStorage.clear();
+    expect([...(visitBaseline("user_001") ?? [])]).toEqual(["3", "2", "1"]);
+  });
+
+  it("remembers in this tab which channels it untracked until tracked again", () => {
+    trackChannel(channel("user_001"));
+    expect(wasUntrackedThisSession("user_001")).toBe(false);
+    visitBaseline("user_001");
+    untrackChannel("user_001");
+    expect(wasUntrackedThisSession("User_001")).toBe(true);
+    // Its baseline is forgotten, so tracking it again starts fresh.
+    expect(window.sessionStorage.getItem(VISIT_BASELINE_KEY)).toBe("{}");
+    trackChannel(channel("user_001"));
+    expect(wasUntrackedThisSession("user_001")).toBe(false);
+  });
+
+  it("ignores broken per-tab records", () => {
+    window.sessionStorage.setItem(UNTRACKED_KEY, "not json");
+    window.sessionStorage.setItem(VISIT_BASELINE_KEY, '["x"]');
+    expect(wasUntrackedThisSession("user_001")).toBe(false);
+    trackChannel(channel("user_001"));
+    markVodsSeen("user_001", ["1"]);
+    expect([...(visitBaseline("user_001") ?? [])]).toEqual(["1"]);
   });
 
   it("marks an empty first listing as a visit", () => {
