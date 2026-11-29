@@ -1,0 +1,201 @@
+// Profiles: saved sets of job options the start and setup pages apply in one click (contract
+// § 9.10, #259). Loading, the built-in fallback, labels and the rules that turn a profile into
+// the options a server can honour. Shared by the start page, the setup page and settings (#270).
+
+import { getApiClient } from "@/lib/api/client";
+import type {
+  CaptionStyle,
+  ClipLength,
+  Health,
+  Layout,
+  Profile,
+  ProfileSettings,
+} from "@/lib/api/types";
+import { CLIP_LENGTHS_S } from "@/lib/api/types";
+
+/** The three built-ins a fresh library has (§ 9.10), used when the server can't be asked. */
+export const BUILTIN_PROFILES: readonly Profile[] = [
+  {
+    profile_id: "clips",
+    name: "Clips",
+    builtin: true,
+    outputs: { clips: true, highlights: false },
+    layout: "stacked",
+    caption_style: "classic",
+    captions: true,
+    clip_length: "auto",
+  },
+  {
+    profile_id: "clips_highlights",
+    name: "Clips + highlights",
+    builtin: true,
+    outputs: { clips: true, highlights: true },
+    layout: "stacked",
+    caption_style: "classic",
+    captions: true,
+    clip_length: "auto",
+  },
+  {
+    profile_id: "highlights",
+    name: "Highlights",
+    builtin: true,
+    outputs: { clips: false, highlights: true },
+    layout: "stacked",
+    caption_style: "classic",
+    captions: true,
+    clip_length: "auto",
+  },
+];
+
+/** What a fresh library returns from `GET /profiles`. */
+export const DEFAULT_PROFILE_SETTINGS: ProfileSettings = {
+  profiles: [...BUILTIN_PROFILES],
+  default_profile_id: "clips",
+};
+
+/**
+ * The saved profiles, or the built-ins when the server is older than 1.2 or unreachable (the
+ * pages still work with the defaults; a real failure shows up where the user acts).
+ */
+export async function loadProfiles(): Promise<ProfileSettings> {
+  try {
+    const settings = await getApiClient().getProfiles();
+    return settings.profiles.length > 0 ? settings : DEFAULT_PROFILE_SETTINGS;
+  } catch {
+    return DEFAULT_PROFILE_SETTINGS;
+  }
+}
+
+/** The profile with `id`, else the default one, else the first. */
+export function pickProfile(
+  settings: ProfileSettings,
+  id: string | null | undefined,
+): Profile {
+  const byId = (wanted: string | null | undefined) =>
+    wanted ? settings.profiles.find((p) => p.profile_id === wanted) : undefined;
+  return (
+    byId(id) ??
+    byId(settings.default_profile_id) ??
+    settings.profiles[0] ??
+    BUILTIN_PROFILES[0]
+  );
+}
+
+// --- Labels ---------------------------------------------------------------------------------
+
+/** The layouts the setup page offers, in picker order (§ 6.1). */
+export const SETUP_LAYOUTS = [
+  "stacked",
+  "center_crop",
+  "fit",
+  "screenshare",
+] as const satisfies readonly Layout[];
+
+export type SetupLayout = (typeof SETUP_LAYOUTS)[number];
+
+export const LAYOUT_LABELS: Readonly<Record<Layout, string>> = {
+  stacked: "Split facecam",
+  center_crop: "Fill",
+  fit: "Gameplay",
+  screenshare: "ScreenShare",
+  configured_region: "Custom region",
+};
+
+export const CAPTION_STYLE_LABELS: Readonly<Record<CaptionStyle, string>> = {
+  classic: "Classic",
+  bold: "Bold",
+  karaoke: "Karaoke",
+  boxed: "Boxed",
+  minimal: "Minimal",
+};
+
+export const CLIP_LENGTH_ORDER: readonly ClipLength[] = [
+  "auto",
+  "short",
+  "medium",
+  "long",
+];
+
+const CLIP_LENGTH_NAMES: Readonly<Record<ClipLength, string>> = {
+  auto: "Auto",
+  short: "Short",
+  medium: "Medium",
+  long: "Long",
+};
+
+/** "Auto", "Short", … */
+export function clipLengthName(length: ClipLength): string {
+  return CLIP_LENGTH_NAMES[length];
+}
+
+/** "Auto (20–45s)". */
+export function clipLengthLabel(length: ClipLength): string {
+  const [low, high] = CLIP_LENGTHS_S[length];
+  return `${CLIP_LENGTH_NAMES[length]} (${low}–${high}s)`;
+}
+
+/** The profile's outputs in words: "Clips", "Clips + highlights", "Highlights", "Nothing". */
+export function outputsLabel(outputs: Profile["outputs"]): string {
+  if (outputs.clips && outputs.highlights) return "Clips + highlights";
+  if (outputs.clips) return "Clips";
+  if (outputs.highlights) return "Highlights";
+  return "Nothing";
+}
+
+// --- What the server supports ---------------------------------------------------------------
+
+/** What the connected server can do, from `GET /health` (§ 9.5). */
+export interface ServerCapabilities {
+  captionsAvailable: boolean;
+  captionStyles: readonly CaptionStyle[];
+  layouts: readonly SetupLayout[];
+}
+
+const KNOWN_STYLES = new Set<string>(Object.keys(CAPTION_STYLE_LABELS));
+
+function isAtLeast12(version: string | undefined): boolean {
+  const [major, minor] = (version ?? "").split(".").map((part) => Number(part));
+  if (!Number.isFinite(major) || !Number.isFinite(minor)) return false;
+  return major > 1 || (major === 1 && minor >= 2);
+}
+
+/**
+ * Captions, caption styles and layouts the server takes. A server older than 1.2 renders only
+ * classic captions and has neither the `fit` nor the `screenshare` layout; unknown style names
+ * from a newer server are left out. Without health (unreachable), assume an older server.
+ */
+export function serverCapabilities(
+  health: Health | null | undefined,
+): ServerCapabilities {
+  const styles = (health?.caption_styles ?? ["classic"]).filter(
+    (style): style is CaptionStyle => KNOWN_STYLES.has(style),
+  );
+  return {
+    captionsAvailable: health?.captions_available ?? true,
+    captionStyles: styles.length > 0 ? styles : ["classic"],
+    layouts: isAtLeast12(health?.schema_version)
+      ? SETUP_LAYOUTS
+      : ["stacked", "center_crop"],
+  };
+}
+
+/** The profile's caption style if the server renders it, else classic (§ 9.10). */
+export function supportedCaptionStyle(
+  style: CaptionStyle | null,
+  capabilities: ServerCapabilities,
+): CaptionStyle {
+  return style && capabilities.captionStyles.includes(style)
+    ? style
+    : "classic";
+}
+
+/** The profile's layout if the setup page offers it on this server, else Split facecam. */
+export function supportedLayout(
+  layout: Layout | null,
+  capabilities: ServerCapabilities,
+): SetupLayout {
+  const offered = capabilities.layouts as readonly string[];
+  return layout && offered.includes(layout)
+    ? (layout as SetupLayout)
+    : "stacked";
+}
