@@ -180,6 +180,10 @@ def synth(
 @app.command()
 def build_dataset(
     data_dir: Annotated[Path | None, typer.Option(help="Ingest/synth data root.")] = None,
+    vods: Annotated[
+        Path | None,
+        typer.Option(help="Pin the active VOD list (one Twitch VOD link or ID per line)."),
+    ] = None,
     dataset_version: Annotated[str, typer.Option(help="New immutable dataset version.")] = "v0",
     seed: Annotated[
         int, typer.Option(min=0, help="Seed for streamer folds and review samples.")
@@ -207,6 +211,7 @@ def build_dataset(
             lexicon_path=lexicon,
             snapshot_ids=snapshot,
             label_rules_version=label_rules_version,
+            vod_list_path=vods,
         )
     except (ValueError, OSError) as exc:
         typer.echo(f"Error: {exc}", err=True)

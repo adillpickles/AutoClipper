@@ -19,6 +19,13 @@
 
 **Still missing:** a real labeled dataset (#40) and models trained and evaluated on it (#41–#43). Ranking today uses the `chat_loudness` baseline plus the ranking rules (#192). The logistic regression and LightGBM scorers have only been trained and tested on synthetic data. No hit-rate results exist for real data.
 
+**In progress on the #40 branch (pending merge):** dataset builds can pin the active
+VOD list with `--vods configs/pilot_vods.txt`, excluding the diagnostic sixth
+streamer before splitting. The manifest records selected/excluded VODs and class
+counts; QC also checks each saved replay for suspicious chat gaps. Synthetic tests
+cover rebuilding identical tables and using them with all four baselines in
+independent-discovery evaluation. Real dataset assembly and viewing checks follow.
+
 ## What exists
 
 | Area | State | Notes |

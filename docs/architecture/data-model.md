@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Current. Schemas support the [labeling rules](../data/labeling.md) and [Parquet storage](../decisions/0005-local-storage-parquet-duckdb.md). |
-| **Last updated** | 2026-11-06 |
+| **Last updated** | 2026-11-28 |
 
 These are the tables that pipeline stages exchange. Update this document with schema changes and version any change that affects existing datasets or results. Explain the rationale in the PR and make the doc updates with the implementation ([AGENTS.md § Engineering basics](../../AGENTS.md#6-engineering-basics)).
 
@@ -224,3 +224,10 @@ The split JSON includes `dataset_version`, `seed`, `primary_fold`, five `folds`
 (each maps `train`/`val`/`test` to broadcaster IDs), label and weight versions,
 parameters, feature versions, environment versions, per-VOD `coverage`, `inputs`
 and `outputs` (`path`, SHA-256), and `quality` counts/review samples.
+The manifest also records `video_ids` and `excluded_video_ids`. With `build-dataset
+--vods <list>`, the list itself is a hashed input and only its VODs contribute derived
+tables, captures and streamer folds. `quality.counts` records VODs, streamers,
+windows, annotated windows, positives, confident negatives and moments;
+`quality.chat_coverage_by_vod` records the ingest coverage check's five-minute
+counts and gaps, with `partly_missing` flags. Older frozen manifests need not have
+these additional reporting fields and are never rewritten to add them.

@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Current. Pilot scope from [data sources and delivery defaults](../decisions/0011-data-sources-and-local-delivery.md); snapshot rules in [labeling](labeling.md). |
-| **Last updated** | 2026-10-31 |
+| **Last updated** | 2026-11-28 |
 
 ## Why collection is urgent
 
@@ -36,6 +36,10 @@ The pilot channels are listed in [`configs/channels.yaml`](../../configs/channel
 Check clip activity before adopting a channel: one date-filtered Get Clips request over a recent VOD should return clips of that VOD with VOD offsets. The first pilot channel for sports reactions, `flight23white` (FlightReacts), had no clips at all in the pilot month and was replaced by `loltyler1` (#35).
 
 **The active pilot is `configs/pilot_vods.txt`, not everything in the data directory.** The catalog and `processed/vods.parquet` also hold diagnostic VODs, such as the ingested zero-clip `flight23white` VOD `2894413562`. Dataset building, labels and evaluation select their VODs from the active list (and its channels), and leave diagnostic VODs out of clip-supervised labels: a VOD without clips has no positives, and labeling every window of it negative would be wrong.
+
+Pass `--vods configs/pilot_vods.txt` to `autoclipper build-dataset` to enforce and
+hash this selection. Do not trim or overwrite the shared metadata table to exclude
+diagnostic VODs; the dataset builder filters its derived tables before making folds.
 
 ## Targets
 
