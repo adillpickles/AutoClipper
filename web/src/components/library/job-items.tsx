@@ -42,6 +42,11 @@ export function jobElementId(jobId: string): string {
   return `library-job-${jobId}`;
 }
 
+/** For end-to-end tests: a tile or row by its VOD ("library-job-2941757172"). */
+function jobTestId(job: JobSummary): string {
+  return `library-job-${job.video_id}`;
+}
+
 function isInterrupted(job: JobSummary): boolean {
   return job.state === "failed" && job.error?.code === "interrupted";
 }
@@ -139,7 +144,7 @@ export function JobTile({
   }
 
   return (
-    <li className="group/item min-w-0">
+    <li data-testid={jobTestId(job)} className="group/item min-w-0">
       <MediaTile
         id={jobElementId(job.job_id)}
         ref={ref}
@@ -231,6 +236,7 @@ export function JobRow({
   return (
     <li
       id={jobElementId(job.job_id)}
+      data-testid={jobTestId(job)}
       ref={ref}
       className={`group/item relative flex min-w-0 items-center gap-3 rounded-card px-2 py-2 outline-2 -outline-offset-2 transition-[background-color,outline-color] duration-200 hover:bg-surface-panel motion-safe:animate-rise-in sm:gap-4 ${
         highlighted ? "outline-accent" : "outline-transparent"
