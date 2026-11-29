@@ -1,35 +1,38 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 
+import { freshVodUrl, openSetup, startAnalysis } from "./flows";
 import {
   appNav,
-  DEMO_VOD_URL,
   EDITOR_URL,
   JOB_URL,
+  LIBRARY_HIGHLIGHT_URL,
   RESULTS_URL,
   editorPage,
   highlightsDialog,
+  libraryPage,
   readMomentCount,
   resultsPage,
+  setupPage,
   startPage,
 } from "./selectors";
 
-// The demo path from the README: start → progress → results → clip editor → highlights.
+// The demo path from the README: start → setup → library → progress → results → clip editor →
+// highlights.
 
-/** Submit `vod` on the start page and wait for the progress screen; returns the job URL. */
-async function startAnalysis(page: Page, vod: string): Promise<string> {
-  const start = startPage(page);
-  await start.vodInput.fill(vod);
-  await expect(start.submit).toBeEnabled();
-  await start.submit.click();
-  await page.waitForURL(JOB_URL);
-  return page.url();
-}
-
-test("demo VOD: analyze, review clips, open highlights, edit a clip, start again", async ({
+test("demo path: set up, analyze, review clips, open highlights, edit a clip, start again", async ({
   page,
 }) => {
   await page.goto("/");
-  await startAnalysis(page, DEMO_VOD_URL);
+  // Any VOD ID runs the mock's example analysis; a new one per run keeps a reused finished job
+  // (from another test or an earlier run against the same backend) out of the way.
+  const vod = freshVodUrl();
+  expect(await startAnalysis(page, vod)).toBe("library");
+
+  // Library: the new job is there; open it to follow its progress.
+  const library = libraryPage(page);
+  await expect(library.jobs).toBeVisible();
+  await library.openNewest.click();
+  await page.waitForURL(JOB_URL);
 
   // Progress: the job runs through its stages, then the results open by themselves (#187).
   await page.waitForURL(RESULTS_URL, { timeout: 90_000 });
@@ -63,29 +66,62 @@ test("demo VOD: analyze, review clips, open highlights, edit a clip, start again
   await page.waitForURL(resultsUrl);
   await expect(results.editLinks).toHaveCount(momentCount);
 
-  // Back on the start page the form works again without a reload (regression for #184).
+  // Back on the start page the form works again without a reload (regression for #184), and
+  // the same VOD with the same options opens the finished analysis (api-contract.md § 3.1).
   await appNav(page).home.click();
   await page.waitForURL((url) => url.pathname === "/");
   const start = startPage(page);
   await expect(start.vodInput).toBeEnabled();
-  await expect(start.submit).toBeEnabled();
-  // Re-submitting the same VOD may reuse the finished job (api-contract.md § 4), so only
-  // check that the submit goes through to a job page.
-  await startAnalysis(page, DEMO_VOD_URL);
+  await expect(start.recent).toBeVisible();
+  expect(await startAnalysis(page, vod)).toBe("results");
+  expect(page.url()).toBe(resultsUrl);
 });
 
-test("browser back to the start page leaves the form usable (#184)", async ({
+test("browser back leaves the start and setup pages usable (#184)", async ({
   page,
 }) => {
   await page.goto("/");
-  await startAnalysis(page, DEMO_VOD_URL);
+  await openSetup(page, freshVodUrl());
 
+  // Back to the start page: the form isn't stuck looking the VOD up.
   await page.goBack();
   await page.waitForURL((url) => url.pathname === "/");
   const start = startPage(page);
   await expect(start.vodInput).toBeEnabled();
   await expect(start.submit).toBeEnabled();
-  // The API may hand back this job or another one for the same VOD (api-contract.md § 4,
-  // and other tests share the backend); reaching a job page shows the submit went through.
-  await startAnalysis(page, DEMO_VOD_URL);
+  await start.submit.click();
+  await page.waitForURL(/\/new\?/);
+
+  // Submit, then back from the library: "Find moments" works again.
+  const setup = setupPage(page);
+  await setup.findMoments.click();
+  await page.waitForURL(LIBRARY_HIGHLIGHT_URL);
+  await page.goBack();
+  await page.waitForURL(/\/new\?/);
+  await expect(setup.findMoments).toBeEnabled();
+});
+
+test("the setup page's options and the phone layout", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto("/");
+  await openSetup(page, freshVodUrl());
+  const setup = setupPage(page);
+
+  // Keyboard on the range handles.
+  await setup.rangeStart.focus();
+  await page.keyboard.press("PageUp");
+  await expect(setup.rangeStart).toHaveAttribute("aria-valuenow", "60");
+
+  // The layout picker opens as a popover of thumbnails and closes on a pick.
+  await setup.layout.click();
+  await expect(setup.layoutPicker).toBeVisible();
+  await setup.layoutPicker.getByRole("radio", { name: /gameplay/i }).click();
+  await expect(setup.layoutPicker).toBeHidden();
+  await expect(setup.layout).toHaveAccessibleName(/gameplay/i);
+
+  // On a phone the button lives in a bar stuck to the bottom.
+  await expect(setup.mobileBar).toBeVisible();
+  await expect(setup.findMoments).toHaveCount(1);
+  await setup.findMoments.click();
+  await page.waitForURL(LIBRARY_HIGHLIGHT_URL);
 });
