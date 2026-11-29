@@ -364,6 +364,34 @@ describe("Menu", () => {
 });
 
 describe("nested overlays", () => {
+  it("closes a tooltip inside a popover without closing the popover", () => {
+    render(
+      <Popover
+        label="Clip actions"
+        trigger={(props) => (
+          <button type="button" {...props}>
+            Actions
+          </button>
+        )}
+      >
+        <Tooltip content="Download clip">
+          <button type="button">Download</button>
+        </Tooltip>
+      </Popover>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Actions" }));
+    const download = screen.getByRole("button", { name: "Download" });
+    act(() => download.focus());
+    expect(screen.getByRole("tooltip", { hidden: true })).toBeTruthy();
+
+    fireEvent.keyDown(download, { key: "Escape" });
+    expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Clip actions" })).toBeTruthy();
+
+    fireEvent.keyDown(download, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Clip actions" })).toBeNull();
+  });
+
   it("closes only the topmost one on Escape or an outside press", () => {
     render(
       <div>

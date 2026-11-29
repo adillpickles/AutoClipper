@@ -26,7 +26,7 @@ function isFocusVisible(element: Element): boolean {
 
 /**
  * A short label shown next to a control on hover (after a short delay) and on keyboard focus,
- * dismissed with Escape. It repeats a name the control already has (an icon button's
+ * dismissed with Escape (only the tooltip, never a popover or dialog it sits in). It repeats a name the control already has (an icon button's
  * `aria-label`), so it's hidden from assistive tech unless `describe` is set, in which case
  * the trigger gets `aria-describedby` pointing at it.
  *
@@ -60,11 +60,16 @@ export function Tooltip({
 
   useEffect(() => {
     if (!visible) return;
+    // A visible tooltip is the topmost layer: Escape closes it and nothing else. Listening in
+    // the capture phase runs before the popovers, menus and dialogs underneath (which listen
+    // while bubbling), and stopping the event keeps them open until the next Escape.
     function keydown(event: KeyboardEvent) {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      setOpen(false);
     }
-    document.addEventListener("keydown", keydown);
-    return () => document.removeEventListener("keydown", keydown);
+    document.addEventListener("keydown", keydown, true);
+    return () => document.removeEventListener("keydown", keydown, true);
   }, [visible]);
 
   useEffect(() => () => clearTimeout(timerRef.current), []);
