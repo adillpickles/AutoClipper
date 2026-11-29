@@ -41,7 +41,7 @@ import { IconButton } from "@/components/ui/icon-button";
 import { CloseIcon } from "@/components/ui/icons";
 import { Spinner } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
-import type { AnalysisResult, Candidate } from "@/lib/api/types";
+import type { AnalysisResult, Candidate, JobOptions } from "@/lib/api/types";
 import { isClipReady, PENDING_CLIP } from "@/lib/clip-export";
 import { isTrimReset, rememberedTrims, type SavedTrim } from "@/lib/job-state";
 import { displayScores } from "@/lib/score";
@@ -246,6 +246,7 @@ function JobResults({ jobId }: { jobId: string }) {
         <ResultsView
           jobId={jobId}
           result={view.result}
+          options={view.job.options}
           thumbnailUrl={summary?.thumbnail_url ?? null}
         />
       );
@@ -278,14 +279,17 @@ function ResultsLoading() {
 function ResultsView({
   jobId,
   result,
+  options,
   thumbnailUrl,
 }: {
   jobId: string;
   result: AnalysisResult;
+  /** The job's options: its automatic clips and highlights video follow them (#268). */
+  options: JobOptions | undefined;
   /** The VOD's thumbnail, behind the grid's covers until their clips are ready. */
   thumbnailUrl: string | null;
 }) {
-  const exports = useClipExports(jobId, result);
+  const exports = useClipExports(jobId, result, options);
   const { clips, captionsStatus, captionsFallback } = exports;
   const searchParams = useSearchParams();
   const [view, setView] = useState<ResultsView>(storedView);
@@ -648,6 +652,7 @@ function Highlights({
           initialTrims={initialTrims(jobId, top, exports)}
           exportBounds={exports.exportBounds}
           captionsStatus={exports.captionsStatus}
+          automatic={exports.automatic}
           onClose={onClose}
         />
       )}

@@ -1,0 +1,230 @@
+// A finished job's automatic outputs (§ 6.1a of the API contract, #268): the server renders
+// its top clips, and a highlights video when the job asked for one, with the job's own layout,
+// captions and caption style. The results page asks for exactly these renders, so the server
+// returns them (`200`) instead of rendering them again, and the in-browser mock queues the
+// same ones when a job finishes. Both build their requests here.
+
+import {
+  CAPTION_STYLES,
+  type CaptionStyle,
+  type Candidate,
+  type CreateExportRequest,
+  type CreateHighlightsRequest,
+  type ExportAvailability,
+  type HighlightsSegment,
+  type HighlightsVideo,
+  type JobOptions,
+  type Layout,
+} from "@/lib/api/types";
+
+/** The look of a job's automatic clips and highlights video. */
+export interface AutomaticLook {
+  captions: boolean;
+  /** Only with captions on; null is classic, the server's default. */
+  caption_style: CaptionStyle | null;
+}
+
+/** The job options the automatic renders read (§ 3.2); missing on servers before 1.2. */
+export type LookOptions = Pick<
+  JobOptions,
+  "layout" | "captions" | "caption_style"
+>;
+
+/** What a job makes automatically, as the results page needs it. */
+export interface AutomaticOutputs extends AutomaticLook {
+  /** The job asked for a highlights video (`options.outputs.highlights`). */
+  highlights: boolean;
+}
+
+const LAYOUTS: readonly Layout[] = [
+  "center_crop",
+  "configured_region",
+  "stacked",
+  "fit",
+  "screenshare",
+];
+
+function isLayout(value: string | null | undefined): value is Layout {
+  return (LAYOUTS as readonly (string | null | undefined)[]).includes(value);
+}
+
+function isCaptionStyle(
+  value: string | null | undefined,
+): value is CaptionStyle {
+  return (CAPTION_STYLES as readonly (string | null | undefined)[]).includes(
+    value,
+  );
+}
+
+/**
+ * The captions and caption style of a job's automatic renders: captions unless the job turned
+ * them off, when the server can caption (`null` and `true` both mean "on when available"); the
+ * job's style while captions are on and the server lists it, else none (classic).
+ * `captionStyles` is `Health.caption_styles`: missing (an older server) means only classic,
+ * and null means `/health` didn't answer, so the job's style is trusted.
+ */
+export function automaticLook(
+  options: LookOptions | undefined,
+  captionsAvailable: boolean,
+  captionStyles: readonly string[] | null | undefined,
+): AutomaticLook {
+  const captions = options?.captions !== false && captionsAvailable;
+  const wanted = options?.caption_style ?? null;
+  const listed =
+    captionStyles === null ||
+    (captionStyles ?? ["classic"]).includes(wanted ?? "");
+  return {
+    captions,
+    caption_style: captions && isCaptionStyle(wanted) && listed ? wanted : null,
+  };
+}
+
+/**
+ * The layout of a job's automatic export of a candidate whose export offers `offered`: the
+ * job's layout when it's offered, else `center_crop`, else `configured_region`; null when
+ * neither is (the server makes no automatic clip then).
+ */
+export function automaticLayout(
+  options: LookOptions | undefined,
+  offered: readonly string[],
+): Layout | null {
+  const wanted = options?.layout ?? null;
+  if (isLayout(wanted) && offered.includes(wanted)) return wanted;
+  if (offered.includes("center_crop")) return "center_crop";
+  if (offered.includes("configured_region")) return "configured_region";
+  return null;
+}
+
+/**
+ * The automatic export of `candidate` (§ 6.1a), or null when the server makes none: its
+ * export isn't available, it's longer than the export maximum, or no layout is offered.
+ */
+export function automaticExportRequest(
+  jobId: string,
+  candidate: Candidate,
+  availability: ExportAvailability,
+  options: LookOptions | undefined,
+  look: AutomaticLook,
+): CreateExportRequest | null {
+  if (availability.status !== "available") return null;
+  const layout = automaticLayout(options, availability.layouts);
+  if (layout === null) return null;
+  if (
+    availability.max_duration_s !== null &&
+    candidate.end_s - candidate.start_s > availability.max_duration_s
+  ) {
+    return null;
+  }
+  return {
+    job_id: jobId,
+    candidate_id: candidate.candidate_id,
+    start_s: candidate.start_s,
+    end_s: candidate.end_s,
+    layout,
+    captions: look.captions,
+    ...(look.caption_style ? { caption_style: look.caption_style } : {}),
+  };
+}
+
+/** The longest a highlights video may be (§ 7.1). */
+const MAX_HIGHLIGHTS_S = 900;
+/** The most moments a highlights video takes (§ 7.1). */
+const MAX_HIGHLIGHTS_SEGMENTS = 20;
+
+/**
+ * The automatic highlights video of a job's top candidates (§ 6.1a), or null when none of
+ * them can be exported: each moment with its own bounds, in stream order, with the job's
+ * captions and caption style. Moments whose export isn't available, whose bounds aren't
+ * exportable, or that would take it past 15 minutes are left out, lowest ranked first;
+ * `availabilityOf` returns undefined for a moment whose availability isn't known.
+ */
+export function automaticHighlightsRequest(
+  jobId: string,
+  top: readonly Candidate[],
+  availabilityOf: (candidate: Candidate) => ExportAvailability | undefined,
+  look: AutomaticLook,
+): CreateHighlightsRequest | null {
+  const picked: Candidate[] = [];
+  let total = 0;
+  for (const candidate of top) {
+    // Bounds not loaded yet (the results page skips the media call for a remembered clip)
+    // count as exportable, as every moment of a job with media is.
+    const availability = availabilityOf(candidate);
+    if (availability && !withinBounds(candidate, availability)) continue;
+    const duration = candidate.end_s - candidate.start_s;
+    if (
+      total + duration > MAX_HIGHLIGHTS_S ||
+      picked.length === MAX_HIGHLIGHTS_SEGMENTS
+    ) {
+      continue;
+    }
+    total += duration;
+    picked.push(candidate);
+  }
+  if (picked.length === 0) return null;
+  return {
+    job_id: jobId,
+    segments: streamOrder(picked),
+    order: "chronological",
+    captions: look.captions,
+    ...(look.caption_style ? { caption_style: look.caption_style } : {}),
+  };
+}
+
+function withinBounds(
+  candidate: Candidate,
+  availability: ExportAvailability,
+): boolean {
+  if (availability.status !== "available") return false;
+  const {
+    min_start_s: min,
+    max_end_s: max,
+    max_duration_s: longest,
+  } = availability;
+  return (
+    (min === null || min <= candidate.start_s) &&
+    candidate.start_s < candidate.end_s &&
+    (max === null || candidate.end_s <= max) &&
+    (longest === null || candidate.end_s - candidate.start_s <= longest)
+  );
+}
+
+/** Moments as a stream-order highlights video plays them: by start, end, then rank (§ 7.1). */
+function streamOrder(candidates: readonly Candidate[]): HighlightsSegment[] {
+  return [...candidates]
+    .sort(
+      (a, b) => a.start_s - b.start_s || a.end_s - b.end_s || a.rank - b.rank,
+    )
+    .map((candidate) => ({
+      candidate_id: candidate.candidate_id,
+      start_s: candidate.start_s,
+      end_s: candidate.end_s,
+    }));
+}
+
+/**
+ * Whether `video` is the render `request` would get back (§ 7.1): the same moments in the
+ * same order with the same trims, the same order and captions, and, with captions on, the same
+ * style (null is classic).
+ */
+export function isHighlightsFor(
+  video: HighlightsVideo,
+  request: CreateHighlightsRequest,
+): boolean {
+  const segments = request.segments ?? [];
+  const captions = request.captions ?? false;
+  const look = (style: string | null | undefined) => style ?? "classic";
+  return (
+    video.job_id === request.job_id &&
+    video.order === (request.order ?? "chronological") &&
+    video.captions === captions &&
+    (!captions || look(video.caption_style) === look(request.caption_style)) &&
+    video.segments.length === segments.length &&
+    video.segments.every(
+      (segment, i) =>
+        segment.candidate_id === segments[i].candidate_id &&
+        segment.start_s === segments[i].start_s &&
+        segment.end_s === segments[i].end_s,
+    )
+  );
+}

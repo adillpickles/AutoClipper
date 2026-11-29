@@ -3,9 +3,16 @@
 // The highlights video dialog (PRD § 4, #72, restyled in #264): the top moments, all ticked
 // with their current trims, an order toggle and a captions switch; then the render's progress
 // and a download button. The server resolves and validates what is sent (§ 7.1 of the
-// contract).
+// contract). Captions start as the job's automatic renders have them (#268), and when the job
+// asked for a highlights video the dialog opens on that video instead of making another.
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { PosterVideo } from "@/components/poster-video";
 import { ShareMenu } from "@/components/share-menu";
@@ -28,9 +35,15 @@ import { createPollWaiter } from "@/lib/poll";
 import { HIGHLIGHTS_STAGES } from "@/lib/api/stages";
 import type {
   Candidate,
+  CreateHighlightsRequest,
   ExportAvailability,
   HighlightsVideo,
 } from "@/lib/api/types";
+import {
+  automaticHighlightsRequest,
+  isHighlightsFor,
+  type AutomaticOutputs,
+} from "@/lib/automatic-outputs";
 import { buildHighlightsFilename } from "@/lib/filenames";
 import { formatTime } from "@/lib/format";
 import { rememberedTrims, type SavedTrim } from "@/lib/job-state";
@@ -39,6 +52,8 @@ import { renderProgressText } from "@/lib/render-progress";
 
 /** The whole video's bound (§ 7.1). */
 const MAX_TOTAL_S = 900;
+/** How many of the job's newest highlights videos are checked for its automatic one. */
+const FIND_AT_MOST = 5;
 /** Default per-segment maximum when export bounds haven't loaded yet (§ 5, § 7.1). */
 const DEFAULT_MAX_SEGMENT_S = 90;
 
@@ -58,7 +73,13 @@ interface Trim {
 type Stage =
   | { kind: "picking" }
   | { kind: "making"; highlights: HighlightsVideo | null }
-  | { kind: "done"; download: string; duration_s: number; filename: string }
+  | {
+      kind: "done";
+      download: string;
+      duration_s: number;
+      filename: string;
+      captioned: boolean;
+    }
   | { kind: "failed"; message: string };
 
 function segmentBoundsFor(
@@ -108,6 +129,7 @@ export function HighlightsDialog({
   initialTrims,
   exportBounds,
   captionsStatus = "available",
+  automatic = null,
   onClose,
 }: {
   jobId: string;
@@ -119,6 +141,8 @@ export function HighlightsDialog({
   initialTrims?: Record<string, SavedTrim>;
   exportBounds?: Record<string, ExportAvailability>;
   captionsStatus?: "checking" | "available" | "unavailable" | "unknown";
+  /** The job's automatic renders (§ 6.1a): their captions, style and highlights video. */
+  automatic?: AutomaticOutputs | null;
   onClose: () => void;
 }) {
   const captionsAllowed =
@@ -143,7 +167,11 @@ export function HighlightsDialog({
     }),
   );
   const [order, setOrder] = useState<"chronological" | "rank">("chronological");
-  const [captions, setCaptions] = useState(false);
+  // Until the switch is touched, captions are as the job's automatic renders have them, so the
+  // default request is the automatic video's and the server returns it (§ 6.1a, § 7.1).
+  const [captionsChoice, setCaptions] = useState<boolean | null>(null);
+  const captions = captionsChoice ?? automatic?.captions ?? false;
+  const captionStyle = automatic?.caption_style ?? null;
   const [stage, setStage] = useState<Stage>({ kind: "picking" });
   const running = useRef(false);
   const bodyRef = useRef<HTMLDivElement | null>(null);
@@ -198,20 +226,14 @@ export function HighlightsDialog({
     0,
   );
 
-  async function make() {
+  /** Start or pick up a render with `first`, then poll it until it's done or failed. */
+  async function follow(first: () => Promise<HighlightsVideo>) {
     if (running.current) return;
     running.current = true;
     setStage({ kind: "making", highlights: null });
     const client = getApiClient();
     try {
-      let current = (
-        await client.createHighlights({
-          job_id: jobId,
-          segments,
-          order,
-          captions: captionsAllowed ? captions : false,
-        })
-      ).highlights;
+      let current = await first();
       while (
         running.current &&
         current.state !== "done" &&
@@ -235,6 +257,7 @@ export function HighlightsDialog({
         kind: "done",
         download: client.resolveUrl(current.download_url ?? ""),
         duration_s: current.duration_s ?? 0,
+        captioned: current.captions,
         filename:
           current.filename ??
           buildHighlightsFilename({
@@ -254,6 +277,83 @@ export function HighlightsDialog({
       running.current = false;
     }
   }
+
+  function make() {
+    const captioned = captionsAllowed ? captions : false;
+    void follow(async () => {
+      const request: CreateHighlightsRequest = {
+        job_id: jobId,
+        segments,
+        order,
+        captions: captioned,
+        ...(captioned && captionStyle ? { caption_style: captionStyle } : {}),
+      };
+      return (await getApiClient().createHighlights(request)).highlights;
+    });
+  }
+
+  // Picks up the found video with the latest `follow`, without making the search an effect of
+  // every render.
+  const showFound = useEffectEvent(
+    (video: HighlightsVideo, request: CreateHighlightsRequest) => {
+      void follow(async () =>
+        video.state === "queued"
+          ? (await getApiClient().createHighlights(request)).highlights
+          : video,
+      );
+    },
+  );
+
+  // The job asked for a highlights video, so the server made one when the analysis finished
+  // (§ 6.1a): find it and show it instead of making another. It's the job's automatic request,
+  // the top moments as generated; a waiting one is asked for again, which moves it up the
+  // render queue. Looked for once, while nothing else has started.
+  const lookedFor = useRef(false);
+  const automaticRequest =
+    automatic?.highlights === true
+      ? automaticHighlightsRequest(
+          jobId,
+          candidates,
+          (candidate) => exportBounds?.[candidate.candidate_id],
+          automatic,
+        )
+      : null;
+  const automaticKey = automaticRequest
+    ? JSON.stringify(automaticRequest)
+    : null;
+  useEffect(() => {
+    if (automaticKey === null || lookedFor.current) return;
+    lookedFor.current = true;
+    const request = JSON.parse(automaticKey) as CreateHighlightsRequest;
+    const client = getApiClient();
+    let cancelled = false;
+    void (async () => {
+      try {
+        const [summary] = await client.getJobStatuses([jobId]);
+        const listed = (summary?.highlights ?? [])
+          .filter(
+            (entry) =>
+              entry.state === "queued" ||
+              entry.state === "running" ||
+              (entry.state === "done" && entry.file_available),
+          )
+          .sort((a, b) => b.created_at.localeCompare(a.created_at))
+          .slice(0, FIND_AT_MOST);
+        for (const entry of listed) {
+          const video = await client.getHighlights(entry.render_id);
+          if (cancelled || running.current) return;
+          if (!isHighlightsFor(video, request)) continue;
+          showFound(video, request);
+          return;
+        }
+      } catch {
+        // Not found, or the server didn't answer: the user can make it as usual.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [automaticKey, jobId]);
 
   const sequence = sequenceFor(candidates, trims, order);
   const overBudget = !invalidSegment && totalS > MAX_TOTAL_S;
@@ -543,7 +643,7 @@ export function HighlightsDialog({
               <p className="flex items-center gap-2 text-sm text-ink-secondary">
                 <CheckIcon className="size-4 text-status-done" />
                 The highlights video is ready ({formatTime(stage.duration_s)}
-                {captionsAllowed && captions ? " · captioned" : ""}).
+                {stage.captioned ? " · captioned" : ""}).
               </p>
               <div className="flex flex-wrap gap-2">
                 <a
@@ -563,6 +663,12 @@ export function HighlightsDialog({
                   videoId={videoId}
                   subject="the highlights video"
                 />
+                <Button
+                  variant="ghost"
+                  onClick={() => setStage({ kind: "picking" })}
+                >
+                  Make a different one
+                </Button>
                 <Button variant="ghost" onClick={onClose}>
                   Back to the results
                 </Button>

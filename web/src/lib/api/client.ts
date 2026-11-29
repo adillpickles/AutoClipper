@@ -5,6 +5,7 @@
 
 import { withJobEvents } from "@/lib/api/events";
 import { createHttpClient } from "@/lib/api/http";
+import { TOP_CLIPS } from "@/lib/top-clips";
 import type {
   AnalysisResult,
   ArchiveKind,
@@ -161,7 +162,10 @@ export function createApiClient(
  * except `resolveUrl` returns a promise, so each one waits for the module and then calls it.
  */
 function createLazyMockClient(): ApiClient {
-  const loaded = import("@/lib/api/mock").then((m) => m.createMockClient());
+  // Finished jobs render their top clips (and highlights video) by themselves, as on a server.
+  const loaded = import("@/lib/api/mock").then((m) =>
+    m.createMockClient(undefined, undefined, { autoExportTop: TOP_CLIPS }),
+  );
   // Don't let a failed chunk load surface as an unhandled rejection; calls still reject.
   loaded.catch(() => {});
   return new Proxy({} as ApiClient, {

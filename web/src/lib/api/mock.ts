@@ -14,6 +14,7 @@ import type {
   AnalysisResult,
   AnalysisWarning,
   ApiError,
+  Candidate,
   CandidateMedia,
   CaptionStyle,
   ChannelVod,
@@ -68,6 +69,11 @@ import {
   deduplicateFilename,
 } from "@/lib/filenames";
 import { MIN_TRIM_DURATION_S } from "@/lib/trim";
+import {
+  automaticExportRequest,
+  automaticHighlightsRequest,
+  automaticLook,
+} from "@/lib/automatic-outputs";
 
 /** Length of one mock step (queued, then each stage). */
 export const MOCK_STEP_MS = 2000;
@@ -158,6 +164,20 @@ interface StoredJob {
   start_ms?: number;
   /** The options it was created with (#259); missing on jobs saved before them. */
   options?: JobOptions;
+  /** Its automatic outputs were queued when it finished (§ 6.1a, #268). */
+  auto_queued?: boolean;
+}
+
+/**
+ * A render queued automatically when its job finished (§ 6.1a, #268): it renders after user
+ * work and may be dropped while it waits, until a user request matching it, at
+ * `promoted_ms`, moves it up to user priority, after the user's renders queued before it
+ * (`promoted_seq`, from the same counter as `seq`).
+ */
+interface AutomaticRender {
+  auto?: boolean;
+  promoted_ms?: number;
+  promoted_seq?: number;
 }
 
 interface StoredUpload {
@@ -179,7 +199,7 @@ type StoredExportInner = Omit<
   | "finished_at"
 >;
 
-interface StoredExport {
+interface StoredExport extends AutomaticRender {
   export: StoredExportInner;
   created_ms: number;
   /** Creation order; exports made in the same millisecond still render first in, first out. */
@@ -201,7 +221,7 @@ type StoredHighlightsInner = Omit<
   | "finished_at"
 >;
 
-interface StoredHighlights {
+interface StoredHighlights extends AutomaticRender {
   highlights: StoredHighlightsInner;
   created_ms: number;
   /** Creation order within highlights videos; renders interleave with exports by time (§ 9.3). */
@@ -620,7 +640,7 @@ function highlightsStages(captions: boolean) {
 }
 
 /** One queued render of either kind: what the mock's render schedule (§ 9.3) needs to plan. */
-interface RenderSlot {
+interface RenderSlot extends AutomaticRender {
   id: string;
   created_ms: number;
   seq: number;
@@ -639,6 +659,9 @@ function renderSlots(
       seq: item.seq ?? 0,
       steps: renderStages(item.export.captions).length,
       start_ms: item.start_ms,
+      auto: item.auto,
+      promoted_ms: item.promoted_ms,
+      promoted_seq: item.promoted_seq,
     })),
     ...Object.values(highlights).map((item) => ({
       id: item.highlights.highlights_id,
@@ -646,15 +669,20 @@ function renderSlots(
       seq: item.seq ?? 0,
       steps: highlightsStages(item.highlights.captions).length,
       start_ms: item.start_ms,
+      auto: item.auto,
+      promoted_ms: item.promoted_ms,
+      promoted_seq: item.promoted_seq,
     })),
   ];
 }
 
 /**
- * When each render starts: one render at a time, first in first out across exports and
- * highlights videos, after being queued for at least one step. The real server may run a few at
- * once (`AUTOCLIPPER_RENDER_WORKERS`, § 9.3); one at a time is the simplest schedule the
- * contract allows, and enough for frontend work.
+ * When each render starts: one render at a time, each after being queued for at least one
+ * step. Whenever the worker is free it takes what a user asked for first, then the automatic
+ * renders of finished jobs (§ 6.1a, § 9.3), each first in, first out across exports and
+ * highlights videos; a promoted automatic render counts as asked for right after `promoted_ms`.
+ * The real server may run a few at once (`AUTOCLIPPER_RENDER_WORKERS`, § 9.3); one at a time is the
+ * simplest schedule the contract allows, and enough for frontend work.
  */
 export function renderSchedule(
   exports: Record<string, StoredExport>,
@@ -663,14 +691,50 @@ export function renderSchedule(
 ): Map<string, number> {
   const starts = new Map<string, number>();
   let free = -Infinity;
-  const ordered = renderSlots(exports, highlights).sort(
+  const slots = renderSlots(exports, highlights).sort(
     (a, b) =>
       a.created_ms - b.created_ms || a.seq - b.seq || a.id.localeCompare(b.id),
   );
-  for (const slot of ordered) {
-    const start = slot.start_ms ?? Math.max(slot.created_ms + stepMs, free);
-    starts.set(slot.id, start);
-    free = Math.max(free, start + slot.steps * stepMs);
+  // Starts kept when a job was deleted (`start_ms`) belong to renders older than every other.
+  const open: RenderSlot[] = [];
+  for (const slot of slots) {
+    if (slot.start_ms === undefined) {
+      open.push(slot);
+      continue;
+    }
+    starts.set(slot.id, slot.start_ms);
+    free = Math.max(free, slot.start_ms + slot.steps * stepMs);
+  }
+  const ready = (slot: RenderSlot) => slot.created_ms + stepMs;
+  // A user's render, or a promoted one, before an automatic one; then by when it was queued
+  // at that priority (a promoted one when it was promoted).
+  const rank = (slot: RenderSlot, t: number): [number, number, number] => {
+    if (!slot.auto) return [0, slot.created_ms, slot.seq];
+    // Promoted by a request at `promoted_ms`: picks from then on, never one made that moment.
+    if (slot.promoted_ms !== undefined && slot.promoted_ms < t) {
+      return [0, slot.promoted_ms, slot.promoted_seq ?? slot.seq];
+    }
+    return [1, slot.created_ms, slot.seq];
+  };
+  const before = (a: number[], b: number[]) =>
+    a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+  const pending: RenderSlot[] = [];
+  let next = 0;
+  while (next < open.length || pending.length > 0) {
+    const earliest = Math.min(
+      ...pending.map(ready),
+      next < open.length ? ready(open[next]) : Infinity,
+    );
+    const t = Math.max(free, earliest);
+    while (next < open.length && ready(open[next]) <= t)
+      pending.push(open[next++]);
+    let best = 0;
+    for (let i = 1; i < pending.length; i++) {
+      if (before(rank(pending[i], t), rank(pending[best], t)) < 0) best = i;
+    }
+    const [slot] = pending.splice(best, 1);
+    starts.set(slot.id, t);
+    free = t + slot.steps * stepMs;
   }
   return starts;
 }
@@ -1035,6 +1099,317 @@ function insertJob(store: Store, source: JobSource, at: number): Job {
   return jobNow(next, stored.job_id, at) as Job;
 }
 
+/** At most this many automatic renders wait at a time (§ 6.1a); the oldest are dropped. */
+export const MAX_QUEUED_AUTO_RENDERS = 20;
+
+/** A new export record, as `createExport` stores it. */
+function storedExport(
+  request: CreateExportRequest,
+  videoId: string,
+  at: number,
+  seq: number,
+  crop: Rect | null = null,
+  facecamCrop: Rect | null = null,
+): StoredExport {
+  return {
+    export: {
+      export_id: randomId("exp"),
+      video_id: videoId,
+      created_at: iso(at),
+      ...request,
+      crop,
+      facecam_crop: facecamCrop,
+      caption_style: request.caption_style ?? null,
+    },
+    created_ms: at,
+    seq,
+  };
+}
+
+/** A new highlights record of resolved, ordered `segments`, as `createHighlights` stores it. */
+function storedHighlights(
+  jobId: string,
+  videoId: string,
+  segments: HighlightsSegment[],
+  order: "chronological" | "rank",
+  captions: boolean,
+  captionStyle: CaptionStyle | null,
+  at: number,
+  seq: number,
+): StoredHighlights {
+  return {
+    highlights: {
+      highlights_id: randomId("hl"),
+      job_id: jobId,
+      video_id: videoId,
+      segments,
+      order,
+      captions,
+      caption_style: captionStyle,
+      created_at: iso(at),
+    },
+    created_ms: at,
+    seq,
+  };
+}
+
+/**
+ * Queue a finished job's automatic outputs at `at` (§ 6.1a): its top `top` clips when `clips`,
+ * then its highlights video when `highlights`, with the job's layout, captions and caption
+ * style, exactly the requests the results page sends. A render the job already has for the
+ * same request is kept instead. The mock's layouts and caption styles never change, so a job's
+ * always render as asked. Then the oldest waiting automatic renders beyond
+ * `MAX_QUEUED_AUTO_RENDERS` are dropped, like the server's.
+ */
+function queueAutomaticOutputs(
+  store: Store,
+  stored: StoredJob,
+  at: number,
+  top: number,
+  { clips, highlights }: { clips: boolean; highlights: boolean },
+  maxWaiting = MAX_QUEUED_AUTO_RENDERS,
+): Store {
+  const result = scenarioFor(stored.video_id).result;
+  if (!result) return store;
+  const options = stored.options ?? DEFAULT_JOB_OPTIONS;
+  const look = automaticLook(options, true, CAPTION_STYLES);
+  const candidates = result.candidates.slice(0, top);
+  const availability = (candidate: Candidate) =>
+    mediaFor(stored, result, candidate.candidate_id).export;
+  let seq = store.next_seq ?? 0;
+  const exports = { ...store.exports };
+  const reels = { ...store.highlights };
+  const starts = renderSchedule(store.exports, store.highlights);
+  if (clips) {
+    for (const candidate of candidates) {
+      const request = automaticExportRequest(
+        stored.job_id,
+        candidate,
+        availability(candidate),
+        options,
+        look,
+      );
+      if (request === null) continue;
+      const existing = Object.values(store.exports).some(
+        (entry) =>
+          sameExportRequest(entry, request) &&
+          exportStateAt(entry, at, starts.get(entry.export.export_id)) !==
+            "failed",
+      );
+      if (existing) continue;
+      const created: StoredExport = {
+        ...storedExport(request, stored.video_id, at, ++seq),
+        auto: true,
+      };
+      exports[created.export.export_id] = created;
+    }
+  }
+  const reel = highlights
+    ? automaticHighlightsRequest(stored.job_id, candidates, availability, look)
+    : null;
+  if (reel !== null) {
+    const segments = reel.segments ?? [];
+    const existing = Object.values(store.highlights).some(
+      (entry) =>
+        sameHighlights(entry, reel, segments) &&
+        highlightsStateAt(
+          entry,
+          at,
+          starts.get(entry.highlights.highlights_id),
+        ) !== "failed",
+    );
+    if (!existing) {
+      const created: StoredHighlights = {
+        ...storedHighlights(
+          stored.job_id,
+          stored.video_id,
+          segments,
+          "chronological",
+          reel.captions ?? false,
+          reel.caption_style ?? null,
+          at,
+          ++seq,
+        ),
+        auto: true,
+      };
+      reels[created.highlights.highlights_id] = created;
+    }
+  }
+  return dropOldAutomaticRenders(
+    { ...store, next_seq: seq, exports, highlights: reels },
+    at,
+    maxWaiting,
+  );
+}
+
+/**
+ * The store with `entry` promoted at `at` when it's an automatic render still waiting: a user
+ * asked for it, so it renders before the other automatic ones from now on (§ 6.1a). `place`
+ * puts the changed record back. Saved when it changed.
+ */
+function promoted<T extends AutomaticRender>(
+  store: Store,
+  entry: T,
+  state: State,
+  at: number,
+  place: (entry: T) => Partial<Store>,
+): Store {
+  if (!entry.auto || entry.promoted_ms !== undefined || state !== "queued") {
+    return store;
+  }
+  const seq = (store.next_seq ?? 0) + 1;
+  const next = {
+    ...store,
+    next_seq: seq,
+    ...place({ ...entry, promoted_ms: at, promoted_seq: seq }),
+  };
+  save(next);
+  return next;
+}
+
+/**
+ * Keep at most `maxWaiting` automatic renders waiting at `at`, oldest out. Every mock render
+ * is queued for a step first, so one that starts within that step counts as taken, as a free
+ * server worker takes it at once.
+ */
+function dropOldAutomaticRenders(
+  store: Store,
+  at: number,
+  maxWaiting: number,
+): Store {
+  const starts = renderSchedule(store.exports, store.highlights);
+  const waiting = (entry: AutomaticRender, id: string) =>
+    entry.auto === true &&
+    !(entry.promoted_ms !== undefined && entry.promoted_ms <= at) &&
+    at + MOCK_RENDER_STEP_MS < (starts.get(id) ?? Infinity);
+  const queued = [
+    ...Object.values(store.exports)
+      .filter((entry) => waiting(entry, entry.export.export_id))
+      .map((entry) => ({
+        entry: entry as StoredExport | StoredHighlights,
+        id: entry.export.export_id,
+        kind: "export" as const,
+      })),
+    ...Object.values(store.highlights)
+      .filter((entry) => waiting(entry, entry.highlights.highlights_id))
+      .map((entry) => ({
+        entry: entry as StoredExport | StoredHighlights,
+        id: entry.highlights.highlights_id,
+        kind: "highlights" as const,
+      })),
+  ].sort(
+    (a, b) =>
+      a.entry.created_ms - b.entry.created_ms ||
+      (a.entry.seq ?? 0) - (b.entry.seq ?? 0),
+  );
+  const excess = queued.length - Math.max(maxWaiting, 0);
+  if (excess <= 0) return store;
+  const exports = { ...store.exports };
+  const highlights = { ...store.highlights };
+  for (const { id, kind } of queued.slice(0, excess)) {
+    if (kind === "export") delete exports[id];
+    else delete highlights[id];
+  }
+  return { ...store, exports, highlights };
+}
+
+/**
+ * The store once every job that has finished by `at` has queued its automatic outputs
+ * (§ 6.1a), as the server queues them the moment a job finishes: each job's outputs are queued
+ * at its own finish time, in the order the jobs finished, so the render schedule is the one the
+ * server would have followed. Saved when anything changed.
+ */
+function settleAutomaticOutputs(
+  store: Store,
+  at: number,
+  top: number,
+  maxWaiting = MAX_QUEUED_AUTO_RENDERS,
+): Store {
+  if (top <= 0) return store;
+  const starts = schedule(store.jobs);
+  const finished: Array<{ stored: StoredJob; job: Job; finishedMs: number }> =
+    [];
+  for (const stored of Object.values(store.jobs)) {
+    if (stored.auto_queued) continue;
+    const job = jobAt(stored, at, starts.get(stored.job_id));
+    if (job.state !== "done" && job.state !== "failed") continue;
+    finished.push({
+      stored,
+      job,
+      finishedMs: Date.parse(job.finished_at ?? job.updated_at),
+    });
+  }
+  if (finished.length === 0) return store;
+  finished.sort(
+    (a, b) =>
+      a.finishedMs - b.finishedMs || (a.stored.seq ?? 0) - (b.stored.seq ?? 0),
+  );
+  let next = store;
+  for (const { stored, job, finishedMs } of finished) {
+    if (job.state === "done") {
+      const outputs = (stored.options ?? DEFAULT_JOB_OPTIONS).outputs;
+      next = queueAutomaticOutputs(
+        next,
+        stored,
+        finishedMs,
+        top,
+        outputs,
+        maxWaiting,
+      );
+    }
+    next = {
+      ...next,
+      jobs: { ...next.jobs, [stored.job_id]: { ...stored, auto_queued: true } },
+    };
+  }
+  save(next);
+  return next;
+}
+
+/** Whether `entry` renders exactly `request`, which has no crops (§ 6.1 reuse). */
+function sameExportRequest(
+  entry: StoredExport,
+  request: CreateExportRequest,
+): boolean {
+  const base = entry.export;
+  return (
+    base.job_id === request.job_id &&
+    base.candidate_id === request.candidate_id &&
+    base.start_s === request.start_s &&
+    base.end_s === request.end_s &&
+    base.layout === request.layout &&
+    base.captions === request.captions &&
+    (base.crop ?? null) === null &&
+    (base.facecam_crop ?? null) === null &&
+    (!request.captions ||
+      captionLook(base.caption_style) === captionLook(request.caption_style))
+  );
+}
+
+/** Whether `entry` is the highlights video of `request` with resolved `segments` (§ 7.1). */
+function sameHighlights(
+  entry: StoredHighlights,
+  request: CreateHighlightsRequest,
+  segments: HighlightsSegment[],
+): boolean {
+  const base = entry.highlights;
+  const captions = request.captions ?? false;
+  return (
+    base.job_id === request.job_id &&
+    base.order === (request.order ?? "chronological") &&
+    base.captions === captions &&
+    (!captions ||
+      captionLook(base.caption_style) === captionLook(request.caption_style)) &&
+    base.segments.length === segments.length &&
+    base.segments.every(
+      (segment, i) =>
+        segment.candidate_id === segments[i].candidate_id &&
+        segment.start_s === segments[i].start_s &&
+        segment.end_s === segments[i].end_s,
+    )
+  );
+}
+
 /** The newest queued or running job of each VOD (#259), for channel tiles. */
 function activeJobsByVideo(store: Store, at: number): Map<string, string> {
   const starts = schedule(store.jobs);
@@ -1090,10 +1465,24 @@ function waitWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+/**
+ * The in-browser mock client. `autoExportTop` is how many top clips a finished job exports by
+ * itself (§ 6.1a, the server's `auto_export_top`), with its highlights video when it asked for
+ * one; the app's client passes `TOP_CLIPS`, and tests leave it 0 unless they test it, as the
+ * backend's tests do. `maxQueuedAutoRenders` is the server's `max_queued_auto_exports`.
+ */
 export function createMockClient(
   now: () => number = Date.now,
   uploadStepMs = MOCK_UPLOAD_STEP_MS,
+  {
+    autoExportTop = 0,
+    maxQueuedAutoRenders = MAX_QUEUED_AUTO_RENDERS,
+  }: { autoExportTop?: number; maxQueuedAutoRenders?: number } = {},
 ): ApiClient {
+  // Every call sees the store with each job that has finished by now having queued its
+  // automatic outputs, as the server queues them the moment a job finishes.
+  const current = (): Store =>
+    settleAutomaticOutputs(load(), now(), autoExportTop, maxQueuedAutoRenders);
   const client = {
     async getHealth() {
       return {
@@ -1211,8 +1600,8 @@ export function createMockClient(
           truncated: false,
         };
       }
-      const finished = doneJobsByVideo(load(), now());
-      const active = activeJobsByVideo(load(), now());
+      const finished = doneJobsByVideo(current(), now());
+      const active = activeJobsByVideo(current(), now());
       const vods: ChannelVod[] = MOCK_CHANNEL_VODS.slice(0, limit).map(
         (entry) => {
           const vod = (scenarioFor(entry.video_id).result as AnalysisResult)
@@ -1305,7 +1694,7 @@ export function createMockClient(
         boundary = { created_ms: createdMs, seq, job_id: jobId };
       }
 
-      const store = load();
+      const store = current();
       const at = now();
       const jobStarts = schedule(store.jobs);
       const positions = queuePositions(store.jobs, jobStarts, at);
@@ -1529,7 +1918,7 @@ export function createMockClient(
         size_bytes: file.size,
         duration_s: 360,
       };
-      const store = load();
+      const store = current();
       save({
         ...store,
         uploads: { ...store.uploads, [upload.upload_id]: upload },
@@ -1570,7 +1959,7 @@ export function createMockClient(
           details: null,
         });
       }
-      const store = load();
+      const store = current();
       if (uploadId !== null && !store.uploads[uploadId]) {
         throw new ApiRequestError(422, {
           code: "invalid_video_upload",
@@ -1622,6 +2011,21 @@ export function createMockClient(
               ...store,
               jobs: { ...store.jobs, [updated.job_id]: updated },
             };
+            // A finished job queues the outputs it gained now (#268); a queued or running one
+            // makes them all when it finishes.
+            if (reusable.job.state === "done" && autoExportTop > 0) {
+              next = queueAutomaticOutputs(
+                next,
+                updated,
+                at,
+                autoExportTop,
+                {
+                  clips: outputs.clips && !kept.outputs.clips,
+                  highlights: outputs.highlights && !kept.outputs.highlights,
+                },
+                maxQueuedAutoRenders,
+              );
+            }
             save(next);
           }
           return {
@@ -1634,7 +2038,7 @@ export function createMockClient(
     },
 
     async reanalyzeJob(jobId: string) {
-      const store = load();
+      const store = current();
       const original = store.jobs[jobId];
       if (!original) throw JOB_NOT_FOUND();
       const at = now();
@@ -1661,7 +2065,7 @@ export function createMockClient(
     },
 
     async getJob(jobId: string) {
-      const job = jobNow(load(), jobId, now());
+      const job = jobNow(current(), jobId, now());
       if (!job) throw JOB_NOT_FOUND();
       return job;
     },
@@ -1670,7 +2074,7 @@ export function createMockClient(
       jobId: string,
       options?: { deleteExports?: boolean },
     ): Promise<DeleteJobResponse> {
-      const store = load();
+      const store = current();
       const stored = store.jobs[jobId];
       if (!stored) throw JOB_NOT_FOUND();
       const at = now();
@@ -1836,7 +2240,7 @@ export function createMockClient(
           },
         });
       }
-      const store = load();
+      const store = current();
       const at = now();
       const starts = renderSchedule(store.exports, store.highlights);
       for (const existing of Object.values(store.exports)) {
@@ -1867,28 +2271,26 @@ export function createMockClient(
           starts.get(existing.export.export_id),
         );
         // Queued, running and finished renders are all reused (§ 6.1, #186); mock renders
-        // never fail.
+        // never fail. A waiting automatic one moves up to user priority now (§ 6.1a).
         if (state === "queued" || state === "running" || state === "done") {
+          const next = promoted(store, existing, state, at, (entry) => ({
+            exports: { ...store.exports, [existing.export.export_id]: entry },
+          }));
           return {
-            export: exportNow(store, existing.export.export_id, at) as Export,
+            export: exportNow(next, existing.export.export_id, at) as Export,
             created: false,
           };
         }
       }
       const seq = (store.next_seq ?? 0) + 1;
-      const created: StoredExport = {
-        export: {
-          export_id: randomId("exp"),
-          video_id: stored.video_id,
-          created_at: iso(at),
-          ...request,
-          crop,
-          facecam_crop: facecamCrop,
-          caption_style: request.caption_style ?? null,
-        },
-        created_ms: at,
+      const created = storedExport(
+        request,
+        stored.video_id,
+        at,
         seq,
-      };
+        crop,
+        facecamCrop,
+      );
       const next = {
         ...store,
         next_seq: seq,
@@ -1910,14 +2312,14 @@ export function createMockClient(
     },
 
     async getExport(exportId: string) {
-      const stored = load().exports[exportId];
+      const stored = current().exports[exportId];
       if (!stored) {
         throw notFound(
           "export_not_found",
           "This export no longer exists. The server may have restarted; export the clip again.",
         );
       }
-      return exportNow(load(), exportId, now()) as Export;
+      return exportNow(current(), exportId, now()) as Export;
     },
 
     async createHighlights(request: CreateHighlightsRequest) {
@@ -2041,7 +2443,7 @@ export function createMockClient(
       }
       const captions = request.captions ?? false;
       const captionStyle = request.caption_style ?? null;
-      const store = load();
+      const store = current();
       const at = now();
       const starts = renderSchedule(store.exports, store.highlights);
       for (const existing of Object.values(store.highlights)) {
@@ -2065,10 +2467,18 @@ export function createMockClient(
           at,
           starts.get(existing.highlights.highlights_id),
         );
-        if (state === "queued" || state === "running") {
+        // Queued, running and finished videos are all reused (§ 7.1, #230); mock renders
+        // never fail. A waiting automatic one moves up to user priority now (§ 6.1a).
+        if (state === "queued" || state === "running" || state === "done") {
+          const next = promoted(store, existing, state, at, (entry) => ({
+            highlights: {
+              ...store.highlights,
+              [existing.highlights.highlights_id]: entry,
+            },
+          }));
           return {
             highlights: highlightsNow(
-              store,
+              next,
               existing.highlights.highlights_id,
               at,
             ) as HighlightsVideo,
@@ -2077,20 +2487,16 @@ export function createMockClient(
         }
       }
       const seq = (store.next_seq ?? 0) + 1;
-      const created: StoredHighlights = {
-        highlights: {
-          highlights_id: randomId("hl"),
-          job_id: request.job_id,
-          video_id: stored.video_id,
-          segments,
-          order,
-          captions,
-          caption_style: captionStyle,
-          created_at: iso(at),
-        },
-        created_ms: at,
+      const created = storedHighlights(
+        request.job_id,
+        stored.video_id,
+        segments,
+        order,
+        captions,
+        captionStyle,
+        at,
         seq,
-      };
+      );
       const next = {
         ...store,
         next_seq: seq,
@@ -2111,7 +2517,7 @@ export function createMockClient(
     },
 
     async getHighlights(highlightsId: string) {
-      const video = highlightsNow(load(), highlightsId, now());
+      const video = highlightsNow(current(), highlightsId, now());
       if (!video) {
         throw notFound(
           "highlights_not_found",
@@ -2141,7 +2547,7 @@ export function createMockClient(
       }
       return {
         ...info,
-        existing_job_id: doneJobsByVideo(load(), now()).get(videoId) ?? null,
+        existing_job_id: doneJobsByVideo(current(), now()).get(videoId) ?? null,
       };
     },
 
@@ -2249,14 +2655,14 @@ export function createMockClient(
     },
 
     async getProfiles(): Promise<ProfileSettings> {
-      return structuredClone(load().profiles ?? defaultProfiles());
+      return structuredClone(current().profiles ?? defaultProfiles());
     },
 
     async updateProfiles(
       request: UpdateProfilesRequest,
     ): Promise<ProfileSettings> {
       const settings = checkedProfiles(request);
-      save({ ...load(), profiles: settings });
+      save({ ...current(), profiles: settings });
       return structuredClone(settings);
     },
 

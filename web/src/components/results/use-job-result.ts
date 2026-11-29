@@ -18,7 +18,8 @@ export type JobResultView =
   | { kind: "loading" }
   | { kind: "active"; job: Job }
   | { kind: "failed"; job: Job }
-  | { kind: "result"; result: AnalysisResult }
+  /** `job` is the finished job, for its options (the automatic outputs follow them, #268). */
+  | { kind: "result"; result: AnalysisResult; job: Job }
   | { kind: "missing"; message: string }
   | { kind: "error"; message: string }
   | { kind: "offline" };
@@ -71,7 +72,7 @@ export function useJobResult(jobId: string, attempt: number) {
             current.kind === "result" &&
             current.result.generated_at === result.generated_at
               ? current
-              : { kind: "result", result },
+              : { kind: "result", result, job },
           );
         } else if (job.state === "failed") {
           setView({ kind: "failed", job });

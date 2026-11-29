@@ -11,11 +11,15 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ResultsScreen } from "@/components/results-screen";
+import { createMockClient, MOCK_STEP_MS, resetMockStore } from "@/lib/api/mock";
 import type {
   AnalysisResult,
   CandidateMedia,
   CreateExportRequest,
+  CreateHighlightsRequest,
   Export,
+  HighlightsVideo,
+  JobOptions,
 } from "@/lib/api/types";
 import { clearRememberedTrim, rememberTrim } from "@/lib/job-state";
 import { makeJob, makeSummary, startAt } from "@/test/results-page";
@@ -527,6 +531,259 @@ describe("ResultsScreen with exports queued when the analysis finished (#187)", 
     await vi.waitFor(() =>
       expect(tile.querySelectorAll('img[src="/thumb.jpg"]').length).toBe(2),
     );
+  });
+});
+
+describe("ResultsScreen follows the job's automatic outputs (#268)", () => {
+  const STACKED_MEDIA: CandidateMedia = {
+    ...MEDIA,
+    export: {
+      ...MEDIA.export,
+      layouts: ["center_crop", "stacked", "fit", "screenshare"],
+    },
+  };
+
+  function jobWith(options: Partial<JobOptions>) {
+    return makeJob({
+      options: {
+        range_start_s: null,
+        range_end_s: null,
+        clip_length: "auto",
+        outputs: { clips: true, highlights: false },
+        layout: null,
+        caption_style: null,
+        captions: null,
+        ...options,
+      },
+    });
+  }
+
+  function highlightsVideo(
+    overrides: Partial<HighlightsVideo> = {},
+  ): HighlightsVideo {
+    return {
+      highlights_id: "hl_auto",
+      job_id: "job_1",
+      video_id: "9000000001",
+      segments: [{ candidate_id: "c001", start_s: 118, end_s: 148 }],
+      order: "chronological",
+      captions: true,
+      caption_style: "bold",
+      state: "done",
+      progress: null,
+      error: null,
+      download_url: "/mock-media/highlights.mp4",
+      filename: "user_001_2026-11-12_highlights.mp4",
+      duration_s: 30,
+      created_at: "2026-11-20T12:00:01Z",
+      started_at: "2026-11-20T12:00:05Z",
+      updated_at: "2026-11-20T12:00:09Z",
+      finished_at: "2026-11-20T12:00:09Z",
+      ...overrides,
+    };
+  }
+
+  beforeEach(() => {
+    api.getHealth.mockResolvedValue({
+      ...HEALTH,
+      caption_styles: ["classic", "bold", "karaoke", "boxed", "minimal"],
+      layouts: ["center_crop", "stacked", "fit", "screenshare"],
+    });
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(STACKED_MEDIA);
+    api.createExport.mockImplementation(async (req: CreateExportRequest) => ({
+      export: makeExport(req),
+      created: false,
+    }));
+  });
+
+  it("asks for exactly the stacked, bold-captioned clip the server rendered", async () => {
+    // What the server queued for a job with these options: the mock server stands in, and
+    // tests/api/test_automatic_outputs.py checks the real one sends the same.
+    resetMockStore();
+    let now = Date.UTC(2026, 10, 20, 12, 0, 0);
+    const server = createMockClient(() => now, 0, { autoExportTop: 10 });
+    const { job } = await server.createJob({
+      vod: "9000000001",
+      layout: "stacked",
+      caption_style: "bold",
+    });
+    now += 10 * MOCK_STEP_MS;
+    const [made] = await server.getJobStatuses([job.job_id]);
+    const rendered = await server.getExport(
+      made.exports.find((r) => r.candidate_id === "c001")!.render_id,
+    );
+    api.getJob.mockResolvedValue(
+      jobWith({ layout: "stacked", caption_style: "bold" }),
+    );
+
+    render(<ResultsScreen />);
+
+    expect(await findReady(1)).toBeTruthy();
+    expect(api.createExport).toHaveBeenCalledTimes(1);
+    expect(api.createExport).toHaveBeenCalledWith({
+      job_id: "job_1",
+      candidate_id: rendered.candidate_id,
+      start_s: rendered.start_s,
+      end_s: rendered.end_s,
+      layout: rendered.layout,
+      captions: rendered.captions,
+      caption_style: rendered.caption_style,
+    });
+    expect(rendered).toMatchObject({
+      layout: "stacked",
+      captions: true,
+      caption_style: "bold",
+    });
+  });
+
+  it("leaves captions and their style off when the job turned captions off", async () => {
+    api.getJob.mockResolvedValue(
+      jobWith({ layout: "fit", captions: false, caption_style: "bold" }),
+    );
+
+    render(<ResultsScreen />);
+
+    expect(await findReady(1)).toBeTruthy();
+    expect(api.createExport).toHaveBeenCalledWith({
+      job_id: "job_1",
+      candidate_id: "c001",
+      start_s: 118,
+      end_s: 148,
+      layout: "fit",
+      captions: false,
+    });
+  });
+
+  it("falls back like the server for a layout or style it no longer lists", async () => {
+    api.getHealth.mockResolvedValue({
+      ...HEALTH,
+      caption_styles: ["classic"],
+      layouts: ["center_crop"],
+    });
+    api.getCandidateMedia.mockResolvedValue(MEDIA);
+    api.getJob.mockResolvedValue(
+      jobWith({ layout: "configured_region", caption_style: "boxed" }),
+    );
+
+    render(<ResultsScreen />);
+
+    expect(await findReady(1)).toBeTruthy();
+    expect(api.createExport).toHaveBeenCalledWith({
+      job_id: "job_1",
+      candidate_id: "c001",
+      start_s: 118,
+      end_s: 148,
+      layout: "center_crop",
+      captions: true,
+    });
+  });
+
+  it("opens the highlights video the job made instead of making another", async () => {
+    api.getJob.mockResolvedValue(
+      jobWith({
+        caption_style: "bold",
+        outputs: { clips: true, highlights: true },
+      }),
+    );
+    api.getJobStatuses.mockResolvedValue([
+      makeSummary({
+        highlights: [
+          {
+            render_id: "hl_auto",
+            kind: "highlights",
+            candidate_id: null,
+            state: "done",
+            file_available: true,
+            download_url: "/mock-media/highlights.mp4",
+            duration_s: 30,
+            created_at: "2026-11-20T12:00:01Z",
+            finished_at: "2026-11-20T12:00:09Z",
+          },
+        ],
+      }),
+    ]);
+    api.getHighlights.mockResolvedValue(highlightsVideo());
+
+    render(<ResultsScreen />);
+
+    expect(await findReady(1)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Highlights video" }));
+    expect(
+      await screen.findByText(
+        /The highlights video is ready \(0:30 · captioned\)/,
+      ),
+    ).toBeTruthy();
+    expect(api.getHighlights).toHaveBeenCalledWith("hl_auto");
+    expect(api.createHighlights).not.toHaveBeenCalled();
+
+    // A different video starts from the job's captions, so the same one would come back.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Make a different one" }),
+    );
+    await screen.findByRole("list", { name: "Play order" });
+    expect(
+      screen
+        .getByRole("switch", { name: "Burn in captions" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+  });
+
+  it("asks again for a waiting automatic video, which moves it up the queue", async () => {
+    api.getJob.mockResolvedValue(
+      jobWith({
+        caption_style: "bold",
+        outputs: { clips: true, highlights: true },
+      }),
+    );
+    api.getJobStatuses.mockResolvedValue([
+      makeSummary({
+        highlights: [
+          {
+            render_id: "hl_auto",
+            kind: "highlights",
+            candidate_id: null,
+            state: "queued",
+            file_available: false,
+            download_url: null,
+            duration_s: null,
+            created_at: "2026-11-20T12:00:01Z",
+            finished_at: null,
+          },
+        ],
+      }),
+    ]);
+    const waiting = highlightsVideo({
+      state: "queued",
+      download_url: null,
+      duration_s: null,
+      started_at: null,
+      finished_at: null,
+    });
+    api.getHighlights
+      .mockResolvedValueOnce(waiting)
+      .mockResolvedValue(highlightsVideo());
+    api.createHighlights.mockResolvedValue({
+      highlights: waiting,
+      created: false,
+    });
+
+    render(<ResultsScreen />);
+
+    expect(await findReady(1)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Highlights video" }));
+    expect(
+      await screen.findByText(/The highlights video is ready/),
+    ).toBeTruthy();
+    const automatic: CreateHighlightsRequest = {
+      job_id: "job_1",
+      segments: [{ candidate_id: "c001", start_s: 118, end_s: 148 }],
+      order: "chronological",
+      captions: true,
+      caption_style: "bold",
+    };
+    expect(api.createHighlights).toHaveBeenCalledTimes(1);
+    expect(api.createHighlights).toHaveBeenCalledWith(automatic);
   });
 });
 
