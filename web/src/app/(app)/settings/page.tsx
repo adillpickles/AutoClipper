@@ -5,7 +5,7 @@ import { SettingsView } from "@/components/settings-view";
 export const metadata: Metadata = {
   title: "Settings",
   description:
-    "Choose a folder where finished clips and highlights videos are saved.",
+    "Edit the profiles the start page offers as presets, and choose a folder where finished clips and highlights videos are saved.",
 };
 
 export default function SettingsPage() {
@@ -14,7 +14,7 @@ export default function SettingsPage() {
       <main
         id="main-content"
         tabIndex={-1}
-        className="flex flex-1 flex-col gap-8 pt-4 pb-10 focus:outline-none sm:gap-10 sm:pt-6"
+        className="flex flex-1 flex-col pt-4 pb-12 focus:outline-none sm:pt-8"
       >
         <SettingsView />
       </main>

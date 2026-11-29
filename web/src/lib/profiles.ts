@@ -1,6 +1,7 @@
 // Profiles: saved sets of job options the start and setup pages apply in one click (contract
 // § 9.10, #259). Loading, the built-in fallback, labels and the rules that turn a profile into
-// the options a server can honour. Shared by the start page, the setup page and settings (#270).
+// the options a server can honour, and saving (settings, #270). Shared by the start page, the
+// setup page and settings.
 
 import { getApiClient } from "@/lib/api/client";
 import type {
@@ -55,11 +56,44 @@ export const DEFAULT_PROFILE_SETTINGS: ProfileSettings = {
   default_profile_id: "clips",
 };
 
+/** The last `saveProfiles` call while it's in flight; settled either way, never rejects. */
+let pendingSave: Promise<void> | null = null;
+
+/**
+ * Save the whole profile list (`PUT /profiles`, § 9.10) and return what the server kept. A
+ * `loadProfiles` that starts while this is in flight waits for it, so a page opened right after
+ * an edit in Settings (the start page's presets, the setup page's menu) shows the edit.
+ */
+export function saveProfiles(
+  settings: ProfileSettings,
+): Promise<ProfileSettings> {
+  const save = getApiClient().updateProfiles(settings);
+  const settled = save.then(
+    () => undefined,
+    () => undefined,
+  );
+  pendingSave = settled;
+  void settled.then(() => {
+    if (pendingSave === settled) pendingSave = null;
+  });
+  return save;
+}
+
+/**
+ * Settles once no `saveProfiles` call is in flight. It keeps waiting while saves chain: the
+ * settings auto-saver sends the next save as soon as the previous one settles, before a waiting
+ * load resumes, so waiting for one save would read the list between the two.
+ */
+export async function profileSavesSettled(): Promise<void> {
+  while (pendingSave) await pendingSave;
+}
+
 /**
  * The saved profiles, or the built-ins when the server is older than 1.2 or unreachable (the
  * pages still work with the defaults; a real failure shows up where the user acts).
  */
 export async function loadProfiles(): Promise<ProfileSettings> {
+  await profileSavesSettled();
   try {
     const settings = await getApiClient().getProfiles();
     return settings.profiles.length > 0 ? settings : DEFAULT_PROFILE_SETTINGS;
@@ -198,4 +232,48 @@ export function supportedLayout(
   return capabilities.layouts.includes("stacked")
     ? "stacked"
     : (capabilities.layouts[0] ?? "stacked");
+}
+
+/**
+ * The profile as the server will take it back: a layout or caption style it no longer lists is
+ * replaced the way the setup page shows it (a `PUT /profiles` refuses the whole list otherwise,
+ * § 9.10). Null (the server's default) stays null.
+ */
+export function profileForServer(
+  profile: Profile,
+  capabilities: ServerCapabilities,
+): Profile {
+  return {
+    ...profile,
+    layout:
+      profile.layout === null
+        ? null
+        : supportedLayout(profile.layout, capabilities),
+    caption_style:
+      profile.caption_style === null
+        ? null
+        : supportedCaptionStyle(profile.caption_style, capabilities),
+  };
+}
+
+/**
+ * One line about what the profile makes, as this server would make it: "Clips + highlights ·
+ * Split facecam · Bold captions · Auto", ending with the clip length. The layout is left out
+ * when it makes no clips. Kept short so a settings row fits it on one line.
+ */
+export function profileSummary(
+  profile: Profile,
+  capabilities: ServerCapabilities,
+): string {
+  const parts = [outputsLabel(profile.outputs)];
+  if (profile.outputs.clips) {
+    parts.push(LAYOUT_LABELS[supportedLayout(profile.layout, capabilities)]);
+  }
+  parts.push(
+    profile.captions === false || !capabilities.captionsAvailable
+      ? "No captions"
+      : `${CAPTION_STYLE_LABELS[supportedCaptionStyle(profile.caption_style, capabilities)]} captions`,
+  );
+  parts.push(clipLengthName(profile.clip_length));
+  return parts.join(" · ");
 }

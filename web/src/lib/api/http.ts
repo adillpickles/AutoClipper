@@ -153,7 +153,13 @@ export function createHttpClient(
     async updateProfiles(
       body: UpdateProfilesRequest,
     ): Promise<ProfileSettings> {
-      const init: RequestInit = { method: "PUT", body: JSON.stringify(body) };
+      // `keepalive` lets a save sent as the page unloads (settings saves on `pagehide`) reach
+      // the server instead of being cancelled. The list is a few KB, under keepalive's 64 KB cap.
+      const init: RequestInit = {
+        method: "PUT",
+        body: JSON.stringify(body),
+        keepalive: true,
+      };
       return (await request<ProfileSettings>("/profiles", init)).data;
     },
 

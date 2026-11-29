@@ -91,6 +91,7 @@ function ComposerForm() {
   const [looking, setLooking] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [settings, setSettings] = useState<ProfileSettings | null>(null);
+  /** The preset picked here; null (or one since deleted) means the default. */
   const [profileId, setProfileId] = useState<string | null>(null);
   const [uploadKey, setUploadKey] = useState<string | null>(null);
   const [pathMode, setPathMode] = useState(false);
@@ -106,12 +107,10 @@ function ComposerForm() {
 
   useEffect(() => {
     let cancelled = false;
+    // Runs again each time the page is shown (Next keeps it in a hidden <Activity>), so edits
+    // made in Settings meanwhile show up. Until a preset is picked, the default is selected.
     void loadProfiles().then((loaded) => {
-      if (cancelled) return;
-      setSettings(loaded);
-      setProfileId(
-        (current) => current ?? pickProfile(loaded, null).profile_id,
-      );
+      if (!cancelled) setSettings(loaded);
     });
     return () => {
       cancelled = true;
@@ -434,7 +433,9 @@ function ComposerForm() {
         <div className="mx-auto w-full max-w-[36rem]">
           <PresetRow
             profiles={settings?.profiles ?? null}
-            value={profileId}
+            value={
+              settings ? pickProfile(settings, profileId).profile_id : null
+            }
             onChange={setProfileId}
             disabled={looking}
           />

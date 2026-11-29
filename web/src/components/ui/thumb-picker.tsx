@@ -2,6 +2,7 @@
 
 import type { ReactNode } from "react";
 
+import { useEdgeFade } from "./edge-fade";
 import { CheckIcon } from "./icons";
 import { handleRovingKey } from "./roving";
 
@@ -17,6 +18,7 @@ const ASPECT_CLASS = {
   "9/16": "aspect-[9/16]",
   "3/4": "aspect-[3/4]",
   "1/1": "aspect-square",
+  "4/3": "aspect-[4/3]",
   "16/9": "aspect-video",
 } as const;
 
@@ -30,7 +32,8 @@ const SIZE_CLASS = {
 /**
  * A row or grid of selectable thumbnails (layouts, caption styles). The selected one gets a
  * white outline and a check mark. It's a radio group: one Tab stop, arrows move and select.
- * `disabled` turns the whole group off (captions when the server can't render them).
+ * `disabled` turns the whole group off (captions when the server can't render them). A row that
+ * doesn't fit fades out on the side with more to scroll to.
  */
 export function ThumbPicker<T extends string>({
   label,
@@ -42,6 +45,7 @@ export function ThumbPicker<T extends string>({
   columns = 4,
   size = "md",
   thumbClassName,
+  pictureClassName = "w-full",
   disabled: groupDisabled = false,
   className = "",
 }: {
@@ -58,9 +62,15 @@ export function ThumbPicker<T extends string>({
   size?: keyof typeof SIZE_CLASS;
   /** A custom width class for each thumbnail in a row, instead of `size`. */
   thumbClassName?: string;
+  /**
+   * A width class for the picture alone, narrower than the option and centred in it, so a
+   * compact picker keeps whole labels (settings' small layout diagrams).
+   */
+  pictureClassName?: string;
   disabled?: boolean;
   className?: string;
 }) {
+  const [fadeTarget, fadeStyle] = useEdgeFade<HTMLDivElement>();
   const values = options.map((option) => option.value);
   const disabled = (v: T) =>
     groupDisabled ||
@@ -68,6 +78,7 @@ export function ThumbPicker<T extends string>({
 
   return (
     <div
+      ref={layout === "row" ? fadeTarget : undefined}
       role="radiogroup"
       aria-label={label}
       aria-disabled={groupDisabled || undefined}
@@ -82,7 +93,7 @@ export function ThumbPicker<T extends string>({
       style={
         layout === "grid"
           ? { gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }
-          : undefined
+          : fadeStyle
       }
     >
       {options.map((option) => {
@@ -102,7 +113,7 @@ export function ThumbPicker<T extends string>({
             }`}
           >
             <span
-              className={`relative block w-full overflow-hidden rounded-control bg-surface-control outline-offset-2 transition-[outline-color] duration-150 ${ASPECT_CLASS[aspect]} ${
+              className={`relative block ${pictureClassName} overflow-hidden rounded-control bg-surface-control outline-offset-2 transition-[outline-color] duration-150 ${ASPECT_CLASS[aspect]} ${
                 selected
                   ? "outline-2 outline-primary"
                   : "outline-2 outline-transparent group-hover:outline-border-strong"

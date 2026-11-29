@@ -2,14 +2,12 @@
 
 import type { MouseEvent } from "react";
 
+import { LayoutThumbPicker } from "@/components/pickers/style-pickers";
 import { FOCUS_RING } from "@/components/ui/button";
 import { ChevronDownIcon, LayoutIcon } from "@/components/ui/icons";
 import { Popover, usePopoverClose } from "@/components/ui/popover";
-import { ThumbPicker } from "@/components/ui/thumb-picker";
 import { LAYOUT_LABELS, type SetupLayout } from "@/lib/profiles";
 import { PHONE_QUERY, useMediaQuery } from "@/lib/use-media-query";
-
-import { LayoutThumb } from "./style-thumbs";
 
 function LayoutChoices({
   layouts,
@@ -31,18 +29,13 @@ function LayoutChoices({
   return (
     <div className="flex flex-col gap-2.5" onClick={closeOnPick}>
       <p className="text-xs font-medium text-ink-secondary">Layout</p>
-      <ThumbPicker
-        label="Layout"
+      <LayoutThumbPicker
+        layouts={layouts}
         value={value}
         onChange={onChange}
         layout={phone ? "grid" : "row"}
         columns={2}
         aspect={phone ? "3/4" : "9/16"}
-        options={layouts.map((layout) => ({
-          value: layout,
-          label: LAYOUT_LABELS[layout],
-          thumb: <LayoutThumb layout={layout} />,
-        }))}
       />
     </div>
   );

@@ -88,6 +88,25 @@ describe("HTTP client additions", () => {
     );
   });
 
+  it("sends PUT /profiles with keepalive so a save on page unload isn't cancelled", async () => {
+    const settings: ProfileSettings = {
+      profiles: [...BUILTIN_PROFILES],
+      default_profile_id: "clips",
+    };
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async () => jsonResponse(settings));
+    const client = createHttpClient("http://127.0.0.1:8000", fetchMock);
+
+    await client.getProfiles();
+    await client.updateProfiles(settings);
+
+    const [[, getInit], [, putInit]] = fetchMock.mock.calls;
+    expect(getInit?.keepalive).toBeUndefined();
+    expect(putInit?.method).toBe("PUT");
+    expect(putInit?.keepalive).toBe(true);
+  });
+
   it("sends job options and maps the lookup's error envelopes", async () => {
     const fetchMock = vi
       .fn<typeof fetch>()
