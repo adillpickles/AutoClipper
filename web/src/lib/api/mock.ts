@@ -723,12 +723,16 @@ export function exportAt(
   const finishedAt = iso(startMs + stages.length * stepMs);
   const resolvedFilename =
     filename ?? mockClipFilename(base, scenarioFor(base.video_id).result);
+  // The sample video has no facecam, so a facecam layout falls back, unless the request
+  // sent the facecam's region itself: the real server renders a `facecam_crop` as asked.
   const fallback: [string, string] | null =
-    base.layout === "stacked"
-      ? ["center_crop", MOCK_STACKED_FALLBACK_NOTE]
-      : base.layout === "screenshare"
-        ? ["fit", MOCK_SCREENSHARE_FALLBACK_NOTE]
-        : null;
+    (base.facecam_crop ?? null) !== null
+      ? null
+      : base.layout === "stacked"
+        ? ["center_crop", MOCK_STACKED_FALLBACK_NOTE]
+        : base.layout === "screenshare"
+          ? ["fit", MOCK_SCREENSHARE_FALLBACK_NOTE]
+          : null;
   return {
     ...base,
     state: "done",
@@ -1792,6 +1796,9 @@ export function createMockClient(
         });
       }
       checkCaptionStyle(request.caption_style);
+      // Stored, echoed and compared at 4 decimals, as the server keeps them (§ 6.1).
+      const crop = quantisedRect(request.crop);
+      const facecamCrop = quantisedRect(request.facecam_crop);
       const min = media.min_start_s ?? 0;
       const max = media.max_end_s ?? 0;
       const longest = media.max_duration_s ?? 0;
@@ -1845,8 +1852,8 @@ export function createMockClient(
         ).every((key) => existing.export[key] === request[key]);
         if (
           !same ||
-          !sameRect(existing.export.crop, request.crop) ||
-          !sameRect(existing.export.facecam_crop, request.facecam_crop) ||
+          !sameRect(quantisedRect(existing.export.crop), crop) ||
+          !sameRect(quantisedRect(existing.export.facecam_crop), facecamCrop) ||
           // The style only matters with captions on, and null is classic (§ 6.6).
           (request.captions &&
             captionLook(existing.export.caption_style) !==
@@ -1875,8 +1882,8 @@ export function createMockClient(
           video_id: stored.video_id,
           created_at: iso(at),
           ...request,
-          crop: request.crop ?? null,
-          facecam_crop: request.facecam_crop ?? null,
+          crop,
+          facecam_crop: facecamCrop,
           caption_style: request.caption_style ?? null,
         },
         created_ms: at,
@@ -2396,6 +2403,24 @@ function checkRect(rect: Rect | null | undefined, field: string): void {
   ) {
     throw invalidRequest(field, `${field} must stay inside the frame`);
   }
+}
+
+/** `value` to 4 decimals, halves up, with the server's float operations (§ 6.1). */
+function quantised(value: number): number {
+  return Math.floor(value * 10_000 + 0.5) / 10_000;
+}
+
+/** `rect` as the server stores it: 4 decimals, moved back inside the frame if rounding pushed it out. */
+export function quantisedRect(rect: Rect | null | undefined): Rect | null {
+  if (rect === undefined || rect === null) return null;
+  const w = quantised(rect.w);
+  const h = quantised(rect.h);
+  return {
+    x: Math.min(quantised(rect.x), quantised(1 - w)),
+    y: Math.min(quantised(rect.y), quantised(1 - h)),
+    w,
+    h,
+  };
 }
 
 function sameRect(

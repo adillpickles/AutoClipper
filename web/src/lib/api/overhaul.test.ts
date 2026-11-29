@@ -480,6 +480,77 @@ describe("mock exports, highlights and health", () => {
     });
   });
 
+  it("renders a sent facecam_crop as asked, without the no-facecam fallback", async () => {
+    const jobId = await doneJob();
+    const body = {
+      job_id: jobId,
+      candidate_id: "c001",
+      start_s: 118,
+      end_s: 148,
+      captions: false,
+      facecam_crop: MOCK_FACECAM,
+    };
+    const { export: stacked } = await client.createExport({
+      ...body,
+      layout: "stacked",
+    });
+    const { export: screenshare } = await client.createExport({
+      ...body,
+      layout: "screenshare",
+    });
+    now += 20 * MOCK_RENDER_STEP_MS;
+
+    for (const created of [stacked, screenshare]) {
+      expect(await client.getExport(created.export_id)).toMatchObject({
+        state: "done",
+        layout: created.layout,
+        effective_layout: null,
+        layout_note: null,
+      });
+    }
+  });
+
+  it("keeps crops at 4 decimals, so a box moved by a sliver of a pixel is reused", async () => {
+    const jobId = await doneJob();
+    const body = {
+      job_id: jobId,
+      candidate_id: "c001",
+      start_s: 118,
+      end_s: 148,
+      layout: "screenshare" as const,
+      captions: false,
+    };
+
+    const first = await client.createExport({
+      ...body,
+      crop: { x: 0.123449, y: 0.00004, w: 0.5, h: 0.5 },
+      facecam_crop: { x: 0.6836501, y: 0, w: 0.3163505, h: 0.5 },
+    });
+    const nudged = await client.createExport({
+      ...body,
+      crop: { x: 0.12341, y: 0, w: 0.5000001, h: 0.5 },
+      facecam_crop: { x: 0.6836, y: 0, w: 0.3164, h: 0.5 },
+    });
+    const moved = await client.createExport({
+      ...body,
+      crop: { x: 0.1236, y: 0, w: 0.5, h: 0.5 },
+    });
+
+    // Stored and echoed rounded, and moved back inside the frame if rounding pushed it out.
+    expect(first.export.crop).toEqual({ x: 0.1234, y: 0, w: 0.5, h: 0.5 });
+    expect(first.export.facecam_crop).toEqual({
+      x: 0.6836,
+      y: 0,
+      w: 0.3164,
+      h: 0.5,
+    });
+    expect(nudged).toMatchObject({
+      created: false,
+      export: { export_id: first.export.export_id },
+    });
+    expect(moved.created).toBe(true);
+  });
+
   it("keeps a highlights video's caption style and reuses on it", async () => {
     const jobId = await doneJob();
     const first = await client.createHighlights({
