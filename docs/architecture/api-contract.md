@@ -543,7 +543,7 @@ Errors: `422 invalid_vod_link` (not a VOD link or ID), `404 vod_unavailable` (Tw
 | `n_viewer_clips_total` | int \| null | Distinct viewer clips linked to this VOD with a VOD offset, as retrieved. `null` when clips couldn't be fetched. |
 | `warnings` | list<`AnalysisWarning`> | Same as the job's final `warnings` |
 | `candidates` | list<`Candidate`> | In `rank` order; 0 to 200 items |
-| `n_chat_messages` | int, optional | Chat messages read from the replay, for the progress screen's numbers (#188). Omitted when no chat replay arrived. |
+| `n_chat_messages` | int, optional | Chat messages read from the replay (#188). Omitted when no chat replay arrived. The web app doesn't show it since its results page replaced the progress screen (#264). |
 | `n_windows` | int, optional | 10 s windows scored ([labeling](../data/labeling.md)). Omitted when nothing was scored (no chat or audio, so viewer clips ranked alone). |
 | `activity` | `Activity`, optional | Chat rate and loudness over the whole stream, downsampled for the results timeline (#213). Omitted when neither chat nor audio arrived, and in results saved before it existed; the timeline then draws no curve. |
 | `analysis_range` | `AnalysisRange`, optional | The part of the VOD that was ranked, when the job (or `autoclipper analyze --range`) asked for one (#265): `start_s` and `end_s` (floats, `0 ≤ start_s < end_s ≤ vod.duration_s`), the end already clamped to the VOD's. Omitted for the whole VOD, including a range that covers all of it, and in results saved before it existed. Every candidate lies inside it; `activity`, `n_chat_messages` and `n_viewer_clips_total` still describe the whole VOD, while `n_windows` counts the windows inside the range. |
