@@ -74,7 +74,7 @@ The app was built against fake data from day one, so it never waited for the mod
 
 ## Stretch, after the MVP works
 
-- **Channel tracking (#37):** pick channels in the app; when a new VOD appears, download and analyze it automatically. The channel browser and bulk queue are built; automatic tracking is not.
+- **Channel tracking (#37):** pick channels in the app; when a new VOD appears, download and analyze it automatically. The channels page (tracked channels, select mode and bulk queue, #267) is built; automatic analysis of new VODs is not.
 - **Desktop download + website (#70):** the static project page is built (#194, `site/`); a packaged app download is not.
 - **Hosted deployment:** an optional delivery improvement when useful and affordable. The local setup remains a working development and demo target.
 - Video signals, thumbs up/down feedback, Docker. (The facecam-over-gameplay layout, #68, is done.)
