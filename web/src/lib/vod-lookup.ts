@@ -5,8 +5,11 @@
 import { getApiClient } from "@/lib/api/client";
 import type { VodInfo } from "@/lib/api/types";
 
-/** How long a lookup stays fresh. `existing_job_id` can change once a job finishes. */
-const FRESH_MS = 60_000;
+/**
+ * How long a lookup stays fresh: long enough to carry the start page's lookup to the setup
+ * page, short enough that `existing_job_id` (which changes once a job finishes) stays current.
+ */
+const FRESH_MS = 15_000;
 
 const cache = new Map<string, { info: VodInfo; at: number }>();
 

@@ -90,8 +90,11 @@ const CREDENTIALS_DOCS_URL =
 const NETWORK_MESSAGE =
   "Can't reach the server. Check that it's running and try again.";
 
+const LOADING = { kind: "loading" } as const satisfies Load;
+
 const INVALID_LINK = {
   kind: "failed",
+  videoId: null,
   error: {
     code: "invalid_vod_link",
     message:
@@ -100,11 +103,13 @@ const INVALID_LINK = {
   },
 } as const satisfies Load;
 
+/** The page's data; `videoId` says which VOD it's for (the URL can change under the page). */
 type Load =
   | { kind: "loading" }
-  | { kind: "failed"; error: ApiError | null }
+  | { kind: "failed"; videoId: string | null; error: ApiError | null }
   | {
       kind: "ready";
+      videoId: string;
       info: VodInfo;
       settings: ProfileSettings;
       capabilities: ServerCapabilities;
@@ -277,8 +282,13 @@ export function SetupView() {
   const pathParam = params.get("path")?.trim() || null;
   const videoId = parseVod(vodParam);
 
-  const [loaded, setLoad] = useState<Load>({ kind: "loading" });
-  const load: Load = videoId === null ? INVALID_LINK : loaded;
+  const [loaded, setLoad] = useState<Load>(LOADING);
+  const load: Load =
+    videoId === null
+      ? INVALID_LINK
+      : loaded.kind !== "loading" && loaded.videoId !== videoId
+        ? LOADING
+        : loaded;
   const [attempt, setAttempt] = useState(0);
   const [draft, setDraft] = useState<SetupDraft | null>(null);
   const [profileId, setProfileId] = useState<string | null>(null);
@@ -304,12 +314,13 @@ export function SetupView() {
         const profile = pickProfile(settings, profileParam);
         setProfileId(profile.profile_id);
         setDraft(draftFromProfile(profile, capabilities, info.duration_s));
-        setLoad({ kind: "ready", info, settings, capabilities });
+        setLoad({ kind: "ready", videoId, info, settings, capabilities });
       })
       .catch((error: unknown) => {
         if (cancelled) return;
         setLoad({
           kind: "failed",
+          videoId,
           error: error instanceof ApiRequestError ? error.error : null,
         });
       });
@@ -373,7 +384,7 @@ export function SetupView() {
         <LookupFailure
           error={load.error}
           onRetry={() => {
-            setLoad({ kind: "loading" });
+            setLoad(LOADING);
             setAttempt((n) => n + 1);
           }}
         />
