@@ -3287,7 +3287,8 @@ def test_two_analysis_workers_run_two_vods_at_once_and_a_third_waits(
         analysis.release.set()
     wait_until(lambda: all(job_state(client, job_id) == "done" for job_id in ids))
     assert analysis.max_active == 2  # never more than the workers
-    assert [vod for vod, _ in analysis.started][:2] == ["9000000101", "9000000102"]
+    # The first two jobs started first, in either order: two workers race to `analyze`.
+    assert sorted(vod for vod, _ in analysis.started[:2]) == ["9000000101", "9000000102"]
 
 
 def test_jobs_for_one_vod_never_run_at_once_and_others_go_ahead(

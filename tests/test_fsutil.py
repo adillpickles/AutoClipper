@@ -105,8 +105,14 @@ def test_replace_with_retry_retries_a_refused_replace(
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows file locking")
-def test_replace_with_retry_waits_for_a_handle_another_thread_holds(tmp_path: Path) -> None:
-    """The real lock: while any handle has the target open, Windows refuses the replace."""
+def test_replace_with_retry_waits_for_a_handle_another_thread_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real lock: while any handle has the target open, Windows refuses the replace.
+
+    The holder lets go as soon as the replace has been refused, so the retry succeeds without
+    depending on timing.
+    """
     src, dst = tmp_path / "new.txt", tmp_path / "old.txt"
     src.write_text("new", encoding="utf-8")
     dst.write_text("old", encoding="utf-8")
@@ -120,15 +126,25 @@ def test_replace_with_retry_waits_for_a_handle_another_thread_holds(tmp_path: Pa
     holder = threading.Thread(target=hold)
     holder.start()
     assert opened.wait(timeout=5.0)
-    with pytest.raises(PermissionError):
-        src.replace(dst)  # the premise: a plain replace fails while the file is open
-    timer = threading.Timer(LOCK_RETRY_DELAYS_S[0] + 0.02, release.set)
-    timer.start()
+    real_replace = os.replace
+    refusals: list[PermissionError] = []
+
+    def replace_then_let_go(a: str | os.PathLike[str], b: str | os.PathLike[str]) -> None:
+        try:
+            real_replace(a, b)
+        except PermissionError as exc:  # refused while the file is open: let go, then retry
+            refusals.append(exc)
+            release.set()
+            holder.join(timeout=5.0)
+            raise
+
+    monkeypatch.setattr(os, "replace", replace_then_let_go)
     try:
         replace_with_retry(src, dst)
     finally:
         release.set()
-        timer.cancel()
         holder.join(timeout=5.0)
 
+    assert refusals  # the premise: a replace fails while the file is open
     assert dst.read_text(encoding="utf-8") == "new"
+    assert not src.exists()

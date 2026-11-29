@@ -1324,16 +1324,15 @@ def test_concurrent_writes_of_the_shared_tables_keep_every_row(tmp_path: Path) -
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows file locking")
 @pytest.mark.parametrize("table", ["catalog", "broadcasters"])
 def test_a_shared_table_another_process_holds_open_is_still_updated(
-    tmp_path: Path, table: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, table: str
 ) -> None:
     """A scanner holding a shared table open for a moment delays its update, never fails it.
 
     Windows refuses to replace a file while any handle has it open (#246); a plain open from
-    another thread stands in for the antivirus scanner or search indexer.
+    another thread stands in for the antivirus scanner or search indexer. It lets go as soon as
+    the replace has been refused, so the retry succeeds without depending on timing.
     """
     import threading
-
-    from autoclipper.fsutil import LOCK_RETRY_DELAYS_S
 
     data = tmp_path / "data"
 
@@ -1355,15 +1354,26 @@ def test_a_shared_table_another_process_holds_open_is_still_updated(
     holder = threading.Thread(target=hold)
     holder.start()
     assert opened.wait(timeout=5.0)
-    timer = threading.Timer(LOCK_RETRY_DELAYS_S[0] + LOCK_RETRY_DELAYS_S[1] / 2, release.set)
-    timer.start()
+    real_replace = os.replace
+    refusals: list[PermissionError] = []
+
+    def replace_then_let_go(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        try:
+            real_replace(src, dst)
+        except PermissionError as exc:  # refused while the table is open: let go, then retry
+            refusals.append(exc)
+            release.set()
+            holder.join(timeout=5.0)
+            raise
+
+    monkeypatch.setattr(os, "replace", replace_then_let_go)
     try:
         write(1)
     finally:
         release.set()
-        timer.cancel()
         holder.join(timeout=5.0)
 
+    assert refusals  # the update really was refused while the table was open
     if table == "catalog":
         assert len(read_catalog(data)) == 2
     else:
@@ -1425,6 +1435,15 @@ def test_two_vods_ingested_at_once_are_both_in_the_shared_tables(
             both_downloading.wait(timeout=10.0)  # both runs are past their metadata step
             return super().__call__(args, timeout_s=timeout_s)
 
+    def chat_of(video_id: str) -> bytes:
+        """The chat fixture as the chat of `video_id` (ingest checks whose chat it is)."""
+        root = json.loads((FIXTURES / "chat_replay.json").read_text(encoding="utf-8"))
+        root["video"]["id"] = video_id
+        for comment in root["comments"]:
+            if isinstance(comment, dict) and comment.get("content_id") == VIDEO_ID:
+                comment["content_id"] = video_id
+        return json.dumps(root).encode()
+
     reports: dict[str, IngestReport] = {}
     errors: list[BaseException] = []
 
@@ -1436,7 +1455,10 @@ def test_two_vods_ingested_at_once_are_both_in_the_shared_tables(
                 video_id,
                 data_dir=data,
                 tools=tools(
-                    chat_binary, twitch=twitch, chat=OverlappingChatTool(), downloader=offline
+                    chat_binary,
+                    twitch=twitch,
+                    chat=OverlappingChatTool(chat_of(video_id)),
+                    downloader=offline,
                 ),
             )
         except BaseException as exc:
@@ -1452,6 +1474,7 @@ def test_two_vods_ingested_at_once_are_both_in_the_shared_tables(
     assert set(reports) == {VIDEO_ID, other_id}
     for report in reports.values():
         assert outcomes(report)["vod_meta"] == "ok"
+        assert outcomes(report)["chat"] == "ok"  # both chat downloads met at the barrier
     catalog = read_catalog(data)
     assert sorted(catalog) == sorted(
         (step, video_id) for step in STEPS for video_id in (VIDEO_ID, other_id)
