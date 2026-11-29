@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import type { ReactNode, Ref } from "react";
+import type { ReactNode } from "react";
 
 import { Avatar } from "@/components/ui/avatar";
 import { FOCUS_RING } from "@/components/ui/button";
@@ -113,12 +113,10 @@ export function JobTile({
   job,
   actions,
   highlighted,
-  ref,
 }: {
   job: JobSummary;
   actions: JobActions;
   highlighted: boolean;
-  ref?: Ref<HTMLElement>;
 }) {
   const title = jobDisplayTitle(job);
   let center: ReactNode;
@@ -147,7 +145,6 @@ export function JobTile({
     <li data-testid={jobTestId(job)} className="group/item min-w-0">
       <MediaTile
         id={jobElementId(job.job_id)}
-        ref={ref}
         src={job.thumbnail_url}
         title={title}
         meta={jobMeta(job)}
@@ -209,12 +206,10 @@ export function JobRow({
   job,
   actions,
   highlighted,
-  ref,
 }: {
   job: JobSummary;
   actions: JobActions;
   highlighted: boolean;
-  ref?: Ref<HTMLLIElement>;
 }) {
   const title = jobDisplayTitle(job);
   const meta = [
@@ -237,7 +232,6 @@ export function JobRow({
     <li
       id={jobElementId(job.job_id)}
       data-testid={jobTestId(job)}
-      ref={ref}
       className={`group/item relative flex min-w-0 items-center gap-3 rounded-card px-2 py-2 outline-2 -outline-offset-2 transition-[background-color,outline-color] duration-200 hover:bg-surface-panel motion-safe:animate-rise-in sm:gap-4 ${
         highlighted ? "outline-accent" : "outline-transparent"
       } has-[[data-row-open]:focus-visible]:outline-focus-ring`}

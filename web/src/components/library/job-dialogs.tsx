@@ -177,8 +177,11 @@ export function JobDetailsDialog({
                 "None"
               ) : (
                 <ul className="flex flex-col gap-1.5">
-                  {warnings.warnings.map((warning) => (
-                    <li key={warning.code} className="text-pretty">
+                  {warnings.warnings.map((warning, index) => (
+                    <li
+                      key={`${warning.code}-${index}`}
+                      className="text-pretty"
+                    >
                       {warning.message}
                     </li>
                   ))}
