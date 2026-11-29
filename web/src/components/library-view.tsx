@@ -707,6 +707,10 @@ export function LibraryView() {
     }
   }
 
+  // Dialogs show the job as the latest poll has it (a render that finished unblocks Delete).
+  const live = (job: JobSummary) =>
+    items.find((item) => item.job_id === job.job_id) ?? job;
+
   const actions: JobActions = {
     onDetails: setDetails,
     onReanalyze: setReanalyzing,
@@ -908,7 +912,10 @@ export function LibraryView() {
       )}
 
       {details && (
-        <JobDetailsDialog job={details} onClose={() => setDetails(null)} />
+        <JobDetailsDialog
+          job={live(details)}
+          onClose={() => setDetails(null)}
+        />
       )}
       {reanalyzing && (
         <ReanalyzeDialog
@@ -919,7 +926,7 @@ export function LibraryView() {
       )}
       {deletion && (
         <DeleteJobDialog
-          request={deletion}
+          request={{ ...deletion, job: live(deletion.job) }}
           onChange={(deleteExports) =>
             setDeletion((value) => value && { ...value, deleteExports })
           }

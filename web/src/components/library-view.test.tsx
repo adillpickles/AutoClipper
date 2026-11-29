@@ -661,6 +661,29 @@ describe("LibraryView", () => {
     ).toBe("true");
   });
 
+  it("unblocks Delete in an open dialog once the render in progress finishes", async () => {
+    vi.useFakeTimers();
+    const rendering = makeSummary({
+      job_id: "job_r",
+      title: "Stream R",
+      exports: [renderJob("running")],
+    });
+    state.listJobs.mockResolvedValueOnce(page([rendering]));
+    state.getJobStatuses.mockResolvedValueOnce([{ ...rendering, exports: [] }]);
+
+    await act(async () => {
+      render(<LibraryView />);
+    });
+    const dialog = openDelete("Stream R");
+    const confirm = () =>
+      dialog.getByRole("button", { name: "Confirm delete" });
+    expect(confirm()).toHaveProperty("disabled", true);
+
+    await tickPoll();
+    expect(confirm()).toHaveProperty("disabled", false);
+    expect(dialog.queryByText(/is rendering/)).toBeNull();
+  });
+
   it("shows a job's details, with its warnings from the job itself", async () => {
     state.listJobs.mockResolvedValueOnce(
       page([

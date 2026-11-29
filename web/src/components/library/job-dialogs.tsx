@@ -208,9 +208,9 @@ export function JobDetailsDialog({
         <ButtonLink href={jobHref(job)} variant="primary" size="md">
           {job.state === "done" && job.result_available
             ? "Open results"
-            : job.state === "failed"
-              ? "Open"
-              : "View progress"}
+            : job.state === "queued" || job.state === "running"
+              ? "View progress"
+              : "View status"}
         </ButtonLink>
       </div>
     </Dialog>
