@@ -212,6 +212,7 @@ _W = TypeVar("_W")
 
 MAX_EXPORT_DURATION_S: Final = MAX_CLIP_DURATION_S  # api-contract.md § 5, labeling.md § 2
 MAX_HIGHLIGHTS_DURATION_S: Final = 900.0  # § 7.1
+MAX_HIGHLIGHTS_SEGMENTS: Final = 20  # § 7.1
 # How much more than a candidate (or trim) is fetched for preview and cuts (#46): room to move
 # a trim without another download, kept well under the 90 s export bound.
 SEGMENT_MARGIN_S: Final = 30.0
@@ -1428,38 +1429,63 @@ class MockService:
                 reusable = self._active_job(key)
             else:
                 reusable = None if request.reanalyze else self._reusable_job(key)
+            added: JobOutputs | None = None
             if reusable is not None:
-                # The analysis is shared; outputs asked for now are added to the job's (#259),
-                # and #268 queues the ones a finished job hasn't made yet.
-                outputs = reusable.options.outputs
-                merged = JobOutputs(
-                    clips=outputs.clips or job_options.outputs.clips,
-                    highlights=outputs.highlights or job_options.outputs.highlights,
+                model, added = self._merge_outputs_locked(reusable, job_options.outputs)
+                reused_id = reusable.job_id
+                created_id = None
+            else:
+                reused_id = None
+                now = self.clock()
+                next_seq = self._next_seq + 1
+                record = _JobRecord(
+                    new_id("job"),
+                    video_id,
+                    request.video_path,
+                    _Timestamps(now, now),
+                    seq=next_seq,
+                    runner=self.job_runner,
+                    upload_id=request.upload_id,
+                    options=job_options,
                 )
-                if merged != outputs:
-                    reusable.options = reusable.options.model_copy(update={"outputs": merged})
-                    reusable.times.updated_at = self.clock()
-                    self._persist_job(reusable)
-                return self._job_model(reusable), False
-            now = self.clock()
-            next_seq = self._next_seq + 1
-            record = _JobRecord(
-                new_id("job"),
-                video_id,
-                request.video_path,
-                _Timestamps(now, now),
-                seq=next_seq,
-                runner=self.job_runner,
-                upload_id=request.upload_id,
-                options=job_options,
-            )
-            self._prefill_vod_locked(record)
-            self._persist_job(record)
-            self._next_seq = next_seq
-            self._jobs[record.job_id] = record
-            model = self._job_model(record)
-        self._enqueue_job(record.job_id)
-        return model, True
+                self._prefill_vod_locked(record)
+                self._persist_job(record)
+                self._next_seq = next_seq
+                self._jobs[record.job_id] = record
+                model = self._job_model(record)
+                created_id = record.job_id
+        if created_id is not None:
+            self._enqueue_job(created_id)
+            return model, True
+        if reused_id is not None and added is not None:  # outside the lock: renders take it
+            self._queue_automatic_outputs(reused_id, clips=added.clips, highlights=added.highlights)
+        return model, False
+
+    def _merge_outputs_locked(
+        self, record: _JobRecord, asked: JobOutputs
+    ) -> tuple[Job, JobOutputs | None]:
+        """Add the outputs a reusing request asks for to its job's (§ 3.1, #259, #268).
+
+        Returns the job as the response shows it and, when the job has already finished, the
+        outputs it gained, which the caller queues now (None when it gained none or hasn't
+        finished: a queued or running job makes them all when it finishes). Call with the lock
+        held.
+        """
+        outputs = record.options.outputs
+        merged = JobOutputs(
+            clips=outputs.clips or asked.clips,
+            highlights=outputs.highlights or asked.highlights,
+        )
+        if merged == outputs:
+            return self._job_model(record), None
+        record.options = record.options.model_copy(update={"outputs": merged})
+        record.times.updated_at = self.clock()
+        self._persist_job(record)
+        added = JobOutputs(
+            clips=merged.clips and not outputs.clips,
+            highlights=merged.highlights and not outputs.highlights,
+        )
+        return self._job_model(record), added if record.state == "done" else None
 
     def reanalyze_job(self, job_id: str) -> tuple[Job, bool]:
         """Analyze a job's VOD and video source again from scratch (#187).
@@ -2361,12 +2387,18 @@ class MockService:
     # --- Exports -------------------------------------------------------------------------------
 
     def create_export(
-        self, request: CreateExportRequest, *, auto: bool = False
+        self,
+        request: CreateExportRequest,
+        *,
+        auto: bool = False,
+        layout_note: str | None = None,
     ) -> tuple[Export, bool]:
         """Create an export, or return an identical queued/running one (`created` False).
 
         `auto` marks the exports queued when a job finishes (#187): they render after user
         work. A user request that matches a queued automatic export moves it up to user priority.
+        `layout_note` is saved on a new render (with its layout as `effective_layout`) when an
+        automatic export's job layout or caption style fell back (§ 6.1a, #268).
         """
         promote: str | None = None
         # Stored, echoed, rendered and compared at 4 decimals, so a box that moved by a
@@ -2477,6 +2509,8 @@ class MockService:
                     _Timestamps(now, now),
                     request=request,
                     layout_key=layout_key,
+                    effective_layout=request.layout if layout_note is not None else None,
+                    layout_note=layout_note,
                     auto=auto,
                 )
                 self._persist_render(record)
@@ -2508,8 +2542,16 @@ class MockService:
 
     # --- Highlights ----------------------------------------------------------------------------
 
-    def create_highlights(self, request: CreateHighlightsRequest) -> tuple[HighlightsVideo, bool]:
-        """Create a highlights video, or return an identical queued, running or finished one."""
+    def create_highlights(
+        self, request: CreateHighlightsRequest, *, auto: bool = False
+    ) -> tuple[HighlightsVideo, bool]:
+        """Create a highlights video, or return an identical queued, running or finished one.
+
+        `auto` marks the highlights video a job asked for when it finished (§ 6.1a, #268): like
+        the automatic exports, it renders after user work, and a user request that matches it
+        while it waits moves it up to user priority.
+        """
+        promote: str | None = None
         with self._lock:
             job = self._done_job(request.job_id)
             if job.job_id in self._deleting:
@@ -2569,49 +2611,64 @@ class MockService:
             # Like exports (§ 6.1, #186), an identical request reuses the queued, running or
             # finished render, so pressing "Make highlights video" again renders nothing new
             # (#230). A failed render, or a finished one whose file was removed, renders again.
-            for record in self._renders.values():
+            for existing in self._renders.values():
                 if (
-                    record.kind == "highlights"
-                    and record.job_id == job.job_id
-                    and record.segments == resolved
-                    and record.order == request.order
-                    and record.captions == request.captions
+                    existing.kind == "highlights"
+                    and existing.job_id == job.job_id
+                    and existing.segments == resolved
+                    and existing.order == request.order
+                    and existing.captions == request.captions
                     # The style only matters with captions on, and null is classic (§ 6.6).
                     and (
                         not request.captions
-                        or caption_style_named(record.caption_style)
+                        or caption_style_named(existing.caption_style)
                         == caption_style_named(request.caption_style)
                     )
                     and (
-                        record.state in ("queued", "running")
+                        existing.state in ("queued", "running")
                         or (
-                            record.state == "done"
-                            and record.file is not None
-                            and record.file.is_file()
+                            existing.state == "done"
+                            and existing.file is not None
+                            and existing.file.is_file()
                         )
                     )
                 ):
-                    done = record.state == "done"
-                    filename = self._render_filename(record) if done else None
-                    return record.highlights_model(filename=filename), False
-            now = self.clock()
-            record = _RenderRecord(
-                "highlights",
-                new_id("hl"),
-                job.job_id,
-                job.video_id,
-                request.captions,
-                _Timestamps(now, now),
-                segments=resolved,
-                order=request.order,
-                duration_s=total,
-                caption_style=request.caption_style,
-            )
-            self._persist_render(record)
-            self._renders[record.render_id] = record
-            model = record.highlights_model()
-        self._enqueue_render(record.render_id)
-        return model, True
+                    done = existing.state == "done"
+                    filename = self._render_filename(existing) if done else None
+                    if existing.auto and not auto and existing.state == "queued":
+                        existing.auto = False  # someone is waiting for it now
+                        promote = existing.render_id
+                    reused = existing.highlights_model(filename=filename)
+                    break
+            else:
+                reused = None
+            if reused is None:
+                now = self.clock()
+                record = _RenderRecord(
+                    "highlights",
+                    new_id("hl"),
+                    job.job_id,
+                    job.video_id,
+                    request.captions,
+                    _Timestamps(now, now),
+                    segments=resolved,
+                    order=request.order,
+                    duration_s=total,
+                    caption_style=request.caption_style,
+                    auto=auto,
+                )
+                self._persist_render(record)
+                self._renders[record.render_id] = record
+                created = record.highlights_model()
+            else:
+                created = None
+        if created is None:
+            assert reused is not None
+            if promote is not None:
+                self._enqueue_render(promote)
+            return reused, False
+        self._enqueue_render(created.highlights_id, auto=auto)
+        return created, True
 
     def get_highlights(self, highlights_id: str) -> HighlightsVideo:
         """The highlights video (`404 highlights_not_found` if unknown)."""
@@ -3530,39 +3587,61 @@ class MockService:
                 estimate.cached = cached
 
     def _queue_top_exports(self, job_id: str) -> None:
-        """Export a finished job's top candidates on the render workers (#187).
+        """Queue a finished job's automatic outputs on the render workers (§ 6.1a, #187, #268)."""
+        self._queue_automatic_outputs(job_id)
 
-        Each request is exactly the one the results page sends for a card by default, so when
-        the page opens, `create_export` returns these renders instead of starting new ones
-        (§ 6.1): the candidate's own `start_s` and `end_s`, `center_crop` (else
-        `configured_region`), and captions on iff the server can caption (as `/health` says).
-        Candidates the page wouldn't export (media unavailable, too long) are skipped. Never
+    def _queue_automatic_outputs(
+        self, job_id: str, *, clips: bool | None = None, highlights: bool | None = None
+    ) -> None:
+        """Render a finished job's automatic outputs: its top clips and its highlights video.
+
+        `clips` and `highlights` default to the job's `options.outputs`; a reuse that adds an
+        output to a finished job (§ 3.1) passes only the one it added. Each request is exactly
+        the one the results page sends by default (`_default_export_requests`,
+        `_default_highlights_request`), so when the page opens, `create_export` and
+        `create_highlights` return these renders instead of starting new ones (§ 6.1, § 7.1).
+        The highlights video is queued after the clips, so it renders after them. Never
         raises: the job is done whatever happens here.
         """
         if self.auto_export_top <= 0:
             return
         try:
-            requests = self._default_export_requests(job_id, captions=self.captions_available)
-            for request in requests:
-                try:
-                    self.create_export(request, auto=True)
-                except ApiException as exc:
-                    log.info(
-                        "auto export skipped job_id=%s candidate_id=%s code=%s",
-                        job_id,
-                        request.candidate_id,
-                        exc.error.code,
-                    )
+            with self._lock:
+                record = self._jobs.get(job_id)
+                if record is None:
+                    return
+                outputs = record.options.outputs
+            if outputs.clips if clips is None else clips:
+                for request, note in self._default_export_requests(job_id):
+                    try:
+                        self.create_export(request, auto=True, layout_note=note)
+                    except ApiException as exc:
+                        log.info(
+                            "auto export skipped job_id=%s candidate_id=%s code=%s",
+                            job_id,
+                            request.candidate_id,
+                            exc.error.code,
+                        )
+            if outputs.highlights if highlights is None else highlights:
+                reel = self._default_highlights_request(job_id)
+                if reel is not None:
+                    try:
+                        self.create_highlights(reel, auto=True)
+                    except ApiException as exc:
+                        log.info(
+                            "auto highlights skipped job_id=%s code=%s", job_id, exc.error.code
+                        )
             self._drop_old_auto_exports()
         except Exception:  # a bug here must not fail the finished job
-            log.exception("auto exports failed job_id=%s", job_id)
+            log.exception("auto outputs failed job_id=%s", job_id)
 
     def _drop_old_auto_exports(self) -> None:
-        """Keep at most `max_queued_auto_exports` automatic exports waiting (#187).
+        """Keep at most `max_queued_auto_exports` automatic renders waiting (#187, #268).
 
-        The oldest waiting ones go first, so a bulk channel queue renders the jobs that
-        finished last instead of scheduling hundreds of clips. A dropped export never started:
-        its record is removed, and the results page renders it again when it's opened.
+        Exports and highlights videos count alike. The oldest waiting ones go first, so a bulk
+        channel queue renders the jobs that finished last instead of scheduling hundreds of
+        clips. A dropped render never started: its record is removed, and the results page
+        renders it again when it's opened (the highlights dialog when it's asked for).
         """
         with self._lock:
             waiting = [r for r in self._renders.values() if r.auto and r.state == "queued"]
@@ -3573,39 +3652,120 @@ class MockService:
             for render_id in dropped:
                 self._renders.pop(render_id, None)
             self._store.delete_renders(dropped)
-        log.info("dropped %d waiting auto exports", len(dropped))
+        log.info("dropped %d waiting auto renders", len(dropped))
 
-    def _default_export_requests(self, job_id: str, *, captions: bool) -> list[CreateExportRequest]:
-        """The results page's default export request for each of a job's top candidates."""
-        requests: list[CreateExportRequest] = []
+    def _automatic_captions(self, options: JobOptions) -> tuple[bool, CaptionStyle | None, bool]:
+        """A job's automatic captions and caption style (§ 6.1a), and whether the style fell back.
+
+        Captions are on unless the job turned them off, when the server can caption (`null` and
+        `true` both mean "on when available"). The style counts only with captions on; one this
+        server no longer lists falls back to the default (classic, sent as `null`).
+        """
+        captions = options.captions is not False and self.captions_available
+        if not captions:
+            return False, None, False
+        style = options.caption_style
+        if style is not None and style not in self.caption_styles:
+            return True, None, True
+        return True, style, False
+
+    def _default_export_requests(self, job_id: str) -> list[tuple[CreateExportRequest, str | None]]:
+        """The results page's default export request for each of a job's top candidates (§ 6.1a).
+
+        The job's `layout` when the candidate's export offers it, else `center_crop` (or
+        `configured_region` if `center_crop` isn't offered); its captions and caption style as
+        `_automatic_captions` says; the candidate's own `start_s` and `end_s`. Candidates the
+        page wouldn't export (media unavailable, too long, no layout) are skipped. Each request
+        comes with the `layout_note` to save on its render when the job's layout or caption
+        style fell back, else None.
+        """
+        requests: list[tuple[CreateExportRequest, str | None]] = []
         with self._lock:
             record = self._jobs.get(job_id)
             if record is None or not self._result_available(record) or record.result is None:
+                return requests
+            options = record.options
+        captions, style, style_fell_back = self._automatic_captions(options)
+        with self._lock:
+            record = self._jobs.get(job_id)
+            if record is None or record.result is None:
                 return requests
             for candidate in record.result.candidates[: self.auto_export_top]:
                 export = self._media_for(record, candidate).export
                 if export.status != "available":
                     continue
-                if "center_crop" in export.layouts:
-                    layout: Layout = "center_crop"
-                elif "configured_region" in export.layouts:
-                    layout = "configured_region"
-                else:
+                layout = _automatic_layout(options.layout, export.layouts)
+                if layout is None:
                     continue
                 duration_s = candidate.end_s - candidate.start_s
                 if export.max_duration_s is not None and duration_s > export.max_duration_s:
                     continue
+                layout_fell_back = options.layout is not None and layout != options.layout
                 requests.append(
-                    CreateExportRequest(
-                        job_id=job_id,
-                        candidate_id=candidate.candidate_id,
-                        start_s=candidate.start_s,
-                        end_s=candidate.end_s,
-                        layout=layout,
-                        captions=captions,
+                    (
+                        CreateExportRequest(
+                            job_id=job_id,
+                            candidate_id=candidate.candidate_id,
+                            start_s=candidate.start_s,
+                            end_s=candidate.end_s,
+                            layout=layout,
+                            captions=captions,
+                            caption_style=style,
+                        ),
+                        _fallback_note(layout=layout_fell_back, caption_style=style_fell_back),
                     )
                 )
         return requests
+
+    def _default_highlights_request(self, job_id: str) -> CreateHighlightsRequest | None:
+        """The highlights dialog's default request for a job (§ 6.1a, § 7.1); None if empty.
+
+        The top candidates the clips use (`auto_export_top`, skipping any whose export isn't
+        available or whose own bounds aren't exportable), each with its own `start_s` and
+        `end_s`, in stream order, with the job's captions and caption style; moments that would
+        take it past the 15-minute limit are left out, lowest ranked first.
+        """
+        with self._lock:
+            record = self._jobs.get(job_id)
+            if record is None or not self._result_available(record) or record.result is None:
+                return None
+            options = record.options
+        captions, style, _ = self._automatic_captions(options)
+        segments: list[HighlightsSegment] = []
+        total_s = 0.0
+        with self._lock:
+            record = self._jobs.get(job_id)
+            if record is None or record.result is None:
+                return None
+            for candidate in record.result.candidates[: self.auto_export_top]:
+                export = self._media_for(record, candidate).export
+                if export.status != "available" or not _within(
+                    export, candidate.start_s, candidate.end_s
+                ):
+                    continue
+                duration_s = candidate.end_s - candidate.start_s
+                if (
+                    total_s + duration_s > MAX_HIGHLIGHTS_DURATION_S
+                    or len(segments) == MAX_HIGHLIGHTS_SEGMENTS
+                ):
+                    continue
+                total_s += duration_s
+                segments.append(
+                    HighlightsSegment(
+                        candidate_id=candidate.candidate_id,
+                        start_s=candidate.start_s,
+                        end_s=candidate.end_s,
+                    )
+                )
+        if not segments:
+            return None
+        return CreateHighlightsRequest(
+            job_id=job_id,
+            segments=segments,
+            order="chronological",
+            captions=captions,
+            caption_style=style,
+        )
 
     def _fail_job(self, job_id: str, error: ApiError) -> None:
         with self._lock:
@@ -4703,6 +4863,44 @@ _HIGHLIGHTS_INTERRUPTED: Final = ApiError(
 
 type _JobKey = tuple[str, str | None, str | None, float | None, float | None, str]
 """What makes two analyses the same (`_job_key`)."""
+
+
+def _automatic_layout(wanted: Layout | None, offered: Sequence[str]) -> Layout | None:
+    """The layout of a job's automatic export of a candidate whose export offers `offered`.
+
+    The job's layout when it's offered, else the server's default: `center_crop`, or
+    `configured_region` when `center_crop` isn't offered (§ 6.1a). None when neither is.
+    """
+    if wanted is not None and wanted in offered:
+        return wanted
+    if "center_crop" in offered:
+        return "center_crop"
+    if "configured_region" in offered:
+        return "configured_region"
+    return None
+
+
+_LAYOUT_FALLBACK_NOTE: Final = (
+    "The layout this analysis asked for isn't available on this server now, so this clip uses "
+    "the default layout."
+)
+_CAPTION_STYLE_FALLBACK_NOTE: Final = (
+    "The caption style this analysis asked for isn't available on this server now, so this "
+    "clip's captions use the classic style."
+)
+
+
+def _fallback_note(*, layout: bool, caption_style: bool) -> str | None:
+    """The `layout_note` of an automatic export whose job's layout or caption style fell back."""
+    notes = [
+        note
+        for fell_back, note in (
+            (layout, _LAYOUT_FALLBACK_NOTE),
+            (caption_style, _CAPTION_STYLE_FALLBACK_NOTE),
+        )
+        if fell_back
+    ]
+    return " ".join(notes) or None
 
 
 def _reuse_form(request: CreateExportRequest) -> CreateExportRequest:

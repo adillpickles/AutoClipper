@@ -1031,7 +1031,7 @@ def test_a_bug_in_auto_exports_never_fails_the_finished_job(
 ) -> None:
     client, _ = make_client(auto_export_top=10)
 
-    def broken(self: MockService, job_id: str, *, captions: bool) -> list[object]:
+    def broken(self: MockService, job_id: str) -> list[object]:
         raise RuntimeError("boom")
 
     monkeypatch.setattr(MockService, "_default_export_requests", broken)
