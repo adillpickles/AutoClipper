@@ -26,6 +26,7 @@ import {
   resizeRect,
   sameRect,
   scaleRect,
+  screenshareTopFraction,
   sourceAspect,
   toRatio,
   toRequestRect,
@@ -84,6 +85,26 @@ describe("aspects and panes", () => {
     expect(mainPaneAspect("fit", SOURCE, F)).toBeNull();
     expect(facecamPaneAspect("fit", SOURCE, F)).toBeNull();
     expect(facecamPaneAspect("center_crop", SOURCE, F)).toBeNull();
+  });
+
+  it("caps the ScreenShare top pane at 1248 px so the facecam keeps 35 %", () => {
+    expect(screenshareTopFraction(SOURCE)).toBeCloseTo(607.5 / 1920);
+    expect(screenshareTopFraction({ width: 1080, height: 1080 })).toBeCloseTo(
+      1080 / 1920,
+    );
+    const vertical = { width: 1080, height: 1920 };
+    expect(screenshareTopFraction(vertical)).toBeCloseTo(0.65);
+    expect(mainPaneAspect("screenshare", vertical, F)).toBeCloseTo(1080 / 1248);
+    expect(facecamPaneAspect("screenshare", vertical, F)).toBeCloseTo(
+      1080 / 672,
+    );
+    // The box starts as the widest band of the frame with the pane's shape.
+    const crop = defaultMainCrop("screenshare", vertical, F, null)!;
+    expect(crop.w).toBeCloseTo(1);
+    expect(pixelAspect(crop, vertical)).toBeCloseTo(1080 / 1248);
+    expect(crop.y + crop.h / 2).toBeCloseTo(0.5);
+    // The Gameplay band isn't capped.
+    expect(fitToWidthFraction(vertical)).toBeCloseTo(1);
   });
 
   it("follows the server's facecam split and keeps it usable", () => {

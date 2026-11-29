@@ -22,6 +22,12 @@ export const DEFAULT_SOURCE_SIZE: SourceSize = { width: 1920, height: 1080 };
 export const OUTPUT_WIDTH = 1080;
 export const OUTPUT_HEIGHT = 1920;
 
+/**
+ * The tallest the ScreenShare top pane gets (§ 6.1): the frame fit to the 1080 px width, but at
+ * most 1248 px, so the facecam below always keeps at least 35 % of the height.
+ */
+export const SCREENSHARE_MAX_TOP_HEIGHT = 1248;
+
 /** `Framing.stacked_facecam_fraction` before the framing arrives (§ 6.7). */
 export const DEFAULT_FACECAM_FRACTION = 0.35;
 
@@ -93,10 +99,21 @@ export function usesFacecam(layout: SetupLayout): boolean {
 
 /**
  * The share of the output height the whole frame takes when fit to the 1080 px width: the
- * ScreenShare top pane and the Gameplay band (0.316 for a 16:9 source).
+ * Gameplay band (0.316 for a 16:9 source).
  */
 export function fitToWidthFraction(source: SourceSize | null): number {
   return Math.min(1, OUTPUT_WIDTH / sourceAspect(source) / OUTPUT_HEIGHT);
+}
+
+/**
+ * The share of the output height the ScreenShare top pane takes: the frame fit to width, capped
+ * at `SCREENSHARE_MAX_TOP_HEIGHT` (0.316 for a 16:9 source, 0.65 for a 1:1 or taller one).
+ */
+export function screenshareTopFraction(source: SourceSize | null): number {
+  return (
+    Math.min(OUTPUT_WIDTH / sourceAspect(source), SCREENSHARE_MAX_TOP_HEIGHT) /
+    OUTPUT_HEIGHT
+  );
 }
 
 /** A fraction for the facecam pane that the layout can use (0.05-0.95). */
@@ -106,8 +123,8 @@ function safeFraction(fraction: number): number {
 
 /**
  * The pixel aspect of the pane the main crop fills (§ 6.1): the whole 9:16 frame for Fill, the
- * gameplay pane below the facecam for Split facecam, the top pane (the frame's own shape) for
- * ScreenShare. Null for Gameplay, which takes no crop.
+ * gameplay pane below the facecam for Split facecam, the top pane for ScreenShare (the frame's
+ * own shape, unless the 1248 px cap makes it wider). Null for Gameplay, which takes no crop.
  */
 export function mainPaneAspect(
   layout: SetupLayout,
@@ -122,7 +139,7 @@ export function mainPaneAspect(
         OUTPUT_WIDTH / (OUTPUT_HEIGHT * (1 - safeFraction(facecamFraction)))
       );
     case "screenshare":
-      return sourceAspect(source);
+      return OUTPUT_WIDTH / (OUTPUT_HEIGHT * screenshareTopFraction(source));
     case "fit":
       return null;
   }
@@ -140,10 +157,10 @@ export function facecamPaneAspect(
   switch (layout) {
     case "stacked":
       return OUTPUT_WIDTH / (OUTPUT_HEIGHT * safeFraction(facecamFraction));
-    case "screenshare": {
-      const rest = 1 - fitToWidthFraction(source);
-      return rest > 0.01 ? OUTPUT_WIDTH / (OUTPUT_HEIGHT * rest) : null;
-    }
+    case "screenshare":
+      return (
+        OUTPUT_WIDTH / (OUTPUT_HEIGHT * (1 - screenshareTopFraction(source)))
+      );
     default:
       return null;
   }
@@ -375,7 +392,8 @@ function overlaps(a: Rect, b: Rect): boolean {
 /**
  * Where the main box starts: the largest box of its pane's shape, centred. For Split facecam it
  * moves sideways off the facecam when it would show part of it and there's room, as the server
- * places its own gameplay pane. ScreenShare starts with the whole frame; Gameplay has no box.
+ * places its own gameplay pane. ScreenShare starts with the whole frame (or its widest band
+ * when the pane is capped); Gameplay has no box.
  */
 export function defaultMainCrop(
   layout: SetupLayout,

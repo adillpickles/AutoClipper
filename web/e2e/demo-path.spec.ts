@@ -103,13 +103,16 @@ test("demo path: set up, analyze, review clips, open highlights, edit a clip, st
   await editor.crop.click();
   await expect(editor.cropFrame).toHaveCount(0);
   await expect(editor.exportButton).toBeEnabled();
-  // Back to the results, with this clip picked out (`?clip=`).
+  // Back to the results, which open this clip's pop-up (`?clip=`); Escape closes it.
   await editor.backToClips.click();
   await page.waitForURL(
     (url) =>
       url.pathname === new URL(resultsUrl).pathname &&
-      url.searchParams.has("clip"),
+      url.searchParams.get("clip") === firstClip,
   );
+  await expect(results.clipDialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(results.clipDialog).toBeHidden();
   await expect(results.editLinks).toHaveCount(momentCount);
 
   // Back on the start page the form works again without a reload (regression for #184) and

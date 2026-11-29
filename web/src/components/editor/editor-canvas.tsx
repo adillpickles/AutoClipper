@@ -14,6 +14,7 @@ import {
   fitToWidthFraction,
   mainPaneAspect,
   paneVideoPlacement,
+  screenshareTopFraction,
   toRatio,
   type SourceSize,
 } from "@/lib/crop";
@@ -53,14 +54,13 @@ function panesFor(
         facecam: { top: 0, height: f },
       };
     }
-    case "screenshare":
+    case "screenshare": {
+      const top = screenshareTopFraction(source);
       return {
-        main: { top: 0, height: band },
-        facecam:
-          facecamPaneAspect(layout, source, facecamFraction) === null
-            ? null
-            : { top: band, height: 1 - band },
+        main: { top: 0, height: top },
+        facecam: { top, height: 1 - top },
       };
+    }
     case "fit":
       return { main: { top: (1 - band) / 2, height: band }, facecam: null };
     default:
