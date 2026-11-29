@@ -9,10 +9,18 @@ import {
   type KeyboardEvent,
 } from "react";
 
-import type { ClipExport } from "@/components/clip-card";
-import { Button, FOCUS_RING, type ButtonSize } from "@/components/ui/button";
-import type { Candidate, VodSummary } from "@/lib/api/types";
-import { titleFor } from "@/lib/reason";
+import {
+  Button,
+  FOCUS_RING,
+  type ButtonSize,
+  type ButtonVariant,
+} from "@/components/ui/button";
+import {
+  iconButtonClasses,
+  type IconButtonVariant,
+} from "@/components/ui/icon-button";
+import { ShareIcon } from "@/components/ui/icons";
+import { Tooltip } from "@/components/ui/tooltip";
 import {
   browserShareEnvironment,
   buildShareCaption,
@@ -55,8 +63,9 @@ const STATUS_FOR: Partial<Record<ShareOutcome["kind"] | "blocked", Status>> = {
   },
 };
 
-const ITEM = `flex min-h-11 w-full flex-col items-start justify-center gap-0.5 rounded-control px-3 py-2 text-left text-sm font-semibold text-ink-primary transition-colors hover:bg-surface-subtle focus:bg-surface-subtle disabled:cursor-wait disabled:opacity-60 ${FOCUS_RING}`;
-const HINT = "text-xs font-normal text-ink-tertiary";
+const ITEM =
+  "flex min-h-11 w-full flex-col items-start justify-center gap-0.5 rounded-control px-2.5 py-2 text-left text-sm font-medium text-ink-primary outline-none transition-colors hover:bg-white/[0.07] focus:bg-white/[0.07] disabled:cursor-wait disabled:opacity-60";
+const HINT = "text-xs font-normal text-ink-secondary";
 
 /** How long a success message stays before it clears. */
 export const OK_STATUS_MS = 4000;
@@ -88,6 +97,9 @@ export function ShareMenu({
   align = "start",
   side = "bottom",
   size = "md",
+  trigger = "button",
+  variant = "secondary",
+  iconVariant = "ghost",
   className = "",
   environment,
 }: {
@@ -104,6 +116,12 @@ export function ShareMenu({
   align?: "start" | "end";
   side?: "top" | "bottom";
   size?: ButtonSize;
+  /** A "Share" pill (the default), or a round icon button (under a grid tile). */
+  trigger?: "button" | "icon";
+  /** The pill's variant when `trigger` is "button". */
+  variant?: ButtonVariant;
+  /** The round button's variant when `trigger` is "icon". */
+  iconVariant?: IconButtonVariant;
   className?: string;
   /** Test seam; defaults to the browser's `navigator`. */
   environment?: ShareEnvironment;
@@ -354,42 +372,51 @@ export function ShareMenu({
       ? "Send the MP4 to an app"
       : "This browser can't attach the video";
 
+  const triggerProps = {
+    "aria-haspopup": "menu" as const,
+    "aria-expanded": open,
+    "aria-controls": open ? menuId : undefined,
+    onClick: () => (open ? closeMenu(false) : openMenu()),
+    onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => {
+      if (!open && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+        event.preventDefault();
+        openMenu();
+      }
+    },
+  };
+
   return (
     <>
       <div ref={rootRef} className={`relative ${className}`}>
-        <Button
-          ref={triggerRef}
-          id={triggerId}
-          variant="secondary"
-          size={size}
-          aria-haspopup="menu"
-          aria-expanded={open}
-          aria-controls={open ? menuId : undefined}
-          onClick={() => (open ? closeMenu(false) : openMenu())}
-          onKeyDown={(event) => {
-            if (
-              !open &&
-              (event.key === "ArrowDown" || event.key === "ArrowUp")
-            ) {
-              event.preventDefault();
-              openMenu();
-            }
-          }}
-        >
-          <svg
-            viewBox="0 0 20 20"
-            fill="none"
-            aria-hidden="true"
-            className="size-4"
-            stroke="currentColor"
-            strokeWidth="1.8"
-            strokeLinecap="round"
-            strokeLinejoin="round"
+        {trigger === "icon" ? (
+          <Tooltip content="Share" disabled={open}>
+            <button
+              ref={triggerRef}
+              id={triggerId}
+              type="button"
+              aria-label={`Share ${subject}`}
+              {...triggerProps}
+              className={iconButtonClasses({
+                variant: iconVariant,
+                size: size === "sm" ? "sm" : "md",
+              })}
+            >
+              <ShareIcon />
+            </button>
+          </Tooltip>
+        ) : (
+          <Button
+            ref={triggerRef}
+            id={triggerId}
+            variant={variant}
+            size={size}
+            className={variant === "ghost" ? "justify-start" : ""}
+            {...triggerProps}
           >
-            <path d="M10 3v9M6.5 6.5 10 3l3.5 3.5M5 10.5v5a1.5 1.5 0 0 0 1.5 1.5h7a1.5 1.5 0 0 0 1.5-1.5v-5" />
-          </svg>
-          Share <span className="sr-only">{subject}</span>
-        </Button>
+            <ShareIcon />
+            Share <span className="sr-only">{subject}</span>
+          </Button>
+        )}
         {open && (
           <div
             ref={menuRef}
@@ -398,7 +425,7 @@ export function ShareMenu({
             popover={supportsPopover() ? "manual" : undefined}
             aria-labelledby={triggerId}
             onKeyDown={onMenuKeyDown}
-            className={`absolute z-30 flex w-64 max-w-[calc(100vw-2rem)] flex-col gap-0.5 rounded-card border border-border-strong bg-surface-elevated p-1.5 shadow-dialog ${
+            className={`absolute z-[60] flex w-64 max-w-[calc(100vw-2rem)] flex-col gap-0.5 rounded-card border border-border-strong bg-surface-elevated p-1 text-ink-primary motion-safe:animate-pop-in ${
               side === "top" ? "bottom-full mb-2" : "top-full mt-2"
             } ${align === "end" ? "right-0" : "left-0"}`}
           >
@@ -465,9 +492,9 @@ export function ShareMenu({
             aria-hidden="true"
             className={`text-xs leading-relaxed text-pretty ${
               status.tone === "error"
-                ? "text-danger-soft-ink"
+                ? "text-status-failed"
                 : status.tone === "ok"
-                  ? "text-success-soft-ink"
+                  ? "text-status-done"
                   : "text-ink-secondary"
             }`}
           >
@@ -480,43 +507,11 @@ export function ShareMenu({
               rows={3}
               aria-label="Text to copy"
               onFocus={(event) => event.currentTarget.select()}
-              className={`w-full resize-none rounded-control border border-border-subtle bg-surface-subtle px-3 py-2 font-mono text-xs text-ink-primary ${FOCUS_RING}`}
+              className={`w-full resize-none rounded-control border border-border-strong bg-surface-control px-3 py-2 text-xs text-ink-primary tabular-nums ${FOCUS_RING}`}
             />
           )}
         </div>
       )}
     </>
-  );
-}
-
-/** The results card's Share button: nothing until the card's export has finished. */
-export function ClipShareMenu({
-  clip,
-  candidate,
-  filename,
-  vod,
-  videoId,
-}: {
-  clip: ClipExport;
-  candidate: Candidate;
-  filename: string;
-  vod?: Pick<VodSummary, "broadcaster_display_name">;
-  videoId: string;
-}) {
-  if (clip.kind !== "export" || clip.export.state !== "done" || !clip.url) {
-    return null;
-  }
-  return (
-    <ShareMenu
-      fileUrl={clip.url}
-      filename={filename}
-      title={titleFor(candidate)}
-      channel={vod?.broadcaster_display_name}
-      videoId={videoId}
-      startS={clip.export.start_s}
-      subject={`clip ${candidate.rank}`}
-      side="top"
-      align="end"
-    />
   );
 }

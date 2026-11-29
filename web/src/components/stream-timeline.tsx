@@ -1,12 +1,12 @@
 "use client";
 
-// Whole-stream timeline view (#67, redesigned as a scrubbable editor-style timeline in #189,
-// PRD § 4). A scrub track spans the VOD with shaded, numbered spans for the ranked moments.
-// Hovering or dragging shows the time, the moment there and a preview frame when preview media
-// exists, and clicking a span (or pressing Enter) opens that moment's clip card below. Rank chips
-// under the track give one keyboard stop per top moment. Behind the spans, the result's measured
-// chat rate and loudness (`activity`, #213) are drawn with gaps where nothing was measured; an
-// older result without it shows no curve, never an invented one (AGENTS.md § 6.3).
+// Whole-stream timeline view (#67, made scrubbable in #189, restyled in #264). A scrub track spans
+// the VOD: the measured chat rate (amber area) and loudness (line) from the result's `activity`
+// (#213), and a span per ranked moment with its rank inside. Hovering or dragging shows the time,
+// the moment there and a preview frame when preview media exists; clicking a span (or pressing
+// Enter on the track) opens that moment's clip pop-up. Under the track, the top moments in stream
+// order give one keyboard stop each. An older result without `activity` shows no curve, never an
+// invented one (AGENTS.md § 6.3).
 
 import {
   useId,
@@ -19,12 +19,12 @@ import {
   type PointerEvent,
 } from "react";
 
-import { ClipCard, type ClipExport } from "@/components/clip-card";
+import { ScoreValue } from "@/components/results/score-panel";
 import { EmptyState } from "@/components/ui/empty-state";
-import type { Activity, Candidate, VodSummary } from "@/lib/api/types";
+import { InfoTip } from "@/components/ui/info-tip";
+import type { Activity, Candidate } from "@/lib/api/types";
 import { formatTime } from "@/lib/format";
 import { titleFor } from "@/lib/reason";
-import { layoutTimelineMarkers } from "@/lib/timeline";
 
 import { activitySummary, drawableActivity } from "./timeline/activity";
 import { ActivityCurve } from "./timeline/activity-curve";
@@ -34,7 +34,7 @@ import {
   momentAt,
   pctOf,
   popoverAlign,
-  rankLabelAnchor,
+  rankLabelLanes,
   rulerTicks,
   safeDuration,
   spanGeometry,
@@ -46,11 +46,9 @@ import {
   usePreviewMedia,
 } from "./timeline/use-preview-media";
 
-/** Moments drawn as labelled spans with rank chips; the rest are lighter spans (PRD § 4). */
+/** Moments drawn as numbered spans; the rest are lighter spans (PRD § 4). */
 export const TOP_MOMENTS = 10;
 
-const CHIP_LANE_PX = 26;
-const CHIP_LANE_GAP_PX = 4;
 /** Pointer travel (px) after which a press counts as a drag rather than a click. */
 const DRAG_THRESHOLD_PX = 5;
 
@@ -69,43 +67,40 @@ function spanLabel(candidate: Candidate): string {
   return `${formatTime(candidate.start_s)}–${formatTime(candidate.end_s)}`;
 }
 
+/** Where each lane's rank labels sit inside the track. */
+const LANE_TOP = ["top-1.5", "bottom-1.5", "top-1/2 -translate-y-1/2"];
+
 export function StreamTimeline({
   jobId,
-  videoId,
-  vod,
   durationS,
   candidates,
+  scores,
   selectedId,
-  onSelect,
-  clips,
-  onRetry,
+  onOpen,
   activity,
 }: {
   jobId: string;
-  videoId: string;
-  vod?: Pick<VodSummary, "broadcaster_display_name" | "created_at">;
   durationS: number;
   candidates: readonly Candidate[];
+  /** Display scores (0–100) by candidate, for the moment list. */
+  scores?: ReadonlyMap<string, number>;
+  /** The moment whose pop-up is open, outlined on the track. */
   selectedId: string | null;
-  onSelect: (candidate: Candidate) => void;
-  clips: Record<string, ClipExport>;
-  onRetry: (candidate: Candidate) => void;
+  onOpen: (candidate: Candidate) => void;
   /** The result's chat and loudness over the stream; omitted in older results (no curve). */
   activity?: Activity | null;
 }) {
-  const headingId = useId();
   const hintId = useId();
-  const chipRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const pressRef = useRef<{ x: number; dragged: boolean } | null>(null);
   // Set when a press ended a drag, so the click the browser fires after it doesn't open a moment.
   const suppressClickRef = useRef(false);
-  // The timeline card: the scrub label is kept inside it (see ScrubPreview).
-  const cardRef = useRef<HTMLElement | null>(null);
+  // The timeline panel: the scrub label is kept inside it (see ScrubPreview).
+  const panelRef = useRef<HTMLElement | null>(null);
   const [cursorS, setCursorS] = useState<number | null>(null);
   const [scrubVia, setScrubVia] = useState<ScrubVia | null>(null);
-  // The rank chip being hovered or focused: its moment names the label even where it overlaps a
+  // The moment row being hovered or focused: it names the label even where it overlaps a
   // better-ranked one.
-  const [chipMomentId, setChipMomentId] = useState<string | null>(null);
+  const [rowMomentId, setRowMomentId] = useState<string | null>(null);
 
   const duration = safeDuration(durationS);
   const ranked = useMemo(
@@ -113,10 +108,7 @@ export function StreamTimeline({
     [candidates],
   );
   const top = useMemo(() => ranked.slice(0, TOP_MOMENTS), [ranked]);
-  const chipLayout = useMemo(
-    () => layoutTimelineMarkers(top, duration),
-    [top, duration],
-  );
+  const lanes = useMemo(() => rankLabelLanes(top, duration), [top, duration]);
   const ticks = useMemo(() => rulerTicks(duration), [duration]);
   const { sources, ensure, markFailed } = usePreviewMedia(jobId, top, duration);
   const drawable = useMemo(
@@ -140,48 +132,34 @@ export function StreamTimeline({
 
   const topIds = new Set(top.map((c) => c.candidate_id));
   const others = ranked.filter((c) => !topIds.has(c.candidate_id));
-  const selected =
-    ranked.find((c) => c.candidate_id === selectedId) ?? ranked[0];
-  // Score bar scaled within the top moments, as on the clip cards (§ 4.3).
-  const topScores = top.map((c) => c.score);
-  const low = Math.min(...topScores);
-  const high = Math.max(...topScores);
-  const scoreFraction =
-    high > low
-      ? clamp(0.15 + (0.85 * (selected.score - low)) / (high - low), 0.15, 1)
-      : 1;
   const chronologicalTop = [...top].sort(
     (a, b) => a.start_s - b.start_s || a.rank - b.rank,
   );
-  // Roving tab stop: the selected chip if it is a top moment, else the earliest one.
-  const tabStopId = topIds.has(selected.candidate_id)
-    ? selected.candidate_id
-    : chronologicalTop[0]?.candidate_id;
 
-  const sliderS = cursorS ?? selected.start_s;
+  const sliderS =
+    cursorS ??
+    ranked.find((c) => c.candidate_id === selectedId)?.start_s ??
+    ranked[0].start_s;
   const sliderMoment = momentAt(sliderS, ranked, duration);
-  const chipMoment =
-    chipMomentId !== null
-      ? (ranked.find((c) => c.candidate_id === chipMomentId) ?? null)
+  const rowMoment =
+    rowMomentId !== null
+      ? (ranked.find((c) => c.candidate_id === rowMomentId) ?? null)
       : null;
-  const scrubMoment = scrubVia ? (chipMoment ?? sliderMoment) : null;
+  const scrubMoment = scrubVia ? (rowMoment ?? sliderMoment) : null;
   const previewSource =
     scrubVia !== null
       ? previewSourceFor(sliderS, sources, scrubMoment?.candidate_id ?? null)
       : null;
   const cursorPct = pctOf(sliderS, duration);
-  const laneCount = Math.max(1, chipLayout.laneCount);
-  const chipTrackPx =
-    laneCount * CHIP_LANE_PX + (laneCount - 1) * CHIP_LANE_GAP_PX;
 
   function open(candidate: Candidate | null) {
-    if (candidate) onSelect(candidate);
+    if (candidate) onOpen(candidate);
   }
 
-  function showAt(timeS: number, via: ScrubVia, chipId: string | null = null) {
+  function showAt(timeS: number, via: ScrubVia, rowId: string | null = null) {
     setCursorS(clamp(timeS, 0, duration));
     setScrubVia(via);
-    setChipMomentId(chipId);
+    setRowMomentId(rowId);
   }
 
   function hide(via: ScrubVia) {
@@ -233,7 +211,7 @@ export function StreamTimeline({
 
   function handleTrackFocus(event: FocusEvent<HTMLDivElement>) {
     void ensure();
-    setChipMomentId(null);
+    setRowMomentId(null);
     if (isFocusVisible(event.currentTarget)) setScrubVia("keyboard");
   }
 
@@ -275,40 +253,6 @@ export function StreamTimeline({
     showAt(next, "keyboard");
   }
 
-  // --- Rank chips -------------------------------------------------------------------------------
-
-  function handleChipKeyDown(
-    event: KeyboardEvent<HTMLButtonElement>,
-    candidateId: string,
-  ) {
-    if (
-      chronologicalTop.length <= 1 ||
-      event.ctrlKey ||
-      event.metaKey ||
-      event.altKey ||
-      event.shiftKey
-    ) {
-      return;
-    }
-    const index = chronologicalTop.findIndex(
-      (c) => c.candidate_id === candidateId,
-    );
-    if (index === -1) return;
-    let nextIndex: number | null = null;
-    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
-      nextIndex = Math.min(chronologicalTop.length - 1, index + 1);
-    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
-      nextIndex = Math.max(0, index - 1);
-    } else if (event.key === "Home") {
-      nextIndex = 0;
-    } else if (event.key === "End") {
-      nextIndex = chronologicalTop.length - 1;
-    }
-    if (nextIndex === null) return;
-    event.preventDefault();
-    chipRefs.current[chronologicalTop[nextIndex].candidate_id]?.focus();
-  }
-
   const popoverHint = scrubMoment
     ? scrubVia === "keyboard"
       ? "Press Enter to open"
@@ -323,63 +267,57 @@ export function StreamTimeline({
   return (
     <div className="flex min-w-0 flex-col gap-6">
       <section
-        ref={cardRef}
-        aria-labelledby={headingId}
-        className="flex min-w-0 flex-col gap-4 rounded-panel border border-border-subtle bg-surface-panel p-4 shadow-panel sm:p-5"
+        ref={panelRef}
+        aria-label="Stream timeline"
+        className="flex min-w-0 flex-col gap-3 rounded-card border border-border-subtle bg-surface-panel p-3 sm:p-4"
       >
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <div className="min-w-0">
-            <h3
-              id={headingId}
-              className="font-display text-base font-semibold text-ink-primary"
-            >
-              Stream timeline
-            </h3>
-            <p className="text-xs text-ink-secondary">
-              The whole stream, start to end. Hover or drag along it to preview;
-              shaded spans are the ranked moments, so click one to open its
-              clip.
-            </p>
-          </div>
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
           <ul
             aria-label="Timeline legend"
-            className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-secondary sm:justify-end"
+            className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-secondary"
           >
             <li className="inline-flex items-center gap-1.5">
               <span
                 aria-hidden="true"
-                className="h-2.5 w-3 rounded-xs bg-accent"
+                className="h-2.5 w-3 rounded-[3px] border border-accent bg-accent/25"
               />
-              Top moment (#1 = best)
+              Top moment
             </li>
             {others.length > 0 && (
               <li className="inline-flex items-center gap-1.5">
                 <span
                   aria-hidden="true"
-                  className="h-2.5 w-3 rounded-xs bg-ink-tertiary/25"
+                  className="h-2.5 w-3 rounded-[3px] bg-ink-tertiary/30"
                 />
-                Lower-ranked moment
+                Other moment
               </li>
             )}
             {drawable.chat && (
               <li className="inline-flex items-center gap-1.5">
                 <span
                   aria-hidden="true"
-                  className="h-2.5 w-3 rounded-xs border-t-2 border-signal/70 bg-signal/20"
+                  className="h-2.5 w-3 rounded-[3px] border-t-2 border-signal/80 bg-signal/25"
                 />
-                Chat rate
+                Chat activity
               </li>
             )}
             {drawable.loudness && (
               <li className="inline-flex items-center gap-1.5">
                 <span
                   aria-hidden="true"
-                  className="h-px w-3 rounded-pill bg-ink-secondary/80"
+                  className="h-0.5 w-3 rounded-pill bg-loudness"
                 />
                 Loudness
               </li>
             )}
           </ul>
+          <InfoTip label="About the timeline" side="bottom">
+            The whole stream, start to end. Hover or drag along it to preview a
+            frame; the numbered spans are the top moments (#1 is the best).
+            Click one to open its clip. With the keyboard, arrows move through
+            the stream, Page Up and Page Down jump between moments and Enter
+            opens the one under the playhead.
+          </InfoTip>
         </div>
         {summary && (
           <p className="sr-only" data-testid="activity-summary">
@@ -391,7 +329,7 @@ export function StreamTimeline({
           {/* Time ruler on the same percentage scale as every span below. */}
           <div
             aria-hidden="true"
-            className="relative h-4 w-full text-[11px] text-ink-tertiary tabular-nums"
+            className="relative h-4 w-full text-2xs text-ink-tertiary tabular-nums"
           >
             {ticks.map((tick, index) => {
               const edge =
@@ -416,7 +354,7 @@ export function StreamTimeline({
             })}
           </div>
 
-          {/* Scrub track: moment spans, rank labels and playhead. */}
+          {/* Scrub track: activity, moment spans with their ranks, and the playhead. */}
           <div className="relative">
             <ScrubPreview
               visible={scrubVia !== null}
@@ -432,7 +370,7 @@ export function StreamTimeline({
               source={previewSource}
               timeS={sliderS}
               onSourceError={markFailed}
-              boundsRef={cardRef}
+              boundsRef={panelRef}
               reserveFrame={sources.length > 0}
             />
             <div
@@ -458,7 +396,7 @@ export function StreamTimeline({
               onFocus={handleTrackFocus}
               onBlur={() => hide("keyboard")}
               onKeyDown={handleTrackKeyDown}
-              className={`relative h-20 w-full touch-pan-y overflow-hidden rounded-card bg-surface-elevated ring-1 ring-border-subtle select-none ring-inset focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none sm:h-24 ${
+              className={`relative h-24 w-full touch-pan-y overflow-hidden rounded-control bg-surface-canvas select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:h-28 ${
                 scrubMoment && scrubVia === "pointer"
                   ? "cursor-pointer"
                   : "cursor-crosshair"
@@ -482,8 +420,7 @@ export function StreamTimeline({
               {/* Lower-ranked moments first so the top moments paint over them. */}
               {others.map((candidate) => {
                 const { leftPct, widthPct } = spanGeometry(candidate, duration);
-                const isSelected =
-                  candidate.candidate_id === selected.candidate_id;
+                const isSelected = candidate.candidate_id === selectedId;
                 return (
                   <span
                     key={candidate.candidate_id}
@@ -500,8 +437,7 @@ export function StreamTimeline({
               })}
               {[...top].reverse().map((candidate) => {
                 const { leftPct, widthPct } = spanGeometry(candidate, duration);
-                const isSelected =
-                  candidate.candidate_id === selected.candidate_id;
+                const isSelected = candidate.candidate_id === selectedId;
                 const isHovered =
                   scrubMoment?.candidate_id === candidate.candidate_id;
                 return (
@@ -512,36 +448,39 @@ export function StreamTimeline({
                     data-span-left-pct={leftPct.toFixed(2)}
                     data-span-width-pct={widthPct.toFixed(2)}
                     style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
-                    className={`pointer-events-none absolute inset-y-0 min-w-0.5 border-x border-accent ${
+                    className={`pointer-events-none absolute inset-y-0 min-w-0.5 border-x transition-colors duration-150 ${
                       isSelected
-                        ? "border-x-2 bg-accent/40"
+                        ? "border-x-2 border-ink-primary bg-accent/40"
                         : isHovered
-                          ? "bg-accent/30"
-                          : "bg-accent/15"
+                          ? "border-accent bg-accent/35"
+                          : "border-accent/80 bg-accent/20"
                     }`}
                   />
                 );
               })}
 
-              {/* Rank labels in track coordinates, pinned inside the track near its edges. */}
-              {[...top].reverse().map((candidate) => {
+              {/* Each top moment's rank, inside its span (lanes keep close ones apart). */}
+              {top.map((candidate) => {
                 const { leftPct, widthPct } = spanGeometry(candidate, duration);
-                const side = rankLabelAnchor(leftPct, widthPct);
-                const position =
-                  side === "left"
-                    ? { left: "2px" }
-                    : side === "right"
-                      ? { right: "2px" }
-                      : { left: `${leftPct + widthPct / 2}%` };
+                const lane = lanes.get(candidate.candidate_id) ?? 0;
+                const isSelected = candidate.candidate_id === selectedId;
                 return (
                   <span
                     key={candidate.candidate_id}
                     aria-hidden="true"
                     data-rank-label={candidate.candidate_id}
-                    data-anchor={side}
-                    style={position}
-                    className={`pointer-events-none absolute top-1 rounded-pill bg-accent px-1 text-[10px] leading-4 font-semibold text-accent-ink tabular-nums shadow-2xs ${
-                      side === "center" ? "-translate-x-1/2" : ""
+                    data-lane={lane}
+                    data-center-pct={(leftPct + widthPct / 2).toFixed(2)}
+                    style={{
+                      // Centred on the span, but never cut off at the track's ends.
+                      left: `clamp(0.75rem, ${leftPct + widthPct / 2}%, calc(100% - 0.75rem))`,
+                    }}
+                    className={`pointer-events-none absolute z-[1] flex h-5 min-w-5 -translate-x-1/2 items-center justify-center rounded-pill px-1 text-2xs font-bold tabular-nums ${
+                      LANE_TOP[lane] ?? LANE_TOP[0]
+                    } ${
+                      isSelected
+                        ? "bg-ink-primary text-surface-canvas"
+                        : "bg-accent text-accent-ink"
                     }`}
                   >
                     {candidate.rank}
@@ -560,111 +499,77 @@ export function StreamTimeline({
               )}
             </div>
           </div>
-
-          {/* Rank chips: one button per top moment, packed into rows when they'd collide. */}
-          <div
-            role="group"
-            aria-label="Top moments along the stream"
-            className="relative mt-1 w-full"
-            style={{ height: `${chipTrackPx}px` }}
-          >
-            {chipLayout.markers.map((marker) => {
-              const { candidate } = marker;
-              const isSelected =
-                candidate.candidate_id === selected.candidate_id;
-              const title = titleFor(candidate);
-              return (
-                <button
-                  key={candidate.candidate_id}
-                  ref={(node) => {
-                    chipRefs.current[candidate.candidate_id] = node;
-                  }}
-                  type="button"
-                  tabIndex={candidate.candidate_id === tabStopId ? 0 : -1}
-                  data-lane={marker.lane}
-                  aria-pressed={isSelected}
-                  aria-label={`Rank #${candidate.rank}, ${spanLabel(candidate)}: ${title}`}
-                  onClick={() => open(candidate)}
-                  onKeyDown={(event) =>
-                    handleChipKeyDown(event, candidate.candidate_id)
-                  }
-                  onFocus={(event) => {
-                    void ensure();
-                    // A mouse press also focuses the chip; only keyboard focus shows the label.
-                    if (isFocusVisible(event.currentTarget)) {
-                      showAt(
-                        candidate.start_s,
-                        "keyboard",
-                        candidate.candidate_id,
-                      );
-                    }
-                  }}
-                  onBlur={() => hide("keyboard")}
-                  onPointerEnter={() => {
-                    void ensure();
-                    showAt(
-                      candidate.start_s,
-                      "pointer",
-                      candidate.candidate_id,
-                    );
-                  }}
-                  onPointerLeave={() => hide("pointer")}
-                  style={{
-                    left: `${marker.hitLeftPct}%`,
-                    width: `${marker.hitWidthPct}%`,
-                    top: `${marker.lane * (CHIP_LANE_PX + CHIP_LANE_GAP_PX)}px`,
-                    height: `${CHIP_LANE_PX}px`,
-                  }}
-                  className="group absolute flex items-center justify-center rounded-control focus-visible:ring-2 focus-visible:ring-focus-ring focus-visible:outline-none"
-                >
-                  {/* True span, aligned with the shaded span on the track above. */}
-                  <span
-                    aria-hidden="true"
-                    style={{
-                      left: `${marker.anchorOffsetInHitPct}%`,
-                      width: `max(2px, ${marker.anchorSpanInHitPct}%)`,
-                    }}
-                    className="absolute top-0 h-0.5 rounded-pill bg-accent"
-                  />
-                  <span
-                    className={`relative rounded-pill px-1.5 py-0.5 font-mono text-[11px] leading-none font-semibold tabular-nums motion-safe:transition-colors ${
-                      isSelected
-                        ? "bg-ink-primary text-surface-panel"
-                        : "bg-accent text-accent-ink group-hover:bg-accent-hover"
-                    }`}
-                  >
-                    #{candidate.rank}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-
-          <p id={hintId} className="text-xs text-ink-tertiary">
-            <span className="sr-only">
-              On the scrub bar, Left and Right arrows move through the stream,
-              Page Up and Page Down jump between moments, and Enter opens the
-              moment under the playhead. In the rank row, arrows move between
-              moments.
-            </span>
+          <p id={hintId} className="sr-only">
+            Left and Right arrows move through the stream, Page Up and Page Down
+            jump between moments, and Enter opens the moment under the playhead.
           </p>
         </div>
       </section>
 
-      <div className="mx-auto w-full max-w-sm">
-        <ol role="list">
-          <ClipCard
-            key={selected.candidate_id}
-            jobId={jobId}
-            candidate={selected}
-            scoreFraction={scoreFraction}
-            clip={clips[selected.candidate_id] ?? { kind: "pending" }}
-            onRetry={() => onRetry(selected)}
-            videoId={videoId}
-            vod={vod}
-          />
+      {/* Capped, so each row's score stays close to its title on a wide screen. */}
+      <section
+        aria-labelledby={`${hintId}-moments`}
+        className="flex w-full max-w-xl flex-col gap-2"
+      >
+        <h2
+          id={`${hintId}-moments`}
+          className="text-xs font-medium text-ink-secondary"
+        >
+          In stream order
+        </h2>
+        <ol role="list" className="flex flex-col">
+          {chronologicalTop.map((candidate) => (
+            <li key={candidate.candidate_id}>
+              <button
+                type="button"
+                aria-label={`Open clip ${candidate.rank}, ${spanLabel(candidate)}: ${titleFor(candidate)}`}
+                aria-current={
+                  candidate.candidate_id === selectedId ? "true" : undefined
+                }
+                onClick={() => open(candidate)}
+                onFocus={(event) => {
+                  void ensure();
+                  if (isFocusVisible(event.currentTarget)) {
+                    showAt(
+                      candidate.start_s,
+                      "keyboard",
+                      candidate.candidate_id,
+                    );
+                  }
+                }}
+                onBlur={() => hide("keyboard")}
+                onPointerEnter={() => {
+                  void ensure();
+                  showAt(candidate.start_s, "pointer", candidate.candidate_id);
+                }}
+                onPointerLeave={() => hide("pointer")}
+                className="grid w-full grid-cols-[2rem_5.5rem_minmax(0,1fr)_auto] items-center gap-3 rounded-control px-2 py-2 text-left text-sm transition-colors hover:bg-surface-control focus-visible:outline-2 focus-visible:outline-focus-ring aria-[current=true]:bg-surface-control"
+              >
+                <span
+                  aria-hidden="true"
+                  className="inline-flex h-5 min-w-5 items-center justify-center justify-self-start rounded-pill bg-accent px-1 text-2xs font-bold text-accent-ink tabular-nums"
+                >
+                  {candidate.rank}
+                </span>
+                <span className="text-xs text-ink-secondary tabular-nums">
+                  {formatTime(candidate.start_s)}
+                </span>
+                <span className="truncate text-ink-primary">
+                  {titleFor(candidate)}
+                </span>
+                {scores?.has(candidate.candidate_id) ? (
+                  <ScoreValue
+                    value={scores.get(candidate.candidate_id) ?? 0}
+                    className="text-sm!"
+                  />
+                ) : (
+                  <span />
+                )}
+              </button>
+            </li>
+          ))}
         </ol>
-      </div>
+      </section>
     </div>
   );
 }

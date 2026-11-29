@@ -4,6 +4,7 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ResultsScreen } from "@/components/results-screen";
+import { makeJob, makeSummary, startAt } from "@/test/results-page";
 import type {
   AnalysisResult,
   Candidate,
@@ -12,24 +13,26 @@ import type {
   Export,
 } from "@/lib/api/types";
 
-// Export polls must not re-render the clip cards whose export didn't change (#241).
+// Export polls must not re-render the grid tiles whose export didn't change (#241).
 
 const renders = vi.hoisted(() => new Map<string, number>());
 
-vi.mock("@/components/clip-card", async (importOriginal) => {
+vi.mock("@/components/results/clip-frames", async (importOriginal) => {
   const original =
-    await importOriginal<typeof import("@/components/clip-card")>();
+    await importOriginal<typeof import("@/components/results/clip-frames")>();
   return {
     ...original,
-    ClipCard: (props: Parameters<typeof original.ClipCard>[0]) => {
+    ClipCover: (props: Parameters<typeof original.ClipCover>[0]) => {
       const id = props.candidate.candidate_id;
       renders.set(id, (renders.get(id) ?? 0) + 1);
-      return original.ClipCard(props);
+      return original.ClipCover(props);
     },
   };
 });
 
 const api = vi.hoisted(() => ({
+  getJob: vi.fn(),
+  getJobStatuses: vi.fn(),
   getHealth: vi.fn(),
   getResult: vi.fn(),
   getCandidateMedia: vi.fn(),
@@ -39,10 +42,14 @@ const api = vi.hoisted(() => ({
   reanalyzeJob: vi.fn(),
 }));
 
-vi.mock("next/navigation", () => ({
-  useParams: () => ({ jobId: "job_1" }),
-  useRouter: () => ({ push: vi.fn() }),
-}));
+vi.mock("next/navigation", async () => {
+  const { useTestSearchParams } = await import("@/test/results-page");
+  return {
+    useParams: () => ({ jobId: "job_1" }),
+    useRouter: () => ({ push: vi.fn() }),
+    useSearchParams: useTestSearchParams,
+  };
+});
 
 vi.mock("@/lib/api/client", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -142,7 +149,10 @@ describe("ResultsScreen export polling", () => {
     window.localStorage.clear();
   });
 
-  it("re-renders only the clip card whose export changed on a poll tick", async () => {
+  it("re-renders only the tile whose export changed on a poll tick", async () => {
+    startAt("/jobs/job_1/results");
+    api.getJob.mockResolvedValue(makeJob());
+    api.getJobStatuses.mockResolvedValue([makeSummary()]);
     api.getHealth.mockResolvedValue({
       status: "ok",
       schema_version: "1.1",
@@ -166,13 +176,14 @@ describe("ResultsScreen export polling", () => {
     );
 
     render(<ResultsScreen />);
-    await screen.findByText(/Rendering clips: 9 of 10 done/, undefined, {
-      timeout: 5000,
-    });
+    await screen.findByText(/9 ready/, undefined, { timeout: 5000 });
     await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
 
     const pollsBefore = api.getExport.mock.calls.length;
     const before = new Map(renders);
+    // The counter sees the tiles (so the check below isn't vacuous).
+    expect(before.get("c001")).toBeGreaterThan(0);
+    expect(before.get("c010")).toBeGreaterThan(0);
     // Wait for several more polls of the running export (by count, not time, so a busy test
     // machine can't make this pass without polling).
     await act(() =>
@@ -189,7 +200,7 @@ describe("ResultsScreen export polling", () => {
 
     const extra = (id: string) =>
       (renders.get(id) ?? 0) - (before.get(id) ?? 0);
-    // Neither the finished cards nor the unchanged running one re-render.
+    // Neither the finished tiles nor the unchanged running one re-render.
     for (const candidate of CANDIDATES) {
       expect(extra(candidate.candidate_id)).toBe(0);
     }

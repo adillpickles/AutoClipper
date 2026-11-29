@@ -441,11 +441,13 @@ describe("sequenceFor", () => {
     const order = screen.getByRole("list", { name: "Play order" });
     expect(order.children.length).toBe(candidates.length);
     const dialog = screen.getByRole("dialog");
+    // The order toggle's segments and the captions switch are settings, and the (i) tips
+    // explain; none of them are actions.
     const firstAction = dialog.querySelector(
-      'button:not([aria-label="Close"])',
+      'button:not([aria-label="Close"]):not([role="radio"]):not([role="switch"]):not([aria-label^="About "])',
     );
     expect(firstAction?.textContent).toBe("Make highlights video");
-    fireEvent.click(screen.getByLabelText("Best first"));
+    fireEvent.click(screen.getByRole("radio", { name: "Best first" }));
     expect(order.firstElementChild?.textContent).toContain("#1");
   });
 });
@@ -517,9 +519,9 @@ describe("HighlightsDialog focus", () => {
 
     // A 16:9 player with native controls, a sharp poster grabbed from inside the video and
     // Download / Share / Back still there.
-    const player = screen.getByLabelText(
-      "Highlights video",
-    ) as HTMLVideoElement;
+    const player = screen.getByLabelText("Highlights video", {
+      selector: "video",
+    }) as HTMLVideoElement;
     expect(player.tagName).toBe("VIDEO");
     expect(player.getAttribute("src")).toBe("/mock-media/highlights.mp4");
     expect(player.hasAttribute("controls")).toBe(true);

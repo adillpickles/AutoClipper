@@ -9,7 +9,6 @@ import {
 import {
   appNav,
   EDITOR_URL,
-  JOB_URL,
   LIBRARY_HIGHLIGHT_URL,
   RESULTS_URL,
   editorPage,
@@ -21,8 +20,8 @@ import {
   startPage,
 } from "./selectors";
 
-// The demo path from the README: start → setup → library → progress → results → clip editor →
-// highlights.
+// The demo path from the README: start → setup → library → results (with the progress while it
+// runs) → clip pop-up → highlights → clip editor.
 
 test("demo path: set up, analyze, review clips, open highlights, edit a clip, start again", async ({
   page,
@@ -40,20 +39,37 @@ test("demo path: set up, analyze, review clips, open highlights, edit a clip, st
   const jobId = highlightedJobId(page);
   await page.goto(`/jobs/${jobId}`);
 
-  // Progress: the job runs through its stages, then the results open by themselves (#187). A
-  // fast backend may already be done, and the progress page then opens the results at once.
-  await page.waitForURL(
-    (url) => JOB_URL.test(url.pathname) || RESULTS_URL.test(url.pathname),
-  );
-  await page.waitForURL(RESULTS_URL, { timeout: 90_000 });
+  // The job's page is its results page (#264): progress while it runs, then the clips.
+  await page.waitForURL(RESULTS_URL);
   const resultsUrl = page.url();
   const results = resultsPage(page);
+  await expect(results.count).toBeVisible({ timeout: 90_000 });
 
-  // Results: one clip card per moment.
-  await expect(results.momentsHeading).toBeVisible();
+  // Results: one clip tile per moment.
   const momentCount = await readMomentCount(page);
   expect(momentCount).toBeGreaterThan(0);
   await expect(results.editLinks).toHaveCount(momentCount);
+
+  // The clip pop-up: opens from a tile, keeps its clip in the URL, steps with the arrow keys
+  // and closes with Escape, or with Back without leaving the results.
+  await results.openClip(1).click();
+  await expect(results.clipDialog).toBeVisible();
+  await expect(page).toHaveURL(/\?clip=/);
+  const firstClip = new URL(page.url()).searchParams.get("clip");
+  if (momentCount > 1) {
+    await page.keyboard.press("ArrowDown");
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get("clip"))
+      .not.toBe(firstClip);
+  }
+  await page.keyboard.press("Escape");
+  await expect(results.clipDialog).toBeHidden();
+  await expect(page).toHaveURL(RESULTS_URL);
+  await results.openClip(1).click();
+  await expect(results.clipDialog).toBeVisible();
+  await page.goBack();
+  await expect(results.clipDialog).toBeHidden();
+  await expect(page).toHaveURL(RESULTS_URL);
 
   // The highlights dialog opens with every moment listed, and closes again.
   await results.openHighlights.click();

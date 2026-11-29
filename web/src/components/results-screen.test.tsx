@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -17,10 +18,13 @@ import type {
   Export,
 } from "@/lib/api/types";
 import { clearRememberedTrim, rememberTrim } from "@/lib/job-state";
+import { makeJob, makeSummary, startAt } from "@/test/results-page";
 
 const params = vi.hoisted(() => ({ jobId: "job_1" }));
 
 const api = vi.hoisted(() => ({
+  getJob: vi.fn(),
+  getJobStatuses: vi.fn(),
   getHealth: vi.fn(),
   getResult: vi.fn(),
   getCandidateMedia: vi.fn(),
@@ -28,16 +32,21 @@ const api = vi.hoisted(() => ({
   getExport: vi.fn(),
   createHighlights: vi.fn(),
   getHighlights: vi.fn(),
+  getArchiveStatus: vi.fn(),
   resolveUrl: vi.fn((url: string) => url),
   reanalyzeJob: vi.fn(),
 }));
 
 const router = vi.hoisted(() => ({ push: vi.fn() }));
 
-vi.mock("next/navigation", () => ({
-  useParams: () => params,
-  useRouter: () => router,
-}));
+vi.mock("next/navigation", async () => {
+  const { useTestSearchParams } = await import("@/test/results-page");
+  return {
+    useParams: () => params,
+    useRouter: () => router,
+    useSearchParams: useTestSearchParams,
+  };
+});
 
 vi.mock("@/lib/api/client", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -97,6 +106,24 @@ const MEDIA: CandidateMedia = {
   },
 };
 
+const HEALTH = {
+  status: "ok",
+  schema_version: "1.2",
+  job_runner: "mock",
+  captions_available: true,
+};
+
+/** The toolbar's "Top N · M ready". */
+function findReady(count: number) {
+  return screen.findByText(new RegExp(`${count} ready`));
+}
+
+/** Open the toolbar's warnings popover and return its text. */
+function openWarnings(): string {
+  fireEvent.click(screen.getByRole("button", { name: /warnings?$/ }));
+  return screen.getByRole("dialog", { name: "Warnings" }).textContent ?? "";
+}
+
 function makeExport(
   req: CreateExportRequest,
   overrides: Partial<Export> = {},
@@ -122,20 +149,22 @@ function makeExport(
   };
 }
 
+beforeEach(() => {
+  window.localStorage.clear();
+  startAt("/jobs/job_1/results");
+  api.getJob.mockResolvedValue(makeJob());
+  api.getJobStatuses.mockResolvedValue([makeSummary()]);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
 describe("ResultsScreen captions capability and fallback", () => {
-  beforeEach(() => {
-    window.localStorage.clear();
-  });
-
-  afterEach(() => {
-    cleanup();
-    vi.clearAllMocks();
-  });
-
-  it("exports without captions and shows a notice when /health reports captions_available false", async () => {
+  it("exports without captions and notes it behind the warnings icon when /health reports captions_available false", async () => {
     api.getHealth.mockResolvedValue({
-      status: "ok",
-      schema_version: "1.1",
+      ...HEALTH,
       job_runner: "pipeline",
       captions_available: false,
     });
@@ -148,8 +177,10 @@ describe("ResultsScreen captions capability and fallback", () => {
 
     render(<ResultsScreen />);
 
-    expect(await screen.findByText(/1 of 1 clips ready/)).toBeTruthy();
-    expect(screen.getByText(/uv sync --extra captions/)).toBeTruthy();
+    expect(await findReady(1)).toBeTruthy();
+    // No banner: the note is behind the toolbar's warnings icon.
+    expect(screen.queryByText(/uv sync --extra captions/)).toBeNull();
+    expect(openWarnings()).toMatch(/uv sync --extra captions/);
     expect(api.createExport).toHaveBeenCalledTimes(1);
     expect(api.createExport).toHaveBeenCalledWith(
       expect.objectContaining({ candidate_id: "c001", captions: false }),
@@ -157,12 +188,7 @@ describe("ResultsScreen captions capability and fallback", () => {
   });
 
   it("exports with captions when /health reports captions_available true", async () => {
-    api.getHealth.mockResolvedValue({
-      status: "ok",
-      schema_version: "1.1",
-      job_runner: "mock",
-      captions_available: true,
-    });
+    api.getHealth.mockResolvedValue(HEALTH);
     api.getResult.mockResolvedValue(RESULT);
     api.getCandidateMedia.mockResolvedValue(MEDIA);
     api.createExport.mockImplementation(async (req: CreateExportRequest) => ({
@@ -172,7 +198,8 @@ describe("ResultsScreen captions capability and fallback", () => {
 
     render(<ResultsScreen />);
 
-    expect(await screen.findByText(/1 of 1 clips ready/)).toBeTruthy();
+    expect(await findReady(1)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /warnings?$/ })).toBeNull();
     expect(api.createExport).toHaveBeenCalledTimes(1);
     expect(api.createExport).toHaveBeenCalledWith(
       expect.objectContaining({ candidate_id: "c001", captions: true }),
@@ -180,12 +207,7 @@ describe("ResultsScreen captions capability and fallback", () => {
   });
 
   it("doesn't request its clips again when the results page is opened a second time (#186)", async () => {
-    api.getHealth.mockResolvedValue({
-      status: "ok",
-      schema_version: "1.1",
-      job_runner: "mock",
-      captions_available: true,
-    });
+    api.getHealth.mockResolvedValue(HEALTH);
     api.getResult.mockResolvedValue(RESULT);
     api.getCandidateMedia.mockResolvedValue(MEDIA);
     api.createExport.mockImplementation(async (req: CreateExportRequest) => ({
@@ -207,10 +229,10 @@ describe("ResultsScreen captions capability and fallback", () => {
     );
 
     render(<ResultsScreen />);
-    expect(await screen.findByText(/1 of 1 clips ready/)).toBeTruthy();
+    expect(await findReady(1)).toBeTruthy();
     cleanup();
     render(<ResultsScreen />);
-    expect(await screen.findByText(/1 of 1 clips ready/)).toBeTruthy();
+    expect(await findReady(1)).toBeTruthy();
 
     expect(api.createExport).toHaveBeenCalledTimes(1);
     expect(api.getExport).toHaveBeenCalledWith("exp_captioned");
@@ -240,12 +262,10 @@ describe("ResultsScreen captions capability and fallback", () => {
 
     render(<ResultsScreen />);
 
-    expect(await screen.findByText(/1 of 1 clips ready/)).toBeTruthy();
-    expect(
-      screen.getByText(
-        "Captioning failed on the server for one or more clips, so they were rendered without captions.",
-      ),
-    ).toBeTruthy();
+    expect(await findReady(1)).toBeTruthy();
+    expect(openWarnings()).toContain(
+      "Captioning failed for some clips, so they were rendered without captions.",
+    );
     expect(api.createExport).toHaveBeenCalledTimes(2);
     expect(api.createExport.mock.calls[0][0]).toMatchObject({ captions: true });
     expect(api.createExport.mock.calls[1][0]).toMatchObject({
@@ -274,12 +294,7 @@ describe("ResultsScreen captions capability and fallback", () => {
         },
       ],
     };
-    api.getHealth.mockResolvedValue({
-      status: "ok",
-      schema_version: "1.1",
-      job_runner: "pipeline",
-      captions_available: true,
-    });
+    api.getHealth.mockResolvedValue({ ...HEALTH, job_runner: "pipeline" });
     api.getResult.mockResolvedValue(twoCandidates);
     api.getExport.mockResolvedValueOnce(
       makeExport(
@@ -320,7 +335,7 @@ describe("ResultsScreen captions capability and fallback", () => {
 
     render(<ResultsScreen />);
 
-    expect(await screen.findByText(/2 of 2 clips ready/)).toBeTruthy();
+    expect(await findReady(2)).toBeTruthy();
     expect(api.createExport).toHaveBeenCalledWith({
       job_id: "job_1",
       candidate_id: "c001",
@@ -341,12 +356,7 @@ describe("ResultsScreen captions capability and fallback", () => {
 
   it("initializes the highlights dialog from trims saved in the clip editor", async () => {
     rememberTrim("job_1", "c001", { start_s: 113, end_s: 148 });
-    api.getHealth.mockResolvedValue({
-      status: "ok",
-      schema_version: "1.1",
-      job_runner: "pipeline",
-      captions_available: true,
-    });
+    api.getHealth.mockResolvedValue({ ...HEALTH, job_runner: "pipeline" });
     api.getResult.mockResolvedValue(RESULT);
     api.getCandidateMedia.mockResolvedValue(MEDIA);
     api.createExport.mockImplementation(async (req: CreateExportRequest) => ({
@@ -376,10 +386,8 @@ describe("ResultsScreen captions capability and fallback", () => {
 
     render(<ResultsScreen />);
 
-    expect(await screen.findByText(/1 of 1 clips ready/)).toBeTruthy();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Make highlights video" }),
-    );
+    expect(await findReady(1)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Highlights video" }));
     // The dialog loads in its own chunk (#241), behind a loading frame (#254): wait for the
     // real dialog's content, not just a dialog.
     await screen.findByRole("list", { name: "Play order" });
@@ -388,9 +396,8 @@ describe("ResultsScreen captions capability and fallback", () => {
     ) as HTMLInputElement;
     expect(startInput.value).toBe("113");
 
-    const dialog = screen.getByRole("dialog");
     fireEvent.click(
-      dialog.querySelector('button:not([aria-label="Close"])') as HTMLElement,
+      screen.getByRole("button", { name: "Make highlights video" }),
     );
     await screen.findByText(/The highlights video is ready/);
     expect(api.createHighlights).toHaveBeenCalledWith(
@@ -407,12 +414,7 @@ describe("ResultsScreen captions capability and fallback", () => {
       JSON.stringify({ c001: "exp_old_trim" }),
     );
     clearRememberedTrim("job_1", "c001", { recordReset: true });
-    api.getHealth.mockResolvedValue({
-      status: "ok",
-      schema_version: "1.1",
-      job_runner: "pipeline",
-      captions_available: true,
-    });
+    api.getHealth.mockResolvedValue({ ...HEALTH, job_runner: "pipeline" });
     api.getResult.mockResolvedValue(RESULT);
     api.getExport.mockResolvedValue(
       makeExport(
@@ -430,12 +432,8 @@ describe("ResultsScreen captions capability and fallback", () => {
 
     render(<ResultsScreen />);
 
-    expect(await screen.findByText(/1 of 1 clips ready/)).toBeTruthy();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Make highlights video" }),
-    );
-    // The dialog loads in its own chunk (#241), behind a loading frame (#254): wait for the
-    // real dialog's content, not just a dialog.
+    expect(await findReady(1)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Highlights video" }));
     await screen.findByRole("list", { name: "Play order" });
     const startInput = document.getElementById(
       "start-c001",
@@ -447,20 +445,9 @@ describe("ResultsScreen captions capability and fallback", () => {
 
 describe("ResultsScreen with exports queued when the analysis finished (#187)", () => {
   beforeEach(() => {
-    window.localStorage.clear();
-    api.getHealth.mockResolvedValue({
-      status: "ok",
-      schema_version: "1.1",
-      job_runner: "mock",
-      captions_available: true,
-    });
+    api.getHealth.mockResolvedValue(HEALTH);
     api.getResult.mockResolvedValue(RESULT);
     api.getCandidateMedia.mockResolvedValue(MEDIA);
-  });
-
-  afterEach(() => {
-    cleanup();
-    vi.clearAllMocks();
   });
 
   it("asks for exactly the export the server queued and shows it rendering", async () => {
@@ -495,24 +482,56 @@ describe("ResultsScreen with exports queued when the analysis finished (#187)", 
 
     render(<ResultsScreen />);
 
-    expect(await screen.findByText(/^Rendering the clip$/)).toBeTruthy();
+    // Stage 3 of 3 and no estimate: two of three stages done.
+    const pill = await screen.findByRole("progressbar", { name: "Rendering" });
+    expect(pill.getAttribute("aria-valuetext")).toBe("Rendering 67%");
     // Field for field the request the server auto-queued, so it reuses that render.
     expect(api.createExport).toHaveBeenCalledTimes(1);
     expect(api.createExport).toHaveBeenCalledWith(queued);
-    expect(await screen.findByText(/1 of 1 clips ready/)).toBeTruthy();
+    expect(await findReady(1)).toBeTruthy();
     expect(api.getExport).toHaveBeenCalledWith("exp_auto");
+  });
+
+  it("uses the server's estimate for a render when it has one", async () => {
+    api.createExport.mockImplementation(async (req: CreateExportRequest) => ({
+      export: makeExport(req, {
+        state: "running",
+        progress: {
+          stage: "transcribing",
+          stage_index: 2,
+          stage_count: 3,
+          stage_fraction: null,
+          message: "Transcribing",
+          overall_fraction: 0.4,
+          eta_s: 12,
+        },
+        download_url: null,
+        finished_at: null,
+      }),
+      created: false,
+    }));
+    api.getExport.mockImplementation(() => new Promise(() => undefined));
+    api.getJobStatuses.mockResolvedValue([
+      makeSummary({ thumbnail_url: "/thumb.jpg" }),
+    ]);
+
+    render(<ResultsScreen />);
+
+    const pill = await screen.findByRole("progressbar", { name: "Rendering" });
+    expect(pill.getAttribute("aria-valuetext")).toBe("Rendering 40%");
+    // Not a live region on the grid: ten tiles would announce every poll.
+    expect(pill.closest('[role="status"]')).toBeNull();
+    // The VOD's thumbnail sits behind the pill until the clip is ready.
+    const tile = screen.getByTestId("clip-tile");
+    await vi.waitFor(() =>
+      expect(tile.querySelectorAll('img[src="/thumb.jpg"]').length).toBe(2),
+    );
   });
 });
 
 describe("ResultsScreen re-analyze", () => {
   beforeEach(() => {
-    window.localStorage.clear();
-    api.getHealth.mockResolvedValue({
-      status: "ok",
-      schema_version: "1.1",
-      job_runner: "mock",
-      captions_available: true,
-    });
+    api.getHealth.mockResolvedValue(HEALTH);
     api.getResult.mockResolvedValue(RESULT);
     api.getCandidateMedia.mockResolvedValue(MEDIA);
     api.createExport.mockImplementation(async (req: CreateExportRequest) => ({
@@ -521,46 +540,35 @@ describe("ResultsScreen re-analyze", () => {
     }));
   });
 
-  afterEach(() => {
-    cleanup();
-    vi.clearAllMocks();
-  });
+  /** ⋯ → "Re-analyze…": the confirm dialog. */
+  function openReanalyze() {
+    const more = screen.getByRole("button", { name: "More actions" });
+    fireEvent.keyDown(more, { key: "Enter" });
+    fireEvent.click(screen.getByRole("menuitem", { name: /re-analyze/i }));
+    return screen.getByRole("dialog", { name: "Analyze this VOD again?" });
+  }
 
-  it("starts a fresh analysis after a confirm and follows its progress", async () => {
+  it("starts a fresh analysis after a confirm and opens its results", async () => {
     api.reanalyzeJob.mockResolvedValue({
       job: { job_id: "job_new", state: "queued" },
       created: true,
     });
     render(<ResultsScreen />);
-    await screen.findByText(/1 of 1 clips ready/);
+    await findReady(1);
 
-    fireEvent.click(screen.getByRole("button", { name: "Re-analyze" }));
-    const confirm = screen.getByRole("region", {
-      name: "Confirm re-analyzing this VOD",
-    });
-    expect(api.reanalyzeJob).not.toHaveBeenCalled();
-    // Focus moves into the panel, onto its confirm button.
-    expect(document.activeElement).toBe(
-      within(confirm).getByRole("button", { name: "Re-analyze" }),
-    );
-
-    // Cancel leaves everything as it was, with focus back on "Re-analyze".
-    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(confirm.isConnected).toBe(false);
-    expect(api.reanalyzeJob).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(
-      screen.getByRole("button", { name: "Re-analyze" }),
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Re-analyze" }));
+    // Cancel leaves everything as it was.
     fireEvent.click(
-      within(
-        screen.getByRole("region", { name: "Confirm re-analyzing this VOD" }),
-      ).getByRole("button", { name: "Re-analyze" }),
+      within(openReanalyze()).getByRole("button", { name: "Cancel" }),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(api.reanalyzeJob).not.toHaveBeenCalled();
+
+    fireEvent.click(
+      within(openReanalyze()).getByRole("button", { name: "Re-analyze" }),
     );
 
     await vi.waitFor(() =>
-      expect(router.push).toHaveBeenCalledWith("/jobs/job_new"),
+      expect(router.push).toHaveBeenCalledWith("/jobs/job_new/results"),
     );
     expect(api.reanalyzeJob).toHaveBeenCalledTimes(1);
     expect(api.reanalyzeJob).toHaveBeenCalledWith("job_1");
@@ -576,18 +584,564 @@ describe("ResultsScreen re-analyze", () => {
       }),
     );
     render(<ResultsScreen />);
-    await screen.findByText(/1 of 1 clips ready/);
+    await findReady(1);
 
-    fireEvent.click(screen.getByRole("button", { name: "Re-analyze" }));
     fireEvent.click(
-      within(
-        screen.getByRole("region", { name: "Confirm re-analyzing this VOD" }),
-      ).getByRole("button", { name: "Re-analyze" }),
+      within(openReanalyze()).getByRole("button", { name: "Re-analyze" }),
     );
 
     expect((await screen.findByRole("alert")).textContent).toBe(
       "That video file can't be opened.",
     );
     expect(router.push).not.toHaveBeenCalled();
+  });
+
+  it("says quietly when an earlier analysis was opened, with Re-analyze and a dismiss", async () => {
+    startAt("/jobs/job_1/results?reused=1&clip=c001");
+    api.reanalyzeJob.mockResolvedValue({
+      job: { job_id: "job_new", state: "queued" },
+      created: true,
+    });
+    render(<ResultsScreen />);
+    await findReady(1);
+    // The pop-up from `?clip=` is open too; close it first.
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    const note = screen.getByText("Opened your earlier analysis of this VOD.")
+      .parentElement as HTMLElement;
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(within(note).getByRole("button", { name: "Re-analyze" }));
+    const confirm = screen.getByRole("dialog", {
+      name: "Analyze this VOD again?",
+    });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
+
+    fireEvent.click(within(note).getByRole("button", { name: "Dismiss" }));
+    expect(
+      screen.queryByText("Opened your earlier analysis of this VOD."),
+    ).toBeNull();
+    expect(window.location.search).toBe("");
+  });
+
+  it("shows no note without ?reused=1", async () => {
+    render(<ResultsScreen />);
+    await findReady(1);
+    expect(
+      screen.queryByText("Opened your earlier analysis of this VOD."),
+    ).toBeNull();
+  });
+
+  it("links the VOD on Twitch from the ⋯ menu", async () => {
+    render(<ResultsScreen />);
+    await findReady(1);
+    fireEvent.keyDown(screen.getByRole("button", { name: "More actions" }), {
+      key: "Enter",
+    });
+    const link = screen.getByRole("menuitem", { name: "Open on Twitch" });
+    expect(link.getAttribute("href")).toBe(
+      "https://www.twitch.tv/videos/9000000001",
+    );
+    expect(link.getAttribute("target")).toBe("_blank");
+  });
+});
+
+const THREE: AnalysisResult = {
+  ...RESULT,
+  candidates: [
+    {
+      ...RESULT.candidates[0],
+      title: "Loud audio & laughing chat",
+      reason: "Chat jumped to 6× its usual rate",
+      signal_details: [
+        { kind: "chat_rate", label: "Chat rate", detail: "6× usual (z=3.4)" },
+      ],
+      signal_strength: { chat_z: 3.4, audio_z: 2.6 },
+    },
+    {
+      candidate_id: "c002",
+      rank: 2,
+      score: 2.87,
+      start_s: 251.5,
+      end_s: 276.5,
+      source: "discovered",
+      n_viewer_clips: 0,
+      top_signals: ["audio_rms_max_z"],
+      title: "Loud audio spike",
+    },
+    {
+      candidate_id: "c003",
+      rank: 3,
+      score: 1.05,
+      start_s: 40,
+      end_s: 62,
+      source: "viewer_clips",
+      n_viewer_clips: 1,
+      top_signals: [],
+      title: "Viewer-clipped moment",
+    },
+  ],
+};
+
+describe("ResultsScreen views and the clip pop-up", () => {
+  beforeEach(() => {
+    api.getHealth.mockResolvedValue(HEALTH);
+    api.getResult.mockResolvedValue(THREE);
+    api.getCandidateMedia.mockImplementation(
+      async (_job: string, candidateId: string) => ({
+        ...MEDIA,
+        candidate_id: candidateId,
+      }),
+    );
+    api.createExport.mockImplementation(async (req: CreateExportRequest) => ({
+      export: makeExport(req, { export_id: `exp_${req.candidate_id}` }),
+      created: false,
+    }));
+    // A second visit asks for the remembered exports by ID.
+    api.getExport.mockImplementation(async (exportId: string) => {
+      const candidate = THREE.candidates.find(
+        (c) => `exp_${c.candidate_id}` === exportId,
+      )!;
+      return makeExport(
+        {
+          job_id: "job_1",
+          candidate_id: candidate.candidate_id,
+          start_s: candidate.start_s,
+          end_s: candidate.end_s,
+          layout: "center_crop",
+          captions: true,
+        },
+        { export_id: exportId },
+      );
+    });
+  });
+
+  it("shows a grid with scores relative to this result and the top pick marked", async () => {
+    render(<ResultsScreen />);
+    await findReady(3);
+
+    const tiles = screen.getAllByTestId("clip-tile");
+    expect(tiles).toHaveLength(3);
+    expect(tiles[0].textContent).toContain("Top pick, rank #1");
+    // Three moments: scaled from the lowest (1.05) to the best (3.42), √ of the position.
+    expect(tiles[0].textContent).toContain("Score 99");
+    expect(tiles[1].textContent).toContain(
+      `Score ${Math.round(50 + 49 * Math.sqrt((2.87 - 1.05) / (3.42 - 1.05)))}`,
+    );
+    expect(tiles[2].textContent).toContain("Score 50");
+    expect(tiles[1].textContent).not.toContain("#1");
+    expect(
+      screen.getAllByRole("link", { name: /^edit clip \d$/i }),
+    ).toHaveLength(3);
+    expect(
+      screen
+        .getByRole("link", { name: "Download clip 1" })
+        .getAttribute("href"),
+    ).toBe("/mock-media/clip.mp4");
+  });
+
+  it("opens a clip in the pop-up, steps with the arrow keys and closes with Escape", async () => {
+    render(<ResultsScreen />);
+    await findReady(3);
+    const entries = window.history.length;
+
+    fireEvent.click(screen.getByRole("button", { name: /^Clip 2:/ }));
+    let dialog = await screen.findByRole("dialog", {
+      name: /Loud audio spike/,
+    });
+    expect(window.location.search).toBe("?clip=c002");
+    expect(within(dialog).getByText("Clip 2 of 3")).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    await screen.findByRole("dialog", { name: /Viewer-clipped/ });
+    expect(window.location.search).toBe("?clip=c003");
+    // The last clip: Down does nothing more.
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    expect(window.location.search).toBe("?clip=c003");
+
+    fireEvent.keyDown(window, { key: "ArrowUp" });
+    await screen.findByRole("dialog", { name: /Loud audio spike/ });
+    fireEvent.keyDown(window, { key: "ArrowUp" });
+    dialog = await screen.findByRole("dialog", { name: /laughing chat/ });
+    expect(window.location.search).toBe("?clip=c001");
+    // The first clip: "Previous" stays focusable but does nothing.
+    const previous = within(dialog).getByRole("button", {
+      name: "Previous clip",
+    });
+    expect(previous.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(previous);
+    expect(window.location.search).toBe("?clip=c001");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Next clip" }));
+    await screen.findByRole("dialog", { name: /Loud audio spike/ });
+    // Opening added one history entry; stepping replaced it.
+    expect(window.history.length).toBe(entries + 1);
+
+    // Escape goes back over that entry.
+    fireEvent.keyDown(window, { key: "Escape" });
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(window.location.search).toBe("");
+  });
+
+  it("closes the pop-up with the browser's Back, staying on the results", async () => {
+    render(<ResultsScreen />);
+    await findReady(3);
+
+    fireEvent.click(screen.getByRole("button", { name: /^Clip 1:/ }));
+    await screen.findByRole("dialog", { name: /laughing chat/ });
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    await screen.findByRole("dialog", { name: /Loud audio spike/ });
+
+    act(() => window.history.back());
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(window.location.pathname).toBe("/jobs/job_1/results");
+    expect(window.location.search).toBe("");
+    expect(screen.getAllByTestId("clip-tile")).toHaveLength(3);
+  });
+
+  it("goes back only once when ✕ is pressed twice", async () => {
+    render(<ResultsScreen />);
+    await findReady(3);
+    fireEvent.click(screen.getByRole("button", { name: /^Clip 1:/ }));
+    const dialog = await screen.findByRole("dialog", { name: /laughing chat/ });
+    const back = vi.spyOn(window.history, "back");
+
+    const close = within(dialog).getByRole("button", { name: "Close" });
+    fireEvent.click(close);
+    fireEvent.click(close);
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(back).toHaveBeenCalledTimes(1);
+    back.mockRestore();
+  });
+
+  it("renders a clip past the top 10 when it's linked, but only on request while stepping", async () => {
+    const twelve: AnalysisResult = {
+      ...THREE,
+      candidates: Array.from({ length: 12 }, (_, index) => ({
+        ...THREE.candidates[1],
+        candidate_id: `m${String(index + 1).padStart(2, "0")}`,
+        rank: index + 1,
+        score: 12 - index,
+        start_s: 20 * index,
+        end_s: 20 * index + 15,
+        title: `Moment ${index + 1}`,
+      })),
+    };
+    api.getResult.mockResolvedValue(twelve);
+    api.getExport.mockImplementation(() => new Promise(() => undefined));
+    const requested = () =>
+      api.createExport.mock.calls.map(
+        ([req]) => (req as CreateExportRequest).candidate_id,
+      );
+
+    startAt("/jobs/job_1/results?clip=m11");
+    render(<ResultsScreen />);
+    const dialog = await screen.findByRole("dialog", { name: /Moment 11/ });
+    // The linked clip renders, along with the top 10.
+    await vi.waitFor(() => expect(requested()).toContain("m11"));
+    expect(requested()).toHaveLength(11);
+
+    // Stepping on to the 12th doesn't start a render; the player offers one.
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    await screen.findByRole("dialog", { name: /Moment 12/ });
+    const render12 = await within(dialog).findByRole("button", {
+      name: /render this clip/i,
+    });
+    expect(requested()).not.toContain("m12");
+
+    fireEvent.click(render12);
+    await vi.waitFor(() => expect(requested()).toContain("m12"));
+    expect(
+      within(dialog).queryByRole("button", { name: /render this clip/i }),
+    ).toBeNull();
+  });
+
+  it("keeps stepping through every moment after going back up into the top 10", async () => {
+    const twelve: AnalysisResult = {
+      ...THREE,
+      candidates: Array.from({ length: 12 }, (_, index) => ({
+        ...THREE.candidates[1],
+        candidate_id: `m${String(index + 1).padStart(2, "0")}`,
+        rank: index + 1,
+        score: 12 - index,
+        start_s: 20 * index,
+        end_s: 20 * index + 15,
+        title: `Moment ${index + 1}`,
+      })),
+    };
+    api.getResult.mockResolvedValue(twelve);
+    api.getExport.mockImplementation(() => new Promise(() => undefined));
+
+    startAt("/jobs/job_1/results?clip=m11");
+    render(<ResultsScreen />);
+    const dialog = await screen.findByRole("dialog", { name: /Moment 11/ });
+    expect(within(dialog).getByText("Clip 11 of 12")).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: "ArrowUp" });
+    await screen.findByRole("dialog", { name: /Moment 10/ });
+    expect(within(dialog).getByText("Clip 10 of 12")).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    await screen.findByRole("dialog", { name: /Moment 11/ });
+    expect(window.location.search).toBe("?clip=m11");
+  });
+
+  it("opens the clip named in the URL, so a link or a reload shows it", async () => {
+    startAt("/jobs/job_1/results?clip=c003");
+    render(<ResultsScreen />);
+    const dialog = await screen.findByRole("dialog", {
+      name: /Viewer-clipped/,
+    });
+    expect(within(dialog).getByText("Clip 3 of 3")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(window.location.search).toBe("");
+  });
+
+  it("ignores an unknown clip in the URL", async () => {
+    startAt("/jobs/job_1/results?clip=nope");
+    render(<ResultsScreen />);
+    await findReady(3);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("shows the list with grades and a Twitch link, and remembers the view", async () => {
+    render(<ResultsScreen />);
+    await findReady(3);
+
+    fireEvent.click(screen.getByRole("radio", { name: "List" }));
+    const rows = screen.getAllByTestId("clip-row");
+    expect(rows).toHaveLength(3);
+    const grades = within(rows[0]).getAllByRole("list", { name: "Grades" })[0];
+    expect(grades.textContent).toContain("AChat: Chat rate: 6× usual (z=3.4)");
+    expect(grades.textContent).toContain("A-Audio");
+    expect(
+      within(rows[0])
+        .getByRole("link", { name: "Watch clip 1 on Twitch" })
+        .getAttribute("href"),
+    ).toBe("https://www.twitch.tv/videos/9000000001?t=1m58s");
+    expect(window.localStorage.getItem("autoclipper.results-view")).toBe(
+      "list",
+    );
+
+    cleanup();
+    render(<ResultsScreen />);
+    await findReady(3);
+    expect(screen.getAllByTestId("clip-row")).toHaveLength(3);
+  });
+
+  it("puts warnings behind an icon with a count, never a banner", async () => {
+    api.getResult.mockResolvedValue({
+      ...THREE,
+      warnings: [
+        {
+          code: "chat_missing",
+          message: "Chat replay isn't available for this VOD.",
+        },
+      ],
+    });
+    render(<ResultsScreen />);
+    await findReady(3);
+
+    expect(
+      screen.queryByText("Chat replay isn't available for this VOD."),
+    ).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("button", { name: "1 warning" })).toBeTruthy();
+    expect(openWarnings()).toContain(
+      "Chat replay isn't available for this VOD.",
+    );
+  });
+
+  it("shows an empty state when nothing was ranked", async () => {
+    api.getResult.mockResolvedValue({ ...THREE, candidates: [] });
+    render(<ResultsScreen />);
+    expect(await screen.findByText("No moments stood out")).toBeTruthy();
+    expect(screen.getByText("No moments")).toBeTruthy();
+    expect(screen.queryByRole("radio", { name: "Grid" })).toBeNull();
+  });
+});
+
+describe("ResultsScreen while the analysis runs", () => {
+  beforeEach(() => {
+    api.getHealth.mockResolvedValue(HEALTH);
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(MEDIA);
+    api.createExport.mockImplementation(async (req: CreateExportRequest) => ({
+      export: makeExport(req),
+      created: false,
+    }));
+  });
+
+  it("shows the progress on the thumbnail and empty tiles, then the clips", async () => {
+    const running = makeJob({
+      state: "running",
+      finished_at: null,
+      progress: {
+        stage: "downloading_audio",
+        stage_index: 4,
+        stage_count: 6,
+        stage_fraction: 0.4,
+        message: "Downloading audio",
+        overall_fraction: 0.56,
+        eta_s: 240,
+      },
+    });
+    // Running until the test says otherwise, so the polls can't race the checks.
+    let finished = false;
+    api.getJob.mockImplementation(async () => (finished ? makeJob() : running));
+    api.getJobStatuses.mockResolvedValue([
+      makeSummary({ state: "running", thumbnail_url: "/thumb.jpg" }),
+    ]);
+    render(<ResultsScreen />);
+
+    const pill = await screen.findByRole("progressbar", { name: "Progress" });
+    expect(pill.getAttribute("aria-valuetext")).toBe("56% · ~4 min left");
+    expect(screen.getByTestId("job-step").textContent).toBe(
+      "Downloading audio (40%) · step 4 of 6",
+    );
+    expect(
+      screen.getByRole("list", {
+        name: "Clips appear here when the analysis finishes",
+      }).children,
+    ).toHaveLength(10);
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(
+      "Synthetic stream 1",
+    );
+    expect(api.getResult).not.toHaveBeenCalled();
+
+    // The next poll finds it done: the clips fill in.
+    finished = true;
+    expect(await findReady(1)).toBeTruthy();
+    expect(screen.queryByTestId("job-step")).toBeNull();
+  });
+
+  it("shows the place in line while queued", async () => {
+    api.getJob.mockResolvedValue(
+      makeJob({
+        state: "queued",
+        started_at: null,
+        finished_at: null,
+        queue_position: 2,
+      }),
+    );
+    render(<ResultsScreen />);
+    expect(await screen.findByText("Queued · 2nd in line")).toBeTruthy();
+    expect(screen.getByTestId("job-step").textContent).toBe(
+      "Waiting for the analyses ahead of it",
+    );
+  });
+
+  it("falls back to the step when the server has no estimate", async () => {
+    api.getJob.mockResolvedValue(
+      makeJob({
+        state: "running",
+        finished_at: null,
+        progress: {
+          stage: "downloading_chat",
+          stage_index: 3,
+          stage_count: 6,
+          stage_fraction: null,
+          message: "Downloading chat replay",
+          overall_fraction: null,
+          eta_s: null,
+        },
+      }),
+    );
+    render(<ResultsScreen />);
+    const pill = await screen.findByRole("progressbar", {
+      name: "Step 3 of 6",
+    });
+    expect(pill.textContent).toContain("Step 3 of 6");
+  });
+
+  it("shows a failed analysis quietly, with where it stopped and Try again first when it may help", async () => {
+    api.getJob.mockResolvedValue(
+      makeJob({
+        state: "failed",
+        progress: {
+          stage: "downloading_audio",
+          stage_index: 4,
+          stage_count: 6,
+          stage_fraction: null,
+          message: "Downloading audio",
+          overall_fraction: null,
+          eta_s: null,
+        },
+        error: {
+          code: "upstream_unavailable",
+          message: "Twitch kept failing. Try again later.",
+          details: null,
+        },
+      }),
+    );
+    api.reanalyzeJob.mockResolvedValue({
+      job: { job_id: "job_new", state: "queued" },
+      created: true,
+    });
+    render(<ResultsScreen />);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Twitch kept failing.");
+    expect(screen.getByTestId("job-stopped").textContent).toBe(
+      "Stopped while downloading audio · step 4 of 6",
+    );
+    const tryAgain = within(alert).getByRole("button", { name: "Try again" });
+    expect(tryAgain.className).toContain("bg-primary");
+    expect(
+      within(alert).getByRole("link", { name: "Analyze another VOD" })
+        .className,
+    ).not.toContain("bg-primary");
+    fireEvent.click(tryAgain);
+    await vi.waitFor(() =>
+      expect(router.push).toHaveBeenCalledWith("/jobs/job_new/results"),
+    );
+    expect(api.reanalyzeJob).toHaveBeenCalledWith("job_1");
+  });
+
+  it("leads with another VOD when trying again won't help", async () => {
+    api.getJob.mockResolvedValue(
+      makeJob({
+        state: "failed",
+        error: {
+          code: "vod_unavailable",
+          message: "This VOD isn't available on Twitch.",
+          details: null,
+        },
+      }),
+    );
+    render(<ResultsScreen />);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("This VOD isn't available on Twitch.");
+    // It never started, so there's no step to name.
+    expect(screen.queryByTestId("job-stopped")).toBeNull();
+    const another = within(alert).getByRole("link", {
+      name: "Analyze another VOD",
+    });
+    const tryAgain = within(alert).getByRole("button", { name: "Try again" });
+    expect(another.className).toContain("bg-primary");
+    expect(tryAgain.className).not.toContain("bg-primary");
+    // The main action comes first.
+    expect(
+      another.compareDocumentPosition(tryAgain) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("says when the analysis doesn't exist", async () => {
+    const { ApiRequestError } = await import("@/lib/api/errors");
+    api.getJob.mockRejectedValue(
+      new ApiRequestError(404, {
+        code: "job_not_found",
+        message: "No job with this ID.",
+        details: null,
+      }),
+    );
+    render(<ResultsScreen />);
+    expect(
+      await screen.findByRole("heading", {
+        name: "This analysis no longer exists",
+      }),
+    ).toBeTruthy();
+    await act(async () => undefined);
   });
 });

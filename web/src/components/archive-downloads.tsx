@@ -1,10 +1,18 @@
 "use client";
 
+// The results toolbar's "Download ▾" menu (#170, #264): a job's finished clips or highlights
+// videos as one ZIP each. The server is asked what the ZIP would hold first (§ 7.6), so what's
+// left out can be said; the answer shows as one quiet line under the toolbar.
+
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { ChevronDownIcon, DownloadIcon } from "@/components/ui/icons";
+import { Menu, MenuItem } from "@/components/ui/menu";
+import { Tooltip } from "@/components/ui/tooltip";
 import { ApiRequestError, getApiClient } from "@/lib/api/client";
 import type { ArchiveKind, ArchiveOmission } from "@/lib/api/types";
+import { PHONE_QUERY, useMediaQuery } from "@/lib/use-media-query";
 
 const REASONS: Record<ArchiveOmission["reason"], string> = {
   queued: "waiting to render",
@@ -28,103 +36,130 @@ function omissionLabel(item: ArchiveOmission): string {
   return item.candidate_id ? `Clip ${item.candidate_id}` : "Highlights video";
 }
 
-/** "Download all" for a job's finished clips and highlights videos, each as one ZIP. */
-export function ArchiveDownloads({ jobId }: { jobId: string }) {
+export interface ArchiveStatusLine {
+  tone: "info" | "error";
+  message: string;
+  omitted: ArchiveOmission[];
+}
+
+/** Ask what a ZIP would hold, start it with a plain link, and say what happened. */
+export function useArchiveDownloads(jobId: string) {
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
-  const [omitted, setOmitted] = useState<ArchiveOmission[]>([]);
+  const [status, setStatus] = useState<ArchiveStatusLine | null>(null);
 
   async function download(kind: ArchiveKind) {
     setBusy(true);
-    setMessage("");
-    setOmitted([]);
+    setStatus(null);
     try {
       const client = getApiClient();
-      const status = await client.getArchiveStatus(jobId, kind);
-      setOmitted(status.omitted);
-      if (!status.download_url) {
-        setMessage(
-          status.omitted.length > 0
-            ? `None of the ${NOUNS[kind][1]} have finished yet:`
-            : `There are no ${NOUNS[kind][1]} to download yet.`,
-        );
+      const archive = await client.getArchiveStatus(jobId, kind);
+      if (!archive.download_url) {
+        setStatus({
+          tone: "info",
+          message:
+            archive.omitted.length > 0
+              ? `None of the ${NOUNS[kind][1]} have finished yet:`
+              : `There are no ${NOUNS[kind][1]} to download yet.`,
+          omitted: archive.omitted,
+        });
         return;
       }
       // A plain link lets the browser write the ZIP to disk as it streams in.
       const link = document.createElement("a");
-      link.href = client.resolveUrl(status.download_url);
-      link.download = status.filename;
+      link.href = client.resolveUrl(archive.download_url);
+      link.download = archive.filename;
       link.click();
-      setMessage(
-        status.omitted.length > 0
-          ? `Downloading ${count(status.ready_count, kind)}. Left out (listed in missing.txt):`
-          : `Downloading ${count(status.ready_count, kind)} as ${status.filename}.`,
-      );
+      setStatus({
+        tone: "info",
+        message:
+          archive.omitted.length > 0
+            ? `Downloading ${count(archive.ready_count, kind)}. Left out (listed in missing.txt):`
+            : `Downloading ${count(archive.ready_count, kind)} as ${archive.filename}.`,
+        omitted: archive.omitted,
+      });
     } catch (error) {
-      setMessage(
-        error instanceof ApiRequestError
-          ? error.error.message
-          : "Couldn't reach the server. Check that AutoClipper is running, then try again.",
-      );
+      setStatus({
+        tone: "error",
+        message:
+          error instanceof ApiRequestError
+            ? error.error.message
+            : "Couldn't reach the server. Check that AutoClipper is running, then try again.",
+        omitted: [],
+      });
     } finally {
       setBusy(false);
     }
   }
 
+  return { busy, status, download, clear: () => setStatus(null) };
+}
+
+/** "Download ▾": All clips (ZIP) and All highlights (ZIP). */
+export function ArchiveDownloadMenu({
+  busy,
+  onDownload,
+}: {
+  busy: boolean;
+  onDownload: (kind: ArchiveKind) => void;
+}) {
+  // Icon-only with a tooltip on a phone, so the results toolbar fits.
+  const phone = useMediaQuery(PHONE_QUERY);
   return (
-    <div className="flex min-w-0 flex-col gap-2">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="mr-1 w-full text-xs font-semibold text-ink-tertiary sm:w-auto">
-          Get everything
-        </span>
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={busy}
-          onClick={() => void download("clips")}
-        >
-          <ZipGlyph />
-          Download all clips (ZIP)
-        </Button>
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={busy}
-          onClick={() => void download("highlights")}
-        >
-          <ZipGlyph />
-          Download all highlights (ZIP)
-        </Button>
-      </div>
-      <div role="status" className="text-sm leading-6 text-ink-secondary">
-        {message && <p>{message}</p>}
-        {omitted.length > 0 && (
-          <ul className="mt-1 list-disc space-y-1 pl-5 marker:text-ink-tertiary">
-            {omitted.map((item) => (
-              <li key={item.render_id} className="wrap-anywhere">
-                {omissionLabel(item)}: {REASONS[item.reason]}
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-    </div>
+    <Menu
+      label="Download"
+      trigger={(props) => (
+        <Tooltip content="Download" disabled={!phone}>
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={busy}
+            className="max-sm:w-8 max-sm:px-0"
+            {...props}
+          >
+            <DownloadIcon />
+            <span className="max-sm:sr-only">Download</span>
+            <ChevronDownIcon className="size-3.5 text-ink-secondary max-sm:hidden" />
+          </Button>
+        </Tooltip>
+      )}
+    >
+      <MenuItem onSelect={() => onDownload("clips")}>All clips (ZIP)</MenuItem>
+      <MenuItem onSelect={() => onDownload("highlights")}>
+        All highlights (ZIP)
+      </MenuItem>
+    </Menu>
   );
 }
 
-function ZipGlyph() {
+/** The answer to the last ZIP request, as one quiet line (never a banner). */
+export function ArchiveStatusText({
+  status,
+}: {
+  status: ArchiveStatusLine | null;
+}) {
   return (
-    <svg
-      viewBox="0 0 16 16"
-      fill="none"
-      aria-hidden="true"
-      className="size-3.5 shrink-0"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
+    <div
+      role="status"
+      className={`text-xs ${
+        status?.tone === "error" ? "text-status-failed" : "text-ink-secondary"
+      }`}
     >
-      <path d="M8 2.5v8M4.5 7.5L8 11l3.5-3.5M3 13.5h10" />
-    </svg>
+      {status && (
+        <p className="text-pretty wrap-anywhere">
+          {status.message}
+          {status.omitted.length > 0 && (
+            <>
+              {" "}
+              {status.omitted
+                .map(
+                  (item) => `${omissionLabel(item)}: ${REASONS[item.reason]}`,
+                )
+                .join("; ")}
+              .
+            </>
+          )}
+        </p>
+      )}
+    </div>
   );
 }

@@ -6,12 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Button, ButtonLink } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ErrorState } from "@/components/ui/error-state";
-import {
-  ClipEditorSkeleton,
-  ClipListSkeleton,
-  JobProgressSkeleton,
-  Skeleton,
-} from "@/components/ui/skeleton";
+import { ClipEditorSkeleton, Skeleton } from "@/components/ui/skeleton";
 import { SkipLink } from "@/components/ui/skip-link";
 
 describe("UI primitives", () => {
@@ -45,23 +40,21 @@ describe("UI primitives", () => {
     const { container } = render(
       <div>
         <Skeleton className="h-4 w-20" />
-        <JobProgressSkeleton heading="h1" />
-        <ClipListSkeleton count={3} heading="none" />
-        <ClipEditorSkeleton heading="none" />
+        <ClipEditorSkeleton heading="h1" />
       </div>,
     );
 
     const statuses = screen.getAllByRole("status");
-    expect(statuses).toHaveLength(3);
+    expect(statuses).toHaveLength(1);
     for (const status of statuses) {
       expect(status.getAttribute("aria-busy")).toBeNull();
     }
     const busyRegions = container.querySelectorAll('[aria-busy="true"]');
-    expect(busyRegions).toHaveLength(3);
+    expect(busyRegions).toHaveLength(1);
     expect(
       screen.getByRole("heading", {
         level: 1,
-        name: "Loading analysis status…",
+        name: "Loading the clip editor…",
       }),
     ).toBeTruthy();
 

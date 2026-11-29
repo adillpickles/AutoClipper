@@ -1,19 +1,24 @@
 "use client";
 
-// The "Make highlights video" dialog (PRD § 4, #72): the top moments, all ticked with their
-// current trims, an order toggle and a captions toggle; then the render's progress and a
-// download button. The server resolves and validates what is sent (§ 7.1 of the contract).
+// The highlights video dialog (PRD § 4, #72, restyled in #264): the top moments, all ticked
+// with their current trims, an order toggle and a captions switch; then the render's progress
+// and a download button. The server resolves and validates what is sent (§ 7.1 of the
+// contract).
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { PosterVideo } from "@/components/poster-video";
 import { ShareMenu } from "@/components/share-menu";
-import { Badge } from "@/components/ui/badge";
 import { Button, buttonClasses } from "@/components/ui/button";
 import { Dialog, DialogHeader } from "@/components/ui/dialog";
 import { ErrorState } from "@/components/ui/error-state";
+import { CheckIcon, DownloadIcon } from "@/components/ui/icons";
+import { InfoTip } from "@/components/ui/info-tip";
 import { inputClasses } from "@/components/ui/input";
 import { ProgressBar, Spinner } from "@/components/ui/progress";
+import { SegmentedToggle } from "@/components/ui/segmented-toggle";
+import { StatusChip } from "@/components/ui/status";
+import { Switch } from "@/components/ui/switch";
 import {
   ApiRequestError,
   getApiClient,
@@ -257,27 +262,28 @@ export function HighlightsDialog({
     totalS <= MAX_TOTAL_S &&
     invalidSegment === undefined;
 
+  // One status line under the title while the video is made. Picking explains itself behind
+  // (i) tips, and a finished video says so once, beside its player.
+  const status =
+    stage.kind === "making" && stage.highlights?.state === "queued"
+      ? "Queued to render. It will start automatically."
+      : stage.kind === "making" && stage.highlights?.state === "running"
+        ? // The stage itself is shown in the progress panel below.
+          "Rendering your highlights video."
+        : undefined;
+
   return (
     <Dialog
       labelledBy="highlights-title"
-      describedBy="highlights-status"
+      describedBy={status ? "highlights-status" : undefined}
       onClose={onClose}
       size="lg"
     >
       <DialogHeader
         titleId="highlights-title"
-        title="Make highlights video"
+        title="Highlights video"
         descriptionId="highlights-status"
-        description={
-          stage.kind === "done"
-            ? `Done. ${formatTime(stage.duration_s)} of highlights.`
-            : stage.kind === "making" && stage.highlights?.state === "queued"
-              ? "Queued to render. It will start automatically."
-              : stage.kind === "making" && stage.highlights?.state === "running"
-                ? // The stage itself is shown in the progress panel below.
-                  "Rendering your highlights video."
-                : "One 16:9 video from the ticked moments, joined in the chosen order."
-        }
+        description={status}
         onClose={onClose}
       />
 
@@ -293,50 +299,38 @@ export function HighlightsDialog({
               className="flex flex-col gap-3"
             >
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <fieldset className="flex min-w-0 flex-col gap-1.5">
-                  <legend className="sr-only">Order</legend>
-                  <div className="inline-flex rounded-control border border-border-control bg-surface-canvas p-0.5">
-                    {(
-                      [
-                        { value: "chronological", label: "Stream order" },
-                        { value: "rank", label: "Best first" },
-                      ] as const
-                    ).map((option) => (
-                      <label
-                        key={option.value}
-                        htmlFor={`order-${option.value}`}
-                        className="inline-flex min-h-8 cursor-pointer items-center rounded-[0.375rem] px-3 text-xs font-semibold text-ink-tertiary transition-colors hover:text-ink-primary has-checked:bg-surface-subtle has-checked:text-ink-primary has-checked:shadow-card has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-focus-ring"
-                      >
-                        <input
-                          type="radio"
-                          id={`order-${option.value}`}
-                          name="highlights-order"
-                          checked={order === option.value}
-                          onChange={() => setOrder(option.value)}
-                          className="sr-only"
-                        />
-                        {option.label}
-                      </label>
-                    ))}
-                  </div>
-                </fieldset>
-                <p className="font-mono text-xs text-ink-secondary tabular-nums">
-                  {formatTime(totalS)}{" "}
-                  <span className="text-ink-tertiary">
-                    / {formatTime(MAX_TOTAL_S)} max
-                  </span>
+                <div className="flex items-center gap-1.5">
+                  <SegmentedToggle
+                    label="Order"
+                    size="sm"
+                    options={ORDER_OPTIONS}
+                    value={order}
+                    onChange={setOrder}
+                  />
+                  <InfoTip label="About the highlights video">
+                    One 16:9 video from the ticked moments, joined in the chosen
+                    order, up to {formatTime(MAX_TOTAL_S)} long.
+                  </InfoTip>
+                </div>
+                <p className="text-xs text-ink-secondary tabular-nums">
+                  {formatTime(totalS)} / {formatTime(MAX_TOTAL_S)} max
                 </p>
               </div>
 
               <SequencePreview sequence={sequence} totalS={totalS} />
             </section>
 
-            <fieldset className="flex min-w-0 flex-col gap-2">
-              <legend className="mb-2 text-sm font-semibold text-ink-primary">
-                Moments
-                <span className="ml-2 font-normal text-ink-tertiary">
-                  Untick to leave out, edit seconds to trim
-                </span>
+            {/* Named by "Moments" alone, not the (i) button's label too. */}
+            <fieldset
+              aria-labelledby="highlights-moments"
+              className="flex min-w-0 flex-col gap-2"
+            >
+              <legend className="mb-2 flex items-center gap-1 text-sm font-medium text-ink-primary">
+                <span id="highlights-moments">Moments</span>
+                <InfoTip label="About the moments">
+                  Untick a moment to leave it out, or edit its start and end
+                  seconds to trim it.
+                </InfoTip>
               </legend>
               <ul
                 role="list"
@@ -357,8 +351,8 @@ export function HighlightsDialog({
                   return (
                     <li
                       key={candidate.candidate_id}
-                      className={`grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-2 px-3 py-3 transition-colors sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:px-4 ${
-                        trim.checked ? "bg-surface-elevated" : "bg-transparent"
+                      className={`grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-2 px-3 py-2.5 transition-colors sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:px-4 ${
+                        trim.checked ? "" : "bg-surface-canvas/40"
                       }`}
                     >
                       <input
@@ -374,21 +368,21 @@ export function HighlightsDialog({
                           }))
                         }
                         aria-label={`Include moment at ${formatTime(trim.start_s)}`}
-                        className="size-4 cursor-pointer"
+                        className="size-4 cursor-pointer accent-[var(--accent)]"
                       />
                       <div className="flex min-w-0 items-center gap-2.5">
                         <span
-                          className={`flex h-6 min-w-8 shrink-0 items-center justify-center rounded-[0.375rem] px-1 font-mono text-xs font-semibold tabular-nums ${
+                          className={`flex h-5 min-w-7 shrink-0 items-center justify-center rounded-pill px-1.5 text-2xs font-semibold tabular-nums ${
                             trim.checked
-                              ? "bg-accent-soft text-accent-soft-ink"
-                              : "bg-surface-subtle text-ink-tertiary"
+                              ? "bg-surface-elevated text-ink-primary"
+                              : "bg-surface-control text-ink-tertiary"
                           }`}
                         >
                           #{candidate.rank}
                         </span>
                         <div className="flex min-w-0 flex-col">
                           <span
-                            className={`truncate text-sm font-semibold ${
+                            className={`truncate text-sm font-medium ${
                               trim.checked
                                 ? "text-ink-primary"
                                 : "text-ink-tertiary line-through decoration-ink-tertiary/50"
@@ -401,7 +395,7 @@ export function HighlightsDialog({
                               ? `Plays ${ordinal(position + 1)}`
                               : "Left out"}
                             {isTrimmed && (
-                              <span className="ml-2 font-semibold text-signal-soft-ink">
+                              <span className="ml-2 font-medium text-ink-secondary">
                                 Trimmed
                               </span>
                             )}
@@ -463,7 +457,7 @@ export function HighlightsDialog({
                           className={TRIM_INPUT}
                         />
                         <span
-                          className="w-11 text-right font-mono text-xs text-ink-secondary tabular-nums"
+                          className="w-11 text-right text-xs text-ink-secondary tabular-nums"
                           title={`Ends at ${formatTime(trim.end_s)} in the stream`}
                         >
                           {formatTime(trim.end_s - trim.start_s)}
@@ -475,31 +469,30 @@ export function HighlightsDialog({
               </ul>
             </fieldset>
 
-            <div className="flex items-start gap-3 rounded-card border border-border-subtle px-3 py-3 sm:px-4">
-              <input
-                type="checkbox"
-                id="highlights-captions"
-                checked={captionsAllowed ? captions : false}
-                disabled={!captionsAllowed}
-                onChange={(event) => setCaptions(event.target.checked)}
-                className="mt-0.5 size-4 cursor-pointer disabled:cursor-not-allowed"
-              />
-              <label
-                htmlFor="highlights-captions"
-                className="flex flex-col text-sm font-semibold text-ink-primary"
-              >
-                Burn in captions
+            <div className="flex items-center justify-between gap-4">
+              <div className="flex min-w-0 flex-col">
+                <span
+                  id="highlights-captions-label"
+                  className="text-sm font-medium text-ink-primary"
+                >
+                  Burn in captions
+                </span>
                 {captionsStatus === "checking" && (
-                  <span className="text-xs font-normal text-ink-tertiary">
-                    (checking…)
-                  </span>
+                  <span className="text-xs text-ink-tertiary">Checking…</span>
                 )}
                 {captionsStatus === "unavailable" && (
-                  <span className="text-xs font-normal text-ink-tertiary">
-                    (needs uv sync --extra captions and FFmpeg libass)
+                  <span className="text-xs text-ink-tertiary">
+                    Needs uv sync --extra captions and FFmpeg with libass
                   </span>
                 )}
-              </label>
+              </div>
+              <Switch
+                id="highlights-captions"
+                aria-labelledby="highlights-captions-label"
+                checked={captionsAllowed ? captions : false}
+                disabled={!captionsAllowed}
+                onCheckedChange={setCaptions}
+              />
             </div>
           </>
         )}
@@ -538,7 +531,7 @@ export function HighlightsDialog({
           >
             {/* Watch it here before downloading (16:9, the file's own frame as the poster).
                 `key`: a new render gets a fresh poster. */}
-            <div className="relative aspect-video w-full overflow-hidden rounded-card bg-surface-media ring-1 ring-border-subtle">
+            <div className="relative aspect-video w-full overflow-hidden rounded-card bg-surface-media">
               <PosterVideo
                 key={stage.download}
                 src={stage.download}
@@ -546,39 +539,20 @@ export function HighlightsDialog({
                 posterWidth={960}
               />
             </div>
-            <div
-              className="flex flex-col items-start gap-4 rounded-card border border-success-border bg-success-soft p-5"
-              aria-live="polite"
-            >
-              <div className="flex items-center gap-3">
-                <span
-                  aria-hidden="true"
-                  className="flex size-9 items-center justify-center rounded-pill bg-success text-surface-canvas"
-                >
-                  <svg
-                    viewBox="0 0 20 20"
-                    fill="none"
-                    className="size-4"
-                    stroke="currentColor"
-                    strokeWidth="2.4"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <path d="M4.5 10.5 8 14l7.5-8" />
-                  </svg>
-                </span>
-                <p className="text-sm font-semibold text-success-soft-ink">
-                  The highlights video is ready ({formatTime(stage.duration_s)}
-                  {captionsAllowed && captions ? " · captioned" : ""}).
-                </p>
-              </div>
+            <div className="flex flex-col items-start gap-3" aria-live="polite">
+              <p className="flex items-center gap-2 text-sm text-ink-secondary">
+                <CheckIcon className="size-4 text-status-done" />
+                The highlights video is ready ({formatTime(stage.duration_s)}
+                {captionsAllowed && captions ? " · captioned" : ""}).
+              </p>
               <div className="flex flex-wrap gap-2">
                 <a
                   href={stage.download}
                   download={stage.filename}
                   ref={downloadRef}
-                  className={buttonClasses({ size: "lg" })}
+                  className={buttonClasses({ size: "md" })}
                 >
+                  <DownloadIcon />
                   Download
                 </a>
                 <ShareMenu
@@ -588,9 +562,8 @@ export function HighlightsDialog({
                   channel={channelName}
                   videoId={videoId}
                   subject="the highlights video"
-                  size="lg"
                 />
-                <Button variant="ghost" size="lg" onClick={onClose}>
+                <Button variant="ghost" onClick={onClose}>
                   Back to the results
                 </Button>
               </div>
@@ -600,11 +573,11 @@ export function HighlightsDialog({
       </div>
 
       {stage.kind === "picking" && (
-        <div className="flex flex-col gap-3 border-t border-border-subtle bg-surface-panel px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+        <div className="flex flex-col gap-3 border-t border-border-subtle px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
           <p
             className={`text-sm ${
               invalidSegment || overBudget
-                ? "font-medium text-signal-soft-ink"
+                ? "font-medium text-status-warning"
                 : "text-ink-secondary"
             }`}
             aria-live="polite"
@@ -619,7 +592,6 @@ export function HighlightsDialog({
             {overBudget && " · over 15 minutes, untick some"}
           </p>
           <Button
-            size="lg"
             onClick={make}
             disabled={!canMake}
             className="w-full sm:w-auto"
@@ -631,6 +603,11 @@ export function HighlightsDialog({
     </Dialog>
   );
 }
+
+const ORDER_OPTIONS = [
+  { value: "chronological", label: "Stream order" },
+  { value: "rank", label: "Best first" },
+] as const;
 
 const ORDINALS = ["first", "second", "third", "fourth", "fifth"];
 
@@ -675,7 +652,7 @@ function SequencePreview({
 }) {
   if (sequence.length === 0) {
     return (
-      <div className="flex h-14 items-center justify-center rounded-card border border-dashed border-border-strong text-xs text-ink-tertiary">
+      <div className="flex h-12 items-center justify-center rounded-card border border-dashed border-border-strong text-xs text-ink-tertiary">
         No moments ticked
       </div>
     );
@@ -685,23 +662,21 @@ function SequencePreview({
     <div className="flex flex-col gap-1.5">
       <ol
         aria-label="Play order"
-        className="flex h-14 gap-[3px] overflow-hidden rounded-card bg-surface-media p-[3px]"
+        className="flex h-12 gap-[3px] overflow-hidden rounded-card bg-surface-canvas p-[3px]"
       >
         {sequence.map((item, index) => (
           <li
             key={item.candidate_id}
             aria-label={`${ordinal(index + 1)}: moment #${item.rank}, ${formatTime(item.duration_s)}`}
             style={{ flexGrow: Math.max(item.duration_s, 1) }}
-            className={`flex min-w-7 basis-0 flex-col justify-between overflow-hidden rounded-[0.4375rem] px-1.5 py-1 ${
-              index % 2 === 0
-                ? "bg-accent text-accent-ink"
-                : "bg-accent/80 text-accent-ink"
+            className={`flex min-w-7 basis-0 flex-col justify-between overflow-hidden rounded-[0.4375rem] border border-accent/60 px-1.5 py-1 text-ink-primary ${
+              index % 2 === 0 ? "bg-accent/30" : "bg-accent/20"
             }`}
           >
-            <span className="font-mono text-[0.6875rem] leading-4 font-bold">
+            <span className="text-2xs leading-4 font-bold tabular-nums">
               #{item.rank}
             </span>
-            <span className="truncate font-mono text-[0.625rem] leading-3 tabular-nums max-sm:hidden">
+            <span className="truncate text-[0.625rem] leading-3 text-ink-secondary tabular-nums max-sm:hidden">
               {formatTime(item.duration_s)}
             </span>
           </li>
@@ -709,10 +684,10 @@ function SequencePreview({
       </ol>
       <div
         aria-hidden="true"
-        className="h-1 overflow-hidden rounded-pill bg-surface-subtle"
+        className="h-1 overflow-hidden rounded-pill bg-surface-control"
       >
         <div
-          className={`h-full rounded-pill ${fill >= 1 ? "bg-signal" : "bg-ink-tertiary/60"}`}
+          className={`h-full rounded-pill ${fill >= 1 ? "bg-status-warning" : "bg-ink-tertiary/60"}`}
           style={{ width: `${Math.round(fill * 100)}%` }}
         />
       </div>
@@ -727,10 +702,7 @@ function HighlightsProgressPanel({
 }) {
   if (highlights === null) {
     return (
-      <div
-        className="flex items-center gap-3 rounded-card border border-border-subtle bg-surface-elevated p-4 text-sm"
-        aria-live="polite"
-      >
+      <div className="flex items-center gap-3 py-2 text-sm" aria-live="polite">
         <Spinner />
         <p className="font-medium text-ink-primary">
           Starting highlights render…
@@ -748,22 +720,14 @@ function HighlightsProgressPanel({
   return (
     <div
       aria-live="polite"
-      className="flex flex-col gap-4 rounded-card border border-border-subtle bg-surface-elevated p-4 sm:p-5"
+      className="flex flex-col gap-4 rounded-card border border-border-subtle p-4 sm:p-5"
     >
       <div className="flex items-start gap-3">
-        {isQueued ? (
-          <span
-            aria-hidden="true"
-            className="mt-1.5 size-2.5 shrink-0 rounded-full bg-signal motion-safe:animate-pulse"
-          />
-        ) : (
-          <Spinner className="mt-0.5" />
-        )}
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <Badge tone={isQueued ? "neutral" : "accent"}>
+            <StatusChip status={isQueued ? "queued" : "running"}>
               {isQueued ? "Queued" : (step ?? "Rendering")}
-            </Badge>
+            </StatusChip>
             <p className="text-sm font-medium text-ink-primary">
               {isQueued ? "Waiting in render queue…" : label}
             </p>
@@ -794,7 +758,7 @@ function HighlightsProgressPanel({
                 skipped
                   ? "text-ink-tertiary"
                   : done
-                    ? "text-success-soft-ink"
+                    ? "text-ink-secondary"
                     : active
                       ? "font-semibold text-ink-primary"
                       : "text-ink-tertiary"
@@ -802,11 +766,11 @@ function HighlightsProgressPanel({
             >
               <span
                 aria-hidden="true"
-                className={`flex size-4 shrink-0 items-center justify-center rounded-pill font-mono text-[0.625rem] ${
+                className={`flex size-4 shrink-0 items-center justify-center rounded-pill text-[0.625rem] ${
                   done
-                    ? "bg-success text-surface-canvas"
+                    ? "bg-status-done text-primary-ink"
                     : active
-                      ? "border border-accent text-accent"
+                      ? "border border-status-running text-status-running"
                       : "border border-border-strong"
                 }`}
               >

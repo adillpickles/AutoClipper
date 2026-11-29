@@ -15,6 +15,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ResultsScreen } from "@/components/results-screen";
+import { makeJob, makeSummary, startAt } from "@/test/results-page";
 import type {
   AnalysisResult,
   CandidateMedia,
@@ -75,6 +76,8 @@ vi.mock("@/components/highlights-dialog", async () => {
 });
 
 const api = vi.hoisted(() => ({
+  getJob: vi.fn(),
+  getJobStatuses: vi.fn(),
   getHealth: vi.fn(),
   getResult: vi.fn(),
   getCandidateMedia: vi.fn(),
@@ -84,10 +87,14 @@ const api = vi.hoisted(() => ({
   reanalyzeJob: vi.fn(),
 }));
 
-vi.mock("next/navigation", () => ({
-  useParams: () => ({ jobId: "job_1" }),
-  useRouter: () => ({ push: vi.fn() }),
-}));
+vi.mock("next/navigation", async () => {
+  const { useTestSearchParams } = await import("@/test/results-page");
+  return {
+    useParams: () => ({ jobId: "job_1" }),
+    useRouter: () => ({ push: vi.fn() }),
+    useSearchParams: useTestSearchParams,
+  };
+});
 
 vi.mock("@/lib/api/client", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -171,7 +178,7 @@ function doneExport(req: CreateExportRequest): Export {
 
 async function showResults() {
   render(<ResultsScreen />);
-  await screen.findByRole("button", { name: "Timeline" });
+  await screen.findByRole("radio", { name: "Timeline" });
 }
 
 // Vitest keeps a module once it has loaded, so each chunk is loaded by one test only, and the
@@ -184,6 +191,9 @@ describe("ResultsScreen lazy views", () => {
     vi.stubGlobal("cancelIdleCallback", () => undefined);
     // The boundary logs what it caught; keep the test output quiet.
     vi.spyOn(console, "error").mockImplementation(() => undefined);
+    startAt("/jobs/job_1/results");
+    api.getJob.mockResolvedValue(makeJob());
+    api.getJobStatuses.mockResolvedValue([makeSummary()]);
     api.getHealth.mockResolvedValue({
       status: "ok",
       schema_version: "1.1",
@@ -208,13 +218,13 @@ describe("ResultsScreen lazy views", () => {
     window.localStorage.clear();
   });
 
-  it("shows the clip-list skeleton while the timeline loads, and a retry when it fails", async () => {
+  it("shows a placeholder while the timeline loads, and a retry when it fails", async () => {
     const timeline = chunks.timeline!;
     await showResults();
     timeline.fail = true;
-    fireEvent.click(screen.getByRole("button", { name: "Timeline" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Timeline" }));
 
-    // Placeholder: the clip-list skeleton, labelled for screen readers.
+    // Placeholder: a skeleton, labelled for screen readers.
     expect(await screen.findByLabelText("Loading the timeline…")).toBeTruthy();
 
     // The chunk fails: an error with a retry, and the rest of the page is still there.
@@ -225,20 +235,18 @@ describe("ResultsScreen lazy views", () => {
       }),
     ).toBeTruthy();
     expect(
-      screen.getByRole("button", { name: "Make highlights video" }),
+      screen.getByRole("button", { name: "Highlights video" }),
     ).toBeTruthy();
 
-    // "Show clip cards" goes back to the cards.
-    fireEvent.click(screen.getByRole("button", { name: "Show clip cards" }));
+    // "Show the grid" goes back to the grid.
+    fireEvent.click(screen.getByRole("button", { name: "Show the grid" }));
     expect(
-      screen
-        .getByRole("button", { name: "Clip cards" })
-        .getAttribute("aria-pressed"),
+      screen.getByRole("radio", { name: "Grid" }).getAttribute("aria-checked"),
     ).toBe("true");
     expect(screen.queryByText("Couldn't load the timeline")).toBeNull();
 
     // Back on the timeline it fails again; Try again loads the chunk afresh and it loads.
-    fireEvent.click(screen.getByRole("button", { name: "Timeline" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Timeline" }));
     await screen.findByRole("heading", { name: "Couldn't load the timeline" });
     const loadsBefore = timeline.loads;
     timeline.fail = false;
@@ -248,8 +256,8 @@ describe("ResultsScreen lazy views", () => {
     expect(screen.queryByText("Couldn't load the timeline")).toBeNull();
 
     // Once loaded, switching back to the timeline is instant: no placeholder flash.
-    fireEvent.click(screen.getByRole("button", { name: "Clip cards" }));
-    fireEvent.click(screen.getByRole("button", { name: "Timeline" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Grid" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Timeline" }));
     expect(screen.getByText("The timeline view")).toBeTruthy();
     expect(screen.queryByLabelText("Loading the timeline…")).toBeNull();
     expect(timeline.loads).toBe(loadsBefore + 1);
@@ -258,15 +266,13 @@ describe("ResultsScreen lazy views", () => {
   it("shows a retry in a dialog when the highlights dialog can't load", async () => {
     const highlights = chunks.highlights!;
     await showResults();
-    const open = screen.getByRole("button", { name: "Make highlights video" });
+    const open = screen.getByRole("button", { name: "Highlights video" });
 
     // While the chunk loads, the dialog's frame is already open: focus is trapped inside it and
     // Escape closes it.
     open.focus();
     fireEvent.click(open);
-    const loading = screen.getByRole("dialog", {
-      name: "Make highlights video",
-    });
+    const loading = screen.getByRole("dialog", { name: "Highlights video" });
     expect(within(loading).getByRole("status").textContent).toContain(
       "Loading the highlights video maker",
     );
@@ -294,7 +300,7 @@ describe("ResultsScreen lazy views", () => {
     ).toBeTruthy();
     expect(highlights.loads).toBe(loadsBefore + 1);
     expect(
-      screen.getByRole("dialog", { name: "Make highlights video" }),
+      screen.getByRole("dialog", { name: "Highlights video" }),
     ).toBeTruthy();
 
     // Back to the results closes it.
@@ -304,9 +310,7 @@ describe("ResultsScreen lazy views", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
 
     // Opened again, it fails again; Try again loads it.
-    fireEvent.click(
-      screen.getByRole("button", { name: "Make highlights video" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Highlights video" }));
     await screen.findByRole("heading", {
       name: "Couldn't open the highlights video maker",
     });

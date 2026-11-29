@@ -1,0 +1,207 @@
+"use client";
+
+// A clip's frames: the grid's square cover (the finished clip's poster, 9:16 at full height
+// over a blurred, darkened copy of itself) and the list's and pop-up's 9:16 player. Before the
+// file is ready both show the render's status instead, the grid over the VOD's thumbnail.
+
+import { useEffect, useRef, useState } from "react";
+
+import { PosterVideo } from "@/components/poster-video";
+import { Button } from "@/components/ui/button";
+import { MediaChip } from "@/components/ui/media-tile";
+import type { Candidate } from "@/lib/api/types";
+import { clipPoster } from "@/lib/clip-poster";
+import { isClipReady, type ClipExport } from "@/lib/clip-export";
+import { formatTime } from "@/lib/format";
+
+import { ClipStatus } from "./clip-status";
+
+/** The quiet backdrop behind a clip that has no picture yet. */
+export const EMPTY_FRAME =
+  "bg-[radial-gradient(90%_60%_at_50%_35%,var(--surface-elevated),var(--surface-media))]";
+
+/** The clip's length: the rendered file's when there is one, else the moment's. */
+export function clipLengthS(candidate: Candidate, clip: ClipExport): number {
+  return clip.kind === "export"
+    ? clip.export.end_s - clip.export.start_s
+    : candidate.end_s - candidate.start_s;
+}
+
+export function DurationChip({ seconds }: { seconds: number }) {
+  return (
+    <MediaChip>
+      <span className="sr-only">Length</span> {formatTime(seconds)}
+    </MediaChip>
+  );
+}
+
+/** A poster frame of a finished clip, for the grid's cover; `null` until it's captured. */
+function usePoster(url: string | null): string | null {
+  const [poster, setPoster] = useState<{ url: string; src: string } | null>(
+    null,
+  );
+  useEffect(() => {
+    if (!url) return;
+    let cancelled = false;
+    clipPoster(url).then(
+      (src) => {
+        if (!cancelled) setPoster({ url, src });
+      },
+      () => undefined,
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [url]);
+  return url && poster?.url === url ? poster.src : null;
+}
+
+/** The picture behind a grid cover's 9:16 frame: the same image, blurred and darkened. */
+function BlurredFill({ src }: { src: string }) {
+  return (
+    // A data: URL captured from the clip, or the VOD's thumbnail.
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={src}
+      alt=""
+      aria-hidden="true"
+      className="absolute inset-0 size-full scale-125 object-cover blur-xl brightness-[0.4] saturate-150"
+    />
+  );
+}
+
+/** The 9:16 frame in the middle of a square cover, at full height. */
+const CENTRE_FRAME =
+  "absolute inset-y-0 left-1/2 h-full w-[56.25%] -translate-x-1/2 object-cover";
+
+/**
+ * The grid tile's square cover: the finished clip's poster, 9:16 at full height over a blurred
+ * copy of itself. Until it's ready, the render's status over the VOD's thumbnail (`backdrop`,
+ * the one image the page already has), blurred and dimmed the same way.
+ */
+export function ClipCover({
+  candidate,
+  clip,
+  backdrop,
+  onRetry,
+}: {
+  candidate: Candidate;
+  clip: ClipExport;
+  /** The VOD's thumbnail, shown dimmed while the clip renders. */
+  backdrop: string | null;
+  onRetry: () => void;
+}) {
+  const ready = isClipReady(clip);
+  const poster = usePoster(ready ? clip.url : null);
+  const fill = poster ?? backdrop;
+  return (
+    <div className={`absolute inset-0 overflow-hidden ${EMPTY_FRAME}`}>
+      {fill && <BlurredFill src={fill} />}
+      {poster ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={poster}
+          alt=""
+          className={`${CENTRE_FRAME} transition-transform duration-200 ease-out group-hover/tile:scale-[1.02] motion-safe:animate-scrim-in`}
+        />
+      ) : (
+        backdrop && (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={backdrop}
+            alt=""
+            aria-hidden="true"
+            className={`${CENTRE_FRAME} blur-[3px] brightness-50`}
+          />
+        )
+      )}
+      {!ready && (
+        // Above the tile's open area so "Try again" stays clickable.
+        <div className="pointer-events-none absolute inset-0 z-[2] flex items-center justify-center p-2 [&_button]:pointer-events-auto">
+          <ClipStatus
+            clip={clip}
+            onRetry={onRetry}
+            compact
+            subject={`clip ${candidate.rank}`}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The list's and pop-up's 9:16 player, or the clip's status while it renders. `onRender` is for
+ * a moment past the top 10 that hasn't been asked for yet: it shows "Render this clip" instead.
+ */
+export function ClipPlayer({
+  candidate,
+  clip,
+  onRetry,
+  onRender,
+  className = "",
+}: {
+  candidate: Candidate;
+  clip: ClipExport;
+  onRetry: () => void;
+  onRender?: () => void;
+  className?: string;
+}) {
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const frameRef = useRef<HTMLDivElement | null>(null);
+  const ready = isClipReady(clip);
+  const videoFailed = ready && failedUrl === clip.url;
+  const span = `${formatTime(candidate.start_s)}–${formatTime(candidate.end_s)}`;
+  return (
+    <div
+      ref={frameRef}
+      // Takes focus from "Render this clip" once it's pressed and replaced by the progress.
+      tabIndex={-1}
+      className={`relative aspect-[9/16] shrink-0 overflow-hidden rounded-card bg-surface-media outline-none ${className}`}
+    >
+      {/* Only the finished 1080×1920 export plays here, never the 16:9 preview. PosterVideo
+          uses object-contain, so fullscreen shows the whole vertical clip (#185). */}
+      {ready && !videoFailed ? (
+        <PosterVideo
+          key={clip.url}
+          src={clip.url}
+          label={`Clip ${candidate.rank}, ${span} in the stream`}
+          controls="on-play"
+          onFailed={() => setFailedUrl(clip.url)}
+        />
+      ) : onRender ? (
+        <div
+          className={`absolute inset-0 flex flex-col items-center justify-center gap-2 p-3 text-center ${EMPTY_FRAME}`}
+        >
+          <Button
+            variant="media"
+            size="sm"
+            onClick={() => {
+              onRender();
+              frameRef.current?.focus();
+            }}
+          >
+            Render this clip
+            <span className="sr-only"> (clip {candidate.rank})</span>
+          </Button>
+        </div>
+      ) : (
+        <div
+          className={`absolute inset-0 flex items-center justify-center p-3 ${EMPTY_FRAME}`}
+        >
+          <ClipStatus
+            clip={clip}
+            onRetry={onRetry}
+            videoFailed={videoFailed}
+            subject={`clip ${candidate.rank}`}
+          />
+        </div>
+      )}
+      {!ready && (
+        <span className="pointer-events-none absolute right-2 bottom-2">
+          <DurationChip seconds={clipLengthS(candidate, clip)} />
+        </span>
+      )}
+    </div>
+  );
+}

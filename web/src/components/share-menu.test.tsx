@@ -10,12 +10,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import {
-  ClipShareMenu,
-  OK_STATUS_MS,
-  ShareMenu,
-} from "@/components/share-menu";
-import type { Candidate, Export } from "@/lib/api/types";
+import { OK_STATUS_MS, ShareMenu } from "@/components/share-menu";
 import type { ShareEnvironment } from "@/lib/share";
 
 const LINK = "https://www.twitch.tv/videos/9000000001?t=2m5s";
@@ -389,62 +384,29 @@ describe("ShareMenu review fixes", () => {
   });
 });
 
-describe("ClipShareMenu", () => {
-  const candidate: Candidate = {
-    candidate_id: "c001",
-    rank: 2,
-    score: 1,
-    start_s: 100,
-    end_s: 130,
-    source: "discovered",
-    n_viewer_clips: 0,
-    top_signals: [],
-    title: "Big play",
-  } as Candidate;
-  const done = {
-    export_id: "exp_1",
-    state: "done",
-    start_s: 125,
-    end_s: 130,
-    download_url: "/api/v1/exports/exp_1/file",
-  } as Export;
-
-  it("renders nothing until the export is done", () => {
-    const { container } = render(
-      <ClipShareMenu
-        clip={{
-          kind: "export",
-          export: { ...done, state: "running" },
-          url: null,
-        }}
-        candidate={candidate}
-        filename="f.mp4"
-        videoId="9000000001"
-      />,
-    );
-    expect(container.innerHTML).toBe("");
-  });
-
-  it("shares the export's own start", async () => {
-    const writeText = vi.fn(async () => {});
-    Object.defineProperty(navigator, "clipboard", {
-      value: { writeText },
-      configurable: true,
-    });
+describe("ShareMenu icon trigger", () => {
+  it("is a round icon button named after what it shares, opening the same menu", () => {
     render(
-      <ClipShareMenu
-        clip={{ kind: "export", export: done, url: "/x.mp4" }}
-        candidate={candidate}
-        filename="f.mp4"
+      <ShareMenu
+        fileUrl="/api/v1/exports/exp_1/file"
+        filename="clip.mp4"
+        title="Chat lost it"
         videoId="9000000001"
+        startS={125}
+        subject="clip 1"
+        trigger="icon"
+        environment={{ fetch: mp4Fetch() }}
       />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Share clip 2" }));
-    await act(async () => {
-      fireEvent.click(
-        screen.getByRole("menuitem", { name: /Copy VOD timestamp link/ }),
-      );
-    });
-    expect(writeText).toHaveBeenCalledWith(LINK);
+    const button = trigger();
+    expect(button.textContent).toBe("");
+    fireEvent.click(button);
+    expect(
+      screen.getAllByRole("menuitem").map((item) => item.textContent),
+    ).toEqual([
+      expect.stringContaining("Download"),
+      expect.stringContaining("Copy caption"),
+      expect.stringContaining("Copy VOD timestamp link"),
+    ]);
   });
 });

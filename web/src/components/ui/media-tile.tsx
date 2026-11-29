@@ -32,7 +32,7 @@ export function MediaChip({
 }
 
 /**
- * A 16:9 or 9:16 cover with overlay slots, then a title line and a meta line: the building
+ * A 16:9, 9:16 or square cover with overlay slots, then a title line and a meta line: the building
  * block of the library, channel and results grids.
  *
  * With `href` (or `onOpen`) the whole tile opens it: the title is the link or button and its
@@ -65,7 +65,8 @@ export function MediaTile({
   ref,
   className = "",
 }: {
-  aspect?: "16/9" | "9/16";
+  /** "1/1" fits a 9:16 clip centred on a blurred fill (the results grid). */
+  aspect?: "16/9" | "9/16" | "1/1";
   /** The cover image. */
   src?: string | null;
   alt?: string;
@@ -150,7 +151,11 @@ export function MediaTile({
     >
       <div
         className={`relative overflow-hidden rounded-card bg-surface-media outline-2 outline-offset-2 transition-[outline-color] duration-200 ${
-          aspect === "9/16" ? "aspect-[9/16]" : "aspect-video"
+          aspect === "9/16"
+            ? "aspect-[9/16]"
+            : aspect === "1/1"
+              ? "aspect-square"
+              : "aspect-video"
         } ${
           highlighted ? "outline-accent" : "outline-transparent"
         } group-has-[[data-tile-open]:focus-visible]/tile:outline-focus-ring`}
