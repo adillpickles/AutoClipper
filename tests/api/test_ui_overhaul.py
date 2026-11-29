@@ -1431,6 +1431,23 @@ def test_pipeline_channel_listing_remembers_its_vods(
     assert summary["thumbnail_url"] == first["thumbnail_url"]
 
 
+def test_a_failed_recording_check_does_not_fail_the_lookup(
+    pipeline: Callable[..., TestClient],
+) -> None:
+    client = pipeline(
+        helix_factory=lambda: _fake_helix(
+            _videos(),
+            httpx.Response(400, json={"error": "Bad Request", "status": 400, "message": "x"}),
+            httpx.Response(200, json=_fixture("helix_users.json")),
+        )
+    )
+
+    response = client.get(f"{API}/vods/lookup", params={"vod": "9100000001"})
+
+    assert response.status_code == 200
+    assert response.json()["video_id"] == "9100000001"
+
+
 def test_a_vod_that_is_still_recording_is_unsupported(
     pipeline: Callable[..., TestClient], client: TestClient
 ) -> None:

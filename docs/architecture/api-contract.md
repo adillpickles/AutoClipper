@@ -494,7 +494,7 @@ To continue browsing, pass the last page's `next_cursor` as `before`. The cursor
 
 ### 3.10 Look up a VOD
 
-`GET /api/v1/vods/lookup?vod=<link or ID>` (#259) returns `200` `VodInfo` with `Cache-Control: no-store`: what the setup page shows before a job exists. `vod` is required and takes the inputs of § 3.1; another query parameter is `422 invalid_request`. Pipeline mode asks Twitch (Helix Get Videos, then Get Streams to see whether the VOD is still being recorded, then Get Users for the channel); the mock serves its scenarios (§ 11). A successful pipeline lookup is remembered for a while, so a job created for that VOD right after it shows its title, channel, avatar and thumbnail in the Library from the start (§ 3.7).
+`GET /api/v1/vods/lookup?vod=<link or ID>` (#259) returns `200` `VodInfo` with `Cache-Control: no-store`: what the setup page shows before a job exists. `vod` is required and takes the inputs of § 3.1; another query parameter is `422 invalid_request`. Pipeline mode asks Twitch (Helix Get Videos, then Get Streams to see whether the VOD is still being recorded, then Get Users for the channel); if the Get Streams check fails for any reason other than a rate limit, the VOD is treated as finished rather than failing the lookup. The mock serves its scenarios (§ 11). A successful pipeline lookup is remembered for a while, so a job created for that VOD right after it shows its title, channel, avatar and thumbnail in the Library from the start (§ 3.7).
 
 `VodInfo`:
 

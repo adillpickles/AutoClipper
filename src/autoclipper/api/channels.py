@@ -356,8 +356,15 @@ def lookup_vod(
         if video.type != "archive":
             return video, None, False  # no channel lookup for a video that can't be analyzed
         # An archive whose stream is still live is still recording, as the channel list
-        # checks (§ 9.7).
-        live_stream_id = helix.get_live_stream_id(video.broadcaster_id)
+        # checks (§ 9.7). The check is a courtesy: if Twitch can't answer it (other than a rate
+        # limit), the VOD is treated as finished instead of failing the whole lookup.
+        try:
+            live_stream_id = helix.get_live_stream_id(video.broadcaster_id)
+        except TwitchRateLimitError:
+            raise
+        except TwitchAPIError as exc:
+            log.warning("could not check whether video_id=%s is still recording: %s", video_id, exc)
+            live_stream_id = None
         if live_stream_id is not None and video.stream_id == live_stream_id:
             return video, None, True
         (user,) = helix.get_users_by_id([video.broadcaster_id])

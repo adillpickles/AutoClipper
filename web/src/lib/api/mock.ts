@@ -2322,8 +2322,10 @@ function roundMs(value: number | null): number | null {
 function jobOptionsFrom(request: CreateJobRequest): JobOptions {
   const start = optionalNumber(request.range_start_s, "range_start_s");
   const end = optionalNumber(request.range_end_s, "range_end_s");
+  // Rounded first, like the server, so a start that rounds to 0 means "from the start" too.
+  const roundedStart = roundMs(start);
   const options: JobOptions = {
-    range_start_s: start === 0 ? null : roundMs(start),
+    range_start_s: roundedStart === 0 ? null : roundedStart,
     range_end_s: roundMs(end),
     clip_length:
       optionalEnum(
