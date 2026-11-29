@@ -2004,6 +2004,14 @@ class MockService:
                     f"The request is invalid: layout {request.layout} isn't available.",
                     {"fields": ["layout"]},
                 )
+            if request.crop is not None and request.layout == "fit":
+                raise ApiException(
+                    422,
+                    "invalid_request",
+                    "The request is invalid: the fit layout shows the whole frame, so it takes "
+                    "no crop.",
+                    {"fields": ["crop"]},
+                )
             if request.facecam_crop is not None and request.layout not in FACECAM_LAYOUTS:
                 raise ApiException(
                     422,

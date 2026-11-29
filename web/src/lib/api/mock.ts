@@ -1765,6 +1765,14 @@ export function createMockClient(
       }
       checkRect(request.crop, "crop");
       checkRect(request.facecam_crop, "facecam_crop");
+      if ((request.crop ?? null) !== null && request.layout === "fit") {
+        throw new ApiRequestError(422, {
+          code: "invalid_request",
+          message:
+            "The request is invalid: the fit layout shows the whole frame, so it takes no crop.",
+          details: { fields: ["crop"] },
+        });
+      }
       if (
         (request.facecam_crop ?? null) !== null &&
         request.layout !== "stacked" &&

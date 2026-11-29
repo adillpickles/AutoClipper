@@ -422,6 +422,10 @@ describe("mock exports, highlights and health", () => {
       { fields: ["crop"] },
     ]);
     expect(facecam.details).toEqual({ fields: ["facecam_crop"] });
+    const fit = await apiError(
+      client.createExport({ ...body, layout: "fit", crop }),
+    );
+    expect(fit.details).toEqual({ fields: ["crop"] });
   });
 
   it("renders fit and screenshare as a center crop and says so", async () => {

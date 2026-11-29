@@ -926,9 +926,12 @@ def test_a_facecam_crop_needs_a_facecam_layout(client: TestClient) -> None:
         f"{API}/exports",
         json=_export(job["job_id"], layout="center_crop", facecam_crop=FACECAM),
     )
+    fit = client.post(f"{API}/exports", json=_export(job["job_id"], layout="fit", crop=CROP))
 
     assert response.status_code == 422
     assert response.json()["error"]["details"] == {"fields": ["facecam_crop"]}
+    assert fit.status_code == 422
+    assert fit.json()["error"]["details"] == {"fields": ["crop"]}
 
 
 def test_the_mock_renders_fit_and_screenshare_as_center_crop_and_says_so(
