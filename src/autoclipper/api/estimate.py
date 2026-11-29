@@ -2,10 +2,12 @@
 
 The six analysis stages differ a lot in length: downloading a VOD's audio takes about 90 s per
 VOD-hour, scoring it about a second. So each stage has an expected duration, a fixed part plus a
-part per hour of the VOD the job analyzes (the job's range when it has one), from measured runs:
-the 25-VOD pilot ingest (docs/data/pilot-report.md § 9, 103 VOD-hours) for the four ingest stages
-and the analyze profile of #252 for features and ranking. A stage the data directory already
-holds (its catalog row is done, so ingest will pass over it) is expected to take no time.
+part per hour, from measured runs: the 25-VOD pilot ingest (docs/data/pilot-report.md § 9, 103
+VOD-hours) for the four ingest stages and the analyze profile of #252 for features and ranking.
+The ingest stages scale with the whole VOD, because ingest downloads and caches all of it even for
+a job with a range (#265); the features and ranking scale with the part the job analyzes (its
+range, else the whole VOD). A stage the data directory already holds (its catalog row is done,
+so ingest will pass over it) is expected to take no time.
 
 While the job runs, `JobEstimate` refines that plan:
 
@@ -22,8 +24,8 @@ While the job runs, `JobEstimate` refines that plan:
 
 The overall fraction is the share of the job's expected total time that has passed: elapsed /
 (elapsed + time left). It never moves backwards and stays below 1 while the job runs (the job's
-``progress`` is ``null`` once it's done). There is no estimate (``null``) until the length of what
-the job analyzes is known.
+``progress`` is ``null`` once it's done). There is no estimate (``null``) until the VOD's length is
+known.
 """
 
 import itertools
@@ -38,7 +40,7 @@ from autoclipper.ingest.vod import LOCAL_FILE_TOOL
 
 @dataclass(frozen=True, slots=True)
 class StageCost:
-    """A stage's expected duration: `fixed_s` plus `per_hour_s` per hour analyzed."""
+    """A stage's expected duration: `fixed_s` plus `per_hour_s` per hour of VOD it processes."""
 
     fixed_s: float
     per_hour_s: float
@@ -92,6 +94,9 @@ _STEP_STAGES: Final = {
 }
 """The analysis stage of each ingest step (catalog ``object_type``)."""
 
+INGEST_STAGES: Final = frozenset(_STEP_STAGES.values())
+"""The stages that ingest the whole VOD, whatever the job's range (#265)."""
+
 
 def analyzed_span_s(
     duration_s: float | None, range_start_s: float | None, range_end_s: float | None
@@ -142,13 +147,18 @@ class JobEstimate:
 
     Args:
         started: When the job began running.
-        span_s: Seconds of the VOD the job analyzes (`analyzed_span_s`), None until known.
+        vod_s: The whole VOD's length, None until known; the ingest stages scale with it.
+        range_start_s: The job's range (``JobOptions``), if any; the features and ranking
+            scale with the part of the VOD it leaves (`analyzed_span_s`).
+        range_end_s: See `range_start_s`.
         cached: Stages ingest will pass over (`cached_stages`).
         local_audio: Whether the job converts its own video file's audio instead of downloading.
     """
 
     started: float
-    span_s: float | None = None
+    vod_s: float | None = None
+    range_start_s: float | None = None
+    range_end_s: float | None = None
     cached: Collection[str] = frozenset()
     local_audio: bool = False
     # When each stage that has begun began, by 0-based stage index, in order.
@@ -173,7 +183,7 @@ class JobEstimate:
             now: The current time.
             stage_fraction: The current stage's measured fraction, if any.
         """
-        if self.span_s is None:
+        if self.vod_s is None or self.vod_s <= 0:
             return None, None
         expected = self._expected(uncached=False)
         current = max(self._began)
@@ -193,13 +203,17 @@ class JobEstimate:
 
     def _expected(self, *, uncached: bool) -> list[float]:
         """Each stage's expected seconds; cached ones 0 unless `uncached`."""
-        assert self.span_s is not None
-        hours = self.span_s / 3600.0
+        assert self.vod_s is not None
+        vod_hours = self.vod_s / 3600.0
+        # A range past the VOD's end leaves nothing; the job fails `invalid_range` (§ 3.5).
+        span_s = analyzed_span_s(self.vod_s, self.range_start_s, self.range_end_s) or 0.0
         costs = dict(STAGE_COSTS)
         if self.local_audio:
             costs["downloading_audio"] = LOCAL_AUDIO_COST
         return [
-            0.0 if name in self.cached and not uncached else costs[name].seconds(hours)
+            0.0
+            if name in self.cached and not uncached
+            else costs[name].seconds(vod_hours if name in INGEST_STAGES else span_s / 3600.0)
             for name in _STAGE_NAMES
         ]
 

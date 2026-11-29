@@ -6,6 +6,7 @@ import pytest
 
 from autoclipper.api import mock
 from autoclipper.api.estimate import (
+    INGEST_STAGES,
     LOCAL_AUDIO_COST,
     MAX_RUNNING_FRACTION,
     MIN_MEASURED_S,
@@ -60,19 +61,30 @@ def test_without_the_length_there_is_no_estimate() -> None:
 
 
 def test_a_fresh_job_expects_every_stage_scaled_by_its_length() -> None:
-    one_hour = JobEstimate(started=0.0, span_s=HOUR)
-    two_hours = JobEstimate(started=0.0, span_s=2 * HOUR)
+    one_hour = JobEstimate(started=0.0, vod_s=HOUR)
+    two_hours = JobEstimate(started=0.0, vod_s=2 * HOUR)
 
     assert one_hour.estimate(0.0) == (0.0, round(expected_total(1.0), 1))
     assert two_hours.estimate(0.0) == (0.0, round(expected_total(2.0), 1))
-    # A range of half the VOD halves the per-hour part.
-    half = JobEstimate(started=0.0, span_s=analyzed_span_s(HOUR, 0.0, 1800.0))
-    assert half.estimate(0.0)[1] == round(expected_total(0.5), 1)
+
+
+def test_a_range_scales_only_the_analysis_not_the_downloads() -> None:
+    """Ingest fetches the whole VOD even for a ranged job (#265); only scoring is cut short."""
+    ranged = JobEstimate(started=0.0, vod_s=2 * HOUR, range_start_s=600.0, range_end_s=2400.0)
+
+    assert set(STAGES[:4]) == INGEST_STAGES
+    downloads = sum(STAGE_COSTS[name].seconds(2.0) for name in STAGES[:4])
+    analysis = sum(STAGE_COSTS[name].seconds(0.5) for name in STAGES[4:])
+    assert ranged.estimate(0.0) == (0.0, round(downloads + analysis, 1))
+    # A range past the VOD's end leaves no analysis: only the fixed part of those stages.
+    past = JobEstimate(started=0.0, vod_s=HOUR, range_start_s=HOUR + 60.0)
+    fixed = sum(STAGE_COSTS[name].fixed_s for name in STAGES[4:])
+    assert past.estimate(0.0)[1] == round(expected_total(1.0, skip=tuple(STAGES[4:])) + fixed, 1)
 
 
 def test_cached_stages_and_a_local_file_expect_less() -> None:
-    cached = JobEstimate(started=0.0, span_s=HOUR, cached={"downloading_chat", "fetching_clips"})
-    local = JobEstimate(started=0.0, span_s=HOUR, local_audio=True)
+    cached = JobEstimate(started=0.0, vod_s=HOUR, cached={"downloading_chat", "fetching_clips"})
+    local = JobEstimate(started=0.0, vod_s=HOUR, local_audio=True)
 
     assert cached.estimate(0.0)[1] == round(
         expected_total(1.0, skip=("downloading_chat", "fetching_clips")), 1
@@ -84,7 +96,7 @@ def test_cached_stages_and_a_local_file_expect_less() -> None:
 
 
 def test_the_fraction_is_the_share_of_the_expected_time_passed() -> None:
-    estimate = JobEstimate(started=0.0, span_s=HOUR)
+    estimate = JobEstimate(started=0.0, vod_s=HOUR)
     estimate.stage_began("fetching_clips", 2.0)  # resolving took its expected 2 s
 
     fraction, eta = estimate.estimate(6.0)
@@ -95,7 +107,7 @@ def test_the_fraction_is_the_share_of_the_expected_time_passed() -> None:
 
 
 def test_cached_stages_pass_over_instantly() -> None:
-    estimate = JobEstimate(started=0.0, span_s=HOUR)
+    estimate = JobEstimate(started=0.0, vod_s=HOUR)
     before = estimate.estimate(0.5)[0]
     # Ingest found clips, chat and audio done and moved straight to the features.
     estimate.stage_began("computing_features", 0.6)
@@ -110,7 +122,7 @@ def test_cached_stages_pass_over_instantly() -> None:
 
 
 def test_a_slow_start_slows_the_rest_down() -> None:
-    estimate = JobEstimate(started=0.0, span_s=HOUR)
+    estimate = JobEstimate(started=0.0, vod_s=HOUR)
     done_s = sum(STAGE_COSTS[name].seconds(1.0) for name in STAGES[:3])
     assert done_s >= MIN_MEASURED_S
     # Resolving, clips and chat took twice their expected time.
@@ -122,7 +134,7 @@ def test_a_slow_start_slows_the_rest_down() -> None:
 
 
 def test_stages_passed_over_unseen_count_with_the_stage_before_them() -> None:
-    estimate = JobEstimate(started=0.0, span_s=HOUR)
+    estimate = JobEstimate(started=0.0, vod_s=HOUR)
     first_two = sum(STAGE_COSTS[name].seconds(1.0) for name in STAGES[:2])
     assert first_two >= MIN_MEASURED_S
     # No callback for fetching_clips: resolving and clips together took twice their time.
@@ -134,7 +146,7 @@ def test_stages_passed_over_unseen_count_with_the_stage_before_them() -> None:
 
 
 def test_an_overrunning_stage_keeps_the_eta_growing_and_the_fraction_below_one() -> None:
-    estimate = JobEstimate(started=0.0, span_s=HOUR)
+    estimate = JobEstimate(started=0.0, vod_s=HOUR)
     estimate.stage_began("downloading_chat", 0.0)  # earlier stages cached
     expected_chat = STAGE_COSTS["downloading_chat"].seconds(1.0)
     rest = sum(STAGE_COSTS[name].seconds(1.0) for name in STAGES[3:])
@@ -155,7 +167,7 @@ def test_an_overrunning_stage_keeps_the_eta_growing_and_the_fraction_below_one()
 
 
 def test_a_measured_stage_fraction_projects_the_stage() -> None:
-    estimate = JobEstimate(started=0.0, span_s=HOUR)
+    estimate = JobEstimate(started=0.0, vod_s=HOUR)
     estimate.stage_began("downloading_audio", 0.0)
     rest = sum(STAGE_COSTS[name].seconds(1.0) for name in STAGES[4:])
 
@@ -165,7 +177,7 @@ def test_a_measured_stage_fraction_projects_the_stage() -> None:
 
 
 def test_the_fraction_never_moves_backwards_and_stays_below_one() -> None:
-    estimate = JobEstimate(started=0.0, span_s=10 * HOUR)
+    estimate = JobEstimate(started=0.0, vod_s=10 * HOUR)
     seen: list[float] = []
     now = 0.0
     for stage, run_s in zip(STAGES, (1.0, 400.0, 10.0, 5000.0, 1.0, 0.5), strict=True):

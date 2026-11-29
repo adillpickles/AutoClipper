@@ -45,7 +45,7 @@ from pydantic import ValidationError
 from autoclipper.analysis import AnalysisResult, AnalysisWarning, Candidate
 from autoclipper.analyze import DEFAULT_SCORER, AnalyzeError, analyze_vod
 from autoclipper.api import mock
-from autoclipper.api.estimate import JobEstimate, analyzed_span_s, cached_stages
+from autoclipper.api.estimate import JobEstimate, cached_stages
 from autoclipper.api.store import (
     DEFAULT_DB_NAME,
     DEFAULT_MOCK_DB_NAME,
@@ -3043,9 +3043,9 @@ class MockService:
             options = record.options
             self._estimates[job_id] = JobEstimate(
                 started=self.monotonic(),
-                span_s=analyzed_span_s(
-                    record.duration_s, options.range_start_s, options.range_end_s
-                ),
+                vod_s=record.duration_s,
+                range_start_s=options.range_start_s,
+                range_end_s=options.range_end_s,
                 local_audio=source_file is not None,
             )
             record.state = "running"
@@ -3066,12 +3066,12 @@ class MockService:
             )
             return
 
-        self._update_estimate_inputs(job_id, video_id, options, catalog=True)
+        self._update_estimate_inputs(job_id, video_id, catalog=True)
 
         def stage(name: str) -> None:
             index = _STAGE_INDEX[name]
             if name == "fetching_clips":  # the VOD's metadata is saved: its length is known
-                self._update_estimate_inputs(job_id, video_id, options, catalog=False)
+                self._update_estimate_inputs(job_id, video_id, catalog=False)
             with self._lock:
                 rec = self._jobs.get(job_id)
                 if rec is None:
@@ -3163,32 +3163,28 @@ class MockService:
         )
         self._queue_top_exports(job_id)
 
-    def _update_estimate_inputs(
-        self, job_id: str, video_id: str, options: JobOptions, *, catalog: bool
-    ) -> None:
+    def _update_estimate_inputs(self, job_id: str, video_id: str, *, catalog: bool) -> None:
         """Tell a running job's estimate what the data directory knows about its VOD (#262).
 
-        The length of what it analyzes, from the VOD's saved metadata, unless a recent lookup
-        already gave it; and with `catalog`, the stages ingest will pass over because they're
-        done. Read outside the service lock (the tables have their own); a table that can't be
-        read only costs the estimate.
+        The VOD's length, from its saved metadata, unless a recent lookup already gave it; and
+        with `catalog`, the stages ingest will pass over because they're done. Read outside the
+        service lock (the tables have their own); a table that can't be read only costs the
+        estimate.
         """
         assert self.data_dir is not None
         with self._lock:
             estimate = self._estimates.get(job_id)
             if estimate is None:
                 return
-            need_span = estimate.span_s is None
+            need_length = estimate.vod_s is None
             local_audio = estimate.local_audio
-        span_s: float | None = None
+        vod_s: float | None = None
         cached: frozenset[str] | None = None
         try:
-            if need_span:
+            if need_length:
                 vod = read_vod(self.data_dir, video_id)
-                if vod is not None:
-                    span_s = analyzed_span_s(
-                        vod.duration_s, options.range_start_s, options.range_end_s
-                    )
+                if vod is not None and vod.duration_s > 0:
+                    vod_s = vod.duration_s
             if catalog:
                 entries = read_catalog(self.data_dir)
                 cached = cached_stages(entries, video_id, local_audio=local_audio)
@@ -3198,8 +3194,8 @@ class MockService:
             estimate = self._estimates.get(job_id)
             if estimate is None:
                 return
-            if span_s is not None and estimate.span_s is None:
-                estimate.span_s = span_s
+            if vod_s is not None and estimate.vod_s is None:
+                estimate.vod_s = vod_s
             if cached is not None:
                 estimate.cached = cached
 

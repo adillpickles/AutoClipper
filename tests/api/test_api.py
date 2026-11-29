@@ -3488,7 +3488,7 @@ def test_a_pipeline_job_estimates_its_progress_once_the_vod_length_is_known(
     assert job["progress"] is None  # done: 100 %, no estimate needed
 
 
-def test_a_cached_vod_and_a_range_shorten_the_estimate(
+def test_a_cached_vod_shortens_the_estimate_and_a_range_only_its_analysis(
     make_client: Callable[..., tuple[TestClient, MockService]],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -3511,7 +3511,8 @@ def test_a_cached_vod_and_a_range_shorten_the_estimate(
     rest = STAGE_COSTS["computing_features"].seconds(1.0) + STAGE_COSTS["ranking"].seconds(1.0)
     assert analysis.seen == [(0.0, round(rest, 1))]
 
-    # A range of the first half of an uncached VOD halves the per-hour part.
+    # A range of the first half of an uncached VOD halves the analysis, not the downloads:
+    # ingest fetches the whole VOD whatever the range (#265).
     other = ScriptedAnalysis(FakeMonotonic(), [(0.0, "resolving_vod")])
     other.metadata_saved = True
     ranged = scripted_pipeline_client(make_client, tmp_path / "ranged", monkeypatch, other)
@@ -3519,8 +3520,10 @@ def test_a_cached_vod_and_a_range_shorten_the_estimate(
         f"{API}/jobs", json={"vod": "9000000102", "range_start_s": 0, "range_end_s": 1800}
     )
     assert created.status_code == 201, created.text
-    total = sum(cost.seconds(0.5) for cost in STAGE_COSTS.values())
-    assert other.seen == [(0.0, round(total, 1))]
+    names = list(STAGE_COSTS)
+    downloads = sum(STAGE_COSTS[name].seconds(1.0) for name in names[:4])
+    analysis = sum(STAGE_COSTS[name].seconds(0.5) for name in names[4:])
+    assert other.seen == [(0.0, round(downloads + analysis, 1))]
 
 
 @pytest.mark.parametrize("workers", [0, MAX_ANALYSIS_WORKERS + 1])
