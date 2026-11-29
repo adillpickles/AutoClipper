@@ -1,13 +1,7 @@
 import { expect, test } from "@playwright/test";
 
-import {
-  appNav,
-  DEMO_VOD_ID,
-  DEMO_VOD_URL,
-  JOB_URL,
-  libraryPage,
-  startPage,
-} from "./selectors";
+import { freshVodUrl, startAnalysis, vodIdOf } from "./flows";
+import { appNav, libraryPage } from "./selectors";
 
 test("library page loads", async ({ page }) => {
   await page.goto("/library");
@@ -18,14 +12,17 @@ test("library page loads", async ({ page }) => {
 
 test("library lists a VOD after it is submitted", async ({ page }) => {
   await page.goto("/");
-  const start = startPage(page);
-  await start.vodInput.fill(DEMO_VOD_URL);
-  await start.submit.click();
-  await page.waitForURL(JOB_URL);
-
-  await appNav(page).library.click();
-  await page.waitForURL((url) => url.pathname === "/library");
+  const vod = freshVodUrl();
+  // Find moments on the setup page opens the library with the new job.
+  expect(await startAnalysis(page, vod)).toBe("library");
   const library = libraryPage(page);
   await expect(library.heading).toBeVisible();
-  await expect(library.jobs).toContainText(DEMO_VOD_ID);
+  await expect(library.jobs).toContainText(vodIdOf(vod));
+
+  // The sidebar's Library link shows the same list.
+  await appNav(page).library.click();
+  await page.waitForURL(
+    (url) => url.pathname === "/library" && url.search === "",
+  );
+  await expect(library.jobs).toContainText(vodIdOf(vod));
 });

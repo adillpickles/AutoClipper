@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 
-import { appNav, JOB_URL, startPage } from "./selectors";
+import { freshVodUrl, startAnalysis } from "./flows";
+import { appNav } from "./selectors";
 
 // The app shell (#258): the sidebar remembers its state, and below 768px it's a drawer.
 
@@ -35,13 +36,8 @@ test("the sidebar starts collapsed and remembers being expanded", async ({
 
 test("the sidebar shows a new analysis right away", async ({ page }) => {
   await page.goto("/");
-  const start = startPage(page);
-  // A VOD no other test submits: the demo VOD may already be analyzed by a parallel test on
-  // the shared backend, and a reused finished job never shows as running.
-  const vodId = `91${String(Date.now()).slice(-8)}`;
-  await start.vodInput.fill(`https://www.twitch.tv/videos/${vodId}`);
-  await start.submit.click();
-  await page.waitForURL(JOB_URL);
+  // A VOD no other test submits: a reused finished job never shows as running.
+  await startAnalysis(page, freshVodUrl());
   // Refreshed by the job being created and by the navigation, not the 10 s poll.
   await expect(
     appNav(page).nav.getByRole("link", { name: /\d+ (running|queued)/ }),

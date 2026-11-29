@@ -4,18 +4,39 @@ import type { Page } from "@playwright/test";
 // They go by role and accessible name (what a screen reader announces), not CSS classes or
 // layout. Names are case-insensitive patterns so small copy changes still match.
 
-/** The demo VOD from the README and `scripts/demo.*`. */
-export const DEMO_VOD_URL = "https://www.twitch.tv/videos/2941757172";
-export const DEMO_VOD_ID = "2941757172";
-
 export const JOB_URL = /\/jobs\/[^/]+$/;
 export const RESULTS_URL = /\/jobs\/[^/]+\/results$/;
 export const EDITOR_URL = /\/jobs\/[^/]+\/results\/[^/]+$/;
+/** The setup page between the start page and the analysis. */
+export const SETUP_URL = /\/new\?/;
+/** The library with the job just created outlined. */
+export const LIBRARY_HIGHLIGHT_URL = /\/library\?highlight=[^&]+/;
 
 export function startPage(page: Page) {
   return {
     vodInput: page.getByLabel(/twitch vod link/i),
-    submit: page.getByRole("button", { name: /find the best moments/i }),
+    submit: page.getByRole("button", { name: /^continue$/i }),
+    /** The `+` menu: upload a file or use a path. */
+    addFile: page.getByRole("button", { name: /add a video file/i }),
+    presets: page.getByRole("radiogroup", { name: /preset/i }),
+    recent: page.getByRole("list", { name: /recent analyses/i }),
+  };
+}
+
+export function setupPage(page: Page) {
+  return {
+    title: page.getByRole("heading", { level: 1 }),
+    rangeStart: page.getByRole("slider", { name: /range start/i }),
+    rangeEnd: page.getByRole("slider", { name: /range end/i }),
+    layout: page.getByRole("button", { name: /^layout:/i }),
+    layoutPicker: page.getByRole("dialog", { name: /^layout$/i }),
+    captionStyles: page.getByRole("radiogroup", { name: /caption style/i }),
+    /**
+     * "Find moments": the summary's on a desktop, the bottom bar's on a phone. The other one is
+     * `display: none`, so the role query only finds the one shown.
+     */
+    findMoments: page.getByRole("button", { name: /^find moments$/i }),
+    mobileBar: page.getByTestId("mobile-submit-bar"),
   };
 }
 

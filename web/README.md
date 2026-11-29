@@ -1,6 +1,6 @@
 # AutoClipper web app
 
-The Next.js frontend for AutoClipper ([app stack](../docs/decisions/0007-web-application-stack.md)). Every page sits in the [app shell](#app-shell). It has the start screen (`/`), the channel browser (`/channels`), the library (`/library`), the progress screen (`/jobs/<job_id>`), the results screen (`/jobs/<job_id>/results`), and the clip editor (`/jobs/<job_id>/results/<candidate_id>`). By default it runs in **mock mode** inside the browser so no backend is needed; set `NEXT_PUBLIC_API_ORIGIN` (e.g. `http://127.0.0.1:8000` in `web/.env.local`, see `web/.env.example`) to talk to a running `autoclipper serve` backend (#33).
+The Next.js frontend for AutoClipper ([app stack](../docs/decisions/0007-web-application-stack.md)). Every page sits in the [app shell](#app-shell). It has the start page (`/`), the setup page (`/new`), the channel browser (`/channels`), the library (`/library`), the progress screen (`/jobs/<job_id>`), the results screen (`/jobs/<job_id>/results`), and the clip editor (`/jobs/<job_id>/results/<candidate_id>`). By default it runs in **mock mode** inside the browser so no backend is needed; set `NEXT_PUBLIC_API_ORIGIN` (e.g. `http://127.0.0.1:8000` in `web/.env.local`, see `web/.env.example`) to talk to a running `autoclipper serve` backend (#33).
 
 The Library loads history in 20-row pages with a cursor. While loaded analyses or renders are active, it checks those jobs together in one request per poll.
 
@@ -43,7 +43,7 @@ npm run lint && npm run typecheck && npm run format:check && npm test && npm run
 
 ## End-to-end tests
 
-`npm run test:e2e` walks the demo path in headless Chromium with [Playwright](https://playwright.dev): start page → demo VOD link → progress → results → highlights dialog → clip editor → back to a working start form (#184), plus the library and the app shell (sidebar state, mobile drawer). Playwright builds the app and serves it on port 3197 in mock mode, so no backend is needed. Install the browser once per Playwright version first:
+`npm run test:e2e` walks the demo path in headless Chromium with [Playwright](https://playwright.dev): start page → a VOD link → setup page → library → progress → results → highlights dialog → clip editor → back to a working start page (#184), plus the setup page's options and phone layout, the library and the app shell (sidebar state, mobile drawer). Playwright builds the app and serves it on port 3197 in mock mode, so no backend is needed. Install the browser once per Playwright version first:
 
 ```bash
 npx playwright install chromium
@@ -63,18 +63,21 @@ web/
 │   │   ├── layout.tsx           # root layout: document, font, page metadata, skip link
 │   │   ├── (app)/               # pages with the sidebar (route group; not in the URL)
 │   │   │   ├── layout.tsx       # the app shell: sidebar, top bar, page
-│   │   │   ├── page.tsx         # start screen: VOD link and optional file upload or local path
+│   │   │   ├── page.tsx         # start page: the link composer, presets and recent analyses
 │   │   │   ├── channels/ library/ settings/
 │   │   │   └── jobs/[jobId]/    # progress screen; results/ holds the results screen
 │   │   ├── (focus)/             # focus pages without the sidebar (route group)
 │   │   │   ├── layout.tsx
+│   │   │   ├── new/             # the setup page: range, layout, outputs, captions, summary
 │   │   │   └── jobs/[jobId]/results/[candidateId]/   # the clip editor
 │   │   ├── icon.svg             # favicon
 │   │   └── globals.css          # Tailwind entry point, design tokens and keyframes
-│   ├── components/              # start form, job progress, results and clip cards, …
+│   ├── components/              # job progress, results and clip cards, …
+│   │   ├── start/               # start page: composer, attached file chip, presets, recent row
+│   │   ├── setup/               # setup page: range strip, layout picker, caption thumbnails, summary
 │   │   ├── shell/               # app shell: sidebar, top bar, drawer, focus top bar, setup status
 │   │   └── ui/                  # shared primitives (see Design system)
-│   └── lib/api/                 # the typed API client: types, mock mode, fixtures
+│   └── lib/                     # helpers; lib/api/ is the typed API client: types, mock mode, fixtures
 ├── e2e/                         # Playwright specs and the shared selectors (npm run test:e2e)
 ├── AGENTS.md                    # maintained by Next.js; see below
 ├── eslint.config.mjs
@@ -119,6 +122,16 @@ Pages don't restate their own name there (the nav already shows it); the browser
 
 The setup status (`components/shell/preflight-status.tsx`, logic in `use-preflight-setup.ts`) replaced the start page's full-width banner; its tests cover the checks, the download, polling and backoff. Unknown URLs get `app/not-found.tsx`, which renders inside the app shell.
 
+## Starting an analysis
+
+The **start page** (`components/start/`) is one composer: the link box (a `+` menu attaches the video by upload or by its path on this computer, and the whole card takes a dropped file), the presets from `GET /api/v1/profiles`, and Continue, which looks the VOD up (`lib/vod-lookup.ts`, a short cache so the next page opens at once) and opens the setup page. Under it, "Recent" shows the newest analyses with their progress.
+
+An attached file starts uploading at once. **`lib/upload-store.ts`** keeps uploads in a module-level store (read with `useUpload(key)`), so they keep going when the page changes; the setup page gets the store's key in its URL, shows the progress and waits for the upload before creating the job. A finished upload's server ID is kept in `sessionStorage`, so a reload of the setup page can still use it.
+
+The **setup page** (`/new?vod=<id>&profile=<id>[&upload=<key>|&path=<path>]`, `components/setup/`) is a focus page: the VOD with its range strip (two slider handles, editable times, the chat activity of an earlier analysis) and layout picker, the outputs (clips with their length, captions with a style picker, the highlights video), and a summary with the preset menu and "Find moments" (a bar at the bottom below 900px). It posts the job with its options (`setup-options.ts` builds the request) and opens `/library?highlight=<job_id>`, or `/jobs/<job_id>/results?reused=1` when a finished analysis came back (its clips keep the layout and captions they were made with). After that, the start page shows an empty form again (`lib/start-session.ts`), while going back from the setup page keeps the link and file.
+
+**`lib/profiles.ts`** loads the profiles (the built-ins when the server can't answer), picks one, names layouts, caption styles and clip lengths, and works out which captions, caption styles and layouts the server offers from `GET /api/v1/health` (`serverCapabilities`; a job or profile with anything else is refused). Settings (#270) shares it.
+
 ## Design system
 
 One dark theme. Surfaces step up in gray (`surface-canvas` #0e0e10 → `sidebar` → `panel` → `control` → `elevated`, plus `surface-media` black behind video) and **there are no shadows**: depth comes from the gray steps and 1px borders (`border-subtle` 7 %, `border-strong` 14 % white). Text is `ink-primary` / `ink-secondary` / `ink-tertiary`.
@@ -155,7 +168,7 @@ Names from the previous system (`surface-subtle`, `border-control`, `signal-soft
 | `Card`, `Badge`, `Input`/`Label`/`FieldMessage`, `Notice`, `Dialog`, `ProgressBar`/`Spinner`, `Skeleton`, `EmptyState`, `ErrorState`, `PageHeader` | The earlier primitives, restyled: no shadows or accent strips, `EmptyState` is an icon and a line with no box.                                                                                                                                                                                                                             |
 | `icons.tsx`                                                                                                                                        | Inline SVG icons on a 24px grid (`HomeIcon`, `DownloadIcon`, `MoreIcon`, …) and the `BrandMark`. No icon dependency.                                                                                                                                                                                                                       |
 
-The chat-signal strip (`SignalStrip`) stays for the current start screen.
+The chat-signal strip (`SignalStrip`) stays for the channel browser until its redesign (#267).
 
 ## Mock mode
 
