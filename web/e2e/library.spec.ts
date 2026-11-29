@@ -1,11 +1,11 @@
 import { expect, test } from "@playwright/test";
 
 import {
+  appNav,
   DEMO_VOD_ID,
   DEMO_VOD_URL,
   JOB_URL,
   libraryPage,
-  siteHeader,
   startPage,
 } from "./selectors";
 
@@ -23,7 +23,7 @@ test("library lists a VOD after it is submitted", async ({ page }) => {
   await start.submit.click();
   await page.waitForURL(JOB_URL);
 
-  await siteHeader(page).library.click();
+  await appNav(page).library.click();
   await page.waitForURL((url) => url.pathname === "/library");
   const library = libraryPage(page);
   await expect(library.heading).toBeVisible();

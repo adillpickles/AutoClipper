@@ -1,27 +1,13 @@
 import type { ReactNode } from "react";
 
+import { AlertCircleIcon, WarningIcon } from "./icons";
+
 export type ErrorStateTone = "danger" | "signal";
 
-const TONE_WRAPPER: Record<ErrorStateTone, string> = {
-  danger: "border-danger-border",
-  signal: "border-signal-border",
-};
-
-const TONE_EDGE: Record<ErrorStateTone, string> = {
-  danger: "bg-danger",
-  signal: "bg-signal",
-};
-
-const TONE_BADGE: Record<ErrorStateTone, string> = {
-  danger: "border-danger-border bg-danger-soft text-danger",
-  signal: "border-signal-border bg-signal-soft text-signal",
-};
-
-const TONE_TITLE: Record<ErrorStateTone, string> = {
-  danger: "text-danger-soft-ink",
-  signal: "text-signal-soft-ink",
-};
-
+/**
+ * A quiet failure state: an icon, a title, the message and recovery actions. `details` shows a
+ * technical line (an error code) underneath. `tone="signal"` is the warning variant.
+ */
 export function ErrorState({
   title,
   message,
@@ -46,49 +32,39 @@ export function ErrorState({
   return (
     <section
       role={alert ? "alert" : undefined}
-      className={`relative flex flex-col gap-4 overflow-hidden rounded-card border bg-surface-panel p-5 pl-6 shadow-card sm:p-6 sm:pl-7 ${TONE_WRAPPER[tone]} ${className}`}
+      className={`flex flex-col gap-4 rounded-large bg-surface-panel p-5 sm:p-6 ${className}`}
     >
-      <span
-        aria-hidden="true"
-        className={`absolute inset-y-0 left-0 w-[3px] ${TONE_EDGE[tone]}`}
-      />
       <div className="flex items-start gap-3">
         <span
           aria-hidden="true"
-          className={`mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-control border ${TONE_BADGE[tone]}`}
+          className={`mt-0.5 ${
+            tone === "danger" ? "text-status-failed" : "text-status-warning"
+          }`}
         >
-          <svg
-            viewBox="0 0 20 20"
-            fill="none"
-            className="size-4"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-          >
-            <path d="M10 5.5v5.5" />
-            <circle cx="10" cy="14.5" r="0.6" fill="currentColor" />
-          </svg>
+          {tone === "danger" ? (
+            <AlertCircleIcon className="size-5" />
+          ) : (
+            <WarningIcon className="size-5" />
+          )}
         </span>
-        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
           <Heading
-            className={`font-display font-semibold tracking-[-0.015em] text-balance ${TONE_TITLE[tone]} ${
-              Heading === "h1" ? "text-2xl sm:text-3xl" : "text-base"
+            className={`font-semibold text-balance text-ink-primary ${
+              Heading === "h1" ? "text-title" : "text-base"
             }`}
           >
             {title}
           </Heading>
-          <p className="text-sm leading-6 break-words text-ink-secondary">
-            {message}
-          </p>
+          <p className="text-sm break-words text-ink-secondary">{message}</p>
           {details && (
-            <p className="mt-1 rounded-control border border-border-subtle bg-surface-canvas/70 px-3 py-2 font-mono text-xs leading-5 break-words text-ink-secondary">
+            <p className="mt-1.5 rounded-control bg-surface-canvas px-3 py-2 text-xs break-words text-ink-secondary tabular-nums">
               {details}
             </p>
           )}
         </div>
       </div>
       {(primaryAction || secondaryAction) && (
-        <div className="flex flex-wrap items-center gap-3 sm:pl-10">
+        <div className="flex flex-wrap items-center gap-2 sm:pl-8">
           {primaryAction}
           {secondaryAction}
         </div>

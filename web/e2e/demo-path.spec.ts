@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import {
+  appNav,
   DEMO_VOD_URL,
   EDITOR_URL,
   JOB_URL,
@@ -9,7 +10,6 @@ import {
   highlightsDialog,
   readMomentCount,
   resultsPage,
-  siteHeader,
   startPage,
 } from "./selectors";
 
@@ -55,6 +55,8 @@ test("demo VOD: analyze, review clips, open highlights, edit a clip, start again
   await page.waitForURL(EDITOR_URL);
   const editor = editorPage(page);
   await expect(editor.title).toBeVisible();
+  // The editor is a focus page: no sidebar.
+  await expect(appNav(page).nav).toHaveCount(0);
   await expect(editor.startInput).toBeVisible();
   await expect(editor.endInput).toBeVisible();
   await editor.backToClips.click();
@@ -62,7 +64,7 @@ test("demo VOD: analyze, review clips, open highlights, edit a clip, start again
   await expect(results.editLinks).toHaveCount(momentCount);
 
   // Back on the start page the form works again without a reload (regression for #184).
-  await siteHeader(page).home.click();
+  await appNav(page).home.click();
   await page.waitForURL((url) => url.pathname === "/");
   const start = startPage(page);
   await expect(start.vodInput).toBeEnabled();

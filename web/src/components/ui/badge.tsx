@@ -9,23 +9,25 @@ export type BadgeTone =
   | "solid-accent"
   | "media";
 
+// Quiet chips: a tint and colored text, no border. `signal` is the warning tone (amber is
+// otherwise data-only).
 const TONE_CLASS: Record<BadgeTone, string> = {
-  neutral: "border-border-strong bg-surface-elevated text-ink-secondary",
-  accent: "border-accent-border bg-accent-soft text-accent-soft-ink",
-  signal: "border-signal-border bg-signal-soft text-signal-soft-ink",
-  success: "border-success-border bg-success-soft text-success-soft-ink",
-  danger: "border-danger-border bg-danger-soft text-danger-soft-ink",
-  "solid-accent": "border-transparent bg-accent text-accent-ink",
+  neutral: "bg-surface-control text-ink-secondary",
+  accent: "bg-accent-soft text-accent-soft-ink",
+  signal: "bg-status-warning-soft text-status-warning",
+  success: "bg-status-done-soft text-status-done",
+  danger: "bg-status-failed-soft text-status-failed",
+  "solid-accent": "bg-accent text-accent-ink",
   // On top of video thumbnails.
-  media: "border-white/15 bg-black/70 text-white backdrop-blur-sm",
+  media: "bg-black/70 text-white backdrop-blur-sm",
 };
 
 const DOT_CLASS: Record<BadgeTone, string> = {
   neutral: "bg-ink-tertiary",
   accent: "bg-accent",
-  signal: "bg-signal",
-  success: "bg-success",
-  danger: "bg-danger",
+  signal: "bg-status-warning",
+  success: "bg-status-done",
+  danger: "bg-status-failed",
   "solid-accent": "bg-accent-ink",
   media: "bg-white",
 };
@@ -51,8 +53,8 @@ export function Badge({
 }) {
   return (
     <span
-      className={`inline-flex shrink-0 items-center gap-1.5 rounded-pill border px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap ${
-        mono ? "font-mono font-medium tabular-nums" : ""
+      className={`inline-flex h-5 shrink-0 items-center gap-1.5 rounded-pill px-2 text-2xs font-medium whitespace-nowrap ${
+        mono ? "tabular-nums" : ""
       } ${TONE_CLASS[tone]} ${className}`}
     >
       {(dot || live) && (
