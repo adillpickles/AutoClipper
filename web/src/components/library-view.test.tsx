@@ -8,21 +8,34 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { LIBRARY_LAYOUT_KEY } from "@/components/library/layout-store";
 import { LibraryView } from "@/components/library-view";
 import { ApiRequestError, POLL_INTERVAL_MS } from "@/lib/api/client";
+import { JOBS_CHANGED_EVENT } from "@/lib/api/events";
 import { createMockClient, resetMockStore } from "@/lib/api/mock";
 import type {
   DeleteJobResponse,
+  Job,
   JobListResponse,
+  JobRenderSummary,
   JobSummary,
 } from "@/lib/api/types";
+import type { StatusCounts } from "@/lib/library";
 
 const state = vi.hoisted(() => ({
   listJobs: vi.fn(),
   getJobStatuses: vi.fn(),
   deleteJob: vi.fn(),
+  reanalyzeJob: vi.fn(),
+  getJob: vi.fn(),
+  loadStatusCounts: vi.fn(),
+  searchParams: new URLSearchParams(),
+}));
+
+vi.mock("next/navigation", () => ({
+  useSearchParams: () => state.searchParams,
 }));
 
 vi.mock("@/lib/api/client", async () => {
@@ -36,9 +49,30 @@ vi.mock("@/lib/api/client", async () => {
       listJobs: state.listJobs,
       getJobStatuses: state.getJobStatuses,
       deleteJob: state.deleteJob,
+      reanalyzeJob: state.reanalyzeJob,
+      getJob: state.getJob,
     }),
   };
 });
+
+// The chips' counts are their own requests (tested in lib/library.test.ts); keeping them out
+// of `listJobs` lets these tests follow the list's requests one by one.
+vi.mock("@/lib/library", async () => {
+  const actual =
+    await vi.importActual<typeof import("@/lib/library")>("@/lib/library");
+  return {
+    ...actual,
+    loadStatusCounts: (q: string) => state.loadStatusCounts(q),
+  };
+});
+
+const NO_COUNTS: StatusCounts = {
+  all: 0,
+  running: 0,
+  queued: 0,
+  done: 0,
+  failed: 0,
+};
 
 function makeSummary(overrides: Partial<JobSummary>): JobSummary {
   return {
@@ -66,6 +100,9 @@ function makeSummary(overrides: Partial<JobSummary>): JobSummary {
     started_at: "2026-11-26T15:00:01Z",
     updated_at: "2026-11-26T15:02:00Z",
     finished_at: "2026-11-26T15:02:00Z",
+    queue_position: null,
+    broadcaster_login: "user_001",
+    profile_image_url: null,
     ...overrides,
   };
 }
@@ -94,11 +131,80 @@ function finishDelete(jobId: string): DeleteJobResponse {
   return { job_id: jobId, deleted: true, deleted_files: 0 };
 }
 
+function renderJob(state_: "queued" | "running"): JobRenderSummary {
+  return {
+    render_id: `exp_${state_}`,
+    kind: "export",
+    candidate_id: "c001",
+    state: state_,
+    file_available: false,
+    download_url: null,
+    duration_s: 30,
+    created_at: "2026-11-26T15:01:00Z",
+    finished_at: null,
+  };
+}
+
+function jobs() {
+  return screen.getByRole("list", { name: "Analyses" });
+}
+
+function tiles() {
+  return within(jobs()).getAllByRole("listitem");
+}
+
+function link(name: string) {
+  return screen.getByRole("link", { name });
+}
+
+/** What screen readers hear about a job's status when its link is focused: its description. */
+function statusOf(element: HTMLElement): string | null {
+  const id = element.getAttribute("aria-describedby");
+  return id ? (document.getElementById(id)?.textContent ?? null) : null;
+}
+
+/** Every tile's or row's status, in order. */
+function statuses() {
+  return within(jobs()).getAllByRole("link").map(statusOf);
+}
+
+function channelJob(
+  id: string,
+  overrides: Partial<JobSummary> = {},
+): JobSummary {
+  return makeSummary({
+    job_id: id,
+    title: `Jynxzi ${id}`,
+    broadcaster_id: "1",
+    broadcaster_display_name: "Jynxzi",
+    broadcaster_login: "jynxzi",
+    profile_image_url: "https://example.test/jynxzi.png",
+    ...overrides,
+  });
+}
+
+function openMenu(title: string, item: string) {
+  fireEvent.click(
+    screen.getByRole("button", { name: `More actions for ${title}` }),
+  );
+  fireEvent.click(screen.getByRole("menuitem", { name: item }));
+}
+
 function openDelete(title: string) {
-  const row = screen.getByText(title).closest("li") as HTMLLIElement;
-  fireEvent.click(within(row).getByRole("button", { name: "Delete" }));
+  openMenu(title, "Delete");
+  return within(screen.getByRole("dialog", { name: "Delete this analysis?" }));
+}
+
+function chip(name: RegExp) {
   return within(
-    screen.getByRole("region", { name: `Confirm deleting ${title}` }),
+    screen.getByRole("radiogroup", { name: "Filter by status" }),
+  ).getByRole("radio", { name });
+}
+
+function viewOption(name: string) {
+  return within(screen.getByRole("radiogroup", { name: "View" })).getByRole(
+    "radio",
+    { name, exact: true } as never,
   );
 }
 
@@ -109,13 +215,20 @@ async function tickPoll() {
 }
 
 describe("LibraryView", () => {
+  beforeEach(() => {
+    state.searchParams = new URLSearchParams();
+    state.loadStatusCounts.mockResolvedValue(NO_COUNTS);
+    window.localStorage.clear();
+    window.history.replaceState(null, "", "/library");
+  });
+
   afterEach(() => {
     vi.useRealTimers();
     cleanup();
     vi.resetAllMocks();
   });
 
-  it("shows a loading skeleton, then renders the empty state when there are no jobs", async () => {
+  it("shows a loading skeleton, then the empty state with the one Analyze a VOD button", async () => {
     let resolveList: ((res: JobListResponse) => void) | undefined;
     state.listJobs.mockImplementation(
       () =>
@@ -132,14 +245,14 @@ describe("LibraryView", () => {
     });
 
     expect(screen.getByText("No analyses yet")).toBeTruthy();
-    const analyzeLinks = screen.getAllByRole("link", { name: "Analyze a VOD" });
-    expect(analyzeLinks.length).toBeGreaterThanOrEqual(2);
-    expect(analyzeLinks[0].getAttribute("href")).toBe("/");
+    const analyze = screen.getAllByRole("link", { name: "Analyze a VOD" });
+    expect(analyze).toHaveLength(1);
+    expect(analyze[0].getAttribute("href")).toBe("/");
+    // Nothing to search or filter in an empty library.
+    expect(screen.queryByRole("searchbox")).toBeNull();
     expect(
-      screen
-        .getByRole("link", { name: "Browse a channel" })
-        .getAttribute("href"),
-    ).toBe("/channels");
+      screen.getByRole("heading", { level: 1, name: "Library" }),
+    ).toBeTruthy();
   });
 
   it("shows an error state with retry when loading fails", async () => {
@@ -154,7 +267,14 @@ describe("LibraryView", () => {
     expect(await screen.findByText("Synthetic stream 1")).toBeTruthy();
   });
 
-  it("renders done, running, local-file fallback, and interrupted jobs with links and counts", async () => {
+  it("shows each job's state on its tile and opens results or the job page", async () => {
+    state.loadStatusCounts.mockResolvedValue({
+      all: 4,
+      running: 1,
+      queued: 1,
+      done: 1,
+      failed: 1,
+    });
     state.listJobs.mockResolvedValueOnce(
       page([
         makeSummary({
@@ -168,10 +288,13 @@ describe("LibraryView", () => {
             stage_count: 6,
             stage_fraction: 0.5,
             message: "Downloading audio",
+            overall_fraction: 0.56,
+            eta_s: 240,
           },
           title: null,
           broadcaster_id: null,
           broadcaster_display_name: null,
+          broadcaster_login: null,
           duration_s: null,
           candidate_count: null,
           result_available: false,
@@ -180,10 +303,18 @@ describe("LibraryView", () => {
           finished_at: null,
         }),
         makeSummary({
+          job_id: "job_queued",
+          video_id: "9000000002",
+          title: "Synthetic stream 2",
+          state: "queued",
+          queue_position: 2,
+          result_available: false,
+        }),
+        makeSummary({
           job_id: "job_done",
-          video_id: "9000000001",
           state: "done",
           warning_count: 1,
+          thumbnail_url: "https://example.test/thumb.jpg",
         }),
         makeSummary({
           job_id: "job_int",
@@ -192,6 +323,7 @@ describe("LibraryView", () => {
           title: null,
           broadcaster_id: null,
           broadcaster_display_name: null,
+          broadcaster_login: null,
           duration_s: null,
           candidate_count: null,
           result_available: false,
@@ -209,47 +341,42 @@ describe("LibraryView", () => {
 
     render(<LibraryView />);
 
-    expect(await screen.findByText("friday_vod.mp4")).toBeTruthy();
-    expect(screen.getByText("Step 4 of 6")).toBeTruthy();
-    expect(screen.getByText("Downloading audio")).toBeTruthy();
-    expect(screen.getByText("50%")).toBeTruthy();
-    expect(
-      screen.getByRole("link", { name: "View progress" }).getAttribute("href"),
-    ).toBe("/jobs/job_run");
+    const running = await screen.findByRole("link", { name: "friday_vod.mp4" });
+    expect(running.getAttribute("href")).toBe("/jobs/job_run");
+    // The cover's pill draws the status; the link's description says it.
+    expect(screen.getByText("56% · ~4 min left")).toBeTruthy();
+    expect(statusOf(running)).toBe("Running, 56%, about 4 minutes left");
+    expect(screen.queryByRole("progressbar")).toBeNull();
 
-    const list = screen.getByRole("list", { name: "Analysis jobs" });
-    expect(screen.getByText("Synthetic stream 1")).toBeTruthy();
-    expect(within(list).getByText("1 warning")).toBeTruthy();
-    expect(
-      within(list).getByText(
-        (_, el) => el?.tagName === "SPAN" && el.textContent === "3 moments",
-      ),
-    ).toBeTruthy();
-    expect(
-      within(list).getByText(
-        (_, el) =>
-          el?.tagName === "SPAN" && el.textContent === "2 exported clips",
-      ),
-    ).toBeTruthy();
-    expect(
-      within(list).getByText(
-        (_, el) =>
-          el?.tagName === "SPAN" && el.textContent === "1 highlights video",
-      ),
-    ).toBeTruthy();
-    expect(
-      screen.getByRole("link", { name: "Open results" }).getAttribute("href"),
-    ).toBe("/jobs/job_done/results");
+    const queued = link("Synthetic stream 2");
+    expect(queued.getAttribute("href")).toBe("/jobs/job_queued");
+    expect(screen.getByText("Queued · 2nd in line")).toBeTruthy();
+    expect(statusOf(queued)).toBe("Queued, 2nd in line");
 
-    expect(screen.getByText("Interrupted")).toBeTruthy();
+    const done = link("Synthetic stream 1");
+    expect(done.getAttribute("href")).toBe("/jobs/job_done/results");
+    expect(statusOf(done)).toBe("Done");
+    const doneTile = done.closest("li") as HTMLLIElement;
+    expect(within(doneTile).queryByRole("img")).toBeNull();
+    expect(within(doneTile).getByText("user_001")).toBeTruthy();
+    expect(within(doneTile).getByText("6:00")).toBeTruthy();
+    // Warnings are in Details, not on the tile.
+    expect(within(doneTile).queryByText(/warning/i)).toBeNull();
+
+    const failed = link("VOD 9000000009");
+    expect(failed.getAttribute("href")).toBe("/jobs/job_int");
+    expect(statusOf(failed)).toBe("Interrupted");
+    const failedTile = failed.closest("li") as HTMLLIElement;
     expect(
-      screen.getByText(
-        "The server stopped while this analysis was running. Analyze the VOD again.",
-      ),
+      within(failedTile).getByText("Interrupted", {
+        selector: "span:not([hidden])",
+      }),
     ).toBeTruthy();
-    expect(
-      screen.getByRole("link", { name: "View details" }).getAttribute("href"),
-    ).toBe("/jobs/job_int");
+    // Without a thumbnail the cover stays neutral: the red tint is for real thumbnails.
+    expect(failedTile.querySelector(".bg-status-failed\\/20")).toBeNull();
+
+    expect(chip(/running/i).textContent).toBe("Running1");
+    expect(screen.getByText("4 analyses")).toBeTruthy();
   });
 
   it("lists a VOD analyzed twice once, with one set of exports (#186)", async () => {
@@ -273,24 +400,33 @@ describe("LibraryView", () => {
     await mock.createExport(exportRequest);
     expect(second.job.job_id).toBe(first.job.job_id);
     state.listJobs.mockImplementation((params) => mock.listJobs(params));
+    state.getJob.mockImplementation((jobId: string) => mock.getJob(jobId));
 
     render(<LibraryView />);
 
-    const list = await screen.findByRole("list", { name: "Analysis jobs" });
-    expect(within(list).getAllByRole("listitem")).toHaveLength(1);
+    await screen.findByRole("list", { name: "Analyses" });
+    expect(tiles()).toHaveLength(1);
     expect(
-      within(list).getByText(
-        (_, el) =>
-          el?.tagName === "SPAN" && el.textContent === "1 exported clip",
-      ),
-    ).toBeTruthy();
-    expect(
-      screen.getByRole("link", { name: "Open results" }).getAttribute("href"),
+      screen
+        .getByRole("link", { name: "Synthetic stream 1" })
+        .getAttribute("href"),
     ).toBe(`/jobs/${first.job.job_id}/results`);
+
+    openMenu("Synthetic stream 1", "Details");
+    const details = within(screen.getByRole("dialog"));
+    const exported = details.getByText("Exported clips").nextElementSibling;
+    expect(exported?.textContent).toBe("1");
+    // A downloaded VOD has no local file to name (nor has an upload).
+    expect(details.queryByText("File")).toBeNull();
   });
 
-  it("polls only while jobs are running and stops once all jobs finish", async () => {
+  it("polls only while jobs are running, moves the counts, and stops once all finish", async () => {
     vi.useFakeTimers();
+    state.loadStatusCounts.mockResolvedValue({
+      ...NO_COUNTS,
+      all: 1,
+      running: 1,
+    });
     state.listJobs.mockResolvedValueOnce(
       page([
         makeSummary({
@@ -303,8 +439,6 @@ describe("LibraryView", () => {
             stage_fraction: null,
             message: "Fetching viewer clips",
           },
-          title: null,
-          broadcaster_display_name: null,
           candidate_count: null,
           result_available: false,
           export_count: 0,
@@ -322,15 +456,15 @@ describe("LibraryView", () => {
     await act(async () => {
       render(<LibraryView />);
     });
-    expect(screen.getByText("Step 2 of 6")).toBeTruthy();
+    // One of six stages finished.
+    expect(statusOf(link("Synthetic stream 1"))).toBe("Running, 17%");
     expect(state.getJobStatuses).not.toHaveBeenCalled();
 
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
-    });
-    const list = screen.getByRole("list", { name: "Analysis jobs" });
-    expect(within(list).getByText("Done")).toBeTruthy();
+    await tickPoll();
+    expect(statusOf(link("Synthetic stream 1"))).toBe("Done");
     expect(state.getJobStatuses).toHaveBeenCalledExactlyOnceWith(["job_run"]);
+    expect(chip(/running/i).textContent).toBe("Running0");
+    expect(chip(/done/i).textContent).toBe("Done1");
 
     // No further polling once nothing is queued or running.
     await act(async () => {
@@ -340,20 +474,89 @@ describe("LibraryView", () => {
     expect(state.listJobs).toHaveBeenCalledTimes(1);
   });
 
-  it("filters by query and paginates with Load more when idle", async () => {
-    const jobs = history(21);
+  it("searches as you type and offers to clear filters when nothing matches", async () => {
+    vi.useFakeTimers();
     state.listJobs
-      .mockResolvedValueOnce(
-        page(jobs.slice(0, 20), {
-          total: 21,
-          nextCursor: "after-first",
-        }),
-      )
-      .mockResolvedValueOnce(page(jobs.slice(20), { total: 21 }))
+      .mockResolvedValueOnce(page(history(2)))
+      .mockResolvedValueOnce(page([]))
+      .mockResolvedValueOnce(page(history(2)));
+
+    await act(async () => {
+      render(<LibraryView />);
+    });
+    fireEvent.change(
+      screen.getByRole("searchbox", { name: "Search analyses" }),
+      {
+        target: { value: "  missing " },
+      },
+    );
+    expect(state.listJobs).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+
+    expect(state.listJobs).toHaveBeenNthCalledWith(2, {
+      limit: 20,
+      before: undefined,
+      q: "missing",
+      state: undefined,
+    });
+    expect(state.loadStatusCounts).toHaveBeenLastCalledWith("missing");
+    expect(screen.getByText("No matching analyses")).toBeTruthy();
+    expect(state.getJobStatuses).not.toHaveBeenCalled();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    });
+    expect(state.listJobs).toHaveBeenLastCalledWith(
+      expect.objectContaining({ q: undefined, state: undefined }),
+    );
+    expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("");
+    expect(tiles()).toHaveLength(2);
+  });
+
+  it("filters by status chip and keeps the filter in the URL", async () => {
+    state.listJobs
+      .mockResolvedValueOnce(page(history(2)))
       .mockResolvedValueOnce(page([]));
 
     render(<LibraryView />);
+    await screen.findByText("Stream 1");
+    await act(async () => {
+      fireEvent.click(chip(/failed/i));
+    });
+
+    expect(state.listJobs).toHaveBeenLastCalledWith(
+      expect.objectContaining({ state: "failed", before: undefined }),
+    );
+    expect(window.location.search).toBe("?state=failed");
+    expect(chip(/failed/i).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByText("No matching analyses")).toBeTruthy();
+  });
+
+  it("starts from ?state= (the sidebar's running-jobs link)", async () => {
+    state.searchParams = new URLSearchParams("state=queued");
+    state.listJobs.mockResolvedValueOnce(page([]));
+
+    render(<LibraryView />);
+    expect(await screen.findByText("No matching analyses")).toBeTruthy();
+    expect(state.listJobs).toHaveBeenCalledWith(
+      expect.objectContaining({ state: "queued" }),
+    );
+    expect(chip(/queued/i).getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("paginates with Load more", async () => {
+    const all = history(21);
+    state.listJobs
+      .mockResolvedValueOnce(
+        page(all.slice(0, 20), { total: 21, nextCursor: "after-first" }),
+      )
+      .mockResolvedValueOnce(page(all.slice(20), { total: 21 }));
+
+    render(<LibraryView />);
     expect(await screen.findByText("Stream 1")).toBeTruthy();
+    expect(screen.getByText("Showing 20 of 21")).toBeTruthy();
 
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Load more" }));
@@ -365,23 +568,7 @@ describe("LibraryView", () => {
       state: undefined,
     });
     expect(screen.getByText("Stream 21")).toBeTruthy();
-
-    fireEvent.change(
-      screen.getByLabelText("Search by VOD title, channel, or VOD ID"),
-      { target: { value: "missing" } },
-    );
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Search" }));
-    });
-
-    expect(state.listJobs).toHaveBeenNthCalledWith(3, {
-      limit: 20,
-      before: undefined,
-      q: "missing",
-      state: undefined,
-    });
-    expect(screen.getByText("No matching analyses")).toBeTruthy();
-    expect(state.getJobStatuses).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
   });
 
   it("confirms deletion, explains what is removed on disk, and supports delete_exports", async () => {
@@ -404,33 +591,28 @@ describe("LibraryView", () => {
     render(<LibraryView />);
     expect(await screen.findByText("Synthetic stream 1")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
-    const confirmRegion = screen.getByRole("region", {
-      name: "Confirm deleting Synthetic stream 1",
-    });
-    expect(confirmRegion.textContent).toContain(
-      "saved analysis result JSON on disk",
-    );
-    expect(confirmRegion.textContent).toContain(
+    const dialog = openDelete("Synthetic stream 1");
+    const text = screen.getByRole("dialog").textContent;
+    expect(text).toContain("saved analysis result JSON on disk");
+    expect(text).toContain(
       "Your original local video file (my_stream.mp4) is never deleted.",
     );
-    const checkbox = within(confirmRegion).getByRole("checkbox");
+    const checkbox = dialog.getByRole("checkbox");
     expect((checkbox as HTMLInputElement).checked).toBe(false);
     fireEvent.click(checkbox);
 
     await act(async () => {
-      fireEvent.click(
-        within(confirmRegion).getByRole("button", { name: "Confirm delete" }),
-      );
+      fireEvent.click(dialog.getByRole("button", { name: "Confirm delete" }));
     });
 
     expect(state.deleteJob).toHaveBeenCalledWith("job_del", {
       deleteExports: true,
     });
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByText("No analyses yet")).toBeTruthy();
   });
 
-  it("surfaces delete errors inline without removing the job", async () => {
+  it("surfaces delete errors in the dialog without removing the job", async () => {
     state.listJobs.mockResolvedValueOnce(
       page([
         makeSummary({
@@ -451,20 +633,502 @@ describe("LibraryView", () => {
     render(<LibraryView />);
     expect(await screen.findByText("Synthetic stream 1")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
-    const confirmRegion = screen.getByRole("region", {
-      name: "Confirm deleting Synthetic stream 1",
-    });
+    const dialog = openDelete("Synthetic stream 1");
     await act(async () => {
-      fireEvent.click(
-        within(confirmRegion).getByRole("button", { name: "Confirm delete" }),
-      );
+      fireEvent.click(dialog.getByRole("button", { name: "Confirm delete" }));
     });
 
+    expect(dialog.getByRole("alert").textContent).toBe(
+      "Couldn't remove result file.",
+    );
     expect(
-      within(confirmRegion).getByText("Couldn't remove result file."),
+      dialog.getByRole("button", { name: "Confirm delete" }),
+    ).toHaveProperty("disabled", false);
+    expect(
+      screen.getByRole("link", { name: "Synthetic stream 1" }),
     ).toBeTruthy();
-    expect(screen.getByText("Synthetic stream 1")).toBeTruthy();
+  });
+
+  it("lets a job with only queued renders be deleted, not one with a render in progress (#187)", async () => {
+    state.listJobs.mockResolvedValue(
+      page([
+        makeSummary({
+          job_id: "job_1",
+          title: "Stream 1",
+          exports: [renderJob("queued")],
+        }),
+        makeSummary({
+          job_id: "job_2",
+          title: "Stream 2",
+          exports: [renderJob("running")],
+        }),
+        makeSummary({ job_id: "job_3", title: "Stream 3", state: "running" }),
+      ]),
+    );
+    state.getJobStatuses.mockResolvedValue([]);
+
+    await act(async () => {
+      render(<LibraryView />);
+    });
+
+    let dialog = openDelete("Stream 1");
+    expect(
+      dialog.getByRole("button", { name: "Confirm delete" }),
+    ).toHaveProperty("disabled", false);
+    fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+
+    dialog = openDelete("Stream 2");
+    expect(dialog.getByText(/is rendering/)).toBeTruthy();
+    expect(
+      dialog.getByRole("button", { name: "Confirm delete" }),
+    ).toHaveProperty("disabled", true);
+    fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+
+    // A running analysis can't be deleted or re-analyzed yet.
+    fireEvent.click(
+      screen.getByRole("button", { name: "More actions for Stream 3" }),
+    );
+    expect(
+      screen
+        .getByRole("menuitem", { name: "Delete" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+    expect(
+      screen
+        .getByRole("menuitem", { name: "Re-analyze" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+  });
+
+  it("unblocks Delete in an open dialog once the render in progress finishes", async () => {
+    vi.useFakeTimers();
+    const rendering = makeSummary({
+      job_id: "job_r",
+      title: "Stream R",
+      exports: [renderJob("running")],
+    });
+    state.listJobs.mockResolvedValueOnce(page([rendering]));
+    state.getJobStatuses.mockResolvedValueOnce([{ ...rendering, exports: [] }]);
+
+    await act(async () => {
+      render(<LibraryView />);
+    });
+    const dialog = openDelete("Stream R");
+    const confirm = () =>
+      dialog.getByRole("button", { name: "Confirm delete" });
+    expect(confirm()).toHaveProperty("disabled", true);
+
+    await tickPoll();
+    expect(confirm()).toHaveProperty("disabled", false);
+    expect(dialog.queryByText(/is rendering/)).toBeNull();
+  });
+
+  it("shows a job's details, with its warnings from the job itself", async () => {
+    state.listJobs.mockResolvedValueOnce(
+      page([
+        makeSummary({
+          job_id: "job_warn",
+          video_id: "9000000003",
+          title: "Synthetic stream 3",
+          video_path: "D:\\vods\\friday.mp4",
+          warning_count: 1,
+          candidate_count: 7,
+          export_count: 4,
+          missing_export_count: 1,
+        }),
+      ]),
+    );
+    state.getJob.mockResolvedValueOnce({
+      warnings: [
+        {
+          code: "chat_missing",
+          message: "Chat replay isn't available for this VOD.",
+        },
+      ],
+    } as Job);
+
+    render(<LibraryView />);
+    await screen.findByText("Synthetic stream 3");
+    openMenu("Synthetic stream 3", "Details");
+
+    const dialog = within(
+      screen.getByRole("dialog", { name: "Synthetic stream 3" }),
+    );
+    const value = (label: string) =>
+      dialog.getByText(label).nextElementSibling?.textContent;
+    expect(value("VOD ID")).toContain("9000000003");
+    expect(value("Moments")).toBe("7");
+    expect(value("Exported clips")).toBe("4 (1 missing on disk)");
+    expect(value("File")).toBe("friday.mp4");
+    expect(value("Analyzed")).toBe("Nov 26, 2026 · 15:02 UTC");
+    expect(
+      await dialog.findByText("Chat replay isn't available for this VOD."),
+    ).toBeTruthy();
+    expect(state.getJob).toHaveBeenCalledWith("job_warn");
+    expect(
+      dialog.getByRole("link", { name: "Open results" }).getAttribute("href"),
+    ).toBe("/jobs/job_warn/results");
+  });
+
+  it("re-analyzes from the menu and outlines the new job", async () => {
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    state.searchParams = new URLSearchParams("state=failed");
+    const failed = makeSummary({
+      job_id: "job_old",
+      state: "failed",
+      error: { code: "vod_unavailable", message: "Gone.", details: null },
+    });
+    const queued = makeSummary({
+      job_id: "job_new",
+      state: "queued",
+      queue_position: 1,
+      result_available: false,
+    });
+    state.listJobs
+      .mockResolvedValueOnce(page([failed]))
+      .mockResolvedValueOnce(page([queued]));
+    state.reanalyzeJob.mockResolvedValueOnce({
+      job: { job_id: "job_new" },
+      created: true,
+    });
+    state.getJobStatuses.mockResolvedValue([queued]);
+
+    render(<LibraryView />);
+    await screen.findByText("Synthetic stream 1");
+    openMenu("Synthetic stream 1", "Re-analyze");
+    const dialog = within(
+      screen.getByRole("dialog", { name: "Analyze this VOD again?" }),
+    );
+    await act(async () => {
+      fireEvent.click(dialog.getByRole("button", { name: "Re-analyze" }));
+    });
+
+    expect(state.reanalyzeJob).toHaveBeenCalledWith("job_old");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // Every state, so the queued job is there to find.
+    expect(state.listJobs).toHaveBeenLastCalledWith(
+      expect.objectContaining({ state: undefined }),
+    );
+    expect(window.location.search).toBe("");
+    expect(await screen.findByText("Queued · 1st in line")).toBeTruthy();
+    const tile = document.getElementById("library-job-job_new");
+    expect(scrolled.mock.contexts).toContain(tile);
+    expect(tile?.firstElementChild?.className).toContain("outline-accent");
+  });
+
+  it("scrolls to and outlines ?highlight=, briefly", async () => {
+    vi.useFakeTimers();
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    window.localStorage.setItem(LIBRARY_LAYOUT_KEY, "channels");
+    state.searchParams = new URLSearchParams("state=done&highlight=job_2");
+    window.history.replaceState(
+      null,
+      "",
+      "/library?state=done&highlight=job_2",
+    );
+    state.listJobs.mockResolvedValueOnce(page(history(3)));
+
+    await act(async () => {
+      render(<LibraryView />);
+    });
+
+    // A highlight shows jobs even when channel cards were the last view.
+    expect(viewOption("Gallery").getAttribute("aria-checked")).toBe("true");
+    const tile = document.getElementById("library-job-job_2");
+    expect(scrolled.mock.contexts).toEqual([tile]);
+    expect(tile?.firstElementChild?.className).toContain("outline-accent");
+    expect(window.location.search).toBe("?state=done&highlight=job_2");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(tile?.firstElementChild?.className).not.toContain("outline-accent");
+    // Once the outline ends, it leaves the URL (the filter stays), so a reload doesn't outline
+    // the job again.
+    expect(window.location.search).toBe("?state=done");
+  });
+
+  it("groups by channel, then narrows the gallery to the picked channel", async () => {
+    const kai = makeSummary({
+      job_id: "k1",
+      title: "Kai k1",
+      broadcaster_id: "2",
+      broadcaster_display_name: "Kai Cenat",
+      broadcaster_login: "kaicenat",
+    });
+    const all = [
+      channelJob("j1"),
+      kai,
+      channelJob("j2", { state: "failed" }),
+      makeSummary({
+        job_id: "u1",
+        title: "Local file",
+        broadcaster_id: null,
+        broadcaster_display_name: null,
+        broadcaster_login: null,
+      }),
+    ];
+    state.listJobs.mockImplementation(() => Promise.resolve(page(all)));
+
+    render(<LibraryView />);
+    await screen.findByText("Jynxzi j1");
+    expect(window.localStorage.getItem(LIBRARY_LAYOUT_KEY)).toBeNull();
+
+    await act(async () => {
+      fireEvent.click(viewOption("By channel"));
+    });
+    expect(window.localStorage.getItem(LIBRARY_LAYOUT_KEY)).toBe("channels");
+    // Grouping needs every analysis: whole pages, no state filter.
+    expect(state.listJobs).toHaveBeenLastCalledWith({
+      q: undefined,
+      limit: 100,
+      before: undefined,
+    });
+    const cards = within(screen.getByRole("list", { name: "Channels" }));
+    expect(cards.getAllByRole("listitem")).toHaveLength(3);
+    expect(screen.getByText("3 channels · 4 analyses")).toBeTruthy();
+    expect(chip(/failed/i).textContent).toBe("Failed1");
+    // Analyses without a channel get a neutral icon, not "UC" initials.
+    const unknown = cards.getByRole("button", {
+      name: /Unknown channel\s*1 VOD/,
+    });
+    expect(within(unknown).queryByText("UC")).toBeNull();
+    expect(unknown.querySelector("svg")).toBeTruthy();
+    const loads = state.listJobs.mock.calls.length;
+
+    await act(async () => {
+      fireEvent.click(cards.getByRole("button", { name: /Jynxzi\s*2 VODs/ }));
+    });
+    expect(viewOption("Gallery").getAttribute("aria-checked")).toBe("true");
+    // The login, which reads and shares better than the broadcaster ID.
+    expect(window.location.search).toBe("?channel=jynxzi");
+    expect(tiles()).toHaveLength(2);
+    expect(screen.queryByText("Kai k1")).toBeNull();
+    expect(chip(/^all/i).textContent).toBe("All2");
+
+    // The status filter applies within the channel.
+    await act(async () => {
+      fireEvent.click(chip(/failed/i));
+    });
+    expect(tiles()).toHaveLength(1);
+    expect(window.location.search).toBe("?state=failed&channel=jynxzi");
+    // Picking a channel and filtering within it used the library already loaded.
+    expect(state.listJobs.mock.calls.length).toBe(loads);
+
+    // Without a channel, the gallery pages from the server again.
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole("button", { name: "Remove filter: Jynxzi" }),
+      );
+    });
+    expect(window.location.search).toBe("?state=failed");
+    expect(state.listJobs).toHaveBeenLastCalledWith(
+      expect.objectContaining({ state: "failed", limit: 20 }),
+    );
+    await act(async () => {
+      fireEvent.click(chip(/^all/i));
+    });
+    expect(tiles()).toHaveLength(4);
+  });
+
+  it("names the channel from the whole library even when nothing in it matches", async () => {
+    state.searchParams = new URLSearchParams("channel=jynxzi&state=running");
+    state.listJobs.mockResolvedValueOnce(
+      page([channelJob("j1"), channelJob("j2", { state: "failed" })]),
+    );
+
+    render(<LibraryView />);
+    expect(await screen.findByText("No matching analyses")).toBeTruthy();
+    // The tag names the channel, not its login or ID, though no running job of it is shown.
+    expect(
+      screen.getByRole("button", { name: "Remove filter: Jynxzi" }),
+    ).toBeTruthy();
+    expect(chip(/^all/i).textContent).toBe("All2");
+    expect(chip(/running/i).textContent).toBe("Running0");
+  });
+
+  it("filters and searches a channel in the browser, from one full load", async () => {
+    vi.useFakeTimers();
+    state.searchParams = new URLSearchParams("channel=jynxzi");
+    state.listJobs.mockResolvedValue(
+      page([
+        channelJob("j1", { title: "Ranked grind" }),
+        channelJob("j2", { title: "Ranked again", state: "failed" }),
+        channelJob("j3", { title: "Just chatting" }),
+        makeSummary({ job_id: "k1", title: "Ranked with Kai" }),
+      ]),
+    );
+
+    await act(async () => {
+      render(<LibraryView />);
+    });
+    expect(state.listJobs).toHaveBeenCalledExactlyOnceWith({
+      limit: 100,
+      before: undefined,
+    });
+    expect(tiles()).toHaveLength(3);
+    // The chips are tallied from the loaded library, with no count requests.
+    expect(state.loadStatusCounts).not.toHaveBeenCalled();
+    expect(chip(/done/i).textContent).toBe("Done2");
+
+    fireEvent.change(screen.getByRole("searchbox"), {
+      target: { value: "ranked" },
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(tiles()).toHaveLength(2);
+    expect(screen.queryByText("Ranked with Kai")).toBeNull();
+    expect(chip(/^all/i).textContent).toBe("All2");
+    expect(chip(/done/i).textContent).toBe("Done1");
+
+    await act(async () => {
+      fireEvent.click(chip(/failed/i));
+    });
+    expect(tiles()).toHaveLength(1);
+    expect(screen.getByText("Ranked again")).toBeTruthy();
+    expect(state.listJobs).toHaveBeenCalledTimes(1);
+
+    // Refresh is what loads the library again, keeping the filters.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    });
+    expect(state.listJobs).toHaveBeenCalledTimes(2);
+    expect(tiles()).toHaveLength(1);
+    expect(state.loadStatusCounts).not.toHaveBeenCalled();
+  });
+
+  it("shows a channel 20 jobs at a time from the loaded library", async () => {
+    state.searchParams = new URLSearchParams("channel=jynxzi");
+    const many = Array.from({ length: 45 }, (_, index) =>
+      channelJob(`j${index + 1}`),
+    );
+    state.listJobs.mockResolvedValueOnce(page(many));
+
+    render(<LibraryView />);
+    await screen.findByText("Jynxzi j1");
+    expect(tiles()).toHaveLength(20);
+    expect(screen.getByText("Showing 20 of 45")).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    });
+    expect(tiles()).toHaveLength(40);
+    expect(screen.getByText("Showing 40 of 45")).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    });
+    expect(tiles()).toHaveLength(45);
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+    // Everything came from the one load.
+    expect(state.listJobs).toHaveBeenCalledTimes(1);
+
+    // A new filter starts from the first 20 again.
+    await act(async () => {
+      fireEvent.click(chip(/done/i));
+    });
+    expect(tiles()).toHaveLength(20);
+  });
+
+  it("moves focus to the next tile after a delete, else the previous one", async () => {
+    state.listJobs.mockResolvedValueOnce(page(history(3)));
+    state.deleteJob.mockImplementation((jobId: string) =>
+      Promise.resolve(finishDelete(jobId)),
+    );
+
+    render(<LibraryView />);
+    await screen.findByText("Stream 2");
+
+    let dialog = openDelete("Stream 2");
+    await act(async () => {
+      fireEvent.click(dialog.getByRole("button", { name: "Confirm delete" }));
+    });
+    expect(screen.queryByText("Stream 2")).toBeNull();
+    expect(document.activeElement).toBe(link("Stream 3"));
+
+    // The last tile has no next one: focus goes back to the one before it.
+    dialog = openDelete("Stream 3");
+    await act(async () => {
+      fireEvent.click(dialog.getByRole("button", { name: "Confirm delete" }));
+    });
+    expect(document.activeElement).toBe(link("Stream 1"));
+  });
+
+  it("moves focus to the search field when the delete leaves no tile on screen", async () => {
+    state.searchParams = new URLSearchParams("state=failed");
+    state.listJobs.mockResolvedValueOnce(
+      page([makeSummary({ job_id: "job_f", state: "failed" })]),
+    );
+    state.deleteJob.mockResolvedValueOnce(finishDelete("job_f"));
+
+    render(<LibraryView />);
+    await screen.findByText("Synthetic stream 1");
+    const dialog = openDelete("Synthetic stream 1");
+    await act(async () => {
+      fireEvent.click(dialog.getByRole("button", { name: "Confirm delete" }));
+    });
+    expect(screen.getByText("No matching analyses")).toBeTruthy();
+    expect(document.activeElement).toBe(
+      screen.getByRole("searchbox", { name: "Search analyses" }),
+    );
+  });
+
+  it("shows compact rows in the All view and remembers the choice", async () => {
+    state.listJobs.mockResolvedValue(
+      page([
+        makeSummary({
+          job_id: "job_q",
+          title: "Waiting stream",
+          state: "queued",
+          queue_position: 3,
+        }),
+        makeSummary({ job_id: "job_d", export_count: 10 }),
+      ]),
+    );
+    state.getJobStatuses.mockResolvedValue([]);
+
+    const { unmount } = render(<LibraryView />);
+    await screen.findByText("Waiting stream");
+    fireEvent.click(viewOption("All"));
+
+    const rows = tiles();
+    expect(within(rows[0]).getAllByText("Queued · 3rd").length).toBeGreaterThan(
+      0,
+    );
+    expect(statusOf(within(rows[0]).getByRole("link"))).toBe(
+      "Queued, 3rd in line",
+    );
+    expect(within(rows[1]).getByText("10 clips")).toBeTruthy();
+    expect(within(rows[1]).getByText("Nov 26, 2026")).toBeTruthy();
+    expect(
+      within(rows[1])
+        .getByRole("link", { name: "Synthetic stream 1" })
+        .getAttribute("href"),
+    ).toBe("/jobs/job_d/results");
+
+    unmount();
+    render(<LibraryView />);
+    await screen.findByText("Waiting stream");
+    expect(viewOption("All").getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("refreshes when the app creates, re-analyzes or deletes a job elsewhere", async () => {
+    state.listJobs
+      .mockResolvedValueOnce(page(history(1)))
+      .mockResolvedValueOnce(page(history(2)));
+
+    render(<LibraryView />);
+    await screen.findByText("Stream 1");
+    const countsBefore = state.loadStatusCounts.mock.calls.length;
+
+    await act(async () => {
+      window.dispatchEvent(new Event(JOBS_CHANGED_EVENT));
+    });
+    expect(await screen.findByText("Stream 2")).toBeTruthy();
+    expect(state.listJobs).toHaveBeenCalledTimes(2);
+    expect(state.loadStatusCounts.mock.calls.length).toBe(countsBefore + 1);
   });
 
   it.each(["poll first", "page first"])(
@@ -509,17 +1173,13 @@ describe("LibraryView", () => {
           nextPage.resolve(page(older.slice(19), { total })),
         );
         await act(async () => poll.resolve([finished]));
-        expect(
-          screen.getByRole("link", { name: "View progress" }),
-        ).toBeTruthy();
+        expect(statusOf(link("Stream 1"))).toBe("Running");
         await tickPoll();
         expect(state.getJobStatuses).toHaveBeenCalledTimes(2);
       }
 
-      expect(screen.getAllByRole("listitem")).toHaveLength(40);
-      expect(
-        screen.getAllByRole("link", { name: "Open results" }),
-      ).toHaveLength(40);
+      expect(tiles()).toHaveLength(40);
+      expect(statuses()).toEqual(Array(40).fill("Done"));
       expect(state.listJobs).toHaveBeenCalledTimes(2);
     },
   );
@@ -549,7 +1209,7 @@ describe("LibraryView", () => {
     );
     expect(screen.queryByText("Stream 1")).toBeNull();
     expect(screen.getByText("Stream 21")).toBeTruthy();
-    expect(screen.getAllByRole("listitem")).toHaveLength(24);
+    expect(tiles()).toHaveLength(24);
   });
 
   it("does not restore a deleted row from an older poll's history refresh", async () => {
@@ -588,8 +1248,8 @@ describe("LibraryView", () => {
       running.job_id,
       queued.job_id,
     ]);
-    expect(screen.getAllByRole("listitem")).toHaveLength(1);
-    expect(screen.getByRole("link", { name: "Open results" })).toBeTruthy();
+    expect(tiles()).toHaveLength(1);
+    expect(statusOf(link("Stream 2"))).toBe("Done");
     await tickPoll();
     expect(state.getJobStatuses).toHaveBeenCalledTimes(2);
   });
@@ -618,8 +1278,9 @@ describe("LibraryView", () => {
     fireEvent.click(
       confirmation.getByRole("button", { name: "Confirm delete" }),
     );
+    // The filter changes while the delete is still running (the sidebar link, another tab).
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Running" }));
+      fireEvent.click(chip(/running/i));
     });
     await tickPoll();
     expect(state.getJobStatuses).toHaveBeenCalledExactlyOnceWith([
@@ -631,7 +1292,7 @@ describe("LibraryView", () => {
       expect.objectContaining({ state: "running" }),
     );
     await act(async () => stalePoll.resolve([finished]));
-    expect(screen.getByRole("link", { name: "View progress" })).toBeTruthy();
+    expect(statusOf(link("Stream 2"))).toBe("Running");
     await act(async () => refresh.resolve(page([running])));
     await tickPoll();
 
@@ -641,116 +1302,17 @@ describe("LibraryView", () => {
     expect(state.getJobStatuses).toHaveBeenCalledTimes(2);
   });
 
-  it("shows the second delete failure after the first overlapping delete succeeds", async () => {
-    const first = Promise.withResolvers<DeleteJobResponse>();
-    const second = Promise.withResolvers<DeleteJobResponse>();
-    state.listJobs.mockResolvedValueOnce(page(history(2)));
-    state.deleteJob
-      .mockReturnValueOnce(first.promise)
-      .mockReturnValueOnce(second.promise);
-
-    render(<LibraryView />);
-    expect(await screen.findByText("Stream 1")).toBeTruthy();
-    const firstConfirm = openDelete("Stream 1");
-    fireEvent.click(
-      firstConfirm.getByRole("button", { name: "Confirm delete" }),
-    );
-    const secondConfirm = openDelete("Stream 2");
-    fireEvent.click(secondConfirm.getByRole("checkbox"));
-    fireEvent.click(
-      secondConfirm.getByRole("button", { name: "Confirm delete" }),
-    );
-    expect(state.deleteJob).toHaveBeenNthCalledWith(1, "job_1", {
-      deleteExports: false,
-    });
-    expect(state.deleteJob).toHaveBeenNthCalledWith(2, "job_2", {
-      deleteExports: true,
-    });
-
-    await act(async () => first.resolve(finishDelete("job_1")));
-    await act(async () => {
-      second.reject(
-        new ApiRequestError(500, {
-          code: "delete_failed",
-          message: "The rendered file is in use.",
-          details: null,
-        }),
-      );
-    });
-
-    expect(screen.queryByText("Stream 1")).toBeNull();
-    expect(secondConfirm.getByRole("alert").textContent).toBe(
-      "The rendered file is in use.",
-    );
-    expect(
-      secondConfirm.getByRole("button", { name: "Confirm delete" }),
-    ).toHaveProperty("disabled", false);
-  });
-
-  it("lets a job with only queued renders be deleted, not one with a render in progress (#187)", async () => {
-    const render_ = (state: "queued" | "running") => ({
-      render_id: `exp_${state}`,
-      kind: "export" as const,
-      candidate_id: "c001",
-      state,
-      file_available: false,
-      download_url: null,
-      duration_s: 30,
-      created_at: "2026-11-26T15:01:00Z",
-      finished_at: null,
-    });
-    state.listJobs.mockResolvedValue(
-      page([
-        makeSummary({
-          job_id: "job_1",
-          title: "Stream 1",
-          exports: [render_("queued")],
-        }),
-        makeSummary({
-          job_id: "job_2",
-          title: "Stream 2",
-          exports: [render_("running")],
-        }),
-      ]),
-    );
-    state.getJobStatuses.mockResolvedValue([]);
-
-    await act(async () => {
-      render(<LibraryView />);
-    });
-
-    const deleteIn = (title: string) =>
-      within(screen.getByText(title).closest("li") as HTMLLIElement).getByRole(
-        "button",
-        { name: "Delete" },
-      );
-    expect(deleteIn("Stream 1")).toHaveProperty("disabled", false);
-    expect(deleteIn("Stream 2")).toHaveProperty("disabled", true);
-  });
-
   it("polls one batch for active rows beyond 100 loaded jobs", async () => {
     vi.useFakeTimers();
-    const jobs = history(102);
+    const all = history(102);
     const renderActive = {
-      ...jobs[100],
-      exports: [
-        {
-          render_id: "exp_active",
-          kind: "export",
-          candidate_id: "c001",
-          state: "running",
-          file_available: false,
-          download_url: null,
-          duration_s: 30,
-          created_at: "2026-11-26T15:01:00Z",
-          finished_at: null,
-        },
-      ],
+      ...all[100],
+      exports: [renderJob("running")],
     } satisfies JobSummary;
-    const analysisActive = { ...jobs[101], state: "running" as const };
+    const analysisActive = { ...all[101], state: "running" as const };
     for (let offset = 0; offset < 100; offset += 20) {
       state.listJobs.mockResolvedValueOnce(
-        page(jobs.slice(offset, offset + 20), {
+        page(all.slice(offset, offset + 20), {
           total: 102,
           nextCursor: `after-${offset + 20}`,
         }),
@@ -759,7 +1321,7 @@ describe("LibraryView", () => {
     state.listJobs.mockResolvedValueOnce(
       page([renderActive, analysisActive], { total: 102 }),
     );
-    state.getJobStatuses.mockResolvedValueOnce([jobs[100], jobs[101]]);
+    state.getJobStatuses.mockResolvedValueOnce([all[100], all[101]]);
 
     await act(async () => {
       render(<LibraryView />);
@@ -772,7 +1334,7 @@ describe("LibraryView", () => {
         expect.objectContaining({ before: `after-${offset}`, limit: 20 }),
       );
     }
-    expect(screen.getByRole("link", { name: "View progress" })).toBeTruthy();
+    expect(statusOf(link("Stream 102"))).toBe("Running");
     await tickPoll();
 
     expect(state.getJobStatuses).toHaveBeenCalledExactlyOnceWith([
@@ -780,12 +1342,11 @@ describe("LibraryView", () => {
       "job_102",
     ]);
     expect(state.listJobs).toHaveBeenCalledTimes(6);
-    expect(screen.getAllByRole("listitem")).toHaveLength(102);
-    expect(screen.queryByRole("link", { name: "View progress" })).toBeNull();
-    const row = screen.getByText("Stream 101").closest("li") as HTMLLIElement;
-    expect(within(row).getByRole("button", { name: "Delete" })).toHaveProperty(
-      "disabled",
-      false,
-    );
+    expect(tiles()).toHaveLength(102);
+    expect(statusOf(link("Stream 102"))).toBe("Done");
+    const dialog = openDelete("Stream 101");
+    expect(
+      dialog.getByRole("button", { name: "Confirm delete" }),
+    ).toHaveProperty("disabled", false);
   });
 });

@@ -2,7 +2,7 @@
 
 The Next.js frontend for AutoClipper ([app stack](../docs/decisions/0007-web-application-stack.md)). Every page sits in the [app shell](#app-shell). It has the start page (`/`), the setup page (`/new`), the channels page (`/channels`), the library (`/library`), the progress screen (`/jobs/<job_id>`), the results screen (`/jobs/<job_id>/results`), and the clip editor (`/jobs/<job_id>/results/<candidate_id>`). By default it runs in **mock mode** inside the browser so no backend is needed; set `NEXT_PUBLIC_API_ORIGIN` (e.g. `http://127.0.0.1:8000` in `web/.env.local`, see `web/.env.example`) to talk to a running `autoclipper serve` backend (#33).
 
-The Library loads history in 20-row pages with a cursor. While loaded analyses or renders are active, it checks those jobs together in one request per poll.
+The Library (`components/library-view.tsx`, its pieces in `components/library/`, its logic in `lib/library.ts`) shows analyses as a gallery of thumbnails (the default), compact rows, or channel cards. The chosen view is kept in `localStorage` (`autoclipper.library-view`); the status filter and channel are in the URL (`/library?state=running&channel=<login>`: the channel's login, else its broadcaster ID, or `none` for analyses without a channel), and `/library?highlight=<job_id>` outlines a job and scrolls to it, and drops out of the URL when the outline ends. The gallery and rows load 20 analyses at a time with a cursor, and more as you scroll. By channel, and the gallery narrowed to one channel, load the whole library once (100 per request), since the API filters only by text and state; filters, search and the chips' counts then work on it in the browser, and the jobs still show 20 at a time (a server-side channel filter is #283). Otherwise the status chips' counts are one `limit=1` request per state. A tile's or row's status is drawn on the cover or in the row and given to screen readers as its link's description. While loaded analyses or renders are active, it checks those jobs together in one request per poll, and it refreshes when the app creates, re-analyzes or deletes a job.
 
 The Channels page keeps the tracked channels (at most 12) in `localStorage` (`autoclipper.tracked-channels`, `src/lib/tracked-channels.ts`), with the VODs each one showed at earlier visits, which drive the "New" marks. Two per-tab records sit in `sessionStorage`: the seen VODs as they were when the tab first listed each channel, so the marks survive opening a VOD and coming back, and the channels untracked in the tab, so a `?channel=` link back to one (the Back button) shows the field filled in instead of tracking it again. Only a `?channel=` the URL newly brings tracks a channel. The page lists the channels at most three at a time, the selected one first, again on window focus and every 10 minutes while visible, and checks queued and running tiles together with `POST /api/v1/jobs/status`. "Select" mode queues the chosen VODs with the default profile's options (`GET /api/v1/profiles`), leaving out a layout or caption style that `/health` doesn't list and any option an `invalid_request` names in `details.fields`, with one quiet line saying so.
 
@@ -45,7 +45,7 @@ npm run lint && npm run typecheck && npm run format:check && npm test && npm run
 
 ## End-to-end tests
 
-`npm run test:e2e` walks the demo path in headless Chromium with [Playwright](https://playwright.dev): start page → a VOD link → setup page → library → progress → results → highlights dialog → clip editor → back to a working start page (#184), plus the setup page's options and phone layout, the library, the channels page (track a channel, select mode, bulk analyze) and the app shell (sidebar state, mobile drawer). Playwright builds the app and serves it on port 3197 in mock mode, so no backend is needed. Install the browser once per Playwright version first:
+`npm run test:e2e` walks the demo path in headless Chromium with [Playwright](https://playwright.dev): start page → a VOD link → setup page → library → progress → results → highlights dialog → clip editor → back to a working start page (#184), plus the setup page's options and phone layout, the library (its views, Details and filters), the channels page (track a channel, select mode, bulk analyze) and the app shell (sidebar state, mobile drawer). Playwright builds the app and serves it on port 3197 in mock mode, so no backend is needed. Install the browser once per Playwright version first:
 
 ```bash
 npx playwright install chromium
@@ -75,6 +75,7 @@ web/
 │   │   ├── icon.svg             # favicon
 │   │   └── globals.css          # Tailwind entry point, design tokens and keyframes
 │   ├── components/              # job progress, results and clip cards, …
+│   │   ├── library/             # library tiles, rows, channel cards, toolbar and dialogs
 │   │   ├── start/               # start page: composer, attached file chip, presets, recent row
 │   │   ├── setup/               # setup page: range strip, layout picker, caption thumbnails, summary
 │   │   ├── shell/               # app shell: sidebar, top bar, drawer, focus top bar, setup status
