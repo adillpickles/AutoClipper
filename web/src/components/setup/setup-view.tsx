@@ -53,7 +53,6 @@ import {
   serverCapabilities,
   type ServerCapabilities,
 } from "@/lib/profiles";
-import { markJustRequested } from "@/lib/stage-pacing";
 import { noteAnalysisStarted } from "@/lib/start-session";
 import {
   canRetryUpload,
@@ -444,7 +443,6 @@ export function SetupView() {
           }),
         );
         if (seq !== submitSeq.current) return;
-        markJustRequested(job.job_id);
         // The next visit to the start page begins with an empty form.
         noteAnalysisStarted();
         // A finished job came back (the same analysis was done before): open its results, and
