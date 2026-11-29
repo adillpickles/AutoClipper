@@ -185,7 +185,7 @@ def test_a_malformed_range_is_invalid_range_before_anything_runs(
     assert not (tmp_path / "analysis").exists()
 
 
-def test_a_range_starting_after_the_vod_ends_is_invalid_range_at_resolving_vod(
+def test_a_range_starting_at_the_vod_s_end_is_invalid_range_at_resolving_vod(
     dataset: tuple[Path, str, float], lexicon: Lexicon, tmp_path: Path
 ) -> None:
     stages: list[str] = []
@@ -194,7 +194,8 @@ def test_a_range_starting_after_the_vod_ends_is_invalid_range_at_resolving_vod(
         run(dataset, lexicon, tmp_path, range_start_s=256.0, on_stage=stages.append)
 
     assert caught.value.code == "invalid_range"
-    assert "4:16" in caught.value.message  # the VOD's length, as h:mm:ss
+    # The VOD's length as h:mm:ss; a start exactly at the end is "at or after" it.
+    assert "starts at 4:16, at or after the VOD ends (4:16)" in caught.value.message
     assert stages == ["resolving_vod"]
     assert not (tmp_path / "analysis").exists()
 
@@ -281,6 +282,54 @@ def test_the_cli_rejects_a_bad_range(value: str, message: str) -> None:
     assert result.exit_code == ExitCode.USER_ERROR
     assert "invalid_range" in result.output
     assert message in result.output
+
+
+def test_a_time_too_large_for_a_float_is_rejected() -> None:
+    with pytest.raises(ValueError, match="too large"):
+        parse_time_s("9" * 400)
+
+
+@pytest.mark.parametrize(
+    ("value", "start", "end"),
+    [
+        ("0-1:30", None, 90.0),  # a start of 0 is no start
+        ("0.0004-61.23456", None, 61.235),  # milliseconds; 0.0004 rounds to 0
+        ("10.12345-", 10.123, None),
+    ],
+)
+def test_the_cli_normalizes_a_range_like_the_api(
+    value: str,
+    start: float | None,
+    end: float | None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review of #280: the CLI's range goes through the API's normalization (§ 4.6)."""
+    seen: dict[str, object] = {}
+
+    def fake_analyze_vod(video_id: str, **kwargs: object) -> AnalysisResult:
+        seen.update(kwargs)
+        raise AnalyzeError("invalid_range", "stopped by the test")
+
+    monkeypatch.setattr("autoclipper.analyze.analyze_vod", fake_analyze_vod)
+    monkeypatch.setenv("AUTOCLIPPER_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("AUTOCLIPPER_ARTIFACTS_DIR", str(tmp_path / "artifacts"))
+
+    result = CliRunner().invoke(
+        app,
+        [
+            "analyze",
+            "9100000001",
+            f"--range={value}",
+            "--clip-length=long",
+            "--lexicon",
+            str(LEXICON_PATH),
+        ],
+    )
+
+    assert result.exit_code == ExitCode.USER_ERROR, result.output
+    assert "stopped by the test" in result.output
+    assert (seen["range_start_s"], seen["range_end_s"], seen["clip_length"]) == (start, end, "long")
 
 
 def test_the_cli_analyzes_part_of_a_vod_at_a_clip_length(

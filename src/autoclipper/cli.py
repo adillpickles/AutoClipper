@@ -7,6 +7,7 @@ Subcommands are verbs (``ingest``, ``export``, ...) registered on `app` with ``@
 
 import json
 import logging
+import math
 import re
 from enum import IntEnum, StrEnum
 from pathlib import Path
@@ -799,6 +800,8 @@ def parse_time_s(text: str) -> float:
     seconds = 0.0
     for value in fields:
         seconds = seconds * 60 + value
+    if not math.isfinite(seconds):
+        raise ValueError(f"{text!r} isn't a time: it's too large")
     return seconds
 
 
@@ -916,7 +919,7 @@ def analyze(
     from autoclipper.models.base import ScorerError
     from autoclipper.models.ranking_rules import RankingRulesError, resolve_ranking_rules
     from autoclipper.models.title_polish import title_polisher_config
-    from autoclipper.schemas import MIN_RANGE_S, parse_vod
+    from autoclipper.schemas import MIN_RANGE_S, CreateJobRequest, parse_vod
 
     video_id = parse_vod(vod)
     if video_id is None:
@@ -933,12 +936,19 @@ def analyze(
         except ValueError as exc:
             typer.echo(f"Error: invalid_range: {exc}", err=True)
             raise typer.Exit(ExitCode.USER_ERROR) from None
-        if range_end_s is not None and range_end_s - (range_start_s or 0.0) < MIN_RANGE_S:
-            typer.echo(
-                f"Error: invalid_range: the range must be at least {MIN_RANGE_S:.0f} s long",
-                err=True,
-            )
-            raise typer.Exit(ExitCode.USER_ERROR)
+    # The API's normalization (api-contract.md § 4.6): the range in milliseconds, and a start
+    # of 0 is no start.
+    job = CreateJobRequest(
+        vod=video_id,
+        range_start_s=range_start_s,
+        range_end_s=range_end_s,
+        clip_length=cast("ClipLength", clip_length.value),
+    ).options()
+    if job.range_end_s is not None and job.range_end_s - (job.range_start_s or 0.0) < MIN_RANGE_S:
+        typer.echo(
+            f"Error: invalid_range: the range must be at least {MIN_RANGE_S:.0f} s long", err=True
+        )
+        raise typer.Exit(ExitCode.USER_ERROR)
     if video is not None and not video.is_file():
         typer.echo(f"Error: invalid_video_path: video file not found: {video}", err=True)
         raise typer.Exit(ExitCode.USER_ERROR)
@@ -986,9 +996,9 @@ def analyze(
             speech_keywords=loaded_speech_keywords,
             title_polisher=title_polisher_config(settings),
             ranking_rules=rules_loaded,
-            range_start_s=range_start_s,
-            range_end_s=range_end_s,
-            clip_length=cast("ClipLength", clip_length.value),
+            range_start_s=job.range_start_s,
+            range_end_s=job.range_end_s,
+            clip_length=job.clip_length,
         )
     except AnalyzeError as exc:
         typer.echo(f"Error: {exc}", err=True)
