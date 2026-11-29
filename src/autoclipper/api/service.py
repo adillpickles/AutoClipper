@@ -2097,6 +2097,15 @@ class MockService:
         work. A user request that matches a queued automatic export moves it up to user priority.
         """
         promote: str | None = None
+        # A stacked preset may need the channel's login from the shared broadcasters table, which
+        # waits for the shared-tables lock (and Windows retries): read it before the service lock.
+        with self._lock:
+            known = self._jobs.get(request.job_id)
+        login = (
+            self._channel_login(known)
+            if known is not None and request.layout == "stacked"
+            else None
+        )
         with self._lock:
             job = self._done_job(request.job_id)
             if job.job_id in self._deleting:
@@ -2158,7 +2167,7 @@ class MockService:
             # that asks for its top clips again doesn't render them twice. A failed render, or a
             # finished one whose file was removed, is retried with a new export, and so is one
             # whose layout region changed (#191).
-            layout_key = self._layout_key(job, request.layout)
+            layout_key = self._layout_key(job, request.layout, login)
             reused: Export | None = None
             for existing in self._renders.values():
                 if (
@@ -2668,10 +2677,11 @@ class MockService:
             export=export,
         )
 
-    def _stacked_layout_for(self, job: _JobRecord) -> StackedLayout | None:
+    def _stacked_layout_for(self, job: _JobRecord, login: str | None) -> StackedLayout | None:
         """The channel's stacked_layout preset for `job`, if any (#68).
 
-        It is the fallback when no facecam is detected in the clip (#191).
+        It is the fallback when no facecam is detected in the clip (#191). `login` is the
+        channel's canonical login (`_channel_login`).
         """
         if self.channel_layouts and job.result is not None:
             vod = job.result.vod
@@ -2679,7 +2689,6 @@ class MockService:
             # Prefer canonical broadcaster_id or login (from processed/broadcasters.parquet
             # when present) before falling back to display name.
             keys: list[str] = [vod.broadcaster_id.strip().lower()]
-            login = self._broadcaster_login(vod.broadcaster_id)
             if login is not None:
                 keys.append(login)
             display_name = vod.broadcaster_display_name.strip().lower()
@@ -2690,6 +2699,16 @@ class MockService:
                 if preset is not None:
                     return preset
         return None
+
+    def _channel_login(self, job: _JobRecord) -> str | None:
+        """`job`'s canonical channel login, when a stacked preset might be keyed by it (#68).
+
+        It is read from processed/broadcasters.parquet, which waits for the shared-tables lock
+        (and on Windows retries a brief lock, #262), so call this without the service lock.
+        """
+        if not self.channel_layouts or job.result is None:
+            return None
+        return self._broadcaster_login(job.result.vod.broadcaster_id)
 
     def _broadcaster_login(self, broadcaster_id: str) -> str | None:
         """Resolve canonical Twitch login for `broadcaster_id` from processed data, if present."""
@@ -2702,16 +2721,16 @@ class MockService:
         except Exception:
             return None
 
-    def _layout_key(self, job: _JobRecord, layout: str) -> str:
+    def _layout_key(self, job: _JobRecord, layout: str, login: str | None) -> str:
         """What `layout` resolves from at render time, so a changed region isn't reused.
 
         ``stacked`` resolves from the env facecam region, the facecam detected in the clip (the
-        same for the same media and detector version), the channel preset (#191) and the
-        stacked planner version (#229);
+        same for the same media and detector version), the channel preset (#191, found with the
+        channel's `login`) and the stacked planner version (#229);
         ``configured_region`` from the env region.
         """
         if layout == "stacked":
-            preset = self._stacked_layout_for(job)
+            preset = self._stacked_layout_for(job, login)
             return (
                 f"stacked:v{DETECTOR_VERSION}:plan{STACKED_PLAN_VERSION}:"
                 f"{self.export_facecam_region!r}:{preset!r}"
@@ -4260,7 +4279,9 @@ class MockService:
                     else None
                 ),
                 stacked_fallback=(
-                    self._stacked_layout_for(job) if request.layout == "stacked" else None
+                    self._stacked_layout_for(job, self._channel_login(job))
+                    if request.layout == "stacked"
+                    else None
                 ),
             )
             warnings: list[LayoutWarning] = []

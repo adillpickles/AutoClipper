@@ -5498,6 +5498,7 @@ def test_stacked_layout_resolves_on_fresh_data_dir_when_display_name_differs_fro
     make_client: Callable[..., tuple[TestClient, MockService]],
     make_test_media: Callable[..., Path],
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """On a fresh data_dir with no pre-existing broadcasters.parquet, pipeline analysis saves
     the canonical Twitch login so a login-keyed stacked preset still resolves when display_name
@@ -5505,6 +5506,7 @@ def test_stacked_layout_resolves_on_fresh_data_dir_when_display_name_differs_fro
     import sys
 
     from autoclipper.export.reframe import stacked_layout_from_region
+    from autoclipper.ingest import vod as vod_mod
 
     audio_source = make_test_media("source.m4a", duration_s=3.0, video_size=None)
     segment_video = make_test_media("segment.mp4", duration_s=90.0)
@@ -5548,7 +5550,7 @@ def test_stacked_layout_resolves_on_fresh_data_dir_when_display_name_differs_fro
     preset = stacked_layout_from_region((0.76, 0.04, 0.22, 0.28))
     renderer = FakeRenderer()
     fetcher = FakeSegmentFetcher(segment_video, output_dir=tmp_path / "raw" / "video")
-    client, _ = make_client(
+    client, service = make_client(
         job_runner="pipeline",
         data_dir=data_dir,
         artifacts_dir=tmp_path / "artifacts",
@@ -5558,6 +5560,26 @@ def test_stacked_layout_resolves_on_fresh_data_dir_when_display_name_differs_fro
         segment_fetcher=fetcher,
         channel_layouts={"caseoh_": preset},
     )
+    real_read_login = vod_mod.read_broadcaster_login
+    lock_free: list[bool] = []
+
+    def read_login(data_dir: Path, broadcaster_id: str) -> str | None:
+        # The read waits for the shared-tables lock, so it never holds the service lock (#262):
+        # another thread can take that lock meanwhile.
+        taken: list[bool] = []
+
+        def take() -> None:
+            if service._lock.acquire(timeout=2.0):  # pyright: ignore[reportPrivateUsage]
+                service._lock.release()  # pyright: ignore[reportPrivateUsage]
+                taken.append(True)
+
+        probe = threading.Thread(target=take)
+        probe.start()
+        probe.join()
+        lock_free.append(bool(taken))
+        return real_read_login(data_dir, broadcaster_id)
+
+    monkeypatch.setattr(vod_mod, "read_broadcaster_login", read_login)
 
     assert not (data_dir / "processed" / "broadcasters.parquet").exists()
     job = done_job(client, PIPELINE_VIDEO_ID)
@@ -5585,6 +5607,9 @@ def test_stacked_layout_resolves_on_fresh_data_dir_when_display_name_differs_fro
     # The preset is the fallback; the facecam detected in the clip comes first (#191).
     assert renderer.specs[0].stacked_layout is None
     assert renderer.specs[0].stacked_fallback == preset
+    # The request and the render both read the login without the service lock held.
+    assert lock_free
+    assert all(lock_free)
 
 
 def _make_forward_jump_ts(tmp_path: Path, *, audio_codec: str = "aac") -> Path:
