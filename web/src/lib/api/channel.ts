@@ -46,13 +46,6 @@ const CLIP_LINK_MESSAGE =
 const OTHER_PLATFORM_MESSAGE =
   "AutoClipper browses Twitch channels. Paste a link like twitch.tv/<name> or a Twitch channel login.";
 
-/** Example inputs shown on the channel browser form. */
-export const CHANNEL_FORMAT_EXAMPLES = [
-  { label: "Channel link", value: "https://www.twitch.tv/user_001" },
-  { label: "Videos tab", value: "twitch.tv/user_001/videos" },
-  { label: "Channel login", value: "user_001" },
-] as const;
-
 function isAllDigits(value: string): boolean {
   return /^[0-9]+$/.test(value);
 }
