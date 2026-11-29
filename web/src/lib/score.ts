@@ -2,9 +2,11 @@
 //
 // A candidate's `score` only compares moments within one result (api-contract.md § 4.3), so the
 // screen shows it as a 0–100 number scaled within this result, from its median to its best:
-// p = (score − median) / (best − median), clamped to [0, 1], and the display is 50 + 49 × p. The
+// p = (score − median) / (best − median), clamped to [0, 1], and the display is 50 + 49 × √p. The
 // best moment gets 99, anything at or below the median 50, and the moments in between spread out
 // by how far above the median they scored (so a clear winner stands apart from a close second).
+// The square root keeps one dominant moment from pushing the rest of the top 10 down to the
+// median: on real results the top 10 then read roughly 99 down to the 60s or 70s.
 // It is never a percentage or a chance and never labelled as one.
 //
 // The grades say which signal family carried a moment: Chat and Audio from the peak window
@@ -28,7 +30,7 @@ function median(values: readonly number[]): number {
     : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
-/** The 0–100 display score for a position `p` in [0, 1] between the median and the best. */
+/** The 0–100 display score for a position `p` in [0, 1] (already square-rooted, see above). */
 export function scoreFromPosition(p: number): number {
   const clamped = Number.isFinite(p) ? Math.min(1, Math.max(0, p)) : 0;
   return Math.round(SCORE_FLOOR + SCORE_SPAN * clamped);
@@ -54,7 +56,10 @@ export function displayScores(
       if (!Number.isFinite(score) || !Number.isFinite(mid)) p = 0;
       else if (spread > 0) p = (score - mid) / spread;
       else p = score >= mid ? 1 : 0;
-      return [c.candidate_id, scoreFromPosition(p)];
+      return [
+        c.candidate_id,
+        scoreFromPosition(Math.sqrt(Math.min(1, Math.max(0, p)))),
+      ];
     }),
   );
 }
