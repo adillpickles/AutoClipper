@@ -4,20 +4,25 @@ The six analysis stages differ a lot in length: downloading a VOD's audio takes 
 VOD-hour, scoring it about a second. So each stage has an expected duration, a fixed part plus a
 part per hour, from measured runs: the 25-VOD pilot ingest (docs/data/pilot-report.md § 9, 103
 VOD-hours) for the four ingest stages and the analyze profile of #252 for features and ranking.
-The ingest stages scale with the whole VOD, because ingest downloads and caches all of it even for
-a job with a range (#265); the features and ranking scale with the part the job analyzes (its
-range, else the whole VOD). A stage the data directory already holds (its catalog row is done,
-so ingest will pass over it) is expected to take no time.
+The ingest stages and the features scale with the whole VOD even for a job with a range (#265):
+ingest downloads and caches all of it, and the features cover the whole stream so that its
+z-scores and ``activity`` describe all of it. Only the ranking scales with the part the job
+analyzes (its range, else the whole VOD), and it takes about a second whatever the length, so a
+range barely changes the estimate. A stage the data directory already holds (its catalog row is
+done, so ingest will pass over it) is expected to take no time.
 
 While the job runs, `JobEstimate` refines that plan:
 
 - A stage that has begun means every earlier stage is done, however long it was expected to take.
-- The finished ingest stages' actual time against their expected time gives a speed factor (a
-  slow connection makes every download slow), applied to the ingest stages still ahead. The
-  features and ranking run on this machine, not the network, so they keep their expected time.
-  Only stages that ran count, each against its full expected time: a stage over in under
-  `PASSED_OVER_S` was served from the cache and says nothing about speed. It is used once at
-  least `MIN_MEASURED_S` of expected work has run, and clamped to `SPEED_RANGE`.
+- The finished downloads' actual time against their expected time gives a speed factor (a slow
+  connection makes every download slow), applied to the downloads still ahead. Only the clip,
+  chat and audio downloads (`DOWNLOAD_STAGES`) set it and follow it. ``resolving_vod`` is a few
+  API calls (an FFprobe for a local file), so its time is latency rather than bandwidth; the
+  features and ranking run on this machine; and a job with its own video file converts its
+  audio here instead of downloading it. Those keep their expected time. Only stages that ran
+  count, each against its full expected time: a stage over in under `PASSED_OVER_S` was served
+  from the cache and says nothing about speed. It is used once at least `MIN_MEASURED_S` of
+  expected work has run, and clamped to `SPEED_RANGE`.
 - In the current stage, a measured ``stage_fraction`` projects the stage's total length.
   Without one, the stage's time left is its expected length minus the time it has run, but a
   stage still running is assumed to need at least `MIN_LEFT_SHARE` of its expected length
@@ -105,7 +110,13 @@ _STEP_STAGES: Final = {
 """The analysis stage of each ingest step (catalog ``object_type``)."""
 
 INGEST_STAGES: Final = frozenset(_STEP_STAGES.values())
-"""The stages that ingest the whole VOD, whatever the job's range (#265)."""
+"""The stages that ingest the VOD."""
+
+WHOLE_VOD_STAGES: Final = INGEST_STAGES | {"computing_features"}
+"""The stages that process the whole VOD whatever the job's range (#265); the rest, its range."""
+
+DOWNLOAD_STAGES: Final = frozenset({"fetching_clips", "downloading_chat", "downloading_audio"})
+"""The stages that wait on the connection: they set the speed factor and follow it."""
 
 
 def analyzed_span_s(
@@ -157,9 +168,9 @@ class JobEstimate:
 
     Args:
         started: When the job began running.
-        vod_s: The whole VOD's length, None until known; the ingest stages scale with it.
-        range_start_s: The job's range (``JobOptions``), if any; the features and ranking
-            scale with the part of the VOD it leaves (`analyzed_span_s`).
+        vod_s: The whole VOD's length, None until known; ingest and the features scale with it.
+        range_start_s: The job's range (``JobOptions``), if any; the ranking scales with the
+            part of the VOD it leaves (`analyzed_span_s`).
         range_end_s: See `range_start_s`.
         cached: Stages ingest will pass over (`cached_stages`).
         local_audio: Whether the job converts its own video file's audio instead of downloading.
@@ -196,9 +207,10 @@ class JobEstimate:
         if self.vod_s is None or self.vod_s <= 0:
             return None, None
         speed = self._speed()
-        # Each stage's expected seconds at the measured download speed.
+        downloads = self._download_stages()
+        # Each stage's expected seconds, the downloads' at the measured speed.
         expected = [
-            seconds * (speed if name in INGEST_STAGES else 1.0)
+            seconds * (speed if name in downloads else 1.0)
             for name, seconds in zip(_STAGE_NAMES, self._expected(uncached=False), strict=True)
         ]
         current = max(self._began)
@@ -229,22 +241,30 @@ class JobEstimate:
         return [
             0.0
             if name in self.cached and not uncached
-            else costs[name].seconds(vod_hours if name in INGEST_STAGES else span_s / 3600.0)
+            else costs[name].seconds(vod_hours if name in WHOLE_VOD_STAGES else span_s / 3600.0)
             for name in _STAGE_NAMES
         ]
 
+    def _download_stages(self) -> frozenset[str]:
+        """The stages that set and follow the speed factor (`DOWNLOAD_STAGES`).
+
+        A job with its own video file converts its audio on this machine instead.
+        """
+        return DOWNLOAD_STAGES - {"downloading_audio"} if self.local_audio else DOWNLOAD_STAGES
+
     def _speed(self) -> float:
-        """Actual over expected time of the finished ingest stages that ran, clamped.
+        """Actual over expected time of the finished downloads that ran, clamped.
 
         1 until at least `MIN_MEASURED_S` of expected work has been measured.
         """
         full = self._expected(uncached=True)
+        downloads = self._download_stages()
         starts = sorted(self._began.items())
         expected_s = actual_s = 0.0
         # From one recorded begin to the next: the stages in between were passed over unseen.
         for (index, began), (following, ended) in itertools.pairwise(starts):
-            downloads = all(name in INGEST_STAGES for name in _STAGE_NAMES[index:following])
-            if downloads and ended - began >= PASSED_OVER_S:
+            ran = all(name in downloads for name in _STAGE_NAMES[index:following])
+            if ran and ended - began >= PASSED_OVER_S:
                 expected_s += sum(full[index:following])
                 actual_s += ended - began
         if expected_s < MIN_MEASURED_S:

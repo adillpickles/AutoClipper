@@ -7,13 +7,14 @@ import pytest
 
 from autoclipper.api import mock
 from autoclipper.api.estimate import (
-    INGEST_STAGES,
+    DOWNLOAD_STAGES,
     LOCAL_AUDIO_COST,
     MAX_RUNNING_FRACTION,
     MIN_LEFT_SHARE,
     MIN_MEASURED_S,
     OVERRUN_FACTOR,
     STAGE_COSTS,
+    WHOLE_VOD_STAGES,
     JobEstimate,
     analyzed_span_s,
     cached_stages,
@@ -28,6 +29,10 @@ STAGES = [name for name, _ in mock.JOB_STAGES]
 
 def expected_total(hours: float, *, skip: tuple[str, ...] = ()) -> float:
     return sum(cost.seconds(hours) for name, cost in STAGE_COSTS.items() if name not in skip)
+
+
+def seconds(names: Sequence[str], hours: float = 1.0) -> float:
+    return sum(STAGE_COSTS[name].seconds(hours) for name in names)
 
 
 def test_every_analysis_stage_has_an_expected_duration_in_order() -> None:
@@ -71,18 +76,16 @@ def test_a_fresh_job_expects_every_stage_scaled_by_its_length() -> None:
     assert two_hours.estimate(0.0) == (0.0, round(expected_total(2.0), 1))
 
 
-def test_a_range_scales_only_the_analysis_not_the_downloads() -> None:
-    """Ingest fetches the whole VOD even for a ranged job (#265); only scoring is cut short."""
+def test_a_range_scales_only_the_ranking() -> None:
+    """Ingest and the features cover the whole VOD even for a ranged job (#265)."""
     ranged = JobEstimate(started=0.0, vod_s=2 * HOUR, range_start_s=600.0, range_end_s=2400.0)
 
-    assert set(STAGES[:4]) == INGEST_STAGES
-    downloads = sum(STAGE_COSTS[name].seconds(2.0) for name in STAGES[:4])
-    analysis = sum(STAGE_COSTS[name].seconds(0.5) for name in STAGES[4:])
-    assert ranged.estimate(0.0) == (0.0, round(downloads + analysis, 1))
-    # A range past the VOD's end leaves no analysis: only the fixed part of those stages.
+    assert set(STAGES[:5]) == WHOLE_VOD_STAGES
+    whole_vod = seconds(STAGES[:5], 2.0)
+    assert ranged.estimate(0.0) == (0.0, round(whole_vod + seconds(["ranking"], 0.5), 1))
+    # A range past the VOD's end leaves nothing to rank: only the ranking's fixed part.
     past = JobEstimate(started=0.0, vod_s=HOUR, range_start_s=HOUR + 60.0)
-    fixed = sum(STAGE_COSTS[name].fixed_s for name in STAGES[4:])
-    assert past.estimate(0.0)[1] == round(expected_total(1.0, skip=tuple(STAGES[4:])) + fixed, 1)
+    assert past.estimate(0.0)[1] == round(seconds(STAGES[:5]) + STAGE_COSTS["ranking"].fixed_s, 1)
 
 
 def test_cached_stages_and_a_local_file_expect_less() -> None:
@@ -124,21 +127,59 @@ def test_cached_stages_pass_over_instantly() -> None:
     assert fraction > 0.1  # most of the expected work is behind it
 
 
-def seconds(names: Sequence[str], hours: float = 1.0) -> float:
-    return sum(STAGE_COSTS[name].seconds(hours) for name in names)
+def test_slow_downloads_slow_the_downloads_ahead_not_the_analysis() -> None:
+    estimate = JobEstimate(started=0.0, vod_s=2 * HOUR)
+    estimate.stage_began("fetching_clips", 2.0)  # resolving on schedule
+    clips_s = seconds(["fetching_clips"], 2.0)
+    assert clips_s >= MIN_MEASURED_S
+    # The clips took twice their expected time: a slow connection.
+    began_chat = 2.0 + 2 * clips_s
+    estimate.stage_began("downloading_chat", began_chat)
+
+    _, eta = estimate.estimate(began_chat)
+
+    # Chat and audio are slow too; the features and ranking run on this machine.
+    assert set(STAGES[1:4]) == DOWNLOAD_STAGES
+    assert eta == round(2 * seconds(STAGES[2:4], 2.0) + seconds(STAGES[4:], 2.0), 1)
 
 
-def test_a_slow_start_slows_the_downloads_ahead_not_the_analysis() -> None:
-    estimate = JobEstimate(started=0.0, vod_s=HOUR)
-    done_s = seconds(STAGES[:3])
-    assert done_s >= MIN_MEASURED_S
-    # Resolving, clips and chat took twice their expected time: a slow connection.
-    estimate.stage_began("downloading_audio", 2 * done_s)
+def test_resolving_the_vod_never_sets_the_download_speed() -> None:
+    """Resolving is a few API calls (an FFprobe for a local file): latency, not bandwidth."""
+    estimate = JobEstimate(started=0.0, vod_s=2 * HOUR)
+    estimate.stage_began("fetching_clips", 8.0)  # four times its expected 2 s
+    clips_s = seconds(["fetching_clips"], 2.0)
+    estimate.stage_began("downloading_chat", 8.0 + clips_s)  # the clips on schedule
 
-    _, eta = estimate.estimate(2 * done_s)
+    _, eta = estimate.estimate(8.0 + clips_s)
 
-    # The audio download is slow too; the features and ranking run on this machine.
-    assert eta == round(2 * seconds(STAGES[3:4]) + seconds(STAGES[4:]), 1)
+    assert estimate._speed() == 1.0  # pyright: ignore[reportPrivateUsage]
+    assert eta == round(seconds(STAGES[2:], 2.0), 1)
+    # Nor does a stretch that includes it: resolving and the clips at twice their time, with
+    # no callback for the clips.
+    unseen = JobEstimate(started=0.0, vod_s=2 * HOUR)
+    unseen.stage_began("downloading_chat", 2 * seconds(STAGES[:2], 2.0))
+    assert unseen._speed() == 1.0  # pyright: ignore[reportPrivateUsage]
+
+
+def test_a_local_files_audio_neither_follows_nor_sets_the_download_speed() -> None:
+    """A job with its own video file converts its audio on this machine, like the features."""
+    estimate = JobEstimate(started=0.0, vod_s=2 * HOUR, local_audio=True)
+    estimate.stage_began("fetching_clips", 2.0)
+    clips_s = seconds(["fetching_clips"], 2.0)
+    began_chat = 2.0 + 2 * clips_s  # a slow connection
+    estimate.stage_began("downloading_chat", began_chat)
+
+    _, eta = estimate.estimate(began_chat)
+
+    chat_s = seconds(["downloading_chat"], 2.0)
+    local_s = LOCAL_AUDIO_COST.seconds(2.0)
+    assert eta == round(2 * chat_s + local_s + seconds(STAGES[4:], 2.0), 1)
+    # A slow conversion says nothing about the connection either.
+    slow = JobEstimate(started=0.0, vod_s=2 * HOUR, cached=frozenset(STAGES[:3]), local_audio=True)
+    assert local_s >= MIN_MEASURED_S
+    slow.stage_began("downloading_audio", 0.5)
+    slow.stage_began("computing_features", 0.5 + 10 * local_s)
+    assert slow._speed() == 1.0  # pyright: ignore[reportPrivateUsage]
 
 
 def test_the_analysis_stages_never_set_the_download_speed() -> None:
@@ -158,14 +199,16 @@ def test_the_analysis_stages_never_set_the_download_speed() -> None:
 
 def test_stages_passed_over_unseen_count_with_the_stage_before_them() -> None:
     estimate = JobEstimate(started=0.0, vod_s=HOUR)
-    first_two = seconds(STAGES[:2])
-    assert first_two >= MIN_MEASURED_S
-    # No callback for fetching_clips: resolving and clips together took twice their time.
-    estimate.stage_began("downloading_chat", 2 * first_two)
+    estimate.stage_began("fetching_clips", 2.0)
+    clips_and_chat = seconds(STAGES[1:3])
+    assert clips_and_chat >= MIN_MEASURED_S
+    # No callback for downloading_chat: clips and chat together took twice their time.
+    began_audio = 2.0 + 2 * clips_and_chat
+    estimate.stage_began("downloading_audio", began_audio)
 
-    _, eta = estimate.estimate(2 * first_two)
+    _, eta = estimate.estimate(began_audio)
 
-    assert eta == round(2 * seconds(STAGES[2:4]) + seconds(STAGES[4:]), 1)
+    assert eta == round(2 * seconds(STAGES[3:4]) + seconds(STAGES[4:]), 1)
 
 
 def test_a_stage_on_schedule_counts_down_until_its_last_tenth() -> None:
