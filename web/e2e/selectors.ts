@@ -101,6 +101,8 @@ export function libraryPage(page: Page) {
     /** A job's tile or row by its VOD ID. */
     job: (videoId: string) =>
       main.getByTestId(`library-job-${videoId}`).first(),
+    /** The link that opens a tile or row (its title). */
+    open: (job: Locator) => job.getByRole("link").first(),
     /** The ⋯ button of a tile or row (it shows on hover and focus). */
     moreActions: (job: Locator) =>
       job.getByRole("button", { name: /more actions/i }),

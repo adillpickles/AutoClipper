@@ -31,6 +31,10 @@ test("library lists a VOD after it is submitted", async ({ page }) => {
     (url) => url.pathname === "/library" && url.search === "",
   );
   await expect(tile).toBeVisible();
+  // Screen readers hear the status the cover draws, as the link's description.
+  await expect(library.open(tile)).toHaveAccessibleDescription(
+    /^(running|queued|done)/i,
+  );
 
   // The ⋯ menu's Details show the VOD ID.
   await tile.hover();
@@ -47,9 +51,11 @@ test("library lists a VOD after it is submitted", async ({ page }) => {
   await library.channels.getByRole("button").first().click();
   await expect(library.removeChannel).toBeVisible();
   await expect(library.job(videoId)).toBeVisible();
+  await expect(page).toHaveURL(/[?&]channel=/);
 
-  // Status filters live in the URL.
+  // Status filters live in the URL, next to the channel.
   await library.status(/failed/i).click();
   await expect(page).toHaveURL(/[?&]state=failed/);
+  await expect(page).toHaveURL(/[?&]channel=/);
   await expect(library.noMatches).toBeVisible();
 });

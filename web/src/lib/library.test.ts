@@ -4,6 +4,7 @@ import type { JobListResponse, JobSummary, Progress } from "@/lib/api/types";
 import {
   channelKey,
   countByState,
+  filterJobs,
   groupByChannel,
   jobDisplayTitle,
   jobHref,
@@ -11,9 +12,11 @@ import {
   libraryUrl,
   loadAllJobs,
   loadStatusCounts,
+  matchesChannel,
   matchesQuery,
   NO_CHANNEL,
   parseStateFilter,
+  spokenStatus,
 } from "@/lib/library";
 
 const listJobs = vi.hoisted(() => vi.fn());
@@ -126,8 +129,8 @@ describe("filters", () => {
 
   it("writes the filter and channel into the URL", () => {
     expect(libraryUrl({ state: "all", channel: null })).toBe("/library");
-    expect(libraryUrl({ state: "failed", channel: "9100000001" })).toBe(
-      "/library?state=failed&channel=9100000001",
+    expect(libraryUrl({ state: "failed", channel: "jynxzi" })).toBe(
+      "/library?state=failed&channel=jynxzi",
     );
   });
 
@@ -136,6 +139,8 @@ describe("filters", () => {
     expect(matchesQuery(job(), "USER_0")).toBe(true);
     expect(matchesQuery(job(), "00001")).toBe(true);
     expect(matchesQuery(job(), "other")).toBe(false);
+    // The fields are one string, as on the server: a search can span title and channel.
+    expect(matchesQuery(job(), "stream 1 user_001")).toBe(true);
   });
 
   it("counts jobs per state", () => {
@@ -146,6 +151,136 @@ describe("filters", () => {
         job({ state: "done" }),
       ]),
     ).toEqual({ all: 3, queued: 0, running: 1, done: 2, failed: 0 });
+  });
+
+  it("names a channel by its login in any case, its broadcaster ID, or none", () => {
+    const jynxzi = job({ broadcaster_id: "1", broadcaster_login: "jynxzi" });
+    const unknown = job({
+      broadcaster_id: null,
+      broadcaster_login: null,
+      broadcaster_display_name: null,
+    });
+    expect(matchesChannel(jynxzi, "jynxzi")).toBe(true);
+    expect(matchesChannel(jynxzi, "Jynxzi")).toBe(true);
+    expect(matchesChannel(jynxzi, "1")).toBe(true);
+    expect(matchesChannel(jynxzi, "kaicenat")).toBe(false);
+    expect(matchesChannel(jynxzi, NO_CHANNEL)).toBe(false);
+    expect(matchesChannel(unknown, NO_CHANNEL)).toBe(true);
+    expect(matchesChannel(unknown, "jynxzi")).toBe(false);
+  });
+
+  it("narrows a loaded library to a channel and search, then a state, counting before the state", () => {
+    const jynxzi = {
+      broadcaster_id: "1",
+      broadcaster_login: "jynxzi",
+      broadcaster_display_name: "Jynxzi",
+    };
+    const library = [
+      job({ ...jynxzi, job_id: "j1", title: "Ranked grind", state: "done" }),
+      job({ ...jynxzi, job_id: "j2", title: "Ranked again", state: "failed" }),
+      job({ ...jynxzi, job_id: "j3", title: "Chatting", state: "running" }),
+      job({
+        job_id: "k1",
+        title: "Ranked with Kai",
+        broadcaster_id: "2",
+        broadcaster_login: "kaicenat",
+        broadcaster_display_name: "Kai Cenat",
+      }),
+    ];
+    const ids = (jobs: JobSummary[]) => jobs.map((item) => item.job_id);
+
+    const everything = filterJobs(library, {
+      query: "",
+      filter: "all",
+      channel: null,
+    });
+    expect(ids(everything.items)).toEqual(["j1", "j2", "j3", "k1"]);
+    expect(everything.counts).toEqual({
+      all: 4,
+      queued: 0,
+      running: 1,
+      done: 2,
+      failed: 1,
+    });
+
+    expect(
+      ids(
+        filterJobs(library, { query: "", filter: "all", channel: "jynxzi" })
+          .items,
+      ),
+    ).toEqual(["j1", "j2", "j3"]);
+
+    const searched = filterJobs(library, {
+      query: "ranked",
+      filter: "done",
+      channel: "jynxzi",
+    });
+    expect(ids(searched.items)).toEqual(["j1"]);
+    // The chips count each state within the channel and search, whatever the state filter.
+    expect(searched.counts).toEqual({
+      all: 2,
+      queued: 0,
+      running: 0,
+      done: 1,
+      failed: 1,
+    });
+
+    expect(
+      filterJobs(library, { query: "", filter: "queued", channel: "1" }).items,
+    ).toEqual([]);
+  });
+});
+
+describe("spokenStatus", () => {
+  function running(overall_fraction: number, eta_s: number) {
+    return job({
+      state: "running",
+      progress: progress({ overall_fraction, eta_s }),
+    });
+  }
+
+  it("says a running job's share and time left", () => {
+    expect(spokenStatus(running(0.56, 240))).toBe(
+      "Running, 56%, about 4 minutes left",
+    );
+    expect(spokenStatus(running(0.9, 30))).toBe(
+      "Running, 90%, less than a minute left",
+    );
+    expect(spokenStatus(running(0.1, 4500))).toBe(
+      "Running, 10%, about 1 hour 15 min left",
+    );
+    expect(spokenStatus(job({ state: "running", progress: null }))).toBe(
+      "Running",
+    );
+  });
+
+  it("says where a queued job is in line", () => {
+    expect(spokenStatus(job({ state: "queued", queue_position: 2 }))).toBe(
+      "Queued, 2nd in line",
+    );
+    expect(spokenStatus(job({ state: "queued", queue_position: null }))).toBe(
+      "Queued",
+    );
+  });
+
+  it("says done, failed or interrupted", () => {
+    expect(spokenStatus(job())).toBe("Done");
+    expect(
+      spokenStatus(
+        job({
+          state: "failed",
+          error: { code: "vod_unavailable", message: "Gone.", details: null },
+        }),
+      ),
+    ).toBe("Failed");
+    expect(
+      spokenStatus(
+        job({
+          state: "failed",
+          error: { code: "interrupted", message: "Stopped.", details: null },
+        }),
+      ),
+    ).toBe("Interrupted");
   });
 });
 
@@ -174,6 +309,8 @@ describe("groupByChannel", () => {
       job({
         job_id: "d",
         broadcaster_id: "1",
+        // Only the older job has the login; the card links with it all the same.
+        broadcaster_login: "jynxzi",
         broadcaster_display_name: "Jynxzi",
         profile_image_url: null,
         created_at: "2026-11-25T10:00:00Z",
@@ -182,6 +319,7 @@ describe("groupByChannel", () => {
     expect(groups).toEqual([
       {
         key: "1",
+        param: "jynxzi",
         name: "Jynxzi",
         avatarUrl: "https://example.test/j.png",
         count: 2,
@@ -189,6 +327,8 @@ describe("groupByChannel", () => {
       },
       {
         key: "2",
+        // No login: the broadcaster ID.
+        param: "2",
         name: "Kai Cenat",
         avatarUrl: null,
         count: 1,
@@ -196,6 +336,7 @@ describe("groupByChannel", () => {
       },
       {
         key: NO_CHANNEL,
+        param: NO_CHANNEL,
         name: "Unknown channel",
         avatarUrl: null,
         count: 1,
