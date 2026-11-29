@@ -177,22 +177,66 @@ def test_classic_is_the_default_and_unchanged() -> None:
     assert wide[15:22] == ["1", "7", "2", "2", "80", "80", "259"]
 
 
+@pytest.mark.parametrize("height", [360, 528, 720, 1080, 1920, 1968, 2160, 3984])
+def test_classic_scales_exactly_as_before_at_every_frame_height(height: int) -> None:
+    width = round(height * 9 / 16)
+    lines = group_words(SPOKEN)
+
+    document = ass_subtitles(lines, play_res=(width, height), style="classic")
+
+    # Captions before #261 rounded 84 * h / 1920 and 460 * h / 1920 (multiplying first), which
+    # differs from rounding 84 * (h / 1920) at heights like 528, 1968 and 3984.
+    font_size = max(16, round(84 * height / 1920))
+    margin_v = max(10, round(460 * height / 1920))
+    expected = (
+        CLASSIC_HEADER.replace("PlayResX: 1080", f"PlayResX: {width}")
+        .replace("PlayResY: 1920", f"PlayResY: {height}")
+        .replace("Arial,84,", f"Arial,{font_size},")
+        .replace(",80,80,460,1", f",80,80,{margin_v},1")
+    )
+    assert document == expected + "Dialogue: 0,0:00:00.50,0:00:01.90,Default,,0,0,0,,no way that\n"
+
+
 # Name, font, size, primary, secondary, outline colour, back colour, bold, ..., border style,
 # outline, shadow, alignment, margins (L, R, V).
 @pytest.mark.parametrize(
-    ("style", "size", "primary", "secondary", "back", "bold", "outline", "shadow", "margin_v"),
+    (
+        "style",
+        "size",
+        "primary",
+        "secondary",
+        "outline_colour",
+        "back",
+        "bold",
+        "outline",
+        "shadow",
+        "margin_v",
+    ),
     [
-        ("bold", "100", "&H00FFFFFF", "&H00FFFFFF", "&H80000000", "-1", "10", "3", "460"),
-        ("karaoke", "88", "&H0080DE4A", "&H00FFFFFF", "&H64000000", "-1", "6", "2", "460"),
-        ("boxed", "72", "&H00FFFFFF", "&H00FFFFFF", "&H00000000", "-1", "0", "0", "460"),
-        ("minimal", "64", "&H00FFFFFF", "&H00FFFFFF", "&H66000000", "0", "0", "3", "260"),
+        pytest.param(
+            "bold", "100", "&H00FFFFFF", "&H00FFFFFF", "&H00000000", "&H80000000", "-1", "10", "3",
+            "460", id="bold",
+        ),
+        pytest.param(
+            "karaoke", "88", "&H0080DE4A", "&H00FFFFFF", "&H00000000", "&H64000000", "-1", "6",
+            "2", "460", id="karaoke",
+        ),
+        pytest.param(
+            "boxed", "72", "&H00FFFFFF", "&H00FFFFFF", "&H00000000", "&H00000000", "-1", "0", "0",
+            "460", id="boxed",
+        ),
+        pytest.param(
+            "minimal", "64", "&H00FFFFFF", "&H00FFFFFF", "&H80000000", "&H66000000", "0", "3", "2",
+            "370", id="minimal",
+        ),
     ],
-)
+)  # fmt: skip
 def test_each_style_sets_its_font_colours_outline_and_position(
     style: CaptionStyle,
     size: str,
     primary: str,
     secondary: str,
+    outline_colour: str,
     back: str,
     bold: str,
     outline: str,
@@ -202,7 +246,7 @@ def test_each_style_sets_its_font_colours_outline_and_position(
     fields = style_line(styled(style))
 
     assert fields[1:3] == ["Arial", size]
-    assert fields[3:8] == [primary, secondary, "&H00000000", back, bold]
+    assert fields[3:8] == [primary, secondary, outline_colour, back, bold]
     assert fields[15:22] == ["1", outline, shadow, "2", "80", "80", margin_v]
 
 
@@ -225,6 +269,19 @@ def test_minimal_is_smaller_and_lower_than_classic() -> None:
     assert int(minimal[2]) < int(classic[2])
     assert int(minimal[21]) < int(classic[21])  # bottom margin: lower in the frame
     assert minimal[7] == "0"  # regular weight
+
+
+def test_minimal_blurs_its_outline_into_a_soft_halo() -> None:
+    (event,) = dialogues(styled("minimal"))
+    (wide,) = dialogues(styled("minimal", play_res=(1920, 1080)))
+
+    # The blur scales with the frame like the outline (3 * 1080 / 1920 = 1.7).
+    assert event[9] == r"{\blur3}no way that"
+    assert wide[9] == r"{\blur1.7}no way that"
+    # No other style blurs.
+    for style in CAPTION_STYLES:
+        if style != "minimal":
+            assert r"\blur" not in styled(style)
 
 
 def test_bold_is_uppercase_and_highlights_the_word_being_spoken() -> None:
@@ -283,6 +340,40 @@ def test_words_inside_one_centisecond_do_not_make_empty_events() -> None:
     assert karaoke[9] == r"{\k0}a {\k30}b"
 
 
+# A shout wider than the frame: about 1110 px in bold's uppercase size 100.
+SHOUT = (Word("nooooooooooooooo", 0.5, 1.6), Word("way", 1.7, 2.3))
+
+
+def test_bold_shrinks_a_line_whose_widest_word_would_not_fit() -> None:
+    events = dialogues(styled("bold", SHOUT))
+
+    # The word plus its outline of 10 on each side must fit the 920 px between the margins.
+    widest = bold_text_width("NOOOOOOOOOOOOOOO", 100)
+    assert widest + 2 * 10 > 1080 - 2 * 80
+    percent = float(re.findall(r"\\fscx([\d.]+)\\fscy\1", events[0][9])[0])
+    assert widest * percent / 100 + 2 * 10 <= 1080 - 2 * 80
+    assert percent == pytest.approx(100 * (920 - 20) / widest, abs=0.1)
+    # Every event starts shrunk, and the shrink is set again after the lit word's reset.
+    shrink = rf"\fscx{percent:g}\fscy{percent:g}"
+    assert [e[9] for e in events] == [
+        rf"{{{shrink}}}{{\1c&H00E6FF&}}NOOOOOOOOOOOOOOO{{\r{shrink}}} WAY",
+        rf"{{{shrink}}}NOOOOOOOOOOOOOOO {{\1c&H00E6FF&}}WAY{{\r{shrink}}}",
+    ]
+    # A line without word timings shrinks the same way.
+    (plain,) = dialogues(
+        ass_subtitles([CaptionLine("nooooooooooooooo way", 0.0, 1.0)], style="bold")
+    )
+    assert plain[9] == rf"{{{shrink}}}NOOOOOOOOOOOOOOO WAY"
+
+
+def test_karaoke_shrinks_a_word_too_wide_for_the_frame() -> None:
+    (fits,) = dialogues(styled("karaoke", SHOUT))  # lower case at size 88: about 770 px
+    (wide,) = dialogues(styled("karaoke", (Word("W" * 20, 0.0, 1.0),)))
+
+    assert r"\fscx" not in fits[9]
+    assert re.fullmatch(r"\{\\fscx([\d.]+)\\fscy\1\}\{\\k100\}W{20}", wide[9])
+
+
 def box_and_text(document: str) -> tuple[list[str], list[str]]:
     box, text = dialogues(document)
     return box, text
@@ -305,8 +396,9 @@ def test_boxed_draws_a_rounded_box_behind_the_text() -> None:
     assert path.startswith("m 23 0 l ")
     assert path.count(" b ") == 4  # four rounded corners
     width, height = drawing_size(box[9])
-    # The box fits the text plus its padding, and its bottom sits at the bottom margin.
-    assert width == round(bold_text_width("no way that", 72) + 2 * 0.45 * 72)
+    # The box fits the text, 8 % slack for a wider fallback font and its padding, and its
+    # bottom sits at the bottom margin.
+    assert width == round(bold_text_width("no way that", 72) * 1.08 + 2 * 0.45 * 72)
     assert height == round(72 + 2 * 0.22 * 72)
     assert 1408 + height / 2 == pytest.approx(1920 - 460, abs=1)
 
@@ -440,12 +532,20 @@ def test_classic_and_minimal_render_where_their_styles_say(tmp_path: Path) -> No
     c_top, c_bottom, _, _ = bbox(white(classic))
     m_top, m_bottom, _, _ = bbox(white(minimal))
     # Classic sits in the lower third with its bottom margin of 460 px; minimal sits lower
-    # (260 px) and is smaller.
+    # (370 px, above most of the platforms' bottom overlays) and is smaller.
     assert 1920 - 520 < c_bottom < 1920 - 440
-    assert 1920 - 320 < m_bottom < 1920 - 240
+    assert 1920 - 410 < m_bottom < 1920 - 340
     assert m_bottom - m_top < c_bottom - c_top
-    # Classic's black outline surrounds the text; minimal has only a light offset shadow.
-    assert dark(classic).sum() > dark(minimal).sum() > 200
+
+    def around_text(rgb: "npt.NDArray[np.int16]") -> "npt.NDArray[np.int16]":
+        top, bottom, left, right = bbox(white(rgb))
+        return rgb[top - 12 : bottom + 12, left - 12 : right + 12].max(axis=2)
+
+    # Classic's outline is solid black. Minimal's is a soft halo: plenty of pixels darker than
+    # the gray background around the text, but hardly any near black.
+    classic_near, minimal_near = around_text(classic), around_text(minimal)
+    assert int((minimal_near < 110).sum()) > 3000
+    assert int((minimal_near < 30).sum()) < 0.1 * int((classic_near < 30).sum())
 
 
 @pytest.mark.ffmpeg
@@ -461,6 +561,28 @@ def test_bold_lights_the_word_being_spoken_in_yellow(tmp_path: Path) -> None:
     # Large uppercase: wider than classic's line of the same words (about 410 px).
     _, _, left, right = bbox(white(first) | yellow(first))
     assert right - left > 560
+
+
+class ShoutedWords:
+    """Hears `SHOUT`, in clip time, in any clip."""
+
+    def __call__(self, wav: Path, /) -> list[Word]:
+        return list(SHOUT)
+
+
+@pytest.mark.ffmpeg
+def test_bold_keeps_a_shouted_word_inside_the_side_margins(tmp_path: Path) -> None:
+    source = gray_video_with_tone(tmp_path / "vod.mp4")
+    spec = ClipSpec(
+        source, Interval(0.5, 3.5), tmp_path / "bold.mp4", captions=True, caption_style="bold"
+    )
+    rgb = frame(render_clip(spec, transcriber=ShoutedWords()).output, 1.0, tmp_path)
+
+    # The text and its outline stay between the 80 px side margins, and the word stays big.
+    _, _, left, right = bbox(white(rgb) | yellow(rgb) | dark(rgb))
+    assert left >= 80 - 4
+    assert right <= 1080 - 80 + 4
+    assert right - left > 800
 
 
 @pytest.mark.ffmpeg

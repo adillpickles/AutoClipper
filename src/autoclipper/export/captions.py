@@ -18,12 +18,14 @@ in captions of what is said in it:
    - ``bold``: larger uppercase text with a heavy outline; the word being spoken is yellow.
    - ``karaoke``: each word lights up green as it's spoken and stays lit for the line.
    - ``boxed``: white text on a rounded, translucent dark box.
-   - ``minimal``: smaller regular-weight text, lower in the frame, with a light shadow.
+   - ``minimal``: smaller regular-weight text, a little lower in the frame, with a soft dark
+     halo.
 
-   Every style uses Arial, the font captions have always asked for: Windows and macOS ship
-   it, and fontconfig maps it to the metric-compatible Liberation Sans on Linux, so no style
-   needs a font installed. The word-timed looks (``bold``, ``karaoke``) follow each line's
-   word timestamps.
+   Every style uses Arial, the font captions have always asked for. Windows and macOS ship
+   it. On Linux, fontconfig maps it to the metric-compatible Liberation Sans or Arimo only
+   when one is installed (``fonts-liberation``, docs/development/setup.md); otherwise it
+   falls back to a wider font such as DejaVu Sans. The word-timed looks (``bold``,
+   ``karaoke``) follow each line's word timestamps.
 
 Times are seconds from the clip's start. A clip without speech is exported without captions.
 """
@@ -308,12 +310,14 @@ def _ass_text(text: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class _Look:
-    """One caption style's ASS ``Default`` style.
+    r"""One caption style's ASS ``Default`` style.
 
     Sizes are frame pixels at the vertical clip's 1920 px height and scale with the frame
     height. Colours are ASS ``&HAABBGGRR`` (alpha 00 is opaque).
 
     Attributes:
+        blur: A ``\blur`` at the start of every event. With an outline, libass blurs only the
+            outline and shadow, so the text stays sharp in a soft halo.
         fixed_borders: Keep the outline, shadow and side margins at these values whatever the
             frame (``classic`` only, so its output stays exactly as before #261).
     """
@@ -329,6 +333,7 @@ class _Look:
     margin_v: float
     margin_h: float = 80
     upper: bool = False
+    blur: float = 0
     fixed_borders: bool = False
 
 
@@ -340,7 +345,9 @@ _LOOKS: Final[dict[CaptionStyle, _Look]] = {
     # Lit words take the primary colour (green #4ADE80); words still to come, the secondary.
     "karaoke": _Look(88, True, "&H0080DE4A", _WHITE, _BLACK, "&H64000000", 6, 2, 460),
     "boxed": _Look(72, True, _WHITE, _WHITE, _BLACK, _BLACK, 0, 0, 460),
-    "minimal": _Look(64, False, _WHITE, _WHITE, _BLACK, "&H66000000", 0, 3, 260),
+    # A 50 % black outline, blurred into a halo, keeps the light text readable on bright video;
+    # 370 px up keeps it above most of the platforms' bottom overlays, still lower than the rest.
+    "minimal": _Look(64, False, _WHITE, _WHITE, "&H80000000", "&H66000000", 3, 2, 370, blur=3),
 }
 # ``bold``: the word being spoken (inline colour, &HBBGGRR&): yellow #FFE600.
 _ACTIVE_WORD_COLOUR: Final = "&H00E6FF&"
@@ -350,6 +357,9 @@ _BOX_PAD_Y: Final = 0.22
 _BOX_RADIUS: Final = 0.32
 _BOX_COLOUR: Final = "&H141414&"
 _BOX_ALPHA: Final = "&H26&"
+# The box is sized for text this much wider than Arial's widths, so a wider fallback font
+# (Linux without Liberation Sans or Arimo) still leaves padding inside it.
+_BOX_SLACK: Final = 0.08
 # The circle's cubic Bezier constant, for the box's rounded corners.
 _KAPPA: Final = 0.5523
 
@@ -384,13 +394,36 @@ def _word_offsets(starts: Sequence[float], start_cs: int, end_cs: int) -> list[i
     return offsets
 
 
-def _active_word_events(line: CaptionLine, look: _Look) -> list[str]:
-    """``bold``: one event per word, from its start to the next word's, with it highlighted."""
+def _plain_text(line: CaptionLine, look: _Look) -> str:
+    text = _ass_text(line.text)
+    return text.upper() if look.upper else text
+
+
+def _shrink_to_fit(text: str, font_size: int, outline: float, max_width: float) -> str:
+    r"""A ``\fscx``/``\fscy`` override that shrinks `text`'s widest word to fit `max_width`.
+
+    The word fits with its outline on both sides. The override is empty if it already fits.
+    libass wraps a line between words but never inside one, so a word wider than the frame
+    (a long shout like "NOOOOOOOOOOOOOOO") would run off its edges. The scale is conservative
+    whether or not libass scales the outline with the text.
+    """
+    widest = max((bold_text_width(word, font_size) for word in text.split()), default=0.0)
+    if widest <= 0 or widest + 2 * outline <= max_width:
+        return ""
+    percent = math.floor(1000 * max(max_width - 2 * outline, 1.0) / widest) / 10
+    return f"\\fscx{_num(percent)}\\fscy{_num(percent)}"
+
+
+def _active_word_events(line: CaptionLine, look: _Look, lead: str) -> list[str]:
+    """``bold``: one event per word, from its start to the next word's, with it highlighted.
+
+    `lead` holds override tags for the start of every event (and after each reset).
+    """
     start_cs, end_cs = _centis(line.start_s), _centis(line.end_s)
+    opening = f"{{{lead}}}" if lead else ""
     words = _word_texts(line, upper=look.upper)
     if not words:
-        text = _ass_text(line.text)
-        return [_dialogue(start_cs, end_cs, text.upper() if look.upper else text)]
+        return [_dialogue(start_cs, end_cs, opening + _plain_text(line, look))]
     offsets = _word_offsets([start for _, start in words], start_cs, end_cs)
     # The first word is lit from the line's start, and the last stays lit to its end.
     bounds = [start_cs, *(start_cs + o for o in offsets[1:]), end_cs]
@@ -398,20 +431,25 @@ def _active_word_events(line: CaptionLine, look: _Look) -> list[str]:
     for i in range(len(words)):
         if bounds[i + 1] <= bounds[i]:  # a word spoken within the same centisecond
             continue
+        # \r resets every override to the style's, so the lead is set again after it.
         text = " ".join(
-            f"{{\\1c{_ACTIVE_WORD_COLOUR}}}{word}{{\\r}}" if j == i else word
+            f"{{\\1c{_ACTIVE_WORD_COLOUR}}}{word}{{\\r{lead}}}" if j == i else word
             for j, (word, _) in enumerate(words)
         )
-        events.append(_dialogue(bounds[i], bounds[i + 1], text))
+        events.append(_dialogue(bounds[i], bounds[i + 1], opening + text))
     return events
 
 
-def _karaoke_events(line: CaptionLine, look: _Look) -> list[str]:
-    r"""``karaoke``: one event whose ``\k`` tags light each word at its start time."""
+def _karaoke_events(line: CaptionLine, look: _Look, lead: str) -> list[str]:
+    r"""``karaoke``: one event whose ``\k`` tags light each word at its start time.
+
+    `lead` holds override tags for the start of the event.
+    """
     start_cs, end_cs = _centis(line.start_s), _centis(line.end_s)
+    opening = f"{{{lead}}}" if lead else ""
     words = _word_texts(line, upper=look.upper)
     if not words:
-        return [_dialogue(start_cs, end_cs, _ass_text(line.text))]
+        return [_dialogue(start_cs, end_cs, opening + _plain_text(line, look))]
     offsets = _word_offsets([start for _, start in words], start_cs, end_cs)
     # A \k syllable turns from the secondary to the primary colour when it starts; each starts
     # where the previous one's duration ends, so the durations are the gaps between starts.
@@ -420,7 +458,7 @@ def _karaoke_events(line: CaptionLine, look: _Look) -> list[str]:
         last = i == len(words) - 1
         duration = (end_cs - start_cs if last else offsets[i + 1]) - offsets[i]
         parts.append(f"{{\\k{duration}}}{word}{'' if last else ' '}")
-    return [_dialogue(start_cs, end_cs, "".join(parts))]
+    return [_dialogue(start_cs, end_cs, opening + "".join(parts))]
 
 
 def _rows(text: str, font_size: float, max_width: float) -> list[str]:
@@ -451,17 +489,19 @@ def _boxed_events(
     """``boxed``: a rounded box (layer 0) sized to the text, and the text on it (layer 1).
 
     The text is laid out here rather than by libass, so the box fits it: one row, or two
-    balanced rows when one would be too wide, shrunk to fit when even those are. Its bottom
-    sits `margin_v` above the frame's bottom, like the other styles' text.
+    balanced rows when one would be too wide, shrunk to fit when even those are. The box
+    leaves `_BOX_SLACK` of extra room for a font wider than Arial. Its bottom sits `margin_v`
+    above the frame's bottom, like the other styles' text.
     """
     width, height = play_res
     start_cs, end_cs = _centis(line.start_s), _centis(line.end_s)
     pad_x, pad_y = _BOX_PAD_X * font_size, _BOX_PAD_Y * font_size
-    max_text_width = max(1.0, width - 2 * margin_h - 2 * pad_x)
+    # The widest text (in Arial's widths) whose box, slack included, fits between the margins.
+    max_text_width = max(1.0, width - 2 * margin_h - 2 * pad_x) / (1 + _BOX_SLACK)
     rows = _rows(_ass_text(line.text), font_size, max_text_width)
     text_width = max(bold_text_width(row, font_size) for row in rows)
     scale = min(1.0, max_text_width / text_width) if text_width > 0 else 1.0
-    box_width = text_width * scale + 2 * pad_x
+    box_width = text_width * scale * (1 + _BOX_SLACK) + 2 * pad_x
     box_height = len(rows) * font_size * scale + 2 * pad_y
     x, y = round(width / 2), round(height - margin_v - box_height / 2)
     shrink = "" if scale == 1.0 else f"\\fscx{_num(scale * 100)}\\fscy{_num(scale * 100)}"
@@ -494,11 +534,20 @@ def ass_subtitles(
     name = caption_style_named(style)
     look = _LOOKS[name]
     width, height = play_res
-    scale = height / OUTPUT_HEIGHT
-    font_size = max(16, round(look.font_size * scale))
-    margin_v = max(10, round(look.margin_v * scale))
-    border_scale = 1.0 if look.fixed_borders else scale
-    margin_h = round(look.margin_h * border_scale)
+
+    def scaled(size: float) -> float:
+        # Multiply before dividing, as captions always have, so ``classic`` rounds exactly as
+        # it did before #261 at every frame height.
+        return size * height / OUTPUT_HEIGHT
+
+    def border(size: float) -> float:
+        return size if look.fixed_borders else scaled(size)
+
+    font_size = max(16, round(scaled(look.font_size)))
+    margin_v = max(10, round(scaled(look.margin_v)))
+    margin_h = round(border(look.margin_h))
+    outline, shadow = border(look.outline), border(look.shadow)
+    blur = f"\\blur{_num(border(look.blur))}" if look.blur else ""
     header = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {width}
@@ -508,7 +557,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,Arial,{font_size},{look.primary},{look.secondary},{look.outline_colour},{look.back_colour},{-1 if look.bold else 0},0,0,0,100,100,0,0,1,{_num(look.outline * border_scale)},{_num(look.shadow * border_scale)},2,{margin_h},{margin_h},{margin_v},1
+Style: Default,Arial,{font_size},{look.primary},{look.secondary},{look.outline_colour},{look.back_colour},{-1 if look.bold else 0},0,0,0,100,100,0,0,1,{_num(outline)},{_num(shadow)},2,{margin_h},{margin_h},{margin_v},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -517,19 +566,23 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     for line in lines:
         if line.end_s <= line.start_s:
             continue
-        if name == "bold":
-            events.extend(_active_word_events(line, look))
-        elif name == "karaoke":
-            events.extend(_karaoke_events(line, look))
-        elif name == "boxed":
+        if name == "boxed":
             events.extend(_boxed_events(line, font_size, margin_v, margin_h, play_res))
+        elif name in ("bold", "karaoke"):
+            # The big word-timed looks shrink a line whose widest word wouldn't fit.
+            shrink = _shrink_to_fit(
+                _plain_text(line, look), font_size, outline, width - 2 * margin_h
+            )
+            lead = blur + shrink
+            if name == "bold":
+                events.extend(_active_word_events(line, look, lead))
+            else:
+                events.extend(_karaoke_events(line, look, lead))
         else:
-            text = _ass_text(line.text)
+            opening = f"{{{blur}}}" if blur else ""
             events.append(
                 _dialogue(
-                    _centis(line.start_s),
-                    _centis(line.end_s),
-                    text.upper() if look.upper else text,
+                    _centis(line.start_s), _centis(line.end_s), opening + _plain_text(line, look)
                 )
             )
     return header + "\n".join(events) + ("\n" if events else "")

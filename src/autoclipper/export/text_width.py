@@ -1,10 +1,13 @@
 """Estimate how wide a line of bold caption text renders, without loading a font.
 
 The ``boxed`` caption style (`autoclipper.export.captions`) draws its rounded box as an ASS
-shape, so it needs the text's width before libass renders it. The captions use Arial Bold, and
-the fonts libass picks for "Arial" on Linux (Liberation Sans, Arimo) share its advance widths,
-so a table of those widths gives the width to within kerning. Characters outside the table
-(other scripts, emoji) count as `FALLBACK_ADVANCE`.
+shape, so it needs the text's width before libass renders it; ``bold`` and ``karaoke`` use it
+to shrink a word too wide for the frame. The captions use Arial Bold, so a table of its advance
+widths gives the width to within kerning. On Linux, libass gets "Arial" from fontconfig, which
+maps it to a metric-compatible font (Liberation Sans, Arimo) only when one is installed
+(``fonts-liberation``); otherwise it falls back to a wider font such as DejaVu Sans, and text
+renders wider than measured here. Characters outside the table (other scripts, emoji) count as
+`FALLBACK_ADVANCE`.
 
 Sizes follow libass: an ASS font size is the font's ``usWinAscent + usWinDescent`` (VSFilter's
 convention), 2288 units for Arial, so a character `advance` units wide is

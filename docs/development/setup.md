@@ -13,6 +13,7 @@
 | Python | 3.12 (pinned in `.python-version`) | Pipeline and ML | Nothing to install: `uv sync` uses an installed 3.12 or downloads one |
 | uv | latest (the lockfile was made with 0.13) | Python package/env manager | Windows: `winget install --id astral-sh.uv -e` · macOS: `brew install uv` · [all options](https://docs.astral.sh/uv/getting-started/installation/) |
 | FFmpeg | 6+ | Audio/video processing | Run `uv run autoclipper setup-tools` (recommended), or install manually: Windows `winget install Gyan.FFmpeg` · macOS `brew install ffmpeg` · Linux package manager |
+| Caption font (Linux only) | Liberation Sans or Arimo | Burned-in captions ask for Arial; these have the same widths | Windows and macOS ship Arial. Linux: `sudo apt install fonts-liberation` (Debian, Ubuntu), `sudo dnf install liberation-sans-fonts` (Fedora), or Arimo from your package manager. Without one, fontconfig falls back to a wider font (DejaVu Sans) and captions render wider than planned. |
 | yt-dlp | 2026.8.19 or later (locked) | VOD audio download | Nothing to install: a Python dependency, installed by `uv sync` |
 | TwitchDownloaderCLI | 1.56.5 | Chat replay and video segments | Run `uv run autoclipper setup-tools` (recommended), or download manually from <https://github.com/lay295/TwitchDownloader/releases/tag/1.56.5> |
 | Node.js | 24 LTS (pinned in `web/.nvmrc`) | Web app in `web/` | <https://nodejs.org/> or a version manager (fnm, nvm, nvm-windows, Volta). npm comes with it. See [Frontend](#frontend-web). |
