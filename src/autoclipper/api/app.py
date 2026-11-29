@@ -6,6 +6,7 @@ marks status responses ``Cache-Control: no-store`` (§ 9.1).
 """
 
 import logging
+import math
 from collections.abc import AsyncIterator, Awaitable, Callable, Generator, Sequence
 from contextlib import asynccontextmanager
 from typing import Annotated, Final
@@ -15,7 +16,7 @@ from fastapi import FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import Receive, Scope, Send
@@ -35,12 +36,14 @@ from autoclipper.schemas import (
     ArchiveKind,
     ArchiveStatus,
     CandidateMedia,
+    ClipTimeline,
     CreateExportRequest,
     CreateHighlightsRequest,
     CreateJobRequest,
     DeleteJobResponse,
     ErrorResponse,
     Export,
+    Framing,
     Health,
     HighlightsVideo,
     Job,
@@ -48,7 +51,9 @@ from autoclipper.schemas import (
     JobStatusRequest,
     JobSummary,
     PreflightReport,
+    ProfileSettings,
     State,
+    UpdateProfilesRequest,
     UpdateSettingsRequest,
 )
 
@@ -77,6 +82,24 @@ class _DeleteJobQuery(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     delete_exports: bool = False
+
+
+class _TimelineQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    start_s: float | None = None
+    end_s: float | None = None
+
+    @field_validator("start_s", "end_s")
+    @classmethod
+    def _finite(cls, value: float | None) -> float | None:
+        if value is not None and not math.isfinite(value):
+            raise ValueError("must be a finite number")
+        return value
+
+
+# What `/media/{media_id}` serves, by file suffix: preview videos, and filmstrip sprites (#259).
+_MEDIA_TYPES: Final = {".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
 
 
 def _error(status: int, error: ApiError, headers: dict[str, str] | None = None) -> JSONResponse:
@@ -243,6 +266,8 @@ def create_app(
             Health(
                 job_runner=service.job_runner,
                 captions_available=service.captions_available,
+                caption_styles=service.caption_styles,
+                layouts=service.layouts,
             )
         )
 
@@ -274,6 +299,17 @@ def create_app(
         if not settings_origins.allows(http_request):
             return origin_forbidden("Settings changes from this browser origin are not allowed.")
         return _json(service.update_settings(request), headers=_NO_STORE)
+
+    @app.get(f"{API_PREFIX}/profiles", response_model=ProfileSettings)
+    def get_profiles() -> Response:
+        return _json(service.get_profiles(), headers=_NO_STORE)
+
+    @app.put(f"{API_PREFIX}/profiles", response_model=ProfileSettings)
+    def update_profiles(http_request: Request, request: UpdateProfilesRequest) -> Response:
+        # Checked like settings: another site must not rewrite what new jobs default to.
+        if not settings_origins.allows(http_request):
+            return origin_forbidden("Profile changes from this browser origin are not allowed.")
+        return _json(service.update_profiles(request), headers=_NO_STORE)
 
     @app.get(f"{API_PREFIX}/jobs", response_model=JobListResponse)
     def list_jobs(query: Annotated[_ListJobsQuery, Query()]) -> Response:
@@ -368,10 +404,30 @@ def create_app(
     def get_media(job_id: str, candidate_id: str) -> Response:
         return _json(service.candidate_media(job_id, candidate_id), headers=_NO_STORE)
 
+    @app.get(
+        f"{API_PREFIX}/jobs/{{job_id}}/candidates/{{candidate_id}}/framing",
+        response_model=Framing,
+    )
+    def get_framing(job_id: str, candidate_id: str) -> Response:
+        return _json(service.candidate_framing(job_id, candidate_id), headers=_NO_STORE)
+
+    @app.get(
+        f"{API_PREFIX}/jobs/{{job_id}}/candidates/{{candidate_id}}/timeline",
+        response_model=ClipTimeline,
+    )
+    def get_timeline(
+        job_id: str, candidate_id: str, query: Annotated[_TimelineQuery, Query()]
+    ) -> Response:
+        timeline = service.candidate_timeline(
+            job_id, candidate_id, start_s=query.start_s, end_s=query.end_s
+        )
+        return _json(timeline, headers=_NO_STORE)
+
     @app.get(f"{API_PREFIX}/media/{{media_id}}")
     def media_file(media_id: str) -> FileResponse:
         # FileResponse answers Range requests with 206, 416 and 400 itself (§ 5.1).
-        return FileResponse(service.media_path(media_id), media_type="video/mp4")
+        path = service.media_path(media_id)
+        return FileResponse(path, media_type=_MEDIA_TYPES.get(path.suffix.lower(), "video/mp4"))
 
     @app.post(f"{API_PREFIX}/exports", response_model=Export, status_code=201)
     def create_export(request: CreateExportRequest) -> Response:

@@ -39,7 +39,11 @@
           "label": "Chat reaction",
           "detail": "High hype-reaction activity"
         }
-      ]
+      ],
+      "signal_strength": {
+        "chat_z": 2.4,
+        "audio_z": 1.1
+      }
     }
   ],
   "activity": {

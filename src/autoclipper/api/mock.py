@@ -6,10 +6,13 @@ match the mock. Scores are made up and measure nothing (``scorer.kind`` is ``moc
 """
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from html import escape
+from pathlib import Path
 from typing import Final
+from urllib.parse import quote
 
 from autoclipper.analysis import (
     Activity,
@@ -18,14 +21,21 @@ from autoclipper.analysis import (
     Candidate,
     ScorerInfo,
     SignalDetail,
+    SignalStrength,
     VodSummary,
 )
+from autoclipper.export.reframe import DEFAULT_FACECAM_FRACTION
+from autoclipper.ffmpeg import ffmpeg_command, run_command
 from autoclipper.schemas import (
     ApiError,
     ChannelInfo,
     ChannelVod,
     ChannelVodsResponse,
+    FrameRegion,
+    Framing,
+    JobOptions,
     Progress,
+    VodInfo,
 )
 
 MOCK_SCORER: Final = ScorerInfo(kind="mock", name="mock", run_id=None)
@@ -121,6 +131,7 @@ _EXAMPLE_CANDIDATES: Final = (
                 detail="3 viewer clips overlap this moment",
             ),
         ),
+        signal_strength=SignalStrength(chat_z=3.4, audio_z=2.6),
     ),
     Candidate(
         candidate_id="c002",
@@ -145,6 +156,7 @@ _EXAMPLE_CANDIDATES: Final = (
                 detail="Start and end aligned to speech pauses",
             ),
         ),
+        signal_strength=SignalStrength(chat_z=0.8, audio_z=2.9),
     ),
     Candidate(
         candidate_id="c003",
@@ -164,6 +176,7 @@ _EXAMPLE_CANDIDATES: Final = (
                 detail="1 viewer clip overlaps this moment",
             ),
         ),
+        signal_strength=SignalStrength(chat_z=0.6, audio_z=0.4),
     ),
 )
 
@@ -274,6 +287,7 @@ def scenario_for(video_id: str) -> Scenario:
                             detail="High hype-reaction activity",
                         ),
                     ),
+                    signal_strength=SignalStrength(chat_z=2.4, audio_z=1.1),
                 ),
             ),
         )
@@ -306,6 +320,7 @@ def scenario_for(video_id: str) -> Scenario:
                             detail="Loudest moment of the stream (z=2.1)",
                         ),
                     ),
+                    signal_strength=SignalStrength(chat_z=None, audio_z=2.1),
                 ),
                 Candidate(
                     candidate_id="c002",
@@ -325,6 +340,7 @@ def scenario_for(video_id: str) -> Scenario:
                             detail="1 viewer clip overlaps this moment",
                         ),
                     ),
+                    signal_strength=SignalStrength(chat_z=None, audio_z=0.7),
                 ),
             ),
         )
@@ -364,7 +380,13 @@ def scenario_for(video_id: str) -> Scenario:
     return Scenario(result=_example_result(video_id))
 
 
-def stage_progress(index: int, fraction: float | None = None) -> Progress:
+def stage_progress(
+    index: int,
+    fraction: float | None = None,
+    *,
+    overall_fraction: float | None = None,
+    eta_s: float | None = None,
+) -> Progress:
     """`Progress` for the 1-based analysis stage `index`."""
     stage, message = JOB_STAGES[index - 1]
     return Progress(
@@ -373,6 +395,22 @@ def stage_progress(index: int, fraction: float | None = None) -> Progress:
         stage_count=len(JOB_STAGES),
         stage_fraction=fraction,
         message=message,
+        overall_fraction=overall_fraction,
+        eta_s=eta_s,
+    )
+
+
+def mock_stage_progress(index: int, step_s: float) -> Progress:
+    """The mock runner's progress at the start of stage `index` (#259).
+
+    Every stage takes `step_s`, so the estimate rises by one sixth per stage and the ETA
+    counts down.
+    """
+    stages = len(JOB_STAGES)
+    return stage_progress(
+        index,
+        overall_fraction=round((index - 1) / stages, 3),
+        eta_s=round((stages - index + 1) * step_s, 3),
     )
 
 
@@ -408,7 +446,9 @@ _MOCK_CHANNEL_VODS: Final = (
 )
 
 
-def _mock_channel_vod(entry: _MockVodEntry, finished: Mapping[str, str]) -> ChannelVod:
+def _mock_channel_vod(
+    entry: _MockVodEntry, finished: Mapping[str, str], active: Mapping[str, str]
+) -> ChannelVod:
     scenario = scenario_for(entry.video_id)
     assert scenario.result is not None
     vod = scenario.result.vod
@@ -417,11 +457,12 @@ def _mock_channel_vod(entry: _MockVodEntry, finished: Mapping[str, str]) -> Chan
         title=vod.title,
         created_at=vod.created_at,
         duration_s=vod.duration_s,
-        thumbnail_url=None,
+        thumbnail_url=mock_thumbnail_url(entry.video_id, vod.title),
         url=f"https://www.twitch.tv/videos/{entry.video_id}",
         view_count=entry.view_count,
         analyzed=(entry.video_id in finished or entry.video_id in MOCK_PREANALYZED_VIDEO_IDS),
         last_job_id=finished.get(entry.video_id),
+        active_job_id=active.get(entry.video_id),
     )
 
 
@@ -430,6 +471,7 @@ def channel_scenario_for(
     *,
     limit: int = 20,
     done_jobs: Mapping[str, str] | None = None,
+    active_jobs: Mapping[str, str] | None = None,
 ) -> MockChannelOutcome:
     """The § 11 channel VOD listing scenario for a normalized lowercase channel login."""
     if login == "unknown_channel":
@@ -477,7 +519,7 @@ def channel_scenario_for(
         )
     finished = done_jobs or {}
     selected = _MOCK_CHANNEL_VODS[:limit]
-    vods = tuple(_mock_channel_vod(entry, finished) for entry in selected)
+    vods = tuple(_mock_channel_vod(entry, finished, active_jobs or {}) for entry in selected)
     display_name = "User_001" if login == "user_001" else login
     return MockChannelOutcome(
         response=ChannelVodsResponse(
@@ -485,9 +527,282 @@ def channel_scenario_for(
                 broadcaster_id="9100000001",
                 login=login,
                 display_name=display_name,
-                profile_image_url=None,
+                profile_image_url=mock_avatar_url(login),
             ),
             vods=vods,
             truncated=len(_MOCK_CHANNEL_VODS) > limit,
         )
     )
+
+
+# --- UI overhaul mock data (#259) ---------------------------------------------------------------
+
+MOCK_BROADCASTER_LOGINS: Final = {"9100000001": "user_001"}
+"""Logins of the mock channels, by broadcaster ID."""
+
+
+def _hue(text: str) -> int:
+    return sum(ord(char) for char in text) * 37 % 360
+
+
+def _svg_data_url(svg: str) -> str:
+    # `#` would start a fragment and a space isn't allowed in a URL, so both are escaped.
+    return "data:image/svg+xml," + quote(svg, safe="=:/;,()-.")
+
+
+def mock_avatar_url(login: str) -> str:
+    """A made-up channel avatar (#259): the login's first letters on a colour from its name.
+
+    A ``data:`` URL, so it needs no file or network; clients use it like any image URL.
+    """
+    initials = escape(login.lstrip("_")[:2].upper() or "?")
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">'
+        f'<rect width="96" height="96" fill="hsl({_hue(login)} 55% 42%)"/>'
+        '<text x="48" y="60" font-family="sans-serif" font-size="36" font-weight="700" '
+        f'text-anchor="middle" fill="#ffffff">{initials}</text></svg>'
+    )
+    return _svg_data_url(svg)
+
+
+def mock_thumbnail_url(video_id: str, title: str) -> str:
+    """A made-up 320x180 VOD thumbnail (#259): a gradient, the title and a facecam box."""
+    hue = _hue(video_id)
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180" viewBox="0 0 320 180">'
+        '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">'
+        f'<stop offset="0" stop-color="hsl({hue} 45% 30%)"/>'
+        f'<stop offset="1" stop-color="hsl({(hue + 60) % 360} 50% 16%)"/>'
+        '</linearGradient></defs><rect width="320" height="180" fill="url(#g)"/>'
+        '<rect x="8" y="114" width="80" height="58" rx="4" fill="#000000" fill-opacity="0.35" '
+        'stroke="#ffffff" stroke-opacity="0.5"/>'
+        '<text x="160" y="84" font-family="sans-serif" font-size="18" font-weight="700" '
+        f'text-anchor="middle" fill="#ffffff">{escape(title)}</text></svg>'
+    )
+    return _svg_data_url(svg)
+
+
+@dataclass(frozen=True, slots=True)
+class MockLookupOutcome:
+    """What the mock returns for ``GET /api/v1/vods/lookup``: a `VodInfo` or an error."""
+
+    info: VodInfo | None = None
+    error_status: int | None = None
+    error: ApiError | None = None
+
+
+# VOD IDs whose lookup fails in mock mode (§ 11); their jobs behave like any other ID's.
+LOOKUP_NO_CREDENTIALS_VIDEO_ID: Final = "9000000090"
+LOOKUP_TWITCH_ERROR_VIDEO_ID: Final = "9000000091"
+LOOKUP_UNSUPPORTED_VIDEO_ID: Final = "9000000092"
+LOOKUP_RECORDING_VIDEO_ID: Final = "9000000093"
+
+
+def mock_vod_summary(video_id: str) -> VodSummary | None:
+    """The VOD a mock scenario describes, or None for the one Twitch doesn't have (§ 11)."""
+    scenario = scenario_for(video_id)
+    if scenario.result is not None:
+        return scenario.result.vod
+    if scenario.error is not None and scenario.error.code == "vod_unavailable":
+        return None
+    # A failing scenario with a real VOD (no usable signals): the same synthetic metadata.
+    return _vod(video_id, int(video_id[-1]), 360.0, datetime(2026, 10, 12, 18, 0, tzinfo=UTC))
+
+
+def vod_lookup_for(video_id: str, *, existing_job_id: str | None) -> MockLookupOutcome:
+    """The § 11 VOD lookup scenario of `video_id` (already normalized)."""
+    if video_id == LOOKUP_NO_CREDENTIALS_VIDEO_ID:
+        return MockLookupOutcome(
+            error_status=503,
+            error=ApiError(
+                code="twitch_credentials_missing",
+                message=(
+                    "Twitch API credentials aren't configured on this server. Set "
+                    "TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET in .env to look up VODs."
+                ),
+                details={"missing": ["TWITCH_CLIENT_ID", "TWITCH_CLIENT_SECRET"]},
+            ),
+        )
+    if video_id == LOOKUP_TWITCH_ERROR_VIDEO_ID:
+        return MockLookupOutcome(
+            error_status=502,
+            error=ApiError(
+                code="upstream_unavailable",
+                message="Twitch isn't responding right now. Try again in a moment.",
+            ),
+        )
+    if video_id == LOOKUP_UNSUPPORTED_VIDEO_ID:
+        return MockLookupOutcome(error_status=422, error=VOD_UNSUPPORTED)
+    if video_id == LOOKUP_RECORDING_VIDEO_ID:
+        return MockLookupOutcome(error_status=422, error=VOD_RECORDING)
+    vod = mock_vod_summary(video_id)
+    if vod is None:
+        return MockLookupOutcome(error_status=404, error=VOD_UNAVAILABLE)
+    login = MOCK_BROADCASTER_LOGINS.get(vod.broadcaster_id, vod.broadcaster_display_name.lower())
+    return MockLookupOutcome(
+        info=VodInfo(
+            video_id=video_id,
+            title=vod.title,
+            broadcaster_id=vod.broadcaster_id,
+            broadcaster_login=login,
+            broadcaster_display_name=vod.broadcaster_display_name,
+            profile_image_url=mock_avatar_url(login),
+            created_at=vod.created_at,
+            duration_s=vod.duration_s,
+            thumbnail_url=mock_thumbnail_url(video_id, vod.title),
+            existing_job_id=existing_job_id,
+        )
+    )
+
+
+VOD_UNAVAILABLE: Final = ApiError(
+    code="vod_unavailable",
+    message=(
+        "This VOD isn't available on Twitch. It may have been deleted, expired or made private."
+    ),
+)
+VOD_UNSUPPORTED: Final = ApiError(
+    code="vod_unsupported",
+    message="This video is a highlight or upload. AutoClipper analyzes past broadcasts only.",
+)
+VOD_RECORDING: Final = ApiError(
+    code="vod_unsupported",
+    message="This stream is still live. Analyze the VOD once the stream has ended.",
+    details={"reason": "live"},
+)
+RANGE_PAST_END: Final = ApiError(
+    code="invalid_range",
+    message=(
+        "The range starts too close to the end of this VOD. Pick a range with at least a "
+        "minute of the VOD in it."
+    ),
+)
+
+
+def range_failure(video_id: str, options: JobOptions) -> ApiError | None:
+    """The mock worker's `invalid_range` failure (§ 3.5): under a minute left after the start."""
+    vod = mock_vod_summary(video_id)
+    start = options.range_start_s
+    if vod is None or start is None:
+        return None
+    return RANGE_PAST_END if vod.duration_s - start < 60.0 else None
+
+
+MOCK_SOURCE_WIDTH: Final = 1920
+MOCK_SOURCE_HEIGHT: Final = 1080
+MOCK_FACECAM: Final = FrameRegion(x=0.02, y=0.64, w=0.25, h=0.32)
+"""Where the mock's streamer sits: a webcam box in the bottom-left corner."""
+NO_FRAMING_MESSAGE: Final = (
+    "The framing can't be shown: this VOD's video isn't available. Analyze it again with the "
+    "video file to adjust the crop."
+)
+
+
+def mock_framing(*, video_available: bool) -> Framing:
+    """The mock's framing of a candidate (§ 6.7): a detected bottom-left facecam in 1080p.
+
+    Without the VOD's video (`9000000007` without a file of its own) there's nothing to frame.
+    """
+    if not video_available:
+        return Framing(
+            status="unavailable",
+            source_width=None,
+            source_height=None,
+            facecam=None,
+            facecam_source=None,
+            default_layout="center_crop",
+            stacked_facecam_fraction=DEFAULT_FACECAM_FRACTION,
+            message=NO_FRAMING_MESSAGE,
+        )
+    return Framing(
+        status="ready",
+        source_width=MOCK_SOURCE_WIDTH,
+        source_height=MOCK_SOURCE_HEIGHT,
+        facecam=MOCK_FACECAM,
+        facecam_source="detected",
+        default_layout="stacked",
+        stacked_facecam_fraction=DEFAULT_FACECAM_FRACTION,
+        message=None,
+    )
+
+
+def _noise(t: float) -> float:
+    """A deterministic 0-1 value per time, for jitter that looks random but never changes."""
+    value = math.sin(t * 12.9898 + 78.233) * 43758.5453
+    return value - math.floor(value)
+
+
+def _activity_at(series: Sequence[float | None], step_s: float, t: float) -> float | None:
+    index = min(len(series) - 1, max(0, int(t // step_s)))
+    return series[index]
+
+
+def mock_timeline_series(
+    result: AnalysisResult, start_s: float, step_s: float, points: int
+) -> tuple[tuple[float, ...] | None, tuple[float | None, ...] | None]:
+    """Made-up waveform peaks (0-1) and chat rates for a clip timeline (§ 6.8).
+
+    They follow the result's `activity`, so a loud or busy moment there is loud or busy here,
+    with speech-like wobble on top. None for a family the result has no activity for.
+    """
+    activity = result.activity
+    if activity is None:
+        return None, None
+    times = [start_s + (i + 0.5) * step_s for i in range(points)]
+    waveform: tuple[float, ...] | None = None
+    if activity.loudness is not None:
+        loudness = activity.loudness
+        peaks: list[float] = []
+        for t in times:
+            db = _activity_at(loudness, activity.step_s, t)
+            level = 0.0 if db is None else min(1.0, max(0.0, (db + 60.0) / 45.0))
+            envelope = 0.35 + 0.65 * abs(math.sin(t * 5.1)) * (0.7 + 0.3 * math.sin(t * 1.3))
+            peaks.append(round(min(1.0, level * envelope * (0.85 + 0.3 * _noise(t))), 3))
+        waveform = tuple(peaks)
+    chat: tuple[float | None, ...] | None = None
+    if activity.chat is not None:
+        rates: list[float | None] = []
+        for t in times:
+            rate = _activity_at(activity.chat, activity.step_s, t)
+            rates.append(None if rate is None else round(rate * (0.6 + 0.8 * _noise(t + 0.37)), 2))
+        chat = tuple(rates)
+    return waveform, chat
+
+
+def build_filmstrip(
+    source: Path,
+    frame_times_s: Sequence[float],
+    output: Path,
+    *,
+    tile_width: int,
+    tile_height: int,
+    origin_s: float = 0.0,
+) -> None:
+    """Write a horizontal JPEG sprite of `source`'s frames at `frame_times_s` (§ 6.8).
+
+    The times are evenly spaced (`filmstrip_frame_times`), so one FFmpeg pass with an ``fps``
+    filter takes every frame. `origin_s` is the VOD time at the file's time 0.
+
+    Raises:
+        FFmpegError: FFmpeg is missing or failed.
+    """
+    count = len(frame_times_s)
+    gap = frame_times_s[1] - frame_times_s[0] if count > 1 else 1.0
+    output.parent.mkdir(parents=True, exist_ok=True)
+    partial = output.with_name(f"{output.stem}.part.jpg")
+    command = ffmpeg_command(
+        "-y",
+        *("-ss", f"{max(0.0, frame_times_s[0] - origin_s):.3f}", "-t", f"{gap * count:.3f}"),
+        *("-i", source),
+        *(
+            "-vf",
+            f"fps=1/{gap:.6f},scale={tile_width}:{tile_height}:force_original_aspect_ratio="
+            f"decrease,pad={tile_width}:{tile_height}:(ow-iw)/2:(oh-ih)/2,tile={count}x1",
+        ),
+        *("-frames:v", "1", "-q:v", "5", "-f", "image2", partial),
+    )
+    try:
+        run_command(command, timeout_s=60.0)
+        partial.replace(output)
+    finally:
+        partial.unlink(missing_ok=True)

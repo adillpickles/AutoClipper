@@ -15,7 +15,7 @@ import secrets
 import sqlite3
 import threading
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from itertools import batched
 from pathlib import Path
@@ -25,9 +25,12 @@ from pydantic import ValidationError
 
 from autoclipper.analysis import AnalysisResult, AnalysisWarning
 from autoclipper.schemas import (
+    CAPTION_STYLES,
     ApiError,
+    CaptionStyle,
     CreateExportRequest,
     HighlightsSegment,
+    JobOptions,
     Order,
     Progress,
     State,
@@ -117,7 +120,10 @@ CREATE TABLE IF NOT EXISTS jobs (
     created_at TEXT NOT NULL,
     started_at TEXT,
     updated_at TEXT NOT NULL,
-    finished_at TEXT
+    finished_at TEXT,
+    options_json TEXT,
+    broadcaster_login TEXT,
+    profile_image_url TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs (created_at DESC, seq DESC, job_id DESC);
 
@@ -138,6 +144,7 @@ CREATE TABLE IF NOT EXISTS renders (
     layout_key TEXT,
     effective_layout TEXT,
     layout_note TEXT,
+    caption_style TEXT,
     duration_s REAL,
     created_at TEXT NOT NULL,
     started_at TEXT,
@@ -196,6 +203,10 @@ class StoredJobRecord:
     finished_at: datetime | None
     runner: Literal["mock", "pipeline"] = "mock"
     upload_id: str | None = None
+    # #259; jobs saved before it have the defaults and no login or avatar.
+    options: JobOptions = field(default_factory=JobOptions)
+    broadcaster_login: str | None = None
+    profile_image_url: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -225,6 +236,8 @@ class StoredRenderRecord:
     # How a stacked export fell back, if it did (#218); None otherwise and before #218.
     effective_layout: str | None = None
     layout_note: str | None = None
+    # A highlights video's caption style (#259); exports keep theirs in `request`.
+    caption_style: CaptionStyle | None = None
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -401,6 +414,15 @@ class JobStore:
                 if column not in render_cols:
                     conn.execute(f"ALTER TABLE renders ADD COLUMN {column} TEXT")
                     conn.commit()
+            # Jobs and highlights from before #259 have no options, avatar or caption style;
+            # their rows read them as NULL, which loads as the defaults.
+            for column in ("options_json", "broadcaster_login", "profile_image_url"):
+                if column not in job_cols:
+                    conn.execute(f"ALTER TABLE jobs ADD COLUMN {column} TEXT")
+                    conn.commit()
+            if "caption_style" not in render_cols:
+                conn.execute("ALTER TABLE renders ADD COLUMN caption_style TEXT")
+                conn.commit()
             conn.execute(_SETTINGS_DDL)
             conn.commit()
             return conn
@@ -519,6 +541,9 @@ class JobStore:
             _iso(record.started_at),
             _iso(record.updated_at),
             _iso(record.finished_at),
+            record.options.model_dump_json(),
+            record.broadcaster_login,
+            record.profile_image_url,
         )
         with self._lock, self._conn:
             self._conn.execute(
@@ -527,8 +552,11 @@ class JobStore:
                     job_id, seq, runner, video_id, video_path, upload_id, state, title,
                     broadcaster_id, broadcaster_display_name, duration_s, thumbnail_url,
                     candidate_count, result_path, progress_json, warnings_json, error_json,
-                    created_at, started_at, updated_at, finished_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    created_at, started_at, updated_at, finished_at, options_json,
+                    broadcaster_login, profile_image_url
+                ) VALUES (
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                )
                 ON CONFLICT(job_id) DO UPDATE SET
                     seq = excluded.seq,
                     runner = excluded.runner,
@@ -549,7 +577,10 @@ class JobStore:
                     created_at = excluded.created_at,
                     started_at = excluded.started_at,
                     updated_at = excluded.updated_at,
-                    finished_at = excluded.finished_at
+                    finished_at = excluded.finished_at,
+                    options_json = excluded.options_json,
+                    broadcaster_login = excluded.broadcaster_login,
+                    profile_image_url = excluded.profile_image_url
                 """,
                 params,
             )
@@ -577,6 +608,7 @@ class JobStore:
             record.layout_key,
             record.effective_layout,
             record.layout_note,
+            record.caption_style,
             record.duration_s,
             _iso(record.created_at),
             _iso(record.started_at),
@@ -589,9 +621,9 @@ class JobStore:
                 INSERT INTO renders (
                     render_id, job_id, kind, video_id, captions, request_json, segments_json,
                     sort_order, state, progress_json, error_json, file_path, filename, layout_key,
-                    effective_layout, layout_note, duration_s, created_at, started_at,
-                    updated_at, finished_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    effective_layout, layout_note, caption_style, duration_s, created_at,
+                    started_at, updated_at, finished_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(render_id) DO UPDATE SET
                     job_id = excluded.job_id,
                     kind = excluded.kind,
@@ -608,6 +640,7 @@ class JobStore:
                     layout_key = excluded.layout_key,
                     effective_layout = excluded.effective_layout,
                     layout_note = excluded.layout_note,
+                    caption_style = excluded.caption_style,
                     duration_s = excluded.duration_s,
                     created_at = excluded.created_at,
                     started_at = excluded.started_at,
@@ -690,6 +723,12 @@ def _row_to_job(row: sqlite3.Row, base_dir: Path) -> StoredJobRecord:
         raw_upload_id = row["upload_id"]
     except IndexError:
         raw_upload_id = None
+    raw_options = _optional_column(row, "options_json")
+    options = (
+        JobOptions.model_validate_json(raw_options)
+        if isinstance(raw_options, str)
+        else JobOptions()
+    )
     return StoredJobRecord(
         job_id=job_id,
         seq=seq,
@@ -714,7 +753,30 @@ def _row_to_job(row: sqlite3.Row, base_dir: Path) -> StoredJobRecord:
         started_at=_parse_opt_dt(row["started_at"]),
         updated_at=_parse_dt(row["updated_at"]),
         finished_at=_parse_opt_dt(row["finished_at"]),
+        options=options,
+        broadcaster_login=_parse_opt_str(
+            _optional_column(row, "broadcaster_login"), "broadcaster_login"
+        ),
+        profile_image_url=_parse_opt_str(
+            _optional_column(row, "profile_image_url"), "profile_image_url"
+        ),
     )
+
+
+def _optional_column(row: sqlite3.Row, name: str) -> object:
+    """A column that older stores may lack (they are migrated on open), or None."""
+    try:
+        return row[name]
+    except IndexError:
+        return None
+
+
+def _parse_caption_style(raw: object) -> CaptionStyle | None:
+    if raw is None:
+        return None
+    if raw not in CAPTION_STYLES:
+        raise ValueError(f"invalid caption style {raw!r}")
+    return cast(CaptionStyle, raw)
 
 
 def _row_to_render(row: sqlite3.Row, base_dir: Path) -> StoredRenderRecord:
@@ -777,4 +839,5 @@ def _row_to_render(row: sqlite3.Row, base_dir: Path) -> StoredRenderRecord:
         layout_key=_parse_opt_str(row["layout_key"], "layout_key"),
         effective_layout=_parse_opt_str(row["effective_layout"], "effective_layout"),
         layout_note=_parse_opt_str(row["layout_note"], "layout_note"),
+        caption_style=_parse_caption_style(_optional_column(row, "caption_style")),
     )

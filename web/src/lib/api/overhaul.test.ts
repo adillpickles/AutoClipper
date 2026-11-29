@@ -1,0 +1,790 @@
+// The UI overhaul's API additions (#259) in the HTTP client and the in-browser mock.
+
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { ApiRequestError } from "@/lib/api/errors";
+import { createHttpClient } from "@/lib/api/http";
+import {
+  BUILTIN_PROFILES,
+  createMockClient,
+  DEFAULT_JOB_OPTIONS,
+  filmstripFrameTimes,
+  jobAt,
+  MOCK_FACECAM,
+  MOCK_LAYOUT_NOTE,
+  MOCK_RENDER_STEP_MS,
+  MOCK_STEP_MS,
+  queuePositions,
+  resetMockStore,
+  schedule,
+  timelineStepS,
+} from "@/lib/api/mock";
+import type { ApiClient } from "@/lib/api/client";
+import type { ApiError, ProfileSettings } from "@/lib/api/types";
+
+const T0 = Date.UTC(2026, 10, 28, 12, 0, 0);
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+/** The failed call's HTTP status and contract error (§ 8). */
+async function apiError(
+  promise: Promise<unknown>,
+): Promise<ApiError & { status: number }> {
+  try {
+    await promise;
+  } catch (error) {
+    if (error instanceof ApiRequestError) {
+      return { status: error.status, ...error.error };
+    }
+    throw error;
+  }
+  throw new Error("expected the call to fail");
+}
+
+describe("HTTP client additions", () => {
+  it("looks up a VOD, framing and the clip timeline with encoded parameters", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async () => jsonResponse({}));
+    const client = createHttpClient("http://127.0.0.1:8000", fetchMock);
+
+    await client.lookupVod("https://www.twitch.tv/videos/9000000001?t=1h");
+    await client.getFraming("job 1", "c/1");
+    await client.getClipTimeline("job_1", "c001");
+    await client.getClipTimeline("job_1", "c001", { start_s: 10.5, end_s: 70 });
+
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      "http://127.0.0.1:8000/api/v1/vods/lookup?vod=https%3A%2F%2Fwww.twitch.tv%2Fvideos%2F9000000001%3Ft%3D1h",
+      "http://127.0.0.1:8000/api/v1/jobs/job%201/candidates/c%2F1/framing",
+      "http://127.0.0.1:8000/api/v1/jobs/job_1/candidates/c001/timeline",
+      "http://127.0.0.1:8000/api/v1/jobs/job_1/candidates/c001/timeline?start_s=10.5&end_s=70",
+    ]);
+  });
+
+  it("reads profiles with GET and replaces them with PUT /profiles", async () => {
+    const settings: ProfileSettings = {
+      profiles: [...BUILTIN_PROFILES],
+      default_profile_id: "clips",
+    };
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async () => jsonResponse(settings));
+    const client = createHttpClient("http://127.0.0.1:8000", fetchMock);
+
+    await expect(client.getProfiles()).resolves.toEqual(settings);
+    await expect(client.updateProfiles(settings)).resolves.toEqual(settings);
+
+    const [url, init] = fetchMock.mock.calls[1];
+    expect(url).toBe("http://127.0.0.1:8000/api/v1/profiles");
+    expect(init?.method).toBe("PUT");
+    expect(JSON.parse(init?.body as string)).toEqual(settings);
+    expect(new Headers(init?.headers).get("Content-Type")).toBe(
+      "application/json",
+    );
+  });
+
+  it("sends job options and maps the lookup's error envelopes", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ job_id: "job_1" }, 201))
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            error: {
+              code: "vod_unavailable",
+              message: "This VOD isn't available on Twitch.",
+              details: null,
+            },
+          },
+          404,
+        ),
+      );
+    const client = createHttpClient("http://127.0.0.1:8000", fetchMock);
+
+    await client.createJob({
+      vod: "9000000001",
+      range_start_s: 60,
+      range_end_s: 600,
+      clip_length: "short",
+      outputs: { clips: true, highlights: true },
+      layout: "fit",
+      caption_style: "bold",
+      captions: true,
+    });
+    const error = await apiError(client.lookupVod("9000000004"));
+
+    expect(JSON.parse(fetchMock.mock.calls[0][1]?.body as string)).toEqual({
+      vod: "9000000001",
+      range_start_s: 60,
+      range_end_s: 600,
+      clip_length: "short",
+      outputs: { clips: true, highlights: true },
+      layout: "fit",
+      caption_style: "bold",
+      captions: true,
+    });
+    expect(error.status).toBe(404);
+    expect(error.code).toBe("vod_unavailable");
+  });
+});
+
+describe("mock job options, queue positions and estimates", () => {
+  let client: ApiClient;
+  let now = T0;
+
+  beforeEach(() => {
+    resetMockStore();
+    now = T0;
+    client = createMockClient(() => now);
+  });
+
+  it("echoes default options on a plain job and the asked-for ones otherwise", async () => {
+    const plain = await client.createJob({ vod: "9000000001" });
+    const custom = await client.createJob({
+      vod: "9000000002",
+      range_start_s: 0,
+      range_end_s: 300,
+      clip_length: "medium",
+      outputs: { highlights: true },
+      layout: "screenshare",
+      caption_style: "karaoke",
+      captions: false,
+    });
+
+    expect(plain.job.options).toEqual(DEFAULT_JOB_OPTIONS);
+    expect(custom.job.options).toEqual({
+      range_start_s: null,
+      range_end_s: 300,
+      clip_length: "medium",
+      outputs: { clips: true, highlights: true },
+      layout: "screenshare",
+      caption_style: "karaoke",
+      captions: false,
+    });
+    const listed = await client.listJobs();
+    expect(
+      listed.items.find((i) => i.job_id === custom.job.job_id)?.options,
+    ).toEqual(custom.job.options);
+  });
+
+  it("rejects short or backwards ranges and unknown option values", async () => {
+    for (const [start, end] of [
+      [-1, null],
+      [100, 90],
+      [100, 150],
+      [null, 59],
+    ] as const) {
+      const error = await apiError(
+        client.createJob({
+          vod: "9000000001",
+          range_start_s: start,
+          range_end_s: end,
+        }),
+      );
+      expect(error.code).toBe("invalid_range");
+      expect(error.details).toEqual({ min_range_s: 60 });
+    }
+    const bad = await apiError(
+      client.createJob({
+        vod: "9000000001",
+        caption_style: "comic" as "bold",
+      }),
+    );
+    expect(bad.code).toBe("invalid_request");
+    expect(bad.details).toEqual({ fields: ["caption_style"] });
+  });
+
+  it("reuses a job only for the same range and clip length", async () => {
+    const first = await client.createJob({ vod: "9000000001" });
+    const sameAnalysis = await client.createJob({
+      vod: "9000000001",
+      outputs: { highlights: true },
+      layout: "fit",
+    });
+    const ranged = await client.createJob({
+      vod: "9000000001",
+      range_end_s: 200,
+    });
+
+    // The same analysis; its outputs gain the highlights video asked for now (#259).
+    expect(sameAnalysis.created).toBe(false);
+    expect(sameAnalysis.job.job_id).toBe(first.job.job_id);
+    expect(sameAnalysis.job.options).toEqual({
+      ...DEFAULT_JOB_OPTIONS,
+      outputs: { clips: true, highlights: true },
+    });
+    expect((await client.getJob(first.job.job_id)).options?.outputs).toEqual({
+      clips: true,
+      highlights: true,
+    });
+    expect(ranged.created).toBe(true);
+    const again = await client.reanalyzeJob(ranged.job.job_id);
+    expect(again.job.options).toEqual(ranged.job.options);
+  });
+
+  it("numbers queued jobs in the order they will start", async () => {
+    const a = await client.createJob({ vod: "9000000001" });
+    now += 10;
+    const b = await client.createJob({ vod: "9000000002" });
+    now += 10;
+    const c = await client.createJob({ vod: "9000000003" });
+
+    expect([a, b, c].map(({ job }) => job.queue_position)).toEqual([1, 2, 3]);
+    now = T0 + 2 * MOCK_STEP_MS; // a runs, b and c wait
+    const running = await client.getJob(a.job.job_id);
+    expect([running.state, running.queue_position]).toEqual(["running", null]);
+    expect((await client.getJob(b.job.job_id)).queue_position).toBe(1);
+    const statuses = await client.getJobStatuses([c.job.job_id]);
+    expect(statuses[0].queue_position).toBe(2);
+  });
+
+  it("raises the estimate and lowers the ETA as the job runs", () => {
+    const stored = {
+      job_id: "job_x",
+      video_id: "9000000001",
+      video_path: null,
+      created_ms: T0,
+    };
+    const start = T0 + MOCK_STEP_MS;
+    const at = (steps: number) =>
+      jobAt(stored, start + steps * MOCK_STEP_MS).progress;
+
+    expect(at(0)).toMatchObject({ overall_fraction: 0, eta_s: 18 });
+    expect(at(4.5)).toMatchObject({ overall_fraction: 0.5, eta_s: 9 });
+    expect(at(8)).toMatchObject({ overall_fraction: 0.889, eta_s: 2 });
+    const queue = queuePositions(
+      { job_x: stored },
+      schedule({ job_x: stored }),
+      T0,
+    );
+    expect(queue.get("job_x")).toBe(1);
+  });
+
+  it("knows a job's VOD, channel login and avatar before it finishes", async () => {
+    const created = await client.createJob({ vod: "9000000003" });
+    const [summary] = await client.getJobStatuses([created.job.job_id]);
+
+    expect(summary.state).toBe("queued");
+    expect(summary.title).toBe("Synthetic stream 3");
+    expect(summary.broadcaster_login).toBe("user_001");
+    expect(summary.profile_image_url).toMatch(/^data:image\/svg\+xml,/);
+    expect(summary.thumbnail_url).toMatch(/^data:image\/svg\+xml,/);
+  });
+});
+
+describe("mock VOD lookup", () => {
+  let client: ApiClient;
+  let now = T0;
+
+  beforeEach(() => {
+    resetMockStore();
+    now = T0;
+    client = createMockClient(() => now);
+  });
+
+  it("looks up any valid VOD and points at its finished analysis", async () => {
+    const info = await client.lookupVod("twitch.tv/videos/9000000002");
+    expect(info).toMatchObject({
+      video_id: "9000000002",
+      title: "Synthetic stream 2",
+      broadcaster_login: "user_001",
+      duration_s: 360,
+      existing_job_id: null,
+    });
+
+    const { job } = await client.createJob({ vod: "9000000002" });
+    now += 60_000;
+    expect((await client.lookupVod("9000000002")).existing_job_id).toBe(
+      job.job_id,
+    );
+    expect((await client.lookupVod("9000000777")).title).toBe(
+      "Synthetic stream 1",
+    );
+  });
+
+  it("serves the lookup error scenarios", async () => {
+    const cases: Array<[string, number, string]> = [
+      ["twitch.tv/user_001", 422, "invalid_vod_link"],
+      ["9000000004", 404, "vod_unavailable"],
+      ["9000000090", 503, "twitch_credentials_missing"],
+      ["9000000091", 502, "upstream_unavailable"],
+      ["9000000092", 422, "vod_unsupported"],
+    ];
+    for (const [vod, status, code] of cases) {
+      const error = await apiError(client.lookupVod(vod));
+      expect([error.status, error.code]).toEqual([status, code]);
+    }
+  });
+});
+
+describe("mock exports, highlights and health", () => {
+  let client: ApiClient;
+  let now = T0;
+
+  beforeEach(async () => {
+    resetMockStore();
+    now = T0;
+    client = createMockClient(() => now);
+  });
+
+  async function doneJob(vod = "9000000001") {
+    const { job } = await client.createJob({ vod });
+    now += 60_000;
+    return job.job_id;
+  }
+
+  const crop = { x: 0.3, y: 0, w: 0.3164, h: 1 };
+
+  it("lists every caption style and the extra layouts", async () => {
+    const jobId = await doneJob();
+    const health = await client.getHealth();
+    const media = await client.getCandidateMedia(jobId, "c001");
+
+    expect(health.schema_version).toBe("1.2");
+    expect(health.caption_styles).toEqual([
+      "classic",
+      "bold",
+      "karaoke",
+      "boxed",
+      "minimal",
+    ]);
+    expect(media.export.layouts).toEqual([
+      "center_crop",
+      "stacked",
+      "fit",
+      "screenshare",
+    ]);
+  });
+
+  it("echoes crops and caption styles and reuses only identical requests", async () => {
+    const jobId = await doneJob();
+    const body = {
+      job_id: jobId,
+      candidate_id: "c001",
+      start_s: 118,
+      end_s: 148,
+      layout: "stacked" as const,
+      captions: true,
+    };
+
+    const plain = await client.createExport(body);
+    const cropped = await client.createExport({
+      ...body,
+      crop,
+      facecam_crop: MOCK_FACECAM,
+      caption_style: "boxed",
+    });
+    const again = await client.createExport({
+      ...body,
+      crop: { ...crop },
+      facecam_crop: { ...MOCK_FACECAM },
+      caption_style: "boxed",
+    });
+
+    expect(plain.export.crop).toBeNull();
+    expect(cropped.created).toBe(true);
+    expect(cropped.export).toMatchObject({
+      crop,
+      facecam_crop: MOCK_FACECAM,
+      caption_style: "boxed",
+    });
+    expect(again).toMatchObject({
+      created: false,
+      export: { export_id: cropped.export.export_id },
+    });
+  });
+
+  it("rejects crops outside the frame and facecams without a facecam pane", async () => {
+    const jobId = await doneJob();
+    const body = {
+      job_id: jobId,
+      candidate_id: "c001",
+      start_s: 118,
+      end_s: 148,
+      layout: "center_crop" as const,
+      captions: false,
+    };
+
+    const outside = await apiError(
+      client.createExport({ ...body, crop: { x: 0.9, y: 0, w: 0.2, h: 1 } }),
+    );
+    const facecam = await apiError(
+      client.createExport({ ...body, facecam_crop: MOCK_FACECAM }),
+    );
+
+    expect([outside.code, outside.details]).toEqual([
+      "invalid_request",
+      { fields: ["crop"] },
+    ]);
+    expect(facecam.details).toEqual({ fields: ["facecam_crop"] });
+    const fit = await apiError(
+      client.createExport({ ...body, layout: "fit", crop }),
+    );
+    expect(fit.details).toEqual({ fields: ["crop"] });
+  });
+
+  it("renders fit and screenshare as a center crop and says so", async () => {
+    const jobId = await doneJob();
+    const { export: created } = await client.createExport({
+      job_id: jobId,
+      candidate_id: "c001",
+      start_s: 118,
+      end_s: 148,
+      layout: "fit",
+      captions: false,
+    });
+    now += 10 * MOCK_RENDER_STEP_MS;
+
+    const done = await client.getExport(created.export_id);
+    expect(done).toMatchObject({
+      state: "done",
+      layout: "fit",
+      effective_layout: "center_crop",
+      layout_note: MOCK_LAYOUT_NOTE,
+    });
+  });
+
+  it("keeps a highlights video's caption style and reuses on it", async () => {
+    const jobId = await doneJob();
+    const first = await client.createHighlights({
+      job_id: jobId,
+      captions: true,
+      caption_style: "minimal",
+    });
+    const same = await client.createHighlights({
+      job_id: jobId,
+      captions: true,
+      caption_style: "minimal",
+    });
+    const other = await client.createHighlights({
+      job_id: jobId,
+      captions: true,
+    });
+
+    expect(first.highlights.caption_style).toBe("minimal");
+    expect(same.created).toBe(false);
+    expect(other.created).toBe(true);
+    expect(other.highlights.caption_style).toBeNull();
+  });
+});
+
+describe("mock framing and clip timeline", () => {
+  let client: ApiClient;
+  let now = T0;
+
+  beforeEach(() => {
+    resetMockStore();
+    now = T0;
+    client = createMockClient(() => now);
+  });
+
+  async function doneJob(vod = "9000000001", videoPath: string | null = null) {
+    const { job } = await client.createJob({ vod, video_path: videoPath });
+    now += 60_000;
+    return job.job_id;
+  }
+
+  it("reports a bottom-left facecam, or nothing without video", async () => {
+    const framing = await client.getFraming(await doneJob(), "c001");
+    expect(framing).toEqual({
+      status: "ready",
+      source_width: 1920,
+      source_height: 1080,
+      facecam: MOCK_FACECAM,
+      facecam_source: "detected",
+      default_layout: "stacked",
+      stacked_facecam_fraction: 0.35,
+      message: null,
+    });
+
+    const none = await client.getFraming(await doneJob("9000000007"), "c001");
+    expect(none.status).toBe("unavailable");
+    expect(none.facecam).toBeNull();
+    const withFile = await client.getFraming(
+      await doneJob("9000000007", "D:/vods/9000000007.mp4"),
+      "c001",
+    );
+    expect(withFile.status).toBe("ready");
+  });
+
+  it("defaults the timeline to the candidate plus 30 s and builds the filmstrip", async () => {
+    const jobId = await doneJob();
+
+    const first = await client.getClipTimeline(jobId, "c001");
+    expect([first.start_s, first.end_s, first.step_s]).toEqual([88, 178, 0.1]);
+    expect(first.waveform).toHaveLength(900);
+    expect(first.chat).toHaveLength(900);
+    expect(first.waveform?.every((v) => v >= 0 && v <= 1)).toBe(true);
+    expect(first.filmstrip).toMatchObject({
+      status: "preparing",
+      url: null,
+      frame_count: 23,
+      tile_width: 160,
+      tile_height: 90,
+    });
+    expect(first.filmstrip.frame_times_s).toEqual(filmstripFrameTimes(88, 178));
+
+    now += MOCK_RENDER_STEP_MS;
+    const later = await client.getClipTimeline(jobId, "c001");
+    expect(later.filmstrip.status).toBe("ready");
+    expect(later.filmstrip.url).toMatch(/^data:image\/svg\+xml,/);
+    expect(later.waveform).toEqual(first.waveform);
+  });
+
+  it("checks the span and leaves lanes out that the VOD lacks", async () => {
+    const jobId = await doneJob();
+    const wide = await client.getClipTimeline(jobId, "c001", {
+      start_s: 0,
+      end_s: 360,
+    });
+    expect([wide.step_s, wide.waveform?.length]).toEqual([0.5, 720]);
+
+    for (const params of [
+      { start_s: 200, end_s: 100 },
+      { start_s: 0, end_s: 361 },
+      { start_s: -1 },
+    ]) {
+      const error = await apiError(
+        client.getClipTimeline(jobId, "c001", params),
+      );
+      expect(error.code).toBe("invalid_timeline_bounds");
+    }
+
+    const noChat = await client.getClipTimeline(
+      await doneJob("9000000003"),
+      "c001",
+    );
+    expect(noChat.chat).toBeNull();
+    const noVideo = await client.getClipTimeline(
+      await doneJob("9000000007"),
+      "c001",
+    );
+    expect(noVideo.filmstrip.status).toBe("unavailable");
+    expect(timelineStepS(250)).toBe(0.25);
+  });
+
+  it("checks the job and the candidate first", async () => {
+    const jobId = await doneJob();
+    expect((await apiError(client.getFraming(jobId, "c999"))).code).toBe(
+      "candidate_not_found",
+    );
+    const { job } = await client.createJob({ vod: "9000000002" });
+    expect(
+      (await apiError(client.getClipTimeline(job.job_id, "c001"))).code,
+    ).toBe("job_not_done");
+  });
+});
+
+describe("mock profiles", () => {
+  let client: ApiClient;
+
+  beforeEach(() => {
+    resetMockStore();
+    client = createMockClient(() => T0);
+  });
+
+  it("starts with the three built-ins and saves a replaced list", async () => {
+    const settings = await client.getProfiles();
+    expect(settings.default_profile_id).toBe("clips");
+    expect(settings.profiles.map((p) => p.profile_id)).toEqual([
+      "clips",
+      "clips_highlights",
+      "highlights",
+    ]);
+
+    const saved = await client.updateProfiles({
+      profiles: [
+        { ...settings.profiles[0], name: "  Shorts  " },
+        ...settings.profiles.slice(1),
+        {
+          profile_id: "prf_mine",
+          name: "Mine",
+          builtin: false,
+          outputs: { clips: true, highlights: false },
+          layout: "fit",
+          caption_style: "bold",
+          captions: true,
+          clip_length: "long",
+        },
+      ],
+      default_profile_id: "prf_mine",
+    });
+
+    expect(saved.profiles[0].name).toBe("Shorts");
+    expect(await client.getProfiles()).toEqual(saved);
+  });
+
+  it("enforces the server's profile rules", async () => {
+    const { profiles } = await client.getProfiles();
+    const cases: Array<[ProfileSettings, string]> = [
+      [
+        { profiles: [...profiles, profiles[0]], default_profile_id: "clips" },
+        "duplicate_profile_id",
+      ],
+      [
+        { profiles: profiles.slice(1), default_profile_id: "highlights" },
+        "builtin_profile_missing",
+      ],
+      [
+        {
+          profiles: [{ ...profiles[0], builtin: false }, ...profiles.slice(1)],
+          default_profile_id: "clips",
+        },
+        "builtin_mismatch",
+      ],
+      [{ profiles, default_profile_id: "nope" }, "unknown_default_profile"],
+    ];
+    for (const [body, reason] of cases) {
+      const error = await apiError(client.updateProfiles(body));
+      expect([error.code, error.details]).toEqual([
+        "invalid_profiles",
+        { reason },
+      ]);
+    }
+    const blank = await apiError(
+      client.updateProfiles({
+        profiles: [{ ...profiles[0], name: " " }, ...profiles.slice(1)],
+        default_profile_id: "clips",
+      }),
+    );
+    expect(blank.code).toBe("invalid_request");
+  });
+});
+
+describe("review follow-ups in the mock", () => {
+  let client: ApiClient;
+  let now = T0;
+
+  beforeEach(() => {
+    resetMockStore();
+    now = T0;
+    client = createMockClient(() => now);
+  });
+
+  it("lists its layouts and rejects others on jobs and profiles", async () => {
+    const health = await client.getHealth();
+    expect(health.layouts).toEqual([
+      "center_crop",
+      "stacked",
+      "fit",
+      "screenshare",
+    ]);
+    const job = await apiError(
+      client.createJob({ vod: "9000000001", layout: "configured_region" }),
+    );
+    expect(job.details).toEqual({ fields: ["layout"] });
+    const { profiles } = await client.getProfiles();
+    const profile = await apiError(
+      client.updateProfiles({
+        profiles: [
+          { ...profiles[0], layout: "upside_down" },
+          ...profiles.slice(1),
+        ],
+        default_profile_id: "clips",
+      }),
+    );
+    expect(profile.details).toEqual({ fields: ["profiles.0.layout"] });
+  });
+
+  it("rounds ranges to milliseconds so equal ranges reuse a job", async () => {
+    const first = await client.createJob({
+      vod: "9000000001",
+      range_end_s: 300,
+    });
+    const again = await client.createJob({
+      vod: "9000000001",
+      range_end_s: 300.0000001,
+    });
+    expect(again.created).toBe(false);
+    expect(again.job.job_id).toBe(first.job.job_id);
+    expect(again.job.options?.range_end_s).toBe(300);
+  });
+
+  it("fails a job whose range leaves under a minute of the VOD", async () => {
+    const { job } = await client.createJob({
+      vod: "9000000003",
+      range_start_s: 250,
+    });
+    now += 60_000;
+    const failed = await client.getJob(job.job_id);
+    expect(failed.state).toBe("failed");
+    expect(failed.error?.code).toBe("invalid_range");
+    expect(failed.progress?.stage).toBe("resolving_vod");
+  });
+
+  it("ignores the caption style for reuse when captions are off", async () => {
+    const { job } = await client.createJob({ vod: "9000000001" });
+    now += 60_000;
+    const body = {
+      job_id: job.job_id,
+      candidate_id: "c001",
+      start_s: 118,
+      end_s: 148,
+      layout: "center_crop" as const,
+      captions: false,
+    };
+    const plain = await client.createExport(body);
+    const styled = await client.createExport({
+      ...body,
+      caption_style: "bold",
+    });
+    expect(styled.created).toBe(false);
+    expect(styled.export.export_id).toBe(plain.export.export_id);
+    const captioned = await client.createExport({
+      ...body,
+      captions: true,
+      caption_style: "bold",
+    });
+    const boxed = await client.createExport({
+      ...body,
+      captions: true,
+      caption_style: "boxed",
+    });
+    expect([captioned.created, boxed.created]).toEqual([true, true]);
+  });
+
+  it("reports a VOD that is still live and the jobs channel tiles are waiting on", async () => {
+    const live = await apiError(client.lookupVod("9000000093"));
+    expect([live.status, live.code, live.details]).toEqual([
+      422,
+      "vod_unsupported",
+      { reason: "live" },
+    ]);
+
+    const { job } = await client.createJob({ vod: "9000000001" });
+    const listing = await client.getChannelVods("user_001");
+    const byId = new Map(listing.vods.map((vod) => [vod.video_id, vod]));
+    expect(byId.get("9000000001")?.active_job_id).toBe(job.job_id);
+    expect(byId.get("9000000003")?.active_job_id).toBeNull();
+    now += 60_000;
+    const later = await client.getChannelVods("user_001");
+    expect(later.vods.find((v) => v.video_id === "9000000001")).toMatchObject({
+      active_job_id: null,
+      last_job_id: job.job_id,
+    });
+  });
+
+  it("trims profile names before the 40-character limit and rejects bad bounds", async () => {
+    const { profiles } = await client.getProfiles();
+    const saved = await client.updateProfiles({
+      profiles: [
+        { ...profiles[0], name: `   ${"x".repeat(40)}   ` },
+        ...profiles.slice(1),
+      ],
+      default_profile_id: "clips",
+    });
+    expect(saved.profiles[0].name).toBe("x".repeat(40));
+
+    const { job } = await client.createJob({ vod: "9000000001" });
+    now += 60_000;
+    const nan = await apiError(
+      client.getClipTimeline(job.job_id, "c001", { start_s: Number.NaN }),
+    );
+    expect(nan.code).toBe("invalid_request");
+  });
+});

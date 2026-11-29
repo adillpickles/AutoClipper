@@ -62,6 +62,9 @@ const LAYOUT_LABEL: Record<Layout, string> = {
   center_crop: "Center crop (9:16)",
   configured_region: "Configured region (9:16)",
   stacked: "Stacked (facecam + gameplay)",
+  // Not offered here yet (KNOWN_LAYOUTS); the overhauled editor shows them (#259).
+  fit: "Gameplay (fit to width)",
+  screenshare: "Screen share (frame + facecam)",
 };
 
 type LoadState =

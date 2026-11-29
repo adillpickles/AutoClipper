@@ -9,6 +9,8 @@ import type {
   AnalysisResult,
   CandidateMedia,
   ChannelVodsResponse,
+  ClipTimeline,
+  ClipTimelineParams,
   CreateExportRequest,
   CreateHighlightsRequest,
   CreateJobRequest,
@@ -16,6 +18,7 @@ import type {
   ErrorResponse,
   Export,
   ArchiveStatus,
+  Framing,
   Health,
   HighlightsVideo,
   Job,
@@ -23,11 +26,14 @@ import type {
   JobSummary,
   ListJobsParams,
   PreflightReport,
+  ProfileSettings,
   ToolSetupRequest,
   ToolSetupStatus,
+  UpdateProfilesRequest,
   UploadVideoOptions,
   VideoUpload,
   UpdateSettingsRequest,
+  VodInfo,
 } from "@/lib/api/types";
 
 const API_PREFIX = "/api/v1";
@@ -138,6 +144,22 @@ export function createHttpClient(
     async updateSettings(body: UpdateSettingsRequest): Promise<AppSettings> {
       const init: RequestInit = { method: "PUT", body: JSON.stringify(body) };
       return (await request<AppSettings>("/settings", init)).data;
+    },
+
+    async getProfiles(): Promise<ProfileSettings> {
+      return (await request<ProfileSettings>("/profiles")).data;
+    },
+
+    async updateProfiles(
+      body: UpdateProfilesRequest,
+    ): Promise<ProfileSettings> {
+      const init: RequestInit = { method: "PUT", body: JSON.stringify(body) };
+      return (await request<ProfileSettings>("/profiles", init)).data;
+    },
+
+    async lookupVod(vod: string): Promise<VodInfo> {
+      const params = new URLSearchParams({ vod });
+      return (await request<VodInfo>(`/vods/lookup?${params.toString()}`)).data;
     },
 
     async getChannelVods(
@@ -332,6 +354,32 @@ export function createHttpClient(
     ): Promise<CandidateMedia> {
       const { data } = await request<CandidateMedia>(
         `/jobs/${encodeURIComponent(jobId)}/candidates/${encodeURIComponent(candidateId)}/media`,
+      );
+      return data;
+    },
+
+    async getFraming(jobId: string, candidateId: string): Promise<Framing> {
+      const { data } = await request<Framing>(
+        `/jobs/${encodeURIComponent(jobId)}/candidates/${encodeURIComponent(candidateId)}/framing`,
+      );
+      return data;
+    },
+
+    async getClipTimeline(
+      jobId: string,
+      candidateId: string,
+      params?: ClipTimelineParams,
+    ): Promise<ClipTimeline> {
+      const query = new URLSearchParams();
+      if (params?.start_s !== undefined) {
+        query.set("start_s", String(params.start_s));
+      }
+      if (params?.end_s !== undefined) {
+        query.set("end_s", String(params.end_s));
+      }
+      const qs = query.toString();
+      const { data } = await request<ClipTimeline>(
+        `/jobs/${encodeURIComponent(jobId)}/candidates/${encodeURIComponent(candidateId)}/timeline${qs ? `?${qs}` : ""}`,
       );
       return data;
     },

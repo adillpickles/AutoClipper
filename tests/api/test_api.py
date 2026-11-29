@@ -228,9 +228,11 @@ def test_health_reports_the_mock_runner(
 
     assert response.json() == {
         "status": "ok",
-        "schema_version": "1.1",
+        "schema_version": "1.2",
         "job_runner": "mock",
         "captions_available": False,
+        "caption_styles": ["classic", "bold", "karaoke", "boxed", "minimal"],
+        "layouts": ["center_crop", "stacked", "fit", "screenshare"],
     }
 
 
@@ -342,7 +344,7 @@ def test_a_job_from_start_to_finish(client: TestClient) -> None:
     assert job["created_at"].endswith("Z")
     assert set(job) == {
         "job_id", "video_id", "video_path", "state", "progress", "warnings", "error",
-        "created_at", "started_at", "updated_at", "finished_at",
+        "created_at", "started_at", "updated_at", "finished_at", "options", "queue_position",
     }  # fmt: skip
     assert job["job_id"].startswith("job_")
     assert len(job["job_id"]) == 4 + 16
@@ -469,6 +471,7 @@ def test_scenario_9000000002_has_no_viewer_clips(client: TestClient) -> None:
                     "detail": "High hype-reaction activity",
                 },
             ],
+            "signal_strength": {"chat_z": 2.4, "audio_z": 1.1},
         }
     ]
 
@@ -512,6 +515,9 @@ def test_scenario_9000000005_fails_with_no_usable_signals(client: TestClient) ->
         "stage_count": 6,
         "stage_fraction": None,
         "message": "Downloading audio",
+        # The mock's estimate (#259): three of six stages done; its stages take no time here.
+        "overall_fraction": 0.5,
+        "eta_s": 0.0,
     }
 
 
@@ -1050,8 +1056,9 @@ def test_candidate_media_is_the_sample_video_with_full_bounds(client: TestClient
         "min_start_s": 0.0,
         "max_end_s": 360.0,
         "max_duration_s": 90.0,
-        # configured_region needs AUTOCLIPPER_EXPORT_REGION; stacked detects the facecam (#191)
-        "layouts": ["center_crop", "stacked"],
+        # configured_region needs AUTOCLIPPER_EXPORT_REGION; stacked detects the facecam (#191);
+        # the mock offers fit and screenshare too (#259)
+        "layouts": ["center_crop", "stacked", "fit", "screenshare"],
     }
     file = client.get(preview["url"])
     assert file.status_code == 200
@@ -1346,7 +1353,13 @@ def test_configured_region_is_offered_and_passed_on_when_set(
         f"{API}/exports", json=export_body(job["job_id"], layout="configured_region")
     )
 
-    assert media["export"]["layouts"] == ["center_crop", "configured_region", "stacked"]
+    assert media["export"]["layouts"] == [
+        "center_crop",
+        "configured_region",
+        "stacked",
+        "fit",
+        "screenshare",
+    ]
     assert created.status_code == 201
     assert renderer.specs[0].layout == "configured_region"
     assert renderer.regions == [region]
@@ -3077,9 +3090,11 @@ def test_the_health_endpoint_reports_the_pipeline_runner(
 
     assert response.json() == {
         "status": "ok",
-        "schema_version": "1.1",
+        "schema_version": "1.2",
         "job_runner": "pipeline",
         "captions_available": False,
+        "caption_styles": ["classic"],
+        "layouts": ["center_crop", "stacked"],
     }
 
 
