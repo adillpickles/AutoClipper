@@ -123,6 +123,8 @@ class SignalStrength(_Model):
     chat replay, no audio) is ``None``. The pipeline (#265, `autoclipper.models.explain`) fills
     each with its own family's peak over the candidate's windows: ``chat_msg_rate_z``, and
     ``audio_rms_max_z`` skipping Twitch-muted windows, the same peaks ``signal_details`` quote.
+    So ``audio_z`` is also ``None`` when audio arrived but none of the candidate's windows has
+    usable audio, e.g. Twitch muted every one of them.
     """
 
     chat_z: FiniteFloat | None = None

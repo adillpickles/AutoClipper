@@ -296,7 +296,8 @@ def _signal_strength(candidate: Candidate, index: _FeatureIndex | None) -> Signa
 
     The same peaks `_extract_chat_signals` and `_extract_audio_signals` quote: the largest
     finite ``chat_msg_rate_z`` among the windows overlapping the candidate, and the largest
-    ``audio_rms_max_z`` among those Twitch didn't mute. None for a family that didn't arrive.
+    ``audio_rms_max_z`` among those Twitch didn't mute. None for a family that didn't arrive,
+    and for audio when no such window has a finite value (every window muted, say).
     """
     if index is None:
         return SignalStrength()
