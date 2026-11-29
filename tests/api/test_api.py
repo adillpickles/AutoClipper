@@ -3376,6 +3376,41 @@ def test_queue_positions_follow_the_order_the_workers_will_start_jobs(
     wait_until(lambda: all(job_state(client, j) == "done" for j in (same_vod, other_vod)))
 
 
+def test_a_job_list_plays_out_the_queue_once(
+    make_client: Callable[..., tuple[TestClient, MockService]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A status poll works out every queued job's place in one pass, under the service lock."""
+    analysis = GatedAnalysis()
+    client, service = gated_pipeline_client(make_client, tmp_path, analysis, analysis_workers=1)
+    ids = [
+        client.post(f"{API}/jobs", json={"vod": vod}).json()["job_id"]
+        for vod in ("9000000101", "9000000102", "9000000103", "9000000104")
+    ]
+    real_positions = service._queue_positions_locked  # pyright: ignore[reportPrivateUsage]
+    calls: list[None] = []
+
+    def counted_positions() -> dict[str, int]:
+        calls.append(None)
+        return real_positions()
+
+    try:
+        wait_until(lambda: analysis.running() == 1)
+        monkeypatch.setattr(service, "_queue_positions_locked", counted_positions)
+
+        items = client.post(f"{API}/jobs/status", json={"job_ids": ids}).json()
+
+        assert [item["queue_position"] for item in items] == [None, 1, 2, 3]
+        assert len(calls) == 1  # once for the list, not once per queued job
+        calls.clear()
+        client.post(f"{API}/jobs/status", json={"job_ids": ids[:1]})
+        assert calls == []  # nothing on that list waits
+    finally:
+        analysis.release.set()
+    wait_until(lambda: all(job_state(client, job_id) == "done" for job_id in ids))
+
+
 class FakeMonotonic:
     """A monotonic clock the test moves by hand."""
 

@@ -1659,7 +1659,13 @@ class MockService:
             render = self._renders.get(render_id)
             if render is not None:  # Invalid persisted rows are skipped on startup.
                 renders_by_job.setdefault(render.job_id, []).append(render)
-        return tuple(self._job_summary(job, renders_by_job.get(job.job_id, ())) for job in jobs)
+        # One play-out of the queue for the whole page, and none when nothing on it waits.
+        positions = (
+            self._queue_positions_locked() if any(job.state == "queued" for job in jobs) else {}
+        )
+        return tuple(
+            self._job_summary(job, renders_by_job.get(job.job_id, ()), positions) for job in jobs
+        )
 
     def delete_job(self, job_id: str, *, delete_exports: bool = False) -> DeleteJobResponse:
         """Delete a finished job from the index and optionally remove its rendered files."""
@@ -1736,7 +1742,13 @@ class MockService:
 
         return DeleteJobResponse(job_id=job_id, deleted=True, deleted_files=deleted_files)
 
-    def _job_summary(self, record: _JobRecord, renders: Sequence[_RenderRecord]) -> JobSummary:
+    def _job_summary(
+        self,
+        record: _JobRecord,
+        renders: Sequence[_RenderRecord],
+        queue_positions: Mapping[str, int],
+    ) -> JobSummary:
+        """One job's summary; `queue_positions` is `_queue_positions_locked`'s answer."""
         ordered = sorted(
             renders,
             key=lambda r: (r.times.created_at, r.render_id),
@@ -1790,7 +1802,7 @@ class MockService:
             updated_at=record.times.updated_at,
             finished_at=record.times.finished_at,
             options=record.options,
-            queue_position=self._queue_position(record),
+            queue_position=queue_positions.get(record.job_id) if record.state == "queued" else None,
             broadcaster_login=record.broadcaster_login,
             profile_image_url=record.profile_image_url,
         )
