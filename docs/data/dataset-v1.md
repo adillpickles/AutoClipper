@@ -1,5 +1,10 @@
 # Dataset v1: pilot build and quality checks (#40)
 
+For the implementation changes, findings and step-by-step process, see the
+[v1 build breakdown](dataset-v1-build-breakdown.md).
+The [issue #40 audit](dataset-v1-audit.md) records the reproduced defects,
+their fixes and the remaining acceptance checks.
+
 **Built locally on 2026-11-28; pending merge.** The source is the team's private
 `pilot-v1-2026-11-06` Drive collection (#35). That collection version and this
 derived dataset version, `v1`, are different artifacts. No dataset or media is
@@ -32,6 +37,9 @@ both feature tables have one finite-valued row per window.
 
 - No clips had a null VOD offset or an empty interval. No selected VOD lacked
   complete, mature clip coverage or the required chat/audio input.
+- Six source clips end one second past the corresponding VOD's reported duration.
+  Their six merged moments retain those endpoints under label rules `v1`.
+  Feature windows end at or before the reported VOD duration.
 - Chat covered 37,126 of 37,240 windows after clip-link filtering. All 25 replays
   had messages in every five-minute stretch; no suspicious gaps were flagged.
 - **Unequal positive rates are retained.** Fold 0 has 14,700 positives in 22,815
@@ -84,9 +92,11 @@ Repeat in a second, fresh data root, then compare:
 uv run python scripts/verify_dataset.py --data-dir "<pilot data root>" --compare-data-dir "<rebuilt data root>" --dataset-version v1
 ```
 
-This was run locally on macOS ARM64: the independent output root produced an
-identical manifest, QC, folds and hashes for all seven tables. Source files were
-shared read-only between the roots. A teammate has not independently repeated it,
+The original builder at `cbfe5f2` produced identical manifests in two local
+output roots on macOS ARM64. The audited builder records more precise input
+lineage. Compare its rebuilt tables, QC and folds with the frozen original
+using the verifier above. Source files were shared read-only between the local
+roots. A teammate has not independently repeated the build,
 and byte identity across operating systems/CPU architectures is unverified.
 The verifier reads derived outputs only; the builder rechecks source hashes before
 publication. It never overwrites a dataset or changes a review note.

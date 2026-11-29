@@ -179,7 +179,8 @@ one Twitch VOD link or ID per line, blank lines and `#` comments; empty lists,
 duplicates, invalid entries and IDs absent from metadata fail before publication.
 Unlisted VODs (including diagnostic VODs and other VODs of the same streamer) are
 excluded from the derived tables. Their automatically discovered captures are
-ignored; explicitly selecting an unlisted VOD's snapshot is an error. A combined
+read only to identify their VOD and omitted from the frozen input hashes.
+Explicitly selecting an unlisted VOD's snapshot is an error. A combined
 capture retains only the selected VODs' clips and unplaced clips of their streamers.
 Without `--vods`, every metadata VOD is included, for existing synthetic workflows.
 Never use that default on the shared pilot directory, which includes a sixth,
@@ -210,6 +211,10 @@ not an automatic repair or deletion of frozen inputs. Explain any flags in the
 dataset README before using the version in an experiment. Manual review starts
 as **pending**, with findings to be recorded by the reviewer; generation is not a
 substitute for watching the samples.
+
+A VOD with a reported duration of zero contributes zero windows. Its chat coverage
+entry records that duration, `partly_missing: null` and the reason. Other VODs in
+the build retain their measured coverage.
 
 For an offline smoke test with five fake streamers (the normal generator has only two):
 

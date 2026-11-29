@@ -114,6 +114,7 @@ def test_selection_excludes_diagnostic_streamer_and_its_capture(pilot: Path) -> 
     )
     # No audio/chat/clip table for the diagnostic: it must never be consumed.
     manifest = build(pilot, vod_list=selection)
+    assert "processed/clips/diagnostic.json" not in {i["path"] for i in manifest["inputs"]}
     assert manifest["video_ids"] == sorted(vods["video_id"].to_list())
     assert manifest["excluded_video_ids"] == ["9999999999"]
     assert output(pilot, "vods").height == 6
@@ -126,6 +127,24 @@ def test_selection_excludes_diagnostic_streamer_and_its_capture(pilot: Path) -> 
         and i["sha256"] == hashlib.sha256(selection.read_bytes()).hexdigest()
         for i in manifest["inputs"]
     )
+
+
+def test_zero_duration_vod_keeps_other_windows_and_records_unknown_coverage(pilot: Path) -> None:
+    path = pilot / "processed/vods.parquet"
+    vods = pl.read_parquet(path)
+    video_id = vods["video_id"][0]
+    vods.with_columns(
+        pl.when(pl.col("video_id") == video_id)
+        .then(0.0)
+        .otherwise(pl.col("duration_s"))
+        .alias("duration_s")
+    ).write_parquet(path)
+
+    manifest = build(pilot)
+    assert set(output(pilot, "windows")["video_id"]) == set(vods["video_id"]) - {video_id}
+    coverage = {r["video_id"]: r for r in manifest["quality"]["chat_coverage_by_vod"]}
+    assert coverage[video_id]["partly_missing"] is None
+    assert coverage[video_id]["reason"] == "zero VOD duration"
 
 
 def test_selection_filters_combined_capture_and_cli_accepts_links_and_ids(pilot: Path) -> None:

@@ -231,8 +231,19 @@ windows, annotated windows, positives, confident negatives and moments;
 `quality.chat_coverage_by_vod` records the ingest coverage check's five-minute
 counts and gaps, with `partly_missing` flags. Older frozen manifests need not have
 these additional reporting fields and are never rewritten to add them.
-`scripts/verify_dataset.py` checks saved manifest copies, output hashes, actual
-counts, feature/window alignment and finite feature values. With a second data
-root it also compares source hashes, configuration, coverage, folds and outputs.
+`scripts/verify_dataset.py` checks the saved manifest copies, the full Parquet
+inventory and its hashes, and equality of `quality.json` with the manifest's
+QC object. Any pinned capture requires a clip table, even an empty one.
+The verifier checks its observation count, snapshot membership and uniqueness
+of the (snapshot ID, clip ID) pair. It also checks window and label counts,
+feature/window alignment and finite feature values.
+
+Rebuild comparisons match digests to data-root-relative input paths. New builds
+record a `role` on the lexicon and active VOD list so either file can move
+between machines. Comparisons with the original pilot use the filenames for
+external configs. The old builder also included the diagnostic VOD's discovery
+JSON in lineage. The verifier discounts that legacy entry when its VOD is
+excluded, its capture is outside the saved coverage and its Parquet was never
+pinned. It compares configuration, coverage, folds, QC and output hashes.
 Review findings may be added to the dataset README and a separate `review.json`;
 they do not rewrite the immutable build-time quality report or saved split.

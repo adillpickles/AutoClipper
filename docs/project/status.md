@@ -26,7 +26,8 @@ the diagnostic sixth streamer; QC records counts and chat gaps, and a read-only
 verifier checks the saved outputs. All 20 seeded windows were visually checked at
 1 Hz; full-motion/audio review and an independent teammate rebuild remain
 unverified. The local bundle has not been uploaded. See the
-[v1 build report](../data/dataset-v1.md) for counts, exceptions, reuse and verification.
+[v1 build report](../data/dataset-v1.md) for counts and reuse, and the
+[issue #40 audit](../data/dataset-v1-audit.md) for the verifier and builder fixes.
 No real-data baseline/model results were produced; those remain #41–#43.
 
 ## What exists

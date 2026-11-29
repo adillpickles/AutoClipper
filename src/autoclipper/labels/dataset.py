@@ -53,10 +53,13 @@ class Snapshot(BaseModel):
 class _Inputs:
     root: Path
     files: dict[Path, str] = field(default_factory=dict)
+    roles: dict[Path, str] = field(default_factory=dict)
 
-    def pin(self, path: Path) -> None:
+    def pin(self, path: Path, *, role: str | None = None) -> None:
         """Record the content hash before consuming an input."""
         self.files.setdefault(path, _sha256(path))
+        if role is not None:
+            self.roles[path] = role
 
     def json(self, path: Path) -> dict:
         """Read a pinned JSON object."""
@@ -103,6 +106,7 @@ class _Inputs:
                 if path.is_relative_to(self.root)
                 else str(path),
                 "sha256": digest,
+                **({"role": self.roles[path]} if path in self.roles else {}),
             }
             for path, digest in sorted(self.files.items())
         ]
@@ -116,7 +120,9 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _snapshots(inputs: _Inputs, selected: list[str] | None) -> list[Snapshot]:
+def _snapshots(
+    inputs: _Inputs, selected: list[str] | None, active_ids: set[str] | None
+) -> list[Snapshot]:
     directory = inputs.root / "processed" / "clips"
     synthetic = inputs.root / "manifest.json"
     if synthetic.is_file():
@@ -135,10 +141,17 @@ def _snapshots(inputs: _Inputs, selected: list[str] | None) -> list[Snapshot]:
         if len(set(selected)) != len(selected):
             raise ValueError("snapshot IDs must be unique")
         paths = [directory / f"{name}.json" for name in sorted(selected)]
-    snapshots = [Snapshot.model_validate(inputs.json(path)) for path in paths]
-    for path, snapshot in zip(paths, snapshots, strict=True):
+    snapshots = []
+    for path in paths:
+        content = path.read_bytes()
+        snapshot = Snapshot.model_validate_json(content)
         if snapshot.snapshot_id != path.stem or snapshot.video_id is None:
             raise ValueError(f"{path}: manifest must identify its snapshot and VOD")
+        if selected is None and active_ids is not None and snapshot.video_id not in active_ids:
+            continue
+        # Pin exactly the bytes used to select this capture; lineage() rechecks them.
+        inputs.files[path] = hashlib.sha256(content).hexdigest()
+        snapshots.append(snapshot)
     return snapshots
 
 
@@ -148,7 +161,7 @@ def _select_vods(inputs: _Inputs, vods: pl.DataFrame, path: Path | None) -> pl.D
     if path is None:
         return vods
     path = path.resolve()
-    inputs.pin(path)
+    inputs.pin(path, role="vod_list")
     ids = []
     for number, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), start=1):
         if not line.strip() or line.lstrip().startswith("#"):
@@ -211,15 +224,9 @@ def build_dataset(
     selected_ids = vods["video_id"].to_list()
     folds = make_folds(vods["broadcaster_id"].to_list(), seed=seed)
     windows = windows_for_vods(vods)
-    inputs.pin(lexicon_path.resolve())
+    inputs.pin(lexicon_path.resolve(), role="lexicon")
     lexicon = load_lexicon(lexicon_path)
-    snapshots = _snapshots(inputs, snapshot_ids)
-    if vod_list_path is not None and snapshot_ids is None:
-        kept = [s for s in snapshots if s.video_id is None or s.video_id in selected_ids]
-        log.info(
-            "dataset snapshot selection kept=%d excluded=%d", len(kept), len(snapshots) - len(kept)
-        )
-        snapshots = kept
+    snapshots = _snapshots(inputs, snapshot_ids, set(selected_ids) if vod_list_path else None)
     clips_by_vod: dict[str, tuple[Snapshot, pl.DataFrame]] = {}
     raw_clips: list[pl.DataFrame] = []
     for snapshot in snapshots:
@@ -268,14 +275,24 @@ def build_dataset(
         chat = inputs.table(root / "interim" / "chat" / f"{video_id}.parquet", tables.CHAT_MESSAGES)
         if chat.filter(pl.col("video_id") != video_id).height:
             raise ValueError(f"chat file contains another VOD: {video_id}")
-        replay_coverage = chat_coverage(chat["offset_s"], vod["duration_s"])
-        chat_coverage_rows.append(
-            {
-                "video_id": video_id,
-                **asdict(replay_coverage),
-                "partly_missing": replay_coverage.partly_missing,
-            }
-        )
+        if vod["duration_s"] == 0:
+            chat_coverage_rows.append(
+                {
+                    "video_id": video_id,
+                    "duration_s": 0,
+                    "partly_missing": None,
+                    "reason": "zero VOD duration",
+                }
+            )
+        else:
+            replay_coverage = chat_coverage(chat["offset_s"], vod["duration_s"])
+            chat_coverage_rows.append(
+                {
+                    "video_id": video_id,
+                    **asdict(replay_coverage),
+                    "partly_missing": replay_coverage.partly_missing,
+                }
+            )
         wav = root / "interim" / "audio" / f"{video_id}.wav"
         inputs.pin(wav)
         frames["features_chat"].append(compute_chat_features(win, chat, lexicon=lexicon))

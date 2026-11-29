@@ -116,3 +116,79 @@ def test_verifier_compares_pinned_inputs_as_well_as_outputs(tmp_path: Path) -> N
     save_manifest(second, manifest)
     with pytest.raises(ValueError, match="rebuild differs: input hashes"):
         verify_dataset(first, version="v1", compare_data_dir=second)
+
+
+@pytest.mark.parametrize(
+    "damage", ["omitted clips", "duplicate entry", "wrong count", "wrong snapshot"]
+)
+def test_verifier_requires_complete_output_and_clip_inventory(tmp_path: Path, damage: str) -> None:
+    root = dataset(tmp_path / "data")
+    manifest = json.loads((root / "splits/v1.json").read_bytes())
+    clips = root / "processed/datasets/v1/clips.parquet"
+    entry = next(e for e in manifest["outputs"] if e["path"].endswith("/clips.parquet"))
+    if damage == "omitted clips":
+        clips.unlink()
+        manifest["outputs"].remove(entry)
+        error = "output inventory"
+    elif damage == "duplicate entry":
+        manifest["outputs"].append(entry)
+        error = "duplicate output"
+    elif damage == "wrong count":
+        manifest["quality"]["clips"] += 1
+        error = "clip table count"
+    else:
+        pl.read_parquet(clips).with_columns(snapshot_id=pl.lit("unknown")).write_parquet(clips)
+        entry["sha256"] = hashlib.sha256(clips.read_bytes()).hexdigest()
+        error = "unpinned snapshot"
+    save_manifest(root, manifest)
+    with pytest.raises(ValueError, match=error):
+        verify_dataset(root, version="v1")
+
+
+def test_no_captures_omit_the_clip_table(tmp_path: Path) -> None:
+    generate_dataset(tmp_path, seed=1, pilot=True)
+    (tmp_path / "manifest.json").unlink()
+    build_dataset(tmp_path, version="v1", seed=42, lexicon_path=LEXICON)
+    result = verify_dataset(tmp_path, version="v1")
+    assert result["tables_verified"] == 6
+    assert result["clips"] == 0
+
+
+def test_verifier_rejects_changed_standalone_quality(tmp_path: Path) -> None:
+    root = dataset(tmp_path)
+    (root / "processed/datasets/v1/quality.json").write_text("{}")
+    with pytest.raises(ValueError, match=r"quality\.json differs"):
+        verify_dataset(root, version="v1")
+
+
+def test_rebuild_rejects_swapped_source_digests(tmp_path: Path) -> None:
+    first, second = (dataset(tmp_path / name) for name in ("first", "second"))
+    manifest = json.loads((second / "splits/v1.json").read_bytes())
+    left, right = [
+        e for e in manifest["inputs"] if e["path"] in ("processed/vods.parquet", "manifest.json")
+    ]
+    assert left["sha256"] != right["sha256"]
+    left["sha256"], right["sha256"] = right["sha256"], left["sha256"]
+    save_manifest(second, manifest)
+    with pytest.raises(ValueError, match="input hashes"):
+        verify_dataset(first, version="v1", compare_data_dir=second)
+
+
+def test_rebuild_compares_relocated_configs_and_legacy_discovery(tmp_path: Path) -> None:
+    first, second = (dataset(tmp_path / name) for name in ("first", "second"))
+    original = json.loads((first / "splits/v1.json").read_bytes())
+    rebuilt = json.loads((second / "splits/v1.json").read_bytes())
+    for manifest in (original, rebuilt):
+        manifest["excluded_video_ids"] = ["999"]
+    config = next(e for e in rebuilt["inputs"] if e.get("role") == "lexicon")
+    config["path"] = "D:/new-checkout/configs/renamed.yaml"
+    save_manifest(first, original)
+    save_manifest(second, rebuilt)
+    assert verify_dataset(first, version="v1", compare_data_dir=second)["rebuild_compared"]
+
+    next(e for e in original["inputs"] if e.get("role") == "lexicon").pop("role")
+    original["inputs"].append({"path": "processed/clips/999-legacy.json", "sha256": "a" * 64})
+    config["path"] = "D:/new-checkout/configs/lexicon.yaml"
+    save_manifest(first, original)
+    save_manifest(second, rebuilt)
+    assert verify_dataset(first, version="v1", compare_data_dir=second)["rebuild_compared"]

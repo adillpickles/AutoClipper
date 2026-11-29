@@ -9,11 +9,49 @@ import argparse
 import hashlib
 import json
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import polars as pl
 
 from autoclipper.labels.splits import validate_version
+
+
+def _verify_tables(root: Path, directory: Path, manifest: dict) -> None:
+    captures = {
+        row["snapshot_id"] for row in manifest["coverage"] if row["snapshot_id"] is not None
+    }
+    names = {"vods", "windows", "window_labels", "moments", "features_chat", "features_audio"}
+    if captures:
+        names.add("clips")
+    required = {directory / f"{name}.parquet" for name in names}
+    seen = set()
+    for entry in manifest["outputs"]:
+        table = root / entry["path"]
+        if not table.resolve().is_relative_to(directory.resolve()):
+            raise ValueError("output path escapes the dataset directory")
+        if (
+            table not in required
+            or table in seen
+            or entry["path"] != table.relative_to(root).as_posix()
+        ):
+            raise ValueError(f"unexpected or duplicate output: {entry['path']}")
+        seen.add(table)
+        with table.open("rb") as file:
+            digest = hashlib.file_digest(file, "sha256").hexdigest()
+        if digest != entry["sha256"]:
+            raise ValueError(f"output checksum differs: {table.name}")
+    if seen != required or set(directory.glob("*.parquet")) != required:
+        raise ValueError("output inventory differs from required dataset tables")
+    clip_count = 0
+    if captures:
+        clips = pl.read_parquet(directory / "clips.parquet", columns=["snapshot_id", "clip_id"])
+        if not set(clips["snapshot_id"]).issubset(captures):
+            raise ValueError("clip observations refer to an unpinned snapshot")
+        if clips.is_duplicated().any():
+            raise ValueError("duplicate clip observation in a pinned snapshot")
+        clip_count = clips.height
+    if clip_count != manifest["quality"]["clips"]:
+        raise ValueError("clip table count differs from frozen quality count")
 
 
 def _verified_manifest(root: Path, version: str) -> dict:
@@ -25,14 +63,7 @@ def _verified_manifest(root: Path, version: str) -> dict:
     manifest = json.loads(text)
     if manifest["dataset_version"] != version:
         raise ValueError("manifest dataset version differs from the requested version")
-    for entry in manifest["outputs"]:
-        table = (root / entry["path"]).resolve()
-        if not table.is_relative_to(directory.resolve()):
-            raise ValueError("output path escapes the dataset directory")
-        with table.open("rb") as file:
-            digest = hashlib.file_digest(file, "sha256").hexdigest()
-        if digest != entry["sha256"]:
-            raise ValueError(f"output checksum differs: {table.name}")
+    _verify_tables(root, directory, manifest)
     vods = pl.read_parquet(directory / "vods.parquet")
     windows = pl.read_parquet(directory / "windows.parquet")
     labels = pl.read_parquet(directory / "window_labels.parquet")
@@ -50,6 +81,8 @@ def _verified_manifest(root: Path, version: str) -> dict:
     }
     if counts != manifest["quality"]["counts"]:
         raise ValueError("table counts differ from frozen quality counts")
+    if json.loads((directory / "quality.json").read_bytes()) != manifest["quality"]:
+        raise ValueError("quality.json differs from frozen manifest quality")
     expected = set(windows["window_id"])
     for family in ("chat", "audio"):
         frame = pl.read_parquet(directory / f"features_{family}.parquet")
@@ -63,6 +96,41 @@ def _verified_manifest(root: Path, version: str) -> dict:
     return manifest
 
 
+def _input_hashes(manifest: dict, *, use_roles: bool) -> dict[tuple[str, str], str]:
+    """Compare logical inputs across checkouts, including the original pilot manifest."""
+    inputs = manifest["inputs"]
+    paths = {entry["path"] for entry in inputs}
+    selected = {row["snapshot_id"] for row in manifest["coverage"]}
+    excluded = set(manifest["excluded_video_ids"])
+    legacy = not any("role" in entry for entry in inputs)
+    hashes = {}
+    for entry in inputs:
+        path = PurePosixPath(entry["path"])
+        # The original pilot also pinned the discovery JSON for its excluded VOD.
+        # Ingest names captures <video_id>-<timestamp>. Its table was never consumed.
+        if (
+            legacy
+            and path.parent == PurePosixPath("processed/clips")
+            and path.suffix == ".json"
+            and path.stem.partition("-")[0] in excluded
+            and path.stem not in selected
+            and path.with_suffix(".parquet").as_posix() not in paths
+        ):
+            continue
+        windows_path = PureWindowsPath(entry["path"])
+        if use_roles and "role" in entry:
+            key = ("config", entry["role"])
+        elif path.is_absolute() or windows_path.is_absolute():
+            # Legacy manifests recorded external config files as absolute checkout paths.
+            key = ("external", windows_path.name)
+        else:
+            key = ("data", path.as_posix())
+        if key in hashes:
+            raise ValueError(f"ambiguous input identity: {key}")
+        hashes[key] = entry["sha256"]
+    return hashes
+
+
 def verify_dataset(data_dir: Path, *, version: str, compare_data_dir: Path | None = None) -> dict:
     """Check hashes, manifest copies, counts and feature alignment; compare a saved rebuild.
 
@@ -73,8 +141,9 @@ def verify_dataset(data_dir: Path, *, version: str, compare_data_dir: Path | Non
     manifest = _verified_manifest(data_dir.resolve(), version)
     if compare_data_dir is not None:
         other = _verified_manifest(compare_data_dir.resolve(), version)
-        if sorted(i["sha256"] for i in manifest["inputs"]) != sorted(
-            i["sha256"] for i in other["inputs"]
+        use_roles = all(any("role" in entry for entry in m["inputs"]) for m in (manifest, other))
+        if _input_hashes(manifest, use_roles=use_roles) != _input_hashes(
+            other, use_roles=use_roles
         ):
             raise ValueError("rebuild differs: input hashes")
         for name in (
