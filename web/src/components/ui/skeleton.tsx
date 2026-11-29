@@ -15,39 +15,31 @@ export function ClipEditorSkeleton({
   label?: string;
 }) {
   return (
-    <div className="flex flex-col">
+    <div className="flex min-h-dvh flex-col">
       <div role="status" aria-live="polite" className="sr-only">
         {heading === "h1" ? <h1>{label}</h1> : <span>{label}</span>}
       </div>
-      <div aria-busy="true" aria-label={label} className="flex flex-col gap-8">
-        <div className="flex flex-col gap-2">
-          <Skeleton className="h-4 w-28" />
-          <Skeleton className="h-4 w-60 max-w-full" />
-          <Skeleton className="h-8 w-2/3 max-w-lg" />
+      <div aria-busy="true" aria-label={label} className="flex flex-1 flex-col">
+        <div className="flex h-12 items-center gap-3 px-3">
+          <Skeleton className="size-8 rounded-pill" />
+          <Skeleton className="h-4 w-56 max-w-[50%]" />
+          <span className="flex-1" />
+          <Skeleton className="h-8 w-20 rounded-pill" />
         </div>
-
-        <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
-          <div className="flex flex-col gap-4 lg:col-span-7">
-            <div
-              aria-hidden="true"
-              className="aspect-video w-full rounded-large bg-surface-media motion-safe:animate-pulse"
-            />
-            <div className="flex flex-wrap gap-2">
-              <Skeleton className="h-10 w-32" />
-              <Skeleton className="h-10 w-40" />
-              <Skeleton className="h-10 w-36" />
-            </div>
+        <div className="flex flex-1 flex-col items-center gap-3 px-4 py-3">
+          <div className="flex gap-2">
+            <Skeleton className="h-8 w-40 rounded-pill" />
+            <Skeleton className="h-8 w-20 rounded-pill" />
+            <Skeleton className="h-8 w-36 rounded-pill" />
           </div>
-          <div className="flex flex-col gap-5 rounded-large bg-surface-panel p-5 sm:p-6 lg:col-span-5">
-            <div className="flex items-center justify-between gap-2">
-              <Skeleton className="h-6 w-32" />
-              <Skeleton className="h-9 w-16" />
-            </div>
-            <Skeleton className="h-16 w-full" />
-            <Skeleton className="h-16 w-full" />
-            <Skeleton className="h-20 w-full" />
-            <Skeleton className="h-11 w-full" />
-          </div>
+          <div
+            aria-hidden="true"
+            className="aspect-[9/16] h-[min(68svh,560px)] rounded-card bg-surface-media motion-safe:animate-pulse"
+          />
+        </div>
+        <div className="flex flex-wrap gap-3 border-t border-border-subtle px-4 py-3">
+          <Skeleton className="h-8 w-72 max-w-full" />
+          <Skeleton className="h-8 w-72 max-w-full" />
         </div>
       </div>
     </div>

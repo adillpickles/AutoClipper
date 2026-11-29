@@ -73,10 +73,26 @@ export function highlightsDialog(page: Page) {
 
 export function editorPage(page: Page) {
   return {
-    title: page.getByRole("main").getByRole("heading", { level: 1 }),
+    /** The clip's rank and title, in the focus page's top bar. */
+    title: page.getByRole("banner").getByRole("heading", { level: 1 }),
+    /** The 9:16 preview; `data-layout` names the layout it shows. */
+    canvas: page.getByTestId("editor-canvas"),
+    /** "Layout: Split facecam ▾" above the canvas, and the menu it opens. */
+    layout: page.getByRole("button", { name: /^layout:/i }),
+    layoutOption: (name: RegExp) =>
+      page.getByRole("menu", { name: /^layout$/i }).getByRole("menuitemradio", {
+        name,
+      }),
+    crop: page.getByRole("button", { name: /^crop$/i }),
+    /** Crop mode's source frame and its boxes. */
+    cropFrame: page.getByTestId("crop-frame"),
+    cropBoxes: page.getByTestId("crop-frame").getByRole("group"),
+    exportButton: page.getByRole("button", { name: /^export$/i }),
     startInput: page.getByRole("spinbutton", { name: /^start/i }),
     endInput: page.getByRole("spinbutton", { name: /^end/i }),
-    backToClips: page.getByRole("link", { name: /back to (the )?clips/i }),
+    backToClips: page.getByRole("link", {
+      name: /back to (the )?(clips|results)/i,
+    }),
   };
 }
 

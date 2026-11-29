@@ -1,0 +1,390 @@
+"use client";
+
+import { useId, type KeyboardEvent, type ReactNode } from "react";
+
+import {
+  CaptionStyleThumb,
+  LayoutGlyph,
+  LayoutThumb,
+} from "@/components/pickers/style-thumbs";
+import { Button, FOCUS_RING } from "@/components/ui/button";
+import { IconButton } from "@/components/ui/icon-button";
+import {
+  CaptionsIcon,
+  ChevronDownIcon,
+  CloseIcon,
+  LayoutIcon,
+} from "@/components/ui/icons";
+import { InfoTip } from "@/components/ui/info-tip";
+import { Menu, MenuItem, MenuLabel, MenuSeparator } from "@/components/ui/menu";
+import { Switch } from "@/components/ui/switch";
+import { ThumbPicker } from "@/components/ui/thumb-picker";
+import type { CaptionStyle } from "@/lib/api/types";
+import {
+  CAPTION_STYLE_LABELS,
+  LAYOUT_LABELS,
+  type SetupLayout,
+} from "@/lib/profiles";
+
+/** Two corner brackets: the crop tool. */
+export function CropIcon({ className = "size-4" }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.75}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+      className={`shrink-0 ${className}`}
+    >
+      <path d="M6.5 3v13.5a1 1 0 0 0 1 1H21" />
+      <path d="M3 6.5h13.5a1 1 0 0 1 1 1V21" />
+    </svg>
+  );
+}
+
+const TOOLBAR_BUTTON = `inline-flex h-8 items-center gap-1.5 rounded-pill px-2.5 text-sm font-medium whitespace-nowrap text-ink-primary transition-colors hover:bg-surface-control disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent aria-expanded:bg-surface-control aria-pressed:bg-surface-elevated ${FOCUS_RING}`;
+
+/** Why captions can't be turned on, behind an (i). */
+export function CaptionsUnavailableTip() {
+  return (
+    <InfoTip label="Why captions are off">
+      This server can&apos;t burn in captions. Install the captions extra (uv
+      sync --extra captions) and restart it to turn them on.
+    </InfoTip>
+  );
+}
+
+/** "Layout: Split facecam ▾": a menu of the layouts the server renders, with a check mark. */
+export function LayoutMenu({
+  layouts,
+  value,
+  onChange,
+  disabled,
+}: {
+  layouts: readonly SetupLayout[];
+  value: SetupLayout;
+  onChange: (layout: SetupLayout) => void;
+  disabled: boolean;
+}) {
+  return (
+    <Menu
+      label="Layout"
+      align="start"
+      className="w-52"
+      trigger={(props) => (
+        <button
+          type="button"
+          {...props}
+          disabled={disabled}
+          aria-label={`Layout: ${LAYOUT_LABELS[value]}`}
+          className={TOOLBAR_BUTTON}
+        >
+          <LayoutGlyph layout={value} className="size-4 text-ink-secondary" />
+          <span className="text-ink-secondary max-sm:sr-only">Layout:</span>
+          {LAYOUT_LABELS[value]}
+          <ChevronDownIcon className="size-3.5 text-ink-secondary" />
+        </button>
+      )}
+    >
+      <MenuLabel>Layout</MenuLabel>
+      {layouts.map((layout) => (
+        <MenuItem
+          key={layout}
+          icon={<LayoutGlyph layout={layout} />}
+          checked={layout === value}
+          onSelect={() => onChange(layout)}
+        >
+          {LAYOUT_LABELS[layout]}
+        </MenuItem>
+      ))}
+    </Menu>
+  );
+}
+
+/** The crop toggle: shows the whole source frame with its boxes. */
+export function CropToggle({
+  pressed,
+  onPressedChange,
+  disabled,
+}: {
+  pressed: boolean;
+  onPressedChange: (pressed: boolean) => void;
+  disabled: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={pressed}
+      disabled={disabled}
+      onClick={() => onPressedChange(!pressed)}
+      className={TOOLBAR_BUTTON}
+    >
+      <CropIcon className="size-4 text-ink-secondary" />
+      Crop
+    </button>
+  );
+}
+
+/**
+ * "Captions: Bold ▾": Off or one of the styles the server renders. Disabled, with an (i)
+ * saying why, when the server can't burn in captions.
+ */
+export function CaptionsMenu({
+  styles,
+  captions,
+  style,
+  onChange,
+  available,
+  checking,
+}: {
+  styles: readonly CaptionStyle[];
+  captions: boolean;
+  style: CaptionStyle;
+  onChange: (captions: boolean, style: CaptionStyle) => void;
+  available: boolean;
+  /** Still asking the server whether it can caption. */
+  checking: boolean;
+}) {
+  const current = captions && available ? CAPTION_STYLE_LABELS[style] : "Off";
+  return (
+    <span className="inline-flex items-center gap-0.5">
+      <Menu
+        label="Captions"
+        align="start"
+        className="w-44"
+        trigger={(props) => (
+          <button
+            type="button"
+            {...props}
+            disabled={!available || checking}
+            aria-label={`Captions: ${current}`}
+            className={TOOLBAR_BUTTON}
+          >
+            <CaptionsIcon className="size-4 text-ink-secondary" />
+            <span className="text-ink-secondary max-sm:sr-only">Captions:</span>
+            {current}
+            <ChevronDownIcon className="size-3.5 text-ink-secondary" />
+          </button>
+        )}
+      >
+        <MenuItem checked={!captions} onSelect={() => onChange(false, style)}>
+          Off
+        </MenuItem>
+        <MenuSeparator />
+        {styles.map((option) => (
+          <MenuItem
+            key={option}
+            checked={captions && option === style}
+            onSelect={() => onChange(true, option)}
+          >
+            {CAPTION_STYLE_LABELS[option]}
+          </MenuItem>
+        ))}
+      </Menu>
+      {!available && !checking && <CaptionsUnavailableTip />}
+    </span>
+  );
+}
+
+export type ToolPanelId = "layout" | "captions";
+
+const TOOLS: readonly { id: ToolPanelId; label: string; icon: ReactNode }[] = [
+  { id: "layout", label: "Layout", icon: <LayoutIcon className="size-5" /> },
+  {
+    id: "captions",
+    label: "Captions",
+    icon: <CaptionsIcon className="size-5" />,
+  },
+];
+
+/**
+ * The tool strip: a vertical column of tools on the right (a bar along the bottom on a phone),
+ * each opening its panel.
+ */
+export function ToolStrip({
+  active,
+  panelId,
+  onToggle,
+}: {
+  active: ToolPanelId | null;
+  panelId: string;
+  onToggle: (tool: ToolPanelId) => void;
+}) {
+  return (
+    <div
+      role="group"
+      aria-label="Editor tools"
+      className="flex shrink-0 gap-1 border-border-subtle max-sm:fixed max-sm:inset-x-0 max-sm:bottom-0 max-sm:z-40 max-sm:h-14 max-sm:justify-around max-sm:border-t max-sm:bg-surface-sidebar max-sm:px-4 sm:order-3 sm:w-16 sm:flex-col sm:items-center sm:border-l sm:py-3"
+    >
+      {TOOLS.map((tool) => {
+        const pressed = active === tool.id;
+        return (
+          <button
+            key={tool.id}
+            type="button"
+            aria-pressed={pressed}
+            aria-controls={pressed ? panelId : undefined}
+            onClick={() => onToggle(tool.id)}
+            className={`flex w-14 flex-col items-center justify-center gap-1 rounded-control py-1.5 text-2xs font-medium transition-colors max-sm:h-12 max-sm:w-20 ${
+              pressed
+                ? "bg-surface-control text-ink-primary"
+                : "text-ink-secondary hover:bg-surface-control hover:text-ink-primary"
+            } ${FOCUS_RING}`}
+          >
+            {tool.icon}
+            {tool.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * A tool's 260px panel beside the strip; on a phone, a sheet above the bottom bar. Escape or
+ * the ✕ closes it.
+ */
+export function ToolPanel({
+  id,
+  title,
+  onClose,
+  children,
+}: {
+  id: string;
+  title: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const headingId = useId();
+  function handleKeyDown(event: KeyboardEvent<HTMLElement>) {
+    // Keys from an overlay opened inside (an InfoTip, a portal) are its own business.
+    if (!event.currentTarget.contains(event.target as Node)) return;
+    if (event.key === "Escape" && !event.defaultPrevented) {
+      event.preventDefault();
+      onClose();
+    }
+  }
+  return (
+    <section
+      id={id}
+      aria-labelledby={headingId}
+      onKeyDown={handleKeyDown}
+      className="flex w-[260px] shrink-0 flex-col gap-3 self-start overflow-y-auto rounded-card border border-border-subtle bg-surface-panel p-3 motion-safe:animate-pop-in max-sm:fixed max-sm:inset-x-0 max-sm:bottom-14 max-sm:z-40 max-sm:max-h-[60svh] max-sm:w-auto max-sm:rounded-b-none max-sm:border-x-0 max-sm:border-b-0 max-sm:p-4 sm:mt-3 sm:max-h-[calc(100%-1.5rem)]"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <h2 id={headingId} className="text-label font-semibold">
+          {title}
+        </h2>
+        <IconButton
+          label={`Close ${title.toLowerCase()}`}
+          size="sm"
+          tooltip={false}
+          onClick={onClose}
+        >
+          <CloseIcon />
+        </IconButton>
+      </div>
+      {children}
+    </section>
+  );
+}
+
+/** The Layout panel: the layout thumbnails, and Reset framing once a box has moved. */
+export function LayoutPanelContent({
+  layouts,
+  value,
+  onChange,
+  disabled,
+  framingEdited,
+  onResetFraming,
+}: {
+  layouts: readonly SetupLayout[];
+  value: SetupLayout;
+  onChange: (layout: SetupLayout) => void;
+  disabled: boolean;
+  framingEdited: boolean;
+  onResetFraming: () => void;
+}) {
+  return (
+    <>
+      <ThumbPicker
+        label="Layout"
+        layout="grid"
+        columns={2}
+        aspect="9/16"
+        value={value}
+        onChange={onChange}
+        disabled={disabled}
+        options={layouts.map((layout) => ({
+          value: layout,
+          label: LAYOUT_LABELS[layout],
+          thumb: <LayoutThumb layout={layout} />,
+        }))}
+      />
+      {framingEdited && (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="self-start"
+          onClick={onResetFraming}
+        >
+          Reset framing
+        </Button>
+      )}
+    </>
+  );
+}
+
+/** The Captions panel: the Show captions switch and a 2-column grid of style thumbnails. */
+export function CaptionsPanelContent({
+  styles,
+  captions,
+  style,
+  onChange,
+  available,
+  checking,
+}: {
+  styles: readonly CaptionStyle[];
+  captions: boolean;
+  style: CaptionStyle;
+  onChange: (captions: boolean, style: CaptionStyle) => void;
+  available: boolean;
+  checking: boolean;
+}) {
+  const labelId = useId();
+  const usable = available && !checking;
+  return (
+    <>
+      <div className="flex items-center justify-between gap-2">
+        <span className="flex items-center gap-1 text-sm text-ink-primary">
+          <span id={labelId}>Show captions</span>
+          {!available && !checking && <CaptionsUnavailableTip />}
+        </span>
+        <Switch
+          aria-labelledby={labelId}
+          checked={captions && usable}
+          disabled={!usable}
+          onCheckedChange={(checked) => onChange(checked, style)}
+        />
+      </div>
+      <ThumbPicker
+        label="Caption style"
+        layout="grid"
+        columns={2}
+        aspect="16/9"
+        value={style}
+        disabled={!usable}
+        onChange={(next) => onChange(true, next)}
+        options={styles.map((option) => ({
+          value: option,
+          label: CAPTION_STYLE_LABELS[option],
+          thumb: <CaptionStyleThumb style={option} />,
+        }))}
+      />
+    </>
+  );
+}

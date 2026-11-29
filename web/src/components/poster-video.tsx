@@ -9,7 +9,7 @@ import { usePosterFrame } from "@/lib/use-poster-frame";
  * A finished video that shows a real frame before it plays (#217): the poster comes from
  * `usePosterFrame`, and a soft placeholder with a play glyph covers it until a frame is in.
  * It fills its parent (`absolute inset-0`), so the parent sets the size and aspect ratio and
- * must be `relative`. Used by the results page's players, the clip editor and the highlights player.
+ * must be `relative`. Used by the results page's players and the highlights player.
  *
  * If the video fails to load, the placeholder goes away either way (#238). With `onFailed` the
  * parent decides what replaces the player (the results page shows its own message); without

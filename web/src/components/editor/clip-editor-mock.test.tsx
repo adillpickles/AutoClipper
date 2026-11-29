@@ -1,0 +1,138 @@
+// @vitest-environment jsdom
+
+// The clip editor against the in-browser mock server (§ 11): the export it sends carries the
+// layout, both crop boxes and the caption style, and the mock accepts and echoes them.
+
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import type { MouseEvent, ReactNode } from "react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+import { ClipEditor } from "@/components/editor/clip-editor";
+import type { ApiClient } from "@/lib/api/client";
+import {
+  createMockClient,
+  MOCK_FACECAM,
+  MOCK_LAYOUT_NOTE,
+  MOCK_RENDER_STEP_MS,
+  resetMockStore,
+} from "@/lib/api/mock";
+import type { Export } from "@/lib/api/types";
+
+const state = vi.hoisted(() => ({
+  client: null as ApiClient | null,
+  params: { jobId: "", candidateId: "" },
+}));
+
+vi.mock("next/navigation", () => ({
+  useParams: () => state.params,
+}));
+
+vi.mock("next/link", () => ({
+  default: ({
+    href,
+    children,
+    ...rest
+  }: { href: string; children: ReactNode } & Record<string, unknown>) => (
+    <a
+      href={href}
+      onClick={(event: MouseEvent) => event.preventDefault()}
+      {...rest}
+    >
+      {children}
+    </a>
+  ),
+}));
+
+vi.mock("@/components/shell/shell-status", () => ({
+  ShellStatus: () => null,
+}));
+
+vi.mock("@/lib/api/client", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  POLL_INTERVAL_MS: 20,
+  getApiClient: () => state.client,
+}));
+
+let now = Date.UTC(2026, 10, 29, 12, 0, 0);
+
+beforeEach(() => {
+  window.localStorage.clear();
+  resetMockStore();
+  now = Date.UTC(2026, 10, 29, 12, 0, 0);
+  state.client = createMockClient(() => now);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+it("exports the chosen layout, crop boxes and caption style, which the mock accepts and echoes", async () => {
+  const client = state.client!;
+  const { job } = await client.createJob({
+    vod: "9000000001",
+    layout: "screenshare",
+    caption_style: "boxed",
+    captions: true,
+  });
+  now += 10 * 60_000;
+  const result = await client.getResult(job.job_id);
+  const candidate = result.candidates[0];
+  state.params = { jobId: job.job_id, candidateId: candidate.candidate_id };
+  const createExport = vi.spyOn(client, "createExport");
+
+  render(<ClipEditor />);
+
+  // The job's options and the mock's framing pick the starting look.
+  await screen.findByLabelText(`Preview of clip ${candidate.rank}`);
+  await vi.waitFor(() =>
+    expect(screen.queryByTestId("framing-skeleton")).toBeNull(),
+  );
+  const canvas = screen.getByTestId("editor-canvas");
+  expect(canvas.getAttribute("data-layout")).toBe("screenshare");
+  expect(screen.getByRole("button", { name: "Captions: Boxed" })).toBeTruthy();
+  await screen.findByText(/^Allowed range:/);
+
+  // Move the facecam box 5 % right, and shrink the screen box once.
+  fireEvent.click(screen.getByRole("button", { name: "Crop" }));
+  const facecam = screen.getByRole("group", { name: "Facecam box" });
+  fireEvent.keyDown(facecam, { key: "ArrowRight", shiftKey: true });
+  const screenBox = screen.getByRole("group", { name: "Screen box" });
+  fireEvent.keyDown(screenBox, { key: "-" });
+
+  fireEvent.click(screen.getByRole("button", { name: "Export" }));
+  await vi.waitFor(() => expect(createExport).toHaveBeenCalledTimes(1));
+  const request = createExport.mock.calls[0][0];
+  const { export: echoed } = (await createExport.mock.results[0].value) as {
+    export: Export;
+  };
+
+  expect(request.layout).toBe("screenshare");
+  expect(request.caption_style).toBe("boxed");
+  expect(request.captions).toBe(true);
+  expect(request.facecam_crop).toEqual({
+    ...MOCK_FACECAM,
+    x: MOCK_FACECAM.x + 0.05,
+  });
+  // The screen box keeps the frame's own shape, centred.
+  expect(request.crop!.w).toBeLessThan(1);
+  expect(request.crop!.w).toBeCloseTo(request.crop!.h, 3);
+  expect(request.crop!.x).toBeCloseTo((1 - request.crop!.w) / 2, 3);
+
+  expect(echoed).toMatchObject({
+    layout: "screenshare",
+    caption_style: "boxed",
+    crop: request.crop,
+    facecam_crop: request.facecam_crop,
+  });
+
+  // The mock renders it in a few steps; the download and Share appear in the top bar.
+  expect(
+    await screen.findByRole("progressbar", { name: "Exporting the clip" }),
+  ).toBeTruthy();
+  now += 10 * MOCK_RENDER_STEP_MS;
+  const download = await screen.findByRole("link", { name: "Download clip" });
+  expect(download.getAttribute("href")).toBeTruthy();
+  // Until #260 the mock renders ScreenShare as a centre crop and says so under the canvas.
+  expect(await screen.findByText(MOCK_LAYOUT_NOTE)).toBeTruthy();
+});
