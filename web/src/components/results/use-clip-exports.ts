@@ -22,6 +22,7 @@ import {
   ApiRequestError,
   getApiClient,
   POLL_INTERVAL_MS,
+  SERVER_UNREACHABLE_MESSAGE,
 } from "@/lib/api/client";
 import type {
   AnalysisResult,
@@ -43,7 +44,7 @@ import {
   rememberedExport,
   rememberedTrim,
 } from "@/lib/job-state";
-import { createPollWaiter, SERVER_DOWN_MESSAGE } from "@/lib/poll";
+import { createPollWaiter } from "@/lib/poll";
 import { TOP_CLIPS } from "@/lib/top-clips";
 
 // Back off on network errors (2, 4, 8 s, capped at 10 s) and give up after about a minute (§ 9.1).
@@ -364,7 +365,7 @@ export function useClipExports(
           if (Date.now() - failingSince > GIVE_UP_AFTER_MS) {
             set(candidate.candidate_id, {
               kind: "error",
-              message: SERVER_DOWN_MESSAGE,
+              message: SERVER_UNREACHABLE_MESSAGE,
             });
             return;
           }

@@ -3,6 +3,7 @@ import { Suspense } from "react";
 
 import { LibrarySkeleton } from "@/components/library/library-skeleton";
 import { LibraryView } from "@/components/library-view";
+import { MainContent } from "@/components/shell/main-content";
 
 export const metadata: Metadata = {
   title: "Library",
@@ -13,16 +14,12 @@ export const metadata: Metadata = {
 export default function LibraryPage() {
   return (
     <div className="mx-auto flex w-full max-w-7xl flex-1 flex-col px-4 sm:px-8">
-      <main
-        id="main-content"
-        tabIndex={-1}
-        className="flex flex-1 flex-col pt-3 pb-10 focus:outline-none sm:pt-5"
-      >
+      <MainContent className="flex flex-1 flex-col pt-3 pb-10 sm:pt-5">
         {/* The view reads ?state=, ?channel= and ?highlight= on the client. */}
         <Suspense fallback={<LibrarySkeleton layout="gallery" />}>
           <LibraryView />
         </Suspense>
-      </main>
+      </MainContent>
     </div>
   );
 }

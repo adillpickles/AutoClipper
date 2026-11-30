@@ -34,8 +34,9 @@ import {
   ApiRequestError,
   getApiClient,
   POLL_INTERVAL_MS,
+  SERVER_UNREACHABLE_MESSAGE,
 } from "@/lib/api/client";
-import { createPollWaiter, SERVER_DOWN_MESSAGE } from "@/lib/poll";
+import { createPollWaiter } from "@/lib/poll";
 import { HIGHLIGHTS_STAGES } from "@/lib/api/stages";
 import type {
   Candidate,
@@ -303,7 +304,7 @@ export function HighlightsDialog({
       const message =
         error instanceof ApiRequestError
           ? error.error.message
-          : SERVER_DOWN_MESSAGE;
+          : SERVER_UNREACHABLE_MESSAGE;
       setStage({ kind: "failed", message });
     } finally {
       running.current = false;

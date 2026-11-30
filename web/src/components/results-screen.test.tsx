@@ -1574,7 +1574,7 @@ describe("ResultsScreen while the analysis runs", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("Twitch kept failing.");
-    expect(screen.getByTestId("job-stopped").textContent).toBe(
+    expect(alert.textContent).toContain(
       "Stopped while downloading audio · step 4 of 6",
     );
     const tryAgain = within(alert).getByRole("button", { name: "Try again" });
@@ -1606,7 +1606,7 @@ describe("ResultsScreen while the analysis runs", () => {
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("This VOD isn't available on Twitch.");
     // It never started, so there's no step to name.
-    expect(screen.queryByTestId("job-stopped")).toBeNull();
+    expect(alert.textContent).not.toContain("Stopped");
     const another = within(alert).getByRole("link", {
       name: "Analyze another VOD",
     });

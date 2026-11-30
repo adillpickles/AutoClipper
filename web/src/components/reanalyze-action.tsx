@@ -10,10 +10,13 @@ import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogHeader } from "@/components/ui/dialog";
-import { ApiRequestError, getApiClient } from "@/lib/api/client";
-import { SERVER_DOWN_MESSAGE } from "@/lib/poll";
+import {
+  ApiRequestError,
+  getApiClient,
+  SERVER_UNREACHABLE_MESSAGE,
+} from "@/lib/api/client";
 
-const FAILED = `Couldn't start the new analysis. ${SERVER_DOWN_MESSAGE}`;
+const FAILED = `Couldn't start the new analysis. ${SERVER_UNREACHABLE_MESSAGE}`;
 
 /** Start a new analysis of `jobId`'s VOD and open its results page. */
 export function useReanalyze(jobId: string) {

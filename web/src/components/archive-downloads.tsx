@@ -10,9 +10,12 @@ import { Button } from "@/components/ui/button";
 import { ChevronDownIcon, DownloadIcon } from "@/components/ui/icons";
 import { Menu, MenuItem } from "@/components/ui/menu";
 import { Tooltip } from "@/components/ui/tooltip";
-import { ApiRequestError, getApiClient } from "@/lib/api/client";
+import {
+  ApiRequestError,
+  getApiClient,
+  SERVER_UNREACHABLE_MESSAGE,
+} from "@/lib/api/client";
 import type { ArchiveKind, ArchiveOmission } from "@/lib/api/types";
-import { SERVER_DOWN_MESSAGE } from "@/lib/poll";
 import { PHONE_QUERY, useMediaQuery } from "@/lib/use-media-query";
 
 const REASONS: Record<ArchiveOmission["reason"], string> = {
@@ -84,7 +87,7 @@ export function useArchiveDownloads(jobId: string) {
         message:
           error instanceof ApiRequestError
             ? error.error.message
-            : SERVER_DOWN_MESSAGE,
+            : SERVER_UNREACHABLE_MESSAGE,
         omitted: [],
       });
     } finally {

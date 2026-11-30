@@ -39,6 +39,8 @@ import {
   ApiRequestError,
   getApiClient,
   POLL_INTERVAL_MS,
+  requestErrorMessage,
+  SERVER_UNREACHABLE_MESSAGE,
 } from "@/lib/api/client";
 import { onJobsChanged } from "@/lib/api/events";
 import type { JobSummary, State } from "@/lib/api/types";
@@ -67,7 +69,6 @@ import {
   FIRST_BACKOFF_MS,
   MAX_BACKOFF_MS,
   schedulePoll as pollAfter,
-  SERVER_DOWN_MESSAGE,
 } from "@/lib/poll";
 import { usePrefersReducedMotion } from "@/lib/use-reduced-motion";
 
@@ -369,7 +370,7 @@ export function LibraryView() {
       if (!fresh()) return;
       setView({
         kind: "error",
-        message: errorMessage(error, SERVER_DOWN_MESSAGE),
+        message: requestErrorMessage(error),
       });
     });
     return () => {
@@ -584,7 +585,7 @@ export function LibraryView() {
       setLoadMoreError(
         errorMessage(
           error,
-          `Couldn't load more analyses. ${SERVER_DOWN_MESSAGE}`,
+          `Couldn't load more analyses. ${SERVER_UNREACHABLE_MESSAGE}`,
         ),
       );
     } finally {
@@ -782,7 +783,7 @@ export function LibraryView() {
               pending: false,
               error: errorMessage(
                 error,
-                `Couldn't delete this analysis. ${SERVER_DOWN_MESSAGE}`,
+                `Couldn't delete this analysis. ${SERVER_UNREACHABLE_MESSAGE}`,
               ),
             }
           : value,
@@ -883,7 +884,8 @@ export function LibraryView() {
             </Button>
           }
         >
-          Couldn&apos;t refresh the running analyses. {SERVER_DOWN_MESSAGE}
+          Couldn&apos;t refresh the running analyses.{" "}
+          {SERVER_UNREACHABLE_MESSAGE}
         </Notice>
       )}
 

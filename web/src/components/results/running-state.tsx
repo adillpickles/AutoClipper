@@ -3,13 +3,14 @@
 // The results page while its analysis is queued or running (#264, replacing the progress
 // page): the VOD's thumbnail with a progress pill ("56% · ~4 min left" or "Queued · 2nd in
 // line"), the current step as one quiet line, and ten empty clip tiles that fill in when the
-// analysis is done. A failed analysis shows a quiet error, where it stopped, and "Try again"
-// first only when trying again can help.
+// analysis is done. A failed analysis shows the shared error state with where it stopped, and
+// "Try again" first only when trying again can help.
 
 import type { ReactNode } from "react";
 
 import { Button, ButtonLink } from "@/components/ui/button";
-import { AlertCircleIcon, FilmIcon, WarningIcon } from "@/components/ui/icons";
+import { ErrorState } from "@/components/ui/error-state";
+import { FilmIcon } from "@/components/ui/icons";
 import { ProgressPill } from "@/components/ui/progress-pill";
 import type { Job, JobSummary } from "@/lib/api/types";
 import { formatTime } from "@/lib/format";
@@ -176,56 +177,6 @@ export function RunningState({ job, summary }: { job: Job; summary: Summary }) {
   );
 }
 
-/**
- * A quiet problem on the results page, with no card: an icon, a title, the message and what to
- * do. The failed analysis, an unknown job and a server that doesn't answer all use it.
- */
-export function ResultsProblem({
-  title,
-  message,
-  details,
-  heading: Heading = "h2",
-  tone = "danger",
-  alert = false,
-  actions,
-}: {
-  title: string;
-  message: string;
-  /** Quieter lines under the message (where the analysis stopped). */
-  details?: ReactNode;
-  heading?: "h1" | "h2";
-  tone?: "danger" | "warning";
-  alert?: boolean;
-  actions?: ReactNode;
-}) {
-  return (
-    <section
-      role={alert ? "alert" : undefined}
-      className="flex max-w-lg flex-col items-start gap-3"
-    >
-      <div className="flex items-start gap-2.5">
-        {tone === "danger" ? (
-          <AlertCircleIcon className="mt-0.5 size-5 shrink-0 text-status-failed" />
-        ) : (
-          <WarningIcon className="mt-0.5 size-5 shrink-0 text-status-warning" />
-        )}
-        <div className="flex min-w-0 flex-col gap-1">
-          <Heading className="text-base font-semibold text-balance text-ink-primary">
-            {title}
-          </Heading>
-          <p className="text-sm text-pretty break-words text-ink-secondary">
-            {message}
-          </p>
-          {details}
-        </div>
-      </div>
-      {actions && (
-        <div className="flex flex-wrap items-center gap-2 pl-7">{actions}</div>
-      )}
-    </section>
-  );
-}
-
 export function FailedState({
   job,
   summary,
@@ -263,41 +214,30 @@ export function FailedState({
           <JobMeta summary={summary} videoId={job.video_id} />
         </div>
       </header>
-      <ResultsProblem
-        alert
-        title="The analysis stopped"
-        message={
-          job.error?.message ?? "Something went wrong while analyzing this VOD."
-        }
-        details={
-          <>
-            {stopped && (
-              <p
-                data-testid="job-stopped"
-                className="text-sm text-ink-tertiary tabular-nums"
-              >
-                {stopped}
-              </p>
-            )}
-            {retryError && (
-              <p className="text-sm text-status-failed">{retryError}</p>
-            )}
-          </>
-        }
-        actions={
-          retryFirst ? (
-            <>
-              {tryAgain}
-              {another}
-            </>
-          ) : (
-            <>
-              {another}
-              {tryAgain}
-            </>
-          )
-        }
-      />
+      {/* The app's one error style (no card, centred). Where it stopped is the quieter line;
+          a re-analysis that couldn't start says so under the actions. */}
+      <div className="flex flex-col items-center">
+        <ErrorState
+          alert
+          title="The analysis stopped"
+          message={
+            job.error?.message ??
+            "Something went wrong while analyzing this VOD."
+          }
+          details={stopped ?? undefined}
+          primaryAction={retryFirst ? tryAgain : another}
+          secondaryAction={retryFirst ? another : tryAgain}
+          className={retryError ? "pb-3 sm:pb-3" : ""}
+        />
+        {retryError && (
+          <p
+            role="alert"
+            className="max-w-md px-5 text-center text-sm text-pretty text-status-failed"
+          >
+            {retryError}
+          </p>
+        )}
+      </div>
     </div>
   );
 }

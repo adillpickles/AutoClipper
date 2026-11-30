@@ -26,11 +26,7 @@ import {
   type ResultsNote,
   type ResultsView,
 } from "@/components/results/results-toolbar";
-import {
-  FailedState,
-  ResultsProblem,
-  RunningState,
-} from "@/components/results/running-state";
+import { FailedState, RunningState } from "@/components/results/running-state";
 import {
   useClipExports,
   type ClipExports,
@@ -45,10 +41,10 @@ import { IconButton } from "@/components/ui/icon-button";
 import { CloseIcon } from "@/components/ui/icons";
 import { Spinner } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
+import { SERVER_UNREACHABLE_MESSAGE } from "@/lib/api/client";
 import type { AnalysisResult, Candidate, JobOptions } from "@/lib/api/types";
 import { clipLayoutNote, isClipReady, PENDING_CLIP } from "@/lib/clip-export";
 import { isTrimReset, rememberedTrims, type SavedTrim } from "@/lib/job-state";
-import { SERVER_DOWN_MESSAGE } from "@/lib/poll";
 import { displayScores } from "@/lib/score";
 import { TOP_CLIPS } from "@/lib/top-clips";
 
@@ -206,20 +202,20 @@ function JobResults({ jobId }: { jobId: string }) {
       // All that's known is that the server has no job with this ID (the server's own message
       // guesses at why).
       body = (
-        <ResultsProblem
+        <ErrorState
           heading="h1"
-          tone="warning"
+          tone="signal"
           title="Analysis not found"
           message={`The server has no analysis with the ID ${jobId}.`}
-          actions={
-            <>
-              <ButtonLink href="/library" variant="primary">
-                Open the Library
-              </ButtonLink>
-              <ButtonLink href="/" variant="ghost">
-                Analyze a VOD
-              </ButtonLink>
-            </>
+          primaryAction={
+            <ButtonLink href="/library" variant="primary">
+              Open the Library
+            </ButtonLink>
+          }
+          secondaryAction={
+            <ButtonLink href="/" variant="ghost">
+              Analyze a VOD
+            </ButtonLink>
           }
         />
       );
@@ -227,12 +223,14 @@ function JobResults({ jobId }: { jobId: string }) {
     case "error":
     case "offline":
       body = (
-        <ResultsProblem
+        <ErrorState
           heading="h1"
           alert
           title="Couldn't load the results"
-          message={view.kind === "offline" ? SERVER_DOWN_MESSAGE : view.message}
-          actions={
+          message={
+            view.kind === "offline" ? SERVER_UNREACHABLE_MESSAGE : view.message
+          }
+          primaryAction={
             <Button
               variant="primary"
               onClick={() => {

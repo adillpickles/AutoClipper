@@ -6,8 +6,11 @@ import { Button, ButtonLink } from "@/components/ui/button";
 import { Dialog, DialogHeader } from "@/components/ui/dialog";
 import { ExternalLinkIcon } from "@/components/ui/icons";
 import { formatEta, ordinal } from "@/components/ui/progress-pill";
-import { ApiRequestError, getApiClient } from "@/lib/api/client";
-import { SERVER_DOWN_MESSAGE } from "@/lib/poll";
+import {
+  ApiRequestError,
+  getApiClient,
+  SERVER_UNREACHABLE_MESSAGE,
+} from "@/lib/api/client";
 import type { AnalysisWarning, JobSummary } from "@/lib/api/types";
 import { formatDateTime, formatTime, localFileName } from "@/lib/format";
 import {
@@ -362,7 +365,7 @@ export function ReanalyzeDialog({
       setError(
         caught instanceof ApiRequestError
           ? caught.error.message
-          : `Couldn't start the new analysis. ${SERVER_DOWN_MESSAGE}`,
+          : `Couldn't start the new analysis. ${SERVER_UNREACHABLE_MESSAGE}`,
       );
     }
   }
