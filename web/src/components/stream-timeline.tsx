@@ -4,11 +4,11 @@
 // the VOD: the measured chat rate (amber area) and loudness (line) from the result's `activity`
 // (#213), and a span per ranked moment with its rank inside. An analysis of part of the VOD
 // (`analysis_range`) starts zoomed to that part, with a toggle to the whole VOD, where the rest is
-// dimmed. Rank labels that would cover a better one aren't drawn (the list names every moment). Hovering or dragging shows the time,
-// the moment there and a preview frame when preview media exists; clicking a span (or pressing
-// Enter on the track) opens that moment's clip pop-up. Under the track, the top moments in stream
-// order give one keyboard stop each. An older result without `activity` shows no curve, never an
-// invented one (AGENTS.md § 6.3).
+// dimmed. A rank label that would cover a better one isn't drawn (the list names every moment).
+// Hovering or dragging shows the time, the moment there and a preview frame when preview media
+// exists; clicking a span (or pressing Enter on the track) opens that moment's clip pop-up. Under
+// the track, the top moments in stream order give one keyboard stop each. An older result without
+// `activity` shows no curve, never an invented one (AGENTS.md § 6.3).
 
 import {
   useEffect,

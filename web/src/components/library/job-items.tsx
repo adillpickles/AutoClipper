@@ -142,17 +142,18 @@ export function UnknownChannelAvatar({ size }: { size: "xs" | "lg" }) {
   );
 }
 
-/** The cover of a failed job that has no thumbnail: the failed tint on an empty frame. */
+/**
+ * The cover of a failed job that has no thumbnail: the failed tint on an empty frame. A tile's
+ * "Failed" pill sits in the middle; a row's small thumbnail has a file icon there instead.
+ */
 function FailedCover({ small = false }: { small?: boolean }) {
   return (
     <span
       aria-hidden="true"
       data-testid="failed-cover"
-      className={`flex size-full items-center justify-center bg-status-failed-soft text-status-failed/70 ${
-        small ? "[&_svg]:size-4" : "[&_svg]:size-6"
-      }`}
+      className="flex size-full items-center justify-center bg-status-failed-soft text-status-failed/70"
     >
-      <FileVideoIcon />
+      {small && <FileVideoIcon className="size-4" />}
     </span>
   );
 }
