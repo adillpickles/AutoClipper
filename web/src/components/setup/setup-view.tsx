@@ -420,6 +420,7 @@ export function SetupView() {
   } else if (load.kind === "failed") {
     content = (
       <div className="mx-auto w-full max-w-[35rem] pt-6">
+        <h1 className="sr-only">New analysis</h1>
         <LookupFailure
           error={load.error}
           onRetry={() => {
@@ -628,18 +629,17 @@ export function SetupView() {
                   onClick={() => void submit("find")}
                   className="self-start"
                 />
-                {submitError && (
-                  <p role="alert" className="text-sm text-status-failed">
-                    {submitError}
-                  </p>
-                )}
                 {blockedReason && !submitError && (
                   <p className="text-sm text-ink-tertiary">{blockedReason}</p>
                 )}
               </div>
-              {/* On a phone the error is read from here; the bottom bar repeats it visually. */}
+              {/* Shown under the button on a desktop; on a phone the bottom bar shows it, and
+                  screen readers still hear it from here. */}
               {submitError && (
-                <p role="alert" className="sr-only lg:hidden">
+                <p
+                  role="alert"
+                  className="-mt-4 text-sm text-status-failed max-lg:sr-only"
+                >
                   {submitError}
                 </p>
               )}
