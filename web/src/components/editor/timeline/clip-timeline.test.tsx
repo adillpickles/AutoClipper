@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -552,12 +553,182 @@ describe("ClipTimeline", () => {
       expect(onSeek).not.toHaveBeenCalled();
     });
 
+    it("leaves keys pressed inside a tool panel alone", () => {
+      const onTrim = vi.fn();
+      const onSeek = vi.fn();
+      const onTogglePlay = vi.fn();
+      render(
+        <>
+          {/* The editor's Layout and Captions panels own their keys. */}
+          <section data-owns-keys="" aria-label="Captions">
+            <button type="button" role="switch" aria-checked="true">
+              Show captions
+            </button>
+          </section>
+          <ClipTimeline
+            {...props({ onTrim, onSeek, onTogglePlay, playheadS: 125 })}
+          />
+        </>,
+      );
+      const toggle = screen.getByRole("switch", { name: "Show captions" });
+      fireEvent.keyDown(toggle, { key: "ArrowRight", shiftKey: true });
+      fireEvent.keyDown(toggle, { key: "i" });
+      fireEvent.keyDown(toggle, { key: " " });
+      expect(onTrim).not.toHaveBeenCalled();
+      expect(onSeek).not.toHaveBeenCalled();
+      expect(onTogglePlay).not.toHaveBeenCalled();
+    });
+
     it("stops listening when the timeline goes away", () => {
       const onTogglePlay = vi.fn();
       const { unmount } = render(<ClipTimeline {...props({ onTogglePlay })} />);
       unmount();
       fireEvent.keyDown(document.body, { key: " " });
       expect(onTogglePlay).not.toHaveBeenCalled();
+    });
+  });
+
+  it("shows a focus ring on the trim handles and the playhead ruler", () => {
+    render(<ClipTimeline {...props()} />);
+    for (const control of [
+      handle("start"),
+      handle("end"),
+      screen.getByRole("slider", { name: "Playhead" }),
+    ]) {
+      // Tailwind's `outline-none` would turn the focus-visible outline's style to none.
+      expect(control.className).not.toMatch(/(^|\s)outline-none(\s|$)/);
+      expect(control.className).toContain("focus-visible:outline-2");
+    }
+  });
+
+  describe("where the view opens", () => {
+    // jsdom has no layout: the scroller gets a width through a stand-in ResizeObserver and a
+    // scrollLeft that keeps what it's given.
+    const observers: { callback: () => void }[] = [];
+    let left = 0;
+
+    beforeEach(() => {
+      observers.length = 0;
+      left = 0;
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          callback: () => void;
+          constructor(callback: () => void) {
+            this.callback = callback;
+            observers.push(this);
+          }
+          observe() {}
+          unobserve() {}
+          disconnect() {}
+        },
+      );
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    function sizeScroller(width: number): HTMLElement {
+      const scroller = screen.getByTestId("timeline-scroller");
+      Object.defineProperty(scroller, "clientWidth", {
+        configurable: true,
+        get: () => width,
+      });
+      Object.defineProperty(scroller, "scrollLeft", {
+        configurable: true,
+        get: () => left,
+        set: (value: number) => {
+          left = Math.max(0, value);
+        },
+      });
+      act(() => observers.forEach((observer) => observer.callback()));
+      return scroller;
+    }
+
+    function spanStart(): number {
+      return Number(
+        screen
+          .getByRole("slider", { name: "Playhead" })
+          .getAttribute("aria-valuemin"),
+      );
+    }
+
+    /** Where `timeS` sits in the scroller's viewport, in px from its left edge. */
+    function onScreenX(scroller: HTMLElement, timeS: number): number {
+      return 16 + lanes().x(timeS) - scroller.scrollLeft;
+    }
+
+    /** A timeline answer the test sends when it wants to. */
+    function holdAnswer(): { send: (timeline: ClipTimelineData) => void } {
+      const held: { resolve: ((t: ClipTimelineData) => void) | null } = {
+        resolve: null,
+      };
+      api.getClipTimeline.mockImplementation(
+        () =>
+          new Promise<ClipTimelineData>((resolve) => {
+            held.resolve = resolve;
+          }),
+      );
+      return {
+        send: (timeline) => {
+          if (!held.resolve) throw new Error("No timeline request yet");
+          held.resolve(timeline);
+        },
+      };
+    }
+
+    it("centres the trimmed range on each span served until the user scrolls", async () => {
+      // The first layout is the fallback span; the answer serves a longer one, which moves the
+      // clip in pixels. The view follows it.
+      const answer = holdAnswer();
+      render(<ClipTimeline {...props({ trim: { startS: 100, endS: 130 } })} />);
+      const scroller = sizeScroller(375);
+      expect(spanStart()).toBe(88);
+      expect(onScreenX(scroller, 115)).toBeCloseTo(187.5, 0);
+
+      await vi.waitFor(() => expect(api.getClipTimeline).toHaveBeenCalled());
+      await act(async () => answer.send(timeline(43, 223)));
+      await vi.waitFor(() => expect(spanStart()).toBe(43));
+      expect(onScreenX(scroller, 115)).toBeCloseTo(187.5, 0);
+
+      // The user scrolls: a resize keeps the time in the middle where it was.
+      act(() => {
+        scroller.scrollLeft = 100;
+        fireEvent.scroll(scroller);
+      });
+      const middleS = 43 + (100 + 187.5 - 16) / lanes().pxPerS;
+      sizeScroller(400);
+      expect(onScreenX(scroller, middleS)).toBeCloseTo(200, 0);
+      expect(Math.abs(onScreenX(scroller, 115) - 200)).toBeGreaterThan(20);
+    });
+
+    it("treats Fit at Fit as no zoom, so a later layout still frames the clip", () => {
+      render(<ClipTimeline {...props({ trim: { startS: 100, endS: 130 } })} />);
+      const scroller = sizeScroller(1200);
+      const fit = lanes().pxPerS;
+      fireEvent.click(screen.getByRole("button", { name: "Fit" }));
+      expect(lanes().pxPerS).toBe(fit);
+
+      // On a narrow screen the clip is framed and centred, not left where Fit would put it.
+      sizeScroller(375);
+      expect(onScreenX(scroller, 115)).toBeCloseTo(187.5, 0);
+    });
+
+    it("keeps the time in the middle where the user zoomed when the span changes", async () => {
+      const answer = holdAnswer();
+      render(<ClipTimeline {...props({ playheadS: 130 })} />);
+      const scroller = sizeScroller(375);
+      fireEvent.change(screen.getByRole("slider", { name: "Zoom" }), {
+        target: { value: "700" },
+      });
+      const middleS =
+        spanStart() + (scroller.scrollLeft + 187.5 - 16) / lanes().pxPerS;
+
+      await vi.waitFor(() => expect(api.getClipTimeline).toHaveBeenCalled());
+      await act(async () => answer.send(timeline(60, 200)));
+      await vi.waitFor(() => expect(spanStart()).toBe(60));
+      expect(onScreenX(scroller, middleS)).toBeCloseTo(187.5, 0);
     });
   });
 

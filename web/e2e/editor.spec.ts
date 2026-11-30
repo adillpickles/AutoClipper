@@ -68,6 +68,29 @@ test("the clip editor fits a phone screen with a playable preview", async ({
   await expect(editor.setStartToPlayhead).toBeVisible();
   await expectNoSidewaysScroll(page);
 
+  // The trimmed range opens in view: once the timeline has answered (its span can move the
+  // clip after the first layout), both trim handles sit in the lanes' visible part.
+  await expect(editor.filmstrip).not.toHaveAttribute("data-status", "loading", {
+    timeout: 30_000,
+  });
+  await expect
+    .poll(async () => {
+      const lanes = await editor.timelineScroller.boundingBox();
+      const handles = await Promise.all([
+        editor.trimStart.boundingBox(),
+        editor.trimEnd.boundingBox(),
+      ]);
+      return (
+        lanes !== null &&
+        handles.every((box) => {
+          if (!box) return false;
+          const middle = box.x + box.width / 2;
+          return middle >= lanes.x && middle <= lanes.x + lanes.width;
+        })
+      );
+    })
+    .toBe(true);
+
   // The bottom tool bar sits on the screen, and its sheets open above it.
   const strip = await editor.toolStrip.boundingBox();
   expect(strip && onScreen(strip)).toBe(true);

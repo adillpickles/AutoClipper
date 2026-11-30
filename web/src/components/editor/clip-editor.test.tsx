@@ -1160,6 +1160,37 @@ describe("ClipEditor", () => {
     expect(screen.queryByText(/no facecam found/i)).toBeNull();
   });
 
+  it("keeps the timeline's keys out of an open tool panel", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+
+    render(<ClipEditor />);
+    await readyCanvas();
+    await waitForMediaLimits();
+
+    // With the Captions panel open and focus on its switch, Shift+→ twice and I would move the
+    // playhead 2 s and the start there, out of sight under a phone's sheet.
+    fireEvent.click(screen.getByRole("button", { name: "Captions" }));
+    const panel = screen.getByRole("region", { name: "Captions" });
+    const show = within(panel).getByRole("switch", { name: "Show captions" });
+    show.focus();
+    fireEvent.keyDown(show, { key: "ArrowRight", shiftKey: true });
+    fireEvent.keyDown(show, { key: "ArrowRight", shiftKey: true });
+    fireEvent.keyDown(show, { key: "i" });
+    expect(trimValue("start")).toBe(118);
+    expect(
+      screen
+        .getByRole("slider", { name: "Playhead" })
+        .getAttribute("aria-valuenow"),
+    ).toBe("118");
+
+    // Outside the panel the same keys work.
+    fireEvent.keyDown(document.body, { key: "ArrowRight", shiftKey: true });
+    fireEvent.keyDown(document.body, { key: "ArrowRight", shiftKey: true });
+    fireEvent.keyDown(document.body, { key: "i" });
+    expect(trimValue("start")).toBe(120);
+  });
+
   it("picks caption styles in the Captions panel", async () => {
     api.getResult.mockResolvedValue(RESULT);
     api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);

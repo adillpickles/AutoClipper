@@ -101,6 +101,8 @@ export function editorPage(page: Page) {
     /** The timeline under the canvas, its filmstrip (`data-status`) and the trim handles. */
     timeline: page.getByTestId("editor-timeline"),
     filmstrip: page.getByTestId("timeline-filmstrip"),
+    /** The timeline's sideways-scrolling lanes. */
+    timelineScroller: page.getByTestId("timeline-scroller"),
     trimStart: page.getByRole("slider", { name: /^clip start$/i }),
     trimEnd: page.getByRole("slider", { name: /^clip end$/i }),
     /** In the timeline's toolbar, beside "Set end to playhead". */

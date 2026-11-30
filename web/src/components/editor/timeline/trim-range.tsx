@@ -7,6 +7,7 @@
 
 import { useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 
+import { FOCUS_RING } from "@/components/ui/button";
 import type { TrimBounds, TrimInterval } from "@/lib/trim";
 import { useMediaQuery } from "@/lib/use-media-query";
 
@@ -199,7 +200,7 @@ export function TrimRange({
         onPointerCancel={end}
         onLostPointerCapture={end}
         onKeyDown={(event) => handleKeyDown(event, edge)}
-        className={`pointer-events-auto absolute inset-y-0 z-20 touch-none rounded-control outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring ${
+        className={`pointer-events-auto absolute inset-y-0 z-20 touch-none rounded-control ${FOCUS_RING} ${
           locked ? "cursor-not-allowed" : "cursor-ew-resize"
         }`}
         style={{ left: hitLeft, width: inner + outer }}

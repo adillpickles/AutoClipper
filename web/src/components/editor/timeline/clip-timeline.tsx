@@ -120,13 +120,16 @@ export interface ClipTimelineProps {
   onTogglePlay: () => void;
 }
 
-/** A form field: keys typed there are text, not shortcuts. Menus and dialogs keep their keys. */
+/**
+ * A form field: keys typed there are text, not shortcuts. Menus, dialogs and anything marked
+ * `data-owns-keys` (the editor's tool panels and sheets) keep their keys too.
+ */
 function ownsKeys(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
   if (target instanceof HTMLElement && target.isContentEditable) return true;
   return (
     target.closest(
-      'input, textarea, select, [role="dialog"], [role="menu"], [role="listbox"]',
+      'input, textarea, select, [role="dialog"], [role="menu"], [role="listbox"], [data-owns-keys]',
     ) !== null
   );
 }
@@ -209,38 +212,67 @@ export function ClipTimeline(props: ClipTimelineProps) {
   );
   const width = contentWidth(view);
 
-  // Centre the clip once the scroller has a size.
-  const centred = useRef(false);
-  useLayoutEffect(() => {
-    const element = scrollerRef.current;
-    if (!element || centred.current || viewportPx === 0) return;
-    centred.current = true;
-    element.scrollLeft = scrollToShow(
-      (trim.startS + trim.endS) / 2,
-      viewportPx / 2 - GUTTER,
-      view,
-      lanesViewport,
-    );
-  }, [viewportPx, view, lanesViewport, trim.startS, trim.endS]);
-
-  // A zoom keeps the playhead (or the middle of the view) where it was on screen.
+  // Where the view sits. Until the user scrolls, zooms or trims, every new layout (the scroller's
+  // first size, each span the server serves, a resize) centres the trimmed range, so the clip
+  // opens in view however the answers race. After that the time in the middle of the viewport
+  // stays there, and a zoom keeps its own anchor.
+  const placedByUser = useRef(false);
+  const middleS = useRef<number | null>(null);
+  const expectedScroll = useRef<number | null>(null);
   const zoomAnchor = useRef<{ timeS: number; offsetPx: number } | null>(null);
+  const layout = useRef({ view, viewportPx, trimMidS: 0 });
   useLayoutEffect(() => {
-    const anchor = zoomAnchor.current;
-    const element = scrollerRef.current;
-    if (!anchor || !element) return;
-    zoomAnchor.current = null;
-    element.scrollLeft = scrollToShow(
-      anchor.timeS,
-      anchor.offsetPx - GUTTER,
+    layout.current = {
       view,
-      lanesViewport,
-    );
-  }, [view, lanesViewport]);
+      viewportPx,
+      trimMidS: (trim.startS + trim.endS) / 2,
+    };
+  });
+
+  /** Scroll the lanes, remembering the position (so it isn't taken for the user's) and its middle. */
+  const scrollLanes = useCallback((left: number) => {
+    const element = scrollerRef.current;
+    if (!element) return;
+    element.scrollLeft = left;
+    expectedScroll.current = element.scrollLeft;
+    const { view: current, viewportPx: width } = layout.current;
+    middleS.current = xToTime(element.scrollLeft + width / 2 - GUTTER, current);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (viewportPx === 0 || !scrollerRef.current) return;
+    const anchor = zoomAnchor.current;
+    zoomAnchor.current = null;
+    const timeS = anchor
+      ? anchor.timeS
+      : placedByUser.current && middleS.current !== null
+        ? middleS.current
+        : layout.current.trimMidS;
+    const offsetPx = anchor ? anchor.offsetPx : viewportPx / 2;
+    scrollLanes(scrollToShow(timeS, offsetPx - GUTTER, view, lanesViewport));
+  }, [view, viewportPx, lanesViewport, scrollLanes]);
+
+  /** A scroll the timeline didn't make is the user's: from then on the view stays where they put it. */
+  function handleScroll() {
+    const element = scrollerRef.current;
+    if (!element) return;
+    if (
+      expectedScroll.current === null ||
+      Math.abs(element.scrollLeft - expectedScroll.current) > 1
+    ) {
+      placedByUser.current = true;
+    }
+    const { view: current, viewportPx: width } = layout.current;
+    middleS.current = xToTime(element.scrollLeft + width / 2 - GUTTER, current);
+  }
 
   function changeZoom(next: number) {
+    const value = clamp(next, 0, 1);
+    // A zoom that changes nothing (Fit at Fit) leaves no anchor behind for a later layout.
+    if (Math.abs(sliderToPxPerS(value, range) - pxPerS) < 1e-9) return;
+    placedByUser.current = true;
     const element = scrollerRef.current;
-    if (element) {
+    if (element && viewportPx > 0) {
       const left = element.scrollLeft;
       const playheadAt = GUTTER + timeToX(playheadS, view) - left;
       const offsetPx =
@@ -255,21 +287,24 @@ export function ClipTimeline(props: ClipTimelineProps) {
         offsetPx,
       };
     }
-    setZoomChoice(clamp(next, 0, 1));
+    setZoomChoice(value);
   }
 
   /** While playing, turn the page when the playhead reaches the right edge (or leaves the view). */
-  const followPlayhead = useCallback((x: number) => {
-    const element = scrollerRef.current;
-    if (!element) return;
-    const viewport = element.clientWidth;
-    if (viewport <= 0) return;
-    const at = x + GUTTER;
-    const left = element.scrollLeft;
-    if (at < left || at > left + viewport - 24) {
-      element.scrollLeft = Math.max(0, at - viewport * 0.1);
-    }
-  }, []);
+  const followPlayhead = useCallback(
+    (x: number) => {
+      const element = scrollerRef.current;
+      if (!element) return;
+      const viewport = element.clientWidth;
+      if (viewport <= 0) return;
+      const at = x + GUTTER;
+      const left = element.scrollLeft;
+      if (at < left || at > left + viewport - 24) {
+        scrollLanes(Math.max(0, at - viewport * 0.1));
+      }
+    },
+    [scrollLanes],
+  );
 
   // --- Trim draft, playhead and keys ------------------------------------------------------
 
@@ -295,7 +330,14 @@ export function ClipTimeline(props: ClipTimelineProps) {
 
   function commit(next: TrimInterval) {
     if (next.startS === trim.startS && next.endS === trim.endS) return;
+    // The user is working on the clip: the view stays where it is from now on.
+    placedByUser.current = true;
     props.onTrim(next);
+  }
+
+  function changeDraft(next: TrimInterval | null) {
+    if (next !== null) placedByUser.current = true;
+    setDraft(next);
   }
 
   function markIn() {
@@ -593,6 +635,7 @@ export function ClipTimeline(props: ClipTimelineProps) {
 
       <div
         ref={scrollerRef}
+        onScroll={handleScroll}
         data-testid="timeline-scroller"
         className="[scrollbar-width:thin] overflow-x-auto overflow-y-hidden pb-3"
       >
@@ -624,7 +667,7 @@ export function ClipTimeline(props: ClipTimelineProps) {
             onPointerUp={endScrub}
             onPointerCancel={cancelScrub}
             onKeyDown={rulerKeyDown}
-            className="absolute top-0 left-0 cursor-pointer touch-none rounded-control outline-none focus-visible:outline-2 focus-visible:outline-focus-ring"
+            className="absolute top-0 left-0 cursor-pointer touch-none rounded-control focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring"
             style={{ width, height: RULER_H }}
           >
             <svg
@@ -709,7 +752,7 @@ export function ClipTimeline(props: ClipTimelineProps) {
                 locked={locked}
                 statusId={props.statusId}
                 pointerTime={pointerTime}
-                onDraft={setDraft}
+                onDraft={changeDraft}
                 onCommit={commit}
                 onSeek={seek}
               />

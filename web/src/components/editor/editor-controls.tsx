@@ -288,6 +288,8 @@ export function ToolPanel({
     <section
       id={id}
       aria-labelledby={headingId}
+      // Its keys are its own: the timeline's shortcuts stay out of an open panel (#272).
+      data-owns-keys=""
       onKeyDown={handleKeyDown}
       className="flex w-[260px] shrink-0 flex-col gap-3 self-start overflow-y-auto rounded-card border border-border-subtle bg-surface-panel p-3 motion-safe:animate-pop-in max-sm:fixed max-sm:inset-x-0 max-sm:bottom-14 max-sm:z-40 max-sm:max-h-[60svh] max-sm:w-auto max-sm:rounded-b-none max-sm:border-x-0 max-sm:border-b-0 max-sm:p-4 sm:mt-3 sm:max-h-[calc(100%-1.5rem)]"
     >
