@@ -162,6 +162,11 @@ class Settings(BaseSettings):
             the ``stacked`` vertical layout (#68), as ``x,y,width,height`` fractions (0-1). None
             means no default facecam region is configured (channel presets in
             ``configs/channels.yaml`` still apply).
+        face_model_download: ``AUTOCLIPPER_FACE_MODEL_DOWNLOAD``: whether facecam detection may
+            download its face detector's weights (YuNet, about 230 KB, checksum-verified) into
+            ``<artifacts dir>/cache/models`` the first time it needs them (#301). Off, or
+            offline, detection uses OpenCV's bundled Haar cascade unless the weights are
+            already there. Defaults to on.
         audio_events_top_k: ``AUTOCLIPPER_AUDIO_EVENTS_TOP_K``: default maximum number of
             top-scoring windows evaluated when running ``autoclipper audio-events --scores``
             (defaults to 100 so a laptop CPU can handle multi-hour VODs).
@@ -245,6 +250,9 @@ class Settings(BaseSettings):
     )
     export_facecam_region: Annotated[tuple[float, float, float, float] | None, NoDecode] = Field(
         default=None, validation_alias="AUTOCLIPPER_EXPORT_FACECAM_REGION"
+    )
+    face_model_download: bool = Field(
+        default=True, validation_alias="AUTOCLIPPER_FACE_MODEL_DOWNLOAD"
     )
     audio_events_top_k: int = Field(
         default=100, ge=1, validation_alias="AUTOCLIPPER_AUDIO_EVENTS_TOP_K"

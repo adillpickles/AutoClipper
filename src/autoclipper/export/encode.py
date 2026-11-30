@@ -67,6 +67,7 @@ from autoclipper.export.reframe import (
     Layout,
     ReframePlan,
     StackedReframePlan,
+    TimedReframePlan,
     plan_reframe,
 )
 from autoclipper.export.seek import (
@@ -314,8 +315,17 @@ def build_export_command(
     if audio is None:
         silence = f"anullsrc=channel_layout=stereo:sample_rate={encode.audio_sample_rate_hz}"
         inputs += ["-f", "lavfi", "-i", silence]
-    if isinstance(reframe, StackedReframePlan | FitReframePlan):
-        graph = reframe.filter_complex(f"0:{video.index}", pre_filters, post_filters, "ac_vout")
+    if isinstance(reframe, StackedReframePlan | FitReframePlan | TimedReframePlan):
+        if isinstance(reframe, TimedReframePlan):
+            graph = reframe.filter_complex(
+                f"0:{video.index}",
+                pre_filters,
+                post_filters,
+                "ac_vout",
+                frame_rate=encode.frame_rate,
+            )
+        else:
+            graph = reframe.filter_complex(f"0:{video.index}", pre_filters, post_filters, "ac_vout")
         video_args: tuple[str, ...] = (
             "-filter_complex",
             graph,
@@ -514,6 +524,9 @@ def _export(
         request.interval, media_end_s, media_start_s=media_start_s, padding=request.padding
     )
     reframe = plan_reframe(request.layout, video.width, video.height)
+    if isinstance(reframe, TimedReframePlan):
+        # The parts are timed from the requested start; the filters run in the cut's time.
+        reframe = reframe.shifted(request.interval.start_s - cut.actual.start_s)
     extra_filters = (
         list(video_filters)
         if filters_for_cut is None

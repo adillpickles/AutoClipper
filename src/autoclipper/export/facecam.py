@@ -1,10 +1,12 @@
-"""Find the streamer's facecam overlay in a clip, for the ``stacked`` layout (#191).
+"""Find the streamer's facecam overlay in a clip, for the ``stacked`` layout (#191, #301).
 
-`detect_facecam` samples a few frames spread across the clip's interval with FFmpeg (small,
-grayscale), finds faces in each with OpenCV's bundled Haar cascade, and keeps a face only when
-it sits in the same place in most of the frames. Webcam overlays are a fixed box, so a face
-that stays put marks one; a face that moves around (a full-screen camera, or the face only in
-some scenes) does not. `locate_facecam` then grows the face to the overlay's rectangle: for each
+`detect_facecam` samples frames spread across the clip's interval with FFmpeg (small, in
+colour; one about every 2.5 s, 7-24 of them), finds faces in each (YuNet when its weights are
+available, else OpenCV's bundled Haar cascade: `autoclipper.export.face_model`), and keeps a
+face as the facecam only when it sits in the same place in most of the frames. Webcam overlays
+are a fixed box, so a face that stays put marks one; a face that moves around (a full-screen
+camera, or the face only in some scenes) does not. `locate_facecam` then grows the face to the
+overlay's rectangle: for each
 side it looks for the nearest edge that stays in place across the sampled frames (the border
 between the camera and the changing gameplay) and runs along most of that side, falls back to
 the frame edge when the search reaches it (overlays live in corners), and otherwise pads the
@@ -19,11 +21,32 @@ Results:
 - ``found_padded``: a steady face near a frame corner with no visible overlay border; the
   region is a webcam-shaped box estimated around the face, flush with that corner.
 - ``full_camera``: one face in place, but it fills the frame, or it has no overlay box around it
-  and isn't near a corner.
+  and isn't near a corner; or, frame by frame, a large face outside the facecam (the streamer
+  full-screening the webcam, or a webcam-only stream).
 
-Detection costs about 0.3-1.5 s per clip on a laptop CPU: seven 640 px grayscale keyframes (the
-seeks run in parallel) and a Haar cascade on each. `FacecamCache` keeps results per source file
-and interval, in memory and optionally on disk, so exporting the same clip again doesn't detect
+With several steady faces (a co-stream, a stream being watched), the overlay goes to the one
+that is larger and shows up in more frames; a remembered facecam (below) decides first.
+
+**Memory** (#301, `autoclipper.export.facecam_memory`). With the VOD known (`video_id`, or a
+source under ``…/video/<video_id>/segment-<begin>-<end>.<ext>``), a facecam found with confidence
+is remembered for the VOD and the channel. Later clips of the VOD use the remembered region
+once a live face of the right size shows up in it in a quarter of their frames (at least two),
+so a corner facecam found once is used for every clip it's on screen in; a new VOD of the
+channel starts from the channel's. When a clip finds nothing and the VOD has no facecam
+remembered yet, frames sampled across every video file of the VOD on disk (the downloaded
+segments, or the whole local file) are searched together (`scan_vod_facecam`); this gets better
+as more segments are downloaded.
+
+**Frame by frame** (#301). Each sampled frame also gets a state (`FacecamSample`): ``facecam``
+(a face in the facecam region, or its border still on screen), ``full_camera`` (a large face
+elsewhere, matching the streamer's colours when they're known) or ``no_face``, with a coarse
+grid of how much the picture changed since the previous sample, from which
+`autoclipper.export.framing` frames each part of the clip and finds where the action is.
+
+Detection costs about 0.5-1.5 s per clip on a laptop CPU (`detect_facecam`'s log line gives the
+time): 640 px colour keyframes read with four FFmpeg seeks in parallel, and about 10 ms of YuNet
+per frame. `FacecamCache` keeps results per source file, interval, detector and remembered
+facecam, in memory and optionally on disk, so exporting the same clip again doesn't detect
 again.
 """
 
@@ -31,11 +54,13 @@ import hashlib
 import json
 import logging
 import math
+import re
 import threading
+import time
 import uuid
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Final, Literal
 
@@ -43,11 +68,26 @@ import numpy as np
 import numpy.typing as npt
 
 from autoclipper.export.cut import Interval
+from autoclipper.export.face_model import (
+    default_face_detector,
+    detector_name,
+    to_bgr,
+    to_gray,
+)
+from autoclipper.export.facecam_memory import (
+    SAME_REGION_IOU,
+    FacecamMemory,
+    FacecamObservation,
+    RememberedFacecam,
+    default_facecam_memory,
+    iou,
+)
 from autoclipper.ffmpeg import (
     TIMELINE_OPTIONS,
     FFmpegError,
     Runner,
     ffmpeg_command,
+    probe,
     run_command,
 )
 
@@ -56,9 +96,13 @@ log = logging.getLogger(__name__)
 # Bump when the detection logic, or how a detection is framed in the export, changes, so stale
 # on-disk cache entries are ignored and the API doesn't reuse a stacked render framed the old way.
 # 3: the stacked pane is trimmed around the detected face.
-DETECTOR_VERSION: Final = 3
+# 4: YuNet, the facecam memory, per-frame states and per-part framing (#301).
+DETECTOR_VERSION: Final = 4
 
+# The fewest and most frames sampled per clip, and the spacing between them in between.
 DEFAULT_SAMPLES: Final = 7
+MAX_SAMPLES: Final = 24
+SAMPLE_SPACING_S: Final = 2.5
 # Frames are scaled to this width before detection; 640 px keeps a corner webcam's face around
 # 60-90 px wide, well above the cascade's 24 px window, and each frame costs ~30 ms to scan.
 SAMPLE_WIDTH: Final = 640
@@ -112,13 +156,104 @@ _PAD_CORNER_SLACK: Final = 0.12
 # Sides within this share of the frame edge are snapped to it.
 _SNAP: Final = 0.03
 
+# --- Frame by frame (#301) ---
+# A remembered (or partly seen) facecam is used for a clip when a live face of the right size
+# shows up in it in at least this share of the frames, and in at least two of them.
+MIN_REGION_SHARE: Final = 0.25
+MIN_REGION_FRAMES: Final = 2
+# A face counts as the facecam's when its center is in the region and its width is within these
+# multiples of the facecam face's usual width, and it's narrower than this share of the region.
+_REGION_FACE_SCALE: Final = (0.5, 1.8)
+_MAX_REGION_FACE_SHARE: Final = 0.75
+# A face at least this wide (share of the frame width) outside the facecam is the streamer's
+# camera filling the frame; with the streamer's colours known, it must match them too.
+FULL_CAMERA_FACE_WIDTH: Final = 0.1
+# Two faces look alike (the same person) within this Bhattacharyya distance of their colours.
+APPEARANCE_MATCH: Final = 0.5
+# The clip is ``full_camera`` when at least this share of its frames are.
+MIN_FULL_CAMERA_SHARE: Final = 0.5
+# Without a face in it, the facecam is still on screen when its inner borders show in the frame:
+# a step of this many gray levels along this share of each side that isn't on the frame edge.
+_FRAME_BORDER_STEP: Final = 10
+_FRAME_BORDER_COVERAGE: Final = 0.5
+# A clip's own facecam is remembered when it showed in at least this many frames.
+MIN_LEARN_FRAMES: Final = 3
+# The motion grid each sample carries: rows and columns of mean absolute change.
+MOTION_ROWS: Final = 9
+MOTION_COLUMNS: Final = 16
+# The VOD-wide search reads up to this many frames from up to this many files, and keeps a
+# facecam seen in this share of them (and at least `_SCAN_MIN_FRAMES`).
+SCAN_FRAMES: Final = 24
+_SCAN_MAX_FILES: Final = 12
+_SCAN_MIN_SHARE: Final = 0.35
+_SCAN_MIN_FRAMES: Final = 4
+# A downloaded VOD segment: ``segment-<begin>-<end>.<ext>`` in ``…/video/<video_id>/``.
+_SEGMENT_NAME = re.compile(r"segment-(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)\.[A-Za-z0-9]+")
+
 type FacecamStatus = Literal["found", "found_padded", "not_found", "inconsistent", "full_camera"]
 _STATUSES: Final = ("found", "found_padded", "not_found", "inconsistent", "full_camera")
 type Region = tuple[float, float, float, float]
 type GrayFrame = npt.NDArray[np.uint8]
+# A decoded frame: grayscale (height, width) or BGR (height, width, 3).
+type Frame = npt.NDArray[np.uint8]
 # A face as (x, y, width, height) in frame pixels.
 type FaceBox = tuple[int, int, int, int]
 type FaceDetector = Callable[[GrayFrame], Sequence[FaceBox]]
+# What a sampled frame shows (#301): the facecam, the streamer's camera filling the frame, or
+# neither.
+type SampleState = Literal["facecam", "full_camera", "no_face"]
+_SAMPLE_STATES: Final = ("facecam", "full_camera", "no_face")
+# Where a detection's facecam region came from: this clip's own frames, the VOD's memory or the
+# channel's (#301).
+type FacecamOrigin = Literal["clip", "vod", "channel"]
+_ORIGINS: Final = ("clip", "vod", "channel")
+
+
+def _region_of(value: object) -> Region | None:
+    if value is None:
+        return None
+    if not isinstance(value, list | tuple) or len(value) != 4:
+        raise ValueError(f"bad region {value!r}")
+    x, y, w, h = (float(v) for v in value)
+    return (x, y, w, h)
+
+
+@dataclass(frozen=True, slots=True)
+class FacecamSample:
+    """One sampled frame of a clip, as `detect_facecam` saw it (#301).
+
+    Attributes:
+        time_s: When, in seconds of the file (the keyframe at or just before it is what's seen).
+        state: ``facecam``, ``full_camera`` or ``no_face`` (module docs).
+        face: The streamer's face in it, normalized, when one was found (the facecam's face, or
+            the large face of a full-screen camera).
+        motion: How much the picture changed since the previous sample (the next one, for the
+            first), as mean absolute gray-level change in a `MOTION_ROWS` x `MOTION_COLUMNS`
+            grid, row by row; empty when there was only one frame.
+    """
+
+    time_s: float
+    state: SampleState
+    face: Region | None = None
+    motion: tuple[float, ...] = ()
+
+    @classmethod
+    def from_json(cls, data: object) -> "FacecamSample":
+        """Read back a sample from `FacecamDetection.to_json`."""
+        if not isinstance(data, dict):
+            raise TypeError(f"a sample must be an object, got {data!r}")
+        state = data["state"]
+        if state not in _SAMPLE_STATES:
+            raise ValueError(f"bad sample state {state!r}")
+        motion = data.get("motion") or []
+        if not isinstance(motion, list):
+            raise TypeError("motion must be a list")
+        return cls(
+            time_s=float(data["time_s"]),
+            state=state,
+            face=_region_of(data.get("face")),
+            motion=tuple(float(v) for v in motion),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,6 +269,11 @@ class FacecamDetection:
         frames: How many frames were decoded and searched.
         face_frames: How many of them showed the consistent face.
         message: One human-readable sentence about the result.
+        samples: Each sampled frame's state, face and motion (#301), in time order; empty for
+            detections made without them (`locate_facecam`, older callers).
+        origin: Where the region came from (#301): ``clip`` (found in this clip's frames),
+            ``vod`` (the VOD's remembered facecam, confirmed in this clip) or ``channel`` (the
+            channel's, confirmed in this clip).
     """
 
     status: FacecamStatus
@@ -142,6 +282,8 @@ class FacecamDetection:
     frames: int
     face_frames: int
     message: str
+    samples: tuple[FacecamSample, ...] = ()
+    origin: FacecamOrigin = "clip"
 
     def to_json(self) -> dict[str, object]:
         """A JSON-ready dict (tuples become lists)."""
@@ -150,15 +292,6 @@ class FacecamDetection:
     @classmethod
     def from_json(cls, data: dict[str, object]) -> "FacecamDetection":
         """Read back `to_json`'s dict; raises ValueError, KeyError or TypeError if malformed."""
-
-        def region(value: object) -> Region | None:
-            if value is None:
-                return None
-            if not isinstance(value, list | tuple) or len(value) != 4:
-                raise ValueError(f"bad region {value!r}")
-            x, y, w, h = (float(v) for v in value)
-            return (x, y, w, h)
-
         status = data["status"]
         if status not in _STATUSES:
             raise ValueError(f"bad status {status!r}")
@@ -166,13 +299,21 @@ class FacecamDetection:
         face_frames = data["face_frames"]
         if not isinstance(frames, int) or not isinstance(face_frames, int):
             raise ValueError("bad frame counts")
+        samples = data.get("samples") or []
+        if not isinstance(samples, list):
+            raise TypeError("samples must be a list")
+        origin = data.get("origin", "clip")
+        if origin not in _ORIGINS:
+            raise ValueError(f"bad origin {origin!r}")
         return cls(
             status=status,
-            region=region(data.get("region")),
-            face=region(data.get("face")),
+            region=_region_of(data.get("region")),
+            face=_region_of(data.get("face")),
             frames=frames,
             face_frames=face_frames,
             message=str(data.get("message", "")),
+            samples=tuple(FacecamSample.from_json(sample) for sample in samples),
+            origin=origin,
         )
 
 
@@ -183,8 +324,10 @@ _cascade: object | None = None
 
 
 def haar_face_detector(frame: GrayFrame) -> list[FaceBox]:
-    """Frontal faces in a grayscale frame, with OpenCV's bundled Haar cascade."""
+    """Frontal faces in a frame (grayscale or BGR), with OpenCV's bundled Haar cascade."""
     import cv2
+
+    frame = to_gray(frame)
 
     global _cascade
     with _cascade_lock:
@@ -245,19 +388,79 @@ def read_gray_frames(
     return [frame for frame in frames if frame is not None]
 
 
+def auto_sample_count(interval: Interval) -> int:
+    """How many frames `detect_facecam` samples by default: one per `SAMPLE_SPACING_S`, 7-24."""
+    return min(MAX_SAMPLES, max(DEFAULT_SAMPLES, math.ceil(interval.duration_s / SAMPLE_SPACING_S)))
+
+
+def read_frame(
+    source: Path, time_s: float, *, width: int = SAMPLE_WIDTH, runner: Runner | None = None
+) -> Frame | None:
+    """The frame of `source` at `time_s`, scaled to `width`, in BGR; None past the end.
+
+    Like `read_gray_frame`, it decodes only the keyframe at or before `time_s`.
+    """
+    command = ffmpeg_command(
+        *TIMELINE_OPTIONS,
+        *("-skip_frame", "nokey", "-noaccurate_seek"),
+        *("-ss", f"{max(0.0, time_s):.3f}"),
+        *("-i", source),
+        *("-map", "0:v:0", "-frames:v", "1", "-an", "-sn", "-dn"),
+        *("-vf", f"scale={width}:-2:flags=area,format=bgr24"),
+        *("-f", "rawvideo", "-"),
+    )
+    data = run_command(command, timeout_s=FRAME_TIMEOUT_S, runner=runner).stdout
+    row = width * 3
+    if not data or len(data) % row:
+        return None
+    return np.frombuffer(data, dtype=np.uint8).reshape(len(data) // row, width, 3)
+
+
+def read_frames(
+    source: Path, times: Sequence[float], *, runner: Runner | None = None
+) -> list[tuple[float, Frame]]:
+    """``(time, frame)`` for each of `times` that could be read, with parallel FFmpeg seeks.
+
+    Raises:
+        FFmpegError: A frame couldn't be read, or the frames came back in different sizes.
+    """
+    with ThreadPoolExecutor(max_workers=_PARALLEL_SEEKS) as pool:
+        frames = list(pool.map(lambda t: read_frame(source, t, runner=runner), times))
+    read = [(t, frame) for t, frame in zip(times, frames, strict=True) if frame is not None]
+    shapes = {frame.shape for _, frame in read}
+    if len(shapes) > 1:
+        raise FFmpegError(f"frames of {source} came back in different sizes: {sorted(shapes)}")
+    return read
+
+
 # --- Locating the overlay ----------------------------------------------------------------------
 
 
 def locate_facecam(
-    frames: Sequence[GrayFrame], *, face_detector: FaceDetector = haar_face_detector
+    frames: Sequence[Frame], *, face_detector: FaceDetector = haar_face_detector
 ) -> FacecamDetection:
-    """Find the facecam overlay in `frames` (same-size grayscale frames of one clip)."""
+    """Find the facecam overlay in `frames` (same-size frames of one clip, gray or BGR).
+
+    The face detector gets the frames as given; the overlay's borders are searched in their
+    grayscale versions.
+    """
+    detections = [list(face_detector(frame)) for frame in frames]
+    return _locate_in([to_gray(frame) for frame in frames], detections)
+
+
+def _locate_in(
+    frames: Sequence[GrayFrame],
+    detections: Sequence[Sequence[FaceBox]],
+    *,
+    min_share: float = MIN_FACE_SHARE,
+    min_frames: int = MIN_FACE_FRAMES,
+) -> FacecamDetection:
+    """`locate_facecam` with the faces already found in each (grayscale) frame."""
     if not frames:
         return FacecamDetection("not_found", None, None, 0, 0, "no frames could be read")
     height, width = frames[0].shape
-    detections = [list(face_detector(frame)) for frame in frames]
     n = len(frames)
-    needed = max(MIN_FACE_FRAMES, math.ceil(MIN_FACE_SHARE * n))
+    needed = max(min_frames, math.ceil(min_share * n))
     if sum(1 for faces in detections if faces) < needed:
         return FacecamDetection(
             "not_found",
@@ -281,7 +484,7 @@ def locate_facecam(
             f"faces were found but not in one place (at most {best} of {n} frames agree); "
             "the camera may be full-screen or move between scenes",
         )
-    support = next((group for group in steady if _is_live(frames, group)), None)
+    support = _streamer_group([group for group in steady if _is_live(frames, group)], n)
     if support is None:
         return FacecamDetection(
             "not_found",
@@ -435,7 +638,14 @@ def _padded_corner_box(
 
 def _face_groups(detections: Sequence[Sequence[FaceBox]]) -> list[list[FaceBox]]:
     """Sets of detections around one place, at most one per frame, largest first."""
-    groups: list[list[FaceBox]] = []
+    return [[box for _, box in group] for group in _indexed_face_groups(detections)]
+
+
+def _indexed_face_groups(
+    detections: Sequence[Sequence[FaceBox]],
+) -> list[list[tuple[int, FaceBox]]]:
+    """`_face_groups` with each detection's frame index."""
+    groups: list[list[tuple[int, FaceBox]]] = []
     for faces in detections:
         for anchor in faces:
             ax, ay = anchor[0] + anchor[2] / 2, anchor[1] + anchor[3] / 2
@@ -444,13 +654,31 @@ def _face_groups(detections: Sequence[Sequence[FaceBox]]) -> list[list[FaceBox]]
             def distance(face: FaceBox, ax: float = ax, ay: float = ay) -> float:
                 return math.hypot(face[0] + face[2] / 2 - ax, face[1] + face[3] / 2 - ay)
 
-            group: list[FaceBox] = []
-            for other_faces in detections:
+            group: list[tuple[int, FaceBox]] = []
+            for index, other_faces in enumerate(detections):
                 near = [f for f in other_faces if distance(f) <= limit]
                 if near:
-                    group.append(min(near, key=distance))
+                    group.append((index, min(near, key=distance)))
             groups.append(group)
     return sorted(groups, key=len, reverse=True)
+
+
+def _streamer_group(groups: Sequence[list[FaceBox]], frames: int) -> list[FaceBox] | None:
+    """The steady, live face group most likely to be the streamer's own facecam (#301).
+
+    With one group that's it. With several (a co-stream, a video being watched with a person
+    in it), the streamer's own webcam is usually the larger face and on screen in more frames:
+    each group scores its share of the frames plus half its face width relative to the widest.
+    """
+    if not groups:
+        return None
+    widths = [_median_box(group)[2] for group in groups]
+    widest = max(widths) or 1.0
+    scores = [
+        len(group) / max(1, frames) + 0.5 * width / widest
+        for group, width in zip(groups, widths, strict=True)
+    ]
+    return groups[max(range(len(groups)), key=lambda i: (scores[i], -i))]
 
 
 def _median_box(group: Sequence[FaceBox]) -> tuple[float, float, float, float]:
@@ -590,6 +818,507 @@ def _rounded(region: Region) -> Region:
     return (x, y, min(w, round(1 - x, 4)), min(h, round(1 - y, 4)))
 
 
+# --- Frame by frame (#301) ---------------------------------------------------------------------
+
+# Hue and saturation bins of a face's colour histogram.
+_LOOK_BINS: Final = (12, 4)
+_FOUND: Final = ("found", "found_padded")
+
+
+def face_appearance(frame: Frame, box: FaceBox) -> npt.NDArray[np.float32]:
+    """A face's colours: a hue-saturation histogram of the middle of its box, summing to 1.
+
+    Cheap and CPU-only, it tells the streamer from another person on screen well enough to
+    break a tie (`APPEARANCE_MATCH`), not to recognise anyone. A grayscale frame has no hue, so
+    every face in it looks alike.
+    """
+    import cv2
+
+    x, y, w, h = box
+    dx, dy = w // 5, h // 5
+    crop = frame[y + dy : y + h - dy, x + dx : x + w - dx]
+    bins = _LOOK_BINS[0] * _LOOK_BINS[1]
+    if crop.size == 0:
+        return np.zeros(bins, dtype=np.float32)
+    hsv = cv2.cvtColor(np.ascontiguousarray(to_bgr(crop)), cv2.COLOR_BGR2HSV)
+    hist = cv2.calcHist([hsv], [0, 1], None, list(_LOOK_BINS), [0, 180, 0, 256]).flatten()
+    total = float(hist.sum())
+    return (hist / total if total > 0 else hist).astype(np.float32)
+
+
+def appearance_distance(
+    a: Sequence[float] | npt.NDArray[np.float32], b: Sequence[float] | npt.NDArray[np.float32]
+) -> float:
+    """The Bhattacharyya distance of two `face_appearance` histograms: 0 alike, 1 disjoint.
+
+    Histograms of different sizes (or empty ones) can't be compared and count as alike.
+    """
+    if len(a) != len(b) or not len(a):
+        return 0.0
+    overlap = float(np.sum(np.sqrt(np.asarray(a, dtype=np.float64) * np.asarray(b))))
+    return math.sqrt(max(0.0, 1.0 - min(1.0, overlap)))
+
+
+def motion_grid(before: GrayFrame, after: GrayFrame) -> tuple[float, ...]:
+    """Mean absolute change from `before` to `after` per cell of a 9 x 16 grid, row by row."""
+    if before.shape != after.shape:
+        return ()
+    diff = np.abs(after.astype(np.int16) - before.astype(np.int16)).astype(np.float32)
+    height, width = diff.shape
+    rows, cols = height // MOTION_ROWS, width // MOTION_COLUMNS
+    if rows == 0 or cols == 0:
+        return ()
+    cells = (
+        diff[: rows * MOTION_ROWS, : cols * MOTION_COLUMNS]
+        .reshape(MOTION_ROWS, rows, MOTION_COLUMNS, cols)
+        .mean(axis=(1, 3))
+    )
+    return tuple(round(float(v), 1) for v in cells.flatten())
+
+
+def _border_in_frame(gray: GrayFrame, region: Region) -> bool:
+    """Whether the facecam overlay's inner borders show in this one frame.
+
+    Every side of `region` that isn't on the frame edge must show a step of at least
+    `_FRAME_BORDER_STEP` gray levels (within a pixel of where it should be) along at least
+    `_FRAME_BORDER_COVERAGE` of its length. A region with no inner side can't be checked.
+    """
+    height, width = gray.shape
+    g = gray.astype(np.int16)
+    x0, y0 = round(region[0] * width), round(region[1] * height)
+    x1 = round((region[0] + region[2]) * width)
+    y1 = round((region[1] + region[3]) * height)
+    if x1 - x0 < 4 or y1 - y0 < 4:
+        return False
+
+    def column(c: int) -> float:
+        steps = [
+            np.abs(g[y0:y1, c + d] - g[y0:y1, c + d - 1]) for d in (-1, 0, 1) if 1 <= c + d < width
+        ]
+        return float((np.max(np.stack(steps), axis=0) >= _FRAME_BORDER_STEP).mean())
+
+    def row(r: int) -> float:
+        steps = [
+            np.abs(g[r + d, x0:x1] - g[r + d - 1, x0:x1]) for d in (-1, 0, 1) if 1 <= r + d < height
+        ]
+        return float((np.max(np.stack(steps), axis=0) >= _FRAME_BORDER_STEP).mean())
+
+    margin_x, margin_y = _SNAP * width, _SNAP * height
+    coverages: list[float] = []
+    if x0 > margin_x:
+        coverages.append(column(x0))
+    if x1 < width - margin_x:
+        coverages.append(column(x1))
+    if y0 > margin_y:
+        coverages.append(row(y0))
+    if y1 < height - margin_y:
+        coverages.append(row(y1))
+    return bool(coverages) and min(coverages) >= _FRAME_BORDER_COVERAGE
+
+
+@dataclass(frozen=True, slots=True)
+class _Candidate:
+    """A facecam region a clip might use: its own detection or a remembered one."""
+
+    region: Region
+    face: Region | None
+    kind: Literal["found", "found_padded"]
+    origin: FacecamOrigin
+    appearance: tuple[float, ...] = ()
+
+
+class _Clip:
+    """A clip's sampled frames, their faces and their grayscale versions."""
+
+    def __init__(
+        self,
+        times: Sequence[float],
+        frames: Sequence[Frame],
+        faces: Sequence[Sequence[FaceBox]],
+    ) -> None:
+        self.times = list(times)
+        self.frames = list(frames)
+        self.grays = [to_gray(frame) for frame in frames]
+        self.faces = [list(found) for found in faces]
+        self.height, self.width = self.grays[0].shape if self.grays else (1, 1)
+        self._looks: dict[tuple[int, FaceBox], npt.NDArray[np.float32]] = {}
+
+    def norm(self, box: FaceBox) -> Region:
+        x, y, w, h = box
+        return (x / self.width, y / self.height, w / self.width, h / self.height)
+
+    def look(self, index: int, box: FaceBox) -> npt.NDArray[np.float32]:
+        key = (index, box)
+        if key not in self._looks:
+            self._looks[key] = face_appearance(self.frames[index], box)
+        return self._looks[key]
+
+    def mean_look(self, faces: Sequence[tuple[int, FaceBox]]) -> tuple[float, ...]:
+        if not faces:
+            return ()
+        mean = np.mean([self.look(i, box) for i, box in faces], axis=0)
+        return tuple(round(float(v), 5) for v in mean)
+
+
+def _center_in(face: Region, region: Region, slack: float = 0.01) -> bool:
+    cx, cy = face[0] + face[2] / 2, face[1] + face[3] / 2
+    x, y, w, h = region
+    return x - slack <= cx <= x + w + slack and y - slack <= cy <= y + h + slack
+
+
+def _fits(face: Region, candidate: _Candidate) -> bool:
+    """Whether `face` is the facecam's: centered in its region and the right size."""
+    if not _center_in(face, candidate.region):
+        return False
+    if face[2] > _MAX_REGION_FACE_SHARE * candidate.region[2]:
+        return False
+    if candidate.face is None:
+        return True
+    low, high = _REGION_FACE_SCALE
+    return low * candidate.face[2] <= face[2] <= high * candidate.face[2]
+
+
+def _region_faces(clip: _Clip, candidate: _Candidate) -> list[tuple[int, FaceBox]]:
+    """The face in `candidate`'s region in each frame that has one, as (frame index, box)."""
+    found: list[tuple[int, FaceBox]] = []
+    for index, faces in enumerate(clip.faces):
+        fitting = [box for box in faces if _fits(clip.norm(box), candidate)]
+        if fitting:
+            found.append((index, max(fitting, key=lambda box: box[2] * box[3])))
+    return found
+
+
+def _own_overlay(clip: _Clip, whole: FacecamDetection) -> tuple[_Candidate, int] | None:
+    """The clip's own facecam: the whole clip's, else one on screen in part of the clip.
+
+    A facecam shown for only part of the clip (the streamer then full-screens the camera or
+    switches scenes) is too rare for `locate_facecam`'s share of the frames, so the overlay is
+    looked for again in just the frames where a steady small face appears (at least
+    `MIN_FACE_FRAMES`), where its borders stay put.
+    """
+    if whole.status in _FOUND and whole.region is not None:
+        kind: Literal["found", "found_padded"] = (
+            "found" if whole.status == "found" else "found_padded"
+        )
+        return _Candidate(whole.region, whole.face, kind, "clip"), whole.face_frames
+    tried: list[tuple[float, float, float]] = []
+    for group in _indexed_face_groups(clip.faces):
+        if len(group) < MIN_FACE_FRAMES or len(tried) >= 3:
+            break
+        indexes = sorted({index for index, _ in group})
+        if len(indexes) == len(clip.frames):
+            continue  # the whole clip's search already looked at exactly these frames
+        x, y, w, h = _median_box([box for _, box in group])
+        if w / clip.width > MAX_OVERLAY_FACE_WIDTH:
+            continue
+        cx, cy = x + w / 2, y + h / 2
+        if any(math.hypot(cx - tx, cy - ty) <= tw for tx, ty, tw in tried):
+            continue
+        tried.append((cx, cy, SAME_PLACE_FACE_WIDTHS * w))
+        part = _locate_in([clip.grays[i] for i in indexes], [clip.faces[i] for i in indexes])
+        if part.status in _FOUND and part.region is not None:
+            kind = "found" if part.status == "found" else "found_padded"
+            return _Candidate(part.region, part.face, kind, "clip"), part.face_frames
+    return None
+
+
+def _classify(
+    clip: _Clip,
+    candidate: _Candidate | None,
+    whole: FacecamDetection,
+    reference: Sequence[float],
+) -> list[tuple[SampleState, FaceBox | None]]:
+    """Each frame's state and the streamer's face in it (module docs, "Frame by frame")."""
+    states: list[tuple[SampleState, FaceBox | None]] = []
+    for index, faces in enumerate(clip.faces):
+        if candidate is not None:
+            fitting = [box for box in faces if _fits(clip.norm(box), candidate)]
+            if fitting:
+                states.append(("facecam", max(fitting, key=lambda box: box[2] * box[3])))
+                continue
+        large = [
+            box
+            for box in faces
+            if clip.norm(box)[2] >= FULL_CAMERA_FACE_WIDTH
+            and appearance_distance(clip.look(index, box), reference) <= APPEARANCE_MATCH
+        ]
+        if not large and whole.status == "full_camera" and whole.face is not None:
+            steady = whole.face
+            large = [
+                box
+                for box in faces
+                if math.hypot(
+                    clip.norm(box)[0] + clip.norm(box)[2] / 2 - steady[0] - steady[2] / 2,
+                    clip.norm(box)[1] + clip.norm(box)[3] / 2 - steady[1] - steady[3] / 2,
+                )
+                <= SAME_PLACE_FACE_WIDTHS * steady[2]
+            ]
+        if large:
+            states.append(("full_camera", max(large, key=lambda box: box[2] * box[3])))
+            continue
+        if (
+            candidate is not None
+            and candidate.kind == "found"
+            and _border_in_frame(clip.grays[index], candidate.region)
+        ):
+            states.append(("facecam", None))
+            continue
+        states.append(("no_face", None))
+    return states
+
+
+def _median_region(regions: Sequence[Region]) -> Region:
+    x, y, w, h = (float(np.median([r[i] for r in regions])) for i in range(4))
+    return (x, y, w, h)
+
+
+def _resolve(
+    clip: _Clip, whole: FacecamDetection, remembered: RememberedFacecam | None
+) -> tuple[FacecamDetection, FacecamObservation | None]:
+    """The clip's detection with its per-frame samples, and what to remember from it.
+
+    A remembered facecam is used when a live face of the right size shows up in it in enough
+    frames (`MIN_REGION_SHARE`); otherwise the clip's own (whole or partial) facecam is.
+    """
+    n = len(clip.frames)
+    if n == 0:
+        return whole, None
+    needed = max(MIN_REGION_FRAMES, math.ceil(MIN_REGION_SHARE * n))
+    own = _own_overlay(clip, whole)
+    chosen: _Candidate | None = None
+    if remembered is not None:
+        memory = _Candidate(
+            remembered.region,
+            remembered.face,
+            remembered.kind,
+            remembered.scope,
+            remembered.appearance,
+        )
+        seen = _region_faces(clip, memory)
+        if len(seen) >= needed and _is_live(
+            [clip.grays[i] for i, _ in seen], [box for _, box in seen]
+        ):
+            chosen = memory
+            if (
+                own is not None
+                and own[0].kind == "found"
+                and iou(own[0].region, memory.region) >= SAME_REGION_IOU
+            ):
+                chosen = _Candidate(
+                    memory.region, memory.face, "found", memory.origin, memory.appearance
+                )
+    if chosen is None and own is not None:
+        chosen = own[0]
+    reference: tuple[float, ...] = remembered.appearance if remembered is not None else ()
+    if not reference and chosen is not None:
+        reference = clip.mean_look(_region_faces(clip, chosen))
+    states = _classify(clip, chosen, whole, reference)
+    # Each sample's change since the one before; the first's, to the one after.
+    motions = [
+        motion_grid(clip.grays[i - 1 if i else 1], clip.grays[i]) if n > 1 else () for i in range(n)
+    ]
+    samples = tuple(
+        FacecamSample(
+            round(clip.times[i], 3),
+            state,
+            None if box is None else _rounded(clip.norm(box)),
+            motions[i],
+        )
+        for i, (state, box) in enumerate(states)
+    )
+    cam = [clip.norm(box) for state, box in states if state == "facecam" and box is not None]
+    full = [clip.norm(box) for state, box in states if state == "full_camera" and box is not None]
+    if chosen is not None and len(cam) >= needed:
+        where = {
+            "clip": "in this clip",
+            "vod": "where it sits in this VOD",
+            "channel": ("where this channel's facecam usually sits"),
+        }[chosen.origin]
+        detection = FacecamDetection(
+            chosen.kind,
+            _rounded(chosen.region),
+            _rounded(_median_region(cam)),
+            n,
+            len(cam),
+            f"facecam found {where}: a face in {len(cam)} of {n} frames",
+            samples,
+            chosen.origin,
+        )
+    elif len(full) >= max(MIN_REGION_FRAMES, math.ceil(MIN_FULL_CAMERA_SHARE * n)):
+        detection = FacecamDetection(
+            "full_camera",
+            None,
+            _rounded(_median_region(full)),
+            n,
+            len(full),
+            f"the streamer's camera fills the frame in {len(full)} of {n} frames",
+            samples,
+        )
+    else:
+        status: FacecamStatus = (
+            whole.status if whole.status in ("not_found", "inconsistent") else "not_found"
+        )
+        message = (
+            whole.message
+            if status == whole.status
+            else f"the facecam shows in only {len(cam)} of {n} frames"
+        )
+        detection = FacecamDetection(
+            status,
+            None,
+            whole.face if status == whole.status else None,
+            n,
+            whole.face_frames if status == whole.status else len(cam),
+            message,
+            samples,
+        )
+    learned = None
+    if (
+        own is not None
+        and own[1] >= MIN_LEARN_FRAMES
+        and chosen is not None
+        and iou(own[0].region, chosen.region) >= SAME_REGION_IOU
+    ):
+        mine = own[0]
+        learned = FacecamObservation(
+            region=mine.region,
+            face=mine.face,
+            kind=mine.kind,
+            weight=float(own[1]) * (1.0 if mine.kind == "found" else 0.5),
+            appearance=clip.mean_look(_region_faces(clip, mine)),
+        )
+    return detection, learned
+
+
+def vod_of(source: Path) -> str | None:
+    """The VOD a downloaded segment belongs to (``…/video/<video_id>/segment-<b>-<e>.<ext>``)."""
+    if (
+        _SEGMENT_NAME.fullmatch(source.name)
+        and source.parent.name.isdigit()
+        and source.parent.parent.name == "video"
+    ):
+        return source.parent.name
+    return None
+
+
+def _vod_files(source: Path) -> list[tuple[Path, float | None]]:
+    """The VOD's video files on disk with their lengths when known: segments, or `source`."""
+    if vod_of(source) is None:
+        return [(source, None)]
+    files: list[tuple[float, Path, float]] = []
+    try:
+        for path in source.parent.iterdir():
+            match = _SEGMENT_NAME.fullmatch(path.name)
+            if match and path.is_file():
+                begin, end = float(match[1]), float(match[2])
+                files.append((begin, path, end - begin))
+    except OSError:
+        return [(source, None)]
+    return [(path, length) for _, path, length in sorted(files)]
+
+
+_SCAN_LOCKS: dict[str, threading.Lock] = {}
+_SCAN_LOCKS_GUARD = threading.Lock()
+
+
+def scan_vod_facecam(
+    memory: FacecamMemory,
+    video_id: str,
+    channel: str | None,
+    source: Path,
+    *,
+    face_detector: FaceDetector,
+    runner: Runner | None = None,
+    max_frames: int = SCAN_FRAMES,
+) -> bool:
+    """Search frames sampled across all of the VOD's video on disk for its facecam (#301).
+
+    The files are the downloaded segments next to `source` (a segment), or `source` itself (a
+    whole local VOD). Up to `max_frames` frames, spread over up to 12 files, are searched
+    together as one clip, with a lower bar (a steady face in 35 % of them, at least 4): the
+    gameplay differs from file to file while the overlay's borders stay put. A facecam found
+    is remembered for the VOD and the channel. Files already searched are noted, so the search
+    runs again only once half as many new segments have been downloaded (and needs at least two
+    segments); one search per VOD runs at a time.
+
+    Returns:
+        Whether a facecam was found and remembered.
+    """
+    with _SCAN_LOCKS_GUARD:
+        lock = _SCAN_LOCKS.setdefault(video_id, threading.Lock())
+    with lock:
+        files = _vod_files(source)
+        tags: dict[str, tuple[Path, float | None]] = {}
+        for path, length in files:
+            try:
+                tags[f"{path.name}:{path.stat().st_size}"] = (path, length)
+            except OSError:
+                continue
+        known = memory.scanned_files(video_id)
+        new = [tag for tag in tags if tag not in known]
+        segments = vod_of(source) is not None
+        if not new or (segments and len(tags) < 2) or len(new) < max(1, len(known) // 2):
+            return False
+        chosen = list(tags.values())
+        if len(chosen) > _SCAN_MAX_FILES:
+            step = len(chosen) / _SCAN_MAX_FILES
+            chosen = [chosen[int(i * step)] for i in range(_SCAN_MAX_FILES)]
+        per_file = max(2, max_frames // len(chosen))
+        read: list[Frame] = []
+        for path, length in chosen:
+            try:
+                duration = probe(path, runner=runner).duration_s if length is None else length
+                times = [duration * (i + 0.5) / per_file for i in range(per_file)]
+                read.extend(frame for _, frame in read_frames(path, times, runner=runner))
+            except (FFmpegError, OSError) as exc:
+                log.warning("facecam scan couldn't read %s: %s", path, exc)
+        memory.mark_scanned(video_id, tags)
+        if not read:
+            return False
+        sizes: dict[tuple[int, ...], list[Frame]] = {}
+        for frame in read:
+            sizes.setdefault(frame.shape, []).append(frame)
+        frames = max(sizes.values(), key=len)
+        faces = [list(face_detector(frame)) for frame in frames]
+        found = _locate_in(
+            [to_gray(frame) for frame in frames],
+            faces,
+            min_share=_SCAN_MIN_SHARE,
+            min_frames=_SCAN_MIN_FRAMES,
+        )
+        log.info(
+            "facecam scan video_id=%s files=%d frames=%d status=%s region=%s",
+            video_id,
+            len(chosen),
+            len(frames),
+            found.status,
+            found.region,
+        )
+        if found.status not in _FOUND or found.region is None:
+            return False
+        kind: Literal["found", "found_padded"] = (
+            "found" if found.status == "found" else "found_padded"
+        )
+        clip = _Clip(range(len(frames)), frames, faces)
+        looks = clip.mean_look(
+            _region_faces(clip, _Candidate(found.region, found.face, kind, "vod"))
+        )
+        memory.learn(
+            video_id,
+            channel,
+            FacecamObservation(
+                region=found.region,
+                face=found.face,
+                kind=kind,
+                weight=float(found.face_frames) * (1.0 if kind == "found" else 0.5),
+                appearance=looks,
+                source="scan",
+                video_id=video_id,
+            ),
+        )
+        return True
+
+
 # --- Caching and the entry point ---------------------------------------------------------------
 
 
@@ -597,8 +1326,9 @@ class FacecamCache:
     """Detections per source file and interval, in memory and optionally as JSON in `directory`.
 
     The key is the resolved path, size and modification time of the source plus the interval
-    (to the millisecond), the sample count and `DETECTOR_VERSION`, so an edited or replaced file
-    is detected again.
+    (to the millisecond), the sample count, `DETECTOR_VERSION` and a context (the face detector
+    and the remembered facecam the detection used), so an edited or replaced file, or a facecam
+    learned since, is detected again.
     """
 
     def __init__(self, directory: Path | None = None) -> None:
@@ -607,7 +1337,7 @@ class FacecamCache:
         self._lock = threading.Lock()
 
     @staticmethod
-    def key(source: Path, interval: Interval, samples: int) -> str:
+    def key(source: Path, interval: Interval, samples: int, *, context: str = "") -> str:
         """The cache key for one detection; raises OSError if `source` can't be read."""
         stat = source.stat()
         raw = json.dumps(
@@ -619,6 +1349,7 @@ class FacecamCache:
                 round(interval.end_s * 1000),
                 samples,
                 DETECTOR_VERSION,
+                context,
             ]
         )
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
@@ -662,43 +1393,119 @@ class FacecamCache:
 _DEFAULT_CACHE = FacecamCache()
 
 
+class _Memo:
+    """A face detector that runs once per frame object, so a frame is never searched twice."""
+
+    def __init__(self, detector: FaceDetector) -> None:
+        self.detector = detector
+        self._seen: dict[int, list[FaceBox]] = {}
+
+    def __call__(self, frame: GrayFrame) -> list[FaceBox]:
+        key = id(frame)
+        if key not in self._seen:
+            self._seen[key] = [
+                (int(x), int(y), int(w), int(h)) for x, y, w, h in self.detector(frame)
+            ]
+        return list(self._seen[key])
+
+
+def _context(detector: FaceDetector, remembered: RememberedFacecam | None) -> str:
+    return f"{detector_name(detector)}|{'-' if remembered is None else remembered.fingerprint}"
+
+
 def detect_facecam(
     source: Path,
     interval: Interval,
     *,
-    samples: int = DEFAULT_SAMPLES,
+    samples: int | None = None,
     cache: FacecamCache | None = None,
-    face_detector: FaceDetector = haar_face_detector,
+    face_detector: FaceDetector | None = None,
     runner: Runner | None = None,
+    memory: FacecamMemory | None = None,
+    video_id: str | None = None,
+    channel: str | None = None,
 ) -> FacecamDetection:
     """Find the facecam overlay in `source` over `interval` (file times), cached.
 
     Args:
         source: The video file.
         interval: The clip's interval, in seconds of the file.
-        samples: How many frames to search.
+        samples: How many frames to search; by default one per `SAMPLE_SPACING_S`, 7-24
+            (`auto_sample_count`).
         cache: Where results are kept; defaults to one in-memory cache per process.
-        face_detector: Finds faces in one frame; tests pass a fake.
+        face_detector: Finds faces in one frame; defaults to `default_face_detector` (YuNet,
+            else the Haar cascade). Tests pass a fake.
         runner: Executes FFmpeg.
+        memory: The facecam memory (#301); defaults to the one under the configured artifacts
+            dir. Used only when the VOD or the channel is known.
+        video_id: The VOD `source` is part of; by default read from a segment's path
+            (`vod_of`). With it, a facecam found is remembered for the VOD, and a remembered
+            one is used once confirmed in this clip.
+        channel: The broadcaster's login, for the channel's memory.
 
     Raises:
         FFmpegError: A frame couldn't be read.
     """
-    store = _DEFAULT_CACHE if cache is None else cache
-    key = FacecamCache.key(source, interval, samples)
-    cached = store.get(key)
+    started = time.perf_counter()
+    count = auto_sample_count(interval) if samples is None else samples
+    detector = default_face_detector() if face_detector is None else face_detector
+    vod = video_id if video_id is not None else vod_of(source)
+    store = None
+    if vod or channel:
+        store = memory if memory is not None else default_facecam_memory()
+    remembered = None if store is None else store.recall(vod, channel)
+    results = _DEFAULT_CACHE if cache is None else cache
+    key = FacecamCache.key(source, interval, count, context=_context(detector, remembered))
+    cached = results.get(key)
     if cached is not None:
         log.debug("facecam cache hit source=%s status=%s", source, cached.status)
         return cached
-    frames = read_gray_frames(source, sample_times(interval, samples), runner=runner)
-    detection = locate_facecam(frames, face_detector=face_detector)
+    read = read_frames(source, sample_times(interval, count), runner=runner)
+    frames = [frame for _, frame in read]
+    memo = _Memo(detector)
+    whole = locate_facecam(frames, face_detector=memo)
+    clip = _Clip([t for t, _ in read], frames, [memo(frame) for frame in frames])
+    detection, learned = _resolve(clip, whole, remembered)
+    keys = [key]
+    if (
+        store is not None
+        and vod
+        and detection.status not in _FOUND
+        and (remembered is None or remembered.scope != "vod")
+        and scan_vod_facecam(store, vod, channel, source, face_detector=detector, runner=runner)
+    ):
+        again = store.recall(vod, channel)
+        if again is not None and again != remembered:
+            detection, learned = _resolve(clip, whole, again)
+            remembered = again
+            keys.append(
+                FacecamCache.key(source, interval, count, context=_context(detector, again))
+            )
+    if store is not None and learned is not None:
+        span = f"{source.name}@{interval.start_s:.1f}-{interval.end_s:.1f}"
+        store.learn(vod, channel, replace(learned, source=span, video_id=vod))
+        after = store.recall(vod, channel)
+        if after is not None and after != remembered:
+            # The next render of this clip asks with what was just learned; it's this answer.
+            keys.append(
+                FacecamCache.key(source, interval, count, context=_context(detector, after))
+            )
+    states = "".join(
+        {"facecam": "F", "full_camera": "C", "no_face": "-"}[s.state] for s in detection.samples
+    )
     log.info(
-        "facecam detection source=%s start_s=%.3f end_s=%.3f status=%s region=%s",
+        "facecam detection source=%s start_s=%.3f end_s=%.3f status=%s origin=%s region=%s "
+        "frames=%s detector=%s took_s=%.2f",
         source,
         interval.start_s,
         interval.end_s,
         detection.status,
+        detection.origin,
         detection.region,
+        states,
+        detector_name(detector),
+        time.perf_counter() - started,
     )
-    store.put(key, detection)
+    for each in keys:
+        results.put(each, detection)
     return detection
