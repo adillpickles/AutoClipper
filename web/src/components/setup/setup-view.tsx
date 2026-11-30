@@ -325,7 +325,12 @@ export function SetupView() {
         : loaded;
   const [attempt, setAttempt] = useState(0);
   const [draft, setDraft] = useState<SetupDraft | null>(null);
-  const [activity, setActivity] = useState<Activity | null>(null);
+  // The earlier analysis's activity, with the job it belongs to: the page outlives a VOD (#184),
+  // so a VOD without an earlier analysis must not draw the one opened before it (#304).
+  const [earlier, setEarlier] = useState<{
+    jobId: string;
+    activity: Activity | null;
+  } | null>(null);
   const [phase, setPhase] = useState<SubmitPhase>({ kind: "idle" });
   const [action, setAction] = useState<SubmitAction>("find");
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -367,13 +372,22 @@ export function SetupView() {
   // An earlier analysis of this VOD draws its chat activity on the range strip.
   const existingJobId =
     load.kind === "ready" ? load.info.existing_job_id : null;
+  const activity =
+    existingJobId !== null && earlier?.jobId === existingJobId
+      ? earlier.activity
+      : null;
   useEffect(() => {
     if (!existingJobId) return;
     let cancelled = false;
     getApiClient()
       .getResult(existingJobId)
       .then((result) => {
-        if (!cancelled) setActivity(result.activity ?? null);
+        if (!cancelled) {
+          setEarlier({
+            jobId: existingJobId,
+            activity: result.activity ?? null,
+          });
+        }
       })
       .catch(() => {});
     return () => {
