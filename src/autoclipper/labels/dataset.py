@@ -7,7 +7,8 @@ import platform
 import random
 import shutil
 import tempfile
-from dataclasses import dataclass, field
+import wave
+from dataclasses import asdict, dataclass, field
 from datetime import timedelta
 from pathlib import Path
 from statistics import median
@@ -15,12 +16,13 @@ from statistics import median
 import polars as pl
 import pyarrow as pa
 import pyarrow.parquet as pq
-from pydantic import AwareDatetime, BaseModel, ConfigDict
+from pydantic import AwareDatetime, BaseModel, ConfigDict, StrictInt
 
 from autoclipper import __version__, tables
 from autoclipper.eval.harness import current_git_sha
 from autoclipper.features.audio import compute_audio_features
 from autoclipper.features.chat import compute_chat_features, load_lexicon
+from autoclipper.ingest.chat_coverage import chat_coverage
 from autoclipper.labels.annotations import (
     LABEL_RULES,
     LABEL_RULES_VERSION,
@@ -32,6 +34,7 @@ from autoclipper.labels.annotations import (
 from autoclipper.labels.moments import GAP_S, MOMENTS_SCHEMA, merge_clips_into_moments
 from autoclipper.labels.splits import Fold, make_folds, split_for, validate_version
 from autoclipper.labels.windows import STRIDE_S, WINDOW_S, windows_for_vods
+from autoclipper.schemas import parse_vod
 
 log = logging.getLogger(__name__)
 
@@ -45,16 +48,20 @@ class Snapshot(BaseModel):
     capture_started_at: AwareDatetime
     capture_ended_at: AwareDatetime
     complete: bool
+    n_clips: StrictInt | None = None
 
 
 @dataclass
 class _Inputs:
     root: Path
     files: dict[Path, str] = field(default_factory=dict)
+    roles: dict[Path, str] = field(default_factory=dict)
 
-    def pin(self, path: Path) -> None:
+    def pin(self, path: Path, *, role: str | None = None) -> None:
         """Record the content hash before consuming an input."""
         self.files.setdefault(path, _sha256(path))
+        if role is not None:
+            self.roles[path] = role
 
     def json(self, path: Path) -> dict:
         """Read a pinned JSON object."""
@@ -101,6 +108,7 @@ class _Inputs:
                 if path.is_relative_to(self.root)
                 else str(path),
                 "sha256": digest,
+                **({"role": self.roles[path]} if path in self.roles else {}),
             }
             for path, digest in sorted(self.files.items())
         ]
@@ -114,7 +122,9 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _snapshots(inputs: _Inputs, selected: list[str] | None) -> list[Snapshot]:
+def _snapshots(
+    inputs: _Inputs, selected: list[str] | None, active_ids: set[str] | None
+) -> list[Snapshot]:
     directory = inputs.root / "processed" / "clips"
     synthetic = inputs.root / "manifest.json"
     if synthetic.is_file():
@@ -133,11 +143,52 @@ def _snapshots(inputs: _Inputs, selected: list[str] | None) -> list[Snapshot]:
         if len(set(selected)) != len(selected):
             raise ValueError("snapshot IDs must be unique")
         paths = [directory / f"{name}.json" for name in sorted(selected)]
-    snapshots = [Snapshot.model_validate(inputs.json(path)) for path in paths]
-    for path, snapshot in zip(paths, snapshots, strict=True):
+    snapshots = []
+    for path in paths:
+        content = path.read_bytes()
+        info = json.loads(content)
+        if selected is None and active_ids is not None:
+            video_id = info.get("video_id") if isinstance(info, dict) else None
+            if not isinstance(video_id, str) or parse_vod(video_id) != video_id:
+                raise ValueError(f"{path}: manifest must identify its VOD")
+            if video_id not in active_ids:
+                continue
+        snapshot = Snapshot.model_validate(info)
         if snapshot.snapshot_id != path.stem or snapshot.video_id is None:
             raise ValueError(f"{path}: manifest must identify its snapshot and VOD")
+        # Pin exactly the bytes used to select this capture; lineage() rechecks them.
+        inputs.files[path] = hashlib.sha256(content).hexdigest()
+        snapshots.append(snapshot)
     return snapshots
+
+
+def _select_vods(inputs: _Inputs, vods: pl.DataFrame, path: Path | None) -> pl.DataFrame:
+    if vods["video_id"].n_unique() != vods.height:
+        raise ValueError("VOD metadata contains duplicate video_id values")
+    if path is None:
+        return vods
+    path = path.resolve()
+    inputs.pin(path, role="vod_list")
+    ids = []
+    for number, line in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), start=1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        video_id = parse_vod(line)
+        if video_id is None:
+            raise ValueError(f"{path}:{number}: expected a Twitch VOD link or ID")
+        if video_id in ids:
+            raise ValueError(f"{path}:{number}: duplicate VOD {video_id}")
+        ids.append(video_id)
+    if not ids:
+        raise ValueError(f"{path}: VOD list is empty")
+    missing = sorted(set(ids) - set(vods["video_id"]))
+    if missing:
+        raise ValueError(f"VOD list IDs missing from metadata: {', '.join(missing)}")
+    selected = vods.filter(pl.col("video_id").is_in(ids))
+    log.info(
+        "dataset VOD selection kept=%d excluded=%d", selected.height, vods.height - selected.height
+    )
+    return selected
 
 
 def build_dataset(
@@ -148,6 +199,7 @@ def build_dataset(
     lexicon_path: Path,
     snapshot_ids: list[str] | None = None,
     label_rules_version: str = LABEL_RULES_VERSION,
+    vod_list_path: Path | None = None,
 ) -> Path:
     """Write windows, moments, annotations, features, QC and five frozen streamer folds.
 
@@ -156,6 +208,8 @@ def build_dataset(
     never replaced. Clip captures must be unambiguous (select IDs explicitly
     when a VOD has several); missing or incomplete coverage leaves that VOD unlabeled.
     All VODs need parsed chat and normalized audio. No network or real collection occurs.
+    `vod_list_path` pins an explicit population (one Twitch VOD link or ID per line),
+    excluding diagnostic VODs and their captures before folds and features are built.
     Outputs are staged; the split JSON is the final commit marker, written only on success.
     """
     validate_version(version)
@@ -172,21 +226,49 @@ def build_dataset(
         raise ValueError(f"dataset version {version} already exists; choose a new version")
     inputs = _Inputs(root)
     vods = inputs.table(root / "processed" / "vods.parquet", tables.VODS).sort("video_id")
+    available_ids = vods["video_id"].to_list()
+    vods = _select_vods(inputs, vods, vod_list_path)
+    selected_ids = vods["video_id"].to_list()
     folds = make_folds(vods["broadcaster_id"].to_list(), seed=seed)
     windows = windows_for_vods(vods)
-    inputs.pin(lexicon_path.resolve())
+    inputs.pin(lexicon_path.resolve(), role="lexicon")
     lexicon = load_lexicon(lexicon_path)
-    snapshots = _snapshots(inputs, snapshot_ids)
+    snapshots = _snapshots(inputs, snapshot_ids, set(selected_ids) if vod_list_path else None)
     clips_by_vod: dict[str, tuple[Snapshot, pl.DataFrame]] = {}
     raw_clips: list[pl.DataFrame] = []
     for snapshot in snapshots:
         validate_version(snapshot.snapshot_id)
+        if snapshot.video_id is not None and snapshot.video_id not in selected_ids:
+            raise ValueError(f"snapshot refers to unselected or unknown VOD {snapshot.video_id}")
         if snapshot.capture_ended_at < snapshot.capture_started_at:
             raise ValueError("snapshot capture ends before it starts")
         clip_path = root / "processed" / "clips" / f"{snapshot.snapshot_id}.parquet"
         clips = inputs.table(clip_path, tables.CLIPS)
         if clips["clip_id"].n_unique() != clips.height:
             raise ValueError(f"{clip_path}: duplicate clip_id in pinned snapshot")
+        if (
+            snapshot.video_id is not None
+            and clips.filter(pl.col("video_id").ne_missing(snapshot.video_id)).height
+        ):
+            raise ValueError(f"{clip_path}: clips must belong to capture VOD {snapshot.video_id}")
+        if "n_clips" in snapshot.model_fields_set and clips.height != snapshot.n_clips:
+            raise ValueError(
+                f"{clip_path}: row count differs from capture n_clips={snapshot.n_clips}"
+            )
+        if vod_list_path is not None:
+            selected_clips = clips.filter(
+                pl.col("video_id").is_in(selected_ids)
+                | (
+                    pl.col("video_id").is_null()
+                    & pl.col("broadcaster_id").is_in(vods["broadcaster_id"].unique().to_list())
+                )
+            )
+            log.info(
+                "dataset clip selection kept=%d excluded=%d",
+                selected_clips.height,
+                clips.height - selected_clips.height,
+            )
+            clips = selected_clips
         assigned = [snapshot.video_id] if snapshot.video_id else vods["video_id"].to_list()
         # A combined synthetic capture explicitly covers every generated VOD, including no-clips.
         for video_id in assigned:
@@ -201,6 +283,7 @@ def build_dataset(
         name: [] for name in ("moments", "window_labels", "features_chat", "features_audio")
     }
     coverage = []
+    chat_coverage_rows = []
     n_empty = 0
     for vod in vods.iter_rows(named=True):
         video_id = vod["video_id"]
@@ -208,8 +291,28 @@ def build_dataset(
         chat = inputs.table(root / "interim" / "chat" / f"{video_id}.parquet", tables.CHAT_MESSAGES)
         if chat.filter(pl.col("video_id") != video_id).height:
             raise ValueError(f"chat file contains another VOD: {video_id}")
+        if vod["duration_s"] == 0:
+            chat_coverage_rows.append(
+                {
+                    "video_id": video_id,
+                    "duration_s": 0,
+                    "partly_missing": None,
+                    "reason": "zero VOD duration",
+                }
+            )
+        else:
+            replay_coverage = chat_coverage(chat["offset_s"], vod["duration_s"])
+            chat_coverage_rows.append(
+                {
+                    "video_id": video_id,
+                    **asdict(replay_coverage),
+                    "partly_missing": replay_coverage.partly_missing,
+                }
+            )
         wav = root / "interim" / "audio" / f"{video_id}.wav"
         inputs.pin(wav)
+        if vod["duration_s"] > 0:
+            _check_wav_duration(wav, vod["duration_s"])
         frames["features_chat"].append(compute_chat_features(win, chat, lexicon=lexicon))
         frames["features_audio"].append(compute_audio_features(win, wav))
         pinned = clips_by_vod.get(video_id)
@@ -274,10 +377,13 @@ def build_dataset(
         "label_rules_version": label_rules_version,
         "clip_position": rule.name,
         "empty_interval_clips": n_empty,
+        "chat_coverage_by_vod": chat_coverage_rows,
         **_quality(vods, outputs, raw_clips, folds, seed),
     }
     metadata = {
         "dataset_version": version,
+        "video_ids": selected_ids,
+        "excluded_video_ids": sorted(set(available_ids) - set(selected_ids)),
         "seed": seed,
         "primary_fold": 0,
         "folds": folds,
@@ -308,6 +414,22 @@ def build_dataset(
     }
     _publish(out, split_path, outputs, metadata)
     return split_path
+
+
+def _check_wav_duration(path: Path, vod_duration_s: float) -> None:
+    """Helix reports whole seconds. Accept up to a second of rounding in either direction."""
+    try:
+        with wave.open(str(path), "rb") as reader:
+            sample_rate = reader.getframerate()
+            if sample_rate <= 0:
+                raise ValueError(f"{path}: invalid WAV sample rate {sample_rate}")
+            duration_s = reader.getnframes() / sample_rate
+    except (wave.Error, EOFError) as exc:
+        raise ValueError(f"{path}: cannot read WAV duration: {exc}") from exc
+    if abs(duration_s - vod_duration_s) > 1:
+        raise ValueError(
+            f"{path}: WAV duration {duration_s:.3f} s differs from VOD {vod_duration_s} s"
+        )
 
 
 def _quality(
@@ -364,6 +486,17 @@ def _quality(
         )
         samples[name] = rng.sample(rows, min(10, len(rows)))
     return {
+        "counts": {
+            "vods": vods.height,
+            "streamers": vods["broadcaster_id"].n_unique(),
+            "windows": windows.height,
+            "labeled_windows": labels.height,
+            "positive_windows": labels.filter(pl.col("label_pos")).height,
+            "confident_negative_windows": labels.filter(
+                ~pl.col("label_pos") & pl.col("train_eligible")
+            ).height,
+            "moments": moments.height,
+        },
         "clips": n_clips,
         "null_offset_clips": null_offsets,
         "without_video_clips": sum(frame["video_id"].null_count() for frame in clips),

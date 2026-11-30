@@ -1,5 +1,6 @@
 import hashlib
 import json
+import wave
 from collections.abc import Callable
 from pathlib import Path
 
@@ -8,8 +9,12 @@ import pytest
 from typer.testing import CliRunner
 
 from autoclipper.cli import app
+from autoclipper.eval.harness import evaluate
 from autoclipper.labels import dataset as dataset_module
 from autoclipper.labels.dataset import build_dataset
+from autoclipper.models.base import make_scorer
+from autoclipper.models.baselines import BASELINES
+from autoclipper.models.candidates import candidates_frame, generate_candidates
 from autoclipper.synthetic import generate_dataset
 
 LEXICON = Path(__file__).resolve().parents[2] / "configs" / "lexicon.yaml"
@@ -22,9 +27,19 @@ def pilot(tmp_path: Path) -> Path:
     return root
 
 
-def build(root: Path, version: str = "v1", snapshots: list[str] | None = None) -> dict:
+def build(
+    root: Path,
+    version: str = "v1",
+    snapshots: list[str] | None = None,
+    vod_list: Path | None = None,
+) -> dict:
     path = build_dataset(
-        root, version=version, seed=42, lexicon_path=LEXICON, snapshot_ids=snapshots
+        root,
+        version=version,
+        seed=42,
+        lexicon_path=LEXICON,
+        snapshot_ids=snapshots,
+        vod_list_path=vod_list,
     )
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -71,6 +86,205 @@ def test_pilot_generator_is_deterministic_and_keeps_default_scenario(tmp_path: P
     assert vods["broadcaster_id"].n_unique() == 5
 
 
+def write_vod_list(root: Path, ids: list[str]) -> Path:
+    path = root / "active-vods.txt"
+    path.write_text(
+        "\n".join(f"https://www.twitch.tv/videos/{v}" for v in ids) + "\n", encoding="utf-8"
+    )
+    return path
+
+
+def test_selection_excludes_diagnostic_streamer_and_its_capture(pilot: Path) -> None:
+    snapshots = ingest_manifests(pilot)
+    vod_path = pilot / "processed" / "vods.parquet"
+    vods = pl.read_parquet(vod_path)
+    selection = write_vod_list(pilot, vods["video_id"].to_list())
+    diagnostic = vods.head(1).with_columns(
+        video_id=pl.lit("9999999999"), broadcaster_id=pl.lit("9999999998")
+    )
+    pl.concat([vods, diagnostic]).write_parquet(vod_path)
+    # Only the VOD identity is needed to exclude a diagnostic capture.
+    (pilot / "processed/clips/diagnostic.json").write_text(json.dumps({"video_id": "9999999999"}))
+    # No audio/chat/clip table for the diagnostic: it must never be consumed.
+    manifest = build(pilot, vod_list=selection)
+    assert "processed/clips/diagnostic.json" not in {i["path"] for i in manifest["inputs"]}
+    assert manifest["video_ids"] == sorted(vods["video_id"].to_list())
+    assert manifest["excluded_video_ids"] == ["9999999999"]
+    assert output(pilot, "vods").height == 6
+    assert len(manifest["folds"]) == 5
+    assert all("9999999998" not in ids for f in manifest["folds"] for ids in f.values())
+    assert set(output(pilot, "clips")["snapshot_id"]) <= set(snapshots)
+    assert sorted(v["snapshot_id"] for v in manifest["coverage"]) == sorted(snapshots)
+    assert any(
+        i["path"] == "active-vods.txt"
+        and i["sha256"] == hashlib.sha256(selection.read_bytes()).hexdigest()
+        for i in manifest["inputs"]
+    )
+
+
+def test_zero_duration_vod_keeps_other_windows_and_records_unknown_coverage(pilot: Path) -> None:
+    path = pilot / "processed/vods.parquet"
+    vods = pl.read_parquet(path)
+    video_id = vods["video_id"][0]
+    vods.with_columns(
+        pl.when(pl.col("video_id") == video_id)
+        .then(0.0)
+        .otherwise(pl.col("duration_s"))
+        .alias("duration_s")
+    ).write_parquet(path)
+
+    manifest = build(pilot)
+    assert set(output(pilot, "windows")["video_id"]) == set(vods["video_id"]) - {video_id}
+    coverage = {r["video_id"]: r for r in manifest["quality"]["chat_coverage_by_vod"]}
+    assert coverage[video_id]["partly_missing"] is None
+    assert coverage[video_id]["reason"] == "zero VOD duration"
+
+
+def test_selection_filters_combined_capture_and_cli_accepts_links_and_ids(pilot: Path) -> None:
+    vods = pl.read_parquet(pilot / "processed" / "vods.parquet")
+    # The first streamer has two VODs; keep all five streamers but omit one of its VODs.
+    ids = sorted(set(vods["video_id"]) - {"9100000002"})
+    path = write_vod_list(pilot, ids)
+    path.write_text(
+        "\ufeff# active pilot\n\n"
+        + path.read_text(encoding="utf-8").replace("https://www.twitch.tv/videos/", ""),
+        encoding="utf-8",
+    )
+    result = CliRunner().invoke(
+        app,
+        [
+            "build-dataset",
+            "--data-dir",
+            str(pilot),
+            "--vods",
+            str(path),
+            "--lexicon",
+            str(LEXICON),
+            "--dataset-version",
+            "v1",
+            "--seed",
+            "42",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert output(pilot, "vods")["video_id"].to_list() == ids
+    assert set(output(pilot, "windows")["video_id"]) == set(ids)
+    assert set(output(pilot, "clips")["video_id"].drop_nulls()) <= set(ids)
+    windows = output(pilot, "windows")
+    for name in ("window_labels", "features_chat", "features_audio"):
+        assert set(output(pilot, name)["window_id"]) == set(windows["window_id"])
+
+
+@pytest.mark.parametrize(
+    ("text", "error"),
+    [
+        ("", "empty"),
+        ("# none\n", "empty"),
+        ("not-a-vod", "VOD link or ID"),
+        ("9100000001\nhttps://www.twitch.tv/videos/9100000001", "duplicate VOD"),
+        ("9999999999", "missing from metadata"),
+    ],
+)
+def test_invalid_selection_does_not_publish(pilot: Path, text: str, error: str) -> None:
+    path = pilot / "active-vods.txt"
+    path.write_text(text)
+    with pytest.raises(ValueError, match=error):
+        build(pilot, vod_list=path)
+    assert not (pilot / "splits" / "v1.json").exists()
+    assert not (pilot / "processed" / "datasets" / "v1").exists()
+
+
+def test_explicit_snapshot_outside_selection_is_rejected(pilot: Path) -> None:
+    snapshots = ingest_manifests(pilot)
+    ids = pl.read_parquet(pilot / "processed" / "vods.parquet")["video_id"].to_list()
+    selection = write_vod_list(pilot, [v for v in ids if v != "9100000002"])
+    with pytest.raises(ValueError, match="unselected or unknown VOD 9100000002"):
+        build(pilot, snapshots=snapshots, vod_list=selection)
+
+
+def test_duplicate_vod_metadata_is_rejected_before_publication(pilot: Path) -> None:
+    path = pilot / "processed" / "vods.parquet"
+    vods = pl.read_parquet(path)
+    pl.concat([vods, vods.head(1)]).write_parquet(path)
+    with pytest.raises(ValueError, match="duplicate video_id"):
+        build(pilot)
+    assert not (pilot / "splits" / "v1.json").exists()
+
+
+def test_changed_selection_aborts_instead_of_pinning_different_vods(
+    pilot: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = pl.read_parquet(pilot / "processed" / "vods.parquet")["video_id"].to_list()
+    selection = write_vod_list(pilot, ids)
+    original = dataset_module.compute_audio_features
+
+    def mutate_after_selection(windows: pl.DataFrame, wav: Path) -> pl.DataFrame:
+        result = original(windows, wav)
+        if wav.stem == ids[0]:
+            selection.write_text(selection.read_text() + "# changed during build\n")
+        return result
+
+    monkeypatch.setattr(dataset_module, "compute_audio_features", mutate_after_selection)
+    with pytest.raises(ValueError, match="input changed"):
+        build(pilot, vod_list=selection)
+    assert not (pilot / "splits" / "v1.json").exists()
+
+
+def test_selected_build_reproduces_counts_folds_samples_and_table_hashes(pilot: Path) -> None:
+    ids = pl.read_parquet(pilot / "processed" / "vods.parquet")["video_id"].to_list()
+    selection = write_vod_list(pilot, ids)
+    first = build(pilot, vod_list=selection)
+    second = build(pilot, "rebuild", vod_list=selection)
+    assert first["quality"] == second["quality"]
+    assert first["folds"] == second["folds"]
+    assert {Path(v["path"]).name: v["sha256"] for v in first["outputs"]} == {
+        Path(v["path"]).name: v["sha256"] for v in second["outputs"]
+    }
+
+
+def test_saved_dataset_supports_all_baselines_without_clip_leakage(pilot: Path) -> None:
+    manifest = build(pilot)
+    vods, windows = output(pilot, "vods"), output(pilot, "windows")
+    features = (
+        output(pilot, "features_chat")
+        .drop("feature_version")
+        .join(output(pilot, "features_audio").drop("feature_version"), on="window_id")
+    )
+    moments, clips = output(pilot, "moments"), output(pilot, "clips")
+    # Select a saved validation fold with observed moments; the synthetic pilot includes
+    # a deliberately empty-clip streamer. Never use the fold's test streamer.
+    fold = next(
+        f
+        for f in manifest["folds"]
+        if vods.filter(
+            pl.col("broadcaster_id").is_in(f["val"])
+            & pl.col("video_id").is_in(moments["video_id"].unique().to_list())
+        ).height
+    )
+    validation = vods.filter(pl.col("broadcaster_id").is_in(fold["val"]))
+    for name in BASELINES:
+        scorer = make_scorer(name, seed=0) if name == "random" else make_scorer(name)
+        frames = []
+        for v in validation.iter_rows(named=True):
+            win = windows.filter(pl.col("video_id") == v["video_id"])
+            feats = win.select("window_id").join(features, on="window_id")
+            scores = win.select("window_id", "start_s", "end_s").join(
+                scorer.score(feats), on="window_id"
+            )
+            candidates = generate_candidates(scores, duration_s=v["duration_s"], features=feats)
+            assert all(c.source == "discovered" and c.n_viewer_clips == 0 for c in candidates)
+            frames.append(candidates_frame(v["video_id"], candidates))
+        result = evaluate(
+            pl.concat(frames), moments, clips, seed=42, video_ids=validation["video_id"]
+        )
+        assert result.n_vods == validation.height
+        assert result.label_rules_version == "v1"
+        assert all(
+            interval is not None and 0 <= interval.low <= interval.mean <= interval.high <= 1
+            for interval in result.summary.values()
+        )
+
+
 def test_build_pins_lineage_features_labels_and_primary_split(pilot: Path) -> None:
     manifest = build(pilot)
     assert len(manifest["folds"]) == 5
@@ -103,6 +317,8 @@ def test_build_pins_lineage_features_labels_and_primary_split(pilot: Path) -> No
     assert len(quality["positive_rates_by_fold"]) == 5
     assert 0 < quality["chat_coverage_fraction"] < 1
     assert quality["manual_review"]["status"] == "pending"
+    assert len(quality["chat_coverage_by_vod"]) == 6
+    assert not any(v["partly_missing"] for v in quality["chat_coverage_by_vod"])
     assert len(quality["manual_review"]["samples"]["positive"]) == 10
     assert all(c["mature"] for c in manifest["coverage"])
 
@@ -363,6 +579,41 @@ def test_dataset_rejects_duplicate_clip_id_in_snapshot(pilot: Path) -> None:
     pl.concat([clips, clips.head(1)]).write_parquet(clips_path)
     with pytest.raises(ValueError, match="duplicate clip_id"):
         build(pilot, snapshots=[ids[0]])
+
+
+@pytest.mark.parametrize("damage", ["other VOD", "null VOD", "wrong count", "null count"])
+def test_dataset_checks_per_vod_capture_before_filtering(pilot: Path, damage: str) -> None:
+    snapshots = ingest_manifests(pilot)
+    path = pilot / "processed/clips" / f"{snapshots[0]}.json"
+    info = json.loads(path.read_bytes())
+    table = path.with_suffix(".parquet")
+    frame = pl.read_parquet(table)
+    info["n_clips"] = (
+        None if damage == "null count" else frame.height + int(damage == "wrong count")
+    )
+    path.write_text(json.dumps(info))
+    if damage.endswith("VOD"):
+        value = "9999999999" if damage == "other VOD" else None
+        frame.with_columns(video_id=pl.lit(value, dtype=pl.String)).write_parquet(table)
+    ids = pl.read_parquet(pilot / "processed/vods.parquet")["video_id"].to_list()
+    with pytest.raises(ValueError, match="capture VOD" if damage.endswith("VOD") else "n_clips"):
+        build(pilot, vod_list=write_vod_list(pilot, ids))
+    assert not (pilot / "splits/v1.json").exists()
+
+
+@pytest.mark.parametrize("delta_s", [-2, -1, 1, 2])
+def test_dataset_checks_wav_duration(pilot: Path, delta_s: int) -> None:
+    vod = pl.read_parquet(pilot / "processed/vods.parquet").row(0, named=True)
+    wav_path = pilot / "interim/audio" / f"{vod['video_id']}.wav"
+    with wave.open(str(wav_path), "wb") as writer:
+        writer.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+        writer.writeframes(bytes(32000 * (int(vod["duration_s"]) + delta_s)))
+    if abs(delta_s) <= 1:
+        build(pilot)
+    else:
+        with pytest.raises(ValueError, match="WAV duration"):
+            build(pilot)
+        assert not (pilot / "splits/v1.json").exists()
 
 
 def test_dataset_rejects_clip_broadcaster_mismatch(pilot: Path) -> None:

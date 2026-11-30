@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Adopted. Current rules: `v1` (viewer-clip positions read as clip ends, #126); `v0` stays buildable for comparison (§ 9). Tune the numbers (window size, lag, buffers) from the pilot data and bump the version when they change. |
-| **Last updated** | 2026-11-27 |
+| **Last updated** | 2026-11-28 |
 
 Viewer clips are **noisy, incomplete positive labels**: a clip says viewers cared about a stretch of the VOD; no clip doesn't mean nobody would. These rules turn clips into training and evaluation labels. Analyzing a new VOD never needs them.
 
@@ -157,6 +157,7 @@ All parameters above are bundled as `label_rules_version` (currently `v1`). When
 - Moments per VOD-hour, per channel (look for outliers)
 - Distribution of moment lengths, including long connected groups
 - Chat coverage: % of windows with ≥ 1 message
+- Per-VOD five-minute chat coverage and suspect gaps from the ingest coverage check
 - Positive rate per split (should be similar across splits)
 - Manual spot-check: watch 10 random positives and 10 random confident negatives per dataset version, and record the findings in the dataset's README.
 
@@ -165,7 +166,7 @@ All parameters above are bundled as `label_rules_version` (currently `v1`). When
 From the repo root, after ingesting five streamers:
 
 ```bash
-uv run autoclipper build-dataset --dataset-version v1 --seed 42
+uv run autoclipper build-dataset --vods configs/pilot_vods.txt --dataset-version v1 --seed 42
 # Optional: --data-dir <root> --lexicon configs/lexicon.yaml
 # --label-rules-version v0 builds the old clip-start reading for comparison (default v1).
 # If a VOD has several captures, select one with repeated --snapshot <snapshot_id>.
@@ -173,7 +174,23 @@ uv run autoclipper build-dataset --dataset-version v1 --seed 42
 
 The command reads `processed/vods.parquet`, clip capture Parquets with adjacent JSON
 manifests, `interim/chat/<video_id>.parquet` and `interim/audio/<video_id>.wav`.
-All VODs need chat and normalized audio; an absent file fails the build. A missing
+`--vods` pins and hashes the active list before building windows or folds. It accepts
+one Twitch VOD link or ID per line, blank lines and `#` comments; empty lists,
+duplicates, invalid entries and IDs absent from metadata fail before publication.
+Unlisted VODs (including diagnostic VODs and other VODs of the same streamer) are
+excluded from the derived tables. Their automatically discovered captures are
+read only to identify their VOD and omitted from the frozen input hashes.
+Explicitly selecting an unlisted VOD's snapshot is an error. A combined
+capture retains only the selected VODs' clips and unplaced clips of their streamers.
+Without `--vods`, every metadata VOD is included, for existing synthetic workflows.
+Never use that default on the shared pilot directory, which includes a sixth,
+diagnostic streamer. The manifest lists selected and excluded VOD IDs explicitly.
+
+Each per-VOD capture must contain only clips with its VOD ID. If the capture
+declares `n_clips`, it must match the source table before filtering.
+All selected VODs need chat and normalized audio. For a positive reported VOD
+duration, the WAV duration must match within one second (Helix reports whole
+seconds). A zero-duration VOD has no duration reference and produces no windows. A missing
 clip manifest or `complete=false` capture leaves that VOD unlabeled (features/windows
 are still saved). A complete empty snapshot supplies observed-negative labels.
 Multiple captures for one VOD fail unless explicitly selected. Capture age is
@@ -189,10 +206,19 @@ Use one writer per data root, as with collection.
 
 Every quality check above is printed as JSON. Chat coverage uses eligible messages
 after the feature extractor's clip-link filter. The report includes all five folds'
-positive rates, null-offset counts and the >20% alert, moment lengths and channel
-densities, plus seeded review samples (up to ten of each class). Manual review starts
+positive rates, table/class counts, null-offset counts and the >20% alert, moment
+lengths and channel densities, plus seeded review samples (up to ten of each class).
+`chat_coverage_by_vod` checks raw message offsets in five-minute stretches and
+records gaps with busy chat at their edges (`partly_missing`); this complements the
+filtered, ten-second-window chat coverage above. These are reported quality checks,
+not an automatic repair or deletion of frozen inputs. Explain any flags in the
+dataset README before using the version in an experiment. Manual review starts
 as **pending**, with findings to be recorded by the reviewer; generation is not a
 substitute for watching the samples.
+
+A VOD with a reported duration of zero contributes zero windows. Its chat coverage
+entry records that duration, `partly_missing: null` and the reason. Other VODs in
+the build retain their measured coverage.
 
 For an offline smoke test with five fake streamers (the normal generator has only two):
 
@@ -203,4 +229,4 @@ uv run autoclipper build-dataset --data-dir data/synthetic/pilot-seed-1 --datase
 
 The synthetic generator manifest pins its single combined capture and explicitly
 covers the generated no-clips VOD. No real data is fetched. Real dataset assembly
-and review remain #40.
+and review are recorded in the [dataset v1 report](dataset-v1.md) (#40).

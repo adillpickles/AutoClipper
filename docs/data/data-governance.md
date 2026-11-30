@@ -14,6 +14,11 @@ AutoClipper uses TwitchDownloader and yt-dlp for VOD media and chat. These stora
 - **Nothing heavy in git, issues or PRs:** no video, audio, chat dumps, processed data or model weights. Test fixtures are small and synthetic. Screenshots of the app are fine.
 - Secrets (`.env`, Twitch credentials, API keys) are never committed. Share them with teammates privately.
 
+The private pilot collection README prohibits public posting of statistics derived
+from its data. Keep v1 counts, per-fold rates and review findings in the private
+dataset README and QC files. Public docs, issues and PRs can describe the method,
+verification outcome and outstanding checks.
+
 ## 2. Chat
 
 - The chat parser replaces user IDs with salted hashes (enough for unique-chatter counts) and redacts `@mentions`. Reuse its output for features.

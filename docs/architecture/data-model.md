@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Current. Schemas support the [labeling rules](../data/labeling.md) and [Parquet storage](../decisions/0005-local-storage-parquet-duckdb.md). |
-| **Last updated** | 2026-11-06 |
+| **Last updated** | 2026-11-28 |
 
 These are the tables that pipeline stages exchange. Update this document with schema changes and version any change that affects existing datasets or results. Explain the rationale in the PR and make the doc updates with the implementation ([AGENTS.md § Engineering basics](../../AGENTS.md#6-engineering-basics)).
 
@@ -224,3 +224,36 @@ The split JSON includes `dataset_version`, `seed`, `primary_fold`, five `folds`
 (each maps `train`/`val`/`test` to broadcaster IDs), label and weight versions,
 parameters, feature versions, environment versions, per-VOD `coverage`, `inputs`
 and `outputs` (`path`, SHA-256), and `quality` counts/review samples.
+The manifest also records `video_ids` and `excluded_video_ids`. With `build-dataset
+--vods <list>`, the list itself is a hashed input and only its VODs contribute derived
+tables, captures and streamer folds. `quality.counts` records VODs, streamers,
+windows, annotated windows, positives, confident negatives and moments;
+`quality.chat_coverage_by_vod` records the ingest coverage check's five-minute
+counts and gaps, with `partly_missing` flags. Older frozen manifests need not have
+these additional reporting fields and are never rewritten to add them.
+`scripts/verify_dataset.py` checks the saved manifest copies, the full Parquet
+inventory and its hashes, and equality of `quality.json` with the manifest's
+QC object. Any pinned capture requires a clip table, even an empty one.
+The verifier checks its observation count, snapshot membership and uniqueness
+of the (snapshot ID, clip ID) pair. The selected IDs must match the VOD table,
+with disjoint excluded IDs and one clip coverage record per selected VOD. When
+QC includes per-VOD chat coverage, it must cover the same population exactly once.
+Moments must refer to selected VODs. The verifier reproduces every saved fold
+from the seed and broadcaster IDs. VOD, window and label keys must be unique
+and non-null. Labels cover exactly the windows with complete clip coverage and
+use the broadcaster's primary (fold 0) role. Label and eligibility flags must
+be boolean and non-null. Eligible rows have positive, finite weights. Other rows
+have null weights.
+
+Each feature table must have the extractor's exact ordered columns and types,
+one row per window, finite feature values and its declared feature version.
+
+Rebuild comparisons match digests to data-root-relative input paths. New builds
+record a `role` on the lexicon and active VOD list so either file can move
+between machines. Comparisons with the original pilot use the filenames for
+external configs. The old builder also included the diagnostic VOD's discovery
+JSON in lineage. The verifier discounts that legacy entry when its VOD is
+excluded, its capture is outside the saved coverage and its Parquet was never
+pinned. It compares configuration, coverage, folds, QC and output hashes.
+Review findings may be added to the dataset README and a separate `review.json`;
+they do not rewrite the immutable build-time quality report or saved split.
