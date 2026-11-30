@@ -1,6 +1,12 @@
 import { expect, test } from "@playwright/test";
 
-import { freshVodUrl, highlightedJobId, openSetup } from "./flows";
+import {
+  RENDER_TEST_TIMEOUT_MS,
+  RENDER_TIMEOUT_MS,
+  freshVodUrl,
+  highlightedJobId,
+  openSetup,
+} from "./flows";
 import {
   LIBRARY_HIGHLIGHT_URL,
   RESULTS_URL,
@@ -18,6 +24,7 @@ import {
 test("a highlights-only job makes its video and renders clips only on request", async ({
   page,
 }) => {
+  test.setTimeout(RENDER_TEST_TIMEOUT_MS);
   const exportPosts: string[] = [];
   page.on("request", (request) => {
     if (
@@ -52,7 +59,7 @@ test("a highlights-only job makes its video and renders clips only on request", 
   await expect(highlights.dialog).toBeVisible();
   await expect(
     highlights.dialog.getByText(/the highlights video is ready/i),
-  ).toBeVisible({ timeout: 60_000 });
+  ).toBeVisible({ timeout: RENDER_TIMEOUT_MS });
   await expect(
     highlights.dialog.getByRole("button", { name: /make a different one/i }),
   ).toBeVisible();
@@ -65,7 +72,7 @@ test("a highlights-only job makes its video and renders clips only on request", 
   await expect(renderFirst).toBeHidden();
   await expect(
     page.getByRole("link", { name: /^download clip 1$/i }),
-  ).toBeVisible({ timeout: 60_000 });
+  ).toBeVisible({ timeout: RENDER_TIMEOUT_MS });
   // One request in backend mode; the browser mock answers in the page, with no requests.
   expect(exportPosts.length).toBeLessThanOrEqual(1);
   if (process.env.E2E_API_ORIGIN?.trim()) expect(exportPosts).toHaveLength(1);
