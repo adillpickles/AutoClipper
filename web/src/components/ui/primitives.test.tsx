@@ -80,7 +80,7 @@ describe("UI primitives", () => {
           title="Server unreachable"
           message="Check that AutoClipper is running."
           details="code: offline"
-          primaryAction={<Button onClick={onRetry}>Retry</Button>}
+          primaryAction={<Button onClick={onRetry}>Try again</Button>}
           secondaryAction={
             <ButtonLink href="/" variant="secondary">
               Back home
@@ -102,7 +102,10 @@ describe("UI primitives", () => {
     const alert = screen.getByRole("alert");
     expect(alert.textContent).toContain("Server unreachable");
     expect(alert.textContent).toContain("code: offline");
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    // Quiet, like the empty state: centred, no panel box around it.
+    expect(alert.className).toContain("items-center");
+    expect(alert.className).not.toMatch(/bg-|rounded|border|shadow/);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(onRetry).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("link", { name: "Back home" })).toBeTruthy();
   });

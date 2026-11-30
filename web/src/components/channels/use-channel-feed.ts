@@ -7,11 +7,17 @@ import {
   getApiClient,
   POLL_INTERVAL_MS,
 } from "@/lib/api/client";
+import {
+  missingCredentials,
+  SERVER_UNREACHABLE_MESSAGE,
+  TWITCH_CREDENTIALS_MESSAGE,
+} from "@/lib/api/errors";
 import type { ChannelVodsResponse } from "@/lib/api/types";
 import { schedulePoll } from "@/lib/poll";
 import {
   markVodsSeen,
   readTrackedChannels,
+  startVisitBaseline,
   updateChannelInfo,
   visitBaseline,
 } from "@/lib/tracked-channels";
@@ -34,6 +40,7 @@ export const CHANNEL_VOD_LIMIT = 20;
 
 export interface ChannelLoadError {
   kind: "not_found" | "no_credentials" | "unavailable";
+  /** Plain words for the page; for `no_credentials` it names no settings (`missing` does). */
   message: string;
   /** The missing settings, for `no_credentials`. */
   missing: string[];
@@ -49,25 +56,26 @@ export type ChannelLoad =
     }
   | { status: "error"; error: ChannelLoadError };
 
-const UNREACHABLE =
-  "Can't reach the server. Check that AutoClipper is running and try again.";
-
 export function channelLoadError(error: unknown): ChannelLoadError {
   if (error instanceof ApiRequestError) {
-    const { code, message, details } = error.error;
+    const { code, message } = error.error;
     if (code === "channel_not_found" || code === "invalid_channel") {
       return { kind: "not_found", message, missing: [] };
     }
     if (code === "twitch_credentials_missing") {
-      const raw = details?.missing;
-      const missing = Array.isArray(raw)
-        ? raw.map(String)
-        : ["TWITCH_CLIENT_ID", "TWITCH_CLIENT_SECRET"];
-      return { kind: "no_credentials", message, missing };
+      return {
+        kind: "no_credentials",
+        message: TWITCH_CREDENTIALS_MESSAGE,
+        missing: missingCredentials(error.error),
+      };
     }
     return { kind: "unavailable", message, missing: [] };
   }
-  return { kind: "unavailable", message: UNREACHABLE, missing: [] };
+  return {
+    kind: "unavailable",
+    message: SERVER_UNREACHABLE_MESSAGE,
+    missing: [],
+  };
 }
 
 /** How many channel listings run at once (the browser shares ~6 connections per host). */
@@ -88,7 +96,8 @@ function selectedFirst(
  * (at most every 30 s) and every 10 minutes while the page is visible. At most three listings
  * run at once, the selected channel's first, so the status polls aren't kept waiting. A
  * failed background refresh keeps the last listing. The VODs shown before this tab's visit
- * mark the new ones; a channel's first listing is remembered as seen in full.
+ * mark the new ones; a channel's first listing is remembered as seen in full, and is this
+ * visit's baseline when the tab had none.
  */
 export function useChannelFeed(
   logins: readonly string[],
@@ -136,15 +145,14 @@ export function useChannelFeed(
     (login: string, data: ChannelVodsResponse) => {
       // Read before marking anything, so a first listing has no baseline and nothing is new.
       const seen = visitBaseline(login);
+      const ids = data.vods.map((vod) => vod.video_id);
       const stored = readTrackedChannels().find(
         (entry) => entry.login === login,
       );
-      if (stored && stored.seen_vod_ids === null) {
-        markVodsSeen(
-          login,
-          data.vods.map((vod) => vod.video_id),
-        );
-      }
+      if (stored && stored.seen_vod_ids === null) markVodsSeen(login, ids);
+      // A channel this tab lists for the first time (tracked here, say): what it lists now is
+      // the baseline, so VODs a later refresh finds in this visit are marked new.
+      if (seen === null) startVisitBaseline(login, ids);
       updateChannelInfo(data.channel);
       update(login, { status: "loaded", data, seen });
     },

@@ -13,7 +13,7 @@ import { usePosterFrame } from "@/lib/use-poster-frame";
  *
  * If the video fails to load, the placeholder goes away either way (#238). With `onFailed` the
  * parent decides what replaces the player (the results page shows its own message); without
- * it, a short "can't be played" note with a Retry button takes its place, and Retry loads the
+ * it, a short "can't be played" note with a "Try again" button takes its place, which loads the
  * file again from scratch.
  *
  * `controls="on-play"` (the results list and clip pop-up) shows one centred play button at rest
@@ -38,7 +38,7 @@ export function PosterVideo({
   const statusRef = useRef<HTMLDivElement | null>(null);
   const videoId = useId();
 
-  // Retry removes its own button, so keep keyboard focus from falling to <body>: on the new
+  // "Try again" removes its own button, so keep keyboard focus from falling to <body>: on the new
   // player while it loads, or on the message if the retry fails too.
   useEffect(() => {
     if (attempt === 0) return;
@@ -66,7 +66,7 @@ export function PosterVideo({
             setAttempt((n) => n + 1);
           }}
         >
-          Retry
+          Try again
         </Button>
       </div>
     );

@@ -7,7 +7,7 @@ export type AvatarSize = "xs" | "sm" | "md" | "lg" | "xl" | "2xl";
 const SIZE_CLASS: Record<AvatarSize, string> = {
   xs: "size-5 text-[0.5625rem]",
   sm: "size-6 text-2xs",
-  md: "size-8 text-xs",
+  md: "size-8 text-2xs",
   lg: "size-10 text-sm",
   xl: "size-14 text-base",
   // The tracked-channels bar.

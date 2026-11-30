@@ -199,4 +199,8 @@ export function resetApiClient(): void {
   client = null;
 }
 
-export { ApiRequestError } from "@/lib/api/errors";
+export {
+  ApiRequestError,
+  requestErrorMessage,
+  SERVER_UNREACHABLE_MESSAGE,
+} from "@/lib/api/errors";

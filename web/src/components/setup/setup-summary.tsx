@@ -69,6 +69,7 @@ export function ProfileMenu({
     <Menu
       label="Preset"
       align="start"
+      matchTriggerWidth
       trigger={(props) => (
         <button
           type="button"
@@ -183,10 +184,10 @@ export function SetupSummary({
         </p>
       )}
       {blockedReason && !error && (
-        <p className="text-xs text-ink-tertiary">{blockedReason}</p>
+        <p className="text-sm text-ink-tertiary">{blockedReason}</p>
       )}
       {existingJobId && (
-        <p className="flex flex-wrap items-center gap-x-1.5 text-xs text-ink-secondary">
+        <p className="flex flex-wrap items-center gap-x-1.5 text-sm text-ink-secondary">
           <CheckIcon className="size-3.5 text-status-done" />
           Analyzed before
           <span aria-hidden="true">·</span>
@@ -240,14 +241,14 @@ export function MobileSubmitBar({
           {message ? (
             <p
               data-testid="mobile-submit-message"
-              className={`line-clamp-2 text-xs ${
+              className={`line-clamp-2 text-sm ${
                 error ? "text-status-failed" : "text-ink-secondary"
               }`}
             >
               {message}
             </p>
           ) : (
-            <p className="truncate text-xs text-ink-secondary tabular-nums">
+            <p className="truncate text-sm text-ink-secondary tabular-nums">
               {formatTime(draft.rangeStartS)}–{formatTime(draft.rangeEndS)} ·{" "}
               {formatSpan(draft.rangeEndS - draft.rangeStartS)}
             </p>

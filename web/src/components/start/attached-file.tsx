@@ -79,13 +79,13 @@ export function AttachedFile({
           {prefix && <span className="text-ink-secondary">{prefix} </span>}
           {entry.filename}
         </span>
-        <span className="shrink-0 text-xs text-ink-tertiary tabular-nums">
+        <span className="shrink-0 text-2xs text-ink-tertiary tabular-nums">
           {formatBytes(entry.size)}
         </span>
       </p>
       <span
         role="status"
-        className={`flex shrink-0 items-center gap-1 text-xs tabular-nums ${
+        className={`flex shrink-0 items-center gap-1 text-2xs tabular-nums ${
           failed
             ? "text-status-failed"
             : entry.status === "done"
@@ -112,7 +112,7 @@ export function AttachedFile({
           className="h-7 px-2"
         >
           <RefreshIcon aria-hidden="true" className="size-3.5" />
-          Retry
+          Try again
         </Button>
       )}
       <IconButton

@@ -46,6 +46,15 @@ export interface FloatingTriggerProps {
 export const FLOATING_PANEL =
   "invisible fixed top-0 left-0 z-[60] rounded-card border border-border-strong bg-surface-elevated text-ink-primary data-placed:visible motion-safe:animate-pop-in focus:outline-none";
 
+/** The control a panel focuses when it opens: its first one that isn't an (i) (`InfoTip`). */
+export function initialFocus(panel: HTMLElement): HTMLElement | null {
+  return (
+    focusableWithin(panel).find(
+      (element) => !element.hasAttribute("data-info-tip"),
+    ) ?? null
+  );
+}
+
 /** After focus leaves a portal panel by Tab, continue from its trigger in page order. */
 export function returnFocusForTab(
   trigger: HTMLElement | null,
@@ -116,11 +125,12 @@ export function Popover({
   );
 
   // Move focus into the panel once it's placed (an unplaced panel is invisible, and invisible
-  // elements can't take focus).
+  // elements can't take focus): to its first real control, past any (i) help buttons, or to the
+  // panel itself when it has nothing else.
   useEffect(() => {
     const panel = panelRef.current;
     if (!open || !panel) return;
-    (focusableWithin(panel)[0] ?? panel).focus({ preventScroll: true });
+    (initialFocus(panel) ?? panel).focus({ preventScroll: true });
   }, [open, mounted]);
 
   function handlePanelKeyDown(event: KeyboardEvent<HTMLDivElement>) {

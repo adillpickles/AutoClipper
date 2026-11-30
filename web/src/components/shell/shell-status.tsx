@@ -2,8 +2,7 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 
-import { FOCUS_RING } from "@/components/ui/button";
-import { StatusChip } from "@/components/ui/status";
+import { StatusChip, StatusDot } from "@/components/ui/status";
 import { Tooltip } from "@/components/ui/tooltip";
 import { getApiClient, isMockMode } from "@/lib/api/client";
 
@@ -52,18 +51,50 @@ const MOCK_EXPLANATION = {
     "The server runs sample jobs (started with --jobs mock), not real analyses.",
 } as const;
 
-/** The right side of the top bar: the mock-data chip and the setup status. */
-export function ShellStatus() {
+/**
+ * The mock-data status: a quiet chip, not a control (no tab stop). Hovering shows what it means;
+ * screen readers read it with the chip. `compact` (a focus page's top bar) shrinks it to a dot
+ * on phones, so the page title keeps its room.
+ */
+function MockDataStatus({
+  mock,
+  compact,
+}: {
+  mock: "browser" | "server";
+  compact: boolean;
+}) {
+  const explanation = MOCK_EXPLANATION[mock];
+  return (
+    <Tooltip content={explanation} side="bottom">
+      <span data-testid="mock-data-status" className="inline-flex">
+        <span
+          data-testid="mock-data-chip"
+          className={compact ? "hidden sm:inline-flex" : "inline-flex"}
+        >
+          <StatusChip status="neutral">
+            <span aria-hidden="true">Mock data</span>
+          </StatusChip>
+        </span>
+        {compact && (
+          <span
+            aria-hidden="true"
+            className="inline-flex size-5 items-center justify-center rounded-pill bg-status-neutral-soft sm:hidden"
+          >
+            <StatusDot status="neutral" />
+          </span>
+        )}
+        <span className="sr-only">Mock data. {explanation}</span>
+      </span>
+    </Tooltip>
+  );
+}
+
+/** The right side of the top bar: the mock-data status and the setup status. */
+export function ShellStatus({ compact = false }: { compact?: boolean }) {
   const mock = useMockData();
   return (
     <div className="flex shrink-0 items-center gap-1.5">
-      {mock && (
-        <Tooltip content={MOCK_EXPLANATION[mock]} side="bottom" describe>
-          <span tabIndex={0} className={`rounded-pill ${FOCUS_RING}`}>
-            <StatusChip status="neutral">Mock data</StatusChip>
-          </span>
-        </Tooltip>
-      )}
+      {mock && <MockDataStatus mock={mock} compact={compact} />}
       <PreflightStatus />
     </div>
   );

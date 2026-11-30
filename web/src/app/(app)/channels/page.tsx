@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 
 import { ChannelsView } from "@/components/channels/channels-view";
+import { MainContent } from "@/components/shell/main-content";
 
 export const metadata: Metadata = {
   title: "Channels",
@@ -11,16 +12,12 @@ export const metadata: Metadata = {
 
 export default function ChannelsPage() {
   return (
-    <div className="flex w-full flex-1 flex-col px-4 sm:px-6 lg:px-8">
-      <main
-        id="main-content"
-        tabIndex={-1}
-        className="flex flex-1 flex-col pt-4 pb-10 focus:outline-none sm:pt-5"
-      >
+    <div className="mx-auto flex w-full max-w-7xl flex-1 flex-col px-4 sm:px-8">
+      <MainContent className="flex min-w-0 flex-1 flex-col pt-4 pb-10 sm:pt-5">
         <Suspense>
           <ChannelsView />
         </Suspense>
-      </main>
+      </MainContent>
     </div>
   );
 }

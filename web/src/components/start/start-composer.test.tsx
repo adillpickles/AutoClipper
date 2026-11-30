@@ -98,8 +98,23 @@ describe("StartComposer", () => {
       screen
         .getByRole("link", { name: /Pick from user_001's VODs/ })
         .getAttribute("href"),
-    ).toBe("/channels?channel=user_001");
+    ).toBe("/channels?channel=user_001&track=1");
     expect(state.push).not.toHaveBeenCalled();
+  });
+
+  it("has both placeholders in the first render, picked by CSS", async () => {
+    await renderReady();
+    // The phone's shorter one is hidden by CSS above 640px; the long one hidden below.
+    expect(linkInput().getAttribute("placeholder")).toBe(
+      "Paste a Twitch VOD link",
+    );
+    expect(linkInput().className).toContain(
+      "max-sm:placeholder:text-transparent",
+    );
+    const short = screen.getByTestId("vod-placeholder-short");
+    expect(short.textContent).toBe("Twitch VOD link");
+    expect(short.getAttribute("aria-hidden")).toBe("true");
+    expect(short.className).toContain("max-sm:peer-placeholder-shown:flex");
   });
 
   it("looks the VOD up, then opens the setup page with the chosen preset", async () => {
@@ -238,7 +253,7 @@ describe("StartComposer", () => {
       size_bytes: 12,
       duration_s: 360,
     });
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(chip.getAttribute("data-status")).toBe("done"));
   });
 

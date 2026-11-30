@@ -227,6 +227,45 @@ describe("Popover", () => {
       screen.getByRole("dialog", { name: "About the range" }).textContent,
     ).toBe("Only this part is analyzed.");
   });
+
+  it("moves focus to its first real control, past an (i)", () => {
+    render(
+      <Popover
+        label="Setup status"
+        trigger={(props) => (
+          <button type="button" {...props}>
+            Setup
+          </button>
+        )}
+      >
+        <InfoTip label="About the tools">Pinned builds.</InfoTip>
+        <button type="button">Download missing tools</button>
+      </Popover>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Setup" }));
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Download missing tools" }),
+    );
+  });
+
+  it("focuses itself when an (i) is all it has", () => {
+    render(
+      <Popover
+        label="Help"
+        trigger={(props) => (
+          <button type="button" {...props}>
+            Help
+          </button>
+        )}
+      >
+        Some text <InfoTip label="More">More text.</InfoTip>
+      </Popover>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Help" }));
+    expect(document.activeElement).toBe(
+      screen.getByRole("dialog", { name: "Help" }),
+    );
+  });
 });
 
 function MenuHarness({

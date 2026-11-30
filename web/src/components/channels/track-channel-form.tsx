@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 
+import { CredentialsHelp } from "@/components/setup/credentials-help";
 import { Button } from "@/components/ui/button";
 import { FieldMessage } from "@/components/ui/input";
 import { channelInputMessage, parseChannel } from "@/lib/api/channel";
@@ -13,7 +14,11 @@ import {
   trackChannel,
 } from "@/lib/tracked-channels";
 
-import { CHANNEL_VOD_LIMIT, channelLoadError } from "./use-channel-feed";
+import {
+  CHANNEL_VOD_LIMIT,
+  channelLoadError,
+  type ChannelLoadError,
+} from "./use-channel-feed";
 
 const FULL_MESSAGE = `You're tracking ${MAX_TRACKED_CHANNELS} channels, the most this page keeps. Untrack one to add another.`;
 
@@ -39,6 +44,8 @@ export function TrackChannelForm({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [value, setValue] = useState(initialValue);
   const [error, setError] = useState<string | null>(null);
+  // The server has no Twitch credentials: the message, plus the way to set them up.
+  const [credentials, setCredentials] = useState<ChannelLoadError | null>(null);
   const [pending, setPending] = useState(false);
   const seq = useRef(0);
   const autoSubmitted = useRef(false);
@@ -53,6 +60,7 @@ export function TrackChannelForm({
   }, []);
 
   async function submit(text: string) {
+    setCredentials(null);
     const invalid = channelInputMessage(text);
     if (invalid !== null) {
       setError(invalid);
@@ -87,7 +95,9 @@ export function TrackChannelForm({
       onTracked(data.channel.login.toLowerCase(), data);
     } catch (caught) {
       if (current !== seq.current || !alive.current) return;
-      setError(channelLoadError(caught).message);
+      const failure = channelLoadError(caught);
+      setError(failure.message);
+      setCredentials(failure.kind === "no_credentials" ? failure : null);
       inputRef.current?.focus();
     } finally {
       if (current === seq.current && alive.current) setPending(false);
@@ -121,7 +131,7 @@ export function TrackChannelForm({
     >
       <label
         htmlFor={id}
-        className={hero ? "sr-only" : "text-xs font-medium text-ink-secondary"}
+        className={hero ? "sr-only" : "text-sm font-medium text-ink-secondary"}
       >
         Channel name or link
       </label>
@@ -145,6 +155,7 @@ export function TrackChannelForm({
           onChange={(event) => {
             setValue(event.target.value);
             setError(null);
+            setCredentials(null);
           }}
           aria-invalid={error !== null || undefined}
           aria-describedby={error ? errorId : undefined}
@@ -173,6 +184,15 @@ export function TrackChannelForm({
         >
           {error}
         </FieldMessage>
+      )}
+      {credentials && (
+        <div className={hero ? "px-5" : ""}>
+          <CredentialsHelp
+            missing={credentials.missing}
+            size="sm"
+            variant="secondary"
+          />
+        </div>
       )}
     </form>
   );

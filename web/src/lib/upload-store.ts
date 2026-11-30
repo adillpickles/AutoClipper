@@ -8,6 +8,7 @@
 import { useSyncExternalStore } from "react";
 
 import { ApiRequestError, getApiClient } from "@/lib/api/client";
+import { SERVER_UNREACHABLE_MESSAGE } from "@/lib/api/errors";
 import type { UploadProgress, VideoUpload } from "@/lib/api/types";
 
 export type UploadStatus = "uploading" | "done" | "failed" | "cancelled";
@@ -34,8 +35,7 @@ interface Internal {
 }
 
 const SESSION_KEY = "autoclipper.uploads";
-const FAILED_MESSAGE =
-  "Upload failed before finishing. Check that the server is running and try again.";
+const FAILED_MESSAGE = `Upload failed before finishing. ${SERVER_UNREACHABLE_MESSAGE}`;
 
 const uploads = new Map<string, Internal>();
 const listeners = new Set<() => void>();

@@ -131,17 +131,32 @@ function ChipsHarness() {
 
 describe("FilterChips", () => {
   it("shows counts, colors the active chip and moves with arrows", () => {
+    // jsdom has no layout: place each chip 60px after the one before it.
+    vi.spyOn(HTMLElement.prototype, "offsetLeft", "get").mockImplementation(
+      function (this: HTMLElement) {
+        const siblings = Array.from(this.parentElement?.children ?? []);
+        return siblings.indexOf(this) * 60;
+      },
+    );
     render(<ChipsHarness />);
     const group = screen.getByRole("radiogroup", { name: "Filter by status" });
     const running = screen.getByRole("radio", { name: /running/i });
     expect(running.textContent).toContain("2");
-    expect(running.className).not.toContain("bg-status-running-soft");
+    // Chip text is 11px.
+    expect(running.className).toContain("text-2xs");
+    const indicator = screen.getByTestId("filter-chip-indicator");
+    expect(indicator.className).toContain("bg-status-neutral-soft");
+    // The first placement doesn't slide in.
+    expect(indicator.className).not.toContain("transition");
 
     fireEvent.keyDown(group, { key: "ArrowDown" });
     expect(screen.getByRole("status").textContent).toBe("running");
     expect(running.getAttribute("aria-checked")).toBe("true");
-    expect(running.className).toContain("bg-status-running-soft");
     expect(running.className).toContain("text-status-running");
+    // One tint slides to the chosen chip, on the app's ease-out curve.
+    expect(indicator.className).toContain("bg-status-running-soft");
+    expect(indicator.className).toContain("duration-200");
+    expect(indicator.className).toContain("ease-out");
     expect(document.activeElement).toBe(running);
 
     fireEvent.keyDown(group, { key: "ArrowRight" });
@@ -150,6 +165,7 @@ describe("FilterChips", () => {
     // Keys other than arrows, Home and End are left alone.
     fireEvent.keyDown(group, { key: "a" });
     expect(screen.getByRole("status").textContent).toBe("all");
+    vi.restoreAllMocks();
   });
 });
 

@@ -28,7 +28,7 @@ function LayoutChoices({
   }
   return (
     <div className="flex flex-col gap-2.5" onClick={closeOnPick}>
-      <p className="text-xs font-medium text-ink-secondary">Layout</p>
+      <p className="text-sm font-medium text-ink-secondary">Layout</p>
       <LayoutThumbPicker
         layouts={layouts}
         value={value}

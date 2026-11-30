@@ -10,7 +10,8 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { OK_STATUS_MS, ShareMenu } from "@/components/share-menu";
+import { ShareMenu } from "@/components/share-menu";
+import { TOAST_MS, ToastProvider } from "@/components/ui/toast";
 import type { ShareEnvironment } from "@/lib/share";
 
 const LINK = "https://www.twitch.tv/videos/9000000001?t=2m5s";
@@ -30,21 +31,36 @@ function mp4Fetch() {
 
 function renderMenu(environment: ShareEnvironment) {
   return render(
-    <ShareMenu
-      fileUrl="/api/v1/exports/exp_1/file"
-      filename="streamer_2026-10-13_chat-lost-it_00-02-05.mp4"
-      title="Chat lost it"
-      channel="Streamer"
-      videoId="9000000001"
-      startS={125}
-      subject="clip 1"
-      environment={environment}
-    />,
+    <ToastProvider>
+      <ShareMenu
+        fileUrl="/api/v1/exports/exp_1/file"
+        filename="streamer_2026-10-13_chat-lost-it_00-02-05.mp4"
+        title="Chat lost it"
+        channel="Streamer"
+        videoId="9000000001"
+        startS={125}
+        subject="clip 1"
+        environment={environment}
+      />
+    </ToastProvider>,
   );
 }
 
 function trigger() {
   return screen.getByRole("button", { name: "Share clip 1" });
+}
+
+/** The toasts' text (confirmations, and failures after the menu closed). */
+function toasts(): string {
+  return screen.getByTestId("toasts").textContent ?? "";
+}
+
+/** The menu's own live region (notes shown inside the open menu). */
+function menuStatus(): string {
+  const region = screen
+    .getAllByRole("status")
+    .find((element) => element.getAttribute("data-testid") !== "toasts");
+  return region?.textContent ?? "";
 }
 
 afterEach(() => {
@@ -129,7 +145,7 @@ describe("ShareMenu", () => {
       "streamer_2026-10-13_chat-lost-it_00-02-05.mp4",
     );
     expect(data.text).toContain(LINK);
-    expect(screen.getByRole("status").textContent).toContain("Shared.");
+    expect(toasts()).toContain("Shared.");
     expect(document.activeElement).toBe(trigger());
   });
 
@@ -151,9 +167,7 @@ describe("ShareMenu", () => {
     const data = (share.mock.calls[0] as unknown as [ShareData])[0];
     expect(data.files).toBeUndefined();
     expect(data.text).toContain("Chat lost it · Streamer on Twitch");
-    expect(screen.getByRole("status").textContent).toContain(
-      "Shared the caption and link",
-    );
+    expect(toasts()).toContain("Shared the caption and link");
   });
 
   it("says nothing was shared when the share sheet is cancelled", async () => {
@@ -166,7 +180,8 @@ describe("ShareMenu", () => {
       fireEvent.click(screen.getByRole("menuitem", { name: /Share video/ }));
     });
     expect(share).toHaveBeenCalled();
-    expect(screen.getByRole("status").textContent).toBe("");
+    expect(toasts()).toBe("");
+    expect(menuStatus()).toBe("");
     expect(screen.queryByText(/Shared/)).toBeNull();
   });
 
@@ -179,14 +194,15 @@ describe("ShareMenu", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("menuitem", { name: /Share video/ }));
     });
-    expect(screen.getByRole("status").textContent).toContain(
-      "Press Share again",
-    );
+    expect(menuStatus()).toContain("Press Share again");
+    // Shown inside the open menu.
+    expect(screen.getByRole("menu").textContent).toContain("Press Share again");
   });
 
-  it("copies the caption and the timestamp link", async () => {
+  it("copies the caption and the timestamp link, confirming in a toast", async () => {
     const writeText = vi.fn(async () => {});
     renderMenu({ writeText });
+    const root = trigger().parentElement as HTMLElement;
     fireEvent.click(trigger());
     await act(async () => {
       fireEvent.click(screen.getByRole("menuitem", { name: /Copy caption/ }));
@@ -194,7 +210,11 @@ describe("ShareMenu", () => {
     expect(writeText).toHaveBeenLastCalledWith(
       `Chat lost it · Streamer on Twitch\nWatch it on the VOD: ${LINK}`,
     );
-    expect(screen.getByRole("status").textContent).toContain("Caption copied.");
+    expect(toasts()).toContain("Caption copied.");
+    // Nothing is added next to the trigger, so a tile's action row keeps its size: the
+    // trigger and its (empty) live region, and then the toasts.
+    expect(root.children).toHaveLength(2);
+    expect(root.nextElementSibling?.getAttribute("data-testid")).toBe("toasts");
 
     fireEvent.click(trigger());
     await act(async () => {
@@ -203,7 +223,7 @@ describe("ShareMenu", () => {
       );
     });
     expect(writeText).toHaveBeenLastCalledWith(LINK);
-    expect(screen.getByRole("status").textContent).toContain("Link copied.");
+    expect(toasts()).toContain("Link copied.");
   });
 
   it("falls back to execCommand when the Clipboard API rejects", async () => {
@@ -221,7 +241,7 @@ describe("ShareMenu", () => {
       fireEvent.click(screen.getByRole("menuitem", { name: /Copy caption/ }));
     });
     expect(execCommand).toHaveBeenCalledWith("copy");
-    expect(screen.getByRole("status").textContent).toContain("Caption copied.");
+    expect(toasts()).toContain("Caption copied.");
   });
 
   it("shows the text to copy by hand when every clipboard path fails", async () => {
@@ -239,16 +259,21 @@ describe("ShareMenu", () => {
         screen.getByRole("menuitem", { name: /Copy VOD timestamp link/ }),
       );
     });
-    expect(screen.getByRole("status").textContent).toContain("Couldn't copy");
-    await waitFor(() =>
-      expect(
-        (
-          screen.getByRole("textbox", {
-            name: "Text to copy",
-          }) as HTMLTextAreaElement
-        ).value,
-      ).toBe(LINK),
-    );
+    expect(menuStatus()).toContain("Couldn't copy");
+    // The text takes the menu's place, selected, instead of opening under the trigger.
+    const panel = screen.getByRole("dialog", { name: "Copy the link" });
+    const text = screen.getByRole("textbox", {
+      name: "Text to copy",
+    }) as HTMLTextAreaElement;
+    expect(panel.contains(text)).toBe(true);
+    expect(text.value).toBe(LINK);
+    await waitFor(() => expect(document.activeElement).toBe(text));
+    expect(toasts()).toBe("");
+
+    // Escape closes it and returns to the trigger.
+    fireEvent.keyDown(text, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Copy the link" })).toBeNull();
+    expect(document.activeElement).toBe(trigger());
   });
 
   it("labels the link 'Copy VOD link' for a whole-stream video", () => {
@@ -340,9 +365,7 @@ describe("ShareMenu review fixes", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("menuitem", { name: /Share video/ }));
     });
-    expect(screen.getByRole("status").textContent).toContain(
-      "Press Share again",
-    );
+    expect(menuStatus()).toContain("Press Share again");
     // The menu stays open with the loaded file for the second press.
     expect(screen.getByRole("menu")).toBeTruthy();
 
@@ -350,9 +373,7 @@ describe("ShareMenu review fixes", () => {
       fireEvent.click(screen.getByRole("menuitem", { name: /Share video/ }));
     });
     expect(share).toHaveBeenCalledTimes(2);
-    expect(screen.getByRole("status").textContent).toContain(
-      "Download the video or copy the caption",
-    );
+    expect(menuStatus()).toContain("Download the video or copy the caption");
     const labels = screen
       .getAllByRole("menuitem")
       .map((item) => item.textContent ?? "");
@@ -365,7 +386,7 @@ describe("ShareMenu review fixes", () => {
     expect(screen.queryByRole("menuitem", { name: /Share video/ })).toBeNull();
   });
 
-  it("clears a success message after a few seconds", async () => {
+  it("clears a confirmation after a few seconds", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       renderMenu({ writeText: vi.fn(async () => {}) });
@@ -373,14 +394,27 @@ describe("ShareMenu review fixes", () => {
       await act(async () => {
         fireEvent.click(screen.getByRole("menuitem", { name: /Copy caption/ }));
       });
-      expect(screen.getByRole("status").textContent).toBe("Caption copied.");
+      expect(toasts()).toBe("Caption copied.");
       act(() => {
-        vi.advanceTimersByTime(OK_STATUS_MS);
+        vi.advanceTimersByTime(TOAST_MS);
       });
-      expect(screen.getByRole("status").textContent).toBe("");
+      expect(toasts()).toBe("");
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("reports a failed share in a toast once the menu closes", async () => {
+    const share = vi.fn(async () => {
+      throw new Error("boom");
+    });
+    renderMenu({ share, canShare: () => true, fetch: mp4Fetch() });
+    fireEvent.click(trigger());
+    await act(async () => {
+      fireEvent.click(screen.getByRole("menuitem", { name: /Share video/ }));
+    });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(toasts()).toContain("Sharing didn't work");
   });
 });
 

@@ -20,6 +20,7 @@ import {
   type IconButtonVariant,
 } from "@/components/ui/icon-button";
 import { ShareIcon } from "@/components/ui/icons";
+import { useToast } from "@/components/ui/toast";
 import { Tooltip } from "@/components/ui/tooltip";
 import {
   browserShareEnvironment,
@@ -35,9 +36,13 @@ import {
   type ShareOutcome,
 } from "@/lib/share";
 
-type Status =
-  | { tone: "ok" | "info"; text: string }
-  | { tone: "error"; text: string; manual?: string };
+type Status = { tone: "ok" | "info" | "error"; text: string };
+
+/** Text the clipboard refused, shown in the menu's place to copy by hand. */
+interface ManualCopy {
+  what: string;
+  text: string;
+}
 
 const STATUS_FOR: Partial<Record<ShareOutcome["kind"] | "blocked", Status>> = {
   "shared-file": { tone: "ok", text: "Shared." },
@@ -65,10 +70,7 @@ const STATUS_FOR: Partial<Record<ShareOutcome["kind"] | "blocked", Status>> = {
 
 const ITEM =
   "flex min-h-11 w-full flex-col items-start justify-center gap-0.5 rounded-control px-2.5 py-2 text-left text-sm font-medium text-ink-primary outline-none transition-colors hover:bg-white/[0.07] focus:bg-white/[0.07] disabled:cursor-wait disabled:opacity-60";
-const HINT = "text-xs font-normal text-ink-secondary";
-
-/** How long a success message stays before it clears. */
-export const OK_STATUS_MS = 4000;
+const HINT = "text-sm font-normal text-ink-secondary";
 
 /** Whether this browser has the Popover API (the menu renders only on the client). */
 function supportsPopover(): boolean {
@@ -83,8 +85,10 @@ function supportsPopover(): boolean {
  * where the browser accepts files, otherwise the caption and VOD link, plus Download, "Copy
  * caption" and "Copy VOD link" everywhere. Render it only once the file is finished.
  *
- * Returns the trigger and a visible status line as siblings, so in a wrapping row the status
- * takes a line of its own.
+ * Confirmations ("Caption copied.") and failures after the menu closes are toasts, so nothing
+ * is added next to the trigger: a tile's action row never changes size. A note that needs the
+ * menu (press Share again) shows inside it, and text the clipboard refused shows in the menu's
+ * place, selected, to copy by hand.
  */
 export function ShareMenu({
   fileUrl,
@@ -129,13 +133,17 @@ export function ShareMenu({
   const [open, setOpen] = useState(false);
   const [capability, setCapability] = useState<ShareCapability>("none");
   const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState<Status | null>(null);
+  // A note inside the open menu (press Share again; sharing doesn't work here).
+  const [note, setNote] = useState<Status | null>(null);
+  const [manual, setManual] = useState<ManualCopy | null>(null);
+  const toast = useToast();
   // The browser refused the share sheet twice: offer only Download and copy from now on.
   const [shareBlocked, setShareBlocked] = useState(false);
   const retriedRef = useRef(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const manualRef = useRef<HTMLTextAreaElement | null>(null);
   // The one prefetched MP4: loaded while the menu is open, aborted and dropped when it closes.
   const fileRef = useRef<{
     url: string;
@@ -187,7 +195,8 @@ export function ShareMenu({
     const current = env();
     const next = shareCapability(current);
     setCapability(next);
-    setStatus(null);
+    setNote(null);
+    setManual(null);
     retriedRef.current = false;
     setOpen(true);
     // Load the MP4 while the menu is open: the share sheet must open within the click's
@@ -202,17 +211,13 @@ export function ShareMenu({
     return dropFile;
   }, [open]);
 
-  // Success messages clear by themselves; errors stay until the next action.
-  useEffect(() => {
-    if (status?.tone !== "ok") return;
-    const timer = setTimeout(() => setStatus(null), OK_STATUS_MS);
-    return () => clearTimeout(timer);
-  }, [status]);
-
   function closeMenu(returnFocus: boolean) {
     setOpen(false);
+    setManual(null);
     if (returnFocus) triggerRef.current?.focus();
   }
+
+  const manualOpen = manual !== null;
 
   // Show the menu in the top layer where the Popover API exists, so a card's or dialog's
   // `overflow: hidden` can't clip it, placed next to the trigger and kept on screen. It stays
@@ -241,7 +246,8 @@ export function ShareMenu({
       });
     };
     try {
-      menu.showPopover();
+      // Placed again when the copy-by-hand panel replaces the menu (it is taller).
+      if (!menu.matches(":popover-open")) menu.showPopover();
     } catch {
       return;
     }
@@ -252,7 +258,7 @@ export function ShareMenu({
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
     };
-  }, [open, side, align]);
+  }, [open, side, align, manualOpen]);
 
   // Focus the first item when the menu opens.
   useEffect(() => {
@@ -261,6 +267,13 @@ export function ShareMenu({
       ?.querySelector<HTMLElement>("[role='menuitem']:not([disabled])")
       ?.focus();
   }, [open]);
+
+  // Text to copy by hand takes the menu's place, selected.
+  useEffect(() => {
+    if (!manual) return;
+    manualRef.current?.focus();
+    manualRef.current?.select();
+  }, [manual]);
 
   // A press outside closes the menu without moving focus.
   useEffect(() => {
@@ -272,6 +285,7 @@ export function ShareMenu({
         !rootRef.current.contains(event.target)
       ) {
         setOpen(false);
+        setManual(null);
       }
     };
     document.addEventListener("pointerdown", onPointerDown);
@@ -279,6 +293,8 @@ export function ShareMenu({
   }, [open]);
 
   function onMenuKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    // The copy-by-hand panel keeps its keys (arrows move in the text) except these two.
+    if (manual && event.key !== "Escape" && event.key !== "Tab") return;
     const list = items();
     const index = list.indexOf(document.activeElement as HTMLElement);
     let next: HTMLElement | undefined;
@@ -337,32 +353,34 @@ export function ShareMenu({
       // the file) open for one more press; a second refusal means sharing won't work here.
       if (!retriedRef.current) {
         retriedRef.current = true;
-        setStatus(STATUS_FOR.retry ?? null);
+        setNote(STATUS_FOR.retry ?? null);
       } else {
         setShareBlocked(true);
         dropFile();
-        setStatus(STATUS_FOR.blocked ?? null);
+        setNote(STATUS_FOR.blocked ?? null);
       }
       focusFirstItem();
       return;
     }
     // A cancelled share sheet is not a share: show nothing.
-    setStatus(STATUS_FOR[outcome.kind] ?? null);
+    const result = STATUS_FOR[outcome.kind];
+    if (result) {
+      toast.show(result.text, {
+        tone: result.tone === "error" ? "failed" : "done",
+      });
+    }
     closeMenu(true);
   }
 
   async function copy(text: string, what: string) {
     const copied = await copyText(text, env());
-    setStatus(
-      copied
-        ? { tone: "ok", text: `${what} copied.` }
-        : {
-            tone: "error",
-            text: `Couldn't copy the ${what.toLowerCase()}. Select it below and copy it.`,
-            manual: text,
-          },
-    );
-    closeMenu(true);
+    if (copied) {
+      toast.show(`${what} copied.`, { tone: "done" });
+      closeMenu(true);
+      return;
+    }
+    setNote(null);
+    setManual({ what, text });
   }
 
   const shareLabel =
@@ -386,132 +404,141 @@ export function ShareMenu({
   };
 
   return (
-    <>
-      <div ref={rootRef} className={`relative ${className}`}>
-        {trigger === "icon" ? (
-          <Tooltip content="Share" disabled={open}>
-            <button
-              ref={triggerRef}
-              id={triggerId}
-              type="button"
-              aria-label={`Share ${subject}`}
-              {...triggerProps}
-              className={iconButtonClasses({
-                variant: iconVariant,
-                size: size === "sm" ? "sm" : "md",
-              })}
-            >
-              <ShareIcon />
-            </button>
-          </Tooltip>
-        ) : (
-          <Button
+    <div ref={rootRef} className={`relative ${className}`}>
+      {trigger === "icon" ? (
+        <Tooltip content="Share" disabled={open}>
+          <button
             ref={triggerRef}
             id={triggerId}
-            variant={variant}
-            size={size}
-            className={variant === "ghost" ? "justify-start" : ""}
+            type="button"
+            aria-label={`Share ${subject}`}
             {...triggerProps}
+            className={iconButtonClasses({
+              variant: iconVariant,
+              size: size === "sm" ? "sm" : "md",
+            })}
           >
             <ShareIcon />
-            Share <span className="sr-only">{subject}</span>
-          </Button>
-        )}
-        {open && (
-          <div
-            ref={menuRef}
-            id={menuId}
-            role="menu"
-            popover={supportsPopover() ? "manual" : undefined}
-            aria-labelledby={triggerId}
-            onKeyDown={onMenuKeyDown}
-            className={`absolute z-[60] flex w-64 max-w-[calc(100vw-2rem)] flex-col gap-0.5 rounded-card border border-border-strong bg-surface-elevated p-1 text-ink-primary motion-safe:animate-pop-in ${
-              side === "top" ? "bottom-full mb-2" : "top-full mt-2"
-            } ${align === "end" ? "right-0" : "left-0"}`}
-          >
-            {capability !== "none" && !shareBlocked && (
+          </button>
+        </Tooltip>
+      ) : (
+        <Button
+          ref={triggerRef}
+          id={triggerId}
+          variant={variant}
+          size={size}
+          className={variant === "ghost" ? "justify-start" : ""}
+          {...triggerProps}
+        >
+          <ShareIcon />
+          Share <span className="sr-only">{subject}</span>
+        </Button>
+      )}
+      {open && (
+        <div
+          ref={menuRef}
+          id={menuId}
+          role={manual ? "dialog" : "menu"}
+          popover={supportsPopover() ? "manual" : undefined}
+          aria-labelledby={manual ? undefined : triggerId}
+          aria-label={
+            manual ? `Copy the ${manual.what.toLowerCase()}` : undefined
+          }
+          onKeyDown={onMenuKeyDown}
+          className={`absolute z-[60] flex w-64 max-w-[calc(100vw-2rem)] flex-col gap-0.5 rounded-card border border-border-strong bg-surface-elevated p-1 text-ink-primary motion-safe:animate-pop-in ${
+            side === "top" ? "bottom-full mb-2" : "top-full mt-2"
+          } ${align === "end" ? "right-0" : "left-0"}`}
+        >
+          {manual ? (
+            <div className="flex flex-col gap-2 p-1.5">
+              <p className="text-sm text-pretty text-status-failed">
+                Couldn&apos;t copy the {manual.what.toLowerCase()}. Copy it from
+                here.
+              </p>
+              <textarea
+                ref={manualRef}
+                readOnly
+                value={manual.text}
+                rows={4}
+                aria-label="Text to copy"
+                onFocus={(event) => event.currentTarget.select()}
+                className={`w-full resize-none rounded-control border border-border-strong bg-surface-control px-2.5 py-2 text-sm text-ink-primary tabular-nums ${FOCUS_RING}`}
+              />
+            </div>
+          ) : (
+            <>
+              {note && (
+                // Announced by the live region below; shown here for sighted users.
+                <p
+                  aria-hidden="true"
+                  className={`px-2.5 pt-1.5 pb-1 text-sm text-pretty ${
+                    note.tone === "error"
+                      ? "text-status-failed"
+                      : "text-ink-secondary"
+                  }`}
+                >
+                  {note.text}
+                </p>
+              )}
+              {capability !== "none" && !shareBlocked && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  tabIndex={-1}
+                  className={ITEM}
+                  disabled={busy}
+                  onClick={() => void share()}
+                >
+                  {busy ? "Preparing the video…" : shareLabel}
+                  <span className={HINT}>{shareHint}</span>
+                </button>
+              )}
+              <a
+                role="menuitem"
+                tabIndex={-1}
+                href={fileUrl}
+                download={filename}
+                className={ITEM}
+                onClick={() => closeMenu(true)}
+              >
+                Download
+                <span className={HINT}>Save the MP4 to post it yourself</span>
+              </a>
               <button
                 type="button"
                 role="menuitem"
                 tabIndex={-1}
                 className={ITEM}
-                disabled={busy}
-                onClick={() => void share()}
+                onClick={() => void copy(caption, "Caption")}
               >
-                {busy ? "Preparing the video…" : shareLabel}
-                <span className={HINT}>{shareHint}</span>
+                Copy caption
+                <span className={HINT}>Title, channel and VOD link</span>
               </button>
-            )}
-            <a
-              role="menuitem"
-              tabIndex={-1}
-              href={fileUrl}
-              download={filename}
-              className={ITEM}
-              onClick={() => closeMenu(true)}
-            >
-              Download
-              <span className={HINT}>Save the MP4 to post it yourself</span>
-            </a>
-            <button
-              type="button"
-              role="menuitem"
-              tabIndex={-1}
-              className={ITEM}
-              onClick={() => void copy(caption, "Caption")}
-            >
-              Copy caption
-              <span className={HINT}>Title, channel and VOD link</span>
-            </button>
-            {link && (
-              <button
-                type="button"
-                role="menuitem"
-                tabIndex={-1}
-                className={ITEM}
-                onClick={() => void copy(link, "Link")}
-              >
-                {hasStart ? "Copy VOD timestamp link" : "Copy VOD link"}
-                <span className={HINT}>
-                  {hasStart
-                    ? "Opens the stream at this moment"
-                    : "Opens the full stream on Twitch"}
-                </span>
-              </button>
-            )}
-          </div>
-        )}
-        <span role="status" aria-live="polite" className="sr-only">
-          {status?.text ?? ""}
-        </span>
-      </div>
-      {status && (
-        <div className="flex basis-full flex-col gap-1.5">
-          {/* Announced by the live region above; shown here for sighted users. */}
-          <p
-            aria-hidden="true"
-            className={`text-xs leading-relaxed text-pretty ${
-              status.tone === "error"
-                ? "text-status-failed"
-                : status.tone === "ok"
-                  ? "text-status-done"
-                  : "text-ink-secondary"
-            }`}
-          >
-            {status.text}
-          </p>
-          {status.tone === "error" && status.manual && (
-            <textarea
-              readOnly
-              value={status.manual}
-              rows={3}
-              aria-label="Text to copy"
-              onFocus={(event) => event.currentTarget.select()}
-              className={`w-full resize-none rounded-control border border-border-strong bg-surface-control px-3 py-2 text-xs text-ink-primary tabular-nums ${FOCUS_RING}`}
-            />
+              {link && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  tabIndex={-1}
+                  className={ITEM}
+                  onClick={() => void copy(link, "Link")}
+                >
+                  {hasStart ? "Copy VOD timestamp link" : "Copy VOD link"}
+                  <span className={HINT}>
+                    {hasStart
+                      ? "Opens the stream at this moment"
+                      : "Opens the full stream on Twitch"}
+                  </span>
+                </button>
+              )}
+            </>
           )}
         </div>
       )}
-    </>
+      <span role="status" aria-live="polite" className="sr-only">
+        {manual
+          ? `Couldn't copy the ${manual.what.toLowerCase()}. Copy it from the text field.`
+          : (note?.text ?? "")}
+      </span>
+    </div>
   );
 }

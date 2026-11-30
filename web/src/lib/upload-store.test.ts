@@ -14,7 +14,7 @@ vi.mock("@/lib/api/client", async () => {
   return { ...actual, getApiClient: () => ({ uploadVideo }) };
 });
 
-import { ApiRequestError } from "@/lib/api/errors";
+import { ApiRequestError, SERVER_UNREACHABLE_MESSAGE } from "@/lib/api/errors";
 
 import {
   canRetryUpload,
@@ -120,6 +120,17 @@ describe("upload store", () => {
     again.finish(SERVER_UPLOAD);
     await expect(waitForUpload(key)).resolves.toEqual(SERVER_UPLOAD);
     expect(uploadVideo).toHaveBeenCalledTimes(2);
+  });
+
+  it("says the server can't be reached when an upload gets no answer", async () => {
+    const control = controlledUpload();
+    const key = startUpload(video());
+    const waiting = waitForUpload(key);
+    control.fail(new TypeError("Network error during upload."));
+    await expect(waiting).rejects.toBeTruthy();
+    const message = `Upload failed before finishing. ${SERVER_UNREACHABLE_MESSAGE}`;
+    expect(getUpload(key)).toMatchObject({ status: "failed", error: message });
+    await expect(waitForUpload(key)).rejects.toThrow(message);
   });
 
   it("cancels and removes uploads", async () => {

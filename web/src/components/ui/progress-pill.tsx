@@ -61,7 +61,7 @@ const PILL_BASE =
 
 const PILL_SIZE: Record<ProgressPillSize, string> = {
   sm: "h-6 gap-1 px-2 text-2xs [&_svg]:size-3",
-  md: "h-7 gap-1.5 px-2.5 text-xs [&_svg]:size-3.5",
+  md: "h-7 gap-1.5 px-2.5 text-2xs [&_svg]:size-3.5",
 };
 
 /**

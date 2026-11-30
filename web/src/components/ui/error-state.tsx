@@ -5,8 +5,9 @@ import { AlertCircleIcon, WarningIcon } from "./icons";
 export type ErrorStateTone = "danger" | "signal";
 
 /**
- * A quiet failure state: an icon, a title, the message and recovery actions. `details` shows a
- * technical line (an error code) underneath. `tone="signal"` is the warning variant.
+ * A quiet failure state, laid out like `EmptyState` and with no box around it: an icon, the
+ * title, the message and the recovery actions ("Try again"), centred. `details` adds a quieter
+ * technical line (an error code). `tone="signal"` is the warning variant.
  */
 export function ErrorState({
   title,
@@ -32,39 +33,31 @@ export function ErrorState({
   return (
     <section
       role={alert ? "alert" : undefined}
-      className={`flex flex-col gap-4 rounded-large bg-surface-panel p-5 sm:p-6 ${className}`}
+      className={`flex flex-col items-center gap-3 px-5 py-12 text-center sm:py-16 ${className}`}
     >
-      <div className="flex items-start gap-3">
-        <span
-          aria-hidden="true"
-          className={`mt-0.5 ${
-            tone === "danger" ? "text-status-failed" : "text-status-warning"
-          }`}
-        >
-          {tone === "danger" ? (
-            <AlertCircleIcon className="size-5" />
-          ) : (
-            <WarningIcon className="size-5" />
-          )}
-        </span>
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <Heading
-            className={`font-semibold text-balance text-ink-primary ${
-              Heading === "h1" ? "text-title" : "text-base"
-            }`}
-          >
-            {title}
-          </Heading>
-          <p className="text-sm break-words text-ink-secondary">{message}</p>
-          {details && (
-            <p className="mt-1.5 rounded-control bg-surface-canvas px-3 py-2 text-xs break-words text-ink-secondary tabular-nums">
-              {details}
-            </p>
-          )}
-        </div>
+      <span
+        aria-hidden="true"
+        className={`[&_svg]:size-7 ${
+          tone === "danger" ? "text-status-failed" : "text-status-warning"
+        }`}
+      >
+        {tone === "danger" ? <AlertCircleIcon /> : <WarningIcon />}
+      </span>
+      <div className="flex max-w-md flex-col gap-1">
+        <Heading className="text-label font-medium text-balance text-ink-primary">
+          {title}
+        </Heading>
+        <p className="text-sm text-pretty break-words text-ink-secondary">
+          {message}
+        </p>
+        {details && (
+          <p className="text-sm break-words text-ink-tertiary tabular-nums">
+            {details}
+          </p>
+        )}
       </div>
       {(primaryAction || secondaryAction) && (
-        <div className="flex flex-wrap items-center gap-2 sm:pl-8">
+        <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
           {primaryAction}
           {secondaryAction}
         </div>

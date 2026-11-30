@@ -2,10 +2,13 @@
 // (`autoclipper.tracked-channels`, at most 12). Each entry also remembers which VODs were
 // shown at earlier visits, so the page can mark the ones published since then as new.
 //
-// Two per-tab records live in sessionStorage: the seen VODs as they were when this tab first
+// A per-tab record lives in sessionStorage: the seen VODs as they were when this tab first
 // listed each channel (the "before this visit" set, so the marks survive opening a VOD and
-// coming back), and the channels untracked in this tab (so a `?channel=` link back to one
-// doesn't track it again by itself).
+// coming back).
+//
+// Only a link that asks for it tracks a channel (`trackChannelHref`, with `&track=1`); the
+// Channels page drops the flag once it has acted on it, so Back to a `?channel=` URL never
+// tracks anything, in any tab.
 
 import { useSyncExternalStore } from "react";
 
@@ -13,7 +16,8 @@ import type { ChannelInfo } from "@/lib/api/types";
 
 export const TRACKED_CHANNELS_KEY = "autoclipper.tracked-channels";
 export const VISIT_BASELINE_KEY = "autoclipper.channels.visit";
-export const UNTRACKED_KEY = "autoclipper.channels.untracked";
+/** The query flag that asks the Channels page to track `?channel=`. */
+export const TRACK_PARAM = "track";
 export const MAX_TRACKED_CHANNELS = 12;
 /** How many seen VOD IDs each channel keeps (newest first); the page lists at most 20. */
 export const MAX_SEEN_VODS = 100;
@@ -74,21 +78,9 @@ function writeSessionJson(key: string, value: unknown): void {
   }
 }
 
-function readUntracked(): string[] {
-  const value = readSessionJson(UNTRACKED_KEY);
-  return Array.isArray(value)
-    ? value.filter((login): login is string => typeof login === "string")
-    : [];
-}
-
-function setUntracked(login: string, untracked: boolean): void {
-  const others = readUntracked().filter((entry) => entry !== login);
-  writeSessionJson(UNTRACKED_KEY, untracked ? [...others, login] : others);
-}
-
-/** Whether this tab untracked the channel (and hasn't tracked it again since). */
-export function wasUntrackedThisSession(login: string): boolean {
-  return readUntracked().includes(login.trim().toLowerCase());
+/** A link that opens the Channels page on `login` and tracks it if it isn't yet. */
+export function trackChannelHref(login: string): string {
+  return `/channels?channel=${encodeURIComponent(login)}&${TRACK_PARAM}=1`;
 }
 
 function readBaselines(): Record<string, string[] | null> {
@@ -108,7 +100,7 @@ function readBaselines(): Record<string, string[] | null> {
 /**
  * The VODs seen before this tab's visit: the channel's stored seen IDs the first time this tab
  * asks, the same set for the rest of the tab's life. `null` when the channel had never been
- * listed then, so nothing is new.
+ * listed then, until `startVisitBaseline` sets it from the channel's first listing.
  */
 export function visitBaseline(login: string): ReadonlySet<string> | null {
   const key = login.trim().toLowerCase();
@@ -121,6 +113,22 @@ export function visitBaseline(login: string): ReadonlySet<string> | null {
   }
   const ids = baselines[key];
   return ids ? new Set(ids) : null;
+}
+
+/**
+ * A channel's first listing in this tab, when it had never been listed before (just tracked
+ * here or elsewhere): its VODs become this visit's baseline, so ones that appear later in the
+ * same visit (the 10-minute refresh) are marked new. A baseline already set is kept.
+ */
+export function startVisitBaseline(
+  login: string,
+  videoIds: readonly string[],
+): void {
+  const key = login.trim().toLowerCase();
+  const baselines = readBaselines();
+  if (baselines[key]) return;
+  baselines[key] = [...new Set(videoIds)];
+  writeSessionJson(VISIT_BASELINE_KEY, baselines);
 }
 
 function forgetBaseline(login: string): void {
@@ -227,7 +235,6 @@ export function trackChannel(
     return "updated";
   }
   if (channels.length >= MAX_TRACKED_CHANNELS) return "full";
-  setUntracked(login, false);
   write([
     ...channels,
     {
@@ -241,12 +248,11 @@ export function trackChannel(
   return "added";
 }
 
-/** Stop tracking a channel, and remember in this tab that it was untracked. */
+/** Stop tracking a channel. */
 export function untrackChannel(login: string): void {
   const key = login.trim().toLowerCase();
   const channels = readTrackedChannels();
   if (!channels.some((entry) => entry.login === key)) return;
-  setUntracked(key, true);
   forgetBaseline(key);
   write(channels.filter((entry) => entry.login !== key));
 }

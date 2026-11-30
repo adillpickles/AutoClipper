@@ -62,7 +62,7 @@ export function SegmentedToggle<T extends string>({
             disabled={option.disabled}
             onClick={() => onChange(option.value)}
             className={`inline-flex items-center justify-center gap-1.5 rounded-pill font-medium transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-45 ${
-              size === "sm" ? "h-7 text-xs" : "h-8 text-sm"
+              size === "sm" ? "h-7 text-sm" : "h-8 text-sm"
             } ${iconOnly ? (size === "sm" ? "w-8" : "w-9") : "px-3"} ${
               selected
                 ? "bg-surface-elevated text-ink-primary"

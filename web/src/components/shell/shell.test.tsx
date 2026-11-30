@@ -15,6 +15,8 @@ import { AppShell } from "@/components/shell/app-shell";
 import { FocusTopBar } from "@/components/shell/focus-shell";
 import {
   ACTIVE_JOBS_POLL_MS,
+  FAILED_POLL_RETRY_MS,
+  NAVIGATION_REFRESH_MIN_MS,
   RUNNING_JOBS_POLL_MS,
 } from "@/components/shell/running-jobs";
 import {
@@ -252,6 +254,8 @@ describe("active jobs indicator", () => {
   });
 
   it("refreshes at once when jobs change and after navigating", async () => {
+    let now = 1_000_000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
     const { rerender } = render(<AppShell>page</AppShell>);
     await flush();
     expect(state.listJobs).toHaveBeenCalledTimes(2);
@@ -265,6 +269,15 @@ describe("active jobs indicator", () => {
       within(sidebar()).getAllByRole("link", { name: "1 queued" }).length,
     ).toBeGreaterThan(0);
 
+    // Creating a job and then opening a page asks once: the check that followed the job
+    // change is fresh enough.
+    state.pathname = "/library";
+    rerender(<AppShell>page</AppShell>);
+    await flush();
+    expect(state.listJobs).toHaveBeenCalledTimes(4);
+
+    // A later navigation checks again.
+    now += NAVIGATION_REFRESH_MIN_MS;
     state.pathname = "/jobs/job_1";
     state.queued = 0;
     state.running = 1;
@@ -274,6 +287,66 @@ describe("active jobs indicator", () => {
     expect(
       within(sidebar()).getAllByRole("link", { name: "1 running" }).length,
     ).toBeGreaterThan(0);
+    clock.mockRestore();
+  });
+
+  it("retries a failed check after 2 s, backing off to the idle interval", async () => {
+    vi.useFakeTimers();
+    state.listJobs.mockRejectedValue(new TypeError("Failed to fetch"));
+    render(<AppShell>page</AppShell>);
+    await flush();
+    expect(state.listJobs).toHaveBeenCalledTimes(2);
+
+    const after = async (ms: number) => {
+      await act(async () => {
+        vi.advanceTimersByTime(ms);
+      });
+    };
+    // 2 s, then 4 s, then 8 s, then every 10 s.
+    await after(FAILED_POLL_RETRY_MS - 1);
+    expect(state.listJobs).toHaveBeenCalledTimes(2);
+    await after(1);
+    expect(state.listJobs).toHaveBeenCalledTimes(4);
+    await after(FAILED_POLL_RETRY_MS * 2);
+    expect(state.listJobs).toHaveBeenCalledTimes(6);
+    await after(FAILED_POLL_RETRY_MS * 4);
+    expect(state.listJobs).toHaveBeenCalledTimes(8);
+    await after(RUNNING_JOBS_POLL_MS - 1);
+    expect(state.listJobs).toHaveBeenCalledTimes(8);
+    await after(1);
+    expect(state.listJobs).toHaveBeenCalledTimes(10);
+
+    // Once the server answers, the retry starts from 2 s again next time.
+    state.listJobs.mockImplementation(async () => jobsPage(0));
+    await after(RUNNING_JOBS_POLL_MS);
+    expect(state.listJobs).toHaveBeenCalledTimes(12);
+    state.listJobs.mockRejectedValue(new TypeError("Failed to fetch"));
+    await after(RUNNING_JOBS_POLL_MS);
+    expect(state.listJobs).toHaveBeenCalledTimes(14);
+    await after(FAILED_POLL_RETRY_MS);
+    expect(state.listJobs).toHaveBeenCalledTimes(16);
+  });
+
+  it("counts on the rail what its dot stands for, and names both", async () => {
+    state.running = 2;
+    state.queued = 5;
+    render(<AppShell>page</AppShell>);
+    await flush();
+    const links = within(sidebar()).getAllByRole("link", {
+      name: "2 running · 5 queued",
+    });
+    // The expanded pill says both; the rail's compact link shows 2 beside the running dot.
+    const rail = links.find((link) => link.className.includes("min-w-7"));
+    expect(rail?.textContent).toBe("2");
+
+    cleanup();
+    state.running = 0;
+    render(<AppShell>page</AppShell>);
+    await flush();
+    const queued = within(sidebar())
+      .getAllByRole("link", { name: "5 queued" })
+      .find((link) => link.className.includes("min-w-7"));
+    expect(queued?.textContent).toBe("5");
   });
 
   it("stops polling while the page is hidden", async () => {
@@ -319,11 +392,11 @@ describe("top bar", () => {
     );
     await flush();
     const banner = screen.getByRole("banner");
-    const chip = within(banner).getByText("Mock data");
-    const describedBy = chip.parentElement?.getAttribute("aria-describedby");
-    expect(document.getElementById(describedBy ?? "")?.textContent).toMatch(
-      /no server/i,
-    );
+    // A quiet status, not a control: no Tab stop. Screen readers read what it means with it.
+    const status = within(banner).getByTestId("mock-data-status");
+    expect(status.querySelector("[tabindex]")).toBeNull();
+    expect(status.getAttribute("tabindex")).toBeNull();
+    expect(status.textContent).toMatch(/Mock data\. No server/);
     const crumbs = within(banner).getByRole("navigation", {
       name: "Breadcrumb",
     });
@@ -346,11 +419,10 @@ describe("top bar", () => {
     state.getPreflight.mockResolvedValue({ status: "ok", checks: [] });
     render(<AppShell>page</AppShell>);
     await flush();
-    const chip = within(screen.getByRole("banner")).getByText("Mock data");
-    const describedBy = chip.parentElement?.getAttribute("aria-describedby");
-    expect(document.getElementById(describedBy ?? "")?.textContent).toMatch(
-      /--jobs mock/,
-    );
+    expect(
+      within(screen.getByRole("banner")).getByTestId("mock-data-status")
+        .textContent,
+    ).toMatch(/--jobs mock/);
   });
 
   it("hides the chip for a server running real analyses", async () => {
@@ -416,5 +488,20 @@ describe("focus top bar", () => {
     ).toBe("/jobs/job_1/results");
     expect(screen.getByText("Clutch 1v4")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Export" })).toBeTruthy();
+  });
+
+  it("shrinks the mock-data chip to a dot on phones", async () => {
+    render(
+      <FocusTopBar back={{ href: "/", label: "Back" }} title="Synthetic" />,
+    );
+    await flush();
+    const status = screen.getByTestId("mock-data-status");
+    // The chip shows from 640px; below it, a dot. Both are hidden from screen readers, which
+    // read the full text.
+    const chip = within(status).getByTestId("mock-data-chip");
+    expect(chip.className).toContain("hidden sm:inline-flex");
+    const dot = status.querySelector(".sm\\:hidden");
+    expect(dot?.getAttribute("aria-hidden")).toBe("true");
+    expect(status.querySelector(".sr-only")?.textContent).toMatch(/Mock data/);
   });
 });

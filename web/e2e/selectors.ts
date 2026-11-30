@@ -20,6 +20,8 @@ export function startPage(page: Page) {
     addFile: page.getByRole("button", { name: /add a video file/i }),
     presets: page.getByRole("radiogroup", { name: /preset/i }),
     recent: page.getByRole("list", { name: /recent analyses/i }),
+    /** "Pick from <login>'s VODs in Channels", under a channel link pasted by mistake. */
+    channelLink: page.getByRole("link", { name: /^pick from .+ vods/i }),
   };
 }
 
@@ -134,6 +136,22 @@ export function appNav(page: Page) {
   };
 }
 
+/** Parts of the shell every page has. */
+export function shell(page: Page) {
+  return {
+    skipLink: page.getByRole("link", { name: /skip to main content/i }),
+    /** Every element with the skip link's target id, hidden kept pages included. */
+    mainContentIds: page.locator('[id="main-content"]'),
+    /**
+     * The top bar's mock-data status (a chip, or a dot on a phone's focus page), in the shown
+     * page's top bar: a kept page's shell has one too, hidden.
+     */
+    mockData: page.getByRole("banner").getByTestId("mock-data-status"),
+    mockDataChip: page.getByRole("banner").getByTestId("mock-data-chip"),
+    toasts: page.getByTestId("toasts"),
+  };
+}
+
 export function libraryPage(page: Page) {
   const main = page.getByRole("main");
   return {
@@ -178,6 +196,7 @@ export function channelsPage(page: Page) {
     track: page.getByRole("button", { name: /^track$/i }),
     bar,
     channel: (name: string | RegExp) => bar.getByRole("link", { name }),
+    all: bar.getByRole("link", { name: /^all$/i }),
     /** A channel's ✕ (shown on hover or focus). */
     untrack: (name: RegExp) =>
       bar.getByRole("button", {

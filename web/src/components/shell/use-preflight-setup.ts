@@ -3,6 +3,10 @@
 import { useEffect, useRef, useState } from "react";
 
 import { getApiClient, isMockMode } from "@/lib/api/client";
+import {
+  requestErrorMessage,
+  SERVER_UNREACHABLE_MESSAGE,
+} from "@/lib/api/errors";
 import type {
   PreflightCheck,
   PreflightReport,
@@ -55,7 +59,7 @@ export function downloadButtonLabel(
 ): string {
   if (running) return "Downloading tools...";
   if (pollLost) return "Check setup status";
-  if (hasError) return "Retry download";
+  if (hasError) return "Try again";
   if (missing.length === 1) {
     return missing[0] === "ffmpeg"
       ? "Download FFmpeg & FFprobe"
@@ -222,7 +226,7 @@ export function usePreflightSetup(): PreflightSetup {
         if (failures >= SETUP_POLL_MAX_FAILURES) {
           setPollLost(true);
           setRequestError(
-            "Lost connection to the AutoClipper server while checking tool setup. Check that the server is running and retry.",
+            `Lost the connection while checking the tool setup. ${SERVER_UNREACHABLE_MESSAGE}`,
           );
           return;
         }
@@ -278,11 +282,7 @@ export function usePreflightSetup(): PreflightSetup {
         if (mountedRef.current && fresh) setReport(fresh);
       } catch (error) {
         if (mountedRef.current) {
-          setRequestError(
-            error instanceof Error
-              ? error.message
-              : "Could not reach the AutoClipper server. Check that it is running and retry.",
-          );
+          setRequestError(requestErrorMessage(error));
         }
       } finally {
         if (mountedRef.current) setStarting(false);
@@ -307,11 +307,7 @@ export function usePreflightSetup(): PreflightSetup {
       }
     } catch (error) {
       if (mountedRef.current) {
-        setRequestError(
-          error instanceof Error
-            ? error.message
-            : "Could not start tool download. Try again or run `uv run autoclipper setup-tools`.",
-        );
+        setRequestError(requestErrorMessage(error));
       }
     } finally {
       if (mountedRef.current) setStarting(false);

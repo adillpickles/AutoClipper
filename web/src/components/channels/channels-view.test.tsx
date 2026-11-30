@@ -18,6 +18,10 @@ import {
   FOCUS_REFRESH_MIN_MS,
 } from "@/components/channels/use-channel-feed";
 import { ApiRequestError } from "@/lib/api/client";
+import {
+  TWITCH_CREDENTIALS_DOCS_URL,
+  TWITCH_CREDENTIALS_MESSAGE,
+} from "@/lib/api/errors";
 import type {
   ChannelVod,
   ChannelVodsResponse,
@@ -313,16 +317,61 @@ describe("ChannelsView", () => {
     expect(state.getChannelVods).toHaveBeenCalledTimes(1);
   });
 
-  it("tracks a channel from a ?channel= link", async () => {
-    state.searchParams = new URLSearchParams("channel=User_001");
+  it("tracks a channel from a link that asks to, and drops the flag from the URL", async () => {
+    state.searchParams = new URLSearchParams("channel=User_001&track=1");
     state.getChannelVods.mockResolvedValue(MIXED);
     render(<ChannelsView />);
+    // The flag goes at once, so the URL left in the history never tracks again.
+    await waitFor(() =>
+      expect(state.replace).toHaveBeenCalledWith("/channels?channel=User_001", {
+        scroll: false,
+      }),
+    );
     await waitFor(() =>
       expect(state.replace).toHaveBeenCalledWith("/channels?channel=user_001", {
         scroll: false,
       }),
     );
     expect(readTrackedChannels()[0].login).toBe("user_001");
+  });
+
+  it("keeps tracking after the flag leaves the URL", async () => {
+    let answer: (data: ChannelVodsResponse) => void = () => undefined;
+    state.getChannelVods.mockImplementation(
+      () =>
+        new Promise<ChannelVodsResponse>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    state.searchParams = new URLSearchParams("channel=user_001&track=1");
+    const { rerender } = render(<ChannelsView />);
+    await waitFor(() => expect(state.getChannelVods).toHaveBeenCalledTimes(1));
+    // The flag is dropped while the lookup is still out.
+    state.searchParams = new URLSearchParams("channel=user_001");
+    rerender(<ChannelsView />);
+    await act(async () => {
+      answer(MIXED);
+      await Promise.resolve();
+    });
+    await waitFor(() =>
+      expect(readTrackedChannels().map((entry) => entry.login)).toEqual([
+        "user_001",
+      ]),
+    );
+    expect(state.getChannelVods).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers a ?channel= without the flag in the field and tracks nothing", async () => {
+    state.searchParams = new URLSearchParams("channel=user_001");
+    state.getChannelVods.mockResolvedValue(MIXED);
+    render(<ChannelsView />);
+    const field = (await screen.findByLabelText(
+      "Channel name or link",
+    )) as HTMLInputElement;
+    expect(field.value).toBe("user_001");
+    await settle();
+    expect(state.getChannelVods).not.toHaveBeenCalled();
+    expect(readTrackedChannels()).toEqual([]);
   });
 
   it("shows one row per channel with View all and at most six VODs", async () => {
@@ -682,13 +731,14 @@ describe("ChannelsView", () => {
     ).toBe(true);
   });
 
-  it("explains missing Twitch credentials once", async () => {
+  it("explains missing Twitch credentials once, in plain words with the docs link", async () => {
     track("user_001");
     track("other");
     state.getChannelVods.mockRejectedValue(
       new ApiRequestError(503, {
         code: "twitch_credentials_missing",
-        message: "Twitch API credentials aren't configured on this server.",
+        message:
+          "Twitch API credentials aren't configured on this server. Set TWITCH_CLIENT_ID in .env.",
         details: { missing: ["TWITCH_CLIENT_ID"] },
       }),
     );
@@ -697,11 +747,47 @@ describe("ChannelsView", () => {
       await screen.findByRole("heading", { name: "Twitch credentials needed" }),
     ).toBeTruthy();
     expect(
-      screen.getByText(/Missing in \.env: TWITCH_CLIENT_ID\./),
-    ).toBeTruthy();
-    expect(
       screen.getAllByRole("heading", { name: "Twitch credentials needed" }),
     ).toHaveLength(1);
+    // The message names no settings; the (i) does.
+    expect(screen.getByText(TWITCH_CREDENTIALS_MESSAGE)).toBeTruthy();
+    expect(screen.queryByText(/TWITCH_CLIENT_ID/)).toBeNull();
+    expect(
+      screen
+        .getByRole("link", { name: /How to set them up/ })
+        .getAttribute("href"),
+    ).toBe(TWITCH_CREDENTIALS_DOCS_URL);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Which settings are missing" }),
+    );
+    expect(
+      (
+        await screen.findByRole("dialog", {
+          name: "Which settings are missing",
+        })
+      ).textContent,
+    ).toMatch(/TWITCH_CLIENT_ID/);
+  });
+
+  it("explains missing credentials under the track field too", async () => {
+    state.getChannelVods.mockRejectedValue(
+      new ApiRequestError(503, {
+        code: "twitch_credentials_missing",
+        message: "Set TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET in .env.",
+        details: { missing: ["TWITCH_CLIENT_ID", "TWITCH_CLIENT_SECRET"] },
+      }),
+    );
+    render(<ChannelsView />);
+    fireEvent.change(await screen.findByLabelText("Channel name or link"), {
+      target: { value: "no_credentials" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Track" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      TWITCH_CREDENTIALS_MESSAGE,
+    );
+    expect(
+      screen.getByRole("link", { name: /How to set them up/ }),
+    ).toBeTruthy();
   });
 
   it("shows a channel without VODs", async () => {
@@ -712,7 +798,9 @@ describe("ChannelsView", () => {
     );
     render(<ChannelsView />);
     expect(
-      await screen.findByRole("heading", { name: "No past broadcasts yet" }),
+      await screen.findByRole("heading", {
+        name: "Empty_Channel has no past broadcasts yet.",
+      }),
     ).toBeTruthy();
     expect(
       (screen.getByRole("button", { name: "Select" }) as HTMLButtonElement)
@@ -837,6 +925,132 @@ describe("ChannelsView", () => {
     ).toBe("user_001");
   });
 
+  it("doesn't track on Back to a channel another tab untracked (#286)", async () => {
+    track("user_001", "User_001");
+    track("other", "Other");
+    state.getChannelVods.mockImplementation(async (login: string) =>
+      listing(login.toLowerCase(), [vod(`${login}-1`)], login),
+    );
+    // This tab shows "All".
+    const { rerender } = render(<ChannelsView />);
+    await screen.findByRole("link", { name: "View all from User_001" });
+    const before = lookupsOf("user_001");
+
+    // Another tab untracks user_001.
+    const others = readTrackedChannels().filter(
+      (entry) => entry.login !== "user_001",
+    );
+    act(() => {
+      window.localStorage.setItem(TRACKED_CHANNELS_KEY, JSON.stringify(others));
+      window.dispatchEvent(
+        new StorageEvent("storage", { key: TRACKED_CHANNELS_KEY }),
+      );
+    });
+    await settle();
+
+    // Back to `/channels?channel=user_001`, a URL this tab made while browsing.
+    state.searchParams = new URLSearchParams("channel=user_001");
+    rerender(<ChannelsView />);
+    await settle();
+
+    expect(readTrackedChannels().map((entry) => entry.login)).toEqual([
+      "other",
+    ]);
+    expect(lookupsOf("user_001")).toBe(before);
+    expect(
+      (screen.getByLabelText("Channel name or link") as HTMLInputElement).value,
+    ).toBe("user_001");
+    // "All" isn't showing, so it isn't marked.
+    const all = screen.getByRole("link", { name: "All" });
+    expect(all.getAttribute("aria-current")).toBeNull();
+    expect(all.querySelector(".outline-accent")).toBeNull();
+  });
+
+  it("keeps the field on the channel typed after a failed automatic lookup", async () => {
+    state.getChannelVods.mockImplementation(async (login: string) => {
+      if (login === "unknown_channel") {
+        throw new ApiRequestError(404, {
+          code: "channel_not_found",
+          message: "No Twitch channel with that name was found.",
+          details: null,
+        });
+      }
+      return listing(login.toLowerCase(), [vod(`${login}-1`)], login);
+    });
+    state.searchParams = new URLSearchParams("channel=unknown_channel&track=1");
+    const { rerender } = render(<ChannelsView />);
+    expect((await screen.findByRole("alert")).textContent).toMatch(
+      /No Twitch channel/,
+    );
+    state.searchParams = new URLSearchParams("channel=unknown_channel");
+    rerender(<ChannelsView />);
+
+    const field = screen.getByLabelText(
+      "Channel name or link",
+    ) as HTMLInputElement;
+    fireEvent.change(field, { target: { value: "other" } });
+    fireEvent.click(screen.getByRole("button", { name: "Track" }));
+    await waitFor(() =>
+      expect(state.replace).toHaveBeenCalledWith("/channels?channel=other", {
+        scroll: false,
+      }),
+    );
+    // The URL hasn't moved on yet: the field mustn't jump back to the link's channel.
+    expect(
+      (screen.getByLabelText("Channel name or link") as HTMLInputElement).value,
+    ).not.toBe("unknown_channel");
+  });
+
+  it("marks VODs a refresh finds as new for a channel tracked in this tab", async () => {
+    let now = 1_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    state.getChannelVods.mockResolvedValue(
+      listing("user_001", [vod("2"), vod("1")], "User_001"),
+    );
+    render(<ChannelsView />);
+    fireEvent.change(await screen.findByLabelText("Channel name or link"), {
+      target: { value: "user_001" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Track" }));
+    await screen.findByText("Stream 2");
+    expect(screen.queryByText("New")).toBeNull();
+
+    // A later listing in this visit has a VOD that wasn't there.
+    state.getChannelVods.mockResolvedValue(
+      listing("user_001", [vod("3"), vod("2"), vod("1")], "User_001"),
+    );
+    now += FOCUS_REFRESH_MIN_MS;
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    const fresh = await screen.findByText("Stream 3");
+    expect(within(tile("Stream 3")).getByText("New")).toBeTruthy();
+    expect(within(tile("Stream 2")).queryByText("New")).toBeNull();
+    expect(fresh).toBeTruthy();
+  });
+
+  it("keeps a tile's screen-reader state inside its cut-off title", async () => {
+    const long = `${"A very long stream title that runs on and on ".repeat(6)}end`;
+    track("user_001", "User_001");
+    state.searchParams = new URLSearchParams("channel=user_001");
+    state.getChannelVods.mockResolvedValue(
+      listing(
+        "user_001",
+        [vod("9", { title: long, analyzed: true, last_job_id: "job_done" })],
+        "User_001",
+      ),
+    );
+    render(<ChannelsView />);
+    const state_ = await screen.findByText(", analyzed");
+    // Its positioned box is inside the truncated link, which clips it: placed at the end of
+    // the full title, it ran far past the tile and widened the page sideways.
+    const box = state_.parentElement as HTMLElement;
+    expect(box.className).toMatch(/\brelative\b/);
+    const link = box.closest("a") as HTMLElement;
+    expect(link.className).toMatch(/\btruncate\b/);
+    expect(link.textContent).toContain(long);
+  });
+
   it("drops a lookup that answers after the page moved on", async () => {
     let answer: (data: ChannelVodsResponse) => void = () => undefined;
     state.getChannelVods.mockImplementation(
@@ -845,7 +1059,7 @@ describe("ChannelsView", () => {
           answer = resolve;
         }),
     );
-    state.searchParams = new URLSearchParams("channel=user_001");
+    state.searchParams = new URLSearchParams("channel=user_001&track=1");
     const { unmount } = render(<ChannelsView />);
     await waitFor(() => expect(state.getChannelVods).toHaveBeenCalled());
     unmount();

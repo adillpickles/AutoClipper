@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 
 import { Avatar } from "@/components/ui/avatar";
 import { FOCUS_RING } from "@/components/ui/button";
+import { useEdgeFade } from "@/components/ui/edge-fade";
 import { CloseIcon, GridIcon, PlusIcon } from "@/components/ui/icons";
 import { Popover, usePopoverClose } from "@/components/ui/popover";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -26,7 +27,7 @@ const ITEM =
 const LINK = `flex w-full flex-col items-center gap-2 rounded-card pt-1 pb-0.5 ${FOCUS_RING}`;
 const RING =
   "flex size-[4.25rem] items-center justify-center rounded-full outline-2 outline-offset-0 transition-[outline-color] duration-150";
-const NAME = "max-w-full truncate px-0.5 text-xs";
+const NAME = "max-w-full truncate px-0.5 text-sm";
 
 function ringClass(selected: boolean): string {
   return selected
@@ -44,45 +45,51 @@ function nameClass(selected: boolean): string {
  * The row of tracked channels at the top of the page, like a stories row: "All" first, then a
  * round avatar with the name for each channel (the selected one outlined in the accent), then
  * "+" to track another. Hovering or focusing an avatar shows a ✕ that untracks it, and a white
- * dot marks a channel with new VODs. Scrolls sideways when it doesn't fit.
+ * dot marks a channel with new VODs. Scrolls sideways when it doesn't fit, with a fade on the
+ * side with more. "All" is marked only while the page shows it (not while it shows the track
+ * field for a channel that isn't tracked).
  */
 export function TrackedChannelsBar({
   channels,
   selected,
+  allSelected,
   newCounts,
   onUntrack,
   onTracked,
 }: {
   channels: readonly TrackedChannel[];
-  /** The selected channel's login; null for "All". */
+  /** The selected channel's login, if one is showing. */
   selected: string | null;
+  /** "All" is showing. */
+  allSelected: boolean;
   /** How many new VODs each channel has, for the screen-reader names. */
   newCounts: Readonly<Record<string, number>>;
   onUntrack: (channel: TrackedChannel) => void;
   onTracked: (login: string, data: ChannelVodsResponse | null) => void;
 }) {
   const full = channels.length >= MAX_TRACKED_CHANNELS;
+  const [fadeTarget, fadeStyle] = useEdgeFade<HTMLUListElement>();
   return (
     <nav aria-label="Tracked channels" className="-mx-1 min-w-0">
       <ul
+        ref={fadeTarget}
         role="list"
+        style={fadeStyle}
         className="flex snap-x [scrollbar-width:thin] gap-2 overflow-x-auto px-1 pt-1 pb-2"
       >
         <li className={ITEM}>
           <Link
             href={channelHref(null)}
             scroll={false}
-            aria-current={selected === null ? "page" : undefined}
+            aria-current={allSelected ? "page" : undefined}
             className={LINK}
           >
-            <span className={`${RING} ${ringClass(selected === null)}`}>
+            <span className={`${RING} ${ringClass(allSelected)}`}>
               <span className="flex size-16 items-center justify-center rounded-full bg-surface-control text-ink-secondary transition-colors group-hover/chan:bg-surface-elevated group-hover/chan:text-ink-primary">
                 <GridIcon className="size-6" />
               </span>
             </span>
-            <span className={`${NAME} ${nameClass(selected === null)}`}>
-              All
-            </span>
+            <span className={`${NAME} ${nameClass(allSelected)}`}>All</span>
           </Link>
         </li>
 

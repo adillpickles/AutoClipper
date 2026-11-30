@@ -1,6 +1,6 @@
 "use client";
 
-import { useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   useCallback,
   useEffect,
@@ -13,16 +13,16 @@ import {
 
 import { CaptionStylePicker } from "@/components/pickers/style-pickers";
 import { FocusTopBar } from "@/components/shell/focus-shell";
+import { MainContent } from "@/components/shell/main-content";
 import { AttachedFile, uploadPercent } from "@/components/start/attached-file";
 import { Avatar } from "@/components/ui/avatar";
-import { Button, ButtonLink, buttonClasses } from "@/components/ui/button";
+import { Button, ButtonLink } from "@/components/ui/button";
 import { ErrorState } from "@/components/ui/error-state";
 import { IconButton } from "@/components/ui/icon-button";
 import {
   CaptionsIcon,
   ChevronDownIcon,
   CloseIcon,
-  ExternalLinkIcon,
   FileVideoIcon,
   FilmIcon,
   ScissorsIcon,
@@ -33,7 +33,16 @@ import { Menu, MenuItem } from "@/components/ui/menu";
 import { Notice } from "@/components/ui/notice";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
-import { ApiRequestError, getApiClient } from "@/lib/api/client";
+import {
+  ApiRequestError,
+  getApiClient,
+  requestErrorMessage,
+  SERVER_UNREACHABLE_MESSAGE,
+} from "@/lib/api/client";
+import {
+  missingCredentials,
+  TWITCH_CREDENTIALS_MESSAGE,
+} from "@/lib/api/errors";
 import type {
   Activity,
   ApiError,
@@ -62,6 +71,7 @@ import {
 } from "@/lib/upload-store";
 import { lookupVod } from "@/lib/vod-lookup";
 
+import { CredentialsHelp } from "./credentials-help";
 import { LayoutPicker } from "./layout-picker";
 import { RangeStrip } from "./range-strip";
 import {
@@ -82,11 +92,6 @@ import {
   SetupSummary,
   type SubmitPhase,
 } from "./setup-summary";
-
-const CREDENTIALS_DOCS_URL =
-  "https://github.com/adillpickles/AutoClipper/blob/main/docs/development/setup.md#twitch-credentials";
-const NETWORK_MESSAGE =
-  "Can't reach the server. Check that it's running and try again.";
 
 const LOADING = { kind: "loading" } as const satisfies Load;
 
@@ -220,18 +225,8 @@ function LookupFailure({
         heading="h2"
         alert
         title="Twitch credentials are missing"
-        message={error?.message ?? ""}
-        primaryAction={
-          <a
-            href={CREDENTIALS_DOCS_URL}
-            target="_blank"
-            rel="noreferrer"
-            className={buttonClasses({ variant: "primary" })}
-          >
-            How to set them up
-            <ExternalLinkIcon className="size-3.5" />
-          </a>
-        }
+        message={TWITCH_CREDENTIALS_MESSAGE}
+        primaryAction={<CredentialsHelp missing={missingCredentials(error)} />}
         secondaryAction={
           <>
             <Button variant="secondary" onClick={onRetry}>
@@ -254,7 +249,7 @@ function LookupFailure({
       title={
         linkProblem ? "This VOD can't be analyzed" : "Couldn't look up the VOD"
       }
-      message={error?.message ?? NETWORK_MESSAGE}
+      message={error?.message ?? SERVER_UNREACHABLE_MESSAGE}
       primaryAction={back}
       secondaryAction={
         linkProblem ? undefined : (
@@ -267,13 +262,30 @@ function LookupFailure({
   );
 }
 
+/** The setup page's path. */
+const SETUP_PATH = "/new";
+
+/**
+ * The setup page's own query. Next keeps the page mounted in a hidden `<Activity>` after it's
+ * left (#184), and the URL hooks then follow the page now showing: this keeps the last query
+ * seen on `/new`, so the hidden page doesn't render a missing `vod` ("can't be analyzed") behind
+ * the next page.
+ */
+function useSetupParams(): ReturnType<typeof useSearchParams> {
+  const live = useSearchParams();
+  const showing = usePathname() === SETUP_PATH;
+  const [own, setOwn] = useState(live);
+  if (showing && live !== own) setOwn(live);
+  return showing ? live : own;
+}
+
 /**
  * The setup page (`/new?vod=…&profile=…[&upload=…|&path=…]`): the VOD with its range and layout,
  * the outputs, and a summary with "Find moments", which creates the job and opens the library.
  */
 export function SetupView() {
   const router = useRouter();
-  const params = useSearchParams();
+  const params = useSetupParams();
   const vodParam = params.get("vod") ?? "";
   const profileParam = params.get("profile");
   const uploadKey = params.get("upload");
@@ -402,7 +414,7 @@ export function SetupView() {
       : uploadLost
         ? "Attach the video file again or remove it."
         : uploadFailed
-          ? "The video upload didn't finish. Retry it or remove the file."
+          ? "The video upload didn't finish. Try it again or remove the file."
           : null;
     const canSubmit = blockedReason === null;
     const set = (next: Partial<SetupDraft>) =>
@@ -454,11 +466,7 @@ export function SetupView() {
       } catch (error) {
         if (seq !== submitSeq.current) return;
         setPhase({ kind: "idle" });
-        setSubmitError(
-          error instanceof ApiRequestError
-            ? error.error.message
-            : NETWORK_MESSAGE,
-        );
+        setSubmitError(requestErrorMessage(error));
       }
     }
 
@@ -611,7 +619,7 @@ export function SetupView() {
             >
               <h2
                 id="outputs-heading"
-                className="px-2 pt-2 text-xs font-medium text-ink-tertiary"
+                className="px-2 pt-2 text-sm font-medium text-ink-tertiary"
               >
                 Outputs
               </h2>
@@ -723,13 +731,9 @@ export function SetupView() {
   return (
     <>
       <FocusTopBar back={{ href: "/", label: "Back" }} title={title} />
-      <main
-        id="main-content"
-        tabIndex={-1}
-        className="w-full flex-1 px-4 pt-4 pb-28 focus:outline-none min-[900px]:pb-12 sm:px-6 sm:pt-6"
-      >
+      <MainContent className="w-full flex-1 px-4 pt-4 pb-28 min-[900px]:pb-12 sm:px-6 sm:pt-6">
         {content}
-      </main>
+      </MainContent>
     </>
   );
 }
