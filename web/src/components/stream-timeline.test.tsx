@@ -194,9 +194,9 @@ describe("StreamTimeline", () => {
       );
     expect(ticks()[0]).toBe("100");
     expect(ticks().at(-1)).toBe("300");
-    expect(screen.getByTestId("scrub-track").getAttribute("aria-valuemin")).toBe(
-      "100",
-    );
+    expect(
+      screen.getByTestId("scrub-track").getAttribute("aria-valuemin"),
+    ).toBe("100");
     expect(screen.queryAllByTestId("not-analyzed")).toHaveLength(0);
 
     fireEvent.click(screen.getByRole("radio", { name: "Whole VOD" }));
@@ -222,10 +222,14 @@ describe("StreamTimeline", () => {
 
   it("offers no zoom without a range, or for one covering the whole VOD", () => {
     renderTimeline();
-    expect(screen.queryByRole("radiogroup", { name: "Timeline shows" })).toBeNull();
+    expect(
+      screen.queryByRole("radiogroup", { name: "Timeline shows" }),
+    ).toBeNull();
     cleanup();
     renderTimeline({ analysisRange: { start_s: 0, end_s: 360 } });
-    expect(screen.queryByRole("radiogroup", { name: "Timeline shows" })).toBeNull();
+    expect(
+      screen.queryByRole("radiogroup", { name: "Timeline shows" }),
+    ).toBeNull();
   });
 
   it("centres each rank label on its span, even at the stream's start and end", () => {

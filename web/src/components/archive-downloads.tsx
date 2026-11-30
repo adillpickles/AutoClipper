@@ -12,6 +12,7 @@ import { Menu, MenuItem } from "@/components/ui/menu";
 import { Tooltip } from "@/components/ui/tooltip";
 import { ApiRequestError, getApiClient } from "@/lib/api/client";
 import type { ArchiveKind, ArchiveOmission } from "@/lib/api/types";
+import { SERVER_DOWN_MESSAGE } from "@/lib/poll";
 import { PHONE_QUERY, useMediaQuery } from "@/lib/use-media-query";
 
 const REASONS: Record<ArchiveOmission["reason"], string> = {
@@ -83,7 +84,7 @@ export function useArchiveDownloads(jobId: string) {
         message:
           error instanceof ApiRequestError
             ? error.error.message
-            : "Couldn't reach the server. Check that AutoClipper is running, then try again.",
+            : SERVER_DOWN_MESSAGE,
         omitted: [],
       });
     } finally {
@@ -140,7 +141,7 @@ export function ArchiveStatusText({
   return (
     <div
       role="status"
-      className={`text-xs ${
+      className={`text-sm ${
         status?.tone === "error" ? "text-status-failed" : "text-ink-secondary"
       }`}
     >

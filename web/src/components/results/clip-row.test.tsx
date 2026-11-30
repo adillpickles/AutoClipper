@@ -157,9 +157,9 @@ describe("ClipRow", () => {
       expect(screen.getByTestId(id).className).toMatch(/border-border-strong/);
     }
     // The player keeps its own height rather than the text column's.
-    const player = screen.getByLabelText(/^Clip 1, 1:58–2:28/).closest(
-      ".aspect-\\[9\\/16\\]",
-    );
+    const player = screen
+      .getByLabelText(/^Clip 1, 1:58–2:28/)
+      .closest(".aspect-\\[9\\/16\\]");
     expect(player?.className).toContain("self-start");
   });
 

@@ -9,11 +9,7 @@
 import type { ReactNode } from "react";
 
 import { Button, ButtonLink } from "@/components/ui/button";
-import {
-  AlertCircleIcon,
-  FilmIcon,
-  WarningIcon,
-} from "@/components/ui/icons";
+import { AlertCircleIcon, FilmIcon, WarningIcon } from "@/components/ui/icons";
 import { ProgressPill } from "@/components/ui/progress-pill";
 import type { Job, JobSummary } from "@/lib/api/types";
 import { formatTime } from "@/lib/format";

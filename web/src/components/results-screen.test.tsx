@@ -411,10 +411,10 @@ describe("ResultsScreen captions capability and fallback", () => {
     // real dialog's content, not just a dialog. Loading the chunk can take over a second on a
     // busy machine, so allow longer than `findBy`'s default.
     await screen.findByRole("list", { name: "Play order" }, { timeout: 5000 });
-    const startInput = document.getElementById(
-      "start-c001",
+    const startInput = screen.getByLabelText(
+      "Start of moment #1",
     ) as HTMLInputElement;
-    expect(startInput.value).toBe("113");
+    expect(startInput.value).toBe("1:53");
 
     fireEvent.click(
       screen.getByRole("button", { name: "Make highlights video" }),
@@ -455,11 +455,11 @@ describe("ResultsScreen captions capability and fallback", () => {
     expect(await findReady(1)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Highlights video" }));
     await screen.findByRole("list", { name: "Play order" });
-    const startInput = document.getElementById(
-      "start-c001",
+    const startInput = screen.getByLabelText(
+      "Start of moment #1",
     ) as HTMLInputElement;
     // Must stay at the original candidate start (118), not revive the old export's 110.
-    expect(startInput.value).toBe("118");
+    expect(startInput.value).toBe("1:58");
   });
 });
 
@@ -1625,7 +1625,8 @@ describe("ResultsScreen while the analysis runs", () => {
     api.getJob.mockRejectedValue(
       new ApiRequestError(404, {
         code: "job_not_found",
-        message: "This analysis no longer exists. The server may have restarted.",
+        message:
+          "This analysis no longer exists. The server may have restarted.",
         details: null,
       }),
     );

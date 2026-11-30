@@ -418,7 +418,7 @@ Query parameters (unknown or out-of-range values return `422 invalid_request`):
 | `limit` | int | `20` | Page size, `1..100` |
 | `offset` | int | `0` | Non-negative number of matching jobs to skip |
 | `before` | str \| null | `null` | Opaque `next_cursor` from a previous page with the same filters. Requires `offset=0`. |
-| `q` | str \| null | `null` | Case-insensitive substring filter across `title`, `broadcaster_display_name`, and `video_id` |
+| `q` | str \| null | `null` | Case-insensitive substring filter on `title`, `broadcaster_display_name` and `video_id` joined by spaces, so `q` can match across two of them ("Jynxzi 2941") |
 | `state` | `queued` \| `running` \| `done` \| `failed` \| null | `null` | Optional job-state filter |
 
 `JobListResponse`:
@@ -1537,7 +1537,7 @@ Job failure codes (§ 3.5, including `video_mismatch`), export failure codes (§
 - The Library polls `POST /jobs/status` every 2 s with the IDs of loaded jobs that have a queued or running analysis or render. It updates those rows in place and reloads the loaded range if a tracked job disappears or leaves the current filter. Polling stops when the loaded list is idle.
 - Poll the media endpoint every 2 s while `preview.status` is `preparing`, the framing endpoint while its `status` is `preparing`, and the timeline endpoint while `filmstrip.status` is `preparing` (§ 6.7, § 6.8).
 - In a hidden browser tab the web app polls these endpoints at most every 10 s, and polls again as soon as the tab is shown (#241). A network-error backoff (next point) is not cut short when the tab is shown: the retry runs when the backoff itself is over (#254).
-- On network errors, back off (e.g. 2, 4, 8 s, capped at 10 s). After about a minute of failures, show "Can't reach the server" with a retry button.
+- On network errors, back off (e.g. 2, 4, 8 s, capped at 10 s). A page with nothing loaded yet (the results page) says so after the first failure ("Couldn't load the results" with "Try again") and keeps retrying behind the message, so it recovers on its own when the server comes back. Background polls of a page already on screen (the Library's progress, a clip's render) say so after about a minute of failures, with "Try again".
 - Status responses send `Cache-Control: no-store`.
 - Keeping `job_id` in the page URL lets a reload resume polling.
 - No WebSockets or server-sent events in v1: polling a local server every 2 s is cheap and easy to mock.

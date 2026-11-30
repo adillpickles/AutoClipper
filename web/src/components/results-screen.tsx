@@ -177,7 +177,9 @@ function JobResults({ jobId }: { jobId: string }) {
         : "Analysis");
   const crumbs = (
     <TopBarTitle>
-      <Breadcrumbs items={[{ label: "Library", href: "/library" }, { label: crumb }]} />
+      <Breadcrumbs
+        items={[{ label: "Library", href: "/library" }, { label: crumb }]}
+      />
     </TopBarTitle>
   );
 

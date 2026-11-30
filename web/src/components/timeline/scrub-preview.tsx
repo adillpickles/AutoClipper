@@ -171,7 +171,11 @@ export function ScrubPreview({
     const floor = topRef?.current?.getBoundingClientRect().top ?? box.top;
     const { topPx, leftPx, placement } = popoverPosition({
       track: track.getBoundingClientRect(),
-      bounds: { left: box.left, right: box.right, top: Math.max(box.top, floor) },
+      bounds: {
+        left: box.left,
+        right: box.right,
+        top: Math.max(box.top, floor),
+      },
       width: root.offsetWidth,
       height: Math.max(root.offsetHeight, sizerRef.current?.offsetHeight ?? 0),
       cursorPct: leftPct,
