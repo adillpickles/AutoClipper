@@ -55,6 +55,7 @@ export function MediaTile({
   titleTooltip,
   describedBy,
   actions,
+  actionsWrap = false,
   selection,
   dimmed = false,
   highlighted = false,
@@ -91,6 +92,11 @@ export function MediaTile({
   describedBy?: string;
   /** Controls beside the title (a ⋯ menu, icon buttons). */
   actions?: ReactNode;
+  /**
+   * Let `actions` drop under the title when the tile is too narrow for both on one line (a
+   * row of three icon buttons beside a two-line title). Off by default: they stay beside it.
+   */
+  actionsWrap?: boolean;
   selection?: {
     checked: boolean;
     onCheckedChange: (checked: boolean) => void;
@@ -237,8 +243,16 @@ export function MediaTile({
           {belowCover}
         </div>
       )}
-      <div className="flex min-w-0 items-start gap-2">
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+      <div
+        className={`flex min-w-0 items-start ${
+          actionsWrap ? "flex-wrap gap-x-2 gap-y-1" : "gap-2"
+        }`}
+      >
+        <div
+          className={`flex min-w-0 flex-1 flex-col gap-0.5 ${
+            actionsWrap ? "basis-32" : ""
+          }`}
+        >
           {titleTooltip ? (
             <Tooltip content={titleTooltip} side="bottom" describe>
               {titleElement}
@@ -253,7 +267,11 @@ export function MediaTile({
           )}
         </div>
         {actions && (
-          <div className="relative z-[2] flex shrink-0 items-center gap-0.5">
+          <div
+            className={`relative z-[2] flex shrink-0 items-center gap-0.5 ${
+              actionsWrap ? "-mx-1.5 -my-1" : ""
+            }`}
+          >
             {actions}
           </div>
         )}

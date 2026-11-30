@@ -1,16 +1,17 @@
 "use client";
 
-// Download, Share and Edit for one clip: round icon buttons under a grid cover, or ghost
-// text-and-icon buttons in the list and the pop-up. Download and Share wait for the finished
-// file; Edit always works. A clip nobody has asked for yet (`idle`, a job that made no clips)
-// has "Render" in Download's place, which starts it.
+// Download, Share and Edit for one clip, as round icon buttons with tooltips and no words: small
+// and quiet beside a grid tile's title, filled and larger in the list and the pop-up. Download
+// and Share wait for the finished file; Edit always works. A clip nobody has asked for yet
+// (`idle`, a job that made no clips) has "Render" in Download's place, which starts it.
 
 import { ShareMenu } from "@/components/share-menu";
-import { buttonClasses, ButtonLink } from "@/components/ui/button";
 import {
   IconButton,
   iconButtonClasses,
   IconLink,
+  type IconButtonSize,
+  type IconButtonVariant,
 } from "@/components/ui/icon-button";
 import { DownloadIcon, EditIcon, ShareIcon } from "@/components/ui/icons";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -54,15 +55,20 @@ interface ActionProps {
   vod: Vod;
   /** Starts rendering an `idle` clip. */
   onRender?: (candidate: Candidate) => void;
+  /** `strong` (the default) beside a grid tile's title; `control` (filled) in the pop-up. */
+  variant?: IconButtonVariant;
+  size?: IconButtonSize;
 }
 
-/** The grid tile's row: round 32px download, share and edit icon buttons in primary ink. */
+/** Round download, share and edit buttons, each named for screen readers ("Edit clip 3"). */
 export function ClipIconActions({
   jobId,
   candidate,
   clip,
   vod,
   onRender,
+  variant = "strong",
+  size = "md",
 }: ActionProps) {
   const subject = `clip ${candidate.rank}`;
   const ready = isClipReady(clip);
@@ -71,7 +77,8 @@ export function ClipIconActions({
     <>
       {clip.kind === "idle" && onRender ? (
         <IconButton
-          variant="strong"
+          variant={variant}
+          size={size}
           label={`Render ${subject} to download it`}
           onClick={() => onRender(candidate)}
         >
@@ -83,14 +90,15 @@ export function ClipIconActions({
             href={clip.url}
             download={filename}
             aria-label={`Download ${subject}`}
-            className={iconButtonClasses({ variant: "strong" })}
+            className={iconButtonClasses({ variant, size })}
           >
             <DownloadIcon />
           </a>
         </Tooltip>
       ) : (
         <IconButton
-          variant="strong"
+          variant={variant}
+          size={size}
           label={`Download ${subject} (not ready yet)`}
           disabled
         >
@@ -107,13 +115,15 @@ export function ClipIconActions({
           startS={clip.export.start_s}
           subject={subject}
           trigger="icon"
-          iconVariant="strong"
+          iconVariant={variant}
+          iconSize={size}
           side="top"
           align="end"
         />
       ) : (
         <IconButton
-          variant="strong"
+          variant={variant}
+          size={size}
           label={`Share ${subject} (not ready yet)`}
           disabled
         >
@@ -121,82 +131,13 @@ export function ClipIconActions({
         </IconButton>
       )}
       <IconLink
-        variant="strong"
+        variant={variant}
+        size={size}
         href={editHref(jobId, candidate)}
         label={`Edit ${subject}`}
       >
         <EditIcon />
       </IconLink>
     </>
-  );
-}
-
-/** The list row's and pop-up's column: ghost Download, Share and Edit buttons with text. */
-export function ClipTextActions({
-  jobId,
-  candidate,
-  clip,
-  vod,
-  onRender,
-}: ActionProps) {
-  const subject = `clip ${candidate.rank}`;
-  const ready = isClipReady(clip);
-  const filename = clipFilename(candidate, clip, vod);
-  const ghost = buttonClasses({
-    variant: "ghost",
-    size: "sm",
-    className: "justify-start",
-  });
-  return (
-    <div className="flex flex-wrap items-start gap-1 sm:flex-col sm:items-stretch">
-      {clip.kind === "idle" && onRender ? (
-        <button
-          type="button"
-          className={ghost}
-          onClick={() => onRender(candidate)}
-        >
-          <DownloadIcon />
-          Render to download <span className="sr-only">{subject}</span>
-        </button>
-      ) : ready ? (
-        <a href={clip.url} download={filename} className={ghost}>
-          <DownloadIcon />
-          Download <span className="sr-only">{subject}</span>
-        </a>
-      ) : (
-        <button type="button" disabled className={ghost}>
-          <DownloadIcon />
-          Download <span className="sr-only">{subject} (not ready yet)</span>
-        </button>
-      )}
-      {ready ? (
-        <ShareMenu
-          fileUrl={clip.url}
-          filename={filename}
-          title={titleFor(candidate)}
-          channel={vod.broadcaster_display_name}
-          videoId={vod.video_id}
-          startS={clip.export.start_s}
-          subject={subject}
-          variant="ghost"
-          size="sm"
-          align="end"
-        />
-      ) : (
-        <button type="button" disabled className={ghost}>
-          <ShareIcon />
-          Share <span className="sr-only">{subject} (not ready yet)</span>
-        </button>
-      )}
-      <ButtonLink
-        href={editHref(jobId, candidate)}
-        variant="ghost"
-        size="sm"
-        className="justify-start"
-      >
-        <EditIcon />
-        Edit <span className="sr-only">{subject}</span>
-      </ButtonLink>
-    </div>
   );
 }

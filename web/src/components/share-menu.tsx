@@ -17,6 +17,7 @@ import {
 } from "@/components/ui/button";
 import {
   iconButtonClasses,
+  type IconButtonSize,
   type IconButtonVariant,
 } from "@/components/ui/icon-button";
 import { ShareIcon } from "@/components/ui/icons";
@@ -104,6 +105,7 @@ export function ShareMenu({
   trigger = "button",
   variant = "secondary",
   iconVariant = "ghost",
+  iconSize,
   className = "",
   environment,
 }: {
@@ -126,6 +128,8 @@ export function ShareMenu({
   variant?: ButtonVariant;
   /** The round button's variant when `trigger` is "icon". */
   iconVariant?: IconButtonVariant;
+  /** The round button's size when `trigger` is "icon"; by default it follows `size`. */
+  iconSize?: IconButtonSize;
   className?: string;
   /** Test seam; defaults to the browser's `navigator`. */
   environment?: ShareEnvironment;
@@ -415,7 +419,7 @@ export function ShareMenu({
             {...triggerProps}
             className={iconButtonClasses({
               variant: iconVariant,
-              size: size === "sm" ? "sm" : "md",
+              size: iconSize ?? (size === "sm" ? "sm" : "md"),
             })}
           >
             <ShareIcon />
