@@ -103,7 +103,7 @@ export function PlayerBar({
           <div
             key={moment.candidate_id}
             data-testid="current-moment"
-            className="flex min-w-0 flex-1 items-center gap-2 rounded-pill bg-accent-soft py-1 pr-1 pl-1.5 sm:flex-none motion-safe:animate-pop-in"
+            className="flex min-w-0 flex-1 items-center gap-2 rounded-pill bg-accent-soft py-1 pr-1 pl-1.5 motion-safe:animate-pop-in sm:flex-none"
           >
             <RankBadge rank={moment.rank} />
             <span className="min-w-0 truncate text-sm font-medium text-accent-soft-ink">

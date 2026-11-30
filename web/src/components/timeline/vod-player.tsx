@@ -419,15 +419,23 @@ function FileFrame({
 
 // --- Frame states -----------------------------------------------------------------------------
 
-function FrameMessage({ title, detail }: { title: string; detail?: ReactNode }) {
+function FrameMessage({
+  title,
+  detail,
+}: {
+  title: string;
+  detail?: ReactNode;
+}) {
   return (
     <div
       data-testid="vod-player-message"
       className="absolute inset-0 flex flex-col items-center justify-center gap-1 px-6 text-center"
     >
-      <p className="text-base font-semibold text-white/90 sm:text-lg">{title}</p>
+      <p className="text-base font-semibold text-white/90 sm:text-lg">
+        {title}
+      </p>
       {detail && (
-        <p className="max-w-md text-sm text-white/65 text-pretty">{detail}</p>
+        <p className="max-w-md text-sm text-pretty text-white/65">{detail}</p>
       )}
     </div>
   );
@@ -520,7 +528,9 @@ export function VodPlayer({
             onTogglePlay={onTogglePlay}
           />
         )}
-        {mode.kind === "none" && <FrameMessage title="No video" detail={mode.note} />}
+        {mode.kind === "none" && (
+          <FrameMessage title="No video" detail={mode.note} />
+        )}
       </div>
       {note && (
         <p

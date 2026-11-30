@@ -24,7 +24,8 @@ function subscribeOnline(onChange: () => void): () => void {
 export function useOnline(): boolean {
   return useSyncExternalStore(
     subscribeOnline,
-    () => (typeof navigator === "undefined" ? true : navigator.onLine !== false),
+    () =>
+      typeof navigator === "undefined" ? true : navigator.onLine !== false,
     () => true,
   );
 }

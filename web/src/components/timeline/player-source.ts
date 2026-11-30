@@ -15,11 +15,7 @@ import { coversWholeVod, type PreviewSource } from "./use-preview-media";
 
 /** Who answers the app's requests: `pending` until known. */
 export type Runner =
-  | "pending"
-  | "browser-mock"
-  | "server-mock"
-  | "pipeline"
-  | "unreachable";
+  "pending" | "browser-mock" | "server-mock" | "pipeline" | "unreachable";
 
 /** How the Twitch player is doing, once it was asked for. */
 export type TwitchStatus = "idle" | "loading" | "ready" | "failed" | "timeout";

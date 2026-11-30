@@ -298,7 +298,8 @@ export function StreamTimeline({
   const canPlay =
     mode.kind === "twitch" ? twitch === "ready" : fileSource !== null;
 
-  const hoverMoment = hoverS !== null ? momentAt(hoverS, ranked, duration) : null;
+  const hoverMoment =
+    hoverS !== null ? momentAt(hoverS, ranked, duration) : null;
   const hoverVisible = hoverS !== null && !dragging;
   const hoverSource =
     hoverS !== null
@@ -605,11 +606,11 @@ export function StreamTimeline({
             )}
             <InfoTip label="About the timeline" side="bottom">
               The stream over time, with its chat and loudness; the numbered
-              spans are the top moments (#1 is the best). Click or drag along
-              it to move the player: dragging snaps to a top moment when it
-              comes close. With the keyboard, arrows move through the stream,
-              Page Up and Page Down jump between top moments, Space plays and
-              pauses, and Enter opens the clip under the playhead.
+              spans are the top moments (#1 is the best). Click or drag along it
+              to move the player: dragging snaps to a top moment when it comes
+              close. With the keyboard, arrows move through the stream, Page Up
+              and Page Down jump between top moments, Space plays and pauses,
+              and Enter opens the clip under the playhead.
             </InfoTip>
           </div>
         </div>
@@ -761,8 +762,10 @@ export function StreamTimeline({
               {[...shownTop].reverse().map((candidate) => {
                 const { leftPct, widthPct } = spanGeometry(candidate, view);
                 const isSelected = candidate.candidate_id === selectedId;
-                const isCurrent = moment?.candidate_id === candidate.candidate_id;
-                const isHeld = heldMoment?.candidate_id === candidate.candidate_id;
+                const isCurrent =
+                  moment?.candidate_id === candidate.candidate_id;
+                const isHeld =
+                  heldMoment?.candidate_id === candidate.candidate_id;
                 return (
                   <span
                     key={candidate.candidate_id}

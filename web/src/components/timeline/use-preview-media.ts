@@ -101,12 +101,11 @@ export function usePreviewMedia(
         }
         if (status?.kind === "retry" && Date.now() < status.at) continue;
         try {
-          const media = await client.getCandidateMedia(
-            jobId,
-            candidate.candidate_id,
-          ).finally(() => {
-            if (mountedRef.current) setAnswered(true);
-          });
+          const media = await client
+            .getCandidateMedia(jobId, candidate.candidate_id)
+            .finally(() => {
+              if (mountedRef.current) setAnswered(true);
+            });
           const preview = media.preview;
           if (
             preview.status === "available" &&

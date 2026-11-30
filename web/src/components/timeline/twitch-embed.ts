@@ -36,7 +36,10 @@ export interface TwitchPlayer {
 }
 
 export interface TwitchPlayerClass {
-  new (element: HTMLElement | string, options: TwitchPlayerOptions): TwitchPlayer;
+  new (
+    element: HTMLElement | string,
+    options: TwitchPlayerOptions,
+  ): TwitchPlayer;
   READY: string;
   PLAY: string;
   PLAYING: string;
