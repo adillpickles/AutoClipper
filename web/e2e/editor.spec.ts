@@ -1,0 +1,136 @@
+import { expect, test, type Page } from "@playwright/test";
+
+import { freshVodUrl, highlightedJobId, startAnalysis } from "./flows";
+import { EDITOR_URL, RESULTS_URL, editorPage, resultsPage } from "./selectors";
+
+// The clip editor on a phone. With a playable preview the trim region also shows the playback
+// row and "Set start/end to playhead", which once made the page wider than the screen and
+// pushed the bottom tool bar off it.
+
+const PHONE = { width: 375, height: 812 };
+
+/** The page's width against the screen's: nothing may scroll sideways. */
+async function expectNoSidewaysScroll(page: Page) {
+  const { scrollWidth, innerWidth } = await page.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    innerWidth: window.innerWidth,
+  }));
+  expect(innerWidth).toBe(PHONE.width);
+  expect(scrollWidth).toBeLessThanOrEqual(innerWidth);
+}
+
+/** Whether `box` lies inside the phone's screen. */
+function onScreen(box: {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}) {
+  return (
+    box.x >= 0 &&
+    box.y >= 0 &&
+    box.x + box.width <= PHONE.width + 0.5 &&
+    box.y + box.height <= PHONE.height + 0.5
+  );
+}
+
+test("the clip editor fits a phone screen with a playable preview", async ({
+  page,
+}) => {
+  await page.goto("/");
+  expect(await startAnalysis(page, freshVodUrl())).toBe("library");
+  await page.goto(`/jobs/${highlightedJobId(page)}`);
+  await page.waitForURL(RESULTS_URL);
+  const results = resultsPage(page);
+  await expect(results.count).toBeVisible({ timeout: 90_000 });
+
+  // Hold the preview video's request open from here on. The editor then treats the preview as
+  // playable, as it does while a real video loads, so the check needs neither the sample
+  // videos (not in CI's browser mock) nor the browser's video codecs.
+  await page.route(
+    () => true,
+    (route) =>
+      route.request().resourceType() === "media" ? undefined : route.fallback(),
+  );
+
+  await results.editClip(1).click();
+  await page.waitForURL(EDITOR_URL);
+  await page.setViewportSize(PHONE);
+  const editor = editorPage(page);
+  await expect(editor.canvas).toBeVisible();
+  await expect(editor.setStartToPlayhead).toBeVisible();
+  await expectNoSidewaysScroll(page);
+
+  // The bottom tool bar sits on the screen, and its sheets open above it.
+  const strip = await editor.toolStrip.boundingBox();
+  expect(strip && onScreen(strip)).toBe(true);
+  const captionsTool = editor.tool(/^captions$/i);
+  await captionsTool.click();
+  const sheet = editor.toolPanel(/^captions$/i);
+  await expect(sheet).toBeVisible();
+  const sheetBox = await sheet.boundingBox();
+  expect(sheetBox && onScreen(sheetBox)).toBe(true);
+  await expectNoSidewaysScroll(page);
+  // Escape closes it and puts focus back on the tool that opened it.
+  await sheet.getByRole("switch").focus();
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+  await expect(captionsTool).toBeFocused();
+
+  // Crop mode: the source frame and the live preview fit too.
+  await editor.layout.click();
+  await editor.layoutOption(/^split facecam$/i).click();
+  await editor.crop.click();
+  await expect(editor.cropFrame).toBeVisible();
+  const frame = await editor.cropFrame.boundingBox();
+  expect(frame && frame.x >= 0 && frame.x + frame.width <= PHONE.width).toBe(
+    true,
+  );
+  await expectNoSidewaysScroll(page);
+
+  // The boxes meet at the facecam's right edge. Touching the gameplay box puts its corner
+  // handles on top, so its bottom-left one can be grabbed there, and the facecam box itself
+  // can still be touched.
+  const gameplay = editor.cropBox(/^gameplay box$/i);
+  const facecam = editor.cropBox(/^facecam box$/i);
+  await gameplay.click();
+  await expect(gameplay).toBeFocused();
+  const corner = await editor.cropHandle("main", "sw").boundingBox();
+  expect(corner).not.toBeNull();
+  const topmost = await page.evaluate(
+    ({ x, y }) =>
+      document
+        .elementFromPoint(x, y)
+        ?.closest("[data-crop-handles]")
+        ?.getAttribute("data-crop-handles") ?? null,
+    { x: corner!.x + corner!.width / 2, y: corner!.y + corner!.height / 2 },
+  );
+  expect(topmost).toBe("main");
+  await facecam.click();
+  await expect(facecam).toBeFocused();
+  // ScreenShare's screen box starts as the whole frame, around the facecam box: focusing it
+  // must not cover the facecam box.
+  await editor.layout.click();
+  await editor.layoutOption(/^screenshare$/i).click();
+  await editor.cropBox(/^screen box$/i).click({ position: { x: 4, y: 40 } });
+  await expect(editor.cropBox(/^screen box$/i)).toBeFocused();
+  await facecam.click();
+  await expect(facecam).toBeFocused();
+  await editor.crop.click();
+
+  // After an export the top bar also holds the download and Share; the rank and title keep
+  // some room and nothing in the bar leaves the screen.
+  await editor.exportButton.click();
+  await expect(editor.download).toBeVisible({ timeout: 60_000 });
+  const heading = await editor.title.boundingBox();
+  expect(heading && heading.width >= 24).toBe(true);
+  for (const control of await page
+    .getByRole("banner")
+    .locator("a, button")
+    .all()) {
+    if (!(await control.isVisible())) continue;
+    const box = await control.boundingBox();
+    expect(box && onScreen(box)).toBe(true);
+  }
+  await expectNoSidewaysScroll(page);
+});

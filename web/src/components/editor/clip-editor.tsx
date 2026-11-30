@@ -1,0 +1,1421 @@
+"use client";
+
+// The clip editor workspace (#31, #271; api-contract.md § 5-6): a 9:16 preview of the export
+// laid out per layout, crop boxes over the whole source frame, layout and caption pickers, the
+// trim controls, and Export with its progress, download and share.
+
+import Link from "next/link";
+import { useParams } from "next/navigation";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
+
+import { FocusTopBar } from "@/components/shell/focus-shell";
+import { ShareMenu } from "@/components/share-menu";
+import { Button, ButtonLink, buttonClasses } from "@/components/ui/button";
+import { iconButtonClasses } from "@/components/ui/icon-button";
+import { DownloadIcon, RefreshIcon } from "@/components/ui/icons";
+import { InfoTip } from "@/components/ui/info-tip";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Tooltip } from "@/components/ui/tooltip";
+import {
+  ApiRequestError,
+  getApiClient,
+  POLL_INTERVAL_MS,
+} from "@/lib/api/client";
+import type {
+  AnalysisResult,
+  Candidate,
+  CandidateMedia,
+  CaptionStyle,
+  CreateExportRequest,
+  Export,
+  Framing,
+  Health,
+  JobOptions,
+  Rect,
+} from "@/lib/api/types";
+import {
+  conformRect,
+  DEFAULT_FACECAM_FRACTION,
+  defaultMainCrop,
+  facecamBoxShape,
+  initialFacecam,
+  mainBoxShape,
+  sameRect,
+  sourceAspect,
+  toRequestRect,
+  usesFacecam,
+  usesMainCrop,
+  type SourceSize,
+} from "@/lib/crop";
+import { buildClipFilename } from "@/lib/filenames";
+import {
+  clearRememberedTrim,
+  rememberExport,
+  rememberTrim,
+  rememberedTrim,
+} from "@/lib/job-state";
+import { createPollWaiter, schedulePoll } from "@/lib/poll";
+import {
+  SETUP_LAYOUTS,
+  serverCapabilities,
+  supportedCaptionStyle,
+  type SetupLayout,
+} from "@/lib/profiles";
+import { reasonFor, signalDetailsFor, titleFor } from "@/lib/reason";
+import { displayScores, SCORE_TEXT, scoreTone } from "@/lib/score";
+import {
+  clampTrim,
+  nudgeEnd,
+  nudgeStart,
+  trimError,
+  unavailableReasonLabel,
+  type TrimBounds,
+  type TrimInterval,
+} from "@/lib/trim";
+import { PHONE_QUERY, useMediaQuery } from "@/lib/use-media-query";
+
+import { CropFrame, type CropBoxSpec } from "./crop-frame";
+import {
+  CaptionsMenu,
+  CaptionsPanelContent,
+  CropToggle,
+  LayoutMenu,
+  LayoutPanelContent,
+  ToolPanel,
+  ToolStrip,
+  type ToolPanelId,
+} from "./editor-controls";
+import { EditorCanvas } from "./editor-canvas";
+import { ExportButton } from "./export-button";
+import { playQuietly } from "./follower-video";
+import { TrimPanel } from "./trim-panel";
+
+const FIRST_BACKOFF_MS = 2000;
+const MAX_BACKOFF_MS = 10_000;
+const GIVE_UP_AFTER_MS = 60_000;
+const HEALTH_TIMEOUT_MS = 3000;
+
+type LoadState =
+  | { kind: "loading" }
+  | { kind: "ready"; result: AnalysisResult; candidate: Candidate }
+  | { kind: "problem"; title: string; message: string };
+
+type RenderState =
+  | { kind: "idle" }
+  | { kind: "active"; export: Export }
+  | { kind: "done"; export: Export; url: string }
+  | { kind: "failed"; message: string };
+
+type CaptionsStatus = "checking" | "available" | "unavailable" | "unknown";
+
+/** Where the facecam and the source frame come from (§ 6.7). */
+type FramingState =
+  | { status: "loading" }
+  | { status: "preparing"; message: string | null }
+  | { status: "ready"; framing: Framing }
+  | { status: "unavailable"; framing: Framing | null };
+
+/** The main box's name in each layout. */
+const MAIN_BOX_LABEL: Record<SetupLayout, string> = {
+  center_crop: "Frame",
+  stacked: "Gameplay",
+  screenshare: "Screen",
+  fit: "Frame",
+};
+
+/** A quiet line saying where the facecam box started (`Framing.facecam_source`). */
+function facecamNote(framing: FramingState): string {
+  if (framing.status !== "ready") {
+    return "The facecam box starts in the bottom-left corner: move it onto the webcam.";
+  }
+  if (framing.framing.facecam === null) {
+    return "No facecam was found, so its box starts in the bottom-left corner.";
+  }
+  switch (framing.framing.facecam_source) {
+    case "detected":
+      return "The facecam box starts where the facecam was detected.";
+    case "estimated":
+      return "The facecam box starts around the streamer's face.";
+    case "preset":
+      return "The facecam box starts at the channel's preset.";
+    case "configured":
+      return "The facecam box starts at the configured region.";
+    default:
+      return "The facecam box starts at the server's framing.";
+  }
+}
+
+function isSetupLayout(value: string | null | undefined): value is SetupLayout {
+  return (SETUP_LAYOUTS as readonly string[]).includes(value ?? "");
+}
+
+export function ClipEditor() {
+  const { jobId, candidateId } = useParams<{
+    jobId: string;
+    candidateId: string;
+  }>();
+  const backHref = `/jobs/${encodeURIComponent(jobId)}/results?clip=${encodeURIComponent(candidateId)}`;
+
+  const [loaded, setLoaded] = useState<LoadState>({ kind: "loading" });
+  const [media, setMedia] = useState<CandidateMedia | null>(null);
+  const [mediaError, setMediaError] = useState<string | null>(null);
+  const [framing, setFraming] = useState<FramingState>({ status: "loading" });
+  const [jobOptions, setJobOptions] = useState<JobOptions | null | undefined>(
+    undefined,
+  );
+  const [health, setHealth] = useState<Health | null>(null);
+  const [captionsStatus, setCaptionsStatus] =
+    useState<CaptionsStatus>("checking");
+
+  const [trim, setTrim] = useState<TrimInterval>({ startS: 0, endS: 0 });
+  const [startInput, setStartInput] = useState("0");
+  const [endInput, setEndInput] = useState("0");
+  // The user's picks; null follows the defaults (the job's options, the framing, the server).
+  const [layoutChoice, setLayoutChoice] = useState<SetupLayout | null>(null);
+  const [captionsChoice, setCaptionsChoice] = useState<boolean | null>(null);
+  const [styleChoice, setStyleChoice] = useState<CaptionStyle | null>(null);
+  // Boxes the user moved: the main box per layout (each has its own shape) and the facecam.
+  const [mainEdits, setMainEdits] = useState<
+    Partial<Record<SetupLayout, Rect>>
+  >({});
+  const [facecamEdit, setFacecamEdit] = useState<Rect | null>(null);
+  const [cropMode, setCropMode] = useState(false);
+  const [panel, setPanel] = useState<ToolPanelId | null>(null);
+
+  const [render, setRender] = useState<RenderState>({ kind: "idle" });
+  const [videoFailed, setVideoFailed] = useState(false);
+  const [mediaRetryCount, setMediaRetryCount] = useState(0);
+  const [retryingPreview, setRetryingPreview] = useState(false);
+  const [videoSize, setVideoSize] = useState<SourceSize | null>(null);
+  const [lead, setLead] = useState<HTMLVideoElement | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [playheadS, setPlayheadS] = useState(0);
+
+  const phone = useMediaQuery(PHONE_QUERY);
+  const trimStatusId = useId();
+  const exportHintId = useId();
+  const panelId = useId();
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  // The tool strip's buttons, so closing a panel returns focus to the one that opened it.
+  const toolButtonsRef = useRef<
+    Partial<Record<ToolPanelId, HTMLButtonElement | null>>
+  >({});
+  // Export keeps focus while the clip renders. On a phone it hides once the render is done, so
+  // focus moves on to the download if Export had it then.
+  const exportButtonRef = useRef<HTMLButtonElement | null>(null);
+  const downloadRef = useRef<HTMLAnchorElement | null>(null);
+  const focusDownloadRef = useRef(false);
+  const pollRunRef = useRef(0);
+  // The export poll's pending waits, cancelled on unmount or when a newer run starts.
+  const [exportPolls] = useState(createPollWaiter);
+
+  const handleVideo = useCallback((video: HTMLVideoElement | null) => {
+    videoRef.current = video;
+    setLead(video);
+  }, []);
+
+  // Which layouts and caption styles the server renders, and whether it can caption at all.
+  // Captions stay off while checking, so an export never asks for them prematurely.
+  useEffect(() => {
+    let cancelled = false;
+    let settled = false;
+    const timeout = setTimeout(() => {
+      if (settled || cancelled) return;
+      settled = true;
+      setCaptionsStatus("unknown");
+    }, HEALTH_TIMEOUT_MS);
+    getApiClient()
+      .getHealth()
+      .then((next) => {
+        if (settled || cancelled) return;
+        settled = true;
+        clearTimeout(timeout);
+        setHealth(next);
+        setCaptionsStatus(
+          next.captions_available !== false ? "available" : "unavailable",
+        );
+      })
+      .catch(() => {
+        if (settled || cancelled) return;
+        settled = true;
+        clearTimeout(timeout);
+        setCaptionsStatus("unknown");
+      });
+    return () => {
+      cancelled = true;
+      clearTimeout(timeout);
+    };
+  }, []);
+
+  // The job's options (#259): the layout and captions the user picked before the analysis.
+  useEffect(() => {
+    let cancelled = false;
+    getApiClient()
+      .getJob(jobId)
+      .then((job) => {
+        if (!cancelled) setJobOptions(job.options ?? null);
+      })
+      .catch(() => {
+        if (!cancelled) setJobOptions(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [jobId]);
+
+  // Load the analysis result and locate this candidate.
+  useEffect(() => {
+    let cancelled = false;
+    getApiClient()
+      .getResult(jobId)
+      .then((result) => {
+        if (cancelled) return;
+        setMedia(null);
+        setMediaError(null);
+        setVideoFailed(false);
+        setRetryingPreview(false);
+        const candidate = result.candidates.find(
+          (item) => item.candidate_id === candidateId,
+        );
+        if (!candidate) {
+          setLoaded({
+            kind: "problem",
+            title: "Moment not found",
+            message: "This moment isn't part of the analysis.",
+          });
+          return;
+        }
+        const saved = rememberedTrim(jobId, candidate.candidate_id);
+        const fits = saved !== null && saved.end_s <= result.vod.duration_s;
+        const initialStart = fits ? saved.start_s : candidate.start_s;
+        const initialEnd = fits ? saved.end_s : candidate.end_s;
+        setTrim({ startS: initialStart, endS: initialEnd });
+        setStartInput(String(initialStart));
+        setEndInput(String(initialEnd));
+        setPlayheadS(initialStart);
+        setLoaded({ kind: "ready", result, candidate });
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        if (error instanceof ApiRequestError) {
+          setLoaded({
+            kind: "problem",
+            title: "Can't open this clip",
+            message: error.error.message,
+          });
+        } else {
+          setLoaded({
+            kind: "problem",
+            title: "Can't reach the server",
+            message: "Check that AutoClipper is running, then reload the page.",
+          });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [jobId, candidateId]);
+
+  const readyData = loaded.kind === "ready" ? loaded : null;
+
+  // Fetch candidate media and keep polling while `preview.status` is `preparing` (§ 9.1).
+  useEffect(() => {
+    if (!readyData) return;
+    let cancelled = false;
+    let timer: (() => void) | undefined;
+    let failingSince: number | null = null;
+    let backoff = FIRST_BACKOFF_MS;
+    const client = getApiClient();
+
+    async function pollMedia() {
+      try {
+        const next = await client.getCandidateMedia(jobId, candidateId);
+        if (cancelled) return;
+        failingSince = null;
+        backoff = FIRST_BACKOFF_MS;
+        setRetryingPreview(false);
+        setMediaError(null);
+        setMedia(next);
+        if (next.preview.status === "preparing") {
+          timer = schedulePoll(pollMedia, POLL_INTERVAL_MS);
+        }
+      } catch (error) {
+        if (cancelled) return;
+        if (error instanceof ApiRequestError) {
+          setRetryingPreview(false);
+          setMediaError(error.error.message);
+          return;
+        }
+        failingSince ??= Date.now();
+        if (Date.now() - failingSince > GIVE_UP_AFTER_MS) {
+          setRetryingPreview(false);
+          setMediaError("Can't reach the server to load media details.");
+          return;
+        }
+        timer = schedulePoll(pollMedia, backoff, { backoff: true });
+        backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
+      }
+    }
+
+    void pollMedia();
+    return () => {
+      cancelled = true;
+      timer?.();
+    };
+  }, [readyData, jobId, candidateId, mediaRetryCount]);
+
+  // The source frame and the facecam (§ 6.7), polled while the server is still looking. Without
+  // it the boxes start from a guess.
+  useEffect(() => {
+    if (!readyData) return;
+    let cancelled = false;
+    let timer: (() => void) | undefined;
+    const client = getApiClient();
+
+    async function pollFraming() {
+      try {
+        const next = await client.getFraming(jobId, candidateId);
+        if (cancelled) return;
+        if (next.status === "preparing") {
+          setFraming({ status: "preparing", message: next.message });
+          timer = schedulePoll(pollFraming, POLL_INTERVAL_MS);
+        } else if (
+          next.status === "ready" &&
+          next.source_width !== null &&
+          next.source_height !== null
+        ) {
+          setFraming({ status: "ready", framing: next });
+        } else {
+          setFraming({ status: "unavailable", framing: next });
+        }
+      } catch {
+        // Older servers and failures: the editor's own guess is fine.
+        if (!cancelled) setFraming({ status: "unavailable", framing: null });
+      }
+    }
+
+    void pollFraming();
+    return () => {
+      cancelled = true;
+      timer?.();
+    };
+  }, [readyData, jobId, candidateId]);
+
+  useEffect(() => {
+    if (render.kind !== "done" || !focusDownloadRef.current) return;
+    focusDownloadRef.current = false;
+    if (phone) downloadRef.current?.focus();
+  }, [render.kind, phone]);
+
+  // Cancel any in-flight export polling on unmount.
+  useEffect(() => {
+    return () => {
+      pollRunRef.current += 1;
+      exportPolls.cancelAll();
+    };
+  }, [exportPolls]);
+
+  if (loaded.kind === "loading") {
+    return (
+      <>
+        <FocusTopBar
+          back={{ href: backHref, label: "Back to results" }}
+          title="Edit clip"
+        />
+        <main
+          id="main-content"
+          tabIndex={-1}
+          className="flex flex-1 flex-col items-center px-4 py-6 focus:outline-none"
+        >
+          <h1 role="status" className="sr-only">
+            Loading the clip editor…
+          </h1>
+          <div
+            aria-hidden="true"
+            className="aspect-[9/16] h-[min(68svh,560px)] rounded-card bg-surface-media motion-safe:animate-pulse"
+          />
+        </main>
+      </>
+    );
+  }
+
+  if (loaded.kind === "problem") {
+    return (
+      <>
+        <FocusTopBar
+          back={{ href: backHref, label: "Back to results" }}
+          title="Edit clip"
+        />
+        <main
+          id="main-content"
+          tabIndex={-1}
+          className="flex flex-1 flex-col items-center justify-center gap-3 px-4 py-10 text-center focus:outline-none"
+        >
+          <h1 className="text-title font-semibold">{loaded.title}</h1>
+          <p className="max-w-md text-ink-secondary">{loaded.message}</p>
+          <ButtonLink href={backHref} variant="secondary" className="mt-2">
+            Back to results
+          </ButtonLink>
+        </main>
+      </>
+    );
+  }
+
+  const { result, candidate } = loaded;
+  const client = getApiClient();
+  const exportInfo = media?.export ?? null;
+  const previewInfo = media?.preview ?? null;
+
+  // --- What the server offers ------------------------------------------------------------
+
+  const healthKnown =
+    captionsStatus === "available" || captionsStatus === "unavailable";
+  const capabilities = serverCapabilities(healthKnown ? health : null);
+  const captionsAvailable = captionsStatus !== "unavailable";
+  const captionsChecking = captionsStatus === "checking";
+  const captionsAllowed =
+    captionsStatus === "available" || captionsStatus === "unknown";
+  const exportLayouts = exportInfo?.layouts ?? [];
+  const layouts = capabilities.layouts.filter((option) =>
+    exportLayouts.includes(option),
+  );
+
+  // --- The look: layout, captions, boxes -------------------------------------------------
+
+  const framingReady = framing.status === "ready" ? framing.framing : null;
+  const framingSettled =
+    framing.status === "ready" || framing.status === "unavailable";
+  const serverDefaultLayout =
+    framing.status === "ready" || framing.status === "unavailable"
+      ? (framing.framing?.default_layout ?? null)
+      : null;
+  const preferredLayouts = [
+    jobOptions?.layout,
+    serverDefaultLayout,
+    "center_crop",
+  ].filter(isSetupLayout);
+  const offered = (option: SetupLayout) =>
+    layouts.length === 0 || layouts.includes(option);
+  const defaultLayout: SetupLayout =
+    preferredLayouts.find(offered) ?? layouts[0] ?? "center_crop";
+  const layout: SetupLayout =
+    layoutChoice && offered(layoutChoice) ? layoutChoice : defaultLayout;
+
+  const defaultCaptions =
+    captionsStatus === "available" ? (jobOptions?.captions ?? true) : false;
+  const captions = captionsAllowed && (captionsChoice ?? defaultCaptions);
+  const defaultStyle = supportedCaptionStyle(
+    jobOptions?.caption_style ?? null,
+    capabilities,
+  );
+  const captionStyle =
+    styleChoice && capabilities.captionStyles.includes(styleChoice)
+      ? styleChoice
+      : defaultStyle;
+
+  const source: SourceSize | null = framingReady
+    ? {
+        width: framingReady.source_width ?? 0,
+        height: framingReady.source_height ?? 0,
+      }
+    : videoSize;
+  const facecamFraction =
+    framingReady?.stacked_facecam_fraction ?? DEFAULT_FACECAM_FRACTION;
+  const startingFacecam = initialFacecam(framingReady?.facecam, source);
+  const facecamShape = facecamBoxShape(source);
+  const startingFacecamCrop: Rect | null = usesFacecam(layout)
+    ? conformRect(startingFacecam, facecamShape)
+    : null;
+  const facecamCrop: Rect | null =
+    usesFacecam(layout) && facecamEdit !== null
+      ? conformRect(facecamEdit, facecamShape)
+      : startingFacecamCrop;
+  const facecamMoved =
+    facecamEdit !== null &&
+    facecamCrop !== null &&
+    !sameRect(facecamCrop, startingFacecamCrop);
+  const mainShape = mainBoxShape(layout, source, facecamFraction);
+  const mainEdit = mainEdits[layout];
+  // Where the main box is until the user moves it. For Split facecam that's off the facecam box
+  // shown, where the server puts its own gameplay pane (`stackedGameplayCrop`).
+  const defaultMain: Rect | null =
+    mainShape === null
+      ? null
+      : defaultMainCrop(layout, source, facecamFraction, facecamCrop);
+  const mainCrop: Rect | null =
+    mainShape !== null && mainEdit
+      ? conformRect(mainEdit, mainShape)
+      : defaultMain;
+  // An export sends only what the user changed. An untouched box leaves the framing to the
+  // server (its facecam detection, preset and fallback note, and its own placement of the
+  // gameplay pane), and an untouched clip can reuse its automatic export. In Split facecam a
+  // moved facecam box also sends the gameplay box as shown. Given only the facecam, the server
+  // would place its own gameplay pane around it; sending the shown box pins the render to the
+  // canvas.
+  const requestFacecamCrop =
+    facecamMoved && facecamCrop !== null ? toRequestRect(facecamCrop) : null;
+  const requestCrop =
+    mainCrop !== null &&
+    ((mainEdit !== undefined && !sameRect(mainCrop, defaultMain)) ||
+      (layout === "stacked" && facecamMoved))
+      ? toRequestRect(mainCrop)
+      : null;
+  const framingEdited =
+    Object.keys(mainEdits).length > 0 || facecamEdit !== null;
+  const cropActive = cropMode && usesMainCrop(layout);
+
+  // --- Media and trim --------------------------------------------------------------------
+
+  const bounds: TrimBounds = {
+    minStartS: exportInfo?.min_start_s ?? 0,
+    maxEndS: exportInfo?.max_end_s ?? result.vod.duration_s,
+    maxDurationS: exportInfo?.max_duration_s ?? 90,
+  };
+
+  // `bounds` is only the whole-VOD fallback until export is `available` with real limits: before
+  // the first media response, after a failed request, and while export is unavailable (the
+  // contract then sends null limits). An edit there could leave, and save to job state, a trim
+  // outside the real export limits, so trim edits stay locked and the status line says why.
+  const limitsKnown =
+    exportInfo?.status === "available" &&
+    exportInfo.min_start_s !== null &&
+    exportInfo.max_end_s !== null;
+  const trimLocked = !limitsKnown;
+
+  const validationError = trimError(trim, bounds);
+  const canExport =
+    exportInfo?.status === "available" &&
+    layouts.includes(layout) &&
+    validationError === null &&
+    render.kind !== "active";
+
+  const previewPlayable =
+    previewInfo?.status === "available" &&
+    previewInfo.kind === "video_file" &&
+    previewInfo.url !== null &&
+    previewInfo.media_start_s !== null &&
+    previewInfo.media_end_s !== null;
+  const showVideo = previewPlayable && !videoFailed && !retryingPreview;
+  const previewUrl =
+    showVideo && previewInfo?.url ? client.resolveUrl(previewInfo.url) : null;
+  const mediaStartS = previewInfo?.media_start_s ?? 0;
+  const mediaEndS = previewInfo?.media_end_s ?? result.vod.duration_s;
+
+  const canRetryPreview =
+    videoFailed ||
+    mediaError !== null ||
+    previewInfo?.reason === "fetch_failed";
+  const isPermanentUnavailable =
+    !videoFailed &&
+    (previewInfo?.reason === "source_unavailable" ||
+      previewInfo?.reason === "local_file_missing");
+
+  const trimModified =
+    Math.abs(trim.startS - candidate.start_s) > 1e-6 ||
+    Math.abs(trim.endS - candidate.end_s) > 1e-6;
+  // Picking the default again isn't a change worth resetting.
+  const lookModified =
+    layout !== defaultLayout ||
+    captions !== (captionsAllowed && defaultCaptions) ||
+    (captions && captionStyle !== defaultStyle) ||
+    framingEdited;
+  const canReset = (trimModified && !trimLocked) || lookModified;
+
+  const lockMessage =
+    exportInfo !== null
+      ? canRetryPreview
+        ? "Trimming is unavailable while this clip can't be exported. Use Retry preview to check again."
+        : "Trimming is unavailable while this clip can't be exported."
+      : mediaError !== null
+        ? "Trimming is unavailable because the media limits couldn't be loaded. Use Retry preview to try again."
+        : "Loading media limits… Trimming unlocks when they arrive.";
+
+  // --- Actions ---------------------------------------------------------------------------
+
+  function retryPreview() {
+    setMediaError(null);
+    setVideoFailed(false);
+    setRetryingPreview(true);
+    setMediaRetryCount((count) => count + 1);
+  }
+
+  function seekToVodTime(vodTimeS: number) {
+    const element = videoRef.current;
+    if (!element || !previewPlayable) return;
+    const clamped = Math.min(mediaEndS, Math.max(mediaStartS, vodTimeS));
+    element.currentTime = Math.max(0, clamped - mediaStartS);
+    setPlayheadS(clamped);
+  }
+
+  function togglePlay() {
+    const element = videoRef.current;
+    if (!element || !previewPlayable) return;
+    if (!element.paused) {
+      element.pause();
+      return;
+    }
+    const at = mediaStartS + element.currentTime;
+    if (at < trim.startS - 0.05 || at >= trim.endS - 0.05) {
+      seekToVodTime(trim.startS);
+    }
+    playQuietly(element);
+  }
+
+  function handleTimeUpdate(element: HTMLVideoElement) {
+    if (!previewPlayable) return;
+    const stopAt = Math.max(0, trim.endS - mediaStartS);
+    if (!element.paused && element.currentTime >= stopAt) {
+      element.pause();
+      element.currentTime = stopAt;
+    }
+    setPlayheadS(mediaStartS + element.currentTime);
+  }
+
+  function handleLoadedMetadata(element: HTMLVideoElement) {
+    if (element.videoWidth > 0 && element.videoHeight > 0) {
+      setVideoSize({ width: element.videoWidth, height: element.videoHeight });
+    }
+    seekToVodTime(trim.startS);
+  }
+
+  function clearStaleRender() {
+    // Invalidate any in-flight poll too so an earlier selection's export never publishes under
+    // a newer one.
+    pollRunRef.current += 1;
+    exportPolls.cancelAll();
+    setRender((current) =>
+      current.kind === "idle" ? current : { kind: "idle" },
+    );
+  }
+
+  function persistTrim(next: TrimInterval) {
+    if (
+      Math.abs(next.startS - candidate.start_s) <= 1e-6 &&
+      Math.abs(next.endS - candidate.end_s) <= 1e-6
+    ) {
+      clearRememberedTrim(jobId, candidate.candidate_id, { recordReset: true });
+    } else {
+      rememberTrim(jobId, candidate.candidate_id, {
+        start_s: next.startS,
+        end_s: next.endS,
+      });
+    }
+  }
+
+  function applyTrim(next: TrimInterval, seekToStart = false) {
+    const changed = next.startS !== trim.startS || next.endS !== trim.endS;
+    setStartInput(String(next.startS));
+    setEndInput(String(next.endS));
+    if (!changed) return;
+    setTrim(next);
+    persistTrim(next);
+    clearStaleRender();
+    if (seekToStart) seekToVodTime(next.startS);
+  }
+
+  function commitStartInput() {
+    if (startInput === String(trim.startS)) return;
+    const parsed = startInput.trim() === "" ? NaN : Number(startInput);
+    const next = Number.isFinite(parsed)
+      ? clampTrim(parsed, trim.endS, bounds, "end")
+      : trim;
+    applyTrim(next, true);
+  }
+
+  function commitEndInput() {
+    if (endInput === String(trim.endS)) return;
+    const parsed = endInput.trim() === "" ? NaN : Number(endInput);
+    const next = Number.isFinite(parsed)
+      ? clampTrim(trim.startS, parsed, bounds, "start")
+      : trim;
+    applyTrim(next);
+  }
+
+  function nudge(edge: "start" | "end", deltaS: number) {
+    if (edge === "start") applyTrim(nudgeStart(trim, deltaS, bounds), true);
+    else applyTrim(nudgeEnd(trim, deltaS, bounds));
+  }
+
+  function setFromPlayhead(edge: "start" | "end") {
+    const element = videoRef.current;
+    if (!element || !previewPlayable) return;
+    const vodTime = mediaStartS + element.currentTime;
+    const next =
+      edge === "start"
+        ? clampTrim(vodTime, Math.max(vodTime + 0.5, trim.endS), bounds, "end")
+        : clampTrim(
+            Math.min(trim.startS, vodTime - 0.5),
+            vodTime,
+            bounds,
+            "start",
+          );
+    applyTrim(next);
+  }
+
+  function chooseLayout(next: SetupLayout) {
+    if (next === layout) return;
+    setLayoutChoice(next);
+    if (!usesMainCrop(next)) setCropMode(false);
+    clearStaleRender();
+  }
+
+  function chooseCaptions(on: boolean, style: CaptionStyle) {
+    // Picking what's already shown changes nothing, so a finished export stays.
+    if (on === captions && (!on || style === captionStyle)) return;
+    setCaptionsChoice(on);
+    setStyleChoice(style);
+    clearStaleRender();
+  }
+
+  function changeBox(id: CropBoxSpec["id"], rect: Rect) {
+    if (id === "main") {
+      setMainEdits((current) => ({ ...current, [layout]: rect }));
+    } else {
+      setFacecamEdit(rect);
+    }
+    clearStaleRender();
+  }
+
+  /** Close the open panel (Escape or ✕) and put focus back on its strip button. */
+  function closePanel() {
+    const opener = panel;
+    setPanel(null);
+    if (opener) toolButtonsRef.current[opener]?.focus();
+  }
+
+  function resetFraming() {
+    setMainEdits({});
+    setFacecamEdit(null);
+    clearStaleRender();
+  }
+
+  /** Reset: the clip's own trim, the default layout and captions, the server's framing. */
+  function resetAll() {
+    if (!trimLocked) {
+      applyTrim({ startS: candidate.start_s, endS: candidate.end_s }, true);
+    }
+    setLayoutChoice(null);
+    setCaptionsChoice(null);
+    setStyleChoice(null);
+    setMainEdits({});
+    setFacecamEdit(null);
+    setCropMode(false);
+    clearStaleRender();
+  }
+
+  async function exportClip() {
+    const startEdited = startInput !== String(trim.startS);
+    const endEdited = endInput !== String(trim.endS);
+    let effective = trim;
+    if (startEdited || endEdited) {
+      const parsedStart = startEdited
+        ? startInput.trim() === ""
+          ? NaN
+          : Number(startInput)
+        : trim.startS;
+      const parsedEnd = endEdited
+        ? endInput.trim() === ""
+          ? NaN
+          : Number(endInput)
+        : trim.endS;
+      if (Number.isFinite(parsedStart) && Number.isFinite(parsedEnd)) {
+        effective = clampTrim(
+          parsedStart,
+          parsedEnd,
+          bounds,
+          startEdited && !endEdited ? "end" : "start",
+        );
+      }
+      setTrim(effective);
+      setStartInput(String(effective.startS));
+      setEndInput(String(effective.endS));
+      persistTrim(effective);
+    }
+    if (
+      exportInfo?.status !== "available" ||
+      !layouts.includes(layout) ||
+      trimError(effective, bounds) !== null ||
+      render.kind === "active"
+    ) {
+      return;
+    }
+    persistTrim(effective);
+    const runId = ++pollRunRef.current;
+    // A new run makes the previous one's pending wait pointless.
+    exportPolls.cancelAll();
+
+    const request: CreateExportRequest = {
+      job_id: jobId,
+      candidate_id: candidate.candidate_id,
+      start_s: effective.startS,
+      end_s: effective.endS,
+      layout,
+      captions,
+    };
+    if (requestCrop) request.crop = requestCrop;
+    if (requestFacecamCrop) request.facecam_crop = requestFacecamCrop;
+    if (captions) request.caption_style = captionStyle;
+
+    try {
+      const { export: started } = await client.createExport(request);
+      if (pollRunRef.current !== runId) return;
+      rememberExport(jobId, candidate.candidate_id, started.export_id);
+
+      let current = started;
+      let failingSince: number | null = null;
+      let backoff = FIRST_BACKOFF_MS;
+
+      while (pollRunRef.current === runId) {
+        if (current.state === "done" && current.download_url) {
+          focusDownloadRef.current =
+            exportButtonRef.current !== null &&
+            document.activeElement === exportButtonRef.current;
+          setRender({
+            kind: "done",
+            export: current,
+            url: client.resolveUrl(current.download_url),
+          });
+          return;
+        }
+        if (current.state === "failed") {
+          setRender({
+            kind: "failed",
+            message: current.error?.message ?? "The clip couldn't be rendered.",
+          });
+          return;
+        }
+        setRender({ kind: "active", export: current });
+        await exportPolls.wait(POLL_INTERVAL_MS);
+        if (pollRunRef.current !== runId) return;
+
+        try {
+          current = await client.getExport(current.export_id);
+          failingSince = null;
+          backoff = FIRST_BACKOFF_MS;
+        } catch (error) {
+          if (pollRunRef.current !== runId) return;
+          if (error instanceof ApiRequestError) {
+            setRender({ kind: "failed", message: error.error.message });
+            return;
+          }
+          failingSince ??= Date.now();
+          if (Date.now() - failingSince > GIVE_UP_AFTER_MS) {
+            setRender({
+              kind: "failed",
+              message: "Can't reach the server while rendering this clip.",
+            });
+            return;
+          }
+          await exportPolls.wait(backoff, { backoff: true });
+          backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
+        }
+      }
+    } catch (error) {
+      if (pollRunRef.current !== runId) return;
+      if (error instanceof ApiRequestError) {
+        setRender({ kind: "failed", message: error.error.message });
+      } else {
+        setRender({
+          kind: "failed",
+          message:
+            "Can't reach the server. Check that it's running and try again.",
+        });
+      }
+    }
+  }
+
+  // --- Rendering -------------------------------------------------------------------------
+
+  const clipTitle = titleFor(candidate);
+  // The 0–100 score scaled within this result, as on the results page (`lib/score.ts`).
+  const score = displayScores(result.candidates).get(candidate.candidate_id);
+  const clipReason = reasonFor(candidate);
+  const signalDetails = signalDetailsFor(candidate);
+  const downloadFilename =
+    (render.kind === "done" ? render.export.filename : null) ??
+    buildClipFilename({
+      channel: result.vod.broadcaster_display_name,
+      createdAt: result.vod.created_at,
+      title: candidate.title ?? null,
+      rank: candidate.rank,
+      startS: trim.startS,
+      fallbackId: result.vod.video_id,
+    });
+
+  // On a phone the score moves into the (i), so the rank and title keep their room.
+  const title = (
+    <div className="flex min-w-0 items-center gap-1.5">
+      <h1 className="flex min-w-0 items-baseline gap-2 overflow-hidden text-sm font-medium">
+        <span className="shrink-0 text-ink-secondary tabular-nums">
+          #{candidate.rank}
+        </span>
+        <span className="min-w-0 truncate">{clipTitle}</span>
+      </h1>
+      {score !== undefined && (
+        <span
+          data-testid="clip-score"
+          className={`shrink-0 text-sm font-semibold tabular-nums max-sm:hidden ${SCORE_TEXT[scoreTone(score)]}`}
+        >
+          <span className="sr-only">Score </span>
+          {score}
+        </span>
+      )}
+      <InfoTip label="Why this moment">
+        <span className="flex flex-col gap-2">
+          {score !== undefined && (
+            <span
+              className={`text-xs font-semibold tabular-nums sm:hidden ${SCORE_TEXT[scoreTone(score)]}`}
+            >
+              Score {score}
+            </span>
+          )}
+          <span className="text-ink-primary">{clipReason}</span>
+          {signalDetails.length > 0 && (
+            <dl
+              aria-label="Contributing signals"
+              className="flex flex-col gap-1.5"
+            >
+              {signalDetails.map((item, index) => (
+                <div key={`${item.kind}-${index}`}>
+                  <dt className="text-xs font-medium text-ink-primary">
+                    {item.label}
+                  </dt>
+                  <dd className="text-xs text-pretty text-ink-secondary">
+                    {item.detail}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          )}
+        </span>
+      </InfoTip>
+    </div>
+  );
+
+  const actions = (
+    <>
+      {/* Reset can't be undone, so the tooltip says everything it puts back. */}
+      <Tooltip
+        content="Reset trim, layout, captions and framing"
+        side="bottom"
+        describe
+      >
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={resetAll}
+          disabled={!canReset}
+          aria-describedby={
+            trimLocked && !lookModified ? trimStatusId : undefined
+          }
+        >
+          <RefreshIcon className="size-4 sm:hidden" />
+          <span className="max-sm:sr-only">Reset</span>
+        </Button>
+      </Tooltip>
+      {/* On a phone a finished export's download and Share take Export's place: exporting the
+          same clip again would only return the same render, and the rank and title need the
+          room. Any change drops the render and brings Export back. */}
+      <ExportButton
+        ref={exportButtonRef}
+        rendering={render.kind === "active" ? render.export : null}
+        disabled={!canExport}
+        onExport={() => void exportClip()}
+        describedBy={
+          exportInfo?.status === "unavailable" ? exportHintId : undefined
+        }
+        className={render.kind === "done" ? "max-sm:hidden" : undefined}
+      />
+      {render.kind === "done" && (
+        <>
+          <Tooltip content="Download clip" side="bottom">
+            <a
+              ref={downloadRef}
+              href={render.url}
+              download={downloadFilename}
+              aria-label="Download clip"
+              className={iconButtonClasses({ variant: "control" })}
+            >
+              <DownloadIcon />
+            </a>
+          </Tooltip>
+          <ShareMenu
+            fileUrl={render.url}
+            filename={downloadFilename}
+            title={clipTitle}
+            channel={result.vod.broadcaster_display_name}
+            videoId={result.vod.video_id}
+            startS={render.export.start_s}
+            subject="this clip"
+            size="sm"
+            align="end"
+            trigger={phone ? "icon" : "button"}
+            iconVariant="control"
+          />
+        </>
+      )}
+    </>
+  );
+
+  // What covers the canvas: the preview loading or unavailable, or the framing still coming.
+  let overlay: ReactNode = null;
+  if (!showVideo) {
+    const loading =
+      retryingPreview ||
+      (mediaError === null &&
+        (previewInfo?.status === "preparing" || media === null));
+    overlay = loading ? (
+      <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center text-sm text-white/80">
+        <span
+          className="size-7 rounded-full border-2 border-accent border-t-transparent motion-safe:animate-spin"
+          aria-hidden="true"
+        />
+        <p>
+          {retryingPreview
+            ? "Retrying video preview…"
+            : (previewInfo?.message ?? "Loading video preview…")}
+        </p>
+      </div>
+    ) : (
+      <div
+        role={mediaError !== null ? "alert" : "status"}
+        className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-5 text-center"
+      >
+        <span
+          className={`rounded-pill px-2.5 py-1 text-2xs font-semibold ${
+            isPermanentUnavailable
+              ? "bg-status-failed-soft text-status-failed"
+              : "bg-status-warning-soft text-status-warning"
+          }`}
+        >
+          {videoFailed
+            ? "Preview playback failed"
+            : mediaError !== null && previewInfo?.status !== "unavailable"
+              ? "Connection failed"
+              : unavailableReasonLabel(previewInfo?.reason ?? null)}
+        </span>
+        <h2 className="text-base font-semibold text-white">
+          Video unavailable
+        </h2>
+        <p className="text-sm text-pretty text-white/75">
+          {videoFailed
+            ? "The preview video couldn't be played in this browser."
+            : mediaError !== null && previewInfo?.status !== "unavailable"
+              ? mediaError
+              : (previewInfo?.message ??
+                "Preview isn't available for this moment.")}
+        </p>
+        {canRetryPreview && (
+          <>
+            {exportInfo?.status === "available" && (
+              <p className="text-xs text-pretty text-white/55">
+                Your trim and export settings are kept. You can retry the
+                preview or export directly.
+              </p>
+            )}
+            {exportInfo === null && (
+              <p className="text-xs text-pretty text-white/55">
+                Trimming and export are paused until the media limits load.
+                Retry to load them.
+              </p>
+            )}
+            {exportInfo !== null && exportInfo.status !== "available" && (
+              <p className="text-xs text-pretty text-white/55">
+                Trimming and export are paused while this clip can&apos;t be
+                exported. Retry to check again.
+              </p>
+            )}
+            <button
+              type="button"
+              onClick={retryPreview}
+              className={buttonClasses({ variant: "secondary", size: "sm" })}
+            >
+              Retry preview
+            </button>
+          </>
+        )}
+        {previewInfo?.reason === "source_unavailable" && !videoFailed && (
+          <Link
+            href="/"
+            className={buttonClasses({ variant: "secondary", size: "sm" })}
+          >
+            Analyze with a local file
+          </Link>
+        )}
+        {previewInfo?.reason && !videoFailed && (
+          <p className="text-2xs text-white/50 tabular-nums">
+            Reason: {previewInfo.reason}
+          </p>
+        )}
+      </div>
+    );
+  } else if (!framingSettled || jobOptions === undefined) {
+    // Opaque, so the unframed video never shows through; only the inner block pulses.
+    overlay = (
+      <div
+        data-testid="framing-skeleton"
+        className="absolute inset-0 flex flex-col items-center gap-3 bg-surface-panel p-4"
+      >
+        <Skeleton className="w-full flex-1" />
+        <p role="status" className="text-xs text-ink-secondary">
+          {framing.status === "preparing"
+            ? (framing.message ?? "Finding the facecam…")
+            : "Loading the framing…"}
+        </p>
+      </div>
+    );
+  }
+
+  const cropBoxes: CropBoxSpec[] = [];
+  if (mainCrop && mainShape) {
+    cropBoxes.push({
+      id: "main",
+      label: MAIN_BOX_LABEL[layout],
+      rect: mainCrop,
+      shape: mainShape,
+    });
+  }
+  if (facecamCrop) {
+    cropBoxes.push({
+      id: "facecam",
+      label: "Facecam",
+      rect: facecamCrop,
+      shape: facecamShape,
+    });
+  }
+  const aspect = sourceAspect(source);
+
+  // The quiet line under the canvas: a failed export, the layout's fallback, crop tools.
+  let note: ReactNode = null;
+  if (render.kind === "done" && render.export.layout_note) {
+    // The layout fell back for this render (#218): say what was rendered.
+    note = <p>{render.export.layout_note}</p>;
+  } else if (exportInfo?.status === "unavailable") {
+    note = (
+      <p id={exportHintId}>
+        Export unavailable ({unavailableReasonLabel(exportInfo.reason)}):{" "}
+        {exportInfo.message ?? "This clip can't be exported right now."}
+      </p>
+    );
+  } else if (cropActive) {
+    note = (
+      <p className="flex flex-wrap items-center justify-center gap-x-2">
+        <span>
+          {facecamCrop
+            ? facecamNote(framing)
+            : "Drag the box to pick what the clip shows."}
+        </span>
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={resetFraming}
+          disabled={!framingEdited}
+        >
+          Reset framing
+        </Button>
+      </p>
+    );
+  }
+
+  return (
+    <>
+      <FocusTopBar
+        back={{ href: backHref, label: "Back to results" }}
+        title={title}
+        actions={actions}
+      />
+      <main
+        id="main-content"
+        tabIndex={-1}
+        className="flex min-h-0 flex-1 flex-col focus:outline-none max-sm:pb-14 lg:h-[calc(100dvh-3rem)]"
+      >
+        <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
+          <section
+            aria-label="Clip preview"
+            className="flex min-w-0 flex-1 flex-col items-center gap-3 px-3 py-3 sm:order-1 sm:px-6"
+          >
+            <div className="flex flex-wrap items-center justify-center gap-1">
+              <LayoutMenu
+                layouts={layouts}
+                value={layout}
+                onChange={chooseLayout}
+                disabled={layouts.length === 0}
+              />
+              <CropToggle
+                pressed={cropActive}
+                onPressedChange={setCropMode}
+                disabled={
+                  !usesMainCrop(layout) || exportInfo?.status !== "available"
+                }
+              />
+              <CaptionsMenu
+                styles={capabilities.captionStyles}
+                captions={captions}
+                style={captionStyle}
+                onChange={chooseCaptions}
+                available={captionsAvailable}
+                checking={captionsChecking}
+              />
+            </div>
+            <div className="[container-type:size] relative w-full max-lg:h-[min(68svh,600px)] max-lg:flex-none lg:min-h-0 lg:flex-1">
+              {/* Crop mode: the source frame with a small live preview beside it (below it on a
+                  narrow screen). The canvas stays mounted, so playback carries on. */}
+              <div
+                className="absolute inset-0 flex flex-col items-center justify-center gap-3 lg:flex-row lg:gap-4"
+                style={
+                  {
+                    "--crop-frame-narrow": `min(100cqw, 50cqh * ${aspect})`,
+                    "--crop-frame-wide": `min(100cqw - 11rem, 100cqh * ${aspect})`,
+                    "--crop-preview-narrow": `calc(100cqh - var(--crop-frame-narrow) / ${aspect} - 0.75rem)`,
+                  } as CSSProperties
+                }
+              >
+                {cropActive ? (
+                  <CropFrame
+                    lead={lead}
+                    src={previewUrl}
+                    source={source}
+                    boxes={cropBoxes}
+                    onChange={changeBox}
+                    className="w-[var(--crop-frame-narrow)] lg:w-[var(--crop-frame-wide)]"
+                  />
+                ) : null}
+                <EditorCanvas
+                  src={previewUrl}
+                  label={`Preview of clip ${candidate.rank}`}
+                  layout={layout}
+                  mainCrop={mainCrop}
+                  facecamCrop={facecamCrop}
+                  source={source}
+                  facecamFraction={facecamFraction}
+                  captionStyle={captions ? captionStyle : null}
+                  onVideo={handleVideo}
+                  onLoadedMetadata={handleLoadedMetadata}
+                  onTimeUpdate={handleTimeUpdate}
+                  onPlayingChange={setPlaying}
+                  onError={() => setVideoFailed(true)}
+                  overlay={overlay}
+                  className={
+                    cropActive
+                      ? "h-[var(--crop-preview-narrow)] shrink-0 lg:h-auto lg:w-40"
+                      : "shrink-0"
+                  }
+                  style={
+                    cropActive
+                      ? undefined
+                      : { width: "min(100cqw, 100cqh * 9 / 16)" }
+                  }
+                />
+              </div>
+            </div>
+            <div className="flex min-h-8 max-w-xl flex-col items-center justify-center text-center text-xs text-ink-tertiary">
+              {render.kind === "failed" && (
+                <p
+                  role="alert"
+                  className="flex flex-wrap items-center justify-center gap-x-2 text-status-failed"
+                >
+                  <span>Export failed: {render.message}</span>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => void exportClip()}
+                  >
+                    Retry
+                  </Button>
+                </p>
+              )}
+              {/* Kept mounted so screen readers announce a finished render and a fallback note
+                  when they appear. */}
+              <div role="status" aria-live="polite">
+                {render.kind === "done" && (
+                  <p className="sr-only">Clip ready.</p>
+                )}
+                {note}
+              </div>
+            </div>
+          </section>
+          <ToolStrip
+            active={panel}
+            panelId={panelId}
+            onToggle={(tool) =>
+              setPanel((current) => (current === tool ? null : tool))
+            }
+            onClose={closePanel}
+            buttonRef={(tool, button) => {
+              toolButtonsRef.current[tool] = button;
+            }}
+          />
+          {panel && (
+            <div className="contents sm:order-2 sm:flex sm:pr-3">
+              <ToolPanel
+                id={panelId}
+                title={panel === "layout" ? "Layout" : "Captions"}
+                onClose={closePanel}
+              >
+                {panel === "layout" ? (
+                  <LayoutPanelContent
+                    layouts={layouts}
+                    value={layout}
+                    onChange={chooseLayout}
+                    disabled={layouts.length === 0}
+                    framingEdited={framingEdited}
+                    onResetFraming={resetFraming}
+                  />
+                ) : (
+                  <CaptionsPanelContent
+                    styles={capabilities.captionStyles}
+                    captions={captions}
+                    style={captionStyle}
+                    onChange={chooseCaptions}
+                    available={captionsAvailable}
+                    checking={captionsChecking}
+                  />
+                )}
+              </ToolPanel>
+            </div>
+          )}
+        </div>
+        <TrimPanel
+          trim={trim}
+          bounds={bounds}
+          startInput={startInput}
+          endInput={endInput}
+          onStartInput={(value) => {
+            setStartInput(value);
+            clearStaleRender();
+          }}
+          onEndInput={(value) => {
+            setEndInput(value);
+            clearStaleRender();
+          }}
+          onCommitStart={commitStartInput}
+          onCommitEnd={commitEndInput}
+          onNudge={nudge}
+          onSetFromPlayhead={setFromPlayhead}
+          locked={trimLocked}
+          lockMessage={lockMessage}
+          statusId={trimStatusId}
+          validationError={
+            exportInfo?.status === "unavailable" ? null : validationError
+          }
+          playable={showVideo}
+          playing={playing}
+          playheadS={playheadS}
+          mediaStartS={mediaStartS}
+          mediaEndS={mediaEndS}
+          onTogglePlay={togglePlay}
+          onSeek={seekToVodTime}
+        />
+      </main>
+    </>
+  );
+}

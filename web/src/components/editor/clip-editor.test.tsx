@@ -1,0 +1,1953 @@
+// @vitest-environment jsdom
+
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
+import type { MouseEvent, ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { ClipEditor } from "@/components/editor/clip-editor";
+import type {
+  AnalysisResult,
+  CandidateMedia,
+  Export,
+  Framing,
+  Health,
+  Job,
+  JobOptions,
+} from "@/lib/api/types";
+import {
+  DEFAULT_FACECAM_FRACTION,
+  defaultMainCrop,
+  mainPaneAspect,
+  paneVideoPlacement,
+  screenshareTopFraction,
+  stackedGameplayCrop,
+  toRatio,
+  toRequestRect,
+} from "@/lib/crop";
+import { PHONE_QUERY } from "@/lib/use-media-query";
+
+const params = vi.hoisted(() => ({ jobId: "job_1", candidateId: "c001" }));
+
+const api = vi.hoisted(() => ({
+  getHealth: vi.fn(),
+  getJob: vi.fn(),
+  getResult: vi.fn(),
+  getCandidateMedia: vi.fn(),
+  getFraming: vi.fn(),
+  createExport: vi.fn(),
+  getExport: vi.fn(),
+  resolveUrl: vi.fn((url: string) => url),
+}));
+
+// The export poll's waiters, so a test can check that unmounting cancels the pending wait.
+const waiters = vi.hoisted(
+  () =>
+    [] as {
+      wait: ReturnType<typeof vi.fn>;
+      cancelAll: ReturnType<typeof vi.fn>;
+    }[],
+);
+
+vi.mock("@/lib/poll", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/poll")>();
+  return {
+    ...actual,
+    createPollWaiter: () => {
+      const waiter = actual.createPollWaiter();
+      const spied = {
+        wait: vi.fn(waiter.wait),
+        cancelAll: vi.fn(waiter.cancelAll),
+      };
+      waiters.push(spied);
+      return spied;
+    },
+  };
+});
+
+vi.mock("next/navigation", () => ({
+  useParams: () => params,
+}));
+
+vi.mock("next/link", () => ({
+  default: ({
+    href,
+    children,
+    ...rest
+  }: { href: string; children: ReactNode } & Record<string, unknown>) => (
+    <a
+      href={href}
+      onClick={(event: MouseEvent) => event.preventDefault()}
+      {...rest}
+    >
+      {children}
+    </a>
+  ),
+}));
+
+// The top bar's mock-data chip and setup checks have their own tests.
+vi.mock("@/components/shell/shell-status", () => ({
+  ShellStatus: () => null,
+}));
+
+vi.mock("@/lib/api/client", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  POLL_INTERVAL_MS: 30,
+  getApiClient: () => api,
+}));
+
+const RESULT: AnalysisResult = {
+  schema_version: "1.0",
+  generated_at: "2026-11-20T12:00:00Z",
+  vod: {
+    video_id: "9000000001",
+    title: "Synthetic stream 1",
+    broadcaster_id: "9100000001",
+    broadcaster_display_name: "user_001",
+    duration_s: 360,
+    created_at: "2026-11-12T18:00:00Z",
+  },
+  scorer: { kind: "mock", name: "mock", run_id: null },
+  n_viewer_clips_total: 4,
+  warnings: [],
+  candidates: [
+    {
+      candidate_id: "c001",
+      rank: 1,
+      score: 3.42,
+      start_s: 118,
+      end_s: 148,
+      source: "both",
+      n_viewer_clips: 3,
+      top_signals: ["chat_msg_rate_z", "audio_rms_max_z"],
+    },
+  ],
+};
+
+const ALL_LAYOUTS = ["center_crop", "stacked", "fit", "screenshare"];
+
+const AVAILABLE_MEDIA: CandidateMedia = {
+  job_id: "job_1",
+  candidate_id: "c001",
+  video_id: "9000000001",
+  preview: {
+    status: "available",
+    kind: "video_file",
+    url: "/mock-media/preview.mp4",
+    media_start_s: 88,
+    media_end_s: 178,
+    reason: null,
+    message: null,
+  },
+  export: {
+    status: "available",
+    reason: null,
+    message: null,
+    min_start_s: 88,
+    max_end_s: 178,
+    max_duration_s: 90,
+    layouts: ALL_LAYOUTS,
+  },
+};
+
+const MOCK_FACECAM = { x: 0.02, y: 0.64, w: 0.25, h: 0.32 };
+
+const FRAMING_READY: Framing = {
+  status: "ready",
+  source_width: 1920,
+  source_height: 1080,
+  facecam: MOCK_FACECAM,
+  facecam_source: "detected",
+  default_layout: "stacked",
+  stacked_facecam_fraction: 0.35,
+  message: null,
+};
+
+/** Pipeline mode before #260: no framing, so the editor guesses and starts with Fill. */
+const FRAMING_UNAVAILABLE: Framing = {
+  status: "unavailable",
+  source_width: null,
+  source_height: null,
+  facecam: null,
+  facecam_source: null,
+  default_layout: "center_crop",
+  stacked_facecam_fraction: 0.35,
+  message: "Facecam framing isn't available on this server yet.",
+};
+
+const HEALTH: Health = {
+  status: "ok",
+  schema_version: "1.2",
+  job_runner: "mock",
+  captions_available: true,
+  caption_styles: ["classic", "bold", "karaoke", "boxed", "minimal"],
+  layouts: [...ALL_LAYOUTS, "configured_region"],
+};
+
+function makeJob(options: JobOptions | undefined): Job {
+  return {
+    job_id: "job_1",
+    video_id: "9000000001",
+    video_path: null,
+    state: "done",
+    progress: null,
+    warnings: [],
+    error: null,
+    created_at: "2026-11-20T11:00:00Z",
+    started_at: "2026-11-20T11:00:01Z",
+    updated_at: "2026-11-20T11:01:00Z",
+    finished_at: "2026-11-20T11:01:00Z",
+    options,
+  };
+}
+
+function makeExport(
+  state: Export["state"],
+  overrides: Partial<Export> = {},
+): Export {
+  return {
+    export_id: "exp_1",
+    job_id: "job_1",
+    candidate_id: "c001",
+    video_id: "9000000001",
+    start_s: 113,
+    end_s: 149,
+    layout: "center_crop",
+    captions: false,
+    state,
+    progress:
+      state === "running"
+        ? {
+            stage: "rendering",
+            stage_index: 3,
+            stage_count: 3,
+            stage_fraction: 0.5,
+            message: "Rendering clip",
+          }
+        : null,
+    error: null,
+    download_url: state === "done" ? "/mock-media/clip.mp4" : null,
+    created_at: "2026-11-20T12:01:00Z",
+    started_at: state === "queued" ? null : "2026-11-20T12:01:01Z",
+    updated_at: "2026-11-20T12:01:02Z",
+    finished_at:
+      state === "done" || state === "failed" ? "2026-11-20T12:01:05Z" : null,
+    ...overrides,
+  };
+}
+
+/** The Fill crop the editor starts with on a 16:9 source: the centred 9:16 column. */
+const FILL_CROP = toRequestRect(
+  defaultMainCrop("center_crop", null, DEFAULT_FACECAM_FRACTION, null)!,
+);
+
+/**
+ * The trim controls stay locked until candidate media (the export limits) has loaded; the
+ * "Allowed range" line replaces the loading status at that point. Wait for it before editing.
+ */
+async function waitForMediaLimits(range: RegExp = /^Allowed range:/) {
+  await screen.findByText(range);
+}
+
+/** Export availability for "unavailable": the contract sends null limits and no layouts. */
+const UNAVAILABLE_EXPORT: CandidateMedia["export"] = {
+  status: "unavailable",
+  reason: "fetch_failed",
+  message:
+    "Export isn't available: downloading the video failed. Trying again later may work.",
+  min_start_s: null,
+  max_end_s: null,
+  max_duration_s: null,
+  layouts: [],
+};
+
+/** Both time inputs and the eight nudge buttons. */
+function trimControls(): (HTMLInputElement | HTMLButtonElement)[] {
+  return [
+    screen.getByLabelText("Start (seconds)") as HTMLInputElement,
+    screen.getByLabelText("End (seconds)") as HTMLInputElement,
+    ...[
+      "Move start 5 seconds earlier",
+      "Move start 1 second earlier",
+      "Move start 1 second later",
+      "Move start 5 seconds later",
+      "Move end 5 seconds earlier",
+      "Move end 1 second earlier",
+      "Move end 1 second later",
+      "Move end 5 seconds later",
+    ].map((label) => screen.getByLabelText(label) as HTMLButtonElement),
+  ];
+}
+
+function exportButton(): HTMLButtonElement {
+  return screen.getByRole("button", { name: "Export" }) as HTMLButtonElement;
+}
+
+/** The canvas once the framing has settled and the preview shows. */
+async function readyCanvas(): Promise<HTMLElement> {
+  await screen.findByLabelText("Preview of clip 1");
+  await vi.waitFor(() =>
+    expect(screen.queryByTestId("framing-skeleton")).toBeNull(),
+  );
+  return screen.getByTestId("editor-canvas");
+}
+
+/** Pick a layout from the toolbar's Layout menu. */
+async function pickLayout(name: string) {
+  fireEvent.click(await screen.findByRole("button", { name: /^Layout:/ }));
+  fireEvent.click(screen.getByRole("menuitemradio", { name }));
+}
+
+describe("ClipEditor", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    waiters.length = 0;
+    api.getHealth.mockResolvedValue(HEALTH);
+    api.getJob.mockResolvedValue(makeJob(undefined));
+    api.getFraming.mockResolvedValue(FRAMING_UNAVAILABLE);
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  it("nudges start/end, resets, picks a layout and captions, and exports to done", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    api.createExport.mockResolvedValue({
+      export: makeExport("queued"),
+      created: true,
+    });
+    api.getExport
+      .mockResolvedValueOnce(makeExport("running"))
+      .mockResolvedValue(makeExport("done"));
+
+    render(<ClipEditor />);
+
+    const startInput = (await screen.findByLabelText(
+      "Start (seconds)",
+    )) as HTMLInputElement;
+    const endInput = screen.getByLabelText("End (seconds)") as HTMLInputElement;
+    expect(startInput.value).toBe("118");
+    expect(endInput.value).toBe("148");
+    await waitForMediaLimits();
+    await readyCanvas();
+
+    fireEvent.click(screen.getByLabelText("Move start 5 seconds earlier"));
+    fireEvent.click(screen.getByLabelText("Move end 1 second later"));
+    expect(startInput.value).toBe("113");
+    expect(endInput.value).toBe("149");
+
+    // Reset restores the candidate's original bounds, then trim again for the export.
+    fireEvent.click(screen.getByRole("button", { name: "Reset" }));
+    expect(startInput.value).toBe("118");
+    expect(endInput.value).toBe("148");
+
+    fireEvent.click(screen.getByLabelText("Move start 5 seconds earlier"));
+    fireEvent.click(screen.getByLabelText("Move end 1 second later"));
+    await pickLayout("Split facecam");
+    fireEvent.click(screen.getByRole("button", { name: "Captions: Classic" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Off" }));
+    expect(screen.getByRole("button", { name: "Captions: Off" })).toBeTruthy();
+
+    fireEvent.click(exportButton());
+
+    const download = await screen.findByRole("link", { name: "Download clip" });
+    expect(download.getAttribute("href")).toBe("/mock-media/clip.mp4");
+    expect(screen.getByRole("button", { name: /^Share/ })).toBeTruthy();
+    // Nobody moved a box, so the export sends none: the server frames the clip itself (its
+    // facecam detection, preset and fallback note), not from the editor's bottom-left guess.
+    expect(api.createExport).toHaveBeenCalledWith({
+      job_id: "job_1",
+      candidate_id: "c001",
+      start_s: 113,
+      end_s: 149,
+      layout: "stacked",
+      captions: false,
+    });
+  });
+
+  it("goes back to the results with the clip selected", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+
+    render(<ClipEditor />);
+
+    const back = await screen.findByRole("link", { name: "Back to results" });
+    expect(back.getAttribute("href")).toBe("/jobs/job_1/results?clip=c001");
+  });
+
+  it("starts with the framing's layout and facecam and the job's caption style", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    api.getFraming.mockResolvedValue(FRAMING_READY);
+    api.getJob.mockResolvedValue(
+      makeJob({
+        range_start_s: null,
+        range_end_s: null,
+        clip_length: "auto",
+        outputs: { clips: true, highlights: false },
+        layout: null,
+        caption_style: "bold",
+        captions: true,
+      }),
+    );
+    api.createExport.mockResolvedValue({
+      export: makeExport("done", { layout: "stacked" }),
+      created: true,
+    });
+
+    render(<ClipEditor />);
+
+    const canvas = await readyCanvas();
+    expect(canvas.getAttribute("data-layout")).toBe("stacked");
+    expect(within(canvas).getByTestId("facecam-pane")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Layout: Split facecam" }),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Captions: Bold" })).toBeTruthy();
+    await waitForMediaLimits();
+
+    fireEvent.click(exportButton());
+    await vi.waitFor(() =>
+      expect(api.createExport).toHaveBeenCalledWith({
+        job_id: "job_1",
+        candidate_id: "c001",
+        start_s: 118,
+        end_s: 148,
+        layout: "stacked",
+        captions: true,
+        caption_style: "bold",
+        // The boxes start on the server's framing and weren't moved, so none are sent.
+      }),
+    );
+  });
+
+  it("lists only the layouts /health lists, with a check mark on the current one", async () => {
+    api.getHealth.mockResolvedValue({
+      ...HEALTH,
+      layouts: ["stacked", "center_crop"],
+    });
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+
+    render(<ClipEditor />);
+    await readyCanvas();
+
+    fireEvent.click(screen.getByRole("button", { name: "Layout: Fill" }));
+    const menu = screen.getByRole("menu", { name: "Layout" });
+    const items = within(menu).getAllByRole("menuitemradio");
+    expect(items.map((item) => item.textContent)).toEqual([
+      "Split facecam",
+      "Fill",
+    ]);
+    expect(
+      within(menu)
+        .getByRole("menuitemradio", { name: "Fill" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(
+      within(menu)
+        .getByRole("menuitemradio", { name: "Split facecam" })
+        .getAttribute("aria-checked"),
+    ).toBe("false");
+  });
+
+  it("previews each layout on the canvas and sends only the boxes the user moved", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    api.getFraming.mockResolvedValue(FRAMING_READY);
+    api.createExport.mockResolvedValue({
+      export: makeExport("done"),
+      created: true,
+    });
+
+    render(<ClipEditor />);
+    const canvas = await readyCanvas();
+    await waitForMediaLimits();
+
+    // The tool strip's Layout panel: four thumbnails.
+    fireEvent.click(screen.getByRole("button", { name: "Layout" }));
+    const panel = screen.getByRole("region", { name: "Layout" });
+    const picker = within(panel).getByRole("radiogroup", { name: "Layout" });
+    expect(within(picker).getAllByRole("radio")).toHaveLength(4);
+
+    fireEvent.click(within(picker).getByRole("radio", { name: "Gameplay" }));
+    expect(canvas.getAttribute("data-layout")).toBe("fit");
+    expect(within(canvas).queryByTestId("facecam-pane")).toBeNull();
+    // Gameplay shows the whole frame, so there's nothing to crop.
+    expect(
+      (screen.getByRole("button", { name: "Crop" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    fireEvent.click(exportButton());
+    await vi.waitFor(() => expect(api.createExport).toHaveBeenCalledTimes(1));
+    const fitRequest = api.createExport.mock.calls[0][0];
+    expect(fitRequest.layout).toBe("fit");
+    expect(fitRequest.crop).toBeUndefined();
+    expect(fitRequest.facecam_crop).toBeUndefined();
+
+    fireEvent.click(within(picker).getByRole("radio", { name: "ScreenShare" }));
+    expect(canvas.getAttribute("data-layout")).toBe("screenshare");
+    expect(within(canvas).getByTestId("facecam-pane")).toBeTruthy();
+    fireEvent.click(exportButton());
+    await vi.waitFor(() => expect(api.createExport).toHaveBeenCalledTimes(2));
+    const screenshareRequest = api.createExport.mock.calls[1][0];
+    expect(screenshareRequest.layout).toBe("screenshare");
+    expect(screenshareRequest.crop).toBeUndefined();
+    expect(screenshareRequest.facecam_crop).toBeUndefined();
+
+    fireEvent.click(within(picker).getByRole("radio", { name: "Fill" }));
+    expect(canvas.getAttribute("data-layout")).toBe("center_crop");
+    expect(within(canvas).queryByTestId("facecam-pane")).toBeNull();
+    fireEvent.click(exportButton());
+    await vi.waitFor(() => expect(api.createExport).toHaveBeenCalledTimes(3));
+    const fillRequest = api.createExport.mock.calls[2][0];
+    expect(fillRequest.layout).toBe("center_crop");
+    expect(fillRequest.crop).toBeUndefined();
+    expect(fillRequest.facecam_crop).toBeUndefined();
+
+    // Moving the Fill box sends it; Fill has no facecam box.
+    fireEvent.click(screen.getByRole("button", { name: "Crop" }));
+    fireEvent.keyDown(screen.getByRole("group", { name: "Frame box" }), {
+      key: "ArrowLeft",
+    });
+    fireEvent.click(exportButton());
+    await vi.waitFor(() => expect(api.createExport).toHaveBeenCalledTimes(4));
+    const movedRequest = api.createExport.mock.calls[3][0];
+    expect(movedRequest.crop).toMatchObject({
+      y: FILL_CROP.y,
+      w: FILL_CROP.w,
+      h: FILL_CROP.h,
+    });
+    expect(movedRequest.crop.x).toBeCloseTo(FILL_CROP.x - 0.01, 4);
+    expect(movedRequest.facecam_crop).toBeUndefined();
+  });
+
+  it("closes a tool panel with Escape or its ✕ and returns focus to its strip button", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+
+    render(<ClipEditor />);
+    await readyCanvas();
+    const layoutTool = screen.getByRole("button", { name: "Layout" });
+    const captionsTool = screen.getByRole("button", { name: "Captions" });
+
+    // Escape inside the panel.
+    fireEvent.click(layoutTool);
+    const panel = screen.getByRole("region", { name: "Layout" });
+    const fill = within(panel).getByRole("radio", { name: "Fill" });
+    fill.focus();
+    fireEvent.keyDown(fill, { key: "Escape" });
+    expect(screen.queryByRole("region", { name: "Layout" })).toBeNull();
+    expect(document.activeElement).toBe(layoutTool);
+
+    // The ✕.
+    fireEvent.click(captionsTool);
+    fireEvent.click(screen.getByRole("button", { name: "Close captions" }));
+    expect(screen.queryByRole("region", { name: "Captions" })).toBeNull();
+    expect(document.activeElement).toBe(captionsTool);
+
+    // Escape on the strip button that opened it.
+    fireEvent.click(captionsTool);
+    captionsTool.focus();
+    fireEvent.keyDown(captionsTool, { key: "Escape" });
+    expect(screen.queryByRole("region", { name: "Captions" })).toBeNull();
+    expect(document.activeElement).toBe(captionsTool);
+    // With no panel open, Escape on a strip button does nothing.
+    fireEvent.keyDown(layoutTool, { key: "Escape" });
+    expect(layoutTool.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("drags and resizes the crop boxes within the frame and exports them", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    api.getFraming.mockResolvedValue(FRAMING_READY);
+    api.createExport.mockResolvedValue({
+      export: makeExport("done"),
+      created: true,
+    });
+
+    render(<ClipEditor />);
+    await readyCanvas();
+    await waitForMediaLimits();
+
+    fireEvent.click(screen.getByRole("button", { name: "Crop" }));
+    expect(
+      screen.getByRole("button", { name: "Crop" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+    const frame = screen.getByTestId("crop-frame");
+    frame.getBoundingClientRect = () =>
+      ({
+        x: 0,
+        y: 0,
+        left: 0,
+        top: 0,
+        width: 1000,
+        height: 562.5,
+        right: 1000,
+        bottom: 562.5,
+      }) as DOMRect;
+    const gameplay = screen.getByRole("group", { name: "Gameplay box" });
+    const facecam = screen.getByRole("group", { name: "Facecam box" });
+    expect(gameplay.style.left).toBe("27.5%");
+    expect(facecam.style.left).toBe("2%");
+
+    // Drag the gameplay box 10 % to the right: it stops at the frame's edge.
+    fireEvent.pointerDown(gameplay, {
+      button: 0,
+      pointerType: "mouse",
+      pointerId: 1,
+      clientX: 500,
+      clientY: 300,
+    });
+    fireEvent.pointerMove(gameplay, {
+      pointerId: 1,
+      clientX: 600,
+      clientY: 300,
+    });
+    fireEvent.pointerUp(gameplay, { pointerId: 1, clientX: 600, clientY: 300 });
+    expect(parseFloat(gameplay.style.left)).toBeCloseTo(37.5, 1);
+    expect(gameplay.style.top).toBe("0%");
+    // The box being worked on draws its corner handles above the other box's, so they stay
+    // reachable where the boxes meet; the bodies keep their order.
+    const handles = (id: string) =>
+      frame.querySelector(`[data-crop-handles="${id}"]`) as HTMLElement;
+    expect(document.activeElement).toBe(gameplay);
+    expect(handles("main").className).toContain("z-40");
+    expect(handles("facecam").className).not.toContain("z-40");
+    expect(facecam.className).toContain("z-20");
+    fireEvent.pointerDown(gameplay, {
+      button: 0,
+      pointerType: "mouse",
+      pointerId: 2,
+      clientX: 500,
+      clientY: 300,
+    });
+    fireEvent.pointerMove(gameplay, {
+      pointerId: 2,
+      clientX: 990,
+      clientY: 300,
+    });
+    fireEvent.pointerUp(gameplay, { pointerId: 2 });
+    const right =
+      parseFloat(gameplay.style.left) + parseFloat(gameplay.style.width);
+    expect(right).toBeCloseTo(100, 3);
+
+    // Resize from the bottom-left handle: the box keeps the gameplay pane's shape.
+    const handle = handles("main").querySelector(
+      '[data-corner="sw"]',
+    ) as HTMLElement;
+    fireEvent.pointerDown(handle, {
+      button: 0,
+      pointerType: "touch",
+      pointerId: 3,
+      clientX: parseFloat(gameplay.style.left) * 10,
+      clientY: 562.5,
+    });
+    fireEvent.pointerMove(handle, {
+      pointerId: 3,
+      clientX: 760,
+      clientY: 281.25,
+    });
+    fireEvent.pointerUp(handle, { pointerId: 3 });
+    const w = parseFloat(gameplay.style.width) / 100;
+    const h = parseFloat(gameplay.style.height) / 100;
+    expect(h).toBeCloseTo(0.5, 3);
+    expect(((w * 1920) / (h * 1080)) * 1).toBeCloseTo(1080 / 1248, 3);
+    expect(parseFloat(gameplay.style.top)).toBe(0);
+
+    // Keyboard: arrows move the facecam box 1 %, 5 % with Shift.
+    act(() => facecam.focus());
+    expect(handles("facecam").className).toContain("z-40");
+    expect(handles("main").className).not.toContain("z-40");
+    fireEvent.keyDown(facecam, { key: "ArrowRight" });
+    expect(facecam.style.left).toBe("3%");
+    fireEvent.keyDown(facecam, { key: "ArrowUp", shiftKey: true });
+    expect(facecam.style.top).toBe("59%");
+    expect(screen.getByText(/^Facecam box: 3% from the left/)).toBeTruthy();
+
+    fireEvent.click(exportButton());
+    await vi.waitFor(() => expect(api.createExport).toHaveBeenCalledTimes(1));
+    const request = api.createExport.mock.calls[0][0];
+    expect(request.facecam_crop).toEqual({
+      x: 0.03,
+      y: 0.59,
+      w: 0.25,
+      h: 0.32,
+    });
+    expect(request.crop.h).toBeCloseTo(0.5, 3);
+    expect(request.crop.x + request.crop.w).toBeLessThanOrEqual(1);
+
+    // Reset framing puts both boxes back where the server's framing starts them.
+    fireEvent.click(screen.getByRole("button", { name: "Reset framing" }));
+    expect(facecam.style.left).toBe("2%");
+    expect(gameplay.style.left).toBe("27.5%");
+    expect(
+      (
+        screen.getByRole("button", {
+          name: "Reset framing",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+  });
+
+  it("sends neither box untouched, and both once only the Split facecam box moves, as the canvas shows them", async () => {
+    const source = { width: 1920, height: 1080 };
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    api.getFraming.mockResolvedValue(FRAMING_READY);
+    api.createExport.mockResolvedValue({
+      export: makeExport("done", { layout: "stacked" }),
+      created: true,
+    });
+
+    render(<ClipEditor />);
+    const canvas = await readyCanvas();
+    await waitForMediaLimits();
+    expect(canvas.getAttribute("data-layout")).toBe("stacked");
+
+    // Untouched: neither box, so the server frames the clip itself.
+    fireEvent.click(exportButton());
+    await vi.waitFor(() => expect(api.createExport).toHaveBeenCalledTimes(1));
+    const untouched = api.createExport.mock.calls[0][0];
+    expect(untouched).not.toHaveProperty("crop");
+    expect(untouched).not.toHaveProperty("facecam_crop");
+
+    // Move only the facecam box, to the middle of the frame's lower half.
+    fireEvent.click(screen.getByRole("button", { name: "Crop" }));
+    const facecam = screen.getByRole("group", { name: "Facecam box" });
+    for (let i = 0; i < 10; i += 1) {
+      fireEvent.keyDown(facecam, { key: "ArrowRight", shiftKey: true });
+    }
+    fireEvent.keyDown(facecam, { key: "ArrowUp", shiftKey: true });
+    const moved = { x: 0.52, y: 0.59, w: 0.25, h: 0.32 };
+    expect(parseFloat(facecam.style.left)).toBeCloseTo(52, 6);
+
+    // The gameplay box moves off it, where the server would put its own pane (54 px in), and
+    // the canvas shows that box.
+    const shown = stackedGameplayCrop(source, 0.35, moved);
+    expect(Math.round(shown.x * 1920)).toBe(54);
+    const gameplay = screen.getByRole("group", { name: "Gameplay box" });
+    expect(parseFloat(gameplay.style.left) / 100).toBeCloseTo(shown.x, 6);
+    const lead = within(canvas).getByLabelText("Preview of clip 1");
+    const placement = paneVideoPlacement(
+      shown,
+      toRatio(mainPaneAspect("stacked", source, 0.35)!, source),
+    );
+    // (The DOM keeps percentages to a few decimals.)
+    expect(parseFloat(lead.style.left)).toBeCloseTo(
+      parseFloat(placement.left),
+      2,
+    );
+    expect(parseFloat(lead.style.width)).toBeCloseTo(
+      parseFloat(placement.width),
+      2,
+    );
+
+    // The export sends both boxes as shown, so the render can't place the gameplay elsewhere.
+    fireEvent.click(exportButton());
+    await vi.waitFor(() => expect(api.createExport).toHaveBeenCalledTimes(2));
+    const request = api.createExport.mock.calls[1][0];
+    expect(request.facecam_crop).toEqual(moved);
+    expect(request.crop).toEqual(toRequestRect(shown));
+  });
+
+  it("draws the caption sample where the renderer puts it, on ScreenShare's seam", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    api.getFraming.mockResolvedValue(FRAMING_READY);
+
+    render(<ClipEditor />);
+    await readyCanvas();
+    const sample = () =>
+      screen.getByTestId("caption-sample").firstElementChild as HTMLElement;
+    const pickStyle = (name: string) => {
+      fireEvent.click(screen.getByRole("button", { name: /^Captions:/ }));
+      fireEvent.click(screen.getByRole("menuitemradio", { name }));
+    };
+
+    // Split facecam: about 74 % down, and Minimal lower, 370 px above the bottom.
+    expect(sample().style.top).toBe("74%");
+    pickStyle("Minimal");
+    expect(sample().style.bottom).toBe("19.3%");
+    expect(sample().style.top).toBe("");
+
+    // ScreenShare: every style, Minimal too, is centred on the seam above the facecam.
+    await pickLayout("ScreenShare");
+    const seam = screenshareTopFraction({ width: 1920, height: 1080 }) * 100;
+    expect(parseFloat(sample().style.top)).toBeCloseTo(seam, 3);
+    expect(sample().style.bottom).toBe("");
+    pickStyle("Bold");
+    expect(parseFloat(sample().style.top)).toBeCloseTo(seam, 3);
+    expect(seam).toBeCloseTo((608 / 1920) * 100, 1);
+  });
+
+  it("shows a skeleton over the canvas while the framing is prepared, polling until ready", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    let ready: (() => void) | null = null;
+    api.getFraming
+      .mockResolvedValueOnce({
+        ...FRAMING_UNAVAILABLE,
+        status: "preparing",
+        message: "Looking for the facecam…",
+      })
+      .mockImplementation(
+        () =>
+          new Promise<Framing>((resolve) => {
+            ready = () => resolve(FRAMING_READY);
+          }),
+      );
+
+    render(<ClipEditor />);
+
+    const skeleton = await screen.findByTestId("framing-skeleton");
+    expect(skeleton.textContent).toBe("Looking for the facecam…");
+    // The editor polls again while the framing is prepared.
+    await vi.waitFor(() => expect(ready).not.toBeNull());
+    ready!();
+    const canvas = await readyCanvas();
+    expect(canvas.getAttribute("data-layout")).toBe("stacked");
+    expect(api.getFraming).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows the export's progress in the Export button", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    api.createExport.mockResolvedValue({
+      export: makeExport("queued"),
+      created: true,
+    });
+    const polls: ((value: Export) => void)[] = [];
+    api.getExport.mockImplementation(
+      () => new Promise<Export>((resolve) => polls.push(resolve)),
+    );
+    const progressText = () =>
+      screen.getByRole("progressbar", { name: "Exporting the clip" })
+        .textContent;
+
+    render(<ClipEditor />);
+    await readyCanvas();
+    await waitForMediaLimits();
+    fireEvent.click(exportButton());
+
+    await screen.findByRole("progressbar", { name: "Exporting the clip" });
+    expect(progressText()).toBe("Queued");
+    expect(screen.queryByRole("button", { name: "Export" })).toBeNull();
+
+    await vi.waitFor(() => expect(polls).toHaveLength(1));
+    polls[0](
+      makeExport("running", {
+        progress: {
+          stage: "rendering",
+          stage_index: 3,
+          stage_count: 3,
+          stage_fraction: 0.2,
+          message: "Rendering clip",
+          overall_fraction: 0.4,
+        },
+      }),
+    );
+    await vi.waitFor(() => expect(progressText()).toBe("Exporting 40%"));
+    expect(
+      screen
+        .getByRole("progressbar", { name: "Exporting the clip" })
+        .getAttribute("aria-valuenow"),
+    ).toBe("40");
+
+    await vi.waitFor(() => expect(polls).toHaveLength(2));
+    polls[1](makeExport("done"));
+    expect(
+      await screen.findByRole("link", { name: "Download clip" }),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Export" })).toBeTruthy();
+  });
+
+  it("keeps focus on Export while the clip renders and announces when it's ready", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    api.createExport.mockResolvedValue({
+      export: makeExport("queued"),
+      created: true,
+    });
+    const polls: ((value: Export) => void)[] = [];
+    api.getExport.mockImplementation(
+      () => new Promise<Export>((resolve) => polls.push(resolve)),
+    );
+
+    render(<ClipEditor />);
+    await readyCanvas();
+    await waitForMediaLimits();
+    const button = exportButton();
+    button.focus();
+    fireEvent.click(button);
+
+    // The same button, now showing the progress, keeps focus and ignores presses.
+    await screen.findByRole("progressbar", { name: "Exporting the clip" });
+    expect(document.activeElement).toBe(button);
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    expect(button.disabled).toBe(false);
+    expect(button.getAttribute("aria-label")).toBe("Export queued");
+    fireEvent.click(button);
+    expect(api.createExport).toHaveBeenCalledTimes(1);
+
+    await vi.waitFor(() => expect(polls).toHaveLength(1));
+    polls[0](makeExport("done"));
+    await screen.findByRole("link", { name: "Download clip" });
+    // On a wide screen Export stays, focused, and the status line says the clip is ready.
+    expect(document.activeElement).toBe(button);
+    expect(button.textContent).toBe("Export");
+    expect(
+      screen.getByText("Clip ready.").closest('[role="status"]'),
+    ).not.toBeNull();
+  });
+
+  it("moves focus to the download on a phone, where Export hides once the clip is ready", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === PHONE_QUERY,
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    }));
+    try {
+      api.getResult.mockResolvedValue(RESULT);
+      api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+      api.createExport.mockResolvedValue({
+        export: makeExport("queued"),
+        created: true,
+      });
+      api.getExport.mockResolvedValue(makeExport("done"));
+
+      render(<ClipEditor />);
+      await readyCanvas();
+      await waitForMediaLimits();
+      const button = exportButton();
+      button.focus();
+      fireEvent.click(button);
+
+      const download = await screen.findByRole("link", {
+        name: "Download clip",
+      });
+      await vi.waitFor(() => expect(document.activeElement).toBe(download));
+      expect(button.className).toContain("max-sm:hidden");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("shows a failed export quietly with Retry, which exports again", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    api.createExport
+      .mockResolvedValueOnce({
+        export: makeExport("failed", {
+          error: {
+            code: "render_failed",
+            message:
+              "The clip couldn't be rendered. Try again, or pick another layout.",
+            details: null,
+          },
+        }),
+        created: true,
+      })
+      .mockResolvedValue({ export: makeExport("done"), created: true });
+
+    render(<ClipEditor />);
+    await readyCanvas();
+    await waitForMediaLimits();
+    fireEvent.click(exportButton());
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain(
+      "Export failed: The clip couldn't be rendered.",
+    );
+    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(
+      await screen.findByRole("link", { name: "Download clip" }),
+    ).toBeTruthy();
+    expect(api.createExport).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("says quietly when a render fell back, and shows nothing when it didn't (#218)", async () => {
+    const note =
+      "No facecam found in this part of the stream, so this clip is a center crop.";
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    api.createExport.mockResolvedValue({
+      export: makeExport("queued", { layout: "stacked" }),
+      created: true,
+    });
+    api.getExport.mockResolvedValueOnce(
+      makeExport("done", {
+        layout: "stacked",
+        effective_layout: "center_crop",
+        layout_note: note,
+      }),
+    );
+
+    render(<ClipEditor />);
+    await readyCanvas();
+    await waitForMediaLimits();
+    await pickLayout("Split facecam");
+    fireEvent.click(exportButton());
+
+    await screen.findByRole("link", { name: "Download clip" });
+    expect(screen.getByText(note)).toBeTruthy();
+
+    // Changing the layout drops the finished render, and its note with it.
+    await pickLayout("Fill");
+    expect(screen.queryByText(note)).toBeNull();
+    expect(screen.queryByRole("link", { name: "Download clip" })).toBeNull();
+
+    // A render that used the layout as asked has no note.
+    api.createExport.mockResolvedValue({
+      export: makeExport("queued", { layout: "center_crop" }),
+      created: true,
+    });
+    api.getExport.mockResolvedValue(
+      makeExport("done", { layout: "center_crop", layout_note: null }),
+    );
+    fireEvent.click(exportButton());
+    await screen.findByRole("link", { name: "Download clip" });
+    expect(screen.queryByText(/no facecam found/i)).toBeNull();
+  });
+
+  it("picks caption styles in the Captions panel", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    api.createExport.mockResolvedValue({
+      export: makeExport("done"),
+      created: true,
+    });
+
+    render(<ClipEditor />);
+    await readyCanvas();
+    await waitForMediaLimits();
+
+    fireEvent.click(screen.getByRole("button", { name: "Captions" }));
+    const panel = screen.getByRole("region", { name: "Captions" });
+    const show = within(panel).getByRole("switch", { name: "Show captions" });
+    expect(show.getAttribute("aria-checked")).toBe("true");
+    const styles = within(panel).getByRole("radiogroup", {
+      name: "Caption style",
+    });
+    expect(within(styles).getAllByRole("radio")).toHaveLength(5);
+
+    fireEvent.click(show);
+    expect(show.getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByRole("button", { name: "Captions: Off" })).toBeTruthy();
+    // Picking a style turns captions back on.
+    fireEvent.click(within(styles).getByRole("radio", { name: "Karaoke" }));
+    expect(show.getAttribute("aria-checked")).toBe("true");
+    expect(
+      screen.getByRole("button", { name: "Captions: Karaoke" }),
+    ).toBeTruthy();
+
+    fireEvent.click(exportButton());
+    await vi.waitFor(() =>
+      expect(api.createExport).toHaveBeenCalledWith(
+        expect.objectContaining({ captions: true, caption_style: "karaoke" }),
+      ),
+    );
+  });
+
+  it("keeps a finished export when the current caption option is picked again", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    api.createExport.mockResolvedValue({
+      export: makeExport("done"),
+      created: true,
+    });
+
+    render(<ClipEditor />);
+    await readyCanvas();
+    await waitForMediaLimits();
+    fireEvent.click(exportButton());
+    await screen.findByRole("link", { name: "Download clip" });
+
+    // The toolbar menu's current style, and the panel's switch and style, change nothing.
+    fireEvent.click(screen.getByRole("button", { name: "Captions: Classic" }));
+    const menu = screen.getByRole("menu", { name: "Captions" });
+    fireEvent.click(
+      within(menu).getByRole("menuitemradio", { name: "Classic" }),
+    );
+    expect(screen.getByRole("link", { name: "Download clip" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Captions" }));
+    const panel = screen.getByRole("region", { name: "Captions" });
+    fireEvent.click(within(panel).getByRole("radio", { name: "Classic" }));
+    expect(screen.getByRole("link", { name: "Download clip" })).toBeTruthy();
+
+    // A real change drops it.
+    fireEvent.click(within(panel).getByRole("radio", { name: "Bold" }));
+    expect(screen.queryByRole("link", { name: "Download clip" })).toBeNull();
+  });
+
+  it("shows the video unavailable state with contract reasons and disables export", async () => {
+    for (const [reason, label] of [
+      ["source_unavailable", "Source unavailable"],
+      ["local_file_missing", "Local file missing"],
+      ["fetch_failed", "Download failed"],
+    ] as const) {
+      api.getHealth.mockResolvedValue(HEALTH);
+      api.getJob.mockResolvedValue(makeJob(undefined));
+      api.getFraming.mockResolvedValue(FRAMING_UNAVAILABLE);
+      api.getResult.mockResolvedValue(RESULT);
+      api.getCandidateMedia.mockResolvedValue({
+        job_id: "job_1",
+        candidate_id: "c001",
+        video_id: "9000000007",
+        preview: {
+          status: "unavailable",
+          kind: null,
+          url: null,
+          media_start_s: null,
+          media_end_s: null,
+          reason,
+          message: `Preview unavailable for ${reason}.`,
+        },
+        export: {
+          status: "unavailable",
+          reason,
+          message: `Export unavailable for ${reason}.`,
+          min_start_s: null,
+          max_end_s: null,
+          max_duration_s: null,
+          layouts: [],
+        },
+      });
+
+      render(<ClipEditor />);
+
+      expect(await screen.findByText("Video unavailable")).toBeTruthy();
+      expect(screen.getByText(label)).toBeTruthy();
+      expect(screen.getByText(`Reason: ${reason}`)).toBeTruthy();
+      expect(
+        screen.getByText(`Preview unavailable for ${reason}.`),
+      ).toBeTruthy();
+      expect(
+        screen.getByText(new RegExp(`Export unavailable for ${reason}\\.`)),
+      ).toBeTruthy();
+      expect(exportButton().disabled).toBe(true);
+      expect(
+        (
+          screen.getByRole("button", {
+            name: /^Layout:/,
+          }) as HTMLButtonElement
+        ).disabled,
+      ).toBe(true);
+
+      cleanup();
+      vi.clearAllMocks();
+    }
+  });
+
+  it("polls candidate media while preparing until it becomes available", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia
+      .mockResolvedValueOnce({
+        ...AVAILABLE_MEDIA,
+        preview: {
+          status: "preparing",
+          kind: null,
+          url: null,
+          media_start_s: null,
+          media_end_s: null,
+          reason: null,
+          message: "Fetching the video for this moment…",
+        },
+      })
+      .mockResolvedValue(AVAILABLE_MEDIA);
+
+    render(<ClipEditor />);
+
+    expect(
+      await screen.findByText("Fetching the video for this moment…"),
+    ).toBeTruthy();
+    expect(await screen.findByLabelText("Preview of clip 1")).toBeTruthy();
+    expect(api.getCandidateMedia.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("clamps typed trim inputs on blur instead of each keystroke and clears stale renders", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    api.createExport.mockResolvedValue({
+      export: makeExport("done"),
+      created: true,
+    });
+
+    render(<ClipEditor />);
+
+    const startInput = (await screen.findByLabelText(
+      "Start (seconds)",
+    )) as HTMLInputElement;
+    const endInput = screen.getByLabelText("End (seconds)") as HTMLInputElement;
+    // Wait for candidate media bounds (min_start_s = 88, max_end_s = 178) to load.
+    await waitForMediaLimits();
+
+    // Typing an intermediate out-of-range prefix ("1", "12") must not clamp mid-keystroke.
+    fireEvent.change(startInput, { target: { value: "1" } });
+    expect(startInput.value).toBe("1");
+    fireEvent.change(startInput, { target: { value: "12" } });
+    expect(startInput.value).toBe("12");
+    fireEvent.change(startInput, { target: { value: "50" } });
+    expect(startInput.value).toBe("50");
+
+    // Blurring clamps 50 up to min_start_s (88).
+    fireEvent.blur(startInput);
+    expect(startInput.value).toBe("88");
+
+    // Typing an end beyond start + max_duration_s (88 + 90 = 178) clamps on blur.
+    fireEvent.change(endInput, { target: { value: "250" } });
+    expect(endInput.value).toBe("250");
+    fireEvent.blur(endInput);
+    expect(endInput.value).toBe("178");
+
+    // Export once so the finished clip appears; blurring an untouched field keeps it, while
+    // changing the trim clears it.
+    await readyCanvas();
+    fireEvent.click(exportButton());
+    expect(
+      await screen.findByRole("link", { name: "Download clip" }),
+    ).toBeTruthy();
+
+    fireEvent.blur(startInput);
+    expect(screen.getByRole("link", { name: "Download clip" })).toBeTruthy();
+
+    fireEvent.click(screen.getByLabelText("Move end 5 seconds earlier"));
+    expect(screen.queryByRole("link", { name: "Download clip" })).toBeNull();
+  });
+
+  it("discards an in-flight render when the trim changes and preserves exact pause-snapped times", async () => {
+    const exactResult: AnalysisResult = {
+      ...RESULT,
+      candidates: [
+        { ...RESULT.candidates[0], start_s: 118.349, end_s: 148.625 },
+      ],
+    };
+    let resolvePoll: ((value: Export) => void) | null = null;
+    api.getResult.mockResolvedValue(exactResult);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    api.createExport.mockResolvedValue({
+      export: makeExport("running"),
+      created: true,
+    });
+    api.getExport.mockImplementation(
+      () =>
+        new Promise<Export>((resolve) => {
+          resolvePoll = resolve;
+        }),
+    );
+
+    render(<ClipEditor />);
+
+    await readyCanvas();
+    await waitForMediaLimits();
+    fireEvent.click(exportButton());
+
+    // Exporting without edits must submit the exact pause-snapped timestamps unrounded.
+    await vi.waitFor(() =>
+      expect(api.createExport).toHaveBeenCalledWith({
+        job_id: "job_1",
+        candidate_id: "c001",
+        start_s: 118.349,
+        end_s: 148.625,
+        layout: "center_crop",
+        captions: true,
+        caption_style: "classic",
+      }),
+    );
+
+    // Wait until polling is in flight, then change the trim before the old poll resolves.
+    await vi.waitFor(() => expect(resolvePoll).not.toBeNull());
+    fireEvent.click(screen.getByLabelText("Move start 1 second earlier"));
+    resolvePoll!(makeExport("done"));
+    await new Promise((r) => setTimeout(r, 40));
+
+    // The obsolete in-flight render must never surface a Download link under the new trim.
+    expect(screen.queryByRole("link", { name: "Download clip" })).toBeNull();
+  });
+
+  it("disables captions with an (i) tip and sends captions: false when the server can't caption", async () => {
+    api.getHealth.mockResolvedValue({
+      ...HEALTH,
+      job_runner: "pipeline",
+      captions_available: false,
+    });
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    api.createExport.mockResolvedValue({
+      export: makeExport("done", { captions: false }),
+      created: true,
+    });
+
+    render(<ClipEditor />);
+
+    await readyCanvas();
+    const captionsButton = (await screen.findByRole("button", {
+      name: "Captions: Off",
+    })) as HTMLButtonElement;
+    expect(captionsButton.disabled).toBe(true);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Why captions are off" }),
+    );
+    expect(await screen.findByText(/uv\s+sync --extra captions/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Captions" }));
+    const show = screen.getByRole("switch", { name: "Show captions" });
+    expect((show as HTMLButtonElement).disabled).toBe(true);
+    expect(show.getAttribute("aria-checked")).toBe("false");
+
+    await waitForMediaLimits();
+    await vi.waitFor(() => expect(exportButton().disabled).toBe(false));
+    fireEvent.click(exportButton());
+    await vi.waitFor(() =>
+      expect(api.createExport).toHaveBeenCalledWith(
+        expect.objectContaining({ captions: false }),
+      ),
+    );
+    expect(api.createExport.mock.calls[0][0].caption_style).toBeUndefined();
+  });
+
+  it("keeps captions off while /health is still pending so exports don't send captions: true prematurely", async () => {
+    api.getHealth.mockReturnValue(new Promise(() => undefined));
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    api.createExport.mockResolvedValue({
+      export: makeExport("done", { captions: false }),
+      created: true,
+    });
+
+    render(<ClipEditor />);
+
+    const captionsButton = (await screen.findByRole("button", {
+      name: "Captions: Off",
+    })) as HTMLButtonElement;
+    expect(captionsButton.disabled).toBe(true);
+
+    await readyCanvas();
+    await waitForMediaLimits();
+    fireEvent.click(exportButton());
+    await vi.waitFor(() =>
+      expect(api.createExport).toHaveBeenCalledWith(
+        expect.objectContaining({ captions: false }),
+      ),
+    );
+  });
+
+  it("offers an explicit Retry preview button for fetch_failed and preserves edits on retry", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia
+      .mockResolvedValueOnce({
+        ...AVAILABLE_MEDIA,
+        preview: {
+          status: "unavailable",
+          kind: null,
+          url: null,
+          media_start_s: null,
+          media_end_s: null,
+          reason: "fetch_failed",
+          message:
+            "Preview isn't available: downloading the video failed. Trying again later may work.",
+        },
+      })
+      .mockResolvedValueOnce({
+        ...AVAILABLE_MEDIA,
+        preview: {
+          status: "preparing",
+          kind: null,
+          url: null,
+          media_start_s: null,
+          media_end_s: null,
+          reason: null,
+          message: "Fetching the video for this moment…",
+        },
+      })
+      .mockResolvedValue(AVAILABLE_MEDIA);
+
+    render(<ClipEditor />);
+
+    expect(await screen.findByText("Download failed")).toBeTruthy();
+    const retryButton = screen.getByRole("button", { name: "Retry preview" });
+    expect(retryButton).toBeTruthy();
+
+    // Trim before retrying to verify retry keeps the user's edits intact.
+    fireEvent.click(screen.getByLabelText("Move start 5 seconds earlier"));
+    const startInput = screen.getByLabelText(
+      "Start (seconds)",
+    ) as HTMLInputElement;
+    expect(startInput.value).toBe("113");
+
+    fireEvent.click(retryButton);
+
+    expect(await screen.findByLabelText("Preview of clip 1")).toBeTruthy();
+    expect(startInput.value).toBe("113");
+    expect(api.getCandidateMedia).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not show Retry preview for permanent source_unavailable and links to local-file analysis", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue({
+      job_id: "job_1",
+      candidate_id: "c001",
+      video_id: "9000000007",
+      preview: {
+        status: "unavailable",
+        kind: null,
+        url: null,
+        media_start_s: null,
+        media_end_s: null,
+        reason: "source_unavailable",
+        message:
+          "Preview isn't available: Twitch doesn't offer this VOD's video for download.",
+      },
+      export: {
+        status: "unavailable",
+        reason: "source_unavailable",
+        message:
+          "Export isn't available: Twitch doesn't offer this VOD's video for download.",
+        min_start_s: null,
+        max_end_s: null,
+        max_duration_s: null,
+        layouts: [],
+      },
+    });
+
+    render(<ClipEditor />);
+
+    expect(await screen.findByText("Source unavailable")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry preview" })).toBeNull();
+    // Export is unavailable with no retry to offer, so trimming is locked without one (#180).
+    expect(
+      screen.getByText(
+        "Trimming is unavailable while this clip can't be exported.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Retry to check again/)).toBeNull();
+    expect(
+      (screen.getByLabelText("Start (seconds)") as HTMLInputElement).disabled,
+    ).toBe(true);
+    const localLink = screen.getByRole("link", {
+      name: "Analyze with a local file",
+    });
+    expect(localLink.getAttribute("href")).toBe("/");
+  });
+
+  it("recovers from media request errors and video playback errors via Retry preview", async () => {
+    const { ApiRequestError } = await import("@/lib/api/client");
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia
+      .mockRejectedValueOnce(
+        new ApiRequestError(500, {
+          code: "internal_error",
+          message: "Temporary server error loading media.",
+          details: null,
+        }),
+      )
+      .mockResolvedValue(AVAILABLE_MEDIA);
+
+    render(<ClipEditor />);
+
+    // Must stop spinning and offer Retry preview when initial media fetch fails.
+    expect(
+      await screen.findByText("Temporary server error loading media."),
+    ).toBeTruthy();
+    expect(screen.queryByText("Loading video preview…")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry preview" }));
+    const video = await screen.findByLabelText("Preview of clip 1");
+    expect(video).toBeTruthy();
+
+    // If the browser fails to play the video element, Retry preview re-fetches and recovers.
+    fireEvent.error(video);
+    expect(await screen.findByText("Preview playback failed")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry preview" }));
+    expect(await screen.findByLabelText("Preview of clip 1")).toBeTruthy();
+    expect(api.getCandidateMedia).toHaveBeenCalledTimes(3);
+  });
+
+  it("shows error and Retry preview if polling fails after an initial preparing response", async () => {
+    const { ApiRequestError } = await import("@/lib/api/client");
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia
+      .mockResolvedValueOnce({
+        ...AVAILABLE_MEDIA,
+        preview: {
+          status: "preparing",
+          kind: null,
+          url: null,
+          media_start_s: null,
+          media_end_s: null,
+          reason: null,
+          message: "Fetching the video for this moment…",
+        },
+      })
+      .mockRejectedValueOnce(
+        new ApiRequestError(500, {
+          code: "internal_error",
+          message: "Media poll failed mid-fetch.",
+          details: null,
+        }),
+      )
+      .mockResolvedValue(AVAILABLE_MEDIA);
+
+    render(<ClipEditor />);
+
+    expect(
+      await screen.findByText("Media poll failed mid-fetch."),
+    ).toBeTruthy();
+    expect(
+      screen.queryByText("Fetching the video for this moment…"),
+    ).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry preview" }));
+    expect(await screen.findByLabelText("Preview of clip 1")).toBeTruthy();
+    expect(api.getCandidateMedia).toHaveBeenCalledTimes(3);
+  });
+
+  it("preserves exact fractional probed bounds when nudging and keeps export enabled", async () => {
+    const probedMedia: CandidateMedia = {
+      ...AVAILABLE_MEDIA,
+      preview: {
+        ...AVAILABLE_MEDIA.preview,
+        media_start_s: 80,
+        media_end_s: 159.96,
+      },
+      export: {
+        ...AVAILABLE_MEDIA.export,
+        min_start_s: 80,
+        max_end_s: 159.96,
+      },
+    };
+    const nearEndResult: AnalysisResult = {
+      ...RESULT,
+      candidates: [{ ...RESULT.candidates[0], start_s: 120, end_s: 158 }],
+    };
+    api.getResult.mockResolvedValue(nearEndResult);
+    api.getCandidateMedia.mockResolvedValue(probedMedia);
+    api.createExport.mockResolvedValue({
+      export: makeExport("done", { start_s: 120, end_s: 159.96 }),
+      created: true,
+    });
+
+    render(<ClipEditor />);
+
+    const endInput = (await screen.findByLabelText(
+      "End (seconds)",
+    )) as HTMLInputElement;
+    await waitForMediaLimits();
+    await readyCanvas();
+
+    fireEvent.click(screen.getByLabelText("Move end 5 seconds later"));
+    expect(endInput.value).toBe("159.96");
+    expect(
+      (screen.getByRole("button", { name: "Reset" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+
+    expect(exportButton().disabled).toBe(false);
+    fireEvent.click(exportButton());
+    await vi.waitFor(() =>
+      expect(api.createExport).toHaveBeenCalledWith(
+        expect.objectContaining({ start_s: 120, end_s: 159.96 }),
+      ),
+    );
+
+    // Even a sub-0.05 s nudge to a fractional media limit enables Reset.
+    cleanup();
+    window.localStorage.clear();
+    const nearLimitResult: AnalysisResult = {
+      ...RESULT,
+      candidates: [{ ...RESULT.candidates[0], start_s: 120, end_s: 159.94 }],
+    };
+    api.getResult.mockResolvedValue(nearLimitResult);
+    api.getCandidateMedia.mockResolvedValue(probedMedia);
+    render(<ClipEditor />);
+    const endInput2 = (await screen.findByLabelText(
+      "End (seconds)",
+    )) as HTMLInputElement;
+    // The input appears with the analysis result; the probed 159.96 s limit arrives with
+    // candidate media afterwards. Nudge only once that limit is on screen (#171).
+    await waitForMediaLimits(/^Allowed range: 1:20–2:39/);
+    fireEvent.click(screen.getByLabelText("Move end 1 second later"));
+    expect(endInput2.value).toBe("159.96");
+    const resetBtn = screen.getByRole("button", {
+      name: "Reset",
+    }) as HTMLButtonElement;
+    expect(resetBtn.disabled).toBe(false);
+    fireEvent.click(resetBtn);
+    expect(endInput2.value).toBe("159.94");
+  });
+
+  it("locks trim edits until candidate media loads, then clamps nudges to the probed limits", async () => {
+    const { rememberedTrim } = await import("@/lib/job-state");
+    const probedMedia: CandidateMedia = {
+      ...AVAILABLE_MEDIA,
+      export: { ...AVAILABLE_MEDIA.export, min_start_s: 80, max_end_s: 159.96 },
+    };
+    let resolveMedia: ((media: CandidateMedia) => void) | null = null;
+    api.getResult.mockResolvedValue({
+      ...RESULT,
+      candidates: [{ ...RESULT.candidates[0], start_s: 120, end_s: 159.94 }],
+    });
+    api.getCandidateMedia.mockImplementation(
+      () =>
+        new Promise<CandidateMedia>((resolve) => {
+          resolveMedia = resolve;
+        }),
+    );
+
+    render(<ClipEditor />);
+
+    const endInput = (await screen.findByLabelText(
+      "End (seconds)",
+    )) as HTMLInputElement;
+    await vi.waitFor(() => expect(resolveMedia).not.toBeNull());
+
+    // While media is pending, every trim control is disabled and points at the reason.
+    const status = screen.getByText(
+      "Loading media limits… Trimming unlocks when they arrive.",
+    );
+    const lockedControls = trimControls();
+    for (const control of lockedControls) {
+      expect(control.disabled).toBe(true);
+      expect(control.getAttribute("aria-describedby")).toBe(status.id);
+    }
+    // The whole-VOD fallback is never presented as the allowed range.
+    expect(screen.queryByText(/^Allowed range:/)).toBeNull();
+
+    // A locked nudge neither moves nor saves the trim past the real limit.
+    fireEvent.click(screen.getByLabelText("Move end 1 second later"));
+    expect(endInput.value).toBe("159.94");
+    expect(rememberedTrim("job_1", "c001")).toBeNull();
+
+    resolveMedia!(probedMedia);
+    await waitForMediaLimits(/^Allowed range: 1:20–2:39/);
+    for (const control of lockedControls) {
+      expect(control.disabled).toBe(false);
+      expect(control.getAttribute("aria-describedby")).toBeNull();
+    }
+    fireEvent.click(screen.getByLabelText("Move end 1 second later"));
+    expect(endInput.value).toBe("159.96");
+  });
+
+  it("explains why trimming is unavailable when the media request fails and unlocks after Retry preview", async () => {
+    const { ApiRequestError } = await import("@/lib/api/client");
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia
+      .mockRejectedValueOnce(
+        new ApiRequestError(500, {
+          code: "internal_error",
+          message: "Temporary server error loading media.",
+          details: null,
+        }),
+      )
+      .mockResolvedValue(AVAILABLE_MEDIA);
+
+    render(<ClipEditor />);
+
+    expect(
+      await screen.findByText("Temporary server error loading media."),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Trimming is unavailable because the media limits couldn't be loaded. Use Retry preview to try again.",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Trimming and export are paused until the media limits load. Retry to load them.",
+      ),
+    ).toBeTruthy();
+    const startInput = screen.getByLabelText(
+      "Start (seconds)",
+    ) as HTMLInputElement;
+    expect(startInput.disabled).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry preview" }));
+    await waitForMediaLimits(/^Allowed range: 1:28–2:58/);
+    expect(startInput.disabled).toBe(false);
+    expect(screen.queryByText(/Trimming is unavailable/)).toBeNull();
+  });
+
+  it("locks every trim control, playhead buttons included, while export is unavailable (#180)", async () => {
+    const { rememberedTrim } = await import("@/lib/job-state");
+    api.getResult.mockResolvedValue(RESULT);
+    // The preview plays, but export is unavailable, so the contract sends null limits.
+    api.getCandidateMedia.mockResolvedValue({
+      ...AVAILABLE_MEDIA,
+      export: UNAVAILABLE_EXPORT,
+    });
+
+    render(<ClipEditor />);
+
+    expect(await screen.findByLabelText("Preview of clip 1")).toBeTruthy();
+    const status = await screen.findByText(
+      "Trimming is unavailable while this clip can't be exported.",
+    );
+    // No Retry preview button here, so the status line doesn't mention one.
+    expect(screen.queryByRole("button", { name: "Retry preview" })).toBeNull();
+    const lockedControls = [
+      ...trimControls(),
+      ...["Set start to playhead", "Set end to playhead", "Reset"].map(
+        (name) => screen.getByRole("button", { name }) as HTMLButtonElement,
+      ),
+    ];
+    for (const control of lockedControls) {
+      expect(control.disabled).toBe(true);
+      // Reset's tooltip describes it too ("Reset trim, layout, captions and framing").
+      expect(control.getAttribute("aria-describedby")?.split(" ")).toContain(
+        status.id,
+      );
+    }
+    // The whole-VOD fallback is never presented as the allowed range.
+    expect(screen.queryByText(/^Allowed range:/)).toBeNull();
+    // Playing doesn't edit the trim, so it stays usable.
+    expect(
+      (
+        screen.getByRole("button", {
+          name: "Play selection",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(false);
+
+    const endInput = screen.getByLabelText("End (seconds)") as HTMLInputElement;
+    fireEvent.click(screen.getByLabelText("Move end 5 seconds later"));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Set end to playhead" }),
+    );
+    expect(endInput.value).toBe("148");
+    expect(rememberedTrim("job_1", "c001")).toBeNull();
+  });
+
+  it("never saves a trim against made-up bounds while export is unavailable and unlocks once it's available (#180)", async () => {
+    const { rememberedTrim } = await import("@/lib/job-state");
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia
+      .mockResolvedValueOnce({
+        ...AVAILABLE_MEDIA,
+        preview: {
+          status: "unavailable",
+          kind: null,
+          url: null,
+          media_start_s: null,
+          media_end_s: null,
+          reason: "fetch_failed",
+          message:
+            "Preview isn't available: downloading the video failed. Trying again later may work.",
+        },
+        export: UNAVAILABLE_EXPORT,
+      })
+      .mockResolvedValue({
+        ...AVAILABLE_MEDIA,
+        export: { ...AVAILABLE_MEDIA.export, max_end_s: 148.5 },
+      });
+
+    render(<ClipEditor />);
+
+    const status = await screen.findByText(
+      "Trimming is unavailable while this clip can't be exported. Use Retry preview to check again.",
+    );
+    expect(
+      screen.getByText(
+        "Trimming and export are paused while this clip can't be exported. Retry to check again.",
+      ),
+    ).toBeTruthy();
+    for (const control of trimControls()) {
+      expect(control.disabled).toBe(true);
+      expect(control.getAttribute("aria-describedby")).toBe(status.id);
+    }
+
+    // The #180 repro: before the fix this nudge clamped only to the VOD's length (360 s) and
+    // saved 149 s, past the real 148.5 s limit that arrives after the retry.
+    const endInput = screen.getByLabelText("End (seconds)") as HTMLInputElement;
+    fireEvent.click(screen.getByLabelText("Move end 1 second later"));
+    expect(endInput.value).toBe("148");
+    expect(rememberedTrim("job_1", "c001")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry preview" }));
+    await waitForMediaLimits(/^Allowed range: 1:28–2:28/);
+    expect(screen.queryByText(/Trimming is unavailable/)).toBeNull();
+    for (const control of trimControls()) {
+      expect(control.disabled).toBe(false);
+      expect(control.getAttribute("aria-describedby")).toBeNull();
+    }
+    fireEvent.click(screen.getByLabelText("Move end 1 second later"));
+    expect(endInput.value).toBe("148.5");
+    expect(rememberedTrim("job_1", "c001")).toEqual({
+      start_s: 118,
+      end_s: 148.5,
+    });
+  });
+
+  it("enforces the 0.5 s minimum for manual entries and short initial candidates", async () => {
+    const shortResult: AnalysisResult = {
+      ...RESULT,
+      candidates: [{ ...RESULT.candidates[0], start_s: 120, end_s: 120.1 }],
+    };
+    api.getResult.mockResolvedValue(shortResult);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+
+    render(<ClipEditor />);
+
+    expect(await screen.findByText(/at least 0\.5 seconds/)).toBeTruthy();
+    expect(exportButton().disabled).toBe(true);
+    await waitForMediaLimits();
+    await readyCanvas();
+
+    // Manually entering a 0.1 s selection clamps to 0.5 s on blur and enables export.
+    const endInput = screen.getByLabelText("End (seconds)") as HTMLInputElement;
+    fireEvent.change(endInput, { target: { value: "120.2" } });
+    fireEvent.blur(endInput);
+    expect(endInput.value).toBe("120.5");
+    expect(screen.queryByText(/at least 0\.5 seconds/)).toBeNull();
+    expect(exportButton().disabled).toBe(false);
+  });
+
+  it("persists edited trims in shared job state, restores them on reopen, and clears on reset", async () => {
+    const { rememberedTrim } = await import("@/lib/job-state");
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+
+    const { unmount } = render(<ClipEditor />);
+    const startInput = (await screen.findByLabelText(
+      "Start (seconds)",
+    )) as HTMLInputElement;
+    await waitForMediaLimits();
+
+    fireEvent.click(screen.getByLabelText("Move start 5 seconds earlier"));
+    expect(startInput.value).toBe("113");
+    expect(rememberedTrim("job_1", "c001")).toEqual({
+      start_s: 113,
+      end_s: 148,
+    });
+
+    // Reopening the clip editor restores the saved trim.
+    unmount();
+    render(<ClipEditor />);
+    const reopenedStart = (await screen.findByLabelText(
+      "Start (seconds)",
+    )) as HTMLInputElement;
+    expect(reopenedStart.value).toBe("113");
+    await waitForMediaLimits();
+
+    // Resetting restores original candidate bounds and clears the saved trim.
+    fireEvent.click(screen.getByRole("button", { name: "Reset" }));
+    expect(reopenedStart.value).toBe("118");
+    expect(rememberedTrim("job_1", "c001")).toBeNull();
+  });
+
+  it("resets the layout, captions and framing along with the trim", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    api.getFraming.mockResolvedValue(FRAMING_READY);
+
+    render(<ClipEditor />);
+    const canvas = await readyCanvas();
+    await waitForMediaLimits();
+    const reset = screen.getByRole("button", {
+      name: "Reset",
+    }) as HTMLButtonElement;
+    expect(reset.disabled).toBe(true);
+
+    await pickLayout("ScreenShare");
+    fireEvent.click(screen.getByRole("button", { name: "Crop" }));
+    fireEvent.keyDown(screen.getByRole("group", { name: "Facecam box" }), {
+      key: "ArrowLeft",
+    });
+    expect(reset.disabled).toBe(false);
+
+    fireEvent.click(reset);
+    expect(canvas.getAttribute("data-layout")).toBe("stacked");
+    expect(screen.queryByTestId("crop-frame")).toBeNull();
+    expect(reset.disabled).toBe(true);
+  });
+
+  it("puts the clip's rank and title in the top bar with the reason behind an (i)", async () => {
+    const richResult: AnalysisResult = {
+      ...RESULT,
+      schema_version: "1.1",
+      candidates: [
+        {
+          ...RESULT.candidates[0],
+          title: "Loud audio & laughing chat",
+          reason:
+            "Chat jumped to 6× its usual rate with lots of laugh reactions; loudest moment of the stream; 3 viewer clips",
+          signal_details: [
+            {
+              kind: "chat_rate",
+              label: "Chat rate",
+              detail: "6× usual stream rate (z=3.4)",
+            },
+            {
+              kind: "pause_snap",
+              label: "Speech boundaries",
+              detail: "Start and end aligned to speech pauses",
+            },
+          ],
+        },
+      ],
+    };
+    api.getResult.mockResolvedValue(richResult);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+
+    render(<ClipEditor />);
+
+    const heading = await screen.findByRole("heading", { level: 1 });
+    expect(heading.textContent).toBe("#1Loud audio & laughing chat");
+    // The score is scaled within the result, as on the results page: the best moment gets 99.
+    expect(screen.getByTestId("clip-score").textContent).toBe("Score 99");
+    expect(screen.queryByText("6× usual stream rate (z=3.4)")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Why this moment" }));
+    const tip = await screen.findByRole("dialog", { name: "Why this moment" });
+    expect(
+      within(tip).getByText(
+        "Chat jumped to 6× its usual rate with lots of laugh reactions; loudest moment of the stream; 3 viewer clips",
+      ),
+    ).toBeTruthy();
+    expect(within(tip).getByText("Chat rate")).toBeTruthy();
+    expect(within(tip).getByText("6× usual stream rate (z=3.4)")).toBeTruthy();
+    expect(within(tip).getByText("Speech boundaries")).toBeTruthy();
+  });
+
+  it("cancels the export poll's pending wait when it unmounts (#254)", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    api.createExport.mockResolvedValue({
+      export: makeExport("running"),
+      created: true,
+    });
+    api.getExport.mockResolvedValue(makeExport("running"));
+
+    const { unmount } = render(<ClipEditor />);
+    await waitForMediaLimits();
+    await readyCanvas();
+    fireEvent.click(exportButton());
+    // Every mount makes one waiter; the export loop waits on it between polls.
+    await vi.waitFor(() =>
+      expect(waiters.some((waiter) => waiter.wait.mock.calls.length > 0)).toBe(
+        true,
+      ),
+    );
+    const waiter = waiters.find((w) => w.wait.mock.calls.length > 0)!;
+    unmount();
+
+    expect(waiter.cancelAll).toHaveBeenCalled();
+    const polls = api.getExport.mock.calls.length;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(api.getExport.mock.calls.length).toBe(polls);
+  });
+});

@@ -1,0 +1,227 @@
+// @vitest-environment jsdom
+
+// The clip editor against the in-browser mock server (§ 11): the export it sends carries the
+// layout, the crop boxes the user moved and the caption style, and the mock accepts and echoes
+// them. An untouched clip sends no boxes, so it reuses the clip's automatic export.
+
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import type { MouseEvent, ReactNode } from "react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+import { ClipEditor } from "@/components/editor/clip-editor";
+import type { ApiClient } from "@/lib/api/client";
+import {
+  createMockClient,
+  MOCK_FACECAM,
+  MOCK_SCREENSHARE_FALLBACK_NOTE,
+  MOCK_STACKED_FALLBACK_NOTE,
+  MOCK_RENDER_STEP_MS,
+  resetMockStore,
+} from "@/lib/api/mock";
+import type { Export } from "@/lib/api/types";
+
+const state = vi.hoisted(() => ({
+  client: null as ApiClient | null,
+  params: { jobId: "", candidateId: "" },
+}));
+
+vi.mock("next/navigation", () => ({
+  useParams: () => state.params,
+}));
+
+vi.mock("next/link", () => ({
+  default: ({
+    href,
+    children,
+    ...rest
+  }: { href: string; children: ReactNode } & Record<string, unknown>) => (
+    <a
+      href={href}
+      onClick={(event: MouseEvent) => event.preventDefault()}
+      {...rest}
+    >
+      {children}
+    </a>
+  ),
+}));
+
+vi.mock("@/components/shell/shell-status", () => ({
+  ShellStatus: () => null,
+}));
+
+vi.mock("@/lib/api/client", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  POLL_INTERVAL_MS: 20,
+  getApiClient: () => state.client,
+}));
+
+let now = Date.UTC(2026, 10, 29, 12, 0, 0);
+
+beforeEach(() => {
+  window.localStorage.clear();
+  resetMockStore();
+  now = Date.UTC(2026, 10, 29, 12, 0, 0);
+  state.client = createMockClient(() => now);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+it("exports the chosen layout, crop boxes and caption style, which the mock accepts and echoes", async () => {
+  const client = state.client!;
+  const { job } = await client.createJob({
+    vod: "9000000001",
+    layout: "screenshare",
+    caption_style: "boxed",
+    captions: true,
+  });
+  now += 10 * 60_000;
+  const result = await client.getResult(job.job_id);
+  const candidate = result.candidates[0];
+  state.params = { jobId: job.job_id, candidateId: candidate.candidate_id };
+  const createExport = vi.spyOn(client, "createExport");
+
+  render(<ClipEditor />);
+
+  // The job's options and the mock's framing pick the starting look.
+  await screen.findByLabelText(`Preview of clip ${candidate.rank}`);
+  await vi.waitFor(() =>
+    expect(screen.queryByTestId("framing-skeleton")).toBeNull(),
+  );
+  const canvas = screen.getByTestId("editor-canvas");
+  expect(canvas.getAttribute("data-layout")).toBe("screenshare");
+  expect(screen.getByRole("button", { name: "Captions: Boxed" })).toBeTruthy();
+  await screen.findByText(/^Allowed range:/);
+
+  // Move the facecam box 5 % right, and shrink the screen box once.
+  fireEvent.click(screen.getByRole("button", { name: "Crop" }));
+  const facecam = screen.getByRole("group", { name: "Facecam box" });
+  fireEvent.keyDown(facecam, { key: "ArrowRight", shiftKey: true });
+  const screenBox = screen.getByRole("group", { name: "Screen box" });
+  fireEvent.keyDown(screenBox, { key: "-" });
+
+  fireEvent.click(screen.getByRole("button", { name: "Export" }));
+  await vi.waitFor(() => expect(createExport).toHaveBeenCalledTimes(1));
+  const request = createExport.mock.calls[0][0];
+  const { export: echoed } = (await createExport.mock.results[0].value) as {
+    export: Export;
+  };
+
+  expect(request.layout).toBe("screenshare");
+  expect(request.caption_style).toBe("boxed");
+  expect(request.captions).toBe(true);
+  expect(request.facecam_crop).toEqual({
+    ...MOCK_FACECAM,
+    x: MOCK_FACECAM.x + 0.05,
+  });
+  // The screen box keeps the frame's own shape, centred.
+  expect(request.crop!.w).toBeLessThan(1);
+  expect(request.crop!.w).toBeCloseTo(request.crop!.h, 3);
+  expect(request.crop!.x).toBeCloseTo((1 - request.crop!.w) / 2, 3);
+
+  expect(echoed).toMatchObject({
+    layout: "screenshare",
+    caption_style: "boxed",
+    crop: request.crop,
+    facecam_crop: request.facecam_crop,
+  });
+
+  // The mock renders it in a few steps; the download and Share appear in the top bar.
+  expect(
+    await screen.findByRole("progressbar", { name: "Exporting the clip" }),
+  ).toBeTruthy();
+  now += 10 * MOCK_RENDER_STEP_MS;
+  const download = await screen.findByRole("link", { name: "Download clip" });
+  expect(download.getAttribute("href")).toBeTruthy();
+  // The moved facecam box is the facecam's region, so the mock renders ScreenShare as asked,
+  // with no fallback note under the canvas.
+  expect(screen.queryByText(MOCK_SCREENSHARE_FALLBACK_NOTE)).toBeNull();
+});
+
+it("exports an untouched clip without crop boxes, reusing its automatic export", async () => {
+  const client = state.client!;
+  const { job } = await client.createJob({
+    vod: "9000000001",
+    layout: "center_crop",
+    caption_style: "classic",
+    captions: true,
+  });
+  now += 10 * 60_000;
+  const result = await client.getResult(job.job_id);
+  const candidate = result.candidates[0];
+  state.params = { jobId: job.job_id, candidateId: candidate.candidate_id };
+  // The clip's automatic export: the server's own framing, so no boxes.
+  const { export: automatic } = await client.createExport({
+    job_id: job.job_id,
+    candidate_id: candidate.candidate_id,
+    start_s: candidate.start_s,
+    end_s: candidate.end_s,
+    layout: "center_crop",
+    captions: true,
+    caption_style: "classic",
+  });
+  const createExport = vi.spyOn(client, "createExport");
+
+  render(<ClipEditor />);
+  await screen.findByLabelText(`Preview of clip ${candidate.rank}`);
+  await vi.waitFor(() =>
+    expect(screen.queryByTestId("framing-skeleton")).toBeNull(),
+  );
+  expect(screen.getByTestId("editor-canvas").getAttribute("data-layout")).toBe(
+    "center_crop",
+  );
+  await screen.findByText(/^Allowed range:/);
+
+  fireEvent.click(screen.getByRole("button", { name: "Export" }));
+  await vi.waitFor(() => expect(createExport).toHaveBeenCalledTimes(1));
+  const request = createExport.mock.calls[0][0];
+  expect(request).not.toHaveProperty("crop");
+  expect(request).not.toHaveProperty("facecam_crop");
+  // The mock answers as the server does for a match (200, `created: false`).
+  const reply = (await createExport.mock.results[0].value) as {
+    export: Export;
+    created: boolean;
+  };
+  expect(reply.created).toBe(false);
+  expect(reply.export.export_id).toBe(automatic.export_id);
+});
+
+it("leaves an untouched Split facecam export's framing to the server, fallback note and all", async () => {
+  const client = state.client!;
+  const { job } = await client.createJob({
+    vod: "9000000001",
+    layout: "stacked",
+    caption_style: "classic",
+    captions: true,
+  });
+  now += 10 * 60_000;
+  const result = await client.getResult(job.job_id);
+  const candidate = result.candidates[0];
+  state.params = { jobId: job.job_id, candidateId: candidate.candidate_id };
+  const createExport = vi.spyOn(client, "createExport");
+
+  render(<ClipEditor />);
+  await screen.findByLabelText(`Preview of clip ${candidate.rank}`);
+  await vi.waitFor(() =>
+    expect(screen.queryByTestId("framing-skeleton")).toBeNull(),
+  );
+  expect(screen.getByTestId("editor-canvas").getAttribute("data-layout")).toBe(
+    "stacked",
+  );
+  await screen.findByText(/^Allowed range:/);
+
+  fireEvent.click(screen.getByRole("button", { name: "Export" }));
+  await vi.waitFor(() => expect(createExport).toHaveBeenCalledTimes(1));
+  const request = createExport.mock.calls[0][0];
+  expect(request.layout).toBe("stacked");
+  expect(request).not.toHaveProperty("crop");
+  expect(request).not.toHaveProperty("facecam_crop");
+
+  // The mock's sample video has no facecam, so its render falls back and says so.
+  await screen.findByRole("progressbar", { name: "Exporting the clip" });
+  now += 10 * MOCK_RENDER_STEP_MS;
+  await screen.findByRole("link", { name: "Download clip" });
+  expect(await screen.findByText(MOCK_STACKED_FALLBACK_NOTE)).toBeTruthy();
+});

@@ -1,5 +1,5 @@
-// Poster frames for finished videos: the results screen's clip cards (#217), the clip editor's
-// rendered clip and the highlights player (`usePosterFrame`). A `<video preload="metadata">`
+// Poster frames for finished videos: the results screen's clip cards (#217) and the highlights
+// player (`usePosterFrame`). A `<video preload="metadata">`
 // shows black until the browser decodes a frame, and over HTTP/1.1 a browser opens only about
 // six connections per host: ten preloading videos can starve each other (and the export polls),
 // leaving the last cards black. Instead each card's video stays `preload="none"` with a poster

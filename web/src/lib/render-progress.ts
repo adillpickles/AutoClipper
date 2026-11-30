@@ -11,6 +11,24 @@ export interface RenderProgressText {
   step: string | null;
 }
 
+/**
+ * How far along a render is, 0–100: the server's estimate when it sends one (#259), else the
+ * finished stages plus the current stage's share. Null before the first update.
+ */
+export function renderPercent(
+  progress: Progress | null | undefined,
+): number | null {
+  if (!progress) return null;
+  const fraction = progress.overall_fraction;
+  if (typeof fraction === "number" && Number.isFinite(fraction)) {
+    return Math.round(Math.min(1, Math.max(0, fraction)) * 100);
+  }
+  if (!(progress.stage_count > 0) || !(progress.stage_index > 0)) return null;
+  const done =
+    Math.max(0, progress.stage_index - 1) + (progress.stage_fraction ?? 0);
+  return Math.round(Math.min(1, done / progress.stage_count) * 100);
+}
+
 export function renderProgressText(
   progress: Progress | null | undefined,
   fallback: string,

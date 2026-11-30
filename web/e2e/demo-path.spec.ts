@@ -88,8 +88,31 @@ test("demo path: set up, analyze, review clips, open highlights, edit a clip, st
   await expect(appNav(page).nav).toHaveCount(0);
   await expect(editor.startInput).toBeVisible();
   await expect(editor.endInput).toBeVisible();
+  // The canvas previews the layout picked in the toolbar, and crop mode shows the whole source
+  // frame with the layout's boxes (Split facecam: gameplay and facecam).
+  await expect(editor.canvas).toBeVisible();
+  await editor.layout.click();
+  await editor.layoutOption(/^fill$/i).click();
+  await expect(editor.canvas).toHaveAttribute("data-layout", "center_crop");
+  await editor.layout.click();
+  await editor.layoutOption(/^split facecam$/i).click();
+  await expect(editor.canvas).toHaveAttribute("data-layout", "stacked");
+  await editor.crop.click();
+  await expect(editor.cropFrame).toBeVisible();
+  await expect(editor.cropBoxes).toHaveCount(2);
+  await editor.crop.click();
+  await expect(editor.cropFrame).toHaveCount(0);
+  await expect(editor.exportButton).toBeEnabled();
+  // Back to the results, which open this clip's pop-up (`?clip=`); Escape closes it.
   await editor.backToClips.click();
-  await page.waitForURL(resultsUrl);
+  await page.waitForURL(
+    (url) =>
+      url.pathname === new URL(resultsUrl).pathname &&
+      url.searchParams.get("clip") === firstClip,
+  );
+  await expect(results.clipDialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(results.clipDialog).toBeHidden();
   await expect(results.editLinks).toHaveCount(momentCount);
 
   // Back on the start page the form works again without a reload (regression for #184) and

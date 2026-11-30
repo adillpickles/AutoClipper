@@ -1,0 +1,221 @@
+"use client";
+
+import {
+  useCallback,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
+
+import { CaptionSample } from "@/components/pickers/style-samples";
+import type { CaptionStyle, Rect } from "@/lib/api/types";
+import {
+  facecamPaneAspect,
+  fitToWidthFraction,
+  mainPaneAspect,
+  paneVideoPlacement,
+  screenshareTopFraction,
+  toRatio,
+  type SourceSize,
+} from "@/lib/crop";
+import type { SetupLayout } from "@/lib/profiles";
+
+import { FollowerVideo } from "./follower-video";
+
+const FULL_FRAME: Rect = { x: 0, y: 0, w: 1, h: 1 };
+
+/** A pane's place in the 9:16 frame: its top edge and height, as shares of the height. */
+interface Pane {
+  top: number;
+  height: number;
+}
+
+function paneStyle(pane: Pane): CSSProperties {
+  return {
+    left: 0,
+    right: 0,
+    top: `${pane.top * 100}%`,
+    height: `${pane.height * 100}%`,
+  };
+}
+
+/** Where the main and facecam panes sit in the output for `layout` (§ 6.1's pane table). */
+function panesFor(
+  layout: SetupLayout,
+  source: SourceSize | null,
+  facecamFraction: number,
+): { main: Pane; facecam: Pane | null } {
+  const band = fitToWidthFraction(source);
+  switch (layout) {
+    case "stacked": {
+      const f = Math.min(0.95, Math.max(0.05, facecamFraction));
+      return {
+        main: { top: f, height: 1 - f },
+        facecam: { top: 0, height: f },
+      };
+    }
+    case "screenshare": {
+      const top = screenshareTopFraction(source);
+      return {
+        main: { top: 0, height: top },
+        facecam: { top, height: 1 - top },
+      };
+    }
+    case "fit":
+      return { main: { top: (1 - band) / 2, height: band }, facecam: null };
+    default:
+      return { main: { top: 0, height: 1 }, facecam: null };
+  }
+}
+
+/**
+ * The 9:16 output preview: the source preview video laid out per layout in CSS, with the crop
+ * boxes deciding which part of the frame each pane shows, and a caption sample in the chosen
+ * style. Fill shows the main box; Split facecam the facecam box on top of the gameplay box;
+ * Gameplay the whole frame fit to width over a blurred copy; ScreenShare the frame (or its box)
+ * on top and the facecam enlarged below.
+ *
+ * The lead `<video>` (the main pane's) keeps its element across layout changes, so playback
+ * goes on; the other panes are muted followers. `onVideo` receives the lead element.
+ */
+export function EditorCanvas({
+  src,
+  label,
+  layout,
+  mainCrop,
+  facecamCrop,
+  source,
+  facecamFraction,
+  captionStyle,
+  onVideo,
+  onLoadedMetadata,
+  onTimeUpdate,
+  onPlayingChange,
+  onError,
+  overlay,
+  className = "",
+  style,
+}: {
+  /** The preview video, or null while it can't be played (the overlay says why). */
+  src: string | null;
+  /** The lead video's accessible name ("Preview of clip 1"). */
+  label: string;
+  layout: SetupLayout;
+  /** The main pane's box; ignored by Gameplay, which shows the whole frame. */
+  mainCrop: Rect | null;
+  /** The facecam pane's box (Split facecam, ScreenShare). */
+  facecamCrop: Rect | null;
+  source: SourceSize | null;
+  facecamFraction: number;
+  /** The caption sample's style, or null for no captions. */
+  captionStyle: CaptionStyle | null;
+  onVideo: (video: HTMLVideoElement | null) => void;
+  onLoadedMetadata?: (video: HTMLVideoElement) => void;
+  onTimeUpdate?: (video: HTMLVideoElement) => void;
+  onPlayingChange?: (playing: boolean) => void;
+  onError?: () => void;
+  /** Drawn over the frame: loading, preparing and unavailable states. */
+  overlay?: ReactNode;
+  className?: string;
+  style?: CSSProperties;
+}) {
+  const [lead, setLead] = useState<HTMLVideoElement | null>(null);
+  const attachLead = useCallback(
+    (video: HTMLVideoElement | null) => {
+      setLead(video);
+      onVideo(video);
+    },
+    [onVideo],
+  );
+
+  const panes = panesFor(layout, source, facecamFraction);
+  const mainAspect = mainPaneAspect(layout, source, facecamFraction);
+  const mainPlacement =
+    layout === "fit" || mainAspect === null
+      ? paneVideoPlacement(FULL_FRAME, 1)
+      : paneVideoPlacement(mainCrop ?? FULL_FRAME, toRatio(mainAspect, source));
+  const facecamAspect = facecamPaneAspect(layout, source, facecamFraction);
+  const facecamPlacement =
+    panes.facecam && facecamAspect !== null && facecamCrop
+      ? paneVideoPlacement(facecamCrop, toRatio(facecamAspect, source))
+      : null;
+
+  return (
+    <div
+      data-testid="editor-canvas"
+      data-layout={layout}
+      className={`[container-type:inline-size] relative aspect-[9/16] overflow-hidden rounded-card bg-surface-media ${className}`}
+      style={style}
+    >
+      {src && (
+        <>
+          {layout === "fit" ? (
+            <FollowerVideo
+              lead={lead}
+              src={src}
+              className="absolute inset-0 size-full scale-110 object-cover blur-xl"
+            />
+          ) : null}
+          <div
+            className="absolute overflow-hidden"
+            style={paneStyle(panes.main)}
+          >
+            <video
+              ref={attachLead}
+              src={src}
+              playsInline
+              preload="metadata"
+              aria-label={label}
+              onLoadedMetadata={(event) =>
+                onLoadedMetadata?.(event.currentTarget)
+              }
+              onTimeUpdate={(event) => onTimeUpdate?.(event.currentTarget)}
+              onPlay={() => onPlayingChange?.(true)}
+              onPause={() => onPlayingChange?.(false)}
+              onEnded={() => onPlayingChange?.(false)}
+              onError={() => onError?.()}
+              className="absolute max-w-none object-fill"
+              style={mainPlacement}
+            />
+          </div>
+          {panes.facecam && facecamPlacement ? (
+            <div
+              data-testid="facecam-pane"
+              className={`absolute overflow-hidden border-black/60 ${
+                layout === "stacked" ? "border-b" : "border-t"
+              }`}
+              style={paneStyle(panes.facecam)}
+            >
+              <FollowerVideo
+                lead={lead}
+                src={src}
+                className="absolute object-fill"
+                style={facecamPlacement}
+              />
+            </div>
+          ) : null}
+          {captionStyle && (
+            // Where the renderer puts captions (export/captions.py): centred about 74 % down,
+            // and `minimal` 370 px above the bottom of the 1920 px frame (19.3 %). ScreenShare
+            // centres every style on the seam above the enlarged facecam (`caption_center_y`).
+            <span
+              data-testid="caption-sample"
+              className="pointer-events-none absolute inset-0 text-[7.8cqw]"
+            >
+              <CaptionSample
+                style={captionStyle}
+                centerY={
+                  layout === "screenshare"
+                    ? screenshareTopFraction(source) * 100
+                    : 74
+                }
+                minimalBottom={layout === "screenshare" ? null : 19.3}
+              />
+            </span>
+          )}
+        </>
+      )}
+      {overlay}
+    </div>
+  );
+}

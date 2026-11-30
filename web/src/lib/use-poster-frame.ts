@@ -5,8 +5,7 @@
 // (`clipPoster`, from a little way into the video) and the visible video stays
 // `preload="none"`. If no poster can be made (say the server sends no CORS headers), the video
 // preloads its metadata and seeks to a frame instead, rewinding to the start when it's first
-// played. Used by the results page's players, the clip editor's rendered clip and the
-// highlights player.
+// played. Used by the results page's players and the highlights player.
 
 import {
   useEffect,
