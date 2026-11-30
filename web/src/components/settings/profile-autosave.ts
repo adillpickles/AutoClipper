@@ -25,7 +25,7 @@ export interface AutosaveListener {
 function failureMessage(error: unknown): string {
   return error instanceof ApiRequestError
     ? error.error.message
-    : "Couldn't reach the server.";
+    : "Can't reach the server.";
 }
 
 /** Edits a save couldn't keep after Settings was left, and why. */

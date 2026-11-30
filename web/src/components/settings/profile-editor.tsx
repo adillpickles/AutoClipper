@@ -113,7 +113,7 @@ function GroupLabel({
 }) {
   const Heading = level;
   return (
-    <Heading className="px-2 pt-2 text-xs font-medium text-ink-tertiary">
+    <Heading className="px-2 pt-2 text-sm font-medium text-ink-tertiary">
       {children}
     </Heading>
   );

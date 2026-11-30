@@ -34,8 +34,9 @@ type Load =
       capabilities: ServerCapabilities;
     };
 
+/** The app's standard words for a server it can't reach. */
 const UNREACHABLE =
-  "Couldn't reach the server. Check that AutoClipper is running, then try again.";
+  "Can't reach the server. Check that AutoClipper is running, then try again.";
 
 function errorMessage(error: unknown): string {
   return error instanceof ApiRequestError ? error.error.message : UNREACHABLE;
@@ -152,14 +153,14 @@ export function SettingsView() {
   }, [attempt]);
 
   return (
-    <div className="flex flex-col gap-10">
+    <div className="flex w-full max-w-5xl flex-col gap-10">
       <h1 className="sr-only">Settings</h1>
 
       {load.kind === "loading" && <SettingsSkeleton />}
 
       {load.kind === "error" && (
         <ErrorState
-          title="Can't load settings"
+          title="Couldn't load settings"
           message={load.message}
           primaryAction={
             <Button
