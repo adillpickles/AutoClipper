@@ -24,6 +24,12 @@ export type JobResultView =
   | { kind: "error"; message: string }
   | { kind: "offline" };
 
+/**
+ * How long a page already on screen (a running analysis) keeps its view while the server
+ * doesn't answer, before it says so (§ 9.1). A page with nothing on screen yet says so at once.
+ */
+export const OFFLINE_NOTICE_AFTER_MS = 60_000;
+
 export function useJobResult(jobId: string, attempt: number) {
   const [view, setView] = useState<JobResultView>({ kind: "loading" });
   const [summary, setSummary] = useState<JobSummary | null>(null);
@@ -32,6 +38,7 @@ export function useJobResult(jobId: string, attempt: number) {
     let cancelled = false;
     let timer: (() => void) | undefined;
     let backoff = FIRST_BACKOFF_MS;
+    let failingSince: number | null = null;
     // The summary is asked for again when the job moves on while it still lacks a title or a
     // thumbnail (a real server fills them in once the VOD is resolved).
     let summaryKey: string | null = null;
@@ -77,6 +84,7 @@ export function useJobResult(jobId: string, attempt: number) {
         // Reset the backoff only after a whole round succeeds, so a failing result fetch backs
         // off like any other failure.
         backoff = FIRST_BACKOFF_MS;
+        failingSince = null;
       } catch (error) {
         if (cancelled) return;
         if (error instanceof ApiRequestError && error.status === 404) {
@@ -88,9 +96,17 @@ export function useJobResult(jobId: string, attempt: number) {
           setView({ kind: "error", message: error.error.message });
           return;
         }
-        // No answer at all: say so at once, and keep asking behind the message (2, 4, 8 s,
-        // then every 10 s), so the page comes back by itself when the server does.
-        setView({ kind: "offline" });
+        // No answer at all. With nothing on screen yet, say so at once; a page already showing
+        // (a running analysis) keeps its view through a dropped poll and says so only after
+        // about a minute. Either way it keeps asking (2, 4, 8 s, then every 10 s), so the page
+        // comes back by itself when the server does.
+        failingSince ??= Date.now();
+        const longDown = Date.now() - failingSince >= OFFLINE_NOTICE_AFTER_MS;
+        setView((current) =>
+          current.kind === "loading" || current.kind === "offline" || longDown
+            ? { kind: "offline" }
+            : current,
+        );
         timer = schedulePoll(poll, backoff, { backoff: true });
         backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
       }

@@ -1731,4 +1731,84 @@ describe("ResultsScreen with the server down", () => {
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await findReady(1, 1000);
   });
+
+  const runningJob = makeJob({
+    state: "running",
+    finished_at: null,
+    progress: {
+      stage: "downloading_audio",
+      stage_index: 4,
+      stage_count: 6,
+      stage_fraction: 0.4,
+      message: "Downloading audio",
+      overall_fraction: 0.56,
+      eta_s: 240,
+    },
+  });
+
+  it("keeps a running analysis on screen through a dropped poll", async () => {
+    let drop = false;
+    let dropped = 0;
+    api.getJob.mockImplementation(async () => {
+      if (drop) {
+        drop = false;
+        dropped += 1;
+        throw new TypeError("Failed to fetch");
+      }
+      return runningJob;
+    });
+    render(<ResultsScreen />);
+    await screen.findByTestId("job-step");
+
+    drop = true;
+    await vi.waitFor(() => expect(dropped).toBe(1));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    });
+    // The progress stays; no full-page error for one missed answer.
+    expect(screen.getByTestId("job-step")).toBeTruthy();
+    expect(screen.queryByText("Couldn't load the results")).toBeNull();
+
+    // The retry (2 s later) answers, and polling goes on.
+    const calls = api.getJob.mock.calls.length;
+    await vi.waitFor(
+      () => expect(api.getJob.mock.calls.length).toBeGreaterThan(calls + 1),
+      { timeout: 4000 },
+    );
+    expect(screen.getByTestId("job-step")).toBeTruthy();
+  });
+
+  it("says so once a running analysis has had no answer for about a minute", async () => {
+    let down = false;
+    api.getJob.mockImplementation(async () => {
+      if (down) throw new TypeError("Failed to fetch");
+      return runningJob;
+    });
+    render(<ResultsScreen />);
+    await screen.findByTestId("job-step");
+
+    const failuresBefore = api.getJob.mock.calls.length;
+    down = true;
+    await vi.waitFor(() =>
+      expect(api.getJob.mock.calls.length).toBeGreaterThan(failuresBefore),
+    );
+    expect(screen.getByTestId("job-step")).toBeTruthy();
+
+    // A minute passes before the next retry (2 s of real time here).
+    const realNow = Date.now.bind(Date);
+    const clock = vi
+      .spyOn(Date, "now")
+      .mockImplementation(() => realNow() + 61_000);
+    try {
+      expect(
+        await screen.findByRole(
+          "heading",
+          { name: "Couldn't load the results" },
+          { timeout: 4000 },
+        ),
+      ).toBeTruthy();
+    } finally {
+      clock.mockRestore();
+    }
+  });
 });
