@@ -112,7 +112,7 @@ export function AttachedFile({
           className="h-7 px-2"
         >
           <RefreshIcon aria-hidden="true" className="size-3.5" />
-          Retry
+          Try again
         </Button>
       )}
       <IconButton

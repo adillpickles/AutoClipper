@@ -91,7 +91,7 @@ describe("PosterVideo", () => {
     poster.clipPoster.mockResolvedValue("data:image/jpeg;base64,CCCC");
     // jsdom won't focus a <video> without a tabindex (browsers do), so watch the call.
     const focus = vi.spyOn(HTMLMediaElement.prototype, "focus");
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     const retried = container.querySelector("video") as HTMLVideoElement;
     expect(retried).toBeTruthy();
     expect(screen.queryByRole("status")).toBeNull();
@@ -120,6 +120,6 @@ describe("PosterVideo", () => {
     expect(screen.queryByTestId("clip-frame-placeholder")).toBeNull();
     // The parent decides what replaces it; until then the native video stays.
     expect(container.querySelector("video")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 });

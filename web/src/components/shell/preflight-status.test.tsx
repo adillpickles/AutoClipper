@@ -10,6 +10,8 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { ApiRequestError, SERVER_UNREACHABLE_MESSAGE } from "@/lib/api/errors";
+
 import { PreflightStatus } from "@/components/shell/preflight-status";
 import type {
   PreflightReport,
@@ -378,7 +380,11 @@ describe("PreflightStatus", () => {
       ],
     });
     state.startToolSetup.mockRejectedValueOnce(
-      new Error("Unsupported platform for pinned builds."),
+      new ApiRequestError(422, {
+        code: "invalid_request",
+        message: "Unsupported platform for pinned builds.",
+        details: null,
+      }),
     );
 
     render(<PreflightStatus />);
@@ -392,7 +398,7 @@ describe("PreflightStatus", () => {
     expect(
       await screen.findByText("Unsupported platform for pinned builds."),
     ).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Retry download" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
     expect(
       screen.getByText(
         "Fix: Run `uv run autoclipper setup-tools --tool ffmpeg`.",
@@ -651,7 +657,9 @@ describe("PreflightStatus", () => {
     });
 
     expect(
-      screen.getByText(/Lost connection to the AutoClipper server/i),
+      screen.getByText(
+        `Lost the connection while checking the tool setup. ${SERVER_UNREACHABLE_MESSAGE}`,
+      ),
     ).toBeTruthy();
     expect(
       screen.getByRole("button", { name: "Check setup status" }),

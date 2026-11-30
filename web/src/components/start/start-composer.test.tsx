@@ -253,7 +253,7 @@ describe("StartComposer", () => {
       size_bytes: 12,
       duration_s: 360,
     });
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(chip.getAttribute("data-status")).toBe("done"));
   });
 

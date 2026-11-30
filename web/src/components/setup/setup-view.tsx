@@ -414,7 +414,7 @@ export function SetupView() {
       : uploadLost
         ? "Attach the video file again or remove it."
         : uploadFailed
-          ? "The video upload didn't finish. Retry it or remove the file."
+          ? "The video upload didn't finish. Try it again or remove the file."
           : null;
     const canSubmit = blockedReason === null;
     const set = (next: Partial<SetupDraft>) =>
