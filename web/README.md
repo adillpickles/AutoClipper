@@ -163,7 +163,7 @@ The clip editor (`/jobs/<job_id>/results/<candidate_id>`, `components/editor/`) 
 - **Export** sends `layout`, `captions`, `caption_style` (with captions on) and the trim, plus only the boxes the user moved from where they started: `crop` (not for Gameplay) and `facecam_crop` (Split facecam and ScreenShare). An untouched box leaves the framing to the server (its facecam detection, preset, fallback note and its own placement of the gameplay pane), and an untouched clip reuses its automatic export. In Split facecam a moved facecam box also sends the gameplay box as shown, so the render matches the canvas. A render's `layout_note` and a failed export (with Retry) show quietly under the canvas. On a phone a finished export's download and Share take Export's place until something changes, and focus moves from Export to the download.
 - **Bottom region** (`trim-panel.tsx`): playback and the trim controls. The clip timeline (#272) replaces this component.
 
-The editor starts with the job's `options.layout` and caption style when the server offers them, else the framing's `default_layout`. While the framing is `preparing`, a skeleton covers the canvas and the editor polls.
+The editor opens on the clip as it was rendered automatically (contract § 6.1a, #268): the job's `options.layout` when the clip's export offers it, else Fill, with the job's captions and caption style, so an untouched export reuses the automatic render. A `configured_region` job has no tile here, so it starts on Fill and its export renders again. The framing's `default_layout` doesn't pick the start. While the framing is `preparing`, a skeleton covers the canvas and the editor polls.
 
 ## Design system
 

@@ -1217,7 +1217,7 @@ Each style has its own height above the frame's bottom on every layout but `scre
 | `source_height` | int \| null | Height in pixels; non-null iff `ready` |
 | `facecam` | region \| null | The facecam's region in the source frame: `x`, `y`, `w`, `h` in 0–1 like a `Rect` (§ 6.1), but the server clamps a detected box into the frame and doesn't apply the request minimum, so it may be smaller than 0.05 or touch an edge. A client starting a crop box from it widens it to its own minimum. `null` when there's none (a full-screen camera or no webcam) or the status isn't `ready`. |
 | `facecam_source` | str \| null | Open enum: `detected` (found in this moment), `estimated` (from the streamer's face, the webcam has no clear border), `preset` (the channel's `stacked_layout` preset), `configured` (`AUTOCLIPPER_EXPORT_FACECAM_REGION`); `null` iff `facecam` is |
-| `default_layout` | str | The layout the editor starts with: `stacked` with a facecam, else `center_crop` |
+| `default_layout` | str | The layout that suits this moment: `stacked` with a facecam, else `center_crop`. The editor starts on the clip's automatic layout instead (§ 6.1a, #268), so an untouched export reuses the automatic render. |
 | `stacked_facecam_fraction` | float | Share of the 1920 px output height the facecam pane gets in a `stacked` export with crop overrides (§ 6.1), between 0 and 1; always present. 0.35 today (a 672 px facecam over 1248 px of gameplay). |
 | `message` | str \| null | Why it's `unavailable`, safe to show; `null` otherwise |
 
