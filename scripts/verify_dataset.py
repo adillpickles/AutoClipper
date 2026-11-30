@@ -8,12 +8,15 @@ The source collection and the review README are never changed.
 import argparse
 import hashlib
 import json
+import re
 import sys
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import polars as pl
 
-from autoclipper.labels.splits import validate_version
+from autoclipper.features import audio, chat
+from autoclipper.labels.splits import make_folds, validate_version
+from autoclipper.schemas import parse_vod
 
 
 def _verify_tables(root: Path, directory: Path, manifest: dict) -> None:
@@ -68,6 +71,9 @@ def _verified_manifest(root: Path, version: str) -> dict:
     windows = pl.read_parquet(directory / "windows.parquet")
     labels = pl.read_parquet(directory / "window_labels.parquet")
     moments = pl.read_parquet(directory / "moments.parquet")
+    _verify_population(vods, manifest)
+    if not set(moments["video_id"]).issubset(vods["video_id"]):
+        raise ValueError("moments refer to an unknown VOD")
     _verify_labels(vods, windows, labels, manifest)
     counts = {
         "vods": vods.height,
@@ -84,17 +90,82 @@ def _verified_manifest(root: Path, version: str) -> dict:
         raise ValueError("table counts differ from frozen quality counts")
     if json.loads((directory / "quality.json").read_bytes()) != manifest["quality"]:
         raise ValueError("quality.json differs from frozen manifest quality")
+    _verify_features(directory, windows, manifest["feature_versions"])
+    return manifest
+
+
+def _verify_population(vods: pl.DataFrame, manifest: dict) -> None:
+    ids = set(vods["video_id"])
+    selected = manifest["video_ids"]
+    excluded = manifest["excluded_video_ids"]
+    if (
+        not isinstance(selected, list)
+        or any(not isinstance(v, str) for v in selected)
+        or len(selected) != len(ids)
+        or set(selected) != ids
+    ):
+        raise ValueError("selected VOD IDs differ from the VOD table")
+    if (
+        not isinstance(excluded, list)
+        or any(not isinstance(v, str) or parse_vod(v) != v for v in excluded)
+        or len(set(excluded)) != len(excluded)
+        or not ids.isdisjoint(excluded)
+    ):
+        raise ValueError("excluded VOD IDs must be valid, unique and disjoint from selected VODs")
+    coverage = {"clip": manifest["coverage"]}
+    if "chat_coverage_by_vod" in manifest["quality"]:
+        coverage["chat"] = manifest["quality"]["chat_coverage_by_vod"]
+    for name, rows in coverage.items():
+        if len(rows) != len(ids) or {row["video_id"] for row in rows} != ids:
+            raise ValueError(f"expected one {name} coverage row per selected VOD")
+    if manifest["folds"] != make_folds(vods["broadcaster_id"].to_list(), seed=manifest["seed"]):
+        raise ValueError("saved folds differ from seeded folds for the selected broadcasters")
+    if type(manifest["primary_fold"]) is not int or manifest["primary_fold"] != 0:
+        raise ValueError("the primary fold must be fold 0")
+
+
+def _verify_features(directory: Path, windows: pl.DataFrame, versions: dict) -> None:
     expected = set(windows["window_id"])
-    for family in ("chat", "audio"):
-        frame = pl.read_parquet(directory / f"features_{family}.parquet")
+    for family, columns, version_pattern in (
+        (
+            "chat",
+            chat.FEATURE_COLUMNS,
+            rf"{re.escape(chat.CHAT_FEATURE_VERSION)}\+lexicon-v[1-9][0-9]*",
+        ),
+        ("audio", audio.FEATURE_COLUMNS, re.escape(audio.AUDIO_FEATURE_VERSION)),
+    ):
+        name = f"features_{family}"
+        frame = pl.read_parquet(directory / f"{name}.parquet")
+        schema = pl.Schema(
+            {
+                "window_id": pl.String,
+                **dict.fromkeys(columns, pl.Float64),
+                "feature_version": pl.String,
+            }
+        )
+        if frame.schema != schema:
+            raise ValueError(
+                f"{family} feature schema differs from the extractor's columns or types"
+            )
         if frame.height != len(expected) or set(frame["window_id"]) != expected:
             raise ValueError(f"{family} features do not have one row per window")
+        observed = frame["feature_version"].unique().to_list()
+        if observed != versions[name] or (
+            frame.height
+            and (
+                len(observed) != 1
+                or observed[0] is None
+                or not re.fullmatch(version_pattern, observed[0])
+            )
+        ):
+            raise ValueError(
+                f"{family} feature version is missing, unsupported or differs from manifest"
+            )
         numeric = frame.drop("window_id", "feature_version")
         if any(numeric.null_count().row(0)) or not all(
             numeric.select(pl.all().is_finite().all()).row(0)
         ):
             raise ValueError(f"{family} features contain missing or non-finite values")
-    return manifest
 
 
 def _verify_labels(
@@ -114,14 +185,21 @@ def _verify_labels(
     expected = set(windows.filter(pl.col("video_id").is_in(covered))["window_id"])
     if set(labels["window_id"]) != expected:
         raise ValueError("labels must cover exactly the windows with complete clip coverage")
+    for column in ("label_pos", "train_eligible"):
+        if labels.schema[column] != pl.Boolean or labels[column].null_count():
+            raise ValueError(f"{column} must contain non-null boolean labels")
+    eligible = pl.col("train_eligible")
+    weight = pl.col("sample_weight")
+    if (
+        labels.schema["sample_weight"] != pl.Float64
+        or labels.filter(
+            (eligible & (weight.is_null() | ~weight.is_finite() | (weight <= 0)))
+            | (~eligible & weight.is_not_null())
+        ).height
+    ):
+        raise ValueError("sample_weight must be finite and positive if eligible, otherwise null")
     fold = manifest["folds"][manifest["primary_fold"]]
     roles = [(b, role) for role in ("train", "val", "test") for b in fold[role]]
-    if (
-        [len(fold[role]) for role in ("train", "val", "test")] != [3, 1, 1]
-        or len({b for b, _ in roles}) != 5
-        or {b for b, _ in roles} != set(vods["broadcaster_id"])
-    ):
-        raise ValueError("primary fold must assign the five streamers disjoint 3/1/1 roles")
     assigned = (
         labels.select("window_id", "split")
         .join(windows.select("window_id", "video_id"), on="window_id")

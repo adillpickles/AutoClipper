@@ -7,10 +7,10 @@ and [PR #284](https://github.com/adillpickles/AutoClipper/pull/284). The
 
 ## Current evidence
 
-- [x] Frozen manifest pins the 25 active VODs, captures, rules, features and folds.
-- [x] Quality exceptions are explained in the build report.
+- [x] Frozen manifest pins the active VODs, captures, rules, features and folds.
+- [x] Quality exceptions are recorded in the private dataset README and QC report.
 - [x] Original outputs, local rebuild and extracted bundle pass verification.
-- [x] Label keys and primary-fold assignments pass the strengthened verifier.
+- [x] Selected VODs, coverage, all seeded folds, label weights and feature schemas pass verification.
 - [ ] Watch the ten seeded positives and ten confident negatives at normal speed
   with audio, and record the observations.
 - [ ] A teammate rebuilds from the shared sources in a fresh root and records
@@ -76,9 +76,8 @@ uv run autoclipper build-dataset --data-dir "<fresh source data root>" --vods co
 uv run python scripts/verify_dataset.py --data-dir "<fresh source data root>" --compare-data-dir "<extracted frozen dataset root>" --dataset-version v1
 ```
 
-Expected result: seven verified tables, `rebuild_compared: true`, 25 VODs,
-five streamers, 37,240 windows and labels, 19,514 positives, 7,119 confident
-negatives, 2,255 moments and 12,777 clip observations. The comparison checks
+Expect seven verified tables and `rebuild_compared: true`. Compare the
+printed counts to the frozen private `quality.json`. The comparison checks
 consumed source digests, folds, coverage, QC and all output hashes. If it fails,
 record the error and environment rather than editing either manifest to match.
 
@@ -88,9 +87,9 @@ and verification result. Put this record in the private team dataset folder.
 
 ## Closing the issue
 
-Once playback, teammate reproduction and bundle access are confirmed, link the
-private evidence location from the build report and record the reviewer/date and
-matching aggregate counts. Update the checklist here, audit and project status
-in the same PR; replace `Part of #40` with `Closes #40` in the PR description.
+Once playback, teammate reproduction and bundle access are confirmed, record
+the reviewer, date and matching counts in the private dataset folder. Link the
+evidence location from the build report. Update the checklist here, audit and
+project status in the same PR; replace `Part of #40` with `Closes #40` in the PR description.
 Do not mark the dataset merged in project status before the PR is merged. The
 human handles merging. Real baseline/model experiments remain #41–#43.

@@ -7,6 +7,7 @@ import platform
 import random
 import shutil
 import tempfile
+import wave
 from dataclasses import asdict, dataclass, field
 from datetime import timedelta
 from pathlib import Path
@@ -15,7 +16,7 @@ from statistics import median
 import polars as pl
 import pyarrow as pa
 import pyarrow.parquet as pq
-from pydantic import AwareDatetime, BaseModel, ConfigDict
+from pydantic import AwareDatetime, BaseModel, ConfigDict, StrictInt
 
 from autoclipper import __version__, tables
 from autoclipper.eval.harness import current_git_sha
@@ -47,6 +48,7 @@ class Snapshot(BaseModel):
     capture_started_at: AwareDatetime
     capture_ended_at: AwareDatetime
     complete: bool
+    n_clips: StrictInt | None = None
 
 
 @dataclass
@@ -144,11 +146,16 @@ def _snapshots(
     snapshots = []
     for path in paths:
         content = path.read_bytes()
-        snapshot = Snapshot.model_validate_json(content)
+        info = json.loads(content)
+        if selected is None and active_ids is not None:
+            video_id = info.get("video_id") if isinstance(info, dict) else None
+            if not isinstance(video_id, str) or parse_vod(video_id) != video_id:
+                raise ValueError(f"{path}: manifest must identify its VOD")
+            if video_id not in active_ids:
+                continue
+        snapshot = Snapshot.model_validate(info)
         if snapshot.snapshot_id != path.stem or snapshot.video_id is None:
             raise ValueError(f"{path}: manifest must identify its snapshot and VOD")
-        if selected is None and active_ids is not None and snapshot.video_id not in active_ids:
-            continue
         # Pin exactly the bytes used to select this capture; lineage() rechecks them.
         inputs.files[path] = hashlib.sha256(content).hexdigest()
         snapshots.append(snapshot)
@@ -239,6 +246,15 @@ def build_dataset(
         clips = inputs.table(clip_path, tables.CLIPS)
         if clips["clip_id"].n_unique() != clips.height:
             raise ValueError(f"{clip_path}: duplicate clip_id in pinned snapshot")
+        if (
+            snapshot.video_id is not None
+            and clips.filter(pl.col("video_id").ne_missing(snapshot.video_id)).height
+        ):
+            raise ValueError(f"{clip_path}: clips must belong to capture VOD {snapshot.video_id}")
+        if "n_clips" in snapshot.model_fields_set and clips.height != snapshot.n_clips:
+            raise ValueError(
+                f"{clip_path}: row count differs from capture n_clips={snapshot.n_clips}"
+            )
         if vod_list_path is not None:
             selected_clips = clips.filter(
                 pl.col("video_id").is_in(selected_ids)
@@ -295,6 +311,8 @@ def build_dataset(
             )
         wav = root / "interim" / "audio" / f"{video_id}.wav"
         inputs.pin(wav)
+        if vod["duration_s"] > 0:
+            _check_wav_duration(wav, vod["duration_s"])
         frames["features_chat"].append(compute_chat_features(win, chat, lexicon=lexicon))
         frames["features_audio"].append(compute_audio_features(win, wav))
         pinned = clips_by_vod.get(video_id)
@@ -396,6 +414,22 @@ def build_dataset(
     }
     _publish(out, split_path, outputs, metadata)
     return split_path
+
+
+def _check_wav_duration(path: Path, vod_duration_s: float) -> None:
+    """Helix reports whole seconds. Accept up to a second of rounding in either direction."""
+    try:
+        with wave.open(str(path), "rb") as reader:
+            sample_rate = reader.getframerate()
+            if sample_rate <= 0:
+                raise ValueError(f"{path}: invalid WAV sample rate {sample_rate}")
+            duration_s = reader.getnframes() / sample_rate
+    except (wave.Error, EOFError) as exc:
+        raise ValueError(f"{path}: cannot read WAV duration: {exc}") from exc
+    if abs(duration_s - vod_duration_s) > 1:
+        raise ValueError(
+            f"{path}: WAV duration {duration_s:.3f} s differs from VOD {vod_duration_s} s"
+        )
 
 
 def _quality(

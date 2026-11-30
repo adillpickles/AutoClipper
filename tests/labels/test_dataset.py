@@ -1,5 +1,6 @@
 import hashlib
 import json
+import wave
 from collections.abc import Callable
 from pathlib import Path
 
@@ -102,16 +103,8 @@ def test_selection_excludes_diagnostic_streamer_and_its_capture(pilot: Path) -> 
         video_id=pl.lit("9999999999"), broadcaster_id=pl.lit("9999999998")
     )
     pl.concat([vods, diagnostic]).write_parquet(vod_path)
-    capture = pilot / "processed" / "clips" / f"{snapshots[0]}.json"
-    capture.with_name("diagnostic.json").write_text(
-        json.dumps(
-            {
-                **json.loads(capture.read_text()),
-                "snapshot_id": "diagnostic",
-                "video_id": "9999999999",
-            }
-        )
-    )
+    # Only the VOD identity is needed to exclude a diagnostic capture.
+    (pilot / "processed/clips/diagnostic.json").write_text(json.dumps({"video_id": "9999999999"}))
     # No audio/chat/clip table for the diagnostic: it must never be consumed.
     manifest = build(pilot, vod_list=selection)
     assert "processed/clips/diagnostic.json" not in {i["path"] for i in manifest["inputs"]}
@@ -586,6 +579,41 @@ def test_dataset_rejects_duplicate_clip_id_in_snapshot(pilot: Path) -> None:
     pl.concat([clips, clips.head(1)]).write_parquet(clips_path)
     with pytest.raises(ValueError, match="duplicate clip_id"):
         build(pilot, snapshots=[ids[0]])
+
+
+@pytest.mark.parametrize("damage", ["other VOD", "null VOD", "wrong count", "null count"])
+def test_dataset_checks_per_vod_capture_before_filtering(pilot: Path, damage: str) -> None:
+    snapshots = ingest_manifests(pilot)
+    path = pilot / "processed/clips" / f"{snapshots[0]}.json"
+    info = json.loads(path.read_bytes())
+    table = path.with_suffix(".parquet")
+    frame = pl.read_parquet(table)
+    info["n_clips"] = (
+        None if damage == "null count" else frame.height + int(damage == "wrong count")
+    )
+    path.write_text(json.dumps(info))
+    if damage.endswith("VOD"):
+        value = "9999999999" if damage == "other VOD" else None
+        frame.with_columns(video_id=pl.lit(value, dtype=pl.String)).write_parquet(table)
+    ids = pl.read_parquet(pilot / "processed/vods.parquet")["video_id"].to_list()
+    with pytest.raises(ValueError, match="capture VOD" if damage.endswith("VOD") else "n_clips"):
+        build(pilot, vod_list=write_vod_list(pilot, ids))
+    assert not (pilot / "splits/v1.json").exists()
+
+
+@pytest.mark.parametrize("delta_s", [-2, -1, 1, 2])
+def test_dataset_checks_wav_duration(pilot: Path, delta_s: int) -> None:
+    vod = pl.read_parquet(pilot / "processed/vods.parquet").row(0, named=True)
+    wav_path = pilot / "interim/audio" / f"{vod['video_id']}.wav"
+    with wave.open(str(wav_path), "wb") as writer:
+        writer.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+        writer.writeframes(bytes(32000 * (int(vod["duration_s"]) + delta_s)))
+    if abs(delta_s) <= 1:
+        build(pilot)
+    else:
+        with pytest.raises(ValueError, match="WAV duration"):
+            build(pilot)
+        assert not (pilot / "splits/v1.json").exists()
 
 
 def test_dataset_rejects_clip_broadcaster_mismatch(pilot: Path) -> None:

@@ -65,7 +65,7 @@ def test_verifier_rejects_a_rebuild_with_different_folds(tmp_path: Path) -> None
     text = json.dumps(manifest)
     split.write_text(text)
     (second / "processed/datasets/v1/manifest.json").write_text(text)
-    with pytest.raises(ValueError, match="rebuild differs: folds"):
+    with pytest.raises(ValueError, match="seeded folds"):
         verify_dataset(first, version="v1", compare_data_dir=second)
 
 
@@ -78,9 +78,66 @@ def save_manifest(root: Path, manifest: dict) -> None:
 @pytest.mark.parametrize(
     ("damage", "error"),
     [
+        ("selected", "selected VOD"),
+        ("duplicate selected", "selected VOD"),
+        ("overlap", "excluded VOD"),
+        ("invalid excluded", "excluded VOD"),
+        ("duplicate coverage", "coverage row"),
+        ("missing coverage", "coverage row"),
+        ("duplicate chat coverage", "chat coverage row"),
+        ("unknown coverage", "coverage row"),
+        ("overlapping roles", "seeded folds"),
+        ("primary", "primary fold"),
+    ],
+)
+def test_verifier_checks_manifest_against_vods(tmp_path: Path, damage: str, error: str) -> None:
+    root = dataset(tmp_path / "data")
+    manifest = json.loads((root / "splits/v1.json").read_bytes())
+    if damage == "selected":
+        manifest["video_ids"][0] = "111"
+    elif damage == "duplicate selected":
+        manifest["video_ids"].append(manifest["video_ids"][0])
+    elif damage == "overlap":
+        manifest["excluded_video_ids"] = manifest["video_ids"][:1]
+    elif damage == "invalid excluded":
+        manifest["excluded_video_ids"] = ["junk"]
+    elif damage == "duplicate coverage":
+        manifest["coverage"].append(manifest["coverage"][0])
+    elif damage == "missing coverage":
+        manifest["coverage"].pop()
+    elif damage == "duplicate chat coverage":
+        rows = manifest["quality"]["chat_coverage_by_vod"]
+        rows[-1] = rows[0]
+    elif damage == "unknown coverage":
+        manifest["coverage"][0]["video_id"] = "111"
+    elif damage == "overlapping roles":
+        fold = manifest["folds"][3]
+        fold["train"][0] = fold["val"][0]
+    else:
+        manifest["primary_fold"] = -1
+    save_manifest(root, manifest)
+    with pytest.raises(ValueError, match=error):
+        verify_dataset(root, version="v1")
+
+
+def replace_table(root: Path, table: Path, frame: pl.DataFrame) -> None:
+    frame.write_parquet(table)
+    manifest = json.loads((root / "splits/v1.json").read_bytes())
+    entry = next(e for e in manifest["outputs"] if Path(e["path"]).name == table.name)
+    entry["sha256"] = hashlib.sha256(table.read_bytes()).hexdigest()
+    save_manifest(root, manifest)
+
+
+@pytest.mark.parametrize(
+    ("damage", "error"),
+    [
         ("alignment", "one row per window"),
         ("nan", "non-finite"),
         ("null", "missing"),
+        ("extra", "schema"),
+        ("missing column", "schema"),
+        ("null version", "version"),
+        ("wrong version", "version"),
     ],
 )
 def test_verifier_checks_feature_contract_even_when_hashes_match(
@@ -89,18 +146,32 @@ def test_verifier_checks_feature_contract_even_when_hashes_match(
     root = dataset(tmp_path / "data")
     table = root / "processed/datasets/v1/features_chat.parquet"
     frame = pl.read_parquet(table)
-    change = (
-        pl.col("window_id").replace(frame["window_id"][0], "wrong-vod:0").alias("window_id")
-        if damage == "alignment"
-        else pl.lit(None if damage == "null" else float("nan")).alias("chat_msg_rate")
-    )
-    frame.with_columns(change).write_parquet(table)
-    manifest = json.loads((root / "splits/v1.json").read_text())
-    for entry in manifest["outputs"]:
-        if Path(entry["path"]).name == table.name:
-            entry["sha256"] = hashlib.sha256(table.read_bytes()).hexdigest()
-    save_manifest(root, manifest)
+    if damage == "alignment":
+        frame = frame.with_columns(pl.col("window_id").replace(frame["window_id"][0], "wrong:0"))
+    elif damage == "extra":
+        frame = frame.with_columns(chat_label_pos=pl.lit(1.0))
+    elif damage == "missing column":
+        frame = frame.drop("chat_msg_rate")
+    elif damage in ("null version", "wrong version"):
+        value = None if damage == "null version" else "chat-v2+lexicon-v999"
+        frame = frame.with_columns(feature_version=pl.lit(value, dtype=pl.String))
+    else:
+        value = None if damage == "null" else float("nan")
+        frame = frame.with_columns(chat_msg_rate=pl.lit(value, dtype=pl.Float64))
+    replace_table(root, table, frame)
     with pytest.raises(ValueError, match=error):
+        verify_dataset(root, version="v1")
+
+
+def test_verifier_rejects_unsupported_declared_audio_version(tmp_path: Path) -> None:
+    root = dataset(tmp_path / "data")
+    table = root / "processed/datasets/v1/features_audio.parquet"
+    frame = pl.read_parquet(table).with_columns(feature_version=pl.lit("unknown"))
+    replace_table(root, table, frame)
+    manifest = json.loads((root / "splits/v1.json").read_bytes())
+    manifest["feature_versions"]["features_audio"] = ["unknown"]
+    save_manifest(root, manifest)
+    with pytest.raises(ValueError, match="audio feature version"):
         verify_dataset(root, version="v1")
 
 
@@ -121,6 +192,11 @@ def test_verifier_recomputes_frozen_counts(tmp_path: Path) -> None:
         ("missing label", "labels must cover exactly"),
         ("wrong split", "label splits differ"),
         ("null split", "label splits differ"),
+        ("null label_pos", "label_pos"),
+        ("null train_eligible", "train_eligible"),
+        ("missing weight", "sample_weight"),
+        ("nan weight", "sample_weight"),
+        ("zero weight", "sample_weight"),
     ],
 )
 def test_verifier_rejects_broken_labels_even_when_hashes_match(
@@ -133,17 +209,28 @@ def test_verifier_rejects_broken_labels_even_when_hashes_match(
         frame = frame.slice(1)
     elif damage in ("wrong split", "null split"):
         frame = frame.with_columns(split=pl.lit(None if damage == "null split" else "train"))
+    elif damage in ("null label_pos", "null train_eligible"):
+        column = damage.split()[1]
+        frame = frame.with_columns(pl.lit(None, dtype=pl.Boolean).alias(column))
+    elif damage.endswith("weight"):
+        value = {"missing weight": None, "nan weight": float("nan"), "zero weight": 0.0}[damage]
+        frame = frame.with_columns(
+            sample_weight=pl.when("train_eligible").then(value).otherwise(pl.col("sample_weight"))
+        )
     else:
         keys = frame["window_id"].to_list()
         keys[0] = keys[1] if damage == "duplicate" else "unknown-vod:0"
         frame = frame.with_columns(pl.Series("window_id", keys))
-    frame.write_parquet(table)
-    manifest = json.loads((root / "splits/v1.json").read_bytes())
-    for entry in manifest["outputs"]:
-        if entry["path"].endswith("/window_labels.parquet"):
-            entry["sha256"] = hashlib.sha256(table.read_bytes()).hexdigest()
-    save_manifest(root, manifest)
+    replace_table(root, table, frame)
     with pytest.raises(ValueError, match=error):
+        verify_dataset(root, version="v1")
+
+
+def test_verifier_rejects_moments_for_unknown_vod(tmp_path: Path) -> None:
+    root = dataset(tmp_path / "data")
+    table = root / "processed/datasets/v1/moments.parquet"
+    replace_table(root, table, pl.read_parquet(table).with_columns(video_id=pl.lit("111")))
+    with pytest.raises(ValueError, match="moments refer"):
         verify_dataset(root, version="v1")
 
 
@@ -157,6 +244,8 @@ def test_verifier_accepts_partial_annotation_coverage(tmp_path: Path) -> None:
     (root / "processed/clips" / f"{info['snapshot_id']}.json").write_text(
         json.dumps({**info, "video_id": video_id, "complete": True})
     )
+    table = root / "processed/clips" / f"{info['snapshot_id']}.parquet"
+    pl.read_parquet(table).filter(pl.col("video_id") == video_id).write_parquet(table)
     build_dataset(root, version="v1", seed=42, lexicon_path=LEXICON)
     counts = verify_dataset(root, version="v1")["counts"]
     assert 0 < counts["labeled_windows"] < counts["windows"]

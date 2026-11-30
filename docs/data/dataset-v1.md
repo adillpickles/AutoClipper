@@ -7,18 +7,18 @@ their fixes and the remaining acceptance checks.
 The [acceptance handoff](dataset-v1-acceptance.md) lists the exact playback and
 teammate rebuild steps, prepared bundles and evidence locations.
 
-**Built locally on 2026-11-28; pending merge.** The source is the team's private
+**Built locally on 2026-11-28.** The source is the team's private
 `pilot-v1-2026-11-06` Drive collection (#35). That collection version and this
 derived dataset version, `v1`, are different artifacts. No dataset or media is
 committed to git. No model was trained or evaluated on the real data in this task.
 
 ## Frozen inputs and outputs
 
-- 25 active VODs, 5 streamers, 103.44 VOD-hours; 1 diagnostic VOD excluded.
-- 25 selected clip captures, all complete and mature; 12,777 clip observations.
-- 37,240 windows, each with a label and one row in each feature table.
-- 19,514 positive windows; 7,119 confident negatives; 10,607 buffer windows.
-- 2,255 merged moments; 25 chat features and 14 audio features per window.
+The collection's access terms keep derived statistics in team storage. Read
+`processed/datasets/v1/quality.json` in the private dataset for table and class
+counts, per-fold positive rates and moment lengths. The private dataset README
+records the interpretation and exceptions.
+
 - 5 saved 3/1/1 streamer folds, seed 42, fold 0 primary.
 - Label rules `v1` (clip ends), weights `one-plus-log1p-relviews-v1`,
   features `chat-v2+lexicon-v2` and `audio-v1`.
@@ -30,39 +30,34 @@ committed to git. No model was trained or evaluated on the real data in this tas
 
 The build pins the active-list and lexicon hashes, VOD IDs, captures, source-file
 hashes, feature/rule versions, coverage, parameters, folds and derived-table hashes.
-All 106 downloaded input files (25 WAVs plus metadata, chat and clip files) matched
-their archive sizes and SHA-256 values. Raw compressed audio and collection logs
-were not needed for this build. All seven output tables passed checksum checks;
-both feature tables have one finite-valued row per window. The strengthened
-verifier also checks unique label keys, complete-coverage window alignment and
-label assignments against the saved primary streamer fold.
+The downloaded source files matched their archive sizes and SHA-256 values.
+All selected capture Parquets matched their manifest VOD and clip count. Each
+normalized WAV passed the one-second duration check. The verifier accepted the
+frozen tables, saved folds, separate-root rebuild and extracted handoff.
+
+To retrieve the exact builder after a squash merge, fetch the original PR head
+and verify that the pinned commit is in its history:
+
+```bash
+git fetch origin refs/pull/284/head
+git merge-base --is-ancestor cbfe5f2673bb191ed6c9312fbda0cd15006b898b FETCH_HEAD
+git show --no-patch cbfe5f2673bb191ed6c9312fbda0cd15006b898b
+```
 
 ## Quality checks and exceptions
 
-- No clips had a null VOD offset or an empty interval. No selected VOD lacked
-  complete, mature clip coverage or the required chat/audio input.
-- Six source clips end one second past the corresponding VOD's reported duration.
-  Their six merged moments retain those endpoints under label rules `v1`.
-  Feature windows end at or before the reported VOD duration.
-- Chat covered 37,126 of 37,240 windows after clip-link filtering. All 25 replays
-  had messages in every five-minute stretch; no suspicious gaps were flagged.
-- **Unequal positive rates are retained.** Fold 0 has 14,700 positives in 22,815
-  training windows, 4,008 in 7,297 validation windows, and 806 in 7,128 test windows.
-  The pilot's streamers have different clip densities. Balancing them by moving
-  windows between roles would violate the held-out-streamer protocol. These are
-  label-population counts, not model-performance results.
-- **Long connected moments stay whole.** There are 522 moments longer than 90 s;
-  lengths range from 5 to 1,341.4 s, with median 51.9 s. This follows the adopted
-  gap-merging rule. Candidate/export duration limits do not split label moments.
+- Moment endpoints follow the source clip and can extend beyond the reported
+  VOD duration. Feature windows stop at the playable boundary.
+- The saved folds keep streamers together even when their label densities differ.
+  Candidate/export duration limits apply after connected moments are merged.
+- The private QC report covers missing clip offsets, chat gaps and label density.
 - **Visual review is limited.** All 10 seeded positives and 10 confident negatives
   were visually inspected as ten sequential frames per 10 s window (1 Hz), from
   downloaded MP4s with 5 s context on each side. Continuous playback and audio
   were not assessed. Findings are recorded in the private dataset's `README.md`
   and `review.json`; review media stays outside git.
-- **Weak labels remain noisy.** Some positives show menus or little visible
-  action. Negative samples include combat and a game-ending animation. Thus
-  "confident negative" remains a clip-distance sampling rule, not verified
-  absence of a highlight. No labels, thresholds or folds were changed after review.
+- Viewer-clip distance determines eligibility for a confident negative. See the
+  private review notes for examples and playback observations.
 
 The frozen manifest/QC retain their original build-time `manual_review: pending`.
 Later visual findings are separate review records; frozen files were not rewritten.
@@ -70,9 +65,8 @@ Full-motion/audio review is still unverified, so that limitation must accompany
 any claim that the issue's viewing requirement is complete.
 
 For the old clip-start reading, the same inputs and seed were also built separately
-as `v1-clip-start-comparison` with rules `v0`: 2,170 moments, 20,052 positives and
-7,080 confident negatives across the same 37,240 windows. This comparison did not
-replace `v1` or tune a scorer; it records the effect of the adopted position fix.
+as `v1-clip-start-comparison` with rules `v0`. Its private quality report
+records the effect of the position change on the label population.
 
 ## Reusing and rebuilding
 

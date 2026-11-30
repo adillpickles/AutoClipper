@@ -7,7 +7,7 @@
 
 This document explains the implementation, the real-data findings and the steps
 that produced `v1`. The shorter [v1 build report](dataset-v1.md) records the
-aggregate counts, quality exceptions and reproduction commands.
+quality checks, private evidence locations and reproduction commands.
 
 ## 1. What v1 contains
 
@@ -19,15 +19,9 @@ The inputs came from the existing private `pilot-v1-2026-11-06` collection. That
 the source collection's name; `v1` is the derived dataset built from it. The
 collection was reused without refreshing its clip counts or views.
 
-The resulting dataset has:
-
-- 25 active VODs from 5 streamers, covering 103.44 VOD-hours.
-- 25 complete, mature clip snapshots and 12,777 clip observations.
-- 37,240 windows, all annotated and each represented in both feature tables.
-- 19,514 positives, 7,119 confident negatives and 10,607 buffer windows.
-- 2,255 merged viewer-clip moments.
-- 25 chat features and 14 audio features per window.
-- Five saved streamer folds, with fold 0 designated as primary.
+The private `quality.json` records the population and class counts. Each
+window has one row in each feature table. The builder saves five streamer folds,
+with fold 0 designated as primary.
 
 Real-data baseline evaluation and model training remain #41–#43.
 
@@ -74,14 +68,18 @@ dataset and checks:
 - The dataset manifest and saved split are identical copies.
 - Output paths stay within the dataset directory and table checksums match.
 - Actual table/class counts agree with the frozen report.
-- Label keys are unique, cover exactly the complete-coverage windows and match
-  the saved primary streamer fold's assignments.
-- Chat/audio features each have one row per window and no missing or non-finite values.
+- Selected VODs match the VOD table, coverage has one entry per selected VOD,
+  and every moment refers to a selected VOD.
+- All saved folds match the seeded streamer rotation. Labels cover the windows
+  with complete coverage and use their primary-fold roles. Eligible rows have
+  positive, finite weights.
+- Chat/audio tables match the extractor schemas and declared feature versions.
+  Each has one finite-valued row per window.
 - When comparing a second build: source hashes, selected population, seed, rules,
   parameters, versions, coverage, folds, quality and output hashes agree.
 
 It reads derived outputs only. Source hashes are checked by the builder before
-publication. It does not regenerate splits or overwrite a dataset.
+publication. The verifier recomputes the expected folds in memory and leaves saved files intact.
 
 ### Tests and documentation
 
@@ -117,7 +115,7 @@ files did not require the original chat-hashing salt or Twitch credentials.
 
 The Drive connector could retrieve the smaller files, but its 256 MiB download
 limit blocked most WAVs. Browser downloads supplied the large audio files.
-All 106 downloaded files, including the 25 active WAVs, were checked against their
+All downloaded files, including the active WAVs, were checked against their
 archive sizes and SHA-256 values before the dataset was built.
 
 The build used a local copy at `data/pilot-v1/source/data/`. Original source files
@@ -178,7 +176,7 @@ For a positive, moment strength is its maximum clip views divided by the channel
 median clip views in the selected snapshot, with a denominator floor of 1. Its
 sample weight is `1 + log1p(moment_strength)`; eligible negatives receive weight 1.
 
-All 25 selected snapshots were complete and mature. In general, missing or
+Missing or
 incomplete coverage supplies no annotations, and immature captures supply no
 training weights/eligibility. Missing ground truth is never silently converted
 into negative labels.
@@ -226,58 +224,16 @@ A compact dataset bundle was then prepared, extracted into
 `data/pilot-v1/bundle-check/`, and checked again against the original build. That
 check passed without needing source media in the extracted bundle.
 
-## 4. What the real data revealed
+## 4. Interpreting quality checks
 
-### Positive labels are dense in this pilot
+The private dataset README and `quality.json` record fold-level label density,
+moment durations, chat coverage and the comparison with the old clip-start rule.
+These checks preserve the frozen split. A chain of overlapping source clips can
+produce a long label moment even when an exported clip must be short.
 
-There are 19,514 positive windows and 7,119 confident negatives. The pilot should
-therefore not be described as a uniformly sparse, rare-positive dataset.
-
-Fold 0 also has very different label populations: 14,700 positives in 22,815
-training windows; 4,008 in 7,297 validation windows; and 806 in 7,128 test windows.
-The streamer split was retained. Moving individual windows between roles to
-equalize those rates would break the held-out-streamer protocol.
-
-### Long label moments are an expected consequence of merging
-
-Of 2,255 moments, 522 exceed 90 s. The longest is 1,341.4 s; the median is 51.9 s.
-Chains of overlapping clips can therefore label a long stretch of a VOD. The
-candidate/export duration limits operate later and do not shorten these labels.
-
-### Chat passed the measured coverage checks
-
-After clip-link filtering, 37,126 of 37,240 windows contain eligible chat. Every
-selected replay has messages in every five-minute stretch, and none triggered
-the suspect-gap checker. This is evidence about the checks run; it does not prove
-that every original Twitch message was captured.
-
-### Weak labels do not establish highlight quality
-
-The 10 seeded positives and 10 confident negatives were visually inspected using
-one frame per second across each ten-second window. Twenty-second MP4s, including
-five seconds of context on each side, were downloaded separately for that review.
-
-Some positive windows show menus or little visible action. Negative windows
-include combat and a game-ending animation. An absence of viewer clips therefore
-still does not establish an absence of interesting content.
-
-No labels, thresholds or folds were changed after seeing those samples. Continuous
-playback and audio were not assessed. Detailed visual observations are stored in
-the private dataset's `README.md` and later `review.json`.
-
-The immutable manifest/QC still say `manual_review: pending`, which records the
-build-time state. Later review records were added separately to preserve the
-original manifest and its hash.
-
-### The corrected clip positions change the label population
-
-A separate `v1-clip-start-comparison` build used the old `v0` rule on the same
-inputs and seed. It produced 2,170 moments, 20,052 positives and 7,080 confident
-negatives across the same 37,240 windows.
-
-Those are label-count differences from a reproducible build. They are not
-evidence that either rule improves a model's hit rate. The adopted clip-end
-interpretation remained the rule for `v1`.
+The seeded review used one frame per second with five seconds of context on
+either side of each window. The private `review.json` holds the observations.
+Full-speed playback with audio and the independent teammate rebuild remain open.
 
 ### Local runtime setup affected test execution
 
@@ -317,8 +273,8 @@ Local, git-ignored artifacts:
 
 - Dataset root: `data/pilot-v1/source/data/`.
 - Derived tables and review notes: `processed/datasets/v1/` under that root.
-- Dataset bundle: `data/pilot-v1/dataset-v1.zip` — approximately 6.1 MB.
-- Review clips: `data/pilot-v1/review-v1.zip` — approximately 55.3 MB.
+- Dataset bundle: `data/pilot-v1/dataset-v1.zip`.
+- Review clips: `data/pilot-v1/review-v1.zip`.
 - PR description draft: `artifacts/issue-40-pr-description.md`.
 
 The dataset bundle includes the seven derived tables, frozen split/manifest,

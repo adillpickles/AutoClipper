@@ -186,7 +186,11 @@ Without `--vods`, every metadata VOD is included, for existing synthetic workflo
 Never use that default on the shared pilot directory, which includes a sixth,
 diagnostic streamer. The manifest lists selected and excluded VOD IDs explicitly.
 
-All selected VODs need chat and normalized audio; an absent file fails the build. A missing
+Each per-VOD capture must contain only clips with its VOD ID. If the capture
+declares `n_clips`, it must match the source table before filtering.
+All selected VODs need chat and normalized audio. For a positive reported VOD
+duration, the WAV duration must match within one second (Helix reports whole
+seconds). A zero-duration VOD has no duration reference and produces no windows. A missing
 clip manifest or `complete=false` capture leaves that VOD unlabeled (features/windows
 are still saved). A complete empty snapshot supplies observed-negative labels.
 Multiple captures for one VOD fail unless explicitly selected. Capture age is
