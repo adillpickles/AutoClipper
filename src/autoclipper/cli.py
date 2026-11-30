@@ -1443,6 +1443,10 @@ def serve(
         cors_origins=settings.cors_origins,
         preflight=lambda: run_preflight(settings, job_runner=jobs.value),
     )
+    from autoclipper.api.server_logging import quiet_connection_resets
+
+    # A browser closing a connection isn't an error (Windows logs it as one, WinError 10054).
+    quiet_connection_resets()
     typer.echo(f"AutoClipper API ({jobs.value} jobs) on http://{host}:{port} (docs at /docs)")
     uvicorn.run(api, host=host, port=port, log_level="warning")
 

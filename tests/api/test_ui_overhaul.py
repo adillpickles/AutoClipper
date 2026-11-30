@@ -1054,6 +1054,7 @@ def test_mock_framing_has_a_bottom_left_facecam(client: TestClient) -> None:
         "source_height": 1080,
         "facecam": {"x": 0.02, "y": 0.64, "w": 0.25, "h": 0.32},
         "facecam_source": "detected",
+        "face": {"x": 0.09, "y": 0.67, "w": 0.11, "h": 0.16},
         "default_layout": "stacked",
         "stacked_facecam_fraction": 0.35,
         "message": None,

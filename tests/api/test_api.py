@@ -5607,8 +5607,8 @@ def test_stacked_layout_resolves_on_fresh_data_dir_when_display_name_differs_fro
     # The preset is the fallback; the facecam detected in the clip comes first (#191).
     assert renderer.specs[0].stacked_layout is None
     assert renderer.specs[0].stacked_fallback == preset
-    # The request and the render both read the login without the service lock held.
-    assert lock_free
+    # The request and the render each read the login once, both without the service lock held.
+    assert len(lock_free) == 2
     assert all(lock_free)
 
 

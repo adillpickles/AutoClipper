@@ -520,13 +520,13 @@ def channel_scenario_for(
     finished = done_jobs or {}
     selected = _MOCK_CHANNEL_VODS[:limit]
     vods = tuple(_mock_channel_vod(entry, finished, active_jobs or {}) for entry in selected)
-    display_name = "User_001" if login == "user_001" else login
     return MockChannelOutcome(
         response=ChannelVodsResponse(
             channel=ChannelInfo(
                 broadcaster_id="9100000001",
                 login=login,
-                display_name=display_name,
+                # The login, as the mock results name the broadcaster (Library and Channels agree).
+                display_name=login,
                 profile_image_url=mock_avatar_url(login),
             ),
             vods=vods,
@@ -691,6 +691,8 @@ def range_failure(video_id: str, options: JobOptions) -> ApiError | None:
 MOCK_SOURCE_WIDTH: Final = 1920
 MOCK_SOURCE_HEIGHT: Final = 1080
 MOCK_FACECAM: Final = FrameRegion(x=0.02, y=0.64, w=0.25, h=0.32)
+# The streamer's face in the upper middle of the webcam, as a detection finds it.
+MOCK_FACE: Final = FrameRegion(x=0.09, y=0.67, w=0.11, h=0.16)
 """Where the mock's streamer sits: a webcam box in the bottom-left corner."""
 NO_FRAMING_MESSAGE: Final = (
     "The framing can't be shown: this VOD's video isn't available. Analyze it again with the "
@@ -720,6 +722,7 @@ def mock_framing(*, video_available: bool) -> Framing:
         source_height=MOCK_SOURCE_HEIGHT,
         facecam=MOCK_FACECAM,
         facecam_source="detected",
+        face=MOCK_FACE,
         default_layout="stacked",
         stacked_facecam_fraction=DEFAULT_FACECAM_FRACTION,
         message=None,

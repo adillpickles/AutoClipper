@@ -775,6 +775,9 @@ class Framing(_Response):
     source_height: int | None = Field(ge=1)
     facecam: FrameRegion | None
     facecam_source: str | None
+    # Where the streamer's face is, when the facecam came with one: an export without a
+    # `facecam_crop` trims the facecam pane around it, not around the box's middle (§ 6.1).
+    face: FrameRegion | None = None
     default_layout: str
     # Share of the 1920 px output height the facecam pane gets in a `stacked` export with crop
     # overrides (§ 6.1), so the editor can lock its boxes to the panes' shapes.
