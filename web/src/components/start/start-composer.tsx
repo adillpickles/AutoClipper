@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   useEffect,
@@ -13,10 +12,10 @@ import {
   type FormEvent,
 } from "react";
 
-import { Button, FOCUS_RING } from "@/components/ui/button";
+import { FOCUS_RING } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import {
-  ChevronRightIcon,
+  ChannelsIcon,
   CloseIcon,
   FileVideoIcon,
   PlusIcon,
@@ -24,17 +23,17 @@ import {
 } from "@/components/ui/icons";
 import { Menu, MenuItem } from "@/components/ui/menu";
 import { Spinner } from "@/components/ui/progress";
-import { parseChannel } from "@/lib/api/channel";
+import { Tooltip } from "@/components/ui/tooltip";
 import { ApiRequestError } from "@/lib/api/client";
 import type { ProfileSettings } from "@/lib/api/types";
 import {
   hasSupportedVideoExtension,
   looksAbsolute,
-  parseVod,
   VIDEO_FILE_ACCEPT,
-  vodInputMessage,
 } from "@/lib/api/vod";
 import { loadProfiles, pickProfile } from "@/lib/profiles";
+import { useAnalysesStarted } from "@/lib/start-session";
+import { trackChannelHref } from "@/lib/tracked-channels";
 import {
   canRetryUpload,
   removeUpload,
@@ -42,12 +41,13 @@ import {
   startUpload,
   useUpload,
 } from "@/lib/upload-store";
-import { useAnalysesStarted } from "@/lib/start-session";
-import { trackChannelHref } from "@/lib/tracked-channels";
 import { LINK_ERROR_CODES, lookupVod } from "@/lib/vod-lookup";
 
 import { AttachedFile } from "./attached-file";
+import { ArrowRightIcon } from "./icons";
+import { outputTone, toneStyle } from "./output-tone";
 import { PresetRow } from "./preset-row";
+import { parseTwitchLink, twitchLinkMessage } from "./twitch-link";
 
 const UNSUPPORTED_FILE_MESSAGE =
   "That isn't a video file. Use .mp4, .mkv, .ts, .mov, .webm, .flv or .avi.";
@@ -60,10 +60,13 @@ function hasFiles(event: DragEvent<HTMLElement>): boolean {
 }
 
 /**
- * The start page: one link box for a Twitch VOD (a `+` menu attaches the video file by upload
- * or by its path on this computer, and the whole card takes a dropped file), the presets under
- * it, and Continue, which looks the VOD up and opens the setup page. An upload starts as soon
+ * The start page: one pill-shaped box for any Twitch link, and what to make under it. A VOD link
+ * (or ID) is looked up and continues to the setup page; a channel link (or login) opens the
+ * Channels page and tracks it. A `+` in the box attaches the VOD's video file, by upload or by
+ * its path on this computer, and the whole form takes a dropped file. An upload starts as soon
  * as the file is attached and keeps going on the setup page (`lib/upload-store.ts`).
+ *
+ * The chosen option's color tints the selector, the box's submit and the glow behind the page.
  *
  * Once an analysis has started from the setup page, the next visit starts from an empty form:
  * the form is keyed on the count of analyses started, so the last link and file don't carry
@@ -75,18 +78,19 @@ export function StartComposer() {
 
 function ComposerForm() {
   const router = useRouter();
-  const vodId = useId();
+  const headingId = useId();
   const errorId = useId();
+  const hintId = useId();
   const pathId = useId();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const pathInputRef = useRef<HTMLInputElement | null>(null);
-  const vodInputRef = useRef<HTMLInputElement | null>(null);
+  const linkInputRef = useRef<HTMLInputElement | null>(null);
   // Bumped to ignore a lookup that finishes after the page was left or the link edited.
   const lookupSeq = useRef(0);
   const dragDepth = useRef(0);
 
-  const [vod, setVod] = useState("");
-  const [vodError, setVodError] = useState<string | null>(null);
+  const [link, setLink] = useState("");
+  const [linkError, setLinkError] = useState<string | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
   const [looking, setLooking] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -101,8 +105,12 @@ function ComposerForm() {
   const upload = useUpload(uploadKey);
   // The setup page can remove the file; then the key no longer names an upload.
   const activeUploadKey = upload ? uploadKey : null;
-  const channelLogin =
-    vodError !== null && parseVod(vod) === null ? parseChannel(vod) : null;
+  const parsed = parseTwitchLink(link);
+  const channel = parsed?.kind === "channel" ? parsed.login : null;
+  const profile = settings ? pickProfile(settings, profileId) : null;
+  const tone = outputTone(
+    profile?.outputs ?? { clips: true, highlights: false },
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -164,7 +172,7 @@ function ComposerForm() {
     if (uploadKey) removeUpload(uploadKey);
     setUploadKey(null);
     setFileError(null);
-    vodInputRef.current?.focus();
+    linkInputRef.current?.focus();
   }
 
   function choosePath() {
@@ -178,7 +186,7 @@ function ComposerForm() {
     setPathMode(false);
     setPath("");
     setPathError(null);
-    vodInputRef.current?.focus();
+    linkInputRef.current?.focus();
   }
 
   function handleFileChange(event: ChangeEvent<HTMLInputElement>) {
@@ -217,33 +225,37 @@ function ComposerForm() {
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (looking) return;
-    const message = vodInputMessage(vod);
-    const videoId = parseVod(vod);
+    const target = parseTwitchLink(link);
+    setLinkError(twitchLinkMessage(link));
+    if (target === null) {
+      linkInputRef.current?.focus();
+      return;
+    }
+    // A channel: track it on the Channels page (which drops `&track=1` once it has).
+    if (target.kind === "channel") {
+      router.push(trackChannelHref(target.login));
+      return;
+    }
+
     const trimmedPath = path.trim();
     const badPath =
       pathMode && trimmedPath !== "" && !looksAbsolute(trimmedPath);
-    setVodError(message);
     setPathError(badPath ? PATH_MESSAGE : null);
-    if (message || videoId === null) {
-      vodInputRef.current?.focus();
-      return;
-    }
     if (badPath) {
       pathInputRef.current?.focus();
       return;
     }
 
-    const params = new URLSearchParams({ vod: videoId });
-    const profile = settings ? pickProfile(settings, profileId) : null;
+    const params = new URLSearchParams({ vod: target.videoId });
     if (profile) params.set("profile", profile.profile_id);
     if (activeUploadKey) params.set("upload", activeUploadKey);
     else if (pathMode && trimmedPath) params.set("path", trimmedPath);
-    const target = `/new?${params.toString()}`;
+    const href = `/new?${params.toString()}`;
 
     const seq = ++lookupSeq.current;
     setLooking(true);
     try {
-      await lookupVod(videoId);
+      await lookupVod(target.videoId);
     } catch (error) {
       if (seq !== lookupSeq.current) return;
       // A wrong link stays here; anything else (credentials, Twitch, the server) is explained
@@ -253,26 +265,45 @@ function ComposerForm() {
         LINK_ERROR_CODES.has(error.error.code)
       ) {
         setLooking(false);
-        setVodError(error.error.message);
-        vodInputRef.current?.focus();
+        setLinkError(error.error.message);
+        linkInputRef.current?.focus();
         return;
       }
     }
     if (seq !== lookupSeq.current) return;
-    router.push(target);
+    router.push(href);
   }
 
-  const describedBy = [vodError || fileError ? errorId : null]
-    .filter(Boolean)
-    .join(" ");
+  const message = linkError ?? fileError;
+  const describedBy =
+    [message ? errorId : null, channel ? hintId : null]
+      .filter(Boolean)
+      .join(" ") || undefined;
+  const submitLabel = channel ? "Track channel" : "Continue";
 
   return (
     <form
       onSubmit={submit}
       noValidate
-      aria-label="Analyze a VOD"
-      className="w-full max-w-[45rem]"
+      aria-labelledby={headingId}
+      style={toneStyle(tone)}
+      className="flex w-full flex-col items-center gap-7 sm:gap-8"
     >
+      {/* The backdrop: a glow in the chosen option's color, behind the whole top of the page. */}
+      <div
+        aria-hidden="true"
+        data-testid="start-backdrop"
+        data-tone={tone}
+        className="option-backdrop pointer-events-none absolute inset-x-0 top-0 -z-10 h-[38rem]"
+      />
+
+      <h1
+        id={headingId}
+        className="max-w-[20ch] text-center text-display font-semibold text-balance text-ink-primary"
+      >
+        Find the best moments in a stream
+      </h1>
+
       <div
         data-testid="vod-dropzone"
         data-dragging={dragging ? "true" : "false"}
@@ -280,194 +311,194 @@ function ComposerForm() {
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
-        className="relative flex flex-col gap-5 rounded-large border border-border-subtle bg-surface-sidebar p-4 sm:gap-6 sm:px-10 sm:py-9"
+        className="relative flex w-full max-w-[46rem] flex-col items-center gap-2.5"
       >
-        <div className="mx-auto flex w-full max-w-[36rem] flex-col gap-2">
-          <div
-            className={`flex flex-col rounded-large border bg-surface-control transition-colors duration-150 focus-within:border-accent ${
-              vodError ? "border-status-failed" : "border-border-strong"
-            }`}
-          >
-            <div className="flex h-14 items-center gap-1.5 pr-2 pl-2">
-              <Menu
+        <div
+          className={`flex h-14 w-full items-center gap-1 rounded-pill border bg-surface-panel/85 pr-1.5 pl-1.5 backdrop-blur-md transition-[border-color,box-shadow] duration-200 sm:h-16 sm:gap-2 sm:pr-2 sm:pl-2 ${
+            linkError
+              ? "border-status-failed"
+              : "border-border-strong focus-within:border-[var(--tone)] focus-within:ring-4 focus-within:ring-[color-mix(in_oklab,var(--tone)_22%,transparent)]"
+          }`}
+        >
+          <Menu
+            label="Add a video file"
+            align="start"
+            trigger={(props) => (
+              <IconButton
+                {...props}
                 label="Add a video file"
-                align="start"
-                trigger={(props) => (
-                  <IconButton
-                    {...props}
-                    label="Add a video file"
-                    tooltipSide="bottom"
-                    disabled={looking}
-                    size="lg"
-                  >
-                    <PlusIcon />
-                  </IconButton>
-                )}
-              >
-                <MenuItem
-                  icon={<UploadIcon />}
-                  onSelect={() => fileInputRef.current?.click()}
-                >
-                  Upload video file…
-                </MenuItem>
-                <MenuItem icon={<FileVideoIcon />} onSelect={choosePath}>
-                  Use a file path on this computer…
-                </MenuItem>
-              </Menu>
-              {/* On phones a shorter placeholder, in CSS so the prerendered page has it too. */}
-              <div className="relative flex h-full min-w-0 flex-1">
-                <input
-                  ref={vodInputRef}
-                  id={vodId}
-                  name="vod"
-                  type="text"
-                  inputMode="url"
-                  autoComplete="off"
-                  spellCheck={false}
-                  aria-label="Twitch VOD link"
-                  aria-invalid={vodError !== null}
-                  aria-describedby={describedBy || undefined}
-                  placeholder="Paste a Twitch VOD link"
-                  value={vod}
-                  onChange={(event) => {
-                    setVod(event.target.value);
-                    setVodError(null);
-                    if (looking) {
-                      lookupSeq.current += 1;
-                      setLooking(false);
-                    }
-                  }}
-                  className="peer h-full min-w-0 flex-1 bg-transparent px-1.5 text-label text-ink-primary outline-none placeholder:text-ink-tertiary max-sm:placeholder:text-transparent"
-                />
-                <span
-                  aria-hidden="true"
-                  data-testid="vod-placeholder-short"
-                  className="pointer-events-none absolute inset-y-0 left-1.5 hidden items-center text-label text-ink-tertiary max-sm:peer-placeholder-shown:flex"
-                >
-                  Twitch VOD link
-                </span>
-              </div>
-              <Button
-                type="submit"
+                tooltipSide="bottom"
+                disabled={looking}
                 size="lg"
-                disabled={vod.trim() === "" || looking}
-                aria-busy={looking || undefined}
-                className="shrink-0 disabled:text-primary-ink/40 disabled:opacity-100"
               >
-                {looking && <Spinner className="size-4" />}
-                Continue
-              </Button>
-            </div>
-            {upload && activeUploadKey && (
-              <div className="px-2 pb-2">
-                <AttachedFile
-                  entry={upload}
-                  canRetry={canRetryUpload(activeUploadKey)}
-                  onRetry={() => retryUpload(activeUploadKey)}
-                  onRemove={detach}
-                />
-              </div>
+                <PlusIcon />
+              </IconButton>
             )}
-            {pathMode && (
-              <div className="flex items-center gap-2 px-2 pb-2">
-                <div
-                  className={`flex min-w-0 flex-1 items-center gap-2 rounded-control bg-surface-elevated pl-2.5 ${
-                    pathError ? "outline outline-status-failed" : ""
-                  }`}
-                >
-                  <FileVideoIcon className="size-4 text-ink-secondary" />
-                  <label htmlFor={pathId} className="sr-only">
-                    Video file path on this computer
-                  </label>
-                  <input
-                    ref={pathInputRef}
-                    id={pathId}
-                    name="video_path"
-                    type="text"
-                    autoComplete="off"
-                    spellCheck={false}
-                    aria-invalid={pathError !== null}
-                    aria-describedby={pathError ? `${pathId}-error` : undefined}
-                    placeholder="C:\Videos\vod.mp4 or /Users/you/vod.mp4"
-                    value={path}
-                    onChange={(event) => {
-                      setPath(event.target.value);
-                      setPathError(null);
-                    }}
-                    className="h-9 min-w-0 flex-1 bg-transparent pr-2 text-sm text-ink-primary tabular-nums outline-none placeholder:text-ink-tertiary"
-                  />
-                </div>
-                <IconButton
-                  label="Don't use a file path"
-                  size="sm"
-                  onClick={closePath}
-                >
-                  <CloseIcon />
-                </IconButton>
-              </div>
-            )}
+          >
+            <MenuItem
+              icon={<UploadIcon />}
+              onSelect={() => fileInputRef.current?.click()}
+            >
+              Upload video file…
+            </MenuItem>
+            <MenuItem icon={<FileVideoIcon />} onSelect={choosePath}>
+              Use a file path on this computer…
+            </MenuItem>
+          </Menu>
+          {/* On phones a shorter placeholder, in CSS so the prerendered page has it too. */}
+          <div className="relative flex h-full min-w-0 flex-1">
+            <input
+              ref={linkInputRef}
+              name="link"
+              type="text"
+              inputMode="url"
+              autoComplete="off"
+              spellCheck={false}
+              aria-label="Twitch VOD or channel link"
+              aria-invalid={linkError !== null}
+              aria-describedby={describedBy}
+              placeholder="Paste a Twitch VOD or channel link"
+              value={link}
+              onChange={(event) => {
+                setLink(event.target.value);
+                setLinkError(null);
+                if (looking) {
+                  lookupSeq.current += 1;
+                  setLooking(false);
+                }
+              }}
+              className="peer h-full min-w-0 flex-1 bg-transparent px-1.5 text-label text-ink-primary outline-none placeholder:text-ink-tertiary max-sm:placeholder:text-transparent sm:text-base"
+            />
+            <span
+              aria-hidden="true"
+              data-testid="vod-placeholder-short"
+              className="pointer-events-none absolute inset-y-0 left-1.5 hidden items-center text-label text-ink-tertiary max-sm:peer-placeholder-shown:flex"
+            >
+              Twitch VOD or channel link
+            </span>
           </div>
-
-          {(vodError || fileError) && (
-            <p
-              id={errorId}
-              role="alert"
-              className="px-2 text-sm text-status-failed"
+          <Tooltip content={submitLabel} side="bottom">
+            <button
+              type="submit"
+              aria-label={submitLabel}
+              disabled={link.trim() === "" || looking}
+              aria-busy={looking || undefined}
+              className={`inline-flex size-10 shrink-0 items-center justify-center rounded-pill bg-[var(--tone)] text-option-ink transition-[opacity,transform] duration-150 ease-out enabled:hover:scale-105 enabled:active:scale-95 disabled:cursor-not-allowed disabled:opacity-35 sm:size-12 ${FOCUS_RING}`}
             >
-              {vodError ?? fileError}
-            </p>
-          )}
-          {pathError && (
-            <p
-              id={`${pathId}-error`}
-              role="alert"
-              className="px-2 text-sm text-status-failed"
-            >
-              {pathError}
-            </p>
-          )}
-          {channelLogin && (
-            <Link
-              href={trackChannelHref(channelLogin)}
-              className={`inline-flex items-center gap-0.5 self-start rounded-pill px-2 text-sm text-ink-secondary transition-colors hover:text-ink-primary ${FOCUS_RING}`}
-            >
-              Pick from {channelLogin}&apos;s VODs in Channels
-              <ChevronRightIcon className="size-3.5" />
-            </Link>
-          )}
+              {looking ? (
+                <Spinner className="size-5" />
+              ) : channel ? (
+                <ChannelsIcon className="size-5" />
+              ) : (
+                <ArrowRightIcon className="size-5" />
+              )}
+            </button>
+          </Tooltip>
         </div>
 
-        <div className="mx-auto w-full max-w-[36rem]">
-          <PresetRow
-            profiles={settings?.profiles ?? null}
-            value={
-              settings ? pickProfile(settings, profileId).profile_id : null
-            }
-            onChange={setProfileId}
-            disabled={looking}
+        {upload && activeUploadKey && (
+          <AttachedFile
+            entry={upload}
+            canRetry={canRetryUpload(activeUploadKey)}
+            onRetry={() => retryUpload(activeUploadKey)}
+            onRemove={detach}
+            className="w-full max-w-lg bg-surface-panel/85"
           />
-        </div>
+        )}
+        {pathMode && (
+          <div className="flex w-full max-w-lg items-center gap-2">
+            <div
+              className={`flex min-w-0 flex-1 items-center gap-2 rounded-pill bg-surface-panel/85 pl-3 ${
+                pathError ? "outline outline-status-failed" : ""
+              }`}
+            >
+              <FileVideoIcon className="size-4 text-ink-secondary" />
+              <label htmlFor={pathId} className="sr-only">
+                Video file path on this computer
+              </label>
+              <input
+                ref={pathInputRef}
+                id={pathId}
+                name="video_path"
+                type="text"
+                autoComplete="off"
+                spellCheck={false}
+                aria-invalid={pathError !== null}
+                aria-describedby={pathError ? `${pathId}-error` : undefined}
+                placeholder="C:\Videos\vod.mp4 or /Users/you/vod.mp4"
+                value={path}
+                onChange={(event) => {
+                  setPath(event.target.value);
+                  setPathError(null);
+                }}
+                className="h-9 min-w-0 flex-1 bg-transparent pr-3 text-sm text-ink-primary tabular-nums outline-none placeholder:text-ink-tertiary"
+              />
+            </div>
+            <IconButton
+              label="Don't use a file path"
+              size="sm"
+              onClick={closePath}
+            >
+              <CloseIcon />
+            </IconButton>
+          </div>
+        )}
 
-        <input
-          ref={fileInputRef}
-          type="file"
-          tabIndex={-1}
-          accept={VIDEO_FILE_ACCEPT}
-          aria-label="Choose a VOD video file"
-          onChange={handleFileChange}
-          className="sr-only"
-        />
+        {message && (
+          <p
+            id={errorId}
+            role="alert"
+            className="max-w-xl px-4 text-center text-sm text-pretty text-status-failed"
+          >
+            {message}
+          </p>
+        )}
+        {pathError && (
+          <p
+            id={`${pathId}-error`}
+            role="alert"
+            className="max-w-xl px-4 text-center text-sm text-status-failed"
+          >
+            {pathError}
+          </p>
+        )}
+        {channel && !message && (
+          <p
+            id={hintId}
+            className="flex items-center gap-1.5 text-sm text-ink-secondary motion-safe:animate-rise-in"
+          >
+            <ChannelsIcon className="size-4 text-[var(--tone)]" />
+            Tracks {channel} on the Channels page
+          </p>
+        )}
 
         {dragging && (
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 rounded-large border-2 border-dashed border-accent bg-surface-sidebar/95 text-ink-primary motion-safe:animate-pop-in"
+            className="pointer-events-none absolute inset-x-0 top-0 z-10 flex h-14 items-center justify-center gap-2 rounded-pill border-2 border-dashed border-[var(--tone)] bg-surface-panel/95 text-ink-primary motion-safe:animate-pop-in sm:h-16"
           >
-            <UploadIcon className="size-6 text-accent" />
+            <UploadIcon className="size-5 text-[var(--tone)]" />
             <p className="text-label font-medium">Drop video file</p>
           </div>
         )}
       </div>
+
+      <PresetRow
+        profiles={settings?.profiles ?? null}
+        value={profile?.profile_id ?? null}
+        onChange={setProfileId}
+        disabled={looking}
+      />
+
+      <input
+        ref={fileInputRef}
+        type="file"
+        tabIndex={-1}
+        accept={VIDEO_FILE_ACCEPT}
+        aria-label="Choose a VOD video file"
+        onChange={handleFileChange}
+        className="sr-only"
+      />
     </form>
   );
 }

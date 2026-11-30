@@ -18,16 +18,16 @@ export const INVALID_VOD_MESSAGE =
 const EMPTY_VOD_MESSAGE =
   "Paste a Twitch VOD link, like twitch.tv/videos/2345678901, or just the numeric ID.";
 
-const CLIP_LINK_MESSAGE =
+export const CLIP_LINK_MESSAGE =
   "That's a clip link. Paste the VOD it came from — twitch.tv/videos/<id> — or just the numeric ID.";
 
 const CHANNEL_PAGE_MESSAGE =
   "That's a channel page. Open a past broadcast and copy its twitch.tv/videos/<id> link, or paste the numeric ID.";
 
-const PLAYER_EMBED_MESSAGE =
+export const PLAYER_EMBED_MESSAGE =
   "That's a Twitch player embed. Paste the VOD link (twitch.tv/videos/<id>) or just the numeric ID.";
 
-const OTHER_PLATFORM_MESSAGE =
+export const OTHER_PLATFORM_MESSAGE =
   "AutoClipper reads Twitch VODs. Paste a link like twitch.tv/videos/<id> or just the numeric ID.";
 
 /** Placeholder shapes shown on the start form. They are not a VOD the user chose. */

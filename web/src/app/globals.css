@@ -75,6 +75,17 @@
   --score-mid: #facc15;
   --score-low: #fb923c;
 
+  /* What a job makes, one color each (#306): the start page's output selector, its submit
+     button and glow, and the setup page's Find moments. Text on them is `option-ink`. */
+  --option-clips: #f472b6;
+  --option-both: #a78bfa;
+  --option-highlights: #2dd4bf;
+  --option-ink: #0e0e10;
+
+  /* The start page's backdrop: a glow in the chosen option's color over the canvas, fading
+     out well before the content below it. */
+  --backdrop-glow-strength: 22%;
+
   /* Focus ring and the scrim behind dialogs and the mobile drawer */
   --focus-ring: var(--accent);
   --focus-ring-media: #ffffff;
@@ -212,6 +223,11 @@
   --color-score-high: var(--score-high);
   --color-score-mid: var(--score-mid);
   --color-score-low: var(--score-low);
+
+  --color-option-clips: var(--option-clips);
+  --color-option-both: var(--option-both);
+  --color-option-highlights: var(--option-highlights);
+  --color-option-ink: var(--option-ink);
 
   --color-focus-ring: var(--focus-ring);
   --color-focus-ring-media: var(--focus-ring-media);
@@ -448,6 +464,35 @@ body {
   .stage-anim-grow {
     animation: stage-grow 1.4s ease-out infinite alternate;
   }
+}
+
+/* The chosen output's color (`--tone`, set on an element by the start and setup pages). A
+   registered property, so a change of option fades the glow and thumbs from one color to the
+   next instead of jumping. */
+@property --tone {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #a78bfa;
+}
+
+/* The start page's backdrop: a soft glow of the chosen option's color behind the link box. */
+.option-backdrop {
+  background:
+    radial-gradient(
+      60% 70% at 50% 0%,
+      color-mix(
+        in oklab,
+        var(--tone) var(--backdrop-glow-strength),
+        transparent
+      ),
+      transparent 72%
+    ),
+    radial-gradient(
+      35% 45% at 18% 8%,
+      color-mix(in oklab, var(--option-both) 9%, transparent),
+      transparent 70%
+    );
+  transition: --tone var(--duration-slow) var(--ease-out);
 }
 
 /* Native controls (checkboxes, radios, number spinners) follow the accent. */
