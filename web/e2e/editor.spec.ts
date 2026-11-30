@@ -1,6 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { freshVodUrl, highlightedJobId, startAnalysis } from "./flows";
+import {
+  RENDER_TEST_TIMEOUT_MS,
+  RENDER_TIMEOUT_MS,
+  freshVodUrl,
+  highlightedJobId,
+  startAnalysis,
+} from "./flows";
 import { EDITOR_URL, RESULTS_URL, editorPage, resultsPage } from "./selectors";
 
 // The clip editor on a phone. With a playable preview the trim region also shows the playback
@@ -37,6 +43,7 @@ function onScreen(box: {
 test("the clip editor fits a phone screen with a playable preview", async ({
   page,
 }) => {
+  test.setTimeout(RENDER_TEST_TIMEOUT_MS);
   await page.goto("/");
   expect(await startAnalysis(page, freshVodUrl())).toBe("library");
   await page.goto(`/jobs/${highlightedJobId(page)}`);
@@ -121,7 +128,7 @@ test("the clip editor fits a phone screen with a playable preview", async ({
   // After an export the top bar also holds the download and Share; the rank and title keep
   // some room and nothing in the bar leaves the screen.
   await editor.exportButton.click();
-  await expect(editor.download).toBeVisible({ timeout: 60_000 });
+  await expect(editor.download).toBeVisible({ timeout: RENDER_TIMEOUT_MS });
   const heading = await editor.title.boundingBox();
   expect(heading && heading.width >= 24).toBe(true);
   for (const control of await page

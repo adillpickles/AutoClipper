@@ -9,6 +9,16 @@ import {
 } from "./selectors";
 
 /**
+ * How long a test waits for one render, and the time limit of a test that waits for renders.
+ * Against the backend mock the renders are real FFmpeg work on a shared queue: the two test
+ * workers' jobs queue their automatic clips and highlights videos too, and a results page asks
+ * for its clips at user priority (api-contract.md § 6.1a), so a render the test asked for can
+ * wait behind a minute of other tests' renders on a busy CI runner.
+ */
+export const RENDER_TIMEOUT_MS = 150_000;
+export const RENDER_TEST_TIMEOUT_MS = 300_000;
+
+/**
  * A VOD link no other test submits. Tests run in parallel against one backend in the
  * `E2E_API_ORIGIN` variant, and a VOD another test already analyzed comes back finished
  * (api-contract.md § 3.1), so a test that needs a new job uses its own ID. Any ID works in

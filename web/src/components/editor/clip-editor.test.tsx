@@ -21,6 +21,7 @@ import type {
   Job,
   JobOptions,
 } from "@/lib/api/types";
+import { automaticExportRequest, automaticLook } from "@/lib/automatic-outputs";
 import {
   DEFAULT_FACECAM_FRACTION,
   defaultMainCrop,
@@ -189,6 +190,20 @@ const HEALTH: Health = {
   caption_styles: ["classic", "bold", "karaoke", "boxed", "minimal"],
   layouts: [...ALL_LAYOUTS, "configured_region"],
 };
+
+/** Job options as the setup page sends them; the built-in profiles pick Split facecam. */
+function jobOptions(overrides: Partial<JobOptions> = {}): JobOptions {
+  return {
+    range_start_s: null,
+    range_end_s: null,
+    clip_length: "auto",
+    outputs: { clips: true, highlights: false },
+    layout: null,
+    caption_style: null,
+    captions: null,
+    ...overrides,
+  };
+}
 
 function makeJob(options: JobOptions | undefined): Job {
   return {
@@ -384,24 +399,57 @@ describe("ClipEditor", () => {
     expect(back.getAttribute("href")).toBe("/jobs/job_1/results?clip=c001");
   });
 
-  it("starts with the framing's layout and facecam and the job's caption style", async () => {
+  it("starts on Fill for a job without a layout, even with a facecam, so an untouched export is the automatic one (#268)", async () => {
     api.getResult.mockResolvedValue(RESULT);
     api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
     api.getFraming.mockResolvedValue(FRAMING_READY);
-    api.getJob.mockResolvedValue(
-      makeJob({
-        range_start_s: null,
-        range_end_s: null,
-        clip_length: "auto",
-        outputs: { clips: true, highlights: false },
-        layout: null,
-        caption_style: "bold",
-        captions: true,
-      }),
+    const options = jobOptions({ caption_style: "bold", captions: true });
+    api.getJob.mockResolvedValue(makeJob(options));
+    api.createExport.mockResolvedValue({
+      export: makeExport("done", { layout: "center_crop" }),
+      created: false,
+    });
+
+    render(<ClipEditor />);
+
+    const canvas = await readyCanvas();
+    expect(canvas.getAttribute("data-layout")).toBe("center_crop");
+    expect(screen.getByRole("button", { name: "Layout: Fill" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Captions: Bold" })).toBeTruthy();
+    await waitForMediaLimits();
+
+    fireEvent.click(exportButton());
+    // Exactly the clip's automatic export (§ 6.1a), so the server returns that render.
+    const automatic = automaticExportRequest(
+      "job_1",
+      RESULT.candidates[0],
+      AVAILABLE_MEDIA.export,
+      options,
+      automaticLook(options, true, HEALTH.caption_styles),
     );
+    expect(automatic).toEqual({
+      job_id: "job_1",
+      candidate_id: "c001",
+      start_s: 118,
+      end_s: 148,
+      layout: "center_crop",
+      captions: true,
+      caption_style: "bold",
+    });
+    await vi.waitFor(() =>
+      expect(api.createExport).toHaveBeenCalledWith(automatic),
+    );
+  });
+
+  it("starts on Split facecam for a stacked job, the framing's facecam in its box, and an untouched export is the automatic one (#268)", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    api.getFraming.mockResolvedValue(FRAMING_READY);
+    const options = jobOptions({ layout: "stacked" });
+    api.getJob.mockResolvedValue(makeJob(options));
     api.createExport.mockResolvedValue({
       export: makeExport("done", { layout: "stacked" }),
-      created: true,
+      created: false,
     });
 
     render(<ClipEditor />);
@@ -412,22 +460,48 @@ describe("ClipEditor", () => {
     expect(
       screen.getByRole("button", { name: "Layout: Split facecam" }),
     ).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Captions: Bold" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Captions: Classic" }),
+    ).toBeTruthy();
     await waitForMediaLimits();
 
     fireEvent.click(exportButton());
+    const automatic = automaticExportRequest(
+      "job_1",
+      RESULT.candidates[0],
+      AVAILABLE_MEDIA.export,
+      options,
+      automaticLook(options, true, HEALTH.caption_styles),
+    );
+    // The editor names the default style; the server counts null and classic as one (§ 6.6).
     await vi.waitFor(() =>
       expect(api.createExport).toHaveBeenCalledWith({
-        job_id: "job_1",
-        candidate_id: "c001",
-        start_s: 118,
-        end_s: 148,
-        layout: "stacked",
-        captions: true,
-        caption_style: "bold",
-        // The boxes start on the server's framing and weren't moved, so none are sent.
+        ...automatic,
+        caption_style: "classic",
       }),
     );
+    expect(automatic).toMatchObject({ layout: "stacked", captions: true });
+    expect(automatic).not.toHaveProperty("caption_style");
+  });
+
+  it("starts on Fill for an automatic configured-region clip, which has no tile here", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue({
+      ...AVAILABLE_MEDIA,
+      export: {
+        ...AVAILABLE_MEDIA.export,
+        layouts: [...ALL_LAYOUTS, "configured_region"],
+      },
+    });
+    api.getFraming.mockResolvedValue(FRAMING_READY);
+    api.getJob.mockResolvedValue(
+      makeJob(jobOptions({ layout: "configured_region" })),
+    );
+
+    render(<ClipEditor />);
+
+    const canvas = await readyCanvas();
+    expect(canvas.getAttribute("data-layout")).toBe("center_crop");
   });
 
   it("lists only the layouts /health lists, with a check mark on the current one", async () => {
@@ -567,6 +641,7 @@ describe("ClipEditor", () => {
   });
 
   it("drags and resizes the crop boxes within the frame and exports them", async () => {
+    api.getJob.mockResolvedValue(makeJob(jobOptions({ layout: "stacked" })));
     api.getResult.mockResolvedValue(RESULT);
     api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
     api.getFraming.mockResolvedValue(FRAMING_READY);
@@ -700,6 +775,7 @@ describe("ClipEditor", () => {
   });
 
   it("sends neither box untouched, and both once only the Split facecam box moves, as the canvas shows them", async () => {
+    api.getJob.mockResolvedValue(makeJob(jobOptions({ layout: "stacked" })));
     const source = { width: 1920, height: 1080 };
     api.getResult.mockResolvedValue(RESULT);
     api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
@@ -791,6 +867,7 @@ describe("ClipEditor", () => {
   });
 
   it("shows a skeleton over the canvas while the framing is prepared, polling until ready", async () => {
+    api.getJob.mockResolvedValue(makeJob(jobOptions({ layout: "stacked" })));
     api.getResult.mockResolvedValue(RESULT);
     api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
     let ready: (() => void) | null = null;
@@ -1850,6 +1927,7 @@ describe("ClipEditor", () => {
   });
 
   it("resets the layout, captions and framing along with the trim", async () => {
+    api.getJob.mockResolvedValue(makeJob(jobOptions({ layout: "stacked" })));
     api.getResult.mockResolvedValue(RESULT);
     api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
     api.getFraming.mockResolvedValue(FRAMING_READY);

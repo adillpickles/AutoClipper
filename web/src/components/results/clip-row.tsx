@@ -10,7 +10,7 @@ import { iconButtonClasses } from "@/components/ui/icon-button";
 import { ExternalLinkIcon } from "@/components/ui/icons";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { AnalysisWarning, Candidate, VodSummary } from "@/lib/api/types";
-import type { ClipExport } from "@/lib/clip-export";
+import { clipLayoutNote, type ClipExport } from "@/lib/clip-export";
 import { formatTime } from "@/lib/format";
 import { reasonFor, signalDetailsFor, titleFor } from "@/lib/reason";
 import { vodTimestampUrl } from "@/lib/share";
@@ -31,8 +31,11 @@ export interface ClipRowProps {
   clip: ClipExport;
   vod: Vod;
   onRetry: (candidate: Candidate) => void;
-  /** A moment past the top 10 not asked for yet: the player offers "Render this clip". */
-  onRender?: () => void;
+  /**
+   * A clip not asked for yet (a moment past the top 10, or any clip of a job that made none):
+   * the player offers "Render this clip", and Download renders it first.
+   */
+  onRender?: (candidate: Candidate) => void;
   /** The result's warnings, so a grade can say a signal never arrived. */
   warnings?: readonly Pick<AnalysisWarning, "code">[];
   /** `list` draws the player and text in a bordered panel; `dialog` in a card on the scrim. */
@@ -90,6 +93,8 @@ export const ClipRow = memo(function ClipRow({
 }: ClipRowProps) {
   const details = signalDetailsFor(candidate);
   const inDialog = variant === "dialog";
+  // The pop-up says why a finished clip fell back; the list leaves it to the warnings icon.
+  const layoutNote = inDialog ? clipLayoutNote(clip) : null;
   return (
     <article
       data-testid="clip-row"
@@ -124,7 +129,7 @@ export const ClipRow = memo(function ClipRow({
           candidate={candidate}
           clip={clip}
           onRetry={() => onRetry(candidate)}
-          onRender={onRender}
+          onRender={onRender ? () => onRender(candidate) : undefined}
           className={inDialog ? "w-32 sm:w-44" : "w-28 sm:w-[7.75rem]"}
         />
         <div className="flex min-w-0 flex-1 flex-col gap-2.5 py-1">
@@ -162,13 +167,24 @@ export const ClipRow = memo(function ClipRow({
         </div>
       </div>
 
-      <ClipTextActions
-        key={candidate.candidate_id}
-        jobId={jobId}
-        candidate={candidate}
-        clip={clip}
-        vod={vod}
-      />
+      <div className="flex min-w-0 flex-col gap-2 sm:max-w-44">
+        <ClipTextActions
+          key={candidate.candidate_id}
+          jobId={jobId}
+          candidate={candidate}
+          clip={clip}
+          vod={vod}
+          onRender={onRender}
+        />
+        {layoutNote && (
+          <p
+            data-testid="clip-layout-note"
+            className="px-2.5 text-xs text-pretty text-ink-tertiary"
+          >
+            {layoutNote}
+          </p>
+        )}
+      </div>
     </article>
   );
 });

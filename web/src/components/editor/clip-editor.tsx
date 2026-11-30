@@ -55,6 +55,7 @@ import {
   usesMainCrop,
   type SourceSize,
 } from "@/lib/crop";
+import { automaticLayout } from "@/lib/automatic-outputs";
 import { buildClipFilename } from "@/lib/filenames";
 import {
   clearRememberedTrim,
@@ -494,19 +495,23 @@ export function ClipEditor() {
   const framingReady = framing.status === "ready" ? framing.framing : null;
   const framingSettled =
     framing.status === "ready" || framing.status === "unavailable";
-  const serverDefaultLayout =
-    framing.status === "ready" || framing.status === "unavailable"
-      ? (framing.framing?.default_layout ?? null)
-      : null;
-  const preferredLayouts = [
-    jobOptions?.layout,
-    serverDefaultLayout,
-    "center_crop",
-  ].filter(isSetupLayout);
   const offered = (option: SetupLayout) =>
     layouts.length === 0 || layouts.includes(option);
+  // The editor opens on the clip as it was rendered automatically (§ 6.1a, #268): the job's
+  // layout when the clip's export offers it, else Fill. So an untouched export is the automatic
+  // export's request and the server returns that render instead of making another. (The
+  // framing's `default_layout` would start a facecam clip on Split facecam, a second render.)
+  // An automatic `configured_region` clip has no tile here, so it starts on Fill.
+  const automatic = automaticLayout(
+    jobOptions ?? undefined,
+    exportLayouts.length > 0 ? exportLayouts : capabilities.layouts,
+  );
   const defaultLayout: SetupLayout =
-    preferredLayouts.find(offered) ?? layouts[0] ?? "center_crop";
+    isSetupLayout(automatic) && offered(automatic)
+      ? automatic
+      : offered("center_crop")
+        ? "center_crop"
+        : (layouts[0] ?? "center_crop");
   const layout: SetupLayout =
     layoutChoice && offered(layoutChoice) ? layoutChoice : defaultLayout;
 

@@ -2,7 +2,8 @@
 
 // Download, Share and Edit for one clip: round icon buttons under a grid cover, or ghost
 // text-and-icon buttons in the list and the pop-up. Download and Share wait for the finished
-// file; Edit always works.
+// file; Edit always works. A clip nobody has asked for yet (`idle`, a job that made no clips)
+// has "Render" in Download's place, which starts it.
 
 import { ShareMenu } from "@/components/share-menu";
 import { buttonClasses, ButtonLink } from "@/components/ui/button";
@@ -51,16 +52,32 @@ interface ActionProps {
   candidate: Candidate;
   clip: ClipExport;
   vod: Vod;
+  /** Starts rendering an `idle` clip. */
+  onRender?: (candidate: Candidate) => void;
 }
 
 /** The grid tile's row: round 32px download, share and edit icon buttons in primary ink. */
-export function ClipIconActions({ jobId, candidate, clip, vod }: ActionProps) {
+export function ClipIconActions({
+  jobId,
+  candidate,
+  clip,
+  vod,
+  onRender,
+}: ActionProps) {
   const subject = `clip ${candidate.rank}`;
   const ready = isClipReady(clip);
   const filename = clipFilename(candidate, clip, vod);
   return (
     <>
-      {ready ? (
+      {clip.kind === "idle" && onRender ? (
+        <IconButton
+          variant="strong"
+          label={`Render ${subject} to download it`}
+          onClick={() => onRender(candidate)}
+        >
+          <DownloadIcon />
+        </IconButton>
+      ) : ready ? (
         <Tooltip content="Download">
           <a
             href={clip.url}
@@ -115,7 +132,13 @@ export function ClipIconActions({ jobId, candidate, clip, vod }: ActionProps) {
 }
 
 /** The list row's and pop-up's column: ghost Download, Share and Edit buttons with text. */
-export function ClipTextActions({ jobId, candidate, clip, vod }: ActionProps) {
+export function ClipTextActions({
+  jobId,
+  candidate,
+  clip,
+  vod,
+  onRender,
+}: ActionProps) {
   const subject = `clip ${candidate.rank}`;
   const ready = isClipReady(clip);
   const filename = clipFilename(candidate, clip, vod);
@@ -126,7 +149,16 @@ export function ClipTextActions({ jobId, candidate, clip, vod }: ActionProps) {
   });
   return (
     <div className="flex flex-wrap items-start gap-1 sm:flex-col sm:items-stretch">
-      {ready ? (
+      {clip.kind === "idle" && onRender ? (
+        <button
+          type="button"
+          className={ghost}
+          onClick={() => onRender(candidate)}
+        >
+          <DownloadIcon />
+          Render to download <span className="sr-only">{subject}</span>
+        </button>
+      ) : ready ? (
         <a href={clip.url} download={filename} className={ghost}>
           <DownloadIcon />
           Download <span className="sr-only">{subject}</span>

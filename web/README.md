@@ -163,7 +163,7 @@ The clip editor (`/jobs/<job_id>/results/<candidate_id>`, `components/editor/`) 
 - **Export** sends `layout`, `captions`, `caption_style` (with captions on) and the trim, plus only the boxes the user moved from where they started: `crop` (not for Gameplay) and `facecam_crop` (Split facecam and ScreenShare). An untouched box leaves the framing to the server (its facecam detection, preset, fallback note and its own placement of the gameplay pane), and an untouched clip reuses its automatic export. In Split facecam a moved facecam box also sends the gameplay box as shown, so the render matches the canvas. A render's `layout_note` and a failed export (with Retry) show quietly under the canvas. On a phone a finished export's download and Share take Export's place until something changes, and focus moves from Export to the download.
 - **Bottom region** (`trim-panel.tsx`): playback and the trim controls. The clip timeline (#272) replaces this component.
 
-The editor starts with the job's `options.layout` and caption style when the server offers them, else the framing's `default_layout`. While the framing is `preparing`, a skeleton covers the canvas and the editor polls.
+The editor opens on the clip as it was rendered automatically (contract § 6.1a, #268): the job's `options.layout` when the clip's export offers it, else Fill, with the job's captions and caption style, so an untouched export reuses the automatic render. A `configured_region` job has no tile here, so it starts on Fill and its export renders again. The framing's `default_layout` doesn't pick the start. While the framing is `preparing`, a skeleton covers the canvas and the editor polls.
 
 ## Design system
 
@@ -211,7 +211,7 @@ The chat-signal strip (`SignalStrip`) is no longer on any screen since the chann
 - **Scenarios:** the VOD ID picks the outcome, as in the contract's § 11. For example, `9000000003` finishes with a chat warning, `9000000004` fails, `9000000006` finds nothing, and any other ID gets the example result.
 - **Storage:** jobs are kept in `localStorage`, so a reload or a new tab finds them.
 - **Fixtures:** the results are in `src/lib/api/fixtures/`.
-- **Exports:** the results screen asks for the top 10 exports (center crop, captions on) and remembers their IDs per job in `localStorage`, so coming back shows the same clips instead of rendering them again. The mock renders them one at a time in the order they were requested, each stage taking `MOCK_RENDER_STEP_MS` (0.8 s), so the tiles fill in by rank.
+- **Exports:** the results screen asks for the top 10 exports with the job's automatic settings (its layout, captions and caption style, contract § 6.1a) and remembers their IDs per job in `localStorage`, so coming back shows the same clips instead of rendering them again. Like the server, the mock queues those exports itself when a job finishes, and its highlights video when the job asked for one (#268), so the page gets them back. A job that made no clips gets none requested: each clip shows a frame from its preview video and renders when the user presses Render or Download. The mock renders one at a time, what a user asked for before the automatic ones, each stage taking `MOCK_RENDER_STEP_MS` (0.8 s), so the tiles fill in by rank.
 - **Sample videos:** previews and clips play generated test-pattern MP4s from `public/mock-media/`. They're git-ignored and need FFmpeg; create them once with `npm run mock-media`.
 
 ## Notes

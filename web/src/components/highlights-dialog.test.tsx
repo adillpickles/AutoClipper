@@ -14,6 +14,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
+import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { HighlightsDialog, sequenceFor } from "@/components/highlights-dialog";
@@ -47,6 +48,7 @@ const candidates: Candidate[] = [
 const api = vi.hoisted(() => ({
   createHighlights: vi.fn(),
   getHighlights: vi.fn(),
+  getJobStatuses: vi.fn(),
   resolveUrl: vi.fn((url: string) => url),
 }));
 
@@ -559,5 +561,99 @@ describe("HighlightsDialog focus", () => {
     );
     const retry = await screen.findByRole("button", { name: "Try again" });
     expect(document.activeElement).toBe(retry);
+  });
+});
+
+describe("HighlightsDialog with the job's automatic video (#268)", () => {
+  // The job's automatic request for `candidates`: their own bounds in stream order, uncaptioned.
+  const automaticVideo = video("done", {
+    highlights_id: "hl_auto",
+    segments: [
+      { candidate_id: "c001", start_s: 118, end_s: 148 },
+      { candidate_id: "c002", start_s: 251.5, end_s: 276.5 },
+    ],
+    download_url: "/mock-media/highlights.mp4",
+    duration_s: 55,
+  });
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    api.getJobStatuses.mockResolvedValue([
+      {
+        job_id: "job_1",
+        highlights: [
+          {
+            render_id: "hl_auto",
+            kind: "highlights",
+            candidate_id: null,
+            state: "done",
+            file_available: true,
+            download_url: "/mock-media/highlights.mp4",
+            duration_s: 55,
+            created_at: "2026-11-04T12:00:00Z",
+            finished_at: "2026-11-04T12:00:09Z",
+          },
+        ],
+      },
+    ]);
+    api.getHighlights.mockResolvedValue(automaticVideo);
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    api.getHighlights.mockReset();
+  });
+
+  const automatic = { captions: false, caption_style: null, highlights: true };
+
+  it("opens on the video under StrictMode, as `next dev` runs it", async () => {
+    render(
+      <StrictMode>
+        <HighlightsDialog
+          jobId="job_1"
+          videoId="9000000001"
+          vodDurationS={360}
+          candidates={candidates}
+          automatic={automatic}
+          onClose={() => undefined}
+        />
+      </StrictMode>,
+    );
+
+    expect(
+      await screen.findByText(/The highlights video is ready \(0:55\)/),
+    ).toBeTruthy();
+    expect(api.getHighlights).toHaveBeenCalledWith("hl_auto");
+    expect(api.createHighlights).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole("button", { name: "Make a different one" }),
+    ).toBeTruthy();
+  });
+
+  it("starts picking when the job's video isn't there", async () => {
+    api.getHighlights.mockResolvedValue({
+      ...automaticVideo,
+      segments: automaticVideo.segments.slice(0, 1),
+    });
+
+    render(
+      <StrictMode>
+        <HighlightsDialog
+          jobId="job_1"
+          videoId="9000000001"
+          vodDurationS={360}
+          candidates={candidates}
+          automatic={automatic}
+          onClose={() => undefined}
+        />
+      </StrictMode>,
+    );
+
+    await vi.waitFor(() => expect(api.getHighlights).toHaveBeenCalled());
+    expect(
+      screen.getByRole("button", { name: "Make highlights video" }),
+    ).toBeTruthy();
+    expect(screen.queryByText(/The highlights video is ready/)).toBeNull();
   });
 });

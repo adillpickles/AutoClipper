@@ -11,11 +11,15 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ResultsScreen } from "@/components/results-screen";
+import { createMockClient, MOCK_STEP_MS, resetMockStore } from "@/lib/api/mock";
 import type {
   AnalysisResult,
   CandidateMedia,
   CreateExportRequest,
+  CreateHighlightsRequest,
   Export,
+  HighlightsVideo,
+  JobOptions,
 } from "@/lib/api/types";
 import { clearRememberedTrim, rememberTrim } from "@/lib/job-state";
 import { makeJob, makeSummary, startAt } from "@/test/results-page";
@@ -52,6 +56,16 @@ vi.mock("@/lib/api/client", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   POLL_INTERVAL_MS: 20,
   getApiClient: () => api,
+}));
+
+// jsdom can't decode video, so a poster frame never arrives unless a test provides one.
+const poster = vi.hoisted(() => ({
+  clipPoster: vi.fn((): Promise<string> => new Promise(() => undefined)),
+}));
+
+vi.mock("@/lib/clip-poster", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  clipPoster: poster.clipPoster,
 }));
 
 const RESULT: AnalysisResult = {
@@ -527,6 +541,477 @@ describe("ResultsScreen with exports queued when the analysis finished (#187)", 
     await vi.waitFor(() =>
       expect(tile.querySelectorAll('img[src="/thumb.jpg"]').length).toBe(2),
     );
+  });
+});
+
+describe("ResultsScreen follows the job's automatic outputs (#268)", () => {
+  const STACKED_MEDIA: CandidateMedia = {
+    ...MEDIA,
+    export: {
+      ...MEDIA.export,
+      layouts: ["center_crop", "stacked", "fit", "screenshare"],
+    },
+  };
+
+  function jobWith(options: Partial<JobOptions>) {
+    return makeJob({
+      options: {
+        range_start_s: null,
+        range_end_s: null,
+        clip_length: "auto",
+        outputs: { clips: true, highlights: false },
+        layout: null,
+        caption_style: null,
+        captions: null,
+        ...options,
+      },
+    });
+  }
+
+  function highlightsVideo(
+    overrides: Partial<HighlightsVideo> = {},
+  ): HighlightsVideo {
+    return {
+      highlights_id: "hl_auto",
+      job_id: "job_1",
+      video_id: "9000000001",
+      segments: [{ candidate_id: "c001", start_s: 118, end_s: 148 }],
+      order: "chronological",
+      captions: true,
+      caption_style: "bold",
+      state: "done",
+      progress: null,
+      error: null,
+      download_url: "/mock-media/highlights.mp4",
+      filename: "user_001_2026-11-12_highlights.mp4",
+      duration_s: 30,
+      created_at: "2026-11-20T12:00:01Z",
+      started_at: "2026-11-20T12:00:05Z",
+      updated_at: "2026-11-20T12:00:09Z",
+      finished_at: "2026-11-20T12:00:09Z",
+      ...overrides,
+    };
+  }
+
+  beforeEach(() => {
+    api.getHealth.mockResolvedValue({
+      ...HEALTH,
+      caption_styles: ["classic", "bold", "karaoke", "boxed", "minimal"],
+      layouts: ["center_crop", "stacked", "fit", "screenshare"],
+    });
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(STACKED_MEDIA);
+    api.createExport.mockImplementation(async (req: CreateExportRequest) => ({
+      export: makeExport(req),
+      created: false,
+    }));
+  });
+
+  it("asks for exactly the stacked, bold-captioned clip the server rendered", async () => {
+    // What the server queued for a job with these options: the mock server stands in, and
+    // tests/api/test_automatic_outputs.py checks the real one sends the same.
+    resetMockStore();
+    let now = Date.UTC(2026, 10, 20, 12, 0, 0);
+    const server = createMockClient(() => now, 0, { autoExportTop: 10 });
+    const { job } = await server.createJob({
+      vod: "9000000001",
+      layout: "stacked",
+      caption_style: "bold",
+    });
+    now += 10 * MOCK_STEP_MS;
+    const [made] = await server.getJobStatuses([job.job_id]);
+    const rendered = await server.getExport(
+      made.exports.find((r) => r.candidate_id === "c001")!.render_id,
+    );
+    api.getJob.mockResolvedValue(
+      jobWith({ layout: "stacked", caption_style: "bold" }),
+    );
+
+    render(<ResultsScreen />);
+
+    expect(await findReady(1)).toBeTruthy();
+    expect(api.createExport).toHaveBeenCalledTimes(1);
+    expect(api.createExport).toHaveBeenCalledWith({
+      job_id: "job_1",
+      candidate_id: rendered.candidate_id,
+      start_s: rendered.start_s,
+      end_s: rendered.end_s,
+      layout: rendered.layout,
+      captions: rendered.captions,
+      caption_style: rendered.caption_style,
+    });
+    expect(rendered).toMatchObject({
+      layout: "stacked",
+      captions: true,
+      caption_style: "bold",
+    });
+  });
+
+  it("leaves captions and their style off when the job turned captions off", async () => {
+    api.getJob.mockResolvedValue(
+      jobWith({ layout: "fit", captions: false, caption_style: "bold" }),
+    );
+
+    render(<ResultsScreen />);
+
+    expect(await findReady(1)).toBeTruthy();
+    expect(api.createExport).toHaveBeenCalledWith({
+      job_id: "job_1",
+      candidate_id: "c001",
+      start_s: 118,
+      end_s: 148,
+      layout: "fit",
+      captions: false,
+    });
+  });
+
+  it("falls back like the server for a layout or style it no longer lists", async () => {
+    api.getHealth.mockResolvedValue({
+      ...HEALTH,
+      caption_styles: ["classic"],
+      layouts: ["center_crop"],
+    });
+    api.getCandidateMedia.mockResolvedValue(MEDIA);
+    api.getJob.mockResolvedValue(
+      jobWith({ layout: "configured_region", caption_style: "boxed" }),
+    );
+
+    render(<ResultsScreen />);
+
+    expect(await findReady(1)).toBeTruthy();
+    expect(api.createExport).toHaveBeenCalledWith({
+      job_id: "job_1",
+      candidate_id: "c001",
+      start_s: 118,
+      end_s: 148,
+      layout: "center_crop",
+      captions: true,
+    });
+  });
+
+  it("opens the highlights video the job made instead of making another", async () => {
+    api.getJob.mockResolvedValue(
+      jobWith({
+        caption_style: "bold",
+        outputs: { clips: true, highlights: true },
+      }),
+    );
+    api.getJobStatuses.mockResolvedValue([
+      makeSummary({
+        highlights: [
+          {
+            render_id: "hl_auto",
+            kind: "highlights",
+            candidate_id: null,
+            state: "done",
+            file_available: true,
+            download_url: "/mock-media/highlights.mp4",
+            duration_s: 30,
+            created_at: "2026-11-20T12:00:01Z",
+            finished_at: "2026-11-20T12:00:09Z",
+          },
+        ],
+      }),
+    ]);
+    api.getHighlights.mockResolvedValue(highlightsVideo());
+
+    render(<ResultsScreen />);
+
+    expect(await findReady(1)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Highlights video" }));
+    expect(
+      await screen.findByText(
+        /The highlights video is ready \(0:30 · captioned\)/,
+      ),
+    ).toBeTruthy();
+    expect(api.getHighlights).toHaveBeenCalledWith("hl_auto");
+    expect(api.createHighlights).not.toHaveBeenCalled();
+
+    // A different video starts from the job's captions, so the same one would come back.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Make a different one" }),
+    );
+    await screen.findByRole("list", { name: "Play order" });
+    expect(
+      screen
+        .getByRole("switch", { name: "Burn in captions" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+  });
+
+  it("asks again for a waiting automatic video, which moves it up the queue", async () => {
+    api.getJob.mockResolvedValue(
+      jobWith({
+        caption_style: "bold",
+        outputs: { clips: true, highlights: true },
+      }),
+    );
+    api.getJobStatuses.mockResolvedValue([
+      makeSummary({
+        highlights: [
+          {
+            render_id: "hl_auto",
+            kind: "highlights",
+            candidate_id: null,
+            state: "queued",
+            file_available: false,
+            download_url: null,
+            duration_s: null,
+            created_at: "2026-11-20T12:00:01Z",
+            finished_at: null,
+          },
+        ],
+      }),
+    ]);
+    const waiting = highlightsVideo({
+      state: "queued",
+      download_url: null,
+      duration_s: null,
+      started_at: null,
+      finished_at: null,
+    });
+    api.getHighlights
+      .mockResolvedValueOnce(waiting)
+      .mockResolvedValue(highlightsVideo());
+    api.createHighlights.mockResolvedValue({
+      highlights: waiting,
+      created: false,
+    });
+
+    render(<ResultsScreen />);
+
+    expect(await findReady(1)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Highlights video" }));
+    expect(
+      await screen.findByText(/The highlights video is ready/),
+    ).toBeTruthy();
+    const automatic: CreateHighlightsRequest = {
+      job_id: "job_1",
+      segments: [{ candidate_id: "c001", start_s: 118, end_s: 148 }],
+      order: "chronological",
+      captions: true,
+      caption_style: "bold",
+    };
+    expect(api.createHighlights).toHaveBeenCalledTimes(1);
+    expect(api.createHighlights).toHaveBeenCalledWith(automatic);
+  });
+});
+
+describe("ResultsScreen for a job that made no clips (#268)", () => {
+  const HIGHLIGHTS_ONLY = makeJob({
+    options: {
+      range_start_s: null,
+      range_end_s: null,
+      clip_length: "auto",
+      outputs: { clips: false, highlights: true },
+      layout: "stacked",
+      caption_style: "bold",
+      captions: null,
+    },
+  });
+  const STACKED_MEDIA: CandidateMedia = {
+    ...MEDIA,
+    export: {
+      ...MEDIA.export,
+      layouts: ["center_crop", "stacked", "fit", "screenshare"],
+    },
+  };
+
+  beforeEach(() => {
+    api.getJob.mockResolvedValue(HIGHLIGHTS_ONLY);
+    api.getHealth.mockResolvedValue({
+      ...HEALTH,
+      caption_styles: ["classic", "bold", "karaoke", "boxed", "minimal"],
+    });
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(STACKED_MEDIA);
+    api.createExport.mockImplementation(async (req: CreateExportRequest) => ({
+      export: makeExport(req, {
+        state: "queued",
+        download_url: null,
+        finished_at: null,
+      }),
+      created: true,
+    }));
+    api.getExport.mockImplementation(() => new Promise(() => undefined));
+  });
+
+  it("asks for no clips, covers them with a frame from the preview, and renders one on request", async () => {
+    poster.clipPoster.mockResolvedValueOnce("data:image/jpeg;base64,PREVIEW");
+
+    render(<ResultsScreen />);
+
+    const renderButton = await screen.findByRole("button", {
+      name: "Render clip 1",
+    });
+    // The cover is a frame of the moment, 1.5 s in, from the preview video.
+    await vi.waitFor(() =>
+      expect(poster.clipPoster).toHaveBeenCalledWith(
+        "/mock-media/preview.mp4",
+        {
+          atS: 119.5,
+        },
+      ),
+    );
+    const tile = screen.getByTestId("clip-tile");
+    await vi.waitFor(() =>
+      expect(
+        tile.querySelector('img[src="data:image/jpeg;base64,PREVIEW"]'),
+      ).not.toBeNull(),
+    );
+    expect(api.createExport).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole("button", { name: "Render clip 1 to download it" }),
+    ).toBeTruthy();
+
+    fireEvent.click(renderButton);
+
+    // The job's own look, as the server would have rendered it automatically.
+    await vi.waitFor(() => expect(api.createExport).toHaveBeenCalledTimes(1));
+    expect(api.createExport).toHaveBeenCalledWith({
+      job_id: "job_1",
+      candidate_id: "c001",
+      start_s: 118,
+      end_s: 148,
+      layout: "stacked",
+      captions: true,
+      caption_style: "bold",
+    });
+    expect(
+      await screen.findByRole("button", {
+        name: /^download clip 1 \(not ready yet\)$/i,
+      }),
+    ).toBeTruthy();
+  });
+
+  it("renders a clip when its Download is pressed", async () => {
+    render(<ResultsScreen />);
+
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Render clip 1 to download it",
+      }),
+    );
+
+    await vi.waitFor(() => expect(api.createExport).toHaveBeenCalledTimes(1));
+  });
+
+  it("opens a linked clip without rendering it, and renders it from the pop-up", async () => {
+    startAt("/jobs/job_1/results?clip=c001");
+
+    render(<ResultsScreen />);
+
+    const dialog = await screen.findByRole("dialog");
+    const renderButton = await within(dialog).findByRole("button", {
+      name: /render this clip/i,
+    });
+    expect(api.createExport).not.toHaveBeenCalled();
+
+    fireEvent.click(renderButton);
+
+    await vi.waitFor(() => expect(api.createExport).toHaveBeenCalledTimes(1));
+    expect(
+      within(dialog).queryByRole("button", { name: /render this clip/i }),
+    ).toBeNull();
+  });
+
+  it("still shows a clip asked for before", async () => {
+    window.localStorage.setItem(
+      "autoclipper.exports.job_1",
+      JSON.stringify({ c001: "exp_earlier" }),
+    );
+    api.getExport.mockResolvedValue(
+      makeExport(
+        {
+          job_id: "job_1",
+          candidate_id: "c001",
+          start_s: 118,
+          end_s: 148,
+          layout: "stacked",
+          captions: true,
+          caption_style: "bold",
+        },
+        { export_id: "exp_earlier" },
+      ),
+    );
+
+    render(<ResultsScreen />);
+
+    expect(await findReady(1)).toBeTruthy();
+    expect(api.getExport).toHaveBeenCalledWith("exp_earlier");
+    expect(api.createExport).not.toHaveBeenCalled();
+  });
+
+  it("says a clip can't be exported without offering to render it", async () => {
+    api.getCandidateMedia.mockResolvedValue({
+      ...MEDIA,
+      export: {
+        ...MEDIA.export,
+        status: "unavailable",
+        reason: "source_unavailable",
+        message: "Export isn't available.",
+        layouts: [],
+      },
+    });
+
+    render(<ResultsScreen />);
+
+    expect(await screen.findByText("No video")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Render clip 1" })).toBeNull();
+  });
+});
+
+describe("ResultsScreen shows why a finished clip fell back (#268)", () => {
+  const NOTE =
+    "The layout this analysis asked for isn't available on this server now, so this clip uses the default layout.";
+
+  beforeEach(() => {
+    api.getHealth.mockResolvedValue(HEALTH);
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(MEDIA);
+    api.createExport.mockImplementation(async (req: CreateExportRequest) => ({
+      export: makeExport(req, {
+        effective_layout: "center_crop",
+        layout_note: NOTE,
+      }),
+      created: false,
+    }));
+  });
+
+  it("in the warnings popover once, and in the clip's pop-up", async () => {
+    render(<ResultsScreen />);
+
+    expect(await findReady(1)).toBeTruthy();
+    const warnings = openWarnings();
+    expect(warnings).toContain(
+      "Clip 1 didn't render exactly as this analysis asked. Open it to see why.",
+    );
+    expect(warnings).not.toContain(NOTE);
+    // The grid doesn't repeat it.
+    expect(screen.queryByTestId("clip-layout-note")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /^clip 1:/i }));
+    const note = await screen.findByTestId("clip-layout-note");
+    expect(note.textContent).toBe(NOTE);
+    expect(note.closest('[role="dialog"]')).not.toBeNull();
+  });
+
+  it("not while the clip is still rendering", async () => {
+    api.createExport.mockImplementation(async (req: CreateExportRequest) => ({
+      export: makeExport(req, {
+        state: "running",
+        download_url: null,
+        finished_at: null,
+        layout_note: null,
+      }),
+      created: false,
+    }));
+    api.getExport.mockImplementation(() => new Promise(() => undefined));
+
+    render(<ResultsScreen />);
+
+    await screen.findByRole("progressbar", { name: "Rendering" });
+    expect(screen.queryByRole("button", { name: /warnings?$/ })).toBeNull();
   });
 });
 
