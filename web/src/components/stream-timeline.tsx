@@ -2,13 +2,16 @@
 
 // Whole-stream timeline view (#67, made scrubbable in #189, restyled in #264). A scrub track spans
 // the VOD: the measured chat rate (amber area) and loudness (line) from the result's `activity`
-// (#213), and a span per ranked moment with its rank inside. Hovering or dragging shows the time,
-// the moment there and a preview frame when preview media exists; clicking a span (or pressing
-// Enter on the track) opens that moment's clip pop-up. Under the track, the top moments in stream
-// order give one keyboard stop each. An older result without `activity` shows no curve, never an
-// invented one (AGENTS.md § 6.3).
+// (#213), and a span per ranked moment with its rank inside. An analysis of part of the VOD
+// (`analysis_range`) starts zoomed to that part, with a toggle to the whole VOD, where the rest is
+// dimmed. A rank label that would cover a better one isn't drawn (the list names every moment).
+// Hovering or dragging shows the time, the moment there and a preview frame when preview media
+// exists; clicking a span (or pressing Enter on the track) opens that moment's clip pop-up. Under
+// the track, the top moments in stream order give one keyboard stop each. An older result without
+// `activity` shows no curve, never an invented one (AGENTS.md § 6.3).
 
 import {
+  useEffect,
   useId,
   useMemo,
   useRef,
@@ -22,7 +25,8 @@ import {
 import { ScoreValue } from "@/components/results/score-panel";
 import { EmptyState } from "@/components/ui/empty-state";
 import { InfoTip } from "@/components/ui/info-tip";
-import type { Activity, Candidate } from "@/lib/api/types";
+import { SegmentedToggle } from "@/components/ui/segmented-toggle";
+import type { Activity, AnalysisRange, Candidate } from "@/lib/api/types";
 import { formatTime } from "@/lib/format";
 import { titleFor } from "@/lib/reason";
 
@@ -30,15 +34,19 @@ import { activitySummary, drawableActivity } from "./timeline/activity";
 import { ActivityCurve } from "./timeline/activity-curve";
 import {
   adjacentMomentStart,
+  analyzedWindow,
   clamp,
+  isInWindow,
   momentAt,
   pctOf,
   popoverAlign,
+  RANK_LABEL_SLOT_PX,
   rankLabelLanes,
   rulerTicks,
   safeDuration,
   spanGeometry,
   timeAtClientX,
+  type TimeWindow,
 } from "./timeline/geometry";
 import { ScrubPreview } from "./timeline/scrub-preview";
 import {
@@ -70,6 +78,57 @@ function spanLabel(candidate: Candidate): string {
 /** Where each lane's rank labels sit inside the track. */
 const LANE_TOP = ["top-1.5", "bottom-1.5", "top-1/2 -translate-y-1/2"];
 
+/** How far a rank label's centre stays inside the track's ends (its CSS `clamp`), in px. */
+const LABEL_EDGE_PX = 12;
+
+type Zoom = "range" | "whole";
+
+/** How wide (px) a not-analyzed band must be to say "Not analyzed" inside it. */
+const BAND_LABEL_MIN_PX = 96;
+
+/** The part of the VOD before (`start`) or after (`end`) the analyzed range, `pct` wide. */
+function NotAnalyzedBand({
+  side,
+  pct,
+  trackPx,
+}: {
+  side: "start" | "end";
+  pct: number;
+  trackPx: number;
+}) {
+  if (!(pct > 0)) return null;
+  const labelled = trackPx > 0 && (pct / 100) * trackPx >= BAND_LABEL_MIN_PX;
+  return (
+    <span
+      aria-hidden="true"
+      data-testid="not-analyzed"
+      style={{ width: `${pct}%` }}
+      className={`pointer-events-none absolute inset-y-0 flex items-center justify-center border-dashed border-ink-tertiary bg-surface-elevated/75 ${
+        side === "start" ? "left-0 border-r" : "right-0 border-l"
+      }`}
+    >
+      {labelled && (
+        <span className="text-2xs font-medium text-ink-secondary">
+          Not analyzed
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** The scrub track's width in pixels, 0 until it's measured (and in tests without layout). */
+function useTrackWidth(): [(element: HTMLElement | null) => void, number] {
+  const [element, setElement] = useState<HTMLElement | null>(null);
+  const [width, setWidth] = useState(0);
+  useEffect(() => {
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => setWidth(element.clientWidth));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [element]);
+  return [setElement, width];
+}
+
 export function StreamTimeline({
   jobId,
   durationS,
@@ -78,6 +137,7 @@ export function StreamTimeline({
   selectedId,
   onOpen,
   activity,
+  analysisRange = null,
 }: {
   jobId: string;
   durationS: number;
@@ -89,6 +149,8 @@ export function StreamTimeline({
   onOpen: (candidate: Candidate) => void;
   /** The result's chat and loudness over the stream; omitted in older results (no curve). */
   activity?: Activity | null;
+  /** The part of the VOD that was analyzed, when not all of it (contract § 4.1). */
+  analysisRange?: AnalysisRange | null;
 }) {
   const hintId = useId();
   const pressRef = useRef<{ x: number; dragged: boolean } | null>(null);
@@ -96,6 +158,10 @@ export function StreamTimeline({
   const suppressClickRef = useRef(false);
   // The timeline panel: the scrub label is kept inside it (see ScrubPreview).
   const panelRef = useRef<HTMLElement | null>(null);
+  // The ruler and track: the scrub label stays below its top, so the legend stays readable.
+  const scaleRef = useRef<HTMLDivElement | null>(null);
+  const [trackRef, trackPx] = useTrackWidth();
+  const [zoom, setZoom] = useState<Zoom>("range");
   const [cursorS, setCursorS] = useState<number | null>(null);
   const [scrubVia, setScrubVia] = useState<ScrubVia | null>(null);
   // The moment row being hovered or focused: it names the label even where it overlaps a
@@ -103,13 +169,40 @@ export function StreamTimeline({
   const [rowMomentId, setRowMomentId] = useState<string | null>(null);
 
   const duration = safeDuration(durationS);
+  const range = useMemo(
+    () => analyzedWindow(analysisRange, duration),
+    [analysisRange, duration],
+  );
+  // What the track shows: the analyzed part (the default when there is one) or the whole VOD.
+  const zoomed = range !== null && zoom === "range";
+  const viewStart = zoomed ? range.startS : 0;
+  const viewEnd = zoomed ? range.endS : duration;
+  const view: TimeWindow = useMemo(
+    () => ({ startS: viewStart, endS: viewEnd }),
+    [viewStart, viewEnd],
+  );
+  const viewLength = viewEnd - viewStart;
   const ranked = useMemo(
     () => [...candidates].sort((a, b) => a.rank - b.rank),
     [candidates],
   );
   const top = useMemo(() => ranked.slice(0, TOP_MOMENTS), [ranked]);
-  const lanes = useMemo(() => rankLabelLanes(top, duration), [top, duration]);
-  const ticks = useMemo(() => rulerTicks(duration), [duration]);
+  // Labels a label's width apart once the track is measured, so they never overlap at 375 px.
+  const lanes = useMemo(
+    () =>
+      rankLabelLanes(
+        top,
+        view,
+        trackPx > 0
+          ? {
+              gapPct: (RANK_LABEL_SLOT_PX / trackPx) * 100,
+              edgePct: (LABEL_EDGE_PX / trackPx) * 100,
+            }
+          : {},
+      ),
+    [top, view, trackPx],
+  );
+  const ticks = useMemo(() => rulerTicks(view), [view]);
   const { sources, ensure, markFailed } = usePreviewMedia(jobId, top, duration);
   const drawable = useMemo(
     () => drawableActivity(activity, duration),
@@ -132,6 +225,8 @@ export function StreamTimeline({
 
   const topIds = new Set(top.map((c) => c.candidate_id));
   const others = ranked.filter((c) => !topIds.has(c.candidate_id));
+  const shownTop = top.filter((c) => isInWindow(c, view));
+  const shownOthers = others.filter((c) => isInWindow(c, view));
   const chronologicalTop = [...top].sort(
     (a, b) => a.start_s - b.start_s || a.rank - b.rank,
   );
@@ -150,14 +245,14 @@ export function StreamTimeline({
     scrubVia !== null
       ? previewSourceFor(sliderS, sources, scrubMoment?.candidate_id ?? null)
       : null;
-  const cursorPct = pctOf(sliderS, duration);
+  const cursorPct = pctOf(sliderS, view);
 
   function open(candidate: Candidate | null) {
     if (candidate) onOpen(candidate);
   }
 
   function showAt(timeS: number, via: ScrubVia, rowId: string | null = null) {
-    setCursorS(clamp(timeS, 0, duration));
+    setCursorS(clamp(timeS, viewStart, viewEnd));
     setScrubVia(via);
     setRowMomentId(rowId);
   }
@@ -174,7 +269,7 @@ export function StreamTimeline({
       press.dragged = true;
     }
     const rect = event.currentTarget.getBoundingClientRect();
-    showAt(timeAtClientX(event.clientX, rect, duration), "pointer");
+    showAt(timeAtClientX(event.clientX, rect, view), "pointer");
   }
 
   function handlePointerDown(event: PointerEvent<HTMLDivElement>) {
@@ -202,7 +297,7 @@ export function StreamTimeline({
       return;
     }
     const rect = event.currentTarget.getBoundingClientRect();
-    const timeS = timeAtClientX(event.clientX, rect, duration);
+    const timeS = timeAtClientX(event.clientX, rect, view);
     setCursorS(timeS);
     open(momentAt(timeS, ranked, duration));
   }
@@ -217,7 +312,7 @@ export function StreamTimeline({
 
   function handleTrackKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
-    const step = Math.max(1, duration / 100) * (event.shiftKey ? 10 : 1);
+    const step = Math.max(1, viewLength / 100) * (event.shiftKey ? 10 : 1);
     let next: number | null = null;
     switch (event.key) {
       case "ArrowRight":
@@ -235,10 +330,10 @@ export function StreamTimeline({
         next = adjacentMomentStart(sliderS, ranked, -1) ?? sliderS;
         break;
       case "Home":
-        next = 0;
+        next = viewStart;
         break;
       case "End":
-        next = duration;
+        next = viewEnd;
         break;
       case "Enter":
       case " ":
@@ -258,6 +353,12 @@ export function StreamTimeline({
       ? "Press Enter to open"
       : "Click to open"
     : null;
+  function changeZoom(next: Zoom) {
+    setZoom(next);
+    setCursorS(null);
+    setScrubVia(null);
+  }
+
   const sliderValueText = `${formatTime(sliderS)} of ${formatTime(duration)}${
     sliderMoment
       ? `, inside moment #${sliderMoment.rank}: ${titleFor(sliderMoment)}. Press Enter to open it.`
@@ -274,7 +375,7 @@ export function StreamTimeline({
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
           <ul
             aria-label="Timeline legend"
-            className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-secondary"
+            className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-ink-secondary"
           >
             <li className="inline-flex items-center gap-1.5">
               <span
@@ -310,14 +411,40 @@ export function StreamTimeline({
                 Loudness
               </li>
             )}
+            {range && !zoomed && (
+              <li className="inline-flex items-center gap-1.5">
+                <span
+                  aria-hidden="true"
+                  className="h-2.5 w-3 rounded-[3px] border border-dashed border-ink-tertiary bg-surface-elevated"
+                />
+                Not analyzed
+              </li>
+            )}
           </ul>
-          <InfoTip label="About the timeline" side="bottom">
-            The whole stream, start to end. Hover or drag along it to preview a
-            frame; the numbered spans are the top moments (#1 is the best).
-            Click one to open its clip. With the keyboard, arrows move through
-            the stream, Page Up and Page Down jump between moments and Enter
-            opens the one under the playhead.
-          </InfoTip>
+          <div className="flex items-center gap-1.5">
+            {range && (
+              <SegmentedToggle
+                label="Timeline shows"
+                size="sm"
+                value={zoomed ? "range" : "whole"}
+                onChange={changeZoom}
+                options={[
+                  {
+                    value: "range",
+                    label: `Analyzed ${formatTime(range.startS)}–${formatTime(range.endS)}`,
+                  },
+                  { value: "whole", label: "Whole VOD" },
+                ]}
+              />
+            )}
+            <InfoTip label="About the timeline" side="bottom">
+              The stream over time, with its chat and loudness. Hover or drag
+              along it to preview a frame; the numbered spans are the top
+              moments (#1 is the best). Click one to open its clip. With the
+              keyboard, arrows move through the stream, Page Up and Page Down
+              jump between moments and Enter opens the one under the playhead.
+            </InfoTip>
+          </div>
         </div>
         {summary && (
           <p className="sr-only" data-testid="activity-summary">
@@ -325,7 +452,7 @@ export function StreamTimeline({
           </p>
         )}
 
-        <div className="flex min-w-0 flex-col gap-1">
+        <div ref={scaleRef} className="flex min-w-0 flex-col gap-1">
           {/* Time ruler on the same percentage scale as every span below. */}
           <div
             aria-hidden="true"
@@ -338,9 +465,13 @@ export function StreamTimeline({
                   : tick.pct === 100
                     ? "-translate-x-full"
                     : "-translate-x-1/2";
-              // Keep the ends and every other interior label on narrow screens.
+              // Narrow screens keep the ends and every other interior label, but none
+              // close enough to an end label to run into it.
+              const interior = tick.pct > 0 && tick.pct < 100;
               const narrowHidden =
-                index % 2 === 1 && tick.pct !== 100 ? "hidden sm:inline" : "";
+                interior && (index % 2 === 1 || tick.pct < 25 || tick.pct > 75)
+                  ? "hidden sm:inline"
+                  : "";
               return (
                 <span
                   key={tick.seconds}
@@ -371,15 +502,17 @@ export function StreamTimeline({
               timeS={sliderS}
               onSourceError={markFailed}
               boundsRef={panelRef}
+              topRef={scaleRef}
               reserveFrame={sources.length > 0}
             />
             <div
+              ref={trackRef}
               role="slider"
               tabIndex={0}
               aria-label="Scrub through the stream"
               aria-describedby={hintId}
-              aria-valuemin={0}
-              aria-valuemax={Math.round(duration)}
+              aria-valuemin={Math.round(viewStart)}
+              aria-valuemax={Math.round(viewEnd)}
               aria-valuenow={Math.round(sliderS)}
               aria-valuetext={sliderValueText}
               data-testid="scrub-track"
@@ -414,12 +547,41 @@ export function StreamTimeline({
                   />
                 ))}
 
-              {/* Measured chat and loudness, under the moment spans. */}
-              <ActivityCurve activity={activity} durationS={duration} />
+              {/* Measured chat and loudness, under the moment spans: drawn for the whole
+                  VOD and stretched so the part on screen fills the track. */}
+              <div
+                aria-hidden="true"
+                data-testid="activity-layer"
+                style={{
+                  left: `${(-viewStart / viewLength) * 100}%`,
+                  width: `${(duration / viewLength) * 100}%`,
+                }}
+                className="pointer-events-none absolute inset-y-0"
+              >
+                <ActivityCurve activity={activity} durationS={duration} />
+              </div>
+
+              {/* The whole VOD of a ranged analysis: what wasn't analyzed is a lighter band
+                  over the curve, with a dashed line at each end of the range, so it reads with or
+                  without activity behind it. A band wide enough says so. */}
+              {range && !zoomed && (
+                <>
+                  <NotAnalyzedBand
+                    side="start"
+                    pct={pctOf(range.startS, view)}
+                    trackPx={trackPx}
+                  />
+                  <NotAnalyzedBand
+                    side="end"
+                    pct={100 - pctOf(range.endS, view)}
+                    trackPx={trackPx}
+                  />
+                </>
+              )}
 
               {/* Lower-ranked moments first so the top moments paint over them. */}
-              {others.map((candidate) => {
-                const { leftPct, widthPct } = spanGeometry(candidate, duration);
+              {shownOthers.map((candidate) => {
+                const { leftPct, widthPct } = spanGeometry(candidate, view);
                 const isSelected = candidate.candidate_id === selectedId;
                 return (
                   <span
@@ -435,8 +597,8 @@ export function StreamTimeline({
                   />
                 );
               })}
-              {[...top].reverse().map((candidate) => {
-                const { leftPct, widthPct } = spanGeometry(candidate, duration);
+              {[...shownTop].reverse().map((candidate) => {
+                const { leftPct, widthPct } = spanGeometry(candidate, view);
                 const isSelected = candidate.candidate_id === selectedId;
                 const isHovered =
                   scrubMoment?.candidate_id === candidate.candidate_id;
@@ -459,10 +621,12 @@ export function StreamTimeline({
                 );
               })}
 
-              {/* Each top moment's rank, inside its span (lanes keep close ones apart). */}
-              {top.map((candidate) => {
-                const { leftPct, widthPct } = spanGeometry(candidate, duration);
-                const lane = lanes.get(candidate.candidate_id) ?? 0;
+              {/* Each top moment's rank, inside its span (lanes keep close ones apart;
+                  one with no room left is only a span). */}
+              {shownTop.map((candidate) => {
+                const lane = lanes.get(candidate.candidate_id);
+                if (lane === undefined) return null;
+                const { leftPct, widthPct } = spanGeometry(candidate, view);
                 const isSelected = candidate.candidate_id === selectedId;
                 return (
                   <span
@@ -513,7 +677,7 @@ export function StreamTimeline({
       >
         <h2
           id={`${hintId}-moments`}
-          className="text-xs font-medium text-ink-secondary"
+          className="text-sm font-medium text-ink-secondary"
         >
           In stream order
         </h2>
@@ -551,7 +715,7 @@ export function StreamTimeline({
                 >
                   {candidate.rank}
                 </span>
-                <span className="text-xs text-ink-secondary tabular-nums">
+                <span className="text-ink-secondary tabular-nums">
                   {formatTime(candidate.start_s)}
                 </span>
                 <span className="truncate text-ink-primary">

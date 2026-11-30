@@ -7,6 +7,10 @@
 /** The slowest a hidden tab polls (api-contract § 9.1). */
 export const HIDDEN_POLL_INTERVAL_MS = 10_000;
 
+/** Retries after a network error: 2, 4 and 8 s, then every 10 s (api-contract § 9.1). */
+export const FIRST_BACKOFF_MS = 2000;
+export const MAX_BACKOFF_MS = 10_000;
+
 export interface PollOptions {
   /** This wait is a backoff after a network error: showing the tab must not end it early. */
   backoff?: boolean;

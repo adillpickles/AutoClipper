@@ -22,6 +22,7 @@ import {
   ApiRequestError,
   getApiClient,
   POLL_INTERVAL_MS,
+  SERVER_UNREACHABLE_MESSAGE,
 } from "@/lib/api/client";
 import type {
   AnalysisResult,
@@ -364,7 +365,7 @@ export function useClipExports(
           if (Date.now() - failingSince > GIVE_UP_AFTER_MS) {
             set(candidate.candidate_id, {
               kind: "error",
-              message: "Can't reach the server to render this clip.",
+              message: SERVER_UNREACHABLE_MESSAGE,
             });
             return;
           }

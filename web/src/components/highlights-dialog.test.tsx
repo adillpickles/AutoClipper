@@ -19,7 +19,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { HighlightsDialog, sequenceFor } from "@/components/highlights-dialog";
 import { focusableWithin } from "@/components/ui/dialog";
-import type { Candidate } from "@/lib/api/types";
+import type { Candidate, ExportAvailability } from "@/lib/api/types";
 import { rememberTrim } from "@/lib/job-state";
 
 const candidates: Candidate[] = [
@@ -270,10 +270,12 @@ describe("HighlightsDialog", () => {
 
     render(dialog(() => undefined));
 
-    const start1 = document.getElementById("start-c001") as HTMLInputElement;
-    const end1 = document.getElementById("end-c001") as HTMLInputElement;
-    expect(start1.value).toBe("112.5");
-    expect(end1.value).toBe("151");
+    const start1 = screen.getByLabelText(
+      "Start of moment #1",
+    ) as HTMLInputElement;
+    const end1 = screen.getByLabelText("End of moment #1") as HTMLInputElement;
+    expect(start1.value).toBe("1:52");
+    expect(end1.value).toBe("2:31");
     expect(screen.getByText("Trimmed")).toBeTruthy();
 
     fireEvent.click(
@@ -367,8 +369,10 @@ describe("HighlightsDialog", () => {
     );
 
     // Out-of-bounds saved trim (start 50 < min_start_s 88) falls back to candidate bounds (118..148).
-    const start1 = document.getElementById("start-c001") as HTMLInputElement;
-    expect(start1.value).toBe("118");
+    const start1 = screen.getByLabelText(
+      "Start of moment #1",
+    ) as HTMLInputElement;
+    expect(start1.value).toBe("1:58");
 
     // When a remembered export trim arrives after the dialog opened, untouched rows update.
     rerender(
@@ -392,7 +396,7 @@ describe("HighlightsDialog", () => {
         onClose={() => undefined}
       />,
     );
-    expect(start1.value).toBe("112");
+    expect(start1.value).toBe("1:52");
   });
 });
 
@@ -650,10 +654,230 @@ describe("HighlightsDialog with the job's automatic video (#268)", () => {
       </StrictMode>,
     );
 
-    await vi.waitFor(() => expect(api.getHighlights).toHaveBeenCalled());
+    expect(
+      await screen.findByRole("button", { name: "Make highlights video" }),
+    ).toBeTruthy();
+    expect(api.getHighlights).toHaveBeenCalled();
+    expect(screen.queryByText(/The highlights video is ready/)).toBeNull();
+  });
+
+  it("shows a quiet looking state, not the picker, while it looks", async () => {
+    let answer: (value: unknown) => void = () => undefined;
+    api.getJobStatuses.mockImplementation(
+      () => new Promise((resolve) => (answer = resolve)),
+    );
+    render(
+      <HighlightsDialog
+        jobId="job_1"
+        videoId="9000000001"
+        vodDurationS={360}
+        candidates={candidates}
+        automatic={automatic}
+        onClose={() => undefined}
+      />,
+    );
+
+    expect(screen.getByRole("status").textContent).toContain(
+      "Looking for this analysis's highlights video",
+    );
+    expect(
+      screen.queryByRole("button", { name: "Make highlights video" }),
+    ).toBeNull();
+    expect(screen.queryByRole("list", { name: "Play order" })).toBeNull();
+
+    // Nothing made yet: the picker, never having flashed before.
+    await act(async () => answer([{ job_id: "job_1", highlights: [] }]));
+    expect(
+      await screen.findByRole("button", { name: "Make highlights video" }),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Looking for/)).toBeNull();
+  });
+
+  it("goes straight to the picker when the job didn't ask for a video", () => {
+    render(
+      <HighlightsDialog
+        jobId="job_1"
+        videoId="9000000001"
+        vodDurationS={360}
+        candidates={candidates}
+        automatic={{ ...automatic, highlights: false }}
+        onClose={() => undefined}
+      />,
+    );
     expect(
       screen.getByRole("button", { name: "Make highlights video" }),
     ).toBeTruthy();
-    expect(screen.queryByText(/The highlights video is ready/)).toBeNull();
+    expect(api.getJobStatuses).not.toHaveBeenCalled();
+  });
+
+  // Every export unavailable (the VOD's file is gone, say): the job couldn't make a video.
+  const unavailable: ExportAvailability = {
+    status: "unavailable",
+    reason: "source_unavailable",
+    message: "The video file is gone.",
+    min_start_s: null,
+    max_end_s: null,
+    max_duration_s: null,
+    layouts: [],
+  };
+  const noExports: Record<string, ExportAvailability> = {
+    c001: unavailable,
+    c002: unavailable,
+  };
+
+  it("shows the picker, not a search that never ends, when no moment can be exported", () => {
+    render(
+      <HighlightsDialog
+        jobId="job_1"
+        videoId="9000000001"
+        vodDurationS={360}
+        candidates={candidates}
+        exportBounds={noExports}
+        automatic={automatic}
+        onClose={() => undefined}
+      />,
+    );
+    expect(screen.queryByText(/Looking for/)).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Make highlights video" }),
+    ).toBeTruthy();
+    expect(api.getJobStatuses).not.toHaveBeenCalled();
+  });
+
+  it("stops looking when the exports turn out to be unavailable", async () => {
+    // The lookup never answers: only the bounds arriving can end the looking state.
+    api.getJobStatuses.mockImplementation(() => new Promise(() => undefined));
+    const props = {
+      jobId: "job_1",
+      videoId: "9000000001",
+      vodDurationS: 360,
+      candidates,
+      automatic,
+      onClose: () => undefined,
+    };
+    const { rerender } = render(<HighlightsDialog {...props} />);
+    expect(screen.getByText(/Looking for/)).toBeTruthy();
+
+    rerender(<HighlightsDialog {...props} exportBounds={noExports} />);
+    expect(screen.queryByText(/Looking for/)).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Make highlights video" }),
+    ).toBeTruthy();
+  });
+});
+
+describe("HighlightsDialog trims and play order", () => {
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  function renderPicker() {
+    window.localStorage.clear();
+    render(
+      <HighlightsDialog
+        jobId="job_1"
+        videoId="9000000001"
+        vodDurationS={4000}
+        candidates={[
+          { ...candidates[0], start_s: 2701.22, end_s: 2731.5 },
+          { ...candidates[1], start_s: 3625, end_s: 3655 },
+        ]}
+        onClose={() => undefined}
+      />,
+    );
+  }
+
+  it("shows trims as VOD times and accepts h:mm:ss, m:ss or seconds", async () => {
+    api.createHighlights.mockResolvedValue({
+      highlights: video("done", {
+        download_url: "/mock-media/highlights.mp4",
+        duration_s: 60,
+      }),
+      created: true,
+    });
+    renderPicker();
+
+    const start1 = screen.getByLabelText(
+      "Start of moment #1",
+    ) as HTMLInputElement;
+    const end2 = screen.getByLabelText("End of moment #2") as HTMLInputElement;
+    // Never raw seconds ("2701.22", "3655").
+    expect(start1.value).toBe("45:01");
+    expect(end2.value).toBe("1:00:55");
+
+    // m:ss with decimals, applied when the field is left.
+    fireEvent.focus(start1);
+    fireEvent.change(start1, { target: { value: "45:05.5" } });
+    fireEvent.blur(start1);
+    expect(start1.value).toBe("45:05");
+    expect(screen.getByText("Trimmed")).toBeTruthy();
+
+    // Plain seconds, applied with Enter.
+    const start2 = screen.getByLabelText(
+      "Start of moment #2",
+    ) as HTMLInputElement;
+    fireEvent.change(start2, { target: { value: "3630" } });
+    fireEvent.keyDown(start2, { key: "Enter" });
+    expect(start2.value).toBe("1:00:30");
+
+    // Something that isn't a time is marked on Enter, then put back when the field is left.
+    fireEvent.change(end2, { target: { value: "soon" } });
+    fireEvent.keyDown(end2, { key: "Enter" });
+    expect(end2.getAttribute("aria-invalid")).toBe("true");
+    fireEvent.blur(end2);
+    expect(end2.value).toBe("1:00:55");
+    expect(end2.getAttribute("aria-invalid")).toBeNull();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Make highlights video" }),
+    );
+    await screen.findByText(/The highlights video is ready/);
+    expect(api.createHighlights).toHaveBeenCalledWith(
+      expect.objectContaining({
+        segments: [
+          { candidate_id: "c001", start_s: 2705.5, end_s: 2731.5 },
+          { candidate_id: "c002", start_s: 3630, end_s: 3655 },
+        ],
+      }),
+    );
+  });
+
+  it("keeps a moment's exact time when its shown value is typed back", () => {
+    renderPicker();
+    const start1 = screen.getByLabelText(
+      "Start of moment #1",
+    ) as HTMLInputElement;
+    fireEvent.change(start1, { target: { value: "45:01" } });
+    fireEvent.blur(start1);
+    expect(screen.queryByText("Trimmed")).toBeNull();
+  });
+
+  it("names the play order with ordinals throughout", () => {
+    window.localStorage.clear();
+    const ten: Candidate[] = Array.from({ length: 10 }, (_, index) => ({
+      ...candidates[0],
+      candidate_id: `c${index + 1}`,
+      rank: index + 1,
+      start_s: 10 + index * 30,
+      end_s: 30 + index * 30,
+    }));
+    render(
+      <HighlightsDialog
+        jobId="job_1"
+        videoId="9000000001"
+        vodDurationS={400}
+        candidates={ten}
+        onClose={() => undefined}
+      />,
+    );
+    expect(screen.getByText("Plays 1st")).toBeTruthy();
+    expect(screen.getByText("Plays 3rd")).toBeTruthy();
+    expect(screen.getByText("Plays 10th")).toBeTruthy();
+    expect(screen.queryByText(/Plays #/)).toBeNull();
+    const order = screen.getByRole("list", { name: "Play order" });
+    expect(order.lastElementChild?.getAttribute("aria-label")).toBe(
+      "10th: moment #10, 0:20",
+    );
   });
 });

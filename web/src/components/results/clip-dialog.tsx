@@ -69,7 +69,11 @@ export function ClipDialog({
 
   const header = (
     <div className="flex items-center justify-between gap-3">
-      <p className="text-xs text-ink-secondary tabular-nums" aria-live="polite">
+      {/* On a panel too: the scrim alone lets the results show through. */}
+      <p
+        className="text-sm text-ink-secondary tabular-nums sm:inline-flex sm:h-8 sm:items-center sm:rounded-pill sm:border sm:border-border-strong sm:bg-surface-panel sm:px-3"
+        aria-live="polite"
+      >
         Clip {index + 1} of {sequence.length}
       </p>
       <div className="flex items-center gap-1.5">

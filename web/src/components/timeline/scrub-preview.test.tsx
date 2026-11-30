@@ -140,10 +140,13 @@ describe("ScrubPreview placement", () => {
       sizerHeight = height,
       momentLabel = null,
       cardWidth = 800,
+      floorTop = null,
     }: {
       sizerHeight?: number;
       momentLabel?: string | null;
       cardWidth?: number;
+      /** The viewport y of `topRef`'s element (the ruler under the legend), when given. */
+      floorTop?: number | null;
     } = {},
   ) {
     const card = document.createElement("section");
@@ -156,6 +159,13 @@ describe("ScrubPreview placement", () => {
     vi.spyOn(track, "getBoundingClientRect").mockReturnValue(
       DOMRect.fromRect({ x: 0, y: 500, width: cardWidth, height: 96 }),
     );
+    const floor = document.createElement("div");
+    card.appendChild(floor);
+    if (floorTop !== null) {
+      vi.spyOn(floor, "getBoundingClientRect").mockReturnValue(
+        DOMRect.fromRect({ x: 0, y: floorTop, width: cardWidth, height: 116 }),
+      );
+    }
     // jsdom has no layout: give the label its size and the track as its offset parent.
     vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
       function (this: HTMLElement) {
@@ -180,6 +190,7 @@ describe("ScrubPreview placement", () => {
         timeS={180}
         onSourceError={vi.fn()}
         boundsRef={{ current: card }}
+        topRef={floorTop === null ? undefined : { current: floor }}
       />
     );
     const { rerender } = render(view(momentLabel), { container: track });
@@ -204,6 +215,14 @@ describe("ScrubPreview placement", () => {
     expect(label.style.top).toBe("-72px");
     // 12 px clear of the playhead at 240 px.
     expect(label.style.left).toBe("252px");
+  });
+
+  it("never covers the legend above the ruler, moving beside the playhead instead", () => {
+    // The card has room above the track, but the legend fills it down to the ruler at y 480.
+    const { label } = placeIn(300, 120, 30, { floorTop: 480 });
+    expect(label.dataset.placement).toBe("beside-right");
+    // 8 px below the ruler's top, not the card's.
+    expect(label.style.top).toBe("-12px");
   });
 
   it("keeps one placement while scrubbing on and off a moment (375 px)", () => {

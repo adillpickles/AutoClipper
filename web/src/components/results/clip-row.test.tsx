@@ -139,6 +139,30 @@ describe("ClipRow", () => {
     expect(signals.textContent).toContain("6× usual stream rate (z=3.4)");
   });
 
+  it("puts the pop-up's score and actions on solid panels, and keeps the player 9:16", () => {
+    render(
+      <ClipRow
+        jobId="job_1"
+        candidate={RICH_CANDIDATE}
+        score={99}
+        clip={DONE}
+        vod={VOD}
+        onRetry={vi.fn()}
+        variant="dialog"
+      />,
+    );
+    // Over the scrim, nothing under the pop-up may show through these columns (#281).
+    for (const id of ["clip-score-column", "clip-actions-column"]) {
+      expect(screen.getByTestId(id).className).toMatch(/bg-surface-panel/);
+      expect(screen.getByTestId(id).className).toMatch(/border-border-strong/);
+    }
+    // The player keeps its own height rather than the text column's.
+    const player = screen
+      .getByLabelText(/^Clip 1, 1:58–2:28/)
+      .closest(".aspect-\\[9\\/16\\]");
+    expect(player?.className).toContain("self-start");
+  });
+
   it("falls back cleanly for legacy 1.0 candidates without explanation fields", () => {
     renderRow(DONE, {
       candidate_id: "c009",

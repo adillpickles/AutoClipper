@@ -12,8 +12,11 @@ import {
   ListIcon,
   RefreshIcon,
 } from "@/components/ui/icons";
+import { FOCUS_RING } from "@/components/ui/button";
+import { useEdgeFade } from "@/components/ui/edge-fade";
+import { handleRovingKey } from "@/components/ui/roving";
 import { SearchField } from "@/components/ui/search-field";
-import { SegmentedToggle } from "@/components/ui/segmented-toggle";
+import { Tooltip } from "@/components/ui/tooltip";
 import {
   STATE_FILTERS,
   type LibraryLayout,
@@ -41,9 +44,59 @@ export interface ToolbarChannel {
 }
 
 /**
- * The library's toolbar: search, status chips with counts (one row that scrolls sideways when
- * it doesn't fit), the channel being shown, the view toggle (icons below 1280px) and refresh;
- * the number of analyses sits underneath.
+ * The view switcher: By channel · All · Gallery, a radio group (one Tab stop, arrows move and
+ * select). Below 1280px the labels are hidden by CSS, so the server and the browser draw the
+ * same thing and nothing shifts once the page hydrates; each label stays the segment's name,
+ * and a tooltip shows it while it's hidden.
+ */
+function ViewToggle({
+  value,
+  onChange,
+}: {
+  value: LibraryLayout;
+  onChange: (layout: LibraryLayout) => void;
+}) {
+  // Only whether the tooltips are on; the layout never depends on it.
+  const wide = useMediaQuery("(min-width: 1280px)", true);
+  const values = LAYOUT_OPTIONS.map((option) => option.value);
+  return (
+    <div
+      role="radiogroup"
+      aria-label="View"
+      onKeyDown={(event) => handleRovingKey(event, values, value, onChange)}
+      className="inline-flex shrink-0 items-center gap-0.5 rounded-pill bg-surface-control p-0.5"
+    >
+      {LAYOUT_OPTIONS.map((option) => {
+        const selected = option.value === value;
+        return (
+          <Tooltip key={option.value} content={option.label} disabled={wide}>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={selected}
+              tabIndex={selected ? 0 : -1}
+              onClick={() => onChange(option.value)}
+              className={`inline-flex h-8 w-9 items-center justify-center gap-1.5 rounded-pill text-sm font-medium transition-colors duration-150 xl:w-auto xl:px-3 ${
+                selected
+                  ? "bg-surface-elevated text-ink-primary"
+                  : "text-ink-secondary hover:text-ink-primary"
+              } ${FOCUS_RING}`}
+            >
+              {option.icon}
+              <span className="max-xl:sr-only">{option.label}</span>
+            </button>
+          </Tooltip>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * The library's toolbar, in reading order at every width: search, status chips with counts (one
+ * row that scrolls sideways when it doesn't fit, fading at the edge that has more), the channel
+ * being shown, then the view toggle (icons below 1280px) and refresh; the number of analyses
+ * sits underneath. On a phone the search takes the first row.
  */
 export function LibraryToolbar({
   searchRef,
@@ -75,11 +128,10 @@ export function LibraryToolbar({
   /** "23 analyses", or null while loading. */
   summary: string | null;
 }) {
-  // Labels on the server and in tests; icons once a narrow screen is known.
-  const wide = useMediaQuery("(min-width: 1280px)", true);
+  const [chipsRef, chipsFade] = useEdgeFade<HTMLDivElement>();
   return (
     <section aria-label="Library filters" className="flex flex-col gap-2">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 lg:flex-nowrap">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 sm:flex-nowrap">
         <SearchField
           ref={searchRef}
           label="Search analyses"
@@ -87,26 +139,18 @@ export function LibraryToolbar({
           value={search}
           onChange={onSearchChange}
           shortcut
-          className="order-1 min-w-0 flex-1 sm:w-60 sm:flex-none"
+          className="w-full min-w-0 sm:w-60 sm:flex-none"
         />
-        <div className="order-2 ml-auto flex shrink-0 items-center gap-1 lg:order-3">
-          <SegmentedToggle
-            label="View"
-            value={layout}
-            onChange={onLayoutChange}
-            options={LAYOUT_OPTIONS}
-            iconOnly={!wide}
-          />
-          <IconButton label="Refresh" onClick={onRefresh}>
-            <RefreshIcon
-              className={refreshing ? "motion-safe:animate-spin" : undefined}
-            />
-          </IconButton>
-        </div>
-        <div className="order-3 flex w-full min-w-0 items-center gap-1.5 lg:order-2 lg:w-auto lg:flex-1">
-          {/* One row of chips that scrolls sideways when it doesn't fit, instead of wrapping.
-              The channel tag stays outside it, so its remove button is always in view. */}
-          <div className="-mx-1 min-w-0 [scrollbar-width:none] overflow-x-auto px-1 py-1 [&::-webkit-scrollbar]:hidden">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          {/* One row of chips that scrolls sideways when it doesn't fit, instead of wrapping,
+              with a fade at the edge that has more. The channel tag stays outside it, so its
+              remove button is always in view. */}
+          <div
+            ref={chipsRef}
+            style={chipsFade}
+            data-testid="library-chips"
+            className="-mx-1 min-w-0 [scrollbar-width:none] overflow-x-auto px-1 py-1 [&::-webkit-scrollbar]:hidden"
+          >
             <FilterChips
               label="Filter by status"
               value={filter}
@@ -138,10 +182,18 @@ export function LibraryToolbar({
             />
           )}
         </div>
+        <div className="flex shrink-0 items-center gap-1">
+          <ViewToggle value={layout} onChange={onLayoutChange} />
+          <IconButton label="Refresh" onClick={onRefresh}>
+            <RefreshIcon
+              className={refreshing ? "motion-safe:animate-spin" : undefined}
+            />
+          </IconButton>
+        </div>
       </div>
       <p
         aria-live="polite"
-        className="min-h-4 text-xs text-ink-tertiary tabular-nums"
+        className="min-h-4 text-2xs text-ink-tertiary tabular-nums"
       >
         {summary}
       </p>

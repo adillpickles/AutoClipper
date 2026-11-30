@@ -3,13 +3,14 @@
 // The results page while its analysis is queued or running (#264, replacing the progress
 // page): the VOD's thumbnail with a progress pill ("56% · ~4 min left" or "Queued · 2nd in
 // line"), the current step as one quiet line, and ten empty clip tiles that fill in when the
-// analysis is done. A failed analysis shows a quiet error, where it stopped, and "Try again"
-// first only when trying again can help.
+// analysis is done. A failed analysis shows the shared error state with where it stopped, and
+// "Try again" first only when trying again can help.
 
 import type { ReactNode } from "react";
 
 import { Button, ButtonLink } from "@/components/ui/button";
-import { AlertCircleIcon, FilmIcon } from "@/components/ui/icons";
+import { ErrorState } from "@/components/ui/error-state";
+import { FilmIcon } from "@/components/ui/icons";
 import { ProgressPill } from "@/components/ui/progress-pill";
 import type { Job, JobSummary } from "@/lib/api/types";
 import { formatTime } from "@/lib/format";
@@ -139,7 +140,7 @@ function JobMeta({ summary, videoId }: { summary: Summary; videoId: string }) {
         {summary?.title ?? `VOD ${videoId}`}
       </h1>
       {meta.length > 0 && (
-        <p className="text-xs text-ink-secondary tabular-nums">
+        <p className="text-sm text-ink-secondary tabular-nums">
           {meta.join(" · ")}
         </p>
       )}
@@ -213,47 +214,30 @@ export function FailedState({
           <JobMeta summary={summary} videoId={job.video_id} />
         </div>
       </header>
-      <section
-        role="alert"
-        className="flex max-w-lg flex-col items-start gap-3"
-      >
-        <div className="flex items-start gap-2.5">
-          <AlertCircleIcon className="mt-0.5 size-5 shrink-0 text-status-failed" />
-          <div className="flex flex-col gap-1">
-            <h2 className="text-base font-semibold text-ink-primary">
-              The analysis stopped
-            </h2>
-            <p className="text-sm text-pretty break-words text-ink-secondary">
-              {job.error?.message ??
-                "Something went wrong while analyzing this VOD."}
-            </p>
-            {stopped && (
-              <p
-                data-testid="job-stopped"
-                className="text-xs text-ink-secondary tabular-nums"
-              >
-                {stopped}
-              </p>
-            )}
-            {retryError && (
-              <p className="text-sm text-status-failed">{retryError}</p>
-            )}
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-2 pl-7">
-          {retryFirst ? (
-            <>
-              {tryAgain}
-              {another}
-            </>
-          ) : (
-            <>
-              {another}
-              {tryAgain}
-            </>
-          )}
-        </div>
-      </section>
+      {/* The app's one error style (no card, centred). Where it stopped is the quieter line;
+          a re-analysis that couldn't start says so under the actions. */}
+      <div className="flex flex-col items-center">
+        <ErrorState
+          alert
+          title="The analysis stopped"
+          message={
+            job.error?.message ??
+            "Something went wrong while analyzing this VOD."
+          }
+          details={stopped ?? undefined}
+          primaryAction={retryFirst ? tryAgain : another}
+          secondaryAction={retryFirst ? another : tryAgain}
+          className={retryError ? "pb-3 sm:pb-3" : ""}
+        />
+        {retryError && (
+          <p
+            role="alert"
+            className="max-w-md px-5 text-center text-sm text-pretty text-status-failed"
+          >
+            {retryError}
+          </p>
+        )}
+      </div>
     </div>
   );
 }

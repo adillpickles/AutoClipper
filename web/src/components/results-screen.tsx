@@ -41,6 +41,7 @@ import { IconButton } from "@/components/ui/icon-button";
 import { CloseIcon } from "@/components/ui/icons";
 import { Spinner } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
+import { SERVER_UNREACHABLE_MESSAGE } from "@/lib/api/client";
 import type { AnalysisResult, Candidate, JobOptions } from "@/lib/api/types";
 import { clipLayoutNote, isClipReady, PENDING_CLIP } from "@/lib/clip-export";
 import { isTrimReset, rememberedTrims, type SavedTrim } from "@/lib/job-state";
@@ -154,15 +155,26 @@ function JobResults({ jobId }: { jobId: string }) {
   const { view, summary, reset } = useJobResult(jobId, attempt);
   const retry = useReanalyze(jobId);
 
+  // The breadcrumb names what the header names: the VOD's title, else its ID.
+  const job =
+    view.kind === "active" || view.kind === "failed" || view.kind === "result"
+      ? view.job
+      : null;
   const title =
-    view.kind === "result" ? view.result.vod.title : (summary?.title ?? null);
+    (view.kind === "result" ? view.result.vod.title : null) ??
+    summary?.title ??
+    null;
+  const crumb =
+    title ??
+    (job
+      ? `VOD ${job.video_id}`
+      : view.kind === "missing"
+        ? "Not found"
+        : "Analysis");
   const crumbs = (
     <TopBarTitle>
       <Breadcrumbs
-        items={[
-          { label: "Library", href: "/library" },
-          { label: title ?? "Analysis" },
-        ]}
+        items={[{ label: "Library", href: "/library" }, { label: crumb }]}
       />
     </TopBarTitle>
   );
@@ -187,20 +199,22 @@ function JobResults({ jobId }: { jobId: string }) {
       );
       break;
     case "missing":
+      // All that's known is that the server has no job with this ID (the server's own message
+      // guesses at why).
       body = (
         <ErrorState
           heading="h1"
           tone="signal"
-          title="This analysis no longer exists"
-          message={view.message}
+          title="Analysis not found"
+          message={`The server has no analysis with the ID ${jobId}.`}
           primaryAction={
-            <ButtonLink href="/" variant="primary">
-              Analyze a VOD
+            <ButtonLink href="/library" variant="primary">
+              Open the Library
             </ButtonLink>
           }
           secondaryAction={
-            <ButtonLink href="/library" variant="ghost">
-              Open the Library
+            <ButtonLink href="/" variant="ghost">
+              Analyze a VOD
             </ButtonLink>
           }
         />
@@ -212,15 +226,9 @@ function JobResults({ jobId }: { jobId: string }) {
         <ErrorState
           heading="h1"
           alert
-          title={
-            view.kind === "offline"
-              ? "Can't reach the server"
-              : "Can't show these results"
-          }
+          title="Couldn't load the results"
           message={
-            view.kind === "offline"
-              ? "Check that AutoClipper is running, then try again."
-              : view.message
+            view.kind === "offline" ? SERVER_UNREACHABLE_MESSAGE : view.message
           }
           primaryAction={
             <Button
@@ -232,11 +240,6 @@ function JobResults({ jobId }: { jobId: string }) {
             >
               Try again
             </Button>
-          }
-          secondaryAction={
-            <ButtonLink href="/library" variant="ghost">
-              Open the Library
-            </ButtonLink>
           }
         />
       );
@@ -613,6 +616,7 @@ function TimelineView({
           selectedId={selectedId}
           onOpen={onOpen}
           activity={result.activity}
+          analysisRange={result.analysis_range ?? null}
         />
       )}
     </LazyView>

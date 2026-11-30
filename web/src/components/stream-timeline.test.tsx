@@ -177,6 +177,65 @@ describe("StreamTimeline", () => {
     expect(screen.queryByTestId("activity-curve")).toBeNull();
   });
 
+  it("starts zoomed to the analyzed range, with a way to see the whole VOD", () => {
+    renderTimeline({ analysisRange: { start_s: 100, end_s: 300 } });
+
+    const shows = screen.getByRole("radiogroup", { name: "Timeline shows" });
+    const zoom = screen.getByRole("radio", { name: "Analyzed 1:40–5:00" });
+    expect(shows.contains(zoom)).toBe(true);
+    expect(zoom.getAttribute("aria-checked")).toBe("true");
+    // Every position is on the range's scale: 118 s is 9% of the way from 1:40 to 5:00.
+    const span = () =>
+      document.querySelector('[data-span-id="c001"]') as HTMLElement;
+    expect(span().getAttribute("data-span-left-pct")).toBe("9.00");
+    const ticks = () =>
+      [...document.querySelectorAll("[data-ruler-tick]")].map((tick) =>
+        tick.getAttribute("data-ruler-tick"),
+      );
+    expect(ticks()[0]).toBe("100");
+    expect(ticks().at(-1)).toBe("300");
+    expect(
+      screen.getByTestId("scrub-track").getAttribute("aria-valuemin"),
+    ).toBe("100");
+    expect(screen.queryAllByTestId("not-analyzed")).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("radio", { name: "Whole VOD" }));
+    expect(span().getAttribute("data-span-left-pct")).toBe(
+      ((118 / 360) * 100).toFixed(2),
+    );
+    expect(ticks()[0]).toBe("0");
+    // What wasn't analyzed is dimmed, and the legend says so.
+    const outside = screen.getAllByTestId("not-analyzed");
+    expect(outside).toHaveLength(2);
+    expect(Number.parseFloat(outside[0].style.width)).toBeCloseTo(
+      (100 / 360) * 100,
+      3,
+    );
+    // The band after the range runs from 5:00 to the end.
+    expect(Number.parseFloat(outside[1].style.width)).toBeCloseTo(
+      (60 / 360) * 100,
+      3,
+    );
+    // A lighter band with a dashed edge at the range, visible with or without a curve.
+    expect(outside[0].className).toContain("bg-surface-elevated");
+    expect(outside[0].className).toContain("border-dashed");
+    expect(
+      screen.getByRole("list", { name: "Timeline legend" }).textContent,
+    ).toContain("Not analyzed");
+  });
+
+  it("offers no zoom without a range, or for one covering the whole VOD", () => {
+    renderTimeline();
+    expect(
+      screen.queryByRole("radiogroup", { name: "Timeline shows" }),
+    ).toBeNull();
+    cleanup();
+    renderTimeline({ analysisRange: { start_s: 0, end_s: 360 } });
+    expect(
+      screen.queryByRole("radiogroup", { name: "Timeline shows" }),
+    ).toBeNull();
+  });
+
   it("centres each rank label on its span, even at the stream's start and end", () => {
     const edges: Candidate[] = [
       { ...OVERLAPPING_CANDIDATES[0], start_s: 0, end_s: 8 },

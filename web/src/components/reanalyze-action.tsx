@@ -10,10 +10,13 @@ import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogHeader } from "@/components/ui/dialog";
-import { ApiRequestError, getApiClient } from "@/lib/api/client";
+import {
+  ApiRequestError,
+  getApiClient,
+  SERVER_UNREACHABLE_MESSAGE,
+} from "@/lib/api/client";
 
-const FAILED =
-  "Couldn't start the new analysis. Check that AutoClipper is running and try again.";
+const FAILED = `Couldn't start the new analysis. ${SERVER_UNREACHABLE_MESSAGE}`;
 
 /** Start a new analysis of `jobId`'s VOD and open its results page. */
 export function useReanalyze(jobId: string) {
