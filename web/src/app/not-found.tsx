@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 
 import { AppShell } from "@/components/shell/app-shell";
+import { MainContent } from "@/components/shell/main-content";
 import { ButtonLink } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 
@@ -12,11 +13,7 @@ export const metadata: Metadata = {
 export default function NotFound() {
   return (
     <AppShell>
-      <main
-        id="main-content"
-        tabIndex={-1}
-        className="flex flex-1 flex-col items-center justify-center px-4 pb-16 focus:outline-none"
-      >
+      <MainContent className="flex flex-1 flex-col items-center justify-center px-4 pb-16">
         <EmptyState
           heading="h1"
           title="Page not found"
@@ -28,7 +25,7 @@ export default function NotFound() {
             </ButtonLink>
           }
         />
-      </main>
+      </MainContent>
     </AppShell>
   );
 }

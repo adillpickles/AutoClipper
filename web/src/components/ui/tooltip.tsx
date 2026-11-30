@@ -122,7 +122,7 @@ export function Tooltip({
             ref={panelRef}
             role="tooltip"
             aria-hidden="true"
-            className="pointer-events-none invisible fixed top-0 left-0 z-[70] max-w-64 rounded-control border border-border-strong bg-surface-elevated px-2.5 py-1.5 text-xs font-medium text-ink-primary data-placed:visible motion-safe:animate-pop-in"
+            className="pointer-events-none invisible fixed top-0 left-0 z-[70] max-w-64 rounded-control border border-border-strong bg-surface-elevated px-2.5 py-1.5 text-sm font-medium text-ink-primary data-placed:visible motion-safe:animate-pop-in"
           >
             {content}
           </div>,

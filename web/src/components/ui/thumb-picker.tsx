@@ -131,7 +131,7 @@ export function ThumbPicker<T extends string>({
             </span>
             <span
               aria-hidden="true"
-              className={`max-w-full truncate text-xs ${
+              className={`max-w-full truncate text-sm ${
                 selected ? "text-ink-primary" : "text-ink-secondary"
               }`}
             >

@@ -31,6 +31,8 @@ export function InfoTip({
         <button
           type="button"
           aria-label={label}
+          // A popover that opens skips (i) buttons when it moves focus in.
+          data-info-tip=""
           {...props}
           className={`inline-flex size-5 shrink-0 items-center justify-center rounded-pill text-ink-tertiary transition-colors hover:text-ink-primary aria-expanded:text-ink-primary ${FOCUS_RING} ${className}`}
         >

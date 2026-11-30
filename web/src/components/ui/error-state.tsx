@@ -57,7 +57,7 @@ export function ErrorState({
           </Heading>
           <p className="text-sm break-words text-ink-secondary">{message}</p>
           {details && (
-            <p className="mt-1.5 rounded-control bg-surface-canvas px-3 py-2 text-xs break-words text-ink-secondary tabular-nums">
+            <p className="mt-1.5 rounded-control bg-surface-canvas px-3 py-2 text-sm break-words text-ink-secondary tabular-nums">
               {details}
             </p>
           )}

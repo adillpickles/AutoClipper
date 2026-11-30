@@ -34,7 +34,7 @@ export function FocusTopBar({
       <div className="min-w-0 flex-1 truncate text-sm font-medium text-ink-primary">
         {title}
       </div>
-      <ShellStatus />
+      <ShellStatus compact />
       {actions && (
         <div className="flex shrink-0 items-center gap-2">{actions}</div>
       )}

@@ -115,6 +115,9 @@ export function MediaTile({
   const titleClass = `text-left text-sm font-medium text-ink-primary ${
     titleLines === 2 ? "line-clamp-2" : "truncate"
   } ${openable ? "outline-none before:absolute before:inset-0 before:z-[1] before:content-['']" : ""}`;
+  // The title's own positioned box: screen-reader-only text in a title (", analyzed") is placed
+  // and clipped inside the cut-off line, not at the end of the full title, past the tile's edge.
+  const titleText = <span className="relative">{title}</span>;
 
   const titleElement = href ? (
     <Link
@@ -123,7 +126,7 @@ export function MediaTile({
       aria-describedby={describedBy}
       className={titleClass}
     >
-      {title}
+      {titleText}
     </Link>
   ) : onOpen ? (
     <button
@@ -133,11 +136,11 @@ export function MediaTile({
       onClick={onOpen}
       className={titleClass}
     >
-      {title}
+      {titleText}
     </button>
   ) : (
     <p tabIndex={titleTooltip ? 0 : undefined} className={titleClass}>
-      {title}
+      {titleText}
     </p>
   );
 
@@ -244,7 +247,7 @@ export function MediaTile({
             titleElement
           )}
           {meta && (
-            <p className="truncate text-xs text-ink-tertiary tabular-nums">
+            <p className="truncate text-sm text-ink-tertiary tabular-nums">
               {meta}
             </p>
           )}

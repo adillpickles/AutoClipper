@@ -151,7 +151,7 @@ function ToolDownload({ preflight }: { preflight: PreflightSetup }) {
       ))}
 
       {setupError && (
-        <p role="alert" className="text-xs text-status-failed">
+        <p role="alert" className="text-sm text-status-failed">
           {setupError}
         </p>
       )}
@@ -172,7 +172,7 @@ function ToolProgressRow({ item }: { item: ToolSetupItem }) {
     item.stage === "checking";
 
   return (
-    <div className="flex flex-col gap-1 text-xs">
+    <div className="flex flex-col gap-1 text-sm">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="font-medium text-ink-primary">{item.label}</span>
         <span className="text-ink-secondary tabular-nums">
@@ -225,7 +225,7 @@ function ChecksList({
   return (
     <div className="mt-3 max-h-[min(24rem,60dvh)] overflow-y-auto border-t border-border-subtle">
       {completedInstall && !running && !setupError && (
-        <p className="pt-3 text-xs text-status-done">
+        <p className="pt-3 text-sm text-status-done">
           Managed tools installed. Complete the remaining items below to finish
           setup.
         </p>
@@ -250,7 +250,7 @@ function ChecksList({
               </div>
               <p className="pl-3.5 text-ink-secondary">{check.message}</p>
               {check.fix && (
-                <p className="pl-3.5 text-xs break-words text-ink-secondary">
+                <p className="pl-3.5 text-sm break-words text-ink-secondary">
                   Fix: {check.fix}
                 </p>
               )}

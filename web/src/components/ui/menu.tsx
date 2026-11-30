@@ -43,13 +43,15 @@ function menuItems(menu: HTMLElement | null): HTMLElement[] {
  * Keyboard: Enter, Space or ↓ on the button opens it on the first item and ↑ on the last; ↑/↓
  * move (wrapping), Home/End jump, typing a letter jumps to the next item starting with it,
  * Enter or Space activates, Escape closes, and Tab closes and moves on. Focus returns to the
- * button whenever the menu closes.
+ * button whenever the menu closes. `matchTriggerWidth` makes it at least as wide as its button
+ * (a dropdown such as the setup page's preset picker).
  */
 export function Menu({
   trigger,
   label,
   side = "bottom",
   align = "end",
+  matchTriggerWidth = false,
   className = "",
   children,
 }: {
@@ -58,12 +60,15 @@ export function Menu({
   label: string;
   side?: FloatingSide;
   align?: FloatingAlign;
+  matchTriggerWidth?: boolean;
   className?: string;
   children: ReactNode;
 }) {
   const id = useId();
   const mounted = useMounted();
   const [open, setOpen] = useState(false);
+  // The button's width when the menu opened, for `matchTriggerWidth`.
+  const [triggerWidth, setTriggerWidth] = useState<number | null>(null);
   // Which item takes focus when the menu opens.
   const [initialFocus, setInitialFocus] = useState<"first" | "last">("first");
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -89,6 +94,9 @@ export function Menu({
 
   function openAt(position: "first" | "last") {
     setInitialFocus(position);
+    if (matchTriggerWidth) {
+      setTriggerWidth(triggerRef.current?.offsetWidth ?? null);
+    }
     setOpen(true);
   }
 
@@ -173,6 +181,11 @@ export function Menu({
               tabIndex={-1}
               onKeyDown={handleMenuKeyDown}
               className={`${FLOATING_PANEL} flex min-w-44 flex-col p-1 ${className}`}
+              style={
+                matchTriggerWidth && triggerWidth
+                  ? { minWidth: triggerWidth }
+                  : undefined
+              }
             >
               {children}
             </div>

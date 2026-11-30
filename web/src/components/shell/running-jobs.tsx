@@ -20,6 +20,10 @@ import { onJobsChanged } from "@/lib/api/events";
 export const RUNNING_JOBS_POLL_MS = 10_000;
 /** How often it checks while something is running or queued. */
 export const ACTIVE_JOBS_POLL_MS = 4_000;
+/** The first retry after a failed check; it doubles up to the idle interval. */
+export const FAILED_POLL_RETRY_MS = 2_000;
+/** A navigation checks again only if the last check started at least this long ago. */
+export const NAVIGATION_REFRESH_MIN_MS = 2_000;
 
 export interface ActiveJobs {
   running: number;
@@ -47,9 +51,11 @@ export function activeJobsLabel(jobs: ActiveJobs): string {
 /**
  * How many analyses are running and queued. It asks `GET /api/v1/jobs?state=running` (and
  * `queued`) every 10 s while nothing is active and every 4 s while something is, only while
- * the page is visible; at once when the page becomes visible again, when the API client creates,
- * re-analyzes or deletes a job, and when `refresh()` is called (the shell calls it on every
- * navigation). Errors keep the last counts; the screens report a missing server themselves.
+ * the page is visible; at once when the page becomes visible again and when the API client
+ * creates, re-analyzes or deletes a job. `refresh()` (the shell calls it on every navigation)
+ * checks again unless a check started in the last 2 s, so creating a job and then opening the
+ * library asks once. A failed check keeps the last counts and retries after 2 s, then 4 s and 8 s,
+ * up to the idle 10 s; the screens report a missing server themselves.
  */
 export function useActiveJobs(): { jobs: ActiveJobs; refresh: () => void } {
   const [jobs, setJobs] = useState<ActiveJobs>(NO_JOBS);
@@ -60,12 +66,16 @@ export function useActiveJobs(): { jobs: ActiveJobs; refresh: () => void } {
     let timer: ReturnType<typeof setTimeout> | undefined;
     // Only the newest request may update the counts.
     let generation = 0;
+    let lastStartedAt = -Infinity;
+    let failedDelay = 0;
 
     async function poll() {
       clearTimeout(timer);
       if (document.visibilityState !== "visible") return;
       const current = ++generation;
+      lastStartedAt = Date.now();
       let active = false;
+      let delay: number;
       try {
         const api = getApiClient();
         const [running, queued] = await Promise.all([
@@ -79,13 +89,17 @@ export function useActiveJobs(): { jobs: ActiveJobs; refresh: () => void } {
             ? previous
             : { running: running.total, queued: queued.total },
         );
+        failedDelay = 0;
+        delay = active ? ACTIVE_JOBS_POLL_MS : RUNNING_JOBS_POLL_MS;
       } catch {
         if (cancelled || current !== generation) return;
+        failedDelay =
+          failedDelay === 0
+            ? FAILED_POLL_RETRY_MS
+            : Math.min(failedDelay * 2, RUNNING_JOBS_POLL_MS);
+        delay = failedDelay;
       }
-      timer = setTimeout(
-        poll,
-        active ? ACTIVE_JOBS_POLL_MS : RUNNING_JOBS_POLL_MS,
-      );
+      timer = setTimeout(poll, delay);
     }
 
     function onVisibility() {
@@ -93,7 +107,9 @@ export function useActiveJobs(): { jobs: ActiveJobs; refresh: () => void } {
       else clearTimeout(timer);
     }
 
-    refreshRef.current = () => void poll();
+    refreshRef.current = () => {
+      if (Date.now() - lastStartedAt >= NAVIGATION_REFRESH_MIN_MS) void poll();
+    };
     void poll();
     const stopListening = onJobsChanged(() => void poll());
     document.addEventListener("visibilitychange", onVisibility);
@@ -113,7 +129,9 @@ export function useActiveJobs(): { jobs: ActiveJobs; refresh: () => void } {
 /**
  * "2 running" with a pulsing blue dot (or "1 queued" in yellow), linking to those analyses.
  * Hidden when nothing is active. `mode="auto"` is the desktop sidebar: the full pill when
- * expanded, a compact dot and count with a tooltip on the rail.
+ * expanded, a compact dot and count with a tooltip on the rail. The rail's count is the one its
+ * dot stands for (running next to the blue dot, else queued next to the yellow one); its name
+ * and tooltip say both ("2 running · 5 queued").
  */
 export function RunningJobsIndicator({
   mode,
@@ -128,6 +146,7 @@ export function RunningJobsIndicator({
   const label = activeJobsLabel(jobs);
   const href = activeJobsHref(jobs);
   const status = jobs.running > 0 ? "running" : "queued";
+  const compactCount = status === "running" ? jobs.running : jobs.queued;
   const tint =
     status === "running"
       ? "bg-status-running-soft text-status-running hover:bg-status-running/20"
@@ -137,7 +156,7 @@ export function RunningJobsIndicator({
     <Link
       href={href}
       onClick={onNavigate}
-      className={`items-center gap-2 rounded-pill px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${tint} ${FOCUS_RING} ${
+      className={`items-center gap-2 rounded-pill px-3 py-1.5 text-2xs font-medium whitespace-nowrap transition-colors ${tint} ${FOCUS_RING} ${
         mode === "auto" ? "hidden sidebar-expanded:inline-flex" : "inline-flex"
       }`}
     >
@@ -159,7 +178,7 @@ export function RunningJobsIndicator({
             className={`inline-flex h-7 min-w-7 items-center justify-center gap-1 rounded-pill px-1.5 text-2xs font-semibold tabular-nums ${tint} ${FOCUS_RING}`}
           >
             <StatusDot status={status} pulse={status === "running"} />
-            <span aria-hidden="true">{total}</span>
+            <span aria-hidden="true">{compactCount}</span>
           </Link>
         </Tooltip>
       </span>

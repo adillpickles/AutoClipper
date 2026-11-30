@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 
-import { freshVodUrl, startAnalysis } from "./flows";
-import { appNav } from "./selectors";
+import { freshVodUrl, openSetup, startAnalysis } from "./flows";
+import { appNav, setupPage, shell } from "./selectors";
 
 // The app shell (#258): the sidebar remembers its state, and below 768px it's a drawer.
 
@@ -57,4 +57,46 @@ test("on a phone the sidebar is a drawer from the top bar", async ({
   await drawer.getByRole("link", { name: /^channels$/i }).click();
   await page.waitForURL((url) => url.pathname === "/channels");
   await expect(drawer).toBeHidden();
+});
+
+test("the mock-data status is no Tab stop, and a dot on a phone's focus page", async ({
+  page,
+}) => {
+  await page.goto("/library");
+  const top = shell(page);
+  await expect(top.mockData).toBeVisible();
+  await expect(top.mockDataChip).toBeVisible();
+  await expect(top.mockData.locator("[tabindex]")).toHaveCount(0);
+  await expect(top.mockData).not.toHaveAttribute("tabindex", /.*/);
+
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto("/");
+  await openSetup(page, freshVodUrl());
+  await expect(top.mockData).toBeVisible();
+  await expect(top.mockDataChip).toBeHidden();
+  // The title keeps its room.
+  const title = await setupPage(page).title.boundingBox();
+  expect(title?.width ?? 0).toBeGreaterThan(150);
+});
+
+test("a page kept after navigation gives up the skip link's target", async ({
+  page,
+}) => {
+  await page.goto("/");
+  const top = shell(page);
+  await expect(top.mainContentIds).toHaveCount(1);
+  await openSetup(page, freshVodUrl());
+  await expect(top.mainContentIds).toHaveCount(1);
+
+  // Back to the start page: the setup page stays mounted, hidden, without the id, and
+  // without a "can't be analyzed" for the start page's URL.
+  await page.goBack();
+  await page.waitForURL((url) => url.pathname === "/");
+  await expect(top.mainContentIds).toHaveCount(1);
+  await expect(page.getByText(/can't be analyzed/i)).toHaveCount(0);
+
+  // The skip link lands on the page on screen.
+  await top.skipLink.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("main")).toBeFocused();
 });

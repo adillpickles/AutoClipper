@@ -1,6 +1,6 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useLayoutEffect, useState, type ReactNode } from "react";
 
 import { FOCUS_RING } from "./button";
 import { CloseIcon } from "./icons";
@@ -21,10 +21,58 @@ export interface FilterChipOption<T extends string> {
   count?: number | null;
 }
 
+interface Box {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  /** False for the first placement, which doesn't slide in from nowhere. */
+  animate: boolean;
+}
+
+/**
+ * Where the active chip is inside the group, kept current as chips resize (a count arrives) or
+ * wrap. Null until measured (the server render), when the active chip draws its own tint.
+ */
+function useActiveBox(group: HTMLDivElement | null, value: string): Box | null {
+  const [box, setBox] = useState<Box | null>(null);
+  useLayoutEffect(() => {
+    if (!group) return;
+    const active = group.querySelector<HTMLElement>('[aria-checked="true"]');
+    // No chip matches the value: nothing is drawn (see `FilterChips`).
+    if (!active) return;
+    const measure = () => {
+      const next = {
+        left: active.offsetLeft,
+        top: active.offsetTop,
+        width: active.offsetWidth,
+        height: active.offsetHeight,
+      };
+      setBox((previous) =>
+        previous &&
+        previous.left === next.left &&
+        previous.top === next.top &&
+        previous.width === next.width &&
+        previous.height === next.height
+          ? previous
+          : { ...next, animate: previous !== null },
+      );
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(group);
+    for (const chip of Array.from(group.children)) observer.observe(chip);
+    return () => observer.disconnect();
+  }, [group, value]);
+  return box;
+}
+
 /**
  * A row of single-choice filter chips (All · Running · Queued · Done · Failed), each colored by
- * its status and showing a count. The active chip takes its status tint; the change animates.
- * It's a radio group: one Tab stop, arrows move and select.
+ * its status and showing a count, in 11px text. The active chip takes its status tint, which
+ * slides to the newly chosen chip (200 ms on the app's ease-out curve; off under reduced
+ * motion). It's a radio group: one Tab stop, arrows move and select.
  */
 export function FilterChips<T extends string>({
   label,
@@ -41,13 +89,35 @@ export function FilterChips<T extends string>({
   className?: string;
 }) {
   const values = options.map((option) => option.value);
+  const [group, setGroup] = useState<HTMLDivElement | null>(null);
+  const box = useActiveBox(group, value);
+  const activeOption = options.find((option) => option.value === value);
+  const activeTone = activeOption?.tone ?? "neutral";
+
   return (
     <div
+      ref={setGroup}
       role="radiogroup"
       aria-label={label}
       onKeyDown={(event) => handleRovingKey(event, values, value, onChange)}
-      className={`flex flex-wrap items-center gap-1.5 ${className}`}
+      className={`relative flex flex-wrap items-center gap-1.5 ${className}`}
     >
+      {box && activeOption && (
+        <span
+          aria-hidden="true"
+          data-testid="filter-chip-indicator"
+          className={`pointer-events-none absolute top-0 left-0 rounded-pill ${STATUS_SOFT_BG[activeTone]} ${
+            box.animate
+              ? "transition-[transform,width,height,background-color] duration-200 ease-out"
+              : ""
+          }`}
+          style={{
+            width: box.width,
+            height: box.height,
+            transform: `translate(${box.left}px, ${box.top}px)`,
+          }}
+        />
+      )}
       {options.map((option) => {
         const tone = option.tone ?? "neutral";
         const active = option.value === value;
@@ -59,9 +129,9 @@ export function FilterChips<T extends string>({
             aria-checked={active}
             tabIndex={active ? 0 : -1}
             onClick={() => onChange(option.value)}
-            className={`inline-flex h-8 items-center gap-1.5 rounded-pill px-3 text-sm font-medium transition-[background-color,color,transform] duration-200 ease-out active:scale-[0.97] ${
+            className={`relative inline-flex h-8 items-center gap-1.5 rounded-pill px-3 text-2xs font-medium transition-[background-color,color,transform] duration-200 ease-out active:scale-[0.97] ${
               active
-                ? `${STATUS_SOFT_BG[tone]} ${STATUS_TEXT[tone]}`
+                ? `${box ? "" : STATUS_SOFT_BG[tone]} ${STATUS_TEXT[tone]}`
                 : "text-ink-secondary hover:bg-surface-control hover:text-ink-primary"
             } ${FOCUS_RING}`}
           >
@@ -108,7 +178,7 @@ export function FilterTag({
 }) {
   return (
     <span
-      className={`inline-flex h-8 items-center gap-1.5 rounded-pill bg-surface-control pr-1 text-sm font-medium text-ink-primary ${
+      className={`inline-flex h-8 items-center gap-1.5 rounded-pill bg-surface-control pr-1 text-2xs font-medium text-ink-primary ${
         leading ? "pl-1.5" : "pl-3"
       } ${className}`}
     >
