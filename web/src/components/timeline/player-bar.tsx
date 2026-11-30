@@ -98,7 +98,7 @@ export function PlayerBar({
         </p>
       </div>
 
-      <div className="flex min-w-0 flex-1 items-center justify-end gap-1">
+      <div className="flex min-w-0 basis-full items-center justify-end gap-1 sm:flex-1 sm:basis-0">
         {moment ? (
           <div
             key={moment.candidate_id}
