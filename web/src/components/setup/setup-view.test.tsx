@@ -13,6 +13,10 @@ import type { MouseEvent, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ApiClient } from "@/lib/api/client";
+import {
+  SERVER_UNREACHABLE_MESSAGE,
+  TWITCH_CREDENTIALS_MESSAGE,
+} from "@/lib/api/errors";
 import { createMockClient, resetMockStore } from "@/lib/api/mock";
 import { resetUploadStore, startUpload } from "@/lib/upload-store";
 import { clearVodLookups } from "@/lib/vod-lookup";
@@ -23,13 +27,14 @@ const state = vi.hoisted(() => ({
   push: vi.fn(),
   replace: vi.fn(),
   params: new URLSearchParams(),
+  pathname: "/new",
   client: null as ApiClient | null,
 }));
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: state.push, replace: state.replace }),
   useSearchParams: () => state.params,
-  usePathname: () => "/new",
+  usePathname: () => state.pathname,
 }));
 
 vi.mock("next/link", () => ({
@@ -63,6 +68,7 @@ beforeEach(() => {
   resetUploadStore();
   clearVodLookups();
   now = Date.UTC(2026, 10, 28, 12, 0, 0);
+  state.pathname = "/new";
   state.client = createMockClient(() => now, 1);
 });
 
@@ -74,7 +80,7 @@ afterEach(() => {
 
 async function renderSetup(query: string) {
   state.params = new URLSearchParams(query);
-  render(<SetupView />);
+  return render(<SetupView />);
 }
 
 async function ready() {
@@ -274,8 +280,61 @@ describe("SetupView", () => {
     expect(
       screen.getByRole("link", { name: "Go back" }).getAttribute("href"),
     ).toBe("/");
+    // Plain words; the setting names sit behind the (i).
+    expect(screen.getByText(TWITCH_CREDENTIALS_MESSAGE)).toBeTruthy();
+    expect(screen.queryByText(/TWITCH_CLIENT_ID/)).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Which settings are missing" }),
+    );
+    expect(
+      screen.getByRole("dialog", { name: "Which settings are missing" })
+        .textContent,
+    ).toMatch(/TWITCH_CLIENT_ID/);
     // The top bar has the page's one h1; the failure is a section under it.
     expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+  });
+
+  it("says the server can't be reached when the lookup gets no answer", async () => {
+    state.client!.lookupVod = async () => {
+      throw new TypeError("Failed to fetch");
+    };
+    await renderSetup("vod=9000000001");
+    expect(
+      await screen.findByRole("heading", { name: "Couldn't look up the VOD" }),
+    ).toBeTruthy();
+    expect(screen.getByText(SERVER_UNREACHABLE_MESSAGE)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("keeps its own VOD while it's kept hidden behind another page", async () => {
+    const { rerender } = await renderSetup("vod=9000000001&profile=clips");
+    await ready();
+    // Next keeps the page mounted, hidden, and the URL hooks follow the next page.
+    state.pathname = "/library";
+    state.params = new URLSearchParams("highlight=job_1");
+    rerender(<SetupView />);
+    await act(async () => {});
+    expect(screen.queryByText("This VOD can't be analyzed")).toBeNull();
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Synthetic stream 1" }),
+    ).toBeTruthy();
+  });
+
+  it("holds the skip link's target only while it shows", async () => {
+    await renderSetup("vod=9000000001&profile=clips");
+    await ready();
+    expect(document.querySelectorAll("#main-content")).toHaveLength(1);
+  });
+
+  it("opens the preset menu at least as wide as its button", async () => {
+    await renderSetup("vod=9000000001&profile=clips");
+    await ready();
+    const button = screen.getByRole("button", { name: /^Preset:/ });
+    vi.spyOn(button, "offsetWidth", "get").mockReturnValue(240);
+    fireEvent.click(button);
+    const menu = screen.getByRole("menu", { name: "Preset" });
+    expect(menu.style.minWidth).toBe("240px");
   });
 
   it("retries a failed lookup", async () => {
@@ -360,11 +419,11 @@ describe("SetupView", () => {
     await renderSetup("vod=9000000001&profile=clips");
     await ready();
     fireEvent.click(findMoments());
-    expect((await screen.findByRole("alert")).textContent).toMatch(
-      /Can't reach the server/,
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      SERVER_UNREACHABLE_MESSAGE,
     );
-    expect(screen.getByTestId("mobile-submit-message").textContent).toMatch(
-      /Can't reach the server/,
+    expect(screen.getByTestId("mobile-submit-message").textContent).toBe(
+      SERVER_UNREACHABLE_MESSAGE,
     );
     expect(findMoments().disabled).toBe(false);
   });

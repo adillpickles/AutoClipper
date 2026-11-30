@@ -93,7 +93,7 @@ export function PresetRow({
       </div>
       <Link
         href="/settings"
-        className={`shrink-0 rounded-pill px-2 py-1 text-xs font-medium text-ink-tertiary transition-colors hover:text-ink-primary ${FOCUS_RING}`}
+        className={`shrink-0 rounded-pill px-2 py-1 text-sm font-medium text-ink-tertiary transition-colors hover:text-ink-primary ${FOCUS_RING}`}
       >
         Edit
         <span className="sr-only"> presets</span>

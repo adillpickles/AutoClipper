@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 
 import { FOCUS_RING } from "@/components/ui/button";
+import { useEdgeFade } from "@/components/ui/edge-fade";
 import { ChevronRightIcon } from "@/components/ui/icons";
 import { MediaChip, MediaTile } from "@/components/ui/media-tile";
 import { ProgressPill } from "@/components/ui/progress-pill";
@@ -69,11 +70,14 @@ function isActive(job: JobSummary): boolean {
 
 /**
  * "Recent" under the composer: the newest analyses as tiles, with their progress on the
- * thumbnail while they run. Hidden when there are none or the library can't be read.
+ * thumbnail while they run, as wide as the page's column; a row that doesn't fit scrolls
+ * sideways with a fade on the side with more. Hidden when there are none or the library can't
+ * be read.
  */
 export function RecentRow() {
   const [jobs, setJobs] = useState<JobSummary[] | null>(null);
   const [refresh, setRefresh] = useState(0);
+  const [fadeTarget, fadeStyle] = useEdgeFade<HTMLUListElement>();
 
   useEffect(() => {
     let cancelled = false;
@@ -100,7 +104,7 @@ export function RecentRow() {
     return (
       <section
         aria-hidden="true"
-        className="flex w-full max-w-[84rem] flex-col gap-3"
+        className="flex w-full min-w-0 flex-col gap-3"
       >
         <Skeleton className="h-5 w-16" />
         <div className="grid grid-cols-[repeat(6,minmax(11rem,1fr))] gap-4 overflow-hidden">
@@ -116,7 +120,7 @@ export function RecentRow() {
   return (
     <section
       aria-labelledby="recent-heading"
-      className="flex w-full max-w-[84rem] flex-col gap-3"
+      className="flex w-full min-w-0 flex-col gap-3"
     >
       <div className="flex items-baseline gap-3">
         <h2
@@ -134,7 +138,9 @@ export function RecentRow() {
         </Link>
       </div>
       <ul
+        ref={fadeTarget}
         aria-label="Recent analyses"
+        style={fadeStyle}
         className="-m-1 grid [scrollbar-width:thin] grid-cols-[repeat(6,minmax(11rem,1fr))] gap-4 overflow-x-auto p-1 pb-2"
       >
         {jobs.map((job) => {

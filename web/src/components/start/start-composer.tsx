@@ -43,7 +43,7 @@ import {
   useUpload,
 } from "@/lib/upload-store";
 import { useAnalysesStarted } from "@/lib/start-session";
-import { PHONE_QUERY, useMediaQuery } from "@/lib/use-media-query";
+import { trackChannelHref } from "@/lib/tracked-channels";
 import { LINK_ERROR_CODES, lookupVod } from "@/lib/vod-lookup";
 
 import { AttachedFile } from "./attached-file";
@@ -101,7 +101,6 @@ function ComposerForm() {
   const upload = useUpload(uploadKey);
   // The setup page can remove the file; then the key no longer names an upload.
   const activeUploadKey = upload ? uploadKey : null;
-  const phone = useMediaQuery(PHONE_QUERY);
   const channelLogin =
     vodError !== null && parseVod(vod) === null ? parseChannel(vod) : null;
 
@@ -315,31 +314,39 @@ function ComposerForm() {
                   Use a file path on this computer…
                 </MenuItem>
               </Menu>
-              <input
-                ref={vodInputRef}
-                id={vodId}
-                name="vod"
-                type="text"
-                inputMode="url"
-                autoComplete="off"
-                spellCheck={false}
-                aria-label="Twitch VOD link"
-                aria-invalid={vodError !== null}
-                aria-describedby={describedBy || undefined}
-                placeholder={
-                  phone ? "Twitch VOD link" : "Paste a Twitch VOD link"
-                }
-                value={vod}
-                onChange={(event) => {
-                  setVod(event.target.value);
-                  setVodError(null);
-                  if (looking) {
-                    lookupSeq.current += 1;
-                    setLooking(false);
-                  }
-                }}
-                className="h-full min-w-0 flex-1 bg-transparent px-1.5 text-label text-ink-primary outline-none placeholder:text-ink-tertiary"
-              />
+              {/* On phones a shorter placeholder, in CSS so the prerendered page has it too. */}
+              <div className="relative flex h-full min-w-0 flex-1">
+                <input
+                  ref={vodInputRef}
+                  id={vodId}
+                  name="vod"
+                  type="text"
+                  inputMode="url"
+                  autoComplete="off"
+                  spellCheck={false}
+                  aria-label="Twitch VOD link"
+                  aria-invalid={vodError !== null}
+                  aria-describedby={describedBy || undefined}
+                  placeholder="Paste a Twitch VOD link"
+                  value={vod}
+                  onChange={(event) => {
+                    setVod(event.target.value);
+                    setVodError(null);
+                    if (looking) {
+                      lookupSeq.current += 1;
+                      setLooking(false);
+                    }
+                  }}
+                  className="peer h-full min-w-0 flex-1 bg-transparent px-1.5 text-label text-ink-primary outline-none placeholder:text-ink-tertiary max-sm:placeholder:text-transparent"
+                />
+                <span
+                  aria-hidden="true"
+                  data-testid="vod-placeholder-short"
+                  className="pointer-events-none absolute inset-y-0 left-1.5 hidden items-center text-label text-ink-tertiary max-sm:peer-placeholder-shown:flex"
+                >
+                  Twitch VOD link
+                </span>
+              </div>
               <Button
                 type="submit"
                 size="lg"
@@ -421,7 +428,7 @@ function ComposerForm() {
           )}
           {channelLogin && (
             <Link
-              href={`/channels?channel=${encodeURIComponent(channelLogin)}`}
+              href={trackChannelHref(channelLogin)}
               className={`inline-flex items-center gap-0.5 self-start rounded-pill px-2 text-sm text-ink-secondary transition-colors hover:text-ink-primary ${FOCUS_RING}`}
             >
               Pick from {channelLogin}&apos;s VODs in Channels
