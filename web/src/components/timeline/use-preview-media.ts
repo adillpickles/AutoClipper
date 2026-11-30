@@ -7,7 +7,8 @@
 // or mock mode). Otherwise each top moment's own segment gives frames around that moment.
 // A `preparing` answer ends the pass: a local file being converted is shared by every moment, so
 // asking the other nine would only repeat the same answer. The next pass, on a later interaction
-// at least `PREVIEW_RETRY_MS` later, asks again.
+// at least `PREVIEW_RETRY_MS` later, asks again. `answered` turns true once the server has answered
+// about any moment (whatever the answer), so the timeline's player knows what it can play (#309).
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -31,7 +32,11 @@ type Status =
   | { kind: "unavailable" }
   | { kind: "retry"; at: number };
 
-function coversWholeVod(source: PreviewSource, durationS: number): boolean {
+/** Whether a preview covers the whole VOD (to within a second at each end). */
+export function coversWholeVod(
+  source: Pick<PreviewSource, "startS" | "endS">,
+  durationS: number,
+): boolean {
   return source.startS <= 1 && source.endS >= durationS - 1;
 }
 
@@ -58,6 +63,8 @@ export function usePreviewMedia(
   durationS: number,
 ) {
   const [sources, setSources] = useState<PreviewSource[]>([]);
+  // Whether the server answered about any moment's preview yet (whatever the answer).
+  const [answered, setAnswered] = useState(false);
   const statusRef = useRef<Map<string, Status>>(new Map());
   const sourcesRef = useRef<PreviewSource[]>([]);
   const runningRef = useRef(false);
@@ -97,7 +104,9 @@ export function usePreviewMedia(
           const media = await client.getCandidateMedia(
             jobId,
             candidate.candidate_id,
-          );
+          ).finally(() => {
+            if (mountedRef.current) setAnswered(true);
+          });
           const preview = media.preview;
           if (
             preview.status === "available" &&
@@ -151,5 +160,5 @@ export function usePreviewMedia(
     [publish],
   );
 
-  return { sources, ensure, markFailed };
+  return { sources, answered, ensure, markFailed };
 }
