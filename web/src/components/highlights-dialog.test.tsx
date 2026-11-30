@@ -19,7 +19,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { HighlightsDialog, sequenceFor } from "@/components/highlights-dialog";
 import { focusableWithin } from "@/components/ui/dialog";
-import type { Candidate } from "@/lib/api/types";
+import type { Candidate, ExportAvailability } from "@/lib/api/types";
 import { rememberTrim } from "@/lib/job-state";
 
 const candidates: Candidate[] = [
@@ -708,6 +708,61 @@ describe("HighlightsDialog with the job's automatic video (#268)", () => {
       screen.getByRole("button", { name: "Make highlights video" }),
     ).toBeTruthy();
     expect(api.getJobStatuses).not.toHaveBeenCalled();
+  });
+
+  // Every export unavailable (the VOD's file is gone, say): the job couldn't make a video.
+  const unavailable: ExportAvailability = {
+    status: "unavailable",
+    reason: "source_unavailable",
+    message: "The video file is gone.",
+    min_start_s: null,
+    max_end_s: null,
+    max_duration_s: null,
+    layouts: [],
+  };
+  const noExports: Record<string, ExportAvailability> = {
+    c001: unavailable,
+    c002: unavailable,
+  };
+
+  it("shows the picker, not a search that never ends, when no moment can be exported", () => {
+    render(
+      <HighlightsDialog
+        jobId="job_1"
+        videoId="9000000001"
+        vodDurationS={360}
+        candidates={candidates}
+        exportBounds={noExports}
+        automatic={automatic}
+        onClose={() => undefined}
+      />,
+    );
+    expect(screen.queryByText(/Looking for/)).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Make highlights video" }),
+    ).toBeTruthy();
+    expect(api.getJobStatuses).not.toHaveBeenCalled();
+  });
+
+  it("stops looking when the exports turn out to be unavailable", async () => {
+    // The lookup never answers: only the bounds arriving can end the looking state.
+    api.getJobStatuses.mockImplementation(() => new Promise(() => undefined));
+    const props = {
+      jobId: "job_1",
+      videoId: "9000000001",
+      vodDurationS: 360,
+      candidates,
+      automatic,
+      onClose: () => undefined,
+    };
+    const { rerender } = render(<HighlightsDialog {...props} />);
+    expect(screen.getByText(/Looking for/)).toBeTruthy();
+
+    rerender(<HighlightsDialog {...props} exportBounds={noExports} />);
+    expect(screen.queryByText(/Looking for/)).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Make highlights video" }),
+    ).toBeTruthy();
   });
 });
 

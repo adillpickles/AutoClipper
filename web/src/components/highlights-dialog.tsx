@@ -178,9 +178,33 @@ export function HighlightsDialog({
   const [captionsChoice, setCaptions] = useState<boolean | null>(null);
   const captions = captionsChoice ?? automatic?.captions ?? false;
   const captionStyle = automatic?.caption_style ?? null;
+  // The job asked for a highlights video, so the server made one when the analysis finished
+  // (§ 6.1a): find it and show it instead of making another. It's the job's automatic request,
+  // the top moments as generated; a waiting one is asked for again, which moves it up the
+  // render queue. Looked for until one search runs to the end (a search cut short, e.g. by
+  // StrictMode's second effect run in development, doesn't count), and shown only while
+  // nothing else has started.
+  const lookedFor = useRef(false);
+  const automaticRequest =
+    automatic?.highlights === true
+      ? automaticHighlightsRequest(
+          jobId,
+          candidates,
+          (candidate) => exportBounds?.[candidate.candidate_id],
+          automatic,
+        )
+      : null;
+  const automaticKey = automaticRequest
+    ? JSON.stringify(automaticRequest)
+    : null;
+  // Looking only while there's something to look for: with no exportable moment (every export
+  // unavailable, say) the job made no video, and the picker shows at once.
   const [stage, setStage] = useState<Stage>(() =>
-    automatic?.highlights === true ? { kind: "looking" } : { kind: "picking" },
+    automaticKey !== null ? { kind: "looking" } : { kind: "picking" },
   );
+  if (stage.kind === "looking" && automaticKey === null) {
+    setStage({ kind: "picking" });
+  }
   const running = useRef(false);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const downloadRef = useRef<HTMLAnchorElement | null>(null);
@@ -312,25 +336,6 @@ export function HighlightsDialog({
     },
   );
 
-  // The job asked for a highlights video, so the server made one when the analysis finished
-  // (§ 6.1a): find it and show it instead of making another. It's the job's automatic request,
-  // the top moments as generated; a waiting one is asked for again, which moves it up the
-  // render queue. Looked for until one search runs to the end (a search cut short, e.g. by
-  // StrictMode's second effect run in development, doesn't count), and shown only while
-  // nothing else has started.
-  const lookedFor = useRef(false);
-  const automaticRequest =
-    automatic?.highlights === true
-      ? automaticHighlightsRequest(
-          jobId,
-          candidates,
-          (candidate) => exportBounds?.[candidate.candidate_id],
-          automatic,
-        )
-      : null;
-  const automaticKey = automaticRequest
-    ? JSON.stringify(automaticRequest)
-    : null;
   useEffect(() => {
     if (automaticKey === null || lookedFor.current) return;
     const request = JSON.parse(automaticKey) as CreateHighlightsRequest;
@@ -779,7 +784,6 @@ function TimeField({
       <input
         id={id}
         type="text"
-        inputMode="numeric"
         autoComplete="off"
         spellCheck={false}
         disabled={disabled}
