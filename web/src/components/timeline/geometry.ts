@@ -1,6 +1,7 @@
 // Pure placement math for the scrubbable stream timeline (#189). Every position is a percentage
-// of the VOD duration on `[0, 100]`, so the scrub track, the moment spans, the playhead and the
-// time ruler all share one scale.
+// on `[0, 100]` of the part of the VOD the timeline shows (the whole VOD, or the analyzed range
+// it starts zoomed to), so the scrub track, the moment spans, the playhead and the time ruler
+// all share one scale. Where a function takes `span`, a number is a duration (the whole VOD).
 
 import type { Candidate } from "@/lib/api/types";
 
@@ -14,9 +15,25 @@ export function safeDuration(durationS: number): number {
   return Number.isFinite(durationS) && durationS > 0 ? durationS : 1;
 }
 
+/** The part of the VOD the timeline shows, in seconds from the VOD's start. */
+export interface TimeWindow {
+  startS: number;
+  endS: number;
+}
+
+/** `span` as a usable window: a number is a duration, so the whole VOD from 0. */
+export function toWindow(span: number | TimeWindow): TimeWindow {
+  if (typeof span === "number") return { startS: 0, endS: safeDuration(span) };
+  const startS = Number.isFinite(span.startS) ? Math.max(0, span.startS) : 0;
+  const endS =
+    Number.isFinite(span.endS) && span.endS > startS ? span.endS : startS + 1;
+  return { startS, endS };
+}
+
 /** Position of a VOD time on the timeline, in `[0, 100]`%. */
-export function pctOf(timeS: number, durationS: number): number {
-  return clamp((timeS / safeDuration(durationS)) * 100, 0, 100);
+export function pctOf(timeS: number, span: number | TimeWindow): number {
+  const { startS, endS } = toWindow(span);
+  return clamp(((timeS - startS) / (endS - startS)) * 100, 0, 100);
 }
 
 export interface SpanGeometry {
@@ -29,22 +46,49 @@ export interface SpanGeometry {
 /** True-time placement of a moment's `[start_s, end_s)` on the timeline. */
 export function spanGeometry(
   candidate: Pick<Candidate, "start_s" | "end_s">,
-  durationS: number,
+  span: number | TimeWindow,
 ): SpanGeometry {
-  const leftPct = pctOf(candidate.start_s, durationS);
-  const rightPct = clamp(pctOf(candidate.end_s, durationS), leftPct, 100);
+  const leftPct = pctOf(candidate.start_s, span);
+  const rightPct = clamp(pctOf(candidate.end_s, span), leftPct, 100);
   return { leftPct, widthPct: rightPct - leftPct };
+}
+
+/**
+ * The window to start zoomed to for a ranged analysis (`analysis_range`, contract § 4.1): only
+ * that part was ranked, so every moment is inside it. Null without a range, or for one that
+ * covers nearly the whole VOD (nothing to zoom to).
+ */
+export function analyzedWindow(
+  range: { start_s: number; end_s: number } | null | undefined,
+  durationS: number,
+): TimeWindow | null {
+  if (!range) return null;
+  const duration = safeDuration(durationS);
+  const startS = clamp(range.start_s, 0, duration);
+  const endS = clamp(range.end_s, 0, duration);
+  if (!(endS > startS) || endS - startS >= duration * 0.98) return null;
+  return { startS, endS };
+}
+
+/** Whether any of a moment's `[start_s, end_s)` is inside the window. */
+export function isInWindow(
+  candidate: Pick<Candidate, "start_s" | "end_s">,
+  span: number | TimeWindow,
+): boolean {
+  const { startS, endS } = toWindow(span);
+  return candidate.end_s > startS && candidate.start_s < endS;
 }
 
 /** VOD time under a pointer at `clientX` over an element spanning `rect`. */
 export function timeAtClientX(
   clientX: number,
   rect: { left: number; width: number },
-  durationS: number,
+  span: number | TimeWindow,
 ): number {
-  if (!(rect.width > 0)) return 0;
+  const { startS, endS } = toWindow(span);
+  if (!(rect.width > 0)) return startS;
   const fraction = clamp((clientX - rect.left) / rect.width, 0, 1);
-  return fraction * safeDuration(durationS);
+  return startS + fraction * (endS - startS);
 }
 
 /**
@@ -101,61 +145,81 @@ const NICE_STEPS_S = [
   5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800,
 ] as const;
 
+/** How close (in % of the track) an interior tick may come to an end label. */
+const TICK_CLEARANCE_PCT = 12;
+
 /**
  * Ruler ticks at a round step (5 s … 3 h) chosen so at most `maxTicks` intervals fit, always
- * including 0 and the VOD end. Interior ticks that would crowd the end label are dropped.
+ * including the window's start and end. Interior ticks that would crowd an end label are
+ * dropped.
  */
-export function rulerTicks(durationS: number, maxTicks = 4): RulerTick[] {
-  const duration = safeDuration(durationS);
-  const target = duration / Math.max(1, maxTicks);
+export function rulerTicks(
+  span: number | TimeWindow,
+  maxTicks = 4,
+): RulerTick[] {
+  const window = toWindow(span);
+  const length = window.endS - window.startS;
+  const target = length / Math.max(1, maxTicks);
   const step =
     NICE_STEPS_S.find((candidate) => candidate >= target) ??
     Math.ceil(target / 3600) * 3600;
-  const ticks: RulerTick[] = [];
-  for (let seconds = 0; seconds < duration; seconds += step) {
-    const pct = pctOf(seconds, duration);
-    if (seconds > 0 && 100 - pct < 12) break;
+  const ticks: RulerTick[] = [{ seconds: window.startS, pct: 0 }];
+  for (
+    let seconds = Math.ceil(window.startS / step) * step;
+    seconds < window.endS;
+    seconds += step
+  ) {
+    const pct = pctOf(seconds, window);
+    if (pct < TICK_CLEARANCE_PCT) continue;
+    if (100 - pct < TICK_CLEARANCE_PCT) break;
     ticks.push({ seconds, pct });
   }
-  ticks.push({ seconds: duration, pct: 100 });
+  ticks.push({ seconds: window.endS, pct: 100 });
   return ticks;
 }
 
-/** Closest two rank labels may be (in % of the track) before the second moves to another lane. */
+/**
+ * Closest two rank labels may be (in % of the track) in one lane, when the track's width isn't
+ * known. With it, the gap is a label's width in pixels (`RANK_LABEL_SLOT_PX`).
+ */
 export const RANK_LABEL_GAP_PCT = 3;
+
+/** A rank label's width plus a little air, in pixels. */
+export const RANK_LABEL_SLOT_PX = 24;
 
 /** How many rows of rank labels fit inside the track: top, bottom, then the middle. */
 export const RANK_LABEL_LANES = 3;
 
 /**
- * A lane for each moment's rank label, so labels of moments close together don't cover each
- * other: in stream order, each label takes the first lane whose last label is at least
- * `RANK_LABEL_GAP_PCT` behind it, or else the lane whose last label is furthest behind.
+ * A lane for each moment's rank label, so labels never cover each other: best rank first, each
+ * label takes the first lane (top, bottom, middle) where every label already placed is at least
+ * `gapPct` away. A label with no free lane isn't drawn (its span still is, the hover label
+ * names it and the list under the track has it), so the best moments always keep theirs. Label
+ * centres are compared where they're drawn, at least `edgePct` inside the track's ends.
  */
 export function rankLabelLanes(
-  candidates: readonly Pick<Candidate, "candidate_id" | "start_s" | "end_s">[],
-  durationS: number,
+  candidates: readonly Pick<
+    Candidate,
+    "candidate_id" | "start_s" | "end_s" | "rank"
+  >[],
+  span: number | TimeWindow,
+  { gapPct = RANK_LABEL_GAP_PCT, edgePct = 0 } = {},
 ): Map<string, number> {
-  const centers = candidates
-    .map((candidate) => {
-      const { leftPct, widthPct } = spanGeometry(candidate, durationS);
-      return { id: candidate.candidate_id, center: leftPct + widthPct / 2 };
-    })
-    .sort((a, b) => a.center - b.center || a.id.localeCompare(b.id));
-  const lastInLane: number[] = Array.from(
-    { length: RANK_LABEL_LANES },
-    () => Number.NEGATIVE_INFINITY,
-  );
+  const placed: number[][] = Array.from({ length: RANK_LABEL_LANES }, () => []);
   const lanes = new Map<string, number>();
-  for (const { id, center } of centers) {
-    let lane = lastInLane.findIndex(
-      (last) => center - last >= RANK_LABEL_GAP_PCT,
+  const ordered = [...candidates].sort(
+    (a, b) => a.rank - b.rank || a.candidate_id.localeCompare(b.candidate_id),
+  );
+  for (const candidate of ordered) {
+    if (!isInWindow(candidate, span)) continue;
+    const { leftPct, widthPct } = spanGeometry(candidate, span);
+    const center = clamp(leftPct + widthPct / 2, edgePct, 100 - edgePct);
+    const lane = placed.findIndex((centers) =>
+      centers.every((other) => Math.abs(other - center) >= gapPct),
     );
-    if (lane === -1) {
-      lane = lastInLane.indexOf(Math.min(...lastInLane));
-    }
-    lastInLane[lane] = center;
-    lanes.set(id, lane);
+    if (lane === -1) continue;
+    placed[lane].push(center);
+    lanes.set(candidate.candidate_id, lane);
   }
   return lanes;
 }

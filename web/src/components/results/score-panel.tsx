@@ -67,7 +67,7 @@ function GradeRow({
       >
         <span
           tabIndex={0}
-          className={`-mx-1.5 cursor-default items-baseline rounded-control px-1.5 py-0.5 text-xs outline-none hover:bg-surface-control focus-visible:outline-2 focus-visible:outline-focus-ring ${
+          className={`-mx-1.5 cursor-default items-baseline rounded-control px-1.5 py-0.5 text-sm outline-none hover:bg-surface-control focus-visible:outline-2 focus-visible:outline-focus-ring ${
             inline
               ? "inline-flex gap-1"
               : "grid grid-cols-[1.75rem_minmax(0,1fr)] gap-1"
@@ -120,7 +120,7 @@ export function ScorePanel({
     >
       <p className="flex items-baseline gap-0.5">
         <ScoreValue value={score} size="lg" />
-        <span className="text-xs font-medium text-ink-secondary">/100</span>
+        <span className="text-2xs font-medium text-ink-secondary">/100</span>
       </p>
       <ul
         aria-label="Grades"

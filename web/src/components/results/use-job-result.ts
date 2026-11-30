@@ -12,7 +12,7 @@ import {
   POLL_INTERVAL_MS,
 } from "@/lib/api/client";
 import type { AnalysisResult, Job, JobSummary } from "@/lib/api/types";
-import { schedulePoll } from "@/lib/poll";
+import { FIRST_BACKOFF_MS, MAX_BACKOFF_MS, schedulePoll } from "@/lib/poll";
 
 export type JobResultView =
   | { kind: "loading" }
@@ -24,11 +24,6 @@ export type JobResultView =
   | { kind: "error"; message: string }
   | { kind: "offline" };
 
-// Back off on network errors (2, 4, 8 s, capped at 10 s) and give up after about a minute (§ 9.1).
-const FIRST_BACKOFF_MS = 2000;
-const MAX_BACKOFF_MS = 10_000;
-const GIVE_UP_AFTER_MS = 60_000;
-
 export function useJobResult(jobId: string, attempt: number) {
   const [view, setView] = useState<JobResultView>({ kind: "loading" });
   const [summary, setSummary] = useState<JobSummary | null>(null);
@@ -36,7 +31,6 @@ export function useJobResult(jobId: string, attempt: number) {
   useEffect(() => {
     let cancelled = false;
     let timer: (() => void) | undefined;
-    let failingSince: number | null = null;
     let backoff = FIRST_BACKOFF_MS;
     // The summary is asked for again when the job moves on while it still lacks a title or a
     // thumbnail (a real server fills them in once the VOD is resolved).
@@ -81,8 +75,7 @@ export function useJobResult(jobId: string, attempt: number) {
           timer = schedulePoll(poll, POLL_INTERVAL_MS);
         }
         // Reset the backoff only after a whole round succeeds, so a failing result fetch backs
-        // off and gives up like any other failure.
-        failingSince = null;
+        // off like any other failure.
         backoff = FIRST_BACKOFF_MS;
       } catch (error) {
         if (cancelled) return;
@@ -95,11 +88,9 @@ export function useJobResult(jobId: string, attempt: number) {
           setView({ kind: "error", message: error.error.message });
           return;
         }
-        failingSince ??= Date.now();
-        if (Date.now() - failingSince > GIVE_UP_AFTER_MS) {
-          setView({ kind: "offline" });
-          return;
-        }
+        // No answer at all: say so at once, and keep asking behind the message (2, 4, 8 s,
+        // then every 10 s), so the page comes back by itself when the server does.
+        setView({ kind: "offline" });
         timer = schedulePoll(poll, backoff, { backoff: true });
         backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
       }

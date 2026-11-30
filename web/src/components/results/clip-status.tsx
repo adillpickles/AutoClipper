@@ -61,7 +61,7 @@ export function ClipStatus({
     return (
       <p
         role="status"
-        className="max-w-48 text-center text-xs text-pretty text-white/80"
+        className="max-w-48 text-center text-sm text-pretty text-white/80"
       >
         This clip can&apos;t be played here. Download it instead.
       </p>
@@ -75,7 +75,7 @@ export function ClipStatus({
     ) : (
       <p
         role="status"
-        className="max-w-48 text-center text-xs text-pretty text-white/80"
+        className="max-w-48 text-center text-sm text-pretty text-white/80"
       >
         {clip.message}
       </p>
@@ -98,7 +98,7 @@ export function ClipStatus({
           label="Render failed"
         />
         {!compact && (
-          <p className="max-w-48 text-center text-xs text-pretty text-white/80">
+          <p className="max-w-48 text-center text-sm text-pretty text-white/80">
             {failure}
           </p>
         )}

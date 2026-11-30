@@ -9,7 +9,11 @@
 import type { ReactNode } from "react";
 
 import { Button, ButtonLink } from "@/components/ui/button";
-import { AlertCircleIcon, FilmIcon } from "@/components/ui/icons";
+import {
+  AlertCircleIcon,
+  FilmIcon,
+  WarningIcon,
+} from "@/components/ui/icons";
 import { ProgressPill } from "@/components/ui/progress-pill";
 import type { Job, JobSummary } from "@/lib/api/types";
 import { formatTime } from "@/lib/format";
@@ -139,7 +143,7 @@ function JobMeta({ summary, videoId }: { summary: Summary; videoId: string }) {
         {summary?.title ?? `VOD ${videoId}`}
       </h1>
       {meta.length > 0 && (
-        <p className="text-xs text-ink-secondary tabular-nums">
+        <p className="text-sm text-ink-secondary tabular-nums">
           {meta.join(" · ")}
         </p>
       )}
@@ -173,6 +177,56 @@ export function RunningState({ job, summary }: { job: Job; summary: Summary }) {
         }
       />
     </div>
+  );
+}
+
+/**
+ * A quiet problem on the results page, with no card: an icon, a title, the message and what to
+ * do. The failed analysis, an unknown job and a server that doesn't answer all use it.
+ */
+export function ResultsProblem({
+  title,
+  message,
+  details,
+  heading: Heading = "h2",
+  tone = "danger",
+  alert = false,
+  actions,
+}: {
+  title: string;
+  message: string;
+  /** Quieter lines under the message (where the analysis stopped). */
+  details?: ReactNode;
+  heading?: "h1" | "h2";
+  tone?: "danger" | "warning";
+  alert?: boolean;
+  actions?: ReactNode;
+}) {
+  return (
+    <section
+      role={alert ? "alert" : undefined}
+      className="flex max-w-lg flex-col items-start gap-3"
+    >
+      <div className="flex items-start gap-2.5">
+        {tone === "danger" ? (
+          <AlertCircleIcon className="mt-0.5 size-5 shrink-0 text-status-failed" />
+        ) : (
+          <WarningIcon className="mt-0.5 size-5 shrink-0 text-status-warning" />
+        )}
+        <div className="flex min-w-0 flex-col gap-1">
+          <Heading className="text-base font-semibold text-balance text-ink-primary">
+            {title}
+          </Heading>
+          <p className="text-sm text-pretty break-words text-ink-secondary">
+            {message}
+          </p>
+          {details}
+        </div>
+      </div>
+      {actions && (
+        <div className="flex flex-wrap items-center gap-2 pl-7">{actions}</div>
+      )}
+    </section>
   );
 }
 
@@ -213,24 +267,18 @@ export function FailedState({
           <JobMeta summary={summary} videoId={job.video_id} />
         </div>
       </header>
-      <section
-        role="alert"
-        className="flex max-w-lg flex-col items-start gap-3"
-      >
-        <div className="flex items-start gap-2.5">
-          <AlertCircleIcon className="mt-0.5 size-5 shrink-0 text-status-failed" />
-          <div className="flex flex-col gap-1">
-            <h2 className="text-base font-semibold text-ink-primary">
-              The analysis stopped
-            </h2>
-            <p className="text-sm text-pretty break-words text-ink-secondary">
-              {job.error?.message ??
-                "Something went wrong while analyzing this VOD."}
-            </p>
+      <ResultsProblem
+        alert
+        title="The analysis stopped"
+        message={
+          job.error?.message ?? "Something went wrong while analyzing this VOD."
+        }
+        details={
+          <>
             {stopped && (
               <p
                 data-testid="job-stopped"
-                className="text-xs text-ink-secondary tabular-nums"
+                className="text-sm text-ink-tertiary tabular-nums"
               >
                 {stopped}
               </p>
@@ -238,10 +286,10 @@ export function FailedState({
             {retryError && (
               <p className="text-sm text-status-failed">{retryError}</p>
             )}
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-2 pl-7">
-          {retryFirst ? (
+          </>
+        }
+        actions={
+          retryFirst ? (
             <>
               {tryAgain}
               {another}
@@ -251,9 +299,9 @@ export function FailedState({
               {another}
               {tryAgain}
             </>
-          )}
-        </div>
-      </section>
+          )
+        }
+      />
     </div>
   );
 }

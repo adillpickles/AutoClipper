@@ -26,7 +26,11 @@ import {
   type ResultsNote,
   type ResultsView,
 } from "@/components/results/results-toolbar";
-import { FailedState, RunningState } from "@/components/results/running-state";
+import {
+  FailedState,
+  ResultsProblem,
+  RunningState,
+} from "@/components/results/running-state";
 import {
   useClipExports,
   type ClipExports,
@@ -44,6 +48,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import type { AnalysisResult, Candidate, JobOptions } from "@/lib/api/types";
 import { clipLayoutNote, isClipReady, PENDING_CLIP } from "@/lib/clip-export";
 import { isTrimReset, rememberedTrims, type SavedTrim } from "@/lib/job-state";
+import { SERVER_DOWN_MESSAGE } from "@/lib/poll";
 import { displayScores } from "@/lib/score";
 import { TOP_CLIPS } from "@/lib/top-clips";
 
@@ -154,16 +159,25 @@ function JobResults({ jobId }: { jobId: string }) {
   const { view, summary, reset } = useJobResult(jobId, attempt);
   const retry = useReanalyze(jobId);
 
+  // The breadcrumb names what the header names: the VOD's title, else its ID.
+  const job =
+    view.kind === "active" || view.kind === "failed" || view.kind === "result"
+      ? view.job
+      : null;
   const title =
-    view.kind === "result" ? view.result.vod.title : (summary?.title ?? null);
+    (view.kind === "result" ? view.result.vod.title : null) ??
+    summary?.title ??
+    null;
+  const crumb =
+    title ??
+    (job
+      ? `VOD ${job.video_id}`
+      : view.kind === "missing"
+        ? "Not found"
+        : "Analysis");
   const crumbs = (
     <TopBarTitle>
-      <Breadcrumbs
-        items={[
-          { label: "Library", href: "/library" },
-          { label: title ?? "Analysis" },
-        ]}
-      />
+      <Breadcrumbs items={[{ label: "Library", href: "/library" }, { label: crumb }]} />
     </TopBarTitle>
   );
 
@@ -187,21 +201,23 @@ function JobResults({ jobId }: { jobId: string }) {
       );
       break;
     case "missing":
+      // All that's known is that the server has no job with this ID (the server's own message
+      // guesses at why).
       body = (
-        <ErrorState
+        <ResultsProblem
           heading="h1"
-          tone="signal"
-          title="This analysis no longer exists"
-          message={view.message}
-          primaryAction={
-            <ButtonLink href="/" variant="primary">
-              Analyze a VOD
-            </ButtonLink>
-          }
-          secondaryAction={
-            <ButtonLink href="/library" variant="ghost">
-              Open the Library
-            </ButtonLink>
+          tone="warning"
+          title="Analysis not found"
+          message={`The server has no analysis with the ID ${jobId}.`}
+          actions={
+            <>
+              <ButtonLink href="/library" variant="primary">
+                Open the Library
+              </ButtonLink>
+              <ButtonLink href="/" variant="ghost">
+                Analyze a VOD
+              </ButtonLink>
+            </>
           }
         />
       );
@@ -209,20 +225,12 @@ function JobResults({ jobId }: { jobId: string }) {
     case "error":
     case "offline":
       body = (
-        <ErrorState
+        <ResultsProblem
           heading="h1"
           alert
-          title={
-            view.kind === "offline"
-              ? "Can't reach the server"
-              : "Can't show these results"
-          }
-          message={
-            view.kind === "offline"
-              ? "Check that AutoClipper is running, then try again."
-              : view.message
-          }
-          primaryAction={
+          title="Couldn't load the results"
+          message={view.kind === "offline" ? SERVER_DOWN_MESSAGE : view.message}
+          actions={
             <Button
               variant="primary"
               onClick={() => {
@@ -232,11 +240,6 @@ function JobResults({ jobId }: { jobId: string }) {
             >
               Try again
             </Button>
-          }
-          secondaryAction={
-            <ButtonLink href="/library" variant="ghost">
-              Open the Library
-            </ButtonLink>
           }
         />
       );
@@ -613,6 +616,7 @@ function TimelineView({
           selectedId={selectedId}
           onOpen={onOpen}
           activity={result.activity}
+          analysisRange={result.analysis_range ?? null}
         />
       )}
     </LazyView>

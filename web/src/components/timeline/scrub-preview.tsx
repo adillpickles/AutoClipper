@@ -8,9 +8,10 @@
 // when a different preview file is needed, and it is unloaded on unmount. Seeks are throttled to
 // one in flight and at most one per `SEEK_INTERVAL_MS`, so scrubbing never queues up seeks.
 //
-// The label floats above the track, but never past the top of the timeline card (`boundsRef`):
-// where the card has too little room above the track it is clamped to the card's top edge and
-// moved beside the playhead (`popoverPosition`), so it never covers the controls above the card.
+// The label floats above the track, but never past the top of the timeline card (`boundsRef`),
+// or of `topRef` when that's lower (the ruler, so the legend above it stays readable): where
+// there's too little room above the track it is clamped to that edge and moved beside the
+// playhead (`popoverPosition`), so it never covers the controls or the legend above it.
 // It is also clamped between the card's left and right edges at every width. The placement is
 // chosen from the tallest the label can get (a hidden copy with a frame, a two-line moment title
 // and a hint), so it doesn't jump between above and beside while scrubbing on and off a moment.
@@ -32,7 +33,7 @@ export const SEEK_INTERVAL_MS = 120;
 
 /** Width and text styles shared by the label and its hidden tallest-size copy. */
 const LABEL_BOX =
-  "w-40 flex-col overflow-hidden rounded-card border border-border-subtle text-xs sm:w-48";
+  "w-40 flex-col overflow-hidden rounded-card border border-border-strong text-sm sm:w-48";
 
 /** The longest hint the timeline shows, for the tallest-size copy. */
 const LONGEST_HINT = "Press Enter to open";
@@ -83,6 +84,7 @@ export function ScrubPreview({
   timeS,
   onSourceError,
   boundsRef,
+  topRef,
   reserveFrame = false,
 }: {
   /** Whether the label is shown; the video element stays mounted either way. */
@@ -98,6 +100,8 @@ export function ScrubPreview({
   onSourceError: (url: string) => void;
   /** The box the label must stay inside (the timeline card); unset, it just floats above. */
   boundsRef?: RefObject<HTMLElement | null>;
+  /** The label never goes above this element's top either (the ruler, under the legend). */
+  topRef?: RefObject<HTMLElement | null>;
   /**
    * Whether a frame may appear anywhere on the timeline: the tallest-size copy then includes
    * one, so the placement stays the same where a frame shows and where it doesn't.
@@ -163,9 +167,11 @@ export function ScrubPreview({
     const track = root?.offsetParent;
     const bounds = boundsRef?.current;
     if (!root || !visible || !bounds || !(track instanceof HTMLElement)) return;
+    const box = bounds.getBoundingClientRect();
+    const floor = topRef?.current?.getBoundingClientRect().top ?? box.top;
     const { topPx, leftPx, placement } = popoverPosition({
       track: track.getBoundingClientRect(),
-      bounds: bounds.getBoundingClientRect(),
+      bounds: { left: box.left, right: box.right, top: Math.max(box.top, floor) },
       width: root.offsetWidth,
       height: Math.max(root.offsetHeight, sizerRef.current?.offsetHeight ?? 0),
       cursorPct: leftPct,
@@ -213,7 +219,7 @@ export function ScrubPreview({
         data-visible={visible ? "true" : "false"}
         aria-hidden="true"
         style={{ left: `${leftPct}%` }}
-        className={`pointer-events-none absolute bottom-full z-30 mb-2 ${LABEL_BOX} bg-surface-panel shadow-card ${translate} ${
+        className={`pointer-events-none absolute bottom-full z-30 mb-2 ${LABEL_BOX} bg-surface-elevated ${translate} ${
           visible ? "flex" : "hidden"
         }`}
       >

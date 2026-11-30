@@ -11,6 +11,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ResultsScreen } from "@/components/results-screen";
+import { TopBarSlotContext } from "@/components/shell/top-bar-title";
 import { createMockClient, MOCK_STEP_MS, resetMockStore } from "@/lib/api/mock";
 import type {
   AnalysisResult,
@@ -128,8 +129,12 @@ const HEALTH = {
 };
 
 /** The toolbar's "Top N · M ready". */
-function findReady(count: number) {
-  return screen.findByText(new RegExp(`${count} ready`));
+function findReady(count: number, timeout?: number) {
+  return screen.findByText(
+    new RegExp(`${count} ready`),
+    {},
+    timeout ? { timeout } : undefined,
+  );
 }
 
 /** Open the toolbar's warnings popover and return its text. */
@@ -1615,21 +1620,114 @@ describe("ResultsScreen while the analysis runs", () => {
     ).toBeTruthy();
   });
 
-  it("says when the analysis doesn't exist", async () => {
+  it("says only what's known when the analysis doesn't exist", async () => {
     const { ApiRequestError } = await import("@/lib/api/errors");
     api.getJob.mockRejectedValue(
       new ApiRequestError(404, {
         code: "job_not_found",
-        message: "No job with this ID.",
+        message: "This analysis no longer exists. The server may have restarted.",
         details: null,
       }),
     );
-    render(<ResultsScreen />);
+    const slot = renderWithTopBar();
     expect(
-      await screen.findByRole("heading", {
-        name: "This analysis no longer exists",
-      }),
+      await screen.findByRole("heading", { name: "Analysis not found" }),
     ).toBeTruthy();
+    const main = document.body.textContent ?? "";
+    expect(main).toContain("The server has no analysis with the ID job_1.");
+    expect(main).not.toContain("restarted");
+    // The same quiet style as a failed analysis: no card.
+    expect(document.querySelector(".rounded-large")).toBeNull();
+    expect(screen.getByRole("link", { name: "Open the Library" })).toBeTruthy();
+    expect(slot.textContent).toContain("Not found");
     await act(async () => undefined);
+  });
+
+  it("names the VOD the same way in the breadcrumb and the header", async () => {
+    api.getJob.mockResolvedValue(
+      makeJob({
+        state: "failed",
+        video_id: "9000000004",
+        error: {
+          code: "vod_unavailable",
+          message: "This VOD isn't available on Twitch.",
+          details: null,
+        },
+      }),
+    );
+    api.getJobStatuses.mockResolvedValue([
+      makeSummary({ state: "failed", title: null, video_id: "9000000004" }),
+    ]);
+    const slot = renderWithTopBar();
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "VOD 9000000004" }),
+    ).toBeTruthy();
+    expect(slot.textContent).toBe("Library/VOD 9000000004");
+    await act(async () => undefined);
+  });
+});
+
+/** Render the results with the shell's top bar slot, which the breadcrumb fills. */
+function renderWithTopBar(): HTMLElement {
+  const slot = document.createElement("div");
+  document.body.append(slot);
+  render(
+    <TopBarSlotContext.Provider value={slot}>
+      <ResultsScreen />
+    </TopBarSlotContext.Provider>,
+  );
+  return slot;
+}
+
+describe("ResultsScreen with the server down", () => {
+  beforeEach(() => {
+    api.getHealth.mockResolvedValue(HEALTH);
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(MEDIA);
+    api.createExport.mockImplementation(async (req: CreateExportRequest) => ({
+      export: makeExport(req),
+      created: false,
+    }));
+  });
+
+  it("says so after the first failed request, then recovers by itself", async () => {
+    let up = false;
+    api.getJob.mockImplementation(async () => {
+      if (!up) throw new TypeError("Failed to fetch");
+      return makeJob();
+    });
+    render(<ResultsScreen />);
+
+    // At once, not after a minute of retries behind a skeleton.
+    const heading = await screen.findByRole(
+      "heading",
+      { name: "Couldn't load the results" },
+      { timeout: 500 },
+    );
+    expect(heading).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Can't reach the server. Check that AutoClipper is running, then try again.",
+    );
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    expect(screen.queryByText("Loading the results…")).toBeNull();
+    expect(api.getJob).toHaveBeenCalledTimes(1);
+
+    // The server comes back: the next retry (2 s later) shows the results.
+    up = true;
+    await findReady(1, 4000);
+    expect(screen.queryByText("Couldn't load the results")).toBeNull();
+  });
+
+  it("tries again at once from the button", async () => {
+    let up = false;
+    api.getJob.mockImplementation(async () => {
+      if (!up) throw new TypeError("Failed to fetch");
+      return makeJob();
+    });
+    render(<ResultsScreen />);
+    await screen.findByRole("heading", { name: "Couldn't load the results" });
+    up = true;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await findReady(1, 1000);
   });
 });

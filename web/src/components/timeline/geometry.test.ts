@@ -71,21 +71,62 @@ describe("timeline geometry", () => {
   it("moves rank labels of moments close together into separate lanes", () => {
     const lanes = rankLabelLanes(
       [
-        { candidate_id: "a", start_s: 100, end_s: 130 },
-        { candidate_id: "b", start_s: 110, end_s: 140 },
-        { candidate_id: "c", start_s: 120, end_s: 150 },
-        { candidate_id: "d", start_s: 125, end_s: 155 },
-        { candidate_id: "e", start_s: 2000, end_s: 2030 },
+        { candidate_id: "a", rank: 1, start_s: 100, end_s: 130 },
+        { candidate_id: "b", rank: 2, start_s: 110, end_s: 140 },
+        { candidate_id: "c", rank: 3, start_s: 120, end_s: 150 },
+        { candidate_id: "d", rank: 4, start_s: 125, end_s: 155 },
+        { candidate_id: "e", rank: 5, start_s: 2000, end_s: 2030 },
       ],
       3600,
     );
     expect(lanes.get("a")).toBe(0);
     expect(lanes.get("b")).toBe(1);
     expect(lanes.get("c")).toBe(2);
-    // Every lane is taken nearby: the one whose last label is furthest back.
-    expect(lanes.get("d")).toBe(0);
+    // Every lane is taken nearby: no label rather than one drawn over another.
+    expect(lanes.has("d")).toBe(false);
     // Far away from the rest: back to the top lane.
     expect(lanes.get("e")).toBe(0);
+  });
+
+  it("gives the best-ranked moments the labels when there isn't room for all", () => {
+    // Four moments 10 s apart on a 310 px track over 25 minutes: 2 px apart, one label a lane.
+    const crowded = [4, 3, 2, 1].map((rank, index) => ({
+      candidate_id: `m${rank}`,
+      rank,
+      start_s: 3000 + index * 10,
+      end_s: 3020 + index * 10,
+    }));
+    const lanes = rankLabelLanes(
+      crowded,
+      { startS: 2400, endS: 3900 },
+      { gapPct: (24 / 310) * 100 },
+    );
+    expect([...lanes.keys()].sort()).toEqual(["m1", "m2", "m3"]);
+    expect(lanes.get("m1")).toBe(0);
+    expect(lanes.get("m2")).toBe(1);
+    expect(lanes.get("m3")).toBe(2);
+    // Outside the window: no label.
+    expect(rankLabelLanes(crowded, { startS: 0, endS: 1000 }).size).toBe(0);
+  });
+
+  it("places everything on a zoomed window's scale", () => {
+    const window = { startS: 2400, endS: 3900 };
+    expect(pctOf(2400, window)).toBe(0);
+    expect(pctOf(3150, window)).toBe(50);
+    expect(pctOf(100, window)).toBe(0);
+    expect(spanGeometry({ start_s: 3000, end_s: 3150 }, window)).toEqual({
+      leftPct: 40,
+      widthPct: 10,
+    });
+    expect(timeAtClientX(155, { left: 0, width: 310 }, window)).toBe(3150);
+    // 40:00 to 1:05:00: the window's ends and round steps between them.
+    expect(rulerTicks(window).map((t) => t.seconds)).toEqual([
+      2400, 3000, 3600, 3900,
+    ]);
+    // A round step close after the start label is dropped.
+    expect(
+      rulerTicks({ startS: 2950, endS: 3900 }).map((t) => t.seconds),
+    ).toEqual([2950, 3300, 3600, 3900]);
   });
 
   it("jumps to the next and previous moment start", () => {
