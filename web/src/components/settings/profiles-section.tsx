@@ -265,7 +265,7 @@ function ProfileRow({
                 </span>
                 {isDefault && <DefaultChip />}
               </span>
-              {/* Wraps (to two lines at most) rather than cutting the profile's options off. */}
+              {/* Wraps instead of cutting the options off (two lines at most widths). */}
               <span className="text-sm text-pretty text-ink-secondary">
                 {summary}
               </span>

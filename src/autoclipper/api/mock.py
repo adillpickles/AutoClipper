@@ -691,9 +691,9 @@ def range_failure(video_id: str, options: JobOptions) -> ApiError | None:
 MOCK_SOURCE_WIDTH: Final = 1920
 MOCK_SOURCE_HEIGHT: Final = 1080
 MOCK_FACECAM: Final = FrameRegion(x=0.02, y=0.64, w=0.25, h=0.32)
-# The streamer's face in the upper middle of the webcam, as a detection finds it.
-MOCK_FACE: Final = FrameRegion(x=0.09, y=0.67, w=0.11, h=0.16)
 """Where the mock's streamer sits: a webcam box in the bottom-left corner."""
+MOCK_FACE: Final = FrameRegion(x=0.09, y=0.67, w=0.11, h=0.16)
+"""The streamer's face in the upper middle of the webcam, as a detection finds it."""
 NO_FRAMING_MESSAGE: Final = (
     "The framing can't be shown: this VOD's video isn't available. Analyze it again with the "
     "video file to adjust the crop."

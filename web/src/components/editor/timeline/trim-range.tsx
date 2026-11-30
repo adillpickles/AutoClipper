@@ -1,9 +1,9 @@
 "use client";
 
 // The trimmed range on the filmstrip (#272): a white rounded outline with a grab bar inside each
-// end, drawn over the playhead. The ends are sliders: drag them (mouse, pen or touch) within the export bounds, snapping
-// to the clip's original edges, or focus one and use the arrow keys (0.1 s, Shift 1 s, the
-// trim's resolution) and Home/End.
+// end, drawn over the playhead. The ends are sliders: drag them (mouse, pen or touch) within the
+// export bounds, snapping to the clip's original edges, or focus one and use the arrow keys
+// (0.1 s, Shift 1 s, the trim's resolution) and Home/End.
 
 import { useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 
