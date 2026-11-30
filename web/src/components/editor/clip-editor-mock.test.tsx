@@ -69,6 +69,17 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/** The timeline's trim handles unlock once the export limits have loaded. */
+async function waitForTrimLimits() {
+  await vi.waitFor(() =>
+    expect(
+      screen
+        .getByRole("slider", { name: "Clip start" })
+        .getAttribute("aria-disabled"),
+    ).toBeNull(),
+  );
+}
+
 it("exports the chosen layout, crop boxes and caption style, which the mock accepts and echoes", async () => {
   const client = state.client!;
   const { job } = await client.createJob({
@@ -93,13 +104,7 @@ it("exports the chosen layout, crop boxes and caption style, which the mock acce
   const canvas = screen.getByTestId("editor-canvas");
   expect(canvas.getAttribute("data-layout")).toBe("screenshare");
   expect(screen.getByRole("button", { name: "Captions: Boxed" })).toBeTruthy();
-  await vi.waitFor(() =>
-    expect(
-      screen
-        .getByRole("slider", { name: "Clip start" })
-        .getAttribute("aria-disabled"),
-    ).toBeNull(),
-  );
+  await waitForTrimLimits();
 
   // Move the facecam box 5 % right, and shrink the screen box once.
   fireEvent.click(screen.getByRole("button", { name: "Crop" }));
@@ -178,7 +183,7 @@ it("exports an untouched clip without crop boxes, reusing its automatic export",
   expect(screen.getByTestId("editor-canvas").getAttribute("data-layout")).toBe(
     "center_crop",
   );
-  await screen.findByText(/^Allowed range:/);
+  await waitForTrimLimits();
 
   fireEvent.click(screen.getByRole("button", { name: "Export" }));
   await vi.waitFor(() => expect(createExport).toHaveBeenCalledTimes(1));
@@ -216,7 +221,7 @@ it("leaves an untouched Split facecam export's framing to the server, fallback n
   expect(screen.getByTestId("editor-canvas").getAttribute("data-layout")).toBe(
     "stacked",
   );
-  await screen.findByText(/^Allowed range:/);
+  await waitForTrimLimits();
 
   fireEvent.click(screen.getByRole("button", { name: "Export" }));
   await vi.waitFor(() => expect(createExport).toHaveBeenCalledTimes(1));
