@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Current. Endpoint details are checked against Twitch's official reference (dates below). Items marked ⚠️ are measured in the pilot. |
-| **Last updated** | 2026-10-31 |
+| **Last updated** | 2026-11-30 |
 
 > **Agents: don't invent API fields or parameters.** If a field you need isn't documented here or in the official reference, check the live docs or open a `spike` issue.
 
@@ -94,6 +94,8 @@ Subscriber-only VODs are skipped: the downloader tools can't fetch them without 
   - downloads it once more right away and keeps whichever download covers more stretches (logged, counts only);
   - on a later run, re-downloads a saved partly missing replay **once** if its catalog row predates the fix (chat `stage_version` `"1"`), so a file saved with the old command is repaired by analyzing the VOD again (the API's Re-analyze too). The saved file is replaced only if the new download covers more; whether it helped, found no more chat or failed (for example because the VOD was deleted), the step's new row carries chat `stage_version` `"2"` and its detail says what happened, so that replay is never downloaded again by itself. A replay that is gappy on Twitch's side therefore costs one extra download, not one per analysis;
   - saves a replay that is still partly missing after the retry, with the gaps in the step's detail; `analyze` then adds the `chat_partly_missing` warning ([API contract § 3.5](../architecture/api-contract.md#35-degraded-results-and-failures)). To try again by hand, delete `interim/chat/<video_id>.parquet` and analyze or ingest the VOD.
+
+  **On the timeline (#304).** A suspect gap is lost chat, not a quiet chat, so the results timeline must not draw it as zero. The result's `activity` (`autoclipper.features.activity`) leaves the windows inside a suspect gap unmeasured: those points are `null` (drawn as a gap) rather than `0`. It measures the gaps from the chat features' per-window message counts (`binned_chat_coverage`), which give the same coverage as the offsets, give or take the clip-link messages the features drop. Results analyzed before this have zeros there, often from replays saved before `--threads 1`, and no warning. `mark_missing_chat` finds the suspect gaps in such a result's own chat series and marks those points `null`. When a gap overlaps the analyzed range and there's no `chat_partly_missing` warning yet, it adds one saying to re-analyze. Re-analyzing downloads such a replay again, as above. A stretch that is really quiet (a gap between quiet stretches, or one shorter than 15 minutes) stays a measured `0`.
 
   Known limit: the raw replay has one fixed path per VOD (`raw/chat/<video_id>.json`), and ingest deletes a leftover one when it starts. Two ingests of the same VOD at once (the CLI and the backend, say) can delete each other's raw file and fail that chat step; run it again.
 
