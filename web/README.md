@@ -54,7 +54,7 @@ E2E_API_ORIGIN=http://127.0.0.1:8000 npm run test:e2e   # also starts autoclippe
 npx playwright show-report                               # HTML report of the last run
 ```
 
-Selectors live in `e2e/selectors.ts` and go by role and accessible name; when a screen changes, update them there. Outside CI an already running server on the port is reused, so stop it after changing app code. Details: [testing § End-to-end tests](../docs/development/testing.md#end-to-end-tests-web).
+Selectors live in `e2e/selectors/`, one module per page (`e2e/selectors.ts` re-exports them for the specs), and go by role and accessible name; when a screen changes, update its module. Outside CI an already running server on the port is reused, so stop it after changing app code. Details: [testing § End-to-end tests](../docs/development/testing.md#end-to-end-tests-web).
 
 ## Layout
 
