@@ -14,6 +14,7 @@ import {
 import { Breadcrumbs, TopBarTitle } from "@/components/shell/top-bar-title";
 import { Avatar } from "@/components/ui/avatar";
 import { Button, FOCUS_RING } from "@/components/ui/button";
+import { useEdgeFade } from "@/components/ui/edge-fade";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ErrorState } from "@/components/ui/error-state";
 import { useMounted } from "@/components/ui/floating";
@@ -28,15 +29,20 @@ import {
 } from "@/components/ui/icons";
 import { InfoTip } from "@/components/ui/info-tip";
 import { Skeleton } from "@/components/ui/skeleton";
+import { CredentialsHelp } from "@/components/setup/credentials-help";
 import { parseChannel } from "@/lib/api/channel";
-import { ApiRequestError, getApiClient } from "@/lib/api/client";
+import {
+  ApiRequestError,
+  getApiClient,
+  SERVER_UNREACHABLE_MESSAGE,
+} from "@/lib/api/client";
 import type { ChannelVod, ChannelVodsResponse, Job } from "@/lib/api/types";
 import {
   isNewVod,
   markVodsSeen,
+  TRACK_PARAM,
   untrackChannel,
   useTrackedChannels,
-  wasUntrackedThisSession,
   type TrackedChannel,
 } from "@/lib/tracked-channels";
 
@@ -68,9 +74,22 @@ export const ROW_VOD_COUNT = 6;
 
 const GRID =
   "grid grid-cols-[repeat(auto-fill,minmax(min(100%,13rem),1fr))] gap-x-3 gap-y-6";
-// Up to six tiles side by side; narrower windows scroll the row sideways.
+// Up to six tiles side by side; narrower windows scroll the row sideways, with a fade on the
+// side with more.
 const ROW =
   "grid snap-x auto-cols-[78%] grid-flow-col gap-3 overflow-x-auto pb-2 [scrollbar-width:thin] min-[480px]:auto-cols-[max(13rem,calc((100%-3.75rem)/6))]";
+
+/** Where the URL last brought the page, and whether a link asked to track its channel. */
+interface Arrival {
+  /** Counts arrivals, so the track field starts over for each one (and only then). */
+  id: number;
+  /** The `?channel=` it brought. */
+  param: string | null;
+  /** The URL still carries `&track=1` (the page drops it at once). */
+  flag: boolean;
+  /** Track the channel: a link asked for it, and it isn't tracked. */
+  track: boolean;
+}
 
 interface ShownVod {
   vod: ChannelVod;
@@ -119,31 +138,39 @@ export function ChannelsView() {
     [channels],
   );
   const rawParam = searchParams.get("channel")?.trim() || null;
+  const trackFlag = searchParams.get(TRACK_PARAM) === "1";
   // A `?channel=` this page is leaving because its channel was just untracked here.
   const [leaving, setLeaving] = useState<string | null>(null);
-  // The `?channel=` the URL last brought, and whether to track its channel. Only a link that
-  // brings a channel not tracked yet tracks it (the start page links to
-  // `/channels?channel=<login>`): never a URL that stayed while the list changed (an untrack
-  // here or in another tab), and never a channel this tab untracked (Back to it shows the
-  // field filled in instead).
-  const [arrived, setArrived] = useState<{
-    param: string | null;
-    track: boolean;
-  } | null>(null);
-  if (mounted && (arrived === null || arrived.param !== rawParam)) {
-    const login = rawParam ? parseChannel(rawParam) : null;
-    setArrived({
-      param: rawParam,
-      track:
-        rawParam !== null &&
-        !(
+  // Only a link that asks for it tracks a channel: the start page links to
+  // `/channels?channel=<login>&track=1`, and the page drops the flag from the URL at once. The
+  // page's own `?channel=` URLs (Back to one, or one that stays while another tab untracks its
+  // channel) show the field filled in instead, and track nothing until "Track" is pressed.
+  const [arrived, setArrived] = useState<Arrival | null>(null);
+  if (mounted) {
+    const newParam = arrived === null || arrived.param !== rawParam;
+    if (newParam || (trackFlag && !arrived.flag)) {
+      const login = rawParam ? parseChannel(rawParam) : null;
+      setArrived({
+        id: (arrived?.id ?? 0) + 1,
+        param: rawParam,
+        flag: trackFlag,
+        track:
+          trackFlag &&
           login !== null &&
-          (channels.some((entry) => entry.login === login) ||
-            wasUntrackedThisSession(login))
-        ),
-    });
-    if (leaving !== rawParam) setLeaving(null);
+          !channels.some((entry) => entry.login === login),
+      });
+      if (leaving !== rawParam) setLeaving(null);
+    } else if (!trackFlag && arrived.flag) {
+      // The flag left the URL (below); the request it made still stands.
+      setArrived({ ...arrived, flag: false });
+    }
   }
+
+  // Drop `&track=1` once it's read, so the URL left in the history never tracks again.
+  useEffect(() => {
+    if (!mounted || !trackFlag) return;
+    router.replace(channelHref(rawParam), { scroll: false });
+  }, [mounted, trackFlag, rawParam, router]);
   const param = rawParam !== null && rawParam === leaving ? null : rawParam;
   const paramLogin = param ? parseChannel(param) : null;
   const selectedChannel =
@@ -325,9 +352,8 @@ export function ChannelsView() {
     setSelectedIds(failed);
     setQueueError(
       `Couldn't queue ${plural(failed.size, "VOD", "VODs")}. ${
-        serverMessage ??
-        "Check that AutoClipper is running, then try again: they're still selected."
-      }`,
+        serverMessage ?? SERVER_UNREACHABLE_MESSAGE
+      } They're still selected.`,
     );
   }
 
@@ -386,13 +412,16 @@ export function ChannelsView() {
           <TrackedChannelsBar
             channels={channels}
             selected={null}
+            allSelected={false}
             newCounts={newCounts}
             onUntrack={handleUntrack}
             onTracked={handleTracked}
           />
         )}
+        {/* A new field for each arrival only: tracking from it (or its lookup ending) mustn't
+            reset it to the URL's channel before the URL moves on. */}
         <TrackFirstChannel
-          key={`${orphanParam ?? ""}:${autoTrack}`}
+          key={`${orphanParam ?? ""}:${arrived?.id ?? 0}`}
           initialValue={orphanParam ?? ""}
           autoSubmit={autoTrack}
           belowBar={channels.length > 0}
@@ -431,6 +460,7 @@ export function ChannelsView() {
       <TrackedChannelsBar
         channels={channels}
         selected={selected}
+        allSelected={selected === null}
         newCounts={newCounts}
         onUntrack={handleUntrack}
         onTracked={handleTracked}
@@ -488,7 +518,7 @@ export function ChannelsView() {
         </div>
       </div>
       {queueNotice && (
-        <p role="status" className="-mt-3 text-xs text-ink-tertiary">
+        <p role="status" className="-mt-3 text-sm text-ink-tertiary">
           {queueNotice}
         </p>
       )}
@@ -615,9 +645,9 @@ function CredentialsMissing({
       tone="signal"
       title="Twitch credentials needed"
       message={error.message}
-      details={`Missing in .env: ${error.missing.join(", ")}. Add your Twitch app's Client ID and Secret, restart autoclipper serve, then try again.`}
-      primaryAction={
-        <Button variant="primary" size="md" onClick={onRetry}>
+      primaryAction={<CredentialsHelp missing={error.missing} />}
+      secondaryAction={
+        <Button variant="secondary" size="md" onClick={onRetry}>
           Try again
         </Button>
       }
@@ -679,6 +709,7 @@ function TileSkeletons({
 function ChannelRow(props: ChannelSectionProps) {
   const { channel, load, vods, onRetry, onUntrack } = props;
   const headingId = useId();
+  const [fadeTarget, fadeStyle] = useEdgeFade<HTMLUListElement>();
   return (
     <section
       aria-labelledby={headingId}
@@ -719,7 +750,6 @@ function ChannelRow(props: ChannelSectionProps) {
         </ul>
       ) : load.status === "error" ? (
         <RowMessage
-          tone="error"
           text={
             load.error.kind === "not_found"
               ? `${load.error.message}`
@@ -738,11 +768,16 @@ function ChannelRow(props: ChannelSectionProps) {
           }
         />
       ) : vods.length === 0 ? (
-        <RowMessage tone="quiet" text="No past broadcasts yet." />
+        <p className="flex min-h-14 items-center gap-2 text-sm text-ink-secondary">
+          <FilmIcon className="size-4 text-ink-tertiary" />
+          No past broadcasts yet.
+        </p>
       ) : (
         <ul
+          ref={fadeTarget}
           role="list"
           aria-label={`${channel.display_name}'s newest VODs`}
+          style={fadeStyle}
           className={ROW}
         >
           {tiles(props, "min-w-0 snap-start")}
@@ -752,22 +787,11 @@ function ChannelRow(props: ChannelSectionProps) {
   );
 }
 
-function RowMessage({
-  tone,
-  text,
-  action,
-}: {
-  tone: "quiet" | "error";
-  text: string;
-  action?: ReactNode;
-}) {
+/** A row that couldn't load: the reason and a way out. */
+function RowMessage({ text, action }: { text: string; action?: ReactNode }) {
   return (
     <div className="flex min-h-14 flex-wrap items-center gap-x-3 gap-y-1 rounded-card bg-surface-panel px-4 py-3">
-      <p
-        className={`text-sm ${tone === "error" ? "text-ink-primary" : "text-ink-secondary"}`}
-      >
-        {text}
-      </p>
+      <p className="text-sm text-ink-primary">{text}</p>
       {action}
     </div>
   );
@@ -824,8 +848,7 @@ function ChannelGrid(props: ChannelSectionProps) {
     return (
       <EmptyState
         icon={<FilmIcon />}
-        title="No past broadcasts yet"
-        description={`${channel.display_name} has no saved VODs on Twitch right now.`}
+        title={`${channel.display_name} has no past broadcasts yet.`}
       />
     );
   }

@@ -1006,6 +1006,16 @@ function highlightsNow(
 
 const MOCK_PREANALYZED_VIDEO_IDS = new Set(["9000000002"]);
 
+/**
+ * The `long_titles` mock channel lists the usual VODs under titles as long as real ones, to
+ * check that nothing on the Channels page runs past the window.
+ */
+export const MOCK_LONG_TITLE_CHANNEL = "long_titles";
+
+export function mockLongTitle(title: string): string {
+  return `[687/730] HAPPY THANKSGIVING REACTING TO EVERYTHING WITH CHAT ALL NIGHT LONG UNTIL THE SUN COMES UP AGAIN !drops !merch !discord ${title}`;
+}
+
 const MOCK_CHANNEL_VODS: ReadonlyArray<{
   video_id: string;
   view_count: number;
@@ -1609,7 +1619,10 @@ export function createMockClient(
           const lastJobId = finished.get(entry.video_id) ?? null;
           return {
             video_id: entry.video_id,
-            title: vod.title,
+            title:
+              login === MOCK_LONG_TITLE_CHANNEL
+                ? mockLongTitle(vod.title)
+                : vod.title,
             created_at: vod.created_at,
             duration_s: vod.duration_s,
             thumbnail_url: mockThumbnailUrl(entry.video_id, vod.title),

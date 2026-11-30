@@ -9,15 +9,15 @@ import {
   MAX_TRACKED_CHANNELS,
   parseTrackedChannels,
   readTrackedChannels,
+  startVisitBaseline,
   subscribeTrackedChannels,
   trackChannel,
+  trackChannelHref,
   TRACKED_CHANNELS_KEY,
-  UNTRACKED_KEY,
   untrackChannel,
   updateChannelInfo,
   VISIT_BASELINE_KEY,
   visitBaseline,
-  wasUntrackedThisSession,
 } from "@/lib/tracked-channels";
 
 function channel(login: string, display = login) {
@@ -168,22 +168,33 @@ describe("tracked channels", () => {
     expect([...(visitBaseline("user_001") ?? [])]).toEqual(["3", "2", "1"]);
   });
 
-  it("remembers in this tab which channels it untracked until tracked again", () => {
+  it("forgets an untracked channel's baseline, so tracking it again starts fresh", () => {
     trackChannel(channel("user_001"));
-    expect(wasUntrackedThisSession("user_001")).toBe(false);
     visitBaseline("user_001");
     untrackChannel("user_001");
-    expect(wasUntrackedThisSession("User_001")).toBe(true);
-    // Its baseline is forgotten, so tracking it again starts fresh.
     expect(window.sessionStorage.getItem(VISIT_BASELINE_KEY)).toBe("{}");
+  });
+
+  it("starts this visit's baseline from a channel's first listing", () => {
+    // Tracked in this tab: never listed, so no baseline yet.
     trackChannel(channel("user_001"));
-    expect(wasUntrackedThisSession("user_001")).toBe(false);
+    expect(visitBaseline("user_001")).toBeNull();
+    startVisitBaseline("user_001", ["2", "1"]);
+    expect([...(visitBaseline("user_001") ?? [])]).toEqual(["2", "1"]);
+    // A baseline that's set stays for the rest of the visit.
+    startVisitBaseline("user_001", ["3", "2", "1"]);
+    expect([...(visitBaseline("user_001") ?? [])]).toEqual(["2", "1"]);
+  });
+
+  it("links to a channel with the flag that asks to track it", () => {
+    expect(trackChannelHref("user_001")).toBe(
+      "/channels?channel=user_001&track=1",
+    );
+    expect(trackChannelHref("a b")).toBe("/channels?channel=a%20b&track=1");
   });
 
   it("ignores broken per-tab records", () => {
-    window.sessionStorage.setItem(UNTRACKED_KEY, "not json");
     window.sessionStorage.setItem(VISIT_BASELINE_KEY, '["x"]');
-    expect(wasUntrackedThisSession("user_001")).toBe(false);
     trackChannel(channel("user_001"));
     markVodsSeen("user_001", ["1"]);
     expect([...(visitBaseline("user_001") ?? [])]).toEqual(["1"]);
