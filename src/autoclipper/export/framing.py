@@ -253,7 +253,7 @@ def _merge(runs: list[_Run], index: int) -> None:
 
 
 def _parts(samples: Sequence[FacecamSample], interval: Interval, allow_facecam: bool) -> list[_Run]:
-    kinds = [_KIND_OF[s.state] for s in samples]
+    kinds: list[PartKind] = [_KIND_OF[s.state] for s in samples]
     if not allow_facecam:
         kinds = [_no_facecam(kind) for kind in kinds]
     runs = _runs(samples, _smoothed(kinds), interval)
