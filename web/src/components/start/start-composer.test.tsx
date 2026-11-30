@@ -65,7 +65,7 @@ afterEach(() => {
   state.push.mockReset();
 });
 
-const linkInput = () => screen.getByLabelText("Twitch VOD link");
+const linkInput = () => screen.getByLabelText("Twitch VOD or channel link");
 const continueButton = () =>
   screen.getByRole("button", { name: "Continue" }) as HTMLButtonElement;
 const flush = () => act(async () => undefined);
@@ -88,33 +88,75 @@ describe("StartComposer", () => {
     await renderReady();
     expect(continueButton().disabled).toBe(true);
 
-    typeLink("https://www.twitch.tv/user_001");
+    typeLink("not a link");
     expect(continueButton().disabled).toBe(false);
     fireEvent.click(continueButton());
-
-    expect(screen.getByRole("alert").textContent).toMatch(/channel page/i);
+    expect(screen.getByRole("alert").textContent).toMatch(
+      /VOD link .* or a channel/,
+    );
     expect(linkInput().getAttribute("aria-invalid")).toBe("true");
-    expect(
-      screen
-        .getByRole("link", { name: /Pick from user_001's VODs/ })
-        .getAttribute("href"),
-    ).toBe("/channels?channel=user_001&track=1");
+
+    // A clip link gets the specific message.
+    typeLink("https://clips.twitch.tv/SomeClip");
+    fireEvent.click(continueButton());
+    expect(screen.getByRole("alert").textContent).toMatch(/clip link/);
     expect(state.push).not.toHaveBeenCalled();
+  });
+
+  it("tracks a channel from a channel link or login", async () => {
+    await renderReady();
+    typeLink("https://www.twitch.tv/user_001");
+    // The box says what Enter will do, and the button is named for it.
+    expect(
+      screen.getByText(/Tracks user_001 on the Channels page/),
+    ).toBeTruthy();
+    const track = screen.getByRole("button", { name: "Track channel" });
+    expect(track.getAttribute("aria-describedby")).toBeNull();
+    expect(linkInput().getAttribute("aria-describedby")).toBeTruthy();
+    fireEvent.click(track);
+    expect(state.push).toHaveBeenCalledWith(
+      "/channels?channel=user_001&track=1",
+    );
+
+    typeLink("@User_002");
+    fireEvent.click(screen.getByRole("button", { name: "Track channel" }));
+    expect(state.push).toHaveBeenLastCalledWith(
+      "/channels?channel=user_002&track=1",
+    );
   });
 
   it("has both placeholders in the first render, picked by CSS", async () => {
     await renderReady();
     // The phone's shorter one is hidden by CSS above 640px; the long one hidden below.
     expect(linkInput().getAttribute("placeholder")).toBe(
-      "Paste a Twitch VOD link",
+      "Paste a Twitch VOD or channel link",
     );
     expect(linkInput().className).toContain(
       "max-sm:placeholder:text-transparent",
     );
     const short = screen.getByTestId("vod-placeholder-short");
-    expect(short.textContent).toBe("Twitch VOD link");
+    expect(short.textContent).toBe("Twitch VOD or channel link");
     expect(short.getAttribute("aria-hidden")).toBe("true");
     expect(short.className).toContain("max-sm:peer-placeholder-shown:flex");
+  });
+
+  it("colors the page in the chosen option's tone", async () => {
+    await renderReady();
+    const backdrop = screen.getByTestId("start-backdrop");
+    expect(backdrop.getAttribute("data-tone")).toBe("clips");
+    fireEvent.click(screen.getByRole("radio", { name: "Clips + highlights" }));
+    expect(backdrop.getAttribute("data-tone")).toBe("both");
+    fireEvent.click(screen.getByRole("radio", { name: "Highlights" }));
+    expect(backdrop.getAttribute("data-tone")).toBe("highlights");
+    // Each option carries its own color, so they read apart before one is picked.
+    expect(
+      screen.getByRole("radio", { name: "Clips" }).getAttribute("data-tone"),
+    ).toBe("clips");
+    // Arrows move the choice too (one Tab stop).
+    fireEvent.keyDown(screen.getByRole("radiogroup", { name: "Preset" }), {
+      key: "ArrowLeft",
+    });
+    expect(backdrop.getAttribute("data-tone")).toBe("both");
   });
 
   it("looks the VOD up, then opens the setup page with the chosen preset", async () => {
