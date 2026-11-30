@@ -223,7 +223,7 @@ export function LibraryView() {
   const [pollAttempt, setPollAttempt] = useState(0);
   const [highlight, setHighlight] = useState<string | null>(urlHighlight);
   const [flashId, setFlashId] = useState<string | null>(null);
-  const [focusAfter, setFocusAfter] = useState<string | null>(null);
+  const [staleHighlight, setStaleHighlight] = useState(0);
   const [details, setDetails] = useState<JobSummary | null>(null);
   const [reanalyzing, setReanalyzing] = useState<JobSummary | null>(null);
   const [deletion, setDeletion] = useState<DeleteRequest | null>(null);
@@ -250,6 +250,8 @@ export function LibraryView() {
   const mutating = useRef(0);
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
+  // Where focus goes once a delete has left the screen: a job's tile, or the search field.
+  const focusAfter = useRef<string | null>(null);
 
   const commitList = useCallback(
     (next: JobPage, generation: number, membershipChanged = true) => {
@@ -357,11 +359,15 @@ export function LibraryView() {
     });
   }, [urlFilter, urlChannel, reload, changeLayout]);
 
-  // A new `?highlight=` (a job just created elsewhere): show jobs and find it.
+  // A new `?highlight=` (a job just created elsewhere): find it, showing jobs if By channel
+  // is on.
+  const [seenHighlight, setSeenHighlight] = useState(urlHighlight);
+  if (urlHighlight !== seenHighlight) {
+    setSeenHighlight(urlHighlight);
+    if (urlHighlight) setHighlight(urlHighlight);
+  }
   useEffect(() => {
-    if (!urlHighlight) return;
-    setHighlight(urlHighlight);
-    if (layoutRef.current === "channels") {
+    if (urlHighlight && layoutRef.current === "channels") {
       changeLayout(lastJobLayout.current);
     }
   }, [urlHighlight, changeLayout]);
@@ -659,46 +665,42 @@ export function LibraryView() {
     return () => observer.disconnect();
   }, [canLoadMore, shown.length, handleLoadMore]);
 
-  // Scroll to and outline a highlighted job once it's on screen.
+  // Find a highlighted job once the list has answered (adjusted while rendering, so no effect
+  // sets state): show enough of the whole library to reach it, then outline it; or, when the
+  // list answered without it (deleted, or an old link), stop looking and drop `?highlight=`
+  // from the URL (below), so the URL doesn't name a job that isn't coming.
   const showsJobs = layout !== "channels" && view.kind === "loaded";
-  useEffect(() => {
-    if (!highlight || !showsJobs) return;
+  if (highlight && showsJobs) {
     const position = items.findIndex((job) => job.job_id === highlight);
     if (position < 0) {
-      // The list has answered without it (deleted, or an old link): stop looking, and drop
-      // `?highlight=` so the URL doesn't name a job that isn't coming.
       if (settled) {
         setHighlight(null);
-        if (new URLSearchParams(window.location.search).has("highlight")) {
-          writeUrl(requestRef.current.filter, requestRef.current.channel);
-        }
+        setStaleHighlight((n) => n + 1);
       }
-      return;
-    }
-    if (request.full && position >= visible) {
+    } else if (request.full && position >= visible) {
       setVisible(Math.ceil((position + 1) / PAGE_SIZE) * PAGE_SIZE);
-      return;
+    } else {
+      setFlashId(highlight);
+      setHighlight(null);
     }
-    document.getElementById(jobElementId(highlight))?.scrollIntoView?.({
+  }
+
+  useEffect(() => {
+    if (staleHighlight === 0) return;
+    if (new URLSearchParams(window.location.search).has("highlight")) {
+      writeUrl(requestRef.current.filter, requestRef.current.channel);
+    }
+  }, [staleHighlight]);
+
+  // An outlined job scrolls into view. When the outline ends, `?highlight=` leaves the URL too,
+  // so a reload doesn't outline the job again. (Until then the URL still names the job that was
+  // just created.)
+  useEffect(() => {
+    if (!flashId) return;
+    document.getElementById(jobElementId(flashId))?.scrollIntoView?.({
       block: "center",
       behavior: reducedMotion ? "auto" : "smooth",
     });
-    setFlashId(highlight);
-    setHighlight(null);
-  }, [
-    highlight,
-    showsJobs,
-    settled,
-    items,
-    request.full,
-    visible,
-    reducedMotion,
-  ]);
-
-  // When the outline ends, `?highlight=` leaves the URL too, so a reload doesn't outline the
-  // job again. (Until then the URL still names the job that was just created.)
-  useEffect(() => {
-    if (!flashId) return;
     const timer = setTimeout(() => {
       setFlashId(null);
       if (new URLSearchParams(window.location.search).has("highlight")) {
@@ -706,22 +708,24 @@ export function LibraryView() {
       }
     }, HIGHLIGHT_MS);
     return () => clearTimeout(timer);
-  }, [flashId]);
+  }, [flashId, reducedMotion]);
 
-  // After a delete, focus moves to the neighbouring tile, else to the search field.
+  // After a delete, focus moves to the neighbouring tile, else to the search field, once the
+  // list without it is on screen.
   useEffect(() => {
-    if (!focusAfter) return;
+    const after = focusAfter.current;
+    if (!after) return;
+    focusAfter.current = null;
     const tile =
-      focusAfter === FOCUS_SEARCH
+      after === FOCUS_SEARCH
         ? null
-        : document.getElementById(jobElementId(focusAfter));
+        : document.getElementById(jobElementId(after));
     const target =
       tile?.querySelector<HTMLElement>("[data-tile-open], [data-row-open]") ??
       searchRef.current ??
       document.getElementById("main-content");
     target?.focus();
-    setFocusAfter(null);
-  }, [focusAfter, list]);
+  }, [list]);
 
   function changeFilter(filter: StateFilter) {
     writeUrl(filter, requestRef.current.channel);
@@ -840,10 +844,10 @@ export function LibraryView() {
           if (position >= 0) {
             const neighbour =
               current.items[position + 1] ?? current.items[position - 1];
-            setFocusAfter(neighbour?.job_id ?? FOCUS_SEARCH);
+            focusAfter.current = neighbour?.job_id ?? FOCUS_SEARCH;
           }
         } else {
-          setFocusAfter(FOCUS_SEARCH);
+          focusAfter.current = FOCUS_SEARCH;
         }
         removeJobs(deletedJobs);
       }
