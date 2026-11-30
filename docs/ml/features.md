@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Adopted. Build the **Phase 1** features first (everything in the chat, audio and context tables below); Phase 2 and 3 come after the MVP works. |
-| **Last updated** | 2026-11-28 |
+| **Last updated** | 2026-11-30 |
 
 ## Naming
 
@@ -128,9 +128,9 @@ Not a model feature. `autoclipper.features.activity.timeline_activity` downsampl
 - **Runtime (measured 2026-11-28):** on the real demo VOD 2941757172 (16-thread AMD desktop CPU, int8), the top 10 candidates (about 480 s of padded audio) took 81 s with `base` (about 8 s per candidate, 0.17× real time) and 34 s with `tiny` (about 3.4 s per candidate, 0.07×). A rerun served from the transcript cache took under 0.3 s. At the default `top_n = 50` that is roughly 7 minutes with `base` or 3 minutes with `tiny` on a cold cache, so set `AUTOCLIPPER_WHISPER_MODEL=tiny` or lower `--speech-top-n` when speed matters more than transcript quality.
 - **Opt-in only:** invoked explicitly via `autoclipper speech-features <result.json>` (with `--update-result` to write `speech_features` back into the result JSON) or `autoclipper analyze <vod> --speech-features`. Off by default so default analysis is unaffected; evaluation impact vs. Phase 1 baselines remains TBD pending dataset v1 (#40–#43).
 
-## Phase 3: Explanations and titles (#65)
+## Phase 3: Explanations, titles, grades and display scores (#65, #303)
 
-`autoclipper.models.explain.explain_candidates` derives a deterministic short `title`, one-line `reason` and structured `signal_details` for every ranked candidate from the aggregate numeric signals already computed by the pipeline (chat rate spikes and lexicon reaction categories, audio loudness relative to the stream and recent minutes, viewer-clip counts, optional `audio_evt_*` probabilities when present, and speech-pause alignment). Raw chat text and usernames are never read or emitted. The scorer's ranking is final: explanations never reorder, drop or rescore candidates. An optional, off-by-default title polisher may polish the title text from the deterministic reason and aggregate stats only.
+`autoclipper.models.explain.explain_candidates` derives a deterministic short `title`, a one-sentence plain `reason`, structured `signal_details`, Chat / Audio / Viewer clips `grades` and a 0–100 `display_score` for every ranked candidate from the aggregate numeric signals already computed by the pipeline (chat rate, unique chatters and lexicon reaction categories, audio loudness relative to the stream and recent minutes, viewer-clip counts, optional `audio_evt_*` probabilities when present, and speech-pause alignment). It reads `audio_is_muted` and `audio_silence_frac` to skip windows without usable audio, and computes one value of its own: the VOD z-score of `chat_laugh_rate + chat_hype_rate + chat_shock_rate` (the reaction z-score behind the Chat grade). The thresholds, the score formula and what an unavailable signal does are in [scores and grades](scores-and-grades.md). Raw chat text and usernames are never read or emitted. The scorer's ranking is final: explanations never reorder, drop or rescore candidates. An optional, off-by-default title polisher may polish the title text from the deterministic reason and aggregate stats only.
 
 ## Video features (`features_video`), stretch only
 

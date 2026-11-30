@@ -1,6 +1,11 @@
-"""Tests for deterministic candidate explanations and titles (autoclipper.models.explain)."""
+"""Tests for candidate explanations, titles, grades and display scores (autoclipper.models.explain).
 
+Synthetic features only. The grade and score scale is docs/ml/scores-and-grades.md (#303).
+"""
+
+import itertools
 import math
+import re
 import wave
 from pathlib import Path
 
@@ -9,7 +14,16 @@ import polars as pl
 import pytest
 
 from autoclipper.analysis import Candidate
-from autoclipper.models.explain import explain_candidates
+from autoclipper.models.explain import (
+    AUDIO_EVENT_POINTS,
+    GRADE_WEIGHTS,
+    SILENT_AUDIO_FRAC,
+    clip_points,
+    display_score_for,
+    explain_candidates,
+    grade_for_points,
+    z_points,
+)
 from autoclipper.models.pauses import snap_interval_to_wav
 
 
@@ -45,6 +59,12 @@ def _windows(n: int, step_s: float = 10.0) -> pl.DataFrame:
     )
 
 
+def _spike(n: int, at: int, value: float, base: float = 0.0) -> np.ndarray:
+    values = np.full(n, base)
+    values[at] = value
+    return values
+
+
 def _write_wav(path: Path, samples: np.ndarray, sample_rate: int = 16_000) -> Path:
     pcm = np.clip(samples * 32767.0, -32768, 32767).astype("<i2")
     with wave.open(str(path), "wb") as handle:
@@ -55,59 +75,425 @@ def _write_wav(path: Path, samples: np.ndarray, sample_rate: int = 16_000) -> Pa
     return path
 
 
-def test_chat_spike_laugh_loudness_lookback_and_viewer_clips() -> None:
-    # 200 windows = 2000 s (>33 min).
-    # Window 10 (100-110 s) is the loudest in the whole VOD (0.95).
-    # Window 140 (1400-1410 s) is 21.5 min later, with RMS 0.70 — loudest in the last 21 minutes!
-    # Chat baseline is ~1.0 msg/s; window 140 spikes to 6.0 msg/s with lots of laugh reactions.
-    n = 200
+def _explain_at(
+    *,
+    chat_z: float | None = None,
+    audio_z: float | None = None,
+    clips: int = 0,
+    clips_total: int | None = 10,
+    extra: dict[str, np.ndarray] | None = None,
+) -> Candidate:
+    """One candidate over window 10 (100-110 s) of a 60-window VOD with the given peaks."""
+    n = 60
     win = _windows(n)
-    msg_rate = np.full(n, 1.0)
-    msg_rate[140] = 6.0
-    msg_z = (msg_rate - msg_rate.mean()) / msg_rate.std()
+    columns: dict[str, object] = {"window_id": win["window_id"]}
+    if chat_z is not None:
+        columns["chat_msg_rate"] = _spike(n, 10, 4.0, base=1.0)
+        columns["chat_msg_rate_z"] = _spike(n, 10, chat_z)
+    if audio_z is not None:
+        columns["audio_rms_max"] = _spike(n, 10, 0.5, base=0.1)
+        columns["audio_rms_max_z"] = _spike(n, 10, audio_z)
+        columns["audio_is_muted"] = np.zeros(n)
+    columns.update(extra or {})
+    features = pl.DataFrame(columns) if len(columns) > 1 else None
+    cand = _candidate(
+        1,
+        start_s=95.0,
+        end_s=125.0,
+        source="both" if clips else "discovered",
+        n_viewer_clips=clips,
+    )
+    (out,) = explain_candidates(
+        [cand], windows=win, features=features, n_viewer_clips_total=clips_total
+    )
+    return out
 
-    laugh_rate = np.full(n, 0.05)
-    laugh_rate[140] = 3.0
 
-    rms_max = np.full(n, 0.15)
-    rms_max[10] = 0.95
-    rms_max[140] = 0.70
-    rms_z = (rms_max - rms_max.mean()) / rms_max.std()
+def _grades(candidate: Candidate) -> tuple[str | None, str | None, str | None]:
+    assert candidate.grades is not None
+    g = candidate.grades
+    return g.chat.grade, g.audio.grade, g.viewer_clips.grade
 
+
+# --- The scale ----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("z", "points", "grade"),
+    [
+        (-2.0, 0.0, "D"),
+        (0.0, 0.0, "D"),
+        (0.5, 20.0, "D"),
+        (0.99, 39.6, "D"),
+        (1.0, 40.0, "C"),
+        (1.99, 59.8, "C"),
+        (2.0, 60.0, "B"),
+        (2.99, 79.8, "B"),
+        (3.0, 80.0, "A"),
+        (4.5, 90.0, "A"),
+        (6.0, 100.0, "A"),
+        (25.0, 100.0, "A"),
+    ],
+)
+def test_z_points_and_grade_boundaries(z: float, points: float, grade: str) -> None:
+    assert z_points(z) == pytest.approx(points)
+    assert grade_for_points(z_points(z)) == grade
+
+
+@pytest.mark.parametrize(
+    ("count", "points", "grade"),
+    [
+        (0, 25.0, "D"),
+        (1, 50.0, "C"),
+        (2, 60.0, "B"),
+        (4, 73.33, "B"),
+        (5, 80.0, "A"),
+        (10, 100.0, "A"),
+        (40, 100.0, "A"),
+    ],
+)
+def test_clip_points_and_grade_boundaries(count: int, points: float, grade: str) -> None:
+    assert clip_points(count) == pytest.approx(points, abs=0.01)
+    assert grade_for_points(clip_points(count)) == grade
+
+
+@pytest.mark.parametrize(
+    ("points", "grade"),
+    [
+        (100.0, "A"),
+        (80.0, "A"),
+        (79.999, "B"),
+        (60.0, "B"),
+        (59.999, "C"),
+        (40.0, "C"),
+        (39.999, "D"),
+        (0.0, "D"),
+    ],
+)
+def test_grade_bands(points: float, grade: str) -> None:
+    assert grade_for_points(points) == grade
+
+
+def test_display_score_is_the_weighted_mean_of_the_available_families() -> None:
+    assert sum(GRADE_WEIGHTS.values()) == pytest.approx(1.0)
+    both = {"chat": 80.0, "audio": 60.0, "viewer_clips": 100.0}
+    expected = 0.45 * 80 + 0.30 * 60 + 0.25 * 100
+    assert display_score_for(both) == round(expected)  # type: ignore[arg-type]
+    # An unavailable family is left out, not counted as 0: the others' weights scale up.
+    no_clips = {"chat": 80.0, "audio": 60.0, "viewer_clips": None}
+    assert display_score_for(no_clips) == round((0.45 * 80 + 0.30 * 60) / 0.75)  # type: ignore[arg-type]
+    assert display_score_for({"chat": None, "audio": None, "viewer_clips": None}) is None  # type: ignore[arg-type]
+    # Half up, not to even.
+    assert display_score_for({"chat": 72.5, "audio": None, "viewer_clips": None}) == 73  # type: ignore[arg-type]
+
+
+def test_the_score_never_disagrees_with_the_grades() -> None:
+    """A C or D anywhere keeps a score out of the 90s; three As keep it at 80 or above."""
+    # The reachable points of each letter: chat and audio z-scores are graded at 1 decimal,
+    # viewer clips are counts.
+    z_band = {
+        "A": (z_points(3.0), z_points(6.0)),
+        "B": (z_points(2.0), z_points(2.9)),
+        "C": (z_points(1.0), z_points(1.9)),
+        "D": (z_points(0.0), z_points(0.9)),
+    }
+    clip_band = {
+        "A": (clip_points(5), clip_points(10)),
+        "B": (clip_points(2), clip_points(4)),
+        "C": (clip_points(1), clip_points(1)),
+        "D": (clip_points(0), clip_points(0)),
+    }
+    families = ("chat", "audio", "viewer_clips")
+
+    def band(family: str, letter: str) -> tuple[float, float]:
+        return (clip_band if family == "viewer_clips" else z_band)[letter]
+
+    for letters in itertools.product("ABCD", repeat=3):
+        for available in itertools.product((True, False), repeat=3):
+            if not any(available):
+                continue
+            best = {
+                f: band(f, g)[1] if on else None
+                for f, g, on in zip(families, letters, available, strict=True)
+            }
+            worst = {
+                f: band(f, g)[0] if on else None
+                for f, g, on in zip(families, letters, available, strict=True)
+            }
+            shown = [g for g, on in zip(letters, available, strict=True) if on]
+            high = display_score_for(best)  # type: ignore[arg-type]
+            low = display_score_for(worst)  # type: ignore[arg-type]
+            assert high is not None
+            assert low is not None
+            if any(g in "CD" for g in shown):
+                assert high < 90, (letters, available, high)
+            if all(g == "A" for g in shown):
+                assert low >= 80, (letters, available, low)
+            if all(g in "CD" for g in shown):
+                assert high < 60, (letters, available, high)
+
+
+def test_weak_chat_and_few_clips_cannot_score_in_the_90s() -> None:
+    out = _explain_at(chat_z=1.5, audio_z=9.0, clips=1)
+    assert _grades(out) == ("C", "A", "C")
+    assert out.display_score is not None
+    assert out.display_score < 80
+
+
+def test_strong_signals_score_high_and_a_result_need_not_reach_80() -> None:
+    strong = _explain_at(chat_z=5.0, audio_z=4.0, clips=8)
+    assert _grades(strong) == ("A", "A", "A")
+    assert strong.display_score is not None
+    assert strong.display_score >= 90
+
+    middling = _explain_at(chat_z=1.4, audio_z=2.2, clips=0)
+    assert _grades(middling) == ("C", "B", "D")
+    assert middling.display_score is not None
+    assert middling.display_score < 60
+
+
+def test_scores_are_fixed_not_relative_to_the_other_candidates() -> None:
+    """The same moment scores the same whatever else is in the result."""
+    n = 60
+    win = _windows(n)
+    chat_z = np.zeros(n)
+    chat_z[10] = 2.4
+    chat_z[40] = 8.0
+    features = pl.DataFrame(
+        {"window_id": win["window_id"], "chat_msg_rate_z": chat_z, "chat_msg_rate": np.ones(n)}
+    )
+    moment = _candidate(2, score=1.0, start_s=95.0, end_s=125.0)
+    alone = explain_candidates([moment], windows=win, features=features)
+    with_best = explain_candidates(
+        [_candidate(1, score=9.0, start_s=395.0, end_s=425.0), moment],
+        windows=win,
+        features=features,
+    )
+    assert alone[0].display_score == with_best[1].display_score
+    assert alone[0].grades == with_best[1].grades
+
+
+# --- Grades -------------------------------------------------------------------------------------
+
+
+def test_every_candidate_gets_all_three_grades_with_notes() -> None:
+    out = _explain_at(chat_z=3.4, audio_z=0.4, clips=2)
+    assert out.grades is not None
+    for grade in (out.grades.chat, out.grades.audio, out.grades.viewer_clips):
+        assert grade.note.strip()
+    assert _grades(out) == ("A", "D", "B")
+    assert out.grades.chat.note == "Chat was far busier than usual"
+    assert out.grades.audio.note == "About as loud as usual"
+    assert out.grades.viewer_clips.note == "A few viewers clipped this moment"
+
+
+def test_chat_grade_takes_the_strongest_of_rate_unique_and_reactions() -> None:
+    """Saturated chat (rate barely up) with a burst of laughs grades on the reaction."""
+    n = 60
+    laugh = np.full(n, 0.2)
+    laugh[10] = 3.0  # far above its usual rate: a big reaction z
+    out = _explain_at(
+        chat_z=1.2,
+        extra={"chat_laugh_rate": laugh, "chat_unique_rate_z": _spike(n, 10, 1.5)},
+    )
+    assert out.grades is not None
+    assert out.grades.chat.grade == "A"
+    assert out.grades.chat.note == "Far more laughing in chat than usual"
+    assert out.title == "Chat erupts laughing"
+    reaction = next(d for d in out.signal_details if d.kind == "chat_laugh")
+    assert "75% of messages" in reaction.detail  # 3 laughs/s of 4 msgs/s
+    assert "reactions z=" in reaction.detail
+
+    unique = _explain_at(chat_z=0.4, extra={"chat_unique_rate_z": _spike(n, 10, 2.3)})
+    assert unique.grades is not None
+    assert unique.grades.chat.grade == "B"
+    assert unique.grades.chat.note == "Clearly more people chatting than usual"
+    assert any(d.kind == "chat_unique" and "z=2.3" in d.detail for d in unique.signal_details)
+
+
+def test_a_reaction_is_named_only_when_it_is_a_real_share_of_chat() -> None:
+    """A category far above its own tiny average but 3% of messages isn't 'hype chat'."""
+    n = 60
+    hype = np.full(n, 0.01)
+    hype[10] = 0.12  # 12x its average, 3% of the 4 msgs/s
+    out = _explain_at(chat_z=3.2, extra={"chat_hype_rate": hype})
+    assert out.title == "Big chat spike"
+    assert out.reason == "Chat exploded"
+    assert out.grades is not None
+    assert "hype" not in out.grades.chat.note
+
+
+def test_audio_events_lift_the_audio_grade_to_at_least_b() -> None:
+    n = 60
+    out = _explain_at(chat_z=0.3, audio_z=0.5, extra={"audio_evt_scream": _spike(n, 10, 0.9)})
+    assert out.grades is not None
+    assert out.grades.audio.grade == "B"
+    assert out.grades.audio.note == "A scream or shout was detected in the audio"
+    assert out.title == "Loud scream moment"
+    assert out.reason == "The streamer screamed"
+    assert any(d.kind == "audio_event" and "90%" in d.detail for d in out.signal_details)
+    # Music doesn't count toward the grade.
+    music = _explain_at(audio_z=0.5, extra={"audio_evt_music": _spike(n, 10, 0.95)})
+    assert music.grades is not None
+    assert music.grades.audio.grade == "D"
+    assert AUDIO_EVENT_POINTS == 60.0
+
+
+# --- Unavailable signals ------------------------------------------------------------------------
+
+
+def test_missing_chat_replay_is_unavailable_and_left_out_of_the_score() -> None:
+    out = _explain_at(audio_z=3.0, clips=0, clips_total=0)
+    assert out.grades is not None
+    assert out.grades.chat.grade is None
+    assert out.grades.chat.note.startswith("No chat replay was available")
+    assert out.grades.viewer_clips.grade is None
+    assert out.grades.viewer_clips.note.startswith("Nobody has clipped this VOD yet")
+    # Only audio is graded: the score is audio's points, not dragged down by zeros.
+    assert out.display_score == 80
+
+
+def test_missing_audio_is_unavailable() -> None:
+    out = _explain_at(chat_z=2.0)
+    assert out.grades is not None
+    assert out.grades.audio.grade is None
+    assert out.grades.audio.note.startswith("No audio was available")
+
+
+def test_audio_muted_or_silent_in_every_window_is_unavailable_with_the_reason() -> None:
+    n = 60
+    win = _windows(n)
+    muted = np.zeros(n)
+    muted[9:13] = 1.0
+    silent = np.zeros(n)
+    silent[39:43] = 1.0
     features = pl.DataFrame(
         {
             "window_id": win["window_id"],
-            "chat_msg_rate": msg_rate,
-            "chat_msg_rate_z": msg_z,
-            "chat_laugh_rate": laugh_rate,
-            "audio_rms_max": rms_max,
-            "audio_rms_max_z": rms_z,
-            "audio_is_muted": np.zeros(n),
+            "chat_msg_rate_z": np.zeros(n),
+            "audio_rms_max": np.full(n, 0.1),
+            "audio_rms_max_z": np.full(n, 4.0),  # loud-looking values that must not be graded
+            "audio_is_muted": muted,
+            "audio_silence_frac": silent * SILENT_AUDIO_FRAC,
         }
     )
-    cand = _candidate(
-        1,
-        score=5.2,
-        start_s=1380.0,
-        end_s=1420.0,
-        source="both",
-        n_viewer_clips=3,
-        top_signals=("chat_msg_rate_z", "audio_rms_max_z"),
-    )
+    muted_cand = _candidate(1, start_s=95.0, end_s=125.0)
+    silent_cand = _candidate(2, score=1.0, start_s=395.0, end_s=425.0)
+    out = explain_candidates([muted_cand, silent_cand], windows=win, features=features)
 
-    (explained,) = explain_candidates([cand], windows=win, features=features, duration_s=2000.0)
+    assert out[0].grades is not None
+    assert out[1].grades is not None
+    assert out[0].grades.audio.grade is None
+    assert out[0].grades.audio.note.startswith("Twitch muted the audio here")
+    assert out[1].grades.audio.grade is None
+    assert out[1].grades.audio.note.startswith("The audio is silent here")
+    for cand in out:
+        assert all(d.kind != "audio_loudness" for d in cand.signal_details)
+        assert "loud" not in (cand.title or "").lower()
 
-    # Without an audio-event laughter feature, title keeps loud audio and laughing chat distinct.
-    assert explained.title == "Loud audio & laughing chat"
-    assert explained.reason == (
-        "Chat jumped to 6\u00d7 its usual rate with lots of laugh reactions; "
-        "loudest moment in the last 21 minutes; 3 viewer clips"
+
+@pytest.mark.parametrize(
+    ("total", "clipped_elsewhere", "grade", "note"),
+    [
+        (..., False, None, "No viewer clips were found for this VOD"),
+        (..., True, "D", "Viewers clipped other moments of this stream, but not this one"),
+        (None, False, None, "Twitch's viewer clips couldn't be fetched"),
+        (0, False, None, "Nobody has clipped this VOD yet"),
+        (12, False, "D", "Viewers clipped other moments of this stream, but not this one"),
+    ],
+)
+def test_viewer_clips_none_vs_unavailable(
+    total: int | None, clipped_elsewhere: bool, grade: str | None, note: str
+) -> None:
+    n = 60
+    win = _windows(n)
+    features = pl.DataFrame({"window_id": win["window_id"], "chat_msg_rate_z": np.zeros(n)})
+    moment = _candidate(1, start_s=95.0, end_s=125.0)
+    others = (
+        [_candidate(2, score=1.0, start_s=395.0, end_s=425.0, source="both", n_viewer_clips=3)]
+        if clipped_elsewhere
+        else []
     )
-    kinds = [d.kind for d in explained.signal_details]
-    assert "chat_rate" in kinds
-    assert "chat_laugh" in kinds
-    assert "audio_loudness" in kinds
-    assert "viewer_clips" in kinds
+    out = explain_candidates(
+        [moment, *others], windows=win, features=features, n_viewer_clips_total=total
+    )
+    assert out[0].grades is not None
+    assert out[0].grades.viewer_clips.grade == grade
+    assert out[0].grades.viewer_clips.note.startswith(note)
+
+
+def test_nothing_measured_has_no_score_but_still_three_grades() -> None:
+    (out,) = explain_candidates([_candidate(1)])
+    assert out.display_score is None
+    assert _grades(out) == (None, None, None)
+    assert out.title == "Quiet stream moment"
+    assert out.reason == "No chat, audio or viewer clips were measured for this moment"
+
+
+def test_viewer_clips_alone_are_graded_when_no_signal_arrived() -> None:
+    clipped = _candidate(1, source="viewer_clips", n_viewer_clips=6)
+    (out,) = explain_candidates([clipped], n_viewer_clips_total=6)
+    assert _grades(out) == (None, None, "A")
+    assert out.display_score == round(clip_points(6))
+    assert out.title == "Popular viewer clip"
+    assert out.reason == "Lots of viewers clipped it"
+
+
+# --- Title, sentence and grades agree -----------------------------------------------------------
+
+
+_CHAT_TITLE_WORDS = re.compile(r"chat|laugh", re.IGNORECASE)
+_LOUD_TITLE_WORDS = re.compile(r"loud|scream|shout|cheer", re.IGNORECASE)
+
+
+@pytest.mark.parametrize(
+    ("chat_z", "audio_z", "shock"),
+    list(itertools.product((0.3, 1.2, 1.9, 2.4, 3.6), (0.2, 1.5, 2.1, 3.3), (False, True))),
+)
+def test_title_sentence_and_grades_agree(chat_z: float, audio_z: float, shock: bool) -> None:
+    n = 60
+    extra = {"chat_shock_rate": _spike(n, 10, 1.5)} if shock else {}
+    out = _explain_at(chat_z=chat_z, audio_z=audio_z, extra=extra)
+    chat, audio, _ = _grades(out)
+    title = out.title or ""
+    reason = out.reason or ""
+    # A title or sentence names a signal only when its grade is A or B ("Small ..." titles
+    # name C grades, and only when nothing is graded higher).
+    if title.startswith("Small"):
+        assert {chat, audio}.isdisjoint({"A", "B"}), (title, chat, audio)
+        assert ("chat" in title) == (chat == "C"), (title, chat)
+        assert ("loudness" in title or "audio" in title) == (audio == "C"), (title, audio)
+    else:
+        if _CHAT_TITLE_WORDS.search(title):
+            assert chat in ("A", "B"), (title, chat)
+        if _LOUD_TITLE_WORDS.search(title):
+            assert audio in ("A", "B"), (title, audio)
+    if "chat" in reason.lower() and "a little" not in reason:
+        assert chat in ("A", "B"), (reason, chat)
+    if re.search(r"loud", reason) and "a little" not in reason:
+        assert audio in ("A", "B"), (reason, audio)
+    # And a signal graded A or B is named in the sentence.
+    if chat in ("A", "B"):
+        assert reason.lower().startswith("chat"), (reason, chat)
+    if audio in ("A", "B"):
+        assert "audio" in reason or "loudest" in reason, (reason, audio)
+
+
+def test_loud_audio_and_shocked_chat_title_has_matching_grades() -> None:
+    n = 60
+    out = _explain_at(chat_z=2.6, audio_z=3.1, extra={"chat_shock_rate": _spike(n, 10, 1.5)})
+    assert out.title == "Loud audio & shocked chat"
+    chat, audio, _ = _grades(out)
+    assert chat in ("A", "B")
+    assert audio == "A"
+    assert out.reason is not None
+    assert out.reason.startswith(("Chat erupted in shock while", "Chat reacted in shock while"))
+    assert "loud" in out.reason
+    # Middling audio no longer earns "Loud audio" in the title.
+    quieter = _explain_at(chat_z=2.6, audio_z=1.6, extra={"chat_shock_rate": _spike(n, 10, 1.5)})
+    assert _grades(quieter)[1] == "C"
+    assert quieter.title == "Shocked chat reaction"
+    assert "audio" not in (quieter.reason or "")
 
 
 def test_loudest_moment_of_stream_and_muted_guard() -> None:
@@ -115,11 +501,10 @@ def test_loudest_moment_of_stream_and_muted_guard() -> None:
     win = _windows(n)
     rms_max = np.full(n, 0.1)
     rms_max[5] = 0.8  # loudest unmuted
-    rms_max[15] = 0.95  # muted window — must be ignored!
+    rms_max[15] = 0.95  # muted window: must be ignored
     muted = np.zeros(n)
     muted[15] = 1.0
     rms_z = (rms_max - rms_max.mean()) / rms_max.std()
-
     features = pl.DataFrame(
         {
             "window_id": win["window_id"],
@@ -128,99 +513,98 @@ def test_loudest_moment_of_stream_and_muted_guard() -> None:
             "audio_is_muted": muted,
         }
     )
-    unmuted_cand = _candidate(
-        1, score=3.0, start_s=40.0, end_s=70.0, top_signals=("audio_rms_max_z",)
-    )
-    # Partly muted candidate: window 15 is muted (loud), window 16 is unmuted (quiet),
-    # yet `top_signals` still carries `audio_rms_max_z` from the muted window.
-    partly_muted_cand = _candidate(
-        2, score=1.0, start_s=150.0, end_s=170.0, top_signals=("audio_rms_max_z",)
-    )
+    loudest = _candidate(1, score=3.0, start_s=40.0, end_s=70.0)
+    partly_muted = _candidate(2, score=1.0, start_s=150.0, end_s=170.0)
 
-    out = explain_candidates(
-        [unmuted_cand, partly_muted_cand], windows=win, features=features, duration_s=300.0
-    )
+    out = explain_candidates([loudest, partly_muted], windows=win, features=features)
 
     assert out[0].title == "Loudest moment of stream"
-    assert out[0].reason == "Loudest moment of the stream"
-    assert out[1].reason == "Steady activity throughout"
-    assert all(d.kind != "audio_loudness" for d in out[1].signal_details)
+    assert out[0].reason == "The stream hit its loudest point"
+    assert out[0].grades is not None
+    assert out[0].grades.audio.note == "The loudest moment of the stream"
+    loudness = next(d for d in out[0].signal_details if d.kind == "audio_loudness")
+    assert loudness.detail.startswith("Loudest moment of the stream (z=")
+    # Only the quiet unmuted window counts for the partly muted candidate.
+    assert out[1].grades is not None
+    assert out[1].grades.audio.grade == "D"
+    assert "loud" not in (out[1].title or "").lower()
 
 
-def test_flat_audio_does_not_claim_loudest_of_stream() -> None:
+def test_flat_moment_reads_as_quiet_not_as_hype() -> None:
     n = 20
     win = _windows(n)
     features = pl.DataFrame(
         {
             "window_id": win["window_id"],
+            "chat_msg_rate": np.full(n, 1.0),
+            "chat_msg_rate_z": np.zeros(n),
             "audio_rms_max": np.full(n, 0.2),
             "audio_rms_max_z": np.zeros(n),
-            "audio_rms_rz": np.zeros(n),
         }
     )
-    cand = _candidate(1, score=0.0, start_s=20.0, end_s=50.0)
+    (out,) = explain_candidates(
+        [_candidate(1, score=0.0, start_s=20.0, end_s=50.0)], windows=win, features=features
+    )
+    assert out.title == "Quiet stream moment"
+    assert out.reason == "Nothing stood out much here"
+    assert _grades(out) == ("D", "D", None)
 
-    (out,) = explain_candidates([cand], windows=win, features=features, duration_s=200.0)
 
-    assert out.reason == "Steady activity throughout"
-    assert out.title == "Stream moment"
+def test_mild_signals_say_so() -> None:
+    out = _explain_at(chat_z=1.3, audio_z=1.4)
+    assert _grades(out)[:2] == ("C", "C")
+    assert out.title == "Small chat & audio bump"
+    assert out.reason == "Chat and audio picked up a little"
 
 
-@pytest.mark.parametrize(
-    ("column", "expected_title", "expected_fragment"),
-    [
-        ("chat_laugh_rate", "Chat erupts laughing", "lots of laugh reactions"),
-        ("chat_hype_rate", "Hype chat surge", "lots of hype reactions"),
-        ("chat_shock_rate", "Shocked chat reaction", "shocked reactions"),
-        ("chat_keyword_rate", "Reaction-heavy chat spike", "reaction keywords"),
-    ],
-)
-def test_chat_reaction_categories(column: str, expected_title: str, expected_fragment: str) -> None:
-    n = 30
+# --- The sentence and the details don't repeat each other ---------------------------------------
+
+
+def test_reason_is_one_plain_sentence_and_details_hold_the_numbers() -> None:
+    n = 200
     win = _windows(n)
     msg_rate = np.full(n, 1.0)
-    msg_rate[10] = 4.0
-    msg_z = (msg_rate - msg_rate.mean()) / msg_rate.std()
-    cat_rate = np.zeros(n)
-    cat_rate[10] = 2.0
-
+    msg_rate[140] = 6.0
+    laugh_rate = np.full(n, 0.05)
+    laugh_rate[140] = 3.0
+    laugh_rate[60] = 1.0  # another laugh burst, so the reaction z differs from the rate z
+    rms_max = np.full(n, 0.15)
+    rms_max[10] = 0.95  # louder, 21 minutes earlier
+    rms_max[140] = 0.70
     features = pl.DataFrame(
         {
             "window_id": win["window_id"],
             "chat_msg_rate": msg_rate,
-            "chat_msg_rate_z": msg_z,
-            column: cat_rate,
+            "chat_msg_rate_z": (msg_rate - msg_rate.mean()) / msg_rate.std(),
+            "chat_laugh_rate": laugh_rate,
+            "audio_rms_max": rms_max,
+            "audio_rms_max_z": (rms_max - rms_max.mean()) / rms_max.std(),
+            "audio_is_muted": np.zeros(n),
         }
     )
-    cand = _candidate(1, start_s=90.0, end_s=120.0, top_signals=("chat_msg_rate_z",))
+    cand = _candidate(1, score=5.2, start_s=1380.0, end_s=1420.0, source="both", n_viewer_clips=3)
 
-    (out,) = explain_candidates([cand], windows=win, features=features, duration_s=300.0)
+    (out,) = explain_candidates([cand], windows=win, features=features, duration_s=2000.0)
 
-    assert out.title == expected_title
-    assert expected_fragment in (out.reason or "")
-
-
-def test_unique_chatter_spike_stays_distinct_from_message_rate_spike() -> None:
-    # Total message rate is flat across the entire stream (z == 0), while unique chatters spike
-    # modestly (z == 1.2, so it appears in `top_signals`). Must NOT claim "Chat spiked".
-    n = 30
-    win = _windows(n)
-    unique_z = np.zeros(n)
-    unique_z[10] = 1.2
-    features = pl.DataFrame(
-        {
-            "window_id": win["window_id"],
-            "chat_msg_rate": np.full(n, 1.0),
-            "chat_msg_rate_z": np.zeros(n),
-            "chat_unique_rate_z": unique_z,
-        }
+    assert out.title == "Loud audio & laughing chat"
+    assert out.reason == (
+        "Chat erupted in laughter while the audio got really loud, and a few viewers clipped it"
     )
-    cand = _candidate(1, start_s=90.0, end_s=120.0, top_signals=("chat_unique_rate_z",))
-
-    (out,) = explain_candidates([cand], windows=win, features=features, duration_s=300.0)
-
-    assert out.reason == "Lots of viewers reacted at once"
-    assert [d.kind for d in out.signal_details] == ["chat_unique"]
+    assert not re.search(r"\d", out.reason)  # every number lives in the details
+    details = {d.kind: d.detail for d in out.signal_details}
+    assert details["chat_rate"].startswith("6\u00d7 usual stream rate (z=")
+    assert details["chat_laugh"].startswith("Laughs made up 50% of messages")
+    assert details["audio_loudness"].startswith("Loudest in the last 21 min (z=")
+    assert details["viewer_clips"] == "3 viewer clips overlap this moment"
+    assert len(details) == len(out.signal_details)  # one entry per kind
+    # No statistic appears in two entries.
+    numbers = [re.findall(r"\d+(?:\.\d+)?", d.detail) for d in out.signal_details]
+    flat = [num for entry in numbers for num in entry]
+    assert len(flat) == len(set(flat)), numbers
+    # Notes are plain words too.
+    assert out.grades is not None
+    for grade in (out.grades.chat, out.grades.audio, out.grades.viewer_clips):
+        assert not re.search(r"\d", grade.note)
 
 
 def test_emote_and_caps_fractions_measured_on_peak_chat_window_only() -> None:
@@ -231,77 +615,59 @@ def test_emote_and_caps_fractions_measured_on_peak_chat_window_only() -> None:
     msg_rate = np.full(n, 1.0)
     msg_rate[8] = 0.1
     msg_rate[9] = 10.0
-    emote_frac = np.zeros(n)
-    emote_frac[8] = 1.0
-    caps_frac = np.zeros(n)
-    caps_frac[8] = 1.0
-
     features = pl.DataFrame(
         {
             "window_id": win["window_id"],
             "chat_msg_rate": msg_rate,
-            "chat_emote_frac": emote_frac,
-            "chat_caps_frac": caps_frac,
+            "chat_emote_frac": _spike(n, 8, 1.0),
+            "chat_caps_frac": _spike(n, 8, 1.0),
         }
     )
-    cand = _candidate(1, start_s=80.0, end_s=110.0)
-
-    (out,) = explain_candidates([cand], windows=win, features=features, duration_s=300.0)
-
+    (out,) = explain_candidates(
+        [_candidate(1, start_s=80.0, end_s=110.0)], windows=win, features=features
+    )
     assert all(d.kind not in ("chat_emotes", "chat_caps") for d in out.signal_details)
 
 
-def test_delayed_chat_lead_spike_and_secondary_chat_details() -> None:
+def test_secondary_chat_details() -> None:
     n = 20
     win = _windows(n)
-    lead1 = np.zeros(n)
-    lead1[5] = 3.2
-    events = np.zeros(n)
-    events[5] = 3.0
-    emote_frac = np.zeros(n)
-    emote_frac[5] = 0.72
     msg_rate = np.full(n, 0.5)
     msg_rate[5] = 1.0
-
     features = pl.DataFrame(
         {
             "window_id": win["window_id"],
             "chat_msg_rate": msg_rate,
-            "chat_msg_rate_z": np.zeros(n),
-            "chat_msg_rate_lead1": lead1,
-            "chat_event_count": events,
-            "chat_emote_frac": emote_frac,
+            "chat_msg_rate_z": _spike(n, 5, 2.2),
+            "chat_event_count": _spike(n, 5, 3.0),
+            "chat_emote_frac": _spike(n, 5, 0.72),
         }
     )
-    cand = _candidate(1, start_s=50.0, end_s=70.0, top_signals=("chat_msg_rate_lead1",))
-
-    (out,) = explain_candidates([cand], windows=win, features=features, duration_s=200.0)
-
-    assert "chat spiked right after" in (out.reason or "").lower()
-    kinds = {d.kind for d in out.signal_details}
-    assert {"chat_rate", "chat_events", "chat_emotes"} <= kinds
-    event_detail = next(d for d in out.signal_details if d.kind == "chat_events")
-    assert event_detail.detail == "3 stream events in chat"
+    (out,) = explain_candidates(
+        [_candidate(1, start_s=50.0, end_s=70.0)], windows=win, features=features
+    )
+    details = {d.kind: d.detail for d in out.signal_details}
+    assert details["chat_events"] == "3 stream events in chat"
+    assert details["chat_emotes"] == "72% emotes in peak window"
+    assert details["chat_rate"] == "1.9\u00d7 usual stream rate (z=2.2)"
 
 
-def test_optional_audio_events_with_null_unscored_windows_and_vocal_titles() -> None:
+def test_optional_audio_events_with_null_unscored_windows() -> None:
     n = 15
     win = _windows(n)
-    # Subset mode leaves unselected windows as None/null.
+    # Subset mode leaves unselected windows as null.
     laughter: list[float | None] = [None] * n
     scream: list[float | None] = [None] * n
     laughter[4] = 0.88
     scream[9] = 0.91
-    hype_rate = np.zeros(n)
-    hype_rate[9] = 2.0
     msg_rate = np.full(n, 1.0)
     msg_rate[9] = 5.0
-
     features = pl.DataFrame(
         {
             "window_id": win["window_id"],
             "chat_msg_rate": msg_rate,
-            "chat_hype_rate": hype_rate,
+            "chat_msg_rate_z": _spike(n, 9, 3.5),
+            "chat_hype_rate": _spike(n, 9, 2.0),
             "audio_evt_laughter": pl.Series(laughter, dtype=pl.Float64),
             "audio_evt_scream": pl.Series(scream, dtype=pl.Float64),
         }
@@ -313,15 +679,14 @@ def test_optional_audio_events_with_null_unscored_windows_and_vocal_titles() -> 
     out = explain_candidates([c1, c2, c3], windows=win, features=features, duration_s=150.0)
 
     assert out[0].title == "Big laugh moment"
-    assert "laughter detected" in (out[0].reason or "").lower()
+    assert out[0].reason == "The streamer burst out laughing"
     assert any(d.kind == "audio_event" and "88%" in d.detail for d in out[0].signal_details)
-
-    # With actual audio_evt_scream + hype chat, vocal "Hype shout" title IS used.
     assert out[1].title == "Hype shout & chat surge"
-    assert any(d.kind == "audio_event" and "91%" in d.detail for d in out[1].signal_details)
-
-    # Unscored (null) window should fall back cleanly without errors.
-    assert out[2].reason == "Steady activity throughout"
+    assert out[1].reason == "Chat went wild with hype while the streamer screamed"
+    # Unscored (null) windows: no event, nothing graded for audio.
+    assert out[2].grades is not None
+    assert out[2].grades.audio.grade is None
+    assert out[2].grades.audio.note.startswith("Audio wasn't measured here")
 
 
 def test_pause_snapped_speech_detected_from_wav_explicit_edges_and_not_on_silence(
@@ -336,7 +701,6 @@ def test_pause_snapped_speech_detected_from_wav_explicit_edges_and_not_on_silenc
     speech[active] = (0.3 * np.sin(2 * math.pi * 440.0 * t[active])).astype(np.float32)
     speech_wav = _write_wav(tmp_path / "speech.wav", speech, sr)
 
-    # Reproduce actual snapping from 10.0..35.0 -> ~12.85..34.95.
     snapped_start, snapped_end = snap_interval_to_wav(
         speech_wav,
         10.0,
@@ -353,10 +717,9 @@ def test_pause_snapped_speech_detected_from_wav_explicit_edges_and_not_on_silenc
 
     out = explain_candidates([snapped, unsnapped], duration_s=duration_s, audio_path=speech_wav)
     assert any(d.kind == "pause_snap" for d in out[0].signal_details)
-    assert "speech pauses" in (out[0].reason or "").lower()
+    assert "pause" not in (out[0].reason or "").lower()  # a detail, not the sentence
     assert all(d.kind != "pause_snap" for d in out[1].signal_details)
 
-    # Explicit per-edge snap metadata takes precedence cleanly.
     (explicit_start_only,) = explain_candidates(
         [unsnapped], pause_snapped_edges={"c002": (True, False)}
     )
@@ -365,41 +728,12 @@ def test_pause_snapped_speech_detected_from_wav_explicit_edges_and_not_on_silenc
         for d in explicit_start_only.signal_details
     )
 
-    # Completely silent WAV must NOT claim pause-snapped speech boundaries.
     silent_wav = _write_wav(tmp_path / "silent.wav", np.zeros_like(t, dtype=np.float32), sr)
     (silent_out,) = explain_candidates([snapped], duration_s=duration_s, audio_path=silent_wav)
     assert all(d.kind != "pause_snap" for d in silent_out.signal_details)
 
 
-def test_fallback_without_features_uses_top_signals_and_viewer_clips() -> None:
-    c1 = _candidate(
-        1,
-        score=3.0,
-        start_s=10.0,
-        end_s=40.0,
-        source="both",
-        n_viewer_clips=2,
-        top_signals=("chat_msg_rate_z", "audio_rms_max_z"),
-    )
-    c2 = _candidate(
-        2,
-        score=2.0,
-        start_s=60.0,
-        end_s=90.0,
-        source="viewer_clips",
-        n_viewer_clips=1,
-        top_signals=(),
-    )
-    c3 = _candidate(3, score=1.0, start_s=120.0, end_s=150.0, top_signals=())
-
-    out = explain_candidates([c1, c2, c3])
-
-    assert out[0].title == "Loud audio & chat spike"
-    assert out[0].reason == "Chat spiked; loud audio spike; 2 viewer clips"
-    assert out[1].title == "Viewer-clipped moment"
-    assert out[1].reason == "1 viewer clip"
-    assert out[2].title == "Stream moment"
-    assert out[2].reason == "Steady activity throughout"
+# --- Unchanged guarantees -----------------------------------------------------------------------
 
 
 def test_privacy_never_leaks_raw_chat_text_or_usernames() -> None:
@@ -437,14 +771,12 @@ def test_ranking_order_and_scores_are_strictly_unchanged() -> None:
     n = 60
     win = _windows(n)
     msg_rate = np.full(n, 1.0)
-    msg_rate[50] = 20.0  # huge chat spike on rank 4 candidate!
-    msg_z = (msg_rate - msg_rate.mean()) / msg_rate.std()
-
+    msg_rate[50] = 20.0  # huge chat spike on the rank 4 candidate
     features = pl.DataFrame(
         {
             "window_id": win["window_id"],
             "chat_msg_rate": msg_rate,
-            "chat_msg_rate_z": msg_z,
+            "chat_msg_rate_z": (msg_rate - msg_rate.mean()) / msg_rate.std(),
         }
     )
     original = [
@@ -480,6 +812,11 @@ def test_ranking_order_and_scores_are_strictly_unchanged() -> None:
         assert after.top_signals == before.top_signals
         assert after.title is not None
         assert after.reason is not None
+        assert after.grades is not None
+    # The display score describes the moment; it doesn't follow the rank.
+    assert explained_a[3].display_score is not None
+    assert explained_a[0].display_score is not None
+    assert explained_a[3].display_score > explained_a[0].display_score
 
 
 def test_ranking_rule_flags_are_stated_in_the_reason_and_details() -> None:
@@ -506,11 +843,9 @@ def test_ranking_rule_flags_are_stated_in_the_reason_and_details() -> None:
         ranking_flags={"c002": ("stream_start", "silent_audio")},
     )
 
-    assert out[1].reason is not None
-    assert out[1].reason.endswith(
-        "; ranked lower: near the start of the stream, the VOD's audio is silent here"
+    assert out[1].reason == (
+        "Chat exploded; ranked lower: near the start of the stream, the VOD's audio is silent here"
     )
-    assert out[1].reason.startswith("Chat jumped")
     rule = [d for d in out[1].signal_details if d.kind == "ranking_rule"]
     assert [d.detail for d in rule] == [
         "Near the start of the stream; the VOD's audio is silent here"
@@ -518,7 +853,6 @@ def test_ranking_rule_flags_are_stated_in_the_reason_and_details() -> None:
     assert out[0].reason is not None
     assert "ranked lower" not in out[0].reason
     assert all(d.kind != "ranking_rule" for d in out[0].signal_details)
-    # Order and scores are untouched.
     assert [c.candidate_id for c in out] == ["c001", "c002"]
     assert [c.score for c in out] == [plain.score, lowered.score]
 
@@ -581,6 +915,7 @@ def test_signal_strength_is_each_family_s_peak_z_inside_the_candidate() -> None:
     assert out[1].signal_strength.audio_z == 0.0
     chat_detail = next(d for d in out[0].signal_details if d.kind == "chat_rate")
     assert "z=3.5" in chat_detail.detail  # the grade and the detail agree
+    assert _grades(out[0])[:2] == ("A", "B")
 
 
 def test_signal_strength_is_null_for_a_missing_family() -> None:
@@ -608,3 +943,5 @@ def test_signal_strength_is_null_for_a_missing_family() -> None:
     assert '"signal_strength":{"chat_z":null,"audio_z":null}' in (
         without_features.model_dump_json()
     )
+    # And the grades say the same in words.
+    assert '"audio":{"grade":null,"note":"No audio was available' in with_chat.model_dump_json()

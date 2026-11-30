@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | **Status** | Current. One window scorer; model progression: baselines → logistic regression → LightGBM. Training target: independent discovery/scoring ([data sources and delivery defaults](../decisions/0011-data-sources-and-local-delivery.md)). Metrics and matching: [evaluation](evaluation.md). |
-| **Last updated** | 2026-10-31 |
-| **Related** | [Features](features.md) · [Evaluation](evaluation.md) · [Experiments](experiments.md) · [Labeling](../data/labeling.md) |
+| **Last updated** | 2026-11-30 |
+| **Related** | [Features](features.md) · [Evaluation](evaluation.md) · [Experiments](experiments.md) · [Scores and grades](scores-and-grades.md) · [Labeling](../data/labeling.md) |
 
 ## 0. The plan in plain English
 
@@ -105,7 +105,8 @@ The rules apply to `chat_loudness` when it is the chosen default (`autoclipper a
 - A candidate cut short by the VOD's start or end is moved inside it, keeping its length where possible.
 - Viewer-clip moments are matched against every surviving peak, not just the top 50, so a clipped peak just outside the shortlist comes back as `both` rather than `viewer_clips`. Clip-backed candidates are added after the top-50 shortlist, up to the contract's 200. A moment overlapping several discovered candidates marks each `both`; moments never merge into each other. A moment that overlaps no scored window can't become a candidate of its own and is dropped: with a warning when the whole VOD is analyzed, at info with a range, where a moment reaching into the range by less than a window is routine. Such a moment still marks a candidate it overlaps `both`.
 - `top_signals` lists up to 3 standardized features (`chat_msg_rate_z`, `chat_unique_rate_z`, `chat_msg_rate_rz`, `chat_msg_rate_lead1/2`, `audio_rms_max_z`, `audio_rms_rz`) whose maximum over the candidate's windows is at least 1.0, strongest first.
-- `signal_strength` (#265, attached by `explain_candidates` with the explanations) holds the candidate's peak `chat_msg_rate_z` and `audio_rms_max_z` (Twitch-muted windows skipped), rounded to 2 decimals, `null` for a family that didn't arrive (and `audio_z` when every window of the candidate is Twitch-muted). These are the same peaks the chat and loudness `signal_details` quote, so the results' Chat and Audio grades agree with the "why" text. Each family's own peak is used rather than the score's peak window, because chat lags the moment and the two families rarely peak in the same 10 s window.
+- `signal_strength` (#265, attached by `explain_candidates` with the explanations) holds the candidate's peak `chat_msg_rate_z` and `audio_rms_max_z` (Twitch-muted windows skipped), rounded to 2 decimals, `null` for a family that didn't arrive (and `audio_z` when every window of the candidate is Twitch-muted). Each family's own peak is used rather than the score's peak window, because chat lags the moment and the two families rarely peak in the same 10 s window.
+- `grades` and `display_score` (#303, also from `explain_candidates`) grade Chat, Audio and Viewer clips A–D from fixed thresholds on each signal's own strength and average the grades' points into a 0–100 score on a fixed scale ([scores and grades](scores-and-grades.md)). They describe the moment's signals and never change its rank.
 
 ## 4. Training practices
 
@@ -117,7 +118,7 @@ The rules apply to `chat_loudness` when it is the chosen default (`autoclipper a
   - Independent-discovery inputs exclude clip metadata and clip-derived context (counts, titles, views, clip-inferred categories); apply the versioned chat clip-announcement filter in [features](features.md).
   - Fit cross-dataset preprocessing on train only. Unsupervised normalization within the current full input VOD is allowed for offline inference; see [features § Normalization](features.md#normalization).
   - No information from after the prediction time in "live" experiments.
-- **Explainability:** every window prediction and candidate carries `top_signals`, the features that contributed most ([data model § predictions](../architecture/data-model.md#predictions)), and `autoclipper.models.explain.explain_candidates` (#65) attaches a deterministic `title`, one-line `reason` and structured `signal_details` built strictly from aggregate signals (chat rate/reaction categories, audio loudness lookback, viewer clips, optional audio events and pause-snapped speech boundaries — never raw chat text or usernames) without changing candidate order or scores. Permutation importance or SHAP help with analysis. Avoid presenting an explanation as proof of quality.
+- **Explainability:** every window prediction and candidate carries `top_signals`, the features that contributed most ([data model § predictions](../architecture/data-model.md#predictions)), and `autoclipper.models.explain.explain_candidates` (#65, #303) attaches a deterministic `title`, one-sentence `reason`, structured `signal_details`, Chat / Audio / Viewer clips `grades` and a `display_score` built strictly from aggregate signals (chat rate/reaction categories, audio loudness lookback, viewer clips, optional audio events and pause-snapped speech boundaries — never raw chat text or usernames) without changing candidate order or scores. Permutation importance or SHAP help with analysis. Avoid presenting an explanation as proof of quality.
 
 ## 5. Ablations we plan to report
 
