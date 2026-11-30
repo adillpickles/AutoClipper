@@ -782,7 +782,7 @@ export function LibraryView() {
               pending: false,
               error: errorMessage(
                 error,
-                "Couldn't delete this analysis. Check that the server is running and try again.",
+                `Couldn't delete this analysis. ${SERVER_DOWN_MESSAGE}`,
               ),
             }
           : value,

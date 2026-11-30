@@ -663,6 +663,24 @@ describe("LibraryView", () => {
     ).toBeTruthy();
   });
 
+  it("uses the standard words when a delete can't reach the server", async () => {
+    state.listJobs.mockResolvedValueOnce(
+      page([makeSummary({ job_id: "job_net", export_count: 0 })]),
+    );
+    state.deleteJob.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+
+    render(<LibraryView />);
+    expect(await screen.findByText("Synthetic stream 1")).toBeTruthy();
+    const dialog = openDelete("Synthetic stream 1");
+    await act(async () => {
+      fireEvent.click(dialog.getByRole("button", { name: "Delete" }));
+    });
+
+    expect(dialog.getByRole("alert").textContent).toBe(
+      "Couldn't delete this analysis. Can't reach the server. Check that AutoClipper is running, then try again.",
+    );
+  });
+
   it("lets a job with only queued renders be deleted, not one with a render in progress (#187)", async () => {
     state.listJobs.mockResolvedValue(
       page([
