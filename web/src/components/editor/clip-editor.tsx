@@ -1,8 +1,8 @@
 "use client";
 
-// The clip editor workspace (#31, #271; api-contract.md § 5-6): a 9:16 preview of the export
-// laid out per layout, crop boxes over the whole source frame, layout and caption pickers, the
-// trim controls, and Export with its progress, download and share.
+// The clip editor workspace (#31, #271, #272; api-contract.md § 5-6): a 9:16 preview of the
+// export laid out per layout, crop boxes over the whole source frame, layout and caption pickers,
+// the timeline with the trim handles, and Export with its progress, download and share.
 
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -73,9 +73,6 @@ import {
 import { reasonFor, signalDetailsFor, titleFor } from "@/lib/reason";
 import { displayScores, SCORE_TEXT, scoreTone } from "@/lib/score";
 import {
-  clampTrim,
-  nudgeEnd,
-  nudgeStart,
   trimError,
   unavailableReasonLabel,
   type TrimBounds,
@@ -97,7 +94,7 @@ import {
 import { EditorCanvas } from "./editor-canvas";
 import { ExportButton } from "./export-button";
 import { playQuietly } from "./follower-video";
-import { TrimPanel } from "./trim-panel";
+import { ClipTimeline } from "./timeline/clip-timeline";
 
 const FIRST_BACKOFF_MS = 2000;
 const MAX_BACKOFF_MS = 10_000;
@@ -177,8 +174,6 @@ export function ClipEditor() {
     useState<CaptionsStatus>("checking");
 
   const [trim, setTrim] = useState<TrimInterval>({ startS: 0, endS: 0 });
-  const [startInput, setStartInput] = useState("0");
-  const [endInput, setEndInput] = useState("0");
   // The user's picks; null follows the defaults (the job's options, the framing, the server).
   const [layoutChoice, setLayoutChoice] = useState<SetupLayout | null>(null);
   const [captionsChoice, setCaptionsChoice] = useState<boolean | null>(null);
@@ -300,8 +295,6 @@ export function ClipEditor() {
         const initialStart = fits ? saved.start_s : candidate.start_s;
         const initialEnd = fits ? saved.end_s : candidate.end_s;
         setTrim({ startS: initialStart, endS: initialEnd });
-        setStartInput(String(initialStart));
-        setEndInput(String(initialEnd));
         setPlayheadS(initialStart);
         setLoaded({ kind: "ready", result, candidate });
       })
@@ -653,9 +646,13 @@ export function ClipEditor() {
     setMediaRetryCount((count) => count + 1);
   }
 
+  /** Move the playhead; with a playable preview, inside the preview's media and the video too. */
   function seekToVodTime(vodTimeS: number) {
     const element = videoRef.current;
-    if (!element || !previewPlayable) return;
+    if (!element || !previewPlayable) {
+      setPlayheadS(vodTimeS);
+      return;
+    }
     const clamped = Math.min(mediaEndS, Math.max(mediaStartS, vodTimeS));
     element.currentTime = Math.max(0, clamped - mediaStartS);
     setPlayheadS(clamped);
@@ -683,6 +680,15 @@ export function ClipEditor() {
       element.currentTime = stopAt;
     }
     setPlayheadS(mediaStartS + element.currentTime);
+  }
+
+  function handlePlayingChange(next: boolean) {
+    setPlaying(next);
+    // Rest the playhead exactly where playback stopped, not at the last `timeupdate`.
+    const element = videoRef.current;
+    if (!next && element && previewPlayable) {
+      setPlayheadS(mediaStartS + element.currentTime);
+    }
   }
 
   function handleLoadedMetadata(element: HTMLVideoElement) {
@@ -717,52 +723,16 @@ export function ClipEditor() {
   }
 
   function applyTrim(next: TrimInterval, seekToStart = false) {
-    const changed = next.startS !== trim.startS || next.endS !== trim.endS;
-    setStartInput(String(next.startS));
-    setEndInput(String(next.endS));
-    if (!changed) return;
+    if (next.startS === trim.startS && next.endS === trim.endS) return;
     setTrim(next);
     persistTrim(next);
     clearStaleRender();
     if (seekToStart) seekToVodTime(next.startS);
   }
 
-  function commitStartInput() {
-    if (startInput === String(trim.startS)) return;
-    const parsed = startInput.trim() === "" ? NaN : Number(startInput);
-    const next = Number.isFinite(parsed)
-      ? clampTrim(parsed, trim.endS, bounds, "end")
-      : trim;
-    applyTrim(next, true);
-  }
-
-  function commitEndInput() {
-    if (endInput === String(trim.endS)) return;
-    const parsed = endInput.trim() === "" ? NaN : Number(endInput);
-    const next = Number.isFinite(parsed)
-      ? clampTrim(trim.startS, parsed, bounds, "start")
-      : trim;
-    applyTrim(next);
-  }
-
-  function nudge(edge: "start" | "end", deltaS: number) {
-    if (edge === "start") applyTrim(nudgeStart(trim, deltaS, bounds), true);
-    else applyTrim(nudgeEnd(trim, deltaS, bounds));
-  }
-
-  function setFromPlayhead(edge: "start" | "end") {
-    const element = videoRef.current;
-    if (!element || !previewPlayable) return;
-    const vodTime = mediaStartS + element.currentTime;
-    const next =
-      edge === "start"
-        ? clampTrim(vodTime, Math.max(vodTime + 0.5, trim.endS), bounds, "end")
-        : clampTrim(
-            Math.min(trim.startS, vodTime - 0.5),
-            vodTime,
-            bounds,
-            "start",
-          );
+  /** A trim from the timeline (a handle, a key or I/O), which moves the playhead itself. */
+  function trimFromTimeline(next: TrimInterval) {
+    if (trimLocked) return;
     applyTrim(next);
   }
 
@@ -818,42 +788,15 @@ export function ClipEditor() {
   }
 
   async function exportClip() {
-    const startEdited = startInput !== String(trim.startS);
-    const endEdited = endInput !== String(trim.endS);
-    let effective = trim;
-    if (startEdited || endEdited) {
-      const parsedStart = startEdited
-        ? startInput.trim() === ""
-          ? NaN
-          : Number(startInput)
-        : trim.startS;
-      const parsedEnd = endEdited
-        ? endInput.trim() === ""
-          ? NaN
-          : Number(endInput)
-        : trim.endS;
-      if (Number.isFinite(parsedStart) && Number.isFinite(parsedEnd)) {
-        effective = clampTrim(
-          parsedStart,
-          parsedEnd,
-          bounds,
-          startEdited && !endEdited ? "end" : "start",
-        );
-      }
-      setTrim(effective);
-      setStartInput(String(effective.startS));
-      setEndInput(String(effective.endS));
-      persistTrim(effective);
-    }
     if (
       exportInfo?.status !== "available" ||
       !layouts.includes(layout) ||
-      trimError(effective, bounds) !== null ||
+      trimError(trim, bounds) !== null ||
       render.kind === "active"
     ) {
       return;
     }
-    persistTrim(effective);
+    persistTrim(trim);
     const runId = ++pollRunRef.current;
     // A new run makes the previous one's pending wait pointless.
     exportPolls.cancelAll();
@@ -861,8 +804,8 @@ export function ClipEditor() {
     const request: CreateExportRequest = {
       job_id: jobId,
       candidate_id: candidate.candidate_id,
-      start_s: effective.startS,
-      end_s: effective.endS,
+      start_s: trim.startS,
+      end_s: trim.endS,
       layout,
       captions,
     };
@@ -1271,7 +1214,7 @@ export function ClipEditor() {
                 checking={captionsChecking}
               />
             </div>
-            <div className="[container-type:size] relative w-full max-lg:h-[min(68svh,600px)] max-lg:flex-none lg:min-h-0 lg:flex-1">
+            <div className="[container-type:size] relative w-full max-lg:flex-none max-sm:h-[min(44svh,480px)] sm:max-lg:h-[min(68svh,600px)] lg:min-h-0 lg:flex-1">
               {/* Crop mode: the source frame with a small live preview beside it (below it on a
                   narrow screen). The canvas stays mounted, so playback carries on. */}
               <div
@@ -1306,7 +1249,7 @@ export function ClipEditor() {
                   onVideo={handleVideo}
                   onLoadedMetadata={handleLoadedMetadata}
                   onTimeUpdate={handleTimeUpdate}
-                  onPlayingChange={setPlaying}
+                  onPlayingChange={handlePlayingChange}
                   onError={() => setVideoFailed(true)}
                   overlay={overlay}
                   className={
@@ -1389,23 +1332,20 @@ export function ClipEditor() {
             </div>
           )}
         </div>
-        <TrimPanel
+        <ClipTimeline
+          jobId={jobId}
+          candidateId={candidate.candidate_id}
+          clip={{
+            rank: candidate.rank,
+            title: clipTitle,
+            start_s: candidate.start_s,
+            end_s: candidate.end_s,
+          }}
+          vodDurationS={result.vod.duration_s}
+          reach={limitsKnown ? bounds : null}
+          requestReady={media !== null || mediaError !== null}
           trim={trim}
           bounds={bounds}
-          startInput={startInput}
-          endInput={endInput}
-          onStartInput={(value) => {
-            setStartInput(value);
-            clearStaleRender();
-          }}
-          onEndInput={(value) => {
-            setEndInput(value);
-            clearStaleRender();
-          }}
-          onCommitStart={commitStartInput}
-          onCommitEnd={commitEndInput}
-          onNudge={nudge}
-          onSetFromPlayhead={setFromPlayhead}
           locked={trimLocked}
           lockMessage={lockMessage}
           statusId={trimStatusId}
@@ -1415,10 +1355,11 @@ export function ClipEditor() {
           playable={showVideo}
           playing={playing}
           playheadS={playheadS}
+          lead={lead}
           mediaStartS={mediaStartS}
-          mediaEndS={mediaEndS}
-          onTogglePlay={togglePlay}
+          onTrim={trimFromTimeline}
           onSeek={seekToVodTime}
+          onTogglePlay={togglePlay}
         />
       </main>
     </>

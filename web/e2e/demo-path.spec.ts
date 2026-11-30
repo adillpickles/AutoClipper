@@ -86,8 +86,37 @@ test("demo path: set up, analyze, review clips, open highlights, edit a clip, st
   await expect(editor.title).toBeVisible();
   // The editor is a focus page: no sidebar.
   await expect(appNav(page).nav).toHaveCount(0);
-  await expect(editor.startInput).toBeVisible();
-  await expect(editor.endInput).toBeVisible();
+  // The timeline under the canvas: its filmstrip settles (frames, or a note why there are
+  // none), and the trim handles unlock once the export limits arrive.
+  await expect(editor.timeline).toBeVisible();
+  await expect(editor.filmstrip).toHaveAttribute(
+    "data-status",
+    /^(ready|unavailable)$/,
+    { timeout: 30_000 },
+  );
+  await expect(editor.trimEnd).not.toHaveAttribute("aria-disabled", "true");
+  // Trim from the keyboard: Shift+← moves the end a second earlier; Reset puts it back.
+  const clipEnd = await editor.trimEnd.getAttribute("aria-valuenow");
+  await editor.trimEnd.focus();
+  await page.keyboard.press("Shift+ArrowLeft");
+  await expect
+    .poll(async () =>
+      Number(await editor.trimEnd.getAttribute("aria-valuenow")),
+    )
+    .toBeLessThan(Number(clipEnd));
+  await editor.reset.click();
+  await expect(editor.trimEnd).toHaveAttribute("aria-valuenow", clipEnd ?? "");
+  // On a phone the editor, timeline included, never makes the page wider than the screen.
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expect(editor.timeline).toBeVisible();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth,
+      ),
+    )
+    .toBe(true);
+  await page.setViewportSize({ width: 1280, height: 720 });
   // The canvas previews the layout picked in the toolbar, and crop mode shows the whole source
   // frame with the layout's boxes (Split facecam: gameplay and facecam).
   await expect(editor.canvas).toBeVisible();
