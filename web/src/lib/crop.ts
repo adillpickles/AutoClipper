@@ -6,7 +6,7 @@
 // 0.5625). A *ratio* is `w / h` of a normalized rect; on a 16:9 source a 9:16 box has the ratio
 // (9 / 16) / (16 / 9) ≈ 0.316. `toRatio` and `pixelAspect` convert between them.
 
-import { MIN_RECT_SIZE, type Rect } from "@/lib/api/types";
+import { MIN_RECT_SIZE, type Framing, type Rect } from "@/lib/api/types";
 import type { SetupLayout } from "@/lib/profiles";
 
 /** A source frame's size in pixels. */
@@ -243,20 +243,16 @@ export function fitAspectInside(
 
 /**
  * `Framing.face` (§ 6.7): where the streamer's face is, when the server's facecam came with
- * one. An export that leaves the facecam box alone trims the facecam pane around it. Read
- * defensively: older servers (and the in-browser mock) don't send it.
+ * one. An export that leaves the facecam box alone trims the facecam pane around it. Null when
+ * there's none (older servers omit it) or it has no area.
  */
-export function framingFace(framing: object | null | undefined): Rect | null {
-  const face: unknown =
-    framing && "face" in framing ? (framing as { face: unknown }).face : null;
-  if (typeof face !== "object" || face === null) return null;
-  const { x, y, w, h } = face as Partial<Record<keyof Rect, unknown>>;
-  const values = [x, y, w, h];
-  if (!values.every((v) => typeof v === "number" && Number.isFinite(v))) {
-    return null;
-  }
-  const rect = { x, y, w, h } as Rect;
-  return rect.w > 0 && rect.h > 0 ? rect : null;
+export function framingFace(
+  framing: Pick<Framing, "face"> | null | undefined,
+): Rect | null {
+  const face = framing?.face;
+  if (!face) return null;
+  const finite = [face.x, face.y, face.w, face.h].every(Number.isFinite);
+  return finite && face.w > 0 && face.h > 0 ? face : null;
 }
 
 /**

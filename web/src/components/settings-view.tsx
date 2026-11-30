@@ -11,7 +11,12 @@ import { ProfilesSection } from "@/components/settings/profiles-section";
 import { Button } from "@/components/ui/button";
 import { ErrorState } from "@/components/ui/error-state";
 import { Skeleton } from "@/components/ui/skeleton";
-import { ApiRequestError, getApiClient, isMockMode } from "@/lib/api/client";
+import {
+  ApiRequestError,
+  getApiClient,
+  isMockMode,
+  requestErrorMessage,
+} from "@/lib/api/client";
 import type { AppSettings, ProfileSettings } from "@/lib/api/types";
 import {
   DEFAULT_PROFILE_SETTINGS,
@@ -33,14 +38,6 @@ type Load =
       unsaved: UnsavedProfiles | null;
       capabilities: ServerCapabilities;
     };
-
-/** The app's standard words for a server it can't reach. */
-const UNREACHABLE =
-  "Can't reach the server. Check that AutoClipper is running, then try again.";
-
-function errorMessage(error: unknown): string {
-  return error instanceof ApiRequestError ? error.error.message : UNREACHABLE;
-}
 
 /** A server older than 1.2 doesn't have `/profiles`. */
 function noProfilesEndpoint(error: unknown): boolean {
@@ -145,7 +142,7 @@ export function SettingsView() {
       })
       .catch((reason: unknown) => {
         if (!cancelled)
-          setLoad({ kind: "error", message: errorMessage(reason) });
+          setLoad({ kind: "error", message: requestErrorMessage(reason) });
       });
     return () => {
       cancelled = true;

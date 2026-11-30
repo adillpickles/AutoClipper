@@ -368,7 +368,7 @@ export function ProfilesSection({
 }: {
   /** The profiles as the server has them. */
   initial: ProfileSettings;
-  /** Edits the last visit couldn't save: they show, unsaved, with the failure and Retry. */
+  /** Edits the last visit couldn't save: they show, unsaved, with the failure and Try again. */
   unsaved?: UnsavedProfiles | null;
   capabilities: ServerCapabilities;
 }) {

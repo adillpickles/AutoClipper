@@ -613,15 +613,12 @@ describe("requests and placement", () => {
 
   it("reads the framing's face, when there's a usable one", () => {
     const face = { x: 0.09, y: 0.67, w: 0.11, h: 0.16 };
-    expect(framingFace({ facecam: MOCK_FACECAM, face })).toEqual(face);
-    // Older servers and the in-browser mock don't send one.
-    expect(framingFace({ facecam: MOCK_FACECAM })).toBeNull();
+    expect(framingFace({ face })).toEqual(face);
+    // Older servers don't send one.
+    expect(framingFace({})).toBeNull();
     expect(framingFace(null)).toBeNull();
     expect(framingFace({ face: null })).toBeNull();
     expect(framingFace({ face: { x: 0.1, y: 0.1, w: 0, h: 0.1 } })).toBeNull();
-    expect(
-      framingFace({ face: { x: "0.1", y: 0.1, w: 0.1, h: 0.1 } }),
-    ).toBeNull();
     expect(
       framingFace({ face: { x: Number.NaN, y: 0.1, w: 0.1, h: 0.1 } }),
     ).toBeNull();

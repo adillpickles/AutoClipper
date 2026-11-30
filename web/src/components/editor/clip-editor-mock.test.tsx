@@ -12,13 +12,16 @@ import { ClipEditor } from "@/components/editor/clip-editor";
 import type { ApiClient } from "@/lib/api/client";
 import {
   createMockClient,
+  MOCK_FACE,
   MOCK_FACECAM,
   MOCK_SCREENSHARE_FALLBACK_NOTE,
   MOCK_STACKED_FALLBACK_NOTE,
   MOCK_RENDER_STEP_MS,
   resetMockStore,
+  STACKED_FACECAM_FRACTION,
 } from "@/lib/api/mock";
 import type { Export } from "@/lib/api/types";
+import { facecamPaneAspect, paneVideoPlacement, toRatio } from "@/lib/crop";
 
 const state = vi.hoisted(() => ({
   client: null as ApiClient | null,
@@ -235,4 +238,37 @@ it("leaves an untouched Split facecam export's framing to the server, fallback n
   now += 10 * MOCK_RENDER_STEP_MS;
   await screen.findByRole("link", { name: "Download clip" });
   expect(await screen.findByText(MOCK_STACKED_FALLBACK_NOTE)).toBeTruthy();
+});
+
+it("trims the Split facecam pane around the mock's face, where the server's render puts it", async () => {
+  const client = state.client!;
+  const { job } = await client.createJob({
+    vod: "9000000001",
+    layout: "stacked",
+    caption_style: "classic",
+    captions: true,
+  });
+  now += 10 * 60_000;
+  const result = await client.getResult(job.job_id);
+  const candidate = result.candidates[0];
+  state.params = { jobId: job.job_id, candidateId: candidate.candidate_id };
+  const framing = await client.getFraming(job.job_id, candidate.candidate_id);
+  expect(framing.face).toEqual(MOCK_FACE);
+
+  render(<ClipEditor />);
+  await screen.findByLabelText(`Preview of clip ${candidate.rank}`);
+  await vi.waitFor(() =>
+    expect(screen.queryByTestId("framing-skeleton")).toBeNull(),
+  );
+  const source = { width: 1920, height: 1080 };
+  const ratio = toRatio(
+    facecamPaneAspect("stacked", source, STACKED_FACECAM_FRACTION)!,
+    source,
+  );
+  const video = screen.getByTestId("facecam-pane").querySelector("video")!;
+  const faced = paneVideoPlacement(MOCK_FACECAM, ratio, MOCK_FACE);
+  const centred = paneVideoPlacement(MOCK_FACECAM, ratio);
+  // The face sits in the webcam's upper middle, so the pane shows the box's top, not its middle.
+  expect(parseFloat(video.style.top)).toBeCloseTo(parseFloat(faced.top), 2);
+  expect(parseFloat(faced.top)).toBeGreaterThan(parseFloat(centred.top) + 5);
 });

@@ -1689,7 +1689,7 @@ Example:
   "channel": {
     "broadcaster_id": "9100000001",
     "login": "user_001",
-    "display_name": "User_001",
+    "display_name": "user_001",
     "profile_image_url": null
   },
   "vods": [

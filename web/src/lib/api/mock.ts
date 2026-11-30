@@ -1640,7 +1640,8 @@ export function createMockClient(
         channel: {
           broadcaster_id: "9100000001",
           login,
-          display_name: login === "user_001" ? "User_001" : login,
+          // The login, as the mock results name the broadcaster (and the Python mock does).
+          display_name: login,
           profile_image_url: mockAvatarUrl(login),
         },
         vods,
@@ -3032,6 +3033,9 @@ export const STACKED_FACECAM_FRACTION = 0.35;
 /** Where the mock's streamer sits: a webcam box in the bottom-left of a 1080p frame. */
 export const MOCK_FACECAM: Rect = { x: 0.02, y: 0.64, w: 0.25, h: 0.32 };
 
+/** The streamer's face in the upper middle of that webcam, as a detection finds it (§ 11). */
+export const MOCK_FACE: Rect = { x: 0.09, y: 0.67, w: 0.11, h: 0.16 };
+
 function mockFraming(videoAvailable: boolean): Framing {
   if (!videoAvailable) {
     return {
@@ -3040,6 +3044,7 @@ function mockFraming(videoAvailable: boolean): Framing {
       source_height: null,
       facecam: null,
       facecam_source: null,
+      face: null,
       default_layout: "center_crop",
       stacked_facecam_fraction: STACKED_FACECAM_FRACTION,
       message:
@@ -3052,6 +3057,7 @@ function mockFraming(videoAvailable: boolean): Framing {
     source_height: 1080,
     facecam: { ...MOCK_FACECAM },
     facecam_source: "detected",
+    face: { ...MOCK_FACE },
     default_layout: "stacked",
     stacked_facecam_fraction: STACKED_FACECAM_FRACTION,
     message: null,

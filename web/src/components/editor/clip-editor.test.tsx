@@ -765,7 +765,6 @@ describe("ClipEditor", () => {
     api.getJob.mockResolvedValue(makeJob(jobOptions({ layout: "stacked" })));
     api.getResult.mockResolvedValue(RESULT);
     api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
-    // `face` (§ 6.7) is newer than the client's `Framing` type.
     api.getFraming.mockResolvedValue({ ...FRAMING_READY, face });
 
     render(<ClipEditor />);
@@ -1645,7 +1644,7 @@ describe("ClipEditor", () => {
     );
   });
 
-  it("offers an explicit Retry preview button for fetch_failed and preserves edits on retry", async () => {
+  it("offers an explicit Try again on the preview for fetch_failed and keeps the edits", async () => {
     api.getResult.mockResolvedValue(RESULT);
     api.getCandidateMedia
       .mockResolvedValueOnce({
@@ -1678,7 +1677,7 @@ describe("ClipEditor", () => {
     render(<ClipEditor />);
 
     expect(await screen.findByText("Download failed")).toBeTruthy();
-    const retryButton = screen.getByRole("button", { name: "Retry preview" });
+    const retryButton = screen.getByRole("button", { name: "Try again" });
     expect(retryButton).toBeTruthy();
 
     // Trim before retrying to verify retry keeps the user's edits intact.
@@ -1693,7 +1692,7 @@ describe("ClipEditor", () => {
     expect(api.getCandidateMedia).toHaveBeenCalledTimes(3);
   });
 
-  it("does not show Retry preview for permanent source_unavailable and links to local-file analysis", async () => {
+  it("does not offer Try again for a permanent source_unavailable and links to local-file analysis", async () => {
     api.getResult.mockResolvedValue(RESULT);
     api.getCandidateMedia.mockResolvedValue({
       job_id: "job_1",
@@ -1724,14 +1723,14 @@ describe("ClipEditor", () => {
     render(<ClipEditor />);
 
     expect(await screen.findByText("Source unavailable")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Retry preview" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     // Export is unavailable with no retry to offer, so trimming is locked without one (#180).
     expect(
       screen.getByText(
         "Trimming is unavailable while this clip can't be exported.",
       ),
     ).toBeTruthy();
-    expect(screen.queryByText(/Retry to check again/)).toBeNull();
+    expect(screen.queryByText(/Try again to check/)).toBeNull();
     expect(isLocked(trimHandle("start"))).toBe(true);
     const localLink = screen.getByRole("link", {
       name: "Analyze with a local file",
@@ -1739,7 +1738,7 @@ describe("ClipEditor", () => {
     expect(localLink.getAttribute("href")).toBe("/");
   });
 
-  it("recovers from media request errors and video playback errors via Retry preview", async () => {
+  it("recovers from media request errors and video playback errors via Try again", async () => {
     const { ApiRequestError } = await import("@/lib/api/client");
     api.getResult.mockResolvedValue(RESULT);
     api.getCandidateMedia
@@ -1754,25 +1753,25 @@ describe("ClipEditor", () => {
 
     render(<ClipEditor />);
 
-    // Must stop spinning and offer Retry preview when initial media fetch fails.
+    // Must stop spinning and offer Try again when the initial media fetch fails.
     expect(
       await screen.findByText("Temporary server error loading media."),
     ).toBeTruthy();
     expect(screen.queryByText("Loading video preview…")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Retry preview" }));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     const video = await screen.findByLabelText("Preview of clip 1");
     expect(video).toBeTruthy();
 
-    // If the browser fails to play the video element, Retry preview re-fetches and recovers.
+    // If the browser fails to play the video element, Try again re-fetches and recovers.
     fireEvent.error(video);
     expect(await screen.findByText("Preview playback failed")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Retry preview" }));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByLabelText("Preview of clip 1")).toBeTruthy();
     expect(api.getCandidateMedia).toHaveBeenCalledTimes(3);
   });
 
-  it("shows error and Retry preview if polling fails after an initial preparing response", async () => {
+  it("shows the error and Try again if polling fails after an initial preparing response", async () => {
     const { ApiRequestError } = await import("@/lib/api/client");
     api.getResult.mockResolvedValue(RESULT);
     api.getCandidateMedia
@@ -1806,7 +1805,7 @@ describe("ClipEditor", () => {
       screen.queryByText("Fetching the video for this moment…"),
     ).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Retry preview" }));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByLabelText("Preview of clip 1")).toBeTruthy();
     expect(api.getCandidateMedia).toHaveBeenCalledTimes(3);
   });
@@ -1940,7 +1939,7 @@ describe("ClipEditor", () => {
     expect(trimValue("end")).toBe(159.96);
   });
 
-  it("explains why trimming is unavailable when the media request fails and unlocks after Retry preview", async () => {
+  it("explains why trimming is unavailable when the media request fails and unlocks after Try again", async () => {
     const { ApiRequestError } = await import("@/lib/api/client");
     api.getResult.mockResolvedValue(RESULT);
     api.getCandidateMedia
@@ -1960,17 +1959,17 @@ describe("ClipEditor", () => {
     ).toBeTruthy();
     expect(
       screen.getByText(
-        "Trimming is unavailable because the media limits couldn't be loaded. Use Retry preview to try again.",
+        "Trimming is unavailable because the media limits couldn't be loaded. Use Try again on the preview to load them.",
       ),
     ).toBeTruthy();
     expect(
       screen.getByText(
-        "Trimming and export are paused until the media limits load. Retry to load them.",
+        "Trimming and export are paused until the media limits load. Try again to load them.",
       ),
     ).toBeTruthy();
     expect(isLocked(trimHandle("start"))).toBe(true);
 
-    fireEvent.click(screen.getByRole("button", { name: "Retry preview" }));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitForMediaLimits({ start: 88, end: 178 });
     expect(screen.queryByText(/Trimming is unavailable/)).toBeNull();
   });
@@ -1990,8 +1989,8 @@ describe("ClipEditor", () => {
     const status = await screen.findByText(
       "Trimming is unavailable while this clip can't be exported.",
     );
-    // No Retry preview button here, so the status line doesn't mention one.
-    expect(screen.queryByRole("button", { name: "Retry preview" })).toBeNull();
+    // No Try again on the preview here, so the status line doesn't mention one.
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     const lockedControls = [
       ...trimControls(),
       ...["Set start to playhead", "Set end to playhead", "Reset"].map(
@@ -2050,11 +2049,11 @@ describe("ClipEditor", () => {
     render(<ClipEditor />);
 
     const status = await screen.findByText(
-      "Trimming is unavailable while this clip can't be exported. Use Retry preview to check again.",
+      "Trimming is unavailable while this clip can't be exported. Use Try again on the preview to check again.",
     );
     expect(
       screen.getByText(
-        "Trimming and export are paused while this clip can't be exported. Retry to check again.",
+        "Trimming and export are paused while this clip can't be exported. Try again to check.",
       ),
     ).toBeTruthy();
     for (const control of trimControls()) {
@@ -2068,7 +2067,7 @@ describe("ClipEditor", () => {
     expect(trimValue("end")).toBe(148);
     expect(rememberedTrim("job_1", "c001")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Retry preview" }));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitForMediaLimits({ start: 88, end: 148.5 });
     expect(screen.queryByText(/Trimming is unavailable/)).toBeNull();
     for (const control of trimControls()) {

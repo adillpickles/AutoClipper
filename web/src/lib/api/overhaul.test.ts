@@ -592,14 +592,16 @@ describe("mock framing and clip timeline", () => {
     return job.job_id;
   }
 
-  it("reports a bottom-left facecam, or nothing without video", async () => {
+  it("reports a bottom-left facecam with its face, or nothing without video", async () => {
     const framing = await client.getFraming(await doneJob(), "c001");
+    // As the Python mock reports it (contract § 11).
     expect(framing).toEqual({
       status: "ready",
       source_width: 1920,
       source_height: 1080,
       facecam: MOCK_FACECAM,
       facecam_source: "detected",
+      face: { x: 0.09, y: 0.67, w: 0.11, h: 0.16 },
       default_layout: "stacked",
       stacked_facecam_fraction: 0.35,
       message: null,
@@ -608,6 +610,7 @@ describe("mock framing and clip timeline", () => {
     const none = await client.getFraming(await doneJob("9000000007"), "c001");
     expect(none.status).toBe("unavailable");
     expect(none.facecam).toBeNull();
+    expect(none.face).toBeNull();
     const withFile = await client.getFraming(
       await doneJob("9000000007", "D:/vods/9000000007.mp4"),
       "c001",

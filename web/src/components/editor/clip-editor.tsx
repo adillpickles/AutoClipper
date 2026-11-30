@@ -17,9 +17,11 @@ import {
 } from "react";
 
 import { FocusTopBar } from "@/components/shell/focus-shell";
+import { MainContent } from "@/components/shell/main-content";
 import { ShareMenu } from "@/components/share-menu";
 import { Button, ButtonLink, buttonClasses } from "@/components/ui/button";
 import { iconButtonClasses } from "@/components/ui/icon-button";
+import { ErrorState } from "@/components/ui/error-state";
 import { DownloadIcon, RefreshIcon } from "@/components/ui/icons";
 import { InfoTip } from "@/components/ui/info-tip";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -28,6 +30,7 @@ import {
   ApiRequestError,
   getApiClient,
   POLL_INTERVAL_MS,
+  SERVER_UNREACHABLE_MESSAGE,
 } from "@/lib/api/client";
 import type {
   AnalysisResult,
@@ -101,10 +104,6 @@ const FIRST_BACKOFF_MS = 2000;
 const MAX_BACKOFF_MS = 10_000;
 const GIVE_UP_AFTER_MS = 60_000;
 const HEALTH_TIMEOUT_MS = 3000;
-
-/** The app's standard words for a server it can't reach. */
-const UNREACHABLE =
-  "Can't reach the server. Check that AutoClipper is running, then try again.";
 
 type LoadState =
   | { kind: "loading" }
@@ -321,7 +320,7 @@ export function ClipEditor() {
           setLoaded({
             kind: "problem",
             title: "Couldn't load the clip",
-            message: UNREACHABLE,
+            message: SERVER_UNREACHABLE_MESSAGE,
             retry: true,
           });
         }
@@ -437,11 +436,7 @@ export function ClipEditor() {
           back={{ href: backHref, label: "Back to results" }}
           title="Edit clip"
         />
-        <main
-          id="main-content"
-          tabIndex={-1}
-          className="flex flex-1 flex-col items-center px-4 py-6 focus:outline-none"
-        >
+        <MainContent className="flex flex-1 flex-col items-center px-4 py-6">
           <h1 role="status" className="sr-only">
             Loading the clip editor…
           </h1>
@@ -449,7 +444,7 @@ export function ClipEditor() {
             aria-hidden="true"
             className="aspect-[9/16] h-[min(68svh,560px)] rounded-card bg-surface-media motion-safe:animate-pulse"
           />
-        </main>
+        </MainContent>
       </>
     );
   }
@@ -461,30 +456,32 @@ export function ClipEditor() {
           back={{ href: backHref, label: "Back to results" }}
           title="Edit clip"
         />
-        <main
-          id="main-content"
-          tabIndex={-1}
-          className="flex flex-1 flex-col items-center justify-center gap-3 px-4 py-10 text-center focus:outline-none"
-        >
-          <h1 className="text-title font-semibold">{loaded.title}</h1>
-          <p className="max-w-md text-ink-secondary">{loaded.message}</p>
-          <div className="mt-2 flex flex-wrap justify-center gap-2">
-            {loaded.retry && (
-              <Button
-                size="sm"
-                onClick={() => {
-                  setLoaded({ kind: "loading" });
-                  setLoadAttempt((attempt) => attempt + 1);
-                }}
-              >
-                Try again
-              </Button>
-            )}
-            <ButtonLink href={backHref} variant="secondary" size="sm">
-              Back to results
-            </ButtonLink>
-          </div>
-        </main>
+        <MainContent className="flex flex-1 flex-col items-center justify-center px-4">
+          {/* The app's error look: an icon, the title, the message and what to do next. */}
+          <ErrorState
+            heading="h1"
+            title={loaded.title}
+            message={loaded.message}
+            primaryAction={
+              loaded.retry ? (
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    setLoaded({ kind: "loading" });
+                    setLoadAttempt((attempt) => attempt + 1);
+                  }}
+                >
+                  Try again
+                </Button>
+              ) : undefined
+            }
+            secondaryAction={
+              <ButtonLink href={backHref} variant="secondary" size="sm">
+                Back to results
+              </ButtonLink>
+            }
+          />
+        </MainContent>
       </>
     );
   }
@@ -660,10 +657,10 @@ export function ClipEditor() {
   const lockMessage =
     exportInfo !== null
       ? canRetryPreview
-        ? "Trimming is unavailable while this clip can't be exported. Use Retry preview to check again."
+        ? "Trimming is unavailable while this clip can't be exported. Use Try again on the preview to check again."
         : "Trimming is unavailable while this clip can't be exported."
       : mediaError !== null
-        ? "Trimming is unavailable because the media limits couldn't be loaded. Use Retry preview to try again."
+        ? "Trimming is unavailable because the media limits couldn't be loaded. Use Try again on the preview to load them."
         : "Loading media limits… Trimming unlocks when they arrive.";
 
   // --- Actions ---------------------------------------------------------------------------
@@ -888,7 +885,7 @@ export function ClipEditor() {
           if (Date.now() - failingSince > GIVE_UP_AFTER_MS) {
             setRender({
               kind: "failed",
-              message: UNREACHABLE,
+              message: SERVER_UNREACHABLE_MESSAGE,
               unreachable: true,
             });
             return;
@@ -902,7 +899,11 @@ export function ClipEditor() {
       if (error instanceof ApiRequestError) {
         setRender({ kind: "failed", message: error.error.message });
       } else {
-        setRender({ kind: "failed", message: UNREACHABLE, unreachable: true });
+        setRender({
+          kind: "failed",
+          message: SERVER_UNREACHABLE_MESSAGE,
+          unreachable: true,
+        });
       }
     }
   }
@@ -1055,7 +1056,7 @@ export function ClipEditor() {
         />
         <p>
           {retryingPreview
-            ? "Retrying video preview…"
+            ? "Trying the video preview again…"
             : (previewInfo?.message ?? "Loading video preview…")}
         </p>
       </div>
@@ -1092,20 +1093,20 @@ export function ClipEditor() {
           <>
             {exportInfo?.status === "available" && (
               <p className="text-sm text-pretty text-white/55">
-                Your trim and export settings are kept. You can retry the
-                preview or export directly.
+                Your trim and export settings are kept. You can try the preview
+                again or export directly.
               </p>
             )}
             {exportInfo === null && (
               <p className="text-sm text-pretty text-white/55">
-                Trimming and export are paused until the media limits load.
-                Retry to load them.
+                Trimming and export are paused until the media limits load. Try
+                again to load them.
               </p>
             )}
             {exportInfo !== null && exportInfo.status !== "available" && (
               <p className="text-sm text-pretty text-white/55">
                 Trimming and export are paused while this clip can&apos;t be
-                exported. Retry to check again.
+                exported. Try again to check.
               </p>
             )}
             <button
@@ -1113,7 +1114,7 @@ export function ClipEditor() {
               onClick={retryPreview}
               className={buttonClasses({ variant: "secondary", size: "sm" })}
             >
-              Retry preview
+              Try again
             </button>
           </>
         )}
@@ -1207,12 +1208,10 @@ export function ClipEditor() {
         title={title}
         actions={actions}
       />
-      <main
-        id="main-content"
-        tabIndex={-1}
+      <MainContent
         // A phone and a desktop fit the screen: the canvas takes what the tools, the notes and
         // the timeline leave, so nothing hides under the phone's bottom bar.
-        className="flex min-h-0 flex-1 flex-col focus:outline-none max-sm:h-[calc(100dvh-3rem)] max-sm:pb-14 lg:h-[calc(100dvh-3rem)]"
+        className="flex min-h-0 flex-1 flex-col max-sm:h-[calc(100dvh-3rem)] max-sm:pb-14 lg:h-[calc(100dvh-3rem)]"
       >
         <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
           <section
@@ -1399,7 +1398,7 @@ export function ClipEditor() {
           onSeek={seekToVodTime}
           onTogglePlay={togglePlay}
         />
-      </main>
+      </MainContent>
     </>
   );
 }
