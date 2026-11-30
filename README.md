@@ -15,40 +15,64 @@
 
 ## What it looks like
 
-Paste a Twitch VOD link; AutoClipper reads the chat and audio and comes back with the top 10 moments as ranked, captioned vertical clips. These screens use the app's built-in mock data and synthetic test-pattern video, not real stream footage; the sample stream has only 3 moments, so the screens show a top 3 rather than a top 10.
+Paste a Twitch VOD link; AutoClipper reads the chat and audio and comes back with the top 10 moments as ranked, captioned vertical clips. These screens use the app's built-in mock data, placeholder channel names and synthetic test-pattern video, not real stream footage; the sample stream has only 3 moments, so the screens show a top 3 rather than a top 10.
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/img/screenshots/start.webp" alt="Start screen: paste a Twitch VOD link, optionally add a video you already downloaded, then Find the best moments"><br><sub><b>Start:</b> paste a VOD link</sub></td>
-    <td width="50%"><img src="docs/img/screenshots/results.webp" alt="Results: ranked vertical clip cards with a source tag, title, one-line reason, score bar, and Download, Edit and Share buttons"><br><sub><b>Results:</b> ranked clips, each with a reason</sub></td>
+    <td width="50%"><img src="docs/img/screenshots/start.webp" alt="Start page: a Paste a Twitch VOD link box with a plus button for a video file and Continue, preset chips for Clips, Clips + highlights, Highlights and a saved Gameplay shorts profile, and a Recent row of analyses with done checks, one failed and one at 33% with about 3 minutes left"><br><sub><b>Start:</b> paste a VOD link, pick a preset</sub></td>
+    <td width="50%"><img src="docs/img/screenshots/results-list.webp" alt="Results in list view: each ranked clip with a score out of 100, letter grades for chat, audio and viewer clips, a 9:16 player, its time range, a one-line reason, the signals behind it, and Download, Share and Edit"><br><sub><b>Results:</b> ranked clips, each with a score and a reason</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/img/screenshots/timeline.webp" alt="Timeline view: the whole stream with chat rate and loudness drawn behind the ranked moments, and a hover preview of moment #1"><br><sub><b>Timeline:</b> chat and loudness across the stream</sub></td>
-    <td width="50%"><img src="docs/img/screenshots/editor.webp" alt="Clip editor: video preview beside a Trim and export panel with start and end nudges, layout, captions and Re-render"><br><sub><b>Clip editor:</b> nudge start and end, re-render</sub></td>
+    <td width="50%"><img src="docs/img/screenshots/editor.webp" alt="Clip editor: a 9:16 Split facecam preview with a Bold caption sample, Layout, Crop and Captions controls above it, a Layout and Captions tool strip on the right, Export in the top bar, and a timeline underneath with a filmstrip, a waveform, a chat activity lane and the clip's trim handles"><br><sub><b>Clip editor:</b> layout, captions and trim on a timeline</sub></td>
+    <td width="50%"><img src="docs/img/screenshots/library.webp" alt="Library gallery: analyses as 16:9 thumbnails with search, status filters with counts and By channel, All and Gallery views; one running at 33% with about 3 minutes left, four done and one failed"><br><sub><b>Library:</b> every analysis, running or done</sub></td>
   </tr>
 </table>
 
 <details>
-<summary>More screens: progress, highlights video, library, phone, stacked facecam layout</summary>
+<summary>More screens: setup, progress, clip grid and pop-up, timeline, crop boxes, highlights video, channels, settings, phone, Split facecam output</summary>
 
-| Progress | Highlights video |
-|---|---|
-| ![Progress screen: step 4 of 6, listening to the audio, with the stage list](docs/img/screenshots/progress.webp) | ![Make highlights video dialog: moments to include, stream order or best first, trim fields and a captions toggle](docs/img/screenshots/highlights.webp) |
+<table>
+  <tr>
+    <td width="50%"><img src="docs/img/screenshots/setup.webp" alt="Setup page: the VOD's thumbnail, a range picker over the stream's chat activity with start and end times, the Split facecam layout, the outputs (clips with their length, captions with five style swatches, a highlights video) and a summary with the Clips + highlights preset and Find moments"><br><sub><b>Setup:</b> range, layout, clips, captions, highlights</sub></td>
+    <td width="50%"><img src="docs/img/screenshots/progress.webp" alt="A running analysis on the results page: the VOD's thumbnail with a 33%, about 3 minutes left pill, the current step (downloading chat replay, step 3 of 6) and ten empty clip tiles waiting to fill in"><br><sub><b>Progress:</b> a running analysis</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/img/screenshots/results.webp" alt="Results grid: square clip covers with their length and a #1 badge on the top pick, each with a colored score, download, share and edit buttons, and the title; a toolbar with Grid, List and Timeline views, Highlights video and Download"><br><sub><b>Results grid:</b> covers, scores and quick actions</sub></td>
+    <td width="50%"><img src="docs/img/screenshots/clip-popup.webp" alt="Clip pop-up over the dimmed results: a 99 out of 100 score with chat, audio and viewer-clip grades, the clip's 9:16 player, title, time range, reason and signal details, Download, Share and Edit, and up, down and close buttons"><br><sub><b>Clip pop-up:</b> scores, reason and actions</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="docs/img/screenshots/timeline.webp" alt="Timeline view: the whole stream with chat activity and loudness drawn behind the three ranked moments, a hover preview of moment #1 at 2:12, and the moments listed in stream order"><br><sub><b>Timeline:</b> chat and loudness across the stream</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/img/screenshots/editor-crop.webp" alt="Clip editor in crop mode: the whole source frame with a Gameplay box and a Facecam box, each with corner handles, beside a small 9:16 preview of the result"><br><sub><b>Crop boxes:</b> move the gameplay and facecam areas</sub></td>
+    <td width="50%"><img src="docs/img/screenshots/highlights.webp" alt="Highlights video dialog: stream order or best first, the play order with each moment's length, the three moments ticked with start and end fields, a Burn in captions switch and Make highlights video"><br><sub><b>Highlights video:</b> pick, order and trim the moments</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/img/screenshots/channels.webp" alt="Channels: a bar of three tracked channels with All and Add, and one channel's five past broadcasts as 16:9 tiles, four checked as analyzed and one with a 33%, about 3 minutes left progress pill"><br><sub><b>Channels:</b> tracked channels and their newest VODs</sub></td>
+    <td width="50%"><img src="docs/img/screenshots/settings.webp" alt="Settings: a list of profiles (Clips as the default, Clips + highlights, Highlights and a custom Gameplay shorts) beside an editor for the selected profile's outputs, layout (Split facecam, Fill, Gameplay, ScreenShare), caption style and clip length, and the output folder below"><br><sub><b>Settings:</b> saved profiles and the output folder</sub></td>
+  </tr>
+</table>
 
-| Library | Results on a phone | Stacked facecam layout |
-|---|---|---|
-| ![Library: past and running analyses with search and status filters](docs/img/screenshots/library.webp) | <img src="docs/img/screenshots/results-phone.webp" width="250" alt="Results screen at 375 px wide"> | <img src="docs/img/stacked-output.png" width="180" alt="A stacked 9:16 export of test-pattern video: the facecam region on top, gameplay below"> |
+<table>
+  <tr>
+    <td><img src="docs/img/screenshots/results-phone.webp" width="220" alt="Results grid on a 375 px wide phone: two columns of clip covers with scores, actions and titles, and a compact toolbar"><br><sub><b>Results on a phone</b></sub></td>
+    <td><img src="docs/img/screenshots/editor-phone.webp" width="220" alt="Clip editor on a 375 px wide phone: layout, crop and caption controls, the 9:16 preview, a timeline with filmstrip, waveform and chat lane, and Layout and Captions tools along the bottom"><br><sub><b>Editor on a phone</b></sub></td>
+    <td><img src="docs/img/stacked-output.png" width="180" alt="A Split facecam 9:16 export of test-pattern video: the facecam region on top, gameplay below"><br><sub><b>Split facecam output</b></sub></td>
+  </tr>
+</table>
 
 </details>
 
 **What it does today**
 
-- **Top 10 vertical clips:** ranked 9:16 clips with burned-in captions, each with a one-line reason and a "Why" breakdown.
-- **Stacked facecam layout:** the streamer's webcam over the gameplay; the webcam box is detected in each clip automatically (a heuristic that falls back to a center crop).
+- **Top 10 vertical clips:** ranked 9:16 clips with burned-in captions, each with a score out of 100 and a one-line reason. They render automatically when an analysis finishes, along with a highlights video if you asked for one.
+- **Four layouts, five caption styles:** Fill, Split facecam (the webcam over the gameplay; the webcam box is detected automatically, a heuristic that falls back to a center crop), Gameplay and ScreenShare (both keep the whole game screen in view); captions in Classic, Bold, Karaoke, Boxed or Minimal.
+- **Profiles:** saved presets for the outputs, layout, captions and clip length, picked on the start page and fine-tuned on the setup page, along with the part of the stream to analyze.
+- **Clip editor:** preview each layout, drag the crop boxes for the gameplay and facecam, and trim on a timeline with a filmstrip, waveform and chat lane.
 - **Highlights video:** join the moments you pick into one 16:9 video, in stream order or best first.
 - **Timeline:** the whole stream, with measured chat rate and loudness behind every ranked moment.
-- **Share and download:** share a finished clip, copy a caption with a timestamped VOD link, or download one clip or a ZIP of all of them.
-- **Library and re-analyze:** reopen past analyses, or run a VOD again with one click.
+- **Channels:** track several channels, see their newest VODs and queue a batch of them for analysis.
+- **Share, download and library:** share a finished clip, copy a caption with a timestamped VOD link, download one clip or a ZIP of all of them, and reopen or re-analyze past analyses from the library.
 
 Ranking today uses chat activity and loudness. The trained scorers (logistic regression and LightGBM) are built but so far trained only on synthetic data; training on real Twitch data is in progress.
 
@@ -135,7 +159,7 @@ What the preflight statuses mean:
 - `[WARN]` — optional or degraded capability (for example, `TwitchDownloaderCLI`, `AUTOCLIPPER_CHAT_HASH_SALT`, or the `captions` extra is missing; or Twitch credentials are unset in `mock` mode). `autoclipper doctor` still exits `0` and `autoclipper serve` starts normally.
 - `[FAIL]` — required setup is missing (`ffmpeg`/`ffprobe` not found in the managed tools folder or on `PATH`, or `TWITCH_CLIENT_ID`/`TWITCH_CLIENT_SECRET` unset in `pipeline` mode). `autoclipper doctor` exits `1`.
 
-`autoclipper doctor` also prints which copy of each tool is in use (`config`, `managed`, or `path`) and its local path (omitted from `--json` and `GET /api/v1/preflight`). `autoclipper serve` prints the same preflight summary at startup (never blocking startup on warnings) and serves it at `GET /api/v1/preflight` (no secrets or local file paths are included). When the web app talks to the backend, the start page shows a dismissible banner listing any `warn` or `fail` checks with their fix steps, plus a **Download missing tools** button (`POST` / `GET /api/v1/tools/setup`) that downloads pinned, SHA-256-verified FFmpeg/FFprobe and TwitchDownloaderCLI builds with live progress and refreshes preflight automatically.
+`autoclipper doctor` also prints which copy of each tool is in use (`config`, `managed`, or `path`) and its local path (omitted from `--json` and `GET /api/v1/preflight`). `autoclipper serve` prints the same preflight summary at startup (never blocking startup on warnings) and serves it at `GET /api/v1/preflight` (no secrets or local file paths are included). When the web app talks to the backend, a setup icon appears in the top bar whenever a check warns or fails. It opens those checks with their fix steps, plus a one-click download (`POST` / `GET /api/v1/tools/setup`) of pinned, SHA-256-verified FFmpeg/FFprobe and TwitchDownloaderCLI builds with live progress, which refreshes preflight automatically.
 
 ### 5. Run the backend and web app
 
@@ -160,7 +184,7 @@ cd web && npm run dev                 # open http://localhost:3000
 
 If you already downloaded the full VOD (starting at the VOD's start), AutoClipper can read audio and cut previews, clips and highlights from that file instead of downloading audio or video segments from Twitch. The Twitch VOD link is still required for broadcast metadata, chat replay and viewer clips; your video file only replaces the media download.
 
-- **Web app:** on the start page, either **upload or drop the video file** (streams in chunks directly to the server with live progress and cancellation) or switch to **Use file path on this computer** and paste its absolute path (`video_path` on `POST /api/v1/jobs`) to skip copying multi-gigabyte files when the server runs on the same machine.
+- **Web app:** on the start page, open the **+** menu in the link box and either **upload the video file** (or drop it on the box; it streams in chunks directly to the server with live progress and cancellation) or choose **Use a file path on this computer…** and paste its absolute path (`video_path` on `POST /api/v1/jobs`) to skip copying multi-gigabyte files when the server runs on the same machine.
 - **CLI:**
 
   ```bash
@@ -198,7 +222,7 @@ Twitch VOD URL
    ├─▶ 3. Rank           baselines + trained model (logistic regression → LightGBM)
    ├─▶ 4. Clips          top 10 moments auto-cut to 9:16 with captions
    ├─▶ 5. Highlights     the top moments joined into one 16:9 video, on request
-   └─▶ 6. App            ranked clip cards: preview, nudge start/end, download
+   └─▶ 6. App            ranked clips: preview, trim, crop, download
 ```
 
 Viewer clips double as **noisy training labels**: roughly, a stretch of the VOD that viewers clipped counts as a good moment ([modeling plan](docs/ml/modeling-plan.md#0-the-plan-in-plain-english)). The model is evaluated on streamers it never trained on and compared against simple baselines (random, biggest chat spike, loudest audio, and chat + loudness combined). Results get reported honestly, even if a baseline wins. See [evaluation](docs/ml/evaluation.md). The training and evaluation code is built and tested on synthetic data. The 25-VOD pilot collection exists, but the labeled dataset built from it and a model trained on that dataset don't exist yet.
@@ -210,7 +234,7 @@ Viewer clips double as **noisy training labels**: roughly, a stretch of the VOD 
 | Pipeline and ML | Python 3.12, uv, pandas/Polars, scikit-learn, LightGBM | All the ML is Python. uv gives one-command, reproducible setup. LightGBM learns combinations of tabular signals. | [Tooling](docs/decisions/0002-language-and-tooling.md) |
 | Signals | Twitch Helix API, TwitchDownloader (chat), yt-dlp + NumPy (audio) | Chat and audio are cheap per-second signals that run on a laptop. Video is only downloaded for clips we export. | [Build order](docs/decisions/0004-staged-scope-chat-and-audio-first.md) |
 | Data storage | Parquet files + DuckDB | Fast analytics on a laptop with no database server to run | [Storage](docs/decisions/0005-local-storage-parquet-duckdb.md) |
-| Export | FFmpeg, faster-whisper, OpenCV | Standard tool for cutting, cropping and burning in captions; Whisper captions run on CPU; OpenCV finds the facecam for the stacked layout | [Architecture § Export](docs/architecture/overview.md#46-export) |
+| Export | FFmpeg, faster-whisper, OpenCV | Standard tool for cutting, cropping and burning in captions; Whisper captions run on CPU; OpenCV finds the facecam for the Split facecam layout | [Architecture § Export](docs/architecture/overview.md#46-export) |
 | Backend | FastAPI + background worker | Same language as the ML. Processing a VOD takes minutes, so jobs run outside the request. | [App stack](docs/decisions/0007-web-application-stack.md) |
 | Frontend | Next.js + TypeScript + Tailwind | The team knows it; supports a polished UI with a custom highlight timeline | [App stack](docs/decisions/0007-web-application-stack.md) |
 | Quality | Ruff, Pyright, pytest, pre-commit, GitHub Actions | Fast, deterministic feedback for humans and agents. Actions is free for this public repo. | [Tooling](docs/decisions/0002-language-and-tooling.md) |
