@@ -3,18 +3,20 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 
+import { JobCover } from "@/components/library/job-cover";
 import { Avatar } from "@/components/ui/avatar";
 import { FOCUS_RING } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import {
   FileVideoIcon,
+  FilmIcon,
   InfoIcon,
   MoreIcon,
   RefreshIcon,
   TrashIcon,
 } from "@/components/ui/icons";
 import { MediaChip, MediaTile } from "@/components/ui/media-tile";
-import { Menu, MenuItem, MenuSeparator } from "@/components/ui/menu";
+import { Menu, MenuItem } from "@/components/ui/menu";
 import {
   formatEta,
   ordinal,
@@ -24,20 +26,28 @@ import { STATUS_TEXT, StatusDot, type Status } from "@/components/ui/status";
 import type { JobSummary } from "@/lib/api/types";
 import { formatBroadcastDate, formatTime } from "@/lib/format";
 import {
+  channelKey,
   channelName,
+  channelPageHref,
+  failureReason,
+  isDeletable,
   jobDisplayTitle,
   jobHref,
   jobPercent,
   NO_CHANNEL,
   spokenStatus,
-  vodsLabel,
-  type ChannelGroup,
 } from "@/lib/library";
 
 export interface JobActions {
   onDetails: (job: JobSummary) => void;
   onReanalyze: (job: JobSummary) => void;
   onDelete: (job: JobSummary) => void;
+}
+
+/** Select mode's checkbox for one job: on for jobs that can be deleted, dimmed for the rest. */
+export interface JobSelection {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
 }
 
 /** The DOM id of a job's tile or row, for `?highlight=` scrolling. */
@@ -71,62 +81,13 @@ function isInterrupted(job: JobSummary): boolean {
   return job.state === "failed" && job.error?.code === "interrupted";
 }
 
-/** The line under a tile's title: the channel, or the VOD ID when the title isn't it already. */
-function jobMeta(job: JobSummary): string | null {
-  if (job.broadcaster_display_name || job.broadcaster_login) {
-    return channelName(job);
-  }
-  return job.title || job.video_path ? `VOD ${job.video_id}` : null;
+function isWorking(job: JobSummary): boolean {
+  return job.state === "queued" || job.state === "running";
 }
 
-/** The ⋯ menu of a tile or row: Details, Re-analyze, Delete. Shown on hover and focus. */
-function JobMenu({
-  job,
-  title,
-  actions,
-}: {
-  job: JobSummary;
-  title: string;
-  actions: JobActions;
-}) {
-  const working = job.state === "queued" || job.state === "running";
-  return (
-    <Menu
-      label={`Actions for ${title}`}
-      trigger={(props) => (
-        <IconButton
-          {...props}
-          label={`More actions for ${title}`}
-          tooltip={false}
-          size="sm"
-          className="opacity-0 group-focus-within/item:opacity-100 group-hover/item:opacity-100 aria-expanded:opacity-100 pointer-coarse:opacity-100"
-        >
-          <MoreIcon />
-        </IconButton>
-      )}
-    >
-      <MenuItem icon={<InfoIcon />} onSelect={() => actions.onDetails(job)}>
-        Details
-      </MenuItem>
-      <MenuItem
-        icon={<RefreshIcon />}
-        disabled={working}
-        onSelect={() => actions.onReanalyze(job)}
-      >
-        Re-analyze
-      </MenuItem>
-      <MenuSeparator />
-      <MenuItem
-        icon={<TrashIcon />}
-        tone="danger"
-        disabled={working}
-        onSelect={() => actions.onDelete(job)}
-      >
-        Delete
-      </MenuItem>
-    </Menu>
-  );
-}
+/** Shown on hover and keyboard focus with a mouse; always on touch screens. */
+const ON_HOVER =
+  "opacity-0 group-focus-within/item:opacity-100 group-hover/item:opacity-100 aria-expanded:opacity-100 pointer-coarse:opacity-100";
 
 /** The avatar of jobs without a known channel: a neutral file icon instead of initials. */
 export function UnknownChannelAvatar({ size }: { size: "xs" | "lg" }) {
@@ -143,30 +104,196 @@ export function UnknownChannelAvatar({ size }: { size: "xs" | "lg" }) {
 }
 
 /**
- * The cover of a failed job that has no thumbnail: the failed tint on an empty frame. A tile's
- * "Failed" pill sits in the middle; a row's small thumbnail has a file icon there instead.
+ * The channel a job came from, as a link to that channel's page (its VODs, tracking); plain text
+ * when its login isn't known. Sits above the tile's or row's own link.
  */
-function FailedCover({ small = false }: { small?: boolean }) {
+function ChannelLink({ job }: { job: JobSummary }) {
+  if (channelKey(job) === NO_CHANNEL) return null;
+  const name = channelName(job);
+  const href = channelPageHref(job);
+  const content = (
+    <>
+      <Avatar
+        src={job.profile_image_url ?? null}
+        name={name}
+        size="xs"
+        decorative
+      />
+      <span className="truncate">{name}</span>
+    </>
+  );
+  const className =
+    "relative z-[2] inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-control text-sm text-ink-secondary";
+  return href ? (
+    <Link
+      href={href}
+      className={`${className} underline-offset-2 transition-colors duration-150 hover:text-ink-primary hover:underline ${FOCUS_RING}`}
+    >
+      {content}
+    </Link>
+  ) : (
+    <span className={className}>{content}</span>
+  );
+}
+
+/** A failed job's reason, in red, cut to one line (the whole text on hover). */
+function FailureLine({ job }: { job: JobSummary }) {
+  const reason = failureReason(job);
+  if (!reason) return null;
   return (
     <span
-      aria-hidden="true"
-      data-testid="failed-cover"
-      className="flex size-full items-center justify-center bg-status-failed-soft text-status-failed/70"
+      title={reason}
+      className="block min-w-0 truncate text-sm text-status-failed"
     >
-      {small && <FileVideoIcon className="size-4" />}
+      {reason}
     </span>
   );
 }
 
-/** A gallery tile: thumbnail with the job's status on it, title, channel; opens the results. */
+/**
+ * A job's controls beside its title: Re-analyze on a failed job (always shown: it's what to do
+ * next), Delete (on hover and focus) and a ⋯ menu with Details and Re-analyze.
+ */
+function JobControls({
+  job,
+  title,
+  actions,
+}: {
+  job: JobSummary;
+  title: string;
+  actions: JobActions;
+}) {
+  const failed = job.state === "failed";
+  const working = isWorking(job);
+  return (
+    <>
+      {failed && (
+        <IconButton
+          label={`Re-analyze ${title}`}
+          size="sm"
+          variant="control"
+          onClick={() => actions.onReanalyze(job)}
+        >
+          <RefreshIcon />
+        </IconButton>
+      )}
+      {!working && (
+        <IconButton
+          label={`Delete ${title}`}
+          size="sm"
+          onClick={() => actions.onDelete(job)}
+          className={`${ON_HOVER} hover:text-status-failed`}
+        >
+          <TrashIcon />
+        </IconButton>
+      )}
+      <Menu
+        label={`Actions for ${title}`}
+        trigger={(props) => (
+          <IconButton
+            {...props}
+            label={`More actions for ${title}`}
+            tooltip={false}
+            size="sm"
+            className={ON_HOVER}
+          >
+            <MoreIcon />
+          </IconButton>
+        )}
+      >
+        <MenuItem icon={<InfoIcon />} onSelect={() => actions.onDetails(job)}>
+          Details
+        </MenuItem>
+        {!failed && (
+          <MenuItem
+            icon={<RefreshIcon />}
+            disabled={working}
+            onSelect={() => actions.onReanalyze(job)}
+          >
+            Re-analyze
+          </MenuItem>
+        )}
+      </Menu>
+    </>
+  );
+}
+
+/**
+ * Select mode's click layer over a tile or row: the whole item is the checkbox's label, and the
+ * checkbox is its only tab stop. A job that can't be deleted yet (it's running) has none.
+ */
+function SelectLayer({
+  job,
+  title,
+  selection,
+}: {
+  job: JobSummary;
+  title: string;
+  selection: JobSelection;
+}) {
+  if (!isDeletable(job)) return null;
+  return (
+    <label
+      data-testid="library-select-layer"
+      className="absolute inset-0 z-[3] cursor-pointer rounded-card"
+    >
+      <span className="absolute top-2 left-2 inline-flex size-6 items-center justify-center rounded-control bg-black/60 backdrop-blur-sm has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-focus-ring-media">
+        <input
+          type="checkbox"
+          aria-label={`Select ${title}`}
+          checked={selection.checked}
+          onChange={(event) => selection.onChange(event.target.checked)}
+          className="size-4 cursor-pointer accent-[var(--accent)] focus-visible:outline-none"
+        />
+      </span>
+    </label>
+  );
+}
+
+/** The cover's corner label of a finished job: how many clips it rendered, else its moments. */
+function outputChip(job: JobSummary): ReactNode {
+  if (job.state !== "done") return undefined;
+  if (!job.result_available) {
+    return (
+      <MediaChip className="text-status-warning">Result missing</MediaChip>
+    );
+  }
+  const label =
+    job.export_count > 0
+      ? `${job.export_count} ${job.export_count === 1 ? "clip" : "clips"}`
+      : job.candidate_count
+        ? `${job.candidate_count} ${job.candidate_count === 1 ? "moment" : "moments"}`
+        : null;
+  return label ? (
+    <MediaChip className="gap-1">
+      <FilmIcon className="size-3" />
+      {label}
+    </MediaChip>
+  ) : undefined;
+}
+
+/**
+ * A gallery tile: a big cover with the job's status drawn on it, the title, and the channel
+ * (a link to its page) with the date, or a failed job's reason. The whole tile opens the job's
+ * page: its results, or its progress while it runs. In select mode the whole tile toggles its
+ * checkbox instead.
+ */
 export function JobTile({
   job,
   actions,
   highlighted,
+  showChannel = true,
+  selection,
+  className = "",
 }: {
   job: JobSummary;
   actions: JobActions;
   highlighted: boolean;
+  /** Off where the channel is already named (a channel's section, a channel filter). */
+  showChannel?: boolean;
+  /** Set in select mode. */
+  selection?: JobSelection;
+  className?: string;
 }) {
   const title = jobDisplayTitle(job);
   let center: ReactNode;
@@ -190,41 +317,53 @@ export function JobTile({
     );
   }
 
+  const selecting = selection !== undefined;
+  const meta =
+    job.state === "failed" ? (
+      <FailureLine job={job} />
+    ) : (
+      <span className="flex min-w-0 items-center justify-between gap-3">
+        {showChannel ? <ChannelLink job={job} /> : <span />}
+        <span className="shrink-0 text-2xs text-ink-tertiary tabular-nums">
+          {formatBroadcastDate(job.created_at)}
+        </span>
+      </span>
+    );
+
   return (
-    <li data-testid={jobTestId(job)} className="group/item min-w-0">
+    <li
+      data-testid={jobTestId(job)}
+      className={`group/item relative min-w-0 ${className}`}
+    >
       <SpokenStatus job={job} />
       <MediaTile
         id={jobElementId(job.job_id)}
-        src={job.thumbnail_url}
+        cover={<JobCover job={job} zoom={!selecting} />}
         title={title}
-        meta={jobMeta(job)}
-        href={jobHref(job)}
+        meta={meta}
+        href={selecting ? undefined : jobHref(job)}
         describedBy={jobStatusId(job.job_id)}
-        highlighted={highlighted}
-        // A failed job without a thumbnail still gets the red tint, not a plain gray cover.
-        cover={
-          job.state === "failed" && !job.thumbnail_url ? (
-            <FailedCover />
-          ) : undefined
-        }
-        tint={job.state === "failed" ? "failed" : undefined}
+        highlighted={highlighted || (selection?.checked ?? false)}
+        dimmed={selecting && !isDeletable(job)}
         appear
         overlays={{
           // The link's description says the status; the pills only draw it.
           center: center && <span aria-hidden="true">{center}</span>,
-          topRight:
-            job.state === "done" ? (
-              <span aria-hidden="true" className="flex">
-                <ProgressPill state="done" size="sm" />
-              </span>
-            ) : undefined,
+          bottomLeft: outputChip(job),
           bottomRight:
             job.duration_s !== null ? (
               <MediaChip>{formatTime(job.duration_s)}</MediaChip>
             ) : undefined,
         }}
-        actions={<JobMenu job={job} title={title} actions={actions} />}
+        actions={
+          selecting ? undefined : (
+            <JobControls job={job} title={title} actions={actions} />
+          )
+        }
       />
+      {selection && (
+        <SelectLayer job={job} title={title} selection={selection} />
+      )}
     </li>
   );
 }
@@ -261,24 +400,33 @@ function rowStatus(job: JobSummary): { status: Status; label: string } {
   }
 }
 
-/** A compact row for the All view: small thumbnail, title, channel, length, date, status, clips. */
+/** How many clips a finished job rendered ("10 clips"), for the All view's last column. */
+function clipsLabel(job: JobSummary): string | null {
+  if (job.state !== "done") return null;
+  return `${job.export_count} ${job.export_count === 1 ? "clip" : "clips"}`;
+}
+
+/**
+ * A row of the All view, across the page's width: thumbnail, title with the channel (or a failed
+ * job's reason), then date, length, status and clips in columns that come in as the screen
+ * widens. The whole row opens the job's page; in select mode it toggles its checkbox.
+ */
 export function JobRow({
   job,
   actions,
   highlighted,
+  showChannel = true,
+  selection,
 }: {
   job: JobSummary;
   actions: JobActions;
   highlighted: boolean;
+  showChannel?: boolean;
+  selection?: JobSelection;
 }) {
   const title = jobDisplayTitle(job);
-  const meta = [
-    jobMeta(job),
-    job.duration_s !== null ? formatTime(job.duration_s) : null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
   const { status, label } = rowStatus(job);
+  const selecting = selection !== undefined;
   const statusClass = `items-center gap-1.5 text-2xs font-medium tabular-nums ${
     status === "done" ? "text-ink-secondary" : STATUS_TEXT[status]
   }`;
@@ -289,65 +437,59 @@ export function JobRow({
       <span className="truncate">{label}</span>
     </>
   );
+  const outlined = highlighted || (selection?.checked ?? false);
+  const clips = clipsLabel(job);
   return (
     <li
       id={jobElementId(job.job_id)}
       data-testid={jobTestId(job)}
-      className={`group/item relative flex min-w-0 items-center gap-3 rounded-card px-2 py-2 outline-2 -outline-offset-2 transition-[background-color,outline-color] duration-200 hover:bg-surface-panel motion-safe:animate-rise-in sm:gap-4 ${
-        highlighted ? "outline-accent" : "outline-transparent"
-      } has-[[data-row-open]:focus-visible]:outline-focus-ring`}
+      className={`group/item relative flex min-w-0 items-center gap-3 rounded-card px-2 py-2 outline-2 -outline-offset-2 transition-[background-color,outline-color,opacity] duration-200 hover:bg-surface-panel motion-safe:animate-rise-in sm:gap-5 ${
+        outlined ? "outline-accent" : "outline-transparent"
+      } ${selecting && !isDeletable(job) ? "opacity-60" : ""} has-[[data-row-open]:focus-visible]:outline-focus-ring`}
     >
-      <span className="relative aspect-video w-20 shrink-0 overflow-hidden rounded-control bg-surface-media sm:w-24">
-        {job.thumbnail_url ? (
-          // Thumbnails are remote Twitch images or generated mock images.
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
-            src={job.thumbnail_url}
-            alt=""
-            loading="lazy"
-            className="size-full object-cover"
-          />
-        ) : job.state === "failed" ? (
-          <FailedCover small />
-        ) : (
-          <span
-            aria-hidden="true"
-            className="block size-full bg-surface-control"
-          />
-        )}
-        {job.state === "failed" && job.thumbnail_url && (
-          <span
-            aria-hidden="true"
-            className="absolute inset-0 bg-status-failed/20"
-          />
-        )}
+      <span className="relative aspect-video w-28 shrink-0 overflow-hidden rounded-control bg-surface-media sm:w-36 lg:w-44">
+        <JobCover job={job} size="small" />
       </span>
       <SpokenStatus job={job} />
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <Link
-          href={jobHref(job)}
-          data-row-open=""
-          aria-describedby={jobStatusId(job.job_id)}
-          className="truncate text-sm font-medium text-ink-primary outline-none before:absolute before:inset-0 before:z-[1] before:content-['']"
-        >
-          {title}
-        </Link>
-        {meta && (
-          <p className="truncate text-sm text-ink-tertiary tabular-nums">
-            {meta}
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        {selecting ? (
+          <p className="truncate text-label font-medium text-ink-primary">
+            {title}
           </p>
+        ) : (
+          <Link
+            href={jobHref(job)}
+            data-row-open=""
+            aria-describedby={jobStatusId(job.job_id)}
+            className="truncate text-label font-medium text-ink-primary outline-none before:absolute before:inset-0 before:z-[1] before:content-['']"
+          >
+            {title}
+          </Link>
         )}
-        {/* Phones: the status goes under the title instead of in its own column. */}
+        {job.state === "failed" ? (
+          <FailureLine job={job} />
+        ) : (
+          showChannel && <ChannelLink job={job} />
+        )}
+        {/* Phones: the status and length go under the title instead of in columns. */}
         <p
           aria-hidden="true"
           className={`flex min-w-0 sm:hidden ${statusClass}`}
         >
           {statusContent}
+          {job.duration_s !== null && (
+            <span className="text-ink-tertiary">
+              · {formatTime(job.duration_s)}
+            </span>
+          )}
         </p>
       </div>
       {/* The date only from 1024px, so titles keep their room on tablets. */}
-      <span className="hidden w-28 shrink-0 text-sm text-ink-tertiary tabular-nums lg:block">
+      <span className="hidden w-24 shrink-0 text-sm text-ink-tertiary tabular-nums lg:block">
         {formatBroadcastDate(job.created_at)}
+      </span>
+      <span className="hidden w-16 shrink-0 text-sm text-ink-tertiary tabular-nums sm:block">
+        {job.duration_s !== null ? formatTime(job.duration_s) : ""}
       </span>
       <span
         aria-hidden="true"
@@ -355,52 +497,21 @@ export function JobRow({
       >
         {statusContent}
       </span>
-      <span className="hidden w-16 shrink-0 text-right text-2xs text-ink-tertiary tabular-nums sm:block">
-        {job.state === "done"
-          ? `${job.export_count} ${job.export_count === 1 ? "clip" : "clips"}`
-          : "–"}
+      <span className="hidden w-16 shrink-0 text-right text-sm text-ink-tertiary tabular-nums md:block">
+        {clips}
       </span>
-      <div className="relative z-[2] shrink-0">
-        <JobMenu job={job} title={title} actions={actions} />
-      </div>
-    </li>
-  );
-}
-
-/** A By channel card: avatar, name and how many VODs; picking it filters the gallery. */
-export function ChannelCard({
-  channel,
-  onSelect,
-}: {
-  channel: ChannelGroup;
-  onSelect: (channel: ChannelGroup) => void;
-}) {
-  return (
-    <li className="min-w-0">
-      <button
-        type="button"
-        onClick={() => onSelect(channel)}
-        className={`flex w-full min-w-0 items-center gap-3 rounded-card bg-surface-panel p-3 text-left transition-colors duration-150 hover:bg-surface-control motion-safe:animate-rise-in ${FOCUS_RING}`}
+      <div
+        className={`relative z-[2] flex shrink-0 items-center gap-0.5 ${
+          selecting ? "invisible" : ""
+        }`}
       >
-        {channel.key === NO_CHANNEL ? (
-          <UnknownChannelAvatar size="lg" />
-        ) : (
-          <Avatar
-            src={channel.avatarUrl}
-            name={channel.name}
-            size="lg"
-            decorative
-          />
+        {!selecting && (
+          <JobControls job={job} title={title} actions={actions} />
         )}
-        <span className="flex min-w-0 flex-col gap-0.5">
-          <span className="truncate text-label font-medium text-ink-primary">
-            {channel.name}
-          </span>
-          <span className="text-sm text-ink-tertiary tabular-nums">
-            {vodsLabel(channel.count)}
-          </span>
-        </span>
-      </button>
+      </div>
+      {selection && (
+        <SelectLayer job={job} title={title} selection={selection} />
+      )}
     </li>
   );
 }

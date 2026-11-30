@@ -3,6 +3,7 @@
 import type { ReactNode, Ref } from "react";
 
 import { UnknownChannelAvatar } from "@/components/library/job-items";
+import { SelectIcon } from "@/components/library/selection-bar";
 import { Avatar } from "@/components/ui/avatar";
 import { FilterChips, FilterTag } from "@/components/ui/filter-chips";
 import { IconButton } from "@/components/ui/icon-button";
@@ -95,8 +96,9 @@ function ViewToggle({
 /**
  * The library's toolbar, in reading order at every width: search, status chips with counts (one
  * row that scrolls sideways when it doesn't fit, fading at the edge that has more), the channel
- * being shown, then the view toggle (icons below 1280px) and refresh; the number of analyses
- * sits underneath. On a phone the search takes the first row.
+ * being shown, then the view toggle (icons below 1280px), Select and refresh. The chips already
+ * count the analyses, so the summary ("2 channels · 11 analyses") is only announced to screen
+ * readers. On a phone the search takes the first row.
  */
 export function LibraryToolbar({
   searchRef,
@@ -111,6 +113,8 @@ export function LibraryToolbar({
   onLayoutChange,
   onRefresh,
   refreshing,
+  selectMode,
+  onSelectModeChange,
   summary,
 }: {
   searchRef?: Ref<HTMLInputElement>;
@@ -125,12 +129,15 @@ export function LibraryToolbar({
   onLayoutChange: (layout: LibraryLayout) => void;
   onRefresh: () => void;
   refreshing: boolean;
+  /** Checkboxes on the analyses, to delete several at once. */
+  selectMode: boolean;
+  onSelectModeChange: (on: boolean) => void;
   /** "23 analyses", or null while loading. */
   summary: string | null;
 }) {
   const [chipsRef, chipsFade] = useEdgeFade<HTMLDivElement>();
   return (
-    <section aria-label="Library filters" className="flex flex-col gap-2">
+    <section aria-label="Library filters" className="flex flex-col">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 sm:flex-nowrap">
         <SearchField
           ref={searchRef}
@@ -184,6 +191,13 @@ export function LibraryToolbar({
         </div>
         <div className="flex shrink-0 items-center gap-1">
           <ViewToggle value={layout} onChange={onLayoutChange} />
+          <IconButton
+            label="Select"
+            aria-pressed={selectMode}
+            onClick={() => onSelectModeChange(!selectMode)}
+          >
+            <SelectIcon />
+          </IconButton>
           <IconButton label="Refresh" onClick={onRefresh}>
             <RefreshIcon
               className={refreshing ? "motion-safe:animate-spin" : undefined}
@@ -191,10 +205,7 @@ export function LibraryToolbar({
           </IconButton>
         </div>
       </div>
-      <p
-        aria-live="polite"
-        className="min-h-4 text-2xs text-ink-tertiary tabular-nums"
-      >
+      <p aria-live="polite" className="sr-only">
         {summary}
       </p>
     </section>

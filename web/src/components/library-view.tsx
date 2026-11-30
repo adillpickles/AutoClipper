@@ -1,8 +1,10 @@
 "use client";
 
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { ChannelSection } from "@/components/library/channel-section";
+import { GALLERY_GRID } from "@/components/library/grids";
 import {
   DeleteJobDialog,
   JobDetailsDialog,
@@ -10,31 +12,29 @@ import {
   type DeleteRequest,
 } from "@/components/library/job-dialogs";
 import {
-  ChannelCard,
   JobRow,
   JobTile,
   jobElementId,
   type JobActions,
+  type JobSelection,
 } from "@/components/library/job-items";
 import {
   readLibraryLayout,
   saveLibraryLayout,
   useHydrated,
 } from "@/components/library/layout-store";
-import {
-  CHANNEL_GRID,
-  GALLERY_GRID,
-  LibrarySkeleton,
-} from "@/components/library/library-skeleton";
+import { LibrarySkeleton } from "@/components/library/library-skeleton";
 import {
   LibraryToolbar,
   type ToolbarChannel,
 } from "@/components/library/library-toolbar";
+import { LibrarySelectionBar } from "@/components/library/selection-bar";
 import { Button, ButtonLink } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ErrorState } from "@/components/ui/error-state";
 import { LibraryIcon, SearchIcon } from "@/components/ui/icons";
 import { Notice } from "@/components/ui/notice";
+import { useToast } from "@/components/ui/toast";
 import {
   ApiRequestError,
   getApiClient,
@@ -47,9 +47,13 @@ import type { JobSummary, State } from "@/lib/api/types";
 import {
   analysesLabel,
   channelName,
+  deleteJobs,
   filterJobs,
   groupByChannel,
+  isDeletable,
   isJobOrRenderActive,
+  jobDisplayTitle,
+  jobHref,
   libraryUrl,
   loadAllJobs,
   loadPages,
@@ -156,16 +160,24 @@ function channelLabel(
 }
 
 /**
- * The Library (§ 3.7): every analysis as a gallery of thumbnails (default), compact rows, or
- * grouped by channel, with search, status filters and live progress on running jobs.
+ * The Library (§ 3.7): every analysis as a gallery of big thumbnails (default), rows across the
+ * page, or one section per channel, with search, status filters and live progress on running
+ * jobs. Every tile and row opens its job's page (the results, or the progress while it runs);
+ * a channel's name opens that channel's page.
+ *
+ * Analyses are deleted one at a time from their tile or row, or several at once in select mode,
+ * where "Clear all" deletes every analysis of the current view that can go (§ 3.8), after a
+ * confirmation that says how many and what goes.
  *
  * The status filter and channel live in the URL (`?state=running&channel=<login>`, so the
- * sidebar's "2 running" link works), the view in localStorage. `?highlight=<job_id>` outlines a
- * job and scrolls to it. Loaded jobs poll `POST /jobs/status` in one batch while anything in
- * them is queued, running or rendering, and the list refreshes whenever the app creates,
- * re-analyzes or deletes a job.
+ * sidebar's "2 running" link and the Channels page's links work), the view in localStorage.
+ * `?highlight=<job_id>` outlines a job and scrolls to it. Loaded jobs poll `POST /jobs/status`
+ * in one batch while anything in them is queued, running or rendering, and the list refreshes
+ * whenever the app creates, re-analyzes or deletes a job.
  */
 export function LibraryView() {
+  const router = useRouter();
+  const toast = useToast();
   const searchParams = useSearchParams();
   const urlFilter = parseStateFilter(searchParams.get("state"));
   const urlChannel = searchParams.get("channel") || null;
@@ -215,6 +227,15 @@ export function LibraryView() {
   const [details, setDetails] = useState<JobSummary | null>(null);
   const [reanalyzing, setReanalyzing] = useState<JobSummary | null>(null);
   const [deletion, setDeletion] = useState<DeleteRequest | null>(null);
+  // Select mode: checkboxes on the analyses, the selection by job ID.
+  const [selectMode, setSelectMode] = useState(false);
+  const [selected, setSelected] = useState<ReadonlyMap<string, JobSummary>>(
+    () => new Map(),
+  );
+  // "Select all" ran and nothing was unticked since (the view may hold more than is loaded).
+  const [selectedAll, setSelectedAll] = useState(false);
+  // Loading the whole view to select or clear all of it.
+  const [selectBusy, setSelectBusy] = useState(false);
 
   const requestRef = useRef(request);
   const listRef = useRef(list);
@@ -276,6 +297,15 @@ export function LibraryView() {
       setLoadMoreError(null);
       setPollOffline(false);
       if (!keepWindow) setVisible(PAGE_SIZE);
+      // A selection belongs to the view it was made in.
+      if (
+        next.query !== current.query ||
+        next.filter !== current.filter ||
+        next.channel !== current.channel
+      ) {
+        setSelected(new Map());
+        setSelectedAll(false);
+      }
       requestRef.current = next;
       setRequest(next);
       if (!next.full) indexRef.current = null;
@@ -719,75 +749,135 @@ export function LibraryView() {
     });
   }
 
+  /**
+   * Take deleted jobs off the screen at once: from the whole library when it's loaded, else
+   * from the loaded pages, reloading them when the deleted jobs reach past what's loaded.
+   */
+  function removeJobs(removedJobs: readonly JobSummary[]) {
+    const removed = new Set(removedJobs.map((job) => job.job_id));
+    const current = listRef.current;
+    const latest = requestRef.current;
+    setSelected((value) => {
+      if (![...value.keys()].some((id) => removed.has(id))) return value;
+      return new Map([...value].filter(([id]) => !removed.has(id)));
+    });
+
+    if (latest.full && indexRef.current) {
+      showIndex(
+        indexRef.current.filter((item) => !removed.has(item.job_id)),
+        latest,
+      );
+      return;
+    }
+
+    const remaining = current.items.filter((item) => !removed.has(item.job_id));
+    const removedHere = current.items.length - remaining.length;
+    if (removedHere > 0) {
+      const nextTotal = Math.max(
+        remaining.length,
+        current.total - removedJobs.length,
+      );
+      commitList(
+        {
+          items: remaining,
+          total: nextTotal,
+          nextCursor: nextTotal > remaining.length ? current.nextCursor : null,
+        },
+        current.generation,
+      );
+      setCounts((value) =>
+        current.items
+          .filter((item) => removed.has(item.job_id))
+          .reduce((next, job) => moveCount(next, job.state, null), value),
+      );
+    }
+
+    if (
+      latest.generation !== current.generation ||
+      (remaining.length === 0 && current.nextCursor) ||
+      removedJobs.length > removedHere
+    ) {
+      reload({
+        count: Math.max(
+          PAGE_SIZE,
+          current.generation === latest.generation
+            ? remaining.length
+            : latest.count,
+        ),
+      });
+      setCountsNonce((n) => n + 1);
+    }
+  }
+
   async function confirmDelete() {
     if (!deletion || deletion.pending) return;
-    const { job, deleteExports } = deletion;
-    const jobId = job.job_id;
+    const { jobs: targets, deleteExports, all } = deletion;
+    const single = targets.length === 1;
     setDeletion({ ...deletion, pending: true, error: null });
     mutating.current += 1;
     try {
-      await getApiClient().deleteJob(jobId, { deleteExports });
-      setDeletion(null);
+      const outcome = await deleteJobs(
+        targets.map((job) => job.job_id),
+        {
+          deleteExports,
+          fallback: single
+            ? `Couldn't delete this analysis. ${SERVER_UNREACHABLE_MESSAGE}`
+            : SERVER_UNREACHABLE_MESSAGE,
+          errorMessage: (error) =>
+            error instanceof ApiRequestError ? error.error.message : null,
+        },
+      );
+      const gone = new Set(outcome.deleted);
+      const deletedJobs = targets.filter((job) => gone.has(job.job_id));
 
-      const current = listRef.current;
-      const latest = requestRef.current;
-      const position = current.items.findIndex((item) => item.job_id === jobId);
-      if (position >= 0) {
-        const neighbour =
-          current.items[position + 1] ?? current.items[position - 1];
-        setFocusAfter(neighbour?.job_id ?? FOCUS_SEARCH);
+      if (deletedJobs.length > 0) {
+        // Focus goes to the next tile after one delete, else to the search field.
+        const current = listRef.current;
+        if (single) {
+          const position = current.items.findIndex(
+            (item) => item.job_id === deletedJobs[0].job_id,
+          );
+          if (position >= 0) {
+            const neighbour =
+              current.items[position + 1] ?? current.items[position - 1];
+            setFocusAfter(neighbour?.job_id ?? FOCUS_SEARCH);
+          }
+        } else {
+          setFocusAfter(FOCUS_SEARCH);
+        }
+        removeJobs(deletedJobs);
       }
 
-      if (latest.full && indexRef.current) {
-        showIndex(
-          indexRef.current.filter((item) => item.job_id !== jobId),
-          latest,
+      if (outcome.failed.length > 0) {
+        const failedIds = new Set(outcome.failed.map((entry) => entry.jobId));
+        const message = outcome.failed[0].message;
+        setDeletion((value) =>
+          value
+            ? {
+                ...value,
+                jobs: value.jobs.filter((job) => failedIds.has(job.job_id)),
+                pending: false,
+                error: single
+                  ? message
+                  : `${analysesLabel(outcome.failed.length)} couldn't be deleted. ${message}`,
+              }
+            : value,
         );
         return;
       }
 
-      const remaining = current.items.filter((item) => item.job_id !== jobId);
-      const nextTotal = Math.max(0, current.total - 1);
-      if (remaining.length !== current.items.length) {
-        commitList(
-          {
-            items: remaining,
-            total: nextTotal,
-            nextCursor:
-              nextTotal > remaining.length ? current.nextCursor : null,
-          },
-          current.generation,
-        );
-        setCounts((value) => moveCount(value, job.state, null));
-      }
-
-      if (
-        latest.generation !== current.generation ||
-        (remaining.length === 0 && current.nextCursor)
-      ) {
-        reload({
-          count: Math.max(
-            PAGE_SIZE,
-            current.generation === latest.generation
-              ? current.items.length
-              : latest.count,
-          ),
+      setDeletion(null);
+      if (single) {
+        toast.show(`Deleted “${jobDisplayTitle(targets[0])}”.`, {
+          tone: "done",
         });
-        setCountsNonce((n) => n + 1);
+      } else {
+        toast.show(
+          `${all ? "Cleared" : "Deleted"} ${analysesLabel(deletedJobs.length)}.`,
+          { tone: "done" },
+        );
+        exitSelectMode();
       }
-    } catch (error) {
-      setDeletion((value) =>
-        value && value.job.job_id === jobId
-          ? {
-              ...value,
-              pending: false,
-              error: errorMessage(
-                error,
-                `Couldn't delete this analysis. ${SERVER_UNREACHABLE_MESSAGE}`,
-              ),
-            }
-          : value,
-      );
     } finally {
       mutating.current -= 1;
     }
@@ -798,17 +888,9 @@ export function LibraryView() {
     try {
       const { job: next } = await getApiClient().reanalyzeJob(job.job_id);
       setReanalyzing(null);
-      setHighlight(next.job_id);
-      // The new analysis is queued: show every state so its tile is there to find.
-      writeUrl("all", requestRef.current.channel);
-      reload(
-        {
-          filter: "all",
-          count: Math.max(PAGE_SIZE, listRef.current.items.length),
-        },
-        { refetch: true },
-      );
-      setCountsNonce((n) => n + 1);
+      // The library shows the new analysis when it's next seen; its progress opens now.
+      refresh();
+      router.push(jobHref(next));
     } finally {
       mutating.current -= 1;
     }
@@ -820,12 +902,118 @@ export function LibraryView() {
       (item) => item.job_id === job.job_id,
     ) ?? job;
 
+  function exitSelectMode() {
+    setSelectMode(false);
+    setSelected(new Map());
+    setSelectedAll(false);
+  }
+
+  function toggleSelected(job: JobSummary, checked: boolean) {
+    setSelected((value) => {
+      const next = new Map(value);
+      if (checked) next.set(job.job_id, job);
+      else next.delete(job.job_id);
+      return next;
+    });
+    if (!checked) setSelectedAll(false);
+  }
+
+  /**
+   * Every analysis of the current view: the loaded ones, or, while more pages wait, the whole
+   * view loaded at once (null if that fails, which a toast says, or the view changed).
+   */
+  async function wholeView(): Promise<JobSummary[] | null> {
+    const latest = requestRef.current;
+    const current = listRef.current;
+    if (latest.full || current.nextCursor === null) return current.items;
+    setSelectBusy(true);
+    try {
+      const all = await loadAllJobs({
+        q: latest.query || undefined,
+        state: latest.filter === "all" ? undefined : latest.filter,
+      });
+      return requestRef.current.generation === latest.generation ? all : null;
+    } catch (error) {
+      toast.show(requestErrorMessage(error), { tone: "failed" });
+      return null;
+    } finally {
+      setSelectBusy(false);
+    }
+  }
+
+  async function selectAll() {
+    const pool = await wholeView();
+    if (!pool) return;
+    setSelected(
+      new Map(pool.filter(isDeletable).map((job) => [job.job_id, job])),
+    );
+    setSelectedAll(true);
+  }
+
+  async function clearAll() {
+    const pool = await wholeView();
+    if (!pool) return;
+    const deletable = pool.filter(isDeletable);
+    setDeletion({
+      jobs: deletable,
+      all: true,
+      skipped: pool.length - deletable.length,
+      deleteExports: false,
+      pending: false,
+      error: null,
+    });
+  }
+
+  function deleteSelected() {
+    const jobs = [...selected.values()].map(live).filter(isDeletable);
+    if (jobs.length === 0) return;
+    setDeletion({
+      jobs,
+      all: false,
+      skipped: 0,
+      deleteExports: false,
+      pending: false,
+      error: null,
+    });
+  }
+
   const actions: JobActions = {
     onDetails: setDetails,
     onReanalyze: setReanalyzing,
     onDelete: (job) =>
-      setDeletion({ job, deleteExports: false, pending: false, error: null }),
+      setDeletion({
+        jobs: [job],
+        all: false,
+        skipped: 0,
+        deleteExports: false,
+        pending: false,
+        error: null,
+      }),
   };
+
+  const selectionFor = (job: JobSummary): JobSelection | undefined =>
+    selectMode
+      ? {
+          checked: selected.has(job.job_id),
+          onChange: (checked) => toggleSelected(job, checked),
+        }
+      : undefined;
+
+  // Escape leaves select mode, unless a dialog or a menu is taking it.
+  const overlayOpen =
+    details !== null || reanalyzing !== null || deletion !== null;
+  useEffect(() => {
+    if (!selectMode || overlayOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (document.querySelector('[role="menu"]')) return;
+      setSelectMode(false);
+      setSelected(new Map());
+      setSelectedAll(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selectMode, overlayOpen]);
 
   const hasFilters =
     request.query !== "" ||
@@ -834,6 +1022,19 @@ export function LibraryView() {
   const libraryEmpty =
     view.kind === "loaded" && settled && items.length === 0 && !hasFilters;
   const channels = shownLayout === "channels" ? groupByChannel(items) : [];
+  // Each tile names its channel, except where the channel is already named above it.
+  const showChannel = request.channel === null;
+
+  // Whether everything in view that can be deleted is selected.
+  const deletableInView = items.filter(isDeletable);
+  const allSelected =
+    selected.size > 0 &&
+    (selectedAll ||
+      ((request.full || nextCursor === null) &&
+        deletableInView.length > 0 &&
+        deletableInView.every((job) => selected.has(job.job_id))));
+  const canSelect = view.kind === "loaded" && !libraryEmpty;
+  const selecting = selectMode && canSelect;
 
   let summary: string | null = null;
   if (view.kind === "loaded") {
@@ -844,7 +1045,7 @@ export function LibraryView() {
   }
 
   return (
-    <div className="flex flex-col gap-5">
+    <div className={`flex flex-col gap-6 ${selecting ? "pb-20" : ""}`}>
       <h1 className="sr-only">Library</h1>
 
       {!libraryEmpty && view.kind !== "error" && (
@@ -863,6 +1064,10 @@ export function LibraryView() {
           onLayoutChange={(next) => changeLayout(next)}
           onRefresh={refresh}
           refreshing={view.kind === "loaded" && !settled}
+          selectMode={selecting}
+          onSelectModeChange={(on) =>
+            on ? setSelectMode(true) : exitSelectMode()
+          }
           summary={summary}
         />
       )}
@@ -912,9 +1117,15 @@ export function LibraryView() {
         <EmptyState
           icon={<LibraryIcon />}
           title="No analyses yet"
+          description="Every VOD you analyze lands here, ready to open."
           action={
             <ButtonLink href="/" variant="primary" size="md">
               Analyze a VOD
+            </ButtonLink>
+          }
+          secondaryAction={
+            <ButtonLink href="/channels" variant="secondary" size="md">
+              Track a channel
             </ButtonLink>
           }
           className="pt-[18vh]"
@@ -936,17 +1147,24 @@ export function LibraryView() {
       {view.kind === "loaded" && items.length > 0 && (
         <div
           aria-busy={!settled}
-          className={`flex flex-col gap-6 transition-opacity duration-200 ${
+          className={`flex flex-col gap-8 transition-opacity duration-200 ${
             settled ? "" : "opacity-60"
           }`}
         >
           {shownLayout === "channels" && (
-            <ul role="list" aria-label="Channels" className={CHANNEL_GRID}>
+            <ul
+              role="list"
+              aria-label="Channels"
+              className="flex flex-col gap-10"
+            >
               {channels.map((channel) => (
-                <ChannelCard
+                <ChannelSection
                   key={channel.key}
                   channel={channel}
-                  onSelect={(picked) => selectChannel(picked.param)}
+                  actions={actions}
+                  flashId={flashId}
+                  selectionFor={selectionFor}
+                  onShowAll={(picked) => selectChannel(picked.param)}
                 />
               ))}
             </ul>
@@ -960,6 +1178,8 @@ export function LibraryView() {
                   job={job}
                   actions={actions}
                   highlighted={flashId === job.job_id}
+                  showChannel={showChannel}
+                  selection={selectionFor(job)}
                 />
               ))}
             </ul>
@@ -973,6 +1193,8 @@ export function LibraryView() {
                   job={job}
                   actions={actions}
                   highlighted={flashId === job.job_id}
+                  showChannel={showChannel}
+                  selection={selectionFor(job)}
                 />
               ))}
             </ul>
@@ -1007,6 +1229,22 @@ export function LibraryView() {
         </div>
       )}
 
+      {selecting && (
+        <LibrarySelectionBar
+          count={selected.size}
+          allSelected={allSelected}
+          busy={selectBusy}
+          onSelectAll={() => void selectAll()}
+          onSelectNone={() => {
+            setSelected(new Map());
+            setSelectedAll(false);
+          }}
+          onDelete={deleteSelected}
+          onClearAll={() => void clearAll()}
+          onExit={exitSelectMode}
+        />
+      )}
+
       {details && (
         <JobDetailsDialog
           job={live(details)}
@@ -1022,7 +1260,7 @@ export function LibraryView() {
       )}
       {deletion && (
         <DeleteJobDialog
-          request={{ ...deletion, job: live(deletion.job) }}
+          request={{ ...deletion, jobs: deletion.jobs.map(live) }}
           onChange={(deleteExports) =>
             setDeletion((value) => value && { ...value, deleteExports })
           }

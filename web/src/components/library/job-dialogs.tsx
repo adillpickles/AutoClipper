@@ -14,11 +14,14 @@ import {
 import type { AnalysisWarning, JobSummary } from "@/lib/api/types";
 import { formatDateTime, formatTime, localFileName } from "@/lib/format";
 import {
+  analysesLabel,
   channelName,
+  failureReason,
   hasRunningRender,
   jobDisplayTitle,
   jobHref,
   jobPercent,
+  renderedFileCount,
 } from "@/lib/library";
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
@@ -130,9 +133,9 @@ export function JobDetailsDialog({
       <div className="overflow-y-auto px-5 pb-2 sm:px-6">
         <dl className="flex flex-col divide-y divide-border-subtle">
           <Field label="Status">{statusText(job)}</Field>
-          {job.state === "failed" && job.error && (
+          {job.state === "failed" && (
             <Field label="Error">
-              <span className="text-status-failed">{job.error.message}</span>
+              <span className="text-status-failed">{failureReason(job)}</span>
             </Field>
           )}
           <Field label="Analyzed">
@@ -225,7 +228,12 @@ export function JobDetailsDialog({
 }
 
 export interface DeleteRequest {
-  job: JobSummary;
+  /** What goes: one analysis, the selected ones, or every one in view that can go. */
+  jobs: JobSummary[];
+  /** "Clear all": every analysis of the current view that can be deleted. */
+  all: boolean;
+  /** Analyses of the view left out because they're still running (Clear all only). */
+  skipped: number;
   deleteExports: boolean;
   pending: boolean;
   error: string | null;
@@ -246,9 +254,39 @@ function renderedFiles(job: JobSummary): string {
   return parts.join(" and ");
 }
 
+/** "Synthetic stream 1, Synthetic stream 2 and 7 more". */
+function titlesSummary(jobs: readonly JobSummary[]): string {
+  const titles = jobs.slice(0, 2).map(jobDisplayTitle);
+  const rest = jobs.length - titles.length;
+  if (rest <= 0) {
+    return titles.length === 2 ? `${titles[0]} and ${titles[1]}` : titles[0];
+  }
+  return `${titles.join(", ")} and ${rest} more`;
+}
+
+/** The dialog's title and its confirm button, by how many analyses go. */
+export function deleteWording(request: Pick<DeleteRequest, "jobs" | "all">): {
+  title: string;
+  confirm: string;
+} {
+  const count = request.jobs.length;
+  if (count <= 1) return { title: "Delete this analysis?", confirm: "Delete" };
+  if (request.all) {
+    return {
+      title: `Clear all ${analysesLabel(count)}?`,
+      confirm: "Clear all",
+    };
+  }
+  return {
+    title: `Delete ${analysesLabel(count)}?`,
+    confirm: `Delete ${count}`,
+  };
+}
+
 /**
- * Confirm deleting a finished or failed analysis: what goes, and whether its rendered videos go
- * too. A render in progress blocks it (§ 3.8).
+ * Confirm deleting finished or failed analyses (§ 3.8): what goes (the analysis, its moments and
+ * scores), what stays (rendered videos unless ticked, the VOD on Twitch, a local video file),
+ * and whether the rendered videos go too. A render in progress blocks a single delete.
  */
 export function DeleteJobDialog({
   request,
@@ -263,11 +301,12 @@ export function DeleteJobDialog({
 }) {
   const titleId = useId();
   const descriptionId = useId();
-  const { job, deleteExports, pending, error } = request;
-  const title = jobDisplayTitle(job);
-  const fileName = localFileName(job.video_path);
-  const renderFiles = job.export_count + job.highlights_count;
-  const rendering = hasRunningRender(job);
+  const { jobs, deleteExports, pending, error, skipped } = request;
+  const single = jobs.length === 1 ? jobs[0] : null;
+  const { title, confirm } = deleteWording(request);
+  const fileName = single ? localFileName(single.video_path) : null;
+  const renderFiles = renderedFileCount(jobs);
+  const rendering = jobs.some(hasRunningRender);
   const close = () => {
     if (!pending) onClose();
   };
@@ -276,15 +315,30 @@ export function DeleteJobDialog({
     <Dialog labelledBy={titleId} describedBy={descriptionId} onClose={close}>
       <DialogHeader
         titleId={titleId}
-        title="Delete this analysis?"
-        description={title}
+        title={title}
+        description={jobs.length > 0 ? titlesSummary(jobs) : undefined}
         onClose={close}
       />
       <div className="flex flex-col gap-3 px-5 pb-2 text-sm text-ink-secondary sm:px-6">
         <p id={descriptionId} className="text-pretty">
-          It leaves your library, with its moments and scores.
-          {fileName && ` Your video file ${fileName} isn't touched.`}
+          {single
+            ? "It leaves your library with its moments and scores."
+            : "They leave your library with their moments and scores."}
+          {renderFiles > 0 &&
+            (single
+              ? " Its rendered videos stay in your output folder unless you tick the box."
+              : " Their rendered videos stay in your output folder unless you tick the box.")}{" "}
+          The VOD on Twitch isn&apos;t touched
+          {fileName ? `, and neither is your video file ${fileName}.` : "."}
         </p>
+
+        {skipped > 0 && (
+          <p className="text-pretty">
+            {skipped === 1
+              ? "1 analysis that is still running stays."
+              : `${skipped} analyses that are still running stay.`}
+          </p>
+        )}
 
         {renderFiles > 0 && (
           <label className="flex cursor-pointer items-start gap-2.5 text-ink-primary">
@@ -296,15 +350,20 @@ export function DeleteJobDialog({
               className="mt-0.5 size-4 shrink-0 cursor-pointer accent-[var(--accent)]"
             />
             <span className="text-pretty">
-              Also delete its {renderedFiles(job)}
+              {single
+                ? `Also delete its ${renderedFiles(single)}`
+                : `Also delete their ${renderFiles} rendered ${
+                    renderFiles === 1 ? "video" : "videos"
+                  }`}
             </span>
           </label>
         )}
 
         {rendering && (
           <p className="text-status-warning">
-            A clip or highlights video of this analysis is rendering. Wait for
-            it to finish before deleting.
+            {single
+              ? "A clip or highlights video of this analysis is rendering. Wait for it to finish before deleting."
+              : "A clip or highlights video of one of these analyses is rendering. Wait for it to finish before deleting."}
           </p>
         )}
 
@@ -326,10 +385,10 @@ export function DeleteJobDialog({
         <Button
           variant="danger"
           size="md"
-          disabled={pending || rendering}
+          disabled={pending || rendering || jobs.length === 0}
           onClick={onConfirm}
         >
-          {pending ? "Deleting…" : "Delete"}
+          {pending ? "Deleting…" : confirm}
         </Button>
       </div>
     </Dialog>
@@ -338,7 +397,7 @@ export function DeleteJobDialog({
 
 /**
  * Confirm re-analyzing a VOD (§ 3.9): a fresh analysis of the same VOD and video source with
- * the same options, which becomes the VOD's Library tile.
+ * the same options, which becomes the VOD's Library tile. Confirming opens its progress.
  */
 export function ReanalyzeDialog({
   job,
@@ -384,9 +443,9 @@ export function ReanalyzeDialog({
       />
       <div className="flex flex-col gap-3 px-5 pb-2 text-sm text-ink-secondary sm:px-6">
         <p id={descriptionId} className="text-pretty">
-          A new analysis runs with the same options and renders its top clips
-          again. It replaces this one in the Library; these results and their
-          clips stay on disk.
+          {job.state === "failed"
+            ? "A new analysis runs with the same options, and its progress opens. It replaces this one in the Library."
+            : "A new analysis runs with the same options and renders its top clips again, and its progress opens. It replaces this one in the Library; these results and their clips stay on disk."}
         </p>
         {error && (
           <p role="alert" className="font-medium text-status-failed">
