@@ -27,6 +27,7 @@ from autoclipper.export.clip import ClipSpec, LayoutWarning, choose_facecam, ren
 from autoclipper.export.cut import Interval
 from autoclipper.export.encode import ExportRequest
 from autoclipper.export.facecam import (
+    DETECTOR_VERSION,
     FacecamDetection,
     FacecamStatus,
     FaceDetector,
@@ -477,9 +478,10 @@ def test_a_configured_region_crop_replaces_the_region_in_reuse(
     assert again.status_code == (200 if reused else 201)
 
 
-# What renders made before #260 saved as their layout key (`MockService._layout_key`).
+# What renders made before #260 saved as their layout key (`MockService._layout_key`), with
+# the current detector version (a newer detector re-renders on purpose).
 _PRE_260_PRESET_KEY = (
-    "stacked:v3:plan2:None:StackedLayout(facecam=FixedRegion(x=0.76, y=0.04, width=0.22, "
+    f"stacked:v{DETECTOR_VERSION}:plan2:None:StackedLayout(facecam=FixedRegion(x=0.76, y=0.04, width=0.22, "
     "height=0.28, fit='crop'), gameplay=FixedRegion(x=0.0, y=0.0, width=1.0, height=1.0, "
     "fit='crop'), facecam_fraction=0.38, face=None)"
 )
@@ -490,7 +492,7 @@ _PRE_260_PRESET_KEY = (
     [
         ("center_crop", None, {}),  # saved before #191, without a key
         ("center_crop", "center_crop", {}),
-        ("stacked", "stacked:v3:plan2:None:None", {}),
+        ("stacked", f"stacked:v{DETECTOR_VERSION}:plan2:None:None", {}),
         ("stacked", _PRE_260_PRESET_KEY, {"channel_layouts": {"9100000001": PRESET}}),
         (
             "configured_region",

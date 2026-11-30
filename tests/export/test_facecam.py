@@ -23,6 +23,7 @@ from autoclipper.export.clip import (
 )
 from autoclipper.export.cut import Interval
 from autoclipper.export.encode import ExportRequest
+from autoclipper.export.face_model import to_bgr
 from autoclipper.export.facecam import (
     FaceBox,
     FacecamCache,
@@ -273,7 +274,11 @@ def test_sample_times_spread_across_the_interval() -> None:
 
 
 class FrameRunner:
-    """A fake FFmpeg runner that serves generated frames as raw grayscale output."""
+    """A fake FFmpeg runner that serves generated frames as raw gray or BGR output.
+
+    The frame served for ``-ss t`` is frame ``int(t)`` (wrapping around), in the pixel format
+    the command's filter asks for.
+    """
 
     def __init__(self, frames: Sequence[GrayFrame]) -> None:
         self.frames = list(frames)
@@ -282,8 +287,10 @@ class FrameRunner:
     def __call__(self, command: FFmpegCommand, /, *, timeout_s: float) -> CommandResult:
         self.commands.append(command)
         time_s = float(command.args[command.args.index("-ss") + 1])
-        index = int(time_s) % len(self.frames)
-        return CommandResult(0, stdout=self.frames[index].tobytes())
+        frame = self.frames[int(time_s) % len(self.frames)]
+        if any("format=bgr24" in arg for arg in command.args):
+            frame = to_bgr(frame)
+        return CommandResult(0, stdout=frame.tobytes())
 
 
 def test_read_gray_frame_seeks_to_a_keyframe_and_scales_down(tmp_path: Path) -> None:
@@ -312,7 +319,7 @@ def test_detect_facecam_reads_frames_once_and_caches_on_disk(tmp_path: Path) -> 
     source.write_bytes(b"video")
     frames, boxes = make_frames()
     fake = FrameRunner(frames)
-    face_for = {frame.tobytes(): box for frame, box in zip(frames, boxes, strict=True)}
+    face_for = {to_bgr(frame).tobytes(): box for frame, box in zip(frames, boxes, strict=True)}
 
     def detector(frame: GrayFrame) -> list[FaceBox]:
         box = face_for[frame.tobytes()]
