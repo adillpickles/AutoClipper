@@ -23,7 +23,7 @@ from autoclipper.api.app import create_app
 from autoclipper.api.service import MockService, SampleMedia
 from autoclipper.api.store import DEFAULT_DB_NAME, JobStore
 from autoclipper.export import facecam as facecam_module
-from autoclipper.export.clip import ClipSpec, LayoutWarning, render_clip
+from autoclipper.export.clip import ClipSpec, LayoutWarning, choose_facecam, render_clip
 from autoclipper.export.cut import Interval
 from autoclipper.export.encode import ExportRequest
 from autoclipper.export.facecam import (
@@ -617,6 +617,43 @@ def test_framing_reports_the_facecam_a_render_would_use(
     assert detector.calls == [(video, Interval(118.0, 148.0))]
 
 
+@pytest.mark.parametrize(
+    ("detection", "preset", "face"),
+    [
+        pytest.param(_detection("found", BOTTOM_LEFT, FACE), None, FACE, id="detected"),
+        pytest.param(_detection("found", BOTTOM_LEFT), None, None, id="detected-without-a-face"),
+        pytest.param(_detection("found_padded", BOTTOM_LEFT, FACE), None, FACE, id="estimated"),
+        pytest.param(
+            _detection("found_padded", BOTTOM_LEFT, (0.8, 0.1, 0.05, 0.08)),
+            PRESET,
+            (0.8, 0.1, 0.05, 0.08),
+            id="estimate-inside-the-preset",
+        ),
+        pytest.param(_detection("not_found"), PRESET, None, id="preset"),
+        pytest.param(_detection("full_camera"), PRESET, None, id="full-camera"),
+    ],
+)
+def test_framing_reports_the_face_a_render_trims_the_facecam_pane_around(
+    make: Callable[..., TestClient],
+    make_test_media: Callable[..., Path],
+    detection: FacecamDetection,
+    preset: StackedLayout | None,
+    face: tuple[float, float, float, float] | None,
+) -> None:
+    video = make_test_media("vod.mp4", video_size=(320, 180))
+    layouts = {} if preset is None else {_broadcaster_id(): preset}
+    client = make(facecam_detector=_Detector(detection), channel_layouts=layouts)
+    job_id = _job(client, video)
+
+    framing = _framing(client, job_id)
+
+    # The face `choose_facecam` gives the render, which `_crop_to_aspect` centres the pane on.
+    chosen, _ = choose_facecam(detection, preset)
+    assert (chosen and chosen.face) == face
+    expected = None if face is None else pytest.approx(dict(zip("xywh", face, strict=True)))
+    assert framing["face"] == expected
+
+
 def test_a_configured_facecam_region_needs_no_detection(
     make: Callable[..., TestClient], make_test_media: Callable[..., Path]
 ) -> None:
@@ -629,6 +666,7 @@ def test_a_configured_facecam_region_needs_no_detection(
 
     assert framing["facecam"] == pytest.approx(dict(zip("xywh", BOTTOM_LEFT, strict=True)))
     assert framing["facecam_source"] == "configured"
+    assert framing["face"] is None  # a render of the configured region centres its pane
     assert detector.calls == []
 
 
@@ -680,6 +718,7 @@ def test_framing_is_preparing_while_the_facecam_is_looked_for(
         "source_height": None,
         "facecam": None,
         "facecam_source": None,
+        "face": None,
         "default_layout": "center_crop",
         "stacked_facecam_fraction": 0.35,
         "message": None,

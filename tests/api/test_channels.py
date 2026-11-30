@@ -492,7 +492,8 @@ def test_mock_channel_vods_scenarios_and_done_job_tracking(
     assert normal.status_code == 200
     body = normal.json()
     assert body["channel"]["login"] == "user_001"
-    assert body["channel"]["display_name"] == "User_001"
+    # Named as the mock results name the broadcaster, so Library and Channels agree.
+    assert body["channel"]["display_name"] == "user_001"
     assert body["truncated"] is False
     assert len(body["vods"]) == 5
     by_id = {v["video_id"]: v for v in body["vods"]}

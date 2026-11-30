@@ -6,7 +6,7 @@
 // 0.5625). A *ratio* is `w / h` of a normalized rect; on a 16:9 source a 9:16 box has the ratio
 // (9 / 16) / (16 / 9) ≈ 0.316. `toRatio` and `pixelAspect` convert between them.
 
-import { MIN_RECT_SIZE, type Rect } from "@/lib/api/types";
+import { MIN_RECT_SIZE, type Framing, type Rect } from "@/lib/api/types";
 import type { SetupLayout } from "@/lib/profiles";
 
 /** A source frame's size in pixels. */
@@ -36,8 +36,8 @@ export const FACECAM_GUESS: Rect = { x: 0.02, y: 0.62, w: 0.26, h: 0.34 };
 
 /**
  * The facecam box may take any shape between these pixel aspects (1:2 to 3:1). The server fills
- * its pane with the largest centred part of the box that has the pane's shape, as the canvas
- * does, so a box outside these limits would mostly be cropped away anyway.
+ * its pane with the largest part of the box that has the pane's shape (centred, or around the
+ * face), as the canvas does, so a box outside these limits would mostly be cropped away anyway.
  */
 export const FACECAM_MIN_ASPECT = 0.5;
 export const FACECAM_MAX_ASPECT = 3;
@@ -215,10 +215,15 @@ export function moveRect(rect: Rect, dx: number, dy: number): Rect {
 }
 
 /**
- * The largest box of `ratio` inside `rect`, centred in it: what fills a pane of that shape. The
- * server does the same with a box of another shape (§ 6.1).
+ * The largest box of `ratio` inside `rect`: what fills a pane of that shape. It's centred in
+ * `rect`, or, given a `focus` (the streamer's face), centred on the focus and then moved back
+ * inside `rect`, as the server's `_crop_to_aspect` places a facecam pane (§ 6.1).
  */
-export function fitAspectInside(rect: Rect, ratio: number): Rect {
+export function fitAspectInside(
+  rect: Rect,
+  ratio: number,
+  focus?: Rect | null,
+): Rect {
   if (!(ratio > 0)) return rect;
   let w = rect.w;
   let h = w / ratio;
@@ -226,12 +231,28 @@ export function fitAspectInside(rect: Rect, ratio: number): Rect {
     h = rect.h;
     w = h * ratio;
   }
+  const centreX = focus ? focus.x + focus.w / 2 : rect.x + rect.w / 2;
+  const centreY = focus ? focus.y + focus.h / 2 : rect.y + rect.h / 2;
   return {
-    x: rect.x + (rect.w - w) / 2,
-    y: rect.y + (rect.h - h) / 2,
+    x: clamp(finiteOr(centreX - w / 2, rect.x), rect.x, rect.x + rect.w - w),
+    y: clamp(finiteOr(centreY - h / 2, rect.y), rect.y, rect.y + rect.h - h),
     w,
     h,
   };
+}
+
+/**
+ * `Framing.face` (§ 6.7): where the streamer's face is, when the server's facecam came with
+ * one. An export that leaves the facecam box alone trims the facecam pane around it. Null when
+ * there's none (older servers omit it) or it has no area.
+ */
+export function framingFace(
+  framing: Pick<Framing, "face"> | null | undefined,
+): Rect | null {
+  const face = framing?.face;
+  if (!face) return null;
+  const finite = [face.x, face.y, face.w, face.h].every(Number.isFinite);
+  return finite && face.w > 0 && face.h > 0 ? face : null;
 }
 
 /**
@@ -646,11 +667,16 @@ export function rectPlacement(rect: Rect): BoxPlacement {
 /**
  * How to place the source video inside a pane so that `rect` fills it: the video is scaled up
  * by `1 / w` and `1 / h` of the pane and shifted so the box's corner is the pane's corner. The
- * part shown is the largest centred box of `ratio` (the pane's shape) inside `rect`, as the
- * server renders it, so the video is never stretched.
+ * part shown is the largest box of `ratio` (the pane's shape) inside `rect`, centred, or around
+ * `focus` (the face, for the server's own facecam), as the server renders it, so the video is
+ * never stretched.
  */
-export function paneVideoPlacement(rect: Rect, ratio: number): BoxPlacement {
-  const shown = fitAspectInside(clampRect(rect), ratio);
+export function paneVideoPlacement(
+  rect: Rect,
+  ratio: number,
+  focus?: Rect | null,
+): BoxPlacement {
+  const shown = fitAspectInside(clampRect(rect), ratio, focus);
   return {
     left: percent(-shown.x / shown.w),
     top: percent(-shown.y / shown.h),

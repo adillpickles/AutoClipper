@@ -157,7 +157,13 @@ describe("SettingsView: loading", () => {
       .mockResolvedValueOnce(settings());
     render(<SettingsView />);
 
-    expect(await screen.findByText("Can't load settings")).toBeTruthy();
+    // The app's standard words for a server it can't reach.
+    expect(await screen.findByText("Couldn't load settings")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Can't reach the server. Check that AutoClipper is running, then try again.",
+      ),
+    ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 
     expect(await profileList()).toBeTruthy();
@@ -307,7 +313,7 @@ describe("SettingsView: profiles", () => {
     ).toBeTruthy();
   });
 
-  it("keeps the edits when a save fails and saves them on Retry", async () => {
+  it("keeps the edits when a save fails and saves them on Try again", async () => {
     state.updateProfiles.mockRejectedValueOnce(
       new TypeError("Failed to fetch"),
     );
@@ -321,10 +327,10 @@ describe("SettingsView: profiles", () => {
 
     const alert = await screen.findByRole("alert", {}, SAVE_WAIT);
     expect(alert.textContent).toContain("Changes not saved.");
-    expect(alert.textContent).toContain("Couldn't reach the server.");
+    expect(alert.textContent).toContain("Can't reach the server.");
     expect(highlights.getAttribute("aria-checked")).toBe("true");
 
-    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("Saved")).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(state.updateProfiles).toHaveBeenCalledTimes(2);
@@ -344,7 +350,7 @@ describe("SettingsView: profiles", () => {
     expect(lastSaved().profiles[0].outputs.highlights).toBe(true);
   });
 
-  it("brings back edits that couldn't be saved on leaving, with Retry", async () => {
+  it("brings back edits that couldn't be saved on leaving, with Try again", async () => {
     state.updateProfiles.mockRejectedValue(new TypeError("Failed to fetch"));
     const first = render(<SettingsView />);
     await profileList();
@@ -363,14 +369,14 @@ describe("SettingsView: profiles", () => {
     await profileList();
     const alert = screen.getByRole("alert");
     expect(alert.textContent).toContain("Changes not saved.");
-    expect(alert.textContent).toContain("Couldn't reach the server.");
+    expect(alert.textContent).toContain("Can't reach the server.");
     expect(
       within(editor())
         .getByRole("switch", { name: "Highlights video" })
         .getAttribute("aria-checked"),
     ).toBe("true");
 
-    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("Saved")).toBeTruthy();
     expect(lastSaved().profiles[0].outputs.highlights).toBe(true);
 

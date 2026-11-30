@@ -25,7 +25,7 @@ export interface AutosaveListener {
 function failureMessage(error: unknown): string {
   return error instanceof ApiRequestError
     ? error.error.message
-    : "Couldn't reach the server.";
+    : "Can't reach the server.";
 }
 
 /** Edits a save couldn't keep after Settings was left, and why. */
@@ -36,7 +36,7 @@ export interface UnsavedProfiles {
 
 /**
  * Edits the save on leaving Settings failed to keep. They stay in this tab (a reload drops them)
- * and come back, with the failure line and Retry, the next time Settings opens.
+ * and come back, with the failure line and Try again, the next time Settings opens.
  */
 let leftUnsaved: UnsavedProfiles | null = null;
 
@@ -79,7 +79,7 @@ export class ProfileAutosaver {
 
   /**
    * Start from edits a previous visit couldn't save (`takeUnsavedProfiles`): they show, and stay
-   * unsaved until the next edit or Retry. Call before the first render; the listener isn't told.
+   * unsaved until the next edit or Try again. Call before the first render; the listener isn't told.
    */
   restore(edited: ProfileSettings): void {
     this.latest = edited;

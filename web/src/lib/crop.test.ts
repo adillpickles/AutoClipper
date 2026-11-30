@@ -14,6 +14,7 @@ import {
   facecamPaneAspect,
   fitAspectInside,
   fitToWidthFraction,
+  framingFace,
   initialFacecam,
   keyboardChange,
   mainBoxShape,
@@ -36,6 +37,7 @@ import {
   withRatio,
   type BoxShape,
 } from "@/lib/crop";
+import type { SetupLayout } from "@/lib/profiles";
 
 const SOURCE = DEFAULT_SOURCE_SIZE;
 const F = DEFAULT_FACECAM_FRACTION;
@@ -519,5 +521,106 @@ describe("requests and placement", () => {
       2,
     );
     expect(parseFloat(placement.width)).toBeCloseTo(100 / box.w, 2);
+  });
+
+  it("trims the facecam pane around the face, where the server puts it", () => {
+    // `plan_reframe` (export/reframe.py) with the facecam and its face: the facecam pane's crop
+    // in source pixels. The server works in even pixels, so the canvas lands within 2 px.
+    const server: [
+      SetupLayout,
+      number,
+      number,
+      Rect,
+      Rect | null,
+      [number, number, number, number],
+    ][] = [
+      // The mock's face, in the upper middle of the webcam: the pane goes to the box's top.
+      [
+        "stacked",
+        1920,
+        1080,
+        MOCK_FACECAM,
+        { x: 0.09, y: 0.67, w: 0.11, h: 0.16 },
+        [38, 690, 480, 298],
+      ],
+      [
+        "stacked",
+        1920,
+        1080,
+        MOCK_FACECAM,
+        { x: 0.1, y: 0.9, w: 0.1, h: 0.1 },
+        [38, 738, 480, 298],
+      ],
+      ["stacked", 1920, 1080, MOCK_FACECAM, null, [38, 714, 480, 298]],
+      [
+        "stacked",
+        1920,
+        1080,
+        { x: 0.7, y: 0.05, w: 0.12, h: 0.4 },
+        { x: 0.72, y: 0.08, w: 0.06, h: 0.1 },
+        [1344, 68, 230, 142],
+      ],
+      [
+        "screenshare",
+        1920,
+        1080,
+        { x: 0.6, y: 0.6, w: 0.38, h: 0.2 },
+        { x: 0.9, y: 0.65, w: 0.05, h: 0.1 },
+        [1688, 648, 176, 216],
+      ],
+      [
+        "screenshare",
+        1920,
+        1080,
+        { x: 0.02, y: 0.5, w: 0.2, h: 0.45 },
+        { x: 0.08, y: 0.85, w: 0.06, h: 0.1 },
+        [38, 560, 384, 466],
+      ],
+      [
+        "stacked",
+        1280,
+        720,
+        { x: 0.05, y: 0.6, w: 0.3, h: 0.35 },
+        { x: 0.25, y: 0.62, w: 0.08, h: 0.12 },
+        [64, 432, 384, 238],
+      ],
+    ];
+    for (const [layout, width, height, facecam, face, expected] of server) {
+      const source = { width, height };
+      const ratio = toRatio(facecamPaneAspect(layout, source, F)!, source);
+      const shown = fitAspectInside(facecam, ratio, face);
+      const pixels = [
+        shown.x * width,
+        shown.y * height,
+        shown.w * width,
+        shown.h * height,
+      ];
+      pixels.forEach((value, index) => {
+        expect(Math.abs(value - expected[index])).toBeLessThanOrEqual(2);
+      });
+      // The pane shows that part.
+      const placement = paneVideoPlacement(facecam, ratio, face);
+      expect(parseFloat(placement.top)).toBeCloseTo(
+        (-shown.y / shown.h) * 100,
+        2,
+      );
+      expect(parseFloat(placement.left)).toBeCloseTo(
+        (-shown.x / shown.w) * 100,
+        2,
+      );
+    }
+  });
+
+  it("reads the framing's face, when there's a usable one", () => {
+    const face = { x: 0.09, y: 0.67, w: 0.11, h: 0.16 };
+    expect(framingFace({ face })).toEqual(face);
+    // Older servers don't send one.
+    expect(framingFace({})).toBeNull();
+    expect(framingFace(null)).toBeNull();
+    expect(framingFace({ face: null })).toBeNull();
+    expect(framingFace({ face: { x: 0.1, y: 0.1, w: 0, h: 0.1 } })).toBeNull();
+    expect(
+      framingFace({ face: { x: Number.NaN, y: 0.1, w: 0.1, h: 0.1 } }),
+    ).toBeNull();
   });
 });

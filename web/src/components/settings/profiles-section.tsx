@@ -79,7 +79,7 @@ function SaveIndicator({ status }: { status: SaveStatus }) {
   return (
     <p
       role="status"
-      className="flex h-5 items-center gap-1.5 text-xs text-ink-tertiary"
+      className="flex h-5 items-center gap-1.5 text-sm text-ink-tertiary"
     >
       {status.kind === "saving" && (
         <>
@@ -103,7 +103,7 @@ function SaveIndicator({ status }: { status: SaveStatus }) {
 
 /**
  * A failed save, in the header where the "Saved" tick goes so the list doesn't move: the
- * server's reason and Retry.
+ * server's reason and Try again. At most two lines, which the header keeps room for on a phone.
  */
 function SaveFailure({
   message,
@@ -115,9 +115,12 @@ function SaveFailure({
   return (
     <div
       role="alert"
-      className="flex min-w-0 items-center justify-end gap-2 text-xs text-ink-secondary"
+      className="flex min-w-0 items-center justify-end gap-2 text-sm text-ink-secondary"
     >
-      <p className="min-w-0 text-right">
+      <p
+        title={`Changes not saved. ${message}`}
+        className="line-clamp-2 min-w-0 text-right"
+      >
         <AlertCircleIcon className="mr-1 inline size-3.5 -translate-y-px align-middle text-status-failed" />
         <span className="font-medium text-status-failed">
           Changes not saved.
@@ -130,7 +133,7 @@ function SaveFailure({
         onClick={onRetry}
         className="-my-1.5 shrink-0"
       >
-        Retry
+        Try again
       </Button>
     </div>
   );
@@ -262,10 +265,8 @@ function ProfileRow({
                 </span>
                 {isDefault && <DefaultChip />}
               </span>
-              <span
-                title={summary}
-                className="truncate text-xs text-ink-secondary"
-              >
+              {/* Wraps instead of cutting the options off (two lines at most widths). */}
+              <span className="text-sm text-pretty text-ink-secondary">
                 {summary}
               </span>
             </span>
@@ -367,7 +368,7 @@ export function ProfilesSection({
 }: {
   /** The profiles as the server has them. */
   initial: ProfileSettings;
-  /** Edits the last visit couldn't save: they show, unsaved, with the failure and Retry. */
+  /** Edits the last visit couldn't save: they show, unsaved, with the failure and Try again. */
   unsaved?: UnsavedProfiles | null;
   capabilities: ServerCapabilities;
 }) {
@@ -513,7 +514,7 @@ export function ProfilesSection({
       {!canAdd && (
         <p
           id={limitNoteId}
-          className="shrink-0 pr-2.5 text-xs text-ink-tertiary"
+          className="shrink-0 pr-2.5 text-sm text-ink-tertiary"
         >
           {LIMIT_NOTE}
         </p>
@@ -523,7 +524,8 @@ export function ProfilesSection({
 
   return (
     <section aria-labelledby={headingId} className="flex flex-col gap-3">
-      <div className="flex min-h-6 items-center justify-between gap-3">
+      {/* On a phone a failed save's two lines fit without moving the list. */}
+      <div className="flex min-h-6 items-center justify-between gap-3 max-sm:min-h-10">
         <div className="flex shrink-0 items-center gap-1">
           <h2
             id={headingId}

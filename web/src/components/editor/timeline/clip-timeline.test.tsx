@@ -244,8 +244,15 @@ describe("ClipTimeline", () => {
     const onTrim = vi.fn();
     render(<ClipTimeline {...props({ onTrim })} />);
 
-    expect((await screen.findByTestId("filmstrip-note")).textContent).toBe(
+    const note = await screen.findByTestId("filmstrip-note");
+    expect(note.textContent).toBe(
       "Preview isn't available: Twitch doesn't offer this video.",
+    );
+    // In the trimmed range, between its 12 px grab bars, not under the lanes.
+    const { x } = lanes();
+    expect(parseFloat(note.parentElement!.style.left)).toBeCloseTo(x(118) + 12);
+    expect(parseFloat(note.parentElement!.style.width)).toBeCloseTo(
+      x(148) - x(118) - 24,
     );
     expect(
       screen.getByTestId("timeline-waveform").querySelector("path"),
@@ -291,6 +298,36 @@ describe("ClipTimeline", () => {
     expect(screen.getByTestId("timeline-time").textContent).toBe(
       "00:12.40 / 00:30.00",
     );
+    expect(
+      screen.getByTestId("timeline-time").getAttribute("data-outside"),
+    ).toBeNull();
+  });
+
+  it("holds the time at the clip's nearer edge, dimmed, while the playhead is outside it", () => {
+    // Past the end: never more than the clip's length.
+    const { rerender } = render(
+      <ClipTimeline {...props({ playheadS: 205 })} />,
+    );
+    const time = screen.getByTestId("timeline-time");
+    expect(time.textContent).toBe("00:30.00 / 00:30.00");
+    expect(time.getAttribute("data-outside")).toBe("true");
+    // Before the start: never negative.
+    rerender(<ClipTimeline {...props({ playheadS: 100 })} />);
+    expect(time.textContent).toBe("00:00.00 / 00:30.00");
+    expect(time.getAttribute("data-outside")).toBe("true");
+    // On an edge it's inside.
+    rerender(<ClipTimeline {...props({ playheadS: 148 })} />);
+    expect(time.textContent).toBe("00:30.00 / 00:30.00");
+    expect(time.getAttribute("data-outside")).toBeNull();
+  });
+
+  it("rests the playhead's knob under the ruler's labels, and draws the trim range over it", () => {
+    render(<ClipTimeline {...props({ playheadS: 118 })} />);
+    // The labels are 0-14 px down the ruler; the knob starts below them.
+    expect(screen.getByTestId("timeline-playhead").style.top).toBe("14px");
+    // The playhead sits on the start edge: the outline (and its grab bar) stays on top.
+    expect(screen.getByTestId("trim-outline").className).toContain("z-40");
+    expect(screen.getByTestId("timeline-playhead").className).toContain("z-30");
   });
 
   it("moves the edges from their handles' keys and seeks to the moved edge", () => {
@@ -701,6 +738,49 @@ describe("ClipTimeline", () => {
       sizeScroller(400);
       expect(onScreenX(scroller, middleS)).toBeCloseTo(200, 0);
       expect(Math.abs(onScreenX(scroller, 115) - 200)).toBeGreaterThan(20);
+    });
+
+    it("re-frames and re-centres the clip on a resize or rotation until the user acts", () => {
+      render(<ClipTimeline {...props({ trim: { startS: 100, endS: 130 } })} />);
+      const scroller = sizeScroller(375);
+      const portrait = lanes().pxPerS;
+      expect(onScreenX(scroller, 115)).toBeCloseTo(187.5, 0);
+
+      // Rotated: the wider viewport starts at its own zoom, Fit here, the whole span in view.
+      sizeScroller(812);
+      expect(lanes().pxPerS).toBeCloseTo((812 - 32) / 90);
+      expect(scroller.scrollLeft).toBe(0);
+      // And back.
+      sizeScroller(375);
+      expect(lanes().pxPerS).toBeCloseTo(portrait);
+      expect(onScreenX(scroller, 115)).toBeCloseTo(187.5, 0);
+
+      // Once the user zooms, a rotation keeps their zoom.
+      const zoom = screen.getByRole("slider", { name: "Zoom" });
+      fireEvent.change(zoom, { target: { value: "800" } });
+      sizeScroller(812);
+      expect((zoom as HTMLInputElement).value).toBe("800");
+    });
+
+    it("leaves out a ruler label the scroller's edge would cut", async () => {
+      render(<ClipTimeline {...props()} />);
+      const scroller = sizeScroller(375);
+      act(() => {
+        fireEvent.scroll(scroller);
+      });
+      // 15 s labels; 1:45 straddles the left edge, 2:45 is past the right one.
+      await vi.waitFor(() =>
+        expect(
+          screen
+            .getAllByTestId("ruler-label")
+            .map((label) => label.textContent),
+        ).toEqual(["2:00", "2:15", "2:30"]),
+      );
+      for (const label of screen.getAllByTestId("ruler-label")) {
+        const at = 16 + parseFloat(label.style.left) - scroller.scrollLeft;
+        expect(at - 14).toBeGreaterThanOrEqual(0);
+        expect(at + 14).toBeLessThanOrEqual(375);
+      }
     });
 
     it("treats Fit at Fit as no zoom, so a later layout still frames the clip", () => {

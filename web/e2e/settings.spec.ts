@@ -2,6 +2,11 @@ import { expect, test, type Page } from "@playwright/test";
 
 import { settingsPage, startPage } from "./selectors";
 
+/** Requests can be failed on purpose only against a real backend (the browser mock has none). */
+const BACKEND = Boolean(process.env.E2E_API_ORIGIN?.trim());
+const DESKTOP = { width: 1440, height: 900 };
+const PHONE = { width: 375, height: 812 };
+
 // Settings (#270): profiles saved there are the start page's presets. Tests run in parallel
 // against one backend in the E2E_API_ORIGIN variant, so this only adds and removes its own
 // profile and never changes the built-ins or the default, which the other specs rely on.
@@ -121,4 +126,103 @@ test("on a phone the editor opens under the selected profile", async ({
   );
   expect(overflow).toBeLessThanOrEqual(0);
   await expect(settings.folder).toBeVisible();
+});
+
+test("settings sits in the app's page column, its form at the column's start", async ({
+  page,
+}) => {
+  await page.setViewportSize(DESKTOP);
+  const settings = settingsPage(page);
+  await page.goto("/library");
+  const library = (await page.locator("#main-content").boundingBox())!;
+  await page.goto("/settings");
+  await expect(settings.profiles).toBeVisible();
+  const main = (await page.locator("#main-content").boundingBox())!;
+  expect(main.x).toBeCloseTo(library.x, 0);
+  expect(main.width).toBeCloseTo(library.width, 0);
+  const heading = (await page
+    .getByRole("heading", { name: /^profiles$/i })
+    .boundingBox())!;
+  expect(heading.x).toBeCloseTo(main.x, 0);
+
+  // Each profile's summary shows in full (it wraps rather than being cut off).
+  for (const row of await settings.rows.all()) {
+    const cut = await row
+      .getByRole("button")
+      .first()
+      .evaluate((button) =>
+        [...button.querySelectorAll("span")].some(
+          (span) => span.scrollWidth > span.clientWidth + 1,
+        ),
+      );
+    expect(cut).toBe(false);
+  }
+});
+
+test("settings that can't load say so in the standard words and try again", async ({
+  page,
+}) => {
+  test.skip(!BACKEND, "needs a backend to fail its requests");
+  await page.route("**/api/v1/settings", (route) => route.abort());
+  await page.goto("/settings");
+  await expect(
+    page.getByRole("heading", { name: "Couldn't load settings" }),
+  ).toBeVisible();
+  await expect(
+    page.getByText(
+      "Can't reach the server. Check that AutoClipper is running, then try again.",
+    ),
+  ).toBeVisible();
+  await page.unroute("**/api/v1/settings");
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(settingsPage(page).profiles).toBeVisible();
+});
+
+test("on a phone a failed save doesn't move the list", async ({ page }) => {
+  test.skip(!BACKEND, "needs a backend to fail its requests");
+  await page.setViewportSize(PHONE);
+  const settings = settingsPage(page);
+  const name = `${PREFIX} ${Date.now().toString().slice(-6)}`;
+  await page.goto("/settings");
+  await expect(settings.profiles).toBeVisible();
+  await removeLeftovers(page);
+  await settings.newProfile.click();
+  await settings.nameField.fill(name);
+  await settings.nameField.press("Enter");
+  await expect(settings.row(name)).toBeVisible();
+  await expect(settings.saved).toBeVisible();
+
+  // Saves fail (only this page's), so the edit can't be kept.
+  // Where the list sits on the page (not in the viewport: the buttons scroll it into view).
+  const listTop = () =>
+    settings.profiles.evaluate(
+      (list) => list.getBoundingClientRect().top + window.scrollY,
+    );
+  const before = await listTop();
+  await page.route("**/api/v1/profiles", (route) =>
+    route.request().method() === "GET" ? route.fallback() : route.abort(),
+  );
+  await settings.editor
+    .getByRole("switch", { name: /^highlights video$/i })
+    .click();
+  const failure = page
+    .getByRole("alert")
+    .filter({ hasText: "Changes not saved." });
+  await expect(failure).toBeVisible();
+  await expect(failure).toContainText("Can't reach the server.");
+  expect(await listTop()).toBe(before);
+
+  // Try again saves it once the server answers.
+  await page.unroute("**/api/v1/profiles");
+  await failure.getByRole("button", { name: "Try again" }).click();
+  await expect(settings.saved).toBeVisible();
+  expect(await listTop()).toBe(before);
+
+  await settings.actions(name).click();
+  await page.getByRole("menuitem", { name: /^delete$/i }).click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: /^delete$/i })
+    .click();
+  await expect(settings.row(name)).toHaveCount(0);
 });

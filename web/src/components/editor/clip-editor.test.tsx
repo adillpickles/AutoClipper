@@ -27,6 +27,7 @@ import { automaticExportRequest, automaticLook } from "@/lib/automatic-outputs";
 import {
   DEFAULT_FACECAM_FRACTION,
   defaultMainCrop,
+  facecamPaneAspect,
   mainPaneAspect,
   paneVideoPlacement,
   screenshareTopFraction,
@@ -368,6 +369,25 @@ async function readyCanvas(): Promise<HTMLElement> {
   return screen.getByTestId("editor-canvas");
 }
 
+/** Act as a phone for `body`: PHONE_QUERY matches. */
+async function onPhone(body: () => Promise<void>) {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query === PHONE_QUERY,
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  }));
+  try {
+    await body();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+}
+
 /** Pick a layout from the toolbar's Layout menu. */
 async function pickLayout(name: string) {
   fireEvent.click(await screen.findByRole("button", { name: /^Layout:/ }));
@@ -696,6 +716,97 @@ describe("ClipEditor", () => {
     // With no panel open, Escape on a strip button does nothing.
     fireEvent.keyDown(layoutTool, { key: "Escape" });
     expect(layoutTool.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("moves focus into a phone's tool sheet, so the timeline's keys stay out of it", async () => {
+    await onPhone(async () => {
+      api.getResult.mockResolvedValue(RESULT);
+      api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+
+      render(<ClipEditor />);
+      await readyCanvas();
+      await waitForMediaLimits();
+      const layoutTool = screen.getByRole("button", { name: "Layout" });
+      layoutTool.focus();
+      fireEvent.click(layoutTool);
+
+      const sheet = screen.getByRole("region", { name: "Layout" });
+      expect(document.activeElement).toBe(sheet);
+      // I and the arrows typed with the sheet open don't move the timeline behind it.
+      fireEvent.keyDown(sheet, { key: "ArrowRight", shiftKey: true });
+      fireEvent.keyDown(sheet, { key: "i" });
+      expect(trimValue("start")).toBe(118);
+
+      // Switching tools moves focus into the new sheet; closing returns it to its button.
+      const captionsTool = screen.getByRole("button", { name: "Captions" });
+      fireEvent.click(captionsTool);
+      const captions = screen.getByRole("region", { name: "Captions" });
+      expect(document.activeElement).toBe(captions);
+      fireEvent.keyDown(captions, { key: "Escape" });
+      expect(document.activeElement).toBe(captionsTool);
+    });
+  });
+
+  it("leaves focus on the strip button when a panel opens beside the canvas", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+
+    render(<ClipEditor />);
+    await readyCanvas();
+    const layoutTool = screen.getByRole("button", { name: "Layout" });
+    layoutTool.focus();
+    fireEvent.click(layoutTool);
+    expect(screen.getByRole("region", { name: "Layout" })).toBeTruthy();
+    expect(document.activeElement).toBe(layoutTool);
+  });
+
+  it("trims the facecam pane around the face, as the server does, until the box moves", async () => {
+    const face = { x: 0.09, y: 0.67, w: 0.11, h: 0.16 };
+    api.getJob.mockResolvedValue(makeJob(jobOptions({ layout: "stacked" })));
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    api.getFraming.mockResolvedValue({ ...FRAMING_READY, face });
+
+    render(<ClipEditor />);
+    const canvas = await readyCanvas();
+    const ratio = toRatio(
+      facecamPaneAspect("stacked", { width: 1920, height: 1080 }, 0.35)!,
+      { width: 1920, height: 1080 },
+    );
+    const video = () =>
+      within(canvas).getByTestId("facecam-pane").querySelector("video")!;
+    const at = (value: string) => parseFloat(value);
+    // The face is in the webcam's upper middle: the pane shows the box's top, not its middle.
+    const faced = paneVideoPlacement(MOCK_FACECAM, ratio, face);
+    const centred = paneVideoPlacement(MOCK_FACECAM, ratio);
+    expect(at(video().style.top)).toBeCloseTo(at(faced.top), 2);
+    expect(at(faced.top)).toBeGreaterThan(at(centred.top) + 5);
+
+    // A moved box is the user's: the server centres it, and so does the canvas.
+    fireEvent.click(screen.getByRole("button", { name: "Crop" }));
+    const box = await screen.findByTestId("crop-box-facecam");
+    fireEvent.keyDown(box, { key: "ArrowRight" });
+    const moved = { ...MOCK_FACECAM, x: 0.03 };
+    const placed = paneVideoPlacement(moved, ratio);
+    await vi.waitFor(() =>
+      expect(at(video().style.top)).toBeCloseTo(at(placed.top), 2),
+    );
+    expect(at(video().style.left)).toBeCloseTo(at(placed.left), 2);
+  });
+
+  it("shows a placeholder in crop mode until the source frame's video has a frame", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+
+    render(<ClipEditor />);
+    await readyCanvas();
+    await waitForMediaLimits();
+    fireEvent.click(screen.getByRole("button", { name: "Crop" }));
+
+    const frame = await screen.findByTestId("crop-frame");
+    expect(within(frame).getByTestId("crop-frame-loading")).toBeTruthy();
+    fireEvent.loadedData(frame.querySelector("video")!);
+    expect(within(frame).queryByTestId("crop-frame-loading")).toBeNull();
   });
 
   it("drags and resizes the crop boxes within the frame and exports them", async () => {
@@ -1046,17 +1157,7 @@ describe("ClipEditor", () => {
   });
 
   it("moves focus to the download on a phone, where Export hides once the clip is ready", async () => {
-    vi.stubGlobal("matchMedia", (query: string) => ({
-      matches: query === PHONE_QUERY,
-      media: query,
-      onchange: null,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      addListener: () => {},
-      removeListener: () => {},
-      dispatchEvent: () => false,
-    }));
-    try {
+    await onPhone(async () => {
       api.getResult.mockResolvedValue(RESULT);
       api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
       api.createExport.mockResolvedValue({
@@ -1077,12 +1178,30 @@ describe("ClipEditor", () => {
       });
       await vi.waitFor(() => expect(document.activeElement).toBe(download));
       expect(button.className).toContain("max-sm:hidden");
-    } finally {
-      vi.unstubAllGlobals();
-    }
+    });
   });
 
-  it("shows a failed export quietly with Retry, which exports again", async () => {
+  it("says the clip couldn't load when the server can't be reached, and tries again", async () => {
+    api.getResult
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+
+    render(<ClipEditor />);
+    expect(
+      await screen.findByRole("heading", { name: "Couldn't load the clip" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Can't reach the server. Check that AutoClipper is running, then try again.",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await readyCanvas();
+    expect(api.getResult).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows a failed export quietly with Try again, which exports again", async () => {
     api.getResult.mockResolvedValue(RESULT);
     api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
     api.createExport
@@ -1108,12 +1227,34 @@ describe("ClipEditor", () => {
     expect(alert.textContent).toContain(
       "Export failed: The clip couldn't be rendered.",
     );
-    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
     expect(
       await screen.findByRole("link", { name: "Download clip" }),
     ).toBeTruthy();
     expect(api.createExport).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("says the server can't be reached when an export can't start, in the standard words", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    api.createExport
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValue({ export: makeExport("done"), created: true });
+
+    render(<ClipEditor />);
+    await readyCanvas();
+    await waitForMediaLimits();
+    fireEvent.click(exportButton());
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe(
+      "Export failed. Can't reach the server. Check that AutoClipper is running, then try again.Try again",
+    );
+    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+    expect(
+      await screen.findByRole("link", { name: "Download clip" }),
+    ).toBeTruthy();
   });
 
   it("says quietly when a render fell back, and shows nothing when it didn't (#218)", async () => {
@@ -1503,7 +1644,7 @@ describe("ClipEditor", () => {
     );
   });
 
-  it("offers an explicit Retry preview button for fetch_failed and preserves edits on retry", async () => {
+  it("offers an explicit Try again on the preview for fetch_failed and keeps the edits", async () => {
     api.getResult.mockResolvedValue(RESULT);
     api.getCandidateMedia
       .mockResolvedValueOnce({
@@ -1536,7 +1677,7 @@ describe("ClipEditor", () => {
     render(<ClipEditor />);
 
     expect(await screen.findByText("Download failed")).toBeTruthy();
-    const retryButton = screen.getByRole("button", { name: "Retry preview" });
+    const retryButton = screen.getByRole("button", { name: "Try again" });
     expect(retryButton).toBeTruthy();
 
     // Trim before retrying to verify retry keeps the user's edits intact.
@@ -1551,7 +1692,7 @@ describe("ClipEditor", () => {
     expect(api.getCandidateMedia).toHaveBeenCalledTimes(3);
   });
 
-  it("does not show Retry preview for permanent source_unavailable and links to local-file analysis", async () => {
+  it("does not offer Try again for a permanent source_unavailable and links to local-file analysis", async () => {
     api.getResult.mockResolvedValue(RESULT);
     api.getCandidateMedia.mockResolvedValue({
       job_id: "job_1",
@@ -1582,14 +1723,14 @@ describe("ClipEditor", () => {
     render(<ClipEditor />);
 
     expect(await screen.findByText("Source unavailable")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Retry preview" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     // Export is unavailable with no retry to offer, so trimming is locked without one (#180).
     expect(
       screen.getByText(
         "Trimming is unavailable while this clip can't be exported.",
       ),
     ).toBeTruthy();
-    expect(screen.queryByText(/Retry to check again/)).toBeNull();
+    expect(screen.queryByText(/Try again to check/)).toBeNull();
     expect(isLocked(trimHandle("start"))).toBe(true);
     const localLink = screen.getByRole("link", {
       name: "Analyze with a local file",
@@ -1597,7 +1738,7 @@ describe("ClipEditor", () => {
     expect(localLink.getAttribute("href")).toBe("/");
   });
 
-  it("recovers from media request errors and video playback errors via Retry preview", async () => {
+  it("recovers from media request errors and video playback errors via Try again", async () => {
     const { ApiRequestError } = await import("@/lib/api/client");
     api.getResult.mockResolvedValue(RESULT);
     api.getCandidateMedia
@@ -1612,25 +1753,25 @@ describe("ClipEditor", () => {
 
     render(<ClipEditor />);
 
-    // Must stop spinning and offer Retry preview when initial media fetch fails.
+    // Must stop spinning and offer Try again when the initial media fetch fails.
     expect(
       await screen.findByText("Temporary server error loading media."),
     ).toBeTruthy();
     expect(screen.queryByText("Loading video preview…")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Retry preview" }));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     const video = await screen.findByLabelText("Preview of clip 1");
     expect(video).toBeTruthy();
 
-    // If the browser fails to play the video element, Retry preview re-fetches and recovers.
+    // If the browser fails to play the video element, Try again re-fetches and recovers.
     fireEvent.error(video);
     expect(await screen.findByText("Preview playback failed")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Retry preview" }));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByLabelText("Preview of clip 1")).toBeTruthy();
     expect(api.getCandidateMedia).toHaveBeenCalledTimes(3);
   });
 
-  it("shows error and Retry preview if polling fails after an initial preparing response", async () => {
+  it("shows the error and Try again if polling fails after an initial preparing response", async () => {
     const { ApiRequestError } = await import("@/lib/api/client");
     api.getResult.mockResolvedValue(RESULT);
     api.getCandidateMedia
@@ -1664,7 +1805,7 @@ describe("ClipEditor", () => {
       screen.queryByText("Fetching the video for this moment…"),
     ).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Retry preview" }));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByLabelText("Preview of clip 1")).toBeTruthy();
     expect(api.getCandidateMedia).toHaveBeenCalledTimes(3);
   });
@@ -1798,7 +1939,7 @@ describe("ClipEditor", () => {
     expect(trimValue("end")).toBe(159.96);
   });
 
-  it("explains why trimming is unavailable when the media request fails and unlocks after Retry preview", async () => {
+  it("explains why trimming is unavailable when the media request fails and unlocks after Try again", async () => {
     const { ApiRequestError } = await import("@/lib/api/client");
     api.getResult.mockResolvedValue(RESULT);
     api.getCandidateMedia
@@ -1818,17 +1959,17 @@ describe("ClipEditor", () => {
     ).toBeTruthy();
     expect(
       screen.getByText(
-        "Trimming is unavailable because the media limits couldn't be loaded. Use Retry preview to try again.",
+        "Trimming is unavailable because the media limits couldn't be loaded. Use Try again on the preview to load them.",
       ),
     ).toBeTruthy();
     expect(
       screen.getByText(
-        "Trimming and export are paused until the media limits load. Retry to load them.",
+        "Trimming and export are paused until the media limits load. Try again to load them.",
       ),
     ).toBeTruthy();
     expect(isLocked(trimHandle("start"))).toBe(true);
 
-    fireEvent.click(screen.getByRole("button", { name: "Retry preview" }));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitForMediaLimits({ start: 88, end: 178 });
     expect(screen.queryByText(/Trimming is unavailable/)).toBeNull();
   });
@@ -1848,8 +1989,8 @@ describe("ClipEditor", () => {
     const status = await screen.findByText(
       "Trimming is unavailable while this clip can't be exported.",
     );
-    // No Retry preview button here, so the status line doesn't mention one.
-    expect(screen.queryByRole("button", { name: "Retry preview" })).toBeNull();
+    // No Try again on the preview here, so the status line doesn't mention one.
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     const lockedControls = [
       ...trimControls(),
       ...["Set start to playhead", "Set end to playhead", "Reset"].map(
@@ -1908,11 +2049,11 @@ describe("ClipEditor", () => {
     render(<ClipEditor />);
 
     const status = await screen.findByText(
-      "Trimming is unavailable while this clip can't be exported. Use Retry preview to check again.",
+      "Trimming is unavailable while this clip can't be exported. Use Try again on the preview to check again.",
     );
     expect(
       screen.getByText(
-        "Trimming and export are paused while this clip can't be exported. Retry to check again.",
+        "Trimming and export are paused while this clip can't be exported. Try again to check.",
       ),
     ).toBeTruthy();
     for (const control of trimControls()) {
@@ -1926,7 +2067,7 @@ describe("ClipEditor", () => {
     expect(trimValue("end")).toBe(148);
     expect(rememberedTrim("job_1", "c001")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Retry preview" }));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitForMediaLimits({ start: 88, end: 148.5 });
     expect(screen.queryByText(/Trimming is unavailable/)).toBeNull();
     for (const control of trimControls()) {

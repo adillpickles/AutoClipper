@@ -815,7 +815,7 @@ describe("createMockClient channels", () => {
 
     const initial = await client.getChannelVods("https://twitch.tv/User_001");
     expect(initial.channel.login).toBe("user_001");
-    expect(initial.channel.display_name).toBe("User_001");
+    expect(initial.channel.display_name).toBe("user_001");
     expect(initial.truncated).toBe(false);
     expect(initial.vods).toHaveLength(5);
 

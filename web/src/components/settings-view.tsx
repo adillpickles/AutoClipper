@@ -11,7 +11,12 @@ import { ProfilesSection } from "@/components/settings/profiles-section";
 import { Button } from "@/components/ui/button";
 import { ErrorState } from "@/components/ui/error-state";
 import { Skeleton } from "@/components/ui/skeleton";
-import { ApiRequestError, getApiClient, isMockMode } from "@/lib/api/client";
+import {
+  ApiRequestError,
+  getApiClient,
+  isMockMode,
+  requestErrorMessage,
+} from "@/lib/api/client";
 import type { AppSettings, ProfileSettings } from "@/lib/api/types";
 import {
   DEFAULT_PROFILE_SETTINGS,
@@ -33,13 +38,6 @@ type Load =
       unsaved: UnsavedProfiles | null;
       capabilities: ServerCapabilities;
     };
-
-const UNREACHABLE =
-  "Couldn't reach the server. Check that AutoClipper is running, then try again.";
-
-function errorMessage(error: unknown): string {
-  return error instanceof ApiRequestError ? error.error.message : UNREACHABLE;
-}
 
 /** A server older than 1.2 doesn't have `/profiles`. */
 function noProfilesEndpoint(error: unknown): boolean {
@@ -144,7 +142,7 @@ export function SettingsView() {
       })
       .catch((reason: unknown) => {
         if (!cancelled)
-          setLoad({ kind: "error", message: errorMessage(reason) });
+          setLoad({ kind: "error", message: requestErrorMessage(reason) });
       });
     return () => {
       cancelled = true;
@@ -152,14 +150,18 @@ export function SettingsView() {
   }, [attempt]);
 
   return (
-    <div className="flex flex-col gap-10">
+    // The form keeps a narrower width at the column's start; a failure is centred in the whole
+    // column, like every page's.
+    <div
+      className={`flex w-full flex-col gap-10 ${load.kind === "error" ? "" : "max-w-5xl"}`}
+    >
       <h1 className="sr-only">Settings</h1>
 
       {load.kind === "loading" && <SettingsSkeleton />}
 
       {load.kind === "error" && (
         <ErrorState
-          title="Can't load settings"
+          title="Couldn't load settings"
           message={load.message}
           primaryAction={
             <Button

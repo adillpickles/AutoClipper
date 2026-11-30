@@ -143,7 +143,7 @@ describe("ProfileAutosaver", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(statuses.at(-1)).toEqual({
       kind: "failed",
-      message: "Couldn't reach the server.",
+      message: "Can't reach the server.",
     });
   });
 
@@ -191,7 +191,7 @@ describe("ProfileAutosaver", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(save).toHaveBeenCalledTimes(2);
     const unsaved = takeUnsavedProfiles();
-    expect(unsaved?.message).toBe("Couldn't reach the server.");
+    expect(unsaved?.message).toBe("Can't reach the server.");
     expect(unsaved?.settings.profiles[0].clip_length).toBe("long");
     // Taken once.
     expect(takeUnsavedProfiles()).toBeNull();

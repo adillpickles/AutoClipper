@@ -49,6 +49,7 @@ import {
 import { MarkInIcon, MarkOutIcon, ZoomInIcon, ZoomOutIcon } from "./icons";
 import { chatPaths, VIEW_H, VIEW_W, waveformPath } from "./lanes";
 import { PlayheadLine, TimeReadout } from "./live-time";
+import { RulerLabels } from "./ruler-labels";
 import { TrimRange } from "./trim-range";
 import { useClipTimeline, type TimelineRequest } from "./use-clip-timeline";
 
@@ -65,6 +66,10 @@ const FILM_TOP = CHIP_TOP + CHIP_H + GAP;
 const WAVE_TOP = FILM_TOP + FILM_H + GAP;
 const CHAT_TOP = WAVE_TOP + WAVE_H + GAP;
 const LANES_H = CHAT_TOP + CHAT_H;
+/** The playhead's knob sits on the ruler's ticks, under the time labels. */
+const PLAYHEAD_TOP = 14;
+/** The trim range's grab bars (`TrimRange`): a note inside the range stays between them. */
+const GRAB_BAR_W = 12;
 /** Before the scroller is measured (and in tests, which have no layout). */
 const DEFAULT_VIEWPORT_PX = 960;
 const SLIDER_STEPS = 1000;
@@ -633,224 +638,255 @@ export function ClipTimeline(props: ClipTimelineProps) {
         </div>
       </div>
 
-      <div
-        ref={scrollerRef}
-        onScroll={handleScroll}
-        data-testid="timeline-scroller"
-        className="[scrollbar-width:thin] overflow-x-auto overflow-y-hidden pb-3"
-      >
+      {/* Positions the phone's status line over the ruler. */}
+      <div className="relative">
         <div
-          ref={lanesRef}
-          className="relative"
-          style={{
-            width,
-            height: LANES_H,
-            marginLeft: GUTTER,
-            marginRight: GUTTER,
-          }}
-          data-zoom={zoomValue.toFixed(3)}
-          data-px-per-s={pxPerS.toFixed(3)}
+          ref={scrollerRef}
+          onScroll={handleScroll}
+          data-testid="timeline-scroller"
+          className="[scrollbar-width:thin] overflow-x-auto overflow-y-hidden pb-3 sm:pb-5"
         >
-          {/* Ruler: VOD time; the clip's original edges marked in violet. */}
+          {/* Isolated: the playhead's and trim range's z-indices stay under the phone's sheets. */}
           <div
-            role="slider"
-            tabIndex={0}
-            aria-label="Playhead"
-            aria-orientation="horizontal"
-            aria-valuemin={round(span.startS)}
-            aria-valuemax={round(span.endS)}
-            aria-valuenow={round(clamp(playheadS, span.startS, span.endS))}
-            aria-valuetext={formatEdgeTime(playheadS)}
-            data-testid="timeline-ruler"
-            onPointerDown={(event) => beginScrub(event, true)}
-            onPointerMove={moveScrub}
-            onPointerUp={endScrub}
-            onPointerCancel={cancelScrub}
-            onKeyDown={rulerKeyDown}
-            className="absolute top-0 left-0 cursor-pointer touch-none rounded-control focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring"
-            style={{ width, height: RULER_H }}
+            ref={lanesRef}
+            className="relative isolate"
+            style={{
+              width,
+              height: LANES_H,
+              marginLeft: GUTTER,
+              marginRight: GUTTER,
+            }}
+            data-zoom={zoomValue.toFixed(3)}
+            data-px-per-s={pxPerS.toFixed(3)}
           >
-            <svg
-              aria-hidden="true"
-              width={width}
-              height={RULER_H}
-              className="absolute inset-0 text-ink-tertiary"
-            >
-              <path d={tickPath} stroke="currentColor" strokeWidth={1} />
-            </svg>
-            {ticks
-              .filter((tick) => tick.label !== null)
-              .map((tick) => (
-                <span
-                  key={tick.timeS}
-                  aria-hidden="true"
-                  className="absolute top-0 -translate-x-1/2 text-2xs text-ink-tertiary tabular-nums"
-                  style={{ left: timeToX(tick.timeS, view) }}
-                >
-                  {tick.label}
-                </span>
-              ))}
-            {[clip.start_s, clip.end_s].map((edgeS) =>
-              edgeS >= span.startS && edgeS <= span.endS ? (
-                <span
-                  key={edgeS}
-                  aria-hidden="true"
-                  data-testid="timeline-original-edge"
-                  className="absolute bottom-0 -ml-px h-2 w-0.5 rounded-full bg-accent"
-                  style={{ left: timeToX(edgeS, view) }}
-                />
-              ) : null,
-            )}
-          </div>
-
-          {/* The chip, the filmstrip and the data lanes: click (or drag) to move the playhead. */}
-          <div
-            data-testid="timeline-lanes"
-            onPointerDown={(event) => beginScrub(event, false)}
-            onPointerMove={moveScrub}
-            onPointerUp={endScrub}
-            onPointerCancel={cancelScrub}
-            className="absolute left-0 cursor-pointer"
-            style={{ top: CHIP_TOP, width, height: LANES_H - CHIP_TOP }}
-          >
+            {/* Ruler: VOD time; the clip's original edges marked in violet. */}
             <div
-              aria-hidden="true"
-              data-testid="timeline-clip-chip"
-              className="absolute top-0 flex items-center overflow-hidden rounded-[6px] bg-accent-soft px-2 text-2xs font-medium text-accent-soft-ink"
-              style={{
-                left,
-                width: Math.max(0, right - left),
-                height: CHIP_H,
-              }}
+              role="slider"
+              tabIndex={0}
+              aria-label="Playhead"
+              aria-orientation="horizontal"
+              aria-valuemin={round(span.startS)}
+              aria-valuemax={round(span.endS)}
+              aria-valuenow={round(clamp(playheadS, span.startS, span.endS))}
+              aria-valuetext={formatEdgeTime(playheadS)}
+              data-testid="timeline-ruler"
+              onPointerDown={(event) => beginScrub(event, true)}
+              onPointerMove={moveScrub}
+              onPointerUp={endScrub}
+              onPointerCancel={cancelScrub}
+              onKeyDown={rulerKeyDown}
+              className="absolute top-0 left-0 cursor-pointer touch-none rounded-control focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring"
+              style={{ width, height: RULER_H }}
             >
-              <span className="truncate">
-                <span className="tabular-nums">#{clip.rank}</span> {clip.title}
-              </span>
+              <svg
+                aria-hidden="true"
+                width={width}
+                height={RULER_H}
+                className="absolute inset-0 text-ink-tertiary"
+              >
+                <path d={tickPath} stroke="currentColor" strokeWidth={1} />
+              </svg>
+              <RulerLabels
+                ticks={ticks}
+                view={view}
+                scrollerRef={scrollerRef}
+                viewportPx={viewportPx}
+                gutterPx={GUTTER}
+              />
+              {[clip.start_s, clip.end_s].map((edgeS) =>
+                edgeS >= span.startS && edgeS <= span.endS ? (
+                  <span
+                    key={edgeS}
+                    aria-hidden="true"
+                    data-testid="timeline-original-edge"
+                    className="absolute bottom-0 -ml-px h-2 w-0.5 rounded-full bg-accent"
+                    style={{ left: timeToX(edgeS, view) }}
+                  />
+                ) : null,
+              )}
             </div>
 
+            {/* The chip, the filmstrip and the data lanes: click (or drag) to move the playhead. */}
             <div
-              className="absolute left-0"
-              style={{ top: FILM_TOP - CHIP_TOP }}
+              data-testid="timeline-lanes"
+              onPointerDown={(event) => beginScrub(event, false)}
+              onPointerMove={moveScrub}
+              onPointerUp={endScrub}
+              onPointerCancel={cancelScrub}
+              className="absolute left-0 cursor-pointer"
+              style={{ top: CHIP_TOP, width, height: LANES_H - CHIP_TOP }}
             >
-              <FilmstripLane
-                filmstrip={filmstrip}
-                spriteUrl={spriteUrl}
-                view={view}
-                width={width}
-                height={FILM_H}
-              />
-              <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-control">
+              <div
+                aria-hidden="true"
+                data-testid="timeline-clip-chip"
+                className="absolute top-0 flex items-center overflow-hidden rounded-[6px] bg-accent-soft px-2 text-2xs font-medium text-accent-soft-ink"
+                style={{
+                  left,
+                  width: Math.max(0, right - left),
+                  height: CHIP_H,
+                }}
+              >
+                <span className="truncate">
+                  <span className="tabular-nums">#{clip.rank}</span>{" "}
+                  {clip.title}
+                </span>
+              </div>
+
+              <div
+                className="absolute left-0"
+                style={{ top: FILM_TOP - CHIP_TOP }}
+              >
+                <FilmstripLane
+                  filmstrip={filmstrip}
+                  spriteUrl={spriteUrl}
+                  view={view}
+                  width={width}
+                  height={FILM_H}
+                />
+                <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-control">
+                  {dim}
+                </div>
+                {filmNote !== null ? (
+                  // Why the filmstrip has no frames: inside the trimmed range, between its grab
+                  // bars, where the frames would be.
+                  <div
+                    className="pointer-events-none absolute top-0 flex items-center justify-center px-1"
+                    style={{
+                      left: left + GRAB_BAR_W,
+                      width: Math.max(0, right - left - 2 * GRAB_BAR_W),
+                      height: FILM_H,
+                    }}
+                  >
+                    <p
+                      data-testid="filmstrip-note"
+                      title={filmNote}
+                      className="min-w-0 truncate text-2xs text-ink-tertiary"
+                    >
+                      {filmNote}
+                    </p>
+                  </div>
+                ) : null}
+                <TrimRange
+                  trim={trim}
+                  shown={shown}
+                  bounds={trimBounds}
+                  view={view}
+                  height={FILM_H}
+                  snapTargets={[clip.start_s, clip.end_s]}
+                  locked={locked}
+                  statusId={props.statusId}
+                  pointerTime={pointerTime}
+                  onDraft={changeDraft}
+                  onCommit={commit}
+                  onSeek={seek}
+                />
+              </div>
+
+              <div
+                data-testid="timeline-waveform"
+                className={`absolute left-0 overflow-clip rounded-control bg-surface-panel ${
+                  lanesLoading ? "motion-safe:animate-pulse" : ""
+                }`}
+                style={{ top: WAVE_TOP - CHIP_TOP, width, height: WAVE_H }}
+              >
+                {wave ? (
+                  <svg
+                    aria-hidden="true"
+                    viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
+                    preserveAspectRatio="none"
+                    className="absolute inset-0 size-full"
+                  >
+                    <path d={wave} fill="var(--color-loudness)" />
+                  </svg>
+                ) : lanesReady ? (
+                  <LaneNote>No audio</LaneNote>
+                ) : null}
                 {dim}
               </div>
-              <TrimRange
-                trim={trim}
-                shown={shown}
-                bounds={trimBounds}
-                view={view}
-                height={FILM_H}
-                snapTargets={[clip.start_s, clip.end_s]}
-                locked={locked}
-                statusId={props.statusId}
-                pointerTime={pointerTime}
-                onDraft={changeDraft}
-                onCommit={commit}
-                onSeek={seek}
-              />
+
+              <div
+                data-testid="timeline-chat"
+                className={`absolute left-0 overflow-clip rounded-control bg-surface-panel ${
+                  lanesLoading ? "motion-safe:animate-pulse" : ""
+                }`}
+                style={{ top: CHAT_TOP - CHIP_TOP, width, height: CHAT_H }}
+              >
+                {chat.length > 0 ? (
+                  <svg
+                    aria-hidden="true"
+                    viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
+                    preserveAspectRatio="none"
+                    className="absolute inset-0 size-full"
+                  >
+                    {chat.map((path, index) => (
+                      <path
+                        key={index}
+                        d={path}
+                        fill="var(--color-signal)"
+                        fillOpacity={0.85}
+                      />
+                    ))}
+                  </svg>
+                ) : lanesReady ? (
+                  <LaneNote>
+                    {timeline?.chat
+                      ? "No chat measured here"
+                      : "No chat replay"}
+                  </LaneNote>
+                ) : null}
+                {dim}
+              </div>
             </div>
 
-            <div
-              data-testid="timeline-waveform"
-              className={`absolute left-0 overflow-clip rounded-control bg-surface-panel ${
-                lanesLoading ? "motion-safe:animate-pulse" : ""
-              }`}
-              style={{ top: WAVE_TOP - CHIP_TOP, width, height: WAVE_H }}
-            >
-              {wave ? (
-                <svg
-                  aria-hidden="true"
-                  viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
-                  preserveAspectRatio="none"
-                  className="absolute inset-0 size-full"
-                >
-                  <path d={wave} fill="var(--color-loudness)" />
-                </svg>
-              ) : lanesReady ? (
-                <LaneNote>No audio</LaneNote>
-              ) : null}
-              {dim}
-            </div>
-
-            <div
-              data-testid="timeline-chat"
-              className={`absolute left-0 overflow-clip rounded-control bg-surface-panel ${
-                lanesLoading ? "motion-safe:animate-pulse" : ""
-              }`}
-              style={{ top: CHAT_TOP - CHIP_TOP, width, height: CHAT_H }}
-            >
-              {chat.length > 0 ? (
-                <svg
-                  aria-hidden="true"
-                  viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
-                  preserveAspectRatio="none"
-                  className="absolute inset-0 size-full"
-                >
-                  {chat.map((path, index) => (
-                    <path
-                      key={index}
-                      d={path}
-                      fill="var(--color-signal)"
-                      fillOpacity={0.85}
-                    />
-                  ))}
-                </svg>
-              ) : lanesReady ? (
-                <LaneNote>
-                  {timeline?.chat ? "No chat measured here" : "No chat replay"}
-                </LaneNote>
-              ) : null}
-              {dim}
-            </div>
+            <PlayheadLine
+              view={view}
+              top={PLAYHEAD_TOP}
+              height={LANES_H - PLAYHEAD_TOP}
+              onFollow={followPlayhead}
+              lead={props.lead}
+              mediaStartS={props.mediaStartS}
+              playing={props.playing}
+              playheadS={playheadS}
+            />
           </div>
-
-          <PlayheadLine
-            view={view}
-            height={LANES_H}
-            onFollow={followPlayhead}
-            lead={props.lead}
-            mediaStartS={props.mediaStartS}
-            playing={props.playing}
-            playheadS={playheadS}
-          />
         </div>
+
+        {locked || props.validationError ? (
+          // Why the handles are locked, or what's wrong with the trim: under the lanes, and on a
+          // phone over the ruler (the bar along the bottom leaves no room under them).
+          <div
+            data-testid="timeline-status"
+            className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 pb-2 text-sm max-sm:pointer-events-none max-sm:absolute max-sm:inset-x-0 max-sm:top-0 max-sm:h-6 max-sm:flex-nowrap max-sm:justify-center max-sm:px-3 max-sm:pb-0"
+          >
+            {locked ? (
+              <p
+                id={props.statusId}
+                role="status"
+                title={props.lockMessage}
+                className={`text-ink-tertiary ${PHONE_STATUS}`}
+              >
+                {props.lockMessage}
+              </p>
+            ) : null}
+            {props.validationError ? (
+              <p
+                role="alert"
+                title={props.validationError}
+                className={`text-status-warning ${PHONE_STATUS}`}
+              >
+                {props.validationError}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
       </div>
-
-      {filmNote !== null || locked || props.validationError ? (
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 pb-2 text-xs">
-          {filmNote !== null ? (
-            // Why the filmstrip has no frames: quietly, under the lanes it would sit in.
-            <p
-              data-testid="filmstrip-note"
-              title={filmNote}
-              className="max-w-full truncate text-ink-tertiary"
-            >
-              {filmNote}
-            </p>
-          ) : null}
-          {locked ? (
-            <p id={props.statusId} role="status" className="text-ink-tertiary">
-              {props.lockMessage}
-            </p>
-          ) : null}
-          {props.validationError ? (
-            <p role="alert" className="text-status-warning">
-              {props.validationError}
-            </p>
-          ) : null}
-        </div>
-      ) : null}
     </section>
   );
 }
+
+/** On a phone a status line is one line over the ruler, on the timeline's own background. */
+const PHONE_STATUS =
+  "max-sm:min-w-0 max-sm:truncate max-sm:rounded-pill max-sm:bg-surface-canvas max-sm:px-2";
 
 /** A quiet word inside an empty lane, kept in view while the lanes scroll. */
 function LaneNote({ children }: { children: string }) {

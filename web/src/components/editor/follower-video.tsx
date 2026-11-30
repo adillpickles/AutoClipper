@@ -31,11 +31,14 @@ export function FollowerVideo({
   src,
   className = "",
   style,
+  onFrame,
 }: {
   lead: HTMLVideoElement | null;
   src: string;
   className?: string;
   style?: CSSProperties;
+  /** The copy has a frame to show (`loadeddata`). */
+  onFrame?: () => void;
 }) {
   const ref = useRef<HTMLVideoElement | null>(null);
 
@@ -95,6 +98,7 @@ export function FollowerVideo({
       preload="auto"
       aria-hidden="true"
       tabIndex={-1}
+      onLoadedData={onFrame}
       className={`pointer-events-none max-w-none ${className}`}
       style={style}
     />

@@ -5,18 +5,11 @@ import { useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { InfoTip } from "@/components/ui/info-tip";
 import { FieldMessage, Input } from "@/components/ui/input";
-import { ApiRequestError, getApiClient } from "@/lib/api/client";
+import { getApiClient, requestErrorMessage } from "@/lib/api/client";
 import type { AppSettings, OutputCopy } from "@/lib/api/types";
-
-const UNREACHABLE =
-  "Couldn't reach the server. Check that AutoClipper is running, then try again.";
 
 /** What the in-browser mock answers: it has no files to copy. */
 const MOCK_MESSAGE = "Connect to the local backend to choose an output folder.";
-
-function errorMessage(error: unknown): string {
-  return error instanceof ApiRequestError ? error.error.message : UNREACHABLE;
-}
 
 function LastCopy({ copy }: { copy: OutputCopy }) {
   const what = copy.kind === "export" ? "clip" : "highlights video";
@@ -71,7 +64,7 @@ export function OutputFolder({
           : "Cleared. Finished files stay in the app only.",
       );
     } catch (reason) {
-      setError(errorMessage(reason));
+      setError(requestErrorMessage(reason));
     } finally {
       setSaving(false);
     }
@@ -139,7 +132,7 @@ export function OutputFolder({
         <div
           id={`${inputId}-status`}
           role="status"
-          className="flex min-w-0 flex-col gap-1 text-xs text-ink-secondary empty:hidden"
+          className="flex min-w-0 flex-col gap-1 text-sm text-ink-secondary empty:hidden"
         >
           {mock && <p>{MOCK_MESSAGE}</p>}
           {notice && <p>{notice}</p>}

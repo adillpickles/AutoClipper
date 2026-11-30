@@ -88,7 +88,12 @@ from autoclipper.export.cut import (
 )
 from autoclipper.export.encode import EncodeSettings, encode_timeout_s
 from autoclipper.export.errors import ExportError
-from autoclipper.export.facecam import DETECTOR_VERSION, FacecamDetection, detect_facecam
+from autoclipper.export.facecam import (
+    DETECTOR_VERSION,
+    FacecamDetection,
+    Region,
+    detect_facecam,
+)
 from autoclipper.export.filenames import (
     build_archive_filename,
     build_clip_filename,
@@ -776,6 +781,8 @@ class _FramingState:
     # The facecam a render would use, as normalized ``(x, y, width, height)``.
     facecam: tuple[float, float, float, float] | None = None
     facecam_source: FacecamSource | None = None
+    # The face the render trims the facecam pane around (`StackedLayout.face`), if any.
+    face: Region | None = None
     # Detection raised: report the preset (or no facecam) once, then look again.
     retry: bool = False
 
@@ -2173,7 +2180,9 @@ class MockService:
             log.warning("framing probe failed source=%s: %s", state.source, exc)
             return replace(state, status="failed")
         size = (video.width, video.height)
-        facecam, source, retry = self._framing_facecam(job, state.source, state.interval, size)
+        facecam, source, face, retry = self._framing_facecam(
+            job, state.source, state.interval, size
+        )
         return replace(
             state,
             status="ready",
@@ -2181,18 +2190,20 @@ class MockService:
             height=video.height,
             facecam=facecam,
             facecam_source=source,
+            face=face,
             retry=retry,
         )
 
     def _framing_facecam(
         self, job: _JobRecord, source: Path, interval: Interval, size: tuple[int, int]
-    ) -> tuple[tuple[float, float, float, float] | None, FacecamSource | None, bool]:
-        """The facecam region a render would use, its source, and whether detection raised.
+    ) -> tuple[Region | None, FacecamSource | None, Region | None, bool]:
+        """The facecam a render would use (region, source, face) and whether detection raised.
 
         `size` is the frame's, so a detection mostly outside it is dropped as a render drops it.
+        The face is the one the render trims the facecam pane around (`StackedLayout.face`).
         """
         if self.export_facecam_region is not None:  # wins over detection, as in renders
-            return self.export_facecam_region, "configured", False
+            return self.export_facecam_region, "configured", None, False
         preset = self._stacked_layout_for(job, self._channel_login(job))
         detector = self.facecam_detector or _detect_facecam_cached
         detection: FacecamDetection | None
@@ -2203,9 +2214,9 @@ class MockService:
             detection = None
         layout, facecam_source = choose_facecam(detection, preset, frame_size=lambda: size)
         if layout is None:
-            return None, None, detection is None
+            return None, None, None, detection is None
         f = layout.facecam
-        return (f.x, f.y, f.width, f.height), facecam_source, detection is None
+        return (f.x, f.y, f.width, f.height), facecam_source, layout.face, detection is None
 
     def candidate_timeline(
         self,
@@ -2408,6 +2419,7 @@ class MockService:
         # waits for the shared-tables lock (and Windows retries): read it before the service lock.
         with self._lock:
             known = self._jobs.get(request.job_id)
+        # A job finishing between the two lock sections builds the key with login=None (harmless).
         login = (
             self._channel_login(known)
             if known is not None and request.layout in FACECAM_LAYOUTS
@@ -5078,6 +5090,14 @@ def _framing_without(
     )
 
 
+def _visible_region(region: Region | None) -> FrameRegion | None:
+    """The part of a detected `region` inside the frame, or None if none of it is."""
+    if region is None:
+        return None
+    clamped = FrameRegion.clamped(*region)
+    return None if clamped.w == 0 or clamped.h == 0 else clamped
+
+
 def _framing_model(state: _FramingState) -> Framing:
     """The § 6.7 response for a framing the fetch worker has looked at (or still is)."""
     if state.status == "preparing":
@@ -5085,15 +5105,15 @@ def _framing_model(state: _FramingState) -> Framing:
     if state.status == "failed":
         return _framing_without("unavailable", _FRAMING_UNREADABLE)
     # A detected box may reach a little past an edge, or be smaller than a request's `Rect`.
-    facecam = None if state.facecam is None else FrameRegion.clamped(*state.facecam)
-    if facecam is not None and (facecam.w == 0 or facecam.h == 0):
-        facecam = None
+    facecam = _visible_region(state.facecam)
+    face = None if facecam is None else _visible_region(state.face)
     return Framing(
         status="ready",
         source_width=state.width,
         source_height=state.height,
         facecam=facecam,
         facecam_source=None if facecam is None else state.facecam_source,
+        face=face,
         default_layout="stacked" if facecam is not None else "center_crop",
         stacked_facecam_fraction=DEFAULT_FACECAM_FRACTION,
         message=None,

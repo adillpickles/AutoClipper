@@ -550,6 +550,11 @@ export interface Framing {
   facecam: Rect | null;
   /** Open enum: "detected" | "estimated" | "preset" | "configured". */
   facecam_source: string | null;
+  /**
+   * Where the streamer's face is, when the facecam came with one: an export without a
+   * `facecam_crop` trims the facecam pane around it (§ 6.7). Optional: older servers omit it.
+   */
+  face?: Rect | null;
   /** Open enum: a layout name. */
   default_layout: string;
   /**
