@@ -18,6 +18,8 @@ export interface TileJob {
   state: State;
   progress: Progress | null;
   queue_position: number | null;
+  /** Ranked moments once done (a status check says; a created job doesn't). */
+  candidate_count: number | null;
 }
 
 /** A job the status check no longer finds (deleted, or lost with a mock server restart). */
@@ -30,12 +32,20 @@ export function tileJobFrom(job: Job | JobSummary): TileJob {
     state: job.state,
     progress: job.progress,
     queue_position: job.queue_position ?? null,
+    candidate_count:
+      "candidate_count" in job ? (job.candidate_count ?? null) : null,
   };
 }
 
 export type VodTileState =
   | { kind: "idle" }
-  | { kind: "analyzed"; jobId: string | null }
+  | {
+      kind: "analyzed";
+      /** The finished job to open, or null when none is known (analyzed outside the app). */
+      jobId: string | null;
+      /** How many moments it found, once known. */
+      clips: number | null;
+    }
   | { kind: "queued"; jobId: string; position: number | null }
   | {
       kind: "running";
@@ -47,38 +57,74 @@ export type VodTileState =
     }
   | { kind: "failed"; jobId: string };
 
+function known(
+  jobs: Readonly<Record<string, TileJobEntry>>,
+  jobId: string | null | undefined,
+): TileJob | null {
+  if (!jobId) return null;
+  const entry = jobs[jobId];
+  return entry === undefined || entry === MISSING_JOB ? null : entry;
+}
+
+function analyzed(
+  jobs: Readonly<Record<string, TileJobEntry>>,
+  jobId: string | null,
+): VodTileState {
+  return {
+    kind: "analyzed",
+    jobId,
+    clips: known(jobs, jobId)?.candidate_count ?? null,
+  };
+}
+
 /**
- * A tile's state. `localJobId` is a job this page queued for the VOD (newer than the listing's
- * `active_job_id`); `jobs` holds the latest status of every job the page watches.
+ * A tile's state. `localJobId` is a job this browser queued for the VOD (this page, another tab
+ * or the auto checker: newer than the listing); `jobs` holds the latest status of every job the
+ * page watches; `finishedJobId` is a finished job found for an analyzed VOD the listing names
+ * no job for. A queued or running job wins, then a finished analysis, then a failed attempt.
  */
 export function vodTileState(
   vod: ChannelVod,
   localJobId: string | undefined,
   jobs: Readonly<Record<string, TileJobEntry>>,
+  finishedJobId: string | null = null,
 ): VodTileState {
-  const jobId = localJobId ?? vod.active_job_id ?? null;
-  const entry = jobId ? jobs[jobId] : undefined;
-  if (jobId && entry !== MISSING_JOB) {
-    if (entry === undefined) {
-      // Not checked yet: the listing says it's queued or running.
-      return { kind: "queued", jobId, position: null };
+  const local = known(jobs, localJobId);
+  const active = known(jobs, vod.active_job_id);
+  for (const job of [local, active]) {
+    if (job?.state === "queued") {
+      return {
+        kind: "queued",
+        jobId: job.job_id,
+        position: job.queue_position,
+      };
     }
-    switch (entry.state) {
-      case "queued":
-        return { kind: "queued", jobId, position: entry.queue_position };
-      case "running":
-        return { kind: "running", jobId, ...runningProgress(entry.progress) };
-      case "done":
-        return { kind: "analyzed", jobId };
-      case "failed":
-        return { kind: "failed", jobId };
-      default:
-        break;
+    if (job?.state === "running") {
+      return {
+        kind: "running",
+        jobId: job.job_id,
+        ...runningProgress(job.progress),
+      };
     }
   }
-  return vod.analyzed
-    ? { kind: "analyzed", jobId: vod.last_job_id }
-    : { kind: "idle" };
+  // Not checked yet: the listing says it's queued or running.
+  if (vod.active_job_id && jobs[vod.active_job_id] === undefined) {
+    return { kind: "queued", jobId: vod.active_job_id, position: null };
+  }
+  if (local?.state === "done") return analyzed(jobs, local.job_id);
+  if (active?.state === "done") return analyzed(jobs, active.job_id);
+  if (vod.analyzed) {
+    const listed =
+      vod.last_job_id && jobs[vod.last_job_id] !== MISSING_JOB
+        ? vod.last_job_id
+        : null;
+    return analyzed(jobs, listed ?? finishedJobId);
+  }
+  if (local?.state === "failed") return { kind: "failed", jobId: local.job_id };
+  if (active?.state === "failed") {
+    return { kind: "failed", jobId: active.job_id };
+  }
+  return { kind: "idle" };
 }
 
 function runningProgress(progress: Progress | null): {
@@ -106,25 +152,56 @@ export function isActive(state: VodTileState): boolean {
   return state.kind === "queued" || state.kind === "running";
 }
 
-/** Whether select mode offers a checkbox: VODs not analyzed and not being analyzed. */
+/**
+ * Whether the VOD can be queued (a checkbox in select mode, the process button, "Process
+ * all"): not analyzed and not being analyzed. A failed one can be tried again.
+ */
 export function isSelectable(state: VodTileState): boolean {
   return state.kind === "idle" || state.kind === "failed";
 }
 
-/** Where a tile opens: the results, the progress screen, or the setup page for the VOD. */
+/** The setup page for a VOD: choose a range and options before analyzing. */
+export function setupHref(vod: Pick<ChannelVod, "video_id">): string {
+  return `/new?vod=${encodeURIComponent(vod.video_id)}`;
+}
+
+/**
+ * Where a tile opens: the job's page (its results once done, its progress while it runs or
+ * why it failed), or the setup page for a VOD with no job.
+ */
 export function vodHref(vod: ChannelVod, state: VodTileState): string {
   switch (state.kind) {
     case "analyzed":
-      if (state.jobId)
+      if (state.jobId) {
         return `/jobs/${encodeURIComponent(state.jobId)}/results`;
+      }
       break;
     case "queued":
     case "running":
-      return `/jobs/${encodeURIComponent(state.jobId)}`;
+    case "failed":
+      return `/jobs/${encodeURIComponent(state.jobId)}/results`;
     default:
       break;
   }
-  return `/new?vod=${encodeURIComponent(vod.video_id)}`;
+  return setupHref(vod);
+}
+
+/** How many tiles are in each state, for a channel's summary line. */
+export interface StateCounts {
+  analyzed: number;
+  active: number;
+  /** Not analyzed and not being analyzed (failed ones included). */
+  open: number;
+}
+
+export function countStates(states: Iterable<VodTileState>): StateCounts {
+  const counts: StateCounts = { analyzed: 0, active: 0, open: 0 };
+  for (const state of states) {
+    if (state.kind === "analyzed") counts.analyzed += 1;
+    else if (isActive(state)) counts.active += 1;
+    else counts.open += 1;
+  }
+  return counts;
 }
 
 /** The job IDs whose status the page should keep checking. */
@@ -167,20 +244,47 @@ function isOptionField(name: string): name is JobOptionField {
 }
 
 /**
+ * Profile fields this page passes through to `POST /jobs` without knowing their shape: the
+ * caption colours and placement a newer server keeps on profiles and jobs. Sent only when the
+ * profile has them, and left out if the server rejects them.
+ */
+export const PASS_THROUGH_FIELDS = ["caption_options"] as const;
+
+/** The default profile (or the first), or null without profiles. */
+export function defaultProfile(
+  settings: ProfileSettings | null,
+): ProfileSettings["profiles"][number] | null {
+  return (
+    settings?.profiles.find(
+      (entry) => entry.profile_id === settings.default_profile_id,
+    ) ??
+    settings?.profiles[0] ??
+    null
+  );
+}
+
+/**
  * The default profile's options as `POST /jobs` fields, and the ones left out because the
  * server's `/health` doesn't list them (a layout or caption style, § 9.10). Without profiles,
  * nothing is sent and the server uses its defaults; without a list to check against, the
- * option is sent and the server's answer decides (see `rejectedOptionFields`).
+ * option is sent and the server's answer decides (see `rejectedOptionFields`). `extra` holds
+ * the pass-through fields the profile has.
  */
 export function defaultProfileJobOptions(
   settings: ProfileSettings | null,
   health: Health | null,
-): { options: JobOptionFields; dropped: JobOptionField[] } {
-  const profile =
-    settings?.profiles.find(
-      (entry) => entry.profile_id === settings.default_profile_id,
-    ) ?? settings?.profiles[0];
-  if (!profile) return { options: {}, dropped: [] };
+): {
+  options: JobOptionFields;
+  dropped: JobOptionField[];
+  extra: Record<string, unknown>;
+} {
+  const profile = defaultProfile(settings);
+  if (!profile) return { options: {}, dropped: [], extra: {} };
+  const extra: Record<string, unknown> = {};
+  for (const field of PASS_THROUGH_FIELDS) {
+    const value = (profile as unknown as Record<string, unknown>)[field];
+    if (value !== undefined && value !== null) extra[field] = value;
+  }
   const options: JobOptionFields = {
     outputs: { ...profile.outputs },
     clip_length: profile.clip_length,
@@ -204,7 +308,24 @@ export function defaultProfileJobOptions(
       dropped.push("caption_style");
     }
   }
-  return { options, dropped };
+  return { options, dropped, extra };
+}
+
+/** The pass-through fields an `invalid_request` names in `details.fields`. */
+export function rejectedPassThrough(
+  details: Readonly<Record<string, unknown>> | null,
+  extra: Readonly<Record<string, unknown>>,
+): string[] {
+  const fields = details?.fields;
+  if (!Array.isArray(fields)) return [];
+  const named = new Set<string>();
+  for (const field of fields) {
+    if (typeof field !== "string") continue;
+    for (const part of field.split(".")) {
+      if (Object.hasOwn(extra, part)) named.add(part);
+    }
+  }
+  return [...named];
 }
 
 /**

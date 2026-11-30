@@ -1,6 +1,7 @@
 // The channels a user follows on the Channels page, kept in this browser's localStorage
 // (`autoclipper.tracked-channels`, at most 12). Each entry also remembers which VODs were
-// shown at earlier visits, so the page can mark the ones published since then as new.
+// shown at earlier visits, so the page can mark the ones published since then as new, and
+// whether its "auto-process new VODs" switch is on (the shell's checker reads it, #310).
 //
 // A per-tab record lives in sessionStorage: the seen VODs as they were when this tab first
 // listed each channel (the "before this visit" set, so the marks survive opening a VOD and
@@ -22,6 +23,19 @@ export const MAX_TRACKED_CHANNELS = 12;
 /** How many seen VOD IDs each channel keeps (newest first); the page lists at most 20. */
 export const MAX_SEEN_VODS = 100;
 
+/**
+ * A channel's "auto-process new VODs" switch, while it's on. A VOD counts as new when Twitch
+ * created it after `after`, the newest VOD listed when the switch went on (or any VOD, when the
+ * channel had none then). A stream that was live then isn't listed yet, so it counts as new
+ * once it ends.
+ */
+export interface AutoProcess {
+  /** When the switch went on (UTC ISO-8601). */
+  since: string;
+  /** `created_at` of the newest VOD listed then, or null when there was none. */
+  after: string | null;
+}
+
 export interface TrackedChannel {
   /** Lowercase Twitch login; the key. */
   login: string;
@@ -34,6 +48,8 @@ export interface TrackedChannel {
    * channel's first listing marks nothing as new.
    */
   seen_vod_ids: string[] | null;
+  /** Set while new VODs are queued automatically; `null` when the switch is off. */
+  auto_process: AutoProcess | null;
 }
 
 export type TrackResult = "added" | "updated" | "full";
@@ -138,6 +154,20 @@ function forgetBaseline(login: string): void {
   writeSessionJson(VISIT_BASELINE_KEY, baselines);
 }
 
+function isTimestamp(value: unknown): value is string {
+  return typeof value === "string" && !Number.isNaN(Date.parse(value));
+}
+
+function parseAutoProcess(value: unknown): AutoProcess | null {
+  if (typeof value !== "object" || value === null) return null;
+  const entry = value as Record<string, unknown>;
+  if (!isTimestamp(entry.since)) return null;
+  return {
+    since: entry.since,
+    after: isTimestamp(entry.after) ? entry.after : null,
+  };
+}
+
 function parseEntry(value: unknown): TrackedChannel | null {
   if (typeof value !== "object" || value === null) return null;
   const entry = value as Record<string, unknown>;
@@ -162,6 +192,7 @@ function parseEntry(value: unknown): TrackedChannel | null {
         : null,
     added_at: typeof entry.added_at === "string" ? entry.added_at : "",
     seen_vod_ids: seen,
+    auto_process: parseAutoProcess(entry.auto_process),
   };
 }
 
@@ -243,6 +274,7 @@ export function trackChannel(
       profile_image_url: channel.profile_image_url,
       added_at: now.toISOString(),
       seen_vod_ids: null,
+      auto_process: null,
     },
   ]);
   return "added";
@@ -302,6 +334,47 @@ export function markVodsSeen(login: string, videoIds: readonly string[]): void {
   const next = [...channels];
   next[index] = { ...current, seen_vod_ids: merged };
   write(next);
+}
+
+/**
+ * Turn a channel's "auto-process new VODs" switch on or off (a no-op for an untracked channel).
+ * On, `newestCreatedAt` is the `created_at` of the newest VOD listed now (null when the channel
+ * has none): only VODs Twitch creates after it are queued, never the ones already there.
+ */
+export function setAutoProcess(
+  login: string,
+  on: boolean,
+  newestCreatedAt: string | null = null,
+  now: Date = new Date(),
+): void {
+  const key = login.trim().toLowerCase();
+  const channels = readTrackedChannels();
+  const index = channels.findIndex((entry) => entry.login === key);
+  if (index < 0) return;
+  const current = channels[index];
+  if (on === (current.auto_process !== null)) return;
+  const next = [...channels];
+  next[index] = {
+    ...current,
+    auto_process: on
+      ? {
+          since: now.toISOString(),
+          after: isTimestamp(newestCreatedAt) ? newestCreatedAt : null,
+        }
+      : null,
+  };
+  write(next);
+}
+
+/** Whether a VOD is one the channel's switch should queue: created after it went on. */
+export function isAutoProcessVod(
+  auto: AutoProcess | null,
+  vod: { created_at: string },
+): boolean {
+  if (auto === null) return false;
+  if (auto.after === null) return true;
+  const created = Date.parse(vod.created_at);
+  return !Number.isNaN(created) && created > Date.parse(auto.after);
 }
 
 /**

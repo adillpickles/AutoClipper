@@ -8,6 +8,7 @@ import { FOCUS_RING } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { BrandMark, MenuIcon } from "@/components/ui/icons";
 
+import { AutoProcessor } from "./auto-processor";
 import { MOBILE_DRAWER_ID, MobileDrawer } from "./mobile-drawer";
 import { ActiveJobsContext, useActiveJobs } from "./running-jobs";
 import { ShellStatus } from "./shell-status";
@@ -68,7 +69,8 @@ function RouteChangeListener({ onChange }: { onChange: () => void }) {
  * The app shell for regular pages (the `(app)` route group): the collapsible sidebar on the
  * left (a drawer below 768px), the top bar, and the page. Pages fill the top bar's left side
  * with `TopBarTitle`. Focus pages use `FocusShell` instead. The shell polls active jobs once
- * for the sidebar and the drawer, and again after every navigation.
+ * for the sidebar and the drawer, and again after every navigation, and runs the channels'
+ * auto-process checker (`AutoProcessor`).
  */
 export function AppShell({ children }: { children: ReactNode }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -81,6 +83,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <Suspense fallback={null}>
           <RouteChangeListener onChange={refresh} />
         </Suspense>
+        <AutoProcessor />
         <div className="flex min-h-dvh w-full">
           <Sidebar />
           <div className="flex min-w-0 flex-1 flex-col">

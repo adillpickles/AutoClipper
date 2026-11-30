@@ -4,6 +4,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 
 import { CredentialsHelp } from "@/components/setup/credentials-help";
 import { Button } from "@/components/ui/button";
+import { ChannelsIcon } from "@/components/ui/icons";
 import { FieldMessage } from "@/components/ui/input";
 import { channelInputMessage, parseChannel } from "@/lib/api/channel";
 import { getApiClient } from "@/lib/api/client";
@@ -126,7 +127,9 @@ export function TrackChannelForm({
       noValidate
       aria-busy={pending || undefined}
       className={
-        hero ? "flex w-full flex-col gap-2" : "flex w-72 flex-col gap-2"
+        hero
+          ? "flex w-full flex-col gap-2 text-left"
+          : "flex w-72 flex-col gap-2"
       }
     >
       <label
@@ -138,10 +141,11 @@ export function TrackChannelForm({
       <div
         className={
           hero
-            ? "flex h-12 items-center gap-2 rounded-pill border border-border-strong bg-surface-control pr-1.5 pl-5 transition-colors focus-within:border-accent hover:bg-surface-elevated has-aria-invalid:border-status-failed"
+            ? "flex h-14 items-center gap-3 rounded-pill border border-border-strong bg-surface-control pr-2 pl-5 shadow-[0_0_0_6px_transparent] transition-[border-color,background-color,box-shadow] duration-200 focus-within:border-accent focus-within:shadow-[0_0_0_6px_var(--accent-soft)] hover:bg-surface-elevated has-aria-invalid:border-status-failed"
             : "flex items-center gap-2"
         }
       >
+        {hero && <ChannelsIcon className="size-5 text-ink-tertiary" />}
         <input
           ref={inputRef}
           id={id}
@@ -161,16 +165,16 @@ export function TrackChannelForm({
           aria-describedby={error ? errorId : undefined}
           className={
             hero
-              ? "h-full min-w-0 flex-1 bg-transparent text-label text-ink-primary outline-none placeholder:text-ink-tertiary"
+              ? "h-full min-w-0 flex-1 bg-transparent text-base text-ink-primary outline-none placeholder:text-ink-tertiary"
               : "h-9 min-w-0 flex-1 rounded-control border border-border-strong bg-surface-control px-3 text-sm text-ink-primary transition-colors placeholder:text-ink-tertiary hover:bg-surface-panel focus-visible:border-accent focus-visible:outline-none aria-invalid:border-status-failed"
           }
         />
         <Button
           type="submit"
           variant="primary"
-          size={hero ? "md" : "sm"}
+          size={hero ? "lg" : "sm"}
           disabled={pending}
-          className="shrink-0"
+          className={hero ? "shrink-0 px-6" : "shrink-0"}
         >
           {pending ? "Looking up…" : "Track"}
         </Button>

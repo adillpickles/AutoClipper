@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   useCallback,
@@ -11,43 +10,42 @@ import {
   type ReactNode,
 } from "react";
 
-import { Breadcrumbs, TopBarTitle } from "@/components/shell/top-bar-title";
-import { Avatar } from "@/components/ui/avatar";
-import { Button, FOCUS_RING } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { useEdgeFade } from "@/components/ui/edge-fade";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ErrorState } from "@/components/ui/error-state";
 import { useMounted } from "@/components/ui/floating";
 import { IconButton, IconLink } from "@/components/ui/icon-button";
 import {
-  ChannelsIcon,
+  AlertCircleIcon,
   CheckCircleIcon,
-  ChevronRightIcon,
+  CloseIcon,
   ExternalLinkIcon,
   FilmIcon,
   RefreshIcon,
 } from "@/components/ui/icons";
-import { InfoTip } from "@/components/ui/info-tip";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useToast } from "@/components/ui/toast";
 import { CredentialsHelp } from "@/components/setup/credentials-help";
 import { parseChannel } from "@/lib/api/channel";
-import {
-  ApiRequestError,
-  getApiClient,
-  SERVER_UNREACHABLE_MESSAGE,
-} from "@/lib/api/client";
-import type { ChannelVod, ChannelVodsResponse, Job } from "@/lib/api/types";
+import { getApiClient, SERVER_UNREACHABLE_MESSAGE } from "@/lib/api/client";
+import type { ChannelVod, ChannelVodsResponse } from "@/lib/api/types";
+import { loadProfiles, pickProfile } from "@/lib/profiles";
 import {
   isNewVod,
   markVodsSeen,
+  setAutoProcess,
   TRACK_PARAM,
   untrackChannel,
   useTrackedChannels,
   type TrackedChannel,
 } from "@/lib/tracked-channels";
 
+import { ChannelHeader, type ProcessAllProgress } from "./channel-header";
+import { loadDefaultOptions, MAX_QUEUE_BATCH, queueVods } from "./queue";
+import { useLedger } from "./queue-ledger";
 import { SelectionBar } from "./selection-bar";
-import { TrackChannelForm } from "./track-channel-form";
+import { TrackHero } from "./track-hero";
 import { channelHref, TrackedChannelsBar } from "./tracked-channels-bar";
 import {
   useChannelFeed,
@@ -55,29 +53,44 @@ import {
   type ChannelLoad,
   type ChannelLoadError,
 } from "./use-channel-feed";
+import { useFinishedJobs } from "./use-finished-jobs";
 import {
-  defaultProfileJobOptions,
+  countStates,
   droppedOptionsNotice,
   isSelectable,
-  rejectedOptionFields,
+  MISSING_JOB,
   tileJobFrom,
   vodTileState,
-  withoutOptionFields,
-  type JobOptionField,
+  type StateCounts,
   type TileJobEntry,
   type VodTileState,
 } from "./vod-state";
 import { VodTile } from "./vod-tile";
 
-/** VODs per channel in the "All" view's rows. */
-export const ROW_VOD_COUNT = 6;
+/** The most VODs a channel shows in "All" (two rows on a wide window, a swipe row on a phone). */
+export const ROW_VOD_COUNT = 12;
 
+/** One channel's page: as many big tiles as fit across, 17rem at least. */
 const GRID =
-  "grid grid-cols-[repeat(auto-fill,minmax(min(100%,13rem),1fr))] gap-x-3 gap-y-6";
-// Up to six tiles side by side; narrower windows scroll the row sideways, with a fade on the
-// side with more.
+  "grid grid-cols-[repeat(auto-fill,minmax(min(100%,17rem),1fr))] gap-x-4 gap-y-7";
+/**
+ * "All": two rows of the same tiles from a tablet up (whole rows only, see `rowItemClass`), a
+ * row that swipes sideways on a phone, with a fade on the side with more.
+ */
 const ROW =
-  "grid snap-x auto-cols-[78%] grid-flow-col gap-3 overflow-x-auto pb-2 [scrollbar-width:thin] min-[480px]:auto-cols-[max(13rem,calc((100%-3.75rem)/6))]";
+  "grid gap-x-4 gap-y-7 max-sm:snap-x max-sm:auto-cols-[78%] max-sm:grid-flow-col max-sm:overflow-x-auto max-sm:pb-2 max-sm:[scrollbar-width:thin] sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 min-[1920px]:grid-cols-6";
+
+/** Hides the tiles past the second row at each width of `ROW`. */
+function rowItemClass(index: number): string {
+  return [
+    "min-w-0 max-sm:snap-start",
+    index < 4 ? "sm:block" : "sm:hidden",
+    index < 6 ? "md:block" : "md:hidden",
+    index < 8 ? "xl:block" : "xl:hidden",
+    index < 10 ? "2xl:block" : "2xl:hidden",
+    index < 12 ? "min-[1920px]:block" : "min-[1920px]:hidden",
+  ].join(" ");
+}
 
 /** Where the URL last brought the page, and whether a link asked to track its channel. */
 interface Arrival {
@@ -97,41 +110,96 @@ interface ShownVod {
   isNew: boolean;
 }
 
-function shownVods(
+/** Everything the page knows about one channel's listing. */
+interface ChannelState {
+  vods: ShownVod[];
+  counts: StateCounts;
+  /** The VODs "Process all" would queue, newest first. */
+  processable: ChannelVod[];
+  fresh: number;
+  newestCreatedAt: string | null;
+}
+
+const EMPTY_COUNTS: StateCounts = { analyzed: 0, active: 0, open: 0 };
+
+function channelState(
   load: ChannelLoad | undefined,
   localJobs: Readonly<Record<string, string>>,
   jobs: Readonly<Record<string, TileJobEntry>>,
-  limit?: number,
-): ShownVod[] {
-  if (load?.status !== "loaded") return [];
-  const vods =
-    limit === undefined ? load.data.vods : load.data.vods.slice(0, limit);
-  return vods.map((vod) => ({
+  finished: Readonly<Record<string, string | null>>,
+  starting: ReadonlySet<string>,
+): ChannelState {
+  if (load?.status !== "loaded") {
+    return {
+      vods: [],
+      counts: EMPTY_COUNTS,
+      processable: [],
+      fresh: 0,
+      newestCreatedAt: null,
+    };
+  }
+  const vods = load.data.vods.map((vod) => ({
     vod,
-    state: vodTileState(vod, localJobs[vod.video_id], jobs),
+    state: vodTileState(
+      vod,
+      localJobs[vod.video_id],
+      jobs,
+      finished[vod.video_id] ?? null,
+    ),
     isNew: isNewVod(load.seen, vod.video_id),
   }));
-}
-
-function countNew(load: ChannelLoad | undefined): number {
-  if (load?.status !== "loaded" || load.seen === null) return 0;
-  const seen = load.seen;
-  return load.data.vods.filter((vod) => isNewVod(seen, vod.video_id)).length;
+  let newest: string | null = null;
+  for (const { vod } of vods) {
+    if (newest === null || Date.parse(vod.created_at) > Date.parse(newest)) {
+      newest = vod.created_at;
+    }
+  }
+  return {
+    vods,
+    counts: countStates(vods.map(({ state }) => state)),
+    processable: vods
+      .filter(
+        ({ vod, state }) => isSelectable(state) && !starting.has(vod.video_id),
+      )
+      .map(({ vod }) => vod)
+      .slice(0, MAX_QUEUE_BATCH),
+    fresh: vods.filter(({ isNew }) => isNew).length,
+    newestCreatedAt: newest,
+  };
 }
 
 function plural(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;
 }
 
+/** The default profile's name, for the process buttons ("Process now with Clips"). */
+function useDefaultProfileName(): string | null {
+  const [name, setName] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    void loadProfiles().then((settings) => {
+      if (alive) setName(pickProfile(settings, null).name);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return name;
+}
+
 /**
- * The Channels page: the tracked channels bar, then every channel's newest VODs ("All", one
- * row each) or one channel's full grid (`?channel=<login>`). "Select" turns on checkboxes and
- * a floating bar queues the chosen VODs with the default profile's options.
+ * The Channels page: the tracked channels bar, then every channel's newest VODs ("All": a header
+ * and two rows each) or one channel's full grid (`?channel=<login>`). Every tile leads somewhere:
+ * its results, its progress, or (with no job) the setup page, with a button that processes it at
+ * once. Each channel can "Process all" its VODs and turn on "Auto-process new VODs" (the shell
+ * checks while the app is open). "Select" turns on checkboxes and a floating bar queues the
+ * chosen VODs. All of them queue with the default profile's options.
  */
 export function ChannelsView() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const mounted = useMounted();
+  const toast = useToast();
   const channels = useTrackedChannels();
   const logins = useMemo(
     () => channels.map((channel) => channel.login),
@@ -186,16 +254,25 @@ export function ChannelsView() {
     arrived?.param === orphanParam &&
     arrived.track === true;
 
+  const profileName = useDefaultProfileName();
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
   const [queuing, setQueuing] = useState(false);
   const [queueError, setQueueError] = useState<string | null>(null);
-  // A quiet line when Analyze had to leave some of the profile's options out.
+  // A quiet line when queuing had to leave some of the profile's options out.
   const [queueNotice, setQueueNotice] = useState<string | null>(null);
   // Jobs this page queued, by VOD: newer than the listing's `active_job_id`.
-  const [localJobs, setLocalJobs] = useState<Record<string, string>>({});
+  const [pageJobs, setPageJobs] = useState<Record<string, string>>({});
+  // VODs whose request is on its way.
+  const [starting, setStarting] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  // "Process all" while it sends, by channel.
+  const [processing, setProcessing] = useState<
+    Record<string, ProcessAllProgress>
+  >({});
 
   // Switching channels leaves select mode.
   const [shownChannel, setShownChannel] = useState(selected);
@@ -207,47 +284,97 @@ export function ChannelsView() {
     setQueueNotice(null);
   }
 
+  // Jobs this browser queued for the listed VODs (this page, another tab, the auto checker).
+  const ledger = useLedger();
+  const listedIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const load of Object.values(loads)) {
+      if (load.status !== "loaded") continue;
+      for (const vod of load.data.vods) ids.add(vod.video_id);
+    }
+    return ids;
+  }, [loads]);
+  const localJobs = useMemo(() => {
+    const merged: Record<string, string> = {};
+    for (const [videoId, entry] of Object.entries(ledger)) {
+      if (entry.job_id && listedIds.has(videoId)) merged[videoId] = entry.job_id;
+    }
+    return { ...merged, ...pageJobs };
+  }, [ledger, listedIds, pageJobs]);
+
   const jobIds = useMemo(() => {
     const ids = new Set(Object.values(localJobs));
     for (const load of Object.values(loads)) {
       if (load.status !== "loaded") continue;
       for (const vod of load.data.vods) {
         if (vod.active_job_id) ids.add(vod.active_job_id);
+        // Checked once, for the clip counts.
+        if (vod.last_job_id) ids.add(vod.last_job_id);
       }
     }
     return [...ids];
   }, [loads, localJobs]);
   const { jobs, remember } = useJobStatuses(jobIds);
 
-  // The tiles on screen per channel: one channel's whole listing, or six per row in "All".
+  // Analyzed VODs the listing names no (existing) job for.
+  const unnamed = useMemo(() => {
+    const ids: string[] = [];
+    for (const load of Object.values(loads)) {
+      if (load.status !== "loaded") continue;
+      for (const vod of load.data.vods) {
+        if (
+          vod.analyzed &&
+          (!vod.last_job_id || jobs[vod.last_job_id] === MISSING_JOB)
+        ) {
+          ids.push(vod.video_id);
+        }
+      }
+    }
+    return ids;
+  }, [loads, jobs]);
+  const finished = useFinishedJobs(unnamed);
+
+  const states = useMemo(() => {
+    const byChannel: Record<string, ChannelState> = {};
+    for (const { login } of channels) {
+      byChannel[login] = channelState(
+        loads[login],
+        localJobs,
+        jobs,
+        finished,
+        starting,
+      );
+    }
+    return byChannel;
+  }, [channels, loads, localJobs, jobs, finished, starting]);
+
+  // The tiles on screen per channel: one channel's whole listing, or a row's worth in "All".
   const shown = useMemo(() => {
     const byChannel: Record<string, ShownVod[]> = {};
     for (const { login } of channels) {
       if (selected && login !== selected) continue;
-      byChannel[login] = shownVods(
-        loads[login],
-        localJobs,
-        jobs,
-        selected ? undefined : ROW_VOD_COUNT,
-      );
+      const vods = states[login]?.vods ?? [];
+      byChannel[login] = selected ? vods : vods.slice(0, ROW_VOD_COUNT);
     }
     return byChannel;
-  }, [selected, channels, loads, localJobs, jobs]);
+  }, [selected, channels, states]);
   const visible = useMemo(() => Object.values(shown).flat(), [shown]);
 
-  // The selected VODs that are on screen and can still be queued, in display order.
+  // The selected VODs that are on screen and can still be queued, in display order, by channel.
   const chosen = useMemo(() => {
     const seen = new Set<string>();
-    const result: ChannelVod[] = [];
-    for (const { vod, state } of visible) {
-      if (seen.has(vod.video_id)) continue;
-      seen.add(vod.video_id);
-      if (selectedIds.has(vod.video_id) && isSelectable(state)) {
-        result.push(vod);
+    const result: Array<{ login: string; vod: ChannelVod }> = [];
+    for (const [login, vods] of Object.entries(shown)) {
+      for (const { vod, state } of vods) {
+        if (seen.has(vod.video_id)) continue;
+        seen.add(vod.video_id);
+        if (selectedIds.has(vod.video_id) && isSelectable(state)) {
+          result.push({ login, vod });
+        }
       }
     }
     return result;
-  }, [visible, selectedIds]);
+  }, [shown, selectedIds]);
   const anySelectable = visible.some(({ state }) => isSelectable(state));
 
   const exitSelectMode = useCallback(() => {
@@ -294,76 +421,118 @@ export function ChannelsView() {
     untrackChannel(channel.login);
   }
 
+  /**
+   * Queue VODs (grouped by channel) one after another with the default profile. Tiles flip to
+   * "queued" as their jobs arrive. Returns the VODs that couldn't be queued and why.
+   */
+  async function queue(
+    groups: ReadonlyArray<{ login: string; vods: readonly ChannelVod[] }>,
+    onProgress?: (login: string, done: number) => void,
+  ): Promise<{ failed: Set<string>; message: string | null }> {
+    const ids = groups.flatMap(({ vods }) => vods.map((vod) => vod.video_id));
+    setStarting((previous) => new Set([...previous, ...ids]));
+    setQueueNotice(null);
+    const client = getApiClient();
+    const profile = await loadDefaultOptions(client);
+    const failed = new Set<string>();
+    const dropped = new Set(profile.dropped);
+    let message: string | null = null;
+    for (const { login, vods } of groups) {
+      let done = 0;
+      const outcome = await queueVods(vods, {
+        client,
+        channel: login,
+        by: "manual",
+        profile,
+        onQueued: (videoId, job) => {
+          remember(tileJobFrom(job));
+          setPageJobs((previous) => ({ ...previous, [videoId]: job.job_id }));
+          setStarting((previous) => {
+            const next = new Set(previous);
+            next.delete(videoId);
+            return next;
+          });
+          done += 1;
+          onProgress?.(login, done);
+        },
+      });
+      for (const id of outcome.failed) failed.add(id);
+      for (const field of outcome.dropped) dropped.add(field);
+      message = outcome.serverMessage ?? message;
+    }
+    setStarting((previous) => {
+      const next = new Set(previous);
+      for (const id of ids) next.delete(id);
+      return next;
+    });
+    setQueueNotice(droppedOptionsNotice([...dropped]));
+    return { failed, message };
+  }
+
+  function failureText(count: number, message: string | null): string {
+    return `Couldn't queue ${plural(count, "VOD", "VODs")}. ${
+      message ?? SERVER_UNREACHABLE_MESSAGE
+    }`;
+  }
+
+  async function processOne(login: string, vod: ChannelVod) {
+    const { failed, message } = await queue([{ login, vods: [vod] }]);
+    if (failed.size > 0) {
+      toast.show(failureText(failed.size, message), { tone: "failed" });
+    }
+  }
+
+  async function processAll(login: string) {
+    const vods = states[login]?.processable ?? [];
+    if (vods.length === 0 || processing[login]) return;
+    setProcessing((previous) => ({
+      ...previous,
+      [login]: { done: 0, total: vods.length },
+    }));
+    const { failed, message } = await queue(
+      [{ login, vods }],
+      (_, done) =>
+        setProcessing((previous) =>
+          previous[login]
+            ? { ...previous, [login]: { ...previous[login], done } }
+            : previous,
+        ),
+    );
+    setProcessing((previous) => {
+      const next = { ...previous };
+      delete next[login];
+      return next;
+    });
+    if (failed.size > 0) {
+      toast.show(failureText(failed.size, message), { tone: "failed" });
+    }
+  }
+
   async function analyzeChosen() {
     if (chosen.length === 0 || queuing) return;
     setQueuing(true);
     setQueueError(null);
-    setQueueNotice(null);
-    const client = getApiClient();
-    const [profiles, health] = await Promise.all([
-      client.getProfiles().catch(() => null),
-      client.getHealth().catch(() => null),
-    ]);
-    const profile = defaultProfileJobOptions(profiles, health);
-    let options = profile.options;
-    const dropped = new Set<JobOptionField>(profile.dropped);
-    const created: Job[] = [];
-    const queued: Record<string, string> = {};
-    const failed = new Set<string>();
-    let serverMessage: string | null = null;
-    for (const vod of chosen) {
-      try {
-        let job: Job | null = null;
-        while (job === null) {
-          try {
-            job = (await client.createJob({ vod: vod.url, ...options })).job;
-          } catch (error) {
-            // An option the server rejects shouldn't block the analysis: leave out only the
-            // fields it names (for the rest of the batch too) and send the others again.
-            const rejected =
-              error instanceof ApiRequestError &&
-              error.error.code === "invalid_request"
-                ? rejectedOptionFields(error.error.details, options)
-                : [];
-            if (rejected.length === 0) throw error;
-            options = withoutOptionFields(options, rejected);
-            for (const field of rejected) dropped.add(field);
-          }
-        }
-        created.push(job);
-        queued[vod.video_id] = job.job_id;
-      } catch (error) {
-        failed.add(vod.video_id);
-        if (error instanceof ApiRequestError)
-          serverMessage = error.error.message;
-      }
+    const groups: Array<{ login: string; vods: ChannelVod[] }> = [];
+    for (const { login, vod } of chosen) {
+      const group = groups.find((entry) => entry.login === login);
+      if (group) group.vods.push(vod);
+      else groups.push({ login, vods: [vod] });
     }
-    // One update for the whole batch, so the status poll restarts once.
-    for (const job of created) remember(tileJobFrom(job));
-    if (created.length > 0) {
-      setLocalJobs((previous) => ({ ...previous, ...queued }));
-      setQueueNotice(droppedOptionsNotice([...dropped]));
-    }
+    const { failed, message } = await queue(groups);
     setQueuing(false);
     if (failed.size === 0) {
       exitSelectMode();
       return;
     }
     setSelectedIds(failed);
-    setQueueError(
-      `Couldn't queue ${plural(failed.size, "VOD", "VODs")}. ${
-        serverMessage ?? SERVER_UNREACHABLE_MESSAGE
-      } They're still selected.`,
-    );
+    setQueueError(`${failureText(failed.size, message)} They're still selected.`);
   }
 
   const newCounts = useMemo(() => {
     const counts: Record<string, number> = {};
-    for (const login of logins) counts[login] = countNew(loads[login]);
+    for (const login of logins) counts[login] = states[login]?.fresh ?? 0;
     return counts;
-  }, [logins, loads]);
-
-  const totalNew = Object.values(newCounts).reduce((sum, n) => sum + n, 0);
+  }, [logins, states]);
 
   const credentialsError = Object.values(loads).find(
     (load): load is { status: "error"; error: ChannelLoadError } =>
@@ -398,16 +567,10 @@ export function ChannelsView() {
 
   if (!mounted) return <PageSkeleton />;
 
-  const heading = (
-    <h1 className="sr-only">
-      {selectedChannel ? selectedChannel.display_name : "Channels"}
-    </h1>
-  );
-
   if (channels.length === 0 || orphanParam) {
     return (
       <div className="flex flex-1 flex-col gap-6">
-        {heading}
+        <h1 className="sr-only">Channels</h1>
         {channels.length > 0 && (
           <TrackedChannelsBar
             channels={channels}
@@ -420,88 +583,61 @@ export function ChannelsView() {
         )}
         {/* A new field for each arrival only: tracking from it (or its lookup ending) mustn't
             reset it to the URL's channel before the URL moves on. */}
-        <TrackFirstChannel
+        <TrackHero
           key={`${orphanParam ?? ""}:${arrived?.id ?? 0}`}
           initialValue={orphanParam ?? ""}
           autoSubmit={autoTrack}
-          belowBar={channels.length > 0}
+          compact={channels.length > 0}
           onTracked={handleTracked}
         />
       </div>
     );
   }
 
-  const selectedLoad = selected ? loads[selected] : undefined;
+  function sectionProps(channel: TrackedChannel): ChannelSectionProps {
+    const state = states[channel.login];
+    return {
+      channel,
+      load: loads[channel.login],
+      state,
+      vods: shown[channel.login] ?? [],
+      selectMode,
+      selectedIds,
+      starting,
+      profileName,
+      progress: processing[channel.login] ?? null,
+      onSelectedChange: setVodSelected,
+      onProcess: (vod) => void processOne(channel.login, vod),
+      onProcessAll: () => void processAll(channel.login),
+      onAutoChange: (on, newest) => setAutoProcess(channel.login, on, newest),
+      onRetry: () => reload(channel.login),
+      onUntrack: () => handleUntrack(channel),
+    };
+  }
 
   return (
-    <div className="flex flex-col gap-5 sm:gap-6">
-      {heading}
-      {selectedChannel && (
-        <TopBarTitle>
-          <Breadcrumbs
-            items={[
-              { label: "Channels", href: "/channels" },
-              {
-                label: selectedChannel.display_name,
-                icon: (
-                  <Avatar
-                    src={selectedChannel.profile_image_url}
-                    name={selectedChannel.display_name}
-                    size="xs"
-                    decorative
-                  />
-                ),
-              },
-            ]}
+    <div className="flex flex-col gap-6 sm:gap-8">
+      {!selectedChannel && <h1 className="sr-only">Channels</h1>}
+      <div className="flex items-start gap-2">
+        <div className="min-w-0 flex-1">
+          <TrackedChannelsBar
+            channels={channels}
+            selected={selected}
+            allSelected={selected === null}
+            newCounts={newCounts}
+            onUntrack={handleUntrack}
+            onTracked={handleTracked}
           />
-        </TopBarTitle>
-      )}
-
-      <TrackedChannelsBar
-        channels={channels}
-        selected={selected}
-        allSelected={selected === null}
-        newCounts={newCounts}
-        onUntrack={handleUntrack}
-        onTracked={handleTracked}
-      />
-
-      <div className="flex min-h-9 items-center justify-between gap-3">
-        <p className="min-w-0 truncate text-sm text-ink-secondary tabular-nums">
-          {selectedChannel
-            ? selectedLoad?.status === "loaded" &&
-              selectedLoad.data.vods.length > 0 &&
-              (selectedLoad.data.truncated
-                ? `${selectedLoad.data.vods.length} most recent past broadcasts`
-                : plural(
-                    selectedLoad.data.vods.length,
-                    "past broadcast",
-                    "past broadcasts",
-                  ))
-            : `${plural(channels.length, "channel", "channels")}${
-                totalNew > 0 ? ` · ${totalNew} new` : ""
-              }`}
-        </p>
-        <div className="flex shrink-0 items-center gap-1">
-          {selectedChannel && (
-            <IconLink
-              href={`https://www.twitch.tv/${selectedChannel.login}/videos`}
-              target="_blank"
-              rel="noopener noreferrer"
-              label="Open on Twitch"
-            >
-              <ExternalLinkIcon />
-            </IconLink>
-          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-1 pt-6">
           <IconButton
             label="Refresh"
             onClick={() => reload(selected ?? undefined)}
           >
             <RefreshIcon />
           </IconButton>
-          <Button
-            variant="ghost"
-            size="sm"
+          <IconButton
+            label={selectMode ? "Cancel" : "Select"}
             aria-pressed={selectMode}
             disabled={!selectMode && !anySelectable}
             onClick={() => {
@@ -512,9 +648,8 @@ export function ChannelsView() {
               }
             }}
           >
-            <CheckCircleIcon />
-            {selectMode ? "Cancel" : "Select"}
-          </Button>
+            {selectMode ? <CloseIcon /> : <CheckCircleIcon />}
+          </IconButton>
         </div>
       </div>
       {queueNotice && (
@@ -538,30 +673,11 @@ export function ChannelsView() {
           className="mx-auto w-full max-w-2xl"
         />
       ) : selectedChannel ? (
-        <ChannelGrid
-          channel={selectedChannel}
-          load={selectedLoad}
-          vods={visible}
-          selectMode={selectMode}
-          selectedIds={selectedIds}
-          onSelectedChange={setVodSelected}
-          onRetry={() => reload(selectedChannel.login)}
-          onUntrack={() => handleUntrack(selectedChannel)}
-        />
+        <ChannelPage {...sectionProps(selectedChannel)} />
       ) : (
-        <div className="flex flex-col gap-8">
+        <div className="flex flex-col gap-12">
           {channels.map((channel) => (
-            <ChannelRow
-              key={channel.login}
-              channel={channel}
-              load={loads[channel.login]}
-              vods={shown[channel.login] ?? []}
-              selectMode={selectMode}
-              selectedIds={selectedIds}
-              onSelectedChange={setVodSelected}
-              onRetry={() => reload(channel.login)}
-              onUntrack={() => handleUntrack(channel)}
-            />
+            <ChannelRow key={channel.login} {...sectionProps(channel)} />
           ))}
         </div>
       )}
@@ -581,55 +697,6 @@ export function ChannelsView() {
       {/* Room for the floating bar under the last tiles. */}
       {selectMode && <div aria-hidden="true" className="h-16" />}
     </div>
-  );
-}
-
-function TrackFirstChannel({
-  initialValue,
-  autoSubmit,
-  belowBar,
-  onTracked,
-}: {
-  initialValue: string;
-  autoSubmit: boolean;
-  /** The tracked channels bar is above, so the field sits higher. */
-  belowBar: boolean;
-  onTracked: (login: string, data: ChannelVodsResponse | null) => void;
-}) {
-  return (
-    <section
-      aria-labelledby="track-channel-heading"
-      // Level with the start page's composer (its top at 16vh), so the field sits about 30 %
-      // down the window.
-      className={`flex flex-col items-center gap-5 px-1 pb-16 ${
-        belowBar ? "pt-8 sm:pt-12" : "pt-4 sm:pt-[calc(16vh-1.25rem)]"
-      }`}
-    >
-      <span aria-hidden="true" className="text-ink-tertiary">
-        <ChannelsIcon className="size-8" />
-      </span>
-      <div className="flex items-center gap-1">
-        <h2
-          id="track-channel-heading"
-          className="text-title font-semibold text-ink-primary"
-        >
-          Track a channel
-        </h2>
-        <InfoTip label="About tracked channels">
-          Track the streamers you clip. Their newest past broadcasts show up
-          here with what&apos;s new, analyzed or in progress, and you can queue
-          several at once. The list stays in this browser.
-        </InfoTip>
-      </div>
-      <div className="w-full max-w-xl">
-        <TrackChannelForm
-          variant="hero"
-          initialValue={initialValue}
-          autoSubmit={autoSubmit}
-          onTracked={onTracked}
-        />
-      </div>
-    </section>
   );
 }
 
@@ -659,20 +726,36 @@ function CredentialsMissing({
 interface ChannelSectionProps {
   channel: TrackedChannel;
   load: ChannelLoad | undefined;
+  state: ChannelState | undefined;
+  /** The tiles to show. */
   vods: ShownVod[];
   selectMode: boolean;
   selectedIds: ReadonlySet<string>;
+  starting: ReadonlySet<string>;
+  profileName: string | null;
+  progress: ProcessAllProgress | null;
   onSelectedChange: (videoId: string, selected: boolean) => void;
+  onProcess: (vod: ChannelVod) => void;
+  onProcessAll: () => void;
+  onAutoChange: (on: boolean, newestCreatedAt: string | null) => void;
   onRetry: () => void;
   onUntrack: () => void;
 }
 
 function tiles(
-  { vods, selectMode, selectedIds, onSelectedChange }: ChannelSectionProps,
-  itemClass: string,
+  {
+    vods,
+    selectMode,
+    selectedIds,
+    starting,
+    profileName,
+    onSelectedChange,
+    onProcess,
+  }: ChannelSectionProps,
+  itemClass: (index: number) => string,
 ) {
-  return vods.map(({ vod, state, isNew }) => (
-    <li key={vod.video_id} className={itemClass}>
+  return vods.map(({ vod, state, isNew }, index) => (
+    <li key={vod.video_id} className={itemClass(index)}>
       <VodTile
         vod={vod}
         state={state}
@@ -680,6 +763,9 @@ function tiles(
         selectMode={selectMode}
         selected={selectedIds.has(vod.video_id)}
         onSelectedChange={(on) => onSelectedChange(vod.video_id, on)}
+        onProcess={() => onProcess(vod)}
+        starting={starting.has(vod.video_id)}
+        profileName={profileName}
       />
     </li>
   ));
@@ -690,13 +776,13 @@ function TileSkeletons({
   itemClass,
 }: {
   count: number;
-  itemClass: string;
+  itemClass: (index: number) => string;
 }) {
   return Array.from({ length: count }, (_, index) => (
     <li
       key={index}
       aria-hidden="true"
-      className={`flex flex-col gap-2 ${itemClass}`}
+      className={`flex flex-col gap-2 ${itemClass(index)}`}
     >
       <Skeleton className="aspect-video w-full rounded-card" />
       <Skeleton className="h-4 w-4/5" />
@@ -705,7 +791,34 @@ function TileSkeletons({
   ));
 }
 
-/** "All": one row per channel with its name, "View all ›" and up to six VODs. */
+function header(
+  props: ChannelSectionProps,
+  variant: "page" | "row",
+  headingId: string,
+  actions?: ReactNode,
+) {
+  const { channel, load, state, progress, profileName } = props;
+  return (
+    <ChannelHeader
+      channel={channel}
+      variant={variant}
+      headingId={headingId}
+      counts={state?.counts ?? EMPTY_COUNTS}
+      fresh={state?.fresh ?? 0}
+      processable={state?.processable.length ?? 0}
+      progress={progress}
+      profileName={profileName}
+      listed={load?.status === "loaded"}
+      newestCreatedAt={state?.newestCreatedAt ?? null}
+      vodCount={state?.vods.length ?? 0}
+      onProcessAll={props.onProcessAll}
+      onAutoChange={props.onAutoChange}
+      actions={actions}
+    />
+  );
+}
+
+/** "All": one channel's header and its newest VODs in two rows (a swipe row on a phone). */
 function ChannelRow(props: ChannelSectionProps) {
   const { channel, load, vods, onRetry, onUntrack } = props;
   const headingId = useId();
@@ -713,31 +826,9 @@ function ChannelRow(props: ChannelSectionProps) {
   return (
     <section
       aria-labelledby={headingId}
-      className="flex min-w-0 flex-col gap-3"
+      className="flex min-w-0 flex-col gap-5"
     >
-      <div className="flex min-w-0 items-center gap-2.5">
-        <Avatar
-          src={channel.profile_image_url}
-          name={channel.display_name}
-          size="md"
-          decorative
-        />
-        <h2
-          id={headingId}
-          className="truncate text-base font-semibold text-ink-primary"
-        >
-          {channel.display_name}
-        </h2>
-        <Link
-          href={channelHref(channel.login)}
-          scroll={false}
-          aria-label={`View all from ${channel.display_name}`}
-          className={`inline-flex shrink-0 items-center gap-0.5 rounded-[4px] text-sm text-ink-secondary transition-colors hover:text-ink-primary ${FOCUS_RING}`}
-        >
-          View all
-          <ChevronRightIcon className="size-3.5" />
-        </Link>
-      </div>
+      {header(props, "row", headingId)}
 
       {load === undefined || load.status === "loading" ? (
         <ul
@@ -746,7 +837,7 @@ function ChannelRow(props: ChannelSectionProps) {
           aria-label={`Loading ${channel.display_name}`}
           className={ROW}
         >
-          <TileSkeletons count={ROW_VOD_COUNT} itemClass="snap-start" />
+          <TileSkeletons count={ROW_VOD_COUNT} itemClass={rowItemClass} />
         </ul>
       ) : load.status === "error" ? (
         <RowMessage
@@ -780,86 +871,107 @@ function ChannelRow(props: ChannelSectionProps) {
           style={fadeStyle}
           className={ROW}
         >
-          {tiles(props, "min-w-0 snap-start")}
+          {tiles(props, rowItemClass)}
         </ul>
       )}
     </section>
   );
 }
 
-/** A row that couldn't load: the reason and a way out. */
+/** A row that couldn't load: the reason and a way out, on the page itself. */
 function RowMessage({ text, action }: { text: string; action?: ReactNode }) {
   return (
-    <div className="flex min-h-14 flex-wrap items-center gap-x-3 gap-y-1 rounded-card bg-surface-panel px-4 py-3">
+    <div className="flex min-h-14 flex-wrap items-center gap-x-3 gap-y-1">
+      <AlertCircleIcon className="size-4 text-status-failed" />
       <p className="text-sm text-ink-primary">{text}</p>
       {action}
     </div>
   );
 }
 
-/** One channel: its full grid of recent VODs, newest first. */
-function ChannelGrid(props: ChannelSectionProps) {
+/** One channel: its header and the full grid of its recent VODs, newest first. */
+function ChannelPage(props: ChannelSectionProps) {
   const { channel, load, vods, onRetry, onUntrack } = props;
+  const headingId = useId();
+  const twitch = (
+    <IconLink
+      href={`https://www.twitch.tv/${channel.login}/videos`}
+      target="_blank"
+      rel="noopener noreferrer"
+      label="Open on Twitch"
+    >
+      <ExternalLinkIcon />
+    </IconLink>
+  );
+
+  let body: ReactNode;
   if (load === undefined || load.status === "loading") {
-    return (
+    body = (
       <ul
         role="list"
         aria-busy="true"
         aria-label={`Loading ${channel.display_name}`}
         className={GRID}
       >
-        <TileSkeletons count={12} itemClass="" />
+        <TileSkeletons count={12} itemClass={() => ""} />
       </ul>
     );
-  }
-  if (load.status === "error") {
-    return load.error.kind === "not_found" ? (
-      <ErrorState
-        tone="signal"
-        title="Channel not found"
-        message={load.error.message}
-        primaryAction={
-          <Button variant="secondary" size="md" onClick={onRetry}>
-            Try again
-          </Button>
-        }
-        secondaryAction={
-          <Button variant="danger" size="md" onClick={onUntrack}>
-            Untrack
-          </Button>
-        }
-        className="mx-auto w-full max-w-2xl"
-      />
-    ) : (
-      <ErrorState
-        alert
-        title={`Couldn't load ${channel.display_name}`}
-        message={load.error.message}
-        primaryAction={
-          <Button variant="primary" size="md" onClick={onRetry}>
-            Try again
-          </Button>
-        }
-        className="mx-auto w-full max-w-2xl"
-      />
-    );
-  }
-  if (vods.length === 0) {
-    return (
+  } else if (load.status === "error") {
+    body =
+      load.error.kind === "not_found" ? (
+        <ErrorState
+          tone="signal"
+          title="Channel not found"
+          message={load.error.message}
+          primaryAction={
+            <Button variant="secondary" size="md" onClick={onRetry}>
+              Try again
+            </Button>
+          }
+          secondaryAction={
+            <Button variant="danger" size="md" onClick={onUntrack}>
+              Untrack
+            </Button>
+          }
+          className="mx-auto w-full max-w-2xl"
+        />
+      ) : (
+        <ErrorState
+          alert
+          title={`Couldn't load ${channel.display_name}`}
+          message={load.error.message}
+          primaryAction={
+            <Button variant="primary" size="md" onClick={onRetry}>
+              Try again
+            </Button>
+          }
+          className="mx-auto w-full max-w-2xl"
+        />
+      );
+  } else if (vods.length === 0) {
+    body = (
       <EmptyState
         icon={<FilmIcon />}
         title={`${channel.display_name} has no past broadcasts yet.`}
       />
     );
+  } else {
+    body = (
+      <ul
+        role="list"
+        aria-label={`${channel.display_name}'s VODs`}
+        className={GRID}
+      >
+        {tiles(props, () => "min-w-0")}
+      </ul>
+    );
   }
+
   return (
-    <ul
-      role="list"
-      aria-label={`${channel.display_name}'s VODs`}
-      className={GRID}
-    >
-      {tiles(props, "min-w-0")}
-    </ul>
+    <section aria-labelledby={headingId} className="flex flex-col gap-6">
+      {header(props, "page", headingId, twitch)}
+      {body}
+    </section>
   );
 }
 
@@ -882,7 +994,7 @@ function PageSkeleton() {
         ))}
       </div>
       <ul role="list" className={GRID}>
-        <TileSkeletons count={6} itemClass="" />
+        <TileSkeletons count={8} itemClass={() => ""} />
       </ul>
     </div>
   );
