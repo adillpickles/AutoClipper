@@ -300,7 +300,7 @@ export function CropFrame({
           <div
             aria-hidden="true"
             data-testid="crop-frame-loading"
-            className="absolute inset-0 bg-surface-panel motion-safe:animate-pulse"
+            className="absolute inset-0 bg-surface-control motion-safe:animate-pulse"
           />
         ) : null}
         <svg

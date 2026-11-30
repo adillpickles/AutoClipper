@@ -193,7 +193,11 @@ test("on a phone a failed save doesn't move the list", async ({ page }) => {
   await expect(settings.saved).toBeVisible();
 
   // Saves fail (only this page's), so the edit can't be kept.
-  const listTop = async () => (await settings.profiles.boundingBox())!.y;
+  // Where the list sits on the page (not in the viewport: the buttons scroll it into view).
+  const listTop = () =>
+    settings.profiles.evaluate(
+      (list) => list.getBoundingClientRect().top + window.scrollY,
+    );
   const before = await listTop();
   await page.route("**/api/v1/profiles", (route) =>
     route.request().method() === "GET" ? route.fallback() : route.abort(),
