@@ -27,6 +27,7 @@ from autoclipper.analysis import AnalysisResult, AnalysisWarning
 from autoclipper.schemas import (
     CAPTION_STYLES,
     ApiError,
+    CaptionOptions,
     CaptionStyle,
     CreateExportRequest,
     HighlightsSegment,
@@ -145,6 +146,8 @@ CREATE TABLE IF NOT EXISTS renders (
     effective_layout TEXT,
     layout_note TEXT,
     caption_style TEXT,
+    caption_options_json TEXT,
+    automatic INTEGER,
     duration_s REAL,
     created_at TEXT NOT NULL,
     started_at TEXT,
@@ -238,6 +241,10 @@ class StoredRenderRecord:
     layout_note: str | None = None
     # A highlights video's caption style (#259); exports keep theirs in `request`.
     caption_style: CaptionStyle | None = None
+    # A highlights video's caption options (#302); exports keep theirs in `request`.
+    caption_options: CaptionOptions | None = None
+    # Queued by its job when the job finished (§ 6.1a), whatever its queue priority now.
+    automatic: bool = False
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -423,6 +430,12 @@ class JobStore:
             if "caption_style" not in render_cols:
                 conn.execute("ALTER TABLE renders ADD COLUMN caption_style TEXT")
                 conn.commit()
+            # Renders from before #302 have no caption options and aren't marked automatic;
+            # their rows read both as NULL: the style's own look, and not automatic.
+            for column, kind in (("caption_options_json", "TEXT"), ("automatic", "INTEGER")):
+                if column not in render_cols:
+                    conn.execute(f"ALTER TABLE renders ADD COLUMN {column} {kind}")
+                    conn.commit()
             conn.execute(_SETTINGS_DDL)
             conn.commit()
             return conn
@@ -541,7 +554,7 @@ class JobStore:
             _iso(record.started_at),
             _iso(record.updated_at),
             _iso(record.finished_at),
-            record.options.model_dump_json(),
+            _options_json(record.options),
             record.broadcaster_login,
             record.profile_image_url,
         )
@@ -587,7 +600,10 @@ class JobStore:
 
     def upsert_render(self, record: StoredRenderRecord) -> None:
         """Insert or update one export or highlights render record atomically."""
-        request_json = record.request.model_dump_json() if record.request is not None else None
+        request_json = _export_request_json(record.request)
+        caption_options_json = (
+            record.caption_options.model_dump_json() if record.caption_options is not None else None
+        )
         segments_json = json.dumps([s.model_dump(mode="json") for s in record.segments])
         progress_json = record.progress.model_dump_json() if record.progress is not None else None
         error_json = record.error.model_dump_json() if record.error is not None else None
@@ -609,6 +625,8 @@ class JobStore:
             record.effective_layout,
             record.layout_note,
             record.caption_style,
+            caption_options_json,
+            1 if record.automatic else 0,
             record.duration_s,
             _iso(record.created_at),
             _iso(record.started_at),
@@ -621,9 +639,11 @@ class JobStore:
                 INSERT INTO renders (
                     render_id, job_id, kind, video_id, captions, request_json, segments_json,
                     sort_order, state, progress_json, error_json, file_path, filename, layout_key,
-                    effective_layout, layout_note, caption_style, duration_s, created_at,
-                    started_at, updated_at, finished_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    effective_layout, layout_note, caption_style, caption_options_json,
+                    automatic, duration_s, created_at, started_at, updated_at, finished_at
+                ) VALUES (
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                )
                 ON CONFLICT(render_id) DO UPDATE SET
                     job_id = excluded.job_id,
                     kind = excluded.kind,
@@ -641,6 +661,8 @@ class JobStore:
                     effective_layout = excluded.effective_layout,
                     layout_note = excluded.layout_note,
                     caption_style = excluded.caption_style,
+                    caption_options_json = excluded.caption_options_json,
+                    automatic = excluded.automatic,
                     duration_s = excluded.duration_s,
                     created_at = excluded.created_at,
                     started_at = excluded.started_at,
@@ -763,6 +785,33 @@ def _row_to_job(row: sqlite3.Row, base_dir: Path) -> StoredJobRecord:
     )
 
 
+def _options_json(options: JobOptions) -> str:
+    """A job's options as saved: without `caption_options` when it's null.
+
+    Leaving the null field out keeps rows readable by builds from before #302, whose strict
+    `JobOptions` would reject an unknown key and skip the whole job.
+    """
+    exclude = {"caption_options"} if options.caption_options is None else None
+    return options.model_dump_json(exclude=exclude)
+
+
+def _export_request_json(request: CreateExportRequest | None) -> str | None:
+    """An export's request as saved, without a null `caption_options` (see `_options_json`)."""
+    if request is None:
+        return None
+    exclude = {"caption_options"} if request.caption_options is None else None
+    return request.model_dump_json(exclude=exclude)
+
+
+def _parse_caption_options(raw: object) -> CaptionOptions | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise ValueError("caption_options_json must be a JSON string or null")
+    options = CaptionOptions.model_validate_json(raw)
+    return None if options.is_default() else options
+
+
 def _optional_column(row: sqlite3.Row, name: str) -> object:
     """A column that older stores may lack (they are migrated on open), or None."""
     try:
@@ -840,4 +889,6 @@ def _row_to_render(row: sqlite3.Row, base_dir: Path) -> StoredRenderRecord:
         effective_layout=_parse_opt_str(row["effective_layout"], "effective_layout"),
         layout_note=_parse_opt_str(row["layout_note"], "layout_note"),
         caption_style=_parse_caption_style(_optional_column(row, "caption_style")),
+        caption_options=_parse_caption_options(_optional_column(row, "caption_options_json")),
+        automatic=bool(_optional_column(row, "automatic")),
     )

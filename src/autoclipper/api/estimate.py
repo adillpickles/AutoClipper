@@ -1,34 +1,41 @@
-"""How far along a pipeline analysis job is, and how long it has left (api-contract.md § 3.4, #262).
+"""How far along a pipeline analysis job is, and how long it has left (api-contract.md § 3.4).
 
 The six analysis stages differ a lot in length: downloading a VOD's audio takes about 90 s per
 VOD-hour, scoring it about a second. So each stage has an expected duration, a fixed part plus a
 part per hour, from measured runs: the 25-VOD pilot ingest (docs/data/pilot-report.md § 9, 103
-VOD-hours) for the four ingest stages and the analyze profile of #252 for features and ranking.
-The ingest stages and the features scale with the whole VOD even for a job with a range (#265):
-ingest downloads and caches all of it, and the features cover the whole stream so that its
-z-scores and ``activity`` describe all of it. Only the ranking scales with the part the job
-analyzes (its range, else the whole VOD), and it takes about a second whatever the length, so a
-range barely changes the estimate. A stage the data directory already holds (its catalog row is
-done, so ingest will pass over it) is expected to take no time.
+VOD-hours) for the clips and audio, the single-thread chat download of #240 for the chat, and
+the analyze profile of #252 for features and ranking. The ingest stages and the features scale
+with the whole VOD even for a job with a range (#265): ingest downloads and caches all of it,
+and the features cover the whole stream so that its z-scores and ``activity`` describe all of
+it. Only the ranking scales with the part the job analyzes (its range, else the whole VOD), and
+it takes about a second whatever the length, so a range barely changes the estimate. A stage
+the data directory already holds (its catalog row is done, so ingest will pass over it) is
+expected to take no time.
 
-While the job runs, `JobEstimate` refines that plan:
+While the job runs, `JobEstimate` refines that plan (#262, #287):
 
 - A stage that has begun means every earlier stage is done, however long it was expected to take.
-- The finished downloads' actual time against their expected time gives a speed factor (a slow
-  connection makes every download slow), applied to the downloads still ahead. Only the clip,
-  chat and audio downloads (`DOWNLOAD_STAGES`) set it and follow it. ``resolving_vod`` is a few
-  API calls (an FFprobe for a local file), so its time is latency rather than bandwidth; the
-  features and ranking run on this machine; and a job with its own video file converts its
-  audio here instead of downloading it. Those keep their expected time. Only stages that ran
-  count, each against its full expected time: a stage over in under `PASSED_OVER_S` was served
-  from the cache and says nothing about speed. It is used once at least `MIN_MEASURED_S` of
-  expected work has run, and clamped to `SPEED_RANGE`.
-- In the current stage, a measured ``stage_fraction`` projects the stage's total length.
-  Without one, the stage's time left is its expected length minus the time it has run, but a
-  stage still running is assumed to need at least `MIN_LEFT_SHARE` of its expected length
-  more, plus `OVERRUN_FACTOR` of any time it has run past that length. So the countdown is
-  exact for most of a stage on schedule, and an overrunning stage makes the estimate grow
-  instead of claiming the stage is about to end; it never jumps.
+- A stage that measures its progress (the audio download reports its ``stage_fraction``,
+  `stage_progress`) projects its own time left from the speed measured since its first report,
+  with the plan counted as if `PRIOR_WEIGHT` of the stage had already been measured going at
+  the planned speed: seconds per unit of fraction = (seconds measured + `PRIOR_WEIGHT` x planned
+  seconds) / (fraction moved + `PRIOR_WEIGHT`). So the estimate starts at the plan and moves to
+  the measurement as the download goes (halfway at 10 % done) instead of jumping when it starts,
+  and a noisy first few seconds can't swing it far. The speed is measured from the first
+  report, so the time spent opening the download and the part a resumed download already had
+  don't skew it. Only the stage's measured part goes at that speed (`MEASURED_SHARES`: the
+  audio stage's download, not the WAV conversion after it, which runs at its planned speed).
+- One stage's speed says nothing about another's: the clips are a few API pages, the chat is
+  bound by its message count and the audio by the connection. So the stages ahead keep their
+  planned length until they run. (Before #287 the clips' and chat's speed scaled the audio's
+  plan, which made a busy chat add many minutes to a fast audio download.)
+- A stage without a measurement counts down to its planned end, but a stage still running is
+  assumed to need at least `MIN_LEFT_SHARE` of its planned length more, plus `OVERRUN_FACTOR`
+  of any time it has run past it, so an overrunning stage makes the estimate grow without
+  jumping. A projection from a measurement past its end is treated the same way.
+- Past `UNKNOWN_FACTOR` times its planned length (and at least `UNKNOWN_SLACK_S` over it), the
+  estimate says it doesn't know: ``eta_s`` is None, and ``overall_fraction`` holds its last
+  value. An absent estimate is better than a confident wrong one.
 
 The overall fraction is the share of the job's expected total time that has passed: elapsed /
 (elapsed + time left). It never moves backwards and stays below 1 while the job runs (the job's
@@ -36,11 +43,11 @@ The overall fraction is the share of the job's expected total time that has pass
 known.
 """
 
-import itertools
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from typing import Final
 
+from autoclipper.analyze import AUDIO_DOWNLOAD_SHARE
 from autoclipper.api.mock import JOB_STAGES
 from autoclipper.ingest.catalog import CatalogEntry
 from autoclipper.ingest.vod import LOCAL_FILE_TOOL
@@ -60,10 +67,13 @@ class StageCost:
 
 STAGE_COSTS: Final[Mapping[str, StageCost]] = {
     # Pilot ingest (pilot-report.md § 9): metadata and token 39 s for 25 VODs; clip snapshots
-    # 784 s, chat 2,999 s, audio download 8,811 s and WAV normalization 539 s for 103.44 h.
+    # 784 s, audio download 8,811 s and WAV normalization 539 s for 103.44 h.
     "resolving_vod": StageCost(2.0, 0.0),
     "fetching_clips": StageCost(2.0, 7.6),
-    "downloading_chat": StageCost(2.0, 29.0),
+    # The chat downloads in one thread since #240, bound by its message count (about 256
+    # messages a second; 76 s per VOD-hour on the demo VOD measured there). A busy chat takes
+    # longer; the pilot's 29 s per hour was four threads, which lost messages.
+    "downloading_chat": StageCost(2.0, 76.0),
     "downloading_audio": StageCost(2.0, 90.4),  # download 85.2 s/h + normalization 5.2 s/h
     # #252's profile: windows and chat and audio features about 0.9 s per VOD-hour, scoring to
     # activity under 1 s whatever the length.
@@ -75,30 +85,31 @@ STAGE_COSTS: Final[Mapping[str, StageCost]] = {
 LOCAL_AUDIO_COST: Final = StageCost(1.0, 5.2)
 """``downloading_audio`` for a job with its own video file: only the WAV conversion runs."""
 
-MIN_MEASURED_S: Final = 10.0
-"""Expected seconds of finished work before their actual time adjusts the rest."""
+PRIOR_WEIGHT: Final = 0.1
+"""The share of a measured stage the plan counts as, as if measured at the planned speed."""
 
-SPEED_RANGE: Final = (0.2, 5.0)
-"""Bounds of the speed factor (actual / expected time of the finished stages)."""
-
-PASSED_OVER_S: Final = 1.0
-"""A finished stage shorter than this was passed over (served from the cache), not run."""
+MEASURED_SHARES: Final[Mapping[str, float]] = {"downloading_audio": AUDIO_DOWNLOAD_SHARE}
+"""The part of a stage its reported fraction measures (1 when a stage isn't listed): the audio
+stage reports its download, which ends at this fraction; the WAV conversion is the rest."""
 
 MIN_LEFT_SHARE: Final = 0.1
-"""A running stage is assumed to need at least this share of its expected length more.
+"""Work still running is assumed to need at least this share of its expected length more.
 
-The downloads' real length varies (the speed factor comes from other stages), so a stage that
-reaches its expected end may well have a while to go. Without this floor the fraction would race
-to about 0.98 while a long download overruns."""
+A download's real length varies, so a stage that reaches its planned end may well have a while
+to go. Without this floor the fraction would race to about 0.98 while a long download
+overruns."""
 
 OVERRUN_FACTOR: Final = 0.5
-"""A stage past its expected length is assumed to need this share of its overrun more."""
+"""Work past its expected length is assumed to need this share of its overrun more."""
+
+UNKNOWN_FACTOR: Final = 2.0
+"""Work that has run this many times its expected length leaves the estimate unknown ..."""
+
+UNKNOWN_SLACK_S: Final = 60.0
+"""... once it is also at least this many seconds over it (short stages vary a lot)."""
 
 MAX_RUNNING_FRACTION: Final = 0.99
 """The highest overall fraction a running job reports; 1 means done."""
-
-_MIN_STAGE_FRACTION: Final = 0.02
-"""A measured stage fraction below this is too small to project the stage's length from."""
 
 _STAGE_NAMES: Final = tuple(name for name, _ in JOB_STAGES)
 _STEP_STAGES: Final = {
@@ -114,9 +125,6 @@ INGEST_STAGES: Final = frozenset(_STEP_STAGES.values())
 
 WHOLE_VOD_STAGES: Final = INGEST_STAGES | {"computing_features"}
 """The stages that process the whole VOD whatever the job's range (#265); the rest, its range."""
-
-DOWNLOAD_STAGES: Final = frozenset({"fetching_clips", "downloading_chat", "downloading_audio"})
-"""The stages that wait on the connection: they set the speed factor and follow it."""
 
 
 def analyzed_span_s(
@@ -142,7 +150,7 @@ def cached_stages(
     A step recorded ``ok`` or ``unavailable`` is skipped by the next run (`ingest_vod`), except
     audio from the other kind of source (a downloaded WAV for a job with its own file, or the
     other way round), which is made again. A guess: ingest also redoes a step whose output was
-    removed, and the speed factor absorbs that.
+    removed, and the estimate then follows the stage as it runs.
     """
     stages: set[str] = set()
     for step, stage in _STEP_STAGES.items():
@@ -157,6 +165,29 @@ def cached_stages(
             continue
         stages.add(stage)
     return frozenset(stages)
+
+
+def time_left_s(expected_s: float, ran_s: float) -> float | None:
+    """Seconds left of work expected to take `expected_s` that has run for `ran_s`.
+
+    The plan's remainder, but at least `MIN_LEFT_SHARE` of the expected length plus
+    `OVERRUN_FACTOR` of any overrun; None once the work has run past `UNKNOWN_FACTOR` times
+    its expected length and `UNKNOWN_SLACK_S` over it.
+    """
+    overrun_s = max(ran_s - expected_s, 0.0)
+    if overrun_s > max((UNKNOWN_FACTOR - 1.0) * expected_s, UNKNOWN_SLACK_S):
+        return None
+    return max(expected_s - ran_s, MIN_LEFT_SHARE * expected_s + OVERRUN_FACTOR * overrun_s)
+
+
+@dataclass(slots=True)
+class _Measured:
+    """A stage's reported fractions: the first one, and the latest (time, fraction)."""
+
+    first_at: float
+    first: float
+    last_at: float
+    last: float
 
 
 @dataclass(slots=True)
@@ -184,53 +215,79 @@ class JobEstimate:
     local_audio: bool = False
     # When each stage that has begun began, by 0-based stage index, in order.
     _began: dict[int, float] = field(default_factory=dict, init=False)
-    _last_fraction: float = field(default=0.0, init=False)
+    # The current stage's reported fractions, if it reports any.
+    _measured: _Measured | None = field(default=None, init=False)
+    _last_fraction: float | None = field(default=None, init=False)
 
     def __post_init__(self) -> None:
         self._began[0] = self.started
+
+    @property
+    def current_stage(self) -> str:
+        """The stage the job is in: the last one that has begun."""
+        return _STAGE_NAMES[max(self._began)]
 
     def stage_began(self, stage: str, now: float) -> None:
         """Note that `stage` began at `now`; every earlier stage is then done."""
         index = _STAGE_NAMES.index(stage)
         if index > max(self._began):
             self._began[index] = now
+            self._measured = None
 
-    def estimate(
-        self, now: float, stage_fraction: float | None = None
-    ) -> tuple[float | None, float | None]:
-        """``(overall_fraction, eta_s)`` at `now`, rounded; ``(None, None)`` without a basis.
+    def stage_progress(self, stage: str, fraction: float, now: float) -> None:
+        """Note that `stage` reported `fraction` (0-1) done at `now`.
 
-        Args:
-            now: The current time.
-            stage_fraction: The current stage's measured fraction, if any.
+        Ignored unless `stage` is the current stage, and when it repeats the last fraction (the
+        countdown runs from the last time the work moved). A fraction lower than the last one
+        starts the measurement again (the work restarted).
+        """
+        if stage != self.current_stage:
+            return
+        fraction = min(max(fraction, 0.0), 1.0)
+        measured = self._measured
+        if measured is None or fraction < measured.last:
+            self._measured = _Measured(now, fraction, now, fraction)
+        elif fraction > measured.last:
+            measured.last_at, measured.last = now, fraction
+
+    def estimate(self, now: float) -> tuple[float | None, float | None]:
+        """``(overall_fraction, eta_s)`` at `now`, rounded; Nones without a basis.
+
+        ``eta_s`` is None while the current stage has overrun so far that its end can't be
+        told (`time_left_s`); the fraction then holds the last value it had.
         """
         if self.vod_s is None or self.vod_s <= 0:
             return None, None
-        speed = self._speed()
-        downloads = self._download_stages()
-        # Each stage's expected seconds, the downloads' at the measured speed.
-        expected = [
-            seconds * (speed if name in downloads else 1.0)
-            for name, seconds in zip(_STAGE_NAMES, self._expected(uncached=False), strict=True)
-        ]
+        expected = self._expected()
         current = max(self._began)
-        elapsed = max(now - self.started, 0.0)
-        in_stage = max(now - self._began[current], 0.0)
-        if stage_fraction is not None and stage_fraction >= _MIN_STAGE_FRACTION:
-            stage_left = in_stage * (1.0 - stage_fraction) / stage_fraction
-        else:
-            stage_s = expected[current]
-            overrun_s = max(in_stage - stage_s, 0.0)
-            floor_s = MIN_LEFT_SHARE * stage_s + OVERRUN_FACTOR * overrun_s
-            stage_left = max(stage_s - in_stage, floor_s)
+        stage_left = self._stage_left(expected[current], now - self._began[current], now)
+        if stage_left is None:
+            fraction = self._last_fraction
+            return (None if fraction is None else round(fraction, 3)), None
         left = stage_left + sum(expected[current + 1 :])
+        elapsed = max(now - self.started, 0.0)
         total = elapsed + left
-        fraction = elapsed / total if total > 0 else 0.0
-        self._last_fraction = max(self._last_fraction, min(fraction, MAX_RUNNING_FRACTION))
-        return round(self._last_fraction, 3), round(left, 1)
+        fraction = min(elapsed / total if total > 0 else 0.0, MAX_RUNNING_FRACTION)
+        if self._last_fraction is None or fraction > self._last_fraction:
+            self._last_fraction = fraction
+        return round(self._last_fraction, 3), float(round(left))
 
-    def _expected(self, *, uncached: bool) -> list[float]:
-        """Each stage's expected seconds; cached ones 0 unless `uncached`."""
+    def _stage_left(self, planned_s: float, in_stage_s: float, now: float) -> float | None:
+        """Seconds left of the current stage, planned `planned_s`, running for `in_stage_s`."""
+        measured = self._measured
+        if measured is None:
+            return time_left_s(planned_s, max(in_stage_s, 0.0))
+        moved = max(measured.last - measured.first, 0.0)
+        measured_s = max(measured.last_at - measured.first_at, 0.0)
+        per_unit_s = (measured_s + PRIOR_WEIGHT * planned_s) / (moved + PRIOR_WEIGHT)
+        share = MEASURED_SHARES.get(self.current_stage, 1.0)
+        # The measured part at the measured speed, the rest of the stage at the planned one.
+        projected_s = max(share - measured.last, 0.0) * per_unit_s + (1.0 - share) * planned_s
+        # Counted down from the last report, with the same floor and limit as a plan.
+        return time_left_s(projected_s, max(now - measured.last_at, 0.0))
+
+    def _expected(self) -> list[float]:
+        """Each stage's expected seconds, cached ones 0."""
         assert self.vod_s is not None
         vod_hours = self.vod_s / 3600.0
         # A range past the VOD's end leaves nothing; the job fails `invalid_range` (§ 3.5).
@@ -240,34 +297,7 @@ class JobEstimate:
             costs["downloading_audio"] = LOCAL_AUDIO_COST
         return [
             0.0
-            if name in self.cached and not uncached
+            if name in self.cached
             else costs[name].seconds(vod_hours if name in WHOLE_VOD_STAGES else span_s / 3600.0)
             for name in _STAGE_NAMES
         ]
-
-    def _download_stages(self) -> frozenset[str]:
-        """The stages that set and follow the speed factor (`DOWNLOAD_STAGES`).
-
-        A job with its own video file converts its audio on this machine instead.
-        """
-        return DOWNLOAD_STAGES - {"downloading_audio"} if self.local_audio else DOWNLOAD_STAGES
-
-    def _speed(self) -> float:
-        """Actual over expected time of the finished downloads that ran, clamped.
-
-        1 until at least `MIN_MEASURED_S` of expected work has been measured.
-        """
-        full = self._expected(uncached=True)
-        downloads = self._download_stages()
-        starts = sorted(self._began.items())
-        expected_s = actual_s = 0.0
-        # From one recorded begin to the next: the stages in between were passed over unseen.
-        for (index, began), (following, ended) in itertools.pairwise(starts):
-            ran = all(name in downloads for name in _STAGE_NAMES[index:following])
-            if ran and ended - began >= PASSED_OVER_S:
-                expected_s += sum(full[index:following])
-                actual_s += ended - began
-        if expected_s < MIN_MEASURED_S:
-            return 1.0
-        low, high = SPEED_RANGE
-        return min(max(actual_s / expected_s, low), high)

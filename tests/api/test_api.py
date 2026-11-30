@@ -3009,6 +3009,7 @@ class PipelineProbe:
         self.error = error
         self.calls: list[dict[str, object]] = []
         self.service: MockService | None = None
+        self.on_stage_fraction: Callable[[str, float], None] | None = None
 
     def __call__(
         self,
@@ -3027,8 +3028,10 @@ class PipelineProbe:
         range_end_s: float | None = None,
         clip_length: str = "auto",
         on_broadcaster: Callable[[Broadcaster], None] | None = None,
+        on_stage_fraction: Callable[[str, float], None] | None = None,
     ) -> AnalysisResult:
         del lexicon, clock, on_broadcaster  # unused by the fake; the call records the rest
+        self.on_stage_fraction = on_stage_fraction
         assert self.service is not None
         call: dict[str, object] = {
             "video_id": video_id,
@@ -3217,9 +3220,10 @@ class GatedAnalysis:
         range_end_s: float | None = None,
         clip_length: str = "auto",
         on_broadcaster: Callable[[Broadcaster], None] | None = None,
+        on_stage_fraction: Callable[[str, float], None] | None = None,
     ) -> AnalysisResult:
         del data_dir, artifacts_dir, tools, lexicon, baseline, clock, on_warnings
-        del range_start_s, range_end_s, clip_length, on_broadcaster
+        del range_start_s, range_end_s, clip_length, on_broadcaster, on_stage_fraction
         with self._lock:
             self.started.append((video_id, video_file))
             self.active.append(video_id)
@@ -3452,9 +3456,10 @@ class ScriptedAnalysis:
         range_end_s: float | None = None,
         clip_length: str = "auto",
         on_broadcaster: Callable[[Broadcaster], None] | None = None,
+        on_stage_fraction: Callable[[str, float], None] | None = None,
     ) -> AnalysisResult:
         del data_dir, artifacts_dir, tools, lexicon, video_file, baseline, clock, on_warnings
-        del range_start_s, range_end_s, clip_length, on_broadcaster
+        del range_start_s, range_end_s, clip_length, on_broadcaster, on_stage_fraction
         assert self.service is not None
         jobs = self.service._jobs.items()  # pyright: ignore[reportPrivateUsage]
         (job_id,) = [job_id for job_id, record in jobs if record.state == "running"]

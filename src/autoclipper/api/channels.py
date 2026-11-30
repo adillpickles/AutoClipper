@@ -349,7 +349,7 @@ def lookup_vod(
                 outcome.error.details,
             )
         assert outcome.info is not None
-        return outcome.info
+        return outcome.info.model_copy(update=service.vod_lookup_jobs(video_id))
 
     def _fetch(helix: HelixClient) -> tuple[Vod, Broadcaster | None, bool]:
         (video,) = helix.get_videos([video_id])
@@ -423,11 +423,11 @@ def lookup_vod(
         thumbnail_url=resolve_thumbnail_url(
             video.thumbnail_url, width=THUMBNAIL_WIDTH, height=THUMBNAIL_HEIGHT
         ),
-        # Read after the Twitch round trip, like the channel listing.
-        existing_job_id=service.done_jobs_by_video().get(video.video_id),
+        existing_job_id=None,
     )
     service.remember_vod_info(info)
-    return info
+    # Read after the Twitch round trip, like the channel listing.
+    return info.model_copy(update=service.vod_lookup_jobs(video.video_id))
 
 
 class _close_on_exit:

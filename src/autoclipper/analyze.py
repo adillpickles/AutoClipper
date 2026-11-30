@@ -130,6 +130,14 @@ DEFAULT_SCORER: Final = "chat_loudness"
 VIDEO_MISMATCH_TOLERANCE_S: Final = 2.0
 """How far a --video file's duration may be from the VOD's (api-contract.md § 3.1)."""
 
+AUDIO_DOWNLOAD_SHARE: Final = 85.2 / 90.4
+"""The download's share of the ``downloading_audio`` stage (#287).
+
+The pilot ingest (docs/data/pilot-report.md § 9) took 85.2 s per VOD-hour to download audio and
+5.2 s to check and convert it to WAV, so a finished download is about 94 % of the stage; the
+stage's ``stage_fraction`` is the download's fraction times this, and holds there while the WAV
+is made. `autoclipper.api.estimate.STAGE_COSTS` uses the same figures."""
+
 type FailureCode = Literal[
     "invalid_range",
     "invalid_video_path",
@@ -200,6 +208,7 @@ def analyze_vod(
     range_end_s: float | None = None,
     clip_length: ClipLength = "auto",
     on_broadcaster: Callable[[Broadcaster], None] | None = None,
+    on_stage_fraction: Callable[[str, float], None] | None = None,
 ) -> AnalysisResult:
     """Run the whole pipeline for one VOD and write its ranked candidates.
 
@@ -250,6 +259,12 @@ def analyze_vod(
             else from the channel's row cached on disk (no avatar). Not called when neither has
             it. An exception it raises propagates and fails the run. The API worker uses it for
             the job's ``broadcaster_login`` and ``profile_image_url`` (#265).
+        on_stage_fraction: Called with a stage name and the fraction of it done (0-1) while
+            the stage measures one (#287): ``downloading_audio`` while the audio downloads (the
+            download's fraction times `AUDIO_DOWNLOAD_SHARE`), throttled to about once a second.
+            Never called for a stage that doesn't measure its progress, nor while a file the
+            user has is converted. An exception it raises is logged and stops the reports. The
+            API worker uses it for the job's ``stage_fraction`` and estimate (§ 3.4).
 
     Returns:
         The written `AnalysisResult`, ranked candidates first.
@@ -362,6 +377,11 @@ def analyze_vod(
                 f"{step.step}_missing", _missing_message(step.step, step.outcome, step.detail)
             )
 
+    def audio_progress(fraction: float) -> None:
+        # The download is most of the audio stage; the WAV conversion is the rest (#287).
+        if on_stage_fraction is not None:
+            on_stage_fraction("downloading_audio", round(fraction * AUDIO_DOWNLOAD_SHARE, 4))
+
     _timed(
         "ingest",
         lambda: ingest_vod(
@@ -371,6 +391,7 @@ def analyze_vod(
             media_file=video_file,
             after_vod_meta=check_vod,
             on_step=None if (on_stage is None and on_warnings is None) else step_stage,
+            on_audio_progress=None if on_stage_fraction is None else audio_progress,
         ),
     )
     catalog = read_catalog(data_dir)

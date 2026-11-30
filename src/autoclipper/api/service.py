@@ -40,12 +40,13 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Final, Literal, Protocol, TypeVar
+from typing import Final, Literal, NamedTuple, Protocol, TypeVar
 
 from pydantic import ValidationError
 
 from autoclipper.analysis import AnalysisResult, AnalysisWarning, Candidate
 from autoclipper.analyze import DEFAULT_SCORER, AnalyzeError, analyze_vod
+from autoclipper.analyze import result_path as analysis_result_path
 from autoclipper.api import mock, timeline_media
 from autoclipper.api.estimate import JobEstimate, cached_stages
 from autoclipper.api.store import (
@@ -155,7 +156,7 @@ from autoclipper.ingest.media import (
     VodAccessRestrictedError,
     VodUnavailableError,
 )
-from autoclipper.ingest.twitch_api import Broadcaster
+from autoclipper.ingest.twitch_api import Broadcaster, HelixClient, resolve_thumbnail_url
 from autoclipper.ingest.vod import IngestTools, read_vod
 from autoclipper.schemas import (
     BUILTIN_PROFILE_IDS,
@@ -172,6 +173,7 @@ from autoclipper.schemas import (
     ArchiveKind,
     ArchiveOmission,
     CandidateMedia,
+    CaptionOptions,
     CaptionStyle,
     ClipLength,
     ClipTimeline,
@@ -190,6 +192,7 @@ from autoclipper.schemas import (
     JobListResponse,
     JobOptions,
     JobOutputs,
+    JobRenderProgress,
     JobRenderSummary,
     JobSummary,
     Layout,
@@ -393,6 +396,7 @@ class AnalyzeRunner(Protocol):
         range_end_s: float | None,
         clip_length: ClipLength,
         on_broadcaster: Callable[[Broadcaster], None],
+        on_stage_fraction: Callable[[str, float], None],
     ) -> AnalysisResult:
         """Return the analysis or raise."""
         ...
@@ -537,8 +541,16 @@ class _JobRecord:
     options: JobOptions = field(default_factory=JobOptions)
     broadcaster_login: str | None = None
     profile_image_url: str | None = None
+    # True from the moment the job is done until its automatic renders are queued (§ 6.1a), so
+    # its `automatic_renders` say the count isn't known yet. Not persisted.
+    queuing_outputs: bool = False
 
-    def model(self, *, queue_position: int | None = None) -> Job:
+    def model(
+        self,
+        *,
+        queue_position: int | None = None,
+        automatic_renders: JobRenderProgress | None = None,
+    ) -> Job:
         return Job(
             job_id=self.job_id,
             video_id=self.video_id,
@@ -553,6 +565,7 @@ class _JobRecord:
             finished_at=self.times.finished_at,
             options=self.options,
             queue_position=queue_position,
+            automatic_renders=automatic_renders,
         )
 
     def to_stored(self) -> StoredJobRecord:
@@ -608,11 +621,15 @@ class _RenderRecord:
     # from the render's `LayoutWarning`; None when it rendered as asked.
     effective_layout: str | None = None
     layout_note: str | None = None
-    # A highlights video's caption style (#259); an export's is in `request`.
+    # A highlights video's caption style (#259) and options (#302); an export's are in `request`.
     caption_style: CaptionStyle | None = None
-    # Queued automatically when its job finished (#187): runs after user work and may be
-    # dropped while still queued. Not persisted; a restart fails queued renders anyway.
+    caption_options: CaptionOptions | None = None
+    # Queued at automatic priority (#187): runs after user work and may be dropped while still
+    # queued. Cleared when a user asks for it. Not persisted; a restart fails queued renders.
     auto: bool = False
+    # Queued by its job when the job finished (§ 6.1a), for the job's `automatic_renders`;
+    # unlike `auto`, it stays set when a user asks for the render, and it is persisted.
+    automatic: bool = False
 
     def export_model(self, *, filename: str | None = None) -> Export:
         assert self.request is not None
@@ -641,6 +658,7 @@ class _RenderRecord:
             crop=self.request.crop,
             facecam_crop=self.request.facecam_crop,
             caption_style=self.request.caption_style,
+            caption_options=self.request.caption_options,
         )
 
     def highlights_model(self, *, filename: str | None = None) -> HighlightsVideo:
@@ -663,6 +681,7 @@ class _RenderRecord:
             updated_at=self.times.updated_at,
             finished_at=self.times.finished_at,
             caption_style=self.caption_style,
+            caption_options=self.caption_options,
         )
 
     def summary_model(self) -> JobRenderSummary:
@@ -687,6 +706,7 @@ class _RenderRecord:
             duration_s=duration_s,
             created_at=self.times.created_at,
             finished_at=self.times.finished_at,
+            automatic=self.automatic,
         )
 
     def to_stored(self) -> StoredRenderRecord:
@@ -713,6 +733,8 @@ class _RenderRecord:
             effective_layout=self.effective_layout,
             layout_note=self.layout_note,
             caption_style=self.caption_style,
+            caption_options=self.caption_options,
+            automatic=self.automatic,
         )
 
 
@@ -1096,6 +1118,8 @@ class MockService:
                 effective_layout=stored_render.effective_layout,
                 layout_note=stored_render.layout_note,
                 caption_style=stored_render.caption_style,
+                caption_options=stored_render.caption_options,
+                automatic=stored_render.automatic,
             )
             if render.state in ("queued", "running"):
                 render.state = "failed"
@@ -1127,6 +1151,16 @@ class MockService:
     def caption_styles(self) -> tuple[CaptionStyle, ...]:
         """The caption styles this server accepts and renders (§ 9.5): all of them (#261)."""
         return CAPTION_STYLES
+
+    @property
+    def caption_options_rendered(self) -> bool:
+        """Whether this server's renders apply `caption_options` (§ 6.6a, `Health.caption_options`).
+
+        Every server accepts, stores, echoes and compares them. The renderers don't take them
+        yet, so pipeline mode says so; the mock says it does, so the screens can be built
+        against it (its sample renders don't apply them either).
+        """
+        return self.job_runner == "mock"
 
     def _check_caption_style(self, style: str | None, field: str = "caption_style") -> None:
         """`422 invalid_request` for a caption style this server doesn't render."""
@@ -1335,38 +1369,61 @@ class MockService:
             self._check_caption_style(profile.caption_style, f"profiles.{index}.caption_style")
         settings = _checked_profiles(request)
         with self._lock:
-            self._store.set_setting(_PROFILES_KEY, settings.model_dump(mode="json"))
+            self._store.set_setting(_PROFILES_KEY, _profiles_json(settings))
         return settings
 
     # --- VOD lookup ----------------------------------------------------------------------------
 
     def remember_vod_info(self, info: VodInfo) -> None:
-        """Keep a looked-up VOD so a job created for it shows its title and channel at once."""
+        """Keep a looked-up VOD so a job created for it shows its title and channel at once.
+
+        Jobs of the VOD that are missing any of those fields (from before lookups, or created
+        without one) get them now too, so the Library and the start page's recent list show
+        their thumbnail (#302).
+        """
         with self._lock:
             self._vod_infos.pop(info.video_id, None)
             self._vod_infos[info.video_id] = info
             while len(self._vod_infos) > _MAX_VOD_INFOS:
                 self._vod_infos.pop(next(iter(self._vod_infos)))
+            for record in self._jobs.values():
+                if record.video_id == info.video_id and _fill_vod_fields(
+                    record, info, only_missing=True
+                ):
+                    self._persist_job(record)
 
-    def _prefill_vod_locked(self, record: "_JobRecord") -> None:
-        """Fill a new job's VOD and channel fields from what the server already knows.
+    def _prefill_vod_locked(self, record: "_JobRecord", *, only_missing: bool = False) -> bool:
+        """Fill a job's VOD and channel fields from what the server already knows.
 
         The mock knows its scenarios' VODs; the pipeline knows VODs looked up recently. The
-        worker overwrites them with the result's values when the job finishes.
+        worker overwrites them with the result's values when the job finishes. With
+        `only_missing`, fields the job already has are kept. Returns whether anything changed.
         """
         if self.job_runner == "mock":
             info = mock.vod_lookup_for(record.video_id, existing_job_id=None).info
         else:
             info = self._vod_infos.get(record.video_id)
         if info is None:
-            return
-        record.title = info.title
-        record.broadcaster_id = info.broadcaster_id
-        record.broadcaster_display_name = info.broadcaster_display_name
-        record.duration_s = info.duration_s
-        record.thumbnail_url = info.thumbnail_url
-        record.broadcaster_login = info.broadcaster_login
-        record.profile_image_url = info.profile_image_url
+            return False
+        return _fill_vod_fields(record, info, only_missing=only_missing)
+
+    def vod_lookup_jobs(self, video_id: str) -> dict[str, object]:
+        """The `VodInfo` fields about earlier analyses of `video_id` (§ 3.10, #302).
+
+        ``existing_job_id`` and ``existing_job_finished_at``: the newest job of the VOD that is
+        done with its result on disk; ``active_job_id``: the newest queued or running one. Any
+        video source or options.
+        """
+        with self._lock:
+            done = self._newest_done_locked().get(video_id)
+        active = self.active_jobs_by_video().get(video_id)
+        return {
+            "existing_job_id": None if done is None else done.job_id,
+            "existing_job_finished_at": None
+            if done is None
+            else done.times.finished_at or done.times.updated_at,
+            "active_job_id": active,
+        }
 
     # --- Jobs ----------------------------------------------------------------------------------
 
@@ -1438,6 +1495,9 @@ class MockService:
                 reusable = None if request.reanalyze else self._reusable_job(key)
             added: JobOutputs | None = None
             if reusable is not None:
+                # A job from before lookups, or made without one, gets what a lookup since knows.
+                if self._prefill_vod_locked(reusable, only_missing=True):
+                    self._persist_job(reusable)
                 model, added = self._merge_outputs_locked(reusable, job_options.outputs)
                 reused_id = reusable.job_id
                 created_id = None
@@ -1465,7 +1525,12 @@ class MockService:
             self._enqueue_job(created_id)
             return model, True
         if reused_id is not None and added is not None:  # outside the lock: renders take it
-            self._queue_automatic_outputs(reused_id, clips=added.clips, highlights=added.highlights)
+            try:
+                self._queue_automatic_outputs(
+                    reused_id, clips=added.clips, highlights=added.highlights
+                )
+            finally:
+                self._outputs_queued(reused_id)
         return model, False
 
     def _merge_outputs_locked(
@@ -1492,7 +1557,11 @@ class MockService:
             clips=merged.clips and not outputs.clips,
             highlights=merged.highlights and not outputs.highlights,
         )
-        return self._job_model(record), added if record.state == "done" else None
+        if record.state != "done":
+            return self._job_model(record), None
+        # The caller queues the new outputs now; until then the count isn't known (§ 3.4).
+        record.queuing_outputs = self.auto_export_top > 0
+        return self._job_model(record), added
 
     def reanalyze_job(self, job_id: str) -> tuple[Job, bool]:
         """Analyze a job's VOD and video source again from scratch (#187).
@@ -1515,7 +1584,10 @@ class MockService:
     def _job_model(self, record: _JobRecord) -> Job:
         """The job as the API shows it, with its queue position (call with the lock held)."""
         self._current_progress_locked(record)
-        return record.model(queue_position=self._queue_position(record))
+        return record.model(
+            queue_position=self._queue_position(record),
+            automatic_renders=self._automatic_renders_locked(record),
+        )
 
     def _queue_position(self, record: _JobRecord) -> int | None:
         """1-based place of a queued job in the order the workers will start it, else None."""
@@ -1583,7 +1655,7 @@ class MockService:
         estimate = self._estimates.get(job_id)
         if estimate is None:
             return progress
-        fraction, eta_s = estimate.estimate(self.monotonic(), progress.stage_fraction)
+        fraction, eta_s = estimate.estimate(self.monotonic())
         return progress.model_copy(update={"overall_fraction": fraction, "eta_s": eta_s})
 
     def _active_job(self, key: "_JobKey") -> _JobRecord | None:
@@ -1743,13 +1815,29 @@ class MockService:
         )
 
     def delete_job(self, job_id: str, *, delete_exports: bool = False) -> DeleteJobResponse:
-        """Delete a finished job from the index and optionally remove its rendered files."""
+        """Delete a finished job's Library row and optionally remove its rendered files (§ 3.8).
+
+        The row is the job and every other analysis of the same VOD, video source and options
+        (`_job_key`): older analyses a re-analysis hid (§ 3.7) go with it, so neither the
+        Library nor a new ``POST /jobs`` brings one back, and analyzing the VOD again starts a
+        new analysis. When no job of the VOD is left, the VOD's own saved analysis
+        (``<artifacts_dir>/analysis/<video_id>.json``, which the channel list reads as
+        "analyzed") goes too. The ingest cache in the data directory is kept.
+        """
         with self._lock:
             record = self._job(job_id)
-            child_renders = [r for r in self._renders.values() if r.job_id == job_id]
+            key = _job_key(record)
+            others = sorted(
+                (r for r in self._jobs.values() if r.job_id != job_id and _job_key(r) == key),
+                key=_job_sort_key,
+                reverse=True,
+            )
+            members = [record, *others]
+            member_ids = {member.job_id for member in members}
+            child_renders = [r for r in self._renders.values() if r.job_id in member_ids]
             if (
-                job_id in self._deleting
-                or record.state in ("queued", "running")
+                member_ids & self._deleting
+                or any(member.state in ("queued", "running") for member in members)
                 or any(r.state == "running" for r in child_renders)
             ):
                 raise ApiException(
@@ -1765,9 +1853,10 @@ class MockService:
                 self._renders.pop(render_id, None)
             self._store.delete_renders(cancelled)
             child_renders = [r for r in child_renders if r.state != "queued"]
-            self._deleting.add(job_id)
-            result_path = record.result_path
+            self._deleting.update(member_ids)
+            result_paths = [m.result_path for m in members if m.result_path is not None]
             render_files = [r.file for r in child_renders if r.file is not None]
+            vod_result = self._vod_result_path(record.video_id, keep_for=member_ids)
 
         deleted_files = 0
         failed_paths: list[Path] = []
@@ -1787,11 +1876,10 @@ class MockService:
                         deleted_files += 1
 
             analysis_root = self.output_dir / "analysis"
-            if (
-                not failed_paths
-                and result_path is not None
-                and _is_within(result_path, analysis_root)
-            ):
+            results = [path for path in result_paths if _is_within(path, analysis_root)]
+            if vod_result is not None:
+                results.append(vod_result)
+            for result_path in results if not failed_paths else ():
                 try:
                     result_path.unlink()
                 except FileNotFoundError:
@@ -1804,20 +1892,42 @@ class MockService:
                 raise ApiException(500, "delete_failed", _DELETE_FAILED)
 
             with self._lock:
-                self._store.delete_job(job_id)
-                self._jobs.pop(job_id, None)
+                for member in members:
+                    self._store.delete_job(member.job_id)
+                    self._jobs.pop(member.job_id, None)
+                    self._file_media.pop(member.job_id, None)
                 for render in child_renders:
                     self._renders.pop(render.render_id, None)
-                self._file_media.pop(job_id, None)
-                for seg_key in [key for key in self._segments if key[0] == job_id]:
+                for seg_key in [key for key in self._segments if key[0] in member_ids]:
                     self._segments.pop(seg_key, None)
-                for framing_key in [key for key in self._framings if key[0] == job_id]:
+                for framing_key in [key for key in self._framings if key[0] in member_ids]:
                     self._framings.pop(framing_key, None)
         finally:
             with self._lock:
-                self._deleting.discard(job_id)
+                self._deleting.difference_update(member_ids)
 
-        return DeleteJobResponse(job_id=job_id, deleted=True, deleted_files=deleted_files)
+        return DeleteJobResponse(
+            job_id=job_id,
+            deleted=True,
+            deleted_files=deleted_files,
+            deleted_job_ids=tuple(member.job_id for member in members),
+        )
+
+    def _vod_result_path(self, video_id: str, *, keep_for: set[str]) -> Path | None:
+        """The VOD's own saved analysis to delete with `keep_for`, else None (lock held).
+
+        Pipeline mode only: ``analyze_vod`` writes ``<artifacts_dir>/analysis/<video_id>.json``
+        next to each job's own copy. It goes once no job of the VOD outside `keep_for` remains.
+        """
+        if self.job_runner != "pipeline" or self.artifacts_dir is None:
+            return None
+        if any(r.video_id == video_id and r.job_id not in keep_for for r in self._jobs.values()):
+            return None
+        try:
+            path = analysis_result_path(self.artifacts_dir, video_id)
+        except ValueError:
+            return None
+        return path if _is_within(path, self.artifacts_dir / "analysis") else None
 
     def _job_summary(
         self,
@@ -1882,6 +1992,7 @@ class MockService:
             queue_position=queue_positions.get(record.job_id) if record.state == "queued" else None,
             broadcaster_login=record.broadcaster_login,
             profile_image_url=record.profile_image_url,
+            automatic_renders=self._automatic_renders_locked(record, renders),
         )
 
     def _result_available(self, record: _JobRecord) -> bool:
@@ -1916,15 +2027,40 @@ class MockService:
     def done_jobs_by_video(self) -> dict[str, str]:
         """Map each video ID with a finished job whose result is available to its most recent ID."""
         with self._lock:
-            latest: dict[str, tuple[datetime, str]] = {}
-            for record in self._jobs.values():
-                if not self._result_available(record):
-                    continue
-                finished = record.times.finished_at or record.times.updated_at
-                prev = latest.get(record.video_id)
-                if prev is None or finished >= prev[0]:
-                    latest[record.video_id] = (finished, record.job_id)
-            return {video_id: job_id for video_id, (_, job_id) in latest.items()}
+            return {
+                video_id: record.job_id for video_id, record in self._newest_done_locked().items()
+            }
+
+    def _newest_done_locked(self) -> dict[str, _JobRecord]:
+        """Each video ID's most recently finished job with its result available (lock held)."""
+        latest: dict[str, _JobRecord] = {}
+        for record in self._jobs.values():
+            if record.job_id in self._deleting or not self._result_available(record):
+                continue
+            finished = record.times.finished_at or record.times.updated_at
+            prev = latest.get(record.video_id)
+            if prev is None or finished >= (prev.times.finished_at or prev.times.updated_at):
+                latest[record.video_id] = record
+        return latest
+
+    def _automatic_renders_locked(
+        self, record: _JobRecord, renders: Iterable[_RenderRecord] | None = None
+    ) -> JobRenderProgress | None:
+        """How far a done job's automatic renders have got (§ 3.4, § 6.1a); None until done.
+
+        `renders` are the job's renders when the caller has them, else all of the service's.
+        Call with the lock held.
+        """
+        if record.state != "done":
+            return None
+        pool = self._renders.values() if renders is None else renders
+        mine = [r for r in pool if r.job_id == record.job_id and r.automatic]
+        return JobRenderProgress(
+            total=len(mine),
+            done=sum(r.state == "done" for r in mine),
+            failed=sum(r.state == "failed" for r in mine),
+            queuing=record.queuing_outputs,
+        )
 
     def candidate_media(self, job_id: str, candidate_id: str) -> CandidateMedia:
         """Preview and export availability of one candidate (§ 5).
@@ -2508,6 +2644,10 @@ class MockService:
                     if existing.auto and not auto and existing.state == "queued":
                         existing.auto = False  # someone is waiting for it now
                         promote = existing.render_id
+                    if auto and not existing.automatic:
+                        # One of the job's own outputs now, so its `automatic_renders` count it.
+                        existing.automatic = True
+                        self._persist_render(existing)
                     reused = existing.export_model(filename=filename)
                     break
             if reused is None:
@@ -2524,6 +2664,7 @@ class MockService:
                     effective_layout=request.layout if layout_note is not None else None,
                     layout_note=layout_note,
                     auto=auto,
+                    automatic=auto,
                 )
                 self._persist_render(record)
                 self._renders[record.render_id] = record
@@ -2633,8 +2774,11 @@ class MockService:
                     # The style only matters with captions on, and null is classic (§ 6.6).
                     and (
                         not request.captions
-                        or caption_style_named(existing.caption_style)
-                        == caption_style_named(request.caption_style)
+                        or (
+                            caption_style_named(existing.caption_style)
+                            == caption_style_named(request.caption_style)
+                            and existing.caption_options == request.caption_options
+                        )
                     )
                     and (
                         existing.state in ("queued", "running")
@@ -2650,6 +2794,9 @@ class MockService:
                     if existing.auto and not auto and existing.state == "queued":
                         existing.auto = False  # someone is waiting for it now
                         promote = existing.render_id
+                    if auto and not existing.automatic:
+                        existing.automatic = True
+                        self._persist_render(existing)
                     reused = existing.highlights_model(filename=filename)
                     break
             else:
@@ -2667,7 +2814,9 @@ class MockService:
                     order=request.order,
                     duration_s=total,
                     caption_style=request.caption_style,
+                    caption_options=request.caption_options,
                     auto=auto,
+                    automatic=auto,
                 )
                 self._persist_render(record)
                 self._renders[record.render_id] = record
@@ -3419,6 +3568,7 @@ class MockService:
             record.warnings = scenario.warnings
             record.state = "done"
             record.progress = None
+            record.queuing_outputs = self._queues_outputs(record)
             record.times.updated_at = record.times.finished_at = now
             self._persist_job(record)
         self._queue_top_exports(job_id)
@@ -3482,6 +3632,29 @@ class MockService:
                 rec.times.updated_at = self.clock()
                 self._persist_job(rec)
 
+        persisted_fraction_at = [0.0]
+
+        def stage_fraction(name: str, fraction: float) -> None:
+            # A measured share of the current stage (#287): the audio download's, as it goes.
+            now = self.monotonic()
+            with self._lock:
+                rec = self._jobs.get(job_id)
+                if rec is None or rec.progress is None or rec.progress.stage != name:
+                    return
+                estimate = self._estimates.get(job_id)
+                if estimate is not None:
+                    estimate.stage_progress(name, fraction, now)
+                progress = rec.progress.model_copy(
+                    update={"stage_fraction": min(max(fraction, 0.0), 1.0)}
+                )
+                rec.progress = self._estimated_progress_locked(job_id, progress)
+                rec.times.updated_at = self.clock()
+                # Reads come from memory; the database only needs it now and then (a restart
+                # fails a running job anyway).
+                if now - persisted_fraction_at[0] >= _PERSIST_FRACTION_EVERY_S:
+                    persisted_fraction_at[0] = now
+                    self._persist_job(rec)
+
         def warnings(found: Sequence[AnalysisWarning]) -> None:
             with self._lock:  # the job's warnings mean "degradations found so far" (§ 3.5)
                 rec = self._jobs.get(job_id)
@@ -3512,6 +3685,7 @@ class MockService:
         tools = self.tools_for()
         log.info("pipeline job start job_id=%s video_id=%s", job_id, video_id)
         try:
+            self._fill_vod_from_twitch(job_id, video_id, tools.helix)
             result = self.analyze(
                 video_id,
                 data_dir=self.data_dir,
@@ -3527,6 +3701,7 @@ class MockService:
                 range_end_s=options.range_end_s,
                 clip_length=options.clip_length,
                 on_broadcaster=broadcaster,
+                on_stage_fraction=stage_fraction,
             )
         except AnalyzeError as exc:  # the analysis failed with a § 3.5 code
             self._fail_job(job_id, ApiError(code=exc.code, message=exc.message))
@@ -3551,6 +3726,7 @@ class MockService:
             rec.warnings = result.warnings
             rec.state = "done"
             rec.progress = None
+            rec.queuing_outputs = self._queues_outputs(rec)
             rec.times.updated_at = rec.times.finished_at = now
             self._persist_job(rec)
         log.info(
@@ -3561,6 +3737,47 @@ class MockService:
             len(result.warnings),
         )
         self._queue_top_exports(job_id)
+
+    def _fill_vod_from_twitch(self, job_id: str, video_id: str, helix: HelixClient | None) -> None:
+        """Give a job that started without a VOD lookup its title, length and thumbnail (#302).
+
+        A job created right after a lookup or a channel listing already has them (§ 3.10);
+        one created from a bare link (an API client, a reload after a restart) doesn't, and the
+        VOD's saved metadata has no thumbnail. One Get Videos call fills what's missing, and the
+        VOD's length starts the progress estimate. Best effort: a failure is logged, and the
+        analysis reports a VOD Twitch doesn't have by itself (§ 3.5).
+        """
+        if helix is None:
+            return
+        with self._lock:
+            record = self._jobs.get(job_id)
+            if record is None or record.thumbnail_url is not None:
+                return
+        try:
+            (vod,) = helix.get_videos([video_id])
+        except Exception as exc:  # the analysis makes the same call and reports what it means
+            log.info("vod details for the library unavailable job_id=%s error=%r", job_id, exc)
+            return
+        with self._lock:
+            record = self._jobs.get(job_id)
+            if record is None:
+                return
+            changed = False
+            for name, value in (
+                ("title", vod.title),
+                ("broadcaster_id", vod.broadcaster_id),
+                ("duration_s", vod.duration_s if vod.duration_s > 0 else None),
+                ("thumbnail_url", resolve_thumbnail_url(vod.thumbnail_url)),
+            ):
+                if value is not None and getattr(record, name) is None:
+                    setattr(record, name, value)
+                    changed = True
+            estimate = self._estimates.get(job_id)
+            if estimate is not None and estimate.vod_s is None and vod.duration_s > 0:
+                estimate.vod_s = vod.duration_s
+            if changed:
+                record.times.updated_at = self.clock()
+                self._persist_job(record)
 
     def _update_estimate_inputs(self, job_id: str, video_id: str, *, catalog: bool) -> None:
         """Tell a running job's estimate what the data directory knows about its VOD (#262).
@@ -3600,7 +3817,22 @@ class MockService:
 
     def _queue_top_exports(self, job_id: str) -> None:
         """Queue a finished job's automatic outputs on the render workers (§ 6.1a, #187, #268)."""
-        self._queue_automatic_outputs(job_id)
+        try:
+            self._queue_automatic_outputs(job_id)
+        finally:
+            self._outputs_queued(job_id)
+
+    def _queues_outputs(self, record: _JobRecord) -> bool:
+        """Whether a job turning done will queue automatic renders (its `queuing_outputs`)."""
+        outputs = record.options.outputs
+        return self.auto_export_top > 0 and (outputs.clips or outputs.highlights)
+
+    def _outputs_queued(self, job_id: str) -> None:
+        """A job's automatic renders are queued: its `automatic_renders.total` is known now."""
+        with self._lock:
+            record = self._jobs.get(job_id)
+            if record is not None:
+                record.queuing_outputs = False
 
     def _queue_automatic_outputs(
         self, job_id: str, *, clips: bool | None = None, highlights: bool | None = None
@@ -3666,20 +3898,21 @@ class MockService:
             self._store.delete_renders(dropped)
         log.info("dropped %d waiting auto renders", len(dropped))
 
-    def _automatic_captions(self, options: JobOptions) -> tuple[bool, CaptionStyle | None, bool]:
-        """A job's automatic captions and caption style (§ 6.1a), and whether the style fell back.
+    def _automatic_captions(self, options: JobOptions) -> "_AutoCaptions":
+        """A job's automatic captions, caption style and options (§ 6.1a).
 
         Captions are on unless the job turned them off, when the server can caption (`null` and
-        `true` both mean "on when available"). The style counts only with captions on; one this
-        server no longer lists falls back to the default (classic, sent as `null`).
+        `true` both mean "on when available"). The style and the caption options count only with
+        captions on; a style this server no longer lists falls back to the default (classic,
+        sent as `null`), which the result says.
         """
         captions = options.captions is not False and self.captions_available
         if not captions:
-            return False, None, False
+            return _AutoCaptions(False, None, False, None)
         style = options.caption_style
         if style is not None and style not in self.caption_styles:
-            return True, None, True
-        return True, style, False
+            return _AutoCaptions(True, None, True, options.caption_options)
+        return _AutoCaptions(True, style, False, options.caption_options)
 
     def _default_export_requests(self, job_id: str) -> list[tuple[CreateExportRequest, str | None]]:
         """The results page's default export request for each of a job's top candidates (§ 6.1a).
@@ -3697,7 +3930,7 @@ class MockService:
             if record is None or not self._result_available(record) or record.result is None:
                 return requests
             options = record.options
-        captions, style, style_fell_back = self._automatic_captions(options)
+        auto_captions = self._automatic_captions(options)
         with self._lock:
             record = self._jobs.get(job_id)
             if record is None or record.result is None:
@@ -3721,10 +3954,13 @@ class MockService:
                             start_s=candidate.start_s,
                             end_s=candidate.end_s,
                             layout=layout,
-                            captions=captions,
-                            caption_style=style,
+                            captions=auto_captions.captions,
+                            caption_style=auto_captions.style,
+                            caption_options=auto_captions.options,
                         ),
-                        _fallback_note(layout=layout_fell_back, caption_style=style_fell_back),
+                        _fallback_note(
+                            layout=layout_fell_back, caption_style=auto_captions.style_fell_back
+                        ),
                     )
                 )
         return requests
@@ -3742,7 +3978,7 @@ class MockService:
             if record is None or not self._result_available(record) or record.result is None:
                 return None
             options = record.options
-        captions, style, _ = self._automatic_captions(options)
+        auto_captions = self._automatic_captions(options)
         segments: list[HighlightsSegment] = []
         total_s = 0.0
         with self._lock:
@@ -3775,8 +4011,9 @@ class MockService:
             job_id=job_id,
             segments=segments,
             order="chronological",
-            captions=captions,
-            caption_style=style,
+            captions=auto_captions.captions,
+            caption_style=auto_captions.style,
+            caption_options=auto_captions.options,
         )
 
     def _fail_job(self, job_id: str, error: ApiError) -> None:
@@ -4840,6 +5077,8 @@ class MockService:
 
 
 _INTERNAL: Final = "Something went wrong on the server. Try again."
+_PERSIST_FRACTION_EVERY_S: Final = 5.0
+"""A running job's measured stage fraction is saved at most this often (reads use memory)."""
 _PROFILES_KEY: Final = "profiles"
 _MAX_VOD_INFOS: Final = 256
 _FRAMING_FILE_MISSING: Final = (
@@ -4875,6 +5114,43 @@ _HIGHLIGHTS_INTERRUPTED: Final = ApiError(
 
 type _JobKey = tuple[str, str | None, str | None, float | None, float | None, str]
 """What makes two analyses the same (`_job_key`)."""
+
+
+class _AutoCaptions(NamedTuple):
+    """The captions of a job's automatic renders (`MockService._automatic_captions`)."""
+
+    captions: bool
+    style: CaptionStyle | None
+    style_fell_back: bool
+    options: CaptionOptions | None
+
+
+_VOD_FIELDS: Final = (
+    "title",
+    "broadcaster_id",
+    "broadcaster_display_name",
+    "duration_s",
+    "thumbnail_url",
+    "broadcaster_login",
+    "profile_image_url",
+)
+"""The job fields a VOD lookup fills (`_fill_vod_fields`), named as on `VodInfo`."""
+
+
+def _fill_vod_fields(record: _JobRecord, info: VodInfo, *, only_missing: bool) -> bool:
+    """Copy `info`'s VOD and channel fields onto `record`; returns whether any changed.
+
+    With `only_missing`, a field the job already has is kept. A null in `info` never clears one.
+    """
+    changed = False
+    for name in _VOD_FIELDS:
+        value = getattr(info, name)
+        if value is None or (only_missing and getattr(record, name) is not None):
+            continue
+        if getattr(record, name) != value:
+            setattr(record, name, value)
+            changed = True
+    return changed
 
 
 def _automatic_layout(wanted: Layout | None, offered: Sequence[str]) -> Layout | None:
@@ -4916,14 +5192,17 @@ def _fallback_note(*, layout: bool, caption_style: bool) -> str | None:
 
 
 def _reuse_form(request: CreateExportRequest) -> CreateExportRequest:
-    """An export request as reuse compares it (§ 6.1, § 6.6).
+    """An export request as reuse compares it (§ 6.1, § 6.6, § 6.6a).
 
-    The caption style counts only with captions on, and `null` counts as `classic`, so a
-    captioned render saved before #261 (with no style) is reused for either. Crops count at
-    4 decimals (`_quantised_rect`).
+    The caption style and caption options count only with captions on, and a `null` style
+    counts as `classic`, so a captioned render saved before #261 (with no style) is reused for
+    either. Crops count at 4 decimals (`_quantised_rect`).
     """
     style = caption_style_named(request.caption_style) if request.captions else None
-    return _with_quantised_crops(request).model_copy(update={"caption_style": style})
+    options = request.caption_options if request.captions else None
+    return _with_quantised_crops(request).model_copy(
+        update={"caption_style": style, "caption_options": options}
+    )
 
 
 # Crop overrides are kept to this many decimals: 1e-4 of a 1920 px frame is 0.19 px.
@@ -5014,6 +5293,24 @@ def _checked_profiles(request: UpdateProfilesRequest) -> ProfileSettings:
     return ProfileSettings(
         profiles=tuple(request.profiles), default_profile_id=request.default_profile_id
     )
+
+
+def _profiles_json(settings: ProfileSettings) -> dict[str, object]:
+    """Profiles as saved: a profile's null `caption_options` is left out.
+
+    Builds from before #302 reject an unknown key and fall back to the built-ins, so leaving the
+    null field out keeps the saved profiles readable by them.
+    """
+    return {
+        "profiles": [
+            profile.model_dump(
+                mode="json",
+                exclude={"caption_options"} if profile.caption_options is None else None,
+            )
+            for profile in settings.profiles
+        ],
+        "default_profile_id": settings.default_profile_id,
+    }
 
 
 def _load_profiles(raw: object) -> ProfileSettings:

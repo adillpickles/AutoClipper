@@ -32,6 +32,11 @@ checking, and a segment file with its final name is a complete, checked download
 Download failures raise a subclass of `AudioDownloadError`, so the CLI can map them to exit codes
 (docs/development/conventions.md §7). yt-dlp has no error codes, so `classify_download_error`
 reads its exception types and messages; see that function for the heuristics.
+
+Progress (#287): a `DownloadRequest` may carry an `on_progress` callback, which
+`YtDlpDownloader` calls with the fraction downloaded (`download_fraction`: fragments done of
+the count for Twitch's HLS, else bytes of the known or estimated total), throttled by
+`ProgressThrottle`. The API reports it as the audio stage's ``stage_fraction``.
 """
 
 import contextvars
@@ -43,10 +48,11 @@ import math
 import mmap
 import os
 import re
+import time
 import traceback
 import warnings
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final, Protocol
 
@@ -151,6 +157,11 @@ NORMALIZE_TIMEOUT_S: Final = 3600.0
 
 # yt-dlp's file name (without extension) while a download is incomplete.
 _STAGING_SUFFIX: Final = ".download"
+
+# A download's progress is passed on at most this often, or when it has moved this much (#287);
+# yt-dlp calls its hooks for every chunk of every fragment.
+PROGRESS_INTERVAL_S: Final = 1.0
+PROGRESS_STEP: Final = 0.01
 
 # File extensions for containers whose ffprobe name differs from what yt-dlp reports: Twitch's
 # HLS formats say "mp4", but without yt-dlp's FFmpeg remux the file is the MPEG-TS segments.
@@ -520,11 +531,87 @@ class DownloadRequest:
         output_dir: The directory to write into.
         stem: The file name without extension; the downloader appends ``.<ext>``. Every file the
             downloader writes, partial ones included, is named ``<stem>.<something>``.
+        on_progress: Called with the fraction downloaded so far (0-1) while the download runs,
+            when the downloader can tell; None for no reports. A downloader may ignore it.
     """
 
     url: str
     output_dir: Path
     stem: str
+    on_progress: Callable[[float], None] | None = field(default=None, compare=False)
+
+
+def download_fraction(status: Mapping[str, object]) -> float | None:
+    """The fraction of a download done, from one of yt-dlp's progress-hook ``status`` dicts.
+
+    Twitch VODs are HLS: the fragments finished of the playlist's count, which is exact.
+    Otherwise the bytes downloaded of the total, or of yt-dlp's estimate of it. None when the
+    status says neither (or isn't a download in progress or finished).
+    """
+    state = status.get("status")
+    if state == "finished":
+        return 1.0
+    if state != "downloading":
+        return None
+
+    def number(key: str) -> float | None:
+        value = status.get(key)
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            return None
+        return float(value) if math.isfinite(value) else None
+
+    index, count = number("fragment_index"), number("fragment_count")
+    if index is not None and count is not None and count > 0:
+        return min(max(index / count, 0.0), 1.0)
+    done = number("downloaded_bytes")
+    total = number("total_bytes") or number("total_bytes_estimate")
+    if done is not None and total is not None and total > 0:
+        return min(max(done / total, 0.0), 1.0)
+    return None
+
+
+class ProgressThrottle:
+    """Passes rising progress fractions on to `report`, at most about once a `interval_s`.
+
+    A fraction is passed on when it has risen by `step` since the last one passed on, or
+    `interval_s` has gone by; 1.0 always is. Fractions that don't rise are dropped. An exception
+    `report` raises is logged once and turns reporting off: progress is a nicety, and it must
+    never fail the download it describes.
+    """
+
+    def __init__(
+        self,
+        report: Callable[[float], None],
+        *,
+        interval_s: float = PROGRESS_INTERVAL_S,
+        step: float = PROGRESS_STEP,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._report: Callable[[float], None] | None = report
+        self._interval_s = interval_s
+        self._step = step
+        self._clock = clock
+        self._last: float | None = None
+        self._last_at = 0.0
+
+    def __call__(self, fraction: float) -> None:
+        """Pass `fraction` on if it's due."""
+        if self._report is None or not math.isfinite(fraction):
+            return
+        fraction = min(max(fraction, 0.0), 1.0)
+        now = self._clock()
+        if self._last is not None:
+            if fraction <= self._last:
+                return
+            due = fraction >= 1.0 or fraction - self._last >= self._step
+            if not due and now - self._last_at < self._interval_s:
+                return
+        self._last, self._last_at = fraction, now
+        try:
+            self._report(fraction)
+        except Exception:
+            log.warning("progress report failed; no more reports for this download", exc_info=True)
+            self._report = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -651,6 +738,16 @@ class YtDlpDownloader:
             raise ValueError(f"yt-dlp would expand environment variables in {home}; rename it")
         _discard_unresumable_partials(request.output_dir, request.stem)
         options = {**ytdlp_options(request), **self._extra_options}
+        if request.on_progress is not None:
+            throttle = ProgressThrottle(request.on_progress)
+
+            def hook(status: dict[str, object]) -> None:
+                fraction = download_fraction(status)
+                if fraction is not None:
+                    throttle(fraction)
+
+            hooks = options.get("progress_hooks")
+            options["progress_hooks"] = [*(hooks if isinstance(hooks, list) else ()), hook]
         try:
             # A copied context keeps the FFmpeg location set in `_extract` inside this call.
             info = contextvars.copy_context().run(_extract, request, options)
@@ -793,6 +890,7 @@ def download_audio(
     data_dir: Path,
     downloader: Downloader | None = None,
     runner: Runner | None = None,
+    on_progress: Callable[[float], None] | None = None,
 ) -> Path:
     """Download a VOD's audio to ``<data_dir>/raw/audio/<video_id>.<ext>``, resuming if needed.
 
@@ -809,6 +907,9 @@ def download_audio(
         downloader: Does the download. Defaults to `YtDlpDownloader`; tests pass a fake.
         runner: Executes FFmpeg and FFprobe for the check. Defaults to the real binaries; tests
             pass a fake.
+        on_progress: Called with the fraction downloaded while a download runs (#287), as the
+            downloader reports it (`DownloadRequest.on_progress`). Not called when the audio is
+            already downloaded.
 
     Returns:
         The path of the complete download.
@@ -836,7 +937,7 @@ def download_audio(
 
     audio_dir.mkdir(parents=True, exist_ok=True)
     stem = f"{video_id}{_STAGING_SUFFIX}"
-    request = DownloadRequest(vod_url(video_id), audio_dir, stem)
+    request = DownloadRequest(vod_url(video_id), audio_dir, stem, on_progress=on_progress)
     download = YtDlpDownloader() if downloader is None else downloader
     log.info("downloading audio video_id=%s url=%s", video_id, request.url)
     try:
@@ -1624,13 +1725,17 @@ def prepare_vod_audio(
     data_dir: Path,
     downloader: Downloader | None = None,
     runner: Runner | None = None,
+    on_progress: Callable[[float], None] | None = None,
 ) -> NormalizedAudio:
     """Download a VOD's audio (`download_audio`) and normalize it (`normalize_audio`).
 
     Both steps skip work that is already done, so running this again after a failure resumes.
+    `on_progress` gets the download's fraction done (`download_audio`).
 
     Raises:
         The exceptions of `download_audio` and `normalize_audio`.
     """
-    source = download_audio(video_id, data_dir=data_dir, downloader=downloader, runner=runner)
+    source = download_audio(
+        video_id, data_dir=data_dir, downloader=downloader, runner=runner, on_progress=on_progress
+    )
     return normalize_audio(source, video_id, data_dir=data_dir, runner=runner)
