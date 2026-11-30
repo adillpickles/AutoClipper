@@ -235,6 +235,8 @@ def test_health_reports_the_mock_runner(
         "job_runner": "mock",
         "captions_available": False,
         "caption_styles": ["classic", "bold", "karaoke", "boxed", "minimal"],
+        # The mock says it applies caption options so the screens can be built against it.
+        "caption_options": True,
         "layouts": ["center_crop", "stacked", "fit", "screenshare"],
     }
 
@@ -348,6 +350,7 @@ def test_a_job_from_start_to_finish(client: TestClient) -> None:
     assert set(job) == {
         "job_id", "video_id", "video_path", "state", "progress", "warnings", "error",
         "created_at", "started_at", "updated_at", "finished_at", "options", "queue_position",
+        "automatic_renders",
     }  # fmt: skip
     assert job["job_id"].startswith("job_")
     assert len(job["job_id"]) == 4 + 16
@@ -3106,6 +3109,8 @@ def test_the_health_endpoint_reports_the_pipeline_runner(
         "job_runner": "pipeline",
         "captions_available": False,
         "caption_styles": ["classic", "bold", "karaoke", "boxed", "minimal"],
+        # Pipeline renders don't apply caption options yet (#313 wires them in).
+        "caption_options": False,
         "layouts": ["center_crop", "stacked", "fit", "screenshare"],
     }
 

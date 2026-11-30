@@ -259,6 +259,7 @@ DEFAULT_OPTIONS = {
     "layout": None,
     "caption_style": None,
     "captions": None,
+    "caption_options": None,
 }
 
 
@@ -286,7 +287,7 @@ def test_job_options_are_echoed_listed_and_persisted(make: Callable[..., TestCli
     }
     client = make()
     job = _done_job(client, **options)
-    expected = {**options, "range_start_s": None}
+    expected = {**options, "range_start_s": None, "caption_options": None}
     assert job["options"] == expected
     assert client.get(f"{API}/jobs").json()["items"][0]["options"] == expected
     status = client.post(f"{API}/jobs/status", json={"job_ids": [job["job_id"]]}).json()
@@ -583,6 +584,8 @@ def test_the_mock_looks_up_any_valid_vod(client: TestClient) -> None:
         "created_at": "2026-10-12T18:00:00Z",
         "duration_s": 360.0,
         "existing_job_id": None,
+        "existing_job_finished_at": None,
+        "active_job_id": None,
     }
     assert info["profile_image_url"].startswith("data:image/svg+xml,")
     assert info["thumbnail_url"].startswith("data:image/svg+xml,")
@@ -655,6 +658,8 @@ def test_the_pipeline_lookup_asks_twitch_and_prefills_the_next_job(
         "duration_s": 11313.0,
         "thumbnail_url": "https://example.invalid/thumb-320x180.jpg",
         "existing_job_id": None,
+        "existing_job_finished_at": None,
+        "active_job_id": None,
     }
     job = client.post(f"{API}/jobs", json={"vod": "9100000001"}).json()
     (summary,) = client.post(f"{API}/jobs/status", json={"job_ids": [job["job_id"]]}).json()
@@ -738,6 +743,7 @@ def test_a_fresh_library_has_the_three_builtin_profiles(client: TestClient) -> N
         "caption_style": "classic",
         "captions": True,
         "clip_length": "auto",
+        "caption_options": None,
     }
 
 

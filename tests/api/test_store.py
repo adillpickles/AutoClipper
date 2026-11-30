@@ -915,11 +915,18 @@ def test_the_library_collapses_duplicate_analyses_left_by_older_versions(
         again = client.post(f"{API}/jobs", json={"vod": "9000000001"})
         assert (again.status_code, again.json()["job_id"]) == (200, jobs[2])
 
-        # Deleting the shown row reveals the next one, with its own exports.
-        assert client.delete(f"{API}/jobs/{jobs[2]}").status_code == 200
+        # Deleting the shown row removes the whole row: the older analyses hidden behind it
+        # too (#302), so none comes back and analyzing the VOD again starts afresh.
+        deleted = client.delete(f"{API}/jobs/{jobs[2]}")
+        assert deleted.status_code == 200
+        assert deleted.json()["deleted_job_ids"] == [jobs[2], jobs[1], jobs[0]]
         listed = client.get(f"{API}/jobs").json()
-        assert [item["job_id"] for item in listed["items"]] == [other, jobs[1]]
-        assert listed["items"][1]["export_count"] == 1
+        assert [item["job_id"] for item in listed["items"]] == [other]
+        for job_id in jobs:
+            assert client.get(f"{API}/jobs/{job_id}").status_code == 404
+        fresh = client.post(f"{API}/jobs", json={"vod": "9000000001"})
+        assert fresh.status_code == 201
+        assert fresh.json()["job_id"] not in jobs
 
 
 def test_list_jobs_includes_progress_while_running_and_clears_when_done(tmp_path: Path) -> None:
@@ -1044,6 +1051,7 @@ def test_delete_job_removes_record_and_optionally_deletes_exports(tmp_path: Path
             "job_id": j_keep_files,
             "deleted": True,
             "deleted_files": 0,
+            "deleted_job_ids": [j_keep_files],
         }
         assert not res_keep_path.exists()
         assert exp_keep_path.is_file()  # kept unless delete_exports=true
@@ -1077,6 +1085,7 @@ def test_delete_job_removes_record_and_optionally_deletes_exports(tmp_path: Path
             "job_id": j_wipe_files,
             "deleted": True,
             "deleted_files": 2,
+            "deleted_job_ids": [j_wipe_files],
         }
         assert not exp_wipe_path.exists()
         assert not hl_wipe_path.exists()
