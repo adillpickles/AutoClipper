@@ -84,6 +84,7 @@ export function EditorCanvas({
   layout,
   mainCrop,
   facecamCrop,
+  facecamFocus = null,
   source,
   facecamFraction,
   captionStyle,
@@ -105,6 +106,11 @@ export function EditorCanvas({
   mainCrop: Rect | null;
   /** The facecam pane's box (Split facecam, ScreenShare). */
   facecamCrop: Rect | null;
+  /**
+   * The streamer's face, when the server trims the facecam pane around it (its own facecam, the
+   * box untouched); otherwise the pane shows the box's middle.
+   */
+  facecamFocus?: Rect | null;
   source: SourceSize | null;
   facecamFraction: number;
   /** The caption sample's style, or null for no captions. */
@@ -137,7 +143,11 @@ export function EditorCanvas({
   const facecamAspect = facecamPaneAspect(layout, source, facecamFraction);
   const facecamPlacement =
     panes.facecam && facecamAspect !== null && facecamCrop
-      ? paneVideoPlacement(facecamCrop, toRatio(facecamAspect, source))
+      ? paneVideoPlacement(
+          facecamCrop,
+          toRatio(facecamAspect, source),
+          facecamFocus,
+        )
       : null;
 
   return (

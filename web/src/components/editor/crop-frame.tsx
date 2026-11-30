@@ -274,6 +274,10 @@ export function CropFrame({
   const [announcement, setAnnouncement] = useState("");
   // The focused box (the one last touched or tabbed to) draws its corner handles on top.
   const [focusedId, setFocusedId] = useState<CropBoxSpec["id"] | null>(null);
+  // The source frame's video until it has a frame: a placeholder, not a black box (a slow
+  // preview can take a while).
+  const [frameFor, setFrameFor] = useState<string | null>(null);
+  const loading = src !== null && lead !== null && frameFor !== src;
 
   return (
     <div
@@ -288,7 +292,15 @@ export function CropFrame({
           <FollowerVideo
             lead={lead}
             src={src}
+            onFrame={() => setFrameFor(src)}
             className="absolute inset-0 size-full object-fill"
+          />
+        ) : null}
+        {loading ? (
+          <div
+            aria-hidden="true"
+            data-testid="crop-frame-loading"
+            className="absolute inset-0 bg-surface-panel motion-safe:animate-pulse"
           />
         ) : null}
         <svg

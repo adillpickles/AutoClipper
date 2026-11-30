@@ -1,6 +1,12 @@
 "use client";
 
-import { useId, type KeyboardEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 
 import { CaptionGlyph, LayoutGlyph } from "@/components/pickers/style-samples";
 import {
@@ -262,20 +268,29 @@ export function ToolStrip({
 
 /**
  * A tool's 260px panel beside the strip; on a phone, a sheet above the bottom bar. Escape or
- * the ✕ closes it.
+ * the ✕ closes it. `takeFocus` (the phone's sheet, which covers the timeline) moves focus into
+ * it when it opens, so the timeline's keys don't act on what's behind it.
  */
 export function ToolPanel({
   id,
   title,
+  takeFocus = false,
   onClose,
   children,
 }: {
   id: string;
   title: string;
+  takeFocus?: boolean;
   onClose: () => void;
   children: ReactNode;
 }) {
   const headingId = useId();
+  const ref = useRef<HTMLElement | null>(null);
+  // On opening only (a new panel is a new element): later renders leave focus where it is.
+  const focusOnOpen = useRef(takeFocus);
+  useEffect(() => {
+    if (focusOnOpen.current) ref.current?.focus({ preventScroll: true });
+  }, []);
   function handleKeyDown(event: KeyboardEvent<HTMLElement>) {
     // Keys from an overlay opened inside (an InfoTip, a portal) are its own business.
     if (!event.currentTarget.contains(event.target as Node)) return;
@@ -286,12 +301,14 @@ export function ToolPanel({
   }
   return (
     <section
+      ref={ref}
       id={id}
+      tabIndex={-1}
       aria-labelledby={headingId}
       // Its keys are its own: the timeline's shortcuts stay out of an open panel (#272).
       data-owns-keys=""
       onKeyDown={handleKeyDown}
-      className="flex w-[260px] shrink-0 flex-col gap-3 self-start overflow-y-auto rounded-card border border-border-subtle bg-surface-panel p-3 motion-safe:animate-pop-in max-sm:fixed max-sm:inset-x-0 max-sm:bottom-14 max-sm:z-40 max-sm:max-h-[60svh] max-sm:w-auto max-sm:rounded-b-none max-sm:border-x-0 max-sm:border-b-0 max-sm:p-4 sm:mt-3 sm:max-h-[calc(100%-1.5rem)]"
+      className="flex w-[260px] shrink-0 flex-col gap-3 self-start overflow-y-auto rounded-card border border-border-subtle bg-surface-panel p-3 outline-none motion-safe:animate-pop-in max-sm:fixed max-sm:inset-x-0 max-sm:bottom-14 max-sm:z-40 max-sm:max-h-[60svh] max-sm:w-auto max-sm:rounded-b-none max-sm:border-x-0 max-sm:border-b-0 max-sm:p-4 sm:mt-3 sm:max-h-[calc(100%-1.5rem)]"
     >
       <div className="flex items-center justify-between gap-2">
         <h2 id={headingId} className="text-label font-semibold">

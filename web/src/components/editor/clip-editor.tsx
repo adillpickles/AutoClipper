@@ -46,6 +46,7 @@ import {
   DEFAULT_FACECAM_FRACTION,
   defaultMainCrop,
   facecamBoxShape,
+  framingFace,
   initialFacecam,
   mainBoxShape,
   sameRect,
@@ -101,16 +102,25 @@ const MAX_BACKOFF_MS = 10_000;
 const GIVE_UP_AFTER_MS = 60_000;
 const HEALTH_TIMEOUT_MS = 3000;
 
+/** The app's standard words for a server it can't reach. */
+const UNREACHABLE =
+  "Can't reach the server. Check that AutoClipper is running, then try again.";
+
 type LoadState =
   | { kind: "loading" }
   | { kind: "ready"; result: AnalysisResult; candidate: Candidate }
-  | { kind: "problem"; title: string; message: string };
+  | { kind: "problem"; title: string; message: string; retry?: boolean };
 
 type RenderState =
   | { kind: "idle" }
   | { kind: "active"; export: Export }
   | { kind: "done"; export: Export; url: string }
-  | { kind: "failed"; message: string };
+  | {
+      kind: "failed";
+      message: string;
+      /** The server couldn't be reached (the standard copy), not a failed render. */
+      unreachable?: boolean;
+    };
 
 type CaptionsStatus = "checking" | "available" | "unavailable" | "unknown";
 
@@ -189,6 +199,7 @@ export function ClipEditor() {
   const [render, setRender] = useState<RenderState>({ kind: "idle" });
   const [videoFailed, setVideoFailed] = useState(false);
   const [mediaRetryCount, setMediaRetryCount] = useState(0);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [retryingPreview, setRetryingPreview] = useState(false);
   const [videoSize, setVideoSize] = useState<SourceSize | null>(null);
   const [lead, setLead] = useState<HTMLVideoElement | null>(null);
@@ -309,15 +320,16 @@ export function ClipEditor() {
         } else {
           setLoaded({
             kind: "problem",
-            title: "Can't reach the server",
-            message: "Check that AutoClipper is running, then reload the page.",
+            title: "Couldn't load the clip",
+            message: UNREACHABLE,
+            retry: true,
           });
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [jobId, candidateId]);
+  }, [jobId, candidateId, loadAttempt]);
 
   const readyData = loaded.kind === "ready" ? loaded : null;
 
@@ -456,9 +468,22 @@ export function ClipEditor() {
         >
           <h1 className="text-title font-semibold">{loaded.title}</h1>
           <p className="max-w-md text-ink-secondary">{loaded.message}</p>
-          <ButtonLink href={backHref} variant="secondary" className="mt-2">
-            Back to results
-          </ButtonLink>
+          <div className="mt-2 flex flex-wrap justify-center gap-2">
+            {loaded.retry && (
+              <Button
+                size="sm"
+                onClick={() => {
+                  setLoaded({ kind: "loading" });
+                  setLoadAttempt((attempt) => attempt + 1);
+                }}
+              >
+                Try again
+              </Button>
+            )}
+            <ButtonLink href={backHref} variant="secondary" size="sm">
+              Back to results
+            </ButtonLink>
+          </div>
         </main>
       </>
     );
@@ -541,6 +566,10 @@ export function ClipEditor() {
     facecamEdit !== null &&
     facecamCrop !== null &&
     !sameRect(facecamCrop, startingFacecamCrop);
+  // An export that leaves the facecam box alone uses the server's facecam, whose pane the server
+  // trims around the streamer's face (§ 6.7 `face`); a moved box is shown from its middle.
+  const facecamFocus =
+    facecamCrop !== null && !facecamMoved ? framingFace(framingReady) : null;
   const mainShape = mainBoxShape(layout, source, facecamFraction);
   const mainEdit = mainEdits[layout];
   // Where the main box is until the user moves it. For Split facecam that's off the facecam box
@@ -859,7 +888,8 @@ export function ClipEditor() {
           if (Date.now() - failingSince > GIVE_UP_AFTER_MS) {
             setRender({
               kind: "failed",
-              message: "Can't reach the server while rendering this clip.",
+              message: UNREACHABLE,
+              unreachable: true,
             });
             return;
           }
@@ -872,11 +902,7 @@ export function ClipEditor() {
       if (error instanceof ApiRequestError) {
         setRender({ kind: "failed", message: error.error.message });
       } else {
-        setRender({
-          kind: "failed",
-          message:
-            "Can't reach the server. Check that it's running and try again.",
-        });
+        setRender({ kind: "failed", message: UNREACHABLE, unreachable: true });
       }
     }
   }
@@ -921,7 +947,7 @@ export function ClipEditor() {
         <span className="flex flex-col gap-2">
           {score !== undefined && (
             <span
-              className={`text-xs font-semibold tabular-nums sm:hidden ${SCORE_TEXT[scoreTone(score)]}`}
+              className={`text-sm font-semibold tabular-nums sm:hidden ${SCORE_TEXT[scoreTone(score)]}`}
             >
               Score {score}
             </span>
@@ -934,10 +960,10 @@ export function ClipEditor() {
             >
               {signalDetails.map((item, index) => (
                 <div key={`${item.kind}-${index}`}>
-                  <dt className="text-xs font-medium text-ink-primary">
+                  <dt className="text-sm font-medium text-ink-primary">
                     {item.label}
                   </dt>
-                  <dd className="text-xs text-pretty text-ink-secondary">
+                  <dd className="text-sm text-pretty text-ink-secondary">
                     {item.detail}
                   </dd>
                 </div>
@@ -1065,19 +1091,19 @@ export function ClipEditor() {
         {canRetryPreview && (
           <>
             {exportInfo?.status === "available" && (
-              <p className="text-xs text-pretty text-white/55">
+              <p className="text-sm text-pretty text-white/55">
                 Your trim and export settings are kept. You can retry the
                 preview or export directly.
               </p>
             )}
             {exportInfo === null && (
-              <p className="text-xs text-pretty text-white/55">
+              <p className="text-sm text-pretty text-white/55">
                 Trimming and export are paused until the media limits load.
                 Retry to load them.
               </p>
             )}
             {exportInfo !== null && exportInfo.status !== "available" && (
-              <p className="text-xs text-pretty text-white/55">
+              <p className="text-sm text-pretty text-white/55">
                 Trimming and export are paused while this clip can&apos;t be
                 exported. Retry to check again.
               </p>
@@ -1114,7 +1140,7 @@ export function ClipEditor() {
         className="absolute inset-0 flex flex-col items-center gap-3 bg-surface-panel p-4"
       >
         <Skeleton className="w-full flex-1" />
-        <p role="status" className="text-xs text-ink-secondary">
+        <p role="status" className="text-sm text-ink-secondary">
           {framing.status === "preparing"
             ? (framing.message ?? "Finding the facecam…")
             : "Loading the framing…"}
@@ -1184,12 +1210,16 @@ export function ClipEditor() {
       <main
         id="main-content"
         tabIndex={-1}
-        className="flex min-h-0 flex-1 flex-col focus:outline-none max-sm:pb-14 lg:h-[calc(100dvh-3rem)]"
+        // A phone and a desktop fit the screen: the canvas takes what the tools, the notes and
+        // the timeline leave, so nothing hides under the phone's bottom bar.
+        className="flex min-h-0 flex-1 flex-col focus:outline-none max-sm:h-[calc(100dvh-3rem)] max-sm:pb-14 lg:h-[calc(100dvh-3rem)]"
       >
         <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
           <section
             aria-label="Clip preview"
-            className="flex min-w-0 flex-1 flex-col items-center gap-3 px-3 py-3 sm:order-1 sm:px-6"
+            // On a phone a grid, whose middle row gives the canvas a definite height for its
+            // container units (a column flex item's `cqh` resolves to 0 there).
+            className="flex min-h-0 min-w-0 flex-1 flex-col items-center gap-3 px-3 py-3 max-sm:grid max-sm:grid-rows-[auto_minmax(12rem,1fr)_auto] max-sm:justify-items-center sm:order-1 sm:px-6"
           >
             <div className="flex flex-wrap items-center justify-center gap-1">
               <LayoutMenu
@@ -1214,7 +1244,7 @@ export function ClipEditor() {
                 checking={captionsChecking}
               />
             </div>
-            <div className="[container-type:size] relative w-full max-lg:flex-none max-sm:h-[min(44svh,480px)] sm:max-lg:h-[min(68svh,600px)] lg:min-h-0 lg:flex-1">
+            <div className="[container-type:size] relative w-full max-sm:min-h-0 max-sm:self-stretch sm:max-lg:h-[min(68svh,600px)] sm:max-lg:flex-none lg:min-h-0 lg:flex-1">
               {/* Crop mode: the source frame with a small live preview beside it (below it on a
                   narrow screen). The canvas stays mounted, so playback carries on. */}
               <div
@@ -1243,6 +1273,7 @@ export function ClipEditor() {
                   layout={layout}
                   mainCrop={mainCrop}
                   facecamCrop={facecamCrop}
+                  facecamFocus={facecamFocus}
                   source={source}
                   facecamFraction={facecamFraction}
                   captionStyle={captions ? captionStyle : null}
@@ -1265,19 +1296,23 @@ export function ClipEditor() {
                 />
               </div>
             </div>
-            <div className="flex min-h-8 max-w-xl flex-col items-center justify-center text-center text-xs text-ink-tertiary">
+            <div className="flex min-h-8 max-w-xl flex-col items-center justify-center text-center text-sm text-ink-tertiary">
               {render.kind === "failed" && (
                 <p
                   role="alert"
                   className="flex flex-wrap items-center justify-center gap-x-2 text-status-failed"
                 >
-                  <span>Export failed: {render.message}</span>
+                  <span>
+                    {render.unreachable
+                      ? `Export failed. ${render.message}`
+                      : `Export failed: ${render.message}`}
+                  </span>
                   <Button
                     variant="ghost"
                     size="sm"
                     onClick={() => void exportClip()}
                   >
-                    Retry
+                    Try again
                   </Button>
                 </p>
               )}
@@ -1305,7 +1340,10 @@ export function ClipEditor() {
           {panel && (
             <div className="contents sm:order-2 sm:flex sm:pr-3">
               <ToolPanel
+                // A new element per tool, so switching tools on a phone moves focus too.
+                key={panel}
                 id={panelId}
+                takeFocus={phone}
                 title={panel === "layout" ? "Layout" : "Captions"}
                 onClose={closePanel}
               >

@@ -6,7 +6,7 @@
 
 import { useEffect, useState } from "react";
 
-import { formatTimecode, timeToX, type View } from "./geometry";
+import { clipTime, formatTimecode, timeToX, type View } from "./geometry";
 
 /** The playhead in VOD time: the lead video's while it plays, else `restingS`. */
 export function useLiveTime(
@@ -40,7 +40,11 @@ interface LiveProps {
   playheadS: number;
 }
 
-/** "00:12.40 / 00:37.05": the playhead from the trimmed start, and the trimmed length. */
+/**
+ * "00:12.40 / 00:37.05": the playhead from the trimmed start, and the trimmed length. With the
+ * playhead outside the trimmed range the time stays at the nearer edge (00:00.00 before the clip,
+ * its length after it), dimmed, so it never reads past the clip or below zero.
+ */
 export function TimeReadout({
   startS,
   endS,
@@ -52,31 +56,41 @@ export function TimeReadout({
     live.playing,
     live.playheadS,
   );
+  const { atS, lengthS, outside } = clipTime(timeS, { startS, endS });
   return (
     <span
       data-testid="timeline-time"
+      data-outside={outside || undefined}
+      title={outside ? "The playhead is outside the clip" : undefined}
       className="text-sm whitespace-nowrap text-ink-primary tabular-nums"
     >
-      {formatTimecode(timeS - startS)}
+      <span className={outside ? "text-ink-tertiary" : undefined}>
+        {formatTimecode(atS)}
+      </span>
       <span className="text-ink-tertiary">
         {" / "}
-        {formatTimecode(endS - startS)}
+        {formatTimecode(lengthS)}
       </span>
     </span>
   );
 }
 
 /**
- * The playhead: a white line over the ruler and lanes with a knob on the ruler. While playing it
- * reports where it is (`onFollow`), so the timeline can keep it in view.
+ * The playhead: a white line over the lanes with a knob at its top, on the ruler's ticks below
+ * the time labels, so it never covers one. While playing it reports where it is (`onFollow`),
+ * so the timeline can keep it in view.
  */
 export function PlayheadLine({
   view,
+  top,
   height,
   onFollow,
   ...live
 }: LiveProps & {
   view: View;
+  /** Where the knob sits, in px from the top of the ruler. */
+  top: number;
+  /** From `top` to the bottom of the lanes. */
   height: number;
   onFollow: (x: number) => void;
 }) {
@@ -98,10 +112,10 @@ export function PlayheadLine({
     <div
       aria-hidden="true"
       data-testid="timeline-playhead"
-      className="pointer-events-none absolute top-0 z-30 -ml-px w-0.5 bg-white"
-      style={{ left: x, height }}
+      className="pointer-events-none absolute z-30 -ml-px w-0.5 bg-white"
+      style={{ left: x, top, height }}
     >
-      <span className="absolute -top-0.5 left-1/2 h-3 w-2.5 -translate-x-1/2 rounded-[3px] bg-white" />
+      <span className="absolute top-0 left-1/2 h-2.5 w-2.5 -translate-x-1/2 rounded-[3px] bg-white" />
     </div>
   );
 }

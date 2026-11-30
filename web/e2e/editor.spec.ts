@@ -14,6 +14,7 @@ import { EDITOR_URL, RESULTS_URL, editorPage, resultsPage } from "./selectors";
 // pushed the bottom tool bar off it.
 
 const PHONE = { width: 375, height: 812 };
+const DESKTOP = { width: 1440, height: 900 };
 
 /** The page's width against the screen's: nothing may scroll sideways. */
 async function expectNoSidewaysScroll(page: Page) {
@@ -23,6 +24,15 @@ async function expectNoSidewaysScroll(page: Page) {
   }));
   expect(innerWidth).toBe(PHONE.width);
   expect(scrollWidth).toBeLessThanOrEqual(innerWidth);
+}
+
+/** The page's height against the screen's: on a phone the editor fits without scrolling. */
+async function expectNoUpDownScroll(page: Page) {
+  const { scrollHeight, innerHeight } = await page.evaluate(() => ({
+    scrollHeight: document.documentElement.scrollHeight,
+    innerHeight: window.innerHeight,
+  }));
+  expect(scrollHeight).toBeLessThanOrEqual(innerHeight);
 }
 
 /** Whether `box` lies inside the phone's screen. */
@@ -62,8 +72,17 @@ test("the clip editor fits a phone screen with a playable preview", async ({
 
   await results.editClip(1).click();
   await page.waitForURL(EDITOR_URL);
-  await page.setViewportSize(PHONE);
   const editor = editorPage(page);
+  const chatLane = page.getByTestId("timeline-chat");
+
+  // On a desktop the timeline's last lane keeps some room above the window's bottom edge.
+  await page.setViewportSize(DESKTOP);
+  await expect(editor.canvas).toBeVisible();
+  await expect(chatLane).toBeVisible();
+  const chat = await chatLane.boundingBox();
+  expect(chat && chat.y + chat.height).toBeLessThanOrEqual(DESKTOP.height - 16);
+
+  await page.setViewportSize(PHONE);
   await expect(editor.canvas).toBeVisible();
   await expect(editor.setStartToPlayhead).toBeVisible();
   await expectNoSidewaysScroll(page);
@@ -90,6 +109,15 @@ test("the clip editor fits a phone screen with a playable preview", async ({
       );
     })
     .toBe(true);
+  // Everything fits above the bottom tool bar, with no scrolling, and no ruler label is cut
+  // off at the scroller's edge.
+  await expectNoUpDownScroll(page);
+  const lanes = (await editor.timelineScroller.boundingBox())!;
+  for (const label of await page.getByTestId("ruler-label").all()) {
+    const box = (await label.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(lanes.x - 0.5);
+    expect(box.x + box.width).toBeLessThanOrEqual(lanes.x + lanes.width + 0.5);
+  }
 
   // The bottom tool bar sits on the screen, and its sheets open above it.
   const strip = await editor.toolStrip.boundingBox();
@@ -98,6 +126,14 @@ test("the clip editor fits a phone screen with a playable preview", async ({
   await captionsTool.click();
   const sheet = editor.toolPanel(/^captions$/i);
   await expect(sheet).toBeVisible();
+  // Focus moves into the sheet, so the timeline's keys don't act behind it.
+  await expect(sheet).toBeFocused();
+  const startBefore = await editor.trimStart.getAttribute("aria-valuenow");
+  await page.keyboard.press("i");
+  await expect(editor.trimStart).toHaveAttribute(
+    "aria-valuenow",
+    startBefore ?? "",
+  );
   const sheetBox = await sheet.boundingBox();
   expect(sheetBox && onScreen(sheetBox)).toBe(true);
   await expectNoSidewaysScroll(page);

@@ -5,15 +5,18 @@ import { trimError, type TrimBounds } from "@/lib/trim";
 import {
   boundsWithin,
   clamp,
+  clipTime,
   contentWidth,
   cutSpan,
   dragEdge,
   edgeLimits,
   fallbackSpan,
   filmstripSlots,
+  MIN_TILE_SHARE,
   formatEdgeTime,
   formatTimecode,
   initialPxPerS,
+  labelsInView,
   MAX_CONTENT_PX,
   MAX_PX_PER_S,
   MIN_RANGE_PX,
@@ -21,6 +24,7 @@ import {
   pxPerSToSlider,
   requestSpan,
   rulerLabel,
+  rulerLabelWidth,
   rulerTicks,
   scrollToShow,
   setInAt,
@@ -164,6 +168,25 @@ describe("ruler", () => {
     expect(rulerTicks({ startS: 0, endS: 5, pxPerS: 0 })).toEqual([]);
   });
 
+  it("keeps only the labels that fit wholly in view", () => {
+    const view: View = { startS: 0, endS: 100, pxPerS: 10 };
+    const ticks = rulerTicks(view);
+    // "0:30" is 2 + 3 × 7 + 3.5 = 26.5 px wide, centred on x = 300.
+    expect(rulerLabelWidth("0:30")).toBe(26.5);
+    const shown = (left: number, right: number) =>
+      labelsInView(ticks, view, left, right).map((tick) => tick.label);
+    expect(shown(290, 700)).toEqual(["0:40", "0:50", "1:00"]);
+    expect(shown(286.75, 700)).toEqual(["0:30", "0:40", "0:50", "1:00"]);
+    expect(shown(-20, 413.25)).toEqual([
+      "0:00",
+      "0:10",
+      "0:20",
+      "0:30",
+      "0:40",
+    ]);
+    expect(shown(-20, 413.2)).toEqual(["0:00", "0:10", "0:20", "0:30"]);
+  });
+
   it("formats labels as VOD time", () => {
     expect(rulerLabel(3725, 10)).toBe("1:02:05");
     expect(rulerLabel(90.5, 0.5)).toBe("1:30.5");
@@ -267,17 +290,37 @@ describe("filmstrip slots", () => {
 
   it("places tiles by their frame times when they aren't evenly spaced", () => {
     // After a gap the second tile shows a later frame; past the video's end the last two show
-    // its last frame, which then fills the tail.
+    // its last frame: the first of them fills the tail, the copy adds nothing.
     const slots = filmstripSlots([5, 18, 30, 30], view, 100);
-    expect(slots.map((slot) => [slot.left, slot.width])).toEqual([
-      [0, 115],
-      [115, 125],
-      [240, 60],
-      [300, 100],
+    expect(slots.map((slot) => [slot.index, slot.left, slot.width])).toEqual([
+      [0, 0, 115],
+      [1, 115, 125],
+      [2, 240, 160],
     ]);
     // Each tile stays centred on its frame: 30 s is x = 300.
-    expect(slots[2].copies).toContain(10);
-    expect(slots[3].copies).toEqual([-50, 50]);
+    expect(slots[2].copies).toEqual([-90, 10, 110]);
+  });
+
+  it("uses fewer, wider tiles where they'd be slivers (a phone)", () => {
+    // 30 tiles 6 px apart, each 40 px wide: every 4th, so each slot shows at least half a tile.
+    const phone: View = { startS: 0, endS: 90, pxPerS: 2 };
+    const times = Array.from({ length: 30 }, (_, k) => 1.5 + 3 * k);
+    const slots = filmstripSlots(times, phone, 40);
+    expect(slots.map((slot) => slot.index)).toEqual([
+      0, 4, 8, 12, 16, 20, 24, 28,
+    ]);
+    for (const slot of slots.slice(1, -1)) {
+      expect(slot.width).toBeCloseTo(24);
+      expect(slot.width).toBeGreaterThanOrEqual(40 * MIN_TILE_SHARE);
+    }
+    // Still the whole lane, each sampled tile centred on its own frame.
+    const last = slots[slots.length - 1];
+    expect(slots[0].left).toBe(0);
+    expect(last.left + last.width).toBe(180);
+    // Tile 4 shows 13.5 s (x = 27): drawn from x = 7, 8 px before its slot at 15.
+    expect(slots[1].copies).toEqual([-8]);
+    // Zoomed in, every tile comes back.
+    expect(filmstripSlots(times, { ...phone, pxPerS: 8 }, 40)).toHaveLength(30);
   });
 
   it("keeps out-of-order and out-of-span times from pushing slots backwards", () => {
@@ -435,6 +478,29 @@ describe("readouts", () => {
     expect(formatTimecode(-2.1)).toBe("-00:02.10");
     expect(formatTimecode(-0.001)).toBe("00:00.00");
     expect(formatTimecode(Number.NaN)).toBe("00:00.00");
+  });
+
+  it("holds the clip time within the clip and says when the playhead is outside", () => {
+    const trim = { startS: 118, endS: 148 };
+    expect(clipTime(130.4, trim)).toEqual({
+      atS: 12.400000000000006,
+      lengthS: 30,
+      outside: false,
+    });
+    expect(clipTime(205, trim)).toEqual({
+      atS: 30,
+      lengthS: 30,
+      outside: true,
+    });
+    expect(clipTime(100, trim)).toEqual({ atS: 0, lengthS: 30, outside: true });
+    // An edge, or a hair past it from frame rounding, is on the clip.
+    expect(clipTime(148.004, trim).outside).toBe(false);
+    expect(clipTime(117.996, trim).outside).toBe(false);
+    expect(clipTime(Number.NaN, trim)).toEqual({
+      atS: 0,
+      lengthS: 30,
+      outside: false,
+    });
   });
 
   it("formats an edge as VOD time to tenths", () => {

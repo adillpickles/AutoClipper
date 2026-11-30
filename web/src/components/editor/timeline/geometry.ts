@@ -182,6 +182,31 @@ export function rulerTicks(view: View, minLabelPx = MIN_LABEL_PX): RulerTick[] {
   return ticks;
 }
 
+/** About how wide a ruler label is in px (11 px tabular digits), with a pixel to spare each side. */
+export function rulerLabelWidth(label: string): number {
+  let width = 2;
+  for (const char of label) width += char >= "0" && char <= "9" ? 7 : 3.5;
+  return width;
+}
+
+/**
+ * The labelled ticks whose label fits wholly between `leftPx` and `rightPx` (x on the lanes, the
+ * part of them in view). A label the view's edge would cut ("5" for "1:45") is left out.
+ */
+export function labelsInView(
+  ticks: readonly RulerTick[],
+  view: View,
+  leftPx: number,
+  rightPx: number,
+): RulerTick[] {
+  return ticks.filter((tick) => {
+    if (tick.label === null) return false;
+    const x = timeToX(tick.timeS, view);
+    const half = rulerLabelWidth(tick.label) / 2;
+    return x - half >= leftPx - EPSILON && x + half <= rightPx + EPSILON;
+  });
+}
+
 // --- Spans -----------------------------------------------------------------------------------
 
 /**
@@ -263,40 +288,59 @@ export interface TileSlot {
 }
 
 /**
+ * The narrowest share of a tile a slot shows. Below it (a phone, or zoomed out on a long span)
+ * the strip uses fewer tiles, so each still reads as a frame rather than a sliver.
+ */
+export const MIN_TILE_SHARE = 0.5;
+
+/**
  * One slot per tile, placed by the time of the frame it shows (`frame_times_s`, contract § 6.8):
  * a slot runs from halfway to the previous tile's frame to halfway to the next one's, and the
  * first and last reach the span's edges. Times needn't be evenly spaced (a tile after a gap in
  * the video shows the next frame, past its end the last one, which then fills the tail). The tile
  * is drawn `copyWidth` wide, centred on its frame and clipped to the slot; a slot wider than that
- * (zoomed in) repeats it both ways.
+ * (zoomed in) repeats it both ways. Where the tiles would sit closer than `MIN_TILE_SHARE` of
+ * their width, only every few are used (from the first, each at least that far from the last),
+ * so the strip shows fewer, wider frames.
  */
 export function filmstripSlots(
   frameTimesS: readonly number[],
   view: View,
   copyWidth: number,
 ): TileSlot[] {
-  const count = frameTimesS.length;
-  if (count === 0 || !(copyWidth > 0) || !(view.pxPerS > 0)) return [];
+  if (frameTimesS.length === 0 || !(copyWidth > 0) || !(view.pxPerS > 0)) {
+    return [];
+  }
   // Out-of-order or out-of-span times can't push a slot backwards or off the lanes.
-  const times: number[] = [];
+  const all: number[] = [];
   for (const raw of frameTimesS) {
     const time = Number.isFinite(raw) ? raw : view.startS;
-    times.push(
+    all.push(
       clamp(
-        Math.max(time, times[times.length - 1] ?? view.startS),
+        Math.max(time, all[all.length - 1] ?? view.startS),
         view.startS,
         view.endS,
       ),
     );
   }
+  const minGapS = (copyWidth * MIN_TILE_SHARE) / view.pxPerS;
+  const tiles: number[] = [];
+  all.forEach((time, index) => {
+    const last = tiles[tiles.length - 1];
+    if (last === undefined || time - all[last] >= minGapS - EPSILON) {
+      tiles.push(index);
+    }
+  });
+  const times = tiles.map((index) => all[index]);
   const boundaries = [
     view.startS,
     ...times.slice(1).map((time, k) => (times[k] + time) / 2),
     view.endS,
   ];
-  return times.map((frameS, index) => {
-    const left = timeToX(boundaries[index], view);
-    const width = Math.max(0, timeToX(boundaries[index + 1], view) - left);
+  return times.map((frameS, k) => {
+    const index = tiles[k];
+    const left = timeToX(boundaries[k], view);
+    const width = Math.max(0, timeToX(boundaries[k + 1], view) - left);
     const copies: number[] = [];
     if (width > EPSILON) {
       const anchor = timeToX(frameS, view) - left - copyWidth / 2;
@@ -429,6 +473,29 @@ export function setOutAt(
 }
 
 // --- Readout ---------------------------------------------------------------------------------
+
+/** Within this of the trimmed range, the playhead counts as on it (frame rounding). */
+const READOUT_SLACK_S = 0.005;
+
+export interface ClipTime {
+  /** The playhead from the trimmed start, kept within the clip: 0 before it, its length after. */
+  atS: number;
+  lengthS: number;
+  /** The playhead is outside the trimmed range, so `atS` is held at the nearer edge. */
+  outside: boolean;
+}
+
+/** The toolbar's time: where the playhead is in the trimmed clip, and the clip's length. */
+export function clipTime(timeS: number, trim: TrimInterval): ClipTime {
+  const lengthS = Math.max(0, trim.endS - trim.startS);
+  const fromStart = Number.isFinite(timeS) ? timeS - trim.startS : 0;
+  return {
+    atS: clamp(fromStart, 0, lengthS),
+    lengthS,
+    outside:
+      fromStart < -READOUT_SLACK_S || fromStart > lengthS + READOUT_SLACK_S,
+  };
+}
 
 /** `mm:ss.cc` (`h:mm:ss.cc` past an hour), signed, for the toolbar's time. */
 export function formatTimecode(seconds: number): string {
