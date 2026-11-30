@@ -1,0 +1,235 @@
+"use client";
+
+// The finished results' header: the VOD's thumbnail, big, beside its title (the one place the
+// page names the VOD), the channel (a link to its analyses in the Library), the stream's date,
+// Re-analyze as a visible button, and the VOD on Twitch. The thumbnail's colors glow faintly
+// behind it. When the server reused an earlier analysis (`?reused=1`), a line says these are the
+// earlier clips and Re-analyze becomes the main button. Centred as a group; stacked on a phone.
+
+import Link from "next/link";
+
+import { Avatar } from "@/components/ui/avatar";
+import { Button, FOCUS_RING } from "@/components/ui/button";
+import { iconButtonClasses, IconButton } from "@/components/ui/icon-button";
+import {
+  ArrowLeftIcon,
+  CloseIcon,
+  ExternalLinkIcon,
+  FilmIcon,
+  PlayIcon,
+  RefreshIcon,
+} from "@/components/ui/icons";
+import { MediaChip } from "@/components/ui/media-tile";
+import { Tooltip } from "@/components/ui/tooltip";
+import type { VodSummary } from "@/lib/api/types";
+import { formatBroadcastDate, formatTime } from "@/lib/format";
+import { vodTimestampUrl } from "@/lib/share";
+
+/** The top bar's way back: to the Library, with this analysis outlined when there is one. */
+export function ResultsBackLink({ jobId }: { jobId: string | null }) {
+  const href = jobId
+    ? `/library?highlight=${encodeURIComponent(jobId)}`
+    : "/library";
+  return (
+    <Link
+      href={href}
+      className={`-ml-1.5 inline-flex h-8 items-center gap-1.5 rounded-pill px-2 text-sm font-medium text-ink-secondary transition-colors hover:bg-surface-control hover:text-ink-primary ${FOCUS_RING}`}
+    >
+      <ArrowLeftIcon />
+      Library
+    </Link>
+  );
+}
+
+/** Where the Library lists this channel's analyses (its login, else its broadcaster ID). */
+export function channelLibraryHref(
+  login: string | null | undefined,
+  broadcasterId: string,
+): string {
+  return `/library?channel=${encodeURIComponent(login || broadcasterId)}`;
+}
+
+export function ResultsHeader({
+  vod,
+  thumbnailUrl,
+  channelLogin,
+  avatarUrl,
+  reused,
+  onReanalyze,
+  onDismissReused,
+}: {
+  vod: VodSummary;
+  thumbnailUrl: string | null;
+  channelLogin?: string | null;
+  avatarUrl?: string | null;
+  /** The server opened an earlier finished analysis of this VOD. */
+  reused: boolean;
+  onReanalyze: () => void;
+  onDismissReused: () => void;
+}) {
+  const twitch = vodTimestampUrl(vod.video_id);
+  const channel = vod.broadcaster_display_name;
+  return (
+    <header className="relative isolate pt-2 pb-2 sm:pt-4">
+      {thumbnailUrl && (
+        // The VOD's own colors, faint, behind the header and fading into the page.
+        <div
+          aria-hidden="true"
+          data-testid="results-header-glow"
+          className="pointer-events-none absolute -inset-x-4 -top-6 -bottom-10 -z-10 overflow-hidden sm:-inset-x-8"
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={thumbnailUrl}
+            alt=""
+            className="size-full scale-125 object-cover opacity-35 blur-3xl saturate-150"
+          />
+          <div className="absolute inset-0 bg-linear-to-b from-surface-canvas/20 via-surface-canvas/55 to-surface-canvas" />
+        </div>
+      )}
+      <div className="mx-auto flex max-w-5xl flex-col items-center gap-5 md:flex-row md:justify-center md:gap-8">
+        <Thumbnail
+          src={thumbnailUrl}
+          href={twitch}
+          durationS={vod.duration_s}
+        />
+        <div className="flex min-w-0 flex-col items-center gap-3 text-center md:items-start md:text-left">
+          <h1 className="line-clamp-3 text-[1.375rem] leading-[1.2] font-semibold tracking-[-0.015em] text-balance break-words text-ink-primary md:text-[1.75rem]">
+            {vod.title || `VOD ${vod.video_id}`}
+          </h1>
+          <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-sm text-ink-secondary md:justify-start">
+            {channel && (
+              <Link
+                href={channelLibraryHref(channelLogin, vod.broadcaster_id)}
+                className={`group/channel -ml-0.5 inline-flex items-center gap-2 rounded-pill py-0.5 pr-1 pl-0.5 font-medium text-ink-primary ${FOCUS_RING}`}
+              >
+                <Avatar src={avatarUrl} name={channel} size="sm" decorative />
+                <span className="group-hover/channel:underline group-hover/channel:underline-offset-4">
+                  {channel}
+                </span>
+                <span className="sr-only"> in the Library</span>
+              </Link>
+            )}
+            {vod.created_at && (
+              <span className="tabular-nums">
+                <span className="sr-only">Streamed </span>
+                {formatBroadcastDate(vod.created_at)}
+              </span>
+            )}
+          </div>
+          {reused && (
+            <p
+              role="status"
+              data-testid="reused-note"
+              className="flex items-center gap-1 rounded-pill bg-accent-soft py-1 pr-1 pl-3 text-left text-sm text-accent-soft-ink"
+            >
+              <span>
+                These are the clips from your earlier analysis of this VOD.
+              </span>
+              <IconButton
+                label="Dismiss"
+                size="sm"
+                tooltip={false}
+                onClick={onDismissReused}
+                className="text-accent-soft-ink hover:bg-white/10"
+              >
+                <CloseIcon />
+              </IconButton>
+            </p>
+          )}
+          <div className="flex items-center gap-2 pt-1">
+            <Button
+              variant={reused ? "primary" : "secondary"}
+              size="md"
+              onClick={onReanalyze}
+            >
+              <RefreshIcon />
+              Re-analyze
+            </Button>
+            {twitch && (
+              <Tooltip content="Watch the VOD on Twitch">
+                <a
+                  href={twitch}
+                  target="_blank"
+                  rel="noreferrer"
+                  aria-label="Watch the VOD on Twitch"
+                  className={iconButtonClasses({
+                    variant: "control",
+                    size: "lg",
+                  })}
+                >
+                  <ExternalLinkIcon />
+                </a>
+              </Tooltip>
+            )}
+          </div>
+        </div>
+      </div>
+    </header>
+  );
+}
+
+/**
+ * The VOD's 16:9 thumbnail with its length. It opens the VOD on Twitch for a pointer; keyboard
+ * and screen-reader users have the same link as the button beside the title.
+ */
+function Thumbnail({
+  src,
+  href,
+  durationS,
+}: {
+  src: string | null;
+  href: string | null;
+  durationS: number;
+}) {
+  const picture = (
+    <>
+      {src ? (
+        // A Twitch thumbnail, or the mock's data: URL.
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={src}
+          alt=""
+          className="size-full object-cover transition-transform duration-200 ease-out group-hover/thumb:scale-[1.02]"
+        />
+      ) : (
+        <span className="flex size-full items-center justify-center bg-surface-panel text-ink-tertiary">
+          <FilmIcon className="size-8" />
+        </span>
+      )}
+      {href && (
+        <span className="absolute inset-0 flex items-center justify-center bg-black/0 transition-colors duration-200 group-hover/thumb:bg-black/35">
+          <span className="flex size-12 items-center justify-center rounded-full bg-black/60 text-white opacity-0 backdrop-blur-sm transition-opacity duration-200 group-hover/thumb:opacity-100">
+            <PlayIcon className="size-5 translate-x-px" />
+          </span>
+        </span>
+      )}
+      {durationS > 0 && (
+        <span className="absolute right-2 bottom-2">
+          <MediaChip>
+            <span className="sr-only">Length</span> {formatTime(durationS)}
+          </MediaChip>
+        </span>
+      )}
+    </>
+  );
+  const frame =
+    "group/thumb relative block aspect-video w-full max-w-md shrink-0 overflow-hidden rounded-large bg-surface-media shadow-[0_0_0_1px_rgb(255_255_255/0.08)] md:w-72 lg:w-80 2xl:w-96";
+  return href ? (
+    <a
+      href={href}
+      target="_blank"
+      rel="noreferrer"
+      tabIndex={-1}
+      aria-hidden="true"
+      data-testid="results-thumbnail"
+      className={frame}
+    >
+      {picture}
+    </a>
+  ) : (
+    <div data-testid="results-thumbnail" className={frame}>
+      {picture}
+    </div>
+  );
+}

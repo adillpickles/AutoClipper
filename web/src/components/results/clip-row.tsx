@@ -1,23 +1,37 @@
 "use client";
 
-// One clip in the list view and in the clip pop-up: the score and grades, the 9:16 player, the
-// title, where it is in the stream (with a link to that moment on Twitch), the reason and the
-// signals behind it, and Download, Share and Edit.
+// One clip in the list view and in the clip pop-up. The list row: the 9:16 player with the
+// score in its corner, then the title (a link to the moment on Twitch), the three grades, the
+// short summary, the raw statistics behind "Details", and round Download, Share and Edit
+// buttons. The pop-up is one card with the same pieces: the player big on the left, and beside
+// it the position and arrows, the title, the score next to the grades with their notes, the
+// summary, Details, why the layout fell back, and the actions pinned at the bottom.
 
 import { memo, type ReactNode } from "react";
 
-import { iconButtonClasses } from "@/components/ui/icon-button";
-import { ExternalLinkIcon } from "@/components/ui/icons";
+import { FOCUS_RING } from "@/components/ui/button";
+import {
+  ChevronRightIcon,
+  ExternalLinkIcon,
+  InfoIcon,
+} from "@/components/ui/icons";
 import { Tooltip } from "@/components/ui/tooltip";
-import type { AnalysisWarning, Candidate, VodSummary } from "@/lib/api/types";
+import type {
+  AnalysisWarning,
+  Candidate,
+  SignalDetail,
+  VodSummary,
+} from "@/lib/api/types";
 import { clipLayoutNote, type ClipExport } from "@/lib/clip-export";
 import { formatTime } from "@/lib/format";
 import { reasonFor, signalDetailsFor, titleFor } from "@/lib/reason";
+import { gradesFor } from "@/lib/score";
 import { vodTimestampUrl } from "@/lib/share";
 
-import { ClipTextActions } from "./clip-actions";
+import { ClipIconActions } from "./clip-actions";
 import { ClipPlayer } from "./clip-frames";
-import { ScorePanel } from "./score-panel";
+import { detailsBeyondGrades } from "./results-notes";
+import { GradeList, ScoreRing } from "./score-panel";
 
 type Vod = Pick<
   VodSummary,
@@ -38,43 +52,77 @@ export interface ClipRowProps {
   onRender?: (candidate: Candidate) => void;
   /** The result's warnings, so a grade can say a signal never arrived. */
   warnings?: readonly Pick<AnalysisWarning, "code">[];
-  /** `list` draws the player and text in a bordered panel; `dialog` in a card on the scrim. */
+  /** `list`: a row of the list view. `dialog`: the clip pop-up's card. */
   variant?: "list" | "dialog";
   /** Id for the title, so a dialog can be labelled by it. */
   titleId?: string;
-  /** A row above the card, lined up with it (the pop-up's position and ↑ ↓ ✕). */
+  /** The pop-up's top row (its position and ↑ ↓ ✕). */
   header?: ReactNode;
 }
 
-/** The clip's place in the stream and a link to watch it there. */
-function StreamPosition({
+/** The pop-up card's height from 1024px; the player is that tall and sets the card's width. */
+const CARD_HEIGHT = "lg:h-[min(86dvh,48rem)]";
+
+/** The clip's title, linking to its moment in the VOD on Twitch when the VOD is a Twitch one. */
+export function ClipTitle({
   candidate,
   videoId,
 }: {
   candidate: Candidate;
   videoId: string;
 }) {
-  const twitch = vodTimestampUrl(videoId, candidate.start_s);
+  const text = titleFor(candidate);
+  const href = vodTimestampUrl(videoId, candidate.start_s);
+  if (!href) return <>{text}</>;
   return (
-    <p className="flex items-center gap-1 text-sm text-ink-secondary tabular-nums">
-      <span>
-        <span className="sr-only">In the stream at</span>{" "}
-        {formatTime(candidate.start_s)}–{formatTime(candidate.end_s)}
-      </span>
-      {twitch && (
-        <Tooltip content="Watch on Twitch">
-          <a
-            href={twitch}
-            target="_blank"
-            rel="noreferrer"
-            aria-label={`Watch clip ${candidate.rank} on Twitch`}
-            className={iconButtonClasses({ size: "sm", className: "-my-1" })}
-          >
-            <ExternalLinkIcon />
-          </a>
-        </Tooltip>
-      )}
-    </p>
+    <Tooltip
+      content={`Watch on Twitch from ${formatTime(candidate.start_s)}`}
+      side="bottom"
+      describe
+    >
+      <a
+        href={href}
+        target="_blank"
+        rel="noreferrer"
+        className={`group/title rounded-[4px] decoration-ink-tertiary underline-offset-4 transition-colors hover:underline ${FOCUS_RING}`}
+      >
+        {text}
+        <ExternalLinkIcon className="ml-1.5 inline-block size-[0.8em] -translate-y-px text-ink-tertiary transition-colors group-hover/title:text-ink-primary" />
+      </a>
+    </Tooltip>
+  );
+}
+
+/** The raw statistics behind the summary, folded away until asked for. */
+export function ClipDetails({
+  details,
+  className = "",
+}: {
+  details: readonly SignalDetail[];
+  className?: string;
+}) {
+  if (details.length === 0) return null;
+  return (
+    <details className={`group/details ${className}`}>
+      <summary
+        className={`-ml-1 inline-flex cursor-pointer list-none items-center gap-1 rounded-control py-0.5 pr-2 pl-1 text-sm font-medium text-ink-secondary transition-colors select-none hover:text-ink-primary [&::-webkit-details-marker]:hidden ${FOCUS_RING}`}
+      >
+        <ChevronRightIcon className="size-4 transition-transform duration-150 group-open/details:rotate-90 motion-reduce:transition-none" />
+        Details
+      </summary>
+      <ul
+        aria-label="Signals"
+        className="mt-2 flex flex-col gap-1.5 border-l border-border-strong pl-3 text-sm text-ink-secondary motion-safe:group-open/details:animate-rise-in"
+      >
+        {details.map((item, index) => (
+          <li key={`${item.kind}-${index}`} className="text-pretty break-words">
+            <span className="font-medium text-ink-primary">{item.label}</span>
+            <span aria-hidden="true"> · </span>
+            <span className="sr-only">:</span> {item.detail}
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }
 
@@ -91,120 +139,113 @@ export const ClipRow = memo(function ClipRow({
   titleId,
   header,
 }: ClipRowProps) {
-  const details = signalDetailsFor(candidate);
   const inDialog = variant === "dialog";
-  // The pop-up says why a finished clip fell back; the list leaves it to the warnings icon.
-  const layoutNote = inDialog ? clipLayoutNote(clip) : null;
-  // In the pop-up every column sits on a solid panel, so the results under the scrim never show
-  // through the score, the grades, the actions or the layout note (#281).
+  const grades = gradesFor(candidate, warnings ?? []);
+  const allDetails = signalDetailsFor(candidate);
+  // The pop-up shows each grade's note, so Details leaves out a line a note already says.
+  const details = inDialog
+    ? detailsBeyondGrades(allDetails, grades)
+    : allDetails;
+  const summary = reasonFor(candidate);
+  const player = (
+    <ClipPlayer
+      key={candidate.candidate_id}
+      candidate={candidate}
+      clip={clip}
+      onRetry={() => onRetry(candidate)}
+      onRender={onRender ? () => onRender(candidate) : undefined}
+      className={
+        inDialog
+          ? `h-[min(60dvh,36rem)] w-auto lg:rounded-none! ${CARD_HEIGHT}`
+          : "w-32 self-start sm:w-40"
+      }
+    />
+  );
+  const actions = (
+    <ClipIconActions
+      key={candidate.candidate_id}
+      jobId={jobId}
+      candidate={candidate}
+      clip={clip}
+      vod={vod}
+      onRender={onRender}
+      variant="control"
+      size={inDialog ? "xl" : "lg"}
+    />
+  );
+
+  if (!inDialog) {
+    return (
+      <article data-testid="clip-row" className="flex min-w-0 gap-4 sm:gap-5">
+        <div className="relative shrink-0 self-start">
+          {player}
+          <span className="pointer-events-none absolute top-2 left-2 z-[3]">
+            <ScoreRing value={score} />
+          </span>
+        </div>
+        <div className="flex min-w-0 flex-1 flex-col items-start gap-3 py-0.5">
+          <h3
+            id={titleId}
+            className="text-[0.9375rem] leading-6 font-semibold text-pretty break-words text-ink-primary"
+          >
+            <span className="sr-only">Clip {candidate.rank}: </span>
+            <ClipTitle candidate={candidate} videoId={vod.video_id} />
+          </h3>
+          <GradeList grades={grades} variant="chips" />
+          <p className="text-sm text-pretty break-words text-ink-secondary">
+            {summary}
+          </p>
+          <ClipDetails details={details} />
+          <div className="mt-auto flex items-center gap-2 pt-1">{actions}</div>
+        </div>
+      </article>
+    );
+  }
+
+  // The pop-up's layout note: why this finished clip doesn't look exactly as asked.
+  const layoutNote = clipLayoutNote(clip);
   return (
     <article
       data-testid="clip-row"
-      className={`grid grid-cols-1 items-start gap-4 ${
-        inDialog
-          ? "sm:grid-cols-[8.75rem_minmax(0,1fr)_auto] sm:gap-3"
-          : "sm:grid-cols-[7rem_minmax(0,1fr)_auto] sm:gap-5"
-      }`}
+      className={`flex min-h-full flex-col lg:grid lg:min-h-0 lg:grid-cols-[auto_25rem] lg:grid-rows-[auto_minmax(0,1fr)_auto] ${CARD_HEIGHT}`}
     >
       {header && (
-        <div className="sm:col-span-3 sm:grid sm:grid-cols-subgrid">
-          <div className="sm:col-start-2">{header}</div>
+        <div className="sticky top-0 z-10 bg-surface-canvas/90 px-4 py-3 backdrop-blur-md lg:static lg:col-start-2 lg:row-start-1 lg:bg-transparent lg:px-6 lg:pt-5 lg:pb-3 lg:backdrop-blur-none">
+          {header}
         </div>
       )}
-      <div
-        data-testid="clip-score-column"
-        className={`hidden sm:block ${
-          inDialog
-            ? "rounded-card border border-border-strong bg-surface-panel px-3 py-2.5"
-            : "pt-1"
-        }`}
-      >
-        <ScorePanel candidate={candidate} score={score} warnings={warnings} />
+      <div className="flex justify-center px-4 lg:col-start-1 lg:row-span-3 lg:row-start-1 lg:bg-surface-media lg:px-0">
+        {player}
       </div>
-      <div className="sm:hidden">
-        <ScorePanel
-          candidate={candidate}
-          score={score}
-          warnings={warnings}
-          layout="row"
-        />
-      </div>
-
-      <div
-        className={`flex min-w-0 gap-4 rounded-card border p-2.5 pr-4 ${
-          inDialog
-            ? "border-border-strong bg-surface-panel"
-            : "border-border-subtle"
-        }`}
-      >
-        <ClipPlayer
-          key={candidate.candidate_id}
-          candidate={candidate}
-          clip={clip}
-          onRetry={() => onRetry(candidate)}
-          onRender={onRender ? () => onRender(candidate) : undefined}
-          // Its own height, not the text column's: a 9:16 frame at any width (#281).
-          className={`self-start ${inDialog ? "w-32 sm:w-44" : "w-28 sm:w-[7.75rem]"}`}
-        />
-        <div className="flex min-w-0 flex-1 flex-col gap-2.5 py-1">
-          <h3
-            id={titleId}
-            className="text-label font-semibold text-pretty break-words text-ink-primary"
-          >
-            <span className="text-ink-secondary tabular-nums">
-              #{candidate.rank}
-            </span>{" "}
-            {titleFor(candidate)}
-          </h3>
-          <div className="h-px bg-border-subtle" aria-hidden="true" />
-          <StreamPosition candidate={candidate} videoId={vod.video_id} />
-          <p className="text-sm text-pretty break-words text-ink-secondary">
-            {reasonFor(candidate)}
-          </p>
-          {details.length > 0 && (
-            <ul
-              aria-label="Signals"
-              className="flex flex-col gap-1 text-sm text-ink-secondary"
-            >
-              {details.map((item, index) => (
-                <li
-                  key={`${item.kind}-${index}`}
-                  className="text-pretty break-words"
-                >
-                  <span className="font-medium">{item.label}</span>
-                  <span aria-hidden="true"> · </span>
-                  <span className="sr-only">:</span> {item.detail}
-                </li>
-              ))}
-            </ul>
-          )}
+      <div className="flex min-w-0 flex-1 flex-col gap-5 px-4 pt-5 pb-6 lg:col-start-2 lg:row-start-2 lg:overflow-y-auto lg:px-6 lg:pt-1">
+        <h2
+          id={titleId}
+          className="text-[1.25rem] leading-7 font-semibold tracking-[-0.01em] text-balance break-words text-ink-primary"
+        >
+          <ClipTitle candidate={candidate} videoId={vod.video_id} />
+        </h2>
+        <div className="flex items-start gap-4">
+          <ScoreRing value={score} size="lg" />
+          <GradeList grades={grades} className="flex-1 pt-0.5" />
         </div>
-      </div>
-
-      <div
-        data-testid="clip-actions-column"
-        className={`flex min-w-0 flex-col gap-2 sm:max-w-44 ${
-          inDialog
-            ? "sm:rounded-card sm:border sm:border-border-strong sm:bg-surface-panel sm:p-1.5"
-            : ""
-        }`}
-      >
-        <ClipTextActions
-          key={candidate.candidate_id}
-          jobId={jobId}
-          candidate={candidate}
-          clip={clip}
-          vod={vod}
-          onRender={onRender}
-        />
+        <p className="text-label leading-6 text-pretty break-words text-ink-primary/90">
+          {summary}
+        </p>
+        <ClipDetails details={details} />
         {layoutNote && (
-          <p
-            data-testid="clip-layout-note"
-            className="px-2.5 pb-1 text-sm text-pretty text-ink-secondary"
-          >
-            {layoutNote}
+          <p className="flex items-start gap-2 text-sm text-pretty text-ink-tertiary">
+            <InfoIcon className="mt-0.5 size-4" />
+            <span data-testid="clip-layout-note">{layoutNote}</span>
           </p>
         )}
+      </div>
+      <div
+        role="group"
+        aria-label="Clip actions"
+        data-testid="clip-actions"
+        className="sticky bottom-0 z-10 mt-auto flex items-center gap-2 border-t border-border-subtle bg-surface-canvas/90 px-4 py-3 backdrop-blur-md lg:static lg:col-start-2 lg:row-start-3 lg:mt-0 lg:bg-transparent lg:px-6 lg:py-4 lg:backdrop-blur-none"
+      >
+        {actions}
       </div>
     </article>
   );

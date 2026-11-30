@@ -1,9 +1,9 @@
 "use client";
 
-// The results grid: square covers (the 9:16 clip centred on a blurred fill) with the length, a
-// "#1" on the top pick and the render's progress; under each, the colored score with download,
-// share and edit, then the title with the one-line reason in a tooltip. The cover or title opens
-// the clip's pop-up.
+// The results grid: square covers (the 9:16 clip centred on a blurred fill) with the score as a
+// ring in the top-left corner, the length in the bottom-right and the render's progress; under
+// each, the title (the one-line reason in a tooltip) with round download, share and edit buttons
+// beside it, or under it when the tile is narrow. The cover or title opens the clip's pop-up.
 
 import { memo } from "react";
 
@@ -15,25 +15,19 @@ import { reasonFor, titleFor } from "@/lib/reason";
 
 import { ClipIconActions } from "./clip-actions";
 import { ClipCover, clipLengthS, DurationChip } from "./clip-frames";
-import { ScoreValue } from "./score-panel";
+import { ScoreRing } from "./score-panel";
 
-/** 2 columns on phones up to 6 at 1440px. */
+/**
+ * The page's whole width: 2 columns on phones, 3, then 4 at 1024px and 5 from 1536px, so the top
+ * 10 fill two even rows on a wide screen and the covers grow with the window.
+ */
 export const GRID_CLASS =
-  "grid grid-cols-2 gap-x-3 gap-y-6 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6";
+  "grid grid-cols-2 gap-x-4 gap-y-7 sm:grid-cols-3 lg:grid-cols-4 lg:gap-x-5 2xl:grid-cols-5";
 
 type Vod = Pick<
   VodSummary,
   "video_id" | "broadcaster_display_name" | "created_at"
 >;
-
-/** The "#1" badge on the top pick's cover. */
-export function TopPickBadge() {
-  return (
-    <span className="inline-flex h-5 items-center rounded-pill bg-accent px-1.5 text-2xs font-bold text-accent-ink tabular-nums">
-      <span className="sr-only">Top pick, rank</span> #1
-    </span>
-  );
-}
 
 /**
  * One tile. Memoized so an export poll re-renders only the tile whose clip changed (#241);
@@ -77,23 +71,19 @@ const ClipTile = memo(function ClipTile({
           />
         }
         overlays={{
-          topLeft: candidate.rank === 1 ? <TopPickBadge /> : undefined,
+          topLeft: <ScoreRing value={score} />,
           bottomRight: <DurationChip seconds={clipLengthS(candidate, clip)} />,
         }}
-        belowCover={
-          <div className="flex w-full min-w-0 flex-wrap items-center justify-between gap-x-1">
-            <ScoreValue value={score} />
-            <div className="-mr-1.5 flex items-center">
-              <ClipIconActions
-                jobId={jobId}
-                candidate={candidate}
-                clip={clip}
-                vod={vod}
-                onRender={onRender}
-              />
-            </div>
-          </div>
+        actions={
+          <ClipIconActions
+            jobId={jobId}
+            candidate={candidate}
+            clip={clip}
+            vod={vod}
+            onRender={onRender}
+          />
         }
+        actionsWrap
         title={
           <>
             <span className="sr-only">Clip {candidate.rank}:</span>{" "}
@@ -164,15 +154,14 @@ export function ClipGridSkeleton({
       {Array.from({ length: count }, (_, index) => (
         <li key={index} aria-hidden="true" className="flex flex-col gap-2">
           <div className="aspect-square w-full rounded-card bg-surface-panel motion-safe:animate-pulse" />
-          <div className="flex items-center justify-between gap-2">
-            <Skeleton className="h-5 w-8" />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Skeleton className="h-3.5 min-w-24 flex-1" />
             <div className="flex gap-1">
               <Skeleton className="size-8 rounded-pill" />
               <Skeleton className="size-8 rounded-pill" />
               <Skeleton className="size-8 rounded-pill" />
             </div>
           </div>
-          <Skeleton className="h-3.5 w-4/5" />
         </li>
       ))}
     </ol>
