@@ -1,0 +1,244 @@
+/*
+ * Motion of the progress view (#307): the stage scene on the VOD's thumbnail, the current
+ * step's halo and bar, and the ticks of finished steps. Every animation sits behind
+ * `prefers-reduced-motion: no-preference`, and the components also leave these classes off when
+ * the user prefers reduced motion, so the view is still and says the same.
+ */
+
+/* Fetch: viewer clips drop into place one after another. */
+@keyframes clip-drop {
+  0% {
+    transform: translateY(-45%);
+    opacity: 0;
+  }
+  16%,
+  78% {
+    transform: none;
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(12%);
+    opacity: 0;
+  }
+}
+
+/* Chat: the replay is read left to right, each bar rising to its activity. */
+@keyframes chat-read {
+  0% {
+    transform: scaleY(0.08);
+    opacity: 0.35;
+  }
+  14%,
+  72% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+  100% {
+    transform: scaleY(0.08);
+    opacity: 0.35;
+  }
+}
+
+/* Audio: a live waveform. */
+@keyframes audio-wave {
+  0%,
+  100% {
+    transform: scaleY(0.3);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+/* Analyze: a playhead scans the stream and the moments light up as it passes them. The
+   moments sit at 19%, 51% and 81% of the width; the playhead crosses in 90% of the cycle. */
+@keyframes playhead {
+  0% {
+    left: 0%;
+    opacity: 1;
+  }
+  90% {
+    left: 100%;
+    opacity: 1;
+  }
+  100% {
+    left: 100%;
+    opacity: 0;
+  }
+}
+
+@keyframes found-1 {
+  0%,
+  17% {
+    opacity: 0;
+    transform: scaleY(0.3);
+  }
+  21% {
+    opacity: 1;
+    transform: scaleY(1.06);
+  }
+  25%,
+  92% {
+    opacity: 1;
+    transform: none;
+  }
+  100% {
+    opacity: 0;
+    transform: none;
+  }
+}
+
+@keyframes found-2 {
+  0%,
+  46% {
+    opacity: 0;
+    transform: scaleY(0.3);
+  }
+  50% {
+    opacity: 1;
+    transform: scaleY(1.06);
+  }
+  54%,
+  92% {
+    opacity: 1;
+    transform: none;
+  }
+  100% {
+    opacity: 0;
+    transform: none;
+  }
+}
+
+@keyframes found-3 {
+  0%,
+  72% {
+    opacity: 0;
+    transform: scaleY(0.3);
+  }
+  76% {
+    opacity: 1;
+    transform: scaleY(1.06);
+  }
+  80%,
+  92% {
+    opacity: 1;
+    transform: none;
+  }
+  100% {
+    opacity: 0;
+    transform: none;
+  }
+}
+
+/* Render: each 9:16 frame fills as its clip is cut. */
+@keyframes frame-fill {
+  0% {
+    transform: scaleY(0);
+  }
+  35%,
+  82% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+  100% {
+    transform: scaleY(1);
+    opacity: 0;
+  }
+}
+
+@keyframes scene-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* The current step's node breathes out a ring. */
+@keyframes halo {
+  0% {
+    transform: scale(1);
+    opacity: 0.6;
+  }
+  100% {
+    transform: scale(1.75);
+    opacity: 0;
+  }
+}
+
+/* A bar without a measured share: a segment slides across. */
+@keyframes slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+/* A step that has just finished ticks in. */
+@keyframes tick-in {
+  0% {
+    transform: scale(0.4);
+    opacity: 0;
+  }
+  60% {
+    transform: scale(1.12);
+    opacity: 1;
+  }
+  100% {
+    transform: none;
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .sceneIn {
+    animation: scene-in 300ms ease-out both;
+  }
+
+  .clipTile {
+    animation: clip-drop 2.8s var(--ease-out, ease-out) infinite both;
+  }
+
+  .chatBar {
+    animation: chat-read 3.2s var(--ease-out, ease-out) infinite both;
+  }
+
+  .audioBar {
+    animation: audio-wave 1.1s ease-in-out infinite both;
+  }
+
+  .playhead {
+    animation: playhead 4s linear infinite both;
+  }
+
+  .found1 {
+    animation: found-1 4s linear infinite both;
+  }
+
+  .found2 {
+    animation: found-2 4s linear infinite both;
+  }
+
+  .found3 {
+    animation: found-3 4s linear infinite both;
+  }
+
+  .frameFill {
+    animation: frame-fill 3.4s var(--ease-out, ease-out) infinite both;
+  }
+
+  .halo {
+    animation: halo 1.8s ease-out infinite;
+  }
+
+  .indeterminate {
+    animation: slide 1.5s ease-in-out infinite;
+  }
+
+  .tickIn {
+    animation: tick-in 380ms var(--ease-out, ease-out) both;
+  }
+}

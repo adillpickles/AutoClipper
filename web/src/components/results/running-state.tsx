@@ -1,77 +1,95 @@
 "use client";
 
-// The results page while its analysis is queued or running (#264, replacing the progress
-// page): the VOD's thumbnail with a progress pill ("56% · ~4 min left" or "Queued · 2nd in
-// line"), the current step as one quiet line, and ten empty clip tiles that fill in when the
-// analysis is done. A failed analysis shows the shared error state with where it stopped, and
-// "Try again" first only when trying again can help.
-
-import type { ReactNode } from "react";
+// The results page while its analysis is queued or running (#307): the VOD once and big, with
+// the current step drawn as a scene on its thumbnail; beside it the title and the five steps
+// (Fetch, Chat, Audio, Analyze, Render), each saying what it does, the current one animated
+// with its bar, and one quiet line with the place in line or about how long is left. When the
+// analysis finishes, the results page swaps this for the clips. A failed analysis keeps the
+// same layout: the step it stopped at in red, what went wrong, and what to do next.
 
 import { Button, ButtonLink } from "@/components/ui/button";
-import { ErrorState } from "@/components/ui/error-state";
-import { FilmIcon } from "@/components/ui/icons";
-import { ProgressPill } from "@/components/ui/progress-pill";
-import type { Job, JobSummary } from "@/lib/api/types";
-import { formatTime } from "@/lib/format";
-import { TOP_CLIPS } from "@/lib/top-clips";
+import { ClockIcon } from "@/components/ui/icons";
+import {
+  formatEstimate,
+  useSteadyEstimate,
+} from "@/components/progress/estimate";
+import { StageScene } from "@/components/progress/stage-scene";
+import { StepList } from "@/components/progress/step-list";
+import {
+  announcement,
+  locate,
+  queueLine,
+  renderAbout,
+  rendersLine,
+  stageFraction,
+  stepStatuses,
+  STEPS,
+} from "@/components/progress/steps";
+import { VodHero, type HeroSummary } from "@/components/progress/vod-hero";
+import type { Job } from "@/lib/api/types";
+import { usePrefersReducedMotion } from "@/lib/use-reduced-motion";
 
-import { ClipGridSkeleton } from "./clip-grid";
+type Summary = HeroSummary;
 
-type Summary = Pick<
-  JobSummary,
-  "title" | "broadcaster_display_name" | "duration_s" | "thumbnail_url"
-> | null;
-
-/** The analysis's place in line or progress, as drawn on the thumbnail. */
-export function JobPill({ job }: { job: Job }) {
-  if (job.state === "queued") {
-    return <ProgressPill state="queued" position={job.queue_position} inLine />;
-  }
-  if (job.state === "failed") return <ProgressPill state="failed" />;
-  const progress = job.progress;
-  const overall = progress?.overall_fraction;
-  if (overall !== null && overall !== undefined) {
-    return (
-      <ProgressPill
-        state="running"
-        percent={overall * 100}
-        etaS={progress?.eta_s ?? null}
-      />
-    );
-  }
-  // No estimate (an older server, or pipeline mode before one exists): show the step instead.
-  return (
-    <ProgressPill
-      state="running"
-      percent={null}
-      label={
-        progress && progress.stage_count > 0
-          ? `Step ${progress.stage_index} of ${progress.stage_count}`
-          : "Starting"
-      }
-    />
+export function RunningState({ job, summary }: { job: Job; summary: Summary }) {
+  const animated = !usePrefersReducedMotion();
+  const queued = job.state === "queued";
+  const at = locate(job.progress);
+  // One reading per poll: each poll hands over a new job object.
+  const etaS = useSteadyEstimate(
+    queued ? null : (job.progress?.eta_s ?? null),
+    job,
   );
-}
-
-/** "Downloading audio · step 4 of 6", or what a queued job waits for. */
-export function stepLine(job: Job): string {
-  if (job.state === "queued") {
-    return job.queue_position && job.queue_position > 1
-      ? "Waiting for the analyses ahead of it"
-      : "Starts as soon as the server is free";
-  }
-  const progress = job.progress;
-  if (!progress) return "Starting…";
-  const step =
-    progress.stage_count > 0
-      ? ` · step ${progress.stage_index} of ${progress.stage_count}`
-      : "";
-  const measured =
-    progress.stage_fraction !== null
-      ? ` (${Math.round(progress.stage_fraction * 100)}%)`
-      : "";
-  return `${progress.message}${measured}${step}`;
+  const renders = rendersLine(summary?.exports, summary?.highlights);
+  const sceneStep = queued ? null : STEPS[at?.index ?? 0].key;
+  return (
+    <VodHero
+      videoId={job.video_id}
+      summary={summary}
+      muted={queued}
+      scene={
+        sceneStep && (
+          <StageScene key={sceneStep} step={sceneStep} animated={animated} />
+        )
+      }
+    >
+      <StepList
+        statuses={stepStatuses(job)}
+        activity={at?.activity ?? (queued ? null : "Starting")}
+        fraction={stageFraction(job.progress)}
+        warnings={job.warnings}
+        about={{ render: renders ?? renderAbout(job.options) }}
+        animated={animated}
+      />
+      {queued ? (
+        <p
+          data-testid="job-step"
+          className="flex items-center gap-2 text-sm font-medium text-status-queued"
+        >
+          <ClockIcon />
+          {queueLine(job.queue_position)}
+        </p>
+      ) : (
+        etaS !== null && (
+          <p
+            data-testid="job-estimate"
+            className="flex items-center gap-2 text-sm text-ink-secondary"
+          >
+            <ClockIcon />
+            {formatEstimate(etaS)}
+          </p>
+        )
+      )}
+      {/* Step changes are announced once each; percentages and estimates aren't. */}
+      <p
+        className="sr-only"
+        aria-live="polite"
+        data-testid="progress-announcer"
+      >
+        {announcement(job)}
+      </p>
+    </VodHero>
+  );
 }
 
 /**
@@ -93,88 +111,12 @@ export function retryMayHelp(job: Pick<Job, "error">): boolean {
   return !code || !PERMANENT_FAILURES.has(code);
 }
 
-/** "Stopped while downloading audio · step 4 of 6", from the failed job's last progress. */
-export function stoppedLine(job: Pick<Job, "progress">): string | null {
-  const progress = job.progress;
-  if (!progress) return null;
-  const message = progress.message.trim();
-  const what = message
-    ? `Stopped while ${message.charAt(0).toLowerCase()}${message.slice(1)}`
-    : "Stopped";
-  return progress.stage_count > 0
-    ? `${what} · step ${progress.stage_index} of ${progress.stage_count}`
-    : what;
-}
-
-function Thumbnail({ summary, pill }: { summary: Summary; pill: ReactNode }) {
-  return (
-    <div className="relative aspect-video w-40 shrink-0 overflow-hidden rounded-card bg-surface-media sm:w-56">
-      {summary?.thumbnail_url ? (
-        // Twitch thumbnails, or the mock's generated data: URLs.
-        // eslint-disable-next-line @next/next/no-img-element
-        <img
-          src={summary.thumbnail_url}
-          alt=""
-          className="size-full object-cover opacity-80"
-        />
-      ) : (
-        <span className="flex size-full items-center justify-center bg-surface-panel text-ink-tertiary">
-          <FilmIcon className="size-6" />
-        </span>
-      )}
-      <span className="absolute inset-0 flex items-center justify-center p-2">
-        {pill}
-      </span>
-    </div>
-  );
-}
-
-function JobMeta({ summary, videoId }: { summary: Summary; videoId: string }) {
-  const meta = [
-    summary?.broadcaster_display_name,
-    summary?.duration_s ? formatTime(summary.duration_s) : null,
-  ].filter(Boolean);
-  return (
-    <>
-      <h1 className="line-clamp-2 text-label font-semibold text-balance break-words text-ink-primary">
-        {summary?.title ?? `VOD ${videoId}`}
-      </h1>
-      {meta.length > 0 && (
-        <p className="text-sm text-ink-secondary tabular-nums">
-          {meta.join(" · ")}
-        </p>
-      )}
-    </>
-  );
-}
-
-export function RunningState({ job, summary }: { job: Job; summary: Summary }) {
-  const line = stepLine(job);
-  return (
-    <div className="flex flex-col gap-8">
-      <header className="flex items-center gap-4 sm:gap-5">
-        <Thumbnail summary={summary} pill={<JobPill job={job} />} />
-        <div className="flex min-w-0 flex-col gap-1">
-          <JobMeta summary={summary} videoId={job.video_id} />
-          <p
-            data-testid="job-step"
-            className="text-sm text-ink-secondary"
-            aria-live="polite"
-          >
-            {line}
-          </p>
-        </div>
-      </header>
-      <ClipGridSkeleton
-        count={TOP_CLIPS}
-        label={
-          job.state === "queued"
-            ? "Clips appear here once the analysis runs"
-            : "Clips appear here when the analysis finishes"
-        }
-      />
-    </div>
-  );
+/** "The analysis stopped at the Audio step", or just "The analysis stopped" before any step. */
+export function stoppedTitle(job: Pick<Job, "progress">): string {
+  const at = locate(job.progress);
+  return at
+    ? `The analysis stopped at the ${STEPS[at.index].label} step`
+    : "The analysis stopped";
 }
 
 export function FailedState({
@@ -190,8 +132,9 @@ export function FailedState({
   retrying: boolean;
   retryError: string | null;
 }) {
+  const animated = !usePrefersReducedMotion();
   const retryFirst = retryMayHelp(job);
-  const stopped = stoppedLine(job);
+  const at = locate(job.progress);
   const tryAgain = (
     <Button
       variant={retryFirst ? "primary" : "ghost"}
@@ -207,37 +150,35 @@ export function FailedState({
     </ButtonLink>
   );
   return (
-    <div className="flex flex-col gap-8">
-      <header className="flex items-center gap-4 sm:gap-5">
-        <Thumbnail summary={summary} pill={<JobPill job={job} />} />
-        <div className="flex min-w-0 flex-col gap-1">
-          <JobMeta summary={summary} videoId={job.video_id} />
-        </div>
-      </header>
-      {/* The app's one error style (no card, centred). Where it stopped is the quieter line;
-          a re-analysis that couldn't start says so under the actions. */}
-      <div className="flex flex-col items-center">
-        <ErrorState
-          alert
-          title="The analysis stopped"
-          message={
-            job.error?.message ??
-            "Something went wrong while analyzing this VOD."
-          }
-          details={stopped ?? undefined}
-          primaryAction={retryFirst ? tryAgain : another}
-          secondaryAction={retryFirst ? another : tryAgain}
-          className={retryError ? "pb-3 sm:pb-3" : ""}
-        />
-        {retryError && (
-          <p
-            role="alert"
-            className="max-w-md px-5 text-center text-sm text-pretty text-status-failed"
-          >
-            {retryError}
+    <VodHero videoId={job.video_id} summary={summary} muted>
+      <StepList
+        statuses={stepStatuses(job)}
+        activity={at?.activity ?? null}
+        fraction={null}
+        warnings={job.warnings}
+        about={{ render: renderAbout(job.options) }}
+        animated={animated}
+      />
+      {/* What went wrong and what to do: the server's message, then the action that can help
+          first. A re-analysis that couldn't start says so under the actions. */}
+      <section role="alert" className="flex flex-col gap-4">
+        <div className="flex flex-col gap-1">
+          <h2 className="text-label font-semibold text-balance text-status-failed">
+            {stoppedTitle(job)}
+          </h2>
+          <p className="text-sm text-pretty break-words text-ink-secondary">
+            {job.error?.message ??
+              "Something went wrong while analyzing this VOD."}
           </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {retryFirst ? tryAgain : another}
+          {retryFirst ? another : tryAgain}
+        </div>
+        {retryError && (
+          <p className="text-sm text-pretty text-status-failed">{retryError}</p>
         )}
-      </div>
-    </div>
+      </section>
+    </VodHero>
   );
 }
