@@ -382,30 +382,35 @@ def test_a_waiting_automatic_highlights_video_counts_toward_the_cap(
     make: Callable[..., tuple[TestClient, Renders]],
 ) -> None:
     renders = Renders(gate=True)
+    # One clip and a video per job, and two may wait. Each job queues no more than the cap, so
+    # nothing is dropped before the worker has taken the first job's clip, whatever the timing.
     client, _ = make(
         renders,
         synchronous=False,
         step_s=0.01,
-        auto_export_top=2,
+        auto_export_top=1,
         max_queued_auto_exports=2,
     )
-    first = finished_job(client, outputs={"clips": True, "highlights": True})
-    assert renders.started.wait(timeout=10)
-    # c001 renders; c002 and the highlights video wait: two, the cap.
+    both = {"clips": True, "highlights": True}
+    first = finished_job(client, outputs=both)
+    assert renders.started.wait(timeout=10)  # the first job's clip is rendering
     wait_until(lambda: len(summary(client, first)["highlights"]) == 1)
-    assert len(summary(client, first)["exports"]) == 2
-
-    second = finished_job(client, vod="9000000003")
-    wait_until(lambda: len(summary(client, second)["exports"]) == 2)
-
-    # The newer job's two clips wait; the older job's waiting clip and video were dropped.
-    wait_until(lambda: summary(client, first)["highlights"] == [])
     assert [r["candidate_id"] for r in summary(client, first)["exports"]] == ["c001"]
+
+    # The newer job's clip and video wait: three in all, so the oldest, the first job's video,
+    # is dropped.
+    second = finished_job(client, vod="9000000003", outputs=both)
+    wait_until(lambda: len(summary(client, second)["highlights"]) == 1)
+    assert len(summary(client, second)["exports"]) == 1
+    assert summary(client, first)["highlights"] == []
+    assert [r["candidate_id"] for r in summary(client, first)["exports"]] == ["c001"]
+    second_reel = summary(client, second)["highlights"][0]["render_id"]
+
     renders.release.set()
     wait_until(lambda: len(renders.order) == 3)
-    assert renders.reels == []
+    assert [reel.output.stem for reel in renders.reels] == [second_reel]
     # The dropped video renders when the highlights dialog asks for it.
-    again = client.post(f"{API}/highlights", json=default_highlights_request(client, first, top=2))
+    again = client.post(f"{API}/highlights", json=default_highlights_request(client, first, top=1))
     assert again.status_code == 201
 
 
