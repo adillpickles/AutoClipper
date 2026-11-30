@@ -150,7 +150,11 @@ export function SettingsView() {
   }, [attempt]);
 
   return (
-    <div className="flex w-full max-w-5xl flex-col gap-10">
+    // The form keeps a narrower width at the column's start; a failure is centred in the whole
+    // column, like every page's.
+    <div
+      className={`flex w-full flex-col gap-10 ${load.kind === "error" ? "" : "max-w-5xl"}`}
+    >
       <h1 className="sr-only">Settings</h1>
 
       {load.kind === "loading" && <SettingsSkeleton />}
