@@ -18,7 +18,7 @@ from pydantic import SecretStr
 from typer.testing import CliRunner
 
 from autoclipper.analysis import AnalysisRange, AnalysisResult, ScorerInfo, VodSummary, rank_key
-from autoclipper.analyze import AnalyzeError, analyze_vod, result_path
+from autoclipper.analyze import AUDIO_DOWNLOAD_SHARE, AnalyzeError, analyze_vod, result_path
 from autoclipper.cli import ExitCode, app
 from autoclipper.config import TwitchCredentials
 from autoclipper.features.chat import Lexicon, load_lexicon
@@ -1920,3 +1920,44 @@ def test_a_vod_without_a_length_gets_no_coverage_warning(
 
     assert durations == [result.vod.duration_s]
     assert "chat_partly_missing" not in {w.code for w in result.warnings}
+
+
+class ReportingDownloader(FakeDownloader):
+    """A `FakeDownloader` that reports its progress like `YtDlpDownloader`."""
+
+    def __call__(self, request: DownloadRequest, /) -> DownloadedMedia:
+        assert request.on_progress is not None
+        for fraction in (0.25, 0.5, 1.0):
+            request.on_progress(fraction)
+        return super().__call__(request)
+
+
+@pytest.mark.ffmpeg
+def test_the_audio_downloads_fraction_is_the_audio_stages_measured_share(
+    tmp_path: Path, chat_binary: Path, audio_source: Path, lexicon: Lexicon
+) -> None:
+    """#287: the download is most of the stage; the WAV conversion after it is the rest."""
+    events: list[tuple[str, float | None]] = []
+
+    analyze_vod(
+        VIDEO_ID,
+        data_dir=tmp_path / "data",
+        artifacts_dir=tmp_path / "artifacts",
+        tools=tools(chat_binary, downloader=ReportingDownloader(audio_source)),
+        lexicon=lexicon,
+        clock=lambda: NOW,
+        on_stage=lambda stage: events.append((stage, None)),
+        on_stage_fraction=lambda stage, fraction: events.append((stage, fraction)),
+    )
+
+    reported = [event for event in events if event[1] is not None]
+    assert reported == [
+        ("downloading_audio", round(fraction * AUDIO_DOWNLOAD_SHARE, 4))
+        for fraction in (0.25, 0.5, 1.0)
+    ]
+    # Reported inside the audio stage: after it begins and before the features.
+    begins = [stage for stage, fraction in events if fraction is None]
+    first = events.index(reported[0])
+    assert events[first - 1] == ("downloading_audio", None)
+    assert begins.index("computing_features") > begins.index("downloading_audio")
+    assert events.index(("computing_features", None)) > events.index(reported[-1])

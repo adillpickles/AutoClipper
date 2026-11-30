@@ -58,11 +58,13 @@ from autoclipper.ingest.media import (
     InvalidVideoIdError,
     MissingDownloadToolError,
     NoAudioOnlyFormatError,
+    ProgressThrottle,
     VodAccessRestrictedError,
     VodUnavailableError,
     YtDlpDownloader,
     build_videodownload_command,
     download_audio,
+    download_fraction,
     download_video_segment,
     normalize_audio,
     normalized_audio_path,
@@ -2141,3 +2143,106 @@ def test_video_segment_missing_ffprobe_during_validation_and_cache_hit_raises_mi
             runner=tool_ok_ffprobe_missing,
         )
     assert cached_exc.value.tool == "ffprobe"
+
+
+# --- Download progress (#287) ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("status", "fraction"),
+    [
+        ({"status": "downloading", "fragment_index": 3, "fragment_count": 12}, 0.25),
+        # Fragments win over bytes: Twitch's HLS byte totals are estimates.
+        (
+            {
+                "status": "downloading",
+                "fragment_index": 6,
+                "fragment_count": 12,
+                "downloaded_bytes": 1,
+                "total_bytes_estimate": 100,
+            },
+            0.5,
+        ),
+        ({"status": "downloading", "downloaded_bytes": 30, "total_bytes": 120}, 0.25),
+        ({"status": "downloading", "downloaded_bytes": 60, "total_bytes_estimate": 80}, 0.75),
+        ({"status": "downloading", "downloaded_bytes": 90, "total_bytes_estimate": 60}, 1.0),
+        ({"status": "finished", "downloaded_bytes": 5}, 1.0),
+        ({"status": "downloading", "downloaded_bytes": 30}, None),  # no total
+        ({"status": "downloading", "fragment_index": 3, "fragment_count": 0}, None),
+        ({"status": "downloading", "fragment_index": True, "fragment_count": 2}, None),
+        ({"status": "error"}, None),
+    ],
+)
+def test_a_download_fraction_comes_from_fragments_else_bytes(
+    status: dict[str, object], fraction: float | None
+) -> None:
+    assert download_fraction(status) == fraction
+
+
+def test_progress_is_throttled_rises_only_and_always_ends_at_one() -> None:
+    now = [0.0]
+    seen: list[float] = []
+    throttle = ProgressThrottle(seen.append, interval_s=1.0, step=0.01, clock=lambda: now[0])
+
+    for at, fraction in ((0.0, 0.0), (0.1, 0.005), (0.2, 0.02), (0.3, 0.021), (1.5, 0.022)):
+        now[0] = at
+        throttle(fraction)
+    throttle(0.01)  # never backwards
+    throttle(0.022)  # nor the same again
+    now[0] = 1.6
+    throttle(1.0)  # the end always gets through
+
+    assert seen == [0.0, 0.02, 0.022, 1.0]
+
+
+def test_a_failing_progress_report_stops_the_reports_not_the_download(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    calls: list[float] = []
+
+    def broken(fraction: float) -> None:
+        calls.append(fraction)
+        raise RuntimeError("the job went away")
+
+    throttle = ProgressThrottle(broken, interval_s=0.0, step=0.0)
+    throttle(0.1)
+    throttle(0.2)
+
+    assert calls == [0.1]
+    assert "progress report failed" in caplog.text
+
+
+def test_download_audio_hands_its_progress_callback_to_the_downloader(data_dir: Path) -> None:
+    seen: list[float] = []
+
+    class Reporting:
+        def __call__(self, request: DownloadRequest, /) -> DownloadedMedia:
+            assert request.on_progress is not None
+            request.on_progress(0.5)
+            raise RuntimeError("offline")
+
+    with pytest.raises(AudioDownloadError):
+        download_audio(VIDEO_ID, data_dir=data_dir, downloader=Reporting(), on_progress=seen.append)
+
+    assert seen == [0.5]
+    # The callback isn't part of what makes two requests the same.
+    url, out = vod_url(VIDEO_ID), raw_audio_dir(data_dir)
+    assert DownloadRequest(url, out, STEM, on_progress=seen.append) == DownloadRequest(
+        url, out, STEM
+    )
+
+
+@pytest.mark.ffmpeg
+def test_an_hls_download_reports_its_fraction_fragment_by_fragment(
+    hls_server: HlsServer, tmp_path: Path
+) -> None:
+    seen: list[float] = []
+    request = DownloadRequest("unused", tmp_path / "out", STEM, on_progress=seen.append)
+    request.output_dir.mkdir()
+
+    hls_downloader(hls_server)(request)
+
+    assert seen == sorted(set(seen))  # rising, no repeats
+    assert seen[-1] == 1.0
+    count = len(hls_server.segments)
+    assert {index / count for index in range(1, count)} <= set(seen)
