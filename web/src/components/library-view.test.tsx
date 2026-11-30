@@ -6,6 +6,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -255,14 +256,18 @@ describe("LibraryView", () => {
     ).toBeTruthy();
   });
 
-  it("shows an error state with retry when loading fails", async () => {
+  it("shows an error state with Try again when loading fails", async () => {
     state.listJobs.mockRejectedValueOnce(new TypeError("Network error"));
 
     render(<LibraryView />);
     expect(await screen.findByText("Couldn't load the library")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Can't reach the server. Check that AutoClipper is running, then try again.",
+    );
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
 
     state.listJobs.mockResolvedValueOnce(page([makeSummary({})]));
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 
     expect(await screen.findByText("Synthetic stream 1")).toBeTruthy();
   });
@@ -350,7 +355,9 @@ describe("LibraryView", () => {
 
     const queued = link("Synthetic stream 2");
     expect(queued.getAttribute("href")).toBe("/jobs/job_queued");
-    expect(screen.getByText("Queued · 2nd in line")).toBeTruthy();
+    // Short on a tile; the results page says "in line".
+    expect(screen.getByText("Queued · 2nd")).toBeTruthy();
+    expect(screen.queryByText("Queued · 2nd in line")).toBeNull();
     expect(statusOf(queued)).toBe("Queued, 2nd in line");
 
     const done = link("Synthetic stream 1");
@@ -372,8 +379,8 @@ describe("LibraryView", () => {
         selector: "span:not([hidden])",
       }),
     ).toBeTruthy();
-    // Without a thumbnail the cover stays neutral: the red tint is for real thumbnails.
-    expect(failedTile.querySelector(".bg-status-failed\\/20")).toBeNull();
+    // Without a thumbnail the cover still takes the failed tint, not a plain gray.
+    expect(within(failedTile).getByTestId("failed-cover")).toBeTruthy();
 
     expect(chip(/running/i).textContent).toBe("Running1");
     expect(screen.getByText("4 analyses")).toBeTruthy();
@@ -592,17 +599,23 @@ describe("LibraryView", () => {
     expect(await screen.findByText("Synthetic stream 1")).toBeTruthy();
 
     const dialog = openDelete("Synthetic stream 1");
-    const text = screen.getByRole("dialog").textContent;
-    expect(text).toContain("saved analysis result JSON on disk");
+    const text = screen.getByRole("dialog").textContent ?? "";
+    // Plain words: no index, no JSON.
     expect(text).toContain(
-      "Your original local video file (my_stream.mp4) is never deleted.",
+      "It leaves your library, with its moments and scores.",
     );
-    const checkbox = dialog.getByRole("checkbox");
+    expect(text).toContain("Your video file my_stream.mp4 isn't touched.");
+    expect(text).not.toMatch(/index|JSON|MP4/);
+    const checkbox = dialog.getByRole("checkbox", {
+      name: "Also delete its 2 clips and 1 highlights video",
+    });
+    // Inline, not in a box of its own.
+    expect(checkbox.closest("label")?.className).not.toContain("bg-surface");
     expect((checkbox as HTMLInputElement).checked).toBe(false);
     fireEvent.click(checkbox);
 
     await act(async () => {
-      fireEvent.click(dialog.getByRole("button", { name: "Confirm delete" }));
+      fireEvent.click(dialog.getByRole("button", { name: "Delete" }));
     });
 
     expect(state.deleteJob).toHaveBeenCalledWith("job_del", {
@@ -635,15 +648,16 @@ describe("LibraryView", () => {
 
     const dialog = openDelete("Synthetic stream 1");
     await act(async () => {
-      fireEvent.click(dialog.getByRole("button", { name: "Confirm delete" }));
+      fireEvent.click(dialog.getByRole("button", { name: "Delete" }));
     });
 
     expect(dialog.getByRole("alert").textContent).toBe(
       "Couldn't remove result file.",
     );
-    expect(
-      dialog.getByRole("button", { name: "Confirm delete" }),
-    ).toHaveProperty("disabled", false);
+    expect(dialog.getByRole("button", { name: "Delete" })).toHaveProperty(
+      "disabled",
+      false,
+    );
     expect(
       screen.getByRole("link", { name: "Synthetic stream 1" }),
     ).toBeTruthy();
@@ -672,16 +686,18 @@ describe("LibraryView", () => {
     });
 
     let dialog = openDelete("Stream 1");
-    expect(
-      dialog.getByRole("button", { name: "Confirm delete" }),
-    ).toHaveProperty("disabled", false);
+    expect(dialog.getByRole("button", { name: "Delete" })).toHaveProperty(
+      "disabled",
+      false,
+    );
     fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
 
     dialog = openDelete("Stream 2");
     expect(dialog.getByText(/is rendering/)).toBeTruthy();
-    expect(
-      dialog.getByRole("button", { name: "Confirm delete" }),
-    ).toHaveProperty("disabled", true);
+    expect(dialog.getByRole("button", { name: "Delete" })).toHaveProperty(
+      "disabled",
+      true,
+    );
     fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
 
     // A running analysis can't be deleted or re-analyzed yet.
@@ -714,8 +730,7 @@ describe("LibraryView", () => {
       render(<LibraryView />);
     });
     const dialog = openDelete("Stream R");
-    const confirm = () =>
-      dialog.getByRole("button", { name: "Confirm delete" });
+    const confirm = () => dialog.getByRole("button", { name: "Delete" });
     expect(confirm()).toHaveProperty("disabled", true);
 
     await tickPoll();
@@ -811,10 +826,72 @@ describe("LibraryView", () => {
       expect.objectContaining({ state: undefined }),
     );
     expect(window.location.search).toBe("");
-    expect(await screen.findByText("Queued · 1st in line")).toBeTruthy();
+    expect(await screen.findByText("Queued · 1st")).toBeTruthy();
     const tile = document.getElementById("library-job-job_new");
     expect(scrolled.mock.contexts).toContain(tile);
     expect(tile?.firstElementChild?.className).toContain("outline-accent");
+  });
+
+  it("drops a ?highlight= whose job isn't in the loaded list", async () => {
+    state.searchParams = new URLSearchParams("highlight=job_gone");
+    window.history.replaceState(null, "", "/library?highlight=job_gone");
+    state.listJobs.mockResolvedValueOnce(page(history(3)));
+
+    render(<LibraryView />);
+    expect(await screen.findByText("Stream 1")).toBeTruthy();
+    await waitFor(() => expect(window.location.search).toBe(""));
+  });
+
+  it("tints a failed tile without a thumbnail, not just gray", async () => {
+    state.listJobs.mockResolvedValueOnce(
+      page([
+        makeSummary({
+          job_id: "job_failed",
+          state: "failed",
+          thumbnail_url: null,
+          result_available: false,
+          error: { code: "vod_unavailable", message: "Gone.", details: null },
+        }),
+      ]),
+    );
+    render(<LibraryView />);
+    const title = await screen.findByRole("link", {
+      name: "Synthetic stream 1",
+    });
+    const tile = title.closest("li") as HTMLLIElement;
+    expect(within(tile).getByTestId("failed-cover").className).toContain(
+      "bg-status-failed-soft",
+    );
+    expect(
+      within(tile).getByText("Failed", { selector: "span:not([hidden])" }),
+    ).toBeTruthy();
+  });
+
+  it("tabs through the toolbar in the order it's drawn", async () => {
+    state.listJobs.mockResolvedValueOnce(page(history(2)));
+    render(<LibraryView />);
+    await screen.findByText("Stream 1");
+    const toolbar = screen.getByRole("region", { name: "Library filters" });
+    const stops = [
+      within(toolbar).getByRole("searchbox"),
+      within(toolbar).getByRole("radiogroup", { name: "Filter by status" }),
+      within(toolbar).getByRole("radiogroup", { name: "View" }),
+      within(toolbar).getByRole("button", { name: "Refresh" }),
+    ];
+    for (let i = 1; i < stops.length; i += 1) {
+      expect(
+        stops[i - 1].compareDocumentPosition(stops[i]) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    }
+    // The view labels are always in the page; CSS hides them below 1280 px, so nothing
+    // changes once the page hydrates.
+    const gallery = viewOption("Gallery");
+    expect(gallery.textContent).toBe("Gallery");
+    expect(gallery.querySelector("span")?.className).toContain(
+      "max-xl:sr-only",
+    );
+    expect(gallery.getAttribute("aria-label")).toBeNull();
   });
 
   it("scrolls to and outlines ?highlight=, briefly", async () => {
@@ -1043,7 +1120,7 @@ describe("LibraryView", () => {
 
     let dialog = openDelete("Stream 2");
     await act(async () => {
-      fireEvent.click(dialog.getByRole("button", { name: "Confirm delete" }));
+      fireEvent.click(dialog.getByRole("button", { name: "Delete" }));
     });
     expect(screen.queryByText("Stream 2")).toBeNull();
     expect(document.activeElement).toBe(link("Stream 3"));
@@ -1051,7 +1128,7 @@ describe("LibraryView", () => {
     // The last tile has no next one: focus goes back to the one before it.
     dialog = openDelete("Stream 3");
     await act(async () => {
-      fireEvent.click(dialog.getByRole("button", { name: "Confirm delete" }));
+      fireEvent.click(dialog.getByRole("button", { name: "Delete" }));
     });
     expect(document.activeElement).toBe(link("Stream 1"));
   });
@@ -1067,7 +1144,7 @@ describe("LibraryView", () => {
     await screen.findByText("Synthetic stream 1");
     const dialog = openDelete("Synthetic stream 1");
     await act(async () => {
-      fireEvent.click(dialog.getByRole("button", { name: "Confirm delete" }));
+      fireEvent.click(dialog.getByRole("button", { name: "Delete" }));
     });
     expect(screen.getByText("No matching analyses")).toBeTruthy();
     expect(document.activeElement).toBe(
@@ -1234,9 +1311,7 @@ describe("LibraryView", () => {
     expect(state.listJobs).toHaveBeenCalledTimes(2);
     const confirmation = openDelete("Stream 1");
     await act(async () => {
-      fireEvent.click(
-        confirmation.getByRole("button", { name: "Confirm delete" }),
-      );
+      fireEvent.click(confirmation.getByRole("button", { name: "Delete" }));
     });
     expect(screen.queryByText("Stream 1")).toBeNull();
 
@@ -1275,9 +1350,7 @@ describe("LibraryView", () => {
       render(<LibraryView />);
     });
     const confirmation = openDelete("Stream 1");
-    fireEvent.click(
-      confirmation.getByRole("button", { name: "Confirm delete" }),
-    );
+    fireEvent.click(confirmation.getByRole("button", { name: "Delete" }));
     // The filter changes while the delete is still running (the sidebar link, another tab).
     await act(async () => {
       fireEvent.click(chip(/running/i));
@@ -1345,8 +1418,9 @@ describe("LibraryView", () => {
     expect(tiles()).toHaveLength(102);
     expect(statusOf(link("Stream 102"))).toBe("Done");
     const dialog = openDelete("Stream 101");
-    expect(
-      dialog.getByRole("button", { name: "Confirm delete" }),
-    ).toHaveProperty("disabled", false);
+    expect(dialog.getByRole("button", { name: "Delete" })).toHaveProperty(
+      "disabled",
+      false,
+    );
   });
 });

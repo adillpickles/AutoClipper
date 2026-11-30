@@ -7,6 +7,7 @@ import { Dialog, DialogHeader } from "@/components/ui/dialog";
 import { ExternalLinkIcon } from "@/components/ui/icons";
 import { formatEta, ordinal } from "@/components/ui/progress-pill";
 import { ApiRequestError, getApiClient } from "@/lib/api/client";
+import { SERVER_DOWN_MESSAGE } from "@/lib/poll";
 import type { AnalysisWarning, JobSummary } from "@/lib/api/types";
 import { formatDateTime, formatTime, localFileName } from "@/lib/format";
 import {
@@ -227,9 +228,24 @@ export interface DeleteRequest {
   error: string | null;
 }
 
+/** "2 clips and 1 highlights video". */
+function renderedFiles(job: JobSummary): string {
+  const parts = [
+    job.export_count > 0
+      ? `${job.export_count} ${job.export_count === 1 ? "clip" : "clips"}`
+      : null,
+    job.highlights_count > 0
+      ? `${job.highlights_count} ${
+          job.highlights_count === 1 ? "highlights video" : "highlights videos"
+        }`
+      : null,
+  ].filter(Boolean);
+  return parts.join(" and ");
+}
+
 /**
- * Confirm deleting a finished or failed analysis: what goes from disk, and whether to delete
- * its rendered MP4s too. A render in progress blocks it (§ 3.8).
+ * Confirm deleting a finished or failed analysis: what goes, and whether its rendered videos go
+ * too. A render in progress blocks it (§ 3.8).
  */
 export function DeleteJobDialog({
   request,
@@ -263,38 +279,21 @@ export function DeleteJobDialog({
       />
       <div className="flex flex-col gap-3 px-5 pb-2 text-sm text-ink-secondary sm:px-6">
         <p id={descriptionId} className="text-pretty">
-          This removes the job from the library index and deletes its saved
-          analysis result JSON on disk.{" "}
-          {renderFiles === 0
-            ? "Any original local video file you provided is never deleted."
-            : fileName
-              ? `Your original local video file (${fileName}) is never deleted.`
-              : "Any original local video file is never deleted."}
+          It leaves your library, with its moments and scores.
+          {fileName && ` Your video file ${fileName} isn't touched.`}
         </p>
 
         {renderFiles > 0 && (
-          <label className="flex cursor-pointer items-start gap-2.5 rounded-control bg-surface-control px-3 py-2.5 text-ink-primary">
+          <label className="flex cursor-pointer items-start gap-2.5 text-ink-primary">
             <input
               type="checkbox"
               checked={deleteExports}
               disabled={pending}
               onChange={(event) => onChange(event.target.checked)}
-              className="mt-0.5 size-4 shrink-0"
+              className="mt-0.5 size-4 shrink-0 cursor-pointer accent-[var(--accent)]"
             />
             <span className="text-pretty">
-              Also delete {renderFiles} rendered{" "}
-              {renderFiles === 1 ? "MP4 file" : "MP4 files"} from disk (
-              {[
-                job.export_count > 0
-                  ? `${job.export_count} ${job.export_count === 1 ? "clip" : "clips"}`
-                  : null,
-                job.highlights_count > 0
-                  ? `${job.highlights_count} highlights`
-                  : null,
-              ]
-                .filter(Boolean)
-                .join(", ")}
-              ). Leave unchecked to keep rendered MP4s on disk.
+              Also delete its {renderedFiles(job)}
             </span>
           </label>
         )}
@@ -327,7 +326,7 @@ export function DeleteJobDialog({
           disabled={pending || rendering}
           onClick={onConfirm}
         >
-          {pending ? "Deleting…" : "Confirm delete"}
+          {pending ? "Deleting…" : "Delete"}
         </Button>
       </div>
     </Dialog>
@@ -363,7 +362,7 @@ export function ReanalyzeDialog({
       setError(
         caught instanceof ApiRequestError
           ? caught.error.message
-          : "Couldn't start the new analysis. Check that AutoClipper is running and try again.",
+          : `Couldn't start the new analysis. ${SERVER_DOWN_MESSAGE}`,
       );
     }
   }

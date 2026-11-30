@@ -142,6 +142,21 @@ export function UnknownChannelAvatar({ size }: { size: "xs" | "lg" }) {
   );
 }
 
+/** The cover of a failed job that has no thumbnail: the failed tint on an empty frame. */
+function FailedCover({ small = false }: { small?: boolean }) {
+  return (
+    <span
+      aria-hidden="true"
+      data-testid="failed-cover"
+      className={`flex size-full items-center justify-center bg-status-failed-soft text-status-failed/70 ${
+        small ? "[&_svg]:size-4" : "[&_svg]:size-6"
+      }`}
+    >
+      <FileVideoIcon />
+    </span>
+  );
+}
+
 /** A gallery tile: thumbnail with the job's status on it, title, channel; opens the results. */
 export function JobTile({
   job,
@@ -163,9 +178,8 @@ export function JobTile({
       />
     );
   } else if (job.state === "queued") {
-    center = (
-      <ProgressPill state="queued" position={job.queue_position} inLine />
-    );
+    // "Queued · 2nd": the results page spells out "in line", a tile stays short.
+    center = <ProgressPill state="queued" position={job.queue_position} />;
   } else if (job.state === "failed") {
     center = (
       <ProgressPill
@@ -186,6 +200,12 @@ export function JobTile({
         href={jobHref(job)}
         describedBy={jobStatusId(job.job_id)}
         highlighted={highlighted}
+        // A failed job without a thumbnail still gets the red tint, not a plain gray cover.
+        cover={
+          job.state === "failed" && !job.thumbnail_url ? (
+            <FailedCover />
+          ) : undefined
+        }
         tint={job.state === "failed" ? "failed" : undefined}
         appear
         overlays={{
@@ -258,7 +278,7 @@ export function JobRow({
     .filter(Boolean)
     .join(" · ");
   const { status, label } = rowStatus(job);
-  const statusClass = `items-center gap-1.5 text-xs tabular-nums ${
+  const statusClass = `items-center gap-1.5 text-2xs font-medium tabular-nums ${
     status === "done" ? "text-ink-secondary" : STATUS_TEXT[status]
   }`;
   // Drawn only: the link's description says the status.
@@ -286,13 +306,14 @@ export function JobRow({
             loading="lazy"
             className="size-full object-cover"
           />
+        ) : job.state === "failed" ? (
+          <FailedCover small />
         ) : (
           <span
             aria-hidden="true"
             className="block size-full bg-surface-control"
           />
         )}
-        {/* The red tint goes over a real thumbnail only; a bare placeholder stays neutral. */}
         {job.state === "failed" && job.thumbnail_url && (
           <span
             aria-hidden="true"
@@ -311,7 +332,7 @@ export function JobRow({
           {title}
         </Link>
         {meta && (
-          <p className="truncate text-xs text-ink-tertiary tabular-nums">
+          <p className="truncate text-sm text-ink-tertiary tabular-nums">
             {meta}
           </p>
         )}
@@ -324,7 +345,7 @@ export function JobRow({
         </p>
       </div>
       {/* The date only from 1024px, so titles keep their room on tablets. */}
-      <span className="hidden w-28 shrink-0 text-xs text-ink-tertiary tabular-nums lg:block">
+      <span className="hidden w-28 shrink-0 text-sm text-ink-tertiary tabular-nums lg:block">
         {formatBroadcastDate(job.created_at)}
       </span>
       <span
@@ -333,7 +354,7 @@ export function JobRow({
       >
         {statusContent}
       </span>
-      <span className="hidden w-16 shrink-0 text-right text-xs text-ink-tertiary tabular-nums sm:block">
+      <span className="hidden w-16 shrink-0 text-right text-2xs text-ink-tertiary tabular-nums sm:block">
         {job.state === "done"
           ? `${job.export_count} ${job.export_count === 1 ? "clip" : "clips"}`
           : "–"}
@@ -374,7 +395,7 @@ export function ChannelCard({
           <span className="truncate text-label font-medium text-ink-primary">
             {channel.name}
           </span>
-          <span className="text-xs text-ink-tertiary tabular-nums">
+          <span className="text-sm text-ink-tertiary tabular-nums">
             {vodsLabel(channel.count)}
           </span>
         </span>

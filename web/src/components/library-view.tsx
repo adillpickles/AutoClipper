@@ -63,12 +63,16 @@ import {
   type StateFilter,
   type StatusCounts,
 } from "@/lib/library";
-import { schedulePoll as pollAfter } from "@/lib/poll";
+import {
+  FIRST_BACKOFF_MS,
+  MAX_BACKOFF_MS,
+  schedulePoll as pollAfter,
+  SERVER_DOWN_MESSAGE,
+} from "@/lib/poll";
 import { usePrefersReducedMotion } from "@/lib/use-reduced-motion";
 
-// Back off on network errors (2, 4, 8 s, capped at 10 s) and give up after about a minute (§ 9.1).
-const FIRST_BACKOFF_MS = 2000;
-const MAX_BACKOFF_MS = 10_000;
+// Progress polls back off on network errors (2, 4, 8 s, then every 10 s) and say so after about
+// a minute (§ 9.1).
 const GIVE_UP_AFTER_MS = 60_000;
 /** How long after typing the search runs. */
 const SEARCH_DELAY_MS = 250;
@@ -365,10 +369,7 @@ export function LibraryView() {
       if (!fresh()) return;
       setView({
         kind: "error",
-        message: errorMessage(
-          error,
-          "Can't reach the server. Check that AutoClipper is running, then try again.",
-        ),
+        message: errorMessage(error, SERVER_DOWN_MESSAGE),
       });
     });
     return () => {
@@ -581,7 +582,10 @@ export function LibraryView() {
     } catch (error) {
       if (requestRef.current.generation !== generation) return;
       setLoadMoreError(
-        errorMessage(error, "Couldn't load more analyses. Try again."),
+        errorMessage(
+          error,
+          `Couldn't load more analyses. ${SERVER_DOWN_MESSAGE}`,
+        ),
       );
     } finally {
       if (requestRef.current.generation === generation) setLoadingMore(false);
@@ -629,7 +633,17 @@ export function LibraryView() {
   useEffect(() => {
     if (!highlight || !showsJobs) return;
     const position = items.findIndex((job) => job.job_id === highlight);
-    if (position < 0) return;
+    if (position < 0) {
+      // The list has answered without it (deleted, or an old link): stop looking, and drop
+      // `?highlight=` so the URL doesn't name a job that isn't coming.
+      if (settled) {
+        setHighlight(null);
+        if (new URLSearchParams(window.location.search).has("highlight")) {
+          writeUrl(requestRef.current.filter, requestRef.current.channel);
+        }
+      }
+      return;
+    }
     if (request.full && position >= visible) {
       setVisible(Math.ceil((position + 1) / PAGE_SIZE) * PAGE_SIZE);
       return;
@@ -640,7 +654,15 @@ export function LibraryView() {
     });
     setFlashId(highlight);
     setHighlight(null);
-  }, [highlight, showsJobs, items, request.full, visible, reducedMotion]);
+  }, [
+    highlight,
+    showsJobs,
+    settled,
+    items,
+    request.full,
+    visible,
+    reducedMotion,
+  ]);
 
   // When the outline ends, `?highlight=` leaves the URL too, so a reload doesn't outline the
   // job again. (Until then the URL still names the job that was just created.)
@@ -857,12 +879,11 @@ export function LibraryView() {
                 setPollAttempt((n) => n + 1);
               }}
             >
-              Retry
+              Try again
             </Button>
           }
         >
-          Can&apos;t reach the server to refresh running jobs. Check that
-          AutoClipper is running, then try again.
+          Couldn&apos;t refresh the running analyses. {SERVER_DOWN_MESSAGE}
         </Notice>
       )}
 
@@ -879,7 +900,7 @@ export function LibraryView() {
               size="md"
               onClick={() => reload({}, { skeleton: true, refetch: true })}
             >
-              Retry
+              Try again
             </Button>
           }
         />
@@ -966,7 +987,7 @@ export function LibraryView() {
               ref={loadMoreRef}
               className="flex flex-wrap items-center justify-center gap-3"
             >
-              <p className="text-xs text-ink-tertiary tabular-nums">
+              <p className="text-2xs text-ink-tertiary tabular-nums">
                 Showing {shown.length} of {total}
               </p>
               <Button
