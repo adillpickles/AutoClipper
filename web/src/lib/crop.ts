@@ -392,12 +392,13 @@ interface PixelBox {
   h: number;
 }
 
-/** Python's `round`, as the server rounds: a half goes to the even neighbour. */
+/**
+ * Python's `round`, as the server rounds: an exact half goes to the even neighbour. Both sides
+ * compute the same doubles, so the comparison is exact.
+ */
 function pyRound(value: number): number {
   const floor = Math.floor(value);
-  if (Math.abs(value - floor - 0.5) < 1e-9) {
-    return floor % 2 === 0 ? floor : floor + 1;
-  }
+  if (value - floor === 0.5) return floor % 2 === 0 ? floor : floor + 1;
   return Math.round(value);
 }
 
