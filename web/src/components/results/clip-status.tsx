@@ -1,8 +1,9 @@
 "use client";
 
 // What a clip's 9:16 frame shows before its video can play: the render's progress pill, a
-// failed render with "Try again", or why the clip can't be exported. Shared by the grid's
-// covers and the list's and pop-up's player.
+// failed render with "Try again", "Render" for a clip nobody has asked for yet (a job that made
+// no clips), or why the clip can't be exported. Shared by the grid's covers and the list's and
+// pop-up's player.
 
 import { Button } from "@/components/ui/button";
 import { ProgressPill } from "@/components/ui/progress-pill";
@@ -19,6 +20,7 @@ export function ClipProgressPill({
   if (clip.kind === "pending")
     return <ProgressPill size={size} state="queued" />;
   if (clip.kind !== "export") return null;
+  // (An idle clip has no pill: its frame offers "Render" instead.)
   if (clip.export.state === "queued") {
     return <ProgressPill size={size} state="queued" />;
   }
@@ -41,12 +43,15 @@ export function ClipProgressPill({
 export function ClipStatus({
   clip,
   onRetry,
+  onRender,
   videoFailed = false,
   compact = false,
   subject,
 }: {
   clip: ClipExport;
   onRetry: () => void;
+  /** Starts rendering an `idle` clip. */
+  onRender?: () => void;
   videoFailed?: boolean;
   compact?: boolean;
   /** "clip 3", for the retry's accessible name. */
@@ -75,6 +80,13 @@ export function ClipStatus({
         {clip.message}
       </p>
     );
+  }
+  if (clip.kind === "idle") {
+    return onRender ? (
+      <Button variant="media" size="sm" onClick={onRender}>
+        Render <span className="sr-only">{subject}</span>
+      </Button>
+    ) : null;
   }
   const failure = clipFailure(clip);
   if (failure !== null) {

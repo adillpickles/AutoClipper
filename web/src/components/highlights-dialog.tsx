@@ -307,7 +307,9 @@ export function HighlightsDialog({
   // The job asked for a highlights video, so the server made one when the analysis finished
   // (§ 6.1a): find it and show it instead of making another. It's the job's automatic request,
   // the top moments as generated; a waiting one is asked for again, which moves it up the
-  // render queue. Looked for once, while nothing else has started.
+  // render queue. Looked for until one search runs to the end (a search cut short, e.g. by
+  // StrictMode's second effect run in development, doesn't count), and shown only while
+  // nothing else has started.
   const lookedFor = useRef(false);
   const automaticRequest =
     automatic?.highlights === true
@@ -323,13 +325,13 @@ export function HighlightsDialog({
     : null;
   useEffect(() => {
     if (automaticKey === null || lookedFor.current) return;
-    lookedFor.current = true;
     const request = JSON.parse(automaticKey) as CreateHighlightsRequest;
     const client = getApiClient();
     let cancelled = false;
     void (async () => {
       try {
         const [summary] = await client.getJobStatuses([jobId]);
+        if (cancelled) return;
         const listed = (summary?.highlights ?? [])
           .filter(
             (entry) =>
@@ -341,14 +343,17 @@ export function HighlightsDialog({
           .slice(0, FIND_AT_MOST);
         for (const entry of listed) {
           const video = await client.getHighlights(entry.render_id);
-          if (cancelled || running.current) return;
+          if (cancelled) return;
           if (!isHighlightsFor(video, request)) continue;
-          showFound(video, request);
+          lookedFor.current = true;
+          if (!running.current) showFound(video, request);
           return;
         }
       } catch {
         // Not found, or the server didn't answer: the user can make it as usual.
+        if (cancelled) return;
       }
+      lookedFor.current = true;
     })();
     return () => {
       cancelled = true;

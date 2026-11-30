@@ -10,6 +10,11 @@
 // turned them off and when `/health` says the server can caption, and the job's caption style
 // (`automaticExportRequest`). Export IDs are also remembered per job, so coming back shows the
 // same clips.
+//
+// A job that made no clips (`outputs.clips` false, e.g. the Highlights profile) gets none
+// requested: its clips start `idle`, with a frame of each moment from its preview video, and
+// one renders only when the user asks (`request`, from Render or Download), so the highlights
+// video the job asked for isn't held up behind ten clips at user priority.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -32,6 +37,7 @@ import {
   type AutomaticOutputs,
 } from "@/lib/automatic-outputs";
 import { sameClipExport, type ClipExport } from "@/lib/clip-export";
+import { posterTime } from "@/lib/clip-poster";
 import {
   rememberExport,
   rememberedExport,
@@ -75,8 +81,13 @@ export interface ClipExports {
   automatic: AutomaticOutputs | null;
   /** Render this moment again from scratch (a failed clip's "Try again"). */
   retry: (candidate: Candidate) => void;
-  /** Start rendering a moment beyond the top 10 if it isn't already (opened from the timeline). */
+  /**
+   * Start rendering a moment beyond the top 10 if it isn't already (opened from the timeline or
+   * a link). A job that made no clips renders nothing this way: its pop-up offers Render.
+   */
   ensure: (candidate: Candidate) => void;
+  /** Render a clip nobody has asked for yet (`idle`, or past the top 10): Render or Download. */
+  request: (candidate: Candidate) => void;
 }
 
 export function useClipExports(
@@ -99,6 +110,7 @@ export function useClipExports(
   const captions = jobOptions?.captions ?? null;
   const captionStyle = jobOptions?.caption_style ?? null;
   const highlights = jobOptions?.outputs?.highlights ?? false;
+  const clipsOff = jobOptions?.outputs?.clips === false;
   // Lets Retry and the timeline run the same flow as the automatic requests.
   const renderRef = useRef<
     ((candidate: Candidate, fresh: boolean) => Promise<void>) | null
@@ -362,16 +374,69 @@ export function useClipExports(
       }
     }
 
+    /**
+     * A clip of a job that made no clips: shown `idle` until the user asks for it. Its media
+     * says whether it can be exported and gives its cover, a frame of the moment from the
+     * preview video (none while the preview is still being prepared).
+     */
+    async function idle(candidate: Candidate) {
+      const id = candidate.candidate_id;
+      set(id, { kind: "idle", preview: null });
+      // Only while nobody has asked for it in the meantime.
+      const stillIdle = (clip: ClipExport) =>
+        setClips((current) =>
+          current[id]?.kind === "idle" ? { ...current, [id]: clip } : current,
+        );
+      try {
+        const media = await client.getCandidateMedia(jobId, id);
+        if (cancelled) return;
+        setExportBounds((current) => ({ ...current, [id]: media.export }));
+        if (media.export.status !== "available") {
+          stillIdle({
+            kind: "unavailable",
+            message: media.export.message ?? "This clip can't be exported.",
+          });
+          return;
+        }
+        const { preview } = media;
+        if (
+          preview.status === "available" &&
+          preview.kind === "video_file" &&
+          preview.url &&
+          preview.media_start_s !== null
+        ) {
+          stillIdle({
+            kind: "idle",
+            preview: {
+              url: client.resolveUrl(preview.url),
+              atS:
+                candidate.start_s -
+                preview.media_start_s +
+                posterTime(candidate.end_s - candidate.start_s),
+            },
+          });
+        }
+      } catch {
+        // No media now: the cover keeps the VOD's thumbnail, and Render still works.
+      }
+    }
+
     renderRef.current = render;
-    for (const candidate of result.candidates.slice(0, TOP_CLIPS))
-      void render(candidate, false);
+    for (const candidate of result.candidates.slice(0, TOP_CLIPS)) {
+      // A clip of a job without automatic clips that was asked for before still shows.
+      if (clipsOff && !rememberedExport(jobId, candidate.candidate_id)) {
+        void idle(candidate);
+      } else {
+        void render(candidate, false);
+      }
+    }
     return () => {
       cancelled = true;
       renderRef.current = null;
       timers.forEach(clearTimeout);
       polls.cancelAll();
     };
-  }, [result, jobId, layout, captions, captionStyle, highlights]);
+  }, [result, jobId, layout, captions, captionStyle, highlights, clipsOff]);
 
   const retry = useCallback((candidate: Candidate) => {
     setClips((current) => ({
@@ -381,21 +446,27 @@ export function useClipExports(
     void renderRef.current?.(candidate, true);
   }, []);
 
-  const ensure = useCallback((candidate: Candidate) => {
-    // The top 10 are requested automatically; only moments beyond them render on demand.
-    if (candidate.rank <= TOP_CLIPS) return;
-    if (candidate.candidate_id in clipsRef.current) return;
-    clipsRef.current = {
-      ...clipsRef.current,
-      [candidate.candidate_id]: { kind: "pending" },
-    };
+  const request = useCallback((candidate: Candidate) => {
+    const id = candidate.candidate_id;
+    const asked = (clip: ClipExport | undefined) =>
+      clip !== undefined && clip.kind !== "idle";
+    if (asked(clipsRef.current[id])) return;
+    clipsRef.current = { ...clipsRef.current, [id]: { kind: "pending" } };
     setClips((current) =>
-      candidate.candidate_id in current
-        ? current
-        : { ...current, [candidate.candidate_id]: { kind: "pending" } },
+      asked(current[id]) ? current : { ...current, [id]: { kind: "pending" } },
     );
     void renderRef.current?.(candidate, false);
   }, []);
+
+  const ensure = useCallback(
+    (candidate: Candidate) => {
+      // The top 10 are requested automatically; only moments beyond them render on demand,
+      // and nothing does for a job that made no clips.
+      if (clipsOff || candidate.rank <= TOP_CLIPS) return;
+      request(candidate);
+    },
+    [clipsOff, request],
+  );
 
   return {
     clips,
@@ -405,5 +476,6 @@ export function useClipExports(
     automatic,
     retry,
     ensure,
+    request,
   };
 }

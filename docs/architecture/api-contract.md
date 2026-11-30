@@ -1018,12 +1018,14 @@ When a job enters `done`, the server itself renders what the job asked for (#187
 
 For example, a job created with `layout: "stacked"` and `caption_style: "bold"` on a server that can caption renders `{ "job_id": …, "candidate_id": "c001", "start_s": 118.0, "end_s": 148.0, "layout": "stacked", "captions": true, "caption_style": "bold" }` for its top candidate.
 
+**A job without automatic clips** (`outputs.clips` false, e.g. the built-in Highlights profile) leaves the clips to the user. Clients don't request them by themselves either: a request made then would render at user priority, ahead of the highlights video the job asked for. The results page shows each moment unrendered, covered with a frame of the moment from its preview media (§ 5), and renders one only when the user asks (its Render or Download button), with the clip body above. Opening a moment, from the grid, the timeline or a link, renders nothing until then. An export the browser asked for earlier still shows.
+
 **Fallbacks.** Job options are checked when the job is created (§ 3.1), but the server's lists can change before the job finishes, e.g. a restart without `AUTOCLIPPER_EXPORT_REGION`:
 
 - A stored layout the candidate's export no longer offers renders with the default above (`center_crop`, else `configured_region`).
 - A stored caption style `Health.caption_styles` no longer lists renders as classic.
 
-The client does the same, so its requests still match. Each such export's `effective_layout` is its own `layout` and its `layout_note` says what fell back (§ 6.2). Both are shown once it's `done`, and a reuse returns them with the render. A highlights video has no layout and no note: a style that fell back renders as classic.
+The client does the same, so its requests still match. Each such export's `effective_layout` is its own `layout` and its `layout_note` says what fell back (§ 6.2). Both are shown once it's `done`, and a reuse returns them with the render. The results page shows a finished clip's `layout_note` (this one, or a facecam fallback's) in that clip's pop-up, and one entry in its warnings popover names the clips that have one. A highlights video has no layout and no note: a style that fell back renders as classic.
 
 Candidates whose export isn't available, or that are longer than `export.max_duration_s`, are skipped. A job with no exportable candidate makes no highlights video. These renders are ordinary: they show in `JobSummary.exports` and `JobSummary.highlights`, download like any other, and once finished are copied into the output folder like every render (§ 9.9). A problem queuing them is logged and never changes the job's state.
 

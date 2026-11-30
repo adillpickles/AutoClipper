@@ -1,8 +1,19 @@
 import type { Export, Progress } from "@/lib/api/types";
 
-/** What the results screen knows about one moment's vertical clip. */
+/** Where a frame of a moment can be grabbed: its preview video and the time in that file. */
+export interface PreviewFrame {
+  url: string;
+  atS: number;
+}
+
+/**
+ * What the results screen knows about one moment's vertical clip. `idle`: not rendered, and
+ * nothing renders it until the user asks (a job that made no clips, § 6.1a); `preview` is a
+ * frame for its cover, once the moment's preview media is known.
+ */
 export type ClipExport =
   | { kind: "pending" }
+  | { kind: "idle"; preview: PreviewFrame | null }
   | { kind: "export"; export: Export; url: string | null }
   | { kind: "unavailable"; message: string }
   | { kind: "error"; message: string };
@@ -25,6 +36,16 @@ export function isClipWorking(clip: ClipExport | undefined): boolean {
     clip.kind === "export" &&
     (clip.export.state === "queued" || clip.export.state === "running")
   );
+}
+
+/**
+ * Why a finished clip doesn't look exactly as asked, or `null`: the server's `layout_note`, e.g.
+ * no facecam was found for a split layout, or the analysis's layout or caption style isn't
+ * offered any more (§ 6.1a, § 6.2).
+ */
+export function clipLayoutNote(clip: ClipExport | undefined): string | null {
+  if (clip?.kind !== "export" || clip.export.state !== "done") return null;
+  return clip.export.layout_note ?? null;
 }
 
 /** The failure message of a clip that couldn't be rendered, or `null`. */
@@ -71,6 +92,12 @@ export function sameClipExport(
   switch (next.kind) {
     case "pending":
       return current.kind === "pending";
+    case "idle":
+      return (
+        current.kind === "idle" &&
+        current.preview?.url === next.preview?.url &&
+        current.preview?.atS === next.preview?.atS
+      );
     case "unavailable":
     case "error":
       return current.kind === next.kind && current.message === next.message;

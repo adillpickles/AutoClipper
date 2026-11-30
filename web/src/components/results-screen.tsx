@@ -42,7 +42,7 @@ import { CloseIcon } from "@/components/ui/icons";
 import { Spinner } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { AnalysisResult, Candidate, JobOptions } from "@/lib/api/types";
-import { isClipReady, PENDING_CLIP } from "@/lib/clip-export";
+import { clipLayoutNote, isClipReady, PENDING_CLIP } from "@/lib/clip-export";
 import { isTrimReset, rememberedTrims, type SavedTrim } from "@/lib/job-state";
 import { displayScores } from "@/lib/score";
 import { TOP_CLIPS } from "@/lib/top-clips";
@@ -308,6 +308,18 @@ function ResultsView({
     key: warning.code,
     message: warning.message,
   }));
+  // Finished clips that don't look exactly as asked (a split layout without a facecam, or a
+  // layout or caption style the server no longer offers, § 6.1a): one entry here, and each
+  // clip's pop-up says why.
+  const fellBack = top.filter(
+    (c) => clipLayoutNote(clips[c.candidate_id]) !== null,
+  );
+  if (fellBack.length > 0) {
+    notes.push({
+      key: "layout_fallback",
+      message: `${clipList(fellBack.map((c) => c.rank))} didn't render exactly as this analysis asked. Open ${fellBack.length === 1 ? "it" : "a clip"} to see why.`,
+    });
+  }
   if (captionsStatus === "unavailable") {
     notes.push({
       key: "captions_unavailable",
@@ -348,10 +360,11 @@ function ResultsView({
     );
     if (linked) ensure(linked);
   }, [candidates, ensure]);
+  // Not asked for yet: past the top 10, or any clip of a job that made none (§ 6.1a).
   const needsRender =
     openClip !== null &&
-    openClip.rank > TOP_CLIPS &&
-    !(openClip.candidate_id in clips);
+    (clips[openClip.candidate_id]?.kind === "idle" ||
+      (openClip.rank > TOP_CLIPS && !(openClip.candidate_id in clips)));
 
   // Read when a clip is opened, so the callbacks (and the memoized tiles) stay the same.
   const isOpen = useRef(false);
@@ -444,6 +457,11 @@ function ResultsView({
                 vod={vod}
                 warnings={result.warnings}
                 onRetry={exports.retry}
+                onRender={
+                  clips[candidate.candidate_id]?.kind === "idle"
+                    ? exports.request
+                    : undefined
+                }
               />
             </li>
           ))}
@@ -467,6 +485,7 @@ function ResultsView({
           backdrop={thumbnailUrl}
           onOpen={open}
           onRetry={exports.retry}
+          onRender={exports.request}
         />
       )}
 
@@ -479,7 +498,7 @@ function ResultsView({
           vod={vod}
           warnings={result.warnings}
           onRetry={exports.retry}
-          onRender={needsRender ? () => ensure(openClip) : undefined}
+          onRender={needsRender ? exports.request : undefined}
           sequence={sequence}
           index={Math.max(
             0,
@@ -508,6 +527,12 @@ function ResultsView({
       )}
     </div>
   );
+}
+
+/** "Clip 3", "Clips 1 and 4", "Clips 1, 2 and 5". */
+function clipList(ranks: readonly number[]): string {
+  if (ranks.length === 1) return `Clip ${ranks[0]}`;
+  return `Clips ${ranks.slice(0, -1).join(", ")} and ${ranks.at(-1)}`;
 }
 
 /** One quiet line (not a banner) when an earlier analysis of this VOD was opened. */

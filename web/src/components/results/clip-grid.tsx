@@ -48,6 +48,7 @@ const ClipTile = memo(function ClipTile({
   backdrop,
   onOpen,
   onRetry,
+  onRender,
 }: {
   jobId: string;
   candidate: Candidate;
@@ -57,7 +58,10 @@ const ClipTile = memo(function ClipTile({
   backdrop: string | null;
   onOpen: (candidate: Candidate) => void;
   onRetry: (candidate: Candidate) => void;
+  onRender?: (candidate: Candidate) => void;
 }) {
+  const render =
+    clip.kind === "idle" && onRender ? () => onRender(candidate) : undefined;
   return (
     <li className="min-w-0" data-testid="clip-tile">
       <MediaTile
@@ -69,6 +73,7 @@ const ClipTile = memo(function ClipTile({
             clip={clip}
             backdrop={backdrop}
             onRetry={() => onRetry(candidate)}
+            onRender={render}
           />
         }
         overlays={{
@@ -84,6 +89,7 @@ const ClipTile = memo(function ClipTile({
                 candidate={candidate}
                 clip={clip}
                 vod={vod}
+                onRender={onRender}
               />
             </div>
           </div>
@@ -111,6 +117,7 @@ export function ClipGrid({
   backdrop,
   onOpen,
   onRetry,
+  onRender,
 }: {
   jobId: string;
   candidates: readonly Candidate[];
@@ -121,6 +128,8 @@ export function ClipGrid({
   backdrop: string | null;
   onOpen: (candidate: Candidate) => void;
   onRetry: (candidate: Candidate) => void;
+  /** Starts rendering a clip nobody has asked for yet (a job that made no clips). */
+  onRender?: (candidate: Candidate) => void;
 }) {
   return (
     <ol role="list" aria-label="Clips" className={GRID_CLASS}>
@@ -135,6 +144,7 @@ export function ClipGrid({
           backdrop={backdrop}
           onOpen={onOpen}
           onRetry={onRetry}
+          onRender={onRender}
         />
       ))}
     </ol>

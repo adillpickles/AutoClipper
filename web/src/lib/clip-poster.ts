@@ -44,8 +44,15 @@ const CAPTURE_TIMEOUT_MS = 15_000;
 const limit = createLimiter(2);
 const posters = new Map<string, Promise<string>>();
 
-/** Grab one frame of `url` as a JPEG data URL. Rejects on any load, CORS or decode problem. */
-function capture(url: string, maxWidth: number): Promise<string> {
+/**
+ * Grab one frame of `url` as a JPEG data URL, at `atS` seconds into the file or a little way in.
+ * Rejects on any load, CORS or decode problem.
+ */
+function capture(
+  url: string,
+  maxWidth: number,
+  atS: number | null,
+): Promise<string> {
   return new Promise<string>((resolve, reject) => {
     const video = document.createElement("video");
     video.crossOrigin = "anonymous";
@@ -69,7 +76,10 @@ function capture(url: string, maxWidth: number): Promise<string> {
     );
     video.addEventListener("error", () => finish(new Error("poster load")));
     video.addEventListener("loadedmetadata", () => {
-      video.currentTime = posterTime(video.duration);
+      video.currentTime =
+        atS !== null && Number.isFinite(atS)
+          ? Math.min(Math.max(0, atS), Math.max(0, video.duration - 0.1))
+          : posterTime(video.duration);
     });
     video.addEventListener("seeked", () => {
       try {
@@ -93,17 +103,22 @@ function capture(url: string, maxWidth: number): Promise<string> {
 }
 
 /**
- * The poster for a finished video, captured once per URL (and width) and shared by every view
- * showing it. `width` caps the frame's width in pixels (default 360, enough for a clip card).
+ * The poster for a finished video, captured once per URL (and width and time) and shared by
+ * every view showing it. `width` caps the frame's width in pixels (default 360, enough for a
+ * clip card); `atS` is where in the file to grab it (a moment inside a preview video), else a
+ * little way in.
  */
 export function clipPoster(
   url: string,
-  { width = POSTER_WIDTH }: { width?: number } = {},
+  {
+    width = POSTER_WIDTH,
+    atS = null,
+  }: { width?: number; atS?: number | null } = {},
 ): Promise<string> {
-  const key = `${width} ${url}`;
+  const key = `${width} ${atS ?? ""} ${url}`;
   let poster = posters.get(key);
   if (!poster) {
-    poster = limit(() => capture(url, width));
+    poster = limit(() => capture(url, width, atS));
     // A failure isn't cached: the next mount may try again.
     poster.catch(() => posters.delete(key));
     posters.set(key, poster);

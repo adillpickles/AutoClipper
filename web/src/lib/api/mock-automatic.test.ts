@@ -9,6 +9,7 @@ import type { ApiClient } from "@/lib/api/client";
 import {
   createMockClient,
   MOCK_RENDER_STEP_MS,
+  MOCK_STACKED_FALLBACK_NOTE,
   MOCK_STEP_MS,
   resetMockStore,
 } from "@/lib/api/mock";
@@ -337,5 +338,31 @@ describe("the mock's automatic outputs (#268)", () => {
     await expect(client.getHighlights(reelId)).rejects.toMatchObject({
       status: 404,
     });
+  });
+
+  it("says why a finished automatic clip fell back, as the server does", async () => {
+    // The sample video has no facecam, so a stacked clip renders as a center crop.
+    const jobId = await finishedJob({ layout: "stacked" });
+    now += 60_000;
+
+    const exports = await exportsOf(jobId);
+    expect(new Set(exports.map((e) => e.state))).toEqual(new Set(["done"]));
+    expect(
+      new Set(
+        exports.map((e) => [e.effective_layout, e.layout_note].join(" | ")),
+      ),
+    ).toEqual(new Set([`center_crop | ${MOCK_STACKED_FALLBACK_NOTE}`]));
+  });
+
+  it("queues no clips for a job that made none, so its video goes first", async () => {
+    const jobId = await finishedJob({
+      outputs: { clips: false, highlights: true },
+    });
+
+    const found = await summary(jobId);
+    expect(found.exports).toEqual([]);
+    now += MOCK_RENDER_STEP_MS;
+    const video = await client.getHighlights(found.highlights[0].render_id);
+    expect(video.state).toBe("running");
   });
 });

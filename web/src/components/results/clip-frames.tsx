@@ -2,7 +2,9 @@
 
 // A clip's frames: the grid's square cover (the finished clip's poster, 9:16 at full height
 // over a blurred, darkened copy of itself) and the list's and pop-up's 9:16 player. Before the
-// file is ready both show the render's status instead, the grid over the VOD's thumbnail.
+// file is ready both show the render's status instead, the grid over the VOD's thumbnail. A clip
+// nobody has asked for yet (`idle`, a job that made no clips) shows a frame of the moment from
+// its preview video and offers "Render".
 
 import { useEffect, useRef, useState } from "react";
 
@@ -35,25 +37,46 @@ export function DurationChip({ seconds }: { seconds: number }) {
   );
 }
 
-/** A poster frame of a finished clip, for the grid's cover; `null` until it's captured. */
-function usePoster(url: string | null): string | null {
-  const [poster, setPoster] = useState<{ url: string; src: string } | null>(
+/**
+ * A poster frame for the grid's cover; `null` until it's captured. The finished clip's own, or
+ * for an idle clip a frame of the moment from its preview video (`atS`).
+ */
+function usePoster(
+  url: string | null,
+  atS: number | null = null,
+): string | null {
+  const key = url ? `${atS ?? ""} ${url}` : null;
+  const [poster, setPoster] = useState<{ key: string; src: string } | null>(
     null,
   );
   useEffect(() => {
-    if (!url) return;
+    if (!url || !key) return;
     let cancelled = false;
-    clipPoster(url).then(
+    clipPoster(url, { atS }).then(
       (src) => {
-        if (!cancelled) setPoster({ url, src });
+        if (!cancelled) setPoster({ key, src });
       },
       () => undefined,
     );
     return () => {
       cancelled = true;
     };
-  }, [url]);
-  return url && poster?.url === url ? poster.src : null;
+  }, [url, atS, key]);
+  return key && poster?.key === key ? poster.src : null;
+}
+
+/** The frame to show for `clip`: its finished file's, or an idle clip's preview frame. */
+function useClipFrame(clip: ClipExport): {
+  src: string | null;
+  preview: boolean;
+} {
+  const ready = isClipReady(clip);
+  const preview = clip.kind === "idle" ? clip.preview : null;
+  const src = usePoster(
+    ready ? clip.url : (preview?.url ?? null),
+    ready ? null : (preview?.atS ?? null),
+  );
+  return { src, preview: !ready && preview !== null };
 }
 
 /** The picture behind a grid cover's 9:16 frame: the same image, blurred and darkened. */
@@ -84,15 +107,18 @@ export function ClipCover({
   clip,
   backdrop,
   onRetry,
+  onRender,
 }: {
   candidate: Candidate;
   clip: ClipExport;
   /** The VOD's thumbnail, shown dimmed while the clip renders. */
   backdrop: string | null;
   onRetry: () => void;
+  /** Starts rendering an `idle` clip. */
+  onRender?: () => void;
 }) {
   const ready = isClipReady(clip);
-  const poster = usePoster(ready ? clip.url : null);
+  const { src: poster } = useClipFrame(clip);
   const fill = poster ?? backdrop;
   return (
     <div className={`absolute inset-0 overflow-hidden ${EMPTY_FRAME}`}>
@@ -121,6 +147,7 @@ export function ClipCover({
           <ClipStatus
             clip={clip}
             onRetry={onRetry}
+            onRender={onRender}
             compact
             subject={`clip ${candidate.rank}`}
           />
@@ -150,6 +177,7 @@ export function ClipPlayer({
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const ready = isClipReady(clip);
+  const { src: previewFrame, preview } = useClipFrame(clip);
   const videoFailed = ready && failedUrl === clip.url;
   const span = `${formatTime(candidate.start_s)}–${formatTime(candidate.end_s)}`;
   return (
@@ -173,6 +201,16 @@ export function ClipPlayer({
         <div
           className={`absolute inset-0 flex flex-col items-center justify-center gap-2 p-3 text-center ${EMPTY_FRAME}`}
         >
+          {preview && previewFrame && (
+            // A frame of the moment from its preview video, before the clip is rendered.
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={previewFrame}
+              alt=""
+              aria-hidden="true"
+              className="absolute inset-0 size-full object-cover brightness-75"
+            />
+          )}
           <Button
             variant="media"
             size="sm"
