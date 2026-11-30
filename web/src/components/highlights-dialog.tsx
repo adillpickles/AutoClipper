@@ -4,11 +4,14 @@
 // with their current trims, an order toggle and a captions switch; then the render's progress
 // and a download button. The server resolves and validates what is sent (§ 7.1 of the
 // contract). Captions start as the job's automatic renders have them (#268), and when the job
-// asked for a highlights video the dialog opens on that video instead of making another.
+// asked for a highlights video the dialog opens on that video instead of making another (a
+// quiet "looking" state first, so the picker doesn't flash up before it). Trims are typed as
+// VOD times (h:mm:ss, m:ss or seconds), like every other screen shows them.
 
 import {
   useEffect,
   useEffectEvent,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -23,6 +26,7 @@ import { CheckIcon, DownloadIcon } from "@/components/ui/icons";
 import { InfoTip } from "@/components/ui/info-tip";
 import { inputClasses } from "@/components/ui/input";
 import { ProgressBar, Spinner } from "@/components/ui/progress";
+import { ordinal } from "@/components/ui/progress-pill";
 import { SegmentedToggle } from "@/components/ui/segmented-toggle";
 import { StatusChip } from "@/components/ui/status";
 import { Switch } from "@/components/ui/switch";
@@ -31,7 +35,7 @@ import {
   getApiClient,
   POLL_INTERVAL_MS,
 } from "@/lib/api/client";
-import { createPollWaiter } from "@/lib/poll";
+import { createPollWaiter, SERVER_DOWN_MESSAGE } from "@/lib/poll";
 import { HIGHLIGHTS_STAGES } from "@/lib/api/stages";
 import type {
   Candidate,
@@ -45,7 +49,7 @@ import {
   type AutomaticOutputs,
 } from "@/lib/automatic-outputs";
 import { buildHighlightsFilename } from "@/lib/filenames";
-import { formatTime } from "@/lib/format";
+import { formatTime, parseTime } from "@/lib/format";
 import { rememberedTrims, type SavedTrim } from "@/lib/job-state";
 import { titleFor } from "@/lib/reason";
 import { renderProgressText } from "@/lib/render-progress";
@@ -71,6 +75,8 @@ interface Trim {
 }
 
 type Stage =
+  /** Looking for the job's automatic highlights video before offering to make one. */
+  | { kind: "looking" }
   | { kind: "picking" }
   | { kind: "making"; highlights: HighlightsVideo | null }
   | {
@@ -172,7 +178,9 @@ export function HighlightsDialog({
   const [captionsChoice, setCaptions] = useState<boolean | null>(null);
   const captions = captionsChoice ?? automatic?.captions ?? false;
   const captionStyle = automatic?.caption_style ?? null;
-  const [stage, setStage] = useState<Stage>({ kind: "picking" });
+  const [stage, setStage] = useState<Stage>(() =>
+    automatic?.highlights === true ? { kind: "looking" } : { kind: "picking" },
+  );
   const running = useRef(false);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const downloadRef = useRef<HTMLAnchorElement | null>(null);
@@ -271,7 +279,7 @@ export function HighlightsDialog({
       const message =
         error instanceof ApiRequestError
           ? error.error.message
-          : "Can't reach the server to make the highlights video.";
+          : SERVER_DOWN_MESSAGE;
       setStage({ kind: "failed", message });
     } finally {
       running.current = false;
@@ -354,6 +362,9 @@ export function HighlightsDialog({
         if (cancelled) return;
       }
       lookedFor.current = true;
+      setStage((current) =>
+        current.kind === "looking" ? { kind: "picking" } : current,
+      );
     })();
     return () => {
       cancelled = true;
@@ -397,6 +408,16 @@ export function HighlightsDialog({
         tabIndex={-1}
         className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 py-5 focus:outline-none sm:px-6"
       >
+        {stage.kind === "looking" && (
+          <div
+            role="status"
+            className="flex items-center gap-3 py-2 text-sm text-ink-secondary"
+          >
+            <Spinner />
+            <p>Looking for this analysis&apos;s highlights video…</p>
+          </div>
+        )}
+
         {stage.kind === "picking" && (
           <>
             <section
@@ -417,7 +438,7 @@ export function HighlightsDialog({
                     order, up to {formatTime(MAX_TOTAL_S)} long.
                   </InfoTip>
                 </div>
-                <p className="text-xs text-ink-secondary tabular-nums">
+                <p className="text-sm text-ink-secondary tabular-nums">
                   {formatTime(totalS)} / {formatTime(MAX_TOTAL_S)} max
                 </p>
               </div>
@@ -434,7 +455,7 @@ export function HighlightsDialog({
                 <span id="highlights-moments">Moments</span>
                 <InfoTip label="About the moments">
                   Untick a moment to leave it out, or edit its start and end
-                  seconds to trim it.
+                  (h:mm:ss, m:ss or seconds) to trim it.
                 </InfoTip>
               </legend>
               <ul
@@ -495,7 +516,7 @@ export function HighlightsDialog({
                           >
                             {titleFor(candidate)}
                           </span>
-                          <span className="text-xs text-ink-tertiary">
+                          <span className="text-sm text-ink-tertiary">
                             {trim.checked && position >= 0
                               ? `Plays ${ordinal(position + 1)}`
                               : "Left out"}
@@ -508,61 +529,50 @@ export function HighlightsDialog({
                         </div>
                       </div>
                       <div className="col-span-2 flex flex-wrap items-center gap-2 pl-7 sm:col-span-1 sm:pl-0">
-                        <label
-                          className="sr-only"
-                          htmlFor={`start-${candidate.candidate_id}`}
-                        >
-                          Start of the moment, seconds
-                        </label>
-                        <input
-                          id={`start-${candidate.candidate_id}`}
-                          type="number"
-                          step="any"
-                          min={segBounds.minStartS}
-                          max={segBounds.maxEndS}
-                          value={trim.start_s}
+                        <TimeField
+                          label={`Start of moment #${candidate.rank}`}
+                          valueS={trim.start_s}
                           disabled={!trim.checked}
-                          onChange={(event) =>
+                          invalid={
+                            trim.checked &&
+                            (trim.start_s < segBounds.minStartS ||
+                              trim.start_s >= trim.end_s)
+                          }
+                          onCommit={(seconds) =>
                             setOverrides((current) => ({
                               ...current,
                               [candidate.candidate_id]: {
                                 ...current[candidate.candidate_id],
-                                start_s: Number(event.target.value),
+                                start_s: seconds,
                               },
                             }))
                           }
-                          className={TRIM_INPUT}
                         />
                         <span aria-hidden="true" className="text-ink-tertiary">
                           –
                         </span>
-                        <label
-                          className="sr-only"
-                          htmlFor={`end-${candidate.candidate_id}`}
-                        >
-                          End of the moment, seconds
-                        </label>
-                        <input
-                          id={`end-${candidate.candidate_id}`}
-                          type="number"
-                          step="any"
-                          min={segBounds.minStartS}
-                          max={segBounds.maxEndS}
-                          value={trim.end_s}
+                        <TimeField
+                          label={`End of moment #${candidate.rank}`}
+                          valueS={trim.end_s}
                           disabled={!trim.checked}
-                          onChange={(event) =>
+                          invalid={
+                            trim.checked &&
+                            (trim.end_s > segBounds.maxEndS ||
+                              trim.end_s - trim.start_s >
+                                segBounds.maxDurationS)
+                          }
+                          onCommit={(seconds) =>
                             setOverrides((current) => ({
                               ...current,
                               [candidate.candidate_id]: {
                                 ...current[candidate.candidate_id],
-                                end_s: Number(event.target.value),
+                                end_s: seconds,
                               },
                             }))
                           }
-                          className={TRIM_INPUT}
                         />
                         <span
-                          className="w-11 text-right text-xs text-ink-secondary tabular-nums"
+                          className="w-12 text-right text-sm text-ink-secondary tabular-nums"
                           title={`Ends at ${formatTime(trim.end_s)} in the stream`}
                         >
                           {formatTime(trim.end_s - trim.start_s)}
@@ -583,10 +593,10 @@ export function HighlightsDialog({
                   Burn in captions
                 </span>
                 {captionsStatus === "checking" && (
-                  <span className="text-xs text-ink-tertiary">Checking…</span>
+                  <span className="text-sm text-ink-tertiary">Checking…</span>
                 )}
                 {captionsStatus === "unavailable" && (
-                  <span className="text-xs text-ink-tertiary">
+                  <span className="text-sm text-ink-tertiary">
                     Needs uv sync --extra captions and FFmpeg with libass
                   </span>
                 )}
@@ -720,10 +730,84 @@ const ORDER_OPTIONS = [
   { value: "rank", label: "Best first" },
 ] as const;
 
-const ORDINALS = ["first", "second", "third", "fourth", "fifth"];
+/**
+ * A VOD time field (h:mm:ss) that takes h:mm:ss, m:ss or plain seconds. What's typed applies on
+ * Enter or when the field loses focus; something that isn't a time is marked on Enter and put
+ * back on blur, Escape puts back the last value.
+ */
+function TimeField({
+  label,
+  valueS,
+  disabled,
+  invalid,
+  onCommit,
+}: {
+  label: string;
+  valueS: number;
+  disabled: boolean;
+  /** The committed value is outside what the server accepts. */
+  invalid: boolean;
+  onCommit: (seconds: number) => void;
+}) {
+  const id = useId();
+  const [text, setText] = useState<string | null>(null);
+  const [unreadable, setUnreadable] = useState(false);
 
-function ordinal(position: number): string {
-  return ORDINALS[position - 1] ?? `#${position}`;
+  function commit(revert: boolean) {
+    if (text === null) return;
+    const seconds = parseTime(text);
+    if (seconds === null) {
+      if (revert) {
+        setText(null);
+        setUnreadable(false);
+      } else {
+        setUnreadable(true);
+      }
+      return;
+    }
+    // Typing back what's shown keeps the moment's exact (sub-second) time.
+    if (text.trim() !== formatTime(valueS)) onCommit(seconds);
+    setText(null);
+    setUnreadable(false);
+  }
+
+  return (
+    <>
+      <label className="sr-only" htmlFor={id}>
+        {label}
+      </label>
+      <input
+        id={id}
+        type="text"
+        inputMode="numeric"
+        autoComplete="off"
+        spellCheck={false}
+        disabled={disabled}
+        aria-invalid={unreadable || invalid || undefined}
+        value={text ?? formatTime(valueS)}
+        onFocus={(event) => event.currentTarget.select()}
+        onChange={(event) => {
+          setText(event.target.value);
+          setUnreadable(false);
+        }}
+        onBlur={() => commit(true)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") {
+            event.preventDefault();
+            commit(false);
+          } else if (event.key === "Escape" && text !== null) {
+            // Only the field's edit: the dialog stays open.
+            event.preventDefault();
+            event.stopPropagation();
+            event.nativeEvent.stopImmediatePropagation();
+            setText(null);
+            setUnreadable(false);
+          }
+        }}
+        className={TRIM_INPUT}
+      />
+    </>
+  );
 }
 
 /**
@@ -763,7 +847,7 @@ function SequencePreview({
 }) {
   if (sequence.length === 0) {
     return (
-      <div className="flex h-12 items-center justify-center rounded-card border border-dashed border-border-strong text-xs text-ink-tertiary">
+      <div className="flex h-12 items-center justify-center rounded-card border border-dashed border-border-strong text-sm text-ink-tertiary">
         No moments ticked
       </div>
     );
@@ -787,7 +871,7 @@ function SequencePreview({
             <span className="text-2xs leading-4 font-bold tabular-nums">
               #{item.rank}
             </span>
-            <span className="truncate text-[0.625rem] leading-3 text-ink-secondary tabular-nums max-sm:hidden">
+            <span className="truncate text-2xs leading-3 text-ink-secondary tabular-nums max-sm:hidden">
               {formatTime(item.duration_s)}
             </span>
           </li>
@@ -844,7 +928,7 @@ function HighlightsProgressPanel({
             </p>
           </div>
           {isQueued && (
-            <p className="mt-1 text-xs text-ink-secondary">
+            <p className="mt-1 text-sm text-ink-secondary">
               Waiting for the render worker to start this job.
             </p>
           )}
@@ -855,7 +939,7 @@ function HighlightsProgressPanel({
         <ProgressBar value={fraction * 100} label={progress.message} />
       )}
 
-      <ol role="list" className="flex flex-col gap-2 text-xs">
+      <ol role="list" className="flex flex-col gap-2 text-sm">
         {HIGHLIGHTS_STAGES.map((stage, index) => {
           const stepNumber = index + 1;
           const skipped =
@@ -877,7 +961,7 @@ function HighlightsProgressPanel({
             >
               <span
                 aria-hidden="true"
-                className={`flex size-4 shrink-0 items-center justify-center rounded-pill text-[0.625rem] ${
+                className={`flex size-4 shrink-0 items-center justify-center rounded-pill text-2xs ${
                   done
                     ? "bg-status-done text-primary-ink"
                     : active

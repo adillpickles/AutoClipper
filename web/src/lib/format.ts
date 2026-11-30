@@ -8,6 +8,19 @@ export function formatTime(seconds: number): string {
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
 }
 
+/**
+ * Seconds from a typed VOD time: `h:mm:ss`, `m:ss` or plain seconds, each with optional
+ * decimals on the seconds ("45:01.5"). Null when it isn't one (minutes and seconds after a
+ * colon must be under 60).
+ */
+export function parseTime(text: string): number | null {
+  const value = text.trim();
+  if (!/^\d+(?::\d{1,2}){0,2}(?:\.\d+)?$/.test(value)) return null;
+  const parts = value.split(":").map(Number);
+  if (parts.slice(1).some((part) => part >= 60)) return null;
+  return parts.reduce((total, part) => total * 60 + part, 0);
+}
+
 const UTC_DATE_FORMATTER = new Intl.DateTimeFormat("en-US", {
   month: "short",
   day: "numeric",
