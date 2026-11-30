@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 
 import { SIDEBAR_INIT_SCRIPT } from "@/components/shell/sidebar-state";
 import { SkipLink } from "@/components/ui/skip-link";
+import { ToastProvider } from "@/components/ui/toast";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -15,8 +16,9 @@ export const metadata: Metadata = {
 };
 
 /**
- * The root layout: document, font and the skip link. The shell itself comes from the route
- * groups: `(app)/layout.tsx` (sidebar and top bar) and `(focus)/layout.tsx` (no sidebar).
+ * The root layout: document, font, the skip link and the toasts (shared by every page). The
+ * shell itself comes from the route groups: `(app)/layout.tsx` (sidebar and top bar) and
+ * `(focus)/layout.tsx` (no sidebar).
  */
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
@@ -39,7 +41,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         suppressHydrationWarning
       >
         <SkipLink />
-        {children}
+        <ToastProvider>{children}</ToastProvider>
       </body>
     </html>
   );
