@@ -83,6 +83,39 @@ const LABEL_EDGE_PX = 12;
 
 type Zoom = "range" | "whole";
 
+/** How wide (px) a not-analyzed band must be to say "Not analyzed" inside it. */
+const BAND_LABEL_MIN_PX = 96;
+
+/** The part of the VOD before (`start`) or after (`end`) the analyzed range, `pct` wide. */
+function NotAnalyzedBand({
+  side,
+  pct,
+  trackPx,
+}: {
+  side: "start" | "end";
+  pct: number;
+  trackPx: number;
+}) {
+  if (!(pct > 0)) return null;
+  const labelled = trackPx > 0 && (pct / 100) * trackPx >= BAND_LABEL_MIN_PX;
+  return (
+    <span
+      aria-hidden="true"
+      data-testid="not-analyzed"
+      style={{ width: `${pct}%` }}
+      className={`pointer-events-none absolute inset-y-0 flex items-center justify-center border-dashed border-ink-tertiary bg-surface-elevated/75 ${
+        side === "start" ? "left-0 border-r" : "right-0 border-l"
+      }`}
+    >
+      {labelled && (
+        <span className="text-2xs font-medium text-ink-secondary">
+          Not analyzed
+        </span>
+      )}
+    </span>
+  );
+}
+
 /** The scrub track's width in pixels, 0 until it's measured (and in tests without layout). */
 function useTrackWidth(): [(element: HTMLElement | null) => void, number] {
   const [element, setElement] = useState<HTMLElement | null>(null);
@@ -382,7 +415,7 @@ export function StreamTimeline({
               <li className="inline-flex items-center gap-1.5">
                 <span
                   aria-hidden="true"
-                  className="h-2.5 w-3 rounded-[3px] border border-border-strong bg-surface-canvas"
+                  className="h-2.5 w-3 rounded-[3px] border border-dashed border-ink-tertiary bg-surface-elevated"
                 />
                 Not analyzed
               </li>
@@ -528,20 +561,20 @@ export function StreamTimeline({
                 <ActivityCurve activity={activity} durationS={duration} />
               </div>
 
-              {/* The whole VOD of a ranged analysis: dim what wasn't analyzed. */}
+              {/* The whole VOD of a ranged analysis: what wasn't analyzed is a lighter band
+                  over the curve, with a dashed line at each end of the range, so it reads with or
+                  without activity behind it. A band wide enough says so. */}
               {range && !zoomed && (
                 <>
-                  <span
-                    aria-hidden="true"
-                    data-testid="not-analyzed"
-                    style={{ width: `${pctOf(range.startS, view)}%` }}
-                    className="pointer-events-none absolute inset-y-0 left-0 border-r border-border-strong bg-surface-canvas/80"
+                  <NotAnalyzedBand
+                    side="start"
+                    pct={pctOf(range.startS, view)}
+                    trackPx={trackPx}
                   />
-                  <span
-                    aria-hidden="true"
-                    data-testid="not-analyzed"
-                    style={{ left: `${pctOf(range.endS, view)}%` }}
-                    className="pointer-events-none absolute inset-y-0 right-0 border-l border-border-strong bg-surface-canvas/80"
+                  <NotAnalyzedBand
+                    side="end"
+                    pct={100 - pctOf(range.endS, view)}
+                    trackPx={trackPx}
                   />
                 </>
               )}

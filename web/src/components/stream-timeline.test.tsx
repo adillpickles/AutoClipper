@@ -211,10 +211,14 @@ describe("StreamTimeline", () => {
       (100 / 360) * 100,
       3,
     );
-    expect(Number.parseFloat(outside[1].style.left)).toBeCloseTo(
-      (300 / 360) * 100,
+    // The band after the range runs from 5:00 to the end.
+    expect(Number.parseFloat(outside[1].style.width)).toBeCloseTo(
+      (60 / 360) * 100,
       3,
     );
+    // A lighter band with a dashed edge at the range, visible with or without a curve.
+    expect(outside[0].className).toContain("bg-surface-elevated");
+    expect(outside[0].className).toContain("border-dashed");
     expect(
       screen.getByRole("list", { name: "Timeline legend" }).textContent,
     ).toContain("Not analyzed");
