@@ -32,6 +32,23 @@ in captions of what is said in it:
    is centered on the seam between the frame on top and the facecam below
    (`caption_center_y`), so it covers neither the middle of the screen nor the face.
 
+4. `CaptionOptions` (#305) change a style's colours and where it sits. Each option left unset
+   keeps the style's own look, so no options (or ``CaptionOptions()``) write exactly the
+   document the style writes on its own:
+
+   - ``text_color``: the text; in ``karaoke``, the words not spoken yet.
+   - ``stroke_color``: the outline around the text; ``minimal``'s soft halo keeps its 50 %
+     transparency and blur. ``boxed`` has no outline on its own: with a stroke colour its
+     text gets a thin one (`BOXED_STROKE_PX`), on the same dark box.
+   - ``highlight_color``: the lit word: ``bold``'s word being spoken (yellow on its own) and
+     ``karaoke``'s spoken words (green on its own). ``classic``, ``boxed`` and ``minimal``
+     light no word on their own; with a highlight colour they light the word being spoken in
+     it, as ``bold`` does.
+   - ``placement``: ``top``, ``center`` or ``bottom`` of the frame, the same height for every
+     style (`PLACEMENT_TOP_PX`, the middle, `PLACEMENT_BOTTOM_PX`), and on the split layouts
+     moved just clear of the seam between the panes (`caption_seam`). Unset keeps each
+     style's own place.
+
 Times are seconds from the clip's start. A clip without speech is exported without captions.
 """
 
@@ -106,6 +123,103 @@ class CaptioningError(ExportError):
 
 class UnknownCaptionStyleError(ExportError, ValueError):
     """A caption style that isn't one of `CAPTION_STYLES`."""
+
+
+class InvalidCaptionOptionError(ExportError, ValueError):
+    """A caption option (`CaptionOptions`) with a value it can't take.
+
+    Attributes:
+        field: The option's name: ``text_color``, ``stroke_color``, ``highlight_color`` or
+            ``placement``.
+    """
+
+    def __init__(self, field: str, message: str) -> None:
+        super().__init__(message)
+        self.field = field
+
+
+type CaptionPlacement = Literal["top", "center", "bottom"]
+CAPTION_PLACEMENTS: Final[tuple[CaptionPlacement, ...]] = ("top", "center", "bottom")
+"""Where `CaptionOptions.placement` can put captions, in the order a picker shows them."""
+
+# Explicit placements, in frame pixels at the vertical clip's 1920 px height; like the styles'
+# sizes they scale with the frame height. ``top`` keeps the captions' top edge below the
+# platforms' top bar (about the top 150-250 px); ``bottom`` is the height four of the five
+# styles already sit at, above the platforms' bottom overlays.
+PLACEMENT_TOP_PX: Final = 300
+"""``top``: the captions' top edge this far below the frame's top."""
+PLACEMENT_BOTTOM_PX: Final = 460
+"""``bottom``: the captions' bottom edge this far above the frame's bottom."""
+SEAM_CLEARANCE_PX: Final = 24
+"""The least room between a placed caption (its outline included) and a split layout's seam."""
+
+_COLOUR_FIELDS: Final = ("text_color", "stroke_color", "highlight_color")
+_HEX_COLOUR: Final = re.compile(r"#[0-9A-Fa-f]{6}")
+
+
+@dataclass(frozen=True, slots=True)
+class CaptionOptions:
+    """How a caption style is coloured and placed (#305; module docs, step 4).
+
+    Every field is None for the style's own look, so ``CaptionOptions()`` renders exactly
+    what the style renders on its own. Colours are ``#RRGGBB``, in either case; they are kept
+    in upper case, so two spellings of one colour are equal.
+
+    Attributes:
+        text_color: The text; in ``karaoke``, the words not spoken yet.
+        stroke_color: The outline around the text (``minimal``: its soft halo, still 50 %
+            transparent). ``boxed``, which has no outline on its own, gets a thin one
+            (`BOXED_STROKE_PX`) around its text, on the same dark box.
+        highlight_color: ``bold``'s word being spoken and ``karaoke``'s spoken words.
+            ``classic``, ``boxed`` and ``minimal`` light the word being spoken in it.
+        placement: ``top``, ``center`` or ``bottom`` of the frame, the same for every style
+            and clear of a split layout's seam; None keeps the style's own place.
+
+    Raises:
+        InvalidCaptionOptionError: A colour isn't ``#RRGGBB``, or the placement isn't one of
+            `CAPTION_PLACEMENTS`; its `field` names the option.
+    """
+
+    text_color: str | None = None
+    stroke_color: str | None = None
+    highlight_color: str | None = None
+    placement: CaptionPlacement | None = None
+
+    def __post_init__(self) -> None:
+        for name in _COLOUR_FIELDS:
+            value: object = getattr(self, name)
+            if value is None:
+                continue
+            if not isinstance(value, str) or _HEX_COLOUR.fullmatch(value) is None:
+                raise InvalidCaptionOptionError(
+                    name, f"{name} must be a colour like #22C55E (#RRGGBB), got {value!r}"
+                )
+            object.__setattr__(self, name, value.upper())
+        placement: object = self.placement
+        if placement is not None and placement not in CAPTION_PLACEMENTS:
+            raise InvalidCaptionOptionError(
+                "placement",
+                f"placement must be one of {', '.join(CAPTION_PLACEMENTS)}, got {placement!r}",
+            )
+
+
+NO_CAPTION_OPTIONS: Final = CaptionOptions()
+"""Every option unset: each style's own look."""
+
+
+@dataclass(frozen=True, slots=True)
+class CaptionSeam:
+    """The row between a split layout's two panes, which placed captions keep clear of.
+
+    Attributes:
+        y: The output row where the top pane ends and the bottom one starts.
+        facecam_below: The facecam is the bottom pane (``screenshare``), not the top one
+            (``stacked``). A ``center`` caption as near one side of the seam as the other goes
+            to the side away from the face.
+    """
+
+    y: int
+    facecam_below: bool
 
 
 def caption_style_named(name: str | None) -> CaptionStyle:
@@ -372,12 +486,51 @@ _BOX_ALPHA: Final = "&H26&"
 # The box is sized for text this much wider than Arial's widths, so a wider fallback font
 # (Linux without Liberation Sans or Arimo) still leaves padding inside it.
 _BOX_SLACK: Final = 0.08
+BOXED_STROKE_PX: Final = 4
+"""``boxed`` with a stroke colour: the outline around its text, inside the box's padding."""
 # The circle's cubic Bezier constant, for the box's rounded corners.
 _KAPPA: Final = 0.5523
 
 
 def _num(value: float) -> str:
     return f"{round(value, 1):g}"
+
+
+def _style_colour(hex_colour: str, alpha: str = "00") -> str:
+    """``#RRGGBB`` as an ASS style colour, ``&HAABBGGRR``."""
+    red, green, blue = hex_colour[1:3], hex_colour[3:5], hex_colour[5:7]
+    return f"&H{alpha}{blue}{green}{red}".upper()
+
+
+def _inline_colour(hex_colour: str) -> str:
+    r"""``#RRGGBB`` as an ASS override colour (``\1c``), ``&HBBGGRR&``."""
+    return f"&H{_style_colour(hex_colour)[4:]}&"
+
+
+def _coloured(look: _Look, name: CaptionStyle, options: CaptionOptions) -> _Look:
+    """`look` with the options' text, stroke and (``karaoke``) highlight colours.
+
+    Every colour keeps the look's own transparency. ``karaoke`` draws the words still to come
+    in the secondary colour and the spoken ones in the primary, so the text colour is its
+    secondary and the highlight its primary. ``boxed`` has no outline on its own, so with a
+    stroke colour its text gets a `BOXED_STROKE_PX` one. The other styles' highlight is an
+    override (`_active_word_events`).
+    """
+    primary, secondary, outline = look.primary, look.secondary, look.outline_colour
+    if options.text_color is not None:
+        secondary = _style_colour(options.text_color, look.secondary[2:4])
+        if name != "karaoke":
+            primary = _style_colour(options.text_color, look.primary[2:4])
+    if options.highlight_color is not None and name == "karaoke":
+        primary = _style_colour(options.highlight_color, look.primary[2:4])
+    width = look.outline
+    if options.stroke_color is not None:
+        outline = _style_colour(options.stroke_color, look.outline_colour[2:4])
+        if name == "boxed":
+            width = BOXED_STROKE_PX
+    return replace(
+        look, primary=primary, secondary=secondary, outline_colour=outline, outline=width
+    )
 
 
 def _dialogue(start_cs: int, end_cs: int, text: str, *, layer: int = 0) -> str:
@@ -411,46 +564,63 @@ def _plain_text(line: CaptionLine, look: _Look) -> str:
     return text.upper() if look.upper else text
 
 
-def _shrink_to_fit(text: str, font_size: int, outline: float, max_width: float) -> str:
-    r"""A ``\fscx``/``\fscy`` override that shrinks `text`'s widest word to fit `max_width`.
+def _fit_percent(text: str, font_size: float, outline: float, max_width: float) -> float | None:
+    """The scale, in percent, that fits `text`'s widest word in `max_width`; None if it fits.
 
-    The word fits with its outline on both sides. The override is empty if it already fits.
-    libass wraps a line between words but never inside one, so a word wider than the frame
-    (a long shout like "NOOOOOOOOOOOOOOO") would run off its edges. The scale is conservative
-    whether or not libass scales the outline with the text.
+    The word fits with its outline on both sides. libass wraps a line between words but never
+    inside one, so a word wider than the frame (a long shout like "NOOOOOOOOOOOOOOO") would run
+    off its edges. The scale is conservative whether or not libass scales the outline with the
+    text.
     """
     widest = max((bold_text_width(word, font_size) for word in text.split()), default=0.0)
     if widest <= 0 or widest + 2 * outline <= max_width:
-        return ""
-    percent = math.floor(1000 * max(max_width - 2 * outline, 1.0) / widest) / 10
-    return f"\\fscx{_num(percent)}\\fscy{_num(percent)}"
+        return None
+    return math.floor(1000 * max(max_width - 2 * outline, 1.0) / widest) / 10
 
 
-def _active_word_events(line: CaptionLine, look: _Look, lead: str, position: str = "") -> list[str]:
-    """``bold``: one event per word, from its start to the next word's, with it highlighted.
+def _active_word_spans(line: CaptionLine, starts: Sequence[float]) -> list[tuple[int, int, int]]:
+    """When each word is the one being spoken: ``(start_cs, end_cs, index)``, in order.
 
-    `lead` holds override tags for the start of every event (and after each reset);
-    `position`, tags that place the event, only at its start.
+    A word is lit from its start to the next word's; the first from the line's start and the
+    last to its end. A word spoken within the same centisecond as the next gets no span.
+    """
+    start_cs, end_cs = _centis(line.start_s), _centis(line.end_s)
+    offsets = _word_offsets(starts, start_cs, end_cs)
+    bounds = [start_cs, *(start_cs + o for o in offsets[1:]), end_cs]
+    return [(bounds[i], bounds[i + 1], i) for i in range(len(starts)) if bounds[i + 1] > bounds[i]]
+
+
+def _lit(words: Sequence[str], index: int, colour: str, lead: str) -> list[str]:
+    r"""`words` with the one at `index` in `colour`; ``\r`` resets it, so `lead` is set again."""
+    return [
+        f"{{\\1c{colour}}}{word}{{\\r{lead}}}" if j == index else word
+        for j, word in enumerate(words)
+    ]
+
+
+def _active_word_events(
+    line: CaptionLine,
+    look: _Look,
+    lead: str,
+    position: str = "",
+    colour: str = _ACTIVE_WORD_COLOUR,
+) -> list[str]:
+    """One event per word, from its start to the next word's, with it lit in `colour`.
+
+    ``bold`` always draws its lines this way, and ``classic`` and ``minimal`` do with a
+    highlight colour. `lead` holds override tags for the start of every event (and after each
+    reset); `position`, tags that place the event, only at its start.
     """
     start_cs, end_cs = _centis(line.start_s), _centis(line.end_s)
     opening = f"{{{position}{lead}}}" if position or lead else ""
     words = _word_texts(line, upper=look.upper)
     if not words:
         return [_dialogue(start_cs, end_cs, opening + _plain_text(line, look))]
-    offsets = _word_offsets([start for _, start in words], start_cs, end_cs)
-    # The first word is lit from the line's start, and the last stays lit to its end.
-    bounds = [start_cs, *(start_cs + o for o in offsets[1:]), end_cs]
-    events: list[str] = []
-    for i in range(len(words)):
-        if bounds[i + 1] <= bounds[i]:  # a word spoken within the same centisecond
-            continue
-        # \r resets every override to the style's, so the lead is set again after it.
-        text = " ".join(
-            f"{{\\1c{_ACTIVE_WORD_COLOUR}}}{word}{{\\r{lead}}}" if j == i else word
-            for j, (word, _) in enumerate(words)
-        )
-        events.append(_dialogue(bounds[i], bounds[i + 1], opening + text))
-    return events
+    texts = [word for word, _ in words]
+    return [
+        _dialogue(span_start, span_end, opening + " ".join(_lit(texts, i, colour, lead)))
+        for span_start, span_end, i in _active_word_spans(line, [start for _, start in words])
+    ]
 
 
 def _karaoke_events(line: CaptionLine, look: _Look, lead: str, position: str = "") -> list[str]:
@@ -496,43 +666,169 @@ def _rounded_rect(width: float, height: float, radius: float) -> str:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _Box:
+    """``boxed``: one line's rows of text, their scale and the box around them."""
+
+    rows: list[str]
+    scale: float
+    width: float
+    height: float
+
+
+def _box(line: CaptionLine, font_size: int, margin_h: int, frame_width: int) -> _Box:
+    """Lay `line` out for ``boxed``: one row, or two balanced rows, shrunk if still too wide.
+
+    The box leaves `_BOX_SLACK` of extra room for a font wider than Arial.
+    """
+    pad_x, pad_y = _BOX_PAD_X * font_size, _BOX_PAD_Y * font_size
+    # The widest text (in Arial's widths) whose box, slack included, fits between the margins.
+    max_text_width = max(1.0, frame_width - 2 * margin_h - 2 * pad_x) / (1 + _BOX_SLACK)
+    rows = _rows(_ass_text(line.text), font_size, max_text_width)
+    text_width = max(bold_text_width(row, font_size) for row in rows)
+    scale = min(1.0, max_text_width / text_width) if text_width > 0 else 1.0
+    return _Box(
+        rows,
+        scale,
+        text_width * scale * (1 + _BOX_SLACK) + 2 * pad_x,
+        len(rows) * font_size * scale + 2 * pad_y,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _Anchor:
+    r"""Where every event of a document is placed: ``\an<alignment>\pos(<middle>,<y>)``.
+
+    `alignment` is the numpad one: 8 puts the caption's top on row `y`, 5 its middle, 2 its
+    bottom.
+    """
+
+    alignment: Literal[2, 5, 8]
+    y: int
+
+    def box_center_y(self, box_height: float) -> int:
+        """The row the middle of a ``boxed`` box this high sits on."""
+        if self.alignment == 8:
+            return round(self.y + box_height / 2)
+        if self.alignment == 2:
+            return round(self.y - box_height / 2)
+        return self.y
+
+
 def _boxed_events(
     line: CaptionLine,
     font_size: int,
     margin_v: int,
     margin_h: int,
     play_res: tuple[int, int],
-    center_y: int | None = None,
+    anchor: _Anchor | None = None,
+    *,
+    active_colour: str | None = None,
 ) -> list[str]:
     """``boxed``: a rounded box (layer 0) sized to the text, and the text on it (layer 1).
 
-    The text is laid out here rather than by libass, so the box fits it: one row, or two
-    balanced rows when one would be too wide, shrunk to fit when even those are. The box
-    leaves `_BOX_SLACK` of extra room for a font wider than Arial. Its bottom sits `margin_v`
-    above the frame's bottom, like the other styles' text, or its middle on `center_y`.
+    The text is laid out here rather than by libass, so the box fits it (`_box`). The box's
+    bottom sits `margin_v` above the frame's bottom, like the other styles' text, or it is
+    placed at `anchor`. With `active_colour` (a highlight colour), the text is one event per
+    word with the word being spoken in that colour, over the one box.
     """
     width, height = play_res
     start_cs, end_cs = _centis(line.start_s), _centis(line.end_s)
-    pad_x, pad_y = _BOX_PAD_X * font_size, _BOX_PAD_Y * font_size
-    # The widest text (in Arial's widths) whose box, slack included, fits between the margins.
-    max_text_width = max(1.0, width - 2 * margin_h - 2 * pad_x) / (1 + _BOX_SLACK)
-    rows = _rows(_ass_text(line.text), font_size, max_text_width)
-    text_width = max(bold_text_width(row, font_size) for row in rows)
-    scale = min(1.0, max_text_width / text_width) if text_width > 0 else 1.0
-    box_width = text_width * scale * (1 + _BOX_SLACK) + 2 * pad_x
-    box_height = len(rows) * font_size * scale + 2 * pad_y
+    box = _box(line, font_size, margin_h, width)
     x = round(width / 2)
-    y = round(height - margin_v - box_height / 2) if center_y is None else center_y
-    shrink = "" if scale == 1.0 else f"\\fscx{_num(scale * 100)}\\fscy{_num(scale * 100)}"
-    box = (
-        f"{{\\an5\\pos({x},{y})\\bord0\\shad0\\1c{_BOX_COLOUR}\\1a{_BOX_ALPHA}\\p1}}"
-        f"{_rounded_rect(box_width, box_height, _BOX_RADIUS * font_size)}"
+    y = (
+        round(height - margin_v - box.height / 2)
+        if anchor is None
+        else anchor.box_center_y(box.height)
     )
-    text = f"{{\\an5\\pos({x},{y})\\q2{shrink}}}" + "\\N".join(rows)
-    return [
-        _dialogue(start_cs, end_cs, box, layer=0),
-        _dialogue(start_cs, end_cs, text, layer=1),
-    ]
+    shrink = (
+        "" if box.scale == 1.0 else f"\\fscx{_num(box.scale * 100)}\\fscy{_num(box.scale * 100)}"
+    )
+    shape = (
+        f"{{\\an5\\pos({x},{y})\\bord0\\shad0\\1c{_BOX_COLOUR}\\1a{_BOX_ALPHA}\\p1}}"
+        f"{_rounded_rect(box.width, box.height, _BOX_RADIUS * font_size)}"
+    )
+    opening = f"{{\\an5\\pos({x},{y})\\q2{shrink}}}"
+    events = [_dialogue(start_cs, end_cs, shape, layer=0)]
+    words = _word_texts(line, upper=False)
+    rows = [row.split() for row in box.rows]
+    if active_colour is None or not words or sum(map(len, rows)) != len(words):
+        # No highlight, no word timings, or words that don't match the laid-out text.
+        events.append(_dialogue(start_cs, end_cs, opening + "\\N".join(box.rows), layer=1))
+        return events
+    for span_start, span_end, i in _active_word_spans(line, [start for _, start in words]):
+        lit = iter(_lit([token for row in rows for token in row], i, active_colour, shrink))
+        text = "\\N".join(" ".join(next(lit) for _ in row) for row in rows)
+        events.append(_dialogue(span_start, span_end, opening + text, layer=1))
+    return events
+
+
+def _rows_needed(text: str, font_size: float, max_width: float) -> int:
+    """How many rows libass wraps `text` into between margins `max_width` apart.
+
+    libass breaks a line greedily between words, then evens the rows out without adding one,
+    so the greedy count is its count. Widths are Arial Bold's, so a regular-weight style is
+    counted on the safe side.
+    """
+    rows, current = 1, 0.0
+    space = bold_text_width(" ", font_size)
+    for word in text.split():
+        word_width = bold_text_width(word, font_size)
+        if current and current + space + word_width > max_width:
+            rows, current = rows + 1, word_width
+        else:
+            current = current + space + word_width if current else word_width
+    return rows
+
+
+def _placement_anchor(
+    placement: CaptionPlacement,
+    *,
+    block_height: float,
+    border: float,
+    frame_height: int,
+    bottom_margin: int,
+    top_margin: int,
+    clearance: float,
+    seam: CaptionSeam | None,
+) -> _Anchor:
+    """Where a `placement` puts captions up to `block_height` high, clear of `seam`.
+
+    `block_height` is the tallest caption's text (or box); `border` how far its outline,
+    shadow and blur reach past that. ``top`` hangs the captions from `top_margin`, ``bottom``
+    stands them on `bottom_margin` and ``center`` centers them on the frame. On a split layout
+    a caption that would come within `clearance` of the seam moves just clear of it: ``top``
+    below it, ``bottom`` above it, ``center`` to the nearer side (the side away from the
+    facecam when both are as near). Every caption of the document shares the anchor, so the
+    captions don't jump between the panes from line to line.
+    """
+    if placement == "top":
+        alignment: Literal[2, 5, 8] = 8
+        top = float(top_margin)
+    elif placement == "center":
+        alignment = 5
+        top = (frame_height - block_height) / 2
+    else:
+        alignment = 2
+        top = frame_height - bottom_margin - block_height
+    if seam is not None:
+        reach = clearance + border
+        if top < seam.y + reach and top + block_height > seam.y - reach:
+            above, below = seam.y - reach - block_height, seam.y + reach
+            if placement == "top":
+                top = below
+            elif placement == "bottom":
+                top = above
+            else:
+                up, down = top - above, below - top
+                top = above if up < down or (up == down and seam.facecam_below) else below
+    # Inside the frame whatever the layout, outline included.
+    top = min(max(top, border), max(frame_height - border - block_height, border))
+    if alignment == 8:
+        return _Anchor(8, round(top))
+    if alignment == 2:
+        return _Anchor(2, round(top + block_height))
+    return _Anchor(5, round(top + block_height / 2))
 
 
 def ass_subtitles(
@@ -541,6 +837,8 @@ def ass_subtitles(
     play_res: tuple[int, int] = (OUTPUT_WIDTH, OUTPUT_HEIGHT),
     style: CaptionStyle = DEFAULT_CAPTION_STYLE,
     center_y: int | None = None,
+    options: CaptionOptions | None = None,
+    seam: CaptionSeam | None = None,
 ) -> str:
     """An ASS document showing `lines` on one frame in `style` (module docs).
 
@@ -548,16 +846,23 @@ def ass_subtitles(
     1080x1920 by default, or the highlights video's 1920x1080. Font sizes and margins scale
     with the frame height, so every style suits either.
 
-    `center_y` is the row a layout wants its captions on (`caption_center_y`): each caption
-    is then centered on that row, still between the side margins, instead of sitting its
-    style's margin above the bottom. None, as on every layout but ``screenshare``, writes
-    exactly the document captions had before the option existed.
+    `center_y` is the row a layout wants its captions on by default (`caption_center_y`):
+    each caption is then centered on that row, still between the side margins, instead of
+    sitting its style's margin above the bottom. None, as on every layout but
+    ``screenshare``, writes exactly the document captions had before the option existed.
+
+    `options` recolour the style and place its captions (`CaptionOptions`); None, like
+    ``CaptionOptions()``, writes exactly the style's own document. An explicit placement
+    replaces `center_y` and keeps the captions clear of `seam`, the row between a split
+    layout's panes (`caption_seam`). A ``bottom`` placement that lands where the style already
+    sits writes the style's own document.
 
     Raises:
         UnknownCaptionStyleError: `style` isn't one of `CAPTION_STYLES`.
     """
     name = caption_style_named(style)
-    look = _LOOKS[name]
+    chosen = NO_CAPTION_OPTIONS if options is None else options
+    look = _coloured(_LOOKS[name], name, chosen)
     width, height = play_res
 
     def scaled(size: float) -> float:
@@ -573,8 +878,51 @@ def ass_subtitles(
     margin_h = round(border(look.margin_h))
     outline, shadow = border(look.outline), border(look.shadow)
     blur = f"\\blur{_num(border(look.blur))}" if look.blur else ""
-    # Centered on the row; libass still wraps a positioned line between the side margins.
-    position = "" if center_y is None else f"\\an5\\pos({round(width / 2)},{center_y})"
+    drawn = [line for line in lines if line.end_s > line.start_s]
+    max_width = width - 2 * margin_h
+
+    def fit_percent(line: CaptionLine) -> float | None:
+        # The big word-timed looks shrink a line whose widest word wouldn't fit.
+        if name not in ("bold", "karaoke"):
+            return None
+        return _fit_percent(_plain_text(line, look), font_size, outline, max_width)
+
+    def text_height(line: CaptionLine) -> float:
+        if name == "boxed":
+            return _box(line, font_size, margin_h, width).height
+        percent = fit_percent(line)
+        scale = 1.0 if percent is None else percent / 100
+        return _rows_needed(_plain_text(line, look), font_size * scale, max_width) * (
+            font_size * scale
+        )
+
+    anchor: _Anchor | None = None
+    if chosen.placement is not None and drawn:
+        anchor = _placement_anchor(
+            chosen.placement,
+            block_height=max(text_height(line) for line in drawn),
+            border=0.0 if name == "boxed" else outline + shadow + border(look.blur),
+            frame_height=height,
+            bottom_margin=max(10, round(scaled(PLACEMENT_BOTTOM_PX))),
+            top_margin=round(scaled(PLACEMENT_TOP_PX)),
+            clearance=scaled(SEAM_CLEARANCE_PX),
+            seam=seam,
+        )
+        if anchor == _Anchor(2, height - margin_v):
+            anchor = None  # where the style already sits: write its own document
+    elif center_y is not None:
+        anchor = _Anchor(5, center_y)
+    # libass still wraps a positioned line between the side margins.
+    position = (
+        "" if anchor is None else f"\\an{anchor.alignment}\\pos({round(width / 2)},{anchor.y})"
+    )
+    # The word being spoken: bold's own yellow, or the highlight colour in every style but
+    # karaoke, whose highlight is its primary colour (`_coloured`).
+    active: str | None = None
+    if chosen.highlight_color is not None and name != "karaoke":
+        active = _inline_colour(chosen.highlight_color)
+    elif name == "bold":
+        active = _ACTIVE_WORD_COLOUR
     header = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {width}
@@ -590,23 +938,29 @@ Style: Default,Arial,{font_size},{look.primary},{look.secondary},{look.outline_c
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """  # noqa: E501 - ASS format lines can't be wrapped
     events: list[str] = []
-    for line in lines:
-        if line.end_s <= line.start_s:
-            continue
+    for line in drawn:
         if name == "boxed":
-            events.extend(_boxed_events(line, font_size, margin_v, margin_h, play_res, center_y))
-        elif name in ("bold", "karaoke"):
-            # The big word-timed looks shrink a line whose widest word wouldn't fit.
-            shrink = _shrink_to_fit(
-                _plain_text(line, look), font_size, outline, width - 2 * margin_h
+            events.extend(
+                _boxed_events(
+                    line,
+                    font_size,
+                    margin_v,
+                    margin_h,
+                    play_res,
+                    anchor,
+                    active_colour=active,
+                )
             )
-            lead = blur + shrink
-            if name == "bold":
-                events.extend(_active_word_events(line, look, lead, position))
-            else:
-                events.extend(_karaoke_events(line, look, lead, position))
+            continue
+        percent = fit_percent(line)
+        shrink = "" if percent is None else f"\\fscx{_num(percent)}\\fscy{_num(percent)}"
+        lead = blur + shrink
+        if name == "karaoke":
+            events.extend(_karaoke_events(line, look, lead, position))
+        elif active is not None:
+            events.extend(_active_word_events(line, look, lead, position, active))
         else:
-            opening = f"{{{position}{blur}}}" if position or blur else ""
+            opening = f"{{{position}{lead}}}" if position or lead else ""
             events.append(
                 _dialogue(
                     _centis(line.start_s), _centis(line.end_s), opening + _plain_text(line, look)
@@ -625,6 +979,20 @@ def caption_center_y(layout: Layout, plan: AnyReframePlan) -> int | None:
     """
     if isinstance(layout, ScreenShareLayout) and isinstance(plan, StackedReframePlan):
         return plan.top.output_height
+    return None
+
+
+def caption_seam(layout: Layout, plan: AnyReframePlan) -> CaptionSeam | None:
+    """The seam between a split layout's two panes, which placed captions keep clear of.
+
+    ``stacked`` (Split facecam) has the facecam pane on top and the gameplay below it;
+    ``screenshare`` the frame on top and the enlarged facecam below. Every other layout is one
+    pane (``fit``'s blurred fill is the same picture, not a second pane), so None.
+    """
+    if isinstance(plan, StackedReframePlan):
+        return CaptionSeam(
+            plan.top.output_height, facecam_below=isinstance(layout, ScreenShareLayout)
+        )
     return None
 
 
@@ -774,6 +1142,7 @@ def export_clip_with_captions(
     on_stage: Callable[[Stage], None] | None = None,
     transcript_cache: TranscriptWordCache | None = None,
     caption_style: CaptionStyle = DEFAULT_CAPTION_STYLE,
+    caption_options: CaptionOptions | None = None,
 ) -> ExportResult:
     """Export `request` with burned-in captions of its speech.
 
@@ -791,6 +1160,9 @@ def export_clip_with_captions(
         transcript_cache: Optional transcript cache checked before extracting audio or running
             `transcriber` (#64).
         caption_style: How the captions look (`CAPTION_STYLES`).
+        caption_options: Their colours and placement (`CaptionOptions`); None keeps the
+            style's own look and place. A placement keeps clear of the layout's seam
+            (`caption_seam`).
 
     Raises:
         UnknownCaptionStyleError: `caption_style` isn't one of `CAPTION_STYLES`; raised before
@@ -827,12 +1199,22 @@ def export_clip_with_captions(
             )
             if on_stage is not None:
                 on_stage("rendering")
-            log.info("captions lines=%d start_s=%.3f style=%s", len(lines), actual.start_s, style)
+            log.info(
+                "captions lines=%d start_s=%.3f style=%s options=%s",
+                len(lines),
+                actual.start_s,
+                style,
+                caption_options,
+            )
             if not lines:
                 return []
             ass = work / "captions.ass"
             document = ass_subtitles(
-                lines, style=style, center_y=caption_center_y(request.layout, plan)
+                lines,
+                style=style,
+                center_y=caption_center_y(request.layout, plan),
+                options=caption_options,
+                seam=caption_seam(request.layout, plan),
             )
             ass.write_text(document, encoding="utf-8")
             return [subtitles_filter(ass)]

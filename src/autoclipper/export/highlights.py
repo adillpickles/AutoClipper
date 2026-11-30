@@ -6,8 +6,8 @@ framing in a 1920x1080 frame (a source that isn't 16:9 is scaled to fit and lett
 joined with a 0.5 s fade through black — the last 0.25 s of one segment fades out and the
 first 0.25 s of the next fades in, picture and sound together, so the video lasts exactly
 the sum of its segments. Optional captions are burned in per segment with the same
-captioning and caption styles as clip exports (#21, #261). The result is one H.264/AAC MP4,
-written atomically.
+captioning, caption styles and caption options (colours and placement) as clip exports (#21,
+#261, #305). The result is one H.264/AAC MP4, written atomically.
 
 `resolve_segments` applies § 7.1 to a saved `AnalysisResult`: the explicit segments, or the
 top `count` candidates' own bounds, ordered chronologically (stream order) or by rank. The
@@ -30,6 +30,7 @@ from autoclipper.analysis import AnalysisResult
 from autoclipper.config import get_settings
 from autoclipper.export.captions import (
     DEFAULT_CAPTION_STYLE,
+    CaptionOptions,
     CaptionStyle,
     Transcriber,
     ass_subtitles,
@@ -145,6 +146,8 @@ class HighlightsRequest:
         overwrite: Replace an existing file at `output`.
         caption_style: How the captions look (``classic`` by default, #261); used only with
             `captions`, though an unknown name is always rejected.
+        caption_options: The captions' colours and placement (#305, `CaptionOptions`) in the
+            16:9 frame; None keeps the style's own look and place. Used only with `captions`.
     """
 
     source: Path
@@ -154,6 +157,7 @@ class HighlightsRequest:
     captions: bool = False
     overwrite: bool = False
     caption_style: CaptionStyle = DEFAULT_CAPTION_STYLE
+    caption_options: CaptionOptions | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -330,12 +334,14 @@ def render_highlights(
             on_stage(stage)
 
     log.info(
-        "highlights start source=%s segments=%d order=%s captions=%s caption_style=%s out=%s",
+        "highlights start source=%s segments=%d order=%s captions=%s caption_style=%s "
+        "caption_options=%s out=%s",
         request.source,
         len(request.segments),
         request.order,
         request.captions,
         request.caption_style,
+        request.caption_options,
         output,
     )
     report("obtaining_media")
@@ -600,6 +606,7 @@ def _render_segment(
                     lines,
                     play_res=(HIGHLIGHTS_WIDTH, HIGHLIGHTS_HEIGHT),
                     style=request.caption_style,
+                    options=request.caption_options,
                 ),
                 encoding="utf-8",
                 newline="\n",
