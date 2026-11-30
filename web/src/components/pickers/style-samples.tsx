@@ -56,7 +56,7 @@ export function CaptionSampleText({ style }: { style: CaptionStyle }) {
 
 /**
  * Where a caption sits in a frame: `minimal` lower down, the rest around `centerY` (a share of
- * the height from the top).
+ * the height from the top). With `minimalBottom` null, `minimal` is centred on `centerY` too.
  */
 export function CaptionSample({
   style,
@@ -67,21 +67,18 @@ export function CaptionSample({
   style: CaptionStyle;
   /** The vertical centre of every style but `minimal`, as a percentage from the top. */
   centerY: number;
-  /** The bottom edge of `minimal` captions, as a percentage from the bottom. */
-  minimalBottom: number;
+  /** The bottom edge of `minimal` captions, as a percentage from the bottom; null centres them. */
+  minimalBottom: number | null;
   className?: string;
 }) {
+  const lowered = style === "minimal" && minimalBottom !== null;
   return (
     <span
       aria-hidden="true"
       className={`absolute inset-x-[6%] text-center leading-[1.1] ${
-        style === "minimal" ? "" : "-translate-y-1/2"
+        lowered ? "" : "-translate-y-1/2"
       } ${className}`}
-      style={
-        style === "minimal"
-          ? { bottom: `${minimalBottom}%` }
-          : { top: `${centerY}%` }
-      }
+      style={lowered ? { bottom: `${minimalBottom}%` } : { top: `${centerY}%` }}
     >
       <CaptionSampleText style={style} />
     </span>

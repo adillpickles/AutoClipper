@@ -196,12 +196,20 @@ export function EditorCanvas({
           ) : null}
           {captionStyle && (
             // Where the renderer puts captions (export/captions.py): centred about 74 % down,
-            // and `minimal` 370 px above the bottom of the 1920 px frame (19.3 %).
-            <span className="pointer-events-none absolute inset-0 text-[7.8cqw]">
+            // and `minimal` 370 px above the bottom of the 1920 px frame (19.3 %). ScreenShare
+            // centres every style on the seam above the enlarged facecam (`caption_center_y`).
+            <span
+              data-testid="caption-sample"
+              className="pointer-events-none absolute inset-0 text-[7.8cqw]"
+            >
               <CaptionSample
                 style={captionStyle}
-                centerY={74}
-                minimalBottom={19.3}
+                centerY={
+                  layout === "screenshare"
+                    ? screenshareTopFraction(source) * 100
+                    : 74
+                }
+                minimalBottom={layout === "screenshare" ? null : 19.3}
               />
             </span>
           )}

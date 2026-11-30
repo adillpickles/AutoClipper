@@ -28,6 +28,7 @@ import {
   scaleRect,
   screenshareTopFraction,
   sourceAspect,
+  stackedGameplayCrop,
   toRatio,
   toRequestRect,
   usesFacecam,
@@ -365,7 +366,8 @@ describe("starting boxes", () => {
   it("moves the Split facecam gameplay box off the facecam when there's room", () => {
     const crop = defaultMainCrop("stacked", SOURCE, F, MOCK_FACECAM)!;
     expect(pixelAspect(crop, SOURCE)).toBeCloseTo(1080 / 1248);
-    expect(crop.x).toBeCloseTo(MOCK_FACECAM.x + MOCK_FACECAM.w);
+    // Beside the facecam, with the server's 0.005 clearance.
+    expect(crop.x).toBeCloseTo(MOCK_FACECAM.x + MOCK_FACECAM.w + 0.005, 6);
     expect(crop.h).toBeCloseTo(1);
     // A facecam that doesn't overlap the centred box leaves it centred.
     const away = defaultMainCrop("stacked", SOURCE, F, {
@@ -378,6 +380,38 @@ describe("starting boxes", () => {
     // Without a facecam it's centred too.
     const none = defaultMainCrop("stacked", SOURCE, F, null)!;
     expect(none.x + none.w / 2).toBeCloseTo(0.5);
+  });
+
+  it("places the Split facecam gameplay box exactly where the server's own pane goes", () => {
+    // `plan_reframe` with a `StackedLayout` of each facecam (export/reframe.py): the gameplay
+    // pane's crop in source pixels.
+    const server: [number, number, Rect, [number, number, number, number]][] = [
+      [1920, 1080, { x: 0.02, y: 0.64, w: 0.25, h: 0.32 }, [528, 0, 934, 1080]],
+      [1920, 1080, { x: 0.52, y: 0.59, w: 0.25, h: 0.32 }, [54, 0, 934, 1080]],
+      [1920, 1080, { x: 0.4, y: 0.3, w: 0.2, h: 0.3 }, [492, 0, 934, 1080]],
+      [1920, 1080, { x: 0.75, y: 0.05, w: 0.24, h: 0.3 }, [492, 0, 934, 1080]],
+      [1920, 1080, { x: 0.3, y: 0, w: 0.4, h: 1 }, [492, 0, 934, 1080]],
+      [1920, 1080, { x: 0, y: 0, w: 0.05, h: 0.05 }, [492, 0, 934, 1080]],
+      [1280, 720, { x: 0.6123, y: 0.4, w: 0.2, h: 0.3 }, [156, 0, 622, 720]],
+      [1440, 1080, { x: 0.05, y: 0.6, w: 0.3, h: 0.35 }, [504, 0, 934, 1080]],
+      [1080, 1080, { x: 0.1, y: 0.1, w: 0.3, h: 0.3 }, [72, 0, 934, 1080]],
+      [2560, 1080, { x: 0.45, y: 0.7, w: 0.15, h: 0.25 }, [206, 0, 934, 1080]],
+      [1919, 1079, { x: 0.333, y: 0.5, w: 0.2, h: 0.3 }, [492, 0, 932, 1078]],
+    ];
+    for (const [width, height, facecam, expected] of server) {
+      const crop = stackedGameplayCrop({ width, height }, F, facecam);
+      expect([
+        Math.round(crop.x * width),
+        Math.round(crop.y * height),
+        Math.round(crop.w * width),
+        Math.round(crop.h * height),
+      ]).toEqual(expected);
+      // The request's four decimals land on the same pixels.
+      const sent = toRequestRect(crop);
+      expect(
+        Math.round(sent.x * width) - (Math.round(sent.x * width) % 2),
+      ).toBe(expected[0]);
+    }
   });
 
   it("keeps the box centred when moving it off the facecam isn't possible", () => {

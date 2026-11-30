@@ -209,6 +209,11 @@ export function ClipEditor() {
   const toolButtonsRef = useRef<
     Partial<Record<ToolPanelId, HTMLButtonElement | null>>
   >({});
+  // Export keeps focus while the clip renders. On a phone it hides once the render is done, so
+  // focus moves on to the download if Export had it then.
+  const exportButtonRef = useRef<HTMLButtonElement | null>(null);
+  const downloadRef = useRef<HTMLAnchorElement | null>(null);
+  const focusDownloadRef = useRef(false);
   const pollRunRef = useRef(0);
   // The export poll's pending waits, cancelled on unmount or when a newer run starts.
   const [exportPolls] = useState(createPollWaiter);
@@ -405,6 +410,12 @@ export function ClipEditor() {
     };
   }, [readyData, jobId, candidateId]);
 
+  useEffect(() => {
+    if (render.kind !== "done" || !focusDownloadRef.current) return;
+    focusDownloadRef.current = false;
+    if (phone) downloadRef.current?.focus();
+  }, [render.kind, phone]);
+
   // Cancel any in-flight export polling on unmount.
   useEffect(() => {
     return () => {
@@ -520,16 +531,6 @@ export function ClipEditor() {
   const facecamFraction =
     framingReady?.stacked_facecam_fraction ?? DEFAULT_FACECAM_FRACTION;
   const startingFacecam = initialFacecam(framingReady?.facecam, source);
-  const mainShape = mainBoxShape(layout, source, facecamFraction);
-  const mainEdit = mainEdits[layout];
-  const startingMainCrop: Rect | null =
-    mainShape === null
-      ? null
-      : defaultMainCrop(layout, source, facecamFraction, startingFacecam);
-  const mainCrop: Rect | null =
-    mainShape !== null && mainEdit
-      ? conformRect(mainEdit, mainShape)
-      : startingMainCrop;
   const facecamShape = facecamBoxShape(source);
   const startingFacecamCrop: Rect | null = usesFacecam(layout)
     ? conformRect(startingFacecam, facecamShape)
@@ -538,20 +539,35 @@ export function ClipEditor() {
     usesFacecam(layout) && facecamEdit !== null
       ? conformRect(facecamEdit, facecamShape)
       : startingFacecamCrop;
-  // An export sends only the boxes the user moved away from where they started. An untouched
-  // box leaves the framing to the server (its facecam detection, preset and fallback note, and
-  // its own placement of the gameplay pane), and the request can reuse the automatic export.
-  const requestCrop =
-    mainEdit !== undefined &&
-    mainCrop !== null &&
-    !sameRect(mainCrop, startingMainCrop)
-      ? toRequestRect(mainCrop)
-      : null;
-  const requestFacecamCrop =
+  const facecamMoved =
     facecamEdit !== null &&
     facecamCrop !== null &&
-    !sameRect(facecamCrop, startingFacecamCrop)
-      ? toRequestRect(facecamCrop)
+    !sameRect(facecamCrop, startingFacecamCrop);
+  const mainShape = mainBoxShape(layout, source, facecamFraction);
+  const mainEdit = mainEdits[layout];
+  // Where the main box is until the user moves it. For Split facecam that's off the facecam box
+  // shown, where the server puts its own gameplay pane (`stackedGameplayCrop`).
+  const defaultMain: Rect | null =
+    mainShape === null
+      ? null
+      : defaultMainCrop(layout, source, facecamFraction, facecamCrop);
+  const mainCrop: Rect | null =
+    mainShape !== null && mainEdit
+      ? conformRect(mainEdit, mainShape)
+      : defaultMain;
+  // An export sends only what the user changed. An untouched box leaves the framing to the
+  // server (its facecam detection, preset and fallback note, and its own placement of the
+  // gameplay pane), and an untouched clip can reuse its automatic export. In Split facecam a
+  // moved facecam box also sends the gameplay box as shown. Given only the facecam, the server
+  // would place its own gameplay pane around it; sending the shown box pins the render to the
+  // canvas.
+  const requestFacecamCrop =
+    facecamMoved && facecamCrop !== null ? toRequestRect(facecamCrop) : null;
+  const requestCrop =
+    mainCrop !== null &&
+    ((mainEdit !== undefined && !sameRect(mainCrop, defaultMain)) ||
+      (layout === "stacked" && facecamMoved))
+      ? toRequestRect(mainCrop)
       : null;
   const framingEdited =
     Object.keys(mainEdits).length > 0 || facecamEdit !== null;
@@ -860,6 +876,9 @@ export function ClipEditor() {
 
       while (pollRunRef.current === runId) {
         if (current.state === "done" && current.download_url) {
+          focusDownloadRef.current =
+            exportButtonRef.current !== null &&
+            document.activeElement === exportButtonRef.current;
           setRender({
             kind: "done",
             export: current,
@@ -1007,6 +1026,7 @@ export function ClipEditor() {
           same clip again would only return the same render, and the rank and title need the
           room. Any change drops the render and brings Export back. */}
       <ExportButton
+        ref={exportButtonRef}
         rendering={render.kind === "active" ? render.export : null}
         disabled={!canExport}
         onExport={() => void exportClip()}
@@ -1019,6 +1039,7 @@ export function ClipEditor() {
         <>
           <Tooltip content="Download clip" side="bottom">
             <a
+              ref={downloadRef}
               href={render.url}
               download={downloadFilename}
               aria-label="Download clip"
@@ -1312,8 +1333,12 @@ export function ClipEditor() {
                   </Button>
                 </p>
               )}
-              {/* Kept mounted so screen readers announce a fallback note when it appears. */}
+              {/* Kept mounted so screen readers announce a finished render and a fallback note
+                  when they appear. */}
               <div role="status" aria-live="polite">
+                {render.kind === "done" && (
+                  <p className="sr-only">Clip ready.</p>
+                )}
                 {note}
               </div>
             </div>

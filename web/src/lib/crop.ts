@@ -378,20 +378,184 @@ export function keyboardChange(
   }
 }
 
-function overlaps(a: Rect, b: Rect): boolean {
-  return (
-    a.x < b.x + b.w - EPSILON &&
-    b.x < a.x + a.w - EPSILON &&
-    a.y < b.y + b.h - EPSILON &&
-    b.y < a.y + a.h - EPSILON
-  );
+/**
+ * How far the server keeps its own gameplay pane from the facecam, on every side, as a share of
+ * the frame (`FACECAM_CLEARANCE` in `export/reframe.py`).
+ */
+export const FACECAM_CLEARANCE = 0.005;
+
+/** A box in whole source pixels, the way the server cuts its panes. */
+interface PixelBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** Python's `round`, as the server rounds: a half goes to the even neighbour. */
+function pyRound(value: number): number {
+  const floor = Math.floor(value);
+  if (Math.abs(value - floor - 0.5) < 1e-9) {
+    return floor % 2 === 0 ? floor : floor + 1;
+  }
+  return Math.round(value);
+}
+
+/** Down to an even number, as the server's `_even` (whose `%` is never negative). */
+function even(value: number): number {
+  return value - (((value % 2) + 2) % 2);
+}
+
+/** `rect` in the source's pixels, with even offsets and sizes (`_pixel_rect`). */
+function toPixels(rect: Rect, width: number, height: number): PixelBox {
+  const left = even(pyRound(rect.x * width));
+  const top = even(pyRound(rect.y * height));
+  const right = Math.min(width, pyRound((rect.x + rect.w) * width));
+  const bottom = Math.min(height, pyRound((rect.y + rect.h) * height));
+  return { x: left, y: top, w: even(right - left), h: even(bottom - top) };
+}
+
+/** The largest even box with the shape `targetW:targetH`, centred in `box` (`_crop_to_aspect`). */
+function cropToAspect(
+  box: PixelBox,
+  targetW: number,
+  targetH: number,
+): PixelBox {
+  if (box.w * targetH > box.h * targetW) {
+    const w = Math.max(2, even(Math.floor((box.h * targetW) / targetH)));
+    return {
+      x: box.x + even(Math.floor((box.w - w) / 2)),
+      y: box.y,
+      w,
+      h: box.h,
+    };
+  }
+  const h = Math.max(2, even(Math.floor((box.w * targetH) / targetW)));
+  return {
+    x: box.x,
+    y: box.y + even(Math.floor((box.h - h) / 2)),
+    w: box.w,
+    h,
+  };
+}
+
+/** `box` grown by `FACECAM_CLEARANCE` on every side and clipped to the frame (`_padded`). */
+function padded(box: PixelBox, width: number, height: number): PixelBox {
+  const dx = even(pyRound(FACECAM_CLEARANCE * width));
+  const dy = even(pyRound(FACECAM_CLEARANCE * height));
+  const left = Math.max(0, box.x - dx);
+  const top = Math.max(0, box.y - dy);
+  const right = Math.min(even(width), box.x + box.w + dx);
+  const bottom = Math.min(even(height), box.y + box.h + dy);
+  return { x: left, y: top, w: right - left, h: bottom - top };
+}
+
+function overlapArea(a: PixelBox, b: PixelBox): number {
+  const w = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+  const h = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+  return Math.max(0, w) * Math.max(0, h);
 }
 
 /**
- * Where the main box starts: the largest box of its pane's shape, centred. For Split facecam it
- * moves sideways off the facecam when it would show part of it and there's room, as the server
- * places its own gameplay pane. ScreenShare starts with the whole frame (or its widest band
- * when the pane is capped); Gameplay has no box.
+ * `crop` moved inside `bounds` to the nearest place that doesn't touch `obstacle` (`_avoid`):
+ * it may stay, go to either edge of `bounds` or go to either side of `obstacle`, on each axis.
+ * The nearest clear place wins (ties: the smaller x, then y); with none, it stays put.
+ */
+function avoid(crop: PixelBox, bounds: PixelBox, obstacle: PixelBox): PixelBox {
+  if (overlapArea(crop, obstacle) === 0) return crop;
+  const offsets = (
+    pos: number,
+    start: number,
+    span: number,
+    size: number,
+    low: number,
+    length: number,
+  ) => {
+    const last = start + span - size;
+    const wanted = [pos, start, last, low + length, low - size];
+    return [...new Set(wanted.map((value) => clamp(value, start, last)))];
+  };
+  const xs = offsets(
+    crop.x,
+    bounds.x,
+    bounds.w,
+    crop.w,
+    obstacle.x,
+    obstacle.w,
+  );
+  const ys = offsets(
+    crop.y,
+    bounds.y,
+    bounds.h,
+    crop.h,
+    obstacle.y,
+    obstacle.h,
+  );
+  let best: PixelBox | null = null;
+  let bestDistance = Infinity;
+  for (const x of xs) {
+    for (const y of ys) {
+      const candidate = { x, y, w: crop.w, h: crop.h };
+      if (overlapArea(candidate, obstacle) !== 0) continue;
+      const distance = Math.abs(x - crop.x) + Math.abs(y - crop.y);
+      if (
+        best === null ||
+        distance < bestDistance ||
+        (distance === bestDistance &&
+          (x < best.x || (x === best.x && y < best.y)))
+      ) {
+        best = candidate;
+        bestDistance = distance;
+      }
+    }
+  }
+  return best ?? crop;
+}
+
+/**
+ * Where the server puts its own gameplay pane in a Split facecam render (#229): the largest
+ * box of the pane's shape, centred, then moved to the nearest place that clears `facecam` with
+ * `FACECAM_CLEARANCE` to spare, else that at least clears the facecam itself; it stays centred
+ * if nothing clears it. Worked out in the source's pixels with the server's rounding, so the
+ * canvas shows what the render would.
+ */
+export function stackedGameplayCrop(
+  source: SourceSize | null,
+  facecamFraction: number,
+  facecam: Rect | null,
+): Rect {
+  const width =
+    source && source.width > 0 && source.height > 0
+      ? Math.round(source.width)
+      : DEFAULT_SOURCE_SIZE.width;
+  const height =
+    source && source.width > 0 && source.height > 0
+      ? Math.round(source.height)
+      : DEFAULT_SOURCE_SIZE.height;
+  const topHeight = even(
+    pyRound(OUTPUT_HEIGHT * safeFraction(facecamFraction)),
+  );
+  const frame = toPixels({ x: 0, y: 0, w: 1, h: 1 }, width, height);
+  const centred = cropToAspect(frame, OUTPUT_WIDTH, OUTPUT_HEIGHT - topHeight);
+  let placed = centred;
+  if (facecam) {
+    const webcam = toPixels(clampRect(facecam), width, height);
+    placed = avoid(centred, frame, padded(webcam, width, height));
+    if (placed === centred) placed = avoid(centred, frame, webcam);
+  }
+  return {
+    x: placed.x / width,
+    y: placed.y / height,
+    w: placed.w / width,
+    h: placed.h / height,
+  };
+}
+
+/**
+ * Where the main box starts: the largest box of its pane's shape, centred. For Split facecam
+ * it's where the server puts its own gameplay pane, off `facecam` (`stackedGameplayCrop`).
+ * ScreenShare starts with the whole frame (or its widest band when the pane is capped);
+ * Gameplay has no box.
  */
 export function defaultMainCrop(
   layout: SetupLayout,
@@ -401,19 +565,10 @@ export function defaultMainCrop(
 ): Rect | null {
   const shape = mainBoxShape(layout, source, facecamFraction);
   if (shape === null || shape.kind !== "locked") return null;
-  const centred = fitAspectInside({ x: 0, y: 0, w: 1, h: 1 }, shape.ratio);
-  if (layout !== "stacked" || facecam === null || !overlaps(centred, facecam)) {
-    return clampRect(centred);
+  if (layout === "stacked") {
+    return stackedGameplayCrop(source, facecamFraction, facecam);
   }
-  const middle = centred.x;
-  const options = [facecam.x + facecam.w, facecam.x - centred.w].filter(
-    (x) => x >= -EPSILON && x + centred.w <= 1 + EPSILON,
-  );
-  if (options.length === 0) return clampRect(centred);
-  const x = options.reduce((best, option) =>
-    Math.abs(option - middle) < Math.abs(best - middle) ? option : best,
-  );
-  return clampRect({ ...centred, x });
+  return clampRect(fitAspectInside({ x: 0, y: 0, w: 1, h: 1 }, shape.ratio));
 }
 
 /**

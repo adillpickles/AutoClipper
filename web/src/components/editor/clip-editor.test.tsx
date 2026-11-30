@@ -24,8 +24,14 @@ import type {
 import {
   DEFAULT_FACECAM_FRACTION,
   defaultMainCrop,
+  mainPaneAspect,
+  paneVideoPlacement,
+  screenshareTopFraction,
+  stackedGameplayCrop,
+  toRatio,
   toRequestRect,
 } from "@/lib/crop";
+import { PHONE_QUERY } from "@/lib/use-media-query";
 
 const params = vi.hoisted(() => ({ jobId: "job_1", candidateId: "c001" }));
 
@@ -591,7 +597,7 @@ describe("ClipEditor", () => {
       }) as DOMRect;
     const gameplay = screen.getByRole("group", { name: "Gameplay box" });
     const facecam = screen.getByRole("group", { name: "Facecam box" });
-    expect(gameplay.style.left).toBe("27%");
+    expect(gameplay.style.left).toBe("27.5%");
     expect(facecam.style.left).toBe("2%");
 
     // Drag the gameplay box 10 % to the right: it stops at the frame's edge.
@@ -608,7 +614,7 @@ describe("ClipEditor", () => {
       clientY: 300,
     });
     fireEvent.pointerUp(gameplay, { pointerId: 1, clientX: 600, clientY: 300 });
-    expect(gameplay.style.left).toBe("37%");
+    expect(parseFloat(gameplay.style.left)).toBeCloseTo(37.5, 1);
     expect(gameplay.style.top).toBe("0%");
     // The box being worked on draws its corner handles above the other box's, so they stay
     // reachable where the boxes meet; the bodies keep their order.
@@ -683,7 +689,7 @@ describe("ClipEditor", () => {
     // Reset framing puts both boxes back where the server's framing starts them.
     fireEvent.click(screen.getByRole("button", { name: "Reset framing" }));
     expect(facecam.style.left).toBe("2%");
-    expect(gameplay.style.left).toBe("27%");
+    expect(gameplay.style.left).toBe("27.5%");
     expect(
       (
         screen.getByRole("button", {
@@ -691,6 +697,97 @@ describe("ClipEditor", () => {
         }) as HTMLButtonElement
       ).disabled,
     ).toBe(true);
+  });
+
+  it("sends neither box untouched, and both once only the Split facecam box moves, as the canvas shows them", async () => {
+    const source = { width: 1920, height: 1080 };
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    api.getFraming.mockResolvedValue(FRAMING_READY);
+    api.createExport.mockResolvedValue({
+      export: makeExport("done", { layout: "stacked" }),
+      created: true,
+    });
+
+    render(<ClipEditor />);
+    const canvas = await readyCanvas();
+    await waitForMediaLimits();
+    expect(canvas.getAttribute("data-layout")).toBe("stacked");
+
+    // Untouched: neither box, so the server frames the clip itself.
+    fireEvent.click(exportButton());
+    await vi.waitFor(() => expect(api.createExport).toHaveBeenCalledTimes(1));
+    const untouched = api.createExport.mock.calls[0][0];
+    expect(untouched).not.toHaveProperty("crop");
+    expect(untouched).not.toHaveProperty("facecam_crop");
+
+    // Move only the facecam box, to the middle of the frame's lower half.
+    fireEvent.click(screen.getByRole("button", { name: "Crop" }));
+    const facecam = screen.getByRole("group", { name: "Facecam box" });
+    for (let i = 0; i < 10; i += 1) {
+      fireEvent.keyDown(facecam, { key: "ArrowRight", shiftKey: true });
+    }
+    fireEvent.keyDown(facecam, { key: "ArrowUp", shiftKey: true });
+    const moved = { x: 0.52, y: 0.59, w: 0.25, h: 0.32 };
+    expect(parseFloat(facecam.style.left)).toBeCloseTo(52, 6);
+
+    // The gameplay box moves off it, where the server would put its own pane (54 px in), and
+    // the canvas shows that box.
+    const shown = stackedGameplayCrop(source, 0.35, moved);
+    expect(Math.round(shown.x * 1920)).toBe(54);
+    const gameplay = screen.getByRole("group", { name: "Gameplay box" });
+    expect(parseFloat(gameplay.style.left) / 100).toBeCloseTo(shown.x, 6);
+    const lead = within(canvas).getByLabelText("Preview of clip 1");
+    const placement = paneVideoPlacement(
+      shown,
+      toRatio(mainPaneAspect("stacked", source, 0.35)!, source),
+    );
+    // (The DOM keeps percentages to a few decimals.)
+    expect(parseFloat(lead.style.left)).toBeCloseTo(
+      parseFloat(placement.left),
+      2,
+    );
+    expect(parseFloat(lead.style.width)).toBeCloseTo(
+      parseFloat(placement.width),
+      2,
+    );
+
+    // The export sends both boxes as shown, so the render can't place the gameplay elsewhere.
+    fireEvent.click(exportButton());
+    await vi.waitFor(() => expect(api.createExport).toHaveBeenCalledTimes(2));
+    const request = api.createExport.mock.calls[1][0];
+    expect(request.facecam_crop).toEqual(moved);
+    expect(request.crop).toEqual(toRequestRect(shown));
+  });
+
+  it("draws the caption sample where the renderer puts it, on ScreenShare's seam", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    api.getFraming.mockResolvedValue(FRAMING_READY);
+
+    render(<ClipEditor />);
+    await readyCanvas();
+    const sample = () =>
+      screen.getByTestId("caption-sample").firstElementChild as HTMLElement;
+    const pickStyle = (name: string) => {
+      fireEvent.click(screen.getByRole("button", { name: /^Captions:/ }));
+      fireEvent.click(screen.getByRole("menuitemradio", { name }));
+    };
+
+    // Split facecam: about 74 % down, and Minimal lower, 370 px above the bottom.
+    expect(sample().style.top).toBe("74%");
+    pickStyle("Minimal");
+    expect(sample().style.bottom).toBe("19.3%");
+    expect(sample().style.top).toBe("");
+
+    // ScreenShare: every style, Minimal too, is centred on the seam above the facecam.
+    await pickLayout("ScreenShare");
+    const seam = screenshareTopFraction({ width: 1920, height: 1080 }) * 100;
+    expect(parseFloat(sample().style.top)).toBeCloseTo(seam, 3);
+    expect(sample().style.bottom).toBe("");
+    pickStyle("Bold");
+    expect(parseFloat(sample().style.top)).toBeCloseTo(seam, 3);
+    expect(seam).toBeCloseTo((608 / 1920) * 100, 1);
   });
 
   it("shows a skeleton over the canvas while the framing is prepared, polling until ready", async () => {
@@ -772,6 +869,82 @@ describe("ClipEditor", () => {
       await screen.findByRole("link", { name: "Download clip" }),
     ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Export" })).toBeTruthy();
+  });
+
+  it("keeps focus on Export while the clip renders and announces when it's ready", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    api.createExport.mockResolvedValue({
+      export: makeExport("queued"),
+      created: true,
+    });
+    const polls: ((value: Export) => void)[] = [];
+    api.getExport.mockImplementation(
+      () => new Promise<Export>((resolve) => polls.push(resolve)),
+    );
+
+    render(<ClipEditor />);
+    await readyCanvas();
+    await waitForMediaLimits();
+    const button = exportButton();
+    button.focus();
+    fireEvent.click(button);
+
+    // The same button, now showing the progress, keeps focus and ignores presses.
+    await screen.findByRole("progressbar", { name: "Exporting the clip" });
+    expect(document.activeElement).toBe(button);
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    expect(button.disabled).toBe(false);
+    expect(button.getAttribute("aria-label")).toBe("Export queued");
+    fireEvent.click(button);
+    expect(api.createExport).toHaveBeenCalledTimes(1);
+
+    await vi.waitFor(() => expect(polls).toHaveLength(1));
+    polls[0](makeExport("done"));
+    await screen.findByRole("link", { name: "Download clip" });
+    // On a wide screen Export stays, focused, and the status line says the clip is ready.
+    expect(document.activeElement).toBe(button);
+    expect(button.textContent).toBe("Export");
+    expect(
+      screen.getByText("Clip ready.").closest('[role="status"]'),
+    ).not.toBeNull();
+  });
+
+  it("moves focus to the download on a phone, where Export hides once the clip is ready", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === PHONE_QUERY,
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    }));
+    try {
+      api.getResult.mockResolvedValue(RESULT);
+      api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+      api.createExport.mockResolvedValue({
+        export: makeExport("queued"),
+        created: true,
+      });
+      api.getExport.mockResolvedValue(makeExport("done"));
+
+      render(<ClipEditor />);
+      await readyCanvas();
+      await waitForMediaLimits();
+      const button = exportButton();
+      button.focus();
+      fireEvent.click(button);
+
+      const download = await screen.findByRole("link", {
+        name: "Download clip",
+      });
+      await vi.waitFor(() => expect(document.activeElement).toBe(download));
+      expect(button.className).toContain("max-sm:hidden");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("shows a failed export quietly with Retry, which exports again", async () => {
