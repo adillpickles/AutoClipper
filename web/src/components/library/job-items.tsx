@@ -151,17 +151,20 @@ function FailureLine({ job }: { job: JobSummary }) {
 }
 
 /**
- * A job's controls beside its title: Re-analyze on a failed job (always shown: it's what to do
- * next), Delete (on hover and focus) and a ⋯ menu with Details and Re-analyze.
+ * A job's controls: Re-analyze on a failed job (always shown: it's what to do next), Delete (on
+ * hover and focus) and a ⋯ menu with Details and Re-analyze. On a tile they sit in the cover's
+ * corner (`media`), in a row at its end.
  */
 function JobControls({
   job,
   title,
   actions,
+  media = false,
 }: {
   job: JobSummary;
   title: string;
   actions: JobActions;
+  media?: boolean;
 }) {
   const failed = job.state === "failed";
   const working = isWorking(job);
@@ -171,7 +174,7 @@ function JobControls({
         <IconButton
           label={`Re-analyze ${title}`}
           size="sm"
-          variant="control"
+          variant={media ? "media" : "control"}
           onClick={() => actions.onReanalyze(job)}
         >
           <RefreshIcon />
@@ -181,6 +184,7 @@ function JobControls({
         <IconButton
           label={`Delete ${title}`}
           size="sm"
+          variant={media ? "media" : "ghost"}
           onClick={() => actions.onDelete(job)}
           className={`${ON_HOVER} hover:text-status-failed`}
         >
@@ -195,6 +199,7 @@ function JobControls({
             label={`More actions for ${title}`}
             tooltip={false}
             size="sm"
+            variant={media ? "media" : "ghost"}
             className={ON_HOVER}
           >
             <MoreIcon />
@@ -318,12 +323,17 @@ export function JobTile({
   }
 
   const selecting = selection !== undefined;
+  const channel = showChannel && channelKey(job) !== NO_CHANNEL;
   const meta =
     job.state === "failed" ? (
       <FailureLine job={job} />
     ) : (
-      <span className="flex min-w-0 items-center justify-between gap-3">
-        {showChannel ? <ChannelLink job={job} /> : <span />}
+      <span
+        className={`flex min-w-0 items-center gap-3 ${
+          channel ? "justify-between" : ""
+        }`}
+      >
+        {channel && <ChannelLink job={job} />}
         <span className="shrink-0 text-2xs text-ink-tertiary tabular-nums">
           {formatBroadcastDate(job.created_at)}
         </span>
@@ -349,17 +359,15 @@ export function JobTile({
         overlays={{
           // The link's description says the status; the pills only draw it.
           center: center && <span aria-hidden="true">{center}</span>,
+          topRight: selecting ? undefined : (
+            <JobControls job={job} title={title} actions={actions} media />
+          ),
           bottomLeft: outputChip(job),
           bottomRight:
             job.duration_s !== null ? (
               <MediaChip>{formatTime(job.duration_s)}</MediaChip>
             ) : undefined,
         }}
-        actions={
-          selecting ? undefined : (
-            <JobControls job={job} title={title} actions={actions} />
-          )
-        }
       />
       {selection && (
         <SelectLayer job={job} title={title} selection={selection} />
@@ -400,10 +408,14 @@ function rowStatus(job: JobSummary): { status: Status; label: string } {
   }
 }
 
-/** How many clips a finished job rendered ("10 clips"), for the All view's last column. */
-function clipsLabel(job: JobSummary): string | null {
+/** What a finished job made ("10 clips", else "8 moments"), for the All view's last column. */
+function outputLabel(job: JobSummary): string | null {
   if (job.state !== "done") return null;
-  return `${job.export_count} ${job.export_count === 1 ? "clip" : "clips"}`;
+  if (job.export_count > 0) {
+    return `${job.export_count} ${job.export_count === 1 ? "clip" : "clips"}`;
+  }
+  const moments = job.candidate_count ?? 0;
+  return `${moments} ${moments === 1 ? "moment" : "moments"}`;
 }
 
 /**
@@ -438,7 +450,7 @@ export function JobRow({
     </>
   );
   const outlined = highlighted || (selection?.checked ?? false);
-  const clips = clipsLabel(job);
+  const clips = outputLabel(job);
   return (
     <li
       id={jobElementId(job.job_id)}
@@ -476,12 +488,16 @@ export function JobRow({
           aria-hidden="true"
           className={`flex min-w-0 sm:hidden ${statusClass}`}
         >
-          {statusContent}
-          {job.duration_s !== null && (
-            <span className="text-ink-tertiary">
-              · {formatTime(job.duration_s)}
-            </span>
-          )}
+          <StatusDot status={status} />
+          <span className="truncate">
+            {label}
+            {job.duration_s !== null && (
+              <span className="text-ink-tertiary">
+                {" "}
+                · {formatTime(job.duration_s)}
+              </span>
+            )}
+          </span>
         </p>
       </div>
       {/* The date only from 1024px, so titles keep their room on tablets. */}
@@ -497,14 +513,11 @@ export function JobRow({
       >
         {statusContent}
       </span>
-      <span className="hidden w-16 shrink-0 text-right text-sm text-ink-tertiary tabular-nums md:block">
+      <span className="hidden w-20 shrink-0 text-right text-sm text-ink-tertiary tabular-nums md:block">
         {clips}
       </span>
-      <div
-        className={`relative z-[2] flex shrink-0 items-center gap-0.5 ${
-          selecting ? "invisible" : ""
-        }`}
-      >
+      {/* A fixed width, so the columns line up whichever controls a row has. */}
+      <div className="relative z-[2] flex shrink-0 items-center justify-end gap-0.5 sm:w-[5.5rem]">
         {!selecting && (
           <JobControls job={job} title={title} actions={actions} />
         )}
