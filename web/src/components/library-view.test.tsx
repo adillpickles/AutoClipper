@@ -32,11 +32,13 @@ const state = vi.hoisted(() => ({
   reanalyzeJob: vi.fn(),
   getJob: vi.fn(),
   loadStatusCounts: vi.fn(),
+  push: vi.fn(),
   searchParams: new URLSearchParams(),
 }));
 
 vi.mock("next/navigation", () => ({
   useSearchParams: () => state.searchParams,
+  useRouter: () => ({ push: state.push }),
 }));
 
 vi.mock("@/lib/api/client", async () => {
@@ -164,9 +166,16 @@ function statusOf(element: HTMLElement): string | null {
   return id ? (document.getElementById(id)?.textContent ?? null) : null;
 }
 
+/** The links that open each tile or row (not the channel links beside them). */
+function openLinks() {
+  return within(jobs())
+    .getAllByRole("link")
+    .filter((element) => element.hasAttribute("aria-describedby"));
+}
+
 /** Every tile's or row's status, in order. */
 function statuses() {
-  return within(jobs()).getAllByRole("link").map(statusOf);
+  return openLinks().map(statusOf);
 }
 
 function channelJob(
@@ -191,8 +200,9 @@ function openMenu(title: string, item: string) {
   fireEvent.click(screen.getByRole("menuitem", { name: item }));
 }
 
+/** Delete from a tile's or row's trash button. */
 function openDelete(title: string) {
-  openMenu(title, "Delete");
+  fireEvent.click(screen.getByRole("button", { name: `Delete ${title}` }));
   return within(screen.getByRole("dialog", { name: "Delete this analysis?" }));
 }
 
@@ -347,14 +357,15 @@ describe("LibraryView", () => {
     render(<LibraryView />);
 
     const running = await screen.findByRole("link", { name: "friday_vod.mp4" });
-    expect(running.getAttribute("href")).toBe("/jobs/job_run");
+    // Every job opens its job page: the progress while it runs, the results once done.
+    expect(running.getAttribute("href")).toBe("/jobs/job_run/results");
     // The cover's pill draws the status; the link's description says it.
     expect(screen.getByText("56% · ~4 min left")).toBeTruthy();
     expect(statusOf(running)).toBe("Running, 56%, about 4 minutes left");
     expect(screen.queryByRole("progressbar")).toBeNull();
 
     const queued = link("Synthetic stream 2");
-    expect(queued.getAttribute("href")).toBe("/jobs/job_queued");
+    expect(queued.getAttribute("href")).toBe("/jobs/job_queued/results");
     // Short on a tile; the results page says "in line".
     expect(screen.getByText("Queued · 2nd")).toBeTruthy();
     expect(screen.queryByText("Queued · 2nd in line")).toBeNull();
@@ -371,7 +382,7 @@ describe("LibraryView", () => {
     expect(within(doneTile).queryByText(/warning/i)).toBeNull();
 
     const failed = link("VOD 9000000009");
-    expect(failed.getAttribute("href")).toBe("/jobs/job_int");
+    expect(failed.getAttribute("href")).toBe("/jobs/job_int/results");
     expect(statusOf(failed)).toBe("Interrupted");
     const failedTile = failed.closest("li") as HTMLLIElement;
     expect(
@@ -602,9 +613,14 @@ describe("LibraryView", () => {
     const text = screen.getByRole("dialog").textContent ?? "";
     // Plain words: no index, no JSON.
     expect(text).toContain(
-      "It leaves your library, with its moments and scores.",
+      "It leaves your library with its moments and scores.",
     );
-    expect(text).toContain("Your video file my_stream.mp4 isn't touched.");
+    expect(text).toContain(
+      "Its rendered videos stay in your output folder unless you tick the box.",
+    );
+    expect(text).toContain(
+      "The VOD on Twitch isn't touched, and neither is your video file my_stream.mp4.",
+    );
     expect(text).not.toMatch(/index|JSON|MP4/);
     const checkbox = dialog.getByRole("checkbox", {
       name: "Also delete its 2 clips and 1 highlights video",
@@ -623,6 +639,10 @@ describe("LibraryView", () => {
     });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByText("No analyses yet")).toBeTruthy();
+    // The empty library leads on: to analyzing a VOD and to tracking a channel.
+    expect(
+      screen.getByRole("link", { name: "Track a channel" }).getAttribute("href"),
+    ).toBe("/channels");
   });
 
   it("surfaces delete errors in the dialog without removing the job", async () => {

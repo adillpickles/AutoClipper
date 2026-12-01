@@ -335,8 +335,8 @@ export function DeleteJobDialog({
         {skipped > 0 && (
           <p className="text-pretty">
             {skipped === 1
-              ? "1 analysis that is still running stays."
-              : `${skipped} analyses that are still running stay.`}
+              ? "1 analysis still in progress stays."
+              : `${skipped} analyses still in progress stay.`}
           </p>
         )}
 
