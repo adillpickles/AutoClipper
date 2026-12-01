@@ -13,8 +13,10 @@ from autoclipper.analysis import (
     AnalysisResult,
     AnalysisWarning,
     Candidate,
+    CandidateGrades,
     ScorerInfo,
     SignalDetail,
+    SignalGrade,
     SignalStrength,
     SpeechFeatures,
     VodSummary,
@@ -339,14 +341,66 @@ def test_candidates_must_lie_inside_the_analysis_range(
 
 @pytest.mark.parametrize("name", sorted(p.name for p in WEB_FIXTURES.glob("result-*.json")))
 def test_saved_results_without_the_new_fields_still_load(name: str) -> None:
-    """Results saved before #265 load unchanged, and serialize back without the new fields."""
+    """Results saved before #265 and #303 load unchanged, and serialize back without the new
+    fields."""
     raw = json.loads((WEB_FIXTURES / name).read_text(encoding="utf-8"))
     raw.pop("analysis_range", None)  # as a file saved before #265
     for item in raw["candidates"]:
         item.pop("signal_strength", None)
+        item.pop("display_score", None)  # and before #303
+        item.pop("grades", None)
 
     loaded = AnalysisResult.model_validate(raw)
 
     assert loaded.analysis_range is None
     assert all(c.signal_strength is None for c in loaded.candidates)
+    assert all(c.display_score is None and c.grades is None for c in loaded.candidates)
     assert loaded.model_dump(mode="json") == raw
+
+
+GRADES = CandidateGrades(
+    chat=SignalGrade(grade="B", note="Chat was clearly busier than usual"),
+    audio=SignalGrade(grade=None, note="Twitch muted the audio here, so the score leaves it out"),
+    viewer_clips=SignalGrade(grade="A", note="Lots of viewers clipped this moment"),
+)
+
+
+def test_display_score_and_grades_are_omitted_when_absent_and_roundtrip_when_set() -> None:
+    plain = result(candidate(1, 1.0)).model_dump(mode="json")["candidates"][0]
+    assert "display_score" not in plain
+    assert "grades" not in plain
+
+    graded = result(candidate(1, 1.0, display_score=74, grades=GRADES))
+    data = graded.model_dump(mode="json")["candidates"][0]
+    assert data["display_score"] == 74
+    # All three families are always present; an unavailable one keeps its null grade and note.
+    assert data["grades"] == {
+        "chat": {"grade": "B", "note": "Chat was clearly busier than usual"},
+        "audio": {
+            "grade": None,
+            "note": "Twitch muted the audio here, so the score leaves it out",
+        },
+        "viewer_clips": {"grade": "A", "note": "Lots of viewers clipped this moment"},
+    }
+    assert AnalysisResult.model_validate_json(graded.model_dump_json()) == graded
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"display_score": 101}, "less than or equal to 100"),
+        ({"display_score": -1}, "greater than or equal to 0"),
+        ({"display_score": 72.5}, "integer"),
+        (
+            {"grades": {**GRADES.model_dump(), "chat": {"grade": "A-", "note": "x"}}},
+            "Input should be",
+        ),
+        ({"grades": {**GRADES.model_dump(), "chat": {"grade": "A", "note": " "}}}, "blank"),
+        ({"grades": {"chat": GRADES.chat.model_dump()}}, "Field required"),
+    ],
+)
+def test_invalid_display_scores_and_grades_are_rejected(
+    changes: dict[str, object], message: str
+) -> None:
+    with pytest.raises(ValidationError, match=message):
+        candidate(1, **changes)  # type: ignore[arg-type]

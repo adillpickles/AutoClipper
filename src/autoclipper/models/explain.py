@@ -1,17 +1,29 @@
-"""Deterministic titles and explanations for ranked candidate moments (#65).
+"""Deterministic titles, explanations, grades and display scores for ranked candidates.
 
 The scorer's ranking is final: this module never reorders, drops or rescores candidates. It
 reads only aggregate numeric features per window (never raw chat messages or usernames;
 docs/data/data-governance.md § 2), viewer-clip counts and optional speech-pause alignment to
-attach three fields to each `Candidate`:
+attach these fields to each `Candidate` (#65, #265, #303):
 
-- ``title``: short 2-5 word human title for cards and the clip editor header.
-- ``reason``: plain-English one-line summary of why the moment stood out.
-- ``signal_details``: structured list of contributing signals (`SignalDetail`) for the UI's
-  "why" breakdown.
+- ``grades``: a letter (A-D) for Chat, Audio and Viewer clips from fixed thresholds on each
+  signal's own strength against the stream's usual level, with one plain line saying why. A
+  signal that wasn't available (no chat replay or a gap in it, audio muted, silent or ended in
+  every window, no viewer clips for the VOD) has no letter and its line says why.
+- ``display_score``: 0-100 on a fixed scale, the weighted mean of the available signals' points
+  (the same points the letters are bands of), so a score never disagrees with its grades.
+  Not relative to the other candidates of the result.
+- ``title``: short 2-5 word human title. It names only signals graded A or B ("Small chat
+  bump" style titles name Cs as small), and "Loud"/"Big" only when the loudness itself is.
+- ``reason``: one short plain sentence about the signals graded A or B (and the chat and audio
+  Cs, as small, when nothing stood out more), with no number: the numbers are in
+  ``signal_details``.
+- ``signal_details``: the raw statistics (rates, z-scores, counts) behind the grades, one entry
+  per statistic, for the UI's expander.
 - ``signal_strength``: the candidate's peak ``chat_msg_rate_z`` and ``audio_rms_max_z``
-  (`SignalStrength`, #265), the same peaks the chat and loudness details quote, for the results'
-  Chat and Audio grades.
+  (`SignalStrength`), as before.
+
+The scale and thresholds are documented in docs/ml/scores-and-grades.md; the constants below
+are the source of truth.
 
 When the default ranking's rules (`autoclipper.models.ranking_rules`, #192) lowered a
 candidate's score, its reason ends with what lowered it ("ranked lower: near the start of the
@@ -23,15 +35,23 @@ import logging
 import math
 import wave
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Final
+from types import EllipsisType
+from typing import Final, Literal
 
 import numpy as np
 import numpy.typing as npt
 import polars as pl
 
-from autoclipper.analysis import Candidate, SignalDetail, SignalStrength
+from autoclipper.analysis import (
+    Candidate,
+    CandidateGrades,
+    LetterGrade,
+    SignalDetail,
+    SignalGrade,
+    SignalStrength,
+)
 from autoclipper.models.pauses import PauseSnapParams, find_pauses_in_wav
 
 log = logging.getLogger(__name__)
@@ -60,6 +80,7 @@ _AUDIO_NUMERIC_COLUMNS: Final[tuple[str, ...]] = (
     "audio_rms_rz",
     "audio_onset_rate",
     "audio_is_muted",
+    "audio_silence_frac",
 )
 _AUDIO_EVENT_COLUMNS: Final[tuple[str, ...]] = (
     "audio_evt_laughter",
@@ -72,80 +93,75 @@ ALLOWED_FEATURE_COLUMNS: Final[tuple[str, ...]] = (
     *_AUDIO_NUMERIC_COLUMNS,
     *_AUDIO_EVENT_COLUMNS,
 )
+# Read for the grades and the explanations, but not passed on to the title polisher.
+_NOT_IN_STATS: Final = frozenset({"audio_is_muted", "audio_silence_frac"})
+
+# --- The scale (docs/ml/scores-and-grades.md) ---------------------------------------------------
+
+type GradeFamily = Literal["chat", "audio", "viewer_clips"]
+
+GRADE_WEIGHTS: Final[Mapping[GradeFamily, float]] = {
+    "chat": 0.45,
+    "audio": 0.30,
+    "viewer_clips": 0.25,
+}
+"""Each family's weight in `display_score`; an unavailable family's weight is left out."""
+
+GRADE_FLOORS: Final[tuple[tuple[LetterGrade, float], ...]] = (("A", 80.0), ("B", 60.0), ("C", 40.0))
+"""The lowest points of each letter; below C's is D."""
+
+# Chat and audio strengths are z-scores against the VOD's own windows: 1 -> 40 points (C),
+# 2 -> 60 (B), 3 -> 80 (A), 6 or more -> 100; 0 or below -> 0. Linear in between.
+Z_KNOTS: Final[tuple[float, ...]] = (0.0, 1.0, 2.0, 3.0, 6.0)
+Z_POINTS: Final[tuple[float, ...]] = (0.0, 40.0, 60.0, 80.0, 100.0)
+# Viewer clips on the moment: 0 -> 25 (D), 1 -> 50 (C), 2 -> 60 (B), 5 -> 80 (A), 10+ -> 100.
+CLIP_KNOTS: Final[tuple[float, ...]] = (0.0, 1.0, 2.0, 5.0, 10.0)
+CLIP_POINTS: Final[tuple[float, ...]] = (25.0, 50.0, 60.0, 80.0, 100.0)
+# When the VOD's clip total is known, a clipped moment's count is also measured against the
+# VOD's average clip rate ("lift": its clips over what its length would get on average):
+# 1x -> 40 (C), 3x -> 60 (B), 10x -> 80 (A), 20x -> 100. The lower of the two points wins, so
+# a heavily clipped stream needs more clips per letter and a rarely clipped one keeps the counts.
+CLIP_LIFT_KNOTS: Final[tuple[float, ...]] = (0.0, 1.0, 3.0, 10.0, 20.0)
+CLIP_LIFT_POINTS: Final[tuple[float, ...]] = (20.0, 40.0, 60.0, 80.0, 100.0)
+# A confidently detected scream, laugh or cheer (`audio_evt_*`, opt-in, probability at least
+# `AUDIO_EVENT_MIN_PROB`) makes the audio at least a B; weaker detections are details only.
+AUDIO_EVENT_POINTS: Final = 60.0
+AUDIO_EVENT_MIN_PROB: Final = 0.8
+# A window whose frames are at least this silent has no usable audio (music muted out of the
+# VOD, which Twitch doesn't report; the ranking rules' default `silence_frac_min`).
+SILENT_AUDIO_FRAC: Final = 0.95
+# Strengths are rounded to this many decimals before grading, as the details show them.
+_STRENGTH_DECIMALS_GRADED: Final = 1
 
 # Minimum VOD-average message rate (msgs/s) before reporting a multiplicative rate jump ("6x").
 _MIN_CHAT_MEAN_FOR_RATIO: Final = 0.05
-_MIN_CHAT_RATIO: Final = 1.8
-_MIN_REACTION_RATE: Final = 0.10
+# Reactions count (and are named, "laughing chat") when one category reaches this peak rate,
+# 3 messages in a 10 s window, and this share of that window's messages.
+REACTION_MIN_RATE: Final = 0.3
 _MIN_REACTION_SHARE: Final = 0.15
-_MIN_REACTION_LIFT: Final = 2.0
+# The reaction z-score divides by at least this spread (messages per second), so on a stream
+# where reactions are rare a few messages can't look like a huge spike.
+REACTION_MIN_STD: Final = 0.25
 _MIN_LOOKBACK_MINUTES: Final = 5
 _MIN_STREAM_SPAN_FOR_LOUDEST_S: Final = 60.0
 _PAUSE_NARROW_HALF_WINDOW_S: Final = 1.0
 _PAUSE_EDGE_TOLERANCE_S: Final = 0.05
 
-# Priority order when breaking ties between reaction categories. Wordings describe the lexicon
-# category rather than any single emote or phrase.
-_REACTION_SPECS: Final[tuple[tuple[str, str, str, str, str], ...]] = (
-    # (category, column, with_suffix, standalone, detail_text)
-    (
-        "laugh",
-        "chat_laugh_rate",
-        "with lots of laugh reactions",
-        "lots of laugh reactions in chat",
-        "High laugh-reaction activity",
-    ),
-    (
-        "hype",
-        "chat_hype_rate",
-        "with lots of hype reactions",
-        "chat got hyped",
-        "High hype-reaction activity",
-    ),
-    (
-        "shock",
-        "chat_shock_rate",
-        "with shocked reactions",
-        "chat reacted with shock",
-        "High shock-reaction activity",
-    ),
-    (
-        "keyword",
-        "chat_keyword_rate",
-        "with reaction keywords",
-        "chat surged with reaction keywords",
-        "High reaction-keyword activity",
-    ),
+# The chat reaction categories that make up the reaction z-score, in tie-break order:
+# (category, column, noun for details, words for notes and sentences).
+_REACTION_SPECS: Final[tuple[tuple[str, str, str, str], ...]] = (
+    ("laugh", "chat_laugh_rate", "Laughs", "laughing"),
+    ("hype", "chat_hype_rate", "Hype reactions", "hype"),
+    ("shock", "chat_shock_rate", "Shocked reactions", "shocked reactions"),
 )
 
-_AUDIO_EVENT_SPECS: Final[tuple[tuple[str, float, str, str, str], ...]] = (
-    # (column, threshold, event_kind, reason_phrase, detail_prefix)
-    ("audio_evt_scream", 0.5, "scream", "scream or shout detected", "Scream/shout detected"),
-    ("audio_evt_laughter", 0.5, "laughter", "laughter detected in audio", "Laughter detected"),
-    ("audio_evt_cheer", 0.5, "cheer", "cheering detected", "Cheering/applause detected"),
-    ("audio_evt_music", 0.7, "music", "music cue detected", "Music cue detected"),
+# (column, threshold, event_kind, detail_prefix, counts toward the audio grade)
+_AUDIO_EVENT_SPECS: Final[tuple[tuple[str, float, str, str, bool], ...]] = (
+    ("audio_evt_scream", 0.5, "scream", "Scream/shout detected", True),
+    ("audio_evt_laughter", 0.5, "laughter", "Laughter detected", True),
+    ("audio_evt_cheer", 0.5, "cheer", "Cheering/applause detected", True),
+    ("audio_evt_music", 0.7, "music", "Music cue detected", False),
 )
-
-# Fallback signal mapping when `features` is absent and only `top_signals` is available.
-_TOP_SIGNAL_FALLBACKS: Final[tuple[tuple[str, str, str, str], ...]] = (
-    # (prefix, kind, label, phrase)
-    ("chat_unique_rate", "chat_unique", "Unique chatters", "lots of viewers reacted at once"),
-    ("chat_msg_rate_lead", "chat_rate", "Chat rate", "chat spiked right after"),
-    ("chat_msg_rate_rz", "chat_rate", "Chat rate", "chat suddenly surged"),
-    ("chat_msg_rate", "chat_rate", "Chat rate", "chat spiked"),
-    ("chat_laugh_rate", "chat_laugh", "Chat reaction", "lots of laugh reactions in chat"),
-    ("chat_hype_rate", "chat_hype", "Chat reaction", "chat got hyped"),
-    ("chat_shock_rate", "chat_shock", "Chat reaction", "chat reacted with shock"),
-    ("chat_keyword_rate", "chat_keyword", "Chat reaction", "chat surged with reaction keywords"),
-    ("audio_evt_scream", "audio_event", "Audio event", "scream or shout detected"),
-    ("audio_evt_laughter", "audio_event", "Audio event", "laughter detected in audio"),
-    ("audio_evt_cheer", "audio_event", "Audio event", "cheering detected"),
-    ("audio_evt_music", "audio_event", "Audio event", "music cue detected"),
-    ("audio_rms_rz", "audio_loudness", "Audio loudness", "sudden audio loudness spike"),
-    ("audio_rms", "audio_loudness", "Audio loudness", "loud audio spike"),
-    ("audio_onset_rate", "audio_onset", "Audio activity", "burst of rapid audio activity"),
-)
-
 
 # Ranking-rule flags (`autoclipper.models.ranking_rules.FLAGS`) in plain English.
 _RANKING_FLAG_TEXT: Final[dict[str, str]] = {
@@ -158,8 +174,131 @@ _RANKING_FLAG_TEXT: Final[dict[str, str]] = {
     "answer_spam": "chat is mostly different short answers, not a shared reaction",
 }
 
+# --- Words --------------------------------------------------------------------------------------
+
+_NO_CHAT_NOTE: Final = "No chat replay was available for this VOD, so the score leaves chat out"
+_CHAT_UNMEASURED_NOTE: Final = "Chat wasn't measured here, so the score leaves it out"
+_CHAT_GAP_NOTE: Final = "The chat replay is missing here, so the score leaves chat out"
+_CHAT_PART_GAP: Final = " (part of the chat replay is missing here)"
+_NO_AUDIO_NOTE: Final = "No audio was available for this VOD, so the score leaves audio out"
+_AUDIO_MUTED_NOTE: Final = "Twitch muted the audio here, so the score leaves it out"
+_AUDIO_SILENT_NOTE: Final = (
+    "The audio is silent here (often music muted out of the VOD), so the score leaves it out"
+)
+_AUDIO_ENDED_NOTE: Final = "There's no audio for this part of the VOD, so the score leaves it out"
+_AUDIO_UNMEASURED_NOTE: Final = "Audio wasn't measured here, so the score leaves it out"
+_CLIPS_FAILED_NOTE: Final = (
+    "Twitch's viewer clips couldn't be fetched for this VOD, so the score leaves them out"
+)
+_CLIPS_NONE_YET_NOTE: Final = (
+    "Nobody has clipped this VOD yet, so the score leaves viewer clips out"
+)
+_CLIPS_NOT_FOUND_NOTE: Final = (
+    "No viewer clips were found for this VOD, so the score leaves them out"
+)
+
+# Notes for A-C; a D says whether chat was quiet, quieter than usual or silent instead.
+_CHAT_LEVEL: Final[dict[LetterGrade, str]] = {
+    "A": "Chat was far busier than usual",
+    "B": "Chat was clearly busier than usual",
+    "C": "Chat was a little busier than usual",
+}
+_UNIQUE_LEVEL: Final[dict[LetterGrade, str]] = {
+    "A": "Far more people chatting than usual",
+    "B": "Clearly more people chatting than usual",
+    "C": "A few more people chatting than usual",
+}
+_REACTION_LEVEL: Final[dict[LetterGrade, str]] = {
+    "A": "Far more {words} in chat than usual",
+    "B": "Clearly more {words} in chat than usual",
+    "C": "A bit more {words} in chat than usual",
+}
+_AUDIO_LEVEL: Final[dict[LetterGrade, str]] = {
+    "A": "Much louder than usual for this stream",
+    "B": "Clearly louder than usual for this stream",
+    "C": "A little louder than usual",
+}
+_AUDIO_EVENT_NOTE: Final[dict[str, str]] = {
+    "scream": "A scream or shout was detected in the audio",
+    "laughter": "Laughter was detected in the audio",
+    "cheer": "Cheering was detected in the audio",
+}
+_CLIPS_LEVEL: Final[dict[LetterGrade, str]] = {
+    "A": "Lots of viewers clipped this moment",
+    "B": "A few viewers clipped this moment",
+    "C": "One viewer clipped this moment",
+    "D": "Viewers clipped other moments of this stream, but not this one",
+}
+# When the VOD's own clip rate, not the count, set the letter.
+_CLIPS_LIFT_LEVEL: Final[dict[LetterGrade, str]] = {
+    "A": "Clipped far more than a typical moment of this stream",
+    "B": "Clipped more than a typical moment of this stream, which gets clipped a lot",
+    "C": "Clipped about as much as a typical moment of this stream, which gets clipped a lot",
+    "D": "Clipped less than a typical moment of this stream, which gets clipped a lot",
+}
+
+# Sentence pieces, lowercase; the first one is capitalized.
+_CHAT_PHRASE: Final[dict[tuple[str | None, LetterGrade], str]] = {
+    ("laugh", "A"): "chat erupted in laughter",
+    ("laugh", "B"): "chat laughed",
+    ("hype", "A"): "chat went wild with hype",
+    ("hype", "B"): "chat got hyped",
+    ("shock", "A"): "chat erupted in shock",
+    ("shock", "B"): "chat reacted in shock",
+    (None, "A"): "chat exploded",
+    (None, "B"): "chat spiked",
+}
+_AUDIO_EVENT_PHRASE: Final[dict[str, str]] = {
+    "scream": "the streamer screamed",
+    "laughter": "the streamer burst out laughing",
+    "cheer": "cheering broke out",
+}
+# Viewer clips are named in the sentence only at A or B, like every other signal.
+_CLIPS_PHRASE: Final[dict[LetterGrade, str]] = {
+    "A": "lots of viewers clipped it",
+    "B": "a few viewers clipped it",
+}
+
 
 type _FloatArray = npt.NDArray[np.float64]
+type _BoolArray = npt.NDArray[np.bool_]
+
+
+def z_points(z: float) -> float:
+    """Points (0-100) for a chat or audio strength `z` (`Z_KNOTS` -> `Z_POINTS`, clamped)."""
+    return float(np.interp(z, Z_KNOTS, Z_POINTS))
+
+
+def clip_points(n_viewer_clips: int) -> float:
+    """Points (0-100) for a moment's viewer-clip count (`CLIP_KNOTS` -> `CLIP_POINTS`)."""
+    return float(np.interp(float(n_viewer_clips), CLIP_KNOTS, CLIP_POINTS))
+
+
+def clip_lift_points(lift: float) -> float:
+    """Points (0-100) for a moment's clips over the VOD's average for its length."""
+    return float(np.interp(lift, CLIP_LIFT_KNOTS, CLIP_LIFT_POINTS))
+
+
+def grade_for_points(points: float) -> LetterGrade:
+    """The letter whose band holds `points`: A from 80, B from 60, C from 40, else D."""
+    for letter, floor in GRADE_FLOORS:
+        if points >= floor:
+            return letter
+    return "D"
+
+
+def display_score_for(points: Mapping[GradeFamily, float | None]) -> int | None:
+    """The weighted mean of the available families' points, rounded half up to an int.
+
+    A family whose points are None (unavailable) is left out and the others' weights scale up.
+    None when no family is available.
+    """
+    available = [(GRADE_WEIGHTS[family], p) for family, p in points.items() if p is not None]
+    if not available:
+        return None
+    total = sum(weight for weight, _ in available)
+    mean = sum(weight * p for weight, p in available) / total
+    return min(100, max(0, math.floor(mean + 0.5)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -171,30 +310,61 @@ class _FeatureIndex:
     columns: dict[str, _FloatArray]
     vod_span_s: float
     vod_chat_mean: float
-    vod_reaction_means: dict[str, float]
-    vod_onset_mean: float
-    unmuted: npt.NDArray[np.bool_]
+    unmuted: _BoolArray
+    # Windows whose audio was measured: not muted by Twitch and with audio frames (windows past
+    # the end of the audio have none: `audio_rms_max` and `audio_silence_frac` both 0).
+    measured_audio: _BoolArray
+    # Measured and not digitally silent: the windows the Audio grade reads.
+    usable_audio: _BoolArray
+    # Windows outside the chat replay's gaps (`chat_missing_spans`).
+    chat_measured: _BoolArray
+    # The z-score (vs. the VOD's windows) of laugh + hype + shock messages per second.
+    reaction_z: _FloatArray | None
+    has_chat: bool
+    has_audio: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _ClipContext:
+    """What the VOD's viewer clips say before looking at any one moment."""
+
+    on_vod: bool
+    missing_note: str
+    # The VOD's clips per second, when its clip total and length are known (for the lift).
+    rate_per_s: float | None
 
 
 @dataclass(slots=True)
-class _SignalSummary:
-    """Extracted facts for one candidate, turned into `title`, `reason` and `signal_details`."""
+class _Family:
+    """One family's grade, points (None when unavailable) and note."""
 
-    chat_clause: str | None = None
-    chat_strong: bool = False
-    chat_mood: str | None = None
-    audio_clause: str | None = None
-    audio_loudest_stream: bool = False
-    audio_event_clause: str | None = None
-    audio_event_kind: str | None = None
-    clips_clause: str | None = None
-    pause_clause: str | None = None
-    ranking_clause: str | None = None
-    details: list[SignalDetail] | None = None
+    grade: LetterGrade | None
+    points: float | None
+    note: str
 
-    def __post_init__(self) -> None:
-        if self.details is None:
-            self.details = []
+    def graded(self) -> SignalGrade:
+        return SignalGrade(grade=self.grade, note=self.note)
+
+    def at_least(self, letter: LetterGrade) -> bool:
+        order = "ABCD"
+        return self.grade is not None and order.index(self.grade) <= order.index(letter)
+
+
+@dataclass(slots=True)
+class _Assessment:
+    """Everything one candidate's title, reason, grades and score are built from."""
+
+    chat: _Family
+    audio: _Family
+    clips: _Family
+    # The reaction category chat is named for ("laughing chat"); only set when it's notable.
+    mood: str | None = None
+    loudest_stream: bool = False
+    # Loudness alone grades B or better ("Loud", "Big" and "loudest" wording needs it).
+    loud: bool = False
+    # A confidently detected scream, laugh or cheer; the audio is then at least a B.
+    event_kind: str | None = None
+    details: list[SignalDetail] = field(default_factory=list)
 
 
 def explain_candidates(
@@ -208,18 +378,22 @@ def explain_candidates(
     pause_snapped_ids: Collection[str] | None = None,
     pause_snap: PauseSnapParams | None = None,
     ranking_flags: Mapping[str, Sequence[str]] | None = None,
+    n_viewer_clips_total: int | EllipsisType | None = ...,
+    chat_missing_spans: Sequence[tuple[float, float]] | None = None,
 ) -> list[Candidate]:
-    """Attach deterministic ``title``, ``reason``, ``signal_details`` and ``signal_strength``.
+    """Attach the explanation fields, the grades and the display score to each candidate.
 
-    Candidate order, count, ``rank``, ``score``, bounds, ``source``, ``n_viewer_clips`` and
-    ``top_signals`` are strictly preserved.
+    The fields are ``title``, ``reason``, ``signal_details``, ``signal_strength``, ``grades``
+    and ``display_score``. Candidate order, count, ``rank``, ``score``, bounds, ``source``,
+    ``n_viewer_clips`` and ``top_signals`` are strictly preserved.
 
     Args:
         candidates: Already-ranked candidates from candidate generation.
         windows: Optional window time bounds (``window_id``, ``start_s``, ``end_s``).
         features: Optional per-window aggregate features (chat, audio and/or audio events),
             keyed by ``window_id`` (or already holding ``start_s`` and ``end_s``). Only numeric
-            columns in `ALLOWED_FEATURE_COLUMNS` are read.
+            columns in `ALLOWED_FEATURE_COLUMNS` are read. A family whose columns are absent
+            didn't arrive, and its grade says so.
         duration_s: Optional VOD duration in seconds (for clamping WAV pause checks).
         audio_path: Optional normalized 16 kHz WAV used to detect whether clip boundaries sit on
             speech pauses when explicit per-edge snap flags are not passed.
@@ -230,19 +404,33 @@ def explain_candidates(
         pause_snap: Optional `PauseSnapParams` for WAV pause checks.
         ranking_flags: Optional mapping ``candidate_id -> flags`` of the ranking rules that
             lowered each candidate's score (`autoclipper.models.ranking_rules.candidate_flags`).
+        n_viewer_clips_total: The result's ``n_viewer_clips_total``: None when the clip list
+            couldn't be fetched, 0 when the VOD has no viewer clips. With a total and the VOD's
+            length (`duration_s`, else the windows' end), clip counts are also graded against
+            the VOD's own clip rate. Left out (``...``), the candidates tell: viewer clips count
+            as available when any candidate has one, graded on the counts alone.
+        chat_missing_spans: ``(start_s, end_s)`` stretches the chat replay lost (a download
+            gap, not a quiet chat). A window starting inside one has no chat reading: a
+            candidate entirely inside gaps has no Chat grade, one partly inside is graded on
+            the rest. None, the default, trusts every window.
 
     Returns:
-        New list of `Candidate` objects in the exact input order with ``title``, ``reason``,
-        ``signal_details`` and ``signal_strength`` populated.
+        New list of `Candidate` objects in the exact input order with the fields populated.
     """
     if not candidates:
         return []
 
-    index = _build_feature_index(windows, features)
+    index = _build_feature_index(windows, features, chat_missing_spans)
     wav = audio_path if audio_path is not None and audio_path.is_file() else None
     snap_params = pause_snap or PauseSnapParams()
     snapped_set = set(pause_snapped_ids) if pause_snapped_ids is not None else None
     wav_failed = False
+    vod_length_s = (
+        duration_s
+        if duration_s is not None
+        else (float(index.ends[-1]) if index is not None and index.ends.size > 0 else None)
+    )
+    clip_context = _clip_context(candidates, n_viewer_clips_total, vod_length_s)
 
     explained: list[Candidate] = []
     for candidate in candidates:
@@ -274,7 +462,8 @@ def explain_candidates(
                 wav_failed = True
 
         flags = () if ranking_flags is None else ranking_flags.get(candidate.candidate_id, ())
-        title, reason, details = _explain_one(candidate, index, pause_state, flags)
+        assessment = _assess(candidate, index, clip_context)
+        title, reason, details = _explain_one(assessment, pause_state, flags)
         explained.append(
             candidate.model_copy(
                 update={
@@ -282,6 +471,18 @@ def explain_candidates(
                     "reason": reason,
                     "signal_details": tuple(details),
                     "signal_strength": _signal_strength(candidate, index),
+                    "grades": CandidateGrades(
+                        chat=assessment.chat.graded(),
+                        audio=assessment.audio.graded(),
+                        viewer_clips=assessment.clips.graded(),
+                    ),
+                    "display_score": display_score_for(
+                        {
+                            "chat": assessment.chat.points,
+                            "audio": assessment.audio.points,
+                            "viewer_clips": assessment.clips.points,
+                        }
+                    ),
                 }
             )
         )
@@ -294,18 +495,23 @@ _STRENGTH_DECIMALS: Final = 2
 def _signal_strength(candidate: Candidate, index: _FeatureIndex | None) -> SignalStrength:
     """The candidate's peak chat and audio z-scores (`SignalStrength`).
 
-    The same peaks `_extract_chat_signals` and `_extract_audio_signals` quote: the largest
-    finite ``chat_msg_rate_z`` among the windows overlapping the candidate, and the largest
-    ``audio_rms_max_z`` among those Twitch didn't mute. None for a family that didn't arrive,
-    and for audio when no such window has a finite value (every window muted, say).
+    The largest finite ``chat_msg_rate_z`` among the windows overlapping the candidate, and the
+    largest ``audio_rms_max_z`` among those Twitch didn't mute (the contract's definition, #265).
+    Windows without a reading are skipped too: chat inside the replay's gaps, and audio past the
+    end of the audio. None for a family that didn't arrive, and when no window has a reading
+    (every window muted, say).
     """
     if index is None:
         return SignalStrength()
     inside = (index.starts < candidate.end_s) & (index.ends > candidate.start_s)
     cols = index.columns
-    chat = _max_finite(cols["chat_msg_rate_z"][inside]) if "chat_msg_rate_z" in cols else None
+    chat = (
+        _max_finite(cols["chat_msg_rate_z"][inside & index.chat_measured])
+        if "chat_msg_rate_z" in cols
+        else None
+    )
     audio = (
-        _max_finite(cols["audio_rms_max_z"][inside & index.unmuted])
+        _max_finite(cols["audio_rms_max_z"][inside & index.measured_audio])
         if "audio_rms_max_z" in cols
         else None
     )
@@ -327,7 +533,8 @@ def candidate_stats(
     `ALLOWED_FEATURE_COLUMNS` (never text, usernames or hashes, whatever else `features` holds).
     Each value is the largest finite value among the windows overlapping the candidate, rounded
     to 2 decimals; audio columns skip muted windows, as the explanations do. ``audio_is_muted``
-    itself is left out. A column without a finite value is omitted.
+    and ``audio_silence_frac`` themselves are left out. A column without a finite value is
+    omitted.
 
     Returns:
         One dict per candidate, in input order (empty dicts when there are no features).
@@ -339,7 +546,7 @@ def candidate_stats(
         if index is not None:
             inside = (index.starts < candidate.end_s) & (index.ends > candidate.start_s)
             for column, array in index.columns.items():
-                if column == "audio_is_muted":
+                if column in _NOT_IN_STATS:
                     continue
                 mask = inside & index.unmuted if column.startswith("audio_") else inside
                 peak = _max_finite(array[mask])
@@ -350,7 +557,9 @@ def candidate_stats(
 
 
 def _build_feature_index(
-    windows: pl.DataFrame | None, features: pl.DataFrame | None
+    windows: pl.DataFrame | None,
+    features: pl.DataFrame | None,
+    chat_missing_spans: Sequence[tuple[float, float]] | None = None,
 ) -> _FeatureIndex | None:
     if features is None or features.height == 0:
         return None
@@ -390,15 +599,32 @@ def _build_feature_index(
         unmuted = ~(np.isfinite(muted) & (muted >= 0.5))
     else:
         unmuted = np.ones(len(starts), dtype=np.bool_)
+    measured_audio = unmuted.copy()
+    usable_audio = unmuted.copy()
+    if "audio_silence_frac" in cols:
+        silence = cols["audio_silence_frac"]
+        usable_audio &= ~(np.isfinite(silence) & (silence >= SILENT_AUDIO_FRAC))
+        if "audio_rms_max" in cols:
+            # No audio frames at all (past the end of the audio): the features write 0 for
+            # both, which real audio, even digital silence, never gives (features.md § Timeline
+            # activity treats these windows as unmeasured too).
+            frameless = (cols["audio_rms_max"] == 0) & (silence == 0)
+            measured_audio &= ~frameless
+            usable_audio &= ~frameless
 
-    vod_chat_mean = _finite_mean(cols["chat_msg_rate"]) if "chat_msg_rate" in cols else 0.0
-    vod_reaction_means = {
-        cat: _finite_mean(cols[col]) for cat, col, _, _, _ in _REACTION_SPECS if col in cols
-    }
-    vod_onset_mean = (
-        _finite_mean(cols["audio_onset_rate"][unmuted])
-        if "audio_onset_rate" in cols and unmuted.any()
-        else 0.0
+    # A window starting inside a gap of the chat replay has no chat reading (as the timeline
+    # treats it, `features.activity`); the VOD's chat baselines skip those windows too.
+    chat_measured = np.ones(len(starts), dtype=np.bool_)
+    for gap_start, gap_end in chat_missing_spans or ():
+        chat_measured &= ~((starts >= gap_start) & (starts < gap_end))
+    vod_chat_mean = (
+        _finite_mean(cols["chat_msg_rate"][chat_measured]) if "chat_msg_rate" in cols else 0.0
+    )
+    reaction_cols = [cols[col] for _, col, _, _ in _REACTION_SPECS if col in cols]
+    reaction_z = (
+        _vod_z(np.sum(reaction_cols, axis=0), chat_measured, min_std=REACTION_MIN_STD)
+        if reaction_cols
+        else None
     )
     vod_span_s = float(ends[-1] - starts[0]) if len(starts) > 0 else 0.0
 
@@ -408,543 +634,536 @@ def _build_feature_index(
         columns=cols,
         vod_span_s=vod_span_s,
         vod_chat_mean=vod_chat_mean,
-        vod_reaction_means=vod_reaction_means,
-        vod_onset_mean=vod_onset_mean,
         unmuted=unmuted,
+        measured_audio=measured_audio,
+        usable_audio=usable_audio,
+        chat_measured=chat_measured,
+        reaction_z=reaction_z,
+        has_chat=any(col.startswith("chat_") for col in cols),
+        has_audio="audio_rms_max_z" in cols or any(col in cols for col in _AUDIO_EVENT_COLUMNS),
     )
 
 
-def _explain_one(
+def _vod_z(values: _FloatArray, baseline: _BoolArray, *, min_std: float = 0.0) -> _FloatArray:
+    """``(x - mean) / max(std, min_std)`` with the mean and std of the finite `baseline` values.
+
+    docs/ml/features.md § Normalization, with a floor on the spread. A VOD whose values barely
+    vary (and no floor) scores 0 everywhere; a non-finite value stays NaN.
+    """
+    finite = values[baseline & np.isfinite(values)]
+    if finite.size == 0:
+        return np.full(values.shape, np.nan)
+    std = max(float(np.std(finite)), min_std)
+    if std < 1e-9:
+        return np.where(np.isfinite(values), 0.0, np.nan)
+    return (values - float(np.mean(finite))) / std
+
+
+def _clip_context(
+    candidates: Sequence[Candidate],
+    n_viewer_clips_total: int | EllipsisType | None,
+    vod_length_s: float | None,
+) -> _ClipContext:
+    """Whether the VOD has viewer clips to grade by, the note when it hasn't, and its rate."""
+    any_clipped = any(c.n_viewer_clips > 0 for c in candidates)
+    if isinstance(n_viewer_clips_total, EllipsisType):
+        return _ClipContext(any_clipped, _CLIPS_NOT_FOUND_NOTE, None)
+    if n_viewer_clips_total is None:
+        return _ClipContext(any_clipped, _CLIPS_FAILED_NOTE, None)
+    rate = (
+        n_viewer_clips_total / vod_length_s
+        if n_viewer_clips_total > 0 and vod_length_s is not None and vod_length_s > 0
+        else None
+    )
+    return _ClipContext(any_clipped or n_viewer_clips_total > 0, _CLIPS_NONE_YET_NOTE, rate)
+
+
+# --- Assessment ---------------------------------------------------------------------------------
+
+
+def _assess(
     candidate: Candidate,
     index: _FeatureIndex | None,
-    pause_state: str | None,
-    ranking_flags: Sequence[str] = (),
-) -> tuple[str, str, list[SignalDetail]]:
-    summary = _SignalSummary()
-    assert summary.details is not None
-
+    clip_context: _ClipContext,
+) -> _Assessment:
     inside = (
         (index.starts < candidate.end_s) & (index.ends > candidate.start_s)
         if index is not None
         else None
     )
-    has_feature_rows = index is not None and inside is not None and bool(inside.any())
-
-    if has_feature_rows:
-        assert index is not None
-        assert inside is not None
-        _extract_chat_signals(candidate, index, inside, summary)
-        _extract_audio_signals(candidate, index, inside, summary)
-        _extract_audio_event_signals(index, inside, summary)
-    else:
-        _extract_top_signal_fallbacks(candidate, summary)
-
-    # Viewer clips (counts distinct clip IDs merged into this candidate, never creators).
-    if candidate.n_viewer_clips == 1:
-        summary.clips_clause = "1 viewer clip"
-        summary.details.append(
-            SignalDetail(
-                kind="viewer_clips",
-                label="Viewer clips",
-                detail="1 viewer clip overlaps this moment",
-            )
-        )
-    elif candidate.n_viewer_clips > 1:
-        summary.clips_clause = f"{candidate.n_viewer_clips} viewer clips"
-        summary.details.append(
-            SignalDetail(
-                kind="viewer_clips",
-                label="Viewer clips",
-                detail=f"{candidate.n_viewer_clips} viewer clips overlap this moment",
-            )
-        )
-
-    # Pause-snapped speech boundaries.
-    if pause_state == "both":
-        summary.pause_clause = "trimmed cleanly on speech pauses"
-        summary.details.append(
-            SignalDetail(
-                kind="pause_snap",
-                label="Speech boundaries",
-                detail="Start and end aligned to speech pauses",
-            )
-        )
-    elif pause_state == "start":
-        summary.pause_clause = "aligned to a speech pause at the start"
-        summary.details.append(
-            SignalDetail(
-                kind="pause_snap",
-                label="Speech boundaries",
-                detail="Start aligned to a speech pause",
-            )
-        )
-    elif pause_state == "end":
-        summary.pause_clause = "aligned to a speech pause at the end"
-        summary.details.append(
-            SignalDetail(
-                kind="pause_snap",
-                label="Speech boundaries",
-                detail="End aligned to a speech pause",
-            )
-        )
-
-    # Ranking rules that lowered the score: always stated, whatever else the reason holds.
-    reasons = [_RANKING_FLAG_TEXT[flag] for flag in ranking_flags if flag in _RANKING_FLAG_TEXT]
-    if reasons:
-        summary.ranking_clause = "ranked lower: " + ", ".join(reasons)
-        summary.details.append(
-            SignalDetail(
-                kind="ranking_rule",
-                label="Ranked lower",
-                detail=_capitalize("; ".join(reasons)),
-            )
-        )
-
-    reason = _compose_reason(summary)
-    title = _compose_title(candidate, summary)
-    return title, reason, summary.details
-
-
-def _extract_chat_signals(
-    candidate: Candidate,
-    index: _FeatureIndex,
-    inside: npt.NDArray[np.bool_],
-    summary: _SignalSummary,
-) -> None:
-    assert summary.details is not None
-    cols = index.columns
-
-    inside_indices = np.flatnonzero(inside)
-    peak_rate: float | None = None
-    peak_rate_idx: int | None = None
-    if "chat_msg_rate" in cols:
-        rate_vals = cols["chat_msg_rate"][inside_indices]
-        finite_mask = np.isfinite(rate_vals)
-        if finite_mask.any():
-            local_best = int(np.argmax(np.where(finite_mask, rate_vals, -np.inf)))
-            peak_rate = float(rate_vals[local_best])
-            peak_rate_idx = int(inside_indices[local_best])
-
-    peak_z = _max_finite(cols["chat_msg_rate_z"][inside]) if "chat_msg_rate_z" in cols else None
-    peak_rz = _max_finite(cols["chat_msg_rate_rz"][inside]) if "chat_msg_rate_rz" in cols else None
-    peak_unique_z = (
-        _max_finite(cols["chat_unique_rate_z"][inside]) if "chat_unique_rate_z" in cols else None
+    assessment = _Assessment(
+        chat=_Family(None, None, _NO_CHAT_NOTE),
+        audio=_Family(None, None, _NO_AUDIO_NOTE),
+        clips=_Family(None, None, clip_context.missing_note),
     )
+    if index is not None and inside is not None:
+        if index.has_chat:
+            _assess_chat(index, inside, assessment)
+        if index.has_audio:
+            _assess_audio(index, inside, assessment)
+    _assess_clips(candidate, clip_context, assessment)
+    return assessment
 
-    lead_vals = [
-        val
-        for col in ("chat_msg_rate_lead1", "chat_msg_rate_lead2")
-        if col in cols and (val := _max_finite(cols[col][inside])) is not None
+
+def _assess_clips(candidate: Candidate, context: _ClipContext, out: _Assessment) -> None:
+    """Grade the viewer clips on their count and, with the VOD's clip rate, on their lift.
+
+    The lift is the clips over what a moment this long gets on average; the lower of the two
+    points wins.
+    """
+    count = candidate.n_viewer_clips
+    if count == 0 and not context.on_vod:
+        return  # the default family already says why
+    points = clip_points(count)
+    lift: float | None = None
+    if count > 0 and context.rate_per_s is not None:
+        expected = context.rate_per_s * (candidate.end_s - candidate.start_s)
+        lift = count / expected if expected > 0 else None
+    lift_limited = lift is not None and clip_lift_points(lift) < points
+    if lift is not None and lift_limited:
+        points = clip_lift_points(lift)
+    grade = grade_for_points(points)
+    note = _CLIPS_LIFT_LEVEL[grade] if lift_limited else _CLIPS_LEVEL[grade]
+    out.clips = _Family(grade, points, note)
+    if count > 0:
+        noun = "clip overlaps" if count == 1 else "clips overlap"
+        detail = f"{count} viewer {noun} this moment"
+        if lift is not None:
+            detail += f" ({_format_multiplier(lift)} this stream's usual clip rate)"
+        out.details.append(SignalDetail(kind="viewer_clips", label="Viewer clips", detail=detail))
+
+
+def _assess_chat(index: _FeatureIndex, inside: _BoolArray, out: _Assessment) -> None:
+    measured = inside & index.chat_measured
+    if not measured.any():
+        out.chat = _Family(None, None, _CHAT_GAP_NOTE if inside.any() else _CHAT_UNMEASURED_NOTE)
+        return
+    cols = index.columns
+    rate_z = _rounded_peak(cols.get("chat_msg_rate_z"), measured)
+    unique_z = _rounded_peak(cols.get("chat_unique_rate_z"), measured)
+    # Reactions count only when they are a real share of chat (`REACTION_MIN_RATE`,
+    # `_MIN_REACTION_SHARE`), and their z-score has a floor on its spread: on a stream where
+    # reactions are rare, a few messages would otherwise score like a huge spike.
+    category = _reaction_category(index, measured)
+    reaction_z = _rounded_peak(index.reaction_z, measured) if category is not None else None
+    out.mood = category
+
+    strengths = [
+        (name, value)
+        for name, value in (("rate", rate_z), ("unique", unique_z), ("reaction", reaction_z))
+        if value is not None
     ]
-    peak_lead_z = max(lead_vals) if lead_vals else None
+    details = out.details
+    peak_rate, peak_rate_idx = _peak_with_index(cols.get("chat_msg_rate"), measured)
 
-    chat_ratio: float | None = None
-    if peak_rate is not None and peak_rate > 0 and index.vod_chat_mean >= _MIN_CHAT_MEAN_FOR_RATIO:
-        chat_ratio = peak_rate / index.vod_chat_mean
+    if rate_z is not None:
+        if peak_rate is None or index.vod_chat_mean < _MIN_CHAT_MEAN_FOR_RATIO:
+            detail = f"z={rate_z:.1f} against the stream's usual rate"
+        elif peak_rate <= 0:
+            detail = f"No messages here (z={rate_z:.1f})"
+        else:
+            ratio = _format_multiplier(peak_rate / index.vod_chat_mean)
+            detail = f"{ratio} usual stream rate (z={rate_z:.1f})"
+        details.append(SignalDetail(kind="chat_rate", label="Chat rate", detail=detail))
+    # Unique chatters are listed when they beat the message rate: then they set the grade.
+    if unique_z is not None and (rate_z is None or unique_z > rate_z):
+        details.append(
+            SignalDetail(
+                kind="chat_unique",
+                label="Unique chatters",
+                detail=f"Different people chatting (z={unique_z:.1f})",
+            )
+        )
+    if category is not None:
+        details.append(_reaction_detail(index, measured, category, reaction_z))
+    _secondary_chat_details(index, measured, peak_rate, peak_rate_idx, details)
 
-    # Pick the strongest notable chat reaction category (aggregate lexicon counts only).
-    best_reaction: tuple[str, str, str, str, float] | None = None
-    for cat, col, suffix, standalone, detail_text in _REACTION_SPECS:
+    if not strengths:
+        out.chat = _Family(None, None, _CHAT_UNMEASURED_NOTE)
+        return
+    # The strongest of the three; on a tie the message rate, then unique chatters, decide.
+    driver, strength = max(strengths, key=lambda item: item[1])
+    points = z_points(strength)
+    grade = grade_for_points(points)
+    words = _reaction_words(category)
+    if grade == "D":
+        if peak_rate is not None and peak_rate <= 0:
+            note = "Nobody chatted here"
+        elif strength < 0:
+            note = "Chat was quieter than usual"
+        else:
+            note = "Chat stayed near its usual pace"
+    elif driver == "reaction" and words is not None:
+        note = _REACTION_LEVEL[grade].format(words=words)
+    elif driver == "unique":
+        note = _UNIQUE_LEVEL[grade]
+    else:
+        note = _CHAT_LEVEL[grade]
+        if words is not None:
+            note += f", with lots of {words}"
+    if not bool(index.chat_measured[inside].all()):
+        note += _CHAT_PART_GAP
+    out.chat = _Family(grade, points, note)
+
+
+def _reaction_category(index: _FeatureIndex, inside: _BoolArray) -> str | None:
+    """The candidate's reaction category (laugh, hype, shock) when chat clearly reacted.
+
+    A category qualifies when its peak rate is at least `REACTION_MIN_RATE` messages per second
+    (3 in a 10 s window) and at least `_MIN_REACTION_SHARE` of that window's messages (without a
+    message rate, the peak rate alone decides). The qualifying category with the highest peak
+    rate wins; None when none qualifies.
+    """
+    cols = index.columns
+    rates = cols.get("chat_msg_rate")
+    best: tuple[float, str] | None = None
+    for cat, col, _, _ in _REACTION_SPECS:
         if col not in cols:
             continue
-        peak_cat = _max_finite(cols[col][inside])
-        if peak_cat is None or peak_cat < _MIN_REACTION_RATE:
+        peak, peak_idx = _peak_with_index(cols[col], inside)
+        if peak is None or peak_idx is None or peak < REACTION_MIN_RATE - 1e-9:
             continue
-        share = (peak_cat / peak_rate) if (peak_rate is not None and peak_rate > 0) else 0.0
-        vod_cat_mean = index.vod_reaction_means.get(cat, 0.0)
-        lift = (peak_cat / vod_cat_mean) if vod_cat_mean >= 0.02 else float("inf")
-        if (share >= _MIN_REACTION_SHARE or lift >= _MIN_REACTION_LIFT) and (
-            best_reaction is None or peak_cat > best_reaction[4]
-        ):
-            best_reaction = (cat, suffix, standalone, detail_text, peak_cat)
+        window_rate = float(rates[peak_idx]) if rates is not None else math.nan
+        if math.isfinite(window_rate) and window_rate > 0:
+            share = peak / window_rate
+        else:
+            share = 1.0 if rates is None else 0.0
+        if share >= _MIN_REACTION_SHARE and (best is None or peak > best[0]):
+            best = (peak, cat)
+    return None if best is None else best[1]
 
-    top_set = set(candidate.top_signals)
-    has_rate_columns = bool({"chat_msg_rate", "chat_msg_rate_z", "chat_msg_rate_rz"} & set(cols))
-    has_msg_rate_spike = (
-        (
-            chat_ratio is not None
-            and chat_ratio >= _MIN_CHAT_RATIO
-            and (peak_z is None or peak_z >= 1.0)
-        )
-        or (peak_z is not None and peak_z >= 1.5)
-        or (peak_rz is not None and peak_rz >= 2.0)
-        or (not has_rate_columns and bool(top_set & {"chat_msg_rate_z", "chat_msg_rate_rz"}))
+
+def _reaction_detail(
+    index: _FeatureIndex, inside: _BoolArray, category: str, reaction_z: float | None
+) -> SignalDetail:
+    noun = next(n for cat, _, n, _ in _REACTION_SPECS if cat == category)
+    column = next(col for cat, col, _, _ in _REACTION_SPECS if cat == category)
+    cols = index.columns
+    peak, peak_idx = _peak_with_index(cols[column], inside)
+    rates = cols.get("chat_msg_rate")
+    share: float | None = None
+    if peak is not None and peak_idx is not None and rates is not None:
+        window_rate = float(rates[peak_idx])
+        if math.isfinite(window_rate) and window_rate > 0:
+            share = min(1.0, peak / window_rate)
+    z_note = f" (reactions z={reaction_z:.1f})" if reaction_z is not None else ""
+    detail = (
+        f"{noun} made up {round(share * 100)}% of messages{z_note}"
+        if share is not None
+        else f"{noun} in chat{z_note}"
     )
-    has_delayed_spike = not has_msg_rate_spike and (
-        (peak_lead_z is not None and peak_lead_z >= 1.5)
-        or (
-            "chat_msg_rate_lead1" not in cols
-            and "chat_msg_rate_lead2" not in cols
-            and any(sig.startswith("chat_msg_rate_lead") for sig in top_set)
-        )
-    )
-    has_unique_spike = (peak_unique_z is not None and peak_unique_z >= 1.5) or (
-        "chat_unique_rate_z" in top_set and (peak_unique_z is None or peak_unique_z >= 1.0)
-    )
+    return SignalDetail(kind=f"chat_{category}", label="Chat reaction", detail=detail)
 
-    if best_reaction is not None:
-        summary.chat_mood = best_reaction[0]
 
-    if has_msg_rate_spike:
-        summary.chat_strong = (chat_ratio is not None and chat_ratio >= 3.5) or (
-            peak_z is not None and peak_z >= 3.0
-        )
-        if chat_ratio is not None and chat_ratio >= _MIN_CHAT_RATIO:
-            mult = _format_multiplier(chat_ratio)
-            base_clause = f"chat jumped to {mult} its usual rate"
-            z_suffix = f" (z={peak_z:.1f})" if peak_z is not None and peak_z >= 0.5 else ""
-            summary.details.append(
-                SignalDetail(
-                    kind="chat_rate",
-                    label="Chat rate",
-                    detail=f"{mult} usual stream rate{z_suffix}",
-                )
-            )
-        elif peak_z is not None and peak_z >= 1.5:
-            base_clause = "chat spiked sharply"
-            summary.details.append(
-                SignalDetail(
-                    kind="chat_rate",
-                    label="Chat rate",
-                    detail=f"Sharp chat spike (z={peak_z:.1f})",
-                )
-            )
-        elif peak_rz is not None and peak_rz >= 2.0:
-            base_clause = "chat suddenly surged"
-            summary.details.append(
-                SignalDetail(
-                    kind="chat_rate",
-                    label="Chat rate",
-                    detail=f"Sudden surge vs. last 5 min (rz={peak_rz:.1f})",
-                )
-            )
-        else:
-            base_clause = "chat spiked"
-            summary.details.append(
-                SignalDetail(
-                    kind="chat_rate",
-                    label="Chat rate",
-                    detail="Above-average chat rate",
-                )
-            )
-
-        if best_reaction is not None:
-            summary.chat_clause = f"{base_clause} {best_reaction[1]}"
-            summary.details.append(
-                SignalDetail(
-                    kind=f"chat_{best_reaction[0]}",
-                    label="Chat reaction",
-                    detail=best_reaction[3],
-                )
-            )
-        else:
-            summary.chat_clause = base_clause
-    elif has_delayed_spike:
-        base_clause = "chat spiked right after"
-        z_suffix = (
-            f" (lead z={peak_lead_z:.1f})" if peak_lead_z is not None and peak_lead_z >= 0.5 else ""
-        )
-        summary.details.append(
-            SignalDetail(
-                kind="chat_rate",
-                label="Chat rate",
-                detail=f"Chat surge followed right after{z_suffix}",
-            )
-        )
-        if best_reaction is not None:
-            summary.chat_clause = f"{base_clause} {best_reaction[1]}"
-            summary.details.append(
-                SignalDetail(
-                    kind=f"chat_{best_reaction[0]}",
-                    label="Chat reaction",
-                    detail=best_reaction[3],
-                )
-            )
-        else:
-            summary.chat_clause = base_clause
-    elif has_unique_spike:
-        base_clause = "lots of viewers reacted at once"
-        unique_detail = (
-            f"Broad chatter spike (z={peak_unique_z:.1f})"
-            if peak_unique_z is not None and peak_unique_z >= 0.5
-            else "More unique chatters reacted"
-        )
-        summary.details.append(
-            SignalDetail(
-                kind="chat_unique",
-                label="Unique chatters",
-                detail=unique_detail,
-            )
-        )
-        if best_reaction is not None:
-            summary.chat_clause = f"{base_clause} {best_reaction[1]}"
-            summary.details.append(
-                SignalDetail(
-                    kind=f"chat_{best_reaction[0]}",
-                    label="Chat reaction",
-                    detail=best_reaction[3],
-                )
-            )
-        else:
-            summary.chat_clause = base_clause
-    elif best_reaction is not None:
-        summary.chat_clause = best_reaction[2]
-        summary.details.append(
-            SignalDetail(
-                kind=f"chat_{best_reaction[0]}",
-                label="Chat reaction",
-                detail=best_reaction[3],
-            )
-        )
-
-    # Secondary aggregate chat signals for the "why" breakdown.
-    if (
-        peak_unique_z is not None
-        and peak_unique_z >= 2.0
-        and all(d.kind != "chat_unique" for d in summary.details)
-    ):
-        summary.details.append(
-            SignalDetail(
-                kind="chat_unique",
-                label="Unique chatters",
-                detail=f"Broad audience reaction (z={peak_unique_z:.1f})",
-            )
-        )
-
+def _secondary_chat_details(
+    index: _FeatureIndex,
+    inside: _BoolArray,
+    peak_rate: float | None,
+    peak_rate_idx: int | None,
+    details: list[SignalDetail],
+) -> None:
+    cols = index.columns
     if "chat_event_count" in cols:
         ev = cols["chat_event_count"][inside]
         ev_total = float(np.nansum(ev)) if np.isfinite(ev).any() else 0.0
         if ev_total >= 2.0:
-            n_events = round(ev_total)
-            summary.details.append(
+            details.append(
                 SignalDetail(
                     kind="chat_events",
                     label="Stream events",
-                    detail=f"{n_events} stream events in chat",
+                    detail=f"{round(ev_total)} stream events in chat",
                 )
             )
-            if summary.chat_clause is None:
-                summary.chat_clause = f"{n_events} stream events rolled in"
-
-    # Measure emote and uppercase fractions on the actual peak chat-rate window so an almost-empty
-    # neighboring window can't mischaracterize the peak window.
-    if peak_rate is not None and peak_rate >= 0.3 and peak_rate_idx is not None:
-        if "chat_emote_frac" in cols:
-            emote_frac = float(cols["chat_emote_frac"][peak_rate_idx])
-            if math.isfinite(emote_frac) and emote_frac >= 0.5:
-                summary.details.append(
-                    SignalDetail(
-                        kind="chat_emotes",
-                        label="Emote density",
-                        detail=f"{round(emote_frac * 100)}% emotes in peak window",
-                    )
-                )
-        if "chat_caps_frac" in cols:
-            caps_frac = float(cols["chat_caps_frac"][peak_rate_idx])
-            if math.isfinite(caps_frac) and caps_frac >= 0.5:
-                summary.details.append(
-                    SignalDetail(
-                        kind="chat_caps",
-                        label="All-caps chat",
-                        detail=f"{round(caps_frac * 100)}% uppercase letters in peak window",
-                    )
-                )
-
-
-def _extract_audio_signals(
-    candidate: Candidate,
-    index: _FeatureIndex,
-    inside: npt.NDArray[np.bool_],
-    summary: _SignalSummary,
-) -> None:
-    assert summary.details is not None
-    cols = index.columns
-    eligible = inside & index.unmuted
-    if not eligible.any():
+    # Emote and uppercase fractions come from the peak chat-rate window, so an almost-empty
+    # neighbouring window can't mischaracterize the peak.
+    if peak_rate is None or peak_rate < 0.3 or peak_rate_idx is None:
         return
-
-    peak_z = _max_finite(cols["audio_rms_max_z"][eligible]) if "audio_rms_max_z" in cols else None
-    peak_rz = _max_finite(cols["audio_rms_rz"][eligible]) if "audio_rms_rz" in cols else None
-    has_loud_z_cols = "audio_rms_max_z" in cols or "audio_rms_rz" in cols
-    top_set = set(candidate.top_signals)
-
-    # When loudness z-score columns are present, judge strictly from unmuted windows so a muted
-    # window that appeared in `top_signals` never triggers a loudness claim.
-    loud_notable = (
-        (peak_z is not None and peak_z >= 1.0)
-        or (peak_rz is not None and peak_rz >= 1.5)
-        or (not has_loud_z_cols and bool(top_set & {"audio_rms_max_z", "audio_rms_rz"}))
-    )
-
-    if loud_notable and "audio_rms_max" in cols:
-        rms = cols["audio_rms_max"]
-        eligible_indices = np.flatnonzero(eligible & np.isfinite(rms))
-        if eligible_indices.size > 0:
-            peak_idx = int(eligible_indices[int(np.argmax(rms[eligible_indices]))])
-            peak_rms = float(rms[peak_idx])
-            all_unmuted = index.unmuted & np.isfinite(rms)
-            louder_anywhere = np.flatnonzero(all_unmuted & (rms > peak_rms + 1e-9))
-
-            z_note = f" (z={peak_z:.1f})" if peak_z is not None and peak_z >= 0.5 else ""
-            if (
-                louder_anywhere.size == 0
-                and index.vod_span_s >= _MIN_STREAM_SPAN_FOR_LOUDEST_S
-                and (peak_z is None or peak_z >= 1.0)
-            ):
-                summary.audio_clause = "loudest moment of the stream"
-                summary.audio_loudest_stream = True
-                summary.details.append(
-                    SignalDetail(
-                        kind="audio_loudness",
-                        label="Audio loudness",
-                        detail=f"Loudest moment of the stream{z_note}",
-                    )
-                )
-            else:
-                earlier_louder = louder_anywhere[louder_anywhere < peak_idx]
-                if earlier_louder.size > 0:
-                    prev_idx = int(earlier_louder[-1])
-                    lookback_s = max(0.0, float(index.starts[peak_idx] - index.ends[prev_idx]))
-                else:
-                    lookback_s = max(0.0, float(index.starts[peak_idx] - index.starts[0]))
-                lookback_min = int(lookback_s // 60)
-
-                if lookback_min >= _MIN_LOOKBACK_MINUTES:
-                    if lookback_min >= 120:
-                        hours = lookback_min // 60
-                        summary.audio_clause = f"loudest moment in over {hours} hours"
-                        detail_lead = f"Loudest in over {hours} hours"
-                    else:
-                        summary.audio_clause = f"loudest moment in the last {lookback_min} minutes"
-                        detail_lead = f"Loudest in the last {lookback_min} min"
-                    summary.details.append(
-                        SignalDetail(
-                            kind="audio_loudness",
-                            label="Audio loudness",
-                            detail=f"{detail_lead}{z_note}",
-                        )
-                    )
-                elif peak_rz is not None and peak_rz >= 2.0:
-                    summary.audio_clause = "sudden audio loudness spike"
-                    summary.details.append(
-                        SignalDetail(
-                            kind="audio_loudness",
-                            label="Audio loudness",
-                            detail=f"Sudden spike vs. last 5 min (rz={peak_rz:.1f})",
-                        )
-                    )
-                else:
-                    summary.audio_clause = "loud audio spike"
-                    summary.details.append(
-                        SignalDetail(
-                            kind="audio_loudness",
-                            label="Audio loudness",
-                            detail=f"High peak loudness{z_note}"
-                            if z_note
-                            else "High peak loudness",
-                        )
-                    )
-            return
-    elif loud_notable:
-        if peak_rz is not None and peak_rz >= 2.0:
-            summary.audio_clause = "sudden audio loudness spike"
-            summary.details.append(
-                SignalDetail(
-                    kind="audio_loudness",
-                    label="Audio loudness",
-                    detail=f"Sudden spike vs. last 5 min (rz={peak_rz:.1f})",
-                )
-            )
-        else:
-            z_note = f" (z={peak_z:.1f})" if peak_z is not None and peak_z >= 0.5 else ""
-            summary.audio_clause = "loud audio spike"
-            summary.details.append(
-                SignalDetail(
-                    kind="audio_loudness",
-                    label="Audio loudness",
-                    detail=f"High peak loudness{z_note}" if z_note else "High peak loudness",
-                )
-            )
-        return
-
-    if "audio_onset_rate" in cols:
-        peak_onset = _max_finite(cols["audio_onset_rate"][eligible])
-        if (
-            peak_onset is not None
-            and peak_onset >= 1.5
-            and index.vod_onset_mean > 0
-            and peak_onset >= 2.0 * index.vod_onset_mean
-        ):
-            summary.audio_clause = "burst of rapid audio activity"
-            summary.details.append(
-                SignalDetail(
-                    kind="audio_onset",
-                    label="Audio activity",
-                    detail=f"Fast audio burst ({peak_onset:.1f} onsets/s)",
-                )
-            )
-
-
-def _extract_audio_event_signals(
-    index: _FeatureIndex,
-    inside: npt.NDArray[np.bool_],
-    summary: _SignalSummary,
-) -> None:
-    assert summary.details is not None
-    cols = index.columns
-    eligible = inside & index.unmuted
-    if not eligible.any():
-        return
-
-    hits: list[tuple[float, str, str, str]] = []
-    for col, threshold, event_kind, phrase, detail_prefix in _AUDIO_EVENT_SPECS:
-        if col not in cols:
+    for column, kind, label, what in (
+        ("chat_emote_frac", "chat_emotes", "Emote density", "emotes"),
+        ("chat_caps_frac", "chat_caps", "All-caps chat", "uppercase letters"),
+    ):
+        if column not in cols:
             continue
-        prob = _max_finite(cols[col][eligible])
-        if prob is not None and prob >= threshold:
-            hits.append((prob, event_kind, phrase, f"{detail_prefix} ({round(prob * 100)}%)"))
+        frac = float(cols[column][peak_rate_idx])
+        if math.isfinite(frac) and frac >= 0.5:
+            details.append(
+                SignalDetail(
+                    kind=kind, label=label, detail=f"{round(frac * 100)}% {what} in peak window"
+                )
+            )
 
-    if not hits:
+
+def _assess_audio(index: _FeatureIndex, inside: _BoolArray, out: _Assessment) -> None:
+    cols = index.columns
+    eligible = inside & index.usable_audio
+    if not eligible.any():
+        if not inside.any():
+            note = _AUDIO_UNMEASURED_NOTE
+        elif not (inside & index.unmuted).any():
+            note = _AUDIO_MUTED_NOTE
+        elif not (inside & index.measured_audio).any():
+            note = _AUDIO_ENDED_NOTE
+        else:
+            note = _AUDIO_SILENT_NOTE
+        out.audio = _Family(None, None, note)
         return
 
-    hits.sort(key=lambda item: (-item[0], item[1]))
-    _, best_kind, best_phrase, _ = hits[0]
-    summary.audio_event_kind = best_kind
-    summary.audio_event_clause = best_phrase
-    for _, _, _, detail_text in hits:
-        summary.details.append(
-            SignalDetail(kind="audio_event", label="Audio event", detail=detail_text)
+    z = _rounded_peak(cols.get("audio_rms_max_z"), eligible)
+    if z is not None:
+        lead = _loudness_lead(index, eligible, z, out)
+        out.details.append(
+            SignalDetail(
+                kind="audio_loudness", label="Audio loudness", detail=f"{lead} (z={z:.1f})"
+            )
         )
 
+    event = _audio_events(index, eligible, out.details)
+    if z is None and event is None:
+        out.audio = _Family(None, None, _AUDIO_UNMEASURED_NOTE)
+        return
+    level = z_points(z) if z is not None else None
+    level_grade = grade_for_points(level) if level is not None else None
+    out.loud = level_grade in ("A", "B")
+    out.event_kind = event
+    if level is None or level_grade is None or z is None:
+        assert event is not None
+        out.audio = _Family("B", AUDIO_EVENT_POINTS, _AUDIO_EVENT_NOTE[event])
+        return
+    if event is not None and level < AUDIO_EVENT_POINTS:
+        # The detection, not the loudness, carries the grade.
+        out.audio = _Family("B", AUDIO_EVENT_POINTS, _AUDIO_EVENT_NOTE[event])
+        return
+    if level_grade == "D":
+        note = "Quieter than usual for this stream" if z < 0 else "About as loud as usual"
+    elif out.loudest_stream and out.loud:
+        note = "The loudest moment of the stream"
+    else:
+        note = _AUDIO_LEVEL[level_grade]
+    out.audio = _Family(level_grade, level, note)
 
-def _extract_top_signal_fallbacks(candidate: Candidate, summary: _SignalSummary) -> None:
-    assert summary.details is not None
-    seen_kinds: set[str] = set()
-    for signal in candidate.top_signals:
-        for prefix, kind, label, phrase in _TOP_SIGNAL_FALLBACKS:
-            if not signal.startswith(prefix):
-                continue
-            if kind in seen_kinds:
-                break
-            seen_kinds.add(kind)
-            summary.details.append(SignalDetail(kind=kind, label=label, detail=_capitalize(phrase)))
-            if kind.startswith("chat_") and summary.chat_clause is None:
-                summary.chat_clause = phrase
-                if kind in ("chat_laugh", "chat_hype", "chat_shock", "chat_keyword"):
-                    summary.chat_mood = kind.removeprefix("chat_")
-            elif kind == "audio_event" and summary.audio_event_clause is None:
-                summary.audio_event_clause = phrase
-                if "scream" in prefix:
-                    summary.audio_event_kind = "scream"
-                elif "laughter" in prefix:
-                    summary.audio_event_kind = "laughter"
-                elif "cheer" in prefix:
-                    summary.audio_event_kind = "cheer"
-                elif "music" in prefix:
-                    summary.audio_event_kind = "music"
-            elif kind.startswith("audio_") and summary.audio_clause is None:
-                summary.audio_clause = phrase
-            break
+
+def _loudness_lead(index: _FeatureIndex, eligible: _BoolArray, z: float, out: _Assessment) -> str:
+    """How the loudness peak compares with the rest of the stream, for its detail.
+
+    "Loudest moment of the stream", "Loudest in the last N min" (at least 5 minutes back) or
+    "Peak loudness"; the comparisons only for a peak of at least z = 1.
+    """
+    cols = index.columns
+    if z < 1.0 or "audio_rms_max" not in cols:
+        return "Peak loudness"
+    rms = cols["audio_rms_max"]
+    eligible_indices = np.flatnonzero(eligible & np.isfinite(rms))
+    if eligible_indices.size == 0:
+        return "Peak loudness"
+    peak_idx = int(eligible_indices[int(np.argmax(rms[eligible_indices]))])
+    peak_rms = float(rms[peak_idx])
+    louder_anywhere = np.flatnonzero(
+        index.usable_audio & np.isfinite(rms) & (rms > peak_rms + 1e-9)
+    )
+    if louder_anywhere.size == 0 and index.vod_span_s >= _MIN_STREAM_SPAN_FOR_LOUDEST_S:
+        out.loudest_stream = True
+        return "Loudest moment of the stream"
+    earlier_louder = louder_anywhere[louder_anywhere < peak_idx]
+    if earlier_louder.size > 0:
+        lookback_s = max(0.0, float(index.starts[peak_idx] - index.ends[int(earlier_louder[-1])]))
+    else:
+        lookback_s = max(0.0, float(index.starts[peak_idx] - index.starts[0]))
+    lookback_min = int(lookback_s // 60)
+    if lookback_min >= 120:
+        return f"Loudest in over {lookback_min // 60} hours"
+    if lookback_min >= _MIN_LOOKBACK_MINUTES:
+        return f"Loudest in the last {lookback_min} min"
+    return "Peak loudness"
+
+
+def _audio_events(
+    index: _FeatureIndex, eligible: _BoolArray, details: list[SignalDetail]
+) -> str | None:
+    """Add a detail per detected audio event; return the strongest one that counts, if any.
+
+    Every detection at its spec's threshold is a detail; only a scream, laugh or cheer at
+    `AUDIO_EVENT_MIN_PROB` or more counts toward the Audio grade and may be named.
+    """
+    hits: list[tuple[float, str, str, bool]] = []
+    for col, threshold, kind, prefix, counts in _AUDIO_EVENT_SPECS:
+        if col not in index.columns:
+            continue
+        prob = _max_finite(index.columns[col][eligible])
+        if prob is not None and prob >= threshold:
+            hits.append((prob, kind, f"{prefix} ({round(prob * 100)}%)", counts))
+    hits.sort(key=lambda item: (-item[0], item[1]))
+    for _, _, text, _ in hits:
+        details.append(SignalDetail(kind="audio_event", label="Audio event", detail=text))
+    return next(
+        (kind for prob, kind, _, counts in hits if counts and prob >= AUDIO_EVENT_MIN_PROB), None
+    )
+
+
+# --- Title and reason ---------------------------------------------------------------------------
+
+
+def _explain_one(
+    assessment: _Assessment,
+    pause_state: str | None,
+    ranking_flags: Sequence[str] = (),
+) -> tuple[str, str, list[SignalDetail]]:
+    details = assessment.details
+    pause_detail = {
+        "both": "Start and end aligned to speech pauses",
+        "start": "Start aligned to a speech pause",
+        "end": "End aligned to a speech pause",
+    }.get(pause_state or "")
+    if pause_detail is not None:
+        details.append(
+            SignalDetail(kind="pause_snap", label="Speech boundaries", detail=pause_detail)
+        )
+
+    # Ranking rules that lowered the score: always stated, whatever else the reason holds.
+    lowered = [_RANKING_FLAG_TEXT[flag] for flag in ranking_flags if flag in _RANKING_FLAG_TEXT]
+    if lowered:
+        details.append(
+            SignalDetail(
+                kind="ranking_rule",
+                label="Ranked lower",
+                detail=_capitalize("; ".join(lowered)),
+            )
+        )
+
+    reason = _compose_reason(assessment)
+    if lowered:
+        reason += "; ranked lower: " + ", ".join(lowered)
+    return _compose_title(assessment), reason, details
+
+
+def _chat_phrase(assessment: _Assessment) -> str | None:
+    chat = assessment.chat
+    if not chat.at_least("B"):
+        return None
+    assert chat.grade is not None
+    return _CHAT_PHRASE[(assessment.mood, chat.grade)]
+
+
+def _audio_phrase(assessment: _Assessment) -> str | None:
+    """The audio's part of the sentence: a confident detection, else loudness graded A or B."""
+    if assessment.event_kind is not None:
+        return _AUDIO_EVENT_PHRASE[assessment.event_kind]
+    if not assessment.loud:
+        return None
+    if assessment.loudest_stream:
+        return "the stream hit its loudest point"
+    return "the audio got really loud" if assessment.audio.grade == "A" else "the audio got loud"
+
+
+def _nothing_measured(assessment: _Assessment) -> bool:
+    return all(f.grade is None for f in (assessment.chat, assessment.audio, assessment.clips))
+
+
+def _compose_reason(assessment: _Assessment) -> str:
+    """One plain sentence about the signals graded A or B; no number (the details hold those).
+
+    A C is named only with mild wording, and only when nothing is graded higher; a single
+    viewer clip (C) isn't named at all.
+    """
+    chat = _chat_phrase(assessment)
+    audio = _audio_phrase(assessment)
+    if chat is not None and audio is not None:
+        main: str | None = f"{chat} while {audio}"
+    else:
+        main = chat or audio
+    if main is None:
+        mild_chat = assessment.chat.grade == "C"
+        mild_audio = assessment.audio.grade == "C"
+        if mild_chat and mild_audio:
+            main = "chat and audio picked up a little"
+        elif mild_chat:
+            main = "chat picked up a little"
+        elif mild_audio:
+            main = "the audio got a little louder"
+    clips = assessment.clips
+    clips_phrase = _CLIPS_PHRASE.get(clips.grade) if clips.grade is not None else None
+    if main is not None and clips_phrase is not None:
+        return _capitalize(f"{main}, and {clips_phrase}")
+    if main is not None:
+        return _capitalize(main)
+    if clips_phrase is not None:
+        return _capitalize(clips_phrase)
+    if _nothing_measured(assessment):
+        return "No chat, audio or viewer clips were measured for this moment"
+    return "Nothing stood out much here"
+
+
+def _compose_title(assessment: _Assessment) -> str:
+    """2-5 words naming only signals graded A or B ("Big", "Loud" and "erupts" need more).
+
+    "Loud" and "Big" describe loudness, so they need the loudness alone to grade A or B; a
+    confident detection without it is named plainly ("Scream moment"). "Erupts" and "Big chat"
+    need a Chat A.
+    """
+    chat_ok = assessment.chat.at_least("B")
+    chat_big = assessment.chat.grade == "A"
+    loud = assessment.loud
+    mood = assessment.mood if chat_ok else None
+    evt = assessment.event_kind
+    clips_ok = assessment.clips.at_least("B")
+
+    if mood == "laugh":
+        if evt == "laughter":
+            return "Laughter & chat burst"
+        if loud:
+            return "Loud audio & laughing chat"
+        return "Chat erupts laughing" if chat_big else "Laughing chat"
+    if mood == "hype":
+        if evt == "scream":
+            return "Hype shout & chat surge"
+        if loud:
+            return "Loud audio & hype chat"
+        return "Hype chat surge" if chat_big else "Hyped-up chat"
+    if mood == "shock":
+        if evt == "scream":
+            return "Shocked shout & chat spike"
+        if loud:
+            return "Loud audio & shocked chat"
+        return "Shocked chat reaction"
+
+    if evt == "scream":
+        moment = "Loud scream" if loud else "Scream"
+        return f"{moment} & chat spike" if chat_ok else f"{moment} moment"
+    if evt == "laughter":
+        moment = "Big laugh" if loud else "Laugh"
+        return f"{moment} & chat spike" if chat_ok else f"{moment} moment"
+    if evt == "cheer":
+        return "Cheering & chat surge" if chat_ok else "Cheering moment"
+
+    if chat_ok and loud:
+        return "Loud audio & chat spike"
+    if chat_ok:
+        return "Big chat spike" if chat_big else "Chat surge"
+    if loud:
+        if assessment.loudest_stream:
+            return "Loudest moment of stream"
+        return "Loud moment with viewer clips" if clips_ok else "Loud audio spike"
+    if assessment.clips.grade == "A":
+        return "Popular viewer clip"
+    if assessment.clips.grade == "B":
+        return "Viewer-clipped moment"
+    mild_chat = assessment.chat.grade == "C"
+    mild_audio = assessment.audio.grade == "C"
+    if mild_chat and mild_audio:
+        return "Small chat & audio bump"
+    if mild_chat:
+        return "Small chat bump"
+    if mild_audio:
+        return "Small loudness bump"
+    if _nothing_measured(assessment):
+        return "Unmeasured moment"
+    return "Quiet stream moment"
+
+
+def _reaction_words(category: str | None) -> str | None:
+    return next((words for cat, _, _, words in _REACTION_SPECS if cat == category), None)
+
+
+# --- Speech pauses ------------------------------------------------------------------------------
 
 
 def _pause_state_from_flags(start_snapped: bool, end_snapped: bool) -> str | None:
@@ -1016,81 +1235,7 @@ def _edge_on_pause(
     return False
 
 
-def _compose_reason(summary: _SignalSummary) -> str:
-    clauses: list[str] = []
-    if summary.chat_clause is not None:
-        clauses.append(summary.chat_clause)
-    if summary.audio_clause is not None:
-        clauses.append(summary.audio_clause)
-    if summary.audio_event_clause is not None and (
-        len(clauses) < 2 or (summary.clips_clause is None and len(clauses) < 3)
-    ):
-        clauses.append(summary.audio_event_clause)
-    if summary.clips_clause is not None:
-        clauses.append(summary.clips_clause)
-    if summary.pause_clause is not None and len(clauses) < 3:
-        clauses.append(summary.pause_clause)
-
-    if not clauses:
-        clauses.append("steady activity throughout")
-    if summary.ranking_clause is not None:
-        clauses.append(summary.ranking_clause)
-    return _capitalize("; ".join(clauses))
-
-
-def _compose_title(candidate: Candidate, summary: _SignalSummary) -> str:
-    has_chat = summary.chat_clause is not None
-    has_loud = summary.audio_clause is not None
-    mood = summary.chat_mood
-    evt = summary.audio_event_kind
-
-    # Vocal titles ("Laughter", "Shout", "Scream") require an audio-event signal; plain RMS
-    # loudness is described separately from chat reactions.
-    if mood == "laugh":
-        if evt == "laughter":
-            return "Laughter & chat burst"
-        if has_loud:
-            return "Loud audio & laughing chat"
-        return "Chat erupts laughing"
-    if mood == "hype":
-        if evt == "scream":
-            return "Hype shout & chat surge"
-        if has_loud:
-            return "Loud audio & hype chat"
-        return "Hype chat surge"
-    if mood == "shock":
-        if evt == "scream":
-            return "Shocked shout & chat spike"
-        if has_loud:
-            return "Loud audio & shocked chat"
-        return "Shocked chat reaction"
-    if mood == "keyword":
-        return "Reaction-heavy chat spike"
-
-    if evt == "scream":
-        return "Loud scream & chat spike" if has_chat else "Loud scream moment"
-    if evt == "laughter":
-        return "Big laugh & chat spike" if has_chat else "Big laugh moment"
-    if evt == "cheer":
-        return "Cheering & chat surge" if has_chat else "Cheering moment"
-
-    if has_chat and has_loud:
-        return "Loud audio & chat spike"
-    if has_chat:
-        return "Big chat spike" if summary.chat_strong else "Chat surge"
-    if summary.audio_loudest_stream:
-        return "Loudest moment of stream"
-    if has_loud:
-        return (
-            "Loud moment with viewer clips" if candidate.n_viewer_clips > 0 else "Loud audio spike"
-        )
-    if evt == "music":
-        return "Music cue moment"
-    if candidate.n_viewer_clips >= 3:
-        return "Popular viewer clip"
-    if candidate.n_viewer_clips >= 1:
-        return "Viewer-clipped moment"
-    return "Stream moment"
+# --- Small helpers ------------------------------------------------------------------------------
 
 
 def _format_multiplier(ratio: float) -> str:
@@ -1118,4 +1263,47 @@ def _max_finite(values: _FloatArray) -> float | None:
     return val if math.isfinite(val) else None
 
 
-__all__ = ["ALLOWED_FEATURE_COLUMNS", "candidate_stats", "explain_candidates"]
+def _rounded_peak(values: _FloatArray | None, mask: _BoolArray) -> float | None:
+    """The largest finite value under `mask`, rounded as the grades and details use it."""
+    if values is None:
+        return None
+    peak = _max_finite(values[mask])
+    return None if peak is None else round(peak, _STRENGTH_DECIMALS_GRADED)
+
+
+def _peak_with_index(
+    values: _FloatArray | None, mask: _BoolArray
+) -> tuple[float | None, int | None]:
+    """The largest finite value under `mask` and its window index (first on a tie)."""
+    if values is None:
+        return None, None
+    candidates = np.flatnonzero(mask & np.isfinite(values))
+    if candidates.size == 0:
+        return None, None
+    best = int(candidates[int(np.argmax(values[candidates]))])
+    return float(values[best]), best
+
+
+__all__ = [
+    "ALLOWED_FEATURE_COLUMNS",
+    "AUDIO_EVENT_MIN_PROB",
+    "AUDIO_EVENT_POINTS",
+    "CLIP_KNOTS",
+    "CLIP_LIFT_KNOTS",
+    "CLIP_LIFT_POINTS",
+    "CLIP_POINTS",
+    "GRADE_FLOORS",
+    "GRADE_WEIGHTS",
+    "REACTION_MIN_RATE",
+    "REACTION_MIN_STD",
+    "SILENT_AUDIO_FRAC",
+    "Z_KNOTS",
+    "Z_POINTS",
+    "candidate_stats",
+    "clip_lift_points",
+    "clip_points",
+    "display_score_for",
+    "explain_candidates",
+    "grade_for_points",
+    "z_points",
+]

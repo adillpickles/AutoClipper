@@ -131,6 +131,36 @@ class SignalStrength(_Model):
     audio_z: FiniteFloat | None = None
 
 
+type LetterGrade = Literal["A", "B", "C", "D"]
+
+
+class SignalGrade(_Model):
+    """One signal family's letter grade and the plain line that says why (#303).
+
+    ``grade`` is None when the signal wasn't available for this moment (no chat replay, audio
+    muted or silent in every window, no viewer clips for the VOD); ``note`` then says why. The
+    thresholds are in docs/ml/scores-and-grades.md.
+    """
+
+    grade: LetterGrade | None
+    note: str = Field(min_length=1)
+
+    @field_validator("note")
+    @classmethod
+    def _non_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be blank")
+        return value
+
+
+class CandidateGrades(_Model):
+    """A candidate's Chat, Audio and Viewer clips grades, always all three (#303)."""
+
+    chat: SignalGrade
+    audio: SignalGrade
+    viewer_clips: SignalGrade
+
+
 class Candidate(_Model):
     """One ranked candidate moment (api-contract.md § 4.2)."""
 
@@ -151,6 +181,11 @@ class Candidate(_Model):
     # Peak chat and audio z-scores for the results grades (#259); omitted when not computed,
     # so results saved before it existed load unchanged.
     signal_strength: SignalStrength | None = Field(default=None, exclude_if=lambda v: v is None)
+    # 0-100 on a fixed scale from the grades' points (#303), and the grades themselves. Both
+    # omitted when not computed (results saved before them, raw pre-explanation candidates);
+    # `display_score` also when no signal could be graded.
+    display_score: int | None = Field(default=None, ge=0, le=100, exclude_if=lambda v: v is None)
+    grades: CandidateGrades | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @field_validator("title", "reason")
     @classmethod
@@ -189,8 +224,8 @@ class Activity(_Model):
     Point ``i`` covers ``[i * step_s, (i + 1) * step_s)`` of the VOD, the last one cut at its
     end. The series may stop up to one step short of the end (a tail too short for a window).
     ``chat`` is chat messages per second, ``loudness`` the mean frame RMS in dBFS. A family that
-    didn't arrive is ``None``; a point where nothing was measured (no window, no audio frames, a
-    Twitch-muted window) is a ``None`` entry, never 0.
+    didn't arrive is ``None``; a point where nothing was measured (no window, chat the replay
+    lost, no audio frames, a Twitch-muted window) is a ``None`` entry, never 0.
     """
 
     step_s: FiniteFloat = Field(gt=0)
