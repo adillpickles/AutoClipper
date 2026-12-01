@@ -3,9 +3,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { JobListResponse, JobSummary, Progress } from "@/lib/api/types";
 import {
   channelKey,
+  channelPageHref,
   countByState,
+  coverHue,
+  deleteJobs,
+  failureReason,
   filterJobs,
   groupByChannel,
+  isDeletable,
   jobDisplayTitle,
   jobHref,
   jobPercent,
@@ -19,10 +24,13 @@ import {
   spokenStatus,
 } from "@/lib/library";
 
-const listJobs = vi.hoisted(() => vi.fn());
+const { listJobs, deleteJob } = vi.hoisted(() => ({
+  listJobs: vi.fn(),
+  deleteJob: vi.fn(),
+}));
 
 vi.mock("@/lib/api/client", () => ({
-  getApiClient: () => ({ listJobs }),
+  getApiClient: () => ({ listJobs, deleteJob }),
 }));
 
 function job(overrides: Partial<JobSummary> = {}): JobSummary {
@@ -113,10 +121,48 @@ describe("titles and links", () => {
     expect(jobDisplayTitle(job({ title: " " }))).toBe("VOD 9000000001");
   });
 
-  it("opens results once they're on disk, else the job page", () => {
+  it("opens every job on its job page: results, progress or the error", () => {
     expect(jobHref(job())).toBe("/jobs/job_1/results");
-    expect(jobHref(job({ result_available: false }))).toBe("/jobs/job_1");
-    expect(jobHref(job({ state: "running" }))).toBe("/jobs/job_1");
+    expect(jobHref(job({ result_available: false }))).toBe(
+      "/jobs/job_1/results",
+    );
+    expect(jobHref(job({ state: "running" }))).toBe("/jobs/job_1/results");
+    expect(jobHref(job({ job_id: "job a/b" }))).toBe(
+      "/jobs/job%20a%2Fb/results",
+    );
+  });
+
+  it("links a channel to its page when its login is known", () => {
+    expect(channelPageHref(job({ broadcaster_login: "Jynxzi" }))).toBe(
+      "/channels?channel=Jynxzi",
+    );
+    expect(channelPageHref(job({ broadcaster_login: null }))).toBeNull();
+    expect(channelPageHref(job({ broadcaster_login: "  " }))).toBeNull();
+  });
+
+  it("says why a failed job failed", () => {
+    expect(failureReason(job())).toBeNull();
+    expect(
+      failureReason(
+        job({
+          state: "failed",
+          error: { code: "vod_unavailable", message: "Gone.", details: null },
+        }),
+      ),
+    ).toBe("Gone.");
+    expect(failureReason(job({ state: "failed", error: null }))).toBe(
+      "The analysis stopped with an error.",
+    );
+  });
+
+  it("gives a channel's covers one hue, the same every time", () => {
+    const a = job({ job_id: "a", video_id: "1" });
+    const b = job({ job_id: "b", video_id: "2" });
+    expect(coverHue(a)).toBe(coverHue(b));
+    expect(coverHue(a)).toBeGreaterThanOrEqual(0);
+    expect(coverHue(a)).toBeLessThan(360);
+    const other = job({ broadcaster_id: "42" });
+    expect(coverHue(other)).not.toBe(coverHue(a));
   });
 });
 
@@ -316,21 +362,33 @@ describe("groupByChannel", () => {
         created_at: "2026-11-25T10:00:00Z",
       }),
     ]);
-    expect(groups).toEqual([
+    expect(
+      groups.map(({ key, param, name, avatarUrl, href, count, latestAt }) => ({
+        key,
+        param,
+        name,
+        avatarUrl,
+        href,
+        count,
+        latestAt,
+      })),
+    ).toEqual([
       {
         key: "1",
         param: "jynxzi",
         name: "Jynxzi",
         avatarUrl: "https://example.test/j.png",
+        href: "/channels?channel=jynxzi",
         count: 2,
         latestAt: "2026-11-27T10:00:00Z",
       },
       {
         key: "2",
-        // No login: the broadcaster ID.
+        // No login: the broadcaster ID, and no page to link to.
         param: "2",
         name: "Kai Cenat",
         avatarUrl: null,
+        href: null,
         count: 1,
         latestAt: "2026-11-26T10:00:00Z",
       },
@@ -339,10 +397,15 @@ describe("groupByChannel", () => {
         param: NO_CHANNEL,
         name: "Unknown channel",
         avatarUrl: null,
+        href: null,
         count: 1,
         latestAt: "2026-11-28T10:00:00Z",
       },
     ]);
+    // Each channel keeps its analyses in the order given (newest first).
+    expect(
+      groups.map((group) => group.jobs.map((item) => item.job_id)),
+    ).toEqual([["a", "d"], ["c"], ["b"]]);
   });
 
   it("falls back to the login when there is no broadcaster ID", () => {
@@ -394,5 +457,69 @@ describe("requests", () => {
       state: undefined,
       limit: 1,
     });
+  });
+});
+
+describe("deleting", () => {
+  it("deletes only finished or failed jobs with no render in progress", () => {
+    expect(isDeletable(job())).toBe(true);
+    expect(isDeletable(job({ state: "failed" }))).toBe(true);
+    expect(isDeletable(job({ state: "running" }))).toBe(false);
+    expect(isDeletable(job({ state: "queued" }))).toBe(false);
+    const render = {
+      render_id: "exp_1",
+      kind: "export" as const,
+      candidate_id: "c001",
+      file_available: false,
+      download_url: null,
+      duration_s: 30,
+      created_at: "2026-11-26T15:01:00Z",
+      finished_at: null,
+    };
+    // A queued render is cancelled with its job; a running one blocks it (§ 3.8).
+    expect(
+      isDeletable(job({ exports: [{ ...render, state: "queued" }] })),
+    ).toBe(true);
+    expect(
+      isDeletable(job({ exports: [{ ...render, state: "running" }] })),
+    ).toBe(false);
+  });
+
+  it("deletes several jobs a few at a time and reports each failure", async () => {
+    let inFlight = 0;
+    let most = 0;
+    deleteJob.mockImplementation(async (jobId: string) => {
+      inFlight += 1;
+      most = Math.max(most, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      inFlight -= 1;
+      if (jobId === "b") throw new Error("busy");
+      if (jobId === "d") throw new TypeError("Failed to fetch");
+      return { job_id: jobId, deleted: true, deleted_files: 0 };
+    });
+
+    const outcome = await deleteJobs(["a", "b", "c", "d", "e"], {
+      deleteExports: true,
+      fallback: "Can't reach the server.",
+      errorMessage: (error) =>
+        error instanceof Error && error.message === "busy" ? "Busy." : null,
+    });
+
+    expect(outcome).toEqual({
+      deleted: ["a", "c", "e"],
+      failed: [
+        { jobId: "b", message: "Busy." },
+        { jobId: "d", message: "Can't reach the server." },
+      ],
+    });
+    expect(deleteJob).toHaveBeenCalledWith("a", { deleteExports: true });
+    expect(most).toBeLessThanOrEqual(3);
+  });
+
+  it("does nothing for no jobs", async () => {
+    await expect(
+      deleteJobs([], { fallback: "x", errorMessage: () => null }),
+    ).resolves.toEqual({ deleted: [], failed: [] });
+    expect(deleteJob).not.toHaveBeenCalled();
   });
 });
