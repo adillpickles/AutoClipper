@@ -42,7 +42,7 @@ export function LibrarySelectionBar({
   count: number;
   /** Every analysis in view that can be deleted is selected. */
   allSelected: boolean;
-  /** Loading the rest of the view to select or clear it. */
+  /** The view is loading (a filter or search just changed), or loading the rest to clear it. */
   busy: boolean;
   onSelectAll: () => void;
   onSelectNone: () => void;
@@ -52,7 +52,8 @@ export function LibrarySelectionBar({
 }) {
   const clearing = count === 0 || (allSelected && count > 1);
   return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-4 z-40 flex justify-center px-3 sm:bottom-6">
+    // Above a phone's home indicator: the safe-area inset is added to the gap.
+    <div className="pointer-events-none fixed inset-x-0 bottom-[calc(1rem+env(safe-area-inset-bottom))] z-40 flex justify-center px-3 sm:bottom-[calc(1.5rem+env(safe-area-inset-bottom))]">
       <div
         role="region"
         aria-label="Selected analyses"

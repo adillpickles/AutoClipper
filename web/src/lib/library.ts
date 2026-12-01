@@ -3,7 +3,7 @@
 
 import { ordinal } from "@/components/ui/progress-pill";
 import type { Status } from "@/components/ui/status";
-import { getApiClient } from "@/lib/api/client";
+import { ApiRequestError, getApiClient } from "@/lib/api/client";
 import type {
   JobSummary,
   ListJobsParams,
@@ -125,7 +125,7 @@ export function renderedFileCount(jobs: readonly JobSummary[]): number {
 }
 
 export interface DeleteOutcome {
-  /** The jobs that are gone, in the order they were given. */
+  /** The jobs that are gone, in the order they were given (already-gone ones included). */
   deleted: string[];
   /** The jobs that weren't deleted, with the server's reason. */
   failed: Array<{ jobId: string; message: string }>;
@@ -134,6 +134,11 @@ export interface DeleteOutcome {
    * deletes): an older analysis of that VOD may now be its Library row, so reload the list.
    */
   mayRevealOlder: boolean;
+  /**
+   * Jobs that were already gone (`404 job_not_found`, e.g. deleted in another tab): counted as
+   * deleted, but the list they came from is out of date.
+   */
+  alreadyGone: string[];
 }
 
 /** How many deletes run at once when clearing several analyses. */
@@ -141,7 +146,8 @@ const DELETE_CONCURRENCY = 3;
 
 /**
  * Delete `jobIds` (§ 3.8), a few at a time. Never throws: each failure is reported with its
- * message (the server's, or `fallback` when it couldn't be reached).
+ * message (the server's, or `fallback` when it couldn't be reached). A job that is already
+ * gone counts as deleted.
  *
  * A server that deletes a VOD's whole Library row answers with `deleted_job_ids` (every
  * analysis of that VOD); one that doesn't deletes only the job asked for, which can leave an
@@ -162,6 +168,7 @@ export async function deleteJobs(
 ): Promise<DeleteOutcome> {
   const api = getApiClient();
   const results = new Map<string, string | null>();
+  const alreadyGone = new Set<string>();
   let mayRevealOlder = false;
   let next = 0;
   async function worker() {
@@ -179,7 +186,15 @@ export async function deleteJobs(
         if (!Array.isArray(ids)) mayRevealOlder = true;
         results.set(jobId, null);
       } catch (error) {
-        results.set(jobId, errorMessage(error) ?? fallback);
+        if (
+          error instanceof ApiRequestError &&
+          error.error.code === "job_not_found"
+        ) {
+          alreadyGone.add(jobId);
+          results.set(jobId, null);
+        } else {
+          results.set(jobId, errorMessage(error) ?? fallback);
+        }
       }
     }
   }
@@ -188,13 +203,44 @@ export async function deleteJobs(
       worker(),
     ),
   );
-  const outcome: DeleteOutcome = { deleted: [], failed: [], mayRevealOlder };
+  const outcome: DeleteOutcome = {
+    deleted: [],
+    failed: [],
+    mayRevealOlder,
+    alreadyGone: jobIds.filter((jobId) => alreadyGone.has(jobId)),
+  };
   for (const jobId of jobIds) {
     const message = results.get(jobId);
     if (message === null) outcome.deleted.push(jobId);
     else outcome.failed.push({ jobId, message: message ?? fallback });
   }
   return outcome;
+}
+
+/**
+ * Whether the server deletes a VOD's whole Library row (every analysis of it) rather than only
+ * the job asked for. Servers with the #302 additions do, and they're told apart by those
+ * fields (api-contract.md § 10.2): `Health.caption_options` is present.
+ */
+export async function serverDeletesWholeRows(): Promise<boolean> {
+  const health: object = await getApiClient().getHealth();
+  return "caption_options" in health;
+}
+
+/**
+ * A job's Library row (§ 3.7): its VOD, video source and analysis options. After a delete on a
+ * server that removes only the job asked for, an older analysis with the same key takes its
+ * place. (Uploads aren't told apart: their ID isn't on the summary.)
+ */
+export function libraryRowKey(job: JobSummary): string {
+  const options = job.options as Partial<JobSummary["options"]> | undefined;
+  return [
+    job.video_id,
+    job.video_path ?? "",
+    options?.range_start_s ?? "",
+    options?.range_end_s ?? "",
+    options?.clip_length ?? "",
+  ].join("|");
 }
 
 /**

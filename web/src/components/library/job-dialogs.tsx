@@ -14,6 +14,7 @@ import {
 import type { AnalysisWarning, JobSummary } from "@/lib/api/types";
 import { formatDateTime, formatTime, localFileName } from "@/lib/format";
 import {
+  analysesLabel,
   channelName,
   failureReason,
   hasRunningRender,
@@ -232,11 +233,30 @@ export interface DeleteRequest {
   jobs: JobSummary[];
   /** "Clear all": every analysis of the current view that can be deleted. */
   all: boolean;
-  /** Analyses of the view left out because they're still running (Clear all only). */
+  /**
+   * Analyses left out because they can't be deleted yet: they're still being analyzed, or one
+   * of their clips is rendering (Clear all, or a selection that changed since it was made).
+   */
   skipped: number;
+  /**
+   * The server deletes a VOD's whole Library row (every analysis of it); otherwise only the
+   * analysis shown, and an older one of the same VOD can take its place.
+   */
+  wholeRows: boolean;
   deleteExports: boolean;
   pending: boolean;
+  /** Why a single delete failed. */
   error: string | null;
+  /** After several deletes of which some failed: how many went, and why the rest didn't. */
+  report: DeleteReport | null;
+}
+
+export interface DeleteReport {
+  deleted: number;
+  /** How many were asked for. */
+  total: number;
+  /** Each distinct reason, in the order first met. */
+  reasons: string[];
 }
 
 /** "2 clips and 1 highlights video". */
@@ -264,30 +284,57 @@ function titlesSummary(jobs: readonly JobSummary[]): string {
   return `${titles.join(", ")} and ${rest} more`;
 }
 
-/** The dialog's title and its confirm button, by how many analyses go. */
-export function deleteWording(request: Pick<DeleteRequest, "jobs" | "all">): {
+/** "1 VOD", "3 VODs" on a server that deletes whole rows, else "1 analysis", "3 analyses". */
+export function deleteUnitLabel(count: number, wholeRows: boolean): string {
+  return wholeRows ? vodsLabel(count) : analysesLabel(count);
+}
+
+/** The dialog's title and its confirm button, by how many go. */
+export function deleteWording(
+  request: Pick<DeleteRequest, "jobs" | "all" | "wholeRows">,
+): {
   title: string;
   confirm: string;
 } {
   const count = request.jobs.length;
-  if (count <= 1) return { title: "Delete this VOD?", confirm: "Delete" };
-  if (request.all) {
+  if (count <= 1) {
     return {
-      title: `Clear all ${vodsLabel(count)}?`,
-      confirm: "Clear all",
+      title: request.wholeRows ? "Delete this VOD?" : "Delete this analysis?",
+      confirm: "Delete",
     };
   }
-  return {
-    title: `Delete ${vodsLabel(count)}?`,
-    confirm: `Delete ${count}`,
-  };
+  const label = deleteUnitLabel(count, request.wholeRows);
+  if (request.all)
+    return { title: `Clear all ${label}?`, confirm: "Clear all" };
+  return { title: `Delete ${label}?`, confirm: `Delete ${count}` };
+}
+
+/** What a delete removes, in the server's terms: whole VODs, or the analyses shown. */
+function removesText(single: boolean, wholeRows: boolean): string {
+  if (wholeRows) {
+    return single
+      ? "Removes this VOD's analyses and clips from the library."
+      : "Removes these VODs' analyses and clips from the library.";
+  }
+  return single
+    ? "Removes this analysis and its clips from the library. If the VOD has an older analysis, that one stays and takes its place."
+    : "Removes these analyses and their clips from the library. A VOD with an older analysis keeps that one in its place.";
+}
+
+/** "1 VOD stays: it's still being analyzed or rendering." */
+function skippedText(skipped: number, wholeRows: boolean): string {
+  const label = deleteUnitLabel(skipped, wholeRows);
+  return skipped === 1
+    ? `${label} stays: it's still being analyzed or rendering.`
+    : `${label} stay: they're still being analyzed or rendering.`;
 }
 
 /**
- * Confirm deleting VODs from the library (§ 3.8): what goes (each VOD's Library row: its
- * analyses and clips), what stays (rendered videos unless ticked, downloaded chat and audio,
- * the VOD on Twitch, a local video file), and whether the rendered videos go too. A render in
- * progress blocks the delete.
+ * Confirm deleting from the library (§ 3.8): what goes (on a server that deletes whole rows,
+ * each VOD's analyses and clips; on an older one, the analyses shown), what stays (rendered
+ * videos unless ticked, downloaded chat and audio, the VOD on Twitch, a local video file), and
+ * whether the rendered videos go too. A render in progress blocks the delete. After a partial
+ * failure it lists the ones left, how many went, and each reason.
  */
 export function DeleteJobDialog({
   request,
@@ -302,7 +349,8 @@ export function DeleteJobDialog({
 }) {
   const titleId = useId();
   const descriptionId = useId();
-  const { jobs, deleteExports, pending, error, skipped } = request;
+  const { jobs, deleteExports, pending, error, skipped, wholeRows, report } =
+    request;
   const single = jobs.length === 1 ? jobs[0] : null;
   const { title, confirm } = deleteWording(request);
   const fileName = single ? localFileName(single.video_path) : null;
@@ -322,9 +370,7 @@ export function DeleteJobDialog({
       />
       <div className="flex flex-col gap-3 px-5 pb-2 text-sm text-ink-secondary sm:px-6">
         <p id={descriptionId} className="text-pretty">
-          {single
-            ? "Removes this VOD's analyses and clips from the library."
-            : "Removes these VODs' analyses and clips from the library."}
+          {removesText(single !== null, wholeRows)}
           {renderFiles > 0 &&
             " The rendered videos stay in your output folder unless you tick the box."}{" "}
           Downloaded chat and audio are kept, and the VOD on Twitch isn&apos;t
@@ -333,11 +379,7 @@ export function DeleteJobDialog({
         </p>
 
         {skipped > 0 && (
-          <p className="text-pretty">
-            {skipped === 1
-              ? "1 VOD that is still being analyzed stays."
-              : `${skipped} VODs that are still being analyzed stay.`}
-          </p>
+          <p className="text-pretty">{skippedText(skipped, wholeRows)}</p>
         )}
 
         {renderFiles > 0 && (
@@ -372,6 +414,23 @@ export function DeleteJobDialog({
             {error}
           </p>
         )}
+
+        {report && (
+          <div role="alert" className="flex flex-col gap-1 text-status-failed">
+            <p className="font-medium">
+              Deleted {report.deleted} of{" "}
+              {deleteUnitLabel(report.total, wholeRows)}.{" "}
+              {report.total - report.deleted} couldn&apos;t be deleted:
+            </p>
+            <ul className="flex list-disc flex-col gap-0.5 pl-5">
+              {report.reasons.map((reason) => (
+                <li key={reason} className="text-pretty">
+                  {reason}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
       </div>
       <div className="flex flex-wrap justify-end gap-2 px-5 pt-3 pb-5 sm:px-6">
         <Button
@@ -388,7 +447,7 @@ export function DeleteJobDialog({
           disabled={pending || rendering || jobs.length === 0}
           onClick={onConfirm}
         >
-          {pending ? "Deleting…" : confirm}
+          {pending ? "Deleting…" : report ? "Try again" : confirm}
         </Button>
       </div>
     </Dialog>

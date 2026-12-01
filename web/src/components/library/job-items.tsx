@@ -72,7 +72,7 @@ function SpokenStatus({ job }: { job: JobSummary }) {
   );
 }
 
-/** For end-to-end tests: a tile or row by its VOD ("library-job-2941757172"). */
+/** For end-to-end tests: a tile or row by its VOD ("library-job-9000000001"). */
 function jobTestId(job: JobSummary): string {
   return `library-job-${job.video_id}`;
 }
@@ -105,12 +105,19 @@ export function UnknownChannelAvatar({ size }: { size: "xs" | "lg" }) {
 
 /**
  * The channel a job came from, as a link to that channel's page (its VODs, tracking); plain text
- * when its login isn't known. Sits above the tile's or row's own link.
+ * when its login isn't known, and in select mode, where the tile is one checkbox. Sits above
+ * the tile's or row's own link.
  */
-function ChannelLink({ job }: { job: JobSummary }) {
+function ChannelLink({
+  job,
+  linked = true,
+}: {
+  job: JobSummary;
+  linked?: boolean;
+}) {
   if (channelKey(job) === NO_CHANNEL) return null;
   const name = channelName(job);
-  const href = channelPageHref(job);
+  const href = linked ? channelPageHref(job) : null;
   const content = (
     <>
       <Avatar
@@ -333,7 +340,7 @@ export function JobTile({
           channel ? "justify-between" : ""
         }`}
       >
-        {channel && <ChannelLink job={job} />}
+        {channel && <ChannelLink job={job} linked={!selecting} />}
         <span className="shrink-0 text-2xs text-ink-tertiary tabular-nums">
           {formatBroadcastDate(job.created_at)}
         </span>
@@ -359,9 +366,6 @@ export function JobTile({
         overlays={{
           // The link's description says the status; the pills only draw it.
           center: center && <span aria-hidden="true">{center}</span>,
-          topRight: selecting ? undefined : (
-            <JobControls job={job} title={title} actions={actions} media />
-          ),
           bottomLeft: outputChip(job),
           bottomRight:
             job.duration_s !== null ? (
@@ -369,6 +373,13 @@ export function JobTile({
             ) : undefined,
         }}
       />
+      {/* The controls sit on the cover's corner but come after the title in the tab order:
+          the tile's own link first, then what else can be done with it. */}
+      {!selecting && (
+        <div className="absolute top-2 right-2 z-[2] flex items-center gap-1">
+          <JobControls job={job} title={title} actions={actions} media />
+        </div>
+      )}
       {selection && (
         <SelectLayer job={job} title={title} selection={selection} />
       )}
@@ -481,7 +492,7 @@ export function JobRow({
         {job.state === "failed" ? (
           <FailureLine job={job} />
         ) : (
-          showChannel && <ChannelLink job={job} />
+          showChannel && <ChannelLink job={job} linked={!selecting} />
         )}
         {/* Phones: the status and length go under the title instead of in columns. */}
         <p

@@ -9,6 +9,7 @@ import {
   DeleteJobDialog,
   JobDetailsDialog,
   ReanalyzeDialog,
+  deleteUnitLabel,
   type DeleteRequest,
 } from "@/components/library/job-dialogs";
 import {
@@ -48,6 +49,7 @@ import {
   analysesLabel,
   channelName,
   deleteJobs,
+  libraryRowKey,
   filterJobs,
   groupByChannel,
   isDeletable,
@@ -58,6 +60,7 @@ import {
   loadAllJobs,
   loadPages,
   loadStatusCounts,
+  serverDeletesWholeRows,
   matchesChannel,
   matchesQuery,
   NO_CHANNEL,
@@ -237,6 +240,14 @@ export function LibraryView() {
   const [selectedAll, setSelectedAll] = useState(false);
   // Loading the whole view to select or clear all of it.
   const [selectBusy, setSelectBusy] = useState(false);
+  // Whether the server deletes a VOD's whole Library row; null until Health or a delete says.
+  const [wholeRows, setWholeRows] = useState<boolean | null>(null);
+  // After a delete that may reveal older analyses: the deleted rows, looked for once the list
+  // loaded after it arrives.
+  const revealCheck = useRef<{
+    keys: ReadonlySet<string>;
+    generation: number;
+  } | null>(null);
 
   const requestRef = useRef(request);
   const listRef = useRef(list);
@@ -361,17 +372,28 @@ export function LibraryView() {
   }, [urlFilter, urlChannel, reload, changeLayout]);
 
   // A new `?highlight=` (a job just created elsewhere): find it, showing jobs if By channel
-  // is on.
+  // is on. One that arrives after the page loaded is looked for in a list loaded after it
+  // (the generation it's looked for from), so a job made meanwhile isn't given up on.
   const [seenHighlight, setSeenHighlight] = useState(urlHighlight);
+  const [highlightFrom, setHighlightFrom] = useState(0);
   if (urlHighlight !== seenHighlight) {
     setSeenHighlight(urlHighlight);
-    if (urlHighlight) setHighlight(urlHighlight);
+    if (urlHighlight) {
+      setHighlight(urlHighlight);
+      setHighlightFrom(request.generation + 1);
+    }
   }
   useEffect(() => {
     if (urlHighlight && layoutRef.current === "channels") {
       changeLayout(lastJobLayout.current);
     }
   }, [urlHighlight, changeLayout]);
+  const reloadedFor = useRef(0);
+  useEffect(() => {
+    if (highlightFrom <= reloadedFor.current) return;
+    reloadedFor.current = highlightFrom;
+    refresh();
+  }, [highlightFrom, refresh]);
 
   // Search follows the text after a short pause.
   useEffect(() => {
@@ -442,6 +464,61 @@ export function LibraryView() {
       }),
     [refresh],
   );
+
+  // Next keeps this page mounted but hidden between visits (cacheComponents), and its effects
+  // stop while it's hidden, so it misses job changes made elsewhere meanwhile. Load the list
+  // again each time it shows again; and when it's hidden, leave select mode and close the
+  // dialogs, so neither comes back stale.
+  const shownBefore = useRef(false);
+  useEffect(() => {
+    if (shownBefore.current) refresh();
+    shownBefore.current = true;
+    return () => {
+      setSelectMode(false);
+      setSelected(new Map());
+      setSelectedAll(false);
+      setDetails(null);
+      setReanalyzing(null);
+      setDeletion(null);
+    };
+  }, [refresh]);
+
+  // What the server deletes, so the delete dialogs say it before anything is deleted. Until
+  // it's known (or if Health fails) they word deletes per analysis; a delete's answer settles it.
+  useEffect(() => {
+    let cancelled = false;
+    serverDeletesWholeRows().then(
+      (value) => {
+        if (!cancelled) setWholeRows((known) => known ?? value);
+      },
+      () => {
+        // Health didn't answer: the per-analysis wording stays until a delete says more.
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // After a delete on a server that removes only the job asked for: once the list has loaded
+  // again, say when an older analysis of a deleted VOD now stands in its place.
+  useEffect(() => {
+    const check = revealCheck.current;
+    if (!check || list.generation < check.generation) return;
+    revealCheck.current = null;
+    const revealed = list.items.filter((job) =>
+      check.keys.has(libraryRowKey(job)),
+    );
+    if (revealed.length === 1) {
+      toast.show(
+        `An older analysis of “${jobDisplayTitle(revealed[0])}” is now shown.`,
+      );
+    } else if (revealed.length > 1) {
+      toast.show(
+        `Older analyses of ${vodsLabel(revealed.length)} are now shown.`,
+      );
+    }
+  }, [list, toast]);
 
   const settled = list.generation === request.generation;
   // From the whole library, every active job is followed, so the chips' counts stay right.
@@ -674,7 +751,7 @@ export function LibraryView() {
   if (highlight && showsJobs) {
     const position = items.findIndex((job) => job.job_id === highlight);
     if (position < 0) {
-      if (settled) {
+      if (settled && list.generation >= highlightFrom) {
         setHighlight(null);
         setStaleHighlight((n) => n + 1);
       }
@@ -814,11 +891,28 @@ export function LibraryView() {
     }
   }
 
+  /** A delete confirmation for `jobs`, worded for what the server deletes. */
+  function deletionOf(
+    jobs: JobSummary[],
+    { all = false, skipped = 0 }: { all?: boolean; skipped?: number } = {},
+  ): DeleteRequest {
+    return {
+      jobs,
+      all,
+      skipped,
+      wholeRows: wholeRows ?? false,
+      deleteExports: false,
+      pending: false,
+      error: null,
+      report: null,
+    };
+  }
+
   async function confirmDelete() {
     if (!deletion || deletion.pending) return;
     const { jobs: targets, deleteExports, all } = deletion;
     const single = targets.length === 1;
-    setDeletion({ ...deletion, pending: true, error: null });
+    setDeletion({ ...deletion, pending: true, error: null, report: null });
     mutating.current += 1;
     try {
       const outcome = await deleteJobs(
@@ -834,6 +928,10 @@ export function LibraryView() {
       );
       const gone = new Set(outcome.deleted);
       const deletedJobs = targets.filter((job) => gone.has(job.job_id));
+      // The server's answers say what it deletes: whole rows, or only the job asked for.
+      const answered = outcome.deleted.length > outcome.alreadyGone.length;
+      const scope = answered ? !outcome.mayRevealOlder : deletion.wholeRows;
+      if (answered) setWholeRows(scope);
 
       if (deletedJobs.length > 0) {
         // Focus goes to the next tile after one delete, else to the search field.
@@ -851,24 +949,47 @@ export function LibraryView() {
           focusAfter.current = FOCUS_SEARCH;
         }
         removeJobs(deletedJobs);
-        // A server that deletes only the job asked for may now show an older analysis of the
-        // same VOD as its row: load the list again to show it. One that deletes the whole row
-        // says so, and the list is already right.
-        if (outcome.mayRevealOlder) refresh();
+      }
+
+      // Load the list again when it may be out of date: an older analysis of a VOD may now be
+      // its row (a server that deletes only the job asked for), a job was already gone (another
+      // tab), or some deletes failed. A whole-row delete leaves it right as it is.
+      if (
+        outcome.mayRevealOlder ||
+        outcome.alreadyGone.length > 0 ||
+        outcome.failed.length > 0
+      ) {
+        refresh();
+        if (outcome.mayRevealOlder && deletedJobs.length > 0) {
+          revealCheck.current = {
+            keys: new Set(deletedJobs.map(libraryRowKey)),
+            generation: requestRef.current.generation,
+          };
+        }
       }
 
       if (outcome.failed.length > 0) {
         const failedIds = new Set(outcome.failed.map((entry) => entry.jobId));
-        const message = outcome.failed[0].message;
+        const reasons = [
+          ...new Set(outcome.failed.map((entry) => entry.message)),
+        ];
         setDeletion((value) =>
           value
             ? {
                 ...value,
                 jobs: value.jobs.filter((job) => failedIds.has(job.job_id)),
+                all: false,
+                skipped: 0,
+                wholeRows: scope,
                 pending: false,
-                error: single
-                  ? message
-                  : `${vodsLabel(outcome.failed.length)} couldn't be deleted. ${message}`,
+                error: single ? reasons[0] : null,
+                report: single
+                  ? null
+                  : {
+                      deleted: deletedJobs.length,
+                      total: targets.length,
+                      reasons,
+                    },
               }
             : value,
         );
@@ -876,16 +997,12 @@ export function LibraryView() {
       }
 
       setDeletion(null);
-      if (single) {
-        toast.show(`Deleted “${jobDisplayTitle(targets[0])}”.`, {
-          tone: "done",
-        });
-      } else {
-        toast.show(
-          `${all ? "Cleared" : "Deleted"} ${vodsLabel(deletedJobs.length)}.`,
-          { tone: "done" },
-        );
-      }
+      toast.show(
+        single
+          ? `Deleted “${jobDisplayTitle(targets[0])}”.`
+          : `${all ? "Cleared" : "Deleted"} ${deleteUnitLabel(deletedJobs.length, scope)}.`,
+        { tone: "done" },
+      );
       // A delete made in select mode ends it (a tile's own trash isn't shown there).
       exitSelectMode();
     } finally {
@@ -928,13 +1045,20 @@ export function LibraryView() {
     if (!checked) setSelectedAll(false);
   }
 
+  // Select all, Delete and Clear all act on the view on screen, so they wait until the list
+  // has loaded for the current filter and search (a chip just picked, a search still typing).
+  const searchPending = searchInput.trim() !== request.query;
+  const viewReady = view.kind === "loaded" && settled && !searchPending;
+
   /**
    * Every analysis of the current view: the loaded ones, or, while more pages wait, the whole
-   * view loaded at once (null if that fails, which a toast says, or the view changed).
+   * view loaded at once. Null while the list is out of step with the view, when loading fails
+   * (a toast says so), or when the view changes meanwhile.
    */
   async function wholeView(): Promise<JobSummary[] | null> {
     const latest = requestRef.current;
     const current = listRef.current;
+    if (!viewReady || current.generation !== latest.generation) return null;
     if (latest.full || current.nextCursor === null) return current.items;
     setSelectBusy(true);
     try {
@@ -964,43 +1088,40 @@ export function LibraryView() {
     const pool = await wholeView();
     if (!pool) return;
     const deletable = pool.filter(isDeletable);
-    setDeletion({
-      jobs: deletable,
-      all: true,
-      skipped: pool.length - deletable.length,
-      deleteExports: false,
-      pending: false,
-      error: null,
-    });
+    if (deletable.length === 0) {
+      toast.show(
+        pool.length === 0
+          ? "Nothing to clear here."
+          : "Nothing to clear: everything here is still being analyzed or rendering.",
+      );
+      return;
+    }
+    setDeletion(
+      deletionOf(deletable, {
+        all: true,
+        skipped: pool.length - deletable.length,
+      }),
+    );
   }
 
   function deleteSelected() {
-    const jobs = [...selected.values()].map(live).filter(isDeletable);
-    if (jobs.length === 0) return;
-    setDeletion({
-      jobs,
-      all: false,
-      skipped: 0,
-      deleteExports: false,
-      pending: false,
-      error: null,
-    });
+    const chosen = [...selected.values()].map(live);
+    const jobs = chosen.filter(isDeletable);
+    if (jobs.length === 0) {
+      toast.show(
+        "Nothing to delete: the selection is still being analyzed or rendering.",
+      );
+      return;
+    }
+    // A selected job that started rendering since stays, and the dialog says so.
+    setDeletion(deletionOf(jobs, { skipped: chosen.length - jobs.length }));
   }
 
   const actions: JobActions = {
     onDetails: setDetails,
     onReanalyze: setReanalyzing,
-    onDelete: (job) =>
-      setDeletion({
-        jobs: [job],
-        all: false,
-        skipped: 0,
-        deleteExports: false,
-        pending: false,
-        error: null,
-      }),
+    onDelete: (job) => setDeletion(deletionOf([job])),
   };
-
   const selectionFor = (job: JobSummary): JobSelection | undefined =>
     selectMode
       ? {
@@ -1243,7 +1364,7 @@ export function LibraryView() {
         <LibrarySelectionBar
           count={selected.size}
           allSelected={allSelected}
-          busy={selectBusy}
+          busy={selectBusy || !viewReady}
           onSelectAll={() => void selectAll()}
           onSelectNone={() => {
             setSelected(new Map());
