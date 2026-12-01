@@ -107,7 +107,7 @@ export function TrackHero({
       >
         Track a channel
       </h2>
-      <p className="mt-3 max-w-xl text-label text-balance text-ink-secondary">
+      <p className="mt-3 max-w-2xl text-label text-balance text-ink-secondary">
         Its past broadcasts land here, ready to process in one click, or on
         their own as new ones come in.
       </p>
