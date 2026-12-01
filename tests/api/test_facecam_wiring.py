@@ -27,6 +27,7 @@ from autoclipper.export.encode import ExportRequest
 from autoclipper.export.facecam import FacecamDetection, FacecamSample, FacecamStatus
 from autoclipper.export.framing import ClipFraming
 from autoclipper.export.framing import FramedPart as EnginePart
+from autoclipper.export.highlights import HighlightsRequest, HighlightsResult
 from autoclipper.export.reframe import CenterCrop, Layout, stacked_layout_from_region
 from autoclipper.features.chat import load_lexicon
 from autoclipper.ingest.media import VideoSegment
@@ -289,6 +290,96 @@ def test_the_mock_sample_is_never_remembered_as_a_vod_s_facecam(
 
     (spec,) = renderer.specs
     assert (spec.video_id, spec.channel) == (None, None)
+
+
+class _HighlightsRenderer:
+    """Stands in for `render_highlights`: records each request and writes a stand-in file."""
+
+    def __init__(self) -> None:
+        self.requests: list[HighlightsRequest] = []
+
+    def __call__(self, request: HighlightsRequest, /, **_: object) -> HighlightsResult:
+        self.requests.append(request)
+        request.output.parent.mkdir(parents=True, exist_ok=True)
+        request.output.write_bytes(b"highlights")
+        return HighlightsResult(
+            output=request.output,
+            segments=tuple(request.segments),
+            order=request.order,
+            captions=request.captions,
+            duration_s=10.0,
+            width=1920,
+            height=1080,
+            video_codec="h264",
+            audio_codec="aac",
+        )
+
+
+def test_opening_the_results_of_a_job_with_caption_options_renders_nothing_again(
+    make: Callable[..., TestClient],
+) -> None:
+    """The server mock, with the web's default requests (`automatic-outputs.ts`, #313)."""
+    renderer, reels = _Renderer(), _HighlightsRenderer()
+    client = make(render=renderer, highlights_render=reels, job_runner="mock", auto_export_top=10)
+    created = client.post(
+        f"{API}/jobs",
+        json={
+            "vod": "9000000001",
+            "layout": "stacked",
+            "caption_options": {"text_color": "#00ff00", "placement": "top"},
+            "outputs": {"clips": True, "highlights": True},
+        },
+    ).json()
+    job = client.get(f"{API}/jobs/{created['job_id']}").json()
+    result = client.get(f"{API}/jobs/{job['job_id']}/result").json()
+    rendered = (len(renderer.specs), len(reels.requests))
+    options = job["options"]["caption_options"]
+    assert options == {
+        "text_color": "#00FF00",
+        "stroke_color": None,
+        "highlight_color": None,
+        "placement": "top",
+    }
+    # The automatic renders applied them (#313).
+    assert {spec.caption_options for spec in renderer.specs} == {
+        RenderCaptionOptions(text_color="#00FF00", placement="top")
+    }
+
+    # What the results page and the highlights dialog send (captions on, the job's options).
+    top = result["candidates"][:10]
+    clips = [
+        client.post(
+            f"{API}/exports",
+            json={
+                "job_id": job["job_id"],
+                "candidate_id": c["candidate_id"],
+                "start_s": c["start_s"],
+                "end_s": c["end_s"],
+                "layout": "stacked",
+                "captions": True,
+                "caption_options": options,
+            },
+        )
+        for c in top
+    ]
+    segments = sorted(top, key=lambda c: (c["start_s"], c["end_s"], c["rank"]))
+    reel = client.post(
+        f"{API}/highlights",
+        json={
+            "job_id": job["job_id"],
+            "segments": [
+                {"candidate_id": c["candidate_id"], "start_s": c["start_s"], "end_s": c["end_s"]}
+                for c in segments
+            ],
+            "order": "chronological",
+            "captions": True,
+            "caption_options": options,
+        },
+    )
+
+    assert [response.status_code for response in clips] == [200] * len(top)
+    assert reel.status_code == 200
+    assert (len(renderer.specs), len(reels.requests)) == rendered
 
 
 # --- Caption options and reuse ------------------------------------------------------------------
