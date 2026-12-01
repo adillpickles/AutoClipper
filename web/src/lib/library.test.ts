@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { ApiRequestError } from "@/lib/api/client";
 import type { JobListResponse, JobSummary, Progress } from "@/lib/api/types";
 import {
   channelKey,
@@ -29,9 +30,13 @@ const { listJobs, deleteJob } = vi.hoisted(() => ({
   deleteJob: vi.fn(),
 }));
 
-vi.mock("@/lib/api/client", () => ({
-  getApiClient: () => ({ listJobs, deleteJob }),
-}));
+vi.mock("@/lib/api/client", async () => {
+  const actual =
+    await vi.importActual<typeof import("@/lib/api/client")>(
+      "@/lib/api/client",
+    );
+  return { ...actual, getApiClient: () => ({ listJobs, deleteJob }) };
+});
 
 function job(overrides: Partial<JobSummary> = {}): JobSummary {
   return {
@@ -513,6 +518,7 @@ describe("deleting", () => {
       ],
       // These answers don't list the jobs that went: an older one may be the row now.
       mayRevealOlder: true,
+      alreadyGone: [],
     });
     expect(deleteJob).toHaveBeenCalledWith("a", { deleteExports: true });
     expect(most).toBeLessThanOrEqual(3);
@@ -531,13 +537,49 @@ describe("deleting", () => {
       deleted: ["a", "b"],
       failed: [],
       mayRevealOlder: false,
+      alreadyGone: [],
+    });
+  });
+
+  it("counts a job that is already gone as deleted, and says so", async () => {
+    deleteJob.mockImplementation(async (jobId: string) => {
+      if (jobId === "gone") {
+        throw new ApiRequestError(404, {
+          code: "job_not_found",
+          message: "This analysis no longer exists.",
+          details: null,
+        });
+      }
+      return {
+        job_id: jobId,
+        deleted: true,
+        deleted_files: 0,
+        deleted_job_ids: [jobId],
+      };
+    });
+    await expect(
+      deleteJobs(["a", "gone"], {
+        fallback: "x",
+        errorMessage: (error) =>
+          error instanceof ApiRequestError ? error.error.message : null,
+      }),
+    ).resolves.toEqual({
+      deleted: ["a", "gone"],
+      failed: [],
+      mayRevealOlder: false,
+      alreadyGone: ["gone"],
     });
   });
 
   it("does nothing for no jobs", async () => {
     await expect(
       deleteJobs([], { fallback: "x", errorMessage: () => null }),
-    ).resolves.toEqual({ deleted: [], failed: [], mayRevealOlder: false });
+    ).resolves.toEqual({
+      deleted: [],
+      failed: [],
+      mayRevealOlder: false,
+      alreadyGone: [],
+    });
     expect(deleteJob).not.toHaveBeenCalled();
   });
 });

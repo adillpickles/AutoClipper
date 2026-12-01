@@ -206,10 +206,15 @@ function openMenu(title: string, item: string) {
   fireEvent.click(screen.getByRole("menuitem", { name: item }));
 }
 
-/** Delete from a tile's or row's trash button. */
+/**
+ * Delete from a tile's or row's trash button. The dialog speaks of an analysis until a delete's
+ * answer has said the server removes whole rows, then of a VOD.
+ */
 function openDelete(title: string) {
   fireEvent.click(screen.getByRole("button", { name: `Delete ${title}` }));
-  return within(screen.getByRole("dialog", { name: "Delete this VOD?" }));
+  return within(
+    screen.getByRole("dialog", { name: /^Delete this (analysis|VOD)\?$/ }),
+  );
 }
 
 function chip(name: RegExp) {
@@ -614,9 +619,11 @@ describe("LibraryView", () => {
     const dialog = openDelete("Synthetic stream 1");
     const text = screen.getByRole("dialog").textContent ?? "";
     // Plain words: no index, no JSON.
+    // Before any delete has said what the server removes, only what's true either way.
     expect(text).toContain(
-      "Removes this VOD's analyses and clips from the library.",
+      "Removes this analysis and its clips from the library.",
     );
+    expect(text).not.toContain("older analysis");
     expect(text).toContain(
       "The rendered videos stay in your output folder unless you tick the box.",
     );
@@ -678,7 +685,8 @@ describe("LibraryView", () => {
   });
 
   it("surfaces delete errors in the dialog without removing the job", async () => {
-    state.listJobs.mockResolvedValueOnce(
+    // Every load (the list loads again after a failed delete) has the job still.
+    state.listJobs.mockResolvedValue(
       page([
         makeSummary({
           job_id: "job_err",
@@ -843,7 +851,7 @@ describe("LibraryView", () => {
 
     fireEvent.click(bar.getByRole("button", { name: "Delete 2" }));
     const dialog = within(
-      screen.getByRole("dialog", { name: "Delete 2 VODs?" }),
+      screen.getByRole("dialog", { name: "Delete 2 analyses?" }),
     );
     expect(dialog.getByText("Stream 1 and Stream 3")).toBeTruthy();
     expect(dialog.getByRole("checkbox").getAttribute("type")).toBe("checkbox");
@@ -905,10 +913,12 @@ describe("LibraryView", () => {
       before: undefined,
     });
     const dialog = within(
-      screen.getByRole("dialog", { name: "Clear all 25 VODs?" }),
+      screen.getByRole("dialog", { name: "Clear all 25 analyses?" }),
     );
     expect(
-      dialog.getByText("1 VOD that is still being analyzed stays."),
+      dialog.getByText(
+        "1 analysis stays: it's still being analyzed or rendering.",
+      ),
     ).toBeTruthy();
     await act(async () => {
       fireEvent.click(dialog.getByRole("button", { name: "Clear all" }));
@@ -924,7 +934,10 @@ describe("LibraryView", () => {
   });
 
   it("keeps the analyses that couldn't be deleted in the dialog, with the reason", async () => {
-    state.listJobs.mockResolvedValue(page(history(3)));
+    state.listJobs
+      .mockResolvedValueOnce(page(history(3)))
+      // The list loaded again after the failure: what the server still has.
+      .mockResolvedValue(page([history(3)[1]]));
     state.deleteJob.mockImplementation((jobId: string) =>
       jobId === "job_2"
         ? Promise.reject(
@@ -954,7 +967,7 @@ describe("LibraryView", () => {
     await act(async () => {
       fireEvent.click(
         within(
-          screen.getByRole("dialog", { name: "Clear all 3 VODs?" }),
+          screen.getByRole("dialog", { name: "Clear all 3 analyses?" }),
         ).getByRole("button", { name: "Clear all" }),
       );
     });
@@ -962,13 +975,23 @@ describe("LibraryView", () => {
     // The two that went are gone; the one that didn't stays, named, with why.
     expect(tiles()).toHaveLength(1);
     expect(within(tiles()[0]).getByText("Stream 2")).toBeTruthy();
+    // The deletes that went said the server removes whole rows: the words now say VODs.
     const dialog = within(
       screen.getByRole("dialog", { name: "Delete this VOD?" }),
     );
-    expect(dialog.getByRole("alert").textContent).toBe(
-      "1 VOD couldn't be deleted. A clip of it is rendering.",
+    const alert = dialog.getByRole("alert");
+    expect(alert.textContent).toContain(
+      "Deleted 2 of 3 VODs. 1 couldn't be deleted:",
     );
+    expect(
+      within(alert)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(["A clip of it is rendering."]);
     expect(dialog.getByText("Stream 2")).toBeTruthy();
+    expect(dialog.getByRole("button", { name: "Try again" })).toBeTruthy();
+    // The list behind the dialog was loaded again, so it's what the server has.
+    await waitFor(() => expect(tiles()).toHaveLength(1));
   });
 
   it("ends select mode after clearing a view of one VOD", async () => {
@@ -985,7 +1008,7 @@ describe("LibraryView", () => {
     await act(async () => {
       fireEvent.click(
         within(
-          screen.getByRole("dialog", { name: "Delete this VOD?" }),
+          screen.getByRole("dialog", { name: "Delete this analysis?" }),
         ).getByRole("button", { name: "Delete" }),
       );
     });
