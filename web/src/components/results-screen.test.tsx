@@ -1208,6 +1208,15 @@ const THREE: AnalysisResult = {
         { kind: "chat_rate", label: "Chat rate", detail: "6× usual (z=3.4)" },
       ],
       signal_strength: { chat_z: 3.4, audio_z: 2.6 },
+      display_score: 75,
+      grades: {
+        chat: { grade: "A", note: "Chat was far busier than usual" },
+        audio: {
+          grade: "B",
+          note: "Clearly louder than usual for this stream",
+        },
+        viewer_clips: { grade: "B", note: "A few viewers clipped this moment" },
+      },
     },
     {
       candidate_id: "c002",
@@ -1219,6 +1228,21 @@ const THREE: AnalysisResult = {
       n_viewer_clips: 0,
       top_signals: ["audio_rms_max_z"],
       title: "Loud audio spike",
+      display_score: 58,
+      grades: {
+        chat: {
+          grade: null,
+          note: "Chat wasn't measured here, so the score leaves it out",
+        },
+        audio: {
+          grade: "B",
+          note: "Clearly louder than usual for this stream",
+        },
+        viewer_clips: {
+          grade: "D",
+          note: "Viewers clipped other moments of this stream, but not this one",
+        },
+      },
     },
     {
       candidate_id: "c003",
@@ -1230,6 +1254,12 @@ const THREE: AnalysisResult = {
       n_viewer_clips: 1,
       top_signals: [],
       title: "Viewer-clipped moment",
+      display_score: 41,
+      grades: {
+        chat: { grade: "D", note: "Chat stayed near its usual pace" },
+        audio: { grade: "D", note: "About as loud as usual" },
+        viewer_clips: { grade: "C", note: "One viewer clipped this moment" },
+      },
     },
   ],
 };
@@ -1278,7 +1308,7 @@ describe("ResultsScreen views and the clip pop-up", () => {
     // The score is a ring over the cover, ahead of the title. It lets clicks through to the
     // tile, so a click on it opens the clip like the rest of the cover.
     const ring = within(tiles[0]).getByTestId("score-ring");
-    expect(ring.textContent).toContain("Score 99");
+    expect(ring.textContent).toContain("Score 75");
     expect(ring.closest(".pointer-events-none")).not.toBeNull();
     // Every class name resolved (a style that failed to load would read "undefined").
     expect(document.querySelector('[class*="undefined"]')).toBeNull();
@@ -1287,12 +1317,10 @@ describe("ResultsScreen views and the clip pop-up", () => {
         within(tiles[0]).getByRole("button", { name: /^clip 1:/i }),
       ) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    // Three moments: scaled from the lowest (1.05) to the best (3.42), √ of the position.
-    expect(tiles[0].textContent).toContain("Score 99");
-    expect(tiles[1].textContent).toContain(
-      `Score ${Math.round(50 + 49 * Math.sqrt((2.87 - 1.05) / (3.42 - 1.05)))}`,
-    );
-    expect(tiles[2].textContent).toContain("Score 50");
+    // Each moment's own fixed-scale score from the pipeline (#303), not scaled within the result.
+    expect(tiles[0].textContent).toContain("Score 75");
+    expect(tiles[1].textContent).toContain("Score 58");
+    expect(tiles[2].textContent).toContain("Score 41");
     expect(tiles[1].textContent).not.toContain("#1");
     expect(
       screen.getAllByRole("link", { name: /^edit clip \d$/i }),
@@ -1375,7 +1403,10 @@ describe("ResultsScreen views and the clip pop-up", () => {
     expect(within(grades).getAllByRole("listitem")).toHaveLength(3);
     expect(grades.textContent).toContain("Viewer clips:");
     expect(grades.textContent).toContain("not available");
-    expect(grades.textContent).toContain("Nobody clipped this moment");
+    expect(grades.textContent).toContain("Chat wasn't measured here");
+    expect(grades.textContent).toContain(
+      "Viewers clipped other moments of this stream, but not this one",
+    );
     // Download, Share and Edit are round icon buttons with names and no words.
     const actions = within(dialog).getByRole("group", { name: "Clip actions" });
     expect(actions.textContent?.trim()).toBe("");
@@ -1429,9 +1460,9 @@ describe("ResultsScreen views and the clip pop-up", () => {
     const details = within(dialog).getByText("Details").closest("details")!;
     expect(details.open).toBe(false);
     const signals = within(details).getByRole("list", { name: "Signals" });
-    // The chat rate is the Chat grade's note already, so Details doesn't say it again.
+    // The grades' notes are plain words (#303), so the chat rate's numbers are in Details, once.
     expect(signals.textContent).toContain("High laugh-reaction activity");
-    expect(signals.textContent).not.toContain("6× usual");
+    expect(signals.textContent).toContain("6× usual");
     expect(dialog.textContent?.match(/6× usual/g)).toHaveLength(1);
   });
 
@@ -1567,10 +1598,12 @@ describe("ResultsScreen views and the clip pop-up", () => {
     const rows = screen.getAllByTestId("clip-row");
     expect(rows).toHaveLength(3);
     const grades = within(rows[0]).getByRole("list", { name: "Grades" });
-    expect(grades.textContent).toContain("AChat: Chat rate: 6× usual (z=3.4)");
-    expect(grades.textContent).toContain("A-Audio");
+    expect(grades.textContent).toContain(
+      "AChat: Chat was far busier than usual",
+    );
+    expect(grades.textContent).toContain("BAudio");
     expect(within(rows[0]).getByTestId("score-ring").textContent).toContain(
-      "Score 99",
+      "Score 75",
     );
     expect(
       within(rows[0])

@@ -67,6 +67,12 @@ const RICH_CANDIDATE: Candidate = {
     },
   ],
   signal_strength: { chat_z: 3.4, audio_z: 2.6 },
+  display_score: 75,
+  grades: {
+    chat: { grade: "A", note: "Chat was far busier than usual" },
+    audio: { grade: "B", note: "The loudest moment of the stream" },
+    viewer_clips: { grade: "B", note: "A few viewers clipped this moment" },
+  },
 };
 
 function exportIn(
@@ -172,7 +178,7 @@ describe("ClipRow", () => {
     // The grades carry their notes on screen.
     const grades = screen.getByRole("list", { name: "Grades" });
     expect(grades.textContent).toContain("Chat:");
-    expect(grades.textContent).toContain("Chat rate: 6× usual stream rate");
+    expect(grades.textContent).toContain("Chat was far busier than usual");
     const actions = screen.getByRole("group", { name: "Clip actions" });
     expect(actions.textContent?.trim()).toBe("");
     for (const link of within(actions).getAllByRole("link")) {
@@ -197,9 +203,12 @@ describe("ClipRow", () => {
     );
     // The reason and the signal line both fall back to the feature's phrase.
     expect(screen.getAllByText("Chat exploded")).toHaveLength(2);
-    // Chat leads the top signals (A), two viewer clips (B).
+    // Saved before chat was measured per moment: no Chat grade, and the note says why (#303);
+    // two viewer clips are a B.
     const grades = screen.getByRole("list", { name: "Grades" });
-    expect(grades.textContent).toContain("AChat");
+    expect(grades.textContent).toContain(
+      "Chat: This result was saved before chat was graded",
+    );
     expect(grades.textContent).toContain("BViewer clips");
   });
 
@@ -304,6 +313,8 @@ describe("ClipRow", () => {
           top_signals: ["audio_rms_max_z"],
           signal_details: [],
           signal_strength: undefined,
+          display_score: undefined,
+          grades: undefined,
         }}
         score={99}
         clip={DONE}
