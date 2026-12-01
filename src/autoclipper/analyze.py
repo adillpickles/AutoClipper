@@ -89,7 +89,7 @@ from autoclipper.features.speech import (
 )
 from autoclipper.ffmpeg import FFmpegError, MediaInfo, Runner, probe
 from autoclipper.ingest.catalog import CatalogEntry, read_catalog
-from autoclipper.ingest.chat_coverage import partly_missing_warning
+from autoclipper.ingest.chat_coverage import chat_coverage, partly_missing_warning
 from autoclipper.ingest.media import normalized_audio_path, validate_video_id
 from autoclipper.ingest.twitch_api import Broadcaster, Vod
 from autoclipper.ingest.vod import (
@@ -510,13 +510,19 @@ def analyze_vod(
     # The chat replay is read once: its features, and its message count for the result (#188).
     n_chat_messages: int | None = None
     chat_features: pl.DataFrame | None = None
+    # Stretches the replay lost (#240): no chat reading there for the Chat grade (#303).
+    chat_gaps: tuple[tuple[float, float], ...] = ()
     if chat_ok:
         messages = pl.read_parquet(chat_path(data_dir, video_id))
         n_chat_messages = messages.height
-        # A replay with long holes inside busy chat (#240), counted inside the range only.
-        gappy = partly_missing_warning(messages["offset_s"].to_list(), vod.duration_s, span=span)
+        # A replay with long holes inside busy chat (#240), warned about inside the range only.
+        offsets = messages["offset_s"].to_list()
+        gappy = partly_missing_warning(offsets, vod.duration_s, span=span)
         if gappy is not None:
             add_warning("chat_partly_missing", gappy)
+        # A VOD without a positive length (Helix reports 0s for some) can't be measured.
+        if math.isfinite(vod.duration_s) and vod.duration_s > 0:
+            chat_gaps = chat_coverage(offsets, vod.duration_s).suspect_gaps
         chat_features = _timed(
             "chat_features", lambda: compute_chat_features(windows, messages, lexicon=lexicon)
         )
@@ -645,6 +651,10 @@ def analyze_vod(
             duration_s=vod.duration_s,
             audio_path=audio_wav,
             ranking_flags=flags,
+            # Whether the VOD's clips couldn't be fetched (None) or it has none (0), and its
+            # clip rate, for the Viewer clips grade; lost chat isn't graded as quiet (#303).
+            n_viewer_clips_total=n_viewer_clips_total,
+            chat_missing_spans=chat_gaps or None,
         ),
     )
     if title_polisher is not None:

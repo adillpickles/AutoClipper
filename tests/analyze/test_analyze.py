@@ -409,6 +409,12 @@ def test_a_vod_with_zero_viewer_clips_is_not_a_warning(
     assert result.candidates
     assert all(candidate.source == "discovered" for candidate in result.candidates)
     assert all(candidate.n_viewer_clips == 0 for candidate in result.candidates)
+    # Nobody clipping the VOD yet isn't a D for every moment: the grade is unavailable, and
+    # says why (the result's clip total reaches the explanations, #302).
+    for candidate in result.candidates:
+        assert candidate.grades is not None
+        assert candidate.grades.viewer_clips.grade is None
+        assert "Nobody has clipped this VOD yet" in candidate.grades.viewer_clips.note
     # The progress screen's counts (#188): every chat message read, every 10 s window scored.
     assert result.n_chat_messages == pl.read_parquet(chat_path(data, VIDEO_ID)).height > 0
     assert result.n_windows == 360  # a 3600 s VOD in 10 s windows
@@ -986,6 +992,11 @@ def test_an_unreadable_snapshot_degrades_with_recovery_advice(
         assert str(data) not in advice  # no absolute host path in user-facing warnings
         assert result.n_viewer_clips_total is None
         assert all(candidate.source == "discovered" for candidate in result.candidates)
+        # The clips couldn't be read, which the Viewer clips grade says (#302).
+        for candidate in result.candidates:
+            assert candidate.grades is not None
+            assert candidate.grades.viewer_clips.grade is None
+            assert "couldn't be fetched" in candidate.grades.viewer_clips.note
         damaged.write_bytes(keep)
 
 
@@ -1881,6 +1892,14 @@ def test_a_gappy_chat_replay_warns_chat_partly_missing(
     warnings = {w.code: w.message for w in result.warnings}
     assert "minutes 1-3 of the VOD" in warnings["chat_partly_missing"]  # 80-200 s
     assert result.candidates  # chat signals degrade, the job still ranks
+    # Chat the download lost isn't graded as a quiet chat (#302): a moment inside the hole has
+    # no Chat grade, and one outside it has one.
+    inside = [c for c in result.candidates if c.start_s >= 80.0 and c.end_s <= 200.0]
+    outside = [c for c in result.candidates if c.end_s <= 80.0 or c.start_s >= 200.0]
+    assert inside
+    assert outside
+    assert all(c.grades is not None and c.grades.chat.grade is None for c in inside)
+    assert all(c.grades is not None and c.grades.chat.grade is not None for c in outside)
     assert pl.read_parquet(chat_file).height == gappy.height  # kept, not deleted
     # A range that ends before the hole doesn't hear about it (#265 review).
     before = run("before", range_end_s=70.0)
