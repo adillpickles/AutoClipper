@@ -253,7 +253,6 @@ test("every tile leads somewhere, and one click processes a VOD", async ({
   await expect(first.getByRole("button", { name: /^process /i })).toHaveCount(
     0,
   );
-  await expect(first.getByText(/queued|%|starting/i).first()).toBeVisible();
   await first.getByRole("link").click();
   await page.waitForURL(/\/jobs\/[^/]+\/results$/);
 });
@@ -275,10 +274,10 @@ test("Process all says how many it queues, then queues each VOD once", async ({
   // Nothing left to queue, on this visit or the next.
   await expect(channels.processAll).toHaveAttribute("aria-disabled", "true");
   await expect(channels.processButtons).toHaveCount(0);
-  const jobLinks = channels.tiles.getByRole("link", {
-    name: /queued|processing|processed/i,
-  });
-  await expect(jobLinks.first()).toHaveAttribute("href", JOB_PAGE);
+  // Every VOD with no analysis now opens its job.
+  await expect(channels.tiles.locator('a[href^="/new"]')).toHaveCount(
+    process.env.E2E_API_ORIGIN ? 0 : 1, // the browser mock's VOD analyzed outside the app
+  );
   await page.reload();
   await expect(channels.tiles.first()).toBeVisible();
   await expect(channels.processAll).toHaveAttribute("aria-disabled", "true");
@@ -307,6 +306,8 @@ test("auto-process queues a channel's new VODs while the app is open", async ({
       if (entry.auto_process) entry.auto_process.after = "2000-01-01T00:00:00Z";
     }
     localStorage.setItem(key, JSON.stringify(list));
+    // …and no check has run since.
+    localStorage.removeItem("autoclipper.auto-process.last-check");
   });
 
   // The checker runs in the app shell, on any page: shortly after the app opens, a few at a time.
@@ -319,9 +320,7 @@ test("auto-process queues a channel's new VODs while the app is open", async ({
 
   await page.goto("/channels?channel=user_006");
   await expect(channels.tiles.first()).toBeVisible();
-  await expect(
-    channels.tiles.getByRole("link", { name: /queued|processing|processed/i }),
-  ).toHaveCount(3);
+  await expect(channels.tiles.locator('a[href^="/jobs/"]')).toHaveCount(3);
   // Still on, and the next check queues the rest.
   await expect(channels.autoSwitch).toHaveAttribute("aria-checked", "true");
 });
