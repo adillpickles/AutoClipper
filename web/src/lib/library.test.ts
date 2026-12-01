@@ -133,8 +133,8 @@ describe("titles and links", () => {
   });
 
   it("links a channel to its page when its login is known", () => {
-    expect(channelPageHref(job({ broadcaster_login: "Jynxzi" }))).toBe(
-      "/channels?channel=Jynxzi",
+    expect(channelPageHref(job({ broadcaster_login: "user_002" }))).toBe(
+      "/channels?channel=user_002",
     );
     expect(channelPageHref(job({ broadcaster_login: null }))).toBeNull();
     expect(channelPageHref(job({ broadcaster_login: "  " }))).toBeNull();
@@ -175,8 +175,8 @@ describe("filters", () => {
 
   it("writes the filter and channel into the URL", () => {
     expect(libraryUrl({ state: "all", channel: null })).toBe("/library");
-    expect(libraryUrl({ state: "failed", channel: "jynxzi" })).toBe(
-      "/library?state=failed&channel=jynxzi",
+    expect(libraryUrl({ state: "failed", channel: "user_002" })).toBe(
+      "/library?state=failed&channel=user_002",
     );
   });
 
@@ -200,37 +200,37 @@ describe("filters", () => {
   });
 
   it("names a channel by its login in any case, its broadcaster ID, or none", () => {
-    const jynxzi = job({ broadcaster_id: "1", broadcaster_login: "jynxzi" });
+    const tracked = job({ broadcaster_id: "1", broadcaster_login: "user_002" });
     const unknown = job({
       broadcaster_id: null,
       broadcaster_login: null,
       broadcaster_display_name: null,
     });
-    expect(matchesChannel(jynxzi, "jynxzi")).toBe(true);
-    expect(matchesChannel(jynxzi, "Jynxzi")).toBe(true);
-    expect(matchesChannel(jynxzi, "1")).toBe(true);
-    expect(matchesChannel(jynxzi, "kaicenat")).toBe(false);
-    expect(matchesChannel(jynxzi, NO_CHANNEL)).toBe(false);
+    expect(matchesChannel(tracked, "user_002")).toBe(true);
+    expect(matchesChannel(tracked, "USER_002")).toBe(true);
+    expect(matchesChannel(tracked, "1")).toBe(true);
+    expect(matchesChannel(tracked, "user_003")).toBe(false);
+    expect(matchesChannel(tracked, NO_CHANNEL)).toBe(false);
     expect(matchesChannel(unknown, NO_CHANNEL)).toBe(true);
-    expect(matchesChannel(unknown, "jynxzi")).toBe(false);
+    expect(matchesChannel(unknown, "user_002")).toBe(false);
   });
 
   it("narrows a loaded library to a channel and search, then a state, counting before the state", () => {
-    const jynxzi = {
+    const tracked = {
       broadcaster_id: "1",
-      broadcaster_login: "jynxzi",
-      broadcaster_display_name: "Jynxzi",
+      broadcaster_login: "user_002",
+      broadcaster_display_name: "user_002",
     };
     const library = [
-      job({ ...jynxzi, job_id: "j1", title: "Ranked grind", state: "done" }),
-      job({ ...jynxzi, job_id: "j2", title: "Ranked again", state: "failed" }),
-      job({ ...jynxzi, job_id: "j3", title: "Chatting", state: "running" }),
+      job({ ...tracked, job_id: "j1", title: "Ranked grind", state: "done" }),
+      job({ ...tracked, job_id: "j2", title: "Ranked again", state: "failed" }),
+      job({ ...tracked, job_id: "j3", title: "Chatting", state: "running" }),
       job({
         job_id: "k1",
-        title: "Ranked with Kai",
+        title: "Ranked with a friend",
         broadcaster_id: "2",
-        broadcaster_login: "kaicenat",
-        broadcaster_display_name: "Kai Cenat",
+        broadcaster_login: "user_003",
+        broadcaster_display_name: "user_003",
       }),
     ];
     const ids = (jobs: JobSummary[]) => jobs.map((item) => item.job_id);
@@ -251,7 +251,7 @@ describe("filters", () => {
 
     expect(
       ids(
-        filterJobs(library, { query: "", filter: "all", channel: "jynxzi" })
+        filterJobs(library, { query: "", filter: "all", channel: "user_002" })
           .items,
       ),
     ).toEqual(["j1", "j2", "j3"]);
@@ -259,7 +259,7 @@ describe("filters", () => {
     const searched = filterJobs(library, {
       query: "ranked",
       filter: "done",
-      channel: "jynxzi",
+      channel: "user_002",
     });
     expect(ids(searched.items)).toEqual(["j1"]);
     // The chips count each state within the channel and search, whatever the state filter.
@@ -336,7 +336,7 @@ describe("groupByChannel", () => {
       job({
         job_id: "a",
         broadcaster_id: "1",
-        broadcaster_display_name: "Jynxzi",
+        broadcaster_display_name: "user_002",
         profile_image_url: "https://example.test/j.png",
         created_at: "2026-11-27T10:00:00Z",
       }),
@@ -349,15 +349,15 @@ describe("groupByChannel", () => {
       job({
         job_id: "c",
         broadcaster_id: "2",
-        broadcaster_display_name: "Kai Cenat",
+        broadcaster_display_name: "user_003",
         created_at: "2026-11-26T10:00:00Z",
       }),
       job({
         job_id: "d",
         broadcaster_id: "1",
         // Only the older job has the login; the card links with it all the same.
-        broadcaster_login: "jynxzi",
-        broadcaster_display_name: "Jynxzi",
+        broadcaster_login: "user_002",
+        broadcaster_display_name: "user_002",
         profile_image_url: null,
         created_at: "2026-11-25T10:00:00Z",
       }),
@@ -375,10 +375,10 @@ describe("groupByChannel", () => {
     ).toEqual([
       {
         key: "1",
-        param: "jynxzi",
-        name: "Jynxzi",
+        param: "user_002",
+        name: "user_002",
         avatarUrl: "https://example.test/j.png",
-        href: "/channels?channel=jynxzi",
+        href: "/channels?channel=user_002",
         count: 2,
         latestAt: "2026-11-27T10:00:00Z",
       },
@@ -386,7 +386,7 @@ describe("groupByChannel", () => {
         key: "2",
         // No login: the broadcaster ID, and no page to link to.
         param: "2",
-        name: "Kai Cenat",
+        name: "user_003",
         avatarUrl: null,
         href: null,
         count: 1,
@@ -410,8 +410,8 @@ describe("groupByChannel", () => {
 
   it("falls back to the login when there is no broadcaster ID", () => {
     expect(
-      channelKey(job({ broadcaster_id: null, broadcaster_login: "jynxzi" })),
-    ).toBe("jynxzi");
+      channelKey(job({ broadcaster_id: null, broadcaster_login: "user_002" })),
+    ).toBe("user_002");
   });
 });
 

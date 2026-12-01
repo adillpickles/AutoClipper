@@ -190,11 +190,11 @@ function channelJob(
 ): JobSummary {
   return makeSummary({
     job_id: id,
-    title: `Jynxzi ${id}`,
+    title: `user_002 ${id}`,
     broadcaster_id: "1",
-    broadcaster_display_name: "Jynxzi",
-    broadcaster_login: "jynxzi",
-    profile_image_url: "https://example.test/jynxzi.png",
+    broadcaster_display_name: "user_002",
+    broadcaster_login: "user_002",
+    profile_image_url: "https://example.test/user_002.png",
     ...overrides,
   });
 }
@@ -1248,16 +1248,16 @@ describe("LibraryView", () => {
   });
 
   it("groups by channel, links each channel and job, then narrows the gallery to one", async () => {
-    const kai = makeSummary({
+    const otherChannel = makeSummary({
       job_id: "k1",
-      title: "Kai k1",
+      title: "user_003 k1",
       broadcaster_id: "2",
-      broadcaster_display_name: "Kai Cenat",
-      broadcaster_login: "kaicenat",
+      broadcaster_display_name: "user_003",
+      broadcaster_login: "user_003",
     });
     const all = [
       channelJob("j1"),
-      kai,
+      otherChannel,
       channelJob("j2", { state: "failed" }),
       makeSummary({
         job_id: "u1",
@@ -1270,13 +1270,13 @@ describe("LibraryView", () => {
     state.listJobs.mockImplementation(() => Promise.resolve(page(all)));
 
     render(<LibraryView />);
-    await screen.findByText("Jynxzi j1");
+    await screen.findByText("user_002 j1");
     expect(window.localStorage.getItem(LIBRARY_LAYOUT_KEY)).toBeNull();
     // In the gallery each tile names its channel, as a link to the channel's page.
-    const tile = link("Jynxzi j1").closest("li") as HTMLLIElement;
+    const tile = link("user_002 j1").closest("li") as HTMLLIElement;
     expect(
-      within(tile).getByRole("link", { name: "Jynxzi" }).getAttribute("href"),
-    ).toBe("/channels?channel=jynxzi");
+      within(tile).getByRole("link", { name: "user_002" }).getAttribute("href"),
+    ).toBe("/channels?channel=user_002");
 
     await act(async () => {
       fireEvent.click(viewOption("By channel"));
@@ -1292,8 +1292,8 @@ describe("LibraryView", () => {
     // Newest first, analyses without a channel last.
     const headings = sections.getAllByRole("heading", { level: 2 });
     expect(headings).toEqual([
-      sections.getByRole("heading", { name: "Jynxzi" }),
-      sections.getByRole("heading", { name: "Kai Cenat" }),
+      sections.getByRole("heading", { name: "user_002" }),
+      sections.getByRole("heading", { name: "user_003" }),
       sections.getByRole("heading", { name: "Unknown channel" }),
     ]);
     expect(screen.getByText("3 channels · 4 analyses")).toBeTruthy();
@@ -1301,48 +1301,48 @@ describe("LibraryView", () => {
     // A channel's name leads to its page; an unknown channel has none, and a neutral icon
     // instead of "UC" initials.
     expect(within(headings[0]).getByRole("link").getAttribute("href")).toBe(
-      "/channels?channel=jynxzi",
+      "/channels?channel=user_002",
     );
     expect(within(headings[2]).queryByRole("link")).toBeNull();
     expect(within(headings[2]).queryByText("UC")).toBeNull();
     expect(headings[2].querySelector("svg")).toBeTruthy();
     // Each section lists its analyses; every one opens its job page, and says the channel
     // only once, in the heading.
-    const jynxzi = within(screen.getByRole("list", { name: "Jynxzi" }));
-    expect(jynxzi.getAllByRole("listitem")).toHaveLength(2);
+    const user_002 = within(screen.getByRole("list", { name: "user_002" }));
+    expect(user_002.getAllByRole("listitem")).toHaveLength(2);
     expect(
-      jynxzi.getByRole("link", { name: "Jynxzi j1" }).getAttribute("href"),
+      user_002.getByRole("link", { name: "user_002 j1" }).getAttribute("href"),
     ).toBe("/jobs/j1/results");
-    expect(jynxzi.queryByRole("link", { name: "Jynxzi" })).toBeNull();
+    expect(user_002.queryByRole("link", { name: "user_002" })).toBeNull();
     const loads = state.listJobs.mock.calls.length;
 
     await act(async () => {
       fireEvent.click(
-        screen.getByRole("button", { name: "Show all 2 VODs of Jynxzi" }),
+        screen.getByRole("button", { name: "Show all 2 VODs of user_002" }),
       );
     });
     expect(viewOption("Gallery").getAttribute("aria-checked")).toBe("true");
     // The login, which reads and shares better than the broadcaster ID.
-    expect(window.location.search).toBe("?channel=jynxzi");
+    expect(window.location.search).toBe("?channel=user_002");
     expect(tiles()).toHaveLength(2);
-    expect(screen.queryByText("Kai k1")).toBeNull();
+    expect(screen.queryByText("user_003 k1")).toBeNull();
     expect(chip(/^all/i).textContent).toBe("All2");
     // The channel's tag names it, so the tiles don't repeat it.
-    expect(within(jobs()).queryByRole("link", { name: "Jynxzi" })).toBeNull();
+    expect(within(jobs()).queryByRole("link", { name: "user_002" })).toBeNull();
 
     // The status filter applies within the channel.
     await act(async () => {
       fireEvent.click(chip(/failed/i));
     });
     expect(tiles()).toHaveLength(1);
-    expect(window.location.search).toBe("?state=failed&channel=jynxzi");
+    expect(window.location.search).toBe("?state=failed&channel=user_002");
     // Picking a channel and filtering within it used the library already loaded.
     expect(state.listJobs.mock.calls.length).toBe(loads);
 
     // Without a channel, the gallery pages from the server again.
     await act(async () => {
       fireEvent.click(
-        screen.getByRole("button", { name: "Remove filter: Jynxzi" }),
+        screen.getByRole("button", { name: "Remove filter: user_002" }),
       );
     });
     expect(window.location.search).toBe("?state=failed");
@@ -1356,7 +1356,7 @@ describe("LibraryView", () => {
   });
 
   it("names the channel from the whole library even when nothing in it matches", async () => {
-    state.searchParams = new URLSearchParams("channel=jynxzi&state=running");
+    state.searchParams = new URLSearchParams("channel=user_002&state=running");
     state.listJobs.mockResolvedValueOnce(
       page([channelJob("j1"), channelJob("j2", { state: "failed" })]),
     );
@@ -1365,7 +1365,7 @@ describe("LibraryView", () => {
     expect(await screen.findByText("No matching analyses")).toBeTruthy();
     // The tag names the channel, not its login or ID, though no running job of it is shown.
     expect(
-      screen.getByRole("button", { name: "Remove filter: Jynxzi" }),
+      screen.getByRole("button", { name: "Remove filter: user_002" }),
     ).toBeTruthy();
     expect(chip(/^all/i).textContent).toBe("All2");
     expect(chip(/running/i).textContent).toBe("Running0");
@@ -1373,13 +1373,13 @@ describe("LibraryView", () => {
 
   it("filters and searches a channel in the browser, from one full load", async () => {
     vi.useFakeTimers();
-    state.searchParams = new URLSearchParams("channel=jynxzi");
+    state.searchParams = new URLSearchParams("channel=user_002");
     state.listJobs.mockResolvedValue(
       page([
         channelJob("j1", { title: "Ranked grind" }),
         channelJob("j2", { title: "Ranked again", state: "failed" }),
         channelJob("j3", { title: "Just chatting" }),
-        makeSummary({ job_id: "k1", title: "Ranked with Kai" }),
+        makeSummary({ job_id: "k1", title: "Ranked with a friend" }),
       ]),
     );
 
@@ -1402,7 +1402,7 @@ describe("LibraryView", () => {
       await vi.advanceTimersByTimeAsync(300);
     });
     expect(tiles()).toHaveLength(2);
-    expect(screen.queryByText("Ranked with Kai")).toBeNull();
+    expect(screen.queryByText("Ranked with a friend")).toBeNull();
     expect(chip(/^all/i).textContent).toBe("All2");
     expect(chip(/done/i).textContent).toBe("Done1");
 
@@ -1423,14 +1423,14 @@ describe("LibraryView", () => {
   });
 
   it("shows a channel 20 jobs at a time from the loaded library", async () => {
-    state.searchParams = new URLSearchParams("channel=jynxzi");
+    state.searchParams = new URLSearchParams("channel=user_002");
     const many = Array.from({ length: 45 }, (_, index) =>
       channelJob(`j${index + 1}`),
     );
     state.listJobs.mockResolvedValueOnce(page(many));
 
     render(<LibraryView />);
-    await screen.findByText("Jynxzi j1");
+    await screen.findByText("user_002 j1");
     expect(tiles()).toHaveLength(20);
     expect(screen.getByText("Showing 20 of 45")).toBeTruthy();
 
