@@ -92,9 +92,10 @@ async function expectPhoneTitleRoom(page: Page) {
       width: element.getBoundingClientRect().width,
     };
   });
-  // A title that shows whole needs no more room; a longer one gets two lines of at least 90px.
+  // A title that shows whole needs no more room; a longer one gets two lines of at least 84px
+  // (with every status chip the top bar can show, a server's setup warning included).
   if (cut) {
-    expect(width).toBeGreaterThanOrEqual(90);
+    expect(width).toBeGreaterThanOrEqual(84);
     expect(lines).toBeGreaterThan(1.9);
   }
 }

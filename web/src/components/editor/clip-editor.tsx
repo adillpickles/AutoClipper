@@ -935,12 +935,13 @@ export function ClipEditor() {
       fallbackId: result.vod.video_id,
     });
 
-  // On a phone the score moves into the (i), so the rank and title keep their room, and a long
-  // title wraps onto a second line instead of being cut short.
+  // On a phone the score moves into the (i) and the rank is read out but not shown (the
+  // timeline's clip label shows it just below), so the title keeps its room; a long title
+  // wraps onto a second line instead of being cut short.
   const title = (
     <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
       <h1 className="flex min-w-0 items-baseline gap-1.5 overflow-hidden text-base font-semibold tracking-tight sm:gap-2 sm:text-title">
-        <span className="shrink-0 font-medium text-ink-tertiary tabular-nums">
+        <span className="shrink-0 font-medium text-ink-tertiary tabular-nums max-sm:sr-only">
           #{candidate.rank}
         </span>
         <span
