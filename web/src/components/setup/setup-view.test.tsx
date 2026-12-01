@@ -155,10 +155,13 @@ describe("SetupView", () => {
     const customise = openCustomise();
     fireEvent.click(within(customise).getByRole("radio", { name: "Clips" }));
     fireEvent.click(within(customise).getByRole("radio", { name: "60–90s" }));
-    fireEvent.click(within(customise).getByRole("radio", { name: "Gameplay" }));
+    // "Gameplay" until the Settings lane renames it "Full frame" (#319).
+    fireEvent.click(
+      within(customise).getByRole("radio", { name: /^(Gameplay|Full frame)$/ }),
+    );
     fireEvent.click(within(customise).getByRole("radio", { name: "Karaoke" }));
-    expect(screen.getByTestId("customise-summary").textContent).toBe(
-      "Gameplay, Karaoke captions, 60–90s clips",
+    expect(screen.getByTestId("customise-summary").textContent).toMatch(
+      /^(Gameplay|Full frame), Karaoke captions, 60–90s clips$/,
     );
 
     fireEvent.click(findMoments());

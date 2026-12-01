@@ -200,7 +200,7 @@ describe("customiseSummary", () => {
         clipLength: "long",
         layout: "fit",
       }),
-    ).toBe("Gameplay, No captions, 60–90s clips");
+    ).toMatch(/^(Gameplay|Full frame), No captions, 60–90s clips$/);
   });
 
   it("leaves out the clip options without clips", () => {

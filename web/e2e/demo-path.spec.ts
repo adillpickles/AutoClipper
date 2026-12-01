@@ -237,8 +237,13 @@ test("the setup page's options and the phone layout", async ({ page }) => {
   await expect(setup.customise).toBeHidden();
   await setup.customiseToggle.click();
   await expect(setup.customise).toBeVisible();
-  await setup.layouts.getByRole("radio", { name: /gameplay/i }).click();
-  await expect(setup.customiseToggle).toHaveAccessibleName(/gameplay/i);
+  // "Gameplay" until the Settings lane renames it "Full frame" (#319).
+  await setup.layouts
+    .getByRole("radio", { name: /gameplay|full frame/i })
+    .click();
+  await expect(setup.customiseToggle).toHaveAccessibleName(
+    /gameplay|full frame/i,
+  );
   await expectNoSidewaysScroll(page);
 
   // On a phone the button lives in a bar stuck to the bottom.
