@@ -32,7 +32,7 @@
       "n_viewer_clips": 0,
       "top_signals": ["audio_rms_max_z"],
       "title": "Loudest moment of stream",
-      "reason": "Loudest moment of the stream",
+      "reason": "The stream hit its loudest point",
       "signal_details": [
         {
           "kind": "audio_loudness",
@@ -43,6 +43,21 @@
       "signal_strength": {
         "chat_z": null,
         "audio_z": 2.1
+      },
+      "display_score": 45,
+      "grades": {
+        "chat": {
+          "grade": null,
+          "note": "No chat replay was available for this VOD, so the score leaves chat out"
+        },
+        "audio": {
+          "grade": "B",
+          "note": "Clearly louder than usual for this stream"
+        },
+        "viewer_clips": {
+          "grade": "D",
+          "note": "Viewers clipped other moments of this stream, but not this one"
+        }
       }
     },
     {

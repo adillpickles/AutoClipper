@@ -27,7 +27,7 @@
       "n_viewer_clips": 0,
       "top_signals": ["chat_msg_rate_z"],
       "title": "Hype chat surge",
-      "reason": "Chat jumped to 4× its usual rate with lots of hype reactions",
+      "reason": "Chat got hyped",
       "signal_details": [
         {
           "kind": "chat_rate",
@@ -43,6 +43,21 @@
       "signal_strength": {
         "chat_z": 2.4,
         "audio_z": 1.1
+      },
+      "display_score": 58,
+      "grades": {
+        "chat": {
+          "grade": "B",
+          "note": "Clearly more hype in chat than usual"
+        },
+        "audio": {
+          "grade": "C",
+          "note": "A little louder than usual"
+        },
+        "viewer_clips": {
+          "grade": null,
+          "note": "Nobody has clipped this VOD yet, so the score leaves viewer clips out"
+        }
       }
     }
   ],
