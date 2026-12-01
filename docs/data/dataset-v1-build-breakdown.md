@@ -304,14 +304,10 @@ Use a fresh output root for a rebuild; do not overwrite the frozen `v1`.
 
 ## 7. Remaining work and the #41 handoff
 
-Before treating issue #40 as fully closed, complete the full-playback viewing
-check and the team-storage handoff. The bundles are still local and have not been
-uploaded to Drive. The existing private Drive
-collection remains the reusable source for rebuilding.
-The [acceptance handoff](dataset-v1-acceptance.md) now supplies exact playback and
-teammate rebuild instructions and private record templates. The attempted bundle
-upload returned HTTP 403 (`insufficientParentPermissions`), so the local bundles
-still need a writable team destination.
+Full-speed playback with audio and an independent teammate rebuild remain open
+for issue #40. The [acceptance handoff](dataset-v1-acceptance.md) links to the
+bundles in team storage and provides the playback and rebuild instructions. The
+existing private Drive collection contains the rebuild inputs.
 
 For #41, use the saved fold's validation streamer for iteration and reserve test
 numbers for the final write-up. Generate baseline candidates from chat/audio

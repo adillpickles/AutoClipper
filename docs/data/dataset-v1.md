@@ -70,15 +70,12 @@ records the effect of the position change on the label population.
 
 ## Reusing and rebuilding
 
-The locally prepared bundle is `data/pilot-v1/dataset-v1.zip` (git-ignored). It
-contains `processed/datasets/v1/`, `splits/v1.json`, the active list and lexicon,
-review notes and checksums. It has the tables needed by #41–#43, without source
-audio, chat messages or review media. It has not been uploaded to Drive. Keep it
-within the team's approved project storage/access; the private Drive collection
-remains the reusable source for a complete rebuild. The connector's upload to
-the team folder returned HTTP 403 (`insufficientParentPermissions`); bundle
-publication needs a writable destination. See the acceptance handoff for the
-prepared files and checksums.
+The team can download `dataset-v1.zip` from the folder linked in the
+[acceptance handoff](dataset-v1-acceptance.md#artifacts-and-access). It contains
+`processed/datasets/v1/`, `splits/v1.json`, the active list and lexicon, review
+notes and checksums. It has the derived tables needed by #41–#43. Source audio
+and chat are in the private source collection. Review media is in a separate
+bundle. Keep local copies under the git-ignored `data/` directory.
 
 With locked dependencies and a fresh copy of the source collection's `data/` root:
 

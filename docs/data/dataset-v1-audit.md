@@ -88,9 +88,10 @@ new head's check results determine whether the fix passes.
   and comparison. The local bundle is reusable, and the shared Drive folder
   contains the source collection. Local verification on one machine establishes
   same-host reproducibility.
-- **Bundle access.** The connector upload to the team folder was rejected with
-  HTTP 403 (`insufficientParentPermissions`). The three handoff ZIPs are prepared
-  locally; a writable team destination or an editor's upload is still needed.
+
+The initial connector upload returned HTTP 403 (`insufficientParentPermissions`).
+Team access was confirmed on 2026-11-30 and all three ZIPs are listed in the
+Drive folder linked from the [acceptance handoff](dataset-v1-acceptance.md#artifacts-and-access).
 
 The frozen dataset and review media stay in project storage. The repository
 contains the code and regression tests. Derived statistics stay in private team storage.
