@@ -11,6 +11,11 @@ export function timelineView(page: Page) {
       .getByRole("radio", { name: /^timeline$/i })
       .or(main.getByRole("button", { name: /^timeline$/i }))
       .first(),
+    /** The results toolbar's Grid view switch (to leave the timeline and come back). */
+    showGrid: main
+      .getByRole("radio", { name: /^grid$/i })
+      .or(main.getByRole("button", { name: /^grid$/i }))
+      .first(),
     /** The 16:9 frame; `data-mode` is what plays: `twitch`, `file`, `none` or `pending`. */
     player: page.getByTestId("vod-player"),
     playerVideo: page.getByTestId("vod-player-video"),

@@ -1332,6 +1332,98 @@ describe("StreamTimeline", () => {
     });
   });
 
+  describe("placement", () => {
+    /** Put the view's top and the track's bottom where a header above would leave them. */
+    function layOut(viewTop: number, trackBottom: number) {
+      screen.getByTestId("stream-timeline").getBoundingClientRect = () =>
+        ({ top: viewTop }) as DOMRect;
+      screen.getByTestId("scrub-track").getBoundingClientRect = () =>
+        ({ bottom: trackBottom, left: 0, width: 360 }) as DOMRect;
+    }
+
+    /** Let the frame the view places itself in run. */
+    async function nextFrame() {
+      await act(
+        () =>
+          new Promise<void>((resolve) =>
+            requestAnimationFrame(() => resolve()),
+          ),
+      );
+    }
+
+    it("scrolls once, when first shown, so the player and the track are on screen", async () => {
+      const scrollBy = vi
+        .spyOn(window, "scrollBy")
+        .mockImplementation(() => {});
+      const { rerender, props } = renderTimeline();
+      layOut(600, 1200);
+      await settle();
+      await nextFrame();
+
+      // jsdom's window is 768 px tall: the track's bottom needs 1200 + 12 − 768.
+      expect(scrollBy).toHaveBeenCalledTimes(1);
+      expect(scrollBy).toHaveBeenCalledWith({ top: 444, behavior: "smooth" });
+      // Never again for this view, whatever happens on it.
+      rerender(<StreamTimeline {...props} selectedId="c003" />);
+      fireEvent.keyDown(playhead(), { key: "PageDown" });
+      await settle();
+      await nextFrame();
+      expect(scrollBy).toHaveBeenCalledTimes(1);
+      // No focus is taken.
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    it("jumps instead of gliding under reduced motion", async () => {
+      const scrollBy = vi
+        .spyOn(window, "scrollBy")
+        .mockImplementation(() => {});
+      const reduce = vi.fn((query: string) => ({
+        matches: query.includes("reduce"),
+        media: query,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }));
+      vi.stubGlobal("matchMedia", reduce);
+      try {
+        renderTimeline();
+        layOut(600, 1200);
+        await settle();
+        await nextFrame();
+        expect(scrollBy).toHaveBeenCalledWith({ top: 444, behavior: "auto" });
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it("doesn't scroll when everything is already on screen", async () => {
+      const scrollBy = vi
+        .spyOn(window, "scrollBy")
+        .mockImplementation(() => {});
+      renderTimeline();
+      layOut(120, 700);
+      await settle();
+      await nextFrame();
+      expect(scrollBy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("time read-out", () => {
+    it("reads the time against what the track shows: the analyzed part, or the whole VOD", () => {
+      renderTimeline({ analysisRange: { start_s: 100, end_s: 300 } });
+
+      expect(screen.getByTestId("player-time").textContent).toBe("1:58 / 5:00");
+      expect(playhead().getAttribute("aria-valuetext")).toMatch(
+        /^1:58 in the analyzed part, 1:40 to 5:00, /,
+      );
+
+      fireEvent.click(screen.getByRole("radio", { name: "Whole VOD" }));
+      expect(screen.getByTestId("player-time").textContent).toBe("1:58 / 6:00");
+      expect(playhead().getAttribute("aria-valuetext")).toMatch(
+        /^1:58 of 6:00, /,
+      );
+    });
+  });
+
   describe("chat activity", () => {
     it("draws a quiet chat on a baseline and a chat with no data as hatched bands", () => {
       const chat: (number | null)[] = [

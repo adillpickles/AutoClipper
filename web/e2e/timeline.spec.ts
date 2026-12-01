@@ -163,3 +163,26 @@ test("timeline: the player follows the scrub, snaps to top moments and opens cli
 
   expect(thirdParty).toEqual([]);
 });
+
+test("timeline: opens with the player and the whole track on screen", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openFinishedResults(page);
+  const timeline = timelineView(page);
+
+  // The results header and toolbar sit above the view: choosing the timeline brings the player
+  // and the track on screen together, at a laptop's size and on a phone.
+  for (const size of [
+    { width: 1440, height: 900 },
+    { width: 375, height: 812 },
+  ]) {
+    await page.setViewportSize(size);
+    await timeline.showGrid.click();
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await timeline.show.click();
+    await expect(timeline.track).toBeInViewport({ ratio: 1 });
+    await expect(timeline.player).toBeInViewport({ ratio: 1 });
+    await expect(timeline.play).toBeInViewport();
+  }
+});

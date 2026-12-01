@@ -24,7 +24,7 @@ import { MomentScore, RankBadge } from "./moment-badge";
 
 export function PlayerBar({
   timeS,
-  durationS,
+  endS,
   playing,
   canPlay,
   hasPrevious,
@@ -42,7 +42,8 @@ export function PlayerBar({
   onFullscreen,
 }: {
   timeS: number;
-  durationS: number;
+  /** Where the track ends: the VOD's end, or the analyzed part's when zoomed to it. */
+  endS: number;
   playing: boolean;
   canPlay: boolean;
   hasPrevious: boolean;
@@ -94,7 +95,7 @@ export function PlayerBar({
           data-testid="player-time"
         >
           <span className="text-ink-primary">{formatTime(timeS)}</span>
-          <span className="text-ink-tertiary"> / {formatTime(durationS)}</span>
+          <span className="text-ink-tertiary"> / {formatTime(endS)}</span>
         </p>
       </div>
 

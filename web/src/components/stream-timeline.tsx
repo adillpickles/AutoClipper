@@ -59,6 +59,7 @@ import {
   type TimeWindow,
 } from "./timeline/geometry";
 import { MomentList } from "./timeline/moment-list";
+import { placementScroll } from "./timeline/placement";
 import { PlayerBar } from "./timeline/player-bar";
 import {
   MOCK_NOTE,
@@ -79,6 +80,9 @@ import { VodPlayer, type VodPlayerHandle } from "./timeline/vod-player";
 
 /** Moments drawn as numbered spans, snapped to and listed; the rest are lighter spans. */
 export const TOP_MOMENTS = 10;
+
+/** Longest the view waits for the player to decide before it scrolls into place. */
+const PLACE_WAIT_MS = 1500;
 
 /** Pointer travel (px) after which a press counts as a drag rather than a click. */
 const DRAG_THRESHOLD_PX = 5;
@@ -304,6 +308,42 @@ export function StreamTimeline({
   useEffect(() => {
     if (selectedId !== null) playerRef.current?.pause();
   }, [selectedId]);
+
+  // Shown for the first time: scroll once so the player and the track are on screen together
+  // (the header and toolbar above would push the track below the first screen). It waits for the
+  // player to decide what it plays, since a line under it may still appear, but no longer than
+  // PLACE_WAIT_MS. Never again for this view: not on re-renders, nor when the page shows again
+  // (Back from the editor keeps its scroll). No focus moves; no smooth scroll under reduced motion.
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const placedRef = useRef(false);
+  const decided = mode.kind !== "pending";
+  useEffect(() => {
+    if (placedRef.current) return;
+    let frame = 0;
+    const place = () => {
+      const root = rootRef.current;
+      const track = root?.querySelector('[data-testid="scrub-track"]');
+      if (!root || !track || placedRef.current) return;
+      placedRef.current = true;
+      const delta = placementScroll({
+        viewTop: root.getBoundingClientRect().top,
+        trackBottom: track.getBoundingClientRect().bottom,
+        viewportHeight: window.innerHeight,
+      });
+      if (delta === null) return;
+      const still =
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      window.scrollBy({ top: delta, behavior: still ? "auto" : "smooth" });
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (decided) frame = requestAnimationFrame(place);
+    else timer = setTimeout(place, PLACE_WAIT_MS);
+    return () => {
+      clearTimeout(timer);
+      cancelAnimationFrame(frame);
+    };
+  }, [decided]);
 
   if (candidates.length === 0) {
     return (
@@ -546,7 +586,12 @@ export function StreamTimeline({
     setHoverS(null);
   }
 
-  const sliderValueText = `${formatTime(timeS)} of ${formatTime(duration)}${
+  // Times are read against what the track shows: the analyzed part when zoomed to it.
+  const sliderValueText = `${formatTime(timeS)} ${
+    zoomed
+      ? `in the analyzed part, ${formatTime(viewStart)} to ${formatTime(viewEnd)}`
+      : `of ${formatTime(duration)}`
+  }${
     moment
       ? `, inside moment ${moment.rank}: ${titleFor(moment)}. Press Enter to open its clip.`
       : ", no ranked moment here."
@@ -556,7 +601,11 @@ export function StreamTimeline({
   const glide = playing && !dragging && !reducedMotion;
 
   return (
-    <div className="grid min-w-0 grid-cols-1 gap-x-6 gap-y-5 lg:grid-cols-[minmax(0,1fr)_minmax(17rem,22rem)]">
+    <div
+      ref={rootRef}
+      data-testid="stream-timeline"
+      className="grid min-w-0 grid-cols-1 gap-x-6 gap-y-5 lg:grid-cols-[minmax(0,1fr)_minmax(17rem,22rem)]"
+    >
       {/* The player, kept in view on a phone while the track and list scroll under it. Its
           `before:` strip fills the few pixels between it and the top bar, so nothing scrolling
           under them shows through there. */}
@@ -585,7 +634,7 @@ export function StreamTimeline({
         />
         <PlayerBar
           timeS={timeS}
-          durationS={duration}
+          endS={viewEnd}
           playing={playing}
           canPlay={canPlay}
           hasPrevious={previousStart !== null}
