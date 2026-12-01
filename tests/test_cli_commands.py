@@ -238,7 +238,9 @@ def test_export_rejects_invalid_facecam_region(tmp_path: Path, bad_region: str) 
     assert "invalid --facecam-region" in _plain(result.output)
 
 
-def test_export_rejects_invalid_channels_file_and_unknown_channel(tmp_path: Path) -> None:
+def test_export_rejects_an_invalid_channels_file_and_remembers_an_unknown_channel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     video = tmp_path / "vod.mp4"
     video.write_bytes(b"stub")
 
@@ -264,6 +266,14 @@ def test_export_rejects_invalid_channels_file_and_unknown_channel(tmp_path: Path
     assert bad_res.exit_code == ExitCode.USER_ERROR
     assert "YAML mapping" in _plain(bad_res.output)
 
+    # A channel without a preset still keys the facecam memory (#301).
+    captured: list[ClipSpec] = []
+
+    def _fake_render(spec: ClipSpec, **_kwargs: object) -> ExportResult:
+        captured.append(spec)
+        return _sample_export_result(spec.output)
+
+    monkeypatch.setattr(export_clip_mod, "render_clip", _fake_render)
     empty_yaml = tmp_path / "empty-channels.yaml"
     empty_yaml.write_text("channels: []\n", encoding="utf-8")
     missing_res = runner.invoke(
@@ -283,10 +293,11 @@ def test_export_rejects_invalid_channels_file_and_unknown_channel(tmp_path: Path
             str(empty_yaml),
         ],
     )
-    assert missing_res.exit_code == ExitCode.USER_ERROR
+    assert missing_res.exit_code == ExitCode.SUCCESS, missing_res.output
     assert "no stacked_layout preset found for channel 'unknown_streamer'" in _plain(
         missing_res.output
     )
+    assert (captured[0].channel, captured[0].stacked_fallback) == ("unknown_streamer", None)
 
 
 def test_export_ffmpeg_error_exits_with_external_failure(

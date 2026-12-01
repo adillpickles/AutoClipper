@@ -33,7 +33,8 @@ def test_label_times_sit_in_the_middle_of_equal_shares() -> None:
 @pytest.mark.parametrize(
     ("label", "predicted", "hit"),
     [
-        pytest.param("F", fc.Prediction("F", (0.8, 0.05, 0.15, 0.2)), True, id="inside"),
+        pytest.param("F", fc.Prediction("F", (0.72, 0.0, 0.28, 0.32)), True, id="the-webcam"),
+        pytest.param("F", fc.Prediction("F", (0.8, 0.05, 0.15, 0.2)), False, id="part-of-it"),
         pytest.param("F", fc.Prediction("F", (0.0, 0.6, 0.3, 0.4)), False, id="elsewhere"),
         pytest.param("F", fc.Prediction("F"), False, id="no-region"),
         pytest.param("F", fc.Prediction("-"), False, id="missed"),
@@ -47,12 +48,14 @@ def test_a_hit_needs_the_right_framing(label: str, predicted: fc.Prediction, hit
     assert fc.is_hit(label, predicted, CAM) is hit
 
 
-def test_a_facecam_region_mostly_outside_the_overlay_is_a_miss() -> None:
-    half_out = (0.55, 0.0, 0.3, 0.3)  # half of it left of the overlay
+def test_a_box_covering_only_part_of_the_webcam_is_a_miss() -> None:
+    narrow = (0.85, 0.0, 0.15, 0.3)  # inside the overlay, but half of it
 
-    assert fc.inside_share(half_out, CAM) == pytest.approx(0.5)
-    assert fc.is_hit("F", fc.Prediction("F", half_out), CAM)
-    assert not fc.is_hit("F", fc.Prediction("F", (0.5, 0.0, 0.3, 0.3)), CAM)
+    assert fc.inside_share(narrow, CAM) == pytest.approx(1.0)
+    assert fc.iou(narrow, CAM) == pytest.approx(0.5)
+    assert fc.is_hit("F", fc.Prediction("F", narrow), CAM)
+    assert not fc.is_hit("F", fc.Prediction("F", (0.9, 0.0, 0.1, 0.3)), CAM)
+    assert not fc.is_hit("F", fc.Prediction("F", (0.4, 0.0, 0.6, 0.6)), CAM)  # far too big
 
 
 def test_labels_are_checked(tmp_path: Path) -> None:

@@ -19,8 +19,10 @@ one letter per labelled time, the clip's interval cut into equal shares and each
 neither (gameplay, a hand-held camera). Times are seconds of the file.
 
 A labelled time is a hit when the framing shows it right: ``F`` needs the facecam pane, cut from
-a region that lies mostly (`MIN_INSIDE`) inside the labelled overlay; ``C`` needs the frame
-centered on the camera (a full-camera part); ``-`` needs neither (a gameplay part).
+a box that is the labelled overlay (intersection over union at least `MIN_IOU`: a box covering
+only part of the webcam can cut the face off, and one much larger shows the gameplay next to
+it); ``C`` needs the frame centered on the camera (a full-camera part); ``-`` needs neither (a
+gameplay part). The box is the one the part at that time is cut from.
 
 Commands::
 
@@ -52,9 +54,9 @@ import typer
 app = typer.Typer(add_completion=False, help="A labelled check of the facecam framing (#301).")
 
 DEFAULT_DIR: Final = Path("data/facecam_check")
-# An ``F`` time counts when at least this share of the predicted facecam region is inside the
-# labelled overlay: the pane shows the webcam, not the gameplay next to it.
-MIN_INSIDE: Final = 0.5
+# An ``F`` time counts when the predicted facecam box overlaps the labelled overlay at least
+# this much (intersection over union).
+MIN_IOU: Final = 0.5
 STATES: Final = frozenset("FC-")
 
 type Region = tuple[float, float, float, float]
@@ -125,6 +127,15 @@ def read_labels(path: Path) -> Labels:
     return Labels(tuple(clips), facecams)
 
 
+def iou(a: Region, b: Region) -> float:
+    """Intersection over union of two regions."""
+    w = min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0])
+    h = min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1])
+    inter = max(0.0, w) * max(0.0, h)
+    union = a[2] * a[3] + b[2] * b[3] - inter
+    return inter / union if union > 0 else 0.0
+
+
 def inside_share(region: Region, box: Region) -> float:
     """How much of `region`'s area lies inside `box`."""
     w = min(region[0] + region[2], box[0] + box[2]) - max(region[0], box[0])
@@ -141,7 +152,7 @@ def is_hit(label: str, predicted: Prediction, facecam: Region | None) -> bool:
         return True
     if predicted.region is None or facecam is None:
         return False
-    return inside_share(predicted.region, facecam) >= MIN_INSIDE
+    return iou(predicted.region, facecam) >= MIN_IOU
 
 
 @dataclass(frozen=True, slots=True)
@@ -259,6 +270,7 @@ def after_framer(memory_dir: Path) -> Framer:
     from autoclipper.export.cut import Interval
     from autoclipper.export.facecam import FacecamCache
     from autoclipper.export.facecam_memory import FacecamMemory
+    from autoclipper.export.reframe import StackedLayout
 
     memory = FacecamMemory(memory_dir)
     cache = FacecamCache()
@@ -276,8 +288,8 @@ def after_framer(memory_dir: Path) -> Framer:
         predictions: list[Prediction] = []
         for t in times:
             part = next((p for p in framing.parts if p.start_s <= t < p.end_s), framing.parts[-1])
-            if part.kind == "facecam" and framing.facecam is not None:
-                f = framing.facecam.facecam
+            if part.kind == "facecam" and isinstance(part.layout, StackedLayout):
+                f = part.layout.facecam
                 predictions.append(Prediction("F", (f.x, f.y, f.width, f.height)))
             else:
                 predictions.append(Prediction("C" if part.kind == "full_camera" else "-"))

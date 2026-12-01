@@ -467,9 +467,10 @@ def export(
     channel: Annotated[
         str | None,
         typer.Option(
-            help="Pilot channel login from --channels (default configs/channels.yaml) whose "
-            "stacked_layout preset --layout stacked or screenshare uses when no facecam is "
-            "detected.",
+            help="The streamer's channel login: its remembered facecam is a starting point "
+            "for a new VOD, and its stacked_layout preset in --channels (default "
+            "configs/channels.yaml), if any, is used for --layout stacked or screenshare when "
+            "no facecam is detected.",
             show_default=False,
         ),
     ] = None,
@@ -520,8 +521,10 @@ def export(
     from autoclipper.export.facecam import FacecamCache
     from autoclipper.export.framing import ClipFraming, describe
     from autoclipper.export.reframe import (
+        LayoutPart,
         ScreenShareLayout,
         StackedLayout,
+        TimedLayout,
         crop_override,
         stacked_layout_for_channel,
         stacked_layout_from_region,
@@ -562,12 +565,12 @@ def export(
         except ExportError as exc:
             typer.echo(f"Error: {exc}", err=True)
             raise typer.Exit(ExitCode.USER_ERROR) from None
-        if preset is None:
+        if preset is None and layout.value in ("stacked", "screenshare"):
             typer.echo(
-                f"Error: no stacked_layout preset found for channel {channel!r} in {channels}",
+                f"Note: no stacked_layout preset found for channel {channel!r} in {channels}; "
+                "using its remembered facecam only",
                 err=True,
             )
-            raise typer.Exit(ExitCode.USER_ERROR)
     target = output or settings.artifacts_dir / "exports" / _export_name(video, start, end)
     spec = ClipSpec(
         source=video,
@@ -608,13 +611,14 @@ def export(
     except FFmpegError as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(ExitCode.EXTERNAL_FAILURE) from None
-    facecam = (
-        result.layout.facecam
-        if isinstance(result.layout, StackedLayout | ScreenShareLayout)
-        else framings[0].facecam.facecam
-        if framings and framings[0].facecam is not None
-        else None
-    )
+    # The facecam a part shows, if any part shows one.
+    shown = result.layout.parts if isinstance(result.layout, TimedLayout) else (result.layout,)
+    facecam = None
+    for each in shown:
+        pane = each.layout if isinstance(each, LayoutPart) else each
+        if isinstance(pane, StackedLayout | ScreenShareLayout):
+            facecam = pane.facecam
+            break
     if facecam is not None:
         cam = facecam
         typer.echo(f"Facecam region: {cam.x:.4g},{cam.y:.4g},{cam.width:.4g},{cam.height:.4g}")
