@@ -64,6 +64,7 @@ from autoclipper.export.cut import Interval
 from autoclipper.export.encode import EncodeSettings, ExportRequest, ExportResult, export_clip
 from autoclipper.export.errors import ExportError
 from autoclipper.export.facecam import FacecamCache, FacecamDetection, detect_facecam
+from autoclipper.export.facecam_memory import FacecamMemory
 from autoclipper.export.framing import (
     ClipFraming,
     FacecamSource,
@@ -335,6 +336,7 @@ def frame_clip(
     cache: FacecamCache | None = None,
     detector: FacecamDetector | None = None,
     split: bool = True,
+    memory: FacecamMemory | None = None,
 ) -> ClipFraming:
     """How a ``stacked`` render frames `source` over `interval`, part by part (#301).
 
@@ -357,6 +359,7 @@ def frame_clip(
         detector: A whole-clip detector to use instead of `detect_facecam` (tests); its
             detection usually has no per-frame samples, so the clip is one part.
         split: Frame part by part (off: one framing for the whole clip).
+        memory: The facecam memory; defaults to the one under the configured artifacts dir.
 
     Raises:
         Whatever detection raises (FFmpeg errors, OpenCV failing, the file vanishing);
@@ -371,7 +374,13 @@ def frame_clip(
 
     if detector is None:
         detection = detect_facecam(
-            source, interval, cache=cache, runner=runner, video_id=video_id, channel=channel
+            source,
+            interval,
+            cache=cache,
+            runner=runner,
+            memory=memory,
+            video_id=video_id,
+            channel=channel,
         )
     else:
         detection = detector(source, interval)
