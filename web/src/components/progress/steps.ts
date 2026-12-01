@@ -202,6 +202,7 @@ export function stepWarning(
   }
 }
 
-function lowerFirst(text: string): string {
+/** "Downloading the chat replay" → "downloading the chat replay". */
+export function lowerFirst(text: string): string {
   return text ? `${text.charAt(0).toLowerCase()}${text.slice(1)}` : text;
 }

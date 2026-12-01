@@ -8,6 +8,7 @@ import type { AnalysisWarning } from "@/lib/api/types";
 import styles from "./progress.module.css";
 import { STEP_ICONS } from "./step-icons";
 import {
+  lowerFirst,
   STEPS,
   stepWarning,
   type StepInfo,
@@ -31,7 +32,7 @@ export interface StepListProps {
 const STATUS_WORD: Record<StepStatus, string> = {
   done: "done",
   current: "in progress",
-  failed: "stopped here",
+  failed: "failed",
   upcoming: "not started",
 };
 
@@ -50,9 +51,13 @@ export function StepList({
         const warning =
           status === "done" ? stepWarning(step.key, warnings) : null;
         const live = status === "current" || status === "failed";
-        const description = live
-          ? (activity ?? step.about)
-          : (warning ?? about?.[step.key] ?? step.about);
+        const doing = activity ?? step.about;
+        const description =
+          status === "failed"
+            ? `Stopped while ${lowerFirst(doing)}`
+            : live
+              ? doing
+              : (warning ?? about?.[step.key] ?? step.about);
         const percent =
           status === "current" && fraction !== null
             ? Math.round(fraction * 100)

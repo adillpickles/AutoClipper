@@ -348,7 +348,7 @@ describe("FailedState", () => {
       }),
     );
     expect(steps()[2]).toBe(
-      "Audio Downloading the stream's audio, stopped here",
+      "Audio Stopped while downloading the stream's audio, failed",
     );
     const alert = screen.getByRole("alert");
     expect(
