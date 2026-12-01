@@ -78,7 +78,7 @@ export function Customise({
   const set = (next: Partial<SetupDraft>) => onChange({ ...draft, ...next });
 
   return (
-    <section aria-label="Customise" className="flex flex-col">
+    <div className="flex flex-col">
       <button
         type="button"
         aria-expanded={open}
@@ -103,6 +103,8 @@ export function Customise({
       </button>
       <div
         id={regionId}
+        role="region"
+        aria-label="Customise"
         hidden={!open}
         className="flex flex-col gap-5 pt-3 pb-1 motion-safe:animate-rise-in"
       >
@@ -185,6 +187,6 @@ export function Customise({
           </div>
         </Row>
       </div>
-    </section>
+    </div>
   );
 }
