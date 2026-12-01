@@ -1,16 +1,20 @@
 "use client";
 
-// The VOD, once and big (#307): its thumbnail as a large poster that opens the VOD on Twitch,
-// and beside it (below on a phone) the title as the page's heading with the channel, which
-// leads to that channel's analyses in the library, and the VOD's length. The progress view's
-// steps sit under the heading.
+// The VOD, once and big (#307), laid out like the finished results' header (`ResultsHeader`,
+// #308) so the switch from progress to clips isn't a jump: a centred group at the top of the
+// page with the VOD's colours glowing faintly behind it, the thumbnail as a large poster that
+// opens the VOD on Twitch, and beside it (below on a phone) the title as the page's heading in
+// the header's type, the channel (a link to its analyses in the Library) and, under them, the
+// progress view's steps. The poster is larger than the finished header's thumbnail: while the
+// analysis runs it carries the stage scene.
 
 import Link from "next/link";
 import type { ReactNode } from "react";
 
 import { Avatar } from "@/components/ui/avatar";
 import { FOCUS_RING } from "@/components/ui/button";
-import { ExternalLinkIcon, FilmIcon } from "@/components/ui/icons";
+import { FilmIcon, PlayIcon } from "@/components/ui/icons";
+import { MediaChip } from "@/components/ui/media-tile";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { JobSummary } from "@/lib/api/types";
 import { formatTime } from "@/lib/format";
@@ -57,18 +61,39 @@ export function VodHero({
   /** Under the heading: the steps and what comes next. */
   children: ReactNode;
 }) {
+  const thumbnailUrl = summary?.thumbnail_url ?? null;
   return (
-    // On a wide screen it sits in the middle of the page, like a player.
-    <div className="grid w-full gap-6 sm:gap-8 lg:my-auto lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)] lg:items-center lg:gap-12 lg:pb-10">
-      <Poster
-        videoId={videoId}
-        thumbnailUrl={summary?.thumbnail_url ?? null}
-        muted={muted}
-        scene={scene}
-      />
-      <div className="flex min-w-0 flex-col gap-7">
-        <VodHeading videoId={videoId} summary={summary} />
-        {children}
+    <div className="relative isolate pt-2 pb-2 sm:pt-4">
+      {thumbnailUrl && (
+        // The VOD's own colors, faint, behind the view and fading into the page, as behind
+        // the finished header.
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -inset-x-4 -top-6 -bottom-10 -z-10 overflow-hidden sm:-inset-x-8"
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={thumbnailUrl}
+            alt=""
+            className={`size-full scale-125 object-cover blur-3xl saturate-150 ${
+              muted ? "opacity-15 grayscale" : "opacity-35"
+            }`}
+          />
+          <div className="absolute inset-0 bg-linear-to-b from-surface-canvas/20 via-surface-canvas/55 to-surface-canvas" />
+        </div>
+      )}
+      <div className="mx-auto flex w-full max-w-6xl flex-col items-center gap-6 md:flex-row md:items-start md:justify-center md:gap-10">
+        <Poster
+          videoId={videoId}
+          thumbnailUrl={thumbnailUrl}
+          durationS={summary?.duration_s ?? null}
+          muted={muted}
+          scene={scene}
+        />
+        <div className="flex w-full min-w-0 flex-col gap-7 md:max-w-md lg:max-w-lg">
+          <VodHeading videoId={videoId} summary={summary} />
+          {children}
+        </div>
       </div>
     </div>
   );
@@ -77,17 +102,19 @@ export function VodHero({
 function Poster({
   videoId,
   thumbnailUrl,
+  durationS,
   muted,
   scene,
 }: {
   videoId: string;
   thumbnailUrl: string | null;
+  durationS: number | null;
   muted: boolean;
   scene?: ReactNode;
 }) {
   const href = twitchVodUrl(videoId);
   const frame =
-    "group relative block aspect-video w-full overflow-hidden rounded-card bg-surface-media";
+    "group/thumb relative block aspect-video w-full max-w-xl shrink-0 overflow-hidden rounded-large bg-surface-media shadow-[0_0_0_1px_rgb(255_255_255/0.08)] md:w-[22rem] lg:w-[30rem] xl:w-[34rem] 2xl:w-[40rem]";
   const body = (
     <>
       {thumbnailUrl ? (
@@ -107,13 +134,19 @@ function Poster({
       )}
       {scene}
       {href && (
-        <span
-          aria-hidden="true"
-          className="absolute top-3 right-3 flex size-9 items-center justify-center rounded-full bg-black/60 text-white opacity-0 backdrop-blur-sm transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100"
-        >
-          <ExternalLinkIcon className="size-4" />
+        <span className="absolute inset-0 flex items-center justify-center bg-black/0 transition-colors duration-200 group-hover/thumb:bg-black/35 group-focus-visible/thumb:bg-black/35">
+          <span className="flex size-12 items-center justify-center rounded-full bg-black/60 text-white opacity-0 backdrop-blur-sm transition-opacity duration-200 group-hover/thumb:opacity-100 group-focus-visible/thumb:opacity-100">
+            <PlayIcon className="size-5 translate-x-px" />
+          </span>
         </span>
       )}
+      {durationS ? (
+        // The length, as on the finished header's thumbnail; at the top here, clear of the
+        // stage scene. Screen readers hear it beside the channel.
+        <span aria-hidden="true" className="absolute top-2 right-2">
+          <MediaChip>{formatTime(durationS)}</MediaChip>
+        </span>
+      ) : null}
     </>
   );
   if (!href) return <div className={frame}>{body}</div>;
@@ -139,53 +172,57 @@ function VodHeading({
   videoId: string;
   summary: HeroSummary;
 }) {
-  const title = summary?.title ?? `VOD ${videoId}`;
+  const title = summary?.title || `VOD ${videoId}`;
   const channel = summary?.broadcaster_display_name ?? null;
   // The library narrows to a channel by its login or broadcaster ID (`?channel=`).
   const channelKey =
     summary?.broadcaster_login ?? summary?.broadcaster_id ?? null;
   const duration = summary?.duration_s ? formatTime(summary.duration_s) : null;
-  const avatar = channel ? (
-    <Avatar
-      src={summary?.profile_image_url}
-      name={channel}
-      size="sm"
-      decorative
-    />
-  ) : null;
+  const channelName = channel && (
+    <>
+      <Avatar
+        src={summary?.profile_image_url}
+        name={channel}
+        size="sm"
+        decorative
+      />
+      <span
+        className={
+          channelKey
+            ? "group-hover/channel:underline group-hover/channel:underline-offset-4"
+            : ""
+        }
+      >
+        {channel}
+      </span>
+    </>
+  );
+  // The finished header's type and alignment: centred on a phone, beside the poster otherwise.
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col items-center gap-3 text-center md:items-start md:text-left">
       <h1
         title={summary?.title ?? undefined}
-        className="line-clamp-3 text-title font-semibold tracking-[-0.02em] text-balance break-words text-ink-primary sm:text-2xl lg:text-[1.75rem] lg:leading-tight"
+        className="line-clamp-3 text-[1.375rem] leading-[1.2] font-semibold tracking-[-0.015em] text-balance break-words text-ink-primary md:text-[1.75rem]"
       >
         {title}
       </h1>
-      {(channel || duration) && (
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-sm text-ink-secondary">
-          {channel &&
+      {(channelName || duration) && (
+        <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-sm text-ink-secondary md:justify-start">
+          {channelName &&
             (channelKey ? (
-              <Tooltip content={`${channel}'s analyses`} describe>
-                <Link
-                  href={libraryUrl({ state: "all", channel: channelKey })}
-                  className={`-mx-1 inline-flex items-center gap-2 rounded-pill px-1 font-medium text-ink-primary transition-colors hover:text-accent-hover ${FOCUS_RING}`}
-                >
-                  {avatar}
-                  {channel}
-                </Link>
-              </Tooltip>
+              <Link
+                href={libraryUrl({ state: "all", channel: channelKey })}
+                aria-label={`${channel}'s analyses in the Library`}
+                className={`group/channel -ml-0.5 inline-flex items-center gap-2 rounded-pill py-0.5 pr-1 pl-0.5 font-medium text-ink-primary ${FOCUS_RING}`}
+              >
+                {channelName}
+              </Link>
             ) : (
-              <span className="inline-flex items-center gap-2 font-medium text-ink-primary">
-                {avatar}
-                {channel}
+              <span className="-ml-0.5 inline-flex items-center gap-2 py-0.5 pr-1 pl-0.5 font-medium text-ink-primary">
+                {channelName}
               </span>
             ))}
-          {duration && (
-            <span className="tabular-nums">
-              <span className="sr-only">Length </span>
-              {duration}
-            </span>
-          )}
+          {duration && <span className="sr-only">{duration} long</span>}
         </div>
       )}
     </div>

@@ -128,11 +128,15 @@ describe("RunningState", () => {
         .getByRole("link", { name: /watch the vod on twitch/i })
         .getAttribute("href"),
     ).toBe("https://www.twitch.tv/videos/9000000001");
-    // The channel leads to its analyses in the library.
+    // The channel leads to its analyses in the library, named as the finished header names it.
     expect(
-      screen.getByRole("link", { name: "user_001" }).getAttribute("href"),
+      screen
+        .getByRole("link", { name: "user_001's analyses in the Library" })
+        .getAttribute("href"),
     ).toBe("/library?channel=user_001");
+    // The length: a chip on the poster, and a line for screen readers.
     expect(screen.getByText("6:00")).toBeTruthy();
+    expect(screen.getByText("6:00 long").className).toContain("sr-only");
   });
 
   it("names the VOD by its ID until the title is known", () => {
