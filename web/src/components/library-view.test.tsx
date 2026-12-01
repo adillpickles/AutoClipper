@@ -971,6 +971,33 @@ describe("LibraryView", () => {
     expect(dialog.getByText("Stream 2")).toBeTruthy();
   });
 
+  it("ends select mode after clearing a view of one VOD", async () => {
+    state.listJobs.mockResolvedValue(page(history(1)));
+    state.deleteJob.mockImplementation((jobId: string) =>
+      Promise.resolve(finishDelete(jobId)),
+    );
+    render(<LibraryView />);
+    await screen.findByText("Stream 1");
+    fireEvent.click(screen.getByRole("button", { name: "Select" }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Clear all" }));
+    });
+    await act(async () => {
+      fireEvent.click(
+        within(
+          screen.getByRole("dialog", { name: "Delete this VOD?" }),
+        ).getByRole("button", { name: "Delete" }),
+      );
+    });
+    expect(state.deleteJob).toHaveBeenCalledWith("job_1", {
+      deleteExports: false,
+    });
+    expect(
+      screen.queryByRole("region", { name: "Selected analyses" }),
+    ).toBeNull();
+    expect(screen.getByText("No analyses yet")).toBeTruthy();
+  });
+
   it("leaves select mode with Escape or ×", async () => {
     state.listJobs.mockResolvedValue(page(history(2)));
     render(<LibraryView />);

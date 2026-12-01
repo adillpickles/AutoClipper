@@ -885,8 +885,9 @@ export function LibraryView() {
           `${all ? "Cleared" : "Deleted"} ${vodsLabel(deletedJobs.length)}.`,
           { tone: "done" },
         );
-        exitSelectMode();
       }
+      // A delete made in select mode ends it (a tile's own trash isn't shown there).
+      exitSelectMode();
     } finally {
       mutating.current -= 1;
     }
