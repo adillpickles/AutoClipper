@@ -1,6 +1,7 @@
 """Tests for per-part framing and the action focus (#301)."""
 
 from collections.abc import Sequence
+from itertools import pairwise
 
 import numpy as np
 import pytest
@@ -95,8 +96,8 @@ def test_a_full_screened_webcam_gets_its_own_part_centered_on_the_streamer() -> 
     # The change sits halfway between the last facecam sample and the first full-camera one.
     assert parts[0].end_s == parts[1].start_s == pytest.approx(100.0 + 2.5 * 4)
     assert parts[1].end_s == interval.end_s
-    assert parts[1].layout == CenterCrop(focus=pytest.approx(0.475))
-    assert parts[1].focus == pytest.approx(0.475)
+    assert isinstance(parts[1].layout, CenterCrop)
+    assert parts[1].layout.focus == parts[1].focus == pytest.approx(0.475)
 
 
 def test_a_lone_missed_sample_doesnt_change_the_framing() -> None:
@@ -138,7 +139,7 @@ def test_parts_flipping_back_and_forth_are_merged_down_to_the_limit() -> None:
     assert len(parts) <= MAX_PARTS
     assert parts[0].start_s == interval.start_s
     assert parts[-1].end_s == interval.end_s
-    assert all(a.end_s == b.start_s for a, b in zip(parts, parts[1:], strict=False))
+    assert all(a.end_s == b.start_s for a, b in pairwise(parts))
 
 
 def test_without_a_facecam_no_part_shows_one() -> None:
@@ -253,7 +254,9 @@ def test_parts_become_a_timed_layout_in_clip_time() -> None:
     layout = framing.layout(interval)
 
     assert isinstance(layout, TimedLayout)
-    assert [(p.start_s, p.end_s) for p in layout.parts] == pytest.approx([(0.0, 10.0), (10.0, 25.0)])
+    assert [(p.start_s, p.end_s) for p in layout.parts] == pytest.approx(
+        [(0.0, 10.0), (10.0, 25.0)]
+    )
     assert isinstance(layout.parts[0], LayoutPart)
     assert framing.per_part
 
