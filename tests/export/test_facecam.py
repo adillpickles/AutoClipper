@@ -23,6 +23,7 @@ from autoclipper.export.clip import (
 )
 from autoclipper.export.cut import Interval
 from autoclipper.export.encode import ExportRequest
+from autoclipper.export.face_model import to_bgr
 from autoclipper.export.facecam import (
     FaceBox,
     FacecamCache,
@@ -236,9 +237,27 @@ def test_a_padded_corner_box_always_holds_a_small_face_with_a_margin(face: Regio
 
 
 def test_a_padded_box_that_would_be_too_large_is_not_found() -> None:
-    # A large face in the top-left corner needs a box over 35 % of the frame.
+    # A large face in the top-left corner needs a box over a quarter of the frame.
     assert _padded_corner_box((0.02, 0.15, 0.2, 0.35), WIDTH, HEIGHT) == "too_large"
     assert _padded_corner_box((0.42, 0.3, 0.12, 0.2), WIDTH, HEIGHT) == "not_in_corner"
+
+
+def test_a_small_webcam_docked_halfway_down_a_side_gets_a_box_flush_with_that_side() -> None:
+    # A green-screen cutout halfway down the left edge (#301): no corner, but a facecam.
+    face: Region = (0.07, 0.32, 0.065, 0.15)
+
+    box = _padded_corner_box(face, WIDTH, HEIGHT)
+
+    assert isinstance(box, tuple)
+    x, y, _, h = box
+    assert x == 0.0
+    assert 0.0 < y < face[1]
+    assert y + h > face[1] + face[3]
+    assert y + h < 1.0
+
+
+def test_a_larger_face_at_a_side_away_from_the_corners_is_the_camera() -> None:
+    assert _padded_corner_box((0.05, 0.3, 0.14, 0.25), WIDTH, HEIGHT) == "not_in_corner"
 
 
 def test_a_steady_face_without_an_overlay_box_is_a_full_screen_camera() -> None:
@@ -273,7 +292,11 @@ def test_sample_times_spread_across_the_interval() -> None:
 
 
 class FrameRunner:
-    """A fake FFmpeg runner that serves generated frames as raw grayscale output."""
+    """A fake FFmpeg runner that serves generated frames as raw gray or BGR output.
+
+    The frame served for ``-ss t`` is frame ``int(t)`` (wrapping around), in the pixel format
+    the command's filter asks for.
+    """
 
     def __init__(self, frames: Sequence[GrayFrame]) -> None:
         self.frames = list(frames)
@@ -282,8 +305,10 @@ class FrameRunner:
     def __call__(self, command: FFmpegCommand, /, *, timeout_s: float) -> CommandResult:
         self.commands.append(command)
         time_s = float(command.args[command.args.index("-ss") + 1])
-        index = int(time_s) % len(self.frames)
-        return CommandResult(0, stdout=self.frames[index].tobytes())
+        frame = self.frames[int(time_s) % len(self.frames)]
+        if any("format=bgr24" in arg for arg in command.args):
+            frame = to_bgr(frame)
+        return CommandResult(0, stdout=frame.tobytes())
 
 
 def test_read_gray_frame_seeks_to_a_keyframe_and_scales_down(tmp_path: Path) -> None:
@@ -312,7 +337,7 @@ def test_detect_facecam_reads_frames_once_and_caches_on_disk(tmp_path: Path) -> 
     source.write_bytes(b"video")
     frames, boxes = make_frames()
     fake = FrameRunner(frames)
-    face_for = {frame.tobytes(): box for frame, box in zip(frames, boxes, strict=True)}
+    face_for = {to_bgr(frame).tobytes(): box for frame, box in zip(frames, boxes, strict=True)}
 
     def detector(frame: GrayFrame) -> list[FaceBox]:
         box = face_for[frame.tobytes()]

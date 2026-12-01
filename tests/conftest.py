@@ -106,6 +106,9 @@ def _isolate_from_local_setup(
             # Settings match variable names case-insensitively, so remove every spelling.
             if name.upper() in SETTINGS_ENV_VARS:
                 monkeypatch.delenv(name)
+        # Facecam detection never downloads its face model in tests (#301): without the weights
+        # it uses the bundled Haar cascade. Tests that cover the download pass their own client.
+        monkeypatch.setenv("AUTOCLIPPER_FACE_MODEL_DOWNLOAD", "false")
         # Keep unit tests isolated from any binaries installed in the user's real tools folder.
         monkeypatch.setattr(
             tool_discovery, "_default_tools_dir", lambda: tmp_path / ".managed-tools"

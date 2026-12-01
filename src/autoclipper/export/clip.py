@@ -20,6 +20,19 @@ cuts it off.
 `choose_facecam` is that order's detection-and-preset part, shared with the API's framing
 endpoint so the facecam the clip editor starts from is the one a render would use.
 
+Facecam memory and per-part framing (#301). Without an explicit `facecam_detector`, a
+``stacked`` render frames its clip with `frame_clip`: detection remembers the streamer's
+facecam per VOD and channel (`ClipSpec.video_id`, `ClipSpec.channel`; the VOD is also read from
+a downloaded segment's path), and the clip is split into parts by what each shows
+(`autoclipper.export.framing`): the facecam stacked over the gameplay while it's on screen, a
+crop centered on the streamer when their camera fills the frame, a crop centered on the action
+otherwise. A clip that changes part-way renders as a `TimedLayout`. `on_framing` reports the
+`ClipFraming` used. Only real fallbacks are `LayoutWarning`s: no facecam anywhere in the clip
+(``kind="fallback"``), the whole clip being the streamer's camera (``kind="full_camera"``), a
+preset or an estimated box, or detection failing. ``screenshare`` uses the same detection and
+memory for the whole clip. A caller that passes `facecam_detector` (tests, the API's mock) gets
+the whole-clip behaviour of #191.
+
 Crop overrides (#260): `ClipSpec.crop` is the source area of the main pane (``center_crop``,
 and ``configured_region``, which then renders like ``center_crop``), the gameplay pane
 (``stacked``, shown where it was put instead of being moved off the facecam) or the top pane
@@ -50,7 +63,14 @@ from autoclipper.export.captions import (
 from autoclipper.export.cut import Interval
 from autoclipper.export.encode import EncodeSettings, ExportRequest, ExportResult, export_clip
 from autoclipper.export.errors import ExportError
-from autoclipper.export.facecam import FacecamDetection, detect_facecam
+from autoclipper.export.facecam import FacecamCache, FacecamDetection, detect_facecam
+from autoclipper.export.facecam_memory import FacecamMemory
+from autoclipper.export.framing import (
+    ClipFraming,
+    FacecamSource,
+    describe,
+    plan_parts,
+)
 from autoclipper.export.reframe import (
     DEFAULT_FACECAM_FRACTION,
     CenterCrop,
@@ -73,10 +93,8 @@ type LayoutName = Literal["center_crop", "configured_region", "stacked", "fit", 
 # The layouts that need a facecam, and what each renders without one.
 type FacecamLayoutName = Literal["stacked", "screenshare"]
 type EffectiveLayout = Literal["stacked", "center_crop", "screenshare", "fit"]
-# Where a facecam layout's facecam region comes from (`choose_facecam`; the API's
-# `Framing.facecam_source`): found in the clip, estimated around a borderless webcam's face, the
-# channel preset, or the configured region (``AUTOCLIPPER_EXPORT_FACECAM_REGION``).
-type FacecamSource = Literal["detected", "estimated", "preset", "configured"]
+# Why a facecam layout didn't render its facecam throughout (`LayoutWarning.kind`, #301).
+type LayoutWarningKind = Literal["fallback", "full_camera"]
 
 LAYOUT_NAMES: Final[tuple[LayoutName, ...]] = (
     "center_crop",
@@ -108,12 +126,16 @@ class LayoutWarning:
             without a facecam, ``center_crop`` or ``fit`` (#218, #260).
         note: One short sentence for the person exporting, shown next to the layout picker
             (#218); empty when the caller didn't set one.
+        kind: ``fallback`` (no facecam, a preset, an estimate, or detection failed) or
+            ``full_camera`` (#301: the streamer's camera fills the frame for the whole clip, so
+            it's a crop centered on them; ``effective_layout`` is ``center_crop``).
     """
 
     message: str
     detection_failed: bool = False
     effective_layout: EffectiveLayout = "stacked"
     note: str = ""
+    kind: LayoutWarningKind = "fallback"
 
 
 class ClipTooLongError(ExportError):
@@ -162,6 +184,9 @@ class ClipSpec:
         facecam_crop: Crop override (#260) for the facecam pane (``stacked``,
             ``screenshare``): used instead of detection, regions and presets; other layouts
             ignore it.
+        video_id: The Twitch VOD the clip is from (#301), for the facecam memory; None reads
+            it from a downloaded segment's path (``…/video/<video_id>/segment-*.mp4``).
+        channel: The broadcaster's login (#301), for the channel's facecam memory.
     """
 
     source: Path
@@ -176,6 +201,8 @@ class ClipSpec:
     detect_facecam: bool = True
     crop: Rect | None = None
     facecam_crop: Rect | None = None
+    video_id: str | None = None
+    channel: str | None = None
 
 
 def available_layouts(
@@ -297,6 +324,222 @@ def choose_facecam(
     return None, None
 
 
+def frame_clip(
+    source: Path,
+    interval: Interval,
+    *,
+    preset: StackedLayout | None = None,
+    video_id: str | None = None,
+    channel: str | None = None,
+    frame_size: FrameSize | None = None,
+    runner: Runner | None = None,
+    cache: FacecamCache | None = None,
+    detector: FacecamDetector | None = None,
+    split: bool = True,
+    memory: FacecamMemory | None = None,
+) -> ClipFraming:
+    """How a ``stacked`` render frames `source` over `interval`, part by part (#301).
+
+    The same steps `render_clip` takes without a crop override or an explicit facecam: detect
+    the facecam with the VOD's and channel's memory (`detect_facecam`), pick the facecam to show
+    (`choose_facecam`: a detected or estimated one, else the channel preset), then split the
+    clip into parts (`autoclipper.export.framing.plan_parts`). A preset is used for the whole
+    clip, as before #301. The API's framing endpoint can call this to show what a render will
+    do.
+
+    Args:
+        source: The video file.
+        interval: The clip, in seconds of the file.
+        preset: The channel's `stacked_layout` preset, if any.
+        video_id: The VOD, for the memory (else read from a segment's path).
+        channel: The broadcaster's login, for the channel's memory.
+        frame_size: The frame's size, asked for at most once.
+        runner: Executes FFmpeg.
+        cache: Where detections are kept; defaults to the process-wide cache.
+        detector: A whole-clip detector to use instead of `detect_facecam` (tests); its
+            detection usually has no per-frame samples, so the clip is one part.
+        split: Frame part by part (off: one framing for the whole clip).
+        memory: The facecam memory; defaults to the one under the configured artifacts dir.
+
+    Raises:
+        Whatever detection raises (FFmpeg errors, OpenCV failing, the file vanishing);
+        `render_clip` treats that as no facecam.
+    """
+    measured: list[tuple[int, int] | None] = []
+
+    def size() -> tuple[int, int] | None:
+        if not measured:
+            measured.append(None if frame_size is None else frame_size())
+        return measured[0]
+
+    if detector is None:
+        detection = detect_facecam(
+            source,
+            interval,
+            cache=cache,
+            runner=runner,
+            memory=memory,
+            video_id=video_id,
+            channel=channel,
+        )
+    else:
+        detection = detector(source, interval)
+    facecam, facecam_source = choose_facecam(detection, preset, frame_size=size)
+    dims = size()
+    aspect = dims[0] / dims[1] if dims is not None and dims[1] > 0 else 16 / 9
+    parts = plan_parts(
+        detection,
+        interval,
+        facecam,
+        split=split and facecam_source != "preset",
+        aspect=aspect,
+        grow=facecam_source != "preset",
+    )
+    remembered = (
+        detection.origin
+        if detection.origin != "clip" and facecam_source in ("detected", "estimated")
+        else None
+    )
+    return ClipFraming(
+        parts=parts,
+        detection=detection,
+        facecam=facecam,
+        facecam_source=facecam_source,
+        remembered=remembered,
+    )
+
+
+def _framed_stacked(
+    spec: ClipSpec,
+    *,
+    main: FixedRegion | None,
+    frame_size: FrameSize | None,
+    runner: Runner | None,
+    cache: FacecamCache | None,
+    on_warning: Callable[[LayoutWarning], None] | None,
+    on_framing: Callable[[ClipFraming], None] | None,
+) -> Layout:
+    """The layout of a ``stacked`` render framed with `frame_clip` (#301), and its warnings.
+
+    A gameplay crop override (`main`) frames the whole clip as one part, shown where the user
+    put it, as before #301.
+
+    Raises:
+        NoFacecamConfiguredError: Detection is off and there is no fallback preset.
+    """
+
+    def warn(
+        message: str,
+        note: str,
+        *,
+        failed: bool = False,
+        effective: EffectiveLayout = "stacked",
+        kind: LayoutWarningKind = "fallback",
+    ) -> None:
+        log.warning("stacked export source=%s: %s", spec.source, message)
+        if on_warning is not None:
+            on_warning(
+                LayoutWarning(
+                    message,
+                    detection_failed=failed,
+                    effective_layout=effective,
+                    note=note,
+                    kind=kind,
+                )
+            )
+
+    preset = spec.stacked_fallback
+    if not spec.detect_facecam:
+        if preset is None:
+            raise _no_facecam_error("stacked")
+        return _with_override(preset, main)
+    try:
+        framing = frame_clip(
+            spec.source,
+            spec.interval,
+            preset=preset,
+            video_id=spec.video_id,
+            channel=spec.channel,
+            frame_size=frame_size,
+            runner=runner,
+            cache=cache,
+            split=main is None,
+        )
+    except Exception as exc:  # detection is best effort; it must never fail the render
+        log.warning("facecam detection failed source=%s", spec.source, exc_info=True)
+        reason = f"facecam detection failed ({type(exc).__name__}: {exc})"
+        if preset is not None:
+            warn(
+                f"{reason}; using the channel's stacked_layout preset",
+                _NOTE_DETECTION_FAILED_PRESET,
+                failed=True,
+            )
+            return _with_override(preset, main)
+        warn(
+            f"{reason}; rendering center_crop instead of stacked",
+            _NOTE_DETECTION_FAILED_CENTER,
+            failed=True,
+            effective="center_crop",
+        )
+        return CenterCrop(crop=main)
+    detection = framing.detection
+    assert detection is not None
+    log.info(
+        "stacked framing source=%s facecam=%s remembered=%s parts=[%s]",
+        spec.source,
+        framing.facecam_source,
+        framing.remembered,
+        describe(framing),
+    )
+    if on_framing is not None:
+        on_framing(framing)
+    if "facecam" not in framing.kinds:
+        # No part shows the facecam (none found, or seen too briefly to keep a part), so the
+        # clip renders as a crop, whatever the detection said.
+        if framing.full_camera:
+            warn(
+                f"{detection.message}; rendering center_crop on the streamer instead of stacked",
+                _NOTE_STREAMER_CAMERA,
+                effective="center_crop",
+                kind="full_camera",
+            )
+        else:
+            warn(
+                f"no facecam detected: {detection.message}; rendering center_crop instead of "
+                "stacked",
+                framing.notice or _NOTE_CENTER,
+                effective="center_crop",
+            )
+    elif framing.facecam_source == "estimated" and framing.remembered is None:
+        # A box estimated around a borderless webcam is a guess the first time; once the
+        # VOD's or channel's memory has confirmed it, it's no more a guess than a detection.
+        warn(f"{detection.message}; using that estimate", _NOTE_ESTIMATED)
+    elif framing.facecam_source == "preset" and detection.status != "found_padded":
+        warn(
+            f"no facecam detected: {detection.message}; using the channel's stacked_layout preset",
+            _NOTE_PRESET,
+        )
+    if main is not None:
+        layout = framing.parts[0].layout
+        if isinstance(layout, StackedLayout):
+            return _with_override(layout, main)
+        return CenterCrop(crop=main)
+    return framing.layout(spec.interval)
+
+
+def _with_override(facecam: StackedLayout, main: FixedRegion | None) -> StackedLayout:
+    """`facecam` with a gameplay crop override shown where the user put it (#260)."""
+    if main is None:
+        return facecam
+    return replace(
+        facecam,
+        gameplay=main,
+        avoid_facecam=False,
+        gameplay_focus=None,
+        facecam_fraction=DEFAULT_FACECAM_FRACTION,
+    )
+
+
 def _detected_facecam(
     spec: ClipSpec,
     name: FacecamLayoutName,
@@ -397,6 +640,9 @@ _NOTE_PRESET: Final = (
     "No facecam found in this part of the stream, so this clip uses the channel's saved "
     "facecam position."
 )
+_NOTE_STREAMER_CAMERA: Final = (
+    "The streamer's camera fills the screen in this clip, so it's framed on them."
+)
 _NOTE_ESTIMATED: Final = (
     "Facecam position estimated from the streamer's face, since the webcam has no clear border."
 )
@@ -485,11 +731,19 @@ def _resolve_layout(
     region: tuple[float, float, float, float] | None,
     facecam_region: tuple[float, float, float, float] | None,
     stacked_layout: StackedLayout | None,
-    detector: FacecamDetector,
+    detector: FacecamDetector | None,
     on_warning: Callable[[LayoutWarning], None] | None,
     frame_size: FrameSize | None = None,
+    runner: Runner | None = None,
+    cache: FacecamCache | None = None,
+    on_framing: Callable[[ClipFraming], None] | None = None,
 ) -> Layout:
-    """The `Layout` `spec` renders with: its name, regions, detection and crop overrides."""
+    """The `Layout` `spec` renders with: its name, regions, detection and crop overrides.
+
+    `detector` None frames ``stacked`` part by part with the facecam memory (`frame_clip`)
+    and finds ``screenshare``'s facecam with the memory too; a `detector` is used as is for
+    the whole clip (#191).
+    """
     # Checked whichever layout uses them, so a bad override is never silently dropped.
     main = None if spec.crop is None else crop_override(spec.crop, what="crop")
     cam = (
@@ -508,8 +762,28 @@ def _resolve_layout(
         facecam = explicit
     elif facecam_region is not None:
         facecam = stacked_layout_from_region(facecam_region)
+    elif detector is None and name == "stacked":
+        return _framed_stacked(
+            spec,
+            main=main,
+            frame_size=frame_size,
+            runner=runner,
+            cache=cache,
+            on_warning=on_warning,
+            on_framing=on_framing,
+        )
     else:
-        facecam = _detected_facecam(spec, name, detector, on_warning, frame_size)
+        whole: FacecamDetector = detector or (
+            lambda source, interval: detect_facecam(
+                source,
+                interval,
+                cache=cache,
+                runner=runner,
+                video_id=spec.video_id,
+                channel=spec.channel,
+            )
+        )
+        facecam = _detected_facecam(spec, name, whole, on_warning, frame_size)
     if name == "screenshare":
         return FitLayout() if facecam is None else _screenshare(facecam, crop=main)
     if facecam is None:
@@ -536,6 +810,8 @@ def render_clip(
     runner: Runner | None = None,
     facecam_detector: FacecamDetector | None = None,
     on_warning: Callable[[LayoutWarning], None] | None = None,
+    on_framing: Callable[[ClipFraming], None] | None = None,
+    facecam_cache: FacecamCache | None = None,
 ) -> ExportResult:
     """Render `spec` as a 1080x1920 H.264/AAC MP4 covering exactly its interval.
 
@@ -552,11 +828,17 @@ def render_clip(
         max_duration_s: The longest interval allowed.
         settings: Encoder settings.
         runner: Executes FFmpeg and FFprobe.
-        facecam_detector: Finds the facecam for ``stacked`` and ``screenshare`` (module docs);
-            defaults to `detect_facecam` with the process-wide cache.
+        facecam_detector: Finds the facecam for the whole clip for ``stacked`` and
+            ``screenshare`` (#191). None (the default) uses `detect_facecam` with the facecam
+            memory and frames ``stacked`` part by part (#301, `frame_clip`).
         on_warning: Called with a `LayoutWarning` when ``stacked`` or ``screenshare`` uses an
             estimated facecam box or falls back to the channel preset or to rendering without
-            a facecam, or when detection failed; the warning is also logged.
+            a facecam, when the whole clip is the streamer's camera (``kind="full_camera"``),
+            or when detection failed; the warning is also logged.
+        on_framing: Called with the `ClipFraming` a ``stacked`` render framed with `frame_clip`
+            uses (#301): its parts, the facecam and whether it was remembered.
+        facecam_cache: Where `detect_facecam` keeps detections; defaults to the process-wide
+            cache.
 
     Raises:
         UnknownCaptionStyleError: `spec.caption_style` isn't a known caption style.
@@ -590,10 +872,12 @@ def render_clip(
         region=region,
         facecam_region=facecam_region,
         stacked_layout=stacked_layout,
-        detector=facecam_detector
-        or (lambda source, interval: detect_facecam(source, interval, runner=runner)),
+        detector=facecam_detector,
         on_warning=on_warning,
         frame_size=frame_size,
+        runner=runner,
+        cache=facecam_cache,
+        on_framing=on_framing,
     )
     request = ExportRequest(spec.source, interval, spec.output, layout, overwrite=spec.overwrite)
     tolerance_s = 1.0 / (settings or EncodeSettings()).frame_rate

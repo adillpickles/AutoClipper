@@ -21,6 +21,12 @@ Layouts:
   layout knows where the face is (a detected facecam, #191), around the face so the trim never
   cuts it. The gameplay pane is moved off the facecam, which is already in the top pane, as far
   as its region allows (#229), unless it comes from a crop override.
+- `TimedLayout` (#301): a clip framed in parts, each with its own layout (`CenterCrop` or
+  `StackedLayout`): the facecam stacked over the gameplay while it's on screen, the streamer's
+  camera when it fills the frame, the gameplay when there's no facecam. Each part is cut from
+  the same decoded frames and the parts are joined in one encode (`TimedReframePlan`).
+- Focus (#301): `CenterCrop.focus` and `StackedLayout.gameplay_focus` move the 9:16 crop and the
+  gameplay pane sideways to where the action (or the streamer) is, instead of the center.
 - `FitLayout` (``"fit"``, "Gameplay" in the app, #260): the whole frame scaled to the 1080 px
   width (or to the 1920 px height for a source narrower than 9:16) and centered over a blurred
   copy of the frame's center that fills 1080x1920.
@@ -196,6 +202,11 @@ def crop_override(rect: Rect, *, what: str = "crop") -> FixedRegion:
     )
 
 
+def _check_focus(focus: float | None, what: str) -> None:
+    if focus is not None and (not math.isfinite(focus) or not 0.0 <= focus <= 1.0):
+        raise InvalidLayoutError(f"{what} must be a fraction 0-1 of the frame width, got {focus!r}")
+
+
 @dataclass(frozen=True, slots=True)
 class CenterCrop:
     """Show the largest 9:16 area around the center of the source frame ("Fill").
@@ -203,11 +214,18 @@ class CenterCrop:
     Attributes:
         crop: A crop override (#260, `crop_override`): the 9:16 area at its center is shown
             instead of the frame's.
+        focus: Where across the frame the 9:16 area is centered instead (#301), as a fraction
+            of the frame width: the action, or the streamer's face for a full-screen camera.
+            The area is kept inside the frame. A `crop` override wins over it.
     """
 
     name: ClassVar[str] = "center_crop"
 
     crop: FixedRegion | None = None
+    focus: float | None = None
+
+    def __post_init__(self) -> None:
+        _check_focus(self.focus, "focus")
 
 
 def _default_gameplay() -> FixedRegion:
@@ -240,6 +258,9 @@ class StackedLayout:
             configured region) the trim is centered on the region.
         avoid_facecam: Move the gameplay pane off the facecam (#229). Off for a gameplay crop
             override (#260), which is shown where the user put it.
+        gameplay_focus: Where across the frame the action is (#301), as a fraction of the frame
+            width: the gameplay pane is centered on it (inside the gameplay region) before it's
+            moved off the facecam. None centers it on the gameplay region.
     """
 
     name: ClassVar[str] = "stacked"
@@ -249,9 +270,11 @@ class StackedLayout:
     facecam_fraction: float = DEFAULT_FACECAM_FRACTION
     face: Rect | None = None
     avoid_facecam: bool = True
+    gameplay_focus: float | None = None
 
     def __post_init__(self) -> None:
         _check_face(self.face)
+        _check_focus(self.gameplay_focus, "gameplay_focus")
         if not math.isfinite(self.facecam_fraction) or not (
             MIN_FACECAM_FRACTION <= self.facecam_fraction <= MAX_FACECAM_FRACTION
         ):
@@ -301,7 +324,69 @@ class ScreenShareLayout:
         _check_face(self.face)
 
 
-type Layout = CenterCrop | FixedRegion | StackedLayout | FitLayout | ScreenShareLayout
+type PartLayout = CenterCrop | StackedLayout
+
+
+@dataclass(frozen=True, slots=True)
+class LayoutPart:
+    """One part of a `TimedLayout`.
+
+    Attributes:
+        start_s: Where the part starts, in seconds from the clip's start.
+        end_s: Where it ends (exclusive), in seconds from the clip's start.
+        layout: How the part is framed.
+    """
+
+    start_s: float
+    end_s: float
+    layout: PartLayout
+
+
+@dataclass(frozen=True, slots=True)
+class TimedLayout:
+    """A clip framed in parts, one layout after another (#301).
+
+    Attributes:
+        parts: The parts in order. The first starts at 0 and each starts where the one before
+            ends; the last part runs to the end of the clip, whatever its `end_s` says.
+
+    Raises:
+        InvalidLayoutError: No parts, a part that isn't finite or doesn't follow the one
+            before, or one that ends before it starts.
+    """
+
+    name: ClassVar[str] = "timed"
+
+    parts: tuple[LayoutPart, ...]
+
+    def __post_init__(self) -> None:
+        if not self.parts:
+            raise InvalidLayoutError("a timed layout needs at least one part")
+        expected = 0.0
+        for part in self.parts:
+            if not (math.isfinite(part.start_s) and math.isfinite(part.end_s)):
+                raise InvalidLayoutError(f"part times must be finite, got {part!r}")
+            if abs(part.start_s - expected) > 1e-6 or part.end_s <= part.start_s:
+                raise InvalidLayoutError(
+                    f"parts must follow each other from 0 s, each ending after it starts; "
+                    f"got {[(p.start_s, p.end_s) for p in self.parts]}"
+                )
+            expected = part.end_s
+
+
+type Layout = CenterCrop | FixedRegion | StackedLayout | FitLayout | ScreenShareLayout | TimedLayout
+
+
+def layout_fingerprint(layout: Layout) -> str:
+    """A short stable hash of everything `layout` renders from (#301).
+
+    Two layouts with the same fingerprint render the same frames from the same source, so a
+    caller can reuse a render when the layout it would use now has the render's fingerprint.
+    Layouts are frozen dataclasses of numbers and strings, so their ``repr`` is stable.
+    """
+    import hashlib
+
+    return hashlib.sha256(repr(layout).encode("utf-8")).hexdigest()[:16]
 
 
 def layout_from_settings(region: tuple[float, float, float, float] | None) -> Layout:
@@ -481,11 +566,18 @@ class StackedReframePlan:
         pre_filters: Sequence[str],
         post_filters: Sequence[str],
         output_label: str = "ac_vout",
+        *,
+        prefix: str = "ac",
     ) -> str:
-        """Build an FFmpeg ``-filter_complex`` graph that splits, crops, scales, and vstacks."""
+        """Build an FFmpeg ``-filter_complex`` graph that splits, crops, scales, and vstacks.
+
+        `prefix` starts the graph's own link labels, so several graphs can share one filter
+        graph (`TimedReframePlan`).
+        """
         pre = ",".join((*pre_filters, "split=2"))
+        p = prefix
         if self.top_fill is None:
-            top_graph = f"[ac_top_in]{','.join(self.top.filters())}[ac_top]"
+            top_graph = f"[{p}_top_in]{','.join(self.top.filters())}[{p}_top]"
         else:
             t = self.top
             filled = FitReframePlan(
@@ -498,14 +590,14 @@ class StackedReframePlan:
                 output_width=t.output_width,
                 output_height=t.output_height,
             )
-            top_graph = filled.filter_complex("ac_top_in", (), (), "ac_top")
+            top_graph = filled.filter_complex(f"{p}_top_in", (), (), f"{p}_top", prefix=p)
         bot_chain = ",".join(self.bottom.filters())
         tail = ",".join(("vstack=inputs=2", *post_filters))
         return (
-            f"[{input_stream}]{pre}[ac_top_in][ac_bot_in];"
+            f"[{input_stream}]{pre}[{p}_top_in][{p}_bot_in];"
             f"{top_graph};"
-            f"[ac_bot_in]{bot_chain}[ac_bot];"
-            f"[ac_top][ac_bot]{tail}[{output_label}]"
+            f"[{p}_bot_in]{bot_chain}[{p}_bot];"
+            f"[{p}_top][{p}_bot]{tail}[{output_label}]"
         )
 
 
@@ -538,9 +630,15 @@ class FitReframePlan:
         pre_filters: Sequence[str],
         post_filters: Sequence[str],
         output_label: str = "ac_vout",
+        *,
+        prefix: str = "ac",
     ) -> str:
-        """Build an FFmpeg ``-filter_complex`` graph: blur a fill, overlay the scaled frame."""
+        """Build an FFmpeg ``-filter_complex`` graph: blur a fill, overlay the scaled frame.
+
+        `prefix` starts the graph's own link labels (as in `StackedReframePlan`).
+        """
         pre = ",".join((*pre_filters, "split=2"))
+        p = prefix
         b, f = self.background, self.frame
         if (self.output_width, self.output_height) == (OUTPUT_WIDTH, OUTPUT_HEIGHT):
             blur_width, blur_height = FIT_BLUR_WIDTH, FIT_BLUR_HEIGHT
@@ -565,14 +663,102 @@ class FitReframePlan:
         )
         tail = ",".join((f"overlay=x={self.x}:y={self.y}", *post_filters))
         return (
-            f"[{input_stream}]{pre}[ac_bg_in][ac_fg_in];"
-            f"[ac_bg_in]{background}[ac_bg];"
-            f"[ac_fg_in]{foreground}[ac_fg];"
-            f"[ac_bg][ac_fg]{tail}[{output_label}]"
+            f"[{input_stream}]{pre}[{p}_bg_in][{p}_fg_in];"
+            f"[{p}_bg_in]{background}[{p}_bg];"
+            f"[{p}_fg_in]{foreground}[{p}_fg];"
+            f"[{p}_bg][{p}_fg]{tail}[{output_label}]"
         )
 
 
-type AnyReframePlan = ReframePlan | StackedReframePlan | FitReframePlan
+type PartReframePlan = ReframePlan | StackedReframePlan
+
+
+@dataclass(frozen=True, slots=True)
+class TimedReframePlan:
+    """Exact geometry for a clip framed in parts (`TimedLayout`, #301).
+
+    Attributes:
+        parts: ``(start_s, end_s, plan)`` per part, in seconds from the clip's start (as
+            `LayoutPart`); the last part runs to the end of the clip.
+    """
+
+    parts: tuple[tuple[float, float, PartReframePlan], ...]
+    output_width: int = OUTPUT_WIDTH
+    output_height: int = OUTPUT_HEIGHT
+
+    def shifted(self, offset_s: float) -> "TimedReframePlan":
+        """The plan for a cut that starts `offset_s` seconds before the clip's start.
+
+        Parts that end before the cut's start are dropped and the first remaining part starts
+        at 0; a padded cut (`ContextPadding`) shows its padding with the first part's framing.
+        """
+        if offset_s == 0:
+            return self
+        moved = [(s + offset_s, e + offset_s, plan) for s, e, plan in self.parts]
+        kept = [part for part in moved[:-1] if part[1] > 0] + [moved[-1]]
+        first = kept[0]
+        return replace(self, parts=((0.0, first[1], first[2]), *kept[1:]))
+
+    def frame_ranges(self, frame_rate: int) -> list[tuple[int, int | None, PartReframePlan]]:
+        """``(first_frame, end_frame, plan)`` per part at `frame_rate`; parts left empty go.
+
+        `end_frame` is the first frame of the next part (None for the last); frame ``n`` is the
+        frame shown at ``n / frame_rate`` seconds of the clip.
+        """
+        bounds = [round(start_s * frame_rate) for start_s, _, _ in self.parts[1:]]
+        ranges: list[tuple[int, int | None, PartReframePlan]] = []
+        for index, (_, _, plan) in enumerate(self.parts):
+            first = 0 if index == 0 else bounds[index - 1]
+            end = bounds[index] if index < len(bounds) else None
+            if end is not None and end <= first:
+                continue
+            if ranges and ranges[-1][2] == plan:
+                ranges[-1] = (ranges[-1][0], end, plan)  # two parts framed alike are one
+                continue
+            ranges.append((first, end, plan))
+        return ranges
+
+    def filter_complex(
+        self,
+        input_stream: str,
+        pre_filters: Sequence[str],
+        post_filters: Sequence[str],
+        output_label: str = "ac_vout",
+        *,
+        frame_rate: int,
+    ) -> str:
+        """Build an FFmpeg ``-filter_complex`` graph that frames each part and joins them.
+
+        The decoded frames are split once per part; each branch keeps its part's frames (by
+        frame number, at `frame_rate`, after `pre_filters`), restarts its timestamps at 0 and
+        reframes them, and ``concat`` joins the branches back into one stream, whose
+        timestamps are the clip's again, before `post_filters` (burned-in captions) run.
+        """
+        ranges = self.frame_ranges(frame_rate)
+        if len(ranges) == 1:
+            only = ranges[0][2]
+            if isinstance(only, StackedReframePlan):
+                return only.filter_complex(input_stream, pre_filters, post_filters, output_label)
+            chain = ",".join((*pre_filters, *only.filters(), *post_filters))
+            return f"[{input_stream}]{chain}[{output_label}]"
+        heads = "".join(f"[ac_p{i}_in]" for i in range(len(ranges)))
+        graph = [f"[{input_stream}]{','.join((*pre_filters, f'split={len(ranges)}'))}{heads}"]
+        for i, (first, end, plan) in enumerate(ranges):
+            keep = f"trim=start_frame={first}" + ("" if end is None else f":end_frame={end}")
+            part_pre = (keep, "setpts=PTS-STARTPTS")
+            if isinstance(plan, StackedReframePlan):
+                graph.append(
+                    plan.filter_complex(f"ac_p{i}_in", part_pre, (), f"ac_p{i}", prefix=f"ac_p{i}")
+                )
+            else:
+                graph.append(f"[ac_p{i}_in]{','.join((*part_pre, *plan.filters()))}[ac_p{i}]")
+        tails = "".join(f"[ac_p{i}]" for i in range(len(ranges)))
+        joined = ",".join((f"concat=n={len(ranges)}:v=1:a=0", *post_filters))
+        graph.append(f"{tails}{joined}[{output_label}]")
+        return ";".join(graph)
+
+
+type AnyReframePlan = ReframePlan | StackedReframePlan | FitReframePlan | TimedReframePlan
 
 
 @overload
@@ -592,6 +778,12 @@ def plan_reframe(layout: FitLayout, source_width: int, source_height: int) -> Fi
 
 
 @overload
+def plan_reframe(
+    layout: TimedLayout, source_width: int, source_height: int
+) -> TimedReframePlan: ...
+
+
+@overload
 def plan_reframe(layout: Layout, source_width: int, source_height: int) -> AnyReframePlan: ...
 
 
@@ -605,7 +797,8 @@ def plan_reframe(layout: Layout, source_width: int, source_height: int) -> AnyRe
 
     Returns:
         `ReframePlan` for single-region layouts, `StackedReframePlan` for `StackedLayout` and
-        `ScreenShareLayout` (two panes stacked), or `FitReframePlan` for `FitLayout`.
+        `ScreenShareLayout` (two panes stacked), `FitReframePlan` for `FitLayout`, or
+        `TimedReframePlan` for `TimedLayout` (one of the others per part).
 
     Raises:
         InvalidLayoutError: The source, or a layout region of it, is smaller than
@@ -615,6 +808,13 @@ def plan_reframe(layout: Layout, source_width: int, source_height: int) -> AnyRe
         raise InvalidLayoutError(
             f"the source frame {source_width}x{source_height} is smaller than "
             f"{MIN_CROP_PX} px on a side"
+        )
+    if isinstance(layout, TimedLayout):
+        return TimedReframePlan(
+            tuple(
+                (part.start_s, part.end_s, _plan_part(part.layout, source_width, source_height))
+                for part in layout.parts
+            )
         )
     frame = PixelRect(0, 0, _even(source_width), _even(source_height))
     if isinstance(layout, FitLayout):
@@ -662,7 +862,14 @@ def plan_reframe(layout: Layout, source_width: int, source_height: int) -> AnyRe
             top_h,
             focus=_focus(layout.face, source_width, source_height),
         )
-        bottom = _plan_region(layout.gameplay, source_width, source_height, OUTPUT_WIDTH, bot_h)
+        bottom = _plan_region(
+            layout.gameplay,
+            source_width,
+            source_height,
+            OUTPUT_WIDTH,
+            bot_h,
+            focus=_column(layout.gameplay_focus, source_width, source_height),
+        )
         if layout.gameplay.fit == "crop" and layout.avoid_facecam:
             # The facecam is already in the top pane; keep it out of the bottom one (#229).
             gameplay_rect = _region_pixels(layout.gameplay, source_width, source_height)
@@ -689,10 +896,29 @@ def plan_reframe(layout: Layout, source_width: int, source_height: int) -> AnyRe
                 OUTPUT_WIDTH,
                 OUTPUT_HEIGHT,
             )
+        focus = _column(layout.focus, source_width, source_height)
         return ReframePlan(
-            _crop_to_aspect(frame, OUTPUT_WIDTH, OUTPUT_HEIGHT), OUTPUT_WIDTH, OUTPUT_HEIGHT
+            _crop_to_aspect(frame, OUTPUT_WIDTH, OUTPUT_HEIGHT, focus=focus),
+            OUTPUT_WIDTH,
+            OUTPUT_HEIGHT,
         )
     return _plan_region(layout, source_width, source_height, OUTPUT_WIDTH, OUTPUT_HEIGHT)
+
+
+def _plan_part(layout: PartLayout, source_width: int, source_height: int) -> PartReframePlan:
+    """One `TimedLayout` part's plan."""
+    if isinstance(layout, StackedLayout):
+        return plan_reframe(layout, source_width, source_height)
+    return plan_reframe(layout, source_width, source_height)
+
+
+def _column(
+    focus_x: float | None, source_width: int, source_height: int
+) -> tuple[float, float, float, float] | None:
+    """A focus at `focus_x` across the frame, as a full-height focus rectangle in pixels."""
+    if focus_x is None:
+        return None
+    return (focus_x * source_width, 0.0, 0.0, float(source_height))
 
 
 def _focus(

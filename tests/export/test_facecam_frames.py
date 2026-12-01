@@ -1,0 +1,499 @@
+"""Tests for frame-by-frame facecam detection with the memory (#301), on synthetic frames.
+
+Frames are 640x360 grayscale: gameplay is a dark blocky pattern that changes every frame, the
+webcam overlay is a bright box in the top-right corner, and a face is a patch of noise that
+changes every frame (so it's live). A fake face detector reports the boxes each frame was made
+with, and `read_frames` is replaced by a fake that serves each file's frames in order.
+"""
+
+from collections.abc import Sequence
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from autoclipper.export import facecam as facecam_module
+from autoclipper.export.cut import Interval
+from autoclipper.export.facecam import (
+    MOTION_COLUMNS,
+    MOTION_ROWS,
+    FaceBox,
+    FacecamCache,
+    FacecamDetection,
+    FacecamSample,
+    GrayFrame,
+    Region,
+    _border_in_frame,  # pyright: ignore[reportPrivateUsage]
+    appearance_distance,
+    auto_sample_count,
+    detect_facecam,
+    face_appearance,
+    locate_facecam,
+    motion_grid,
+    vod_of,
+)
+from autoclipper.export.facecam_memory import FacecamMemory
+
+WIDTH, HEIGHT = 640, 360
+CAM: Region = (0.74, 0.0, 0.26, 0.45)
+FACE: Region = (0.83, 0.08, 0.08, 0.15)
+# A second streamer's webcam inside the content (a co-stream), and their face.
+OTHER_CAM: Region = (0.1, 0.15, 0.2, 0.3)
+OTHER_FACE: Region = (0.16, 0.22, 0.06, 0.11)
+BIG_FACE: Region = (0.4, 0.25, 0.2, 0.36)
+SEVEN = Interval(0.0, 17.5)  # 7 samples (auto_sample_count)
+
+
+def _px(region: Region) -> FaceBox:
+    x, y, w, h = region
+    return (round(x * WIDTH), round(y * HEIGHT), round(w * WIDTH), round(h * HEIGHT))
+
+
+class Scenes:
+    """Builds frames and remembers which faces each one has."""
+
+    def __init__(self, seed: int = 3) -> None:
+        self.rng = np.random.default_rng(seed)
+        self.faces: dict[int, list[FaceBox]] = {}
+
+    def _frame(self, faces: Sequence[Region], *, base: GrayFrame) -> GrayFrame:
+        frame = base.copy()
+        boxes: list[FaceBox] = []
+        for face in faces:
+            x, y, w, h = _px(face)
+            frame[y : y + h, x : x + w] = self.rng.integers(140, 255, size=(h, w), dtype=np.uint8)
+            boxes.append((x, y, w, h))
+        self.faces[id(frame)] = boxes
+        return frame
+
+    def _gameplay(self) -> GrayFrame:
+        blocks = self.rng.integers(0, 80, size=(9, 16), dtype=np.uint8)
+        return np.kron(blocks, np.ones((40, 40), dtype=np.uint8))
+
+    def _with_box(self, frame: GrayFrame, region: Region, level: int = 200) -> GrayFrame:
+        x, y, w, h = _px(region)
+        frame[y : y + h, x : x + w] = level
+        return frame
+
+    def overlay(
+        self, *, face: bool = True, other: bool = False, other_face: Region = OTHER_FACE
+    ) -> GrayFrame:
+        """Gameplay with the top-right webcam (and its face), optionally a co-streamer's too."""
+        base = self._with_box(self._gameplay(), CAM)
+        faces: list[Region] = [FACE] if face else []
+        if other:
+            base = self._with_box(base, OTHER_CAM, 170)
+            faces.append(other_face)
+        return self._frame(faces, base=base)
+
+    def full_camera(self, face: Region = BIG_FACE) -> GrayFrame:
+        """The webcam filling the frame: a still room and a large face."""
+        room = np.full((HEIGHT, WIDTH), 120, dtype=np.uint8)
+        room[:, : WIDTH // 3] = 90
+        return self._frame([face], base=room)
+
+    def gameplay(self) -> GrayFrame:
+        """No webcam at all (a hand-held camera, a scene without the overlay)."""
+        return self._frame([], base=self._gameplay())
+
+    def detector(self, frame: GrayFrame) -> list[FaceBox]:
+        return list(self.faces[id(frame)])
+
+
+class Files:
+    """A fake `read_frames`: each file's frames in order, the same for any times asked for."""
+
+    def __init__(self) -> None:
+        self.frames: dict[str, list[GrayFrame]] = {}
+        self.reads: list[str] = []
+
+    def add(self, path: Path, frames: Sequence[GrayFrame]) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"video")
+        self.frames[path.name] = list(frames)
+        return path
+
+    def __call__(
+        self, source: Path, times: Sequence[float], *, runner: object = None
+    ) -> list[tuple[float, GrayFrame]]:
+        self.reads.append(source.name)
+        frames = self.frames[source.name]
+        return [(t, frames[i % len(frames)]) for i, t in enumerate(times)]
+
+
+@pytest.fixture
+def files(monkeypatch: pytest.MonkeyPatch) -> Files:
+    fake = Files()
+    monkeypatch.setattr(facecam_module, "read_frames", fake)
+    return fake
+
+
+def _detect(
+    source: Path,
+    scenes: Scenes,
+    memory: FacecamMemory | None = None,
+    **kwargs: object,
+) -> FacecamDetection:
+    return detect_facecam(
+        source,
+        SEVEN,
+        cache=FacecamCache(),
+        face_detector=scenes.detector,
+        memory=memory,
+        **kwargs,  # pyright: ignore[reportArgumentType]
+    )
+
+
+def _states(detection: FacecamDetection) -> str:
+    letters = {"facecam": "F", "full_camera": "C", "no_face": "-"}
+    return "".join(letters[s.state] for s in detection.samples)
+
+
+def _segment(root: Path, video_id: str, begin: int, end: int) -> Path:
+    return root / "data" / "raw" / "video" / video_id / f"segment-{begin}-{end}.mp4"
+
+
+# --- Memory ------------------------------------------------------------------------------------
+
+
+def test_a_facecam_found_in_one_clip_is_used_for_the_vods_other_clips(
+    tmp_path: Path, files: Files
+) -> None:
+    scenes = Scenes()
+    memory = FacecamMemory(tmp_path / "memory")
+    clear = files.add(tmp_path / "a.mp4", [scenes.overlay() for _ in range(7)])
+    # The face is seen in only two frames of the next clip (turned away, hands in front).
+    shy = [scenes.overlay(face=i in (1, 4)) for i in range(7)]
+    hard = files.add(tmp_path / "b.mp4", shy)
+    elsewhere = files.add(tmp_path / "c.mp4", shy)
+
+    first = _detect(clear, scenes, memory, video_id="111")
+    second = _detect(hard, scenes, memory, video_id="111")
+    unknown = _detect(elsewhere, scenes, memory, video_id="999")
+
+    assert (first.status, first.origin) == ("found", "clip")
+    assert second.status == "found"
+    assert second.origin == "vod"
+    assert second.region == pytest.approx(first.region)
+    # Frames without a detected face still show the overlay's border, so the facecam stays.
+    assert _states(second) == "FFFFFFF"
+    assert unknown.status == "not_found"
+
+
+def test_the_channels_facecam_is_a_prior_for_a_new_vod(tmp_path: Path, files: Files) -> None:
+    scenes = Scenes()
+    memory = FacecamMemory(tmp_path / "memory")
+    clear = files.add(tmp_path / "a.mp4", [scenes.overlay() for _ in range(7)])
+    shy = files.add(tmp_path / "b.mp4", [scenes.overlay(face=i in (2, 5)) for i in range(7)])
+
+    _detect(clear, scenes, memory, video_id="111", channel="Streamer")
+    later = _detect(shy, scenes, memory, video_id="222", channel="streamer")
+
+    assert (later.status, later.origin) == ("found", "channel")
+
+
+def test_the_vod_is_read_from_a_downloaded_segments_path(tmp_path: Path, files: Files) -> None:
+    scenes = Scenes()
+    memory = FacecamMemory(tmp_path / "memory")
+    segment = files.add(_segment(tmp_path, "4242", 100, 205), [scenes.overlay() for _ in range(7)])
+
+    _detect(segment, scenes, memory)
+
+    assert vod_of(segment) == "4242"
+    assert vod_of(tmp_path / "vod.mp4") is None
+    assert memory.recall("4242", None) is not None
+
+
+def test_a_remembered_facecam_must_be_confirmed_in_the_clip(tmp_path: Path, files: Files) -> None:
+    scenes = Scenes()
+    memory = FacecamMemory(tmp_path / "memory")
+    clear = files.add(tmp_path / "a.mp4", [scenes.overlay() for _ in range(7)])
+    hand_held = files.add(tmp_path / "b.mp4", [scenes.gameplay() for _ in range(7)])
+
+    _detect(clear, scenes, memory, video_id="111")
+    later = _detect(hand_held, scenes, memory, video_id="111")
+
+    assert later.status == "not_found"
+    assert later.region is None
+    assert _states(later) == "-------"
+
+
+def test_a_clip_is_detected_again_once_a_facecam_is_learned_and_then_cached(
+    tmp_path: Path, files: Files
+) -> None:
+    scenes = Scenes()
+    memory = FacecamMemory(tmp_path / "memory")
+    cache = FacecamCache()
+    clip = files.add(tmp_path / "a.mp4", [scenes.overlay() for _ in range(7)])
+
+    def detect() -> FacecamDetection:
+        return detect_facecam(
+            clip, SEVEN, cache=cache, face_detector=scenes.detector, memory=memory, video_id="1"
+        )
+
+    first = detect()
+    again = detect()  # asked with what was just learned: the same answer, from the cache
+
+    assert again == first
+    assert files.reads == ["a.mp4"]
+
+
+# --- Whose face it is --------------------------------------------------------------------------
+
+
+def test_with_two_steady_faces_the_larger_one_is_the_streamers() -> None:
+    scenes = Scenes()
+    frames = [scenes.overlay(other=True) for _ in range(7)]
+
+    found = locate_facecam(frames, face_detector=scenes.detector)
+
+    assert found.status == "found"
+    assert found.face == pytest.approx(FACE, abs=0.01)
+
+
+def test_with_two_faces_the_remembered_facecam_is_the_streamers(
+    tmp_path: Path, files: Files
+) -> None:
+    scenes = Scenes()
+    memory = FacecamMemory(tmp_path / "memory")
+    learn = files.add(tmp_path / "a.mp4", [scenes.overlay() for _ in range(7)])
+    # A co-stream where the other streamer's face is the larger one on screen.
+    bigger_other: Region = (0.13, 0.2, 0.12, 0.2)
+    co_stream = [scenes.overlay(other=True, other_face=bigger_other) for _ in range(7)]
+    both = files.add(tmp_path / "b.mp4", co_stream)
+
+    _detect(learn, scenes, memory, video_id="111")
+    picked = _detect(both, scenes, memory, video_id="111")
+
+    assert (picked.status, picked.origin) == ("found", "vod")
+    assert picked.region is not None
+    assert picked.region[0] > 0.6  # the top-right facecam, not the co-streamer's
+    assert picked.face == pytest.approx(FACE, abs=0.01)
+
+
+# --- Frame by frame ----------------------------------------------------------------------------
+
+
+def test_a_webcam_only_shot_is_full_camera(tmp_path: Path, files: Files) -> None:
+    scenes = Scenes()
+    # The streamer moves around in the frame, so the face isn't in one place.
+    places = [(0.2 + 0.08 * i, 0.2 + 0.02 * (i % 2), 0.2, 0.36) for i in range(7)]
+    clip = files.add(tmp_path / "a.mp4", [scenes.full_camera(p) for p in places])
+
+    found = _detect(clip, scenes)
+
+    assert found.status == "full_camera"
+    assert _states(found) == "CCCCCCC"
+    assert found.region is None
+
+
+def test_a_webcam_full_screened_mid_clip_is_seen_frame_by_frame(
+    tmp_path: Path, files: Files
+) -> None:
+    scenes = Scenes()
+    frames = [scenes.overlay() for _ in range(3)] + [scenes.full_camera() for _ in range(4)]
+    clip = files.add(tmp_path / "a.mp4", frames)
+
+    found = _detect(clip, scenes)
+
+    assert found.status == "found"
+    assert found.region is not None
+    assert found.region == pytest.approx(CAM, abs=0.02)
+    assert _states(found) == "FFFCCCC"
+    big = [s.face for s in found.samples if s.state == "full_camera"]
+    assert big[0] == pytest.approx(BIG_FACE, abs=0.01)
+
+
+def test_a_hand_held_camera_without_a_face_has_no_facecam(tmp_path: Path, files: Files) -> None:
+    scenes = Scenes()
+    clip = files.add(tmp_path / "a.mp4", [scenes.gameplay() for _ in range(7)])
+
+    found = _detect(clip, scenes)
+
+    assert found.status == "not_found"
+    assert _states(found) == "-------"
+    assert all(len(s.motion) == MOTION_ROWS * MOTION_COLUMNS for s in found.samples)
+
+
+def test_samples_carry_their_times_in_file_seconds(tmp_path: Path, files: Files) -> None:
+    scenes = Scenes()
+    clip = files.add(tmp_path / "a.mp4", [scenes.overlay() for _ in range(7)])
+
+    found = _detect(clip, scenes)
+
+    assert [s.time_s for s in found.samples] == pytest.approx([1.25 + 2.5 * i for i in range(7)])
+
+
+# --- The VOD-wide search -----------------------------------------------------------------------
+
+
+def test_the_vods_other_segments_find_a_facecam_the_clip_cant(tmp_path: Path, files: Files) -> None:
+    scenes = Scenes()
+    memory = FacecamMemory(tmp_path / "memory")
+    # The clip's own segment shows the face twice: too little to find the overlay alone.
+    clip = files.add(
+        _segment(tmp_path, "555", 0, 105), [scenes.overlay(face=i in (0, 3)) for i in range(7)]
+    )
+    for begin in (300, 600):
+        files.add(
+            _segment(tmp_path, "555", begin, begin + 105), [scenes.overlay() for _ in range(4)]
+        )
+
+    found = _detect(clip, scenes, memory)
+
+    assert (found.status, found.origin) == ("found", "vod")
+    assert memory.scanned_files("555") == {
+        "segment-0-105.mp4:5:custom",
+        "segment-300-405.mp4:5:custom",
+        "segment-600-705.mp4:5:custom",
+    }
+    reads = len(files.reads)
+    _detect(clip, scenes, memory, samples=8)  # another sample count: detected again
+    assert len(files.reads) == reads + 1  # the clip's frames, no new search
+
+
+def test_one_segment_alone_isnt_searched_again(tmp_path: Path, files: Files) -> None:
+    scenes = Scenes()
+    clip = files.add(_segment(tmp_path, "556", 0, 105), [scenes.gameplay() for _ in range(7)])
+
+    _detect(clip, scenes, FacecamMemory(tmp_path / "memory"))
+
+    assert files.reads == ["segment-0-105.mp4"]
+
+
+# --- Pieces ------------------------------------------------------------------------------------
+
+
+def test_detections_with_samples_round_trip_through_json() -> None:
+    sample = FacecamSample(1.25, "facecam", (0.8, 0.1, 0.05, 0.1), (1.0, 2.5))
+    detection = FacecamDetection(
+        "found",
+        CAM,
+        FACE,
+        7,
+        6,
+        "ok",
+        samples=(sample, FacecamSample(3.75, "no_face")),
+        origin="vod",
+    )
+
+    assert FacecamDetection.from_json(detection.to_json()) == detection
+
+
+def test_old_cache_entries_without_samples_still_read() -> None:
+    detection = FacecamDetection.from_json(
+        {"status": "found", "region": list(CAM), "face": None, "frames": 7, "face_frames": 7}
+    )
+
+    assert (detection.samples, detection.origin) == ((), "clip")
+
+
+def test_the_sample_count_grows_with_the_clip() -> None:
+    assert auto_sample_count(Interval(0.0, 5.0)) == 7
+    assert auto_sample_count(Interval(0.0, 45.0)) == 18
+    assert auto_sample_count(Interval(0.0, 90.0)) == 24
+
+
+def test_the_motion_grid_shows_where_the_picture_changed() -> None:
+    before = np.zeros((HEIGHT, WIDTH), dtype=np.uint8)
+    after = before.copy()
+    after[:, : WIDTH // 4] = 100  # the left quarter changed
+
+    grid = np.array(motion_grid(before, after)).reshape(MOTION_ROWS, MOTION_COLUMNS)
+
+    assert grid[:, :4] == pytest.approx(100.0)
+    assert grid[:, 4:] == pytest.approx(0.0)
+    assert motion_grid(before, np.zeros((10, 10), dtype=np.uint8)) == ()
+
+
+def test_an_overlays_border_is_seen_in_one_frame() -> None:
+    scenes = Scenes()
+
+    assert _border_in_frame(scenes.overlay(face=False), CAM)
+    assert not _border_in_frame(scenes.gameplay(), CAM)
+    assert not _border_in_frame(scenes.overlay(face=False), (0.0, 0.0, 1.0, 1.0))
+
+
+def test_faces_of_different_colours_look_different() -> None:
+    frame = np.zeros((100, 200, 3), dtype=np.uint8)
+    frame[:, :100] = (40, 80, 200)  # a warm face (BGR)
+    frame[:, 100:] = (200, 120, 40)  # a blue one
+    warm = face_appearance(frame, (10, 10, 80, 80))
+    blue = face_appearance(frame, (110, 10, 80, 80))
+
+    assert appearance_distance(warm, warm) == pytest.approx(0.0, abs=1e-6)
+    assert appearance_distance(warm, blue) > 0.9
+    assert appearance_distance(warm, ()) == 0.0  # unknown: no reason to refuse
+
+
+def test_a_clips_own_whole_box_widens_a_narrower_remembered_one(
+    tmp_path: Path, files: Files
+) -> None:
+    from autoclipper.export.facecam_memory import FacecamObservation
+
+    scenes = Scenes()
+    memory = FacecamMemory(tmp_path / "memory")
+    narrow: Region = (0.8, 0.02, 0.2, 0.3)  # stopped short of the webcam's left and bottom
+    memory.learn("111", None, FacecamObservation(narrow, FACE, "found", 6.0, source="test"))
+    clip = files.add(tmp_path / "a.mp4", [scenes.overlay() for _ in range(7)])
+
+    found = _detect(clip, scenes, memory, video_id="111")
+
+    assert (found.status, found.origin) == ("found", "vod")
+    assert found.region is not None
+    assert found.region == pytest.approx(CAM, abs=0.02)
+
+
+def test_a_box_ends_where_its_side_border_ends_not_at_a_line_under_the_webcam() -> None:
+    # A dark webcam over a black panel, with a bright bar further down: the webcam's bottom
+    # border is faint, the bar's edge strong, and only the webcam's side border ends there.
+    rng = np.random.default_rng(5)
+    cam: Region = (0.6, 0.0, 0.4, 0.45)
+    face: Region = (0.75, 0.1, 0.08, 0.15)
+    frames: list[GrayFrame] = []
+    boxes: dict[int, list[FaceBox]] = {}
+    for _ in range(7):
+        frame = rng.integers(120, 255, size=(HEIGHT, WIDTH), dtype=np.uint8)
+        frame[round(0.45 * HEIGHT) : round(0.55 * HEIGHT), round(0.55 * WIDTH) :] = 10
+        frame[round(0.55 * HEIGHT) : round(0.65 * HEIGHT), round(0.55 * WIDTH) :] = 230
+        x, y, w, h = _px(cam)
+        frame[y : y + h, x : x + w] = 25
+        fx, fy, fw, fh = _px(face)
+        frame[fy : fy + fh, fx : fx + fw] = rng.integers(140, 255, size=(fh, fw), dtype=np.uint8)
+        boxes[id(frame)] = [(fx, fy, fw, fh)]
+        frames.append(frame)
+
+    found = locate_facecam(frames, face_detector=lambda frame: boxes[id(frame)])
+
+    assert found.status == "found"
+    assert found.region == pytest.approx(cam, abs=0.02)
+
+
+class _Named:
+    """A fake face detector with a name, as `face_model.detector_name` reads it."""
+
+    def __init__(self, scenes: Scenes, name: str) -> None:
+        self.scenes = scenes
+        self.detector_name = name
+
+    def __call__(self, frame: GrayFrame) -> list[FaceBox]:
+        return self.scenes.detector(frame)
+
+
+def test_a_vod_searched_with_the_fallback_detector_is_searched_again_by_a_better_one(
+    tmp_path: Path, files: Files
+) -> None:
+    from autoclipper.export.facecam import scan_vod_facecam
+
+    scenes = Scenes()
+    memory = FacecamMemory(tmp_path / "memory")
+    clip = files.add(_segment(tmp_path, "777", 0, 105), [scenes.gameplay() for _ in range(4)])
+    files.add(_segment(tmp_path, "777", 300, 405), [scenes.gameplay() for _ in range(4)])
+
+    first = scan_vod_facecam(memory, "777", None, clip, face_detector=_Named(scenes, "haar"))
+    reads = len(files.reads)
+    again = scan_vod_facecam(memory, "777", None, clip, face_detector=_Named(scenes, "haar"))
+    better = scan_vod_facecam(memory, "777", None, clip, face_detector=_Named(scenes, "yunet"))
+
+    assert (first, again, better) == (False, False, False)
+    assert len(files.reads) == reads + 2  # not again with the fallback; again with YuNet

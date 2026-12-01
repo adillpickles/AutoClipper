@@ -467,9 +467,10 @@ def export(
     channel: Annotated[
         str | None,
         typer.Option(
-            help="Pilot channel login from --channels (default configs/channels.yaml) whose "
-            "stacked_layout preset --layout stacked or screenshare uses when no facecam is "
-            "detected.",
+            help="The streamer's channel login: its remembered facecam is a starting point "
+            "for a new VOD, and its stacked_layout preset in --channels (default "
+            "configs/channels.yaml), if any, is used for --layout stacked or screenshare when "
+            "no facecam is detected.",
             show_default=False,
         ),
     ] = None,
@@ -481,9 +482,19 @@ def export(
         bool,
         typer.Option(
             help="For --layout stacked or screenshare without a region, find the facecam in "
-            "the clip; results are cached in <artifacts dir>/cache/facecam."
+            "the clip; results are cached in <artifacts dir>/cache/facecam, and the facecam is "
+            "remembered for the VOD and --channel in <artifacts dir>/facecam."
         ),
     ] = True,
+    video_id: Annotated[
+        str | None,
+        typer.Option(
+            help="The Twitch VOD the video is from, so a facecam found in one clip is used for "
+            "the VOD's other clips; read from a downloaded segment's path "
+            "(data/raw/video/<video_id>/segment-*.mp4) when omitted.",
+            show_default=False,
+        ),
+    ] = None,
     captions: Annotated[
         bool,
         typer.Option(help="Burn in captions of the speech (needs `uv sync --extra captions`)."),
@@ -508,10 +519,12 @@ def export(
     from autoclipper.export.cut import Interval
     from autoclipper.export.errors import ExportError
     from autoclipper.export.facecam import FacecamCache
-    from autoclipper.export.facecam import detect_facecam as find_facecam
+    from autoclipper.export.framing import ClipFraming, describe
     from autoclipper.export.reframe import (
+        LayoutPart,
         ScreenShareLayout,
         StackedLayout,
+        TimedLayout,
         crop_override,
         stacked_layout_for_channel,
         stacked_layout_from_region,
@@ -552,12 +565,12 @@ def export(
         except ExportError as exc:
             typer.echo(f"Error: {exc}", err=True)
             raise typer.Exit(ExitCode.USER_ERROR) from None
-        if preset is None:
+        if preset is None and layout.value in ("stacked", "screenshare"):
             typer.echo(
-                f"Error: no stacked_layout preset found for channel {channel!r} in {channels}",
+                f"Note: no stacked_layout preset found for channel {channel!r} in {channels}; "
+                "using its remembered facecam only",
                 err=True,
             )
-            raise typer.Exit(ExitCode.USER_ERROR)
     target = output or settings.artifacts_dir / "exports" / _export_name(video, start, end)
     spec = ClipSpec(
         source=video,
@@ -572,15 +585,19 @@ def export(
         detect_facecam=detect_facecam,
         crop=crops["--crop"],
         facecam_crop=crops["--facecam-crop"],
+        video_id=video_id,
+        channel=channel,
     )
     cache = FacecamCache(settings.artifacts_dir / "cache" / "facecam")
+    framings: list[ClipFraming] = []
     try:
         result = render_clip(
             spec,
             region=settings.export_region,
             facecam_region=settings.export_facecam_region,
-            facecam_detector=lambda source, interval: find_facecam(source, interval, cache=cache),
+            facecam_cache=cache,
             on_warning=lambda warning: typer.echo(f"Warning: {warning.message}", err=True),
+            on_framing=framings.append,
         )
     except CaptioningError as exc:  # a missing install or a failing model: an external tool
         typer.echo(f"Error: {exc}", err=True)
@@ -594,9 +611,21 @@ def export(
     except FFmpegError as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(ExitCode.EXTERNAL_FAILURE) from None
-    if isinstance(result.layout, StackedLayout | ScreenShareLayout):
-        cam = result.layout.facecam
+    # The facecam a part shows, if any part shows one.
+    shown = result.layout.parts if isinstance(result.layout, TimedLayout) else (result.layout,)
+    facecam = None
+    for each in shown:
+        pane = each.layout if isinstance(each, LayoutPart) else each
+        if isinstance(pane, StackedLayout | ScreenShareLayout):
+            facecam = pane.facecam
+            break
+    if facecam is not None:
+        cam = facecam
         typer.echo(f"Facecam region: {cam.x:.4g},{cam.y:.4g},{cam.width:.4g},{cam.height:.4g}")
+    if framings:
+        remembered = framings[0].remembered
+        where = "" if remembered is None else f" (facecam remembered from the {remembered})"
+        typer.echo(f"Framing: {describe(framings[0])}{where}")
     typer.echo(f"Wrote {result.output} ({result.duration_s:.2f} s, {result.width}x{result.height})")
 
 
