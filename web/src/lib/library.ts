@@ -3,7 +3,7 @@
 
 import { ordinal } from "@/components/ui/progress-pill";
 import type { Status } from "@/components/ui/status";
-import { getApiClient } from "@/lib/api/client";
+import { ApiRequestError, getApiClient } from "@/lib/api/client";
 import type {
   JobSummary,
   ListJobsParams,
@@ -86,13 +86,159 @@ export function hasRunningRender(job: JobSummary): boolean {
 }
 
 /**
- * Where a job opens: its results once they're on disk, otherwise its job page (progress while
- * it runs, the error once it failed).
+ * Where a job opens: its job page, which shows the results once they're ready, the progress
+ * while it runs and the error once it failed (#264). Linking there directly skips the old
+ * `/jobs/<id>` redirect.
  */
-export function jobHref(job: JobSummary): string {
-  return job.state === "done" && job.result_available
-    ? `/jobs/${job.job_id}/results`
-    : `/jobs/${job.job_id}`;
+export function jobHref(job: Pick<JobSummary, "job_id">): string {
+  return `/jobs/${encodeURIComponent(job.job_id)}/results`;
+}
+
+/** The channel's own page (its VODs on Twitch, tracking), or null without a known login. */
+export function channelPageHref(job: JobSummary): string | null {
+  const login = job.broadcaster_login?.trim();
+  return login ? `/channels?channel=${encodeURIComponent(login)}` : null;
+}
+
+/**
+ * Whether a job can be deleted now (§ 3.8): it finished or failed, and none of its renders is
+ * rendering (queued renders are cancelled with it).
+ */
+export function isDeletable(job: JobSummary): boolean {
+  return (
+    (job.state === "done" || job.state === "failed") && !hasRunningRender(job)
+  );
+}
+
+/** Why a failed job failed, in the server's words; null for any other job. */
+export function failureReason(job: JobSummary): string | null {
+  if (job.state !== "failed") return null;
+  return job.error?.message?.trim() || "The analysis stopped with an error.";
+}
+
+/** How many rendered MP4s of `jobs` are still on disk (what "also delete" would remove). */
+export function renderedFileCount(jobs: readonly JobSummary[]): number {
+  return jobs.reduce(
+    (sum, job) => sum + job.export_count + job.highlights_count,
+    0,
+  );
+}
+
+export interface DeleteOutcome {
+  /** The jobs that are gone, in the order they were given (already-gone ones included). */
+  deleted: string[];
+  /** The jobs that weren't deleted, with the server's reason. */
+  failed: Array<{ jobId: string; message: string }>;
+  /**
+   * Some delete didn't say which analyses went with it (a server from before whole-row
+   * deletes): an older analysis of that VOD may now be its Library row, so reload the list.
+   */
+  mayRevealOlder: boolean;
+  /**
+   * Jobs that were already gone (`404 job_not_found`, e.g. deleted in another tab): counted as
+   * deleted, but the list they came from is out of date.
+   */
+  alreadyGone: string[];
+}
+
+/** How many deletes run at once when clearing several analyses. */
+const DELETE_CONCURRENCY = 3;
+
+/**
+ * Delete `jobIds` (§ 3.8), a few at a time. Never throws: each failure is reported with its
+ * message (the server's, or `fallback` when it couldn't be reached). A job that is already
+ * gone counts as deleted.
+ *
+ * A server that deletes a VOD's whole Library row answers with `deleted_job_ids` (every
+ * analysis of that VOD); one that doesn't deletes only the job asked for, which can leave an
+ * older analysis of the VOD as its row (`mayRevealOlder`).
+ */
+export async function deleteJobs(
+  jobIds: readonly string[],
+  {
+    deleteExports = false,
+    fallback,
+    errorMessage,
+  }: {
+    deleteExports?: boolean;
+    fallback: string;
+    /** The message of a rejected delete, or null to use `fallback`. */
+    errorMessage: (error: unknown) => string | null;
+  },
+): Promise<DeleteOutcome> {
+  const api = getApiClient();
+  const results = new Map<string, string | null>();
+  const alreadyGone = new Set<string>();
+  let mayRevealOlder = false;
+  let next = 0;
+  async function worker() {
+    while (next < jobIds.length) {
+      const jobId = jobIds[next++];
+      try {
+        const response = await api.deleteJob(jobId, { deleteExports });
+        // `deleted_job_ids` lists every job of the row that went (§ 3.8); an older server
+        // leaves it out, having deleted only this one.
+        if (!Array.isArray(response?.deleted_job_ids)) mayRevealOlder = true;
+        results.set(jobId, null);
+      } catch (error) {
+        if (
+          error instanceof ApiRequestError &&
+          error.error.code === "job_not_found"
+        ) {
+          alreadyGone.add(jobId);
+          results.set(jobId, null);
+        } else {
+          results.set(jobId, errorMessage(error) ?? fallback);
+        }
+      }
+    }
+  }
+  await Promise.all(
+    Array.from({ length: Math.min(DELETE_CONCURRENCY, jobIds.length) }, () =>
+      worker(),
+    ),
+  );
+  const outcome: DeleteOutcome = {
+    deleted: [],
+    failed: [],
+    mayRevealOlder,
+    alreadyGone: jobIds.filter((jobId) => alreadyGone.has(jobId)),
+  };
+  for (const jobId of jobIds) {
+    const message = results.get(jobId);
+    if (message === null) outcome.deleted.push(jobId);
+    else outcome.failed.push({ jobId, message: message ?? fallback });
+  }
+  return outcome;
+}
+
+/**
+ * A job's Library row (§ 3.7): its VOD, video source and analysis options. After a delete on a
+ * server that removes only the job asked for, an older analysis with the same key takes its
+ * place. (Uploads aren't told apart: their ID isn't on the summary.)
+ */
+export function libraryRowKey(job: JobSummary): string {
+  const options = job.options as Partial<JobSummary["options"]> | undefined;
+  return [
+    job.video_id,
+    job.video_path ?? "",
+    options?.range_start_s ?? "",
+    options?.range_end_s ?? "",
+    options?.clip_length ?? "",
+  ].join("|");
+}
+
+/**
+ * A soft colour for a job's cover when it has no thumbnail: one hue per channel (else per
+ * VOD), so a channel's placeholders match and differ from other channels'.
+ */
+export function coverHue(job: JobSummary): number {
+  const key = job.broadcaster_id || job.broadcaster_login || job.video_id;
+  let hash = 0;
+  for (let index = 0; index < key.length; index += 1) {
+    hash = (hash * 31 + key.charCodeAt(index)) >>> 0;
+  }
+  return hash % 360;
 }
 
 /**
@@ -137,10 +283,14 @@ export interface ChannelGroup {
   param: string;
   name: string;
   avatarUrl: string | null;
+  /** The channel's page on the Channels screen, when its login is known. */
+  href: string | null;
   /** Analyses of this channel. */
   count: number;
   /** The newest analysis's `created_at`, for ordering. */
   latestAt: string;
+  /** Its analyses, in the order they were given (newest first). */
+  jobs: JobSummary[];
 }
 
 export const UNKNOWN_CHANNEL_NAME = "Unknown channel";
@@ -169,12 +319,16 @@ export function groupByChannel(jobs: readonly JobSummary[]): ChannelGroup[] {
         param: job.broadcaster_login || key,
         name: key === NO_CHANNEL ? UNKNOWN_CHANNEL_NAME : channelName(job),
         avatarUrl: job.profile_image_url ?? null,
+        href: key === NO_CHANNEL ? null : channelPageHref(job),
         count: 1,
         latestAt: job.created_at,
+        jobs: [job],
       });
       continue;
     }
     group.count += 1;
+    group.jobs.push(job);
+    if (!group.href && key !== NO_CHANNEL) group.href = channelPageHref(job);
     // Name and avatar come from the newest job that has them.
     if (job.created_at > group.latestAt) {
       group.latestAt = job.created_at;

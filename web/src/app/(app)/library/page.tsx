@@ -8,12 +8,14 @@ import { MainContent } from "@/components/shell/main-content";
 export const metadata: Metadata = {
   title: "Library",
   description:
-    "Browse past and running Twitch VOD analyses, reopen results, and manage saved jobs.",
+    "Every analyzed Twitch VOD: open its results or progress, see it by channel, and delete what you no longer need.",
 };
 
 export default function LibraryPage() {
   return (
-    <div className="mx-auto flex w-full max-w-7xl flex-1 flex-col px-4 sm:px-8">
+    // The whole width: the gallery adds columns as the window grows, instead of a centred
+    // column with empty sides.
+    <div className="flex w-full flex-1 flex-col px-4 sm:px-8">
       <MainContent className="flex flex-1 flex-col pt-3 pb-10 sm:pt-5">
         {/* The view reads ?state=, ?channel= and ?highlight= on the client. */}
         <Suspense fallback={<LibrarySkeleton layout="gallery" />}>

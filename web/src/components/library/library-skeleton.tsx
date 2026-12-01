@@ -1,12 +1,20 @@
+import { CHANNEL_ROW, GALLERY_GRID } from "@/components/library/grids";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { LibraryLayout } from "@/lib/library";
 
-export const GALLERY_GRID =
-  "grid grid-cols-1 gap-x-4 gap-y-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4";
-export const CHANNEL_GRID =
-  "grid grid-cols-1 gap-3 min-[420px]:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4";
+function TileSkeleton() {
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="aspect-video w-full overflow-hidden rounded-card">
+        <Skeleton className="size-full" />
+      </div>
+      <Skeleton className="h-4 w-3/4" />
+      <Skeleton className="h-3 w-1/3" />
+    </div>
+  );
+}
 
-/** Placeholder tiles, rows or channel cards in the shape of the chosen view. */
+/** Placeholder tiles, rows or channel sections in the shape of the chosen view. */
 export function LibrarySkeleton({
   layout,
   label = "Loading library…",
@@ -23,44 +31,39 @@ export function LibrarySkeleton({
         {layout === "gallery" && (
           <div aria-hidden="true" className={GALLERY_GRID}>
             {Array.from({ length: 8 }, (_, index) => (
-              <div key={index} className="flex flex-col gap-2">
-                <div className="aspect-video w-full overflow-hidden rounded-card">
-                  <Skeleton className="size-full" />
-                </div>
-                <Skeleton className="h-4 w-3/4" />
-                <Skeleton className="h-3 w-1/3" />
-              </div>
+              <TileSkeleton key={index} />
             ))}
           </div>
         )}
         {layout === "all" && (
           <div aria-hidden="true" className="flex flex-col gap-1">
             {Array.from({ length: 6 }, (_, index) => (
-              <div key={index} className="flex items-center gap-4 px-2 py-2">
-                <Skeleton className="aspect-video w-20 shrink-0 sm:w-24" />
+              <div key={index} className="flex items-center gap-5 px-2 py-2">
+                <Skeleton className="aspect-video w-28 shrink-0 sm:w-36 lg:w-44" />
                 <div className="flex flex-1 flex-col gap-1.5">
-                  <Skeleton className="h-4 w-2/3 max-w-sm" />
+                  <Skeleton className="h-4 w-2/3 max-w-md" />
                   <Skeleton className="h-3 w-1/3 max-w-40" />
                 </div>
                 <Skeleton className="hidden h-3 w-24 md:block" />
-                <Skeleton className="h-3 w-20" />
+                <Skeleton className="hidden h-3 w-20 sm:block" />
               </div>
             ))}
           </div>
         )}
         {layout === "channels" && (
-          <div aria-hidden="true" className={CHANNEL_GRID}>
-            {Array.from({ length: 8 }, (_, index) => (
-              <div
-                key={index}
-                className="flex items-center gap-3 rounded-card bg-surface-panel p-3"
-              >
-                <div className="size-10 shrink-0 overflow-hidden rounded-full">
-                  <Skeleton className="size-full" />
+          <div aria-hidden="true" className="flex flex-col gap-10">
+            {Array.from({ length: 2 }, (_, section) => (
+              <div key={section} className="flex flex-col gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="size-10 shrink-0 overflow-hidden rounded-full">
+                    <Skeleton className="size-full" />
+                  </div>
+                  <Skeleton className="h-5 w-40" />
                 </div>
-                <div className="flex flex-1 flex-col gap-1.5">
-                  <Skeleton className="h-4 w-2/3" />
-                  <Skeleton className="h-3 w-1/3" />
+                <div className={CHANNEL_ROW}>
+                  {Array.from({ length: 4 }, (_, index) => (
+                    <TileSkeleton key={index} />
+                  ))}
                 </div>
               </div>
             ))}
