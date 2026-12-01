@@ -186,3 +186,142 @@ for (const width of [1440, 375]) {
     await expectNoSidewaysScroll(page);
   });
 }
+
+/**
+ * Against the backend mock every test shares one server, and every mock channel lists the same
+ * five VODs, so a test that queues them would leave the others none to queue. These tests give
+ * the listing VOD IDs of their own there (the mock analyzes any ID); in the browser mock each
+ * test has its own store already.
+ */
+async function ownVods(page: Page) {
+  if (!process.env.E2E_API_ORIGIN) return;
+  const prefix = `93${String(Date.now()).slice(-5)}${String(Math.floor(Math.random() * 100)).padStart(2, "0")}`;
+  await page.route(/\/api\/v1\/channels\/vods/, async (route) => {
+    const response = await route.fetch();
+    if (!response.ok()) {
+      await route.fulfill({ response });
+      return;
+    }
+    const body = (await response.json()) as {
+      vods: Array<Record<string, unknown>>;
+    };
+    body.vods = body.vods.map((vod, index) => {
+      const id = `${prefix}${index}`;
+      return {
+        ...vod,
+        video_id: id,
+        url: `https://www.twitch.tv/videos/${id}`,
+        analyzed: false,
+        last_job_id: null,
+        active_job_id: null,
+      };
+    });
+    await route.fulfill({ response, json: body });
+  });
+}
+
+/** Track `login` from the empty page and wait for its grid. */
+async function trackAndOpen(page: Page, login: string) {
+  await page.goto("/channels");
+  const channels = channelsPage(page);
+  await channels.channelInput.fill(login);
+  await channels.track.click();
+  await page.waitForURL(new RegExp(`/channels\?channel=${login}$`));
+  await expect(channels.tiles.first()).toBeVisible();
+  return channels;
+}
+
+const JOB_PAGE = /^\/jobs\/[^/]+\/results$/;
+
+test("every tile leads somewhere, and one click processes a VOD", async ({
+  page,
+}) => {
+  await ownVods(page);
+  const channels = await trackAndOpen(page, "user_004");
+
+  // Not processed: the tile opens the setup page, its round button processes it now.
+  const first = channels.tiles.first();
+  await expect(first.getByRole("link")).toHaveAttribute(
+    "href",
+    /^\/new\?vod=\d+$/,
+  );
+  await first.hover();
+  await first.getByRole("button", { name: /^process /i }).click();
+
+  // Queued: the tile opens the job's page from now on, and shows where it is.
+  await expect(first.getByRole("link")).toHaveAttribute("href", JOB_PAGE);
+  await expect(first.getByRole("button", { name: /^process /i })).toHaveCount(
+    0,
+  );
+  await expect(first.getByText(/queued|%|starting/i).first()).toBeVisible();
+  await first.getByRole("link").click();
+  await page.waitForURL(/\/jobs\/[^/]+\/results$/);
+});
+
+test("Process all says how many it queues, then queues each VOD once", async ({
+  page,
+}) => {
+  await ownVods(page);
+  const channels = await trackAndOpen(page, "user_005");
+
+  await channels.processAll.click();
+  await expect(channels.processAllDialog).toBeVisible();
+  await expect(channels.processAllDialog).toContainText(/process \d+ vods\?/i);
+  await expect(channels.processAllDialog).toContainText(
+    /run one after another/i,
+  );
+  await channels.confirmProcessAll.click();
+
+  // Nothing left to queue, on this visit or the next.
+  await expect(channels.processAll).toHaveAttribute("aria-disabled", "true");
+  await expect(channels.processButtons).toHaveCount(0);
+  const jobLinks = channels.tiles.getByRole("link", {
+    name: /queued|processing|processed/i,
+  });
+  await expect(jobLinks.first()).toHaveAttribute("href", JOB_PAGE);
+  await page.reload();
+  await expect(channels.tiles.first()).toBeVisible();
+  await expect(channels.processAll).toHaveAttribute("aria-disabled", "true");
+});
+
+test("auto-process queues a channel's new VODs while the app is open", async ({
+  page,
+}) => {
+  await ownVods(page);
+  const channels = await trackAndOpen(page, "user_006");
+
+  // On: only VODs published from now on are queued, so nothing happens yet.
+  await expect(channels.autoSwitch).toHaveAttribute("aria-checked", "false");
+  await channels.autoSwitch.click();
+  await expect(channels.autoSwitch).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByText("Runs while AutoClipper is open")).toBeVisible();
+  await expect(channels.processButtons.first()).toBeAttached();
+
+  // Days pass and the channel streams again: here, every listed VOD becomes "new".
+  await page.evaluate(() => {
+    const key = "autoclipper.tracked-channels";
+    const list = JSON.parse(localStorage.getItem(key) ?? "[]") as Array<{
+      auto_process: { since: string; after: string | null } | null;
+    }>;
+    for (const entry of list) {
+      if (entry.auto_process) entry.auto_process.after = "2000-01-01T00:00:00Z";
+    }
+    localStorage.setItem(key, JSON.stringify(list));
+  });
+
+  // The checker runs in the app shell, on any page: shortly after the app opens, a few at a time.
+  await page.goto("/library");
+  await expect(
+    page.getByText(/^Queued 3 new VODs from user_006\.$/),
+  ).toBeVisible({
+    timeout: 45_000,
+  });
+
+  await page.goto("/channels?channel=user_006");
+  await expect(channels.tiles.first()).toBeVisible();
+  await expect(
+    channels.tiles.getByRole("link", { name: /queued|processing|processed/i }),
+  ).toHaveCount(3);
+  // Still on, and the next check queues the rest.
+  await expect(channels.autoSwitch).toHaveAttribute("aria-checked", "true");
+});
