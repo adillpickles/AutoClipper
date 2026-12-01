@@ -348,3 +348,20 @@ class _Result:
         self.layout = request.layout
         self.duration_s = request.interval.duration_s
         self.width, self.height = 1080, 1920
+
+
+def test_the_export_command_prints_no_facecam_region_without_a_facecam_part(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rendered: list[ExportRequest]
+) -> None:
+    monkeypatch.setattr(clip_module, "detect_facecam", Detector(detection("CCCCCCCCCC")))
+    monkeypatch.setattr(clip_module, "export_clip", lambda request, **_: _Result(request))
+    video = tmp_path / "vod.mp4"
+    video.write_bytes(b"video")
+
+    result = CliRunner().invoke(
+        app, ["export", str(video), "--start", "10", "--end", "35", "--layout", "stacked"]
+    )
+
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    assert "Facecam region" not in result.output
+    assert "Framing: full_camera 10.0-35.0" in result.output
