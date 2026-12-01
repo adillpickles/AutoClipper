@@ -1,0 +1,305 @@
+"""Settling a job's automatic clips (#313), on the real detection and facecam memory.
+
+docs/architecture/api-contract.md § 6.1 (reuse), § 6.1a (the settle pass) and § 6.2. A local
+VOD file of ten moments, the streamer's webcam top right in every one; in the first moment
+the overlay runs a little past the webcam, so the first clip rendered (before the memory has
+seen any other) is framed on a box that's too tall. Frames are synthetic (the facecam tests'
+scenes), decoding is replaced by them and the encoder writes a stand-in file, so detection,
+the memory, framing, reuse and the settle pass all run as they do for real.
+"""
+
+import json
+from collections.abc import Callable, Iterator
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from autoclipper.analysis import AnalysisResult
+from autoclipper.api import mock
+from autoclipper.api.app import create_app
+from autoclipper.api.service import MockService, SampleMedia
+from autoclipper.export import clip as clip_module
+from autoclipper.export import facecam as facecam_module
+from autoclipper.export.clip import render_clip
+from autoclipper.export.encode import ExportRequest
+from autoclipper.export.facecam import FaceBox, FacecamCache, GrayFrame, Region
+from autoclipper.export.facecam_memory import FacecamMemory
+from autoclipper.features.chat import load_lexicon
+from autoclipper.ingest.media import VideoSegment
+from autoclipper.ingest.vod import IngestTools
+
+API = "/api/v1"
+LEXICON_PATH = Path(__file__).parents[2] / "configs" / "lexicon.yaml"
+WIDTH, HEIGHT = 640, 360
+CAM: Region = (0.74, 0.0, 0.26, 0.45)
+# The first moment's overlay runs on past the webcam (a bright bar under it).
+TALL_CAM: Region = (0.74, 0.0, 0.26, 0.53)
+FACE: Region = (0.83, 0.08, 0.08, 0.15)
+# Ten 12 s moments inside the mock VOD's 360 s.
+MOMENTS = [(20.0 + 33.0 * i, 32.0 + 33.0 * i) for i in range(10)]
+VOD = "9000000001"
+
+
+def _px(region: Region) -> FaceBox:
+    x, y, w, h = region
+    return (round(x * WIDTH), round(y * HEIGHT), round(w * WIDTH), round(h * HEIGHT))
+
+
+class _Scenes:
+    """Each moment's frames, and the faces each frame has (a fake face detector reads them)."""
+
+    def __init__(self) -> None:
+        rng = np.random.default_rng(7)
+        self.faces: dict[int, list[FaceBox]] = {}
+        self.frames: list[list[GrayFrame]] = []
+        for index in range(len(MOMENTS)):
+            box = TALL_CAM if index == 0 else CAM
+            frames: list[GrayFrame] = []
+            for _ in range(7):
+                blocks = rng.integers(0, 80, size=(9, 16), dtype=np.uint8)
+                frame = np.kron(blocks, np.ones((40, 40), dtype=np.uint8))
+                x, y, w, h = _px(box)
+                frame[y : y + h, x : x + w] = 200
+                fx, fy, fw, fh = _px(FACE)
+                frame[fy : fy + fh, fx : fx + fw] = rng.integers(
+                    140, 255, size=(fh, fw), dtype=np.uint8
+                )
+                self.faces[id(frame)] = [(fx, fy, fw, fh)]
+                frames.append(frame)
+            self.frames.append(frames)
+
+    def detector(self, frame: GrayFrame) -> list[FaceBox]:
+        return list(self.faces[id(frame)])
+
+    def read_frames(
+        self, source: Path, times: list[float], *, runner: object = None
+    ) -> list[tuple[float, GrayFrame]]:
+        del source, runner
+        index = next(i for i, (s, e) in enumerate(MOMENTS) if s - 1 <= times[0] <= e + 1)
+        frames = self.frames[index]
+        return [(t, frames[i % len(frames)]) for i, t in enumerate(times)]
+
+
+def _ten_moments(scenario_for: Callable[[str], mock.Scenario]) -> Callable[[str], mock.Scenario]:
+    """`scenario_for` with ten moments of one webcam scene (`MOMENTS`) as the result."""
+
+    def scenario(video_id: str) -> mock.Scenario:
+        found = scenario_for(video_id)
+        assert found.result is not None
+        first = found.result.candidates[0]
+        candidates = tuple(
+            first.model_copy(
+                update={"candidate_id": f"c{i + 1:03d}", "rank": i + 1, "start_s": s, "end_s": e}
+            )
+            for i, (s, e) in enumerate(MOMENTS)
+        )
+        return replace(found, result=found.result.model_copy(update={"candidates": candidates}))
+
+    return scenario
+
+
+def _fake_analyze(
+    video_id: str, /, *, on_stage: Callable[[str], None], **_: object
+) -> AnalysisResult:
+    on_stage("resolving_vod")
+    result = mock.scenario_for(video_id).result
+    assert result is not None
+    return result
+
+
+def _no_fetch(video_id: str, begin_s: float, end_s: float, /) -> VideoSegment:
+    raise AssertionError(f"no segment should be fetched here ({video_id} {begin_s}-{end_s})")
+
+
+@pytest.fixture
+def memory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FacecamMemory:
+    """Real detection on synthetic frames, with a facecam memory of its own."""
+    scenes = _Scenes()
+    store = FacecamMemory(tmp_path / "facecam")
+    monkeypatch.setattr(mock, "scenario_for", _ten_moments(mock.scenario_for))
+    monkeypatch.setattr(facecam_module, "read_frames", scenes.read_frames)
+    monkeypatch.setattr(facecam_module, "default_face_detector", lambda: scenes.detector)
+    monkeypatch.setattr(facecam_module, "default_facecam_memory", lambda: store)
+    monkeypatch.setattr(facecam_module, "_DEFAULT_CACHE", FacecamCache())
+    monkeypatch.setattr(facecam_module, "_PENDING", type(facecam_module._PENDING)())  # pyright: ignore[reportPrivateUsage]
+
+    def export_clip(request: ExportRequest, **_: object) -> ExportRequest:
+        request.output.parent.mkdir(parents=True, exist_ok=True)
+        request.output.write_bytes(b"clip")
+        return request  # carries the layout it would encode, like `ExportResult`
+
+    monkeypatch.setattr(clip_module, "export_clip", export_clip)
+    return store
+
+
+@pytest.fixture
+def services() -> dict[int, MockService]:
+    return {}
+
+
+@pytest.fixture
+def make(tmp_path: Path, services: dict[int, MockService]) -> Iterator[Callable[..., TestClient]]:
+    samples = tmp_path / "samples" / "preview.mp4"
+    samples.parent.mkdir(exist_ok=True)
+    samples.write_bytes(b"preview.mp4" * 100)
+    clients: list[TestClient] = []
+
+    def build(**kwargs: object) -> TestClient:
+        options: dict[str, object] = {
+            "samples": SampleMedia(samples),
+            "output_dir": tmp_path / "artifacts",
+            "step_s": 0.0,
+            "synchronous": True,
+            "probe_video": lambda path: path.suffix == ".mp4",
+            "render": render_clip,
+            "auto_export_top": 10,
+            "job_runner": "pipeline",
+            "data_dir": tmp_path / "data",
+            "artifacts_dir": tmp_path / "artifacts",
+            "lexicon": load_lexicon(LEXICON_PATH),
+            "tools_for": IngestTools,
+            "analyze": _fake_analyze,
+            "segment_fetcher": _no_fetch,
+            "captions_supported": False,
+        }
+        options.update(kwargs)
+        service = MockService(**options)  # type: ignore[arg-type]
+        client = TestClient(create_app(service), raise_server_exceptions=False)
+        client.__enter__()
+        clients.append(client)
+        services[id(client)] = service
+        return client
+
+    yield build
+    for client in clients:
+        client.__exit__(None, None, None)
+
+
+def _job(client: TestClient, video: Path) -> str:
+    response = client.post(
+        f"{API}/jobs", json={"vod": VOD, "video_path": str(video), "layout": "stacked"}
+    )
+    assert response.status_code == 201, response.text
+    job = client.get(f"{API}/jobs/{response.json()['job_id']}").json()
+    assert job["state"] == "done", job
+    return job["job_id"]
+
+
+def _page_requests(client: TestClient, job_id: str) -> list[int]:
+    """The results page's ten default requests (§ 6.1a); their statuses."""
+    statuses = []
+    for start_s, end_s in MOMENTS:
+        candidate_id = f"c{MOMENTS.index((start_s, end_s)) + 1:03d}"
+        response = client.post(
+            f"{API}/exports",
+            json={
+                "job_id": job_id,
+                "candidate_id": candidate_id,
+                "start_s": start_s,
+                "end_s": end_s,
+                "layout": "stacked",
+                "captions": False,
+            },
+        )
+        statuses.append(response.status_code)
+    return statuses
+
+
+def _memory_file(memory: FacecamMemory) -> dict[str, object]:
+    return json.loads((memory.directory / "vods" / f"{VOD}.json").read_text(encoding="utf-8"))
+
+
+@pytest.fixture
+def video(tmp_path: Path) -> Path:
+    path = tmp_path / "vod.mp4"
+    path.write_bytes(b"video")
+    return path
+
+
+def test_a_fresh_analysis_settles_its_clips_once_and_its_results_start_no_renders(
+    make: Callable[..., TestClient],
+    memory: FacecamMemory,
+    video: Path,
+    services: dict[int, MockService],
+) -> None:
+    client = make()
+    job_id = _job(client, video)
+    service = services[id(client)]
+    renders = service._renders  # pyright: ignore[reportPrivateUsage]
+
+    replaced = [r for r in renders.values() if r.superseded_by is not None]
+    replacements = [r for r in renders.values() if r.supersedes is not None]
+    # The settle pass ran once and rendered the first clip (framed on the too-tall box before
+    # the memory knew the webcam) again; the replaced render is gone from every list.
+    assert service._jobs[job_id].renders_settled is True  # pyright: ignore[reportPrivateUsage]
+    assert replaced, "the first clip should have been rendered again"
+    assert {r.request.candidate_id for r in replaced if r.request} >= {"c001"}
+    assert all(r.file is None for r in replaced)
+    assert len(replacements) == len(replaced)
+    summary = client.post(f"{API}/jobs/status", json={"job_ids": [job_id]}).json()[0]
+    assert len(summary["exports"]) == 10
+    assert summary["automatic_renders"] == {
+        "total": 10,
+        "done": 10,
+        "failed": 0,
+        "queuing": False,
+    }
+    # The replaced render's ID answers with the render that replaced it.
+    old = replaced[0]
+    answered = client.get(f"{API}/exports/{old.render_id}").json()
+    assert answered["export_id"] == old.superseded_by
+    assert answered["state"] == "done"
+    archive = service.export_archive(job_id, "clips")
+    assert len(archive.members) == 10
+    assert not archive.omitted
+
+    # The results page opens: its ten default requests start nothing, now or later, and the
+    # facecam memory isn't touched by them.
+    remembered = _memory_file(memory)
+    count = len(renders)
+    for _ in range(3):
+        assert _page_requests(client, job_id) == [200] * 10
+    assert len(renders) == count
+    assert _memory_file(memory) == remembered
+
+    # At most one settle pass per job: asking again changes nothing, nor does a restart.
+    service._schedule_settle(job_id)  # pyright: ignore[reportPrivateUsage]
+    restarted = make()
+    assert len(services[id(restarted)]._renders) == count  # pyright: ignore[reportPrivateUsage]
+    assert _page_requests(restarted, job_id) == [200] * 10
+
+
+def test_a_check_never_saves_a_sighting(
+    make: Callable[..., TestClient], memory: FacecamMemory, video: Path
+) -> None:
+    """The reviewer's repro: copies of one clip's box made by checks would widen the box."""
+    client = make(auto_export_top=0)
+    job_id = _job(client, video)
+    for start_s, end_s in MOMENTS:  # each clip rendered once, as the page would ask
+        index = MOMENTS.index((start_s, end_s))
+        client.post(
+            f"{API}/exports",
+            json={
+                "job_id": job_id,
+                "candidate_id": f"c{index + 1:03d}",
+                "start_s": start_s,
+                "end_s": end_s,
+                "layout": "stacked",
+                "captions": False,
+            },
+        )
+    learned = _memory_file(memory)
+    box = memory.recall(VOD, None)
+
+    for _ in range(3):
+        _page_requests(client, job_id)
+        client.get(f"{API}/jobs/{job_id}/candidates/c001/framing")
+
+    assert _memory_file(memory)["observations"] == learned["observations"]
+    assert memory.recall(VOD, None) == box
+    # One sighting per clip, however often a clip was rendered again.
+    sources = [o["source"] for o in _memory_file(memory)["observations"]]
+    assert len(sources) == len(set(sources))

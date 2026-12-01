@@ -156,6 +156,9 @@ class RememberedFacecam:
         scope: ``vod`` (seen in this VOD) or ``channel`` (seen in the channel's other VODs).
         sightings: The bordered sightings the box was agreed from, as ``(region, weight)``, so
             a clip's own box can join them (`consensus_box`).
+        sources: Where each of `sightings` was seen (`FacecamObservation.source`), in order, so
+            a clip joining them can leave out its own earlier sighting (#313); empty when
+            unknown.
     """
 
     region: Region
@@ -165,6 +168,7 @@ class RememberedFacecam:
     weight: float
     scope: MemoryScope
     sightings: tuple[tuple[Region, float], ...] = ()
+    sources: tuple[str, ...] = ()
 
     @property
     def fingerprint(self) -> str:
@@ -295,7 +299,8 @@ def summarize(
     bordered = [o for o in best if o.kind == "found"] or best
     # Boxes the fallback face detector found count only until a better one has seen the place.
     better = [o for o in bordered if o.detector and o.detector != "haar"]
-    sightings = tuple((o.region, o.weight) for o in (better or bordered))
+    agreed = better or bordered
+    sightings = tuple((o.region, o.weight) for o in agreed)
     region = consensus_box(sightings)
     if region[2] * region[3] > MAX_REMEMBERED_AREA:
         region = _median_region([o.region for o in best], [o.weight for o in best])
@@ -320,6 +325,7 @@ def summarize(
         weight=weight,
         scope=scope,
         sightings=sightings,
+        sources=tuple(o.source for o in agreed),
     )
 
 

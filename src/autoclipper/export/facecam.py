@@ -1196,12 +1196,18 @@ def _median_region(regions: Sequence[Region]) -> Region:
 
 
 def _resolve(
-    clip: _Clip, whole: FacecamDetection, remembered: RememberedFacecam | None
+    clip: _Clip,
+    whole: FacecamDetection,
+    remembered: RememberedFacecam | None,
+    span: str = "",
 ) -> tuple[FacecamDetection, FacecamObservation | None]:
     """The clip's detection with its per-frame samples, and what to remember from it.
 
     A remembered facecam is used when a live face of the right size shows up in it in enough
-    frames (`MIN_REGION_SHARE`); otherwise the clip's own (whole or partial) facecam is.
+    frames (`MIN_REGION_SHARE`); otherwise the clip's own (whole or partial) facecam is. `span`
+    names the clip as its sightings are saved (``<file>@<start>-<end>``): when its own box joins
+    the remembered sightings, its own earlier sighting among them is left out (#313), so one
+    clip's box never counts twice.
     """
     n = len(clip.frames)
     if n == 0:
@@ -1238,7 +1244,18 @@ def _resolve(
                 # different edge of the webcam, and the edges they agree on are its edges.
                 region = memory.region
                 if own[0].kind == "found":
-                    pool = (*remembered.sightings, (own[0].region, float(own[1])))
+                    others = (
+                        tuple(
+                            sighting
+                            for sighting, seen_in in zip(
+                                remembered.sightings, remembered.sources, strict=True
+                            )
+                            if not span or seen_in != span
+                        )
+                        if len(remembered.sources) == len(remembered.sightings)
+                        else remembered.sightings
+                    )
+                    pool = (*others, (own[0].region, float(own[1])))
                     agreed = consensus_box(pool)
                     if agreed[2] * agreed[3] <= MAX_OVERLAY_AREA:
                         region = agreed
@@ -1664,7 +1681,8 @@ def detect_facecam(
     memo = _Memo(detector)
     whole = locate_facecam(frames, face_detector=memo)
     clip = _Clip([t for t, _ in read], frames, [memo(frame) for frame in frames])
-    detection, learned = _resolve(clip, whole, remembered)
+    span = f"{source.name}@{interval.start_s:.1f}-{interval.end_s:.1f}"
+    detection, learned = _resolve(clip, whole, remembered, span)
     keys = [key]
     if (
         store is not None
@@ -1676,17 +1694,15 @@ def detect_facecam(
     ):
         again = store.recall(vod, channel)
         if again is not None and again != remembered:
-            detection, learned = _resolve(clip, whole, again)
+            detection, learned = _resolve(clip, whole, again, span)
             remembered = again
             keys.append(
                 FacecamCache.key(source, interval, count, context=_context(detector, again))
             )
     if store is not None and learned is not None and not learn:
-        span = f"{source.name}@{interval.start_s:.1f}-{interval.end_s:.1f}"
         observation = replace(learned, source=span, video_id=vod, detector=detector_name(detector))
         _keep_pending(key, store, vod, channel, observation)
     elif store is not None and learned is not None:
-        span = f"{source.name}@{interval.start_s:.1f}-{interval.end_s:.1f}"
         store.learn(
             vod,
             channel,
