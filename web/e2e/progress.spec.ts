@@ -12,7 +12,8 @@ import { progressPage } from "./selectors/progress";
 // in about a second, so there the tests hold the job in a chosen state by answering the job's
 // polls themselves, then let it go.
 
-const BACKEND = Boolean(process.env.E2E_API_ORIGIN?.trim());
+const API_ORIGIN = process.env.E2E_API_ORIGIN?.trim() || null;
+const BACKEND = API_ORIGIN !== null;
 
 type JobJson = Record<string, unknown>;
 
@@ -48,8 +49,19 @@ function heldQueued(job: JobJson): JobJson {
   };
 }
 
-/** Start an analysis of a new VOD from the start page and return its job ID. */
+/**
+ * Start an analysis of a new VOD and return its job ID: from the start page in the browser
+ * mock (whose jobs live in the page), with one API call against the backend, so a setup page
+ * slowed by other tests' renders can't hold up a test of the progress view.
+ */
 async function startJob(page: Page): Promise<string> {
+  if (API_ORIGIN) {
+    const response = await page.request.post(`${API_ORIGIN}/api/v1/jobs`, {
+      data: { vod: freshVodUrl() },
+    });
+    expect(response.ok()).toBe(true);
+    return ((await response.json()) as { job_id: string }).job_id;
+  }
   await page.goto("/");
   const landed = await startAnalysis(page, freshVodUrl());
   if (landed === "library") return highlightedJobId(page);
