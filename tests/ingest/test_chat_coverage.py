@@ -1,4 +1,7 @@
-"""Tests for the chat replay coverage check (#240)."""
+"""Tests for the chat replay coverage check (#240) and its binned form (#304)."""
+
+import math
+from collections import Counter
 
 import pytest
 
@@ -7,6 +10,7 @@ from autoclipper.ingest.chat_coverage import (
     MIN_GAP_S,
     STRETCH_S,
     ChatCoverage,
+    binned_chat_coverage,
     chat_coverage,
     partly_missing_warning,
 )
@@ -174,3 +178,163 @@ def test_an_empty_replay_covers_nothing_but_is_not_flagged() -> None:
 
     assert coverage == ChatCoverage(HOUR_S, 0, 12, 0, ((0.0, HOUR_S),), ())
     assert not coverage.partly_missing
+
+
+def test_a_saved_result_warning_says_to_reanalyze() -> None:
+    """#304: a result saved before ingest checked its chat gets the fix that works for it."""
+    coverage = chat_coverage(every(1.0, 0.0, 300.0) + every(1.0, 1800.0, HOUR_S), HOUR_S)
+
+    message = coverage.warning_message(saved_result=True)
+
+    assert "minutes 5-30 of the VOD" in message
+    # True whether re-analyzing downloads the chat again or reuses a copy downloaded since.
+    assert message.endswith(
+        "Re-analyze the VOD to rebuild its chat activity from the latest chat download"
+    )
+    assert "interim/chat" not in message
+    assert "Ingest already downloaded it a second time" in coverage.warning_message()
+
+
+def per_window(offsets: list[float], window_s: float = 10.0) -> tuple[list[float], list[float]]:
+    """The messages counted per `window_s` window: ``(starts_s, counts)`` of non-empty windows."""
+    counter = Counter(math.floor(offset / window_s) for offset in offsets)
+    starts = sorted(counter)
+    return [index * window_s for index in starts], [float(counter[i]) for i in starts]
+
+
+@pytest.mark.parametrize(
+    "offsets",
+    [
+        every(1.0, 0.0, HOUR_S),  # whole
+        every(1.0, 0.0, 300.0) + every(1.0, 1800.0, 2400.0) + every(1.0, 3300.0, HOUR_S),
+        every(1.0, 1200.0, HOUR_S),  # leading gap
+        [float(minute * 60) for minute in range(0, 60, 25)],  # a trickle: gaps, none suspect
+        [],
+    ],
+)
+def test_counts_per_window_measure_the_same_coverage_as_the_offsets(offsets: list[float]) -> None:
+    """Feature windows (10 s) never cross a five-minute stretch, so counting them is exact."""
+    starts, counts = per_window(offsets)
+
+    assert binned_chat_coverage(starts, counts, HOUR_S) == chat_coverage(offsets, HOUR_S)
+
+
+def test_binned_counts_are_rounded_to_whole_messages() -> None:
+    # A rate times a length: 0.1 messages a second over 10 s is 1.0000000000000002 messages.
+    starts = [0.0, 10.0, 20.0]
+    coverage = binned_chat_coverage(starts, [0.1 * 10.0, 0.3 * 10.0, 0.2], HOUR_S)
+
+    assert coverage.n_messages == 4  # 1 + 3 + 0: a fifth of a message is no message
+    assert coverage.n_covered == 1
+
+
+def test_a_bin_counts_toward_the_stretch_holding_its_start() -> None:
+    # Without ends, an 80 s point starting at 280 s counts in the first stretch.
+    coverage = binned_chat_coverage([280.0, 3500.0], [20.0, 20.0], HOUR_S)
+
+    assert coverage.n_covered == 2
+    assert coverage.suspect_gaps == ((300.0, 3300.0),)
+
+
+def points(
+    step_s: float, *chat: tuple[float, float], duration_s: float = HOUR_S
+) -> tuple[list[float], list[float], list[float]]:
+    """``(starts_s, counts, ends_s)`` of `step_s` timeline points over 10 s windows with one
+    message a second in the windows starting inside `chat`, none elsewhere."""
+    n = math.ceil(duration_s / step_s)
+    starts = [i * step_s for i in range(n)]
+    ends = [min(start + step_s, duration_s) for start in starts]
+    counts = [
+        10.0 * sum(1 for w in range(int(a // 10), math.ceil(b / 10)) if _in(w * 10.0, chat))
+        for a, b in zip(starts, ends, strict=True)
+    ]
+    return starts, counts, ends
+
+
+def _in(offset_s: float, spans: tuple[tuple[float, float], ...]) -> bool:
+    return any(lo <= offset_s < hi for lo, hi in spans)
+
+
+def test_a_point_crossing_a_gaps_end_counts_on_the_chat_side() -> None:
+    """#304 review: chat lost from minute 10 to 25. The 80 s point at 1,440 s holds the gap's
+    last minute and the first chat after it. Counted by its start it lands in the gap's last
+    stretch, the gap shrinks to 10 minutes and isn't found; counted on its chat side the gap
+    keeps its 15 minutes."""
+    starts, counts, ends = points(80.0, (0.0, 600.0), (1500.0, HOUR_S))
+
+    by_start = binned_chat_coverage(starts, counts, HOUR_S)
+    by_side = binned_chat_coverage(starts, counts, HOUR_S, ends_s=ends)
+
+    assert by_start.suspect_gaps == ()
+    assert by_side.suspect_gaps == ((600.0, 1500.0),)
+
+
+def test_a_point_crossing_a_gaps_start_counts_on_the_chat_side() -> None:
+    # The point at 560 s holds the last chat before the gap (from 600 s): it stays before it.
+    starts, counts, ends = points(80.0, (0.0, 600.0), (1500.0, HOUR_S))
+
+    coverage = binned_chat_coverage(starts, counts, HOUR_S, ends_s=ends)
+
+    assert starts[7] == 560.0
+    assert counts[7] > 0
+    assert coverage.suspect_gaps[0][0] == 600.0
+
+
+def test_crossing_points_match_the_windows_wherever_the_gap_lies() -> None:
+    """Any 15-to-20-minute gap gives the same suspect gap from 40, 70 and 80 s points as from
+    the 10 s windows underneath them."""
+    for step_s in (40.0, 70.0, 80.0):
+        for gap_start in range(300, 1800, 300):
+            for length in (900, 1200):
+                spans = ((0.0, float(gap_start)), (float(gap_start + length), HOUR_S))
+                windows = points(10.0, *spans)
+                starts, counts, ends = points(step_s, *spans)
+
+                exact = binned_chat_coverage(windows[0], windows[1], HOUR_S)
+                coarse = binned_chat_coverage(starts, counts, HOUR_S, ends_s=ends)
+
+                assert coarse.suspect_gaps == exact.suspect_gaps, (step_s, gap_start, length)
+
+
+def test_a_crossing_point_between_two_quiet_stretches_counts_by_its_start() -> None:
+    # One message, in the 80 s point at 560 s (560-640 s): neither side has other chat.
+    starts, counts, ends = points(80.0, (590.0, 600.0), duration_s=HOUR_S)
+
+    coverage = binned_chat_coverage(starts, counts, HOUR_S, ends_s=ends)
+
+    assert coverage.n_messages == 10
+    assert coverage.n_covered == 1
+    assert coverage.gaps == ((600.0, HOUR_S),)  # the message stays in minutes 5-10
+
+
+def test_points_inside_one_stretch_count_the_same_with_or_without_ends() -> None:
+    # 30 s points line up with five-minute stretches: none crosses a boundary.
+    starts, counts, ends = points(30.0, (0.0, 300.0), (1800.0, HOUR_S))
+
+    assert binned_chat_coverage(starts, counts, HOUR_S, ends_s=ends) == binned_chat_coverage(
+        starts, counts, HOUR_S
+    )
+
+
+def test_bins_outside_the_vod_are_left_out() -> None:
+    coverage = binned_chat_coverage([-10.0, 0.0, HOUR_S + 10.0], [5.0, 5.0, 5.0], HOUR_S)
+
+    assert coverage.n_messages == 5
+
+
+@pytest.mark.parametrize("count", [-1.0, float("nan"), float("inf")])
+def test_a_bin_count_must_be_finite_and_not_negative(count: float) -> None:
+    with pytest.raises(ValueError, match="counts"):
+        binned_chat_coverage([0.0], [count], HOUR_S)
+
+
+def test_bins_need_one_count_per_start() -> None:
+    with pytest.raises(ValueError, match="same length"):
+        binned_chat_coverage([0.0, 10.0], [1.0], HOUR_S)
+    with pytest.raises(ValueError, match="same length"):
+        binned_chat_coverage([0.0, 10.0], [1.0, 1.0], HOUR_S, ends_s=[10.0])
+
+
+def test_binned_coverage_needs_a_vod_length() -> None:
+    with pytest.raises(ValueError, match="duration_s"):
+        binned_chat_coverage([0.0], [1.0], 0.0)
