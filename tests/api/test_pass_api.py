@@ -648,3 +648,56 @@ def test_a_stage_fraction_for_a_job_thats_gone_is_dropped(make: Make, tmp_path: 
     response = client.post(f"{API}/jobs", json={"vod": "9000000001"})
 
     assert response.status_code == 201
+
+
+def test_deleting_two_rows_of_a_vod_at_once_removes_its_saved_analysis(
+    make: Make, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each delete counts the other's jobs as gone, so the VOD's saved analysis isn't left."""
+    client, service = _pipeline(make, tmp_path)
+    whole = _job(client, "9000000001")
+    ranged = _job(client, "9000000001", range_end_s=120.0)
+    saved = tmp_path / "artifacts" / "analysis" / "9000000001.json"
+    saved.write_text("{}", encoding="utf-8")
+    unlink = Path.unlink
+    nested: list[object] = []
+
+    def unlink_and_delete_the_other_row(self: Path, missing_ok: bool = False) -> None:
+        # While the first delete removes its files, the second row is deleted.
+        if not nested and self.name == f"{whole['job_id']}.json":
+            nested.append(service.delete_job(ranged["job_id"]))
+        unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink_and_delete_the_other_row)
+    service.delete_job(whole["job_id"])
+
+    assert len(nested) == 1
+    assert not saved.exists()
+    assert client.get(f"{API}/jobs").json()["items"] == []
+
+
+def test_the_mock_runner_reports_made_up_audio_fractions(
+    make: Make, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[tuple[str, float | None]] = []
+
+    def look(self: MockService, share: float = 1.0) -> None:
+        del share
+        for job in self.list_jobs().items:
+            if job.state == "running" and job.progress is not None:
+                seen.append((job.progress.stage, job.progress.stage_fraction))
+
+    monkeypatch.setattr(MockService, "_sleep", look)
+    client, _ = make()
+
+    _job(client)
+
+    audio = [fraction for stage, fraction in seen if stage == "downloading_audio"]
+    assert audio == list(mock.MOCK_AUDIO_FRACTIONS)
+    assert all(fraction is None for stage, fraction in seen if stage != "downloading_audio")
+    # A scenario that fails in the audio stage keeps the § 3.6 progress, with no fraction.
+    failed = _job(client, "9000000005")
+    assert failed["state"] == "failed"
+    assert failed["progress"]["stage"] == "downloading_audio"
+    assert failed["progress"]["stage_fraction"] is None
+    assert seen[-1] == ("downloading_audio", None)

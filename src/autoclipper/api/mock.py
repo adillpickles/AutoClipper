@@ -400,17 +400,28 @@ def stage_progress(
     )
 
 
-def mock_stage_progress(index: int, step_s: float) -> Progress:
-    """The mock runner's progress at the start of stage `index` (#259).
+AUDIO_STAGE_INDEX: Final = 4
+"""``downloading_audio``'s place in `JOB_STAGES`."""
+
+MOCK_AUDIO_FRACTIONS: Final[tuple[float, ...]] = (0.0, 0.35, 0.71)
+"""The made-up ``stage_fraction`` the mock runner reports through its audio stage (#302), a
+third of the stage each: the download starting, half way, then done (0.71 is the download's
+share of the stage, `autoclipper.analyze.AUDIO_DOWNLOAD_SHARE`) while the file is converted."""
+
+
+def mock_stage_progress(index: int, step_s: float, fraction: float | None = None) -> Progress:
+    """The mock runner's progress in stage `index` (#259), `fraction` of the way through it.
 
     Every stage takes `step_s`, so the estimate rises by one sixth per stage and the ETA
-    counts down.
+    counts down; `fraction` is reported as the stage's measured ``stage_fraction``.
     """
     stages = len(JOB_STAGES)
+    done = index - 1 + (fraction or 0.0)
     return stage_progress(
         index,
-        overall_fraction=round((index - 1) / stages, 3),
-        eta_s=round((stages - index + 1) * step_s, 3),
+        fraction,
+        overall_fraction=round(done / stages, 3),
+        eta_s=round((stages - done) * step_s, 3),
     )
 
 

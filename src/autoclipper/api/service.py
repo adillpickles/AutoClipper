@@ -1698,7 +1698,7 @@ class MockService:
         finished jobs, and a re-analysis (#187) adds a newer job next to the old one. They are
         collapsed here rather than deleted, so no result or render is lost: the row is the newest
         job that is `queued`, `running`, or `done` with its result on disk, else the newest job.
-        Deleting that row reveals the next one.
+        Deleting the row deletes all of them (`delete_job`, #302).
         """
         groups: dict[_JobKey, list[_JobRecord]] = {}
         for record in jobs:
@@ -1857,7 +1857,7 @@ class MockService:
             self._deleting.update(member_ids)
             result_paths = [m.result_path for m in members if m.result_path is not None]
             render_files = [r.file for r in child_renders if r.file is not None]
-            vod_result = self._vod_result_path(record.video_id, keep_for=member_ids)
+            vod_result = self._vod_result_path(record.video_id)
 
         deleted_files = 0
         failed_paths: list[Path] = []
@@ -1914,15 +1914,20 @@ class MockService:
             deleted_job_ids=tuple(member.job_id for member in members),
         )
 
-    def _vod_result_path(self, video_id: str, *, keep_for: set[str]) -> Path | None:
-        """The VOD's own saved analysis to delete with `keep_for`, else None (lock held).
+    def _vod_result_path(self, video_id: str) -> Path | None:
+        """The VOD's own saved analysis, to delete with the jobs being deleted, else None.
 
         Pipeline mode only: ``analyze_vod`` writes ``<artifacts_dir>/analysis/<video_id>.json``
-        next to each job's own copy. It goes once no job of the VOD outside `keep_for` remains.
+        next to each job's own copy. It goes once every job of the VOD is gone or being deleted
+        (`_deleting`, which the caller has added its own jobs to), so two rows of one VOD deleted
+        at the same time both try to remove it, and a missing file is ignored. Call with the
+        lock held.
         """
         if self.job_runner != "pipeline" or self.artifacts_dir is None:
             return None
-        if any(r.video_id == video_id and r.job_id not in keep_for for r in self._jobs.values()):
+        if any(
+            r.video_id == video_id and r.job_id not in self._deleting for r in self._jobs.values()
+        ):
             return None
         try:
             path = analysis_result_path(self.artifacts_dir, video_id)
@@ -3452,9 +3457,10 @@ class MockService:
 
     # --- Workers -------------------------------------------------------------------------------
 
-    def _sleep(self) -> None:
+    def _sleep(self, share: float = 1.0) -> None:
+        """Wait `share` of a mock step (`step_s`)."""
         if self.step_s > 0:
-            time.sleep(self.step_s)
+            time.sleep(self.step_s * share)
 
     def _enqueue(self, work: "queue.Queue[_W | None]", item: _W, run: Callable[[_W], None]) -> None:
         if self.synchronous:
@@ -3533,15 +3539,25 @@ class MockService:
             record.times.started_at = record.times.updated_at = now
             self._persist_job(record)
         for index in range(1, len(mock.JOB_STAGES) + 1):
-            if index > 1:
-                with self._lock:
-                    record = self._jobs.get(job_id)
-                    if record is None:
-                        return
-                    record.progress = mock.mock_stage_progress(index, self.step_s)
-                    record.times.updated_at = self.clock()
-                    self._persist_job(record)
-            self._sleep()
+            # The audio stage reports a made-up measured fraction as it goes (§ 3.4, #302),
+            # unless the scenario fails there (`9000000005`, whose progress has none, § 11).
+            fractions: tuple[float | None, ...] = (
+                mock.MOCK_AUDIO_FRACTIONS
+                if index == mock.AUDIO_STAGE_INDEX and scenario.fail_at_stage != index
+                else (None,)
+            )
+            for part, fraction in enumerate(fractions):
+                if index > 1 or part > 0:
+                    with self._lock:
+                        record = self._jobs.get(job_id)
+                        if record is None:
+                            return
+                        record.progress = mock.mock_stage_progress(
+                            index, self.step_s, fraction
+                        )
+                        record.times.updated_at = self.clock()
+                        self._persist_job(record)
+                self._sleep(1.0 / len(fractions))
             if scenario.error is not None and index == scenario.fail_at_stage:
                 with self._lock:
                     record = self._jobs.get(job_id)
