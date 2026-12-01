@@ -3016,11 +3016,13 @@ class MockService:
         remembered under the job's VOD and, when known, its channel's login. A mock job is
         remembered under neither, whatever its source: the mock's sample video stands in for
         every mock VOD, a mock VOD's ID may be a real VOD's, and the mock's channel is made up,
-        so a mock job must never read or change a real facecam memory. Call without the service
-        lock: the login may be read from the shared tables.
+        so a mock job must never read or change a real facecam memory. Its VOD is then an empty
+        string, not None, so detection doesn't read one from a segment-like file name either
+        (`ClipSpec.video_id`). Call without the service lock: the login may be read from the
+        shared tables.
         """
         if job.runner == "mock" or source == self.samples.preview:
-            return None, None
+            return "", None
         login = job.broadcaster_login
         if not login and job.result is not None:
             login = self._broadcaster_login(job.result.vod.broadcaster_id)

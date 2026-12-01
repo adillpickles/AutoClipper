@@ -1652,9 +1652,10 @@ def detect_facecam(
         runner: Executes FFmpeg.
         memory: The facecam memory (#301); defaults to the one under the configured artifacts
             dir. Used only when the VOD or the channel is known.
-        video_id: The VOD `source` is part of; by default read from a segment's path
-            (`vod_of`). With it, a facecam found is remembered for the VOD, and a remembered
-            one is used once confirmed in this clip.
+        video_id: The VOD `source` is part of; None reads it from a segment's path
+            (`vod_of`), and an empty string means none (not read from the path either). With
+            it, a facecam found is remembered for the VOD, and a remembered one is used once
+            confirmed in this clip; without it or a `channel`, no memory is read or saved.
         channel: The broadcaster's login, for the channel's memory.
         learn: Save what's found to the memory: the clip's sighting, and what a VOD-wide
             search finds. Off for a question about a render (the API's reuse check and its

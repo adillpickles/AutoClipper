@@ -202,7 +202,9 @@ class ClipSpec:
             ``screenshare``): used instead of detection, regions and presets; other layouts
             ignore it.
         video_id: The Twitch VOD the clip is from (#301), for the facecam memory; None reads
-            it from a downloaded segment's path (``…/video/<video_id>/segment-*.mp4``).
+            it from a downloaded segment's path (``…/video/<video_id>/segment-*.mp4``), and an
+            empty string means no VOD: with no `channel`, no memory is read or saved, whatever
+            the file is called (the API's mock jobs, #313).
         channel: The broadcaster's login (#301), for the channel's facecam memory.
         caption_options: Caption colours and placement (#305, #313); None is the style's own
             look. Used only with `captions`.
@@ -376,7 +378,7 @@ def frame_clip(
         source: The video file.
         interval: The clip, in seconds of the file.
         preset: The channel's `stacked_layout` preset, if any.
-        video_id: The VOD, for the memory (else read from a segment's path).
+        video_id: The VOD, for the memory (None: read from a segment's path; empty: none).
         channel: The broadcaster's login, for the channel's memory.
         frame_size: The frame's size, asked for at most once.
         runner: Executes FFmpeg.

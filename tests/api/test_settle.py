@@ -305,3 +305,34 @@ def test_a_check_never_saves_a_sighting(
     assert isinstance(observations, list)
     sources = [o["source"] for o in observations]  # pyright: ignore[reportUnknownVariableType]
     assert len(sources) == len(set(sources))
+
+
+def test_a_mock_job_with_a_segment_named_file_reads_and_saves_no_memory(
+    make: Callable[..., TestClient], memory: FacecamMemory, tmp_path: Path
+) -> None:
+    """A file named like a downloaded segment mustn't key a memory for a mock job (#313)."""
+    folder = tmp_path / "data" / "raw" / "video" / "9123456780"
+    folder.mkdir(parents=True)
+    video = folder / "segment-0-600.mp4"
+    video.write_bytes(b"video")
+    (folder / "segment-600-1200.mp4").write_bytes(b"video")
+    client = make(job_runner="mock", auto_export_top=0)
+    job_id = _job(client, video)
+
+    for layout in ("stacked", "screenshare"):
+        response = client.post(
+            f"{API}/exports",
+            json={
+                "job_id": job_id,
+                "candidate_id": "c001",
+                "start_s": MOMENTS[0][0],
+                "end_s": MOMENTS[0][1],
+                "layout": layout,
+                "captions": False,
+            },
+        )
+        assert response.status_code == 201, response.text
+    client.get(f"{API}/jobs/{job_id}/candidates/c001/framing")
+
+    assert not (memory.directory / "vods").exists()
+    assert not (memory.directory / "channels").exists()

@@ -294,7 +294,7 @@ def test_the_mock_sample_is_never_remembered_as_a_vod_s_facecam(
     client.post(f"{API}/exports", json=_export(job_id, start_s=118.0, end_s=148.0))
 
     (spec,) = renderer.specs
-    assert (spec.video_id, spec.channel) == (None, None)
+    assert (spec.video_id, spec.channel) == ("", None)  # no VOD: not read from the path
 
 
 class _HighlightsRenderer:
@@ -803,7 +803,7 @@ def test_a_mock_job_with_its_own_file_never_uses_the_facecam_memory(
     client.post(f"{API}/exports", json=_export(job_id, **C001))
     client.post(f"{API}/exports", json=_export(job_id, "screenshare", **C001))
 
-    assert [(spec.video_id, spec.channel) for spec in renderer.specs] == [(None, None)] * 2
+    assert [(spec.video_id, spec.channel) for spec in renderer.specs] == [("", None)] * 2
 
 
 def test_a_replacement_that_fails_leaves_the_render_it_was_replacing(
