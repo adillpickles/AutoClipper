@@ -25,7 +25,7 @@ import type {
 import { clipLayoutNote, type ClipExport } from "@/lib/clip-export";
 import { formatTime } from "@/lib/format";
 import { reasonFor, signalDetailsFor, titleFor } from "@/lib/reason";
-import { gradesFor } from "@/lib/score";
+import { gradesFor, type ClipContext } from "@/lib/score";
 import { vodTimestampUrl } from "@/lib/share";
 
 import { ClipIconActions } from "./clip-actions";
@@ -41,7 +41,8 @@ type Vod = Pick<
 export interface ClipRowProps {
   jobId: string;
   candidate: Candidate;
-  score: number;
+  /** The 0–100 score, or undefined when it has none (nothing measured, or an old result). */
+  score?: number;
   clip: ClipExport;
   vod: Vod;
   onRetry: (candidate: Candidate) => void;
@@ -52,6 +53,11 @@ export interface ClipRowProps {
   onRender?: (candidate: Candidate) => void;
   /** The result's warnings, so a grade can say a signal never arrived. */
   warnings?: readonly Pick<AnalysisWarning, "code">[];
+  /**
+   * The result's clip total and VOD length (`clipContextOf`), so an older result's Viewer clips
+   * grade is measured against its VOD like the pipeline's.
+   */
+  clipContext?: ClipContext;
   /** `list`: a row of the list view. `dialog`: the clip pop-up's card. */
   variant?: "list" | "dialog";
   /** Id for the title, so a dialog can be labelled by it. */
@@ -143,6 +149,7 @@ export const ClipRow = memo(function ClipRow({
   onRetry,
   onRender,
   warnings,
+  clipContext,
   variant = "list",
   titleId,
   header,
@@ -154,13 +161,14 @@ export const ClipRow = memo(function ClipRow({
       {watchLine(candidate)}
     </span>
   ) : null;
-  const grades = gradesFor(candidate, warnings ?? []);
+  const context = { ...clipContext, warnings: warnings ?? [] };
+  const grades = gradesFor(candidate, context);
   const allDetails = signalDetailsFor(candidate);
   // The pop-up shows each grade's note, so Details leaves out a line a note already says.
   const details = inDialog
     ? detailsBeyondGrades(allDetails, grades)
     : allDetails;
-  const summary = reasonFor(candidate);
+  const summary = reasonFor(candidate, context);
   const player = (
     <ClipPlayer
       key={candidate.candidate_id}
@@ -193,9 +201,11 @@ export const ClipRow = memo(function ClipRow({
       <article data-testid="clip-row" className="flex min-w-0 gap-4 sm:gap-5">
         <div className="relative shrink-0 self-start">
           {player}
-          <span className="pointer-events-none absolute top-2 left-2 z-[3]">
-            <ScoreRing value={score} />
-          </span>
+          {score !== undefined && (
+            <span className="pointer-events-none absolute top-2 left-2 z-[3]">
+              <ScoreRing value={score} />
+            </span>
+          )}
         </div>
         <div className="flex min-w-0 flex-1 flex-col items-start gap-3 py-0.5">
           <h3
@@ -249,7 +259,7 @@ export const ClipRow = memo(function ClipRow({
         </h2>
         {watch}
         <div className="flex items-start gap-4">
-          <ScoreRing value={score} size="lg" />
+          {score !== undefined && <ScoreRing value={score} size="lg" />}
           <GradeList grades={grades} className="flex-1 pt-0.5" />
         </div>
         <p className="text-label leading-6 text-pretty break-words text-ink-primary/90">

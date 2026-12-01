@@ -9,13 +9,17 @@
 // reason is rewritten as a plain sentence from the same approximate grades `lib/score.ts` shows.
 
 import type { Candidate, SignalDetail } from "@/lib/api/types";
-import { estimatedGrades, type EstimatedGrade } from "@/lib/score";
+import {
+  estimatedGrades,
+  type ClipContext,
+  type EstimatedGrade,
+} from "@/lib/score";
 
 type CandidateSummary = Pick<
   Candidate,
   "top_signals" | "n_viewer_clips" | "title" | "reason" | "signal_details"
 > &
-  Partial<Pick<Candidate, "signal_strength" | "grades">>;
+  Partial<Pick<Candidate, "signal_strength" | "grades" | "start_s" | "end_s">>;
 
 // Prefixes of the feature names in docs/ml/features.md, most specific first.
 const PHRASES: ReadonlyArray<
@@ -93,8 +97,15 @@ export function titleFor(candidate: CandidateSummary): string {
   return "Stream moment";
 }
 
-/** One-line "why this moment" reason, preferring server `reason` with a fallback for 1.0 results. */
-export function reasonFor(candidate: CandidateSummary): string {
+/**
+ * One-line "why this moment" reason, preferring server `reason` with a fallback for 1.0 results.
+ * `context` is the result's (`clipContextOf` in `lib/score.ts`): for an older result it grades
+ * the viewer clips the same way the grades beside the sentence do.
+ */
+export function reasonFor(
+  candidate: CandidateSummary,
+  context?: ClipContext,
+): string {
   const serverReason = candidate.reason?.trim();
   if (serverReason) {
     // Saved before #303 and quoting statistics its details also show: say it plainly instead.
@@ -103,7 +114,7 @@ export function reasonFor(candidate: CandidateSummary): string {
       candidate.signal_strength &&
       /\d/.test(serverReason)
     ) {
-      return plainReason(candidate, serverReason);
+      return plainReason(candidate, serverReason, context);
     }
     return serverReason;
   }
@@ -189,20 +200,33 @@ function strong(grade: EstimatedGrade): "A" | "B" | null {
 }
 
 /**
+ * How older reasons and titles named a chat reaction, by mood. Only chat's own wording counts:
+ * "laughter detected in audio", "Big laugh moment" and "Loud scream" were the streamer, not chat.
+ */
+const CHAT_MOOD_WORDS: readonly [Mood, RegExp][] = [
+  [
+    "laugh",
+    /laugh reactions|laughing chat|chat erupts laughing|laughter & chat burst/,
+  ],
+  ["hype", /hype reactions|chat got hyped|hype chat|hype shout|hyped-up chat/],
+  ["shock", /shocked reactions|reacted with shock|shocked chat|shocked shout/],
+];
+
+/**
  * The server's wording rules applied to a result saved before them: name only what is graded A
  * or B (the mild Cs only when nothing is higher), no numbers, and keep what lowered the rank.
- * The chat reaction comes from the old reason's or title's words; it can't be measured again.
+ * The chat reaction comes from the old reason's or title's chat wording; it can't be measured
+ * again.
  */
-function plainReason(candidate: CandidateSummary, oldReason: string): string {
-  const grades = estimatedGrades(candidate);
+function plainReason(
+  candidate: CandidateSummary,
+  oldReason: string,
+  context?: ClipContext,
+): string {
+  const grades = estimatedGrades(candidate, context);
   const words = `${oldReason} ${candidate.title ?? ""}`.toLowerCase();
-  const mood: Mood | "none" = words.includes("laugh")
-    ? "laugh"
-    : words.includes("hype")
-      ? "hype"
-      : words.includes("shock")
-        ? "shock"
-        : "none";
+  const mood: Mood | "none" =
+    CHAT_MOOD_WORDS.find(([, pattern]) => pattern.test(words))?.[0] ?? "none";
 
   const chatGrade = strong(grades.chat);
   const audioGrade = strong(grades.audio);

@@ -8,12 +8,14 @@
 //
 // Results saved before those fields get an approximation on the same scale, from what they
 // carry: Chat and Audio from the peak z-scores in `signal_strength` (#259), Viewer clips from
-// `n_viewer_clips`, with the documented thresholds and weights. It is only an approximation:
-// the pipeline also weighs unique chatters, chat reactions, audio events and the VOD's own clip
-// volume, so analysing the VOD again gives the real grades. A result saved before
-// `signal_strength` gets grades from its viewer clips only and no score.
+// `n_viewer_clips` measured against the VOD's clip total and length (`ClipContext`), with the
+// documented thresholds and weights. It is only an approximation: the pipeline also weighs
+// unique chatters, chat reactions and audio events, so analysing the VOD again gives the real
+// grades. A result saved before `signal_strength` gets grades from its viewer clips only and no
+// score.
 
 import type {
+  AnalysisResult,
   AnalysisWarning,
   Candidate,
   SignalGrade as ServerGrade,
@@ -34,6 +36,12 @@ const Z_POINTS = [0, 40, 60, 80, 100] as const;
 /** Viewer clips to points: 0 → 25 (D), 1 → 50 (C), 2 → 60 (B), 5 → 80 (A), 10 → 100. */
 const CLIP_KNOTS = [0, 1, 2, 5, 10] as const;
 const CLIP_POINTS = [25, 50, 60, 80, 100] as const;
+/**
+ * A moment's clips over what a moment that long gets on average on its VOD ("lift") to points:
+ * 1× → 40 (C), 3× → 60 (B), 10× → 80 (A), 20× → 100. The lower of these and the count's wins.
+ */
+const LIFT_KNOTS = [0, 1, 3, 10, 20] as const;
+const LIFT_POINTS = [20, 40, 60, 80, 100] as const;
 
 function interpolate(
   x: number,
@@ -50,14 +58,30 @@ function interpolate(
   return points[points.length - 1];
 }
 
-/** Points (0–100) for a chat or audio z-score, rounded to one decimal first as the server does. */
+/**
+ * A stored z-score (`signal_strength`, 2 decimals) at the one decimal the server grades at. The
+ * server rounds the raw value, so a stored value exactly halfway (2.95, −0.05) could have gone
+ * either way: it is rounded down, which is never more generous than the server.
+ */
+export function gradedZ(z: number): number {
+  const hundredths = Math.round(z * 100);
+  const halfway = Math.abs(hundredths % 10) === 5;
+  return Math.round((halfway ? hundredths - 1 : hundredths) / 10) / 10;
+}
+
+/** Points (0–100) for a chat or audio z-score, at the decimal the server grades at. */
 export function zPoints(z: number): number {
-  return interpolate(Math.round(z * 10) / 10, Z_KNOTS, Z_POINTS);
+  return interpolate(gradedZ(z), Z_KNOTS, Z_POINTS);
 }
 
 /** Points (0–100) for a moment's viewer-clip count. */
 export function clipPoints(count: number): number {
   return interpolate(count, CLIP_KNOTS, CLIP_POINTS);
+}
+
+/** Points (0–100) for a moment's clip lift over its VOD's average. */
+export function liftPoints(lift: number): number {
+  return interpolate(lift, LIFT_KNOTS, LIFT_POINTS);
 }
 
 /** The letter whose band holds `points`: A from 80, B from 60, C from 40, else D. */
@@ -81,24 +105,67 @@ function scoreFromPoints(
     weighted += GRADE_WEIGHTS[family] * value;
   }
   if (total === 0) return null;
-  return Math.min(100, Math.max(0, Math.floor(weighted / total + 0.5)));
+  return clampScore(Math.floor(weighted / total + 0.5));
+}
+
+function clampScore(score: number): number {
+  return Math.min(100, Math.max(0, score));
+}
+
+// --- What the result says about its VOD ---------------------------------------------------------
+
+/**
+ * What the approximation for older results needs from the result itself, besides the
+ * candidate: its warnings (a signal that never arrived), the VOD's clip total (null when the
+ * clip list couldn't be fetched) and the VOD's length. Every field is optional; without the
+ * total, viewer clips are graded on their count alone.
+ */
+export interface ClipContext {
+  warnings?: readonly Pick<AnalysisWarning, "code">[];
+  n_viewer_clips_total?: number | null;
+  duration_s?: number;
+}
+
+/** The `ClipContext` of a result. */
+export function clipContextOf(
+  result: Pick<AnalysisResult, "warnings" | "n_viewer_clips_total"> & {
+    vod: Pick<AnalysisResult["vod"], "duration_s">;
+  },
+): ClipContext {
+  return {
+    warnings: result.warnings,
+    n_viewer_clips_total: result.n_viewer_clips_total,
+    duration_s: result.vod.duration_s,
+  };
+}
+
+type Warnings = readonly Pick<AnalysisWarning, "code">[];
+
+/** The context from either a warnings list (the original second argument) or a `ClipContext`. */
+function contextOf(context: Warnings | ClipContext | undefined): ClipContext {
+  if (context === undefined) return {};
+  return Array.isArray(context)
+    ? { warnings: context as Warnings }
+    : (context as ClipContext);
 }
 
 // --- Score --------------------------------------------------------------------------------------
 
 /**
- * Every candidate's 0–100 score, keyed by `candidate_id`: its `display_score`, or for a result
- * saved before it, the approximation above. A candidate with neither (nothing could be graded,
- * or a result saved before `signal_strength`) has no entry. `warnings` are the result's: they
- * only matter for older results whose viewer clips couldn't be fetched.
+ * Every candidate's 0–100 score, keyed by `candidate_id`: its `display_score` (clamped to
+ * 0–100), or for a result saved before it, the approximation above. A candidate with neither
+ * (nothing could be graded, or a result saved before `signal_strength`) has no entry: show no
+ * score for it, never a made-up one. `context` is the result's (`clipContextOf`), or just its
+ * warnings; it only matters for older results.
  */
 export function displayScores(
   candidates: readonly ScoredCandidate[],
-  warnings: readonly Pick<AnalysisWarning, "code">[] = [],
+  context?: Warnings | ClipContext,
 ): Map<string, number> {
+  const resolved = contextOf(context);
   const scores = new Map<string, number>();
   for (const candidate of candidates) {
-    const score = scoreFor(candidate, warnings);
+    const score = scoreFor(candidate, resolved);
     if (score !== null) scores.set(candidate.candidate_id, score);
   }
   return scores;
@@ -113,22 +180,24 @@ type ScoredCandidate = Pick<Candidate, "candidate_id"> &
       | "display_score"
       | "grades"
       | "score"
+      | "start_s"
+      | "end_s"
     >
   >;
 
 function scoreFor(
   candidate: Omit<ScoredCandidate, "candidate_id">,
-  warnings: readonly Pick<AnalysisWarning, "code">[],
+  context: ClipContext,
 ): number | null {
   const server = candidate.display_score;
   if (typeof server === "number" && Number.isFinite(server)) {
-    return Math.round(server);
+    return clampScore(Math.round(server));
   }
   // Graded by the server without a score: nothing could be measured.
   if (candidate.grades) return null;
   // Without a chat or audio reading the old result can't be placed on the scale honestly.
   if (!candidate.signal_strength) return null;
-  const estimate = estimatedGrades(candidate, warnings);
+  const estimate = estimatedGrades(candidate, context);
   return scoreFromPoints({
     chat: estimate.chat.points,
     audio: estimate.audio.points,
@@ -213,24 +282,27 @@ type GradedCandidate = Partial<
     | "grades"
     | "top_signals"
     | "signal_details"
+    | "start_s"
+    | "end_s"
   >
 >;
 
 /**
  * Grades for Chat, Audio and Viewer clips, in that order: the server's letters and notes, or for
  * a result saved before them, the approximation above with notes in the same plain words.
- * `warnings` are the result's; for older results they tell a family that never arrived from one
- * that wasn't measured here.
+ * `context` is the result's (`clipContextOf`), or just its warnings; for older results it tells
+ * a family that never arrived from one that wasn't measured here, and measures viewer clips
+ * against the VOD's.
  */
 export function gradesFor(
   candidate: GradedCandidate,
-  warnings: readonly Pick<AnalysisWarning, "code">[] = [],
+  context?: Warnings | ClipContext,
 ): SignalGrade[] {
   const server = candidate.grades;
   if (server) {
     return FAMILIES.map((family) => fromServer(family, server[family]));
   }
-  const estimate = estimatedGrades(candidate, warnings);
+  const estimate = estimatedGrades(candidate, contextOf(context));
   return FAMILIES.map((family) => ({
     family,
     label: LABEL[family],
@@ -278,7 +350,13 @@ const CLIP_NOTES = {
   A: "Lots of viewers clipped this moment",
   B: "A few viewers clipped this moment",
   C: "One viewer clipped this moment",
-  D: "Nobody clipped this moment",
+} as const;
+/** When the VOD's own clip rate, not the count, set the letter (the server's words). */
+const LIFT_NOTES = {
+  A: "Clipped far more than a typical moment of this stream",
+  B: "Clipped more than a typical moment of this stream, which gets clipped a lot",
+  C: "Clipped about as much as a typical moment of this stream, which gets clipped a lot",
+  D: "Clipped less than a typical moment of this stream, which gets clipped a lot",
 } as const;
 
 const UNAVAILABLE = {
@@ -291,15 +369,14 @@ const UNAVAILABLE = {
     "There's no usable audio here (muted or missing), so the score leaves it out",
   clipsMissing:
     "Twitch's viewer clips couldn't be fetched for this VOD, so the score leaves them out",
+  noClipsYet:
+    "Nobody has clipped this VOD yet, so the score leaves viewer clips out",
   beforeGrades: (what: string) =>
     `This result was saved before ${what} was graded; analyse it again to grade it`,
 } as const;
 
-function hasWarning(
-  warnings: readonly Pick<AnalysisWarning, "code">[],
-  code: string,
-): boolean {
-  return warnings.some((warning) => warning.code === code);
+function hasWarning(warnings: Warnings | undefined, code: string): boolean {
+  return (warnings ?? []).some((warning) => warning.code === code);
 }
 
 function zGrade(
@@ -311,30 +388,71 @@ function zGrade(
   const points = zPoints(z);
   const grade = gradeForPoints(points);
   const note =
-    grade === "D"
-      ? Math.round(z * 10) / 10 < 0
-        ? quieter
-        : steady
-      : notes[grade];
+    grade === "D" ? (gradedZ(z) < 0 ? quieter : steady) : notes[grade];
   return { grade, points, note };
+}
+
+function clipGrade(
+  candidate: Pick<GradedCandidate, "n_viewer_clips" | "start_s" | "end_s">,
+  context: ClipContext,
+): EstimatedGrade {
+  const raw = candidate.n_viewer_clips ?? 0;
+  const count = Number.isFinite(raw) ? Math.max(0, raw) : 0;
+  const total = context.n_viewer_clips_total;
+  if (count === 0) {
+    if (
+      total === null ||
+      hasWarning(context.warnings, "viewer_clips_missing")
+    ) {
+      return { grade: null, points: null, note: UNAVAILABLE.clipsMissing };
+    }
+    if (total === 0) {
+      return { grade: null, points: null, note: UNAVAILABLE.noClipsYet };
+    }
+    const points = clipPoints(0);
+    return {
+      grade: gradeForPoints(points),
+      points,
+      note:
+        total === undefined
+          ? "Nobody clipped this moment"
+          : "Viewers clipped other moments of this stream, but not this one",
+    };
+  }
+  let points = clipPoints(count);
+  let note: string = CLIP_NOTES[gradeForPoints(points) as "A" | "B" | "C"];
+  const length = (candidate.end_s ?? 0) - (candidate.start_s ?? 0);
+  const duration = context.duration_s ?? 0;
+  if (typeof total === "number" && total > 0 && duration > 0 && length > 0) {
+    const lift = count / ((total * length) / duration);
+    const fromLift = liftPoints(lift);
+    if (fromLift < points) {
+      points = fromLift;
+      note = LIFT_NOTES[gradeForPoints(points)];
+    }
+  }
+  return { grade: gradeForPoints(points), points, note };
 }
 
 /**
  * The approximate grades of a result saved before the pipeline graded its moments: the
- * documented thresholds applied to `signal_strength` and `n_viewer_clips` (counts only; the
- * pipeline also measures them against the VOD's own clip rate). Exported for `lib/reason.ts`.
+ * documented thresholds applied to `signal_strength` and to `n_viewer_clips` measured against
+ * the VOD's clip total and length. Exported for `lib/reason.ts`.
  */
 export function estimatedGrades(
-  candidate: Partial<Pick<Candidate, "n_viewer_clips" | "signal_strength">>,
-  warnings: readonly Pick<AnalysisWarning, "code">[] = [],
+  candidate: Partial<
+    Pick<Candidate, "n_viewer_clips" | "signal_strength" | "start_s" | "end_s">
+  >,
+  context?: Warnings | ClipContext,
 ): Record<GradeFamily, EstimatedGrade> {
+  const resolved = contextOf(context);
   const strength = candidate.signal_strength ?? null;
   const family = (
     z: number | null | undefined,
     missingCode: string,
     what: "chat" | "audio",
   ): EstimatedGrade => {
-    const missing = hasWarning(warnings, missingCode);
+    const missing = hasWarning(resolved.warnings, missingCode);
     if (typeof z === "number" && Number.isFinite(z) && !missing) {
       return what === "chat"
         ? zGrade(
@@ -362,20 +480,9 @@ export function estimatedGrades(
     return { grade: null, points: null, note };
   };
 
-  const clipCount = candidate.n_viewer_clips ?? 0;
-  const count = Number.isFinite(clipCount) ? Math.max(0, clipCount) : 0;
-  const clips: EstimatedGrade =
-    count === 0 && hasWarning(warnings, "viewer_clips_missing")
-      ? { grade: null, points: null, note: UNAVAILABLE.clipsMissing }
-      : (() => {
-          const points = clipPoints(count);
-          const grade = gradeForPoints(points);
-          return { grade, points, note: CLIP_NOTES[grade] };
-        })();
-
   return {
     chat: family(strength?.chat_z, "chat_missing", "chat"),
     audio: family(strength?.audio_z, "audio_missing", "audio"),
-    viewer_clips: clips,
+    viewer_clips: clipGrade(candidate, resolved),
   };
 }

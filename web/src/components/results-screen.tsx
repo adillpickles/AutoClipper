@@ -53,7 +53,7 @@ import type {
 } from "@/lib/api/types";
 import { clipLayoutNote, isClipReady, PENDING_CLIP } from "@/lib/clip-export";
 import { isTrimReset, rememberedTrims, type SavedTrim } from "@/lib/job-state";
-import { displayScores } from "@/lib/score";
+import { clipContextOf, displayScores } from "@/lib/score";
 import { TOP_CLIPS } from "@/lib/top-clips";
 
 export { TOP_CLIPS } from "@/lib/top-clips";
@@ -308,7 +308,13 @@ function ResultsView({
   const { vod } = result;
   const candidates = result.candidates;
   const top = useMemo(() => candidates.slice(0, TOP_CLIPS), [candidates]);
-  const scores = useMemo(() => displayScores(candidates), [candidates]);
+  // The result's clip total, VOD length and warnings: an older result's approximate grades
+  // (`lib/score.ts`) measure against them, the same for its score, grades and reasons.
+  const clipContext = useMemo(() => clipContextOf(result), [result]);
+  const scores = useMemo(
+    () => displayScores(candidates, clipContext),
+    [candidates, clipContext],
+  );
   const ready = top.filter((c) => isClipReady(clips[c.candidate_id])).length;
 
   const notes: ResultsNote[] = result.warnings.map((warning) => ({
@@ -463,10 +469,11 @@ function ResultsView({
                 <ClipRow
                   jobId={jobId}
                   candidate={candidate}
-                  score={scores.get(candidate.candidate_id) ?? 50}
+                  score={scores.get(candidate.candidate_id)}
                   clip={clips[candidate.candidate_id] ?? PENDING_CLIP}
                   vod={vod}
                   warnings={result.warnings}
+                  clipContext={clipContext}
                   onRetry={exports.retry}
                   onRender={
                     clips[candidate.candidate_id]?.kind === "idle"
@@ -497,6 +504,7 @@ function ResultsView({
             onOpen={open}
             onRetry={exports.retry}
             onRender={exports.request}
+            clipContext={clipContext}
           />
         )}
       </div>
@@ -505,10 +513,11 @@ function ResultsView({
         <ClipDialog
           jobId={jobId}
           candidate={openClip}
-          score={scores.get(openClip.candidate_id) ?? 50}
+          score={scores.get(openClip.candidate_id)}
           clip={clips[openClip.candidate_id] ?? PENDING_CLIP}
           vod={vod}
           warnings={result.warnings}
+          clipContext={clipContext}
           onRetry={exports.retry}
           onRender={needsRender ? exports.request : undefined}
           sequence={sequence}
