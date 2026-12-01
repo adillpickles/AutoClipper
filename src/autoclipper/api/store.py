@@ -155,6 +155,8 @@ CREATE TABLE IF NOT EXISTS renders (
     framing_json TEXT,
     supersedes TEXT,
     superseded_by TEXT,
+    copy_held INTEGER,
+    copied_to TEXT,
     duration_s REAL,
     created_at TEXT NOT NULL,
     started_at TEXT,
@@ -265,6 +267,11 @@ class StoredRenderRecord:
     # replaced (or a failed replacement) the render that stands instead of it.
     supersedes: str | None = None
     superseded_by: str | None = None
+    # Its copy into the output folder waits for its job's settle pass (#313); and where its
+    # copy was saved, so a render replacing it saves its copy over that file. False and None
+    # before #313.
+    copy_held: bool = False
+    copied_to: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -532,12 +539,15 @@ class JobStore:
                     conn.commit()
             # Renders from before #313 have no saved framing; their rows read it as NULL, so a
             # facecam layout's render without a layout fingerprint renders again once. They
-            # neither replace nor were replaced by another render, and their jobs read
-            # `renders_settled` as NULL: never settled.
+            # neither replace nor were replaced by another render, hold no copy for the output
+            # folder and have no copy known there, and their jobs read `renders_settled` as
+            # NULL: never settled.
             for column, kind in (
                 ("framing_json", "TEXT"),
                 ("supersedes", "TEXT"),
                 ("superseded_by", "TEXT"),
+                ("copy_held", "INTEGER"),
+                ("copied_to", "TEXT"),
             ):
                 if column not in render_cols:
                     conn.execute(f"ALTER TABLE renders ADD COLUMN {column} {kind}")
@@ -743,6 +753,9 @@ class JobStore:
             None if record.framing is None else record.framing.to_json(),
             record.supersedes,
             record.superseded_by,
+            1 if record.copy_held else 0,
+            # As the copy returned it, not resolved: it's compared with the folder setting.
+            None if record.copied_to is None else str(record.copied_to),
             record.duration_s,
             _iso(record.created_at),
             _iso(record.started_at),
@@ -756,10 +769,11 @@ class JobStore:
                     render_id, job_id, kind, video_id, captions, request_json, segments_json,
                     sort_order, state, progress_json, error_json, file_path, filename, layout_key,
                     effective_layout, layout_note, caption_style, caption_options_json,
-                    automatic, framing_json, supersedes, superseded_by, duration_s, created_at,
-                    started_at, updated_at, finished_at
+                    automatic, framing_json, supersedes, superseded_by, copy_held, copied_to,
+                    duration_s, created_at, started_at, updated_at, finished_at
                 ) VALUES (
-                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                    ?, ?
                 )
                 ON CONFLICT(render_id) DO UPDATE SET
                     job_id = excluded.job_id,
@@ -783,6 +797,8 @@ class JobStore:
                     framing_json = excluded.framing_json,
                     supersedes = excluded.supersedes,
                     superseded_by = excluded.superseded_by,
+                    copy_held = excluded.copy_held,
+                    copied_to = excluded.copied_to,
                     duration_s = excluded.duration_s,
                     created_at = excluded.created_at,
                     started_at = excluded.started_at,
@@ -1021,4 +1037,6 @@ def _row_to_render(row: sqlite3.Row, base_dir: Path) -> StoredRenderRecord:
         framing=RenderFraming.from_json(_optional_column(row, "framing_json")),
         supersedes=_parse_opt_str(_optional_column(row, "supersedes"), "supersedes"),
         superseded_by=_parse_opt_str(_optional_column(row, "superseded_by"), "superseded_by"),
+        copy_held=bool(_optional_column(row, "copy_held")),
+        copied_to=_parse_opt_path(_optional_column(row, "copied_to"), base_dir),
     )

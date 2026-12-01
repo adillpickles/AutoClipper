@@ -657,6 +657,14 @@ class _RenderRecord:
     # which stands. A superseded render is in no summary, count, ZIP or reuse.
     supersedes: str | None = None
     superseded_by: str | None = None
+    # Its copy into the output folder waits for its job's settle pass (#313): set when one of
+    # the job's automatic clips finishes before the pass, cleared once the pass has kept the
+    # clip (it's copied then) or replaced it (`_release_held_copies`). Persisted, so a restart
+    # still copies it.
+    copy_held: bool = False
+    # Where its copy into the output folder was saved, so a render replacing it saves its copy
+    # over that file instead of beside it (#313). Persisted.
+    copied_to: Path | None = None
 
     def export_model(self, *, filename: str | None = None) -> Export:
         assert self.request is not None
@@ -774,6 +782,8 @@ class _RenderRecord:
             framing=self.framing,
             supersedes=self.supersedes,
             superseded_by=self.superseded_by,
+            copy_held=self.copy_held,
+            copied_to=self.copied_to,
         )
 
 
@@ -1100,11 +1110,18 @@ class MockService:
         self._resume_settles()
 
     def _resume_settles(self) -> None:
-        """Queue the settle passes (#313) a stopped server left to run, once their clips are in."""
+        """Queue the settle passes (#313) a stopped server left to run, once their clips are in.
+
+        Clips whose copies a stopped server held for a pass that has run (or never will) are
+        copied now (`_release_held_copies`).
+        """
         with self._lock:
             pending = [job.job_id for job in self._jobs.values() if job.renders_settled is False]
+            held = {r.job_id for r in self._renders.values() if r.copy_held} - set(pending)
         for job_id in pending:
             self._schedule_settle(job_id)
+        for job_id in sorted(held):
+            self._release_held_copies(job_id)
 
     def _load_persisted(self) -> None:
         """Restore saved jobs and renders on startup, marking in-flight work as interrupted."""
@@ -1191,6 +1208,8 @@ class MockService:
                 framing=stored_render.framing,
                 supersedes=stored_render.supersedes,
                 superseded_by=stored_render.superseded_by,
+                copy_held=stored_render.copy_held,
+                copied_to=stored_render.copied_to,
             )
             if render.state in ("queued", "running"):
                 render.state = "failed"
@@ -4313,10 +4332,16 @@ class MockService:
             if excess <= 0:
                 return
             dropped = [record.render_id for record in waiting[:excess]]  # creation order
+            jobs = sorted({record.job_id for record in waiting[:excess]})
             for render_id in dropped:
                 self._renders.pop(render_id, None)
             self._store.delete_renders(dropped)
         log.info("dropped %d waiting auto renders", len(dropped))
+        for job_id in jobs:
+            # A job whose last waiting clips were dropped settles now (#313), and a clip whose
+            # replacement was dropped stands: its copy is held no longer.
+            self._schedule_settle(job_id)
+            self._release_held_copies(job_id)
 
     def _automatic_captions(self, options: JobOptions) -> "_AutoCaptions":
         """A job's automatic captions, caption style and options (§ 6.1a).
@@ -4481,10 +4506,17 @@ class MockService:
                 return  # deleted with its job before the copy started
             source, kind = record.file, record.kind
             filename = self._render_filename(record)
+            replaced = self._renders.get(record.supersedes) if record.supersedes else None
+            if replaced is not None and replaced.superseded_by != record.render_id:
+                replaced = None
+            # A clip rendered again (#313) saves its copy over the clip's earlier one.
+            replacing = None if replaced is None else replaced.copied_to
         copied: Path | None = None
         message: str | None = None
         try:
-            copied = copy_into_folder(source, folder, filename, stop=self._copy_stop)
+            copied = copy_into_folder(
+                source, folder, filename, stop=self._copy_stop, replacing=replacing
+            )
             log.info("copied render id=%s to %s", render_id, copied)
         except CopyCancelled:
             log.info("stopped copying render id=%s: the server is shutting down", render_id)
@@ -4502,6 +4534,17 @@ class MockService:
             log.exception("copying render id=%s failed", render_id)
             message = _COPY_FAILED
         with self._lock:
+            if copied is not None and self._renders.get(render_id) is record:
+                record.copied_to = copied
+                saved = [record]
+                if replaced is not None and replaced.copied_to == copied:
+                    replaced.copied_to = None  # that file is this render's copy now
+                    saved.append(replaced)
+                for each in saved:
+                    try:
+                        self._persist_render(each)
+                    except (sqlite3.Error, OSError):
+                        log.exception("couldn't persist the copy of render id=%s", each.render_id)
             self._last_copy = OutputCopy(
                 render_id=render_id,
                 kind=kind,
@@ -5051,6 +5094,11 @@ class MockService:
                     self._persist_render(record)
                 except (sqlite3.Error, OSError):
                     log.exception("couldn't persist failed render state id=%s", render_id)
+            # As when it finishes (#313): its job's settle pass may be due now, and a clip it
+            # was rendering again stands, so that clip's held copy is made.
+            if record.kind == "export" and record.automatic:
+                self._schedule_settle(record.job_id)
+            self._release_held_copies(record.job_id)
 
     def _run_render(self, render_id: str) -> None:
         with self._lock:
@@ -5390,6 +5438,19 @@ class MockService:
                 if duration_s is not None:
                     record.duration_s = duration_s
             record.times.updated_at = record.times.finished_at = now
+            job = self._jobs.get(record.job_id)
+            # One of a job's automatic clips the settle pass may still render again (#313): its
+            # copy waits for the pass, so the folder only ever gets the clip as it stands.
+            record.copy_held = (
+                error is None
+                and file is not None
+                and self._output_folder is not None
+                and record.kind == "export"
+                and record.automatic
+                and record.supersedes is None
+                and job is not None
+                and job.renders_settled is False
+            )
             try:
                 self._persist_render(record)
             except (sqlite3.Error, OSError):
@@ -5403,10 +5464,12 @@ class MockService:
                 else:  # the render it was replacing stands
                     record.superseded_by = replaced.render_id
                     self._persist_render(record)
-            if error is None and file is not None:
+            if error is None and file is not None and not record.copy_held:
                 copy_to = self._output_folder
         if copy_to is not None:
             self._enqueue(self._copy_queue, (record.render_id, copy_to), self._run_copy_safely)
+        if record.supersedes is not None:
+            self._release_held_copies(record.job_id)  # the clip it replaced, if that stands
         if record.kind == "export" and record.automatic:
             self._schedule_settle(record.job_id)
 
@@ -5469,9 +5532,59 @@ class MockService:
             self._settle_job(job_id)
         except Exception:  # a bug: the clips stay as they are
             log.exception("settling job_id=%s failed", job_id)
+            with self._lock:
+                job = self._jobs.get(job_id)
+                if job is not None and job.renders_settled is False:
+                    job.renders_settled = True  # not tried again, so its copies aren't held
+                    with contextlib.suppress(sqlite3.Error, OSError):
+                        self._persist_job(job)
         finally:
             with self._lock:
                 self._settles_queued.discard(job_id)
+            self._release_held_copies(job_id)
+
+    def _release_held_copies(self, job_id: str) -> None:
+        """Copy into the output folder the job's held clips that stand (#313).
+
+        A job's automatic clip that finishes before its settle pass holds its copy
+        (`_finish_render`). Once the pass is over (or won't run: it failed, or the job was
+        settled before a restart), each held clip is copied into the folder set now, unless it
+        was replaced (its replacement copies itself) or its replacement is still queued or
+        running (then this runs again when that one finishes: if it failed, the clip stands
+        and is copied). Nothing is copied for a job being deleted.
+        """
+        copies: list[str] = []
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if (
+                job is None
+                or job.renders_settled is False
+                or job_id in self._settles_queued  # the pass is queued or running
+                or job_id in self._deleting
+            ):
+                return
+            folder = self._output_folder
+            renders = list(self._renders.values())
+            for record in renders:
+                if record.job_id != job_id or not record.copy_held:
+                    continue
+                if record.superseded_by is None and any(
+                    other.supersedes == record.render_id
+                    and other.superseded_by is None
+                    and other.state in ("queued", "running")
+                    for other in renders
+                ):
+                    continue  # its replacement copies when it finishes
+                record.copy_held = False
+                try:
+                    self._persist_render(record)
+                except (sqlite3.Error, OSError):
+                    log.exception("couldn't persist render id=%s", record.render_id)
+                if record.superseded_by is None and record.state == "done" and record.file:
+                    copies.append(record.render_id)
+        if folder is not None:
+            for render_id in copies:
+                self._enqueue(self._copy_queue, (render_id, folder), self._run_copy_safely)
 
     def _settle_job(self, job_id: str) -> None:
         """Re-render, once, the automatic clips whose framing has moved since (#313).

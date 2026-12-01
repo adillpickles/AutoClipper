@@ -9,6 +9,7 @@ the memory, framing, reuse and the settle pass all run as they do for real.
 """
 
 import json
+import secrets
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -20,7 +21,11 @@ from fastapi.testclient import TestClient
 from autoclipper.analysis import AnalysisResult
 from autoclipper.api import mock
 from autoclipper.api.app import create_app
-from autoclipper.api.service import MockService, SampleMedia
+from autoclipper.api.service import (
+    MockService,
+    SampleMedia,
+    _RenderRecord,  # pyright: ignore[reportPrivateUsage]
+)
 from autoclipper.export import clip as clip_module
 from autoclipper.export import facecam as facecam_module
 from autoclipper.export.clip import render_clip
@@ -30,6 +35,7 @@ from autoclipper.export.facecam_memory import FacecamMemory
 from autoclipper.features.chat import load_lexicon
 from autoclipper.ingest.media import VideoSegment
 from autoclipper.ingest.vod import IngestTools
+from autoclipper.schemas import ApiError
 
 API = "/api/v1"
 LEXICON_PATH = Path(__file__).parents[2] / "configs" / "lexicon.yaml"
@@ -128,7 +134,7 @@ def memory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FacecamMemory:
 
     def export_clip(request: ExportRequest, **_: object) -> ExportRequest:
         request.output.parent.mkdir(parents=True, exist_ok=True)
-        request.output.write_bytes(b"clip")
+        request.output.write_bytes(secrets.token_bytes(8))  # each render's file its own
         return request  # carries the layout it would encode, like `ExportResult`
 
     monkeypatch.setattr(clip_module, "export_clip", export_clip)
@@ -360,3 +366,180 @@ def test_a_job_deleted_while_it_settles_gets_no_new_render(
 
     assert not [r for r in renders.values() if r.supersedes is not None]
     assert len([r for r in renders.values() if r.job_id == job_id]) == 10
+
+
+# --- The output folder (§ 9.9): one copy per clip, as it stands -------------------------------
+
+
+def _set_folder(client: TestClient, folder: Path) -> None:
+    response = client.put(f"{API}/settings", json={"output_folder": str(folder)})
+    assert response.status_code == 200, response.text
+
+
+def _copies(folder: Path) -> dict[str, bytes]:
+    return {path.name: path.read_bytes() for path in folder.iterdir() if path.suffix == ".mp4"}
+
+
+def _standing(service: MockService, job_id: str) -> dict[str, bytes]:
+    """The job's finished clips that stand, by download name, and their files' bytes."""
+    renders = service._renders.values()  # pyright: ignore[reportPrivateUsage]
+    return {
+        str(r.filename): r.file.read_bytes()
+        for r in renders
+        if r.job_id == job_id
+        and r.kind == "export"
+        and r.state == "done"
+        and r.superseded_by is None
+        and r.file is not None
+    }
+
+
+def test_the_output_folder_gets_each_settled_clip_once_as_it_stands(
+    make: Callable[..., TestClient],
+    memory: FacecamMemory,
+    video: Path,
+    services: dict[int, MockService],
+    tmp_path: Path,
+) -> None:
+    """A clip the settle pass renders again was copied twice (its first framing and a ``_2``)."""
+    folder = tmp_path / "clips"
+    client = make()
+    _set_folder(client, folder)
+    job_id = _job(client, video)
+    service = services[id(client)]
+    renders = service._renders  # pyright: ignore[reportPrivateUsage]
+
+    assert [r for r in renders.values() if r.supersedes], "a clip should have been redone"
+    copies = _copies(folder)
+    assert len(copies) == 10
+    assert copies == _standing(service, job_id)
+    assert not [r for r in renders.values() if r.copy_held]
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["redone", "redo-fails"])
+def test_a_clip_being_rendered_again_is_copied_once_its_render_is_over(
+    make: Callable[..., TestClient],
+    memory: FacecamMemory,
+    video: Path,
+    services: dict[int, MockService],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fails: bool,
+) -> None:
+    """The pass ends with its re-renders still queued: their clips wait for them (#313)."""
+    deferred: list[str] = []
+    real_enqueue = MockService._enqueue_render  # pyright: ignore[reportPrivateUsage]
+    real_export = MockService._run_export  # pyright: ignore[reportPrivateUsage]
+
+    def enqueue(self: MockService, render_id: str, *, auto: bool = False) -> None:
+        record = self._renders.get(render_id)  # pyright: ignore[reportPrivateUsage]
+        if record is not None and record.supersedes is not None:
+            deferred.append(render_id)  # as if still waiting for a render worker
+            return
+        real_enqueue(self, render_id, auto=auto)
+
+    def export(self: MockService, record: _RenderRecord) -> None:
+        if fails and record.supersedes is not None:
+            error = ApiError(code="export_failed", message="The export failed.")
+            self._finish_render(record, error=error)  # pyright: ignore[reportPrivateUsage]
+            return
+        real_export(self, record)
+
+    monkeypatch.setattr(MockService, "_enqueue_render", enqueue)
+    monkeypatch.setattr(MockService, "_run_export", export)
+    folder = tmp_path / "clips"
+    client = make()
+    _set_folder(client, folder)
+    job_id = _job(client, video)
+    service = services[id(client)]
+
+    assert deferred, "the pass should have queued a clip again"
+    # The clips being rendered again aren't copied yet; the others are.
+    assert len(_copies(folder)) == 10 - len(deferred)
+    for render_id in deferred:
+        service._run_render_safely(render_id)  # pyright: ignore[reportPrivateUsage]
+
+    copies = _copies(folder)
+    assert len(copies) == 10
+    assert copies == _standing(service, job_id)
+    renders = service._renders  # pyright: ignore[reportPrivateUsage]
+    redone = [renders[render_id] for render_id in deferred]
+    assert all(r.state == ("failed" if fails else "done") for r in redone)
+    assert not [r for r in renders.values() if r.copy_held]
+
+
+@pytest.mark.parametrize("stopped", ["_schedule_settle", "_release_held_copies"])
+def test_copies_held_for_a_pass_are_made_when_the_server_starts_again(
+    make: Callable[..., TestClient],
+    memory: FacecamMemory,
+    video: Path,
+    services: dict[int, MockService],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stopped: str,
+) -> None:
+    """A server stopped before its pass ran, or before the pass's copies were made (#313)."""
+    real = getattr(MockService, stopped)
+    monkeypatch.setattr(MockService, stopped, lambda self, job_id: None)
+    folder = tmp_path / "clips"
+    client = make()
+    _set_folder(client, folder)
+    job_id = _job(client, video)
+    service = services[id(client)]
+    renders = service._renders  # pyright: ignore[reportPrivateUsage]
+    redone = len([r for r in renders.values() if r.supersedes])
+    assert (redone > 0) == (stopped == "_release_held_copies")
+    assert len(_copies(folder)) == redone  # only a re-render's own copy
+
+    # A clip the user asks for is copied at once, while the job's clips wait.
+    response = client.post(
+        f"{API}/exports",
+        json={
+            "job_id": job_id,
+            "candidate_id": "c002",
+            "start_s": MOMENTS[1][0],
+            "end_s": MOMENTS[1][1],
+            "layout": "screenshare",
+            "captions": False,
+        },
+    )
+    assert response.status_code == 201, response.text
+    assert len(_copies(folder)) == redone + 1
+
+    monkeypatch.setattr(MockService, stopped, real)
+    restarted = services[id(make())]
+
+    copies = _copies(folder)
+    assert len(copies) == 11
+    assert copies == _standing(restarted, job_id)
+    assert not [r for r in restarted._renders.values() if r.copy_held]  # pyright: ignore[reportPrivateUsage]
+
+
+def test_a_clip_the_results_page_renders_again_replaces_its_copy(
+    make: Callable[..., TestClient],
+    memory: FacecamMemory,
+    video: Path,
+    services: dict[int, MockService],
+    tmp_path: Path,
+) -> None:
+    """A user's clip whose framing moved renders again on request; its copy is replaced (#313)."""
+    folder = tmp_path / "clips"
+    client = make(auto_export_top=0)
+    _set_folder(client, folder)
+    job_id = _job(client, video)
+    service = services[id(client)]
+
+    assert _page_requests(client, job_id) == [201] * 10  # each copied when it finishes
+    first = _copies(folder)
+    assert len(first) == 10
+    assert first == _standing(service, job_id)
+
+    _page_requests(client, job_id)  # the first clip's box has moved since it was rendered
+    renders = service._renders  # pyright: ignore[reportPrivateUsage]
+    redone = [r for r in renders.values() if r.supersedes and r.state == "done"]
+    assert redone, "the first clip should have been rendered again"
+
+    copies = _copies(folder)
+    assert len(copies) == 10
+    assert copies == _standing(service, job_id)
+    assert all(copies[str(r.filename)] != first[str(r.filename)] for r in redone)
