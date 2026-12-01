@@ -227,10 +227,52 @@ describe("captionOptionNotes", () => {
     expect(captionOptionNotes("classic", null, null)).toEqual([]);
   });
 
+  it("warns for every style that lights a word, whichever colour makes them match", () => {
+    const sameColour =
+      "The highlighted word is the same colour as the text, so it won't stand out.";
+    // Bold lights its word yellow on its own: a yellow text hides it, as does a highlight
+    // picked to match the text.
+    expect(
+      captionOptionNotes("bold", { ...NONE, text_color: "#FFE600" }, "stacked"),
+    ).toEqual([sameColour]);
+    expect(
+      captionOptionNotes(
+        "bold",
+        { ...NONE, text_color: "#22D3EE", highlight_color: "#22d3ee" },
+        "center_crop",
+      ),
+    ).toEqual([sameColour]);
+    // Karaoke lights the spoken words green on its own.
+    expect(
+      captionOptionNotes("karaoke", { ...NONE, text_color: "#4ADE80" }, null),
+    ).toEqual([
+      "The spoken words are the same colour as the rest, so they won't light up.",
+    ]);
+    // Classic, Boxed and Minimal light a word only with a highlight colour, white text by default.
+    for (const style of ["classic", "boxed", "minimal"] as const) {
+      expect(
+        captionOptionNotes(
+          style,
+          { ...NONE, highlight_color: "#FFFFFF" },
+          null,
+        ),
+      ).toEqual([sameColour]);
+      expect(
+        captionOptionNotes(
+          style,
+          { ...NONE, highlight_color: "#FFE600" },
+          null,
+        ),
+      ).toEqual([]);
+    }
+  });
+
   it("warns when a placement puts captions over the facecam", () => {
     expect(
       captionOptionNotes("classic", { ...NONE, placement: "top" }, "stacked"),
-    ).toEqual(["On Split facecam, Top puts the captions over the facecam."]);
+    ).toEqual([
+      "On Split facecam, Top puts the captions on the facecam, across the streamer; Default keeps them on the gameplay.",
+    ]);
     expect(
       captionOptionNotes(
         "classic",

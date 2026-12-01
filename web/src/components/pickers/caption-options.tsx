@@ -93,7 +93,11 @@ export function captionOptionNotes(
   const placement = options?.placement ?? null;
   if (!facecam) return notes;
   if (layout === "stacked" && placement === "top") {
-    notes.push("On Split facecam, Top puts the captions over the facecam.");
+    // Top hangs the captions 300 px down the 1920 px frame: inside the facecam pane (its top
+    // 35 % by default), across the streamer at about chest height.
+    notes.push(
+      "On Split facecam, Top puts the captions on the facecam, across the streamer; Default keeps them on the gameplay.",
+    );
   }
   if (
     layout === "screenshare" &&

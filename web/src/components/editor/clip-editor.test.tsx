@@ -737,7 +737,8 @@ describe("ClipEditor", () => {
       },
     });
     api.getJob.mockResolvedValue(makeJob(options));
-    const note = "On Split facecam, Top puts the captions over the facecam.";
+    const note =
+      "On Split facecam, Top puts the captions on the facecam, across the streamer; Default keeps them on the gameplay.";
 
     // The framing found a facecam: the note.
     api.getFraming.mockResolvedValue(FRAMING_READY);
