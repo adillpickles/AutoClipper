@@ -5,7 +5,8 @@
 import { CheckIcon, CloseIcon } from "@/components/ui/icons";
 import type { AnalysisWarning } from "@/lib/api/types";
 
-import styles from "./progress.module.css";
+import { MOTION } from "./motion";
+import "./progress.css";
 import { STEP_ICONS } from "./step-icons";
 import {
   lowerFirst,
@@ -157,7 +158,7 @@ function StepNode({
       <span
         aria-hidden="true"
         className={`${base} ${warned ? "bg-status-warning" : "bg-status-done"} text-primary-ink ${
-          animated ? styles.tickIn : ""
+          animated ? MOTION.tickIn : ""
         }`}
         style={animated ? { animationDelay: `${order * 70}ms` } : undefined}
       >
@@ -188,7 +189,7 @@ function StepNode({
       >
         {animated && (
           <span
-            className={`absolute -inset-0.5 rounded-full border-2 border-accent ${styles.halo}`}
+            className={`absolute -inset-0.5 rounded-full border-2 border-accent ${MOTION.halo}`}
           />
         )}
         <Icon className="size-4" />
@@ -228,7 +229,7 @@ function StepBar({
       {percent === null ? (
         <span
           className={`absolute inset-y-0 left-0 w-1/3 rounded-pill bg-accent/80 ${
-            animated ? styles.indeterminate : "translate-x-full"
+            animated ? MOTION.slide : "translate-x-full"
           }`}
         />
       ) : (

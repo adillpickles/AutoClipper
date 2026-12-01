@@ -1,12 +1,15 @@
 /*
  * Motion of the progress view (#307): the stage scene on the VOD's thumbnail, the current
- * step's halo and bar, and the ticks of finished steps. Every animation sits behind
- * `prefers-reduced-motion: no-preference`, and the components also leave these classes off when
- * the user prefers reduced motion, so the view is still and says the same.
+ * step's halo and bar, and the ticks of finished steps. A plain global stylesheet (this app's
+ * `*.css` build rule makes every stylesheet global, so CSS modules don't work here): every class
+ * and keyframe starts with `progress-`, and components take the class names from `motion.ts`.
+ * Every animation sits behind `prefers-reduced-motion: no-preference`, and the components also
+ * leave these classes off when the user prefers reduced motion, so the view is still and says
+ * the same.
  */
 
 /* Fetch: viewer clips drop into place one after another. */
-@keyframes clip-drop {
+@keyframes progress-clip-drop {
   0% {
     transform: translateY(-45%);
     opacity: 0;
@@ -23,7 +26,7 @@
 }
 
 /* Chat: the replay is read left to right, each bar rising to its activity. */
-@keyframes chat-read {
+@keyframes progress-chat-read {
   0% {
     transform: scaleY(0.08);
     opacity: 0.35;
@@ -40,7 +43,7 @@
 }
 
 /* Audio: a live waveform. */
-@keyframes audio-wave {
+@keyframes progress-audio-wave {
   0%,
   100% {
     transform: scaleY(0.3);
@@ -52,7 +55,7 @@
 
 /* Analyze: a playhead scans the stream and the moments light up as it passes them. The
    moments sit at 19%, 51% and 81% of the width; the playhead crosses in 90% of the cycle. */
-@keyframes playhead {
+@keyframes progress-playhead {
   0% {
     left: 0%;
     opacity: 1;
@@ -67,7 +70,7 @@
   }
 }
 
-@keyframes found-1 {
+@keyframes progress-found-1 {
   0%,
   17% {
     opacity: 0;
@@ -88,7 +91,7 @@
   }
 }
 
-@keyframes found-2 {
+@keyframes progress-found-2 {
   0%,
   46% {
     opacity: 0;
@@ -109,7 +112,7 @@
   }
 }
 
-@keyframes found-3 {
+@keyframes progress-found-3 {
   0%,
   72% {
     opacity: 0;
@@ -131,7 +134,7 @@
 }
 
 /* Render: each 9:16 frame fills as its clip is cut. */
-@keyframes frame-fill {
+@keyframes progress-frame-fill {
   0% {
     transform: scaleY(0);
   }
@@ -146,7 +149,7 @@
   }
 }
 
-@keyframes scene-in {
+@keyframes progress-scene-in {
   from {
     opacity: 0;
   }
@@ -156,7 +159,7 @@
 }
 
 /* The current step's node breathes out a ring. */
-@keyframes halo {
+@keyframes progress-halo {
   0% {
     transform: scale(1);
     opacity: 0.6;
@@ -168,7 +171,7 @@
 }
 
 /* A bar without a measured share: a segment slides across. */
-@keyframes slide {
+@keyframes progress-slide {
   0% {
     transform: translateX(-100%);
   }
@@ -178,7 +181,7 @@
 }
 
 /* A step that has just finished ticks in. */
-@keyframes tick-in {
+@keyframes progress-tick-in {
   0% {
     transform: scale(0.4);
     opacity: 0;
@@ -194,51 +197,51 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .sceneIn {
-    animation: scene-in 300ms ease-out both;
+  .progress-scene-in {
+    animation: progress-scene-in 300ms ease-out both;
   }
 
-  .clipTile {
-    animation: clip-drop 2.8s var(--ease-out, ease-out) infinite both;
+  .progress-clip-tile {
+    animation: progress-clip-drop 2.8s var(--ease-out, ease-out) infinite both;
   }
 
-  .chatBar {
-    animation: chat-read 3.2s var(--ease-out, ease-out) infinite both;
+  .progress-chat-bar {
+    animation: progress-chat-read 3.2s var(--ease-out, ease-out) infinite both;
   }
 
-  .audioBar {
-    animation: audio-wave 1.1s ease-in-out infinite both;
+  .progress-audio-bar {
+    animation: progress-audio-wave 1.1s ease-in-out infinite both;
   }
 
-  .playhead {
-    animation: playhead 4s linear infinite both;
+  .progress-playhead {
+    animation: progress-playhead 4s linear infinite both;
   }
 
-  .found1 {
-    animation: found-1 4s linear infinite both;
+  .progress-found-1 {
+    animation: progress-found-1 4s linear infinite both;
   }
 
-  .found2 {
-    animation: found-2 4s linear infinite both;
+  .progress-found-2 {
+    animation: progress-found-2 4s linear infinite both;
   }
 
-  .found3 {
-    animation: found-3 4s linear infinite both;
+  .progress-found-3 {
+    animation: progress-found-3 4s linear infinite both;
   }
 
-  .frameFill {
-    animation: frame-fill 3.4s var(--ease-out, ease-out) infinite both;
+  .progress-frame-fill {
+    animation: progress-frame-fill 3.4s var(--ease-out, ease-out) infinite both;
   }
 
-  .halo {
-    animation: halo 1.8s ease-out infinite;
+  .progress-halo {
+    animation: progress-halo 1.8s ease-out infinite;
   }
 
-  .indeterminate {
-    animation: slide 1.5s ease-in-out infinite;
+  .progress-slide {
+    animation: progress-slide 1.5s ease-in-out infinite;
   }
 
-  .tickIn {
-    animation: tick-in 380ms var(--ease-out, ease-out) both;
+  .progress-tick-in {
+    animation: progress-tick-in 380ms var(--ease-out, ease-out) both;
   }
 }

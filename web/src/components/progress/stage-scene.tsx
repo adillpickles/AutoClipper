@@ -7,7 +7,8 @@ import type { CSSProperties, ReactNode } from "react";
 
 import { TOP_CLIPS } from "@/lib/top-clips";
 
-import styles from "./progress.module.css";
+import { MOTION } from "./motion";
+import "./progress.css";
 import type { StepKey } from "./steps";
 
 /** Bars across the thumbnail. */
@@ -46,7 +47,6 @@ function activity(seed: number): number[] {
 
 const CHAT = activity(7);
 const AUDIO = activity(4111);
-const FOUND = [styles.found1, styles.found2, styles.found3];
 
 function delay(seconds: number): CSSProperties {
   return { animationDelay: `${seconds.toFixed(3)}s` };
@@ -59,7 +59,7 @@ export function StageScene({
   step: StepKey;
   animated: boolean;
 }) {
-  const anim = (name: string | undefined) => (animated && name ? name : "");
+  const anim = (name: string) => (animated ? name : "");
   let body: ReactNode;
   switch (step) {
     case "fetch":
@@ -68,7 +68,7 @@ export function StageScene({
           {Array.from({ length: 6 }, (_, i) => (
             <span
               key={i}
-              className={`flex aspect-video w-[13%] items-center justify-center rounded-[4px] border-2 border-accent bg-accent/30 text-white ${anim(styles.clipTile)}`}
+              className={`flex aspect-video w-[13%] items-center justify-center rounded-[4px] border-2 border-accent bg-accent/30 text-white ${anim(MOTION.clipTile)}`}
               style={animated ? delay(i * 0.28) : undefined}
             >
               <svg viewBox="0 0 10 10" className="h-[38%]" fill="currentColor">
@@ -85,7 +85,7 @@ export function StageScene({
           {CHAT.map((height, i) => (
             <span
               key={i}
-              className={`block flex-1 origin-bottom rounded-t-[2px] bg-signal ${anim(styles.chatBar)}`}
+              className={`block flex-1 origin-bottom rounded-t-[2px] bg-signal ${anim(MOTION.chatBar)}`}
               style={{
                 height: `${height * 100}%`,
                 ...(animated ? delay((i / BARS) * 2.4) : {}),
@@ -101,7 +101,7 @@ export function StageScene({
           {AUDIO.map((height, i) => (
             <span
               key={i}
-              className={`block flex-1 origin-center rounded-pill bg-loudness ${anim(styles.audioBar)}`}
+              className={`block flex-1 origin-center rounded-pill bg-loudness ${anim(MOTION.audioBar)}`}
               style={{
                 height: `${height * 100}%`,
                 ...(animated ? delay(-(i % 11) * 0.1) : {}),
@@ -136,7 +136,7 @@ export function StageScene({
           {MOMENTS.map((bar, n) => (
             <span
               key={bar}
-              className={`absolute inset-y-[-4%] origin-center rounded-[4px] border-2 border-accent bg-accent/20 ${anim(FOUND[n])}`}
+              className={`absolute inset-y-[-4%] origin-center rounded-[4px] border-2 border-accent bg-accent/20 ${anim(MOTION.found[n])}`}
               style={{
                 left: `${((bar - 1) / BARS) * 100}%`,
                 width: `${(3 / BARS) * 100}%`,
@@ -145,7 +145,7 @@ export function StageScene({
           ))}
           {animated && (
             <span
-              className={`absolute inset-y-[-8%] w-0.5 -translate-x-1/2 rounded-pill bg-white ${styles.playhead}`}
+              className={`absolute inset-y-[-8%] w-0.5 -translate-x-1/2 rounded-pill bg-white ${MOTION.playhead}`}
             />
           )}
         </div>
@@ -160,7 +160,7 @@ export function StageScene({
               className="relative block aspect-[9/16] w-[7%] overflow-hidden rounded-[3px] border border-white/45"
             >
               <span
-                className={`absolute inset-0 origin-bottom bg-accent ${animated ? styles.frameFill : "opacity-70"}`}
+                className={`absolute inset-0 origin-bottom bg-accent ${animated ? MOTION.frameFill : "opacity-70"}`}
                 style={animated ? delay(i * 0.22) : undefined}
               />
             </span>
@@ -175,7 +175,7 @@ export function StageScene({
       data-testid="stage-scene"
       data-step={step}
       data-animated={animated ? "true" : "false"}
-      className={`pointer-events-none absolute inset-x-0 bottom-0 h-1/2 ${anim(styles.sceneIn)}`}
+      className={`pointer-events-none absolute inset-x-0 bottom-0 h-1/2 ${anim(MOTION.sceneIn)}`}
     >
       <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/60 to-transparent" />
       <div className="absolute inset-x-[5%] top-[30%] bottom-[10%]">{body}</div>
