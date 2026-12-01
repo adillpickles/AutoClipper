@@ -98,9 +98,16 @@ When no signal at all is available, the candidate has no `display_score` (omitte
 
 The web app (`web/src/lib/score.ts`) shows such a result on the same scale as far as its data allows. It is an **approximation**:
 
-- Chat and Audio are graded from `signal_strength` (the peak message-rate and loudness z-scores), Viewer clips from the count, with the thresholds and weights above, and the notes are in the same plain words.
-- It can't see unique chatters, chat reactions, audio events or the VOD's clip volume.
-- A result saved before `signal_strength` (#259) gets Viewer clips grades but no score.
+- **Chat and Audio** are graded from `signal_strength`, the peak message-rate and loudness z-scores, with the thresholds and weights above.
+- **Viewer clips** are graded from the count measured against the result's `n_viewer_clips_total` and `vod.duration_s`, exactly as in § 2 and § 4:
+  - a VOD with no clips at all leaves them out;
+  - a clip list that couldn't be fetched (`null`) leaves them out;
+  - otherwise the lower of the count's points and the lift's points counts.
+- **Notes** use the same plain words.
+- **It can't see** unique chatters, chat reactions or audio events. Those only ever raise a Chat or Audio grade, so an old result can read lower than a fresh analysis.
+- **Rounding:** `signal_strength` is stored at two decimals and the pipeline grades the unrounded peak at one. At a stored value exactly halfway (2.95, −0.05), the raw value could have rounded either way. The web rounds down, never more generously than the pipeline, so 2.95 is graded as 2.9 and −0.05 as −0.1 ("quieter than usual"). Everywhere else it agrees with the pipeline.
+- **No score before `signal_strength`:** a result saved before #259 gets Viewer clips grades but no score, and the app shows no score for it rather than a made-up one.
+- **Titles aren't rewritten.** An old title can still name a signal the approximate grades call C or D. Old reasons that quote numbers are rewritten as a plain sentence when the result has `signal_strength`; one saved before it keeps its reason as saved, since there is nothing to rebuild it from. Their chat reaction is taken only from the old wording about chat ("laugh reactions", "laughing chat"), never from a laugh or scream heard in the audio.
 
 Analysing the VOD again gives the real grades.
 
