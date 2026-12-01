@@ -38,51 +38,108 @@ export function clipRanges(ranks: readonly number[]): string {
   return `${noun} ${list}`;
 }
 
-/** A finished clip whose layout fell back: its rank and what its export says (§ 6.2). */
+/** A finished clip with a layout note: its rank and what its export says (§ 6.2). */
 export interface FallbackClip {
   rank: number;
-  export: Pick<Export, "layout" | "effective_layout" | "layout_note">;
+  export: Pick<
+    Export,
+    "layout" | "effective_layout" | "layout_note" | "layout_note_kind" | "parts"
+  >;
 }
 
 const FACECAM_LAYOUTS = new Set(["stacked", "screenshare"]);
 
+/** How a clip with a note was framed, as the popover groups it. */
+type Framed =
+  | "gameplay" // no facecam on screen: a crop on the action
+  | "camera_and_gameplay" // no facecam, the streamer's camera full screen part of the time
+  | "whole_frame" // no facecam: `screenshare` showed the whole frame
+  | "camera" // the streamer's camera fills the frame
+  | "part" // the facecam for part of the clip, the camera or the gameplay for the rest
+  | "center_crop"; // an older server's "no facecam found" (no `layout_note_kind`)
+
 /**
- * The warnings popover's entries for clips that didn't render exactly as the analysis asked, in
- * plain words. Two cases come from the export's structured fields and are named outright: no
- * facecam found, so a facecam layout became a center crop or the whole frame. Every other case
- * (a channel's saved facecam position, an estimated one, a layout or caption style this server
- * doesn't offer any more, and kinds still to come) claims no cause of its own: clips with the
- * same note from the server share one entry, "Clips 2–10: <note>". Each clip's pop-up gives its
- * own note.
+ * How the popover words a group of clips (`ranks`, written by `clipRanges`) framed one way.
+ */
+const FRAMED_MESSAGES: Record<
+  Framed,
+  (clips: string, many: boolean) => string
+> = {
+  center_crop: (clips, many) =>
+    `No facecam was found in ${clips}, so ${many ? "they use" : "it uses"} a center crop.`,
+  gameplay: (clips, many) =>
+    `No facecam was on screen in ${clips}, so ${many ? "they're" : "it's"} framed on the gameplay.`,
+  camera_and_gameplay: (clips, many) =>
+    `The facecam isn't on screen in ${clips}, so ${many ? "they're" : "it's"} framed on the streamer's camera and the gameplay.`,
+  whole_frame: (clips, many) =>
+    `No facecam was found in ${clips}, so ${many ? "they show" : "it shows"} the whole frame.`,
+  camera: (clips, many) =>
+    `The whole frame is the streamer's camera in ${clips}, so ${many ? "they're" : "it's"} framed on the streamer.`,
+  part: (clips, many) =>
+    `The facecam is on screen only for part of ${clips}, so the rest of ${many ? "each" : "it"} is framed on the streamer's camera or the gameplay.`,
+};
+
+/**
+ * How a clip with a note was framed, or null when its note names no framing of its own.
+ * `layout_note_kind` (#313) says it on servers that send it; an older server's export only
+ * says a facecam layout became a center crop or the whole frame.
+ */
+function framedAs(exp: FallbackClip["export"]): Framed | null {
+  const facecamAsked = FACECAM_LAYOUTS.has(exp.layout);
+  if (exp.layout_note_kind === undefined) {
+    if (facecamAsked && exp.effective_layout === "center_crop") {
+      return "center_crop";
+    }
+    if (facecamAsked && exp.effective_layout === "fit") return "whole_frame";
+    return null;
+  }
+  switch (exp.layout_note_kind) {
+    case "no_facecam":
+      if (exp.effective_layout === "fit") return "whole_frame";
+      return (exp.parts ?? []).some((part) => part.kind === "full_camera")
+        ? "camera_and_gameplay"
+        : "gameplay";
+    case "full_camera":
+      return "camera";
+    case "facecam_part":
+      return "part";
+    default:
+      return null;
+  }
+}
+
+/**
+ * The warnings popover's entries for clips whose layout note says something, in plain words.
+ * Clips framed the same way share one line, named outright from the export's structured fields
+ * (`layout_note_kind`, #313, and `parts`): no facecam on screen, so a facecam layout is framed
+ * on the gameplay or shows the whole frame; the streamer's camera filling the frame; the facecam
+ * shown for only part of a clip. Every other case (a channel's saved facecam position, an
+ * estimated one, detection that didn't work, a layout or caption style this server doesn't
+ * offer any more, and kinds still to come) claims no cause of its own: clips with the same note
+ * from the server share one entry, "Clips 2–10: <note>". Each clip's pop-up gives its own note.
+ * A clip that shows its facecam throughout has no note, so it's never here.
  */
 export function layoutFallbackMessages(
   clips: readonly FallbackClip[],
 ): string[] {
-  const centerCrop: number[] = [];
-  const wholeFrame: number[] = [];
+  const framed = new Map<Framed, number[]>();
   // The server's note, in the order first seen, with the clips that have it.
   const byNote = new Map<string, number[]>();
   for (const { rank, export: exp } of clips) {
-    const facecamAsked = FACECAM_LAYOUTS.has(exp.layout);
-    if (facecamAsked && exp.effective_layout === "center_crop") {
-      centerCrop.push(rank);
-    } else if (facecamAsked && exp.effective_layout === "fit") {
-      wholeFrame.push(rank);
+    const how = framedAs(exp);
+    if (how !== null) {
+      framed.set(how, [...(framed.get(how) ?? []), rank]);
     } else {
       const note = exp.layout_note?.trim() ?? "";
       byNote.set(note, [...(byNote.get(note) ?? []), rank]);
     }
   }
   const messages: string[] = [];
-  const they = (ranks: number[]) => (ranks.length === 1 ? "it" : "they");
-  if (centerCrop.length > 0) {
+  for (const how of Object.keys(FRAMED_MESSAGES) as Framed[]) {
+    const ranks = framed.get(how);
+    if (!ranks) continue;
     messages.push(
-      `No facecam was found in ${lower(clipRanges(centerCrop))}, so ${they(centerCrop)} ${centerCrop.length === 1 ? "uses" : "use"} a center crop.`,
-    );
-  }
-  if (wholeFrame.length > 0) {
-    messages.push(
-      `No facecam was found in ${lower(clipRanges(wholeFrame))}, so ${they(wholeFrame)} ${wholeFrame.length === 1 ? "shows" : "show"} the whole frame.`,
+      FRAMED_MESSAGES[how](lower(clipRanges(ranks)), new Set(ranks).size > 1),
     );
   }
   for (const [note, ranks] of byNote) {

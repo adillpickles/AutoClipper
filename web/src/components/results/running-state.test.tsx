@@ -381,7 +381,7 @@ describe("RunningState", () => {
     expect(steps()[1]).toBe("Chat No chat replay for this VOD, done");
   });
 
-  it("counts automatic renders the summary already reports", () => {
+  it("counts the job's own renders from its automatic_renders, not the summary's", () => {
     const render_ = (state: "queued" | "running") => ({
       render_id: `r-${state}`,
       kind: "export" as const,
@@ -393,12 +393,22 @@ describe("RunningState", () => {
       created_at: "2026-11-20T12:00:00Z",
       finished_at: null,
     });
+    // Renders in the summary may be anyone's: the Render step counts only the job's own
+    // (`automatic_renders`, § 3.4, #313), which a job has once it's done.
     const summary: JobSummary = {
       ...SUMMARY,
       exports: [render_("running"), render_("queued")],
     };
     render(<RunningState job={running("ranking")} summary={summary} />);
-    expect(steps()[4]).toBe("Render 2 clips rendering, not started");
+    expect(steps()[4]).toBe("Render Your top 10 clips, not started");
+    cleanup();
+
+    const counted: Job = {
+      ...running("ranking"),
+      automatic_renders: { total: 10, done: 3, failed: 0, queuing: false },
+    };
+    render(<RunningState job={counted} summary={summary} />);
+    expect(steps()[4]).toBe("Render 3 of 10 rendered, not started");
   });
 });
 

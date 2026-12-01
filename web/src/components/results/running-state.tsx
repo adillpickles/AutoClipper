@@ -41,7 +41,8 @@ export function RunningState({ job, summary }: { job: Job; summary: Summary }) {
     queued ? null : (job.progress?.eta_s ?? null),
     job,
   );
-  const renders = rendersLine(summary?.exports, summary?.highlights);
+  // The job's own renders (§ 3.4): none while the analysis runs, so its plan shows instead.
+  const renders = rendersLine(job.automatic_renders);
   const sceneStep = queued ? null : STEPS[at?.index ?? 0].key;
   return (
     <VodHero

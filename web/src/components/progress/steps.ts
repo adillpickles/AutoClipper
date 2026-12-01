@@ -1,15 +1,16 @@
 // The five steps the progress view shows for an analysis (#307): Fetch, Chat, Audio, Analyze
 // and Render. The contract's six analysis stages (api-contract.md § 3.4) map onto the first
 // four; Render is the automatic clip renders that follow a finished analysis (§ 6.1a), so while
-// the analysis runs it's the last, upcoming step. `stage` is an open enum: a stage this client
-// doesn't know is placed by its position among the server's stages and described in the
-// server's own words.
+// the analysis runs it's the last, upcoming step, and once it's done the job's own
+// `automatic_renders` say how far it has got (§ 3.4 "The render step", #313). `stage` is an
+// open enum: a stage this client doesn't know is placed by its position among the server's
+// stages and described in the server's own words.
 
 import type {
   AnalysisWarning,
   Job,
   JobOptions,
-  JobRenderSummary,
+  JobRenderProgress,
   Progress,
 } from "@/lib/api/types";
 import { ordinal } from "@/components/ui/progress-pill";
@@ -119,12 +120,33 @@ export function locate(
   };
 }
 
-/** The status of each of the five steps. */
+/**
+ * Whether a done job's own renders are still going (§ 3.4): being queued, or fewer finished
+ * (done or failed) than it has. False without a count (a job from before the count, or an older
+ * server) and when there's nothing to render.
+ */
+export function rendering(
+  renders: JobRenderProgress | null | undefined,
+): boolean {
+  if (!renders) return false;
+  return renders.queuing || renders.done + renders.failed < renders.total;
+}
+
+/**
+ * The status of each of the five steps. A done job's Render step is current while its own
+ * renders are still going (`automatic_renders`, § 3.4), and done otherwise.
+ */
 export function stepStatuses(
-  job: Pick<Job, "state" | "progress">,
+  job: Pick<Job, "state" | "progress"> &
+    Partial<Pick<Job, "automatic_renders">>,
 ): StepStatus[] {
   if (job.state === "queued") return STEPS.map(() => "upcoming");
-  if (job.state === "done") return STEPS.map(() => "done");
+  if (job.state === "done") {
+    const busy = rendering(job.automatic_renders);
+    return STEPS.map((step) =>
+      busy && step.key === "render" ? "current" : "done",
+    );
+  }
   const at = locate(job.progress);
   // Running without progress yet: it has just started.
   if (!at) {
@@ -237,22 +259,21 @@ export function renderAbout(options: JobOptions | undefined): string {
     : "No automatic clips or video";
 }
 
-/** "3 clips rendering", "1 clip and the highlights video rendering", or null when none are. */
+/**
+ * How far a done job's own renders have got (`automatic_renders`, § 3.4, #302), for the Render
+ * step: "Getting the renders ready" while they're being queued, "3 of 10 rendered" (and how many
+ * failed) while they go; null without a count, with nothing to render, and once all have
+ * finished. Renders a user asked for later aren't the job's, so they don't count.
+ */
 export function rendersLine(
-  exports: readonly JobRenderSummary[] | undefined,
-  highlights: readonly JobRenderSummary[] | undefined,
+  renders: JobRenderProgress | null | undefined,
 ): string | null {
-  const active = (r: JobRenderSummary) =>
-    r.state === "queued" || r.state === "running";
-  const clips = (exports ?? []).filter(active).length;
-  const video = (highlights ?? []).some(active);
-  if (clips === 0 && !video) return null;
-  const parts = [
-    clips > 0 ? `${clips} ${clips === 1 ? "clip" : "clips"}` : null,
-    video ? "the highlights video" : null,
-  ].filter(Boolean);
-  const what = parts.join(" and ");
-  return `${what.charAt(0).toUpperCase()}${what.slice(1)} rendering`;
+  if (!renders) return null;
+  if (renders.queuing) return "Getting the renders ready";
+  const { total, done, failed } = renders;
+  if (total <= 0 || done + failed >= total) return null;
+  const failures = failed > 0 ? `, ${failed} failed` : "";
+  return `${done} of ${total} rendered${failures}`;
 }
 
 /** A warning a finished step left behind (§ 3.5), in a few words, or null. */

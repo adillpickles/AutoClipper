@@ -8,8 +8,9 @@
 // finished render instead of a new one (§ 6.1, #186). It follows the job's options (#268): the
 // candidate's own start/end, the job's layout (else center crop), captions unless the job
 // turned them off and when `/health` says the server can caption, and the job's caption style
-// (`automaticExportRequest`). Export IDs are also remembered per job, so coming back shows the
-// same clips.
+// and caption options (`automaticLook`, `captionFields`; without the options, a job that has
+// them would render every clip a second time, #313). Export IDs are also remembered per job,
+// so coming back shows the same clips.
 //
 // A job that made no clips (`outputs.clips` false, e.g. the Highlights profile) gets none
 // requested: its clips start `idle`, with a frame of each moment from its preview video, and
@@ -35,6 +36,8 @@ import type {
 import {
   automaticLayout,
   automaticLook,
+  captionFields,
+  normalizedCaptionOptions,
   type AutomaticOutputs,
 } from "@/lib/automatic-outputs";
 import { sameClipExport, type ClipExport } from "@/lib/clip-export";
@@ -110,6 +113,10 @@ export function useClipExports(
   const layout = jobOptions?.layout ?? null;
   const captions = jobOptions?.captions ?? null;
   const captionStyle = jobOptions?.caption_style ?? null;
+  // As a string, so a job polled again with equal options is the same dependency.
+  const captionOptionsKey = JSON.stringify(
+    normalizedCaptionOptions(jobOptions?.caption_options),
+  );
   const highlights = jobOptions?.outputs?.highlights ?? false;
   const clipsOff = jobOptions?.outputs?.clips === false;
   // Lets Retry and the timeline run the same flow as the automatic requests.
@@ -144,7 +151,14 @@ export function useClipExports(
     // `null`: `/health` didn't answer, so the job's style is trusted (the server checked it).
     let serverCaptionStyles: readonly string[] | null | undefined = null;
     let healthUnknown = false;
-    const options = { layout, captions, caption_style: captionStyle };
+    const options = {
+      layout,
+      captions,
+      caption_style: captionStyle,
+      caption_options: JSON.parse(captionOptionsKey) as ReturnType<
+        typeof normalizedCaptionOptions
+      >,
+    };
     const healthReady = new Promise<void>((resolve) => {
       let settled = false;
       const done = () => {
@@ -295,9 +309,7 @@ export function useClipExports(
         end_s: endS,
         layout,
         captions: captioned,
-        ...(captioned && look.caption_style
-          ? { caption_style: look.caption_style }
-          : {}),
+        ...captionFields(look, captioned),
       });
       rememberExport(jobId, candidate.candidate_id, created.export_id);
       return created;
@@ -437,7 +449,16 @@ export function useClipExports(
       timers.forEach(clearTimeout);
       polls.cancelAll();
     };
-  }, [result, jobId, layout, captions, captionStyle, highlights, clipsOff]);
+  }, [
+    result,
+    jobId,
+    layout,
+    captions,
+    captionStyle,
+    captionOptionsKey,
+    highlights,
+    clipsOff,
+  ]);
 
   const retry = useCallback((candidate: Candidate) => {
     setClips((current) => ({

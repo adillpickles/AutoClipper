@@ -12,7 +12,16 @@ import {
   automaticLayout,
   automaticLook,
   isHighlightsFor,
+  normalizedCaptionOptions,
+  sameCaptionOptions,
 } from "@/lib/automatic-outputs";
+
+const GREEN_TOP = {
+  text_color: "#00FF00",
+  stroke_color: null,
+  highlight_color: null,
+  placement: "top" as const,
+};
 
 const STYLES = ["classic", "bold", "karaoke", "boxed", "minimal"];
 
@@ -58,10 +67,12 @@ describe("automaticLook", () => {
     expect(automaticLook(options({ captions: true }), true, STYLES)).toEqual({
       captions: true,
       caption_style: null,
+      caption_options: null,
     });
     expect(automaticLook(options({ captions: false }), true, STYLES)).toEqual({
       captions: false,
       caption_style: null,
+      caption_options: null,
     });
     expect(automaticLook(options(), false, STYLES).captions).toBe(false);
     expect(automaticLook(undefined, true, STYLES).captions).toBe(true);
@@ -76,6 +87,59 @@ describe("automaticLook", () => {
     // An older server lists only classic; no answer from /health trusts the job.
     expect(automaticLook(bold, true, undefined).caption_style).toBeNull();
     expect(automaticLook(bold, true, null).caption_style).toBe("bold");
+  });
+});
+
+describe("the job's caption options (#313)", () => {
+  it("go with the automatic look while captions are on", () => {
+    const styled = options({ caption_options: GREEN_TOP });
+    expect(automaticLook(styled, true, STYLES).caption_options).toEqual(
+      GREEN_TOP,
+    );
+    // Captions off, or a server that can't caption: no options, as the server's renders.
+    const off = options({ captions: false, caption_options: GREEN_TOP });
+    expect(automaticLook(off, true, STYLES).caption_options).toBeNull();
+    expect(automaticLook(styled, false, STYLES).caption_options).toBeNull();
+    expect(automaticLook(options(), true, STYLES).caption_options).toBeNull();
+  });
+
+  it("are sent with the default clip and highlights requests, so nothing renders twice", () => {
+    const opts = options({ layout: "stacked", caption_options: GREEN_TOP });
+    const look = automaticLook(opts, true, STYLES);
+    const c001 = candidate("c001", 1, 118, 148);
+
+    expect(
+      automaticExportRequest("job_1", c001, AVAILABLE, opts, look),
+    ).toMatchObject({ captions: true, caption_options: GREEN_TOP });
+    expect(
+      automaticHighlightsRequest("job_1", [c001], () => AVAILABLE, look),
+    ).toMatchObject({ captions: true, caption_options: GREEN_TOP });
+    // Without options the requests are exactly as before: no `caption_options` field.
+    const plain = automaticLook(options(), true, STYLES);
+    expect(
+      automaticExportRequest("job_1", c001, AVAILABLE, options(), plain),
+    ).not.toHaveProperty("caption_options");
+  });
+
+  it("compare as the server stores them: upper case, every field, null for none", () => {
+    expect(
+      normalizedCaptionOptions({ text_color: "#00ff00", placement: "top" }),
+    ).toEqual(GREEN_TOP);
+    expect(normalizedCaptionOptions({})).toBeNull();
+    expect(
+      normalizedCaptionOptions({ text_color: null, placement: null }),
+    ).toBeNull();
+    expect(
+      sameCaptionOptions(
+        { text_color: "#00ff00", placement: "top" },
+        GREEN_TOP,
+      ),
+    ).toBe(true);
+    expect(sameCaptionOptions(null, undefined)).toBe(true);
+    expect(sameCaptionOptions(null, { placement: "bottom" })).toBe(false);
+    expect(
+      sameCaptionOptions(GREEN_TOP, { ...GREEN_TOP, placement: "center" }),
+    ).toBe(false);
   });
 });
 
@@ -218,6 +282,25 @@ describe("isHighlightsFor", () => {
       false,
     );
     expect(isHighlightsFor({ ...video, order: "rank" }, request)).toBe(false);
+    // With captions on, the caption options count too (#313).
+    expect(
+      isHighlightsFor({ ...video, caption_options: GREEN_TOP }, request),
+    ).toBe(false);
+    expect(
+      isHighlightsFor(
+        { ...video, caption_options: GREEN_TOP },
+        {
+          ...request,
+          caption_options: { text_color: "#00ff00", placement: "top" },
+        },
+      ),
+    ).toBe(true);
+    expect(
+      isHighlightsFor(
+        { ...video, captions: false, caption_options: GREEN_TOP },
+        { ...request, captions: false },
+      ),
+    ).toBe(true);
     expect(
       isHighlightsFor(
         { ...video, segments: [{ ...video.segments[0], start_s: 117 }] },

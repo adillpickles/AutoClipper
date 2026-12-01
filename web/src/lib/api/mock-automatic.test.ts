@@ -127,6 +127,56 @@ describe("the mock's automatic outputs (#268)", () => {
     },
   );
 
+  it("starts no new renders when the results of a job with caption options open (#313)", async () => {
+    const jobId = await finishedJob({
+      layout: "stacked",
+      caption_options: { text_color: "#00ff00", placement: "top" },
+      outputs: { clips: true, highlights: true },
+    });
+    const made = await summary(jobId);
+    const options = {
+      text_color: "#00FF00",
+      stroke_color: null,
+      highlight_color: null,
+      placement: "top",
+    };
+    // The job's own renders carry its options, as the server's do.
+    for (const exp of await exportsOf(jobId)) {
+      expect(exp.caption_options).toEqual(options);
+    }
+
+    // The results page's default requests, and the highlights dialog's automatic one.
+    const requests = await pageRequests(jobId);
+    const health = await client.getHealth();
+    const job = await client.getJob(jobId);
+    const look = automaticLook(
+      job.options,
+      health.captions_available,
+      health.caption_styles,
+    );
+    const result = await client.getResult(jobId);
+    const reel = automaticHighlightsRequest(
+      jobId,
+      result.candidates.slice(0, 10),
+      () => undefined,
+      look,
+    );
+    const clips = await Promise.all(
+      requests.map((r) => client.createExport(r)),
+    );
+    const video = await client.createHighlights(reel!);
+
+    expect(requests.map((r) => r.caption_options)).toEqual(
+      requests.map(() => options),
+    );
+    expect(reel?.caption_options).toEqual(options);
+    expect(clips.map((c) => c.created)).toEqual(requests.map(() => false));
+    expect(video.created).toBe(false);
+    const after = await summary(jobId);
+    expect(after.exports).toHaveLength(made.exports.length);
+    expect(after.highlights).toHaveLength(1);
+  });
+
   it("uses the job's layout, captions and caption style", async () => {
     const jobId = await finishedJob({
       layout: "stacked",
