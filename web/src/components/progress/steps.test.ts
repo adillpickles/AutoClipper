@@ -5,11 +5,14 @@ import type { JobRenderSummary, Progress } from "@/lib/api/types";
 
 import {
   announcement,
+  hasOwnVideo,
   locate,
   queueLine,
   renderAbout,
   rendersLine,
   stageFraction,
+  stepFraction,
+  stepPercent,
   stepStatuses,
   stepWarning,
   STEPS,
@@ -193,7 +196,9 @@ describe("renderAbout", () => {
       "Your top 10 clips and a highlights video",
     );
     expect(renderAbout(options(false, true))).toBe("Your highlights video");
-    expect(renderAbout(options(false, false))).toBe("Your top 10 moments");
+    expect(renderAbout(options(false, false))).toBe(
+      "No automatic clips or video",
+    );
   });
 });
 
@@ -258,5 +263,91 @@ describe("stepWarning", () => {
     expect(
       stepWarning("fetch", [{ code: "viewer_clips_missing", message: "…" }]),
     ).toBe("Viewer clips not available");
+  });
+});
+
+describe("the audio step of a job with its own video", () => {
+  it("says it converts the file's audio instead of downloading it", () => {
+    expect(hasOwnVideo({ video_path: "D:/vods/stream.mp4" })).toBe(true);
+    expect(hasOwnVideo({ video_path: null })).toBe(false);
+    expect(hasOwnVideo({})).toBe(false);
+    expect(
+      locate(progress("downloading_audio"), { ownVideo: true })?.activity,
+    ).toBe("Converting the video's audio");
+    expect(locate(progress("downloading_audio"))?.activity).toBe(
+      "Downloading the stream's audio",
+    );
+  });
+
+  it("takes the server's own words when they differ from the contract's", () => {
+    expect(
+      locate(progress("downloading_audio", { message: "Converting audio" }))
+        ?.activity,
+    ).toBe("Converting audio");
+  });
+
+  it("is announced the same way", () => {
+    expect(
+      announcement({
+        state: "running",
+        progress: progress("downloading_audio"),
+        queue_position: null,
+        video_path: "D:/vods/stream.mp4",
+      }),
+    ).toBe("Audio: converting the video's audio");
+  });
+});
+
+describe("stepFraction", () => {
+  it("places a stage's share within its step, so a two-stage step never resets", () => {
+    expect(
+      stepFraction(progress("resolving_vod", { stage_fraction: 0.5 })),
+    ).toBe(0.25);
+    expect(
+      stepFraction(progress("fetching_clips", { stage_fraction: 0 })),
+    ).toBe(0.5);
+    expect(stepFraction(progress("ranking", { stage_fraction: 0.5 }))).toBe(
+      0.75,
+    );
+    expect(
+      stepFraction(progress("downloading_audio", { stage_fraction: 0.42 })),
+    ).toBe(0.42);
+    expect(stepFraction(progress("ranking"))).toBeNull();
+  });
+
+  it("gives an unknown stage its own share", () => {
+    expect(
+      stepFraction({
+        stage: "something_new",
+        stage_index: 2,
+        stage_count: 7,
+        stage_fraction: 0.3,
+        message: "",
+      }),
+    ).toBe(0.3);
+  });
+});
+
+describe("stepPercent", () => {
+  it("rounds down and stops at 99 while the step runs", () => {
+    expect(stepPercent(0.42)).toBe(42);
+    expect(stepPercent(0.29)).toBe(29);
+    expect(stepPercent(0.996)).toBe(99);
+    expect(stepPercent(1)).toBe(99);
+    expect(stepPercent(0)).toBe(0);
+  });
+});
+
+describe("announcements of a two-stage step", () => {
+  it("are the same for both stages, so the step is announced once", () => {
+    const at = (stage: string) =>
+      announcement({
+        state: "running",
+        progress: progress(stage),
+        queue_position: null,
+      });
+    expect(at("resolving_vod")).toBe(at("fetching_clips"));
+    expect(at("computing_features")).toBe(at("ranking"));
+    expect(at("ranking")).toBe("Analyze: finding the moments that stand out");
   });
 });

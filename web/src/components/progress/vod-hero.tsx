@@ -14,6 +14,7 @@ import { ExternalLinkIcon, FilmIcon } from "@/components/ui/icons";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { JobSummary } from "@/lib/api/types";
 import { formatTime } from "@/lib/format";
+import { libraryUrl } from "@/lib/library";
 
 /** What the hero shows of the job's summary (§ 3.7); older servers may leave some out. */
 export type HeroSummary =
@@ -166,7 +167,7 @@ function VodHeading({
             (channelKey ? (
               <Tooltip content={`${channel}'s analyses`} describe>
                 <Link
-                  href={`/library?channel=${encodeURIComponent(channelKey)}`}
+                  href={libraryUrl({ state: "all", channel: channelKey })}
                   className={`-mx-1 inline-flex items-center gap-2 rounded-pill px-1 font-medium text-ink-primary transition-colors hover:text-accent-hover ${FOCUS_RING}`}
                 >
                   {avatar}

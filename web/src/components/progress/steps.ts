@@ -13,6 +13,7 @@ import type {
   Progress,
 } from "@/lib/api/types";
 import { ordinal } from "@/components/ui/progress-pill";
+import { JOB_STAGES } from "@/lib/api/stages";
 import { TOP_CLIPS } from "@/lib/top-clips";
 
 export type StepKey = "fetch" | "chat" | "audio" | "analyze" | "render";
@@ -60,6 +61,20 @@ const STAGES: Readonly<Record<string, { step: StepKey; activity: string }>> = {
   ranking: { step: "analyze", activity: "Ranking the moments that stand out" },
 };
 
+/** The contract stages each step spans, in order. */
+const STEP_STAGES: Readonly<Record<StepKey, readonly string[]>> = {
+  fetch: ["resolving_vod", "fetching_clips"],
+  chat: ["downloading_chat"],
+  audio: ["downloading_audio"],
+  analyze: ["computing_features", "ranking"],
+  render: [],
+};
+
+/** The message the contract gives `downloading_audio` (§ 3.4). */
+const AUDIO_MESSAGE = JOB_STAGES.find(
+  (s) => s.stage === "downloading_audio",
+)?.message;
+
 export interface StepPosition {
   /** 0-based index into `STEPS`. */
   index: number;
@@ -67,14 +82,29 @@ export interface StepPosition {
   activity: string;
 }
 
-/** Where a job's progress is among the five steps, or null without progress. */
-export function locate(progress: Progress | null): StepPosition | null {
+/** Whether a job analyzes its own video file (`video_path`, § 3.1). */
+export function hasOwnVideo(job: { video_path?: string | null }): boolean {
+  return typeof job.video_path === "string" && job.video_path !== "";
+}
+
+/**
+ * Where a job's progress is among the five steps, or null without progress. `ownVideo`: the
+ * job has its own video file, so its audio step converts that file's audio instead of
+ * downloading it (§ 3.4).
+ */
+export function locate(
+  progress: Progress | null,
+  { ownVideo = false }: { ownVideo?: boolean } = {},
+): StepPosition | null {
   if (!progress) return null;
   const known = STAGES[progress.stage];
   if (known) {
     return {
       index: STEPS.findIndex((step) => step.key === known.step),
-      activity: known.activity,
+      activity:
+        progress.stage === "downloading_audio"
+          ? audioActivity(progress.message, ownVideo)
+          : known.activity,
     };
   }
   // A stage this client doesn't know: place it by its share of the server's stages.
@@ -108,6 +138,19 @@ export function stepStatuses(
   );
 }
 
+/**
+ * What the audio step is doing: the server's own words when they differ from the contract's
+ * "Downloading audio", else converting the job's own video file's audio or downloading the
+ * stream's.
+ */
+function audioActivity(message: string, ownVideo: boolean): string {
+  const said = message.trim();
+  if (said && said !== AUDIO_MESSAGE) return said;
+  return ownVideo
+    ? "Converting the video's audio"
+    : "Downloading the stream's audio";
+}
+
 /** The measured share of the current stage, 0–1, or null when the server hasn't one. */
 export function stageFraction(progress: Progress | null): number | null {
   const fraction = progress?.stage_fraction;
@@ -121,6 +164,27 @@ export function stageFraction(progress: Progress | null): number | null {
   return Math.min(1, Math.max(0, fraction));
 }
 
+/**
+ * The measured share of the current *step*, 0–1, or null. Fetch and Analyze span two stages
+ * each, so a stage's share is placed within its step (the second stage starts at a half): the
+ * step's share never resets when its second stage begins. An unknown stage gives its own share.
+ */
+export function stepFraction(progress: Progress | null): number | null {
+  const fraction = stageFraction(progress);
+  if (fraction === null || !progress) return null;
+  const known = STAGES[progress.stage];
+  if (!known) return fraction;
+  const stages = STEP_STAGES[known.step];
+  const at = Math.max(0, stages.indexOf(progress.stage));
+  return (at + fraction) / Math.max(1, stages.length);
+}
+
+/** A step's share as a whole percentage: rounded down, and at most 99 while it runs. */
+export function stepPercent(fraction: number): number {
+  // The epsilon keeps float error from rounding a whole share down (0.29 * 100 is 28.99…).
+  return Math.min(99, Math.max(0, Math.floor(fraction * 100 + 1e-9)));
+}
+
 /** "Queued · 2nd in line", as the library's tiles say it, or "Queued" without a place. */
 export function queueLine(position: number | null | undefined): string {
   return position && position > 0
@@ -128,17 +192,36 @@ export function queueLine(position: number | null | undefined): string {
     : "Queued";
 }
 
+/** What each step is doing, as announced once when it begins. */
+const STEP_ANNOUNCEMENTS: Readonly<Record<StepKey, string>> = {
+  fetch: "looking up the VOD and its viewer clips",
+  chat: "downloading the chat replay",
+  audio: "downloading the stream's audio",
+  analyze: "finding the moments that stand out",
+  render: "rendering your clips",
+};
+
 /**
- * What a screen reader hears when the step changes (never on a percentage tick): "Audio:
- * downloading the stream's audio", or the place in line.
+ * What a screen reader hears when the step changes: "Audio: downloading the stream's audio",
+ * or the place in line. It depends on the step only, so a step that spans two stages (Fetch,
+ * Analyze) is announced once, and a percentage tick never changes it.
  */
 export function announcement(
-  job: Pick<Job, "state" | "progress" | "queue_position">,
+  job: Pick<Job, "state" | "progress" | "queue_position"> & {
+    video_path?: string | null;
+  },
 ): string {
   if (job.state === "queued") return queueLine(job.queue_position);
-  const at = locate(job.progress);
+  const at = locate(job.progress, { ownVideo: hasOwnVideo(job) });
   if (!at) return "Starting the analysis";
-  return `${STEPS[at.index].label}: ${lowerFirst(at.activity)}`;
+  const step = STEPS[at.index];
+  // The audio step is one stage, so its own words (downloading or converting) can't change
+  // within it.
+  const doing =
+    job.progress?.stage === "downloading_audio"
+      ? lowerFirst(at.activity)
+      : STEP_ANNOUNCEMENTS[step.key];
+  return `${step.label}: ${doing}`;
 }
 
 /** What the Render step covers, from what the job asked for (§ 3.1). */
@@ -151,7 +234,7 @@ export function renderAbout(options: JobOptions | undefined): string {
   }
   return outputs.highlights
     ? "Your highlights video"
-    : `Your top ${TOP_CLIPS} moments`;
+    : "No automatic clips or video";
 }
 
 /** "3 clips rendering", "1 clip and the highlights video rendering", or null when none are. */

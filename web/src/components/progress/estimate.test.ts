@@ -54,12 +54,33 @@ describe("steadyEstimate", () => {
     ]);
   });
 
-  it("ignores a small rise", () => {
-    expect(shownAfter([240, 270, 290, 280])).toEqual([
+  it("ignores a rise that comes and goes", () => {
+    expect(shownAfter([240, 270, 235, 275, 240])).toEqual([
       "About 4 min left",
       "About 4 min left",
       "About 4 min left",
       "About 4 min left",
+      "About 4 min left",
+    ]);
+  });
+
+  it("follows a slow, lasting rise within a few polls", () => {
+    // An overrunning stage: the estimate creeps up a little each poll.
+    expect(shownAfter([180, 200, 215, 230, 245])).toEqual([
+      "About 3 min left",
+      "About 3 min left",
+      "About 3 min left",
+      "About 3 min left",
+      "About 4 min left",
+    ]);
+  });
+
+  it("doesn't stay on less than a minute when the server says more", () => {
+    expect(shownAfter([30, 80, 85, 95])).toEqual([
+      "Less than a minute left",
+      "Less than a minute left",
+      "Less than a minute left",
+      "About 2 min left",
     ]);
   });
 

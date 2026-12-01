@@ -2,7 +2,8 @@
 // § 3.4): the server refines it every time the job is read, so it can drift up and down by a
 // few seconds between polls, and grow when a download runs slower than expected. The view
 // shows it rounded ("About 4 min left"), follows it down at once, and shows a longer estimate
-// only when it has grown a lot and stayed there for a few polls.
+// once a few polls in a row agree on it: a rise that comes and goes never shows, and a lasting
+// one, however small, never lags more than those few polls.
 
 import { useState } from "react";
 
@@ -27,25 +28,21 @@ export function formatEstimate(seconds: number): string {
 export interface SteadyEstimate {
   /** The seconds left the view shows, or null for no estimate. */
   shownS: number | null;
-  /** Polls in a row that asked for a much longer estimate than the one shown. */
+  /** Polls in a row whose estimate reads longer than the one shown. */
   pending: number;
 }
 
 export const NO_ESTIMATE: SteadyEstimate = { shownS: null, pending: 0 };
 
-/** Whether `next` seconds is enough longer than `shown` to be worth saying. */
-function grewALot(shown: number, next: number): boolean {
-  return (
-    next >= shown * 1.25 &&
-    next - shown >= 60 &&
-    formatEstimate(next) !== formatEstimate(shown)
-  );
+/** Whether `next` seconds reads longer than `shown` once rounded. */
+function readsLonger(shown: number, next: number): boolean {
+  return next > shown && formatEstimate(next) !== formatEstimate(shown);
 }
 
 /**
  * The estimate to show after one more poll reported `etaS` seconds left: lower estimates are
- * taken at once, a small rise is ignored, and a large one only after `CONFIRM_READINGS` polls
- * in a row report it. No estimate hides the line.
+ * taken at once, a rise within the same rounded line is ignored, and a rise to a longer line
+ * shows after `CONFIRM_READINGS` polls in a row report one. No estimate hides the line.
  */
 export function steadyEstimate(
   previous: SteadyEstimate,
@@ -61,7 +58,7 @@ export function steadyEstimate(
   }
   const shown = previous.shownS;
   if (shown === null || etaS <= shown) return { shownS: etaS, pending: 0 };
-  if (!grewALot(shown, etaS)) return { shownS: shown, pending: 0 };
+  if (!readsLonger(shown, etaS)) return { shownS: shown, pending: 0 };
   const pending = previous.pending + 1;
   return pending >= CONFIRM_READINGS
     ? { shownS: etaS, pending: 0 }

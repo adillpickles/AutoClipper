@@ -210,6 +210,84 @@ describe("RunningState", () => {
     }
   });
 
+  it("never moves a step's bar backwards", () => {
+    const { rerender } = render(
+      <RunningState
+        job={running("downloading_audio", { stage_fraction: 0.6 })}
+        summary={SUMMARY}
+      />,
+    );
+    const percent = () =>
+      screen
+        .getByRole("progressbar", { name: "Audio progress" })
+        .getAttribute("aria-valuenow");
+    expect(percent()).toBe("60");
+    // A dip, or a poll without a share, keeps the highest so far.
+    rerender(
+      <RunningState
+        job={running("downloading_audio", { stage_fraction: 0.55 })}
+        summary={SUMMARY}
+      />,
+    );
+    expect(percent()).toBe("60");
+    rerender(
+      <RunningState job={running("downloading_audio")} summary={SUMMARY} />,
+    );
+    expect(percent()).toBe("60");
+    rerender(
+      <RunningState
+        job={running("downloading_audio", { stage_fraction: 0.7 })}
+        summary={SUMMARY}
+      />,
+    );
+    expect(percent()).toBe("70");
+    // Fetch's second stage carries on from its first.
+    rerender(
+      <RunningState
+        job={running("resolving_vod", { stage_fraction: 0.8 })}
+        summary={SUMMARY}
+      />,
+    );
+    const fetch = () =>
+      screen
+        .getByRole("progressbar", { name: "Fetch progress" })
+        .getAttribute("aria-valuenow");
+    expect(fetch()).toBe("40");
+    rerender(
+      <RunningState
+        job={running("fetching_clips", { stage_fraction: 0.1 })}
+        summary={SUMMARY}
+      />,
+    );
+    expect(fetch()).toBe("55");
+  });
+
+  it("doesn't say 100% while the step is still running", () => {
+    render(
+      <RunningState
+        job={running("downloading_audio", { stage_fraction: 0.997 })}
+        summary={SUMMARY}
+      />,
+    );
+    expect(screen.getByText("99%")).toBeTruthy();
+    expect(screen.queryByText("100%")).toBeNull();
+  });
+
+  it("says a job with its own video converts its audio", () => {
+    render(
+      <RunningState
+        job={{
+          ...running("downloading_audio"),
+          video_path: "D:/vods/stream.mp4",
+        }}
+        summary={SUMMARY}
+      />,
+    );
+    expect(screen.getByTestId("job-step").textContent).toBe(
+      "Converting the video's audio",
+    );
+  });
+
   it("shows no estimate when the server has none", () => {
     render(
       <RunningState job={running("downloading_chat")} summary={SUMMARY} />,
@@ -259,7 +337,7 @@ describe("RunningState", () => {
       <RunningState job={running("computing_features")} summary={SUMMARY} />,
     );
     expect(announcer.textContent).toBe(
-      "Analyze: measuring chat and audio across the stream",
+      "Analyze: finding the moments that stand out",
     );
   });
 
@@ -402,9 +480,10 @@ describe("FailedState", () => {
       }),
       "The server didn't answer.",
     );
-    expect(screen.getByRole("alert").textContent).toContain(
-      "The server didn't answer.",
-    );
+    // Its own alert, so a failed re-analysis announces only that line.
+    const [stopped, retry] = screen.getAllByRole("alert");
+    expect(retry.textContent).toBe("The server didn't answer.");
+    expect(stopped.textContent).not.toContain("The server didn't answer.");
   });
 });
 

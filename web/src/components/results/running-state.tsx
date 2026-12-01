@@ -21,7 +21,8 @@ import {
   queueLine,
   renderAbout,
   rendersLine,
-  stageFraction,
+  hasOwnVideo,
+  stepFraction,
   stepStatuses,
   STEPS,
 } from "@/components/progress/steps";
@@ -34,7 +35,7 @@ type Summary = HeroSummary;
 export function RunningState({ job, summary }: { job: Job; summary: Summary }) {
   const animated = !usePrefersReducedMotion();
   const queued = job.state === "queued";
-  const at = locate(job.progress);
+  const at = locate(job.progress, { ownVideo: hasOwnVideo(job) });
   // One reading per poll: each poll hands over a new job object.
   const etaS = useSteadyEstimate(
     queued ? null : (job.progress?.eta_s ?? null),
@@ -56,7 +57,7 @@ export function RunningState({ job, summary }: { job: Job; summary: Summary }) {
       <StepList
         statuses={stepStatuses(job)}
         activity={at?.activity ?? (queued ? null : "Starting")}
-        fraction={stageFraction(job.progress)}
+        fraction={stepFraction(job.progress)}
         warnings={job.warnings}
         about={{ render: renders ?? renderAbout(job.options) }}
         animated={animated}
@@ -134,7 +135,7 @@ export function FailedState({
 }) {
   const animated = !usePrefersReducedMotion();
   const retryFirst = retryMayHelp(job);
-  const at = locate(job.progress);
+  const at = locate(job.progress, { ownVideo: hasOwnVideo(job) });
   const tryAgain = (
     <Button
       variant={retryFirst ? "primary" : "ghost"}
@@ -160,25 +161,30 @@ export function FailedState({
         animated={animated}
       />
       {/* What went wrong and what to do: the server's message, then the action that can help
-          first. A re-analysis that couldn't start says so under the actions. */}
-      <section role="alert" className="flex flex-col gap-4">
-        <div className="flex flex-col gap-1">
-          <h2 className="text-label font-semibold text-balance text-status-failed">
-            {stoppedTitle(job)}
-          </h2>
-          <p className="text-sm text-pretty break-words text-ink-secondary">
-            {job.error?.message ??
-              "Something went wrong while analyzing this VOD."}
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {retryFirst ? tryAgain : another}
-          {retryFirst ? another : tryAgain}
-        </div>
+          first. A re-analysis that couldn't start says so under the actions, in its own alert,
+          so only that line is announced. */}
+      <div className="flex flex-col gap-3">
+        <section role="alert" className="flex flex-col gap-4">
+          <div className="flex flex-col gap-1">
+            <h2 className="text-label font-semibold text-balance text-status-failed">
+              {stoppedTitle(job)}
+            </h2>
+            <p className="text-sm text-pretty break-words text-ink-secondary">
+              {job.error?.message ??
+                "Something went wrong while analyzing this VOD."}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {retryFirst ? tryAgain : another}
+            {retryFirst ? another : tryAgain}
+          </div>
+        </section>
         {retryError && (
-          <p className="text-sm text-pretty text-status-failed">{retryError}</p>
+          <p role="alert" className="text-sm text-pretty text-status-failed">
+            {retryError}
+          </p>
         )}
-      </section>
+      </div>
     </VodHero>
   );
 }

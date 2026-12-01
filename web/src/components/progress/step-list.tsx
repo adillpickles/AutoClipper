@@ -2,6 +2,8 @@
 // marked and animated with what it's doing and its bar, later ones quiet, and a failed one in
 // red. The current step's activity carries `data-testid="job-step"`.
 
+import { useState } from "react";
+
 import { CheckIcon, CloseIcon } from "@/components/ui/icons";
 import type { AnalysisWarning } from "@/lib/api/types";
 
@@ -10,6 +12,7 @@ import "./progress.css";
 import { STEP_ICONS } from "./step-icons";
 import {
   lowerFirst,
+  stepPercent,
   STEPS,
   stepWarning,
   type StepInfo,
@@ -45,6 +48,11 @@ export function StepList({
   about,
   animated,
 }: StepListProps) {
+  const currentIndex = statuses.indexOf("current");
+  const shownPercent = useNeverBack(
+    currentIndex,
+    currentIndex >= 0 && fraction !== null ? stepPercent(fraction) : null,
+  );
   return (
     <ol role="list" aria-label="Analysis steps" className="flex flex-col">
       {STEPS.map((step, i) => {
@@ -59,10 +67,7 @@ export function StepList({
             : live
               ? doing
               : (warning ?? about?.[step.key] ?? step.about);
-        const percent =
-          status === "current" && fraction !== null
-            ? Math.round(fraction * 100)
-            : null;
+        const percent = status === "current" ? shownPercent : null;
         const last = i === STEPS.length - 1;
         return (
           <li
@@ -204,6 +209,26 @@ function StepNode({
       <Icon className="size-4" />
     </span>
   );
+}
+
+/**
+ * The current step's percentage, which never goes back down while that step is current: a
+ * server's share can dip between polls, or be missing for a moment (then the highest so far
+ * stays). A new step starts afresh.
+ */
+function useNeverBack(step: number, percent: number | null): number | null {
+  const [held, setHeld] = useState({ step, percent });
+  let next = held;
+  if (held.step !== step) {
+    next = { step, percent };
+  } else if (
+    percent !== null &&
+    (held.percent === null || percent > held.percent)
+  ) {
+    next = { step, percent };
+  }
+  if (next !== held) setHeld(next);
+  return next.percent;
 }
 
 /** The current step's bar: its measured share, or a sliding segment while it's unknown. */
