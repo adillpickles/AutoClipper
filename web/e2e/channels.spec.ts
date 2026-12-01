@@ -5,6 +5,8 @@ import { channelsPage, startPage } from "./selectors";
 test("tracks a channel and queues two of its VODs from select mode", async ({
   page,
 }) => {
+  // Against the backend mock, VODs of its own (the shared ones may all have jobs by now).
+  await ownVods(page);
   await page.goto("/channels");
   const channels = channelsPage(page);
 
