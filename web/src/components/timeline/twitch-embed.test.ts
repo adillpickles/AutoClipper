@@ -61,10 +61,14 @@ describe("loadTwitchEmbed", () => {
     expect(injected()).toHaveLength(1);
   });
 
-  it("rejects a script that loads without a player", async () => {
+  it("rejects a script that loads without a player, and removes it before trying again", async () => {
     const loading = loadTwitchEmbed();
     injected()[0].dispatchEvent(new Event("load"));
     await expect(loading).rejects.toThrow("without a player");
+    expect(injected()).toHaveLength(0);
+
+    void loadTwitchEmbed().catch(() => undefined);
+    expect(injected()).toHaveLength(1);
   });
 });
 

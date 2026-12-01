@@ -60,7 +60,14 @@ import {
 } from "./timeline/geometry";
 import { MomentList } from "./timeline/moment-list";
 import { PlayerBar } from "./timeline/player-bar";
-import { playerMode, type TwitchStatus } from "./timeline/player-source";
+import {
+  MOCK_NOTE,
+  PLAYER_PENDING_TIMEOUT_MS,
+  playerMode,
+  wantsPreviews,
+  type PlayerInputs,
+  type TwitchStatus,
+} from "./timeline/player-source";
 import { ScrubPreview } from "./timeline/scrub-preview";
 import { pressTarget, snapRadius, snapToMoment } from "./timeline/snap";
 import {
@@ -236,22 +243,33 @@ export function StreamTimeline({
     [top, view, trackPx],
   );
   const ticks = useMemo(() => rulerTicks(view), [view]);
-  const { sources, answered, ensure, markFailed } = usePreviewMedia(
-    jobId,
-    top,
-    duration,
-  );
+  const {
+    sources,
+    answered,
+    ensure,
+    markFailed,
+    retry: retryPreviews,
+  } = usePreviewMedia(jobId, top, duration);
   const vod = useVodSource(jobId);
-  const mode = playerMode({
+  // Whether the player stopped waiting to decide (see PLAYER_PENDING_TIMEOUT_MS).
+  const [gaveUp, setGaveUp] = useState(false);
+  // Bumped by "Try again", so the previews are asked for again.
+  const [attempt, setAttempt] = useState(0);
+  const inputs: PlayerInputs = {
     runner: vod.runner,
     videoId: vod.videoId,
     videoIdPending: vod.videoIdPending,
+    localFile: vod.localFile,
     online: vod.online,
     twitch,
     sources,
     previewsAnswered: answered,
     durationS: duration,
-  });
+    gaveUp,
+  };
+  const mode = playerMode(inputs);
+  // Moments' media only when something here uses it: never just because the view opened.
+  const previewsWanted = wantsPreviews(inputs);
   const drawable = useMemo(
     () => drawableActivity(activity, duration),
     [activity, duration],
@@ -269,10 +287,23 @@ export function StreamTimeline({
     [activity, drawable, duration],
   );
 
-  // The player needs to know what the server can play before it picks a source.
   useEffect(() => {
-    void ensure();
-  }, [ensure]);
+    if (previewsWanted) void ensure();
+  }, [previewsWanted, ensure, attempt]);
+
+  // Undecided for too long (a request that never answers): say what there is.
+  const undecided = mode.kind === "pending";
+  useEffect(() => {
+    if (!undecided || gaveUp) return;
+    const timer = setTimeout(() => setGaveUp(true), PLAYER_PENDING_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [undecided, gaveUp]);
+
+  // A clip's pop-up over the timeline, opened any way (here, a link, Back or Forward), has its
+  // own video: this one stops.
+  useEffect(() => {
+    if (selectedId !== null) playerRef.current?.pause();
+  }, [selectedId]);
 
   if (candidates.length === 0) {
     return (
@@ -310,6 +341,12 @@ export function StreamTimeline({
       : null;
   const canPlay =
     mode.kind === "twitch" ? twitch === "ready" : fileSource !== null;
+  const momentsWithVideo = top.filter(
+    (c) => previewSourceFor(c.start_s, sources, c.candidate_id) !== null,
+  ).length;
+  const canRetry =
+    mode.kind === "none" ||
+    (mode.kind === "file" && mode.note !== null && mode.note !== MOCK_NOTE);
 
   const hoverMoment =
     hoverS !== null ? momentAt(hoverS, ranked, duration) : null;
@@ -337,8 +374,25 @@ export function StreamTimeline({
 
   function togglePlay() {
     if (!canPlay) return;
-    if (playing) playerRef.current?.pause();
-    else playerRef.current?.play();
+    if (playing) {
+      playerRef.current?.pause();
+      return;
+    }
+    // At the end (of the stream shown, or of the file playing), Play starts over.
+    const end = fileSource ? Math.min(fileSource.endS, viewEnd) : viewEnd;
+    if (timeS >= end - 0.5) {
+      moveTo(fileSource ? Math.max(fileSource.startS, viewStart) : viewStart);
+    }
+    playerRef.current?.play();
+  }
+
+  /** "Try again": forget what failed and choose the player's source anew. */
+  function retrySource() {
+    setTwitch("idle");
+    setGaveUp(false);
+    retryPreviews();
+    vod.retry();
+    setAttempt((n) => n + 1);
   }
 
   function playMoment(candidate: Candidate) {
@@ -515,7 +569,8 @@ export function StreamTimeline({
           sources={sources}
           timeS={timeS}
           momentId={moment?.candidate_id ?? null}
-          initialS={timeS}
+          momentsWithVideo={momentsWithVideo}
+          momentCount={top.length}
           playing={playing}
           muted={muted}
           onTime={handlePlayerTime}
@@ -523,6 +578,7 @@ export function StreamTimeline({
           onTwitchStatus={setTwitch}
           onSourceError={markFailed}
           onTogglePlay={togglePlay}
+          onRetry={canRetry ? retrySource : undefined}
         />
         <PlayerBar
           timeS={timeS}
@@ -710,13 +766,17 @@ export function StreamTimeline({
               aria-valuetext={sliderValueText}
               data-testid="scrub-track"
               data-dragging={dragging ? "true" : undefined}
-              onPointerEnter={() => void ensure()}
+              onPointerEnter={() => {
+                if (previewsWanted) void ensure();
+              }}
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
               onPointerUp={endPress}
               onPointerCancel={endPress}
               onPointerLeave={() => setHoverS(null)}
-              onFocus={() => void ensure()}
+              onFocus={() => {
+                if (previewsWanted) void ensure();
+              }}
               onKeyDown={handleTrackKeyDown}
               className={`relative h-28 w-full touch-pan-y overflow-hidden rounded-control bg-surface-panel select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:h-32 ${
                 dragging ? "cursor-grabbing" : "cursor-pointer"

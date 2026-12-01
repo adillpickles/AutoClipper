@@ -2,10 +2,11 @@
 
 // What the timeline's player needs to choose its source (#309): who runs the jobs (the browser
 // mock, a `--jobs mock` server or the real pipeline, from `GET /health`), the job's Twitch video
-// ID (from `GET /jobs/{id}`), and whether the browser is online. Nothing third-party is touched
-// here; `player-source.ts` decides from these answers.
+// ID and whether it was given a local file (`video_path`, from `GET /jobs/{id}`), and whether the
+// browser is online. Nothing third-party is touched here; `player-source.ts` decides from these
+// answers. `retry` asks again about whatever failed.
 
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
 import { getApiClient, isMockMode } from "@/lib/api/client";
 
@@ -34,7 +35,11 @@ export interface VodSource {
   runner: Runner;
   videoId: string | null;
   videoIdPending: boolean;
+  /** Whether the job was given a video file on the server (`video_path`); `false` until known. */
+  localFile: boolean;
   online: boolean;
+  /** Ask again about whatever failed (the health check, the job lookup). */
+  retry: () => void;
 }
 
 export function useVodSource(jobId: string): VodSource {
@@ -42,7 +47,10 @@ export function useVodSource(jobId: string): VodSource {
   const [lookup, setLookup] = useState<{
     jobId: string;
     videoId: string | null;
+    localFile: boolean;
+    failed: boolean;
   } | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const online = useOnline();
 
   useEffect(() => {
@@ -69,7 +77,7 @@ export function useVodSource(jobId: string): VodSource {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [attempt]);
 
   useEffect(() => {
     if (runner !== "pipeline") return;
@@ -77,21 +85,42 @@ export function useVodSource(jobId: string): VodSource {
     getApiClient()
       .getJob(jobId)
       .then((job) => {
-        if (!cancelled) setLookup({ jobId, videoId: job.video_id || null });
+        if (!cancelled) {
+          setLookup({
+            jobId,
+            videoId: job.video_id || null,
+            localFile: (job.video_path ?? null) !== null,
+            failed: false,
+          });
+        }
       })
       .catch(() => {
-        if (!cancelled) setLookup({ jobId, videoId: null });
+        if (!cancelled) {
+          setLookup({ jobId, videoId: null, localFile: false, failed: true });
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [jobId, runner]);
+  }, [jobId, runner, attempt]);
 
   const current = lookup?.jobId === jobId ? lookup : null;
+  const failedLookup = current?.failed ?? false;
+  const retry = useCallback(() => {
+    // Only what failed is asked again; a known runner and video ID stay.
+    if (runner === "unreachable") setRunner("pending");
+    if (runner === "unreachable" || failedLookup) {
+      setLookup(null);
+      setAttempt((n) => n + 1);
+    }
+  }, [runner, failedLookup]);
+
   return {
     runner,
     videoId: current?.videoId ?? null,
     videoIdPending: runner === "pipeline" && current === null,
+    localFile: current?.localFile ?? false,
     online,
+    retry,
   };
 }

@@ -167,5 +167,17 @@ export function usePreviewMedia(
     [publish],
   );
 
-  return { sources, answered, ensure, markFailed };
+  /**
+   * Forget files that failed to load and answers that said unavailable or to wait, so the next
+   * `ensure` asks again ("Try again" under the timeline's player).
+   */
+  const retry = useCallback(() => {
+    failedUrlsRef.current.clear();
+    for (const [id, status] of statusRef.current) {
+      if (status.kind !== "available") statusRef.current.delete(id);
+    }
+    pauseUntilRef.current = 0;
+  }, []);
+
+  return { sources, answered, ensure, markFailed, retry };
 }

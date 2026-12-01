@@ -20,7 +20,8 @@ import {
   type RefObject,
 } from "react";
 
-import { InfoIcon, PlayIcon } from "@/components/ui/icons";
+import { MEDIA_FOCUS_RING, TEXT_LINK } from "@/components/ui/button";
+import { InfoIcon, PlayIcon, RefreshIcon } from "@/components/ui/icons";
 import { formatTime } from "@/lib/format";
 
 import { clamp } from "./geometry";
@@ -68,19 +69,20 @@ function useLatest<T>(value: T): RefObject<T> {
 
 function TwitchFrame({
   videoId,
-  initialS,
+  timeS,
   handleRef,
   onTime,
   onPlayingChange,
   onStatus,
 }: FrameProps & {
   videoId: string;
-  initialS: number;
+  /** The playhead: a player built (or built again) opens here. */
+  timeS: number;
   onStatus: (status: TwitchStatus) => void;
 }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const callbacks = useLatest({ onTime, onPlayingChange, onStatus });
-  const initialRef = useRef(initialS);
+  const timeRef = useLatest(timeS);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -91,6 +93,8 @@ function TwitchFrame({
     let pendingSeek: number | null = null;
     let guard: { target: number; until: number } | null = null;
     let lastSeekAt = Number.NEGATIVE_INFINITY;
+    // Seeks sent lately: Twitch answers each with a SEEK event, maybe after a newer one was sent.
+    let sent: { timeS: number; at: number }[] = [];
     let trailing: ReturnType<typeof setTimeout> | undefined;
     let poll: ReturnType<typeof setInterval> | undefined;
 
@@ -122,6 +126,13 @@ function TwitchFrame({
     const sendSeek = (timeS: number) => {
       if (!player) return;
       lastSeekAt = Date.now();
+      sent = [
+        ...sent.filter((s) => lastSeekAt - s.at < SEEK_GUARD_MS),
+        {
+          timeS,
+          at: lastSeekAt,
+        },
+      ];
       player.seek(timeS);
     };
 
@@ -148,6 +159,9 @@ function TwitchFrame({
       },
     };
 
+    // A new player (on first show, or again after the page was hidden) starts paused at the
+    // playhead, whatever the last one was doing.
+    callbacks.current.onPlayingChange(false);
     callbacks.current.onStatus("loading");
     const timeout = setTimeout(() => {
       if (!cancelled && !ready) callbacks.current.onStatus("timeout");
@@ -162,7 +176,7 @@ function TwitchFrame({
           width: "100%",
           height: "100%",
           autoplay: false,
-          time: twitchTime(initialRef.current),
+          time: twitchTime(timeRef.current),
         });
         const created = player;
         created.addEventListener(Player.READY, () => {
@@ -170,10 +184,11 @@ function TwitchFrame({
           ready = true;
           clearTimeout(timeout);
           callbacks.current.onStatus("ready");
-          if (pendingSeek !== null) {
-            sendSeek(pendingSeek);
-            pendingSeek = null;
-          }
+          // Twitch's `time` is whole seconds and the playhead may have moved while it loaded.
+          const target = pendingSeek ?? timeRef.current;
+          pendingSeek = null;
+          guard = { target, until: Date.now() + SEEK_GUARD_MS };
+          sendSeek(target);
         });
         const started = () => {
           if (cancelled) return;
@@ -189,11 +204,19 @@ function TwitchFrame({
         created.addEventListener(Player.PLAYING, started);
         created.addEventListener(Player.PAUSE, stopped);
         created.addEventListener(Player.ENDED, stopped);
-        // A seek from Twitch's own controls moves the playhead too.
+        // A seek from Twitch's own controls moves the playhead too. The answer to an older seek
+        // of ours (a drag sends several) is ignored; the latest one, or a position we never
+        // asked for, is where the player is.
         created.addEventListener(Player.SEEK, (params) => {
           const position = (params as { position?: unknown } | undefined)
             ?.position;
-          if (!cancelled && typeof position === "number") report(position);
+          if (cancelled || typeof position !== "number") return;
+          const ours = sent.findLastIndex(
+            (s) => Math.abs(s.timeS - position) < 1,
+          );
+          if (ours !== -1 && ours < sent.length - 1) return;
+          guard = null;
+          callbacks.current.onTime(position);
         });
       })
       .catch(() => {
@@ -208,10 +231,17 @@ function TwitchFrame({
       clearTimeout(trailing);
       stopPolling();
       handleRef.current = null;
+      try {
+        player?.pause();
+      } catch {
+        // A player that never got ready may not take commands; removing it stops it anyway.
+      }
       player = null;
+      // Hidden (another page shown) or gone: its iframe goes, and nothing plays.
       mount.remove();
+      callbacks.current.onPlayingChange(false);
     };
-  }, [videoId, handleRef, callbacks]);
+  }, [videoId, handleRef, callbacks, timeRef]);
 
   return (
     <div
@@ -228,6 +258,8 @@ function FileFrame({
   sources,
   timeS,
   momentId,
+  momentsWithVideo,
+  momentCount,
   muted,
   playing,
   handleRef,
@@ -239,6 +271,8 @@ function FileFrame({
   sources: readonly PreviewSource[];
   timeS: number;
   momentId: string | null;
+  momentsWithVideo: number;
+  momentCount: number;
   muted: boolean;
   playing: boolean;
   onSourceError: (url: string) => void;
@@ -295,7 +329,11 @@ function FileFrame({
     const current = sourceRef.current;
     if (!wantPlayRef.current || !video || !current) return;
     if (!covers(current, pendingRef.current ?? timeRef.current)) return;
-    if (video.readyState < 1) return;
+    // Play once the video is where the playhead is: a seek still waiting or in flight would
+    // otherwise play from the old spot and lose the Play when it lands (`seeked` retries).
+    if (video.readyState < 1 || video.seeking || pendingRef.current !== null) {
+      return;
+    }
     wantPlayRef.current = false;
     const played = video.play();
     // A browser can refuse (autoplay rules); the button then still says Play.
@@ -305,6 +343,11 @@ function FileFrame({
   }
 
   function handleLoaded() {
+    applySeek();
+    tryPlay();
+  }
+
+  function handleSeeked() {
     applySeek();
     tryPlay();
   }
@@ -324,6 +367,18 @@ function FileFrame({
     const video = videoRef.current;
     if (video) video.muted = muted;
   }, [muted, sourceUrl]);
+
+  // Hidden (another page shown over this one) or gone: a hidden <video> would keep playing, with
+  // sound, so stop it and say so.
+  useLayoutEffect(
+    () => () => {
+      wantPlayRef.current = false;
+      const video = videoRef.current;
+      video?.pause();
+      callbacks.current.onPlayingChange(false);
+    },
+    [callbacks],
+  );
 
   useEffect(() => {
     handleRef.current = {
@@ -376,7 +431,13 @@ function FileFrame({
     return (
       <FrameMessage
         title={`No video at ${formatTime(timeS)}`}
-        detail="The video around each top moment is ready: pick one to watch it."
+        detail={
+          momentsWithVideo === 0
+            ? "None of the top moments has video yet."
+            : momentsWithVideo === momentCount
+              ? "There's video around each top moment: pick one to watch it."
+              : `There's video around ${momentsWithVideo} of the ${momentCount} top moments: pick one to watch it.`
+        }
       />
     );
   }
@@ -393,7 +454,7 @@ function FileFrame({
         preload="auto"
         disablePictureInPicture
         onLoadedMetadata={handleLoaded}
-        onSeeked={applySeek}
+        onSeeked={handleSeeked}
         onPlay={() => callbacks.current.onPlayingChange(true)}
         onPause={() => callbacks.current.onPlayingChange(false)}
         onEnded={() => callbacks.current.onPlayingChange(false)}
@@ -422,9 +483,11 @@ function FileFrame({
 function FrameMessage({
   title,
   detail,
+  onRetry,
 }: {
   title: string;
   detail?: ReactNode;
+  onRetry?: () => void;
 }) {
   return (
     <div
@@ -437,6 +500,16 @@ function FrameMessage({
       {detail && (
         <p className="max-w-md text-sm text-pretty text-white/65">{detail}</p>
       )}
+      {onRetry && (
+        <button
+          type="button"
+          onClick={onRetry}
+          className={`mt-2 inline-flex h-8 items-center gap-1.5 rounded-pill bg-white/10 px-3 text-sm font-medium text-white transition-colors hover:bg-white/20 ${MEDIA_FOCUS_RING}`}
+        >
+          <RefreshIcon className="size-3.5" />
+          Try again
+        </button>
+      )}
     </div>
   );
 }
@@ -447,7 +520,8 @@ export function VodPlayer({
   sources,
   timeS,
   momentId,
-  initialS,
+  momentsWithVideo,
+  momentCount,
   playing,
   muted,
   frameRef,
@@ -456,6 +530,7 @@ export function VodPlayer({
   onTwitchStatus,
   onSourceError,
   onTogglePlay,
+  onRetry,
 }: {
   ref?: Ref<VodPlayerHandle>;
   mode: PlayerMode;
@@ -464,8 +539,9 @@ export function VodPlayer({
   timeS: number;
   /** The moment under the playhead, whose own preview is preferred. */
   momentId: string | null;
-  /** Where Twitch's player opens. */
-  initialS: number;
+  /** How many of the `momentCount` top moments a preview file covers (for the empty frame). */
+  momentsWithVideo: number;
+  momentCount: number;
   playing: boolean;
   muted: boolean;
   /** The 16:9 frame (for fullscreen). */
@@ -475,6 +551,8 @@ export function VodPlayer({
   onTwitchStatus: (status: TwitchStatus) => void;
   onSourceError: (url: string) => void;
   onTogglePlay: () => void;
+  /** Set when the player fell back or found nothing: "Try again" chooses the source anew. */
+  onRetry?: () => void;
 }) {
   const handleRef = useRef<VodPlayerHandle | null>(null);
   useImperativeHandle(
@@ -507,7 +585,7 @@ export function VodPlayer({
         {mode.kind === "twitch" && (
           <TwitchFrame
             videoId={mode.videoId}
-            initialS={initialS}
+            timeS={timeS}
             handleRef={handleRef}
             onTime={onTime}
             onPlayingChange={onPlayingChange}
@@ -519,6 +597,8 @@ export function VodPlayer({
             sources={sources}
             timeS={timeS}
             momentId={momentId}
+            momentsWithVideo={momentsWithVideo}
+            momentCount={momentCount}
             muted={muted}
             playing={playing}
             handleRef={handleRef}
@@ -529,7 +609,7 @@ export function VodPlayer({
           />
         )}
         {mode.kind === "none" && (
-          <FrameMessage title="No video" detail={mode.note} />
+          <FrameMessage title="No video" detail={mode.note} onRetry={onRetry} />
         )}
       </div>
       {note && (
@@ -538,7 +618,17 @@ export function VodPlayer({
           className="flex items-start gap-1.5 text-sm text-ink-tertiary"
         >
           <InfoIcon className="mt-0.5 size-3.5" />
-          <span>{note}</span>
+          <span>
+            {note}
+            {onRetry && (
+              <>
+                {" "}
+                <button type="button" onClick={onRetry} className={TEXT_LINK}>
+                  Try again
+                </button>
+              </>
+            )}
+          </span>
         </p>
       )}
     </div>

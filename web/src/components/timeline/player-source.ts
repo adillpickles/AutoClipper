@@ -1,12 +1,16 @@
 // What the timeline's large player plays (#309), as a pure decision so every case is testable.
 //
-// - A preview file that covers the whole VOD (a local file, an upload, or mock mode's sample
-//   video) plays the whole stream from the server: no third-party player, works offline.
-// - Otherwise a real analysis plays the VOD in Twitch's embedded player, once the first preview
-//   answer has shown there is no whole-VOD file (so the player doesn't switch sources after it
-//   started).
-// - When Twitch can't be used (mock data, offline, the script failed, the VOD didn't open), the
-//   preview files around each top moment play instead, with one plain line saying why.
+// - A job given a video file on the server (`video_path`) plays that file once the server offers
+//   it as a whole-VOD preview: no third-party player, works offline. Mock mode's sample video
+//   plays the same way.
+// - Otherwise a real analysis plays the VOD in Twitch's embedded player. It doesn't ask the
+//   server for the moments' media first: for a VOD the server downloads, asking would start a
+//   download nobody watches.
+// - When Twitch can't be used (offline, the script failed, the VOD didn't open, the job couldn't
+//   be looked up), the preview files around each top moment play instead, with one plain line
+//   saying why. Only then are they asked for (`wantsPreviews`).
+// - If nothing has been decided after `PLAYER_PENDING_TIMEOUT_MS`, it stops waiting (`gaveUp`)
+//   and says what it has; "Try again" starts over.
 //
 // Mock data (the browser mock or a `--jobs mock` server) never loads Twitch: its VOD IDs are made
 // up, and tests must not load third-party scripts.
@@ -15,7 +19,11 @@ import { coversWholeVod, type PreviewSource } from "./use-preview-media";
 
 /** Who answers the app's requests: `pending` until known. */
 export type Runner =
-  "pending" | "browser-mock" | "server-mock" | "pipeline" | "unreachable";
+  | "pending"
+  | "browser-mock"
+  | "server-mock"
+  | "pipeline"
+  | "unreachable";
 
 /** How the Twitch player is doing, once it was asked for. */
 export type TwitchStatus = "idle" | "loading" | "ready" | "failed" | "timeout";
@@ -30,8 +38,14 @@ export type PlayerMode =
   /** Nothing can play; `note` says why. */
   | { kind: "none"; note: string };
 
+/** How long the player may stay undecided before it says what it has. */
+export const PLAYER_PENDING_TIMEOUT_MS = 12_000;
+
 export const MOCK_NOTE =
   "Sample data: a test video stands in for the stream, so the Twitch VOD isn't loaded.";
+
+export const MOCK_NO_VIDEO_NOTE =
+  "Sample data: this example has no video to play.";
 
 /** Why Twitch isn't playing, ending in what plays instead. */
 function why(reason: string, hasMoments: boolean): string {
@@ -47,23 +61,17 @@ export const TWITCH_REASONS = {
     "Twitch didn't open this VOD (it may be deleted, expired or subscriber-only)",
   noVideoId: "Couldn't look up this VOD on Twitch",
   unreachable: "The server didn't answer",
+  slow: "The video is taking too long to load",
 } as const;
 
-export function playerMode({
-  runner,
-  videoId,
-  videoIdPending = false,
-  online,
-  twitch,
-  sources,
-  previewsAnswered,
-  durationS,
-}: {
+export interface PlayerInputs {
   runner: Runner;
   /** The VOD's Twitch video ID, `null` while it's looked up or when that failed. */
   videoId: string | null;
   /** Whether the video ID is still being looked up. */
   videoIdPending?: boolean;
+  /** Whether the job was given a video file on the server (`video_path`). */
+  localFile?: boolean;
   /** `navigator.onLine`. */
   online: boolean;
   twitch: TwitchStatus;
@@ -71,19 +79,65 @@ export function playerMode({
   /** Whether the server has answered about at least one moment's preview. */
   previewsAnswered: boolean;
   durationS: number;
-}): PlayerMode {
-  if (runner === "pending") return { kind: "pending" };
-  const whole = sources.some((s) => coversWholeVod(s, durationS));
+  /** Stop waiting: decide with what is known (after `PLAYER_PENDING_TIMEOUT_MS`). */
+  gaveUp?: boolean;
+}
+
+/** Why Twitch can't play for a real analysis, or `null` when it can (or may yet). */
+function twitchBlocked({
+  runner,
+  videoId,
+  videoIdPending = false,
+  online,
+  twitch,
+  gaveUp = false,
+}: PlayerInputs): string | null {
+  if (runner === "unreachable") return TWITCH_REASONS.unreachable;
+  if (runner === "pending") return gaveUp ? TWITCH_REASONS.unreachable : null;
+  if (!online) return TWITCH_REASONS.offline;
+  if (twitch === "failed") return TWITCH_REASONS.failed;
+  if (twitch === "timeout") return TWITCH_REASONS.timeout;
+  if (videoId === null && !(videoIdPending && !gaveUp)) {
+    return TWITCH_REASONS.noVideoId;
+  }
+  return null;
+}
+
+/**
+ * Whether the moments' preview files are needed: for mock data, for a job with a local file, and
+ * when Twitch can't play. A real analysis playing in Twitch never asks, so the server doesn't
+ * start downloading moments nobody watches here.
+ */
+export function wantsPreviews(inputs: PlayerInputs): boolean {
+  const { runner, localFile = false } = inputs;
+  if (runner === "browser-mock" || runner === "server-mock") return true;
+  if (runner === "pending") return false;
+  if (runner === "pipeline" && localFile) return true;
+  return twitchBlocked(inputs) !== null;
+}
+
+export function playerMode(inputs: PlayerInputs): PlayerMode {
+  const {
+    runner,
+    videoId,
+    videoIdPending = false,
+    localFile = false,
+    online,
+    twitch,
+    sources,
+    previewsAnswered,
+    durationS,
+    gaveUp = false,
+  } = inputs;
   const hasMoments = sources.length > 0;
+  const waitForPreviews = !previewsAnswered && !gaveUp;
 
   if (runner === "browser-mock" || runner === "server-mock") {
     if (hasMoments) return { kind: "file", note: MOCK_NOTE };
-    if (!previewsAnswered) return { kind: "pending" };
-    return {
-      kind: "none",
-      note: "Sample data: this example has no video to play.",
-    };
+    if (waitForPreviews) return { kind: "pending" };
+    return { kind: "none", note: MOCK_NO_VIDEO_NOTE };
   }
+  if (runner === "pending" && !gaveUp) return { kind: "pending" };
 
   // Twitch already showing: keep it, whatever previews arrive later.
   if (
@@ -96,23 +150,21 @@ export function playerMode({
   }
 
   // A real analysis: a whole-VOD file plays the full stream without Twitch.
-  if (whole) return { kind: "file", note: null };
-
-  let reason: string | null = null;
-  if (runner === "unreachable") reason = TWITCH_REASONS.unreachable;
-  else if (!online) reason = TWITCH_REASONS.offline;
-  else if (twitch === "failed") reason = TWITCH_REASONS.failed;
-  else if (twitch === "timeout") reason = TWITCH_REASONS.timeout;
-
-  if (reason === null) {
-    if (!previewsAnswered || (videoId === null && videoIdPending)) {
-      return { kind: "pending" };
-    }
-    if (videoId) return { kind: "twitch", videoId };
-    reason = TWITCH_REASONS.noVideoId;
+  if (sources.some((s) => coversWholeVod(s, durationS))) {
+    return { kind: "file", note: null };
+  }
+  // A job with a local file waits to hear whether the server offers it.
+  if (runner === "pipeline" && localFile && waitForPreviews) {
+    return { kind: "pending" };
   }
 
-  if (hasMoments) return { kind: "file", note: why(reason, true) };
-  if (!previewsAnswered) return { kind: "pending" };
-  return { kind: "none", note: why(reason, false) };
+  const reason = twitchBlocked(inputs);
+  if (reason === null) {
+    if (videoId) return { kind: "twitch", videoId };
+    if (videoIdPending && !gaveUp) return { kind: "pending" };
+  }
+  const shown = reason ?? TWITCH_REASONS.slow;
+  if (hasMoments) return { kind: "file", note: why(shown, true) };
+  if (waitForPreviews) return { kind: "pending" };
+  return { kind: "none", note: why(shown, false) };
 }

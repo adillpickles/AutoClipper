@@ -67,8 +67,13 @@ export function loadTwitchEmbed(): Promise<TwitchPlayerClass> {
     script.dataset.twitchEmbed = "true";
     script.onload = () => {
       const player = (window as TwitchWindow).Twitch?.Player;
-      if (player) resolve(player);
-      else reject(new Error("Twitch's player script loaded without a player."));
+      if (player) {
+        resolve(player);
+        return;
+      }
+      // Gone, so the next try adds a fresh script instead of a second copy.
+      script.remove();
+      reject(new Error("Twitch's player script loaded without a player."));
     };
     script.onerror = () => {
       script.remove();

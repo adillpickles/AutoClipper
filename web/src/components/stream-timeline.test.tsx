@@ -8,6 +8,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import { Activity } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { StreamTimeline } from "@/components/stream-timeline";
@@ -184,10 +185,25 @@ function segmentMedia(_job: string, id: string): Promise<CandidateMedia> {
 }
 
 /** The app talks to a server whose jobs are `runner`'s, for a job of Twitch video `videoId`. */
-function useServer(runner: "pipeline" | "mock", videoId = "2345678901") {
+function useServer(
+  runner: "pipeline" | "mock",
+  videoId = "2345678901",
+  videoPath: string | null = null,
+) {
   mode.browserMock = false;
   api.getHealth.mockResolvedValue({ status: "ok", job_runner: runner });
-  api.getJob.mockResolvedValue({ job_id: "job_1", video_id: videoId });
+  api.getJob.mockResolvedValue({
+    job_id: "job_1",
+    video_id: videoId,
+    video_path: videoPath,
+  });
+}
+
+/** A video element jsdom can seek: loaded, and `seeking` while `state.seeking` says so. */
+function seekable(video: HTMLElement, state = { seeking: false }) {
+  Object.defineProperty(video, "readyState", { get: () => 4 });
+  Object.defineProperty(video, "seeking", { get: () => state.seeking });
+  return state;
 }
 
 /** `onSelect` is the timeline's `onOpen`: it opens the moment's clip pop-up. */
@@ -528,6 +544,7 @@ describe("StreamTimeline", () => {
     const { onSelect } = renderTimeline({ selectedId: null });
     await settle();
     const slider = playhead();
+    seekable(screen.getByTestId("vod-player-video"));
 
     // Starts at the best moment.
     expect(slider.getAttribute("aria-valuenow")).toBe("118");
@@ -560,8 +577,6 @@ describe("StreamTimeline", () => {
     );
     // Space plays (the sample video covers 0:00 here), and never opens a clip.
     onSelect.mockClear();
-    const video = screen.getByTestId("vod-player-video");
-    Object.defineProperty(video, "readyState", { get: () => 4 });
     fireEvent.keyDown(slider, { key: " " });
     expect(onSelect).not.toHaveBeenCalled();
     expect(HTMLMediaElement.prototype.play).toHaveBeenCalled();
@@ -887,14 +902,28 @@ describe("StreamTimeline", () => {
       expect(api.getJob).not.toHaveBeenCalled();
     });
 
-    it("plays a whole-VOD file (a local file or an upload) without Twitch", async () => {
-      useServer("pipeline");
+    it("plays a job's local file as the whole VOD, without Twitch", async () => {
+      useServer("pipeline", "2345678901", "D:/videos/stream.mp4");
       renderTimeline();
       await settle();
 
       expect(playerMode()).toBe("file");
       expect(note()).toBeUndefined();
       expect(twitch.load).not.toHaveBeenCalled();
+    });
+
+    it("plays in Twitch without asking the server for the moments' media", async () => {
+      useServer("pipeline");
+      renderTimeline();
+      await settle();
+
+      expect(playerMode()).toBe("twitch");
+      // A VOD the server downloads: asking would start downloading moments nobody watches.
+      expect(api.getCandidateMedia).not.toHaveBeenCalled();
+      fireEvent.pointerEnter(sizeTrack());
+      fireEvent.focus(playhead());
+      await settle();
+      expect(api.getCandidateMedia).not.toHaveBeenCalled();
     });
 
     it("plays the VOD in Twitch's player, both ways in sync with the playhead", async () => {
@@ -922,6 +951,8 @@ describe("StreamTimeline", () => {
         expect(play.hasAttribute("disabled")).toBe(true);
         player.fire("ready");
         expect(play.hasAttribute("disabled")).toBe(false);
+        // Twitch opens on whole seconds: once ready it's sent the playhead itself.
+        expect(player.seek).toHaveBeenLastCalledWith(118);
         // Twitch's own controls move the playhead.
         player.fire("seek", { position: 200 });
         expect(playhead().getAttribute("aria-valuenow")).toBe("200");
@@ -965,7 +996,7 @@ describe("StreamTimeline", () => {
 
       expect(playerMode()).toBe("file");
       expect(note()).toBe(
-        "Twitch's player didn't load, so only the video around each top moment plays here.",
+        "Twitch's player didn't load, so only the video around each top moment plays here. Try again",
       );
       expect(screen.getByTestId("vod-player-video").getAttribute("src")).toBe(
         "http://api.test/api/v1/media/med_seg1",
@@ -989,6 +1020,10 @@ describe("StreamTimeline", () => {
       expect(screen.getByTestId("vod-player-message").textContent).toContain(
         "No video at 0:20",
       );
+      // It says how many moments have video, not that they all do (#2 has none).
+      expect(screen.getByTestId("vod-player-message").textContent).toContain(
+        "There's video around 2 of the 3 top moments",
+      );
       expect(screen.getByTestId("player-play").hasAttribute("disabled")).toBe(
         true,
       );
@@ -1006,6 +1041,7 @@ describe("StreamTimeline", () => {
         act(() => {
           vi.advanceTimersByTime(15_000);
         });
+        await settle();
         expect(playerMode()).toBe("file");
         expect(note()).toContain("deleted, expired or subscriber-only");
       } finally {
@@ -1067,6 +1103,171 @@ describe("StreamTimeline", () => {
       expect(api.getCandidateMedia).toHaveBeenCalledWith("job_1", "c002");
       expect(playerMode()).toBe("none");
       expect(screen.queryByTestId("vod-player-video")).toBeNull();
+    });
+
+    it("reopens Twitch's player at the playhead, paused, after the page was hidden", async () => {
+      useServer("pipeline");
+      const onOpen = vi.fn();
+      const props = {
+        jobId: "job_1",
+        durationS: 360,
+        candidates: OVERLAPPING_CANDIDATES,
+        selectedId: null,
+        onOpen,
+      };
+      const view = render(
+        <Activity mode="visible">
+          <StreamTimeline {...props} />
+        </Activity>,
+      );
+      await settle();
+      const [first] = twitch.players;
+      first.fire("ready");
+      const track = sizeTrack();
+      fireEvent.pointerDown(track, { clientX: 275, pointerId: 1 });
+      fireEvent.pointerUp(track, { clientX: 275, pointerId: 1 });
+      first.fire("playing");
+      const play = () => screen.getByTestId("player-play");
+      expect(play().getAttribute("aria-label")).toBe("Pause");
+
+      // The clip editor opens: the results page stays, hidden.
+      view.rerender(
+        <Activity mode="hidden">
+          <StreamTimeline {...props} />
+        </Activity>,
+      );
+      await settle();
+      expect(play().getAttribute("aria-label")).toBe("Play");
+
+      // Back: a new player opens where the playhead is, and is told so once ready.
+      view.rerender(
+        <Activity mode="visible">
+          <StreamTimeline {...props} />
+        </Activity>,
+      );
+      await settle();
+      expect(twitch.players).toHaveLength(2);
+      const second = twitch.players[1];
+      expect(second.options).toMatchObject({ time: "0h4m20s" });
+      second.fire("ready");
+      expect(second.seek).toHaveBeenLastCalledWith(260);
+      expect(playhead().getAttribute("aria-valuenow")).toBe("260");
+      expect(play().getAttribute("aria-label")).toBe("Play");
+    });
+
+    it("stops the video when a clip's pop-up opens, however it opens", async () => {
+      const { rerender, props } = renderTimeline({ selectedId: null });
+      await settle();
+      const video = screen.getByTestId("vod-player-video");
+      seekable(video);
+      fireEvent.click(screen.getByTestId("player-play"));
+      fireEvent.play(video);
+      vi.mocked(HTMLMediaElement.prototype.pause).mockClear();
+
+      // `?clip=` from a link, Back or Forward: the pop-up opens without this view asking.
+      rerender(<StreamTimeline {...props} selectedId="c003" />);
+      expect(HTMLMediaElement.prototype.pause).toHaveBeenCalled();
+    });
+
+    it("stops the video, sound and all, while the page is hidden", async () => {
+      const props = {
+        jobId: "job_1",
+        durationS: 360,
+        candidates: OVERLAPPING_CANDIDATES,
+        selectedId: null,
+        onOpen: vi.fn(),
+      };
+      const view = render(
+        <Activity mode="visible">
+          <StreamTimeline {...props} />
+        </Activity>,
+      );
+      await settle();
+      const video = screen.getByTestId("vod-player-video");
+      seekable(video);
+      fireEvent.click(screen.getByTestId("player-play"));
+      fireEvent.play(video);
+      vi.mocked(HTMLMediaElement.prototype.pause).mockClear();
+
+      view.rerender(
+        <Activity mode="hidden">
+          <StreamTimeline {...props} />
+        </Activity>,
+      );
+      await settle();
+      expect(HTMLMediaElement.prototype.pause).toHaveBeenCalled();
+      expect(screen.getByTestId("player-play").getAttribute("aria-label")).toBe(
+        "Play",
+      );
+    });
+
+    it("keeps a Play pressed while a seek is still on its way", async () => {
+      renderTimeline();
+      await settle();
+      const video = screen.getByTestId("vod-player-video") as HTMLVideoElement;
+      const state = seekable(video);
+      const slider = playhead();
+
+      fireEvent.keyDown(slider, { key: "End" });
+      expect(video.currentTime).toBe(360);
+      state.seeking = true; // that seek is still loading
+      fireEvent.keyDown(slider, { key: "Home" });
+      fireEvent.keyDown(slider, { key: " " });
+      // Not yet: playing now would start at the end and lose the Play.
+      expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+
+      state.seeking = false;
+      fireEvent.seeked(video);
+      expect(video.currentTime).toBe(0);
+      expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(1);
+    });
+
+    it("starts over when Play is pressed at the end", async () => {
+      renderTimeline();
+      await settle();
+      const video = screen.getByTestId("vod-player-video") as HTMLVideoElement;
+      seekable(video);
+      const slider = playhead();
+
+      fireEvent.keyDown(slider, { key: "End" });
+      fireEvent.keyDown(slider, { key: " " });
+      expect(slider.getAttribute("aria-valuenow")).toBe("0");
+      expect(video.currentTime).toBe(0);
+      expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(1);
+    });
+
+    it("tries Twitch again from the fallback line", async () => {
+      useServer("pipeline");
+      api.getCandidateMedia.mockImplementation(segmentMedia);
+      twitch.load.mockRejectedValueOnce(new Error("blocked"));
+      renderTimeline();
+      await settle();
+      expect(playerMode()).toBe("file");
+
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await settle();
+      expect(twitch.load).toHaveBeenCalledTimes(2);
+      expect(playerMode()).toBe("twitch");
+    });
+
+    it("stops waiting for media that never answers, and can try again", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        api.getCandidateMedia.mockImplementation(() => new Promise(() => {}));
+        renderTimeline();
+        await settle();
+        expect(playerMode()).toBe("pending");
+
+        act(() => {
+          vi.advanceTimersByTime(12_000);
+        });
+        await settle();
+        expect(playerMode()).toBe("none");
+        fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+        expect(playerMode()).toBe("pending");
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("pauses at the start of a drag and plays on after it", async () => {
