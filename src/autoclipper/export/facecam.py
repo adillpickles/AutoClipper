@@ -1205,9 +1205,10 @@ def _resolve(
 
     A remembered facecam is used when a live face of the right size shows up in it in enough
     frames (`MIN_REGION_SHARE`); otherwise the clip's own (whole or partial) facecam is. `span`
-    names the clip as its sightings are saved (``<file>@<start>-<end>``): when its own box joins
-    the remembered sightings, its own earlier sighting among them is left out (#313), so one
-    clip's box never counts twice.
+    names the clip as its sightings are saved (`_sighting_key`: its VOD and
+    ``<file>@<start>-<end>``): when its own box joins the remembered sightings, its own earlier
+    sighting among them is left out (#313), so one clip's box never counts twice; the same span
+    of another VOD is another clip.
     """
     n = len(clip.frames)
     if n == 0:
@@ -1616,6 +1617,11 @@ class _Memo:
         return list(self._seen[key])
 
 
+def _sighting_key(video_id: str | None, span: str) -> str:
+    """How a sighting is told apart in `RememberedFacecam.sources`: its VOD and its span."""
+    return f"{video_id or ''}|{span}"
+
+
 def _context(detector: FaceDetector, remembered: RememberedFacecam | None) -> str:
     return f"{detector_name(detector)}|{'-' if remembered is None else remembered.fingerprint}"
 
@@ -1671,6 +1677,13 @@ def detect_facecam(
     results = _DEFAULT_CACHE if cache is None else cache
     key = FacecamCache.key(source, interval, count, context=_context(detector, remembered))
     cached = results.get(key)
+    # A read-only answer that skipped the VOD-wide search a render would run is kept apart
+    # (under `read_only_key`), so the next render runs that search itself.
+    read_only_key = FacecamCache.key(
+        source, interval, count, context=f"{_context(detector, remembered)}|read-only"
+    )
+    if cached is None and not learn:
+        cached = results.get(read_only_key)
     if cached is not None:
         log.debug("facecam cache hit source=%s status=%s", source, cached.status)
         if learn:
@@ -1682,19 +1695,31 @@ def detect_facecam(
     whole = locate_facecam(frames, face_detector=memo)
     clip = _Clip([t for t, _ in read], frames, [memo(frame) for frame in frames])
     span = f"{source.name}@{interval.start_s:.1f}-{interval.end_s:.1f}"
-    detection, learned = _resolve(clip, whole, remembered, span)
+    # A clip's own sighting is known by its VOD and span (`_same_sighting`).
+    sighting = _sighting_key(vod, span)
+    detection, learned = _resolve(clip, whole, remembered, sighting)
     keys = [key]
-    if (
+    searches = (
         store is not None
-        and learn
-        and vod
+        and bool(vod)
         and detection.status not in _FOUND
         and (remembered is None or remembered.scope != "vod")
+    )
+    if searches and not learn:
+        # A render would search the VOD's other video for a facecam this clip can't show; a
+        # question doesn't, so its answer isn't the render's: it's cached on its own and
+        # leaves nothing to save.
+        keys = [read_only_key]
+        learned = None
+    elif (
+        searches
+        and store is not None
+        and vod
         and scan_vod_facecam(store, vod, channel, source, face_detector=detector, runner=runner)
     ):
         again = store.recall(vod, channel)
         if again is not None and again != remembered:
-            detection, learned = _resolve(clip, whole, again, span)
+            detection, learned = _resolve(clip, whole, again, sighting)
             remembered = again
             keys.append(
                 FacecamCache.key(source, interval, count, context=_context(detector, again))

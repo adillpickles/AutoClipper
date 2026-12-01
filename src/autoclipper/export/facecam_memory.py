@@ -156,9 +156,9 @@ class RememberedFacecam:
         scope: ``vod`` (seen in this VOD) or ``channel`` (seen in the channel's other VODs).
         sightings: The bordered sightings the box was agreed from, as ``(region, weight)``, so
             a clip's own box can join them (`consensus_box`).
-        sources: Where each of `sightings` was seen (`FacecamObservation.source`), in order, so
-            a clip joining them can leave out its own earlier sighting (#313); empty when
-            unknown.
+        sources: Where each of `sightings` was seen, as ``<video_id>|<source>``
+            (`FacecamObservation.video_id` and `.source`), in order, so a clip joining them can
+            leave out its own earlier sighting (#313); empty when unknown.
     """
 
     region: Region
@@ -325,7 +325,7 @@ def summarize(
         weight=weight,
         scope=scope,
         sightings=sightings,
-        sources=tuple(o.source for o in agreed),
+        sources=tuple(f"{o.video_id or ''}|{o.source}" for o in agreed),
     )
 
 
