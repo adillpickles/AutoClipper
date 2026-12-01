@@ -8,6 +8,8 @@ import pytest
 from typer.testing import CliRunner
 
 CAM = (0.7, 0.0, 0.3, 0.3)
+# The facecam pane's shape (1080x672) cut from all of CAM's height on a 16:9 frame.
+PANE = (0.7144, 0.0, 0.2712, 0.3)
 
 
 def write_labels(path: Path, clips: list[dict[str, object]], box: object = CAM) -> Path:
@@ -33,7 +35,7 @@ def test_label_times_sit_in_the_middle_of_equal_shares() -> None:
 @pytest.mark.parametrize(
     ("label", "predicted", "hit"),
     [
-        pytest.param("F", fc.Prediction("F", (0.72, 0.0, 0.28, 0.32)), True, id="the-webcam"),
+        pytest.param("F", fc.Prediction("F", PANE), True, id="the-webcam"),
         pytest.param("F", fc.Prediction("F", (0.8, 0.05, 0.15, 0.2)), False, id="part-of-it"),
         pytest.param("F", fc.Prediction("F", (0.0, 0.6, 0.3, 0.4)), False, id="elsewhere"),
         pytest.param("F", fc.Prediction("F"), False, id="no-region"),
@@ -48,14 +50,15 @@ def test_a_hit_needs_the_right_framing(label: str, predicted: fc.Prediction, hit
     assert fc.is_hit(label, predicted, CAM) is hit
 
 
-def test_a_box_covering_only_part_of_the_webcam_is_a_miss() -> None:
-    narrow = (0.85, 0.0, 0.15, 0.3)  # inside the overlay, but half of it
+def test_a_pane_showing_a_band_or_a_piece_of_the_webcam_is_a_miss() -> None:
+    band = (PANE[0], 0.05, PANE[2], PANE[3])  # runs 0.05 below the webcam
+    piece = (0.85, 0.05, 0.12, 0.13)  # all inside, a small piece of it
 
-    assert fc.inside_share(narrow, CAM) == pytest.approx(1.0)
-    assert fc.iou(narrow, CAM) == pytest.approx(0.5)
-    assert fc.is_hit("F", fc.Prediction("F", narrow), CAM)
-    assert not fc.is_hit("F", fc.Prediction("F", (0.9, 0.0, 0.1, 0.3)), CAM)
-    assert not fc.is_hit("F", fc.Prediction("F", (0.4, 0.0, 0.6, 0.6)), CAM)  # far too big
+    assert fc.is_hit("F", fc.Prediction("F", PANE), CAM)
+    assert fc.inside_share(band, CAM) < fc.MIN_INSIDE
+    assert not fc.is_hit("F", fc.Prediction("F", band), CAM)
+    assert fc.inside_share(piece, CAM) == pytest.approx(1.0)
+    assert not fc.is_hit("F", fc.Prediction("F", piece), CAM)
 
 
 def test_labels_are_checked(tmp_path: Path) -> None:

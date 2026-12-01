@@ -18,11 +18,12 @@ one letter per labelled time, the clip's interval cut into equal shares and each
 ``F`` the facecam overlay is on screen, ``C`` the streamer's camera fills the frame, ``-``
 neither (gameplay, a hand-held camera). Times are seconds of the file.
 
-A labelled time is a hit when the framing shows it right: ``F`` needs the facecam pane, cut from
-a box that is the labelled overlay (intersection over union at least `MIN_IOU`: a box covering
-only part of the webcam can cut the face off, and one much larger shows the gameplay next to
-it); ``C`` needs the frame centered on the camera (a full-camera part); ``-`` needs neither (a
-gameplay part). The box is the one the part at that time is cut from.
+A labelled time is a hit when the framing shows it right. ``F`` needs the facecam pane, and the
+part of the frame that pane actually shows (the stacked layout's top crop, `plan_reframe`) must
+lie almost all inside the labelled overlay (`MIN_INSIDE`: no band of the gameplay or the page
+around the webcam) and cover most of the largest pane-shaped area that fits in it
+(`MIN_COVER`: not a narrow piece of the room). ``C`` needs the frame centered on the camera (a
+full-camera part); ``-`` needs neither (a gameplay part).
 
 Commands::
 
@@ -47,7 +48,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Final, Literal
+from typing import Annotated, Final, Literal, Protocol
 
 import typer
 
@@ -56,7 +57,10 @@ app = typer.Typer(add_completion=False, help="A labelled check of the facecam fr
 DEFAULT_DIR: Final = Path("data/facecam_check")
 # An ``F`` time counts when the predicted facecam box overlaps the labelled overlay at least
 # this much (intersection over union).
-MIN_IOU: Final = 0.5
+MIN_INSIDE: Final = 0.95
+MIN_COVER: Final = 0.8
+# The stacked layout's facecam pane, 1080x672 at the default split.
+PANE_ASPECT: Final = 1080 / 672
 STATES: Final = frozenset("FC-")
 
 type Region = tuple[float, float, float, float]
@@ -89,6 +93,7 @@ class Prediction:
 
     state: State
     region: Region | None = None
+    frame_aspect: float = 16 / 9
 
 
 def label_times(start_s: float, end_s: float, count: int) -> list[float]:
@@ -152,7 +157,16 @@ def is_hit(label: str, predicted: Prediction, facecam: Region | None) -> bool:
         return True
     if predicted.region is None or facecam is None:
         return False
-    return iou(predicted.region, facecam) >= MIN_IOU
+    crop = predicted.region
+    shown = inside_share(crop, facecam)
+    w, h = facecam[2], facecam[3]
+    # The largest pane-shaped area inside the overlay, in fractions of the frame.
+    if w * predicted.frame_aspect / h > PANE_ASPECT:
+        best = (h * PANE_ASPECT / predicted.frame_aspect) * h
+    else:
+        best = w * (w * predicted.frame_aspect / PANE_ASPECT)
+    covered = shown * crop[2] * crop[3]
+    return shown >= MIN_INSIDE and covered >= MIN_COVER * best
 
 
 @dataclass(frozen=True, slots=True)
@@ -238,6 +252,24 @@ def check(
     )
 
 
+class _Rect(Protocol):
+    """A pixel rectangle, as `autoclipper.export.reframe.PixelRect`."""
+
+    @property
+    def x(self) -> int: ...
+    @property
+    def y(self) -> int: ...
+    @property
+    def width(self) -> int: ...
+    @property
+    def height(self) -> int: ...
+
+
+def _pane(crop: _Rect, size: tuple[int, int]) -> Region:
+    """A pixel crop (`PixelRect`) as fractions of the frame."""
+    return (crop.x / size[0], crop.y / size[1], crop.width / size[0], crop.height / size[1])
+
+
 def _frame_size(source: Path) -> tuple[int, int] | None:
     from autoclipper.ffmpeg import probe
 
@@ -250,14 +282,16 @@ def before_framer() -> Framer:
     from autoclipper.export.clip import choose_facecam
     from autoclipper.export.cut import Interval
     from autoclipper.export.facecam import FacecamCache, detect_facecam
+    from autoclipper.export.reframe import plan_reframe
 
     def frame(clip: LabelledClip, times: list[float]) -> list[Prediction]:
         source = clip.source
         detection = detect_facecam(source, Interval(clip.start_s, clip.end_s), cache=FacecamCache())
         facecam, _ = choose_facecam(detection, None, frame_size=lambda: _frame_size(source))
         if facecam is not None:
-            f = facecam.facecam
-            return [Prediction("F", (f.x, f.y, f.width, f.height)) for _ in times]
+            size = _frame_size(source) or (1920, 1080)
+            pane = _pane(plan_reframe(facecam, *size).top.crop, size)
+            return [Prediction("F", pane, size[0] / size[1]) for _ in times]
         state: State = "C" if detection.status == "full_camera" else "-"
         return [Prediction(state) for _ in times]
 
@@ -270,10 +304,11 @@ def after_framer(memory_dir: Path) -> Framer:
     from autoclipper.export.cut import Interval
     from autoclipper.export.facecam import FacecamCache
     from autoclipper.export.facecam_memory import FacecamMemory
-    from autoclipper.export.reframe import StackedLayout
+    from autoclipper.export.reframe import StackedLayout, plan_reframe
 
     memory = FacecamMemory(memory_dir)
     cache = FacecamCache()
+    sizes: dict[Path, tuple[int, int]] = {}
 
     def frame(clip: LabelledClip, times: list[float]) -> list[Prediction]:
         source = clip.source
@@ -289,8 +324,9 @@ def after_framer(memory_dir: Path) -> Framer:
         for t in times:
             part = next((p for p in framing.parts if p.start_s <= t < p.end_s), framing.parts[-1])
             if part.kind == "facecam" and isinstance(part.layout, StackedLayout):
-                f = part.layout.facecam
-                predictions.append(Prediction("F", (f.x, f.y, f.width, f.height)))
+                size = sizes.setdefault(source, _frame_size(source) or (1920, 1080))
+                pane = _pane(plan_reframe(part.layout, *size).top.crop, size)
+                predictions.append(Prediction("F", pane, size[0] / size[1]))
             else:
                 predictions.append(Prediction("C" if part.kind == "full_camera" else "-"))
         return predictions
