@@ -237,12 +237,23 @@ export function renderAbout(options: JobOptions | undefined): string {
     : "No automatic clips or video";
 }
 
+/**
+ * Why a warning's input is missing (§ 3.5): `download_failed` when a download was tried and
+ * failed, `no_replay` when Twitch has no chat replay. An open enum, and absent on older servers
+ * and results, so it's read defensively.
+ */
+export function warningReason(warning: AnalysisWarning): string | null {
+  const reason = (warning as { reason?: unknown }).reason;
+  return typeof reason === "string" && reason !== "" ? reason : null;
+}
+
 /** A warning a finished step left behind (§ 3.5), in a few words, or null. */
 export function stepWarning(
   key: StepKey,
   warnings: readonly AnalysisWarning[],
 ): string | null {
   const codes = new Set(warnings.map((w) => w.code));
+  const chatMissing = warnings.find((w) => w.code === "chat_missing");
   switch (key) {
     case "fetch":
       if (codes.has("viewer_clips_missing"))
@@ -251,7 +262,12 @@ export function stepWarning(
         return "Some viewer clips may be missing";
       return null;
     case "chat":
-      if (codes.has("chat_missing")) return "No chat replay for this VOD";
+      // A download that failed isn't a VOD without a replay: trying again later may help.
+      if (chatMissing) {
+        return warningReason(chatMissing) === "download_failed"
+          ? "Chat couldn't be downloaded"
+          : "No chat replay for this VOD";
+      }
       if (codes.has("chat_partly_missing"))
         return "Parts of the chat replay are missing";
       return null;

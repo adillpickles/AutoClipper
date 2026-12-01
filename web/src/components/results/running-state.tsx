@@ -7,6 +7,8 @@
 // analysis finishes, the results page swaps this for the clips. A failed analysis keeps the
 // same layout: the step it stopped at in red, what went wrong, and what to do next.
 
+import { useId } from "react";
+
 import { Button, ButtonLink } from "@/components/ui/button";
 import { ClockIcon } from "@/components/ui/icons";
 import {
@@ -132,6 +134,7 @@ export function FailedState({
   retryError: string | null;
 }) {
   const animated = !usePrefersReducedMotion();
+  const headingId = useId();
   const retryFirst = retryMayHelp(job);
   const at = locate(job.progress, { ownVideo: hasOwnVideo(job) });
   const tryAgain = (
@@ -159,12 +162,16 @@ export function FailedState({
         animated={animated}
       />
       {/* What went wrong and what to do: the server's message, then the action that can help
-          first. A re-analysis that couldn't start says so under the actions, in its own alert,
-          so only that line is announced. */}
+          first. Only the heading and the message are the alert, so pressing a button doesn't
+          make a screen reader read the block again. A re-analysis that couldn't start says so
+          under the actions, in its own alert, so only that line is announced. */}
       <div className="flex flex-col gap-3">
-        <section role="alert" className="flex flex-col gap-4">
-          <div className="flex flex-col gap-1">
-            <h2 className="text-label font-semibold text-balance text-status-failed">
+        <section aria-labelledby={headingId} className="flex flex-col gap-4">
+          <div role="alert" className="flex flex-col gap-1">
+            <h2
+              id={headingId}
+              className="text-label font-semibold text-balance text-status-failed"
+            >
               {stoppedTitle(job)}
             </h2>
             <p className="text-sm text-pretty break-words text-ink-secondary">
