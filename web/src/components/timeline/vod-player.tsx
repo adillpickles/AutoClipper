@@ -495,7 +495,7 @@ export function VodPlayer({
         ref={frameRef}
         data-testid="vod-player"
         data-mode={mode.kind}
-        className="relative aspect-video max-h-[min(68dvh,48rem)] w-full overflow-hidden rounded-card bg-surface-media"
+        className="relative aspect-video w-full overflow-hidden rounded-card bg-surface-media sm:max-h-[max(15rem,calc(100dvh-27rem))]"
       >
         {mode.kind === "pending" && (
           <div

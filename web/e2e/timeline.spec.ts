@@ -42,6 +42,7 @@ test("timeline: the player follows the scrub, snaps to top moments and opens cli
   await expect(timeline.openCurrentClip).toHaveAccessibleName("Open clip 1");
 
   // Dragging towards a top moment snaps the playhead to its start, and dragging on lets go.
+  await timeline.track.scrollIntoViewIfNeeded();
   const box = (await timeline.track.boundingBox())!;
   const spans = await timeline.topSpans.evaluateAll((elements) =>
     elements.map((element) => ({
