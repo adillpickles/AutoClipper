@@ -722,6 +722,93 @@ describe("ClipEditor", () => {
     expectSample();
   });
 
+  it("warns that Top lands on the facecam only when the clip shows one", async () => {
+    api.getHealth.mockResolvedValue({ ...HEALTH, caption_options: true });
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    const options = jobOptions({
+      layout: "stacked",
+      captions: true,
+      caption_options: {
+        text_color: null,
+        stroke_color: null,
+        highlight_color: null,
+        placement: "top",
+      },
+    });
+    api.getJob.mockResolvedValue(makeJob(options));
+    const note = "On Split facecam, Top puts the captions over the facecam.";
+
+    // The framing found a facecam: the note.
+    api.getFraming.mockResolvedValue(FRAMING_READY);
+    const { unmount } = render(<ClipEditor />);
+    await readyCanvas();
+    fireEvent.click(screen.getByRole("button", { name: "Captions" }));
+    expect(
+      within(screen.getByRole("region", { name: "Captions" })).getByText(note),
+    ).toBeTruthy();
+    unmount();
+
+    // None was found (the render falls back): no note.
+    api.getFraming.mockResolvedValue({
+      ...FRAMING_READY,
+      facecam: null,
+      facecam_source: null,
+    });
+    render(<ClipEditor />);
+    await readyCanvas();
+    fireEvent.click(screen.getByRole("button", { name: "Captions" }));
+    const panel = screen.getByRole("region", { name: "Captions" });
+    expect(
+      within(panel).getByRole("group", {
+        name: "Caption colours and placement",
+      }),
+    ).toBeTruthy();
+    expect(within(panel).queryByText(note)).toBeNull();
+  });
+
+  it("doesn't call the server too old before /health answers, or when it can't be asked", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    // Still waiting: the control shows, waiting (disabled), without the "newer server" reason.
+    api.getHealth.mockReturnValue(new Promise(() => {}));
+    const { unmount } = render(<ClipEditor />);
+    await screen.findByLabelText("Preview of clip 1");
+    fireEvent.click(screen.getByRole("button", { name: "Captions" }));
+    let panel = screen.getByRole("region", { name: "Captions" });
+    expect(
+      within(panel).queryByTestId("caption-options-unsupported"),
+    ).toBeNull();
+    expect(
+      within(panel)
+        .getByRole("group", { name: "Caption colours and placement" })
+        .hasAttribute("inert"),
+    ).toBe(true);
+    unmount();
+
+    // The request failed: offered as usual (captions start off then; turning them on is enough).
+    api.getHealth.mockRejectedValue(new TypeError("Failed to fetch"));
+    render(<ClipEditor />);
+    await screen.findByLabelText("Preview of clip 1");
+    fireEvent.click(screen.getByRole("button", { name: "Captions" }));
+    panel = screen.getByRole("region", { name: "Captions" });
+    const show = within(panel).getByRole("switch", { name: "Show captions" });
+    await vi.waitFor(() =>
+      expect((show as HTMLButtonElement).disabled).toBe(false),
+    );
+    fireEvent.click(show);
+    await vi.waitFor(() =>
+      expect(
+        within(panel)
+          .getByRole("group", { name: "Caption colours and placement" })
+          .hasAttribute("inert"),
+      ).toBe(false),
+    );
+    expect(
+      within(panel).queryByTestId("caption-options-unsupported"),
+    ).toBeNull();
+  });
+
   it("says caption colours need a newer server when it doesn't render them", async () => {
     api.getResult.mockResolvedValue(RESULT);
     api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);

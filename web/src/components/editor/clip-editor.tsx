@@ -617,6 +617,17 @@ export function ClipEditor() {
     facecamEdit !== null &&
     facecamCrop !== null &&
     !sameRect(facecamCrop, startingFacecamCrop);
+  // Whether the clip shows a facecam pane at all: not when the framing found none (the render
+  // falls back) or frames every part without one, unless the user placed the facecam box.
+  const facecamInClip =
+    usesFacecam(layout) &&
+    (facecamEdit !== null ||
+      !(
+        framingReady !== null &&
+        (framingReady.facecam === null ||
+          ((framingReady.parts?.length ?? 0) > 0 &&
+            !framingReady.parts!.some((part) => part.kind === "facecam")))
+      ));
   // An export that leaves the facecam box alone uses the server's facecam, whose pane the server
   // trims around the streamer's face (§ 6.7 `face`); a moved box is shown from its middle.
   const facecamFocus =
@@ -1452,8 +1463,14 @@ export function ClipEditor() {
                     onChange={chooseCaptions}
                     captionOptions={captionOptions}
                     onCaptionOptionsChange={chooseCaptionOptions}
-                    optionsSupported={capabilities.captionOptions}
+                    // Only a server that has answered can be too old: while /health is
+                    // loading the control waits (disabled), and after a failed request it's
+                    // offered as usual.
+                    optionsSupported={
+                      healthKnown ? capabilities.captionOptions : true
+                    }
                     optionsPreview={!showVideo}
+                    facecamShown={facecamInClip}
                     layout={layout}
                     available={captionsAvailable}
                     checking={captionsChecking}

@@ -389,6 +389,7 @@ export function CaptionsPanelContent({
   optionsSupported = false,
   layout = null,
   optionsPreview = false,
+  facecamShown = true,
   available,
   checking,
 }: {
@@ -408,6 +409,8 @@ export function CaptionsPanelContent({
    * canvas has no video to show them over.
    */
   optionsPreview?: boolean;
+  /** Whether the clip shows a facecam, for the notes on captions landing over it. */
+  facecamShown?: boolean;
   available: boolean;
   checking: boolean;
 }) {
@@ -446,6 +449,7 @@ export function CaptionsPanelContent({
           onChange={onCaptionOptionsChange}
           layout={layout}
           preview={optionsPreview}
+          facecam={facecamShown}
           disabled={!usable || !captions}
           unsupported={!optionsSupported}
           className="border-t border-border-subtle pt-3"

@@ -5,7 +5,7 @@
 // way the renderer draws them. Shared by Settings (a profile's options), the setup page's
 // Customise section, the clip editor's Captions panel and the highlights dialog.
 
-import { useId, type KeyboardEvent } from "react";
+import { useId, useRef, type KeyboardEvent } from "react";
 
 import { FOCUS_RING } from "@/components/ui/button";
 import { CheckIcon } from "@/components/ui/icons";
@@ -71,12 +71,14 @@ export function colorName(color: string): string {
 /**
  * Notes on choices that don't do what they seem to (each a short sentence, none when all's well):
  * a lit word the same colour as the text (it won't stand out), and a placement that puts the
- * captions over the facecam in a split layout.
+ * captions over the facecam in a split layout, unless the clip shows no facecam (`facecam`
+ * false: none was found, so the render falls back, or every part is framed without one).
  */
 export function captionOptionNotes(
   style: CaptionStyle,
   options: CaptionOptions | null,
   layout: SetupLayout | null,
+  facecam = true,
 ): string[] {
   const notes: string[] = [];
   const lit = litColor(style, options);
@@ -89,6 +91,7 @@ export function captionOptionNotes(
     );
   }
   const placement = options?.placement ?? null;
+  if (!facecam) return notes;
   if (layout === "stacked" && placement === "top") {
     notes.push("On Split facecam, Top puts the captions over the facecam.");
   }
@@ -147,10 +150,16 @@ function luminance(hex: string): number {
 }
 
 /**
+ * A chip's hit area: the chip itself with a little room on a desktop, 40px on a phone (below
+ * Tailwind's `sm`), where it's tapped. The visible chip stays small and centred in it.
+ */
+const CHIP_TARGET = `flex shrink-0 items-center justify-center rounded-full p-0.5 max-sm:size-10 max-sm:p-0 ${FOCUS_RING}`;
+
+/**
  * One colour: "Style default" (the style's own colour), the ready-made colours and a custom
- * colour. The first nine are a radio group (one Tab stop, arrows move and select); the custom
- * colour is the browser's colour picker, marked chosen while it holds a colour none of the
- * chips has.
+ * colour. The first seven are a radio group (one Tab stop, arrows move and select); the custom
+ * colour is a button that opens the browser's colour picker, marked chosen while it holds a
+ * colour none of the chips has.
  */
 function ColorRow({
   field,
@@ -166,6 +175,7 @@ function ColorRow({
   onChange: (color: string | null) => void;
 }) {
   const labelId = useId();
+  const pickerRef = useRef<HTMLInputElement | null>(null);
   const own = styleColor(field, style);
   const current = value?.toUpperCase() ?? null;
   const custom =
@@ -180,19 +190,31 @@ function ColorRow({
   const defaultName = own
     ? `Style default (${colorName(own)})`
     : "Style default (none)";
+  // Named for what it does, and for the colour only once one is chosen (an input of type
+  // `color` always holds one, which a screen reader would read out as if it were chosen).
+  const customName = `Custom ${label.toLowerCase()} colour${custom ? `: ${current}` : ""}`;
+  function openPicker() {
+    const picker = pickerRef.current;
+    if (!picker) return;
+    try {
+      picker.showPicker();
+    } catch {
+      picker.click();
+    }
+  }
   return (
     <div className="flex min-w-0 flex-col gap-1.5 @lg:flex-row @lg:items-center @lg:gap-3">
       <span id={labelId} className="text-sm text-ink-secondary @lg:w-20">
         {label}
       </span>
-      <div className="flex flex-wrap items-center gap-1 @lg:gap-1.5">
+      <div className="flex flex-wrap items-center gap-1 max-sm:gap-0 @lg:gap-1.5">
         <div
           role="radiogroup"
           aria-labelledby={labelId}
           onKeyDown={(event: KeyboardEvent<HTMLDivElement>) =>
             handleRovingKey(event, values, tabbable, onChange)
           }
-          className="flex flex-wrap items-center gap-1 @lg:gap-1.5"
+          className="flex flex-wrap items-center gap-1 max-sm:gap-0 @lg:gap-1.5"
         >
           {values.map((color) => {
             const selected = !custom && color === current;
@@ -207,7 +229,7 @@ function ColorRow({
                 title={name}
                 tabIndex={color === tabbable ? 0 : -1}
                 onClick={() => onChange(color)}
-                className={`rounded-full p-0.5 ${FOCUS_RING}`}
+                className={CHIP_TARGET}
               >
                 <Chip
                   color={color ?? own}
@@ -218,17 +240,13 @@ function ColorRow({
             );
           })}
         </div>
-        <label
+        <button
+          type="button"
+          aria-label={customName}
           title={custom ? `Custom: ${current}` : "Custom colour"}
-          className="relative rounded-full p-0.5 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus-ring"
+          onClick={openPicker}
+          className={`relative ${CHIP_TARGET}`}
         >
-          <input
-            type="color"
-            aria-label={`Custom ${label.toLowerCase()} colour${custom ? `: ${current}` : ""}`}
-            value={(current ?? own ?? "#FFFFFF").toLowerCase()}
-            onChange={(event) => onChange(event.target.value.toUpperCase())}
-            className="absolute inset-0 size-full cursor-pointer opacity-0"
-          />
           <span
             aria-hidden="true"
             className={`flex size-5 items-center justify-center rounded-full border border-white/25 @lg:size-7 ${
@@ -240,7 +258,7 @@ function ColorRow({
                 : "conic-gradient(#f87171, #facc15, #4ade80, #22d3ee, #a78bfa, #f472b6, #f87171)",
             }}
           >
-            {custom && (
+            {custom && current && (
               <CheckIcon
                 className="size-3.5"
                 strokeWidth={3}
@@ -250,7 +268,19 @@ function ColorRow({
               />
             )}
           </span>
-        </label>
+          {/* The browser's picker, opened by the button; out of the tab order and unnamed, so
+              assistive technology meets only the button. */}
+          <input
+            ref={pickerRef}
+            type="color"
+            tabIndex={-1}
+            aria-hidden="true"
+            data-testid={`custom-${field}`}
+            value={(current ?? own ?? "#FFFFFF").toLowerCase()}
+            onChange={(event) => onChange(event.target.value.toUpperCase())}
+            className="pointer-events-none absolute inset-0 size-full opacity-0"
+          />
+        </button>
       </div>
     </div>
   );
@@ -331,7 +361,7 @@ function PlacementChoice({
               }
               tabIndex={selected ? 0 : -1}
               onClick={() => onChange(placement)}
-              className={`flex h-7 min-w-0 items-center justify-center gap-1 rounded-pill px-1.5 text-sm transition-colors duration-150 ${FOCUS_RING} ${
+              className={`flex h-7 min-w-0 items-center justify-center gap-1 rounded-pill px-1.5 text-sm transition-colors duration-150 max-sm:h-10 ${FOCUS_RING} ${
                 selected
                   ? "bg-surface-elevated font-medium text-ink-primary"
                   : "text-ink-secondary hover:text-ink-primary"
@@ -417,6 +447,7 @@ export function CaptionOptionsControl({
   onChange,
   layout,
   preview = true,
+  facecam = true,
   disabled = false,
   unsupported = false,
   className = "",
@@ -427,6 +458,8 @@ export function CaptionOptionsControl({
   /** The clips' layout, for the preview and its notes; null for the highlights video. */
   layout: SetupLayout | null;
   preview?: boolean;
+  /** Whether the clip shows a facecam (the editor knows from its framing); notes depend on it. */
+  facecam?: boolean;
   /** Captions are off: shown faded and out of the tab order. */
   disabled?: boolean;
   unsupported?: boolean;
@@ -435,7 +468,7 @@ export function CaptionOptionsControl({
   const options = normalizedCaptionOptions(value);
   const set = (change: Partial<CaptionOptions>) =>
     onChange(normalizedCaptionOptions({ ...(options ?? {}), ...change }));
-  const notes = captionOptionNotes(style, options, layout);
+  const notes = captionOptionNotes(style, options, layout, facecam);
   if (unsupported) {
     return (
       <p
@@ -460,10 +493,11 @@ export function CaptionOptionsControl({
       <div
         className={`flex min-w-0 gap-3 @lg:gap-5 ${
           // A picture goes above the rows until there's room beside them: the wide highlights
-          // one up to 32rem, a 9:16 one in a narrow panel (the editor's, without a video).
+          // one up to 32rem, a 9:16 one up to 28rem (a phone, whose chips are bigger to tap, and
+          // the editor's narrow panel without a video).
           preview && layout === null
             ? "flex-col @lg:flex-row @lg:items-start"
-            : "flex-col @xs:flex-row @xs:items-start"
+            : "flex-col @md:flex-row @md:items-start"
         }`}
       >
         {preview && (

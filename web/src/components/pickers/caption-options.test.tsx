@@ -94,23 +94,49 @@ describe("CaptionOptionsControl", () => {
     expect(onChange).toHaveBeenLastCalledWith(null);
   });
 
-  it("takes a custom colour, upper-cased, and marks it chosen", () => {
+  it("takes a custom colour, upper-cased, and names it only once it's chosen", () => {
     const onChange = vi.fn();
     render(<Control onChange={onChange} />);
-    const custom = screen.getByLabelText("Custom outline colour");
-    fireEvent.change(custom, { target: { value: "#12ab34" } });
+    // A button opens the browser's picker; until a custom colour is chosen its name has none
+    // (the picker itself always holds one, so it's hidden from assistive technology).
+    const button = screen.getByRole("button", {
+      name: "Custom outline colour",
+    });
+    const picker = screen.getByTestId("custom-stroke_color");
+    expect(picker.getAttribute("aria-hidden")).toBe("true");
+    expect(picker.tabIndex).toBe(-1);
+    const showPicker = vi.fn();
+    Object.defineProperty(picker, "showPicker", { value: showPicker });
+    fireEvent.click(button);
+    expect(showPicker).toHaveBeenCalled();
+
+    fireEvent.change(picker, { target: { value: "#12ab34" } });
     expect(onChange).toHaveBeenLastCalledWith({
       ...NONE,
       stroke_color: "#12AB34",
     });
-    // No chip is chosen; the picker names the colour and Tab lands on "Style default".
+    // No chip is chosen; the button names the colour and Tab lands on "Style default".
     for (const radio of within(row("Outline")).getAllByRole("radio")) {
       expect(radio.getAttribute("aria-checked")).toBe("false");
     }
     expect(
-      screen.getByLabelText("Custom outline colour: #12AB34"),
+      screen.getByRole("button", { name: "Custom outline colour: #12AB34" }),
     ).toBeTruthy();
     expect(within(row("Outline")).getAllByRole("radio")[0].tabIndex).toBe(0);
+  });
+
+  it("gives every chip and placement a 40px target on a phone", () => {
+    render(<Control />);
+    const targets = [
+      ...within(row("Text")).getAllByRole("radio"),
+      screen.getByRole("button", { name: "Custom text colour" }),
+    ];
+    for (const target of targets) {
+      expect(target.className).toContain("max-sm:size-10");
+    }
+    for (const placement of within(row("Placement")).getAllByRole("radio")) {
+      expect(placement.className).toContain("max-sm:h-10");
+    }
   });
 
   it("moves through the colours with the arrow keys", () => {
@@ -216,6 +242,15 @@ describe("captionOptionNotes", () => {
     ]);
     expect(
       captionOptionNotes("classic", { ...NONE, placement: "top" }, "fit"),
+    ).toEqual([]);
+    // Not when the clip shows no facecam (none found, or no part framed with one).
+    expect(
+      captionOptionNotes(
+        "classic",
+        { ...NONE, placement: "top" },
+        "stacked",
+        false,
+      ),
     ).toEqual([]);
   });
 });

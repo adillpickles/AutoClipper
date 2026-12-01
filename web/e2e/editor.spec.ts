@@ -281,6 +281,17 @@ test("a job's caption colours reach its clips, and an untouched export is the au
   const colours = setup.customise.getByRole("group", {
     name: /^caption colours and placement$/i,
   });
+  // Settled first: the colours, the reason they need a newer server, or captions off (a server
+  // that can't caption), so the check below never skips the colours just for being early.
+  const captionsSwitch = setup.customise.getByRole("switch", {
+    name: /^captions$/i,
+  });
+  await expect(captionsSwitch).toBeVisible();
+  if ((await captionsSwitch.getAttribute("aria-checked")) === "true") {
+    await expect(
+      colours.or(setup.customise.getByTestId("caption-options-unsupported")),
+    ).toBeVisible();
+  }
   const captioned = await colours.isVisible();
   if (captioned) {
     await colours

@@ -65,7 +65,11 @@ function profileOutputs(
     // `null` and `true` both mean "on when the server can caption" (§ 9.10).
     captions: capabilities.captionsAvailable && profile.captions !== false,
     captionStyle: supportedCaptionStyle(profile.caption_style, capabilities),
-    captionOptions: normalizedCaptionOptions(profile.caption_options),
+    // Only for a server that renders them (`Health.caption_options`): an older one would
+    // keep a look it can't make, or refuse the field.
+    captionOptions: capabilities.captionOptions
+      ? normalizedCaptionOptions(profile.caption_options)
+      : null,
   };
 }
 
@@ -190,6 +194,7 @@ export function draftOptions(
   durationS: number,
 ): DraftOptions {
   const duration = wholeDuration(durationS);
+  const captionOptions = normalizedCaptionOptions(draft.captionOptions);
   return {
     range_start_s: draft.rangeStartS > 0 ? draft.rangeStartS : null,
     // "To the end" is null, so equal analyses are reused (§ 3.1).
@@ -201,8 +206,10 @@ export function draftOptions(
     outputs: { clips: draft.clips, highlights: draft.highlights },
     layout: draft.layout,
     caption_style: draft.captionStyle,
-    // Sent like the style, captions on or off; they count only while captions are on (§ 6.6a).
-    caption_options: normalizedCaptionOptions(draft.captionOptions),
+    // Only when set, as the automatic renders ask (§ 6.6a): a server from before caption
+    // options refuses the field, and leaving it out is the style's own look anyway. Sent with
+    // captions on or off, like the style; they count only while captions are on.
+    ...(captionOptions ? { caption_options: captionOptions } : {}),
     captions: draft.captions,
   };
 }
