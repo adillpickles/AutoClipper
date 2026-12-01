@@ -224,17 +224,16 @@ function ProfileRow({
   /** The editor, when it opens under this row (below the list breakpoint). */
   children?: ReactNode;
 }) {
-  // With the editor inside (a phone), the row stays flat and the editor sits between dividers,
-  // so it isn't a card inside the list's panel.
+  // With the editor inside (a phone), the row stays flat and the editor sits between dividers.
   const look = children
-    ? "border-transparent"
+    ? ""
     : selected
-      ? "border-white/25 bg-surface-control"
-      : "border-transparent hover:bg-surface-control/60";
+      ? "bg-surface-control"
+      : "hover:bg-surface-control/60";
   return (
     <li
       data-testid="profile-row"
-      className={`relative rounded-card border transition-colors duration-150 ${look}`}
+      className={`relative rounded-card transition-colors duration-150 ${look}`}
     >
       {renaming ? (
         <RenameField profile={profile} onDone={onRenameDone} />
@@ -529,7 +528,7 @@ export function ProfilesSection({
         <div className="flex shrink-0 items-center gap-1">
           <h2
             id={headingId}
-            className="text-base font-semibold text-ink-primary"
+            className="text-title font-semibold text-ink-primary"
           >
             Profiles
           </h2>
@@ -548,8 +547,10 @@ export function ProfilesSection({
         )}
       </div>
 
-      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[22rem_minmax(0,1fr)]">
-        <div className="flex flex-col gap-1 rounded-large bg-surface-panel p-1.5">
+      {/* No panels: the list is a rail (kept in view beside a long editor), the editor sits on
+          the page beside it. */}
+      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[18rem_minmax(0,1fr)] lg:gap-10">
+        <div className="-mx-2.5 flex flex-col gap-1 lg:sticky lg:top-16">
           <ul aria-labelledby={headingId} className="flex flex-col gap-1">
             {settings.profiles.map((profile) => {
               const id = profile.profile_id;
@@ -580,7 +581,7 @@ export function ProfilesSection({
                   onDelete={() => setDeletingId(id)}
                 >
                   {!wide && isSelected && (
-                    <div className="mt-1 border-y border-border-subtle px-0.5 pt-1 pb-1.5">
+                    <div className="mt-1 border-y border-border-subtle px-2.5 pt-1 pb-1.5">
                       {editor}
                     </div>
                   )}
@@ -590,9 +591,7 @@ export function ProfilesSection({
           </ul>
           {newProfile}
         </div>
-        {wide && (
-          <div className="rounded-large bg-surface-panel p-2">{editor}</div>
-        )}
+        {wide && <div className="min-w-0">{editor}</div>}
       </div>
 
       {deleting && (

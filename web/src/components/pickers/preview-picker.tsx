@@ -151,8 +151,9 @@ export function PreviewPicker<T extends string>({
               aria-hidden="true"
               className="flex max-w-full min-w-0 flex-col items-center gap-0.5"
             >
+              {/* Wraps rather than cutting a name off in a narrow grid. */}
               <span
-                className={`inline-flex max-w-full min-w-0 items-center gap-1 text-sm ${
+                className={`max-w-full text-sm leading-snug text-balance break-words ${
                   selected
                     ? "font-medium text-ink-primary"
                     : "text-ink-secondary group-hover:text-ink-primary"
@@ -160,11 +161,11 @@ export function PreviewPicker<T extends string>({
               >
                 {selected && (
                   <CheckIcon
-                    className="size-3.5 shrink-0 text-primary"
+                    className="mr-1 inline size-3.5 -translate-y-px align-middle text-primary"
                     strokeWidth={2.5}
                   />
                 )}
-                <span className="truncate">{option.label}</span>
+                {option.label}
               </span>
               {described && (
                 <span

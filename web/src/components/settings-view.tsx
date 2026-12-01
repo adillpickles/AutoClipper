@@ -68,9 +68,9 @@ function SettingsSkeleton() {
     <div aria-busy="true" className="flex flex-col gap-10">
       <span className="sr-only">Loading settings…</span>
       <div className="flex flex-col gap-3">
-        <Skeleton className="h-5 w-24" />
-        <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[22rem_minmax(0,1fr)]">
-          <div className="flex flex-col gap-2 rounded-large bg-surface-panel p-3">
+        <Skeleton className="h-6 w-28" />
+        <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[18rem_minmax(0,1fr)] lg:gap-10">
+          <div className="flex flex-col gap-4 py-2">
             {[0, 1, 2].map((i) => (
               <div key={i} className="flex items-center gap-3">
                 <Skeleton className="size-8 shrink-0" />
@@ -81,23 +81,21 @@ function SettingsSkeleton() {
               </div>
             ))}
           </div>
-          <div className="flex flex-col gap-4 rounded-large bg-surface-panel p-4 max-lg:hidden">
-            <Skeleton className="h-5 w-36" />
-            {[0, 1].map((i) => (
-              <Skeleton key={i} className="h-8" />
-            ))}
+          <div className="flex flex-col gap-5 max-lg:hidden">
+            <Skeleton className="h-6 w-36" />
+            <Skeleton className="h-8 max-w-md" />
             <div className="flex gap-3">
               {[0, 1, 2, 3].map((i) => (
-                <Skeleton key={i} className="aspect-[9/16] w-12" />
+                <Skeleton key={i} className="aspect-[9/16] w-36" />
               ))}
             </div>
-            <Skeleton className="h-8" />
+            <Skeleton className="h-8 max-w-md" />
           </div>
         </div>
       </div>
       <div className="flex flex-col gap-3">
-        <Skeleton className="h-5 w-32" />
-        <Skeleton className="h-16 rounded-large" />
+        <Skeleton className="h-6 w-36" />
+        <Skeleton className="h-9 max-w-3xl" />
       </div>
     </div>
   );
@@ -150,11 +148,9 @@ export function SettingsView() {
   }, [attempt]);
 
   return (
-    // The form keeps a narrower width at the column's start; a failure is centred in the whole
-    // column, like every page's.
-    <div
-      className={`flex w-full flex-col gap-10 ${load.kind === "error" ? "" : "max-w-5xl"}`}
-    >
+    // The whole column: the profile list beside its editor, then the output folder under a
+    // hairline. A failure is centred in the column, like every page's.
+    <div className="flex w-full flex-col gap-10">
       <h1 className="sr-only">Settings</h1>
 
       {load.kind === "loading" && <SettingsSkeleton />}
@@ -186,7 +182,13 @@ export function SettingsView() {
               capabilities={load.capabilities}
             />
           )}
-          <OutputFolder initial={load.settings} mock={isMockMode()} />
+          <div
+            className={
+              load.profiles ? "border-t border-border-subtle pt-8" : undefined
+            }
+          >
+            <OutputFolder initial={load.settings} mock={isMockMode()} />
+          </div>
         </>
       )}
     </div>

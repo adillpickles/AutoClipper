@@ -59,7 +59,7 @@ export function CaptionStyleThumb({
     >
       <span
         data-caption-sample={style}
-        className="absolute inset-x-0 top-1/2 -translate-y-1/2 text-center text-[9.5cqw] leading-[1.1] whitespace-nowrap"
+        className="absolute inset-x-0 top-1/2 -translate-y-1/2 text-center text-[11cqw] leading-[1.1] whitespace-nowrap"
       >
         <CaptionSampleText style={style} />
       </span>

@@ -77,7 +77,7 @@ export function OutputFolder({
       className="flex flex-col gap-3"
     >
       <div className="flex min-h-6 items-center gap-1">
-        <h2 id={`${inputId}-label`} className="text-base font-semibold">
+        <h2 id={`${inputId}-label`} className="text-title font-semibold">
           <label htmlFor={inputId} className="text-ink-primary">
             Output folder
           </label>
@@ -91,7 +91,8 @@ export function OutputFolder({
         </InfoTip>
       </div>
       <form
-        className="flex flex-col gap-2.5 rounded-large bg-surface-panel p-3 sm:p-4"
+        // On the page, not in a card: the field at a readable width, its buttons beside it.
+        className="flex max-w-3xl flex-col gap-2.5"
         onSubmit={(event) => {
           event.preventDefault();
           if (!off) void save(draft.trim() || null);

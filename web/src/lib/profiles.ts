@@ -134,7 +134,7 @@ export const LAYOUT_LABELS: Readonly<Record<Layout, string>> = {
   stacked: "Split facecam",
   center_crop: "Fill",
   fit: "Full frame",
-  screenshare: "ScreenShare",
+  screenshare: "Screen share",
   configured_region: "Custom region",
 };
 

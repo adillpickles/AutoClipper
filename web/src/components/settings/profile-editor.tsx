@@ -6,11 +6,13 @@ import {
   CaptionStylePicker,
   LayoutThumbPicker,
 } from "@/components/pickers/style-pickers";
+import { LAYOUT_EXAMPLE_FRAME_SRC } from "@/components/pickers/style-thumbs";
 import { FOCUS_RING } from "@/components/ui/button";
 import {
   CaptionsIcon,
   ChevronDownIcon,
   ClockIcon,
+  FileVideoIcon,
   FilmIcon,
   LayoutIcon,
   ScissorsIcon,
@@ -40,60 +42,77 @@ export function DefaultChip() {
   );
 }
 
+function SettingIcon({ children }: { children: ReactNode }) {
+  return (
+    <span
+      aria-hidden="true"
+      className="flex size-8 shrink-0 items-center justify-center rounded-control bg-surface-control text-ink-secondary [&_svg]:size-4"
+    >
+      {children}
+    </span>
+  );
+}
+
 /**
- * One option: an icon, a name, an optional (i), its control on the right (a switch or a menu),
- * and anything it sets underneath (a thumbnail picker), dimmed while it doesn't apply.
+ * One setting: its name (an icon, the name, an optional (i) and switch) and what it sets. In a
+ * wide editor the name sits in a column on the left and the controls beside it; in a narrow one
+ * (a phone) the controls go under the name. Settings are divided by a hairline, not boxed.
  */
-function OptionRow({
+function SettingRow({
   icon,
   title,
+  titleLevel,
   info,
   toggle,
-  control,
   dimmed = false,
+  aside,
   children,
 }: {
   icon: ReactNode;
   title: string;
+  titleLevel: "h3" | "h4";
   info?: ReactNode;
   toggle?: {
     checked: boolean;
     disabled?: boolean;
     onCheckedChange: (checked: boolean) => void;
   };
-  control?: ReactNode;
+  /** The controls don't apply right now (captions off): faded and out of the tab order. */
   dimmed?: boolean;
+  /** Something under the name in a wide editor's left column (the layouts' example frame). */
+  aside?: ReactNode;
   children?: ReactNode;
 }) {
   const labelId = useId();
+  const Heading = titleLevel;
   return (
-    <div className="flex flex-col gap-3 px-2 py-2.5">
-      <div className="flex min-h-8 items-center gap-3">
-        <span
-          aria-hidden="true"
-          className="flex size-8 shrink-0 items-center justify-center rounded-control bg-surface-control text-ink-secondary [&_svg]:size-4"
-        >
-          {icon}
-        </span>
-        <span id={labelId} className="text-label font-medium text-ink-primary">
-          {title}
-        </span>
-        {info}
-        <span className="flex-1" />
-        {toggle && (
-          <Switch
-            checked={toggle.checked}
-            disabled={toggle.disabled}
-            onCheckedChange={toggle.onCheckedChange}
-            aria-labelledby={labelId}
-          />
-        )}
-        {control}
+    <div className="grid grid-cols-1 gap-3 border-t border-border-subtle py-5 first:border-t-0 first:pt-1 @2xl:grid-cols-[11rem_minmax(0,1fr)] @2xl:gap-8">
+      <div className="flex flex-col gap-4 self-start">
+        <div className="flex min-h-8 items-center gap-2.5">
+          <SettingIcon>{icon}</SettingIcon>
+          <Heading
+            id={labelId}
+            className="text-label font-medium text-ink-primary"
+          >
+            {title}
+          </Heading>
+          {info}
+          <span className="flex-1" />
+          {toggle && (
+            <Switch
+              checked={toggle.checked}
+              disabled={toggle.disabled}
+              onCheckedChange={toggle.onCheckedChange}
+              aria-labelledby={labelId}
+            />
+          )}
+        </div>
+        {aside}
       </div>
       {children && (
         <div
           inert={dimmed}
-          className={`transition-opacity duration-150 sm:pl-11 ${
+          className={`min-w-0 transition-opacity duration-150 ${
             dimmed ? "opacity-45" : ""
           }`}
         >
@@ -104,18 +123,44 @@ function OptionRow({
   );
 }
 
-function GroupLabel({
-  level,
-  children,
+/** An output with its switch: "✂ Clips ●", side by side with the other output. */
+function OutputSwitch({
+  icon,
+  title,
+  info,
+  checked,
+  onCheckedChange,
 }: {
-  level: "h3" | "h4";
-  children: ReactNode;
+  icon: ReactNode;
+  title: string;
+  info?: ReactNode;
+  checked: boolean;
+  onCheckedChange: (checked: boolean) => void;
 }) {
-  const Heading = level;
+  const labelId = useId();
   return (
-    <Heading className="px-2 pt-2 text-sm font-medium text-ink-tertiary">
-      {children}
-    </Heading>
+    <div className="flex min-h-8 items-center gap-2.5">
+      <span
+        aria-hidden="true"
+        className={`flex size-8 shrink-0 items-center justify-center rounded-control transition-colors [&_svg]:size-4 ${
+          checked
+            ? "bg-accent-soft text-accent-soft-ink"
+            : "bg-surface-control text-ink-tertiary"
+        }`}
+      >
+        {icon}
+      </span>
+      <span id={labelId} className="text-label text-ink-primary">
+        {title}
+      </span>
+      {info}
+      <Switch
+        checked={checked}
+        onCheckedChange={onCheckedChange}
+        aria-labelledby={labelId}
+        className="ml-auto @2xl:ml-2"
+      />
+    </div>
   );
 }
 
@@ -131,13 +176,13 @@ function ClipLengthMenu({
   return (
     <Menu
       label="Clip length"
-      align="end"
+      align="start"
       trigger={(props) => (
         <button
           type="button"
           {...props}
           aria-label={`Clip length: ${clipLengthLabel(value)}`}
-          className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-pill bg-surface-control pr-2 pl-3 text-sm font-medium text-ink-primary transition-colors hover:bg-surface-elevated aria-expanded:bg-surface-elevated ${FOCUS_RING}`}
+          className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-pill bg-surface-control pr-2.5 pl-3.5 text-sm font-medium text-ink-primary transition-colors hover:bg-surface-elevated aria-expanded:bg-surface-elevated ${FOCUS_RING}`}
         >
           {clipLengthName(value)}
           <span className="font-normal text-ink-secondary tabular-nums">
@@ -157,6 +202,28 @@ function ClipLengthMenu({
         </MenuItem>
       ))}
     </Menu>
+  );
+}
+
+/**
+ * The 16:9 example frame the layout pictures are made from, under the setting's name in a wide
+ * editor, so it's plain that each picture is the same moment in another layout.
+ */
+function ExampleFrame() {
+  return (
+    <figure className="hidden w-full flex-col gap-2 @2xl:flex">
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src={LAYOUT_EXAMPLE_FRAME_SRC}
+        alt=""
+        draggable={false}
+        decoding="async"
+        className="aspect-video w-full rounded-control bg-black object-cover"
+      />
+      <figcaption className="text-xs text-pretty text-ink-tertiary">
+        This stream frame, in each layout
+      </figcaption>
+    </figure>
   );
 }
 
@@ -182,65 +249,79 @@ export function ProfileEditor({
   const available = capabilities.captionsAvailable;
   const captions = available && profile.captions !== false;
   // Under the name heading (h3) beside the list; directly under "Profiles" (h2) below a row.
-  const groupLevel = header ? "h4" : "h3";
+  const titleLevel = header ? "h4" : "h3";
   return (
     <section
       aria-label={`${profile.name} options`}
       data-testid="profile-editor"
-      className="flex flex-col"
+      className="flex flex-col @container"
     >
       {header && (
-        <div className="flex min-w-0 items-center gap-2 px-2 pt-1.5 pb-1">
-          <h3 className="truncate text-base font-semibold text-ink-primary">
+        <div className="flex min-w-0 items-center gap-2.5 pb-4">
+          <h3 className="truncate text-title font-semibold text-ink-primary">
             {profile.name}
           </h3>
           {isDefault && <DefaultChip />}
         </div>
       )}
 
-      <GroupLabel level={groupLevel}>Outputs</GroupLabel>
-      <OptionRow
-        icon={<ScissorsIcon />}
-        title="Clips"
-        toggle={{
-          checked: clips,
-          onCheckedChange: (on) =>
-            onChange({ outputs: { ...profile.outputs, clips: on } }),
-        }}
-      />
-      <OptionRow
-        icon={<FilmIcon />}
-        title="Highlights video"
-        info={
-          <InfoTip label="About the highlights video">
-            One 16:9 video that joins the top moments, to watch or share.
-          </InfoTip>
-        }
-        toggle={{
-          checked: highlights,
-          onCheckedChange: (on) =>
-            onChange({ outputs: { ...profile.outputs, highlights: on } }),
-        }}
-      />
-      {!clips && !highlights && (
-        <p role="status" className="px-2 pb-1 text-sm text-status-warning">
-          Turn on clips or the highlights video.
-        </p>
-      )}
+      <SettingRow
+        icon={<FileVideoIcon />}
+        title="Outputs"
+        titleLevel={titleLevel}
+      >
+        <div className="flex flex-col gap-3 @2xl:flex-row @2xl:items-center @2xl:gap-10">
+          <OutputSwitch
+            icon={<ScissorsIcon />}
+            title="Clips"
+            checked={clips}
+            onCheckedChange={(on) =>
+              onChange({ outputs: { ...profile.outputs, clips: on } })
+            }
+          />
+          <OutputSwitch
+            icon={<FilmIcon />}
+            title="Highlights video"
+            info={
+              <InfoTip label="About the highlights video">
+                One 16:9 video that joins the top moments, to watch or share.
+              </InfoTip>
+            }
+            checked={highlights}
+            onCheckedChange={(on) =>
+              onChange({ outputs: { ...profile.outputs, highlights: on } })
+            }
+          />
+        </div>
+        {!clips && !highlights && (
+          <p role="status" className="pt-3 text-sm text-status-warning">
+            Turn on clips or the highlights video.
+          </p>
+        )}
+      </SettingRow>
 
-      <GroupLabel level={groupLevel}>Look</GroupLabel>
-      <OptionRow icon={<LayoutIcon />} title="Layout" dimmed={!clips}>
+      <SettingRow
+        icon={<LayoutIcon />}
+        title="Layout"
+        titleLevel={titleLevel}
+        dimmed={!clips}
+        aside={<ExampleFrame />}
+      >
         <LayoutThumbPicker
-          // Compact: small diagrams in label-wide slots, so the editor fits beside the list.
-          pictureClassName="w-12"
+          layout="grid"
+          columns={4}
+          describe="auto"
+          className="max-w-[40rem]"
           layouts={capabilities.layouts}
           value={supportedLayout(profile.layout, capabilities)}
           onChange={(layout) => onChange({ layout })}
         />
-      </OptionRow>
-      <OptionRow
+      </SettingRow>
+
+      <SettingRow
         icon={<CaptionsIcon />}
         title="Captions"
+        titleLevel={titleLevel}
         info={
           !available && (
             <InfoTip label="Why captions are off">
@@ -258,23 +339,21 @@ export function ProfileEditor({
         dimmed={available && !captions}
       >
         <CaptionStylePicker
-          compact
+          aspect="4/3"
+          thumbClassName="w-24 @2xl:w-28"
           styles={capabilities.captionStyles}
           value={supportedCaptionStyle(profile.caption_style, capabilities)}
           disabled={!available}
           onChange={(captionStyle) => onChange({ caption_style: captionStyle })}
         />
-      </OptionRow>
-      <OptionRow
-        icon={<ClockIcon />}
-        title="Clip length"
-        control={
-          <ClipLengthMenu
-            value={profile.clip_length}
-            onChange={(clipLength) => onChange({ clip_length: clipLength })}
-          />
-        }
-      />
+      </SettingRow>
+
+      <SettingRow icon={<ClockIcon />} title="Clip length" titleLevel={titleLevel}>
+        <ClipLengthMenu
+          value={profile.clip_length}
+          onChange={(clipLength) => onChange({ clip_length: clipLength })}
+        />
+      </SettingRow>
     </section>
   );
 }
