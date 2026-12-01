@@ -632,6 +632,61 @@ describe("ChannelsView", () => {
     });
   });
 
+  it("sends the profile's caption colours with a queued VOD only to a server that renders them", async () => {
+    track("user_001", "User_001");
+    state.searchParams = new URLSearchParams("channel=user_001");
+    state.getChannelVods.mockResolvedValue(MIXED);
+    state.getProfiles.mockResolvedValue({
+      ...PROFILES,
+      profiles: PROFILES.profiles.map((profile) => ({
+        ...profile,
+        caption_options: {
+          text_color: "#00ff00",
+          stroke_color: null,
+          highlight_color: "#ffff00",
+          placement: "top",
+        },
+      })),
+    });
+    state.createJob.mockImplementation(
+      async ({ vod: url }: { vod: string }) => {
+        const id = url.split("/").pop() ?? "";
+        return {
+          job: job({ job_id: `job_${id}`, video_id: id }),
+          created: true,
+        };
+      },
+    );
+    const health = {
+      status: "ok",
+      schema_version: "1.2",
+      job_runner: "mock",
+      captions_available: true,
+      caption_styles: ["classic"],
+      layouts: ["stacked"],
+    };
+    // A server that renders them.
+    state.getHealth.mockResolvedValue({ ...health, caption_options: true });
+    render(<ChannelsView />);
+    await screen.findByText("Fresh stream");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Process Fresh stream" }),
+    );
+    await waitFor(() => expect(state.createJob).toHaveBeenCalledTimes(1));
+    expect(state.createJob.mock.calls[0][0].caption_options).toEqual({
+      text_color: "#00FF00",
+      stroke_color: null,
+      highlight_color: "#FFFF00",
+      placement: "top",
+    });
+
+    // A server from before caption options: the field isn't sent at all.
+    state.getHealth.mockResolvedValue(health);
+    fireEvent.click(screen.getByRole("button", { name: "Process Old stream" }));
+    await waitFor(() => expect(state.createJob).toHaveBeenCalledTimes(2));
+    expect("caption_options" in state.createJob.mock.calls[1][0]).toBe(false);
+  });
+
   it("says how many Process all queues and that they run in turn, then queues each once", async () => {
     track("user_001", "User_001");
     state.searchParams = new URLSearchParams("channel=user_001");

@@ -11,6 +11,8 @@ import type {
   Progress,
   State,
 } from "@/lib/api/types";
+import { normalizedCaptionOptions } from "@/lib/automatic-outputs";
+import { serverCapabilities } from "@/lib/profiles";
 
 /** What a tile needs to know about a job: from `POST /jobs` or `POST /jobs/status`. */
 export interface TileJob {
@@ -227,7 +229,12 @@ export function watchedJobIds(
 /** The `POST /jobs` fields a profile fills in. */
 export type JobOptionFields = Pick<
   CreateJobRequest,
-  "outputs" | "layout" | "caption_style" | "captions" | "clip_length"
+  | "outputs"
+  | "layout"
+  | "caption_style"
+  | "caption_options"
+  | "captions"
+  | "clip_length"
 >;
 export type JobOptionField = keyof JobOptionFields;
 
@@ -235,6 +242,7 @@ const OPTION_LABELS: Record<JobOptionField, string> = {
   outputs: "outputs",
   layout: "layout",
   caption_style: "caption style",
+  caption_options: "caption colours and placement",
   captions: "captions setting",
   clip_length: "clip length",
 };
@@ -242,13 +250,6 @@ const OPTION_LABELS: Record<JobOptionField, string> = {
 function isOptionField(name: string): name is JobOptionField {
   return Object.hasOwn(OPTION_LABELS, name);
 }
-
-/**
- * Profile fields this page passes through to `POST /jobs` without knowing their shape: the
- * caption colours and placement a newer server keeps on profiles and jobs. Sent only when the
- * profile has them, and left out if the server rejects them.
- */
-export const PASS_THROUGH_FIELDS = ["caption_options"] as const;
 
 /** The default profile (or the first), or null without profiles. */
 export function defaultProfile(
@@ -267,24 +268,17 @@ export function defaultProfile(
  * The default profile's options as `POST /jobs` fields, and the ones left out because the
  * server's `/health` doesn't list them (a layout or caption style, § 9.10). Without profiles,
  * nothing is sent and the server uses its defaults; without a list to check against, the
- * option is sent and the server's answer decides (see `rejectedOptionFields`). `extra` holds
- * the pass-through fields the profile has.
+ * option is sent and the server's answer decides (see `rejectedOptionFields`). The caption
+ * colours and placement follow the setup page (`setup-options.ts`): taken only when `/health`
+ * says this server renders them, normalized, and sent only when set, since a server from
+ * before caption options refuses the field.
  */
 export function defaultProfileJobOptions(
   settings: ProfileSettings | null,
   health: Health | null,
-): {
-  options: JobOptionFields;
-  dropped: JobOptionField[];
-  extra: Record<string, unknown>;
-} {
+): { options: JobOptionFields; dropped: JobOptionField[] } {
   const profile = defaultProfile(settings);
-  if (!profile) return { options: {}, dropped: [], extra: {} };
-  const extra: Record<string, unknown> = {};
-  for (const field of PASS_THROUGH_FIELDS) {
-    const value = (profile as unknown as Record<string, unknown>)[field];
-    if (value !== undefined && value !== null) extra[field] = value;
-  }
+  if (!profile) return { options: {}, dropped: [] };
   const options: JobOptionFields = {
     outputs: { ...profile.outputs },
     clip_length: profile.clip_length,
@@ -308,24 +302,11 @@ export function defaultProfileJobOptions(
       dropped.push("caption_style");
     }
   }
-  return { options, dropped, extra };
-}
-
-/** The pass-through fields an `invalid_request` names in `details.fields`. */
-export function rejectedPassThrough(
-  details: Readonly<Record<string, unknown>> | null,
-  extra: Readonly<Record<string, unknown>>,
-): string[] {
-  const fields = details?.fields;
-  if (!Array.isArray(fields)) return [];
-  const named = new Set<string>();
-  for (const field of fields) {
-    if (typeof field !== "string") continue;
-    for (const part of field.split(".")) {
-      if (Object.hasOwn(extra, part)) named.add(part);
-    }
-  }
-  return [...named];
+  const captionOptions = serverCapabilities(health).captionOptions
+    ? normalizedCaptionOptions(profile.caption_options)
+    : null;
+  if (captionOptions) options.caption_options = captionOptions;
+  return { options, dropped };
 }
 
 /**

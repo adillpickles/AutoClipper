@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type {
+  CaptionOptions,
   ChannelVod,
   Health,
   ProfileSettings,
@@ -15,7 +16,6 @@ import {
   isSelectable,
   MISSING_JOB,
   rejectedOptionFields,
-  rejectedPassThrough,
   vodHref,
   vodTileState,
   watchedJobIds,
@@ -328,20 +328,59 @@ describe("defaultProfileJobOptions", () => {
         caption_style: "karaoke",
       },
       dropped: [],
-      extra: {},
     });
   });
 
-  it("passes the profile's caption options through when it has them", () => {
-    const withColours = {
+  describe("caption colours and placement, as the setup page sends them", () => {
+    const withColours = (
+      captionOptions: Partial<CaptionOptions> | null,
+    ): ProfileSettings => ({
       ...settings,
       profiles: settings.profiles.map((profile) => ({
         ...profile,
-        caption_options: { text_color: "#00FF00", placement: "top" },
+        caption_options: captionOptions as CaptionOptions | null,
       })),
-    } as ProfileSettings;
-    expect(defaultProfileJobOptions(withColours, health).extra).toEqual({
-      caption_options: { text_color: "#00FF00", placement: "top" },
+    });
+    const rendersThem: Health = { ...health, caption_options: true };
+
+    it("sends the profile's options, normalized, to a server that renders them", () => {
+      expect(
+        defaultProfileJobOptions(
+          withColours({ text_color: "#00ff00", placement: "top" }),
+          rendersThem,
+        ).options.caption_options,
+      ).toEqual({
+        text_color: "#00FF00",
+        stroke_color: null,
+        highlight_color: null,
+        placement: "top",
+      });
+    });
+
+    it("leaves the field out for a server from before caption options", () => {
+      const profile = withColours({ text_color: "#00FF00" });
+      for (const older of [
+        health,
+        { ...health, caption_options: false },
+        null,
+      ]) {
+        expect(
+          "caption_options" in defaultProfileJobOptions(profile, older).options,
+        ).toBe(false);
+      }
+    });
+
+    it("leaves the field out when the profile has none", () => {
+      for (const none of [null, {}, { text_color: null, placement: null }]) {
+        expect(
+          "caption_options" in
+            defaultProfileJobOptions(withColours(none), rendersThem).options,
+        ).toBe(false);
+      }
+      expect(
+        "caption_options" in
+          defaultProfileJobOptions(settings, rendersThem).options,
+      ).toBe(false);
     });
   });
 
@@ -359,7 +398,6 @@ describe("defaultProfileJobOptions", () => {
         captions: true,
       },
       dropped: ["layout", "caption_style"],
-      extra: {},
     });
   });
 
@@ -380,7 +418,6 @@ describe("defaultProfileJobOptions", () => {
     expect(defaultProfileJobOptions(null, health)).toEqual({
       options: {},
       dropped: [],
-      extra: {},
     });
   });
 });
@@ -408,15 +445,25 @@ describe("rejected profile options", () => {
     expect(rejectedOptionFields({ fields: "layout" }, options)).toEqual([]);
   });
 
-  it("finds the pass-through fields an invalid_request names", () => {
-    const extra = { caption_options: { text_color: "#FFFFFF" } };
+  it("finds rejected caption options too", () => {
     expect(
-      rejectedPassThrough({ fields: ["body.caption_options"] }, extra),
+      rejectedOptionFields(
+        { fields: ["body.caption_options.text_color"] },
+        {
+          ...options,
+          caption_options: {
+            text_color: "#FFFFFF",
+            stroke_color: null,
+            highlight_color: null,
+            placement: null,
+          },
+        },
+      ),
     ).toEqual(["caption_options"]);
-    expect(rejectedPassThrough({ fields: ["layout"] }, extra)).toEqual([]);
-    expect(rejectedPassThrough({ fields: ["caption_options"] }, {})).toEqual(
-      [],
-    );
+    // Not sent, so not left out.
+    expect(
+      rejectedOptionFields({ fields: ["caption_options"] }, options),
+    ).toEqual([]);
   });
 
   it("drops only those fields", () => {

@@ -2,13 +2,12 @@
 // shared by a tile's process button, "Process all", select mode and the auto-process checker.
 
 import { ApiRequestError, type ApiClient } from "@/lib/api/client";
-import type { ChannelVod, CreateJobRequest, Job } from "@/lib/api/types";
+import type { ChannelVod, Job } from "@/lib/api/types";
 
 import { claimVod, releaseVod, settleVod, type QueuedBy } from "./queue-ledger";
 import {
   defaultProfileJobOptions,
   rejectedOptionFields,
-  rejectedPassThrough,
   withoutOptionFields,
   type JobOptionField,
   type JobOptionFields,
@@ -26,8 +25,6 @@ export interface ProfileOptions {
   options: JobOptionFields;
   /** Fields left out because the server doesn't offer the profile's value. */
   dropped: JobOptionField[];
-  /** Profile fields sent as they are (`PASS_THROUGH_FIELDS`). */
-  extra?: Record<string, unknown>;
 }
 
 /** The default profile's job options for this server (server defaults when it can't say). */
@@ -85,7 +82,6 @@ export async function queueVods(
   },
 ): Promise<QueueOutcome> {
   let options = profile.options;
-  let extra = { ...(profile.extra ?? {}) };
   const dropped = new Set<JobOptionField>(profile.dropped);
   const outcome: QueueOutcome = {
     created: [],
@@ -108,25 +104,18 @@ export async function queueVods(
       let job: Job | null = null;
       while (job === null) {
         try {
-          const request: CreateJobRequest = { vod: vod.url, ...options };
-          job = (await client.createJob(Object.assign(request, extra))).job;
+          job = (await client.createJob({ vod: vod.url, ...options })).job;
         } catch (error) {
           // An option the server rejects shouldn't block the analysis: leave out only the
           // fields it names and send the others again.
-          const invalid =
+          const rejected =
             error instanceof ApiRequestError &&
-            error.error.code === "invalid_request";
-          const details = invalid ? error.error.details : null;
-          const rejected = rejectedOptionFields(details, options);
-          const rejectedExtra = rejectedPassThrough(details, extra);
-          if (rejected.length === 0 && rejectedExtra.length === 0) throw error;
+            error.error.code === "invalid_request"
+              ? rejectedOptionFields(error.error.details, options)
+              : [];
+          if (rejected.length === 0) throw error;
           options = withoutOptionFields(options, rejected);
           for (const field of rejected) dropped.add(field);
-          extra = Object.fromEntries(
-            Object.entries(extra).filter(
-              ([key]) => !rejectedExtra.includes(key),
-            ),
-          );
         }
       }
       settleVod(vod.video_id, job.job_id);

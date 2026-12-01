@@ -131,16 +131,18 @@ describe("queueVods", () => {
   });
 
   it("leaves out the fields the server rejects and frees a VOD that failed", async () => {
+    // A server that refuses the layout and the caption colours (one from before them).
     const api = client(async (request) => {
-      const extra = request as unknown as Record<string, unknown>;
-      if (request.layout || extra.caption_options) {
+      if (request.layout || request.caption_options) {
         throw new ApiRequestError(422, {
           code: "invalid_request",
           message: "Invalid",
           details: {
             fields: [
               ...(request.layout ? ["body.layout"] : []),
-              ...(extra.caption_options ? ["body.caption_options"] : []),
+              ...(request.caption_options
+                ? ["body.caption_options.text_color"]
+                : []),
             ],
           },
         });
@@ -159,12 +161,19 @@ describe("queueVods", () => {
       channel: "c",
       by: "manual",
       profile: {
-        options: { layout: "stacked" },
+        options: {
+          layout: "stacked",
+          caption_options: {
+            text_color: "#00FF00",
+            stroke_color: null,
+            highlight_color: null,
+            placement: null,
+          },
+        },
         dropped: [],
-        extra: { caption_options: { text_color: "#00FF00" } },
       },
     });
-    expect(outcome.dropped).toEqual(["layout"]);
+    expect(outcome.dropped).toEqual(["layout", "caption_options"]);
     expect(outcome.queued).toEqual({ "1": "job_1" });
     expect(outcome.failed).toEqual(["2"]);
     expect(outcome.serverMessage).toBe("Twitch is down.");

@@ -6,8 +6,10 @@ import type {
   ChannelVod,
   ChannelVodsResponse,
   CreateJobRequest,
+  Health,
   Job,
   JobSummary,
+  ProfileSettings,
 } from "@/lib/api/types";
 import {
   readTrackedChannels,
@@ -96,10 +98,10 @@ function makeClient(
       statuses.filter((job) => ids.includes(job.job_id)),
     ),
     createJob,
-    getProfiles: vi.fn(async () => {
+    getProfiles: vi.fn(async (): Promise<ProfileSettings> => {
       throw new Error("offline");
     }),
-    getHealth: vi.fn(async () => {
+    getHealth: vi.fn(async (): Promise<Health> => {
       throw new Error("offline");
     }),
   };
@@ -156,6 +158,53 @@ describe("runAutoCheck", () => {
       by: "auto",
       attempts: 1,
     });
+  });
+
+  it("queues with the default profile's caption colours when the server renders them", async () => {
+    track("user_001");
+    const client = makeClient({
+      user_001: [vod("v1", "2026-11-30T11:00:00Z")],
+    });
+    client.getProfiles.mockResolvedValue({
+      default_profile_id: "clips",
+      profiles: [
+        {
+          profile_id: "clips",
+          name: "Clips",
+          builtin: true,
+          outputs: { clips: true, highlights: false },
+          layout: null,
+          caption_style: null,
+          captions: true,
+          clip_length: "auto",
+          caption_options: {
+            text_color: "#ffffff",
+            stroke_color: "#000000",
+            highlight_color: null,
+            placement: "bottom",
+          },
+        },
+      ],
+    });
+    client.getHealth.mockResolvedValue({
+      status: "ok",
+      schema_version: "1.2",
+      job_runner: "mock",
+      captions_available: true,
+      caption_options: true,
+    });
+    await runAutoCheck({ client, now: () => NOW });
+    expect(client.createJob.mock.calls[0][0]).toMatchObject({
+      vod: "https://www.twitch.tv/videos/v1",
+      caption_options: {
+        text_color: "#FFFFFF",
+        stroke_color: "#000000",
+        highlight_color: null,
+        placement: "bottom",
+      },
+    });
+    // Recorded like any other job.
+    expect(readLedger().v1).toMatchObject({ job_id: "job_v1", by: "auto" });
   });
 
   it("queues a few per channel and stops at the waiting limit", async () => {
