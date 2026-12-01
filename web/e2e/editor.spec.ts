@@ -50,6 +50,31 @@ function onScreen(box: {
   );
 }
 
+/**
+ * The title reads as a heading, and Reset and Export are full-size buttons with room between
+ * them and away from the window's corner.
+ */
+async function expectRoomyTopBar(page: Page) {
+  const editor = editorPage(page);
+  const fontSize = await editor.title.evaluate((heading) =>
+    parseFloat(getComputedStyle(heading).fontSize),
+  );
+  expect(fontSize).toBeGreaterThanOrEqual(18);
+  const reset = (await editor.reset.boundingBox())!;
+  const exportBox = (await editor.exportButton.boundingBox())!;
+  expect(reset.height).toBeGreaterThanOrEqual(40);
+  expect(exportBox.height).toBeGreaterThanOrEqual(40);
+  expect(exportBox.width).toBeGreaterThanOrEqual(96);
+  expect(exportBox.x - (reset.x + reset.width)).toBeGreaterThanOrEqual(8);
+  const { innerWidth } = await page.evaluate(() => ({
+    innerWidth: window.innerWidth,
+  }));
+  expect(innerWidth - (exportBox.x + exportBox.width)).toBeGreaterThanOrEqual(
+    20,
+  );
+  expect(exportBox.y).toBeGreaterThanOrEqual(8);
+}
+
 test("the clip editor fits a phone screen with a playable preview", async ({
   page,
 }) => {
@@ -81,6 +106,7 @@ test("the clip editor fits a phone screen with a playable preview", async ({
   await expect(chatLane).toBeVisible();
   const chat = await chatLane.boundingBox();
   expect(chat && chat.y + chat.height).toBeLessThanOrEqual(DESKTOP.height - 16);
+  await expectRoomyTopBar(page);
 
   await page.setViewportSize(PHONE);
   await expect(editor.canvas).toBeVisible();
@@ -174,10 +200,10 @@ test("the clip editor fits a phone screen with a playable preview", async ({
   expect(topmost).toBe("main");
   await facecam.click();
   await expect(facecam).toBeFocused();
-  // ScreenShare's screen box starts as the whole frame, around the facecam box: focusing it
+  // Screen share's screen box starts as the whole frame, around the facecam box: focusing it
   // must not cover the facecam box.
   await editor.layout.click();
-  await editor.layoutOption(/^screenshare$/i).click();
+  await editor.layoutOption(/^screen share$/i).click();
   await editor.cropBox(/^screen box$/i).click({ position: { x: 4, y: 40 } });
   await expect(editor.cropBox(/^screen box$/i)).toBeFocused();
   await facecam.click();

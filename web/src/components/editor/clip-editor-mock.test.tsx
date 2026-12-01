@@ -149,7 +149,7 @@ it("exports the chosen layout, crop boxes and caption style, which the mock acce
   now += 10 * MOCK_RENDER_STEP_MS;
   const download = await screen.findByRole("link", { name: "Download clip" });
   expect(download.getAttribute("href")).toBeTruthy();
-  // The moved facecam box is the facecam's region, so the mock renders ScreenShare as asked,
+  // The moved facecam box is the facecam's region, so the mock renders Screen share as asked,
   // with no fallback note under the canvas.
   expect(screen.queryByText(MOCK_SCREENSHARE_FALLBACK_NOTE)).toBeNull();
 });

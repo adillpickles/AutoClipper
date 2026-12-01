@@ -55,7 +55,7 @@ export function CaptionStyleThumb({
   return (
     <span
       aria-hidden="true"
-      className="absolute inset-0 overflow-hidden bg-[#26262b] [container-type:size]"
+      className="[container-type:size] absolute inset-0 overflow-hidden bg-[#26262b]"
     >
       <span
         data-caption-sample={style}

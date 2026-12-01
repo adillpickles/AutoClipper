@@ -247,11 +247,37 @@ describe("SettingsView: profiles", () => {
       within(layouts)
         .getAllByRole("radio")
         .map((radio) => radio.getAttribute("aria-label")),
-    ).toEqual(["Split facecam", "Fill", "Gameplay", "ScreenShare"]);
+    ).toEqual(["Split facecam", "Fill", "Full frame", "Screen share"]);
     const styles = within(editor()).getByRole("radiogroup", {
       name: "Caption style",
     });
     expect(within(styles).getAllByRole("radio")).toHaveLength(5);
+  });
+
+  it("shows each layout's example picture with a line on what it does, and the frame they come from", async () => {
+    render(<SettingsView />);
+    await profileList();
+
+    const layouts = within(editor()).getByRole("radiogroup", {
+      name: "Layout",
+    });
+    const fill = within(layouts).getByRole("radio", { name: "Fill" });
+    expect(fill.querySelector("img")?.getAttribute("src")).toBe(
+      "/layouts/center_crop.webp",
+    );
+    // Under each layout's name on a wide screen (and read with it by a screen reader).
+    const description = document.getElementById(
+      fill.getAttribute("aria-describedby")!,
+    );
+    expect(description?.textContent).toBe(
+      "Zooms into the middle to fill the screen",
+    );
+    expect(
+      within(editor()).getByText("This stream frame, in each layout"),
+    ).toBeTruthy();
+    // No panels around the list or the editor.
+    expect(editor().closest(".bg-surface-panel")).toBeNull();
+    expect((await profileList()).closest(".bg-surface-panel")).toBeNull();
   });
 
   it("auto-saves edits after a pause and shows a Saved tick", async () => {

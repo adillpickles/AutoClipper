@@ -631,10 +631,10 @@ describe("ClipEditor", () => {
     const picker = within(panel).getByRole("radiogroup", { name: "Layout" });
     expect(within(picker).getAllByRole("radio")).toHaveLength(4);
 
-    fireEvent.click(within(picker).getByRole("radio", { name: "Gameplay" }));
+    fireEvent.click(within(picker).getByRole("radio", { name: "Full frame" }));
     expect(canvas.getAttribute("data-layout")).toBe("fit");
     expect(within(canvas).queryByTestId("facecam-pane")).toBeNull();
-    // Gameplay shows the whole frame, so there's nothing to crop.
+    // Full frame shows the whole frame, so there's nothing to crop.
     expect(
       (screen.getByRole("button", { name: "Crop" }) as HTMLButtonElement)
         .disabled,
@@ -646,7 +646,9 @@ describe("ClipEditor", () => {
     expect(fitRequest.crop).toBeUndefined();
     expect(fitRequest.facecam_crop).toBeUndefined();
 
-    fireEvent.click(within(picker).getByRole("radio", { name: "ScreenShare" }));
+    fireEvent.click(
+      within(picker).getByRole("radio", { name: "Screen share" }),
+    );
     expect(canvas.getAttribute("data-layout")).toBe("screenshare");
     expect(within(canvas).getByTestId("facecam-pane")).toBeTruthy();
     fireEvent.click(exportButton());
@@ -1005,7 +1007,7 @@ describe("ClipEditor", () => {
     expect(request.crop).toEqual(toRequestRect(shown));
   });
 
-  it("draws the caption sample where the renderer puts it, on ScreenShare's seam", async () => {
+  it("draws the caption sample where the renderer puts it, on Screen share's seam", async () => {
     api.getResult.mockResolvedValue(RESULT);
     api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
     api.getFraming.mockResolvedValue(FRAMING_READY);
@@ -1025,8 +1027,8 @@ describe("ClipEditor", () => {
     expect(sample().style.bottom).toBe("19.3%");
     expect(sample().style.top).toBe("");
 
-    // ScreenShare: every style, Minimal too, is centred on the seam above the facecam.
-    await pickLayout("ScreenShare");
+    // Screen share: every style, Minimal too, is centred on the seam above the facecam.
+    await pickLayout("Screen share");
     const seam = screenshareTopFraction({ width: 1920, height: 1080 }) * 100;
     expect(parseFloat(sample().style.top)).toBeCloseTo(seam, 3);
     expect(sample().style.bottom).toBe("");
@@ -2145,7 +2147,7 @@ describe("ClipEditor", () => {
     }) as HTMLButtonElement;
     expect(reset.disabled).toBe(true);
 
-    await pickLayout("ScreenShare");
+    await pickLayout("Screen share");
     fireEvent.click(screen.getByRole("button", { name: "Crop" }));
     fireEvent.keyDown(screen.getByRole("group", { name: "Facecam box" }), {
       key: "ArrowLeft",

@@ -128,6 +128,48 @@ test("on a phone the editor opens under the selected profile", async ({
   await expect(settings.folder).toBeVisible();
 });
 
+test("the layouts show their example pictures and say what each one does", async ({
+  page,
+}) => {
+  const settings = settingsPage(page);
+  for (const viewport of [DESKTOP, PHONE]) {
+    await page.setViewportSize(viewport);
+    await page.goto("/settings");
+    await expect(settings.layouts).toBeVisible();
+    const options = settings.layouts.getByRole("radio");
+    await expect(options).toHaveCount(4);
+    // Every picture loaded (a missing file would leave it 0 wide).
+    for (const image of await settings.layouts.locator("img").all()) {
+      await expect
+        .poll(() =>
+          image.evaluate(
+            (element) => (element as HTMLImageElement).naturalWidth,
+          ),
+        )
+        .toBeGreaterThan(0);
+    }
+    const fill = settings.layouts.getByRole("radio", { name: /^fill$/i });
+    await expect(fill).toHaveAccessibleDescription(
+      "Zooms into the middle to fill the screen",
+    );
+    if (viewport === PHONE) {
+      // One line under the pictures, for the selected layout; nothing wider than the screen.
+      await fill.click();
+      await expect(
+        settings.editor.getByTestId("picker-description"),
+      ).toHaveText("Zooms into the middle to fill the screen");
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - window.innerWidth,
+      );
+      expect(overflow).toBeLessThanOrEqual(0);
+    } else {
+      await expect(
+        settings.layouts.getByText("The whole stream on a blurred backdrop"),
+      ).toBeVisible();
+    }
+  }
+});
+
 test("settings sits in the app's page column, its form at the column's start", async ({
   page,
 }) => {

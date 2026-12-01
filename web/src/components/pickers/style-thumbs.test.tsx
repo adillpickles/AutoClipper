@@ -1,32 +1,86 @@
 // @vitest-environment jsdom
 
+import { existsSync, statSync } from "node:fs";
+import { join } from "node:path";
+
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { CaptionStyleThumb, LayoutThumb } from "./style-thumbs";
+import type { CaptionStyle } from "@/lib/api/types";
+import { SETUP_LAYOUTS } from "@/lib/profiles";
+
+import {
+  CaptionStyleThumb,
+  LAYOUT_EXAMPLE_FRAME_SRC,
+  LayoutThumb,
+  layoutPreviewSrc,
+} from "./style-thumbs";
 
 afterEach(cleanup);
 
+/** Where a `/…` URL's file lives: `web/public`. */
+function publicFile(src: string): string {
+  return join(process.cwd(), "public", ...src.split("/").filter(Boolean));
+}
+
 describe("LayoutThumb", () => {
-  it("draws ScreenShare as a 16:9 screen on top and the facecam filling the rest", () => {
-    const { container } = render(<LayoutThumb layout="screenshare" />);
-    const column = container.querySelector(".flex-col") as HTMLElement;
-    expect(column).toBeTruthy();
-    const [screen, facecam] = Array.from(column.children) as HTMLElement[];
-    expect(screen.className).toContain("aspect-video");
-    // It fills whatever is left, at any frame shape: no fixed offset.
-    expect(facecam.className).toContain("flex-1");
-    expect(container.innerHTML).not.toContain("31.6%");
+  it("shows each layout's example picture, whole, as decoration", () => {
+    for (const layout of SETUP_LAYOUTS) {
+      const { container } = render(<LayoutThumb layout={layout} />);
+      const image = container.querySelector("img") as HTMLImageElement;
+      expect(image.getAttribute("src")).toBe(`/layouts/${layout}.webp`);
+      // The picker names the option; the picture adds nothing for a screen reader.
+      expect(image.getAttribute("alt")).toBe("");
+      expect(image.className).toContain("object-contain");
+      cleanup();
+    }
+  });
+
+  it("has a small committed picture for every layout and the example frame", () => {
+    const sources = [
+      ...SETUP_LAYOUTS.map(layoutPreviewSrc),
+      LAYOUT_EXAMPLE_FRAME_SRC,
+    ];
+    for (const src of sources) {
+      const path = publicFile(src);
+      expect(existsSync(path), src).toBe(true);
+      expect(statSync(path).size, src).toBeLessThan(40 * 1024);
+    }
   });
 });
 
 describe("CaptionStyleThumb", () => {
-  it("keeps the compact Bold sample clear of the check mark", () => {
-    const { container: full } = render(<CaptionStyleThumb style="bold" />);
-    expect(full.innerHTML).toContain("text-[15px]");
-    cleanup();
+  const STYLES: CaptionStyle[] = [
+    "classic",
+    "bold",
+    "karaoke",
+    "boxed",
+    "minimal",
+  ];
+
+  it("centres every style's sample on one line, Minimal too", () => {
+    const placements = STYLES.map((style) => {
+      const { container } = render(<CaptionStyleThumb style={style} />);
+      const sample = container.querySelector(
+        `[data-caption-sample="${style}"]`,
+      ) as HTMLElement;
+      const classes = sample.className;
+      cleanup();
+      return classes;
+    });
+    for (const classes of placements) {
+      expect(classes).toContain("top-1/2");
+      expect(classes).toContain("-translate-y-1/2");
+      expect(classes).toContain("whitespace-nowrap");
+    }
+    // The same placement for every style: none sits lower than the rest.
+    expect(new Set(placements).size).toBe(1);
+  });
+
+  it("sizes the sample to its card, so it fits a small tile and a large one alike", () => {
     const { container } = render(<CaptionStyleThumb style="bold" compact />);
-    expect(container.innerHTML).toContain("text-[13px]");
-    expect(container.innerHTML).toContain("top-[62%]");
+    const card = container.firstElementChild as HTMLElement;
+    expect(card.className).toContain("[container-type:size]");
+    expect(container.innerHTML).toMatch(/text-\[\d+(\.\d+)?cqw\]/);
   });
 });

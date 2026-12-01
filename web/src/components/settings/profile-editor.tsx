@@ -254,7 +254,7 @@ export function ProfileEditor({
     <section
       aria-label={`${profile.name} options`}
       data-testid="profile-editor"
-      className="flex flex-col @container"
+      className="@container flex flex-col"
     >
       {header && (
         <div className="flex min-w-0 items-center gap-2.5 pb-4">
@@ -348,7 +348,11 @@ export function ProfileEditor({
         />
       </SettingRow>
 
-      <SettingRow icon={<ClockIcon />} title="Clip length" titleLevel={titleLevel}>
+      <SettingRow
+        icon={<ClockIcon />}
+        title="Clip length"
+        titleLevel={titleLevel}
+      >
         <ClipLengthMenu
           value={profile.clip_length}
           onChange={(clipLength) => onChange({ clip_length: clipLength })}
