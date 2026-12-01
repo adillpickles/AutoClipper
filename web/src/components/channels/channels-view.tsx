@@ -353,40 +353,42 @@ export function ChannelsView() {
   }, [channels, loads, localJobs, jobs, finished, starting]);
 
   // The tiles on screen per channel: one channel's whole listing, or two rows' worth in "All".
+  // (Cheap, so worked out on each render; the VODs go on to the queue requests.)
   const rowCount = useRowVodCount();
-  const shown = useMemo(() => {
-    const byChannel: Record<string, ShownVod[]> = {};
-    for (const { login } of channels) {
-      if (selected && login !== selected) continue;
-      const vods = states[login]?.vods ?? [];
-      byChannel[login] = selected ? vods : vods.slice(0, rowCount);
-    }
-    return byChannel;
-  }, [selected, channels, states, rowCount]);
-  const visible = useMemo(() => Object.values(shown).flat(), [shown]);
+  const shown: Record<string, ShownVod[]> = {};
+  for (const { login } of channels) {
+    if (selected && login !== selected) continue;
+    const vods = states[login]?.vods ?? [];
+    shown[login] = selected ? vods : vods.slice(0, rowCount);
+  }
+  const visible = Object.values(shown).flat();
+  // The VOD IDs on screen per channel ("login:id,id|login:id"), for the "New" marks below.
+  const shownKey = Object.entries(shown)
+    .map(
+      ([login, vods]) =>
+        `${login}:${vods.map(({ vod }) => vod.video_id).join(",")}`,
+    )
+    .join("|");
 
   // The selected VODs that are on screen and can still be queued, in display order, by channel.
-  const chosen = useMemo(() => {
-    const seen = new Set<string>();
-    const result: Array<{ login: string; vod: ChannelVod }> = [];
-    for (const [login, vods] of Object.entries(shown)) {
-      for (const { vod, state } of vods) {
-        if (seen.has(vod.video_id)) continue;
-        seen.add(vod.video_id);
-        if (selectedIds.has(vod.video_id) && isSelectable(state)) {
-          result.push({ login, vod });
-        }
+  const chosen: Array<{ login: string; vod: ChannelVod }> = [];
+  const chosenIds = new Set<string>();
+  for (const [login, vods] of Object.entries(shown)) {
+    for (const { vod, state } of vods) {
+      if (chosenIds.has(vod.video_id)) continue;
+      chosenIds.add(vod.video_id);
+      if (selectedIds.has(vod.video_id) && isSelectable(state)) {
+        chosen.push({ login, vod });
       }
     }
-    return result;
-  }, [shown, selectedIds]);
+  }
   const anySelectable = visible.some(({ state }) => isSelectable(state));
 
   const exitSelectMode = useCallback(() => {
     setSelectMode(false);
     setSelectedIds(new Set());
     setQueueError(null);
-  }, []);
+  }, [setSelectMode, setSelectedIds, setQueueError]);
 
   useEffect(() => {
     if (!selectMode) return;
@@ -489,7 +491,8 @@ export function ChannelsView() {
   }
 
   async function processAll(login: string) {
-    const vods = states[login]?.processable ?? [];
+    // A copy: the batch is sent from it after this render's lists may have changed.
+    const vods = [...(states[login]?.processable ?? [])];
     if (vods.length === 0 || processing[login]) return;
     setProcessing((previous) => ({
       ...previous,
@@ -561,15 +564,12 @@ export function ChannelsView() {
   // listing, which a row doesn't show).
   const tilesOnScreen = mounted && !orphanParam && !credentialsError;
   useEffect(() => {
-    if (!tilesOnScreen) return;
-    for (const [login, vods] of Object.entries(shown)) {
-      if (vods.length === 0) continue;
-      markVodsSeen(
-        login,
-        vods.map(({ vod }) => vod.video_id),
-      );
+    if (!tilesOnScreen || !shownKey) return;
+    for (const part of shownKey.split("|")) {
+      const [login, ids] = part.split(":");
+      if (ids) markVodsSeen(login, ids.split(","));
     }
-  }, [tilesOnScreen, shown]);
+  }, [tilesOnScreen, shownKey]);
 
   if (!mounted) return <PageSkeleton />;
 

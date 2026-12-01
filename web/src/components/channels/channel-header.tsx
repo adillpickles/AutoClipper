@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useId, useState, type ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 
 import { Avatar } from "@/components/ui/avatar";
 import { Button, FOCUS_RING } from "@/components/ui/button";
