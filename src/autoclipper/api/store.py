@@ -124,7 +124,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     finished_at TEXT,
     options_json TEXT,
     broadcaster_login TEXT,
-    profile_image_url TEXT
+    profile_image_url TEXT,
+    renders_tracked INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs (created_at DESC, seq DESC, job_id DESC);
 
@@ -210,6 +211,9 @@ class StoredJobRecord:
     options: JobOptions = field(default_factory=JobOptions)
     broadcaster_login: str | None = None
     profile_image_url: str | None = None
+    # Finished under #302 or later, so its automatic renders are marked (`automatic`); jobs
+    # finished before it read as False and report no `automatic_renders`.
+    renders_tracked: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -427,6 +431,10 @@ class JobStore:
                 if column not in job_cols:
                     conn.execute(f"ALTER TABLE jobs ADD COLUMN {column} TEXT")
                     conn.commit()
+            # Jobs from before #302 read NULL: their automatic renders weren't marked.
+            if "renders_tracked" not in job_cols:
+                conn.execute("ALTER TABLE jobs ADD COLUMN renders_tracked INTEGER")
+                conn.commit()
             if "caption_style" not in render_cols:
                 conn.execute("ALTER TABLE renders ADD COLUMN caption_style TEXT")
                 conn.commit()
@@ -557,6 +565,7 @@ class JobStore:
             _options_json(record.options),
             record.broadcaster_login,
             record.profile_image_url,
+            1 if record.renders_tracked else 0,
         )
         with self._lock, self._conn:
             self._conn.execute(
@@ -566,9 +575,9 @@ class JobStore:
                     broadcaster_id, broadcaster_display_name, duration_s, thumbnail_url,
                     candidate_count, result_path, progress_json, warnings_json, error_json,
                     created_at, started_at, updated_at, finished_at, options_json,
-                    broadcaster_login, profile_image_url
+                    broadcaster_login, profile_image_url, renders_tracked
                 ) VALUES (
-                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
                 )
                 ON CONFLICT(job_id) DO UPDATE SET
                     seq = excluded.seq,
@@ -593,7 +602,8 @@ class JobStore:
                     finished_at = excluded.finished_at,
                     options_json = excluded.options_json,
                     broadcaster_login = excluded.broadcaster_login,
-                    profile_image_url = excluded.profile_image_url
+                    profile_image_url = excluded.profile_image_url,
+                    renders_tracked = excluded.renders_tracked
                 """,
                 params,
             )
@@ -782,6 +792,7 @@ def _row_to_job(row: sqlite3.Row, base_dir: Path) -> StoredJobRecord:
         profile_image_url=_parse_opt_str(
             _optional_column(row, "profile_image_url"), "profile_image_url"
         ),
+        renders_tracked=bool(_optional_column(row, "renders_tracked")),
     )
 
 

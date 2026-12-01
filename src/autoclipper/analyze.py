@@ -134,9 +134,9 @@ AUDIO_DOWNLOAD_SHARE: Final = 85.2 / (85.2 + 35.0)
 """The download's share of the ``downloading_audio`` stage (#287), about 71 %.
 
 The pilot ingest (docs/data/pilot-report.md § 9) took 85.2 s per VOD-hour to download audio.
-Checking the downloaded file and converting it to WAV took 35 s per VOD-hour in #302's real-run
-check (77 s for a 2.2-hour VOD, on a machine running other work; the pilot's 5.2 s per hour
-timed the conversion alone). The stage's ``stage_fraction`` is the download's fraction times
+Checking the downloaded file and converting it to WAV took about 35 s per VOD-hour in #302's
+real-run check, on a machine running other work (the pilot's 5.2 s per hour timed the
+conversion alone). The stage's ``stage_fraction`` is the download's fraction times
 this, and holds there while the file is checked and converted.
 `autoclipper.api.estimate.STAGE_COSTS` uses the same figures."""
 

@@ -91,7 +91,11 @@ export const CAPTION_PLACEMENTS: readonly CaptionPlacement[] = [
 export interface CaptionOptions {
   text_color: string | null;
   stroke_color: string | null;
-  /** The word being spoken, in the styles that light it up (karaoke, bold). */
+  /**
+   * The lit word: `bold`'s word being spoken and `karaoke`'s words already spoken; `classic`,
+   * `boxed` and `minimal` light the word being spoken in it when it's set. So it applies to
+   * every style.
+   */
   highlight_color: string | null;
   placement: CaptionPlacement | null;
 }

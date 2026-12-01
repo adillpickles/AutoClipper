@@ -262,7 +262,8 @@ class CaptionOptions(BaseModel):
 
     text_color: str | None = None
     stroke_color: str | None = None
-    # The colour of the word being spoken, in the styles that light it up (karaoke, bold).
+    # The lit word: `bold`'s word being spoken and `karaoke`'s words already spoken; `classic`,
+    # `boxed` and `minimal` light the word being spoken in it when it's set.
     highlight_color: str | None = None
     placement: CaptionPlacement | None = None
 

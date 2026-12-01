@@ -545,6 +545,9 @@ class _JobRecord:
     # True from the moment the job is done until its automatic renders are queued (§ 6.1a), so
     # its `automatic_renders` say the count isn't known yet. Not persisted.
     queuing_outputs: bool = False
+    # It finished under #302 or later, so its automatic renders are marked (`automatic`) and
+    # `automatic_renders` can count them; jobs finished before it report None. Persisted.
+    renders_tracked: bool = False
 
     def model(
         self,
@@ -595,6 +598,7 @@ class _JobRecord:
             options=self.options,
             broadcaster_login=self.broadcaster_login,
             profile_image_url=self.profile_image_url,
+            renders_tracked=self.renders_tracked,
         )
 
 
@@ -1076,6 +1080,7 @@ class MockService:
                 options=stored.options,
                 broadcaster_login=stored.broadcaster_login,
                 profile_image_url=stored.profile_image_url,
+                renders_tracked=stored.renders_tracked,
             )
             if record.state in ("queued", "running"):
                 record.state = "failed"
@@ -2054,10 +2059,11 @@ class MockService:
     ) -> JobRenderProgress | None:
         """How far a done job's automatic renders have got (§ 3.4, § 6.1a); None until done.
 
-        `renders` are the job's renders when the caller has them, else all of the service's.
-        Call with the lock held.
+        Also None for a job finished before #302 (`renders_tracked`): its renders weren't marked,
+        so a count would wrongly say there's nothing to render. `renders` are the job's renders
+        when the caller has them, else all of the service's. Call with the lock held.
         """
-        if record.state != "done":
+        if record.state != "done" or not record.renders_tracked:
             return None
         pool = self._renders.values() if renders is None else renders
         mine = [r for r in pool if r.job_id == record.job_id and r.automatic]
@@ -3457,8 +3463,13 @@ class MockService:
 
     # --- Workers -------------------------------------------------------------------------------
 
-    def _sleep(self, share: float = 1.0) -> None:
-        """Wait `share` of a mock step (`step_s`)."""
+    def _sleep(self) -> None:
+        """Wait one mock step (`step_s`)."""
+        if self.step_s > 0:
+            time.sleep(self.step_s)
+
+    def _sleep_part(self, share: float) -> None:
+        """Wait `share` of a mock step: the parts of a stage that reports its fraction."""
         if self.step_s > 0:
             time.sleep(self.step_s * share)
 
@@ -3557,7 +3568,10 @@ class MockService:
                         )
                         record.times.updated_at = self.clock()
                         self._persist_job(record)
-                self._sleep(1.0 / len(fractions))
+                if len(fractions) == 1:
+                    self._sleep()
+                else:
+                    self._sleep_part(1.0 / len(fractions))
             if scenario.error is not None and index == scenario.fail_at_stage:
                 with self._lock:
                     record = self._jobs.get(job_id)
@@ -3586,6 +3600,7 @@ class MockService:
             record.state = "done"
             record.progress = None
             record.queuing_outputs = self._queues_outputs(record)
+            record.renders_tracked = True
             record.times.updated_at = record.times.finished_at = now
             self._persist_job(record)
         self._queue_top_exports(job_id)
@@ -3744,6 +3759,7 @@ class MockService:
             rec.state = "done"
             rec.progress = None
             rec.queuing_outputs = self._queues_outputs(rec)
+            rec.renders_tracked = True
             rec.times.updated_at = rec.times.finished_at = now
             self._persist_job(rec)
         log.info(

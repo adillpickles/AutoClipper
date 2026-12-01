@@ -681,13 +681,14 @@ def test_the_mock_runner_reports_made_up_audio_fractions(
 ) -> None:
     seen: list[tuple[str, float | None]] = []
 
-    def look(self: MockService, share: float = 1.0) -> None:
+    def look(self: MockService, share: float | None = None) -> None:
         del share
         for job in self.list_jobs().items:
             if job.state == "running" and job.progress is not None:
                 seen.append((job.progress.stage, job.progress.stage_fraction))
 
     monkeypatch.setattr(MockService, "_sleep", look)
+    monkeypatch.setattr(MockService, "_sleep_part", look)
     client, _ = make()
 
     _job(client)
@@ -701,3 +702,29 @@ def test_the_mock_runner_reports_made_up_audio_fractions(
     assert failed["progress"]["stage"] == "downloading_audio"
     assert failed["progress"]["stage_fraction"] is None
     assert seen[-1] == ("downloading_audio", None)
+
+
+def test_automatic_renders_survive_a_restart_and_are_unknown_for_older_jobs(
+    make: Make, tmp_path: Path
+) -> None:
+    client, _ = make(auto_export_top=1)
+    new = _job(client)
+    old = _job(client, "9000000002")
+    assert old["automatic_renders"]["total"] == 1
+    _restart(client)
+    # As a job and its renders saved before #302 read: nothing marked.
+    with sqlite3.connect(tmp_path / "artifacts" / "library-mock.db") as conn:
+        conn.execute("UPDATE jobs SET renders_tracked = NULL WHERE job_id = ?", (old["job_id"],))
+        conn.execute("UPDATE renders SET automatic = NULL WHERE job_id = ?", (old["job_id"],))
+
+    again, _ = make(auto_export_top=1)
+
+    assert again.get(f"{API}/jobs/{new['job_id']}").json()["automatic_renders"] == {
+        "total": 1,
+        "done": 1,
+        "failed": 0,
+        "queuing": False,
+    }
+    # Unknown, not "nothing to render".
+    assert again.get(f"{API}/jobs/{old['job_id']}").json()["automatic_renders"] is None
+    assert _summary(again, old["job_id"])["automatic_renders"] is None
