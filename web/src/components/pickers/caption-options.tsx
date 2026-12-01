@@ -10,7 +10,6 @@ import { useId, type KeyboardEvent } from "react";
 import { FOCUS_RING } from "@/components/ui/button";
 import { CheckIcon } from "@/components/ui/icons";
 import { handleRovingKey } from "@/components/ui/roving";
-import { SegmentedToggle } from "@/components/ui/segmented-toggle";
 import type {
   CaptionOptions,
   CaptionPlacement,
@@ -257,6 +256,70 @@ function ColorRow({
   );
 }
 
+const PLACEMENT_CHOICES: readonly (CaptionPlacement | null)[] = [
+  null,
+  "top",
+  "center",
+  "bottom",
+];
+
+/**
+ * Where captions sit: the style's own height ("Default") or top, middle or bottom (§ 6.6a). Four
+ * equal segments that share whatever width there is, so they fit the editor's narrow panel. A
+ * radio group: one Tab stop, arrows move and select.
+ */
+function PlacementChoice({
+  value,
+  onChange,
+}: {
+  value: CaptionPlacement | null;
+  onChange: (placement: CaptionPlacement | null) => void;
+}) {
+  const labelId = useId();
+  return (
+    <div className="flex min-w-0 flex-col gap-1.5 @lg:flex-row @lg:items-center @lg:gap-3">
+      <span id={labelId} className="text-sm text-ink-secondary @lg:w-20">
+        Placement
+      </span>
+      <div
+        role="radiogroup"
+        aria-labelledby={labelId}
+        onKeyDown={(event: KeyboardEvent<HTMLDivElement>) =>
+          handleRovingKey(event, PLACEMENT_CHOICES, value, onChange)
+        }
+        className="grid w-full max-w-sm grid-cols-4 gap-0.5 rounded-pill bg-surface-control p-0.5"
+      >
+        {PLACEMENT_CHOICES.map((placement) => {
+          const selected = placement === value;
+          return (
+            <button
+              key={placement ?? "default"}
+              type="button"
+              role="radio"
+              aria-checked={selected}
+              // The style's own height: Screen share's seam, Minimal a little lower.
+              title={
+                placement === null
+                  ? "The caption style's own height"
+                  : undefined
+              }
+              tabIndex={selected ? 0 : -1}
+              onClick={() => onChange(placement)}
+              className={`h-7 min-w-0 truncate rounded-pill px-1.5 text-sm transition-colors duration-150 ${FOCUS_RING} ${
+                selected
+                  ? "bg-surface-elevated font-medium text-ink-primary"
+                  : "text-ink-secondary hover:text-ink-primary"
+              }`}
+            >
+              {placement === null ? "Default" : PLACEMENT_LABELS[placement]}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 /**
  * The live preview: the layout's example picture (the highlights video's 16:9 frame when
  * `layout` is null) with the sample caption in the chosen colours, where the renderer puts it.
@@ -381,27 +444,10 @@ export function CaptionOptionsControl({
               onChange={(color) => set({ [field]: color })}
             />
           ))}
-          <div className="flex min-w-0 flex-col gap-1.5 @lg:flex-row @lg:items-center @lg:gap-3">
-            <span className="text-sm text-ink-secondary @lg:w-20">
-              Placement
-            </span>
-            <SegmentedToggle<CaptionPlacement | "default">
-              label="Caption placement"
-              size="sm"
-              options={[
-                { value: "default", label: "Default" },
-                ...(["top", "center", "bottom"] as const).map((placement) => ({
-                  value: placement,
-                  label: PLACEMENT_LABELS[placement],
-                })),
-              ]}
-              value={options?.placement ?? "default"}
-              onChange={(placement) =>
-                set({ placement: placement === "default" ? null : placement })
-              }
-              className="max-w-full [scrollbar-width:none] overflow-x-auto"
-            />
-          </div>
+          <PlacementChoice
+            value={options?.placement ?? null}
+            onChange={(placement) => set({ placement })}
+          />
         </div>
       </div>
       <div className="flex min-h-5 flex-wrap items-start justify-between gap-x-4 gap-y-1">

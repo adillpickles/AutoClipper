@@ -1,0 +1,269 @@
+// @vitest-environment jsdom
+
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
+import { useState } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { CaptionOptions, CaptionStyle } from "@/lib/api/types";
+
+import {
+  CaptionOptionsControl,
+  captionOptionNotes,
+  colorName,
+} from "./caption-options";
+import { captionSamplePosition, litColor } from "./style-samples";
+
+afterEach(cleanup);
+
+const NONE: CaptionOptions = {
+  text_color: null,
+  stroke_color: null,
+  highlight_color: null,
+  placement: null,
+};
+
+function Control({
+  style = "classic",
+  initial = null,
+  onChange = () => {},
+  unsupported = false,
+}: {
+  style?: CaptionStyle;
+  initial?: CaptionOptions | null;
+  onChange?: (next: CaptionOptions | null) => void;
+  unsupported?: boolean;
+}) {
+  const [value, setValue] = useState(initial);
+  return (
+    <CaptionOptionsControl
+      style={style}
+      value={value}
+      layout="stacked"
+      unsupported={unsupported}
+      onChange={(next) => {
+        setValue(next);
+        onChange(next);
+      }}
+    />
+  );
+}
+
+function row(name: string): HTMLElement {
+  return screen.getByRole("radiogroup", { name });
+}
+
+describe("CaptionOptionsControl", () => {
+  it("starts on each option's style default and reports changes as the server keeps them", () => {
+    const onChange = vi.fn();
+    render(<Control onChange={onChange} />);
+    for (const name of ["Text", "Outline", "Highlight"]) {
+      expect(
+        within(row(name)).getAllByRole("radio")[0].getAttribute("aria-checked"),
+      ).toBe("true");
+    }
+    expect(
+      within(row("Text")).getAllByRole("radio")[0].getAttribute("aria-label"),
+    ).toBe("Style default (White)");
+    // Classic lights no word of its own.
+    expect(
+      within(row("Highlight"))
+        .getAllByRole("radio")[0]
+        .getAttribute("aria-label"),
+    ).toBe("Style default (none)");
+
+    fireEvent.click(within(row("Text")).getByRole("radio", { name: "Green" }));
+    expect(onChange).toHaveBeenLastCalledWith({
+      ...NONE,
+      text_color: "#4ADE80",
+    });
+    fireEvent.click(screen.getByRole("radio", { name: "Top" }));
+    expect(onChange).toHaveBeenLastCalledWith({
+      ...NONE,
+      text_color: "#4ADE80",
+      placement: "top",
+    });
+    // Back to the style's own value, one option at a time: all default is null.
+    fireEvent.click(within(row("Text")).getAllByRole("radio")[0]);
+    fireEvent.click(screen.getByRole("radio", { name: "Default" }));
+    expect(onChange).toHaveBeenLastCalledWith(null);
+  });
+
+  it("takes a custom colour, upper-cased, and marks it chosen", () => {
+    const onChange = vi.fn();
+    render(<Control onChange={onChange} />);
+    const custom = screen.getByLabelText("Custom outline colour");
+    fireEvent.change(custom, { target: { value: "#12ab34" } });
+    expect(onChange).toHaveBeenLastCalledWith({
+      ...NONE,
+      stroke_color: "#12AB34",
+    });
+    // No chip is chosen; the picker names the colour and Tab lands on "Style default".
+    for (const radio of within(row("Outline")).getAllByRole("radio")) {
+      expect(radio.getAttribute("aria-checked")).toBe("false");
+    }
+    expect(
+      screen.getByLabelText("Custom outline colour: #12AB34"),
+    ).toBeTruthy();
+    expect(within(row("Outline")).getAllByRole("radio")[0].tabIndex).toBe(0);
+  });
+
+  it("moves through the colours with the arrow keys", () => {
+    const onChange = vi.fn();
+    render(<Control onChange={onChange} />);
+    fireEvent.keyDown(row("Highlight"), { key: "ArrowRight" });
+    expect(onChange).toHaveBeenLastCalledWith({
+      ...NONE,
+      highlight_color: "#FFFFFF",
+    });
+    fireEvent.keyDown(screen.getByRole("radiogroup", { name: "Placement" }), {
+      key: "End",
+    });
+    expect(onChange).toHaveBeenLastCalledWith({
+      ...NONE,
+      highlight_color: "#FFFFFF",
+      placement: "bottom",
+    });
+  });
+
+  it("puts the style's own look back in one click", () => {
+    const onChange = vi.fn();
+    render(
+      <Control
+        initial={{ ...NONE, text_color: "#F472B6", placement: "center" }}
+        onChange={onChange}
+      />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Use the style's own look" }),
+    );
+    expect(onChange).toHaveBeenLastCalledWith(null);
+    expect(
+      screen.queryByRole("button", { name: "Use the style's own look" }),
+    ).toBeNull();
+  });
+
+  it("previews the colours and the placement on the layout's picture", () => {
+    render(
+      <Control
+        style="bold"
+        initial={{ ...NONE, text_color: "#22D3EE", placement: "bottom" }}
+      />,
+    );
+    const preview = screen.getByTestId("caption-options-preview");
+    expect(preview.querySelector("img")?.getAttribute("src")).toBe(
+      "/layouts/stacked.webp",
+    );
+    expect(
+      preview
+        .querySelector("[data-caption-edge]")
+        ?.getAttribute("data-caption-edge"),
+    ).toBe("bottom");
+    const sample = preview.querySelector("[data-sample-style]") as HTMLElement;
+    expect(sample.style.color).toBe("rgb(34, 211, 238)");
+    // Bold's lit word keeps its own yellow.
+    expect(
+      (sample.querySelector("[data-lit]") as HTMLElement).style.color,
+    ).toBe("rgb(255, 230, 0)");
+  });
+
+  it("says why when the server doesn't render them", () => {
+    render(<Control unsupported />);
+    expect(
+      screen.getByTestId("caption-options-unsupported").textContent,
+    ).toMatch(/newer AutoClipper server/);
+    expect(screen.queryByRole("radiogroup", { name: "Text" })).toBeNull();
+  });
+});
+
+describe("captionOptionNotes", () => {
+  it("warns when the lit word would be the text's colour", () => {
+    expect(
+      captionOptionNotes("bold", { ...NONE, text_color: "#ffe600" }, null),
+    ).toEqual([
+      "The highlighted word is the same colour as the text, so it won't stand out.",
+    ]);
+    expect(
+      captionOptionNotes(
+        "karaoke",
+        { ...NONE, highlight_color: "#FFFFFF" },
+        null,
+      ),
+    ).toEqual([
+      "The spoken words are the same colour as the rest, so they won't light up.",
+    ]);
+    // Classic lights nothing unless a highlight is set.
+    expect(captionOptionNotes("classic", null, null)).toEqual([]);
+  });
+
+  it("warns when a placement puts captions over the facecam", () => {
+    expect(
+      captionOptionNotes("classic", { ...NONE, placement: "top" }, "stacked"),
+    ).toEqual(["On Split facecam, Top puts the captions over the facecam."]);
+    expect(
+      captionOptionNotes(
+        "classic",
+        { ...NONE, placement: "bottom" },
+        "screenshare",
+      ),
+    ).toEqual([
+      "On Screen share, Bottom puts the captions over the facecam; Default keeps them on the seam above it.",
+    ]);
+    expect(
+      captionOptionNotes("classic", { ...NONE, placement: "top" }, "fit"),
+    ).toEqual([]);
+  });
+});
+
+describe("caption samples", () => {
+  it("light the style's own word, or the chosen colour", () => {
+    expect(litColor("bold", null)).toBe("#FFE600");
+    expect(litColor("karaoke", null)).toBe("#4ADE80");
+    expect(litColor("classic", null)).toBeNull();
+    expect(litColor("classic", { ...NONE, highlight_color: "#F472B6" })).toBe(
+      "#F472B6",
+    );
+  });
+
+  it("sit where the renderer puts them", () => {
+    const unplaced = { centerY: 74, minimalBottom: 19.3 };
+    expect(
+      captionSamplePosition({ style: "classic", placement: null, ...unplaced }),
+    ).toEqual({ edge: "center", percent: 74 });
+    expect(
+      captionSamplePosition({ style: "minimal", placement: null, ...unplaced }),
+    ).toEqual({ edge: "bottom", percent: 19.3 });
+    // A placement is the same for every style: 300 px down, the middle, 460 px up (of 1920).
+    expect(
+      captionSamplePosition({
+        style: "minimal",
+        placement: "top",
+        ...unplaced,
+      }),
+    ).toEqual({ edge: "top", percent: (300 / 1920) * 100 });
+    expect(
+      captionSamplePosition({
+        style: "bold",
+        placement: "center",
+        ...unplaced,
+      }),
+    ).toEqual({ edge: "center", percent: 50 });
+    expect(
+      captionSamplePosition({
+        style: "minimal",
+        placement: "bottom",
+        ...unplaced,
+      }),
+    ).toEqual({ edge: "bottom", percent: (460 / 1920) * 100 });
+  });
+
+  it("names the ready-made colours and spells out the rest", () => {
+    expect(colorName("#ffe600")).toBe("Yellow");
+    expect(colorName("#123abc")).toBe("#123ABC");
+  });
+});

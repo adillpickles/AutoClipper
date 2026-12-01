@@ -283,6 +283,52 @@ describe("SettingsView: profiles", () => {
     expect((await profileList()).closest(".bg-surface-panel")).toBeNull();
   });
 
+  it("saves caption colours and placement with the profile", async () => {
+    state.getHealth.mockResolvedValue({ ...HEALTH, caption_options: true });
+    render(<SettingsView />);
+    await profileList();
+
+    const colours = within(editor()).getByRole("group", {
+      name: "Caption colours and placement",
+    });
+    fireEvent.click(
+      within(
+        within(colours).getByRole("radiogroup", { name: "Text" }),
+      ).getByRole("radio", { name: "Yellow" }),
+    );
+    fireEvent.click(within(colours).getByRole("radio", { name: "Middle" }));
+    // The style samples show the colour too.
+    const styles = within(editor()).getByRole("radiogroup", {
+      name: "Caption style",
+    });
+    expect(
+      (
+        within(styles)
+          .getByRole("radio", { name: "Classic" })
+          .querySelector("[data-sample-style]") as HTMLElement
+      ).style.color,
+    ).toBe("rgb(255, 230, 0)");
+
+    await waitFor(
+      () => expect(state.updateProfiles).toHaveBeenCalled(),
+      SAVE_WAIT,
+    );
+    expect(lastSaved().profiles[0].caption_options).toEqual({
+      text_color: "#FFE600",
+      stroke_color: null,
+      highlight_color: null,
+      placement: "center",
+    });
+  });
+
+  it("says caption colours need a newer server when it doesn't render them", async () => {
+    render(<SettingsView />);
+    await profileList();
+    expect(
+      within(editor()).getByTestId("caption-options-unsupported"),
+    ).toBeTruthy();
+  });
+
   it("auto-saves edits after a pause and shows a Saved tick", async () => {
     render(<SettingsView />);
     await profileList();
