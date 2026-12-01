@@ -301,5 +301,7 @@ def test_a_check_never_saves_a_sighting(
     assert _memory_file(memory)["observations"] == learned["observations"]
     assert memory.recall(VOD, None) == box
     # One sighting per clip, however often a clip was rendered again.
-    sources = [o["source"] for o in _memory_file(memory)["observations"]]
+    observations = _memory_file(memory)["observations"]
+    assert isinstance(observations, list)
+    sources = [o["source"] for o in observations]  # pyright: ignore[reportUnknownVariableType]
     assert len(sources) == len(set(sources))
