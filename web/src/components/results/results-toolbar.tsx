@@ -1,8 +1,8 @@
 "use client";
 
 // The results toolbar: Grid / List / Timeline and "Top 10 · 7 ready" on the left; on the right
-// the warnings (an icon with a count that opens a list, never a banner), "Highlights video",
-// "Download ▾" and ⋯ (Re-analyze, Open on Twitch).
+// the warnings (an icon with a count that opens a list, never a banner), "Highlights video" and
+// "Download ▾". Re-analyze and the VOD on Twitch are in the page's header, beside the VOD.
 
 import {
   ArchiveDownloadMenu,
@@ -10,22 +10,16 @@ import {
   useArchiveDownloads,
 } from "@/components/archive-downloads";
 import { Button, FOCUS_RING } from "@/components/ui/button";
-import { iconButtonClasses } from "@/components/ui/icon-button";
 import {
-  ExternalLinkIcon,
   FilmIcon,
   GridIcon,
   ListIcon,
-  MoreIcon,
-  RefreshIcon,
   TimelineIcon,
   WarningIcon,
 } from "@/components/ui/icons";
-import { Menu, MenuItem } from "@/components/ui/menu";
 import { Popover } from "@/components/ui/popover";
 import { SegmentedToggle } from "@/components/ui/segmented-toggle";
 import { Tooltip } from "@/components/ui/tooltip";
-import { vodTimestampUrl } from "@/lib/share";
 import { PHONE_QUERY, useMediaQuery } from "@/lib/use-media-query";
 
 export type ResultsView = "grid" | "list" | "timeline";
@@ -83,17 +77,14 @@ function WarningsButton({ notes }: { notes: readonly ResultsNote[] }) {
 
 export function ResultsToolbar({
   jobId,
-  videoId,
   view,
   onViewChange,
   shown,
   ready,
   notes,
   onOpenHighlights,
-  onReanalyze,
 }: {
   jobId: string;
-  videoId: string;
   view: ResultsView;
   onViewChange: (view: ResultsView) => void;
   /** Clips on screen (the top 10, or fewer). 0 hides the view toggle. */
@@ -101,10 +92,8 @@ export function ResultsToolbar({
   ready: number;
   notes: readonly ResultsNote[];
   onOpenHighlights: () => void;
-  onReanalyze: () => void;
 }) {
   const archives = useArchiveDownloads(jobId);
-  const twitch = vodTimestampUrl(videoId);
   const phone = useMediaQuery(PHONE_QUERY);
   return (
     <div className="flex flex-col gap-2">
@@ -160,37 +149,6 @@ export function ResultsToolbar({
               />
             </>
           )}
-          <Menu
-            label="More actions"
-            trigger={(props) => (
-              <Tooltip content="More">
-                <button
-                  type="button"
-                  aria-label="More actions"
-                  {...props}
-                  className={iconButtonClasses()}
-                >
-                  <MoreIcon />
-                </button>
-              </Tooltip>
-            )}
-          >
-            <MenuItem
-              icon={<RefreshIcon className="size-4" />}
-              onSelect={onReanalyze}
-            >
-              Re-analyze…
-            </MenuItem>
-            {twitch && (
-              <MenuItem
-                icon={<ExternalLinkIcon className="size-4" />}
-                href={twitch}
-                external
-              >
-                Open on Twitch
-              </MenuItem>
-            )}
-          </Menu>
         </div>
       </div>
       <ArchiveStatusText status={archives.status} />

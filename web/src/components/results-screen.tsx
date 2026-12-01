@@ -1,9 +1,10 @@
 "use client";
 
-// The results page (#30, overhauled in #264). While the analysis is queued or running it shows
-// the progress on the VOD's thumbnail and empty clip tiles; once it's done, the top 10 clips as
-// a grid, a list or the stream timeline, with a pop-up per clip (`?clip=<candidate_id>`, one
-// history entry, so Back closes it). `/jobs/<job_id>` redirects here (next.config.ts).
+// The results page (#30, overhauled in #264, reworked in #308). While the analysis is queued or
+// running it shows its progress; once it's done, a header with the VOD (its one title, a big
+// thumbnail and Re-analyze), then the top 10 clips across the page's width as a grid, a list or
+// the stream timeline, with a pop-up per clip (`?clip=<candidate_id>`, one history entry, so
+// Back closes it). `/jobs/<job_id>` redirects here (next.config.ts).
 
 import { useParams, useSearchParams } from "next/navigation";
 import {
@@ -21,8 +22,12 @@ import { ClipDialog } from "@/components/results/clip-dialog";
 import { ClipGrid, ClipGridSkeleton } from "@/components/results/clip-grid";
 import { ClipRow } from "@/components/results/clip-row";
 import {
+  ResultsBackLink,
+  ResultsHeader,
+} from "@/components/results/results-header";
+import { layoutFallbackMessages } from "@/components/results/results-notes";
+import {
   ResultsToolbar,
-  RESULTS_VIEWS,
   type ResultsNote,
   type ResultsView,
 } from "@/components/results/results-toolbar";
@@ -32,17 +37,20 @@ import {
   type ClipExports,
 } from "@/components/results/use-clip-exports";
 import { useJobResult } from "@/components/results/use-job-result";
-import { Breadcrumbs, TopBarTitle } from "@/components/shell/top-bar-title";
-import { Button, ButtonLink, FOCUS_RING } from "@/components/ui/button";
+import { TopBarTitle } from "@/components/shell/top-bar-title";
+import { Button, ButtonLink } from "@/components/ui/button";
 import { Dialog, DialogHeader } from "@/components/ui/dialog";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ErrorState } from "@/components/ui/error-state";
-import { IconButton } from "@/components/ui/icon-button";
-import { CloseIcon } from "@/components/ui/icons";
 import { Spinner } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SERVER_UNREACHABLE_MESSAGE } from "@/lib/api/client";
-import type { AnalysisResult, Candidate, JobOptions } from "@/lib/api/types";
+import type {
+  AnalysisResult,
+  Candidate,
+  JobOptions,
+  JobSummary,
+} from "@/lib/api/types";
 import { clipLayoutNote, isClipReady, PENDING_CLIP } from "@/lib/clip-export";
 import { isTrimReset, rememberedTrims, type SavedTrim } from "@/lib/job-state";
 import { displayScores } from "@/lib/score";
@@ -61,8 +69,15 @@ const loadHighlights = () =>
 const LOAD_FAILED_MESSAGE =
   "This part of the page didn't download. Check your connection and try again.";
 
-/** Where the chosen view (grid, list or timeline) is remembered. */
+/** Where the chosen view is remembered: grid or list (#308). */
 export const VIEW_STORAGE_KEY = "autoclipper.results-view";
+
+/**
+ * The views a results page opens on. The timeline is a place to visit, not to land: picking it
+ * isn't remembered, and an older visit that saved it opens on the grid, so a freshly finished
+ * analysis always opens on its clips (#308).
+ */
+const REMEMBERED_VIEWS: readonly ResultsView[] = ["grid", "list"];
 
 function preloadWhenIdle(): () => void {
   // A failed prefetch is fine: opening the view loads the chunk again, with a retry.
@@ -81,9 +96,12 @@ function preloadWhenIdle(): () => void {
 function storedView(): ResultsView {
   try {
     const value = window.localStorage.getItem(VIEW_STORAGE_KEY);
-    return (RESULTS_VIEWS as readonly string[]).includes(value ?? "")
-      ? (value as ResultsView)
-      : "grid";
+    if ((REMEMBERED_VIEWS as readonly string[]).includes(value ?? "")) {
+      return value as ResultsView;
+    }
+    // A value an older version saved ("timeline") or anything else: drop it.
+    if (value !== null) window.localStorage.removeItem(VIEW_STORAGE_KEY);
+    return "grid";
   } catch {
     return "grid";
   }
@@ -155,27 +173,11 @@ function JobResults({ jobId }: { jobId: string }) {
   const { view, summary, reset } = useJobResult(jobId, attempt);
   const retry = useReanalyze(jobId);
 
-  // The breadcrumb names what the header names: the VOD's title, else its ID.
-  const job =
-    view.kind === "active" || view.kind === "failed" || view.kind === "result"
-      ? view.job
-      : null;
-  const title =
-    (view.kind === "result" ? view.result.vod.title : null) ??
-    summary?.title ??
-    null;
-  const crumb =
-    title ??
-    (job
-      ? `VOD ${job.video_id}`
-      : view.kind === "missing"
-        ? "Not found"
-        : "Analysis");
+  // The top bar only leads back to the Library (with this analysis outlined): the page itself
+  // names the VOD, once (#308).
   const crumbs = (
     <TopBarTitle>
-      <Breadcrumbs
-        items={[{ label: "Library", href: "/library" }, { label: crumb }]}
-      />
+      <ResultsBackLink jobId={view.kind === "missing" ? null : jobId} />
     </TopBarTitle>
   );
 
@@ -250,7 +252,7 @@ function JobResults({ jobId }: { jobId: string }) {
           jobId={jobId}
           result={view.result}
           options={view.job.options}
-          thumbnailUrl={summary?.thumbnail_url ?? null}
+          summary={summary}
         />
       );
       break;
@@ -283,15 +285,17 @@ function ResultsView({
   jobId,
   result,
   options,
-  thumbnailUrl,
+  summary,
 }: {
   jobId: string;
   result: AnalysisResult;
   /** The job's options: its automatic clips and highlights video follow them (#268). */
   options: JobOptions | undefined;
-  /** The VOD's thumbnail, behind the grid's covers until their clips are ready. */
-  thumbnailUrl: string | null;
+  /** The job's summary: the VOD's thumbnail and the channel's login and avatar. */
+  summary: JobSummary | null;
 }) {
+  // The VOD's thumbnail: the header's picture, and behind the grid's covers until they're ready.
+  const thumbnailUrl = summary?.thumbnail_url ?? null;
   const exports = useClipExports(jobId, result, options);
   const { clips, captionsStatus, captionsFallback } = exports;
   const searchParams = useSearchParams();
@@ -312,17 +316,18 @@ function ResultsView({
     message: warning.message,
   }));
   // Finished clips that don't look exactly as asked (a split layout without a facecam, or a
-  // layout or caption style the server no longer offers, § 6.1a): one entry here, and each
-  // clip's pop-up says why.
-  const fellBack = top.filter(
-    (c) => clipLayoutNote(clips[c.candidate_id]) !== null,
+  // layout or caption style the server no longer offers, § 6.1a): one plain entry per kind
+  // here ("No facecam was found in clips 2–10, so they use a center crop."), and each clip's
+  // pop-up gives its own note.
+  const fellBack = top.flatMap((c) => {
+    const clip = clips[c.candidate_id];
+    return clip?.kind === "export" && clipLayoutNote(clip) !== null
+      ? [{ rank: c.rank, export: clip.export }]
+      : [];
+  });
+  layoutFallbackMessages(fellBack).forEach((message, index) =>
+    notes.push({ key: `layout_fallback_${index}`, message }),
   );
-  if (fellBack.length > 0) {
-    notes.push({
-      key: "layout_fallback",
-      message: `${clipList(fellBack.map((c) => c.rank))} didn't render exactly as this analysis asked. Open ${fellBack.length === 1 ? "it" : "a clip"} to see why.`,
-    });
-  }
   if (captionsStatus === "unavailable") {
     notes.push({
       key: "captions_unavailable",
@@ -400,6 +405,7 @@ function ResultsView({
 
   function changeView(next: ResultsView) {
     setView(next);
+    if (!REMEMBERED_VIEWS.includes(next)) return;
     try {
       window.localStorage.setItem(VIEW_STORAGE_KEY, next);
     } catch {
@@ -408,89 +414,92 @@ function ResultsView({
   }
 
   return (
-    <div className="flex flex-col gap-5">
-      <h1 className="sr-only">{vod.title}</h1>
-      <ResultsToolbar
-        jobId={jobId}
-        videoId={vod.video_id}
-        view={view}
-        onViewChange={changeView}
-        shown={top.length}
-        ready={ready}
-        notes={notes}
-        onOpenHighlights={() => setHighlightsOpen(true)}
+    <div className="flex flex-col gap-6 sm:gap-8">
+      <ResultsHeader
+        vod={vod}
+        thumbnailUrl={thumbnailUrl}
+        channelLogin={summary?.broadcaster_login}
+        avatarUrl={summary?.profile_image_url}
+        reused={reused}
         onReanalyze={() => setReanalyzeOpen(true)}
+        onDismissReused={() => replaceParam("reused", null)}
       />
-      {reused && (
-        <ReusedNote
-          onReanalyze={() => setReanalyzeOpen(true)}
-          onDismiss={() => replaceParam("reused", null)}
+      {/* Positioned, so the header's glow fades out under it, not over it. */}
+      <div className="relative flex flex-col gap-5">
+        <ResultsToolbar
+          jobId={jobId}
+          view={view}
+          onViewChange={changeView}
+          shown={top.length}
+          ready={ready}
+          notes={notes}
+          onOpenHighlights={() => setHighlightsOpen(true)}
         />
-      )}
 
-      {top.length === 0 ? (
-        <EmptyState
-          title="No moments stood out"
-          description={
-            result.warnings.length > 0
-              ? "Nothing could be ranked from the signals that were available for this VOD."
-              : result.n_viewer_clips_total === 0
-                ? "Chat and audio stayed steady and nobody clipped this VOD, so there's nothing to rank."
-                : "Chat and audio stayed steady through this VOD, so there's nothing to rank."
-          }
-          action={
-            <ButtonLink href="/" variant="primary">
-              Try another VOD
-            </ButtonLink>
-          }
-        />
-      ) : view === "list" ? (
-        <ol
-          role="list"
-          aria-label="Clips"
-          className="mx-auto flex w-full max-w-4xl flex-col gap-8"
-        >
-          {top.map((candidate) => (
-            <li key={candidate.candidate_id}>
-              <ClipRow
-                jobId={jobId}
-                candidate={candidate}
-                score={scores.get(candidate.candidate_id) ?? 50}
-                clip={clips[candidate.candidate_id] ?? PENDING_CLIP}
-                vod={vod}
-                warnings={result.warnings}
-                onRetry={exports.retry}
-                onRender={
-                  clips[candidate.candidate_id]?.kind === "idle"
-                    ? exports.request
-                    : undefined
-                }
-              />
-            </li>
-          ))}
-        </ol>
-      ) : view === "timeline" ? (
-        <TimelineView
-          jobId={jobId}
-          result={result}
-          scores={scores}
-          selectedId={openClip?.candidate_id ?? null}
-          onOpen={openFromTimeline}
-          onShowGrid={() => changeView("grid")}
-        />
-      ) : (
-        <ClipGrid
-          jobId={jobId}
-          candidates={top}
-          scores={scores}
-          clips={clips}
-          vod={vod}
-          backdrop={thumbnailUrl}
-          onOpen={open}
-          onRetry={exports.retry}
-          onRender={exports.request}
-        />
-      )}
+        {top.length === 0 ? (
+          <EmptyState
+            title="No moments stood out"
+            description={
+              result.warnings.length > 0
+                ? "Nothing could be ranked from the signals that were available for this VOD."
+                : result.n_viewer_clips_total === 0
+                  ? "Chat and audio stayed steady and nobody clipped this VOD, so there's nothing to rank."
+                  : "Chat and audio stayed steady through this VOD, so there's nothing to rank."
+            }
+            action={
+              <ButtonLink href="/" variant="primary">
+                Try another VOD
+              </ButtonLink>
+            }
+          />
+        ) : view === "list" ? (
+          <ol
+            role="list"
+            aria-label="Clips"
+            className="grid grid-cols-1 gap-x-10 gap-y-9 xl:grid-cols-2"
+          >
+            {top.map((candidate) => (
+              <li key={candidate.candidate_id}>
+                <ClipRow
+                  jobId={jobId}
+                  candidate={candidate}
+                  score={scores.get(candidate.candidate_id) ?? 50}
+                  clip={clips[candidate.candidate_id] ?? PENDING_CLIP}
+                  vod={vod}
+                  warnings={result.warnings}
+                  onRetry={exports.retry}
+                  onRender={
+                    clips[candidate.candidate_id]?.kind === "idle"
+                      ? exports.request
+                      : undefined
+                  }
+                />
+              </li>
+            ))}
+          </ol>
+        ) : view === "timeline" ? (
+          <TimelineView
+            jobId={jobId}
+            result={result}
+            scores={scores}
+            selectedId={openClip?.candidate_id ?? null}
+            onOpen={openFromTimeline}
+            onShowGrid={() => changeView("grid")}
+          />
+        ) : (
+          <ClipGrid
+            jobId={jobId}
+            candidates={top}
+            scores={scores}
+            clips={clips}
+            vod={vod}
+            backdrop={thumbnailUrl}
+            onOpen={open}
+            onRetry={exports.retry}
+            onRender={exports.request}
+          />
+        )}
+      </div>
 
       {openClip && (
         <ClipDialog
@@ -528,40 +537,6 @@ function ResultsView({
           onClose={() => setReanalyzeOpen(false)}
         />
       )}
-    </div>
-  );
-}
-
-/** "Clip 3", "Clips 1 and 4", "Clips 1, 2 and 5". */
-function clipList(ranks: readonly number[]): string {
-  if (ranks.length === 1) return `Clip ${ranks[0]}`;
-  return `Clips ${ranks.slice(0, -1).join(", ")} and ${ranks.at(-1)}`;
-}
-
-/** One quiet line (not a banner) when an earlier analysis of this VOD was opened. */
-function ReusedNote({
-  onReanalyze,
-  onDismiss,
-}: {
-  onReanalyze: () => void;
-  onDismiss: () => void;
-}) {
-  return (
-    <div
-      role="status"
-      className="-mt-2 flex flex-wrap items-center gap-x-1 text-sm text-ink-secondary"
-    >
-      <span>Opened your earlier analysis of this VOD.</span>
-      <button
-        type="button"
-        onClick={onReanalyze}
-        className={`rounded-[4px] px-0.5 font-medium text-ink-primary underline decoration-ink-tertiary/60 underline-offset-[3px] hover:decoration-ink-primary ${FOCUS_RING}`}
-      >
-        Re-analyze
-      </button>
-      <IconButton label="Dismiss" size="sm" tooltip={false} onClick={onDismiss}>
-        <CloseIcon />
-      </IconButton>
     </div>
   );
 }

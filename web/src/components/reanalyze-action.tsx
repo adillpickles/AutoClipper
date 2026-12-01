@@ -41,7 +41,7 @@ export function useReanalyze(jobId: string) {
   return { pending, error, reanalyze };
 }
 
-/** The ⋯ menu's "Re-analyze": a confirm, since it renders every clip again. */
+/** The results header's "Re-analyze": a confirm, since it renders every clip again. */
 export function ReanalyzeDialog({
   jobId,
   onClose,

@@ -1,19 +1,23 @@
 "use client";
 
-// The list row's left column: a big score out of 100 and letter grades for Chat, Audio and
-// Viewer clips, each with its one-line reason on hover and keyboard focus.
+// A clip's score and grades: the colored 0–100 score as plain text (the timeline's list), as a
+// ring in a cover's corner (grid tiles, list players) or beside the grades (the pop-up), and the
+// letter grades for Chat, Audio and Viewer clips, always all three, with their one-line notes.
+// Scores and grades come from `lib/score.ts`; nothing here decides them.
+
+import { useEffect, useRef } from "react";
 
 import { Tooltip } from "@/components/ui/tooltip";
-import type { AnalysisWarning, Candidate } from "@/lib/api/types";
 import {
-  gradesFor,
   gradeTone,
   SCORE_TEXT,
   scoreTone,
+  type Grade,
+  type ScoreTone,
   type SignalGrade,
 } from "@/lib/score";
 
-/** The colored 0–100 score (grid tiles use it at 18px, the list at 28px). */
+/** The colored 0–100 score (the timeline's moment list). */
 export function ScoreValue({
   value,
   size = "md",
@@ -40,102 +44,198 @@ export function ScoreValue({
   );
 }
 
-function GradeRow({
-  grade,
-  inline,
+const RING_STROKE: Record<ScoreTone, string> = {
+  high: "stroke-score-high",
+  mid: "stroke-score-mid",
+  low: "stroke-score-low",
+};
+
+/** How long the ring takes to fill when it appears, and the app's ease-out curve. */
+const RING_FILL = { duration: 700, easing: "cubic-bezier(0.16, 1, 0.3, 1)" };
+
+/**
+ * The score as a ring filled to its value, with the number inside. `sm` sits on a dark disc in
+ * a cover's corner; `lg` stands beside the grades in the pop-up. The ring fills in from empty
+ * when it appears (a Web Animation, so the drawn value is always the real one; skipped under
+ * reduced motion and where the browser can't animate).
+ */
+export function ScoreRing({
+  value,
+  size = "sm",
+  className = "",
 }: {
-  grade: SignalGrade;
-  /** In a row (narrow screens): "A Chat" side by side instead of a two-column line. */
-  inline: boolean;
+  value: number;
+  size?: "sm" | "lg";
+  className?: string;
 }) {
-  const tone = SCORE_TEXT[gradeTone(grade.grade)];
+  const tone = scoreTone(value);
+  const filled = Math.min(100, Math.max(0, value));
+  const large = size === "lg";
+  const arcRef = useRef<SVGCircleElement | null>(null);
+  useEffect(() => {
+    const arc = arcRef.current;
+    if (!arc || typeof arc.animate !== "function") return;
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    const animation = arc.animate(
+      [{ strokeDashoffset: 100 }, { strokeDashoffset: 100 - filled }],
+      RING_FILL,
+    );
+    return () => animation.cancel();
+  }, [filled]);
   return (
-    <li>
-      <Tooltip
-        side="right"
-        content={
-          <span className="flex flex-col gap-0.5">
-            <span>
-              <span className={`font-semibold ${tone}`}>{grade.grade}</span>{" "}
-              <span className="font-semibold">{grade.label}</span>
-            </span>
-            <span className="font-normal text-ink-secondary">
-              {grade.reason}
-            </span>
-          </span>
-        }
+    <span
+      data-testid="score-ring"
+      className={`relative inline-flex shrink-0 items-center justify-center rounded-full ${
+        large
+          ? "size-16"
+          : "size-9 bg-black/70 shadow-[0_0_0_1px_rgb(255_255_255/0.08)] backdrop-blur-sm"
+      } ${className}`}
+    >
+      <svg
+        viewBox="0 0 36 36"
+        aria-hidden="true"
+        className={`absolute -rotate-90 ${large ? "inset-0 size-full" : "inset-0.5 size-8"}`}
       >
-        <span
-          tabIndex={0}
-          className={`-mx-1.5 cursor-default items-baseline rounded-control px-1.5 py-0.5 text-sm outline-none hover:bg-surface-control focus-visible:outline-2 focus-visible:outline-focus-ring ${
-            inline
-              ? "inline-flex gap-1"
-              : "grid grid-cols-[1.75rem_minmax(0,1fr)] gap-1"
-          }`}
-        >
-          <span className={`font-semibold tabular-nums ${tone}`}>
-            {grade.grade === "–" ? (
-              <>
-                <span aria-hidden="true">–</span>
-                <span className="sr-only">no grade</span>
-              </>
-            ) : (
-              grade.grade
-            )}
-          </span>
-          <span
-            className={`truncate text-ink-secondary ${inline ? "" : "text-right"}`}
-          >
-            {grade.label}
-          </span>
-          <span className="sr-only">: {grade.reason}</span>
-        </span>
-      </Tooltip>
-    </li>
+        <circle
+          cx="18"
+          cy="18"
+          r="15.5"
+          fill="none"
+          strokeWidth={large ? 2.5 : 3}
+          className="stroke-white/12"
+        />
+        <circle
+          ref={arcRef}
+          cx="18"
+          cy="18"
+          r="15.5"
+          fill="none"
+          pathLength={100}
+          strokeWidth={large ? 2.5 : 3}
+          strokeLinecap="round"
+          strokeDasharray="100"
+          strokeDashoffset={100 - filled}
+          className={RING_STROKE[tone]}
+        />
+      </svg>
+      <span
+        className={`relative font-bold tabular-nums ${
+          large
+            ? `text-[1.375rem] leading-none ${SCORE_TEXT[tone]}`
+            : "text-[0.8125rem] leading-none text-white"
+        }`}
+      >
+        <span className="sr-only">Score</span> {value}{" "}
+        <span className="sr-only">out of 100</span>
+      </span>
+    </span>
   );
 }
 
-/** "92 /100" with the three grades under it. */
-export function ScorePanel({
-  candidate,
-  score,
-  warnings = [],
-  layout = "column",
+const GRADE_TILE: Record<ScoreTone | "none", string> = {
+  high: "bg-score-high/14 text-score-high",
+  mid: "bg-score-mid/14 text-score-mid",
+  low: "bg-score-low/14 text-score-low",
+  none: "border border-dashed border-border-strong text-ink-tertiary",
+};
+
+/** A grade's letter on a small tinted square; "–" (not available) is dashed and quiet. */
+export function GradeLetter({
+  grade,
+  size = "md",
 }: {
-  candidate: Candidate;
-  score: number;
-  /** The result's warnings (a missing chat replay changes the Chat grade's reason). */
-  warnings?: readonly Pick<AnalysisWarning, "code">[];
-  /** A column (desktop list) or a row (narrow screens). */
-  layout?: "column" | "row";
+  grade: Grade;
+  size?: "sm" | "md";
 }) {
-  const grades = gradesFor(candidate, warnings);
   return (
-    <div
-      className={`flex shrink-0 gap-2 ${
-        layout === "row"
-          ? "flex-row items-center gap-4"
-          : "w-28 flex-col items-stretch"
-      }`}
+    <span
+      className={`inline-flex shrink-0 items-center justify-center rounded-control font-bold tabular-nums ${
+        size === "sm" ? "h-5 min-w-5 px-1 text-2xs" : "h-7 min-w-7 px-1 text-sm"
+      } ${GRADE_TILE[gradeTone(grade)]}`}
     >
-      <p className="flex items-baseline gap-0.5">
-        <ScoreValue value={score} size="lg" />
-        <span className="text-2xs font-medium text-ink-secondary">/100</span>
-      </p>
+      {grade === "–" ? (
+        <>
+          <span aria-hidden="true">–</span>
+          <span className="sr-only">not available</span>
+        </>
+      ) : (
+        grade
+      )}
+    </span>
+  );
+}
+
+/**
+ * Chat, Audio and Viewer clips, always all three. `notes` (the pop-up) puts each grade's
+ * one-line note under its name; `chips` (the list) keeps them to one row of small chips with
+ * the note on hover and keyboard focus, and for screen readers.
+ */
+export function GradeList({
+  grades,
+  variant = "notes",
+  className = "",
+}: {
+  grades: readonly SignalGrade[];
+  variant?: "notes" | "chips";
+  className?: string;
+}) {
+  if (variant === "chips") {
+    return (
       <ul
         aria-label="Grades"
-        className={
-          layout === "row" ? "flex flex-wrap gap-x-2" : "flex flex-col"
-        }
+        className={`flex flex-wrap items-center gap-1.5 ${className}`}
       >
         {grades.map((grade) => (
-          <GradeRow
-            key={grade.family}
-            grade={grade}
-            inline={layout === "row"}
-          />
+          <li key={grade.family}>
+            <Tooltip
+              side="bottom"
+              content={
+                <span className="flex max-w-64 flex-col gap-0.5">
+                  <span className="font-semibold">{grade.label}</span>
+                  <span className="font-normal text-ink-secondary">
+                    {grade.reason}
+                  </span>
+                </span>
+              }
+            >
+              <span
+                tabIndex={0}
+                data-grade={grade.grade}
+                className="inline-flex h-7 cursor-default items-center gap-1.5 rounded-pill bg-surface-control py-1 pr-2.5 pl-1 text-sm text-ink-secondary outline-none hover:bg-surface-elevated focus-visible:outline-2 focus-visible:outline-focus-ring"
+              >
+                <GradeLetter grade={grade.grade} size="sm" />
+                <span>{grade.label}</span>
+                <span className="sr-only">: {grade.reason}</span>
+              </span>
+            </Tooltip>
+          </li>
         ))}
       </ul>
-    </div>
+    );
+  }
+  return (
+    <ul
+      aria-label="Grades"
+      className={`flex min-w-0 flex-col gap-2.5 ${className}`}
+    >
+      {grades.map((grade) => (
+        <li
+          key={grade.family}
+          data-grade={grade.grade}
+          className="flex min-w-0 items-start gap-2.5"
+        >
+          <GradeLetter grade={grade.grade} />
+          <span className="flex min-w-0 flex-col">
+            <span className="text-sm leading-5 font-medium text-ink-primary">
+              {grade.label}
+              <span className="sr-only">:</span>
+            </span>
+            <span className="text-sm leading-5 text-pretty break-words text-ink-secondary">
+              {grade.reason}
+            </span>
+          </span>
+        </li>
+      ))}
+    </ul>
   );
 }

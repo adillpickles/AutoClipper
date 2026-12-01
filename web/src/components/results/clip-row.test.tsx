@@ -6,6 +6,7 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -120,26 +121,32 @@ afterEach(() => {
 });
 
 describe("ClipRow", () => {
-  it("shows the score, grades, title, place in the stream, reason and signals", () => {
+  it("shows the score on the player, then the title, grades, summary and signals", () => {
     renderRow(DONE);
 
     expect(screen.getByRole("heading", { level: 3 }).textContent).toBe(
-      "#1 Loud audio & laughing chat",
+      "Clip 1: Loud audio & laughing chat",
     );
-    expect(screen.getAllByText("99").length).toBeGreaterThan(0);
-    expect(screen.getByText(/1:58–2:28/)).toBeTruthy();
-    expect(
-      screen
-        .getByRole("link", { name: "Watch clip 1 on Twitch" })
-        .getAttribute("href"),
-    ).toBe("https://www.twitch.tv/videos/9000000001?t=1m58s");
+    expect(screen.getByTestId("score-ring").textContent).toContain("Score 99");
+    // No timestamp row: the title links to the moment on Twitch.
+    expect(screen.queryByText(/1:58–2:28/)).toBeNull();
+    const title = screen.getByRole("link", {
+      name: "Loud audio & laughing chat",
+    });
+    expect(title.getAttribute("href")).toBe(
+      "https://www.twitch.tv/videos/9000000001?t=1m58s",
+    );
+    expect(title.getAttribute("target")).toBe("_blank");
     expect(screen.getByText(RICH_CANDIDATE.reason!)).toBeTruthy();
+    const grades = screen.getByRole("list", { name: "Grades" });
+    expect(grades.querySelectorAll("li")).toHaveLength(3);
     const signals = screen.getByRole("list", { name: "Signals" });
+    expect(signals.closest("details")).not.toBeNull();
     expect(signals.textContent).toContain("Chat rate");
     expect(signals.textContent).toContain("6× usual stream rate (z=3.4)");
   });
 
-  it("puts the pop-up's score and actions on solid panels, and keeps the player 9:16", () => {
+  it("is one card in the pop-up: the player 9:16 beside the text, round actions without words", () => {
     render(
       <ClipRow
         jobId="job_1"
@@ -149,18 +156,29 @@ describe("ClipRow", () => {
         vod={VOD}
         onRetry={vi.fn()}
         variant="dialog"
+        titleId="title"
       />,
     );
-    // Over the scrim, nothing under the pop-up may show through these columns (#281).
-    for (const id of ["clip-score-column", "clip-actions-column"]) {
-      expect(screen.getByTestId(id).className).toMatch(/bg-surface-panel/);
-      expect(screen.getByTestId(id).className).toMatch(/border-border-strong/);
-    }
-    // The player keeps its own height rather than the text column's.
+    // One surface: no panels of its own inside the dialog's card.
+    const row = screen.getByTestId("clip-row");
+    expect(row.querySelector(".bg-surface-panel")).toBeNull();
+    expect(row.querySelector(".rounded-card.border")).toBeNull();
+    expect(screen.getByRole("heading", { level: 2 }).id).toBe("title");
+    // The player is as tall as the card and 9:16.
     const player = screen
       .getByLabelText(/^Clip 1, 1:58–2:28/)
       .closest(".aspect-\\[9\\/16\\]");
-    expect(player?.className).toContain("self-start");
+    expect(player?.className).toMatch(/lg:h-\[min\(86dvh,48rem\)\]/);
+    // The grades carry their notes on screen.
+    const grades = screen.getByRole("list", { name: "Grades" });
+    expect(grades.textContent).toContain("Chat:");
+    expect(grades.textContent).toContain("Chat rate: 6× usual stream rate");
+    const actions = screen.getByRole("group", { name: "Clip actions" });
+    expect(actions.textContent?.trim()).toBe("");
+    for (const link of within(actions).getAllByRole("link")) {
+      expect(link.className).toContain("rounded-pill");
+      expect(link.className).toContain("size-11");
+    }
   });
 
   it("falls back cleanly for legacy 1.0 candidates without explanation fields", () => {
@@ -175,12 +193,12 @@ describe("ClipRow", () => {
       top_signals: ["chat_msg_rate_z"],
     });
     expect(screen.getByRole("heading", { level: 3 }).textContent).toBe(
-      "#9 Chat surge",
+      "Clip 9: Chat surge",
     );
     // The reason and the signal line both fall back to the feature's phrase.
     expect(screen.getAllByText("Chat exploded")).toHaveLength(2);
     // Chat leads the top signals (A), two viewer clips (B).
-    const grades = screen.getAllByRole("list", { name: "Grades" })[0];
+    const grades = screen.getByRole("list", { name: "Grades" });
     expect(grades.textContent).toContain("AChat");
     expect(grades.textContent).toContain("BViewer clips");
   });

@@ -1,9 +1,10 @@
 "use client";
 
-// The clip pop-up: one clip's list row floating on a dark scrim over the results (the score
-// and grades, the clip's card, and its actions), with ↑ ↓ ✕ above the card, the ↑/↓ keys to
-// step through the clips, and Escape or ✕ to close. The results screen keeps the open clip in
-// the URL (`?clip=<candidate_id>`), so it can be shared and survives a reload, and Back closes it.
+// The clip pop-up: one card centred on a dark scrim (the whole screen below 1024px), with the
+// clip big on the left and everything about it beside it (`ClipRow variant="dialog"`). ↑ ↓ ✕ sit
+// at the card's top as round buttons, the ↑/↓ keys step through the clips, and Escape or ✕
+// closes it. The results screen keeps the open clip in the URL (`?clip=<candidate_id>`), so it
+// can be shared and survives a reload, and Back closes it.
 
 import { useEffect, useId, useRef } from "react";
 
@@ -15,7 +16,7 @@ import type { Candidate } from "@/lib/api/types";
 import { ClipRow, type ClipRowProps } from "./clip-row";
 
 const EDGE =
-  "aria-disabled:cursor-not-allowed aria-disabled:opacity-45 aria-disabled:hover:bg-surface-control";
+  "aria-disabled:cursor-not-allowed aria-disabled:opacity-40 aria-disabled:hover:bg-surface-control";
 
 /** Whether a key press belongs to a control that uses the arrow keys itself. */
 function arrowsBelongTo(target: EventTarget | null): boolean {
@@ -69,14 +70,10 @@ export function ClipDialog({
 
   const header = (
     <div className="flex items-center justify-between gap-3">
-      {/* On a panel too: the scrim alone lets the results show through. */}
-      <p
-        className="text-sm text-ink-secondary tabular-nums sm:inline-flex sm:h-8 sm:items-center sm:rounded-pill sm:border sm:border-border-strong sm:bg-surface-panel sm:px-3"
-        aria-live="polite"
-      >
+      <p className="text-sm text-ink-secondary tabular-nums" aria-live="polite">
         Clip {index + 1} of {sequence.length}
       </p>
-      <div className="flex items-center gap-1.5">
+      <div className="-mr-1 flex items-center gap-1.5">
         {/* aria-disabled, not disabled: the button keeps focus at the first or last clip. */}
         <IconButton
           label="Previous clip"
@@ -104,15 +101,9 @@ export function ClipDialog({
   );
 
   return (
-    <Dialog
-      labelledBy={titleId}
-      onClose={onClose}
-      variant="bare"
-      size="lg"
-      className="sm:max-w-4xl!"
-    >
-      {/* Not keyed by the clip: the ↑ ↓ ✕ buttons in the header keep focus while stepping. The
-          row keys its player and actions by clip instead. */}
+    <Dialog labelledBy={titleId} onClose={onClose} variant="media">
+      {/* Not keyed by the clip: the ↑ ↓ ✕ buttons keep focus while stepping. The row keys its
+          player and actions by clip instead. */}
       <ClipRow {...row} variant="dialog" titleId={titleId} header={header} />
     </Dialog>
   );

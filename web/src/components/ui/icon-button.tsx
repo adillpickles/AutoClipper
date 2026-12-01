@@ -17,7 +17,8 @@ import { Tooltip } from "./tooltip";
  * a results grid cover), `control` for a filled round button, `media` over video.
  */
 export type IconButtonVariant = "ghost" | "strong" | "control" | "media";
-export type IconButtonSize = "sm" | "md" | "lg";
+/** 28, 32, 36 and 44px (`xl`, the clip pop-up's round actions, a comfortable touch target). */
+export type IconButtonSize = "sm" | "md" | "lg" | "xl";
 
 const VARIANT_CLASS: Record<IconButtonVariant, string> = {
   ghost: `text-ink-secondary hover:bg-surface-control hover:text-ink-primary aria-expanded:bg-surface-control aria-expanded:text-ink-primary aria-pressed:bg-surface-elevated aria-pressed:text-ink-primary ${FOCUS_RING}`,
@@ -30,6 +31,7 @@ const SIZE_CLASS: Record<IconButtonSize, string> = {
   sm: "size-7 [&_svg]:size-3.5",
   md: "size-8 [&_svg]:size-4",
   lg: "size-9 [&_svg]:size-[1.125rem]",
+  xl: "size-11 [&_svg]:size-5",
 };
 
 export function iconButtonClasses({

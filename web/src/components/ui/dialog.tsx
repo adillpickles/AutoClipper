@@ -14,6 +14,8 @@ const FOCUSABLE = [
   "input:not([disabled]):not([type='hidden'])",
   "select:not([disabled])",
   "textarea:not([disabled])",
+  // A <details> element's summary is a Tab stop (the clip pop-up's "Details").
+  "details > summary:first-of-type",
   // Media with native controls is a Tab stop in every browser (the highlights player).
   "video[controls]",
   "audio[controls]",
@@ -33,8 +35,12 @@ export function focusableWithin(root: HTMLElement): HTMLElement[] {
  * click never throws away edits.
  *
  * `variant="bare"` drops the panel's surface and border and darkens the scrim, so the content
- * (the clip pop-up's score, card and actions) floats on it. On a phone it fills the screen on
- * the page's own background instead.
+ * floats on it. On a phone it fills the screen on the page's own background instead.
+ *
+ * `variant="media"` is one card for big media (the clip pop-up): from 1024px it's a panel as wide
+ * as its content (so the card you see is the box that's centred, at any size) on the darker
+ * scrim, capped to the screen with its content left to scroll inside; below that it fills the
+ * screen. `size` doesn't apply to it.
  */
 export function Dialog({
   labelledBy,
@@ -51,11 +57,12 @@ export function Dialog({
   onClose: () => void;
   initialFocus?: RefObject<HTMLElement | null>;
   size?: "md" | "lg";
-  variant?: "panel" | "bare";
+  variant?: "panel" | "bare" | "media";
   className?: string;
   children: ReactNode;
 }) {
   const bare = variant === "bare";
+  const media = variant === "media";
   const panelRef = useRef<HTMLDivElement | null>(null);
   // Kept in a ref so parent rerenders never restart the effects below.
   const closeRef = useRef(onClose);
@@ -138,13 +145,17 @@ export function Dialog({
   return (
     <div
       className={`fixed inset-0 z-50 flex justify-center ${
-        bare ? "items-center" : "items-end sm:items-center sm:p-6"
+        bare
+          ? "items-center"
+          : media
+            ? "items-center lg:p-6"
+            : "items-end sm:items-center sm:p-6"
       }`}
     >
       <div
         aria-hidden="true"
         className={`absolute inset-0 motion-safe:animate-scrim-in ${
-          bare ? "bg-scrim-strong" : "bg-scrim"
+          bare || media ? "bg-scrim-strong" : "bg-scrim"
         }`}
       />
       <div
@@ -155,17 +166,27 @@ export function Dialog({
         aria-describedby={describedBy}
         tabIndex={-1}
         onKeyDown={handleKeyDown}
-        className={`relative flex w-full flex-col focus:outline-none motion-safe:animate-dialog-in ${
-          bare
-            ? "h-dvh overflow-y-auto bg-surface-canvas p-4 sm:h-auto sm:max-h-[min(94dvh,56rem)] sm:bg-transparent sm:p-6"
-            : "max-h-[92dvh] overflow-hidden rounded-t-large border border-border-strong bg-surface-panel sm:max-h-[min(88dvh,52rem)] sm:rounded-large"
-        } ${size === "lg" ? "sm:max-w-2xl" : "sm:max-w-lg"} ${className}`}
+        className={`relative flex flex-col focus:outline-none motion-safe:animate-dialog-in ${
+          media
+            ? DIALOG_MEDIA_CLASS
+            : `w-full ${PANEL_CLASS[bare ? "bare" : "panel"]}`
+        } ${media ? "" : size === "lg" ? "sm:max-w-2xl" : "sm:max-w-lg"} ${className}`}
       >
         {children}
       </div>
     </div>
   );
 }
+
+const PANEL_CLASS: Record<"panel" | "bare", string> = {
+  bare: "h-dvh overflow-y-auto bg-surface-canvas p-4 sm:h-auto sm:max-h-[min(94dvh,56rem)] sm:bg-transparent sm:p-6",
+  panel:
+    "max-h-[92dvh] overflow-hidden rounded-t-large border border-border-strong bg-surface-panel sm:max-h-[min(88dvh,52rem)] sm:rounded-large",
+};
+
+/** The `media` card: the whole screen below 1024px, a card as wide as its content from there. */
+export const DIALOG_MEDIA_CLASS =
+  "h-dvh w-full overflow-y-auto bg-surface-canvas lg:h-auto lg:max-h-[min(94dvh,56rem)] lg:w-auto lg:max-w-full lg:overflow-hidden lg:rounded-large lg:border lg:border-border-strong lg:bg-surface-panel";
 
 /** Title bar of a dialog, with the close control on the right. */
 export function DialogHeader({
