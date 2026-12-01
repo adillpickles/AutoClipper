@@ -165,6 +165,10 @@ _PAD_CORNER_SLACK: Final = 0.12
 _SIDE_DOCK_MAX_FACE: Final = 0.1
 # Sides within this share of the frame edge are snapped to it.
 _SNAP: Final = 0.03
+# A border's run along its side bridges gaps up to this share of the frame, and a box is moved in
+# to a corner where its side borders end only past this many face sizes beyond the face (#301).
+_BORDER_GAP: Final = 0.03
+_BORDER_FACE_MARGIN: Final = 0.25
 
 # --- Frame by frame (#301) ---
 # A remembered (or partly seen) facecam is used for a clip when a live face of the right size
@@ -545,6 +549,18 @@ def _locate_in(
     right = right.checked(edges_x, rows)
     top = top.checked(edges_yt, cols)
     bottom = bottom.checked(edges_yt, cols)
+    # A box's side borders run its whole height, and its top and bottom borders its whole width:
+    # a bottom found below where the side borders end latched onto something under the overlay
+    # (a webcam whose dark lower edge barely shows against a dark panel, a strong line further
+    # down), so it's moved up to where they end (#301).
+    columns = (round(left.position), round(right.position))
+    top, bottom = _within_borders(
+        edges_x, edges_yt, (left, right), top, bottom, face_rows, columns, height
+    )
+    lines = (round(top.position), round(bottom.position))
+    left, right = _within_borders(
+        edges_yt, edges_x, (top, bottom), left, right, face_cols, lines, width
+    )
     region = _snap(
         (
             left.position / width,
@@ -814,6 +830,83 @@ def _side(
             index = int(candidates[0] if direction > 0 else candidates[-1])
             return _Side(float(lo_i + index), "edge", fallback)
     return _Side(fallback[0], fallback[1], fallback)
+
+
+def _border_run(
+    edges: npt.NDArray[np.float32], position: float, span: tuple[int, int]
+) -> tuple[int, int] | None:
+    """Where a border at `position` runs, along the axis of `edges`, through `span`.
+
+    `edges` is indexed ``[along, across]`` as `_coverage` reads it. The run is the stretch of
+    rows (or columns) where the border shows (within a pixel of `position`), bridging gaps of up
+    to `_BORDER_GAP` of the frame, that contains the middle of `span`; None if it doesn't show
+    there.
+    """
+    c = round(position)
+    c0, c1 = max(0, c - 1), min(edges.shape[1], c + 2)
+    if c1 <= c0:
+        return None
+    present = edges[:, c0:c1].max(axis=1) >= _BORDER_MIN_STRENGTH
+    gap = max(3, round(_BORDER_GAP * len(present)))
+    middle = (span[0] + span[1]) // 2
+    if not 0 <= middle < len(present) or not present[max(0, middle - gap) : middle + gap + 1].any():
+        return None
+    start = end = middle
+    missing = 0
+    while end + 1 < len(present) and missing <= gap:
+        end += 1
+        missing = 0 if present[end] else missing + 1
+    end -= missing
+    missing = 0
+    while start - 1 >= 0 and missing <= gap:
+        start -= 1
+        missing = 0 if present[start] else missing + 1
+    start += missing
+    return start, end
+
+
+def _within_borders(
+    side_edges: npt.NDArray[np.float32],
+    cross_edges: npt.NDArray[np.float32],
+    sides: tuple[_Side, _Side],
+    near: _Side,
+    far: _Side,
+    face_span: tuple[int, int],
+    cross_span: tuple[int, int],
+    limit: int,
+) -> tuple[_Side, _Side]:
+    """`near` and `far` moved in to where the box's `sides` borders end (`locate_facecam`).
+
+    Where an overlay's side border ends, its bottom (or top) border starts: a corner. So each
+    side found at a border gives the place its border stops (`_border_run`), and one that has a
+    crossing border there (`cross_edges`, along `cross_span`, the box's extent the other way)
+    is a corner; a line in the room behind the streamer that just ends isn't. `far` moves in to
+    the farthest such corner and `near` to the nearest, when they're inside it, away from the
+    frame edge, and at least `_BORDER_FACE_MARGIN` of a face past the face.
+    """
+    ends: list[int] = []
+    starts: list[int] = []
+    for side in sides:
+        if side.kind != "edge":
+            continue
+        run = _border_run(side_edges, side.position, face_span)
+        if run is None:
+            continue
+        if _coverage(cross_edges, run[1] + 1, cross_span) >= _MIN_BORDER_COVERAGE:
+            ends.append(run[1] + 1)
+        if _coverage(cross_edges, run[0], cross_span) >= _MIN_BORDER_COVERAGE:
+            starts.append(run[0])
+    margin = _BORDER_FACE_MARGIN * (face_span[1] - face_span[0])
+    slack = _SNAP * limit
+    if ends and far.kind != "frame":
+        corner = max(ends)
+        if far.position > corner + slack and corner >= face_span[1] + margin:
+            far = _Side(float(corner), "edge", far.fallback)
+    if starts and near.kind != "frame":
+        corner = min(starts)
+        if near.position < corner - slack and corner <= face_span[0] - margin:
+            near = _Side(float(corner), "edge", near.fallback)
+    return near, far
 
 
 def _snap(region: Region) -> Region:
