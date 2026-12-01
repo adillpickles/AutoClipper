@@ -3,6 +3,7 @@
 import math
 from datetime import UTC, datetime
 
+import numpy as np
 import polars as pl
 import pytest
 
@@ -320,6 +321,52 @@ def test_a_ranged_result_warns_only_about_gaps_in_its_range() -> None:
     assert marked.activity is not None
     assert marked.activity.chat is not None
     assert None in marked.activity.chat  # ...but the whole-VOD timeline still shows it missing
+
+
+def old_style_chat(windows: pl.DataFrame, rates: list[float], step_s: float) -> list[float | None]:
+    """The chat series a result saved before #304 has: every window's rate averaged into its
+    point, lost windows included as zeros."""
+    starts = windows["start_s"].to_numpy()
+    slot = np.floor(starts / step_s + 1e-9).astype(np.int64)
+    total = np.bincount(slot, weights=np.asarray(rates))
+    count = np.bincount(slot)
+    return [round(float(t / c), 3) for t, c in zip(total, count, strict=True)]
+
+
+@pytest.mark.parametrize(
+    ("duration_s", "lost"),
+    [
+        (6 * HOUR_S, (7200.0, 8100.0)),  # #304 review: 80 s points, a 15-minute gap
+        (6 * HOUR_S, (7500.0, 8700.0)),  # crossing points at both ends
+        (20000.0, (3000.0, 3900.0)),  # 70 s points
+        (10000.0, (1500.0, 2700.0)),  # 40 s points
+    ],
+)
+def test_an_old_long_vod_result_is_marked_where_the_pipeline_would_mark_it(
+    duration_s: float, lost: tuple[float, float]
+) -> None:
+    """#304 review: with points of 40, 70 or 80 s, the point crossing a gap's end holds the
+    first chat after it. Counted by its start, it shrank a 15-minute gap below the minimum and
+    the old result got no marking and no warning."""
+    windows = make_windows("v", duration_s)
+    rates = rates_with_chat_in(windows, (0.0, lost[0]), (lost[1], duration_s))
+    new = timeline_activity(windows, chat_frame(windows, rates), None, duration_s=duration_s)
+    assert new is not None
+    assert new.chat is not None
+    step_s = new.step_s
+    old = saved_result(old_style_chat(windows, rates, step_s), step_s=step_s, duration_s=duration_s)
+
+    marked = mark_missing_chat(old)
+
+    assert marked.activity is not None
+    assert marked.activity.chat is not None
+    nulls = [i for i, v in enumerate(marked.activity.chat) if v is None]
+    assert nulls == [i for i, v in enumerate(new.chat) if v is None]
+    assert len(nulls) >= math.floor((lost[1] - lost[0]) / step_s) - 1
+    assert [w.code for w in marked.warnings] == ["chat_partly_missing"]
+    # The points at the gap's edges keep their (lower) old values: nothing measured is blanked.
+    edges = [nulls[0] - 1, nulls[-1] + 1]
+    assert [marked.activity.chat[i] for i in edges] == [old.activity.chat[i] for i in edges]
 
 
 def test_a_new_result_is_already_marked() -> None:

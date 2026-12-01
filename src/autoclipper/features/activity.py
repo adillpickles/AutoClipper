@@ -132,10 +132,11 @@ def mark_missing_chat(result: AnalysisResult) -> AnalysisResult:
     Results analyzed before #304 have ``0`` chat points where the download lost messages (often
     replays saved before #240's single-thread download), and no warning. This measures
     the suspect gaps in the result's own chat series (each point's messages, its rate times its
-    length, counted by `binned_chat_coverage`), makes the points starting inside one ``None``
-    and, when a gap overlaps the analyzed part of the VOD and the result has no
-    ``chat_partly_missing`` warning yet, adds one that says to re-analyze. Every value outside
-    the gaps is kept.
+    length, counted by `binned_chat_coverage`; a point crossing a stretch boundary counts on its
+    chat side), makes the empty points starting inside one ``None`` and, when a gap overlaps the
+    analyzed part of the VOD and the result has no ``chat_partly_missing`` warning yet, adds one
+    that says to re-analyze. A point with chat is never blanked: one at a gap's edge mixes the
+    lost windows with measured ones, as `timeline_activity` would keep it.
 
     A result without chat activity, or whose chat has no suspect gap, comes back as is; so does
     one this already marked, and a new result (`timeline_activity` already leaves the gaps
@@ -147,12 +148,13 @@ def mark_missing_chat(result: AnalysisResult) -> AnalysisResult:
         return result
     step_s = activity.step_s
     starts_s = np.arange(activity.n_points, dtype=np.float64) * step_s
-    lengths_s = np.clip(np.minimum(starts_s + step_s, duration_s) - starts_s, 0.0, None)
+    ends_s = np.minimum(starts_s + step_s, duration_s)
+    lengths_s = np.clip(ends_s - starts_s, 0.0, None)
     rates = np.array([0.0 if v is None else v for v in activity.chat], dtype=np.float64)
-    coverage = binned_chat_coverage(starts_s, rates * lengths_s, duration_s)
+    coverage = binned_chat_coverage(starts_s, rates * lengths_s, duration_s, ends_s=ends_s)
     if not coverage.partly_missing:
         return result
-    lost = _in_gaps(starts_s, coverage.suspect_gaps)
+    lost = _in_gaps(starts_s, coverage.suspect_gaps) & (rates == 0)
     chat = tuple(None if gone else v for v, gone in zip(activity.chat, lost, strict=True))
     warnings = result.warnings
     span = (

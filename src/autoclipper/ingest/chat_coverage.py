@@ -98,11 +98,13 @@ class ChatCoverage:
 
         With `span` (the analyzed part of the VOD), it names only the gaps overlapping it. With
         `saved_result`, the gaps were found in a result saved before ingest checked its chat
-        downloads (#304): analyzing the VOD again downloads its chat again, so that's the fix.
+        downloads (#304). Analyzing the VOD again rebuilds the result from the VOD's current
+        chat: a replay saved before the fix is downloaded again first, one downloaded again
+        since is simply reused.
         """
         spans = self.describe_gaps(span=span)[: -len(" min")]
         fix = (
-            "Re-analyze the VOD to download its chat again"
+            "Re-analyze the VOD to rebuild its chat activity from the latest chat download"
             if saved_result
             else "Ingest already downloaded it a second time; to try once more, delete the "
             "VOD's file in interim/chat of the data directory and analyze again"
@@ -133,28 +135,56 @@ def chat_coverage(offsets_s: Iterable[float], duration_s: float) -> ChatCoverage
 
 
 def binned_chat_coverage(
-    starts_s: Iterable[float], counts: Iterable[float], duration_s: float
+    starts_s: Iterable[float],
+    counts: Iterable[float],
+    duration_s: float,
+    *,
+    ends_s: Iterable[float] | None = None,
 ) -> ChatCoverage:
     """Like `chat_coverage`, for chat already counted in bins: feature windows or timeline points.
 
-    Each bin's messages count toward the stretch holding its start, which is exact for bins that
-    never cross a stretch boundary (10 s windows: five-minute stretches are whole windows) and
-    close for coarser ones. Counts are rounded to whole messages (a rate times a length is
-    rarely an exact integer); a bin starting outside ``[0, duration_s]`` is left out.
+    A bin inside one stretch counts toward it, which is exact for 10 s feature windows (a
+    five-minute stretch is whole windows). Without `ends_s` every bin is taken to be such a
+    bin, counted by its start.
+
+    With `ends_s`, a bin that crosses a stretch boundary (a timeline point of 40, 70 or 80 s:
+    300 s isn't a multiple of them) could hold its messages on either side. It counts toward
+    the first stretch it overlaps that has chat from bins inside it, else toward the stretch
+    holding its start. A bin at a gap's edge then counts on the chat side, as its messages
+    must, and can't shrink the gap below its real length (#304).
+
+    Counts are rounded to whole messages (a rate times a length is rarely an exact integer); a
+    bin starting outside ``[0, duration_s]`` is left out.
 
     Raises:
-        ValueError: ``duration_s`` is not a positive finite number, or a count is negative or
-            not finite.
+        ValueError: ``duration_s`` is not a positive finite number, a count is negative or not
+            finite, or the arguments have different lengths.
     """
     stretches = _empty_stretches(duration_s)
-    n_messages = 0
-    for start, count in zip(starts_s, counts, strict=True):
+    last_index = len(stretches) - 1
+    starts = list(starts_s)
+    bin_counts = list(counts)
+    ends = starts if ends_s is None else list(ends_s)
+    if not len(starts) == len(bin_counts) == len(ends):
+        raise ValueError("starts_s, counts and ends_s must have the same length")
+    bins: list[tuple[int, int, int]] = []  # first stretch, last stretch, messages
+    for start, end, count in zip(starts, ends, bin_counts, strict=True):
         if not (math.isfinite(count) and count >= 0):
             raise ValueError(f"message counts must be finite and >= 0, got {count}")
         whole = round(count)
         if whole and 0.0 <= start <= duration_s:
-            stretches[min(int(start // STRETCH_S), len(stretches) - 1)] += whole
-            n_messages += whole
+            first = min(int(start // STRETCH_S), last_index)
+            # The end is exclusive: a bin ending exactly on a boundary stays in one stretch.
+            last = min(max(first, math.ceil(min(end, duration_s) / STRETCH_S) - 1), last_index)
+            bins.append((first, last, whole))
+    anchored = {first for first, last, _ in bins if first == last}
+    n_messages = 0
+    for first, last, whole in bins:
+        target = first
+        if first not in anchored:
+            target = next((k for k in range(first + 1, last + 1) if k in anchored), first)
+        stretches[target] += whole
+        n_messages += whole
     return _measure(stretches, n_messages, duration_s)
 
 
