@@ -985,6 +985,7 @@ describe("createMockClient library (listJobs and deleteJob)", () => {
       job_id: active.job_id,
       deleted: true,
       deleted_files: 0,
+      deleted_job_ids: [active.job_id],
     });
     await expect(client.getJob(active.job_id)).rejects.toMatchObject({
       status: 404,
@@ -1003,6 +1004,7 @@ describe("createMockClient library (listJobs and deleteJob)", () => {
       job_id: second.job_id,
       deleted: true,
       deleted_files: 1,
+      deleted_job_ids: [second.job_id],
     });
   });
 
