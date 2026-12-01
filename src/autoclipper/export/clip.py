@@ -33,6 +33,14 @@ preset or an estimated box, or detection failing. ``screenshare`` uses the same 
 memory for the whole clip. A caller that passes `facecam_detector` (tests, the API's mock) gets
 the whole-clip behaviour of #191.
 
+`resolve_layout` gives the `Layout` a render of a spec would encode, without rendering, so the
+API can tell whether a finished render still matches what the same request would get now
+(`autoclipper.export.reframe.layout_fingerprint`, #313).
+
+Captions (#313): `ClipSpec.caption_options` recolours and places the captions
+(`autoclipper.export.captions.CaptionOptions`); on a split layout a placed caption keeps clear
+of the seam between the panes, in every part of a clip framed in parts.
+
 Crop overrides (#260): `ClipSpec.crop` is the source area of the main pane (``center_crop``,
 and ``configured_region``, which then renders like ``center_crop``), the gameplay pane
 (``stacked``, shown where it was put instead of being moved off the facecam) or the top pane
@@ -54,6 +62,7 @@ from typing import Final, Literal
 
 from autoclipper.export.captions import (
     DEFAULT_CAPTION_STYLE,
+    CaptionOptions,
     CaptionStyle,
     Stage,
     Transcriber,
@@ -105,6 +114,10 @@ LAYOUT_NAMES: Final[tuple[LayoutName, ...]] = (
 )
 # The longest clip (api-contract.md § 5 `max_duration_s`, labeling.md § 2 export preset).
 MAX_CLIP_DURATION_S: Final = 90.0
+# Bumped when clip exports start rendering `ClipSpec.caption_options` differently. Exports from
+# before #313 were saved with their options but rendered without them; a reuse key with this
+# version (the API's) never matches theirs, so they render again with the options.
+CAPTION_OPTIONS_VERSION: Final = 1
 
 # Finds the facecam overlay in a source over an interval (file times); tests pass a fake.
 type FacecamDetector = Callable[[Path, Interval], FacecamDetection]
@@ -128,7 +141,8 @@ class LayoutWarning:
             (#218); empty when the caller didn't set one.
         kind: ``fallback`` (no facecam, a preset, an estimate, or detection failed) or
             ``full_camera`` (#301: the streamer's camera fills the frame for the whole clip, so
-            it's a crop centered on them; ``effective_layout`` is ``center_crop``).
+            ``stacked`` is a crop centered on them, ``effective_layout`` ``center_crop``, and
+            ``screenshare`` shows the whole frame, ``fit``).
     """
 
     message: str
@@ -187,6 +201,8 @@ class ClipSpec:
         video_id: The Twitch VOD the clip is from (#301), for the facecam memory; None reads
             it from a downloaded segment's path (``…/video/<video_id>/segment-*.mp4``).
         channel: The broadcaster's login (#301), for the channel's facecam memory.
+        caption_options: Caption colours and placement (#305, #313); None is the style's own
+            look. Used only with `captions`.
     """
 
     source: Path
@@ -203,6 +219,7 @@ class ClipSpec:
     facecam_crop: Rect | None = None
     video_id: str | None = None
     channel: str | None = None
+    caption_options: CaptionOptions | None = None
 
 
 def available_layouts(
@@ -567,12 +584,17 @@ def _detected_facecam(
         *,
         failed: bool = False,
         effective: EffectiveLayout = name,
+        kind: LayoutWarningKind = "fallback",
     ) -> None:
         log.warning("%s export source=%s: %s", name, spec.source, message)
         if on_warning is not None:
             on_warning(
                 LayoutWarning(
-                    message, detection_failed=failed, effective_layout=effective, note=note
+                    message,
+                    detection_failed=failed,
+                    effective_layout=effective,
+                    note=note,
+                    kind=kind,
                 )
             )
 
@@ -620,8 +642,15 @@ def _detected_facecam(
     if source == "preset":
         warn(f"{reason}; using the channel's stacked_layout preset", _NOTE_PRESET)
         return facecam
-    note = fallback.full_camera if detection.status == "full_camera" else fallback.no_facecam
-    warn(f"{reason}; {instead}", note, effective=fallback.layout)
+    if detection.status == "full_camera":
+        warn(
+            f"{reason}; {instead}",
+            fallback.full_camera,
+            effective=fallback.layout,
+            kind="full_camera",
+        )
+    else:
+        warn(f"{reason}; {instead}", fallback.no_facecam, effective=fallback.layout)
     return None
 
 
@@ -797,6 +826,57 @@ def _resolve_layout(
     return facecam
 
 
+def _frame_size_of(source: Path, runner: Runner | None) -> FrameSize:
+    """A `FrameSize` that probes `source` when first asked; None if it can't be read."""
+
+    def frame_size() -> tuple[int, int] | None:
+        try:
+            video = probe(source, runner=runner).video_streams[0]
+        except (FFmpegError, OSError, IndexError):
+            return None  # the export itself reports an unreadable source
+        return video.width, video.height
+
+    return frame_size
+
+
+def resolve_layout(
+    spec: ClipSpec,
+    *,
+    region: tuple[float, float, float, float] | None = None,
+    facecam_region: tuple[float, float, float, float] | None = None,
+    stacked_layout: StackedLayout | None = None,
+    runner: Runner | None = None,
+    facecam_detector: FacecamDetector | None = None,
+    facecam_cache: FacecamCache | None = None,
+    on_warning: Callable[[LayoutWarning], None] | None = None,
+    on_framing: Callable[[ClipFraming], None] | None = None,
+) -> Layout:
+    """The `Layout` `render_clip` would encode `spec` with now, without rendering (#313).
+
+    The same steps and arguments as `render_clip`: detection (cached, with the facecam
+    memory), the channel preset, the crop overrides. `layout_fingerprint` of it equals that of
+    a render's `ExportResult.layout` exactly when the render would frame the clip the same way,
+    so a caller can reuse a finished render while it still matches. Detection that raises is
+    treated as `render_clip` treats it (a fallback and a warning), never raised.
+
+    Raises:
+        NoRegionConfiguredError, NoFacecamConfiguredError, InvalidLayoutError: As for
+            `render_clip`.
+    """
+    return _resolve_layout(
+        spec,
+        region=region,
+        facecam_region=facecam_region,
+        stacked_layout=stacked_layout,
+        detector=facecam_detector,
+        on_warning=on_warning,
+        frame_size=_frame_size_of(spec.source, runner),
+        runner=runner,
+        cache=facecam_cache,
+        on_framing=on_framing,
+    )
+
+
 def render_clip(
     spec: ClipSpec,
     *,
@@ -860,23 +940,15 @@ def render_clip(
     if not spec.source.is_file():
         raise SourceMissingError(f"video file not found: {spec.source}")
 
-    def frame_size() -> tuple[int, int] | None:
-        try:
-            video = probe(spec.source, runner=runner).video_streams[0]
-        except (FFmpegError, OSError, IndexError):
-            return None  # the export itself reports an unreadable source
-        return video.width, video.height
-
-    layout = _resolve_layout(
+    layout = resolve_layout(
         spec,
         region=region,
         facecam_region=facecam_region,
         stacked_layout=stacked_layout,
-        detector=facecam_detector,
-        on_warning=on_warning,
-        frame_size=frame_size,
         runner=runner,
-        cache=facecam_cache,
+        facecam_detector=facecam_detector,
+        facecam_cache=facecam_cache,
+        on_warning=on_warning,
         on_framing=on_framing,
     )
     request = ExportRequest(spec.source, interval, spec.output, layout, overwrite=spec.overwrite)
@@ -898,7 +970,7 @@ def render_clip(
 
     log.info(
         "render clip source=%s start_s=%.3f end_s=%.3f layout=%s crop=%s facecam_crop=%s "
-        "captions=%s",
+        "captions=%s caption_options=%s",
         spec.source,
         interval.start_s,
         interval.end_s,
@@ -906,6 +978,7 @@ def render_clip(
         spec.crop,
         spec.facecam_crop,
         spec.captions,
+        spec.caption_options if spec.captions else None,
     )
     if not spec.captions:
 
@@ -925,4 +998,5 @@ def render_clip(
         check_cut=check_exact,
         on_stage=report,
         caption_style=caption_style,
+        caption_options=spec.caption_options,
     )

@@ -100,6 +100,7 @@ class FakeRenderer:
         transcriber: Transcriber | None,
         on_stage: Callable[[Stage], None],
         on_warning: object = None,
+        on_framing: object = None,
     ) -> object:
         self.specs.append(spec)
         self.regions.append(region)
@@ -786,6 +787,7 @@ class GatedRenderer(FakeRenderer):
         transcriber: Transcriber | None,
         on_stage: Callable[[Stage], None],
         on_warning: object = None,
+        on_framing: object = None,
     ) -> object:
         if not self.started.is_set():
             self.started.set()
@@ -1581,6 +1583,7 @@ class CenterCropFallbackRenderer(FakeRenderer):
         transcriber: Transcriber | None,
         on_stage: Callable[[Stage], None],
         on_warning: object = None,
+        on_framing: object = None,
     ) -> object:
         assert callable(on_warning)
         if spec.layout == "stacked":
@@ -1699,6 +1702,7 @@ class ConcurrentRenderer(FakeRenderer):
         transcriber: Transcriber | None,
         on_stage: Callable[[Stage], None],
         on_warning: object = None,
+        on_framing: object = None,
     ) -> object:
         with self._lock:
             self.entered.append(spec.output.stem)
@@ -2101,6 +2105,7 @@ class DetectionErrorRenderer(FakeRenderer):
         transcriber: Transcriber | None,
         on_stage: Callable[[Stage], None],
         on_warning: object = None,
+        on_framing: object = None,
     ) -> object:
         assert callable(on_warning)
         on_warning(LayoutWarning("facecam detection failed", detection_failed=True))
@@ -2119,6 +2124,7 @@ class FailUncaptionedRenderer(FakeRenderer):
         transcriber: Transcriber | None,
         on_stage: Callable[[Stage], None],
         on_warning: object = None,
+        on_framing: object = None,
     ) -> object:
         if not spec.captions:
             raise ExportError("bad layout")
@@ -3120,8 +3126,8 @@ def test_the_health_endpoint_reports_the_pipeline_runner(
         "job_runner": "pipeline",
         "captions_available": False,
         "caption_styles": ["classic", "bold", "karaoke", "boxed", "minimal"],
-        # Pipeline renders don't apply caption options yet (#313 wires them in).
-        "caption_options": False,
+        # Clip exports and highlights videos render caption options (#313).
+        "caption_options": True,
         "layouts": ["center_crop", "stacked", "fit", "screenshare"],
     }
 
@@ -4948,6 +4954,7 @@ def test_preview_invalidation_defers_while_parallel_export_uses_segment(
         transcriber: Transcriber | None,
         on_stage: Callable[[Stage], None],
         on_warning: object = None,
+        on_framing: object = None,
     ) -> object:
         entered.set()
         assert resume.wait(timeout=10.0)

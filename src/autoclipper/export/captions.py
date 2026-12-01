@@ -81,6 +81,7 @@ from autoclipper.export.reframe import (
     Layout,
     ScreenShareLayout,
     StackedReframePlan,
+    TimedReframePlan,
 )
 from autoclipper.export.text_width import bold_text_width
 from autoclipper.export.timeline import timeline_window
@@ -988,11 +989,34 @@ def caption_seam(layout: Layout, plan: AnyReframePlan) -> CaptionSeam | None:
     ``stacked`` (Split facecam) has the facecam pane on top and the gameplay below it;
     ``screenshare`` the frame on top and the enlarged facecam below. Every other layout is one
     pane (``fit``'s blurred fill is the same picture, not a second pane), so None.
+
+    A clip framed in parts (`TimedReframePlan`, #301, #313) is split only in its facecam parts,
+    each the facecam stacked over the gameplay with the clip's one pane split; its other parts
+    are single 9:16 crops, where a caption can sit anywhere. Captions don't move mid-clip, so
+    the whole clip keeps clear of the facecam parts' seam: one position that is clear in every
+    part. None when no part is split.
     """
     if isinstance(plan, StackedReframePlan):
         return CaptionSeam(
             plan.top.output_height, facecam_below=isinstance(layout, ScreenShareLayout)
         )
+    if isinstance(plan, TimedReframePlan):
+        # Parts are framed by `autoclipper.export.framing`: a `StackedLayout` (the facecam on
+        # top) or a crop, never ``screenshare``.
+        rows = sorted(
+            {
+                part.top.output_height
+                for _, _, part in plan.parts
+                if isinstance(part, StackedReframePlan)
+            }
+        )
+        if not rows:
+            return None
+        if len(rows) > 1:
+            # Not produced today (a clip's facecam parts share its split); keep clear of the
+            # highest seam, where a top caption would otherwise land.
+            log.warning("caption seam: a clip's split parts disagree on their seam rows %s", rows)
+        return CaptionSeam(rows[0], facecam_below=False)
     return None
 
 

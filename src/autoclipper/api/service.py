@@ -53,6 +53,7 @@ from autoclipper.api.store import (
     DEFAULT_DB_NAME,
     DEFAULT_MOCK_DB_NAME,
     JobStore,
+    RenderFraming,
     StoredJobRecord,
     StoredRenderRecord,
     read_result_json,
@@ -71,6 +72,7 @@ from autoclipper.export.captions import (
 )
 from autoclipper.export.captions import CaptionOptions as RenderCaptionOptions
 from autoclipper.export.clip import (
+    CAPTION_OPTIONS_VERSION,
     MAX_CLIP_DURATION_S,
     ClipSpec,
     FacecamDetector,
@@ -80,7 +82,9 @@ from autoclipper.export.clip import (
     SourceMissingError,
     available_layouts,
     choose_facecam,
+    frame_clip,
     render_clip,
+    resolve_layout,
 )
 from autoclipper.export.cut import (
     DURATION_EPSILON_S,
@@ -88,13 +92,11 @@ from autoclipper.export.cut import (
     Interval,
     IntervalTooShortError,
 )
-from autoclipper.export.encode import EncodeSettings, encode_timeout_s
+from autoclipper.export.encode import EncodeSettings, ExportResult, encode_timeout_s
 from autoclipper.export.errors import ExportError
 from autoclipper.export.facecam import (
     DETECTOR_VERSION,
-    FacecamDetection,
     Region,
-    detect_facecam,
 )
 from autoclipper.export.filenames import (
     build_archive_filename,
@@ -103,6 +105,7 @@ from autoclipper.export.filenames import (
     collision_key,
     deduplicate_filename,
 )
+from autoclipper.export.framing import ClipFraming
 from autoclipper.export.highlights import (
     HighlightsRequest,
     HighlightsResult,
@@ -125,6 +128,7 @@ from autoclipper.export.reframe import (
     STACKED_PLAN_VERSION,
     WHOLE_FRAME_PLAN_VERSION,
     StackedLayout,
+    layout_fingerprint,
     stacked_layout_from_region,
 )
 from autoclipper.export.seek import (
@@ -185,6 +189,7 @@ from autoclipper.schemas import (
     Export,
     ExportAvailability,
     Filmstrip,
+    FramedPart,
     FrameRegion,
     Framing,
     HighlightsSegment,
@@ -345,8 +350,9 @@ class ClipRenderer(Protocol):
         transcriber: Transcriber | None,
         on_stage: Callable[[Stage], None],
         on_warning: Callable[[LayoutWarning], None] | None = None,
+        on_framing: Callable[[ClipFraming], None] | None = None,
     ) -> object:
-        """Write `spec.output` or raise."""
+        """Write `spec.output` or raise; `render_clip` returns its `ExportResult`."""
         ...
 
 
@@ -635,6 +641,9 @@ class _RenderRecord:
     # Queued by its job when the job finished (§ 6.1a), for the job's `automatic_renders`;
     # unlike `auto`, it stays set when a user asks for the render, and it is persisted.
     automatic: bool = False
+    # How a finished export was framed (#313): the fingerprint of the layout it encoded (for
+    # reuse), what its layout note is about, its parts and whether its facecam was remembered.
+    framing: RenderFraming | None = None
 
     def export_model(self, *, filename: str | None = None) -> Export:
         assert self.request is not None
@@ -664,6 +673,15 @@ class _RenderRecord:
             facecam_crop=self.request.facecam_crop,
             caption_style=self.request.caption_style,
             caption_options=self.request.caption_options,
+            layout_note_kind=(
+                self.framing.note_kind
+                if self.state == "done" and self.framing is not None and self.layout_note
+                else None
+            ),
+            parts=self.framing.parts if self.state == "done" and self.framing else None,
+            facecam_remembered=(
+                self.framing.remembered if self.state == "done" and self.framing else None
+            ),
         )
 
     def highlights_model(self, *, filename: str | None = None) -> HighlightsVideo:
@@ -740,6 +758,7 @@ class _RenderRecord:
             caption_style=self.caption_style,
             caption_options=self.caption_options,
             automatic=self.automatic,
+            framing=self.framing,
         )
 
 
@@ -803,6 +822,8 @@ class _FramingState:
     status: Literal["preparing", "ready", "failed"]
     source: Path
     interval: Interval
+    # The VOD time of the file's time 0 (a downloaded segment's start), for `parts`.
+    offset_s: float = 0.0
     width: int | None = None
     height: int | None = None
     # The facecam a render would use, as normalized ``(x, y, width, height)``.
@@ -812,6 +833,20 @@ class _FramingState:
     face: Region | None = None
     # Detection raised: report the preset (or no facecam) once, then look again.
     retry: bool = False
+    # How a `stacked` render frames the candidate part by part (#301, #313), in VOD seconds,
+    # and whether its facecam is the remembered one; None when it isn't framed that way.
+    parts: tuple[FramedPart, ...] | None = None
+    remembered: Literal["vod", "channel"] | None = None
+
+
+class _FoundFacecam(NamedTuple):
+    """What `MockService._framing_facecam` found: the facecam a render would show and how."""
+
+    region: Region | None
+    source: FacecamSource | None
+    face: Region | None
+    retry: bool
+    framing: ClipFraming | None = None
 
 
 type _FilmstripKey = tuple[str, float, float]
@@ -1126,6 +1161,7 @@ class MockService:
                 caption_style=stored_render.caption_style,
                 caption_options=stored_render.caption_options,
                 automatic=stored_render.automatic,
+                framing=stored_render.framing,
             )
             if render.state in ("queued", "running"):
                 render.state = "failed"
@@ -1162,11 +1198,10 @@ class MockService:
     def caption_options_rendered(self) -> bool:
         """Whether this server's renders apply `caption_options` (§ 6.6a, `Health.caption_options`).
 
-        Every server accepts, stores, echoes and compares them. Highlights videos render them;
-        exports don't until `ClipSpec` takes them (#313), so pipeline mode says no. The mock
-        says yes, so the screens can be built against it.
+        Every server accepts, stores, echoes and compares them, and both runners render them in
+        clip exports (`ClipSpec.caption_options`, #313) and highlights videos (#305).
         """
-        return self.job_runner == "mock"
+        return True
 
     def _check_caption_style(self, style: str | None, field: str = "caption_style") -> None:
         """`422 invalid_request` for a caption style this server doesn't render."""
@@ -2271,7 +2306,9 @@ class MockService:
             candidate = self._candidate(record, candidate_id)
             if self.job_runner == "mock" and not self._needs_segment(record):
                 video = record.video_id != mock.NO_MEDIA_VIDEO_ID or self._has_local_source(record)
-                return mock.mock_framing(video_available=video), None
+                return mock.mock_framing(
+                    video_available=video, interval=(candidate.start_s, candidate.end_s)
+                ), None
             located = self._framing_source_locked(record, candidate)
             if isinstance(located, str):
                 return _framing_without("unavailable", located), None
@@ -2279,11 +2316,11 @@ class MockService:
                 # Claimed as a media request claims it, so its preview shares the download.
                 work = self._start_media_work_locked(record, candidate)
                 return _framing_without("preparing"), work
-            source, interval = located
+            source, interval, offset_s = located
             key = (job_id, candidate_id)
             state = self._framings.get(key)
             if state is None or (state.source, state.interval) != (source, interval):
-                state = _FramingState("preparing", source, interval)
+                state = _FramingState("preparing", source, interval, offset_s)
                 self._framings[key] = state
                 return _framing_without("preparing"), ("framing", job_id, candidate_id)
             if state.retry or state.status == "failed":
@@ -2295,13 +2332,16 @@ class MockService:
 
     def _framing_source_locked(
         self, job: _JobRecord, candidate: Candidate
-    ) -> tuple[Path, Interval] | str | None:
-        """The file and interval (file times) to frame, None while fetching, or why not."""
+    ) -> tuple[Path, Interval, float] | str | None:
+        """What to frame: the file, the interval (file times) and the file's VOD offset.
+
+        None while the candidate's segment is being fetched, or a message saying why not.
+        """
         if self._has_local_source(job):
             source = self._source_video_path_locked(job)
             if source is None or not source.is_file():
                 return _FRAMING_FILE_MISSING
-            return source, Interval(candidate.start_s, candidate.end_s)
+            return source, Interval(candidate.start_s, candidate.end_s), 0.0
         if self.segment_fetcher is None:
             return _PIPELINE_MEDIA_IN_MOCK
         state = self._segments.get((job.job_id, candidate.candidate_id))
@@ -2313,8 +2353,10 @@ class MockService:
             return _FRAMING_FETCH_FAILED
         assert state.path is not None
         assert state.begin_s is not None
-        return state.path, Interval(
-            max(0.0, candidate.start_s - state.begin_s), candidate.end_s - state.begin_s
+        return (
+            state.path,
+            Interval(max(0.0, candidate.start_s - state.begin_s), candidate.end_s - state.begin_s),
+            state.begin_s,
         )
 
     def _find_framing(self, job_id: str, candidate_id: str) -> None:
@@ -2349,43 +2391,70 @@ class MockService:
             log.warning("framing probe failed source=%s: %s", state.source, exc)
             return replace(state, status="failed")
         size = (video.width, video.height)
-        facecam, source, face, retry = self._framing_facecam(
-            job, state.source, state.interval, size
-        )
+        found = self._framing_facecam(job, state.source, state.interval, size)
+        framing = found.framing
         return replace(
             state,
             status="ready",
             width=video.width,
             height=video.height,
-            facecam=facecam,
-            facecam_source=source,
-            face=face,
-            retry=retry,
+            facecam=found.region,
+            facecam_source=found.source,
+            face=found.face,
+            retry=found.retry,
+            parts=None if framing is None else _framed_parts(framing, state.offset_s),
+            remembered=None if framing is None else framing.remembered,
         )
 
     def _framing_facecam(
         self, job: _JobRecord, source: Path, interval: Interval, size: tuple[int, int]
-    ) -> tuple[Region | None, FacecamSource | None, Region | None, bool]:
-        """The facecam a render would use (region, source, face) and whether detection raised.
+    ) -> _FoundFacecam:
+        """The facecam a ``stacked`` render of `interval` would show, and how it frames it.
 
-        `size` is the frame's, so a detection mostly outside it is dropped as a render drops it.
-        The face is the one the render trims the facecam pane around (`StackedLayout.face`).
+        The framing a render uses (`frame_clip`, #301, #313): detection with the VOD's and the
+        channel's facecam memory, the channel preset, and the clip split into parts. `size` is
+        the frame's, so a detection mostly outside it is dropped as a render drops it. The
+        facecam is the box of the first part that shows it (each part's box is grown to hold
+        the faces seen in it), with the face its pane is trimmed around; None when no part
+        shows one (a full-screen camera, none found, or one on screen only for moments), since
+        such a render shows none. The configured region wins over detection, as in renders. If
+        detection raises, the preset (or no facecam) is reported once (`retry`).
         """
         if self.export_facecam_region is not None:  # wins over detection, as in renders
-            return self.export_facecam_region, "configured", None, False
+            return _FoundFacecam(self.export_facecam_region, "configured", None, False)
         preset = self._stacked_layout_for(job, self._channel_login(job))
-        detector = self.facecam_detector or _detect_facecam_cached
-        detection: FacecamDetection | None
+        video_id, channel = self._memory_keys(job, source)
         try:
-            detection = detector(source, interval)
+            framing = frame_clip(
+                source,
+                interval,
+                preset=preset,
+                video_id=video_id,
+                channel=channel,
+                frame_size=lambda: size,
+                detector=self.facecam_detector,
+            )
         except Exception:  # best effort, as in renders: fall back to the preset
             log.warning("framing facecam detection failed source=%s", source, exc_info=True)
-            detection = None
-        layout, facecam_source = choose_facecam(detection, preset, frame_size=lambda: size)
-        if layout is None:
-            return None, None, None, detection is None
-        f = layout.facecam
-        return (f.x, f.y, f.width, f.height), facecam_source, layout.face, detection is None
+            layout, facecam_source = choose_facecam(None, preset)
+            if layout is None:
+                return _FoundFacecam(None, None, None, True)
+            f = layout.facecam
+            return _FoundFacecam((f.x, f.y, f.width, f.height), facecam_source, layout.face, True)
+        shown = next(
+            (
+                part.layout
+                for part in framing.parts
+                if part.kind == "facecam" and isinstance(part.layout, StackedLayout)
+            ),
+            None,
+        )
+        if shown is None:
+            return _FoundFacecam(None, None, None, False, framing)
+        f = shown.facecam
+        return _FoundFacecam(
+            (f.x, f.y, f.width, f.height), framing.facecam_source, shown.face, False, framing
+        )
 
     def candidate_timeline(
         self,
@@ -2579,6 +2648,12 @@ class MockService:
         work. A user request that matches a queued automatic export moves it up to user priority.
         `layout_note` is saved on a new render (with its layout as `effective_layout`) when an
         automatic export's job layout or caption style fell back (§ 6.1a, #268).
+
+        A finished ``stacked`` or ``screenshare`` render whose facecam comes from detection is
+        reused only while the layout the request would get now has the render's fingerprint
+        (#313): the facecam memory moves as renders learn, so a clip framed before it knew the
+        facecam renders once more. That check (`_framing_check`) runs outside the service lock,
+        and the reuse is decided again under it.
         """
         promote: str | None = None
         # Stored, echoed, rendered and compared at 4 decimals, so a box that moved by a
@@ -2594,84 +2669,19 @@ class MockService:
             if known is not None and request.layout in FACECAM_LAYOUTS
             else None
         )
-        with self._lock:
-            job = self._done_job(request.job_id)
-            if job.job_id in self._deleting:
-                raise ApiException(
-                    409,
-                    "job_in_progress",
-                    "This analysis is being deleted. Try again once it finishes.",
-                )
-            candidate = self._candidate(job, request.candidate_id)
-            export = self._media_for(job, candidate).export
-            self._require_available(export)
-            if request.layout not in export.layouts:
-                raise ApiException(
-                    422,
-                    "invalid_request",
-                    f"The request is invalid: layout {request.layout} isn't available.",
-                    {"fields": ["layout"]},
-                )
-            if request.crop is not None and request.layout == "fit":
-                raise ApiException(
-                    422,
-                    "invalid_request",
-                    "The request is invalid: the fit layout shows the whole frame, so it takes "
-                    "no crop.",
-                    {"fields": ["crop"]},
-                )
-            if request.facecam_crop is not None and request.layout not in FACECAM_LAYOUTS:
-                raise ApiException(
-                    422,
-                    "invalid_request",
-                    "The request is invalid: facecam_crop applies only to the stacked and "
-                    "screenshare layouts.",
-                    {"fields": ["facecam_crop"]},
-                )
-            self._check_caption_style(request.caption_style)
-            if not _within(
-                export,
-                request.start_s,
-                request.end_s,
-                min_duration_s=MIN_CLIP_DURATION_S,
-            ):
-                raise ApiException(
-                    422,
-                    "invalid_export_bounds",
-                    _bounds_message(
-                        export,
-                        request.start_s,
-                        request.end_s,
-                        "Clips",
-                        min_duration_s=MIN_CLIP_DURATION_S,
-                    ),
-                    {
-                        "min_start_s": export.min_start_s,
-                        "max_end_s": export.max_end_s,
-                        "max_duration_s": export.max_duration_s,
-                    },
-                )
-            # Identical requests reuse the queued, running or finished render (#186), so a page
-            # that asks for its top clips again doesn't render them twice. A failed render, or a
-            # finished one whose file was removed, is retried with a new export, and so is one
-            # whose layout region changed (#191).
-            layout_key = self._layout_key(job, request, login)
-            reused: Export | None = None
-            for existing in self._renders.values():
-                if (
-                    existing.kind == "export"
-                    and existing.request is not None
-                    and _reuse_form(existing.request) == _reuse_form(request)
-                    and _same_layout(existing.layout_key, layout_key, request.layout)
-                    and (
-                        existing.state in ("queued", "running")
-                        or (
-                            existing.state == "done"
-                            and existing.file is not None
-                            and existing.file.is_file()
-                        )
-                    )
-                ):
+        check: _FramingCheck | None = None
+        reused: Export | None = None
+        created: Export | None = None
+        while reused is None and created is None:
+            with self._lock:
+                # Checked, looked up and decided in one lock section, so two identical requests
+                # racing each other render once. A finished render whose framing may have moved
+                # is checked outside it (below), then everything is decided again.
+                job, candidate = self._export_target_locked(request)
+                layout_key = self._render_key(job, request, login)
+                found = self._reusable_export_locked(request, layout_key, check)
+                if isinstance(found, _RenderRecord):
+                    existing = found
                     done = existing.state == "done"
                     filename = self._render_filename(existing) if done else None
                     if existing.auto and not auto and existing.state == "queued":
@@ -2682,28 +2692,29 @@ class MockService:
                         existing.automatic = True
                         self._persist_render(existing)
                     reused = existing.export_model(filename=filename)
-                    break
-            if reused is None:
-                now = self.clock()
-                record = _RenderRecord(
-                    "export",
-                    new_id("exp"),
-                    job.job_id,
-                    job.video_id,
-                    request.captions,
-                    _Timestamps(now, now),
-                    request=request,
-                    layout_key=layout_key,
-                    effective_layout=request.layout if layout_note is not None else None,
-                    layout_note=layout_note,
-                    auto=auto,
-                    automatic=auto,
-                )
-                self._persist_render(record)
-                self._renders[record.render_id] = record
-                created = record.export_model()
-            else:
-                created = None
+                elif found is None:
+                    now = self.clock()
+                    record = _RenderRecord(
+                        "export",
+                        new_id("exp"),
+                        job.job_id,
+                        job.video_id,
+                        request.captions,
+                        _Timestamps(now, now),
+                        request=request,
+                        layout_key=layout_key,
+                        effective_layout=request.layout if layout_note is not None else None,
+                        layout_note=layout_note,
+                        auto=auto,
+                        automatic=auto,
+                    )
+                    self._persist_render(record)
+                    self._renders[record.render_id] = record
+                    created = record.export_model()
+            if reused is None and created is None:
+                # See what the request would get now, without the lock: detection can take a
+                # second or two when the facecam memory has learned since the render.
+                check = self._framing_check(job, candidate, request)
         if created is None:
             assert reused is not None
             if promote is not None:
@@ -2711,6 +2722,260 @@ class MockService:
             return reused, False
         self._enqueue_render(created.export_id, auto=auto)
         return created, True
+
+    def _export_target_locked(self, request: CreateExportRequest) -> tuple[_JobRecord, Candidate]:
+        """The job and candidate of an export request, checked in the contract's order (§ 6.1).
+
+        Call with the service lock held. Raises `ApiException` with the first failure.
+        """
+        job = self._done_job(request.job_id)
+        if job.job_id in self._deleting:
+            raise ApiException(
+                409,
+                "job_in_progress",
+                "This analysis is being deleted. Try again once it finishes.",
+            )
+        candidate = self._candidate(job, request.candidate_id)
+        export = self._media_for(job, candidate).export
+        self._require_available(export)
+        if request.layout not in export.layouts:
+            raise ApiException(
+                422,
+                "invalid_request",
+                f"The request is invalid: layout {request.layout} isn't available.",
+                {"fields": ["layout"]},
+            )
+        if request.crop is not None and request.layout == "fit":
+            raise ApiException(
+                422,
+                "invalid_request",
+                "The request is invalid: the fit layout shows the whole frame, so it takes "
+                "no crop.",
+                {"fields": ["crop"]},
+            )
+        if request.facecam_crop is not None and request.layout not in FACECAM_LAYOUTS:
+            raise ApiException(
+                422,
+                "invalid_request",
+                "The request is invalid: facecam_crop applies only to the stacked and "
+                "screenshare layouts.",
+                {"fields": ["facecam_crop"]},
+            )
+        self._check_caption_style(request.caption_style)
+        if not _within(
+            export,
+            request.start_s,
+            request.end_s,
+            min_duration_s=MIN_CLIP_DURATION_S,
+        ):
+            raise ApiException(
+                422,
+                "invalid_export_bounds",
+                _bounds_message(
+                    export,
+                    request.start_s,
+                    request.end_s,
+                    "Clips",
+                    min_duration_s=MIN_CLIP_DURATION_S,
+                ),
+                {
+                    "min_start_s": export.min_start_s,
+                    "max_end_s": export.max_end_s,
+                    "max_duration_s": export.max_duration_s,
+                },
+            )
+        return job, candidate
+
+    def _reusable_export_locked(
+        self, request: CreateExportRequest, render_key: str, check: "_FramingCheck | None"
+    ) -> "_RenderRecord | _CheckFraming | None":
+        """The render an identical export request gets back, `_CHECK_FRAMING`, or None (new).
+
+        Identical requests reuse the queued, running or finished render (#186), so a page that
+        asks for its top clips again doesn't render them twice. A failed render, or a finished
+        one whose file was removed, is retried with a new export, and so is one whose layout
+        region (#191) or caption rendering (#313, `_render_key`) changed. A queued or running
+        one is always reused: it renders with what the memory knows when it starts. A finished
+        one whose framing reads the facecam memory (`_reads_framing`) is reused only while its
+        layout fingerprint is the one the request would get now (`check`, #313); without a
+        check yet, the answer is `_CHECK_FRAMING`. When the check can't tell, the newest such
+        render stands. Call with the service lock held.
+        """
+        framed = self._reads_framing(request)
+        finished: list[_RenderRecord] = []
+        for existing in self._renders.values():
+            if not (
+                existing.kind == "export"
+                and existing.request is not None
+                and _reuse_form(existing.request) == _reuse_form(request)
+                and _same_layout(existing.layout_key, render_key, request.layout)
+            ):
+                continue
+            if existing.state in ("queued", "running"):
+                return existing
+            if existing.state != "done" or existing.file is None or not existing.file.is_file():
+                continue
+            if not framed:
+                return existing
+            finished.append(existing)
+        if not finished:
+            return None
+        if check is None:
+            return _CHECK_FRAMING
+        if check.fingerprint is None:
+            return finished[-1]
+        matching = [
+            record
+            for record in finished
+            if record.framing is not None and record.framing.fingerprint == check.fingerprint
+        ]
+        return matching[-1] if matching else None
+
+    def _reads_framing(self, request: CreateExportRequest) -> bool:
+        """Whether a render of `request` frames its facecam by detection with the facecam memory.
+
+        True for ``stacked`` and ``screenshare`` without a `facecam_crop` or a configured facecam
+        region, rendered by `render_clip`: what detection and the memory answer moves as
+        renders learn (#301), so a finished render is reused only after `_framing_check`
+        (#313). A custom `render` (tests) frames its own way; its renders are reused by key.
+        """
+        return (
+            self.render is render_clip
+            and request.layout in FACECAM_LAYOUTS
+            and request.facecam_crop is None
+            and self.export_facecam_region is None
+        )
+
+    def _framing_check(
+        self, job: _JobRecord, candidate: Candidate, request: CreateExportRequest
+    ) -> "_FramingCheck":
+        """The fingerprint of the layout a render of `request` would encode now, if it can tell.
+
+        Resolved from the video a render would cut (`_source_at_hand`), with the render's own
+        spec (`_clip_spec`), detection cache and facecam memory, without rendering: from the
+        cache it's instant, and after the memory has learned since, detection runs again (a
+        second or two). The fingerprint is None when the video isn't at hand without a download
+        (a segment not fetched since the server started) or detection fails: a finished render
+        then stands. Call without the service lock.
+        """
+        at_hand = self._source_at_hand(job, candidate, request)
+        if at_hand is None:
+            return _FramingCheck(None)
+        source, offset_s, leased = at_hand
+        failed: list[bool] = []
+        try:
+            spec = self._clip_spec(
+                job, request, source, offset_s, self.output_dir / "exports" / "framing-check.mp4"
+            )
+            layout = resolve_layout(
+                spec,
+                region=self.export_region,
+                facecam_detector=self.facecam_detector,
+                on_warning=lambda warning: failed.append(warning.detection_failed),
+            )
+        except Exception:  # a check that can't run leaves the finished render in place
+            log.warning(
+                "export framing check failed job_id=%s candidate_id=%s",
+                job.job_id,
+                candidate.candidate_id,
+                exc_info=True,
+            )
+            return _FramingCheck(None)
+        finally:
+            self._release_segment_path(leased)
+        if any(failed):
+            return _FramingCheck(None)
+        return _FramingCheck(layout_fingerprint(layout))
+
+    def _source_at_hand(
+        self, job: _JobRecord, candidate: Candidate, request: CreateExportRequest
+    ) -> tuple[Path, float, Path | None] | None:
+        """The file a render of `request` would cut now, if no download is needed.
+
+        The job's own file, the mock's sample, or the candidate's downloaded segment when it
+        covers the trim (as `_segment_for_render` would use it), with its VOD time at file time
+        0 and the leased path to release (`_release_segment_path`); None otherwise.
+        """
+        with self._lock:
+            if self._has_local_source(job):
+                source = self._source_video_path_locked(job)
+                return None if source is None or not source.is_file() else (source, 0.0, None)
+            if not self._needs_segment(job):
+                return self.samples.preview, 0.0, None
+            state = self._segments.get((job.job_id, candidate.candidate_id))
+            if (
+                state is None
+                or state.status != "ready"
+                or state.path is None
+                or state.begin_s is None
+                or state.end_s is None
+                or not state.begin_s <= request.start_s
+                or not request.end_s <= state.end_s + _RENDER_END_TOLERANCE_S
+                or not state.path.is_file()
+            ):
+                return None
+            self._active_segment_paths[state.path] += 1
+            return state.path, state.begin_s, state.path
+
+    def _clip_spec(
+        self,
+        job: _JobRecord,
+        request: CreateExportRequest,
+        source: Path,
+        offset_s: float,
+        target: Path,
+    ) -> ClipSpec:
+        """The `ClipSpec` an export of `request` renders from `source` into `target`.
+
+        A downloaded segment starts at VOD time `offset_s`; the trim is VOD time, so the cut's
+        interval is the trim shifted into the file (#46). Crop overrides are fractions of the
+        frame, the same in a segment as in the whole VOD (#260). The facecam layouts get the
+        facecam memory's keys (`_memory_keys`, #301, #313), and captions their options (§ 6.6a).
+        Call without the service lock: the channel's login may be read from the shared tables.
+        """
+        facecam_layout = request.layout in FACECAM_LAYOUTS
+        video_id, channel = self._memory_keys(job, source) if facecam_layout else (None, None)
+        return ClipSpec(
+            source=source,
+            interval=Interval(request.start_s - offset_s, request.end_s - offset_s),
+            output=target,
+            layout=request.layout,
+            captions=request.captions,
+            caption_style=caption_style_named(request.caption_style),
+            # A facecam crop wins, then an explicit facecam region; otherwise the facecam is
+            # detected in the clip and the channel preset is the fallback (#191).
+            stacked_layout=(
+                stacked_layout_from_region(self.export_facecam_region)
+                if facecam_layout and self.export_facecam_region is not None
+                else None
+            ),
+            stacked_fallback=(
+                self._stacked_layout_for(job, self._channel_login(job)) if facecam_layout else None
+            ),
+            crop=_rect_tuple(request.crop),
+            facecam_crop=_rect_tuple(request.facecam_crop),
+            video_id=video_id,
+            channel=channel,
+            caption_options=(
+                _render_caption_options(request.caption_options) if request.captions else None
+            ),
+        )
+
+    def _memory_keys(self, job: _JobRecord, source: Path) -> tuple[str | None, str | None]:
+        """The VOD and channel the facecam memory keeps `source`'s facecam under (#301, #313).
+
+        Renders of the VOD's own video (a downloaded segment, or the job's file or upload) are
+        remembered under the job's VOD and, when known, its channel's login. The mock's sample
+        video stands in for every mock VOD, so it's remembered under neither. Call without the
+        service lock: the login may be read from the shared tables.
+        """
+        if source == self.samples.preview:
+            return None, None
+        login = job.broadcaster_login
+        if not login and job.result is not None:
+            login = self._broadcaster_login(job.result.vod.broadcaster_id)
+        channel = login.strip().lower() if login and login.strip() else None
+        return job.video_id or None, channel
 
     def get_export(self, export_id: str) -> Export:
         """The export (`404 export_not_found` if unknown)."""
@@ -3293,6 +3558,18 @@ class MockService:
         else:
             key = layout
         return f"{key}:crop{CROP_OVERRIDE_VERSION}" if overrides else key
+
+    def _render_key(self, job: _JobRecord, request: CreateExportRequest, login: str | None) -> str:
+        """`_layout_key`, plus the caption rendering's version when the request has options.
+
+        Exports requested with caption options before #313 were saved with them but rendered
+        without them; `CAPTION_OPTIONS_VERSION` in the key keeps them from being reused as if
+        they were styled (§ 6.6a). Requests without options keep their keys, and their renders.
+        """
+        key = self._layout_key(job, request, login)
+        if request.captions and request.caption_options is not None:
+            key = f"{key}:captions{CAPTION_OPTIONS_VERSION}"
+        return key
 
     def _layouts_for(self, job: _JobRecord) -> tuple[str, ...]:
         return self.layouts
@@ -5064,44 +5341,21 @@ class MockService:
         try:
             folder = self.output_dir / "exports"
             target = folder / f"{record.render_id}.mp4"
-            facecam_layout = request.layout in FACECAM_LAYOUTS
-            # A downloaded segment starts at VOD time `offset_s`; the trim is VOD time, so the
-            # cut's interval is the trim shifted into the file (#46). Crop overrides are
-            # fractions of the frame, the same in a segment as in the whole VOD (#260).
-            spec = ClipSpec(
-                source=source,
-                interval=Interval(request.start_s - offset_s, request.end_s - offset_s),
-                output=target,
-                layout=request.layout,
-                captions=request.captions,
-                caption_style=caption_style_named(request.caption_style),
-                # A facecam crop wins, then an explicit facecam region; otherwise the facecam
-                # is detected in the clip and the channel preset is the fallback (#191).
-                stacked_layout=(
-                    stacked_layout_from_region(self.export_facecam_region)
-                    if facecam_layout and self.export_facecam_region is not None
-                    else None
-                ),
-                stacked_fallback=(
-                    self._stacked_layout_for(job, self._channel_login(job))
-                    if facecam_layout
-                    else None
-                ),
-                crop=_rect_tuple(request.crop),
-                facecam_crop=_rect_tuple(request.facecam_crop),
-            )
+            spec = self._clip_spec(job, request, source, offset_s, target)
             warnings: list[LayoutWarning] = []
+            framings: list[ClipFraming] = []
             render = self.render
             if self.facecam_detector is not None and render is render_clip:
                 # The framing's detector finds the facecam for renders too, so both agree.
                 render = functools.partial(render_clip, facecam_detector=self.facecam_detector)
             try:
-                render(
+                result = render(
                     spec,
                     region=self.export_region,
                     transcriber=self.transcriber,
                     on_stage=lambda stage: self._set_render_stage(record, stage),
                     on_warning=warnings.append,
+                    on_framing=framings.append,
                 )
             except CaptioningError as exc:
                 log.warning("export captions failed id=%s: %s", record.render_id, exc)
@@ -5129,16 +5383,38 @@ class MockService:
             self._release_segment_path(leased_path)
         if not target.is_file():  # a renderer that returned without writing is a bug
             raise RuntimeError(f"the renderer wrote no file for {record.render_id}")
+        framing = framings[-1] if framings else None
         with self._lock:
             if any(warning.detection_failed for warning in warnings):
                 # Facecam detection errored, so this render isn't what an identical request
                 # would get next time; don't reuse it (#191).
                 record.layout_key = f"{record.layout_key}:detect-error"
+            note_kind: str | None = None
             if warnings:
                 # Tell the user a facecam layout fell back, and why (#218); the last word wins.
                 last = warnings[-1]
                 record.effective_layout = last.effective_layout
                 record.layout_note = last.note or last.message
+                note_kind = _note_kind(last)
+            elif (
+                framing is not None
+                and framing.per_part
+                and "facecam" in framing.kinds
+                and framing.notice
+            ):
+                # Rendered as asked, the facecam shown while it's on screen; the rest of the
+                # clip is framed on the camera or the gameplay, which is said in plain words.
+                record.effective_layout = request.layout
+                record.layout_note = framing.notice
+                note_kind = "facecam_part"
+            record.framing = RenderFraming(
+                fingerprint=(
+                    layout_fingerprint(result.layout) if isinstance(result, ExportResult) else None
+                ),
+                note_kind=note_kind if record.layout_note else None,
+                parts=None if framing is None else _framed_parts(framing, offset_s),
+                remembered=None if framing is None else framing.remembered,
+            )
         self._finish_render(record, file=target)
 
 
@@ -5244,10 +5520,43 @@ _CAPTION_STYLE_FALLBACK_NOTE: Final = (
 )
 
 
+class _FramingCheck(NamedTuple):
+    """What `MockService._framing_check` found.
+
+    `fingerprint` is the layout fingerprint a render would encode now, or None when it couldn't
+    tell.
+    """
+
+    fingerprint: str | None
+
+
+class _CheckFraming:
+    """`MockService._reusable_export_locked`'s answer when a finished render needs a check."""
+
+
+_CHECK_FRAMING: Final = _CheckFraming()
+
+
+def _note_kind(warning: LayoutWarning) -> str | None:
+    """What a render's `LayoutWarning` note is about (§ 6.2 `layout_note_kind`, #313).
+
+    ``detection_failed`` when detection raised, ``full_camera`` when the streamer's camera fills
+    the frame, ``no_facecam`` when the render shows no facecam for another reason; None for a
+    channel preset or an estimated box (the clip shows a facecam, from a guess).
+    """
+    if warning.detection_failed:
+        return "detection_failed"
+    if warning.kind == "full_camera":
+        return "full_camera"
+    if warning.effective_layout in ("center_crop", "fit"):
+        return "no_facecam"
+    return None
+
+
 def _render_caption_options(options: CaptionOptions | None) -> RenderCaptionOptions | None:
     """A render's caption options (§ 6.6a) as the caption renderer takes them; None for none.
 
-    Highlights videos render them; exports do once `ClipSpec` takes them (#313).
+    Clip exports (`ClipSpec.caption_options`, #313) and highlights videos render them.
     """
     if options is None:
         return None
@@ -5447,9 +5756,16 @@ def _preset_facecam_key(preset: StackedLayout | None) -> str:
     return f"facecam={preset.facecam!r}, face={preset.face!r}"
 
 
-def _detect_facecam_cached(source: Path, interval: Interval) -> FacecamDetection:
-    """`detect_facecam` with the process-wide cache `render_clip` uses too."""
-    return detect_facecam(source, interval)
+def _framed_parts(framing: ClipFraming, offset_s: float) -> tuple[FramedPart, ...]:
+    """A framing's parts in VOD seconds: file seconds plus the file's VOD `offset_s`."""
+    return tuple(
+        FramedPart(
+            start_s=round(part.start_s + offset_s, 3),
+            end_s=round(part.end_s + offset_s, 3),
+            kind=part.kind,
+        )
+        for part in framing.parts
+    )
 
 
 def _framing_without(
@@ -5495,6 +5811,8 @@ def _framing_model(state: _FramingState) -> Framing:
         default_layout="stacked" if facecam is not None else "center_crop",
         stacked_facecam_fraction=DEFAULT_FACECAM_FRACTION,
         message=None,
+        parts=state.parts,
+        facecam_remembered=state.remembered,
     )
 
 

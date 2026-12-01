@@ -31,6 +31,7 @@ from autoclipper.schemas import (
     CaptionOptions,
     CaptionStyle,
     CreateExportRequest,
+    FramedPart,
     HighlightsSegment,
     JobOptions,
     Order,
@@ -150,6 +151,7 @@ CREATE TABLE IF NOT EXISTS renders (
     caption_style TEXT,
     caption_options_json TEXT,
     automatic INTEGER,
+    framing_json TEXT,
     duration_s REAL,
     created_at TEXT NOT NULL,
     started_at TEXT,
@@ -250,6 +252,64 @@ class StoredRenderRecord:
     caption_options: CaptionOptions | None = None
     # Queued by its job when the job finished (§ 6.1a), whatever its queue priority now.
     automatic: bool = False
+    # How an export was framed (#313): see `RenderFraming`. None before #313 and for
+    # highlights videos.
+    framing: "RenderFraming | None" = None
+
+
+@dataclass(frozen=True, slots=True)
+class RenderFraming:
+    """How a finished export was framed (#313), saved so reuse and the API survive a restart.
+
+    Attributes:
+        fingerprint: `autoclipper.export.reframe.layout_fingerprint` of the layout the render
+            encoded; reuse compares it with the layout a new request would get.
+        note_kind: What the export's `layout_note` is about (§ 6.2 `layout_note_kind`).
+        parts: The parts a clip framed part by part showed, in VOD seconds.
+        remembered: ``vod`` or ``channel`` when its facecam came from the facecam memory.
+    """
+
+    fingerprint: str | None = None
+    note_kind: str | None = None
+    parts: tuple[FramedPart, ...] | None = None
+    remembered: Literal["vod", "channel"] | None = None
+
+    def to_json(self) -> str:
+        """The framing as saved in the ``framing_json`` column."""
+        return json.dumps(
+            {
+                "fingerprint": self.fingerprint,
+                "note_kind": self.note_kind,
+                "parts": None
+                if self.parts is None
+                else [part.model_dump(mode="json") for part in self.parts],
+                "remembered": self.remembered,
+            },
+            separators=(",", ":"),
+        )
+
+    @classmethod
+    def from_json(cls, raw: object) -> "RenderFraming | None":
+        """A saved framing, or None for NULL or one that can't be read (it's only a hint)."""
+        if raw is None:
+            return None
+        try:
+            data = json.loads(raw) if isinstance(raw, str) else None
+            if not isinstance(data, dict):
+                raise ValueError("framing_json must be a JSON object")
+            parts = data.get("parts")
+            remembered = data.get("remembered")
+            return cls(
+                fingerprint=_parse_opt_str(data.get("fingerprint"), "fingerprint"),
+                note_kind=_parse_opt_str(data.get("note_kind"), "note_kind"),
+                parts=None
+                if parts is None
+                else tuple(FramedPart.model_validate(part) for part in parts),
+                remembered=remembered if remembered in ("vod", "channel") else None,
+            )
+        except (ValueError, TypeError) as exc:
+            log.warning("ignoring an unreadable saved framing: %s", exc)
+            return None
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -455,6 +515,11 @@ class JobStore:
                 if column not in render_cols:
                     conn.execute(f"ALTER TABLE renders ADD COLUMN {column} {kind}")
                     conn.commit()
+            # Renders from before #313 have no saved framing; their rows read it as NULL, so a
+            # facecam layout's render without a layout fingerprint renders again once.
+            if "framing_json" not in render_cols:
+                conn.execute("ALTER TABLE renders ADD COLUMN framing_json TEXT")
+                conn.commit()
             conn.execute(_SETTINGS_DDL)
             conn.commit()
             return conn
@@ -648,6 +713,7 @@ class JobStore:
             record.caption_style,
             caption_options_json,
             1 if record.automatic else 0,
+            None if record.framing is None else record.framing.to_json(),
             record.duration_s,
             _iso(record.created_at),
             _iso(record.started_at),
@@ -661,9 +727,10 @@ class JobStore:
                     render_id, job_id, kind, video_id, captions, request_json, segments_json,
                     sort_order, state, progress_json, error_json, file_path, filename, layout_key,
                     effective_layout, layout_note, caption_style, caption_options_json,
-                    automatic, duration_s, created_at, started_at, updated_at, finished_at
+                    automatic, framing_json, duration_s, created_at, started_at, updated_at,
+                    finished_at
                 ) VALUES (
-                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
                 )
                 ON CONFLICT(render_id) DO UPDATE SET
                     job_id = excluded.job_id,
@@ -684,6 +751,7 @@ class JobStore:
                     caption_style = excluded.caption_style,
                     caption_options_json = excluded.caption_options_json,
                     automatic = excluded.automatic,
+                    framing_json = excluded.framing_json,
                     duration_s = excluded.duration_s,
                     created_at = excluded.created_at,
                     started_at = excluded.started_at,
@@ -913,4 +981,5 @@ def _row_to_render(row: sqlite3.Row, base_dir: Path) -> StoredRenderRecord:
         caption_style=_parse_caption_style(_optional_column(row, "caption_style")),
         caption_options=_parse_caption_options(_optional_column(row, "caption_options_json")),
         automatic=bool(_optional_column(row, "automatic")),
+        framing=RenderFraming.from_json(_optional_column(row, "framing_json")),
     )
