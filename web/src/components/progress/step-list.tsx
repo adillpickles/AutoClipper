@@ -67,7 +67,7 @@ export function StepList({
             {!last && (
               <span
                 aria-hidden="true"
-                className={`absolute top-10 bottom-2 left-[15px] w-0.5 rounded-pill ${
+                className={`absolute top-[2.375rem] bottom-1 left-[15px] w-0.5 rounded-pill ${
                   status === "done" ? "bg-status-done/50" : "bg-border-strong"
                 }`}
               />

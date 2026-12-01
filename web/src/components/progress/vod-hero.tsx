@@ -57,7 +57,8 @@ export function VodHero({
   children: ReactNode;
 }) {
   return (
-    <div className="grid w-full gap-6 sm:gap-8 lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)] lg:items-center lg:gap-12">
+    // On a wide screen it sits in the middle of the page, like a player.
+    <div className="grid w-full gap-6 sm:gap-8 lg:my-auto lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)] lg:items-center lg:gap-12 lg:pb-10">
       <Poster
         videoId={videoId}
         thumbnailUrl={summary?.thumbnail_url ?? null}

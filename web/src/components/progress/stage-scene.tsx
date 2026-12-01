@@ -68,9 +68,13 @@ export function StageScene({
           {Array.from({ length: 6 }, (_, i) => (
             <span
               key={i}
-              className={`block aspect-video w-[13%] rounded-[4px] border-2 border-accent bg-accent-soft ${anim(styles.clipTile)}`}
+              className={`flex aspect-video w-[13%] items-center justify-center rounded-[4px] border-2 border-accent bg-accent/30 text-white ${anim(styles.clipTile)}`}
               style={animated ? delay(i * 0.28) : undefined}
-            />
+            >
+              <svg viewBox="0 0 10 10" className="h-[38%]" fill="currentColor">
+                <path d="M2.5 1.5v7l6-3.5z" />
+              </svg>
+            </span>
           ))}
         </div>
       );
