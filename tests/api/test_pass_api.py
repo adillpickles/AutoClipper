@@ -22,6 +22,7 @@ from autoclipper.api import mock
 from autoclipper.api.app import create_app
 from autoclipper.api.service import MockService, SampleMedia
 from autoclipper.config import TwitchCredentials
+from autoclipper.export.captions import CaptionOptions as RenderCaptionOptions
 from autoclipper.export.clip import ClipSpec
 from autoclipper.export.highlights import HighlightsRequest, HighlightsResult
 from autoclipper.features.chat import load_lexicon
@@ -323,6 +324,28 @@ def test_highlights_caption_options_are_echoed_kept_and_part_of_reuse(make: Make
     assert again.post(f"{API}/highlights", json=body).json()["highlights_id"] == highlights_id
 
 
+def test_a_highlights_videos_caption_options_reach_the_renderer(make: Make) -> None:
+    seen: list[HighlightsRequest] = []
+
+    def recording(request: HighlightsRequest, /, **kwargs: object) -> HighlightsResult:
+        seen.append(request)
+        return _highlights(request, **kwargs)
+
+    client, _ = make(highlights_render=recording)
+    job_id = _job(client)["job_id"]
+
+    client.post(
+        f"{API}/highlights",
+        json={"job_id": job_id, "captions": True, "caption_options": {"placement": "top"}},
+    )
+    client.post(f"{API}/highlights", json={"job_id": job_id, "captions": True})
+
+    assert [request.caption_options for request in seen] == [
+        RenderCaptionOptions(placement="top"),
+        None,
+    ]
+
+
 def test_profiles_carry_caption_options_and_the_builtins_have_none(make: Make) -> None:
     client, _ = make()
     body = client.get(f"{API}/profiles").json()
@@ -593,7 +616,7 @@ class _Clock:
 
 
 def test_a_pipeline_job_reports_the_audio_downloads_fraction(make: Make, tmp_path: Path) -> None:
-    analysis = FakeAnalysis(audio_fractions=(0.1, 0.4, 0.4, 0.94))
+    analysis = FakeAnalysis(audio_fractions=(0.1, 0.4, 0.4, 0.71))
     client, service = _pipeline(make, tmp_path, analyze=analysis, monotonic=_Clock())
     analysis.service = service
     service.remember_vod_info(
@@ -607,7 +630,7 @@ def test_a_pipeline_job_reports_the_audio_downloads_fraction(make: Make, tmp_pat
     assert early["stage"] == "fetching_clips"
     assert early["stage_fraction"] is None  # another stage's fraction is ignored
     assert [p["stage"] for p in audio] == ["downloading_audio"] * 4
-    assert [p["stage_fraction"] for p in audio] == [0.1, 0.4, 0.4, 0.94]
+    assert [p["stage_fraction"] for p in audio] == [0.1, 0.4, 0.4, 0.71]
     fractions = [p["overall_fraction"] for p in audio]
     assert all(f is not None for f in fractions)
     assert fractions == sorted(fractions)

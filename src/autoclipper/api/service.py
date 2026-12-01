@@ -69,6 +69,7 @@ from autoclipper.export.captions import (
     caption_style_named,
     captions_available,
 )
+from autoclipper.export.captions import CaptionOptions as RenderCaptionOptions
 from autoclipper.export.clip import (
     MAX_CLIP_DURATION_S,
     ClipSpec,
@@ -1156,9 +1157,9 @@ class MockService:
     def caption_options_rendered(self) -> bool:
         """Whether this server's renders apply `caption_options` (§ 6.6a, `Health.caption_options`).
 
-        Every server accepts, stores, echoes and compares them. The renderers don't take them
-        yet, so pipeline mode says so; the mock says it does, so the screens can be built
-        against it (its sample renders don't apply them either).
+        Every server accepts, stores, echoes and compares them. Highlights videos render them;
+        exports don't until `ClipSpec` takes them (#313), so pipeline mode says no. The mock
+        says yes, so the screens can be built against it.
         """
         return self.job_runner == "mock"
 
@@ -4875,6 +4876,7 @@ class MockService:
                 captions=record.captions,
                 overwrite=True,
                 caption_style=caption_style_named(record.caption_style),
+                caption_options=_render_caption_options(record.caption_options),
             )
             try:
                 result = self.highlights_render(
@@ -5176,6 +5178,21 @@ _CAPTION_STYLE_FALLBACK_NOTE: Final = (
     "The caption style this analysis asked for isn't available on this server now, so this "
     "clip's captions use the classic style."
 )
+
+
+def _render_caption_options(options: CaptionOptions | None) -> RenderCaptionOptions | None:
+    """A render's caption options (§ 6.6a) as the caption renderer takes them; None for none.
+
+    Highlights videos render them; exports do once `ClipSpec` takes them (#313).
+    """
+    if options is None:
+        return None
+    return RenderCaptionOptions(
+        text_color=options.text_color,
+        stroke_color=options.stroke_color,
+        highlight_color=options.highlight_color,
+        placement=options.placement,
+    )
 
 
 def _fallback_note(*, layout: bool, caption_style: bool) -> str | None:

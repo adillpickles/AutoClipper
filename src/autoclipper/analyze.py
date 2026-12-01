@@ -130,13 +130,15 @@ DEFAULT_SCORER: Final = "chat_loudness"
 VIDEO_MISMATCH_TOLERANCE_S: Final = 2.0
 """How far a --video file's duration may be from the VOD's (api-contract.md § 3.1)."""
 
-AUDIO_DOWNLOAD_SHARE: Final = 85.2 / 90.4
-"""The download's share of the ``downloading_audio`` stage (#287).
+AUDIO_DOWNLOAD_SHARE: Final = 85.2 / (85.2 + 35.0)
+"""The download's share of the ``downloading_audio`` stage (#287), about 71 %.
 
-The pilot ingest (docs/data/pilot-report.md § 9) took 85.2 s per VOD-hour to download audio and
-5.2 s to check and convert it to WAV, so a finished download is about 94 % of the stage; the
-stage's ``stage_fraction`` is the download's fraction times this, and holds there while the WAV
-is made. `autoclipper.api.estimate.STAGE_COSTS` uses the same figures."""
+The pilot ingest (docs/data/pilot-report.md § 9) took 85.2 s per VOD-hour to download audio.
+Checking the downloaded file and converting it to WAV took 35 s per VOD-hour in #302's real-run
+check (77 s for a 2.2-hour VOD, on a machine running other work; the pilot's 5.2 s per hour
+timed the conversion alone). The stage's ``stage_fraction`` is the download's fraction times
+this, and holds there while the file is checked and converted.
+`autoclipper.api.estimate.STAGE_COSTS` uses the same figures."""
 
 type FailureCode = Literal[
     "invalid_range",

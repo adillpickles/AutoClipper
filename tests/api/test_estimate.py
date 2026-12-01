@@ -1,5 +1,6 @@
 """Tests for the pipeline jobs' progress estimate (`autoclipper.api.estimate`, #262, #287)."""
 
+import itertools
 from collections.abc import Sequence
 from datetime import UTC, datetime
 
@@ -314,16 +315,17 @@ def test_a_slow_or_fast_audio_download_converges_without_jumping(speed: float) -
     # Between two polls 2 s apart the estimate moves by at most half a minute besides counting
     # down: it settles on the measured speed over the first part of the download, never in
     # leaps of minutes.
-    for (_, before, _), (_, after, _) in zip(polls, polls[1:], strict=False):
+    for (_, before, _), (_, after, _) in itertools.pairwise(polls):
         assert abs(after - (before - 2.0)) <= 30.0
     # And it converges: within a quarter of the actual time left once a quarter of the stage has
-    # passed, within a tenth by half.
+    # passed, within a tenth by half. The slack covers the last tenth of the file's check and
+    # conversion, which the estimate holds until the stage ends (`MIN_LEFT_SHARE`).
     total = polls[-1][0]
     for now, eta, actual in polls:
         if now >= 0.25 * total:
-            assert abs(eta - actual) <= 0.25 * actual + 5.0
+            assert abs(eta - actual) <= 0.25 * actual + 15.0
         if now >= 0.5 * total:
-            assert abs(eta - actual) <= 0.1 * actual + 5.0
+            assert abs(eta - actual) <= 0.1 * actual + 15.0
 
 
 def test_the_fraction_never_moves_backwards_and_stays_below_one() -> None:

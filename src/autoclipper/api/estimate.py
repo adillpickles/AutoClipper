@@ -24,7 +24,8 @@ While the job runs, `JobEstimate` refines that plan (#262, #287):
   and a noisy first few seconds can't swing it far. The speed is measured from the first
   report, so the time spent opening the download and the part a resumed download already had
   don't skew it. Only the stage's measured part goes at that speed (`MEASURED_SHARES`: the
-  audio stage's download, not the WAV conversion after it, which runs at its planned speed).
+  audio stage's download, not the check and WAV conversion after it, which run at their
+  planned speed).
 - One stage's speed says nothing about another's: the clips are a few API pages, the chat is
   bound by its message count and the audio by the connection. So the stages ahead keep their
   planned length until they run. (Before #287 the clips' and chat's speed scaled the audio's
@@ -67,14 +68,16 @@ class StageCost:
 
 STAGE_COSTS: Final[Mapping[str, StageCost]] = {
     # Pilot ingest (pilot-report.md § 9): metadata and token 39 s for 25 VODs; clip snapshots
-    # 784 s, audio download 8,811 s and WAV normalization 539 s for 103.44 h.
+    # 784 s and audio download 8,811 s for 103.44 h.
     "resolving_vod": StageCost(2.0, 0.0),
     "fetching_clips": StageCost(2.0, 7.6),
     # The chat downloads in one thread since #240, bound by its message count (about 256
     # messages a second; 76 s per VOD-hour on the demo VOD measured there). A busy chat takes
     # longer; the pilot's 29 s per hour was four threads, which lost messages.
     "downloading_chat": StageCost(2.0, 76.0),
-    "downloading_audio": StageCost(2.0, 90.4),  # download 85.2 s/h + normalization 5.2 s/h
+    # Download 85.2 s/h (pilot), then checking and converting the file 35 s/h (#302's real-run
+    # check; `autoclipper.analyze.AUDIO_DOWNLOAD_SHARE`).
+    "downloading_audio": StageCost(2.0, 120.2),
     # #252's profile: windows and chat and audio features about 0.9 s per VOD-hour, scoring to
     # activity under 1 s whatever the length.
     "computing_features": StageCost(1.0, 1.0),
@@ -90,7 +93,8 @@ PRIOR_WEIGHT: Final = 0.1
 
 MEASURED_SHARES: Final[Mapping[str, float]] = {"downloading_audio": AUDIO_DOWNLOAD_SHARE}
 """The part of a stage its reported fraction measures (1 when a stage isn't listed): the audio
-stage reports its download, which ends at this fraction; the WAV conversion is the rest."""
+stage reports its download, which ends at this fraction; checking and converting the file is
+the rest."""
 
 MIN_LEFT_SHARE: Final = 0.1
 """Work still running is assumed to need at least this share of its expected length more.
