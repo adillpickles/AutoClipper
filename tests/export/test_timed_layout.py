@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from autoclipper.export.cut import Interval
@@ -229,3 +230,55 @@ def test_captions_burn_in_over_the_joined_parts(
     )
 
     assert result.duration_s == pytest.approx(3.0, abs=0.05)
+
+
+def _gradient_video(path: Path) -> Path:
+    """A still 4 s video getting brighter from left to right, with silent audio."""
+    from autoclipper.ffmpeg import ffmpeg_command, run_command
+
+    run_command(
+        ffmpeg_command(
+            "-y",
+            *(
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=320x180:r=25:d=4,geq=lum='X*255/W':cb=128:cr=128",
+            ),
+            *("-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"),
+            *("-t", "4", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", path),
+        ),
+        timeout_s=60,
+    )
+    return path
+
+
+def _gray_at(path: Path, time_s: float) -> np.ndarray:
+    from autoclipper.ffmpeg import ffmpeg_command, run_command
+
+    data = run_command(
+        ffmpeg_command(
+            *("-ss", f"{time_s:.3f}", "-i", path, "-frames:v", "1"),
+            *("-vf", "scale=54:96,format=gray", "-f", "rawvideo", "-"),
+        ),
+        timeout_s=60,
+    ).stdout
+    return np.frombuffer(data, dtype=np.uint8).reshape(96, 54)
+
+
+@pytest.mark.ffmpeg
+def test_each_part_of_a_timed_render_is_framed_its_own_way(tmp_path: Path) -> None:
+    source = _gradient_video(tmp_path / "gradient.mp4")
+    layout = _timed(
+        (0.0, 1.0, CenterCrop(focus=0.0)),  # the dark left edge
+        (1.0, 2.0, CenterCrop(focus=1.0)),  # the bright right edge
+        (2.0, 3.0, stacked_layout_from_region((0.0, 0.0, 0.3, 0.5))),  # dark top, middle below
+    )
+
+    result = export_clip(ExportRequest(source, Interval(0.5, 3.5), tmp_path / "out.mp4", layout))
+
+    left, right, stacked = (_gray_at(result.output, t) for t in (0.5, 1.5, 2.5))
+    assert left.mean() < 60
+    assert right.mean() > 190
+    assert stacked[:30].mean() < 60  # the facecam pane, cut from the dark top-left
+    assert 90 < stacked[40:].mean() < 170  # the gameplay pane, the middle of the gradient

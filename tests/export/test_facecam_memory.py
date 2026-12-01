@@ -2,6 +2,8 @@
 
 import json
 import os
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -260,3 +262,78 @@ def test_an_estimate_doesnt_widen_a_bordered_box() -> None:
 
     assert remembered is not None
     assert remembered.region == pytest.approx(TOP_RIGHT)
+
+
+# --- Separate processes ------------------------------------------------------------------------
+
+_WRITER = """
+import sys
+from pathlib import Path
+from autoclipper.export.facecam_memory import FacecamMemory, FacecamObservation
+
+memory = FacecamMemory(Path(sys.argv[1]), lock_timeout_s=float(sys.argv[3]))
+for _ in range(int(sys.argv[2])):
+    memory.learn("123", None, FacecamObservation((0.74, 0.0, 0.26, 0.45), None, "found", 3.0))
+"""
+
+_HOLDER = """
+import os
+import sys
+from pathlib import Path
+from autoclipper.export.facecam_memory import FacecamMemory
+
+memory = FacecamMemory(Path(sys.argv[1]))
+path = memory._path("vods", "123")
+with memory._locked(path):
+    print("locked", flush=True)
+    os._exit(0)  # dies holding the lock
+"""
+
+
+def _observations(directory: Path) -> int:
+    path = directory / "vods" / "123.json"
+    if not path.is_file():
+        return 0
+    return len(json.loads(path.read_text(encoding="utf-8"))["observations"])
+
+
+def test_writers_in_separate_processes_lose_nothing(tmp_path: Path) -> None:
+    writers = [
+        subprocess.Popen([sys.executable, "-c", _WRITER, str(tmp_path), "5", "30"])
+        for _ in range(4)
+    ]
+
+    assert [writer.wait(timeout=120) for writer in writers] == [0, 0, 0, 0]
+    assert _observations(tmp_path) == 20
+
+
+def test_another_process_waits_for_the_lock_then_gives_up(tmp_path: Path) -> None:
+    memory = FacecamMemory(tmp_path)
+    path = memory._path("vods", "123")  # pyright: ignore[reportPrivateUsage]
+
+    with memory._locked(path):  # pyright: ignore[reportPrivateUsage]
+        blocked = subprocess.run(
+            [sys.executable, "-c", _WRITER, str(tmp_path), "1", "0.3"], timeout=60, check=True
+        )
+    assert blocked.returncode == 0  # the update is dropped, never raised
+    assert _observations(tmp_path) == 0
+
+    subprocess.run([sys.executable, "-c", _WRITER, str(tmp_path), "1", "5"], timeout=60, check=True)
+    assert _observations(tmp_path) == 1
+
+
+def test_a_lock_held_by_a_process_that_died_is_free_at_once(tmp_path: Path) -> None:
+    died = subprocess.run(
+        [sys.executable, "-c", _HOLDER, str(tmp_path)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    assert "locked" in died.stdout
+
+    started = time.monotonic()
+    FacecamMemory(tmp_path, lock_timeout_s=5.0).learn("123", None, seen())
+
+    assert time.monotonic() - started < 2.0
+    assert _observations(tmp_path) == 1
