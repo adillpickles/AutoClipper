@@ -184,3 +184,32 @@ def test_gray_and_colour_conversions() -> None:
 def test_a_fake_detector_has_a_custom_name() -> None:
     assert detector_name(lambda _frame: []) == "custom"
     assert face_model.DOWNLOAD_TIMEOUT_S > 0
+
+
+def test_callers_dont_wait_on_a_download_in_progress(tmp_path: Path) -> None:
+    import threading
+
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow(request: httpx.Request) -> httpx.Response:
+        started.set()
+        release.wait(timeout=10)
+        raise httpx.ConnectError("offline", request=request)
+
+    client = httpx.Client(transport=httpx.MockTransport(slow))
+    first: list[object] = []
+    fetching = threading.Thread(
+        target=lambda: first.append(
+            default_face_detector(artifacts_dir=tmp_path, download=True, client=client)
+        )
+    )
+    fetching.start()
+    assert started.wait(timeout=10)
+
+    meanwhile = default_face_detector(artifacts_dir=tmp_path, download=True, client=client)
+    release.set()
+    fetching.join(timeout=10)
+
+    assert meanwhile is haar_face_detector  # answered at once, without the network
+    assert first == [haar_face_detector]

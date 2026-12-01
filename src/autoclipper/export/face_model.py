@@ -222,6 +222,7 @@ _YUNET_INSTANCES: dict[Path, threading.local] = {}
 class _Choice:
     detector: FaceDetector | None = None
     retry_at: float = 0.0
+    fetching: bool = False
 
 
 _choice = _Choice()
@@ -239,7 +240,8 @@ def default_face_detector(
 
     Decided once per process and reused. Without the weights (no download allowed, offline,
     or a failed checksum) it's the Haar cascade, and the download is tried again after
-    `RETRY_AFTER_S`.
+    `RETRY_AFTER_S`. The lock is never held across the download: while one caller fetches,
+    the others get the Haar cascade at once instead of waiting on the network.
 
     Args:
         artifacts_dir: Where ``cache/models`` lives; defaults to the configured artifacts dir.
@@ -251,10 +253,15 @@ def default_face_detector(
     from autoclipper.export.facecam import haar_face_detector
 
     with _choice_lock:
-        if _choice.detector is not None and (
-            getattr(_choice.detector, "detector_name", "") == "yunet" or clock() < _choice.retry_at
+        current = _choice.detector
+        if current is not None and (
+            getattr(current, "detector_name", "") == "yunet" or clock() < _choice.retry_at
         ):
-            return _choice.detector
+            return current
+        if _choice.fetching:
+            return current or haar_face_detector
+        _choice.fetching = True
+    try:
         root, allowed = artifacts_dir, download
         if root is None or allowed is None:
             try:
@@ -266,6 +273,7 @@ def default_face_detector(
             except Exception:  # an invalid .env must not stop detection; it falls back
                 root = Path("artifacts") if root is None else root
                 allowed = False if allowed is None else allowed
+        retry_at = 0.0
         try:
             path = ensure_yunet_model(face_model_dir(root), download=allowed, client=client)
             detector: FaceDetector = YuNetFaceDetector(path)
@@ -273,9 +281,14 @@ def default_face_detector(
         except FaceModelError as exc:
             log.warning("facecam detection falls back to the Haar cascade: %s", exc)
             detector = haar_face_detector
-            _choice.retry_at = clock() + RETRY_AFTER_S
-        _choice.detector = detector
+            retry_at = clock() + RETRY_AFTER_S
+        with _choice_lock:
+            _choice.detector = detector
+            _choice.retry_at = retry_at
         return detector
+    finally:
+        with _choice_lock:
+            _choice.fetching = False
 
 
 def reset_default_face_detector() -> None:
@@ -283,6 +296,7 @@ def reset_default_face_detector() -> None:
     with _choice_lock:
         _choice.detector = None
         _choice.retry_at = 0.0
+        _choice.fetching = False
 
 
 def detector_name(detector: Callable[..., object]) -> str:
