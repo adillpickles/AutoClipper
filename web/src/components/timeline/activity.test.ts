@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  CURVE_FLOOR,
   LOUDNESS_TOP,
   activitySummary,
   curvePaths,
   drawableActivity,
+  inStretch,
+  missingStretches,
   normalizeSeries,
   quantile,
   seriesRuns,
@@ -83,8 +86,8 @@ describe("curvePaths", () => {
     expect(paths).toHaveLength(2);
     // First run spans 0–20 s (0–500 in the viewBox), points at the step centres.
     expect(paths[0]).toBe("M0 24 L125 24 L375 24 L500 24");
-    // The lone last point is a flat plateau across its own step, at the baseline.
-    expect(paths[1]).toBe("M750 100 L875 100 L1000 100");
+    // The lone last point is a flat plateau across its own step, on the baseline.
+    expect(paths[1]).toBe("M750 97 L875 97 L1000 97");
   });
 
   it("caps a curve at a lower top, anchored at the bottom", () => {
@@ -93,12 +96,23 @@ describe("curvePaths", () => {
       top: LOUDNESS_TOP,
     });
     expect(LOUDNESS_TOP).toBe(40); // 60% of the track's height
-    expect(line).toBe("M0 40 L250 40 L750 100 L1000 100");
+    expect(line).toBe("M0 40 L250 40 L750 97 L1000 97");
   });
 
-  it("closes an area down to the baseline", () => {
+  it("closes an area down to the bottom edge", () => {
     const [area] = curvePaths([0.5], 10, 10, { area: true });
-    expect(area).toBe("M0 62 L500 62 L1000 62 L1000 100 L0 100 Z");
+    expect(area).toBe("M0 60.5 L500 60.5 L1000 60.5 L1000 100 L0 100 Z");
+  });
+
+  it("draws a measured quiet stretch on a visible baseline, not on the edge (#304)", () => {
+    expect(CURVE_FLOOR).toBeGreaterThan(0);
+    const [quiet] = curvePaths([0, 0], 10, 20, { area: true });
+    // A thin band from the baseline down to the bottom edge: it has height, so it shows.
+    expect(quiet).toBe("M0 97 L250 97 L750 97 L1000 97 L1000 100 L0 100 Z");
+    // A curve can still sit on the edge when asked to.
+    expect(curvePaths([0], 10, 10, { area: false, floor: 0 })[0]).toBe(
+      "M0 100 L500 100 L1000 100",
+    );
   });
 
   it("cuts the last step at the VOD's end and drops points past it", () => {
@@ -136,11 +150,11 @@ describe("drawableActivity and activitySummary", () => {
     const activity = { step_s: 10, chat: [1, 2, 1, null], loudness: null };
     // 34 s: the last point starts at 30 s, within half a window of the end.
     expect(drawableActivity(activity, 34).chat).toEqual([1, 2, 1]);
-    expect(activitySummary(activity, 34)).not.toContain("Some stretches");
+    expect(activitySummary(activity, 34)).not.toContain("no data");
     // 40 s: a window fits there, so the null point is a real gap.
     expect(drawableActivity(activity, 40).chat).toEqual([1, 2, 1, null]);
     expect(activitySummary(activity, 40)).toContain(
-      "Some stretches have no chat measurement.",
+      "Chat has no data for 0:10 in one stretch: missing, not quiet.",
     );
     // 35 s: exactly half a window is left, so a window starts at 30 s and the gap is real.
     expect(drawableActivity(activity, 35).chat).toEqual([1, 2, 1, null]);
@@ -150,5 +164,44 @@ describe("drawableActivity and activitySummary", () => {
     expect(
       activitySummary({ step_s: 10, chat: [1, 8.06, 2], loudness: null }, 30),
     ).toContain("chat is busiest around 0:15, at 8.1 messages a second");
+  });
+});
+
+describe("missingStretches", () => {
+  it("finds each run of unmeasured points, in seconds, and cuts the last at the VOD's end", () => {
+    expect(missingStretches([null, 1, null, null, 0, null], 10, 55)).toEqual([
+      { startS: 0, endS: 10 },
+      { startS: 20, endS: 40 },
+      { startS: 50, endS: 55 },
+    ]);
+  });
+
+  it("treats a measured zero as quiet, not missing", () => {
+    expect(missingStretches([0, 0, 0], 10, 30)).toEqual([]);
+  });
+
+  it("is empty without a series, a step, or any measured point", () => {
+    expect(missingStretches(null, 10, 30)).toEqual([]);
+    expect(missingStretches([1, null], 0, 30)).toEqual([]);
+    expect(missingStretches([null, null], 10, 20)).toEqual([]);
+  });
+
+  it("says whether a time falls in a stretch (start included, end not)", () => {
+    const stretches = [{ startS: 20, endS: 40 }];
+    expect(inStretch(20, stretches)).toBe(true);
+    expect(inStretch(39.9, stretches)).toBe(true);
+    expect(inStretch(40, stretches)).toBe(false);
+    expect(inStretch(5, stretches)).toBe(false);
+  });
+
+  it("is summarized with how much chat is missing", () => {
+    expect(
+      activitySummary(
+        { step_s: 60, chat: [1, null, null, 2, null, 3], loudness: null },
+        360,
+      ),
+    ).toContain(
+      "Chat has no data for 3:00 in 2 stretches: missing, not quiet.",
+    );
   });
 });

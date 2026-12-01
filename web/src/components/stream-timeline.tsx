@@ -35,8 +35,13 @@ import { formatTime } from "@/lib/format";
 import { titleFor } from "@/lib/reason";
 import { usePrefersReducedMotion } from "@/lib/use-reduced-motion";
 
-import { activitySummary, drawableActivity } from "./timeline/activity";
-import { ActivityCurve } from "./timeline/activity-curve";
+import {
+  activitySummary,
+  drawableActivity,
+  inStretch,
+  missingStretches,
+} from "./timeline/activity";
+import { ActivityCurve, ChatGapSwatch } from "./timeline/activity-curve";
 import {
   adjacentMomentStart,
   analyzedWindow,
@@ -254,6 +259,14 @@ export function StreamTimeline({
   const summary = useMemo(
     () => activitySummary(activity, duration),
     [activity, duration],
+  );
+  // Stretches where the chat replay has no data: drawn hatched, named in the legend (#304).
+  const chatGaps = useMemo(
+    () =>
+      activity
+        ? missingStretches(drawable.chat, activity.step_s, duration)
+        : [],
+    [activity, drawable, duration],
   );
 
   // The player needs to know what the server can play before it picks a source.
@@ -569,6 +582,12 @@ export function StreamTimeline({
                 Chat activity
               </li>
             )}
+            {chatGaps.length > 0 && (
+              <li className="inline-flex items-center gap-1.5">
+                <ChatGapSwatch />
+                No chat data
+              </li>
+            )}
             {drawable.loudness && (
               <li className="inline-flex items-center gap-1.5">
                 <span
@@ -665,7 +684,13 @@ export function StreamTimeline({
                   ? `#${hoverMoment.rank} · ${titleFor(hoverMoment)}`
                   : null
               }
-              hint={hoverMoment ? "Click to play it" : null}
+              hint={
+                hoverMoment
+                  ? "Click to play it"
+                  : hoverS !== null && inStretch(hoverS, chatGaps)
+                    ? "No chat data here"
+                    : null
+              }
               source={hoverSource}
               timeS={hoverS ?? 0}
               onSourceError={markFailed}
