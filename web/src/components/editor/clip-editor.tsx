@@ -16,7 +16,6 @@ import {
   type ReactNode,
 } from "react";
 
-import { FocusTopBar } from "@/components/shell/focus-shell";
 import { MainContent } from "@/components/shell/main-content";
 import { ShareMenu } from "@/components/share-menu";
 import { Button, ButtonLink, buttonClasses } from "@/components/ui/button";
@@ -96,6 +95,7 @@ import {
   type ToolPanelId,
 } from "./editor-controls";
 import { EditorCanvas } from "./editor-canvas";
+import { EditorTopBar } from "./editor-top-bar";
 import { ExportButton } from "./export-button";
 import { playQuietly } from "./follower-video";
 import { ClipTimeline } from "./timeline/clip-timeline";
@@ -158,6 +158,15 @@ function facecamNote(framing: FramingState): string {
     default:
       return "The facecam box starts at the server's framing.";
   }
+}
+
+/** The top bar's title before the clip loads, or when it can't be opened. */
+function EditorHeading() {
+  return (
+    <span className="text-base font-semibold tracking-tight sm:text-title">
+      Edit clip
+    </span>
+  );
 }
 
 function isSetupLayout(value: string | null | undefined): value is SetupLayout {
@@ -432,9 +441,9 @@ export function ClipEditor() {
   if (loaded.kind === "loading") {
     return (
       <>
-        <FocusTopBar
+        <EditorTopBar
           back={{ href: backHref, label: "Back to results" }}
-          title="Edit clip"
+          title={<EditorHeading />}
         />
         <MainContent className="flex flex-1 flex-col items-center px-4 py-6">
           <h1 role="status" className="sr-only">
@@ -452,9 +461,9 @@ export function ClipEditor() {
   if (loaded.kind === "problem") {
     return (
       <>
-        <FocusTopBar
+        <EditorTopBar
           back={{ href: backHref, label: "Back to results" }}
-          title="Edit clip"
+          title={<EditorHeading />}
         />
         <MainContent className="flex flex-1 flex-col items-center justify-center px-4">
           {/* The app's error look: an icon, the title, the message and what to do next. */}
@@ -928,9 +937,9 @@ export function ClipEditor() {
 
   // On a phone the score moves into the (i), so the rank and title keep their room.
   const title = (
-    <div className="flex min-w-0 items-center gap-1.5">
-      <h1 className="flex min-w-0 items-baseline gap-2 overflow-hidden text-sm font-medium">
-        <span className="shrink-0 text-ink-secondary tabular-nums">
+    <div className="flex min-w-0 items-center gap-2">
+      <h1 className="flex min-w-0 items-baseline gap-2 overflow-hidden text-base font-semibold tracking-tight sm:text-title">
+        <span className="shrink-0 font-medium text-ink-tertiary tabular-nums">
           #{candidate.rank}
         </span>
         <span className="min-w-0 truncate">{clipTitle}</span>
@@ -938,7 +947,7 @@ export function ClipEditor() {
       {score !== undefined && (
         <span
           data-testid="clip-score"
-          className={`shrink-0 text-sm font-semibold tabular-nums max-sm:hidden ${SCORE_TEXT[scoreTone(score)]}`}
+          className={`shrink-0 text-title font-semibold tabular-nums max-sm:hidden ${SCORE_TEXT[scoreTone(score)]}`}
         >
           <span className="sr-only">Score </span>
           {score}
@@ -985,15 +994,17 @@ export function ClipEditor() {
         describe
       >
         <Button
-          variant="ghost"
-          size="sm"
+          variant="secondary"
+          size="lg"
           onClick={resetAll}
           disabled={!canReset}
           aria-describedby={
             trimLocked && !lookModified ? trimStatusId : undefined
           }
+          // A round button on a phone, where the title needs the room.
+          className="max-sm:w-10 max-sm:px-0"
         >
-          <RefreshIcon className="size-4 sm:hidden" />
+          <RefreshIcon className="size-4" />
           <span className="max-sm:sr-only">Reset</span>
         </Button>
       </Tooltip>
@@ -1018,7 +1029,7 @@ export function ClipEditor() {
               href={render.url}
               download={downloadFilename}
               aria-label="Download clip"
-              className={iconButtonClasses({ variant: "control" })}
+              className={iconButtonClasses({ variant: "control", size: "lg" })}
             >
               <DownloadIcon />
             </a>
@@ -1031,7 +1042,7 @@ export function ClipEditor() {
             videoId={result.vod.video_id}
             startS={render.export.start_s}
             subject="this clip"
-            size="sm"
+            size="lg"
             align="end"
             trigger={phone ? "icon" : "button"}
             iconVariant="control"
@@ -1203,7 +1214,7 @@ export function ClipEditor() {
 
   return (
     <>
-      <FocusTopBar
+      <EditorTopBar
         back={{ href: backHref, label: "Back to results" }}
         title={title}
         actions={actions}
@@ -1211,7 +1222,7 @@ export function ClipEditor() {
       <MainContent
         // A phone and a desktop fit the screen: the canvas takes what the tools, the notes and
         // the timeline leave, so nothing hides under the phone's bottom bar.
-        className="flex min-h-0 flex-1 flex-col max-sm:h-[calc(100dvh-3rem)] max-sm:pb-14 lg:h-[calc(100dvh-3rem)]"
+        className="flex min-h-0 flex-1 flex-col max-sm:h-[calc(100dvh-3.5rem)] max-sm:pb-14 lg:h-[calc(100dvh-4rem)]"
       >
         <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
           <section

@@ -6,10 +6,10 @@ import { buttonClasses, FOCUS_RING } from "@/components/ui/button";
 import type { Export } from "@/lib/api/types";
 import { renderPercent } from "@/lib/render-progress";
 
-const RENDERING_CLASS = `relative inline-flex h-8 min-w-28 cursor-default items-center justify-center overflow-hidden rounded-pill border border-primary/60 px-3.5 text-sm font-semibold whitespace-nowrap tabular-nums ${FOCUS_RING}`;
+const RENDERING_CLASS = `relative inline-flex h-10 min-w-32 cursor-default items-center justify-center overflow-hidden rounded-pill border border-primary/60 px-5 text-label font-semibold whitespace-nowrap tabular-nums ${FOCUS_RING}`;
 
 /**
- * The editor's main action: a white "Export" pill. While the clip renders it becomes a pill
+ * The editor's main action: a large white "Export" pill. While the clip renders it becomes a pill
  * that fills up with the render's progress ("Exporting 40%", or "Queued" while it waits).
  *
  * It's one `<button>` from start to finish, so keyboard focus stays on it while the clip
@@ -41,7 +41,10 @@ export function ExportButton({
         onClick={onExport}
         disabled={disabled}
         aria-describedby={describedBy}
-        className={buttonClasses({ size: "sm", className })}
+        className={buttonClasses({
+          size: "lg",
+          className: `min-w-24 sm:min-w-32 ${className ?? ""}`,
+        })}
       >
         Export
       </button>
