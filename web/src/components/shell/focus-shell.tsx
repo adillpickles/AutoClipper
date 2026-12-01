@@ -3,14 +3,21 @@ import type { ReactNode } from "react";
 import { IconLink } from "@/components/ui/icon-button";
 import { ArrowLeftIcon } from "@/components/ui/icons";
 
+import { AutoProcessor } from "./auto-processor";
 import { ShellStatus } from "./shell-status";
 
 /**
  * The shell for focus pages (the `(focus)` route group: the setup page and the clip editor):
- * no sidebar, the whole width for the work. The page draws its own `FocusTopBar` first.
+ * no sidebar, the whole width for the work. The page draws its own `FocusTopBar` first. The
+ * channels' auto-process checker runs here too, so it keeps going on every page.
  */
 export function FocusShell({ children }: { children: ReactNode }) {
-  return <div className="flex min-h-dvh w-full flex-col">{children}</div>;
+  return (
+    <div className="flex min-h-dvh w-full flex-col">
+      <AutoProcessor />
+      {children}
+    </div>
+  );
 }
 
 /**

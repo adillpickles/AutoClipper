@@ -3,12 +3,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  isAutoProcessVod,
   isNewVod,
   markVodsSeen,
   MAX_SEEN_VODS,
   MAX_TRACKED_CHANNELS,
   parseTrackedChannels,
   readTrackedChannels,
+  setAutoProcess,
   startVisitBaseline,
   subscribeTrackedChannels,
   trackChannel,
@@ -57,6 +59,7 @@ describe("tracked channels", () => {
       profile_image_url: null,
       added_at: "2026-11-28T12:00:00.000Z",
       seen_vod_ids: null,
+      auto_process: null,
     });
     expect(stored()).toHaveLength(2);
   });
@@ -270,7 +273,107 @@ describe("tracked channels", () => {
       profile_image_url: null,
       added_at: "",
       seen_vod_ids: ["1"],
+      auto_process: null,
     });
     expect(parsed[1].login).toBe("extra_0");
+  });
+
+  it("keeps a valid auto-process switch and drops a broken one", () => {
+    const parsed = parseTrackedChannels(
+      JSON.stringify([
+        {
+          login: "on",
+          auto_process: {
+            since: "2026-11-28T12:00:00Z",
+            after: "2026-11-27T18:00:00Z",
+          },
+        },
+        { login: "no_after", auto_process: { since: "2026-11-28T12:00:00Z" } },
+        {
+          login: "no_vods",
+          auto_process: { since: "2026-11-28T12:00:00Z", after: null },
+        },
+        {
+          login: "bad_after",
+          auto_process: { since: "2026-11-28T12:00:00Z", after: "junk" },
+        },
+        { login: "broken", auto_process: { since: "not a date" } },
+        { login: "off", auto_process: null },
+      ]),
+    );
+    expect(parsed.map((entry) => entry.auto_process)).toEqual([
+      { since: "2026-11-28T12:00:00Z", after: "2026-11-27T18:00:00Z" },
+      // A damaged or missing `after` falls back to when it went on: never "everything".
+      { since: "2026-11-28T12:00:00Z", after: "2026-11-28T12:00:00Z" },
+      // Only an explicit null means the channel had no VODs then.
+      { since: "2026-11-28T12:00:00Z", after: null },
+      { since: "2026-11-28T12:00:00Z", after: "2026-11-28T12:00:00Z" },
+      null,
+      null,
+    ]);
+  });
+});
+
+describe("auto-process switch", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  afterEach(() => {
+    window.localStorage.clear();
+  });
+
+  it("turns on with the newest listed VOD and off again", () => {
+    trackChannel(channel("user_001"));
+    const now = new Date("2026-11-30T09:00:00Z");
+    setAutoProcess("User_001", true, "2026-11-29T18:00:00Z", now);
+    expect(readTrackedChannels()[0].auto_process).toEqual({
+      since: "2026-11-30T09:00:00.000Z",
+      after: "2026-11-29T18:00:00Z",
+    });
+    // Turning it on again keeps when it first went on.
+    setAutoProcess("user_001", true, "2026-11-30T08:00:00Z");
+    expect(readTrackedChannels()[0].auto_process?.after).toBe(
+      "2026-11-29T18:00:00Z",
+    );
+    setAutoProcess("user_001", false);
+    expect(readTrackedChannels()[0].auto_process).toBeNull();
+    // A broken newest VOD time falls back to now.
+    setAutoProcess("user_001", true, "junk", now);
+    expect(readTrackedChannels()[0].auto_process?.after).toBe(
+      "2026-11-30T09:00:00.000Z",
+    );
+    setAutoProcess("user_001", false);
+    // An untracked channel has no switch.
+    setAutoProcess("other", true);
+    expect(readTrackedChannels()).toHaveLength(1);
+  });
+
+  it("queues only VODs created after the newest one listed when it went on", () => {
+    const auto = {
+      since: "2026-11-30T09:00:00Z",
+      after: "2026-11-29T18:00:00Z",
+    };
+    expect(isAutoProcessVod(null, { created_at: "2026-12-01T00:00:00Z" })).toBe(
+      false,
+    );
+    expect(isAutoProcessVod(auto, { created_at: "2026-11-29T18:00:00Z" })).toBe(
+      false,
+    );
+    expect(isAutoProcessVod(auto, { created_at: "2026-11-20T18:00:00Z" })).toBe(
+      false,
+    );
+    // A stream that was live when the switch went on (created before `since`) counts once it ends.
+    expect(isAutoProcessVod(auto, { created_at: "2026-11-30T07:00:00Z" })).toBe(
+      true,
+    );
+    expect(isAutoProcessVod(auto, { created_at: "not a date" })).toBe(false);
+    // A channel with no VODs then: every VOD that appears is new.
+    expect(
+      isAutoProcessVod(
+        { since: auto.since, after: null },
+        { created_at: "2026-11-01T00:00:00Z" },
+      ),
+    ).toBe(true);
   });
 });

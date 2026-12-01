@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type {
+  CaptionOptions,
   ChannelVod,
   Health,
   ProfileSettings,
@@ -8,6 +9,7 @@ import type {
 } from "@/lib/api/types";
 
 import {
+  countStates,
   defaultProfileJobOptions,
   droppedOptionsNotice,
   isActive,
@@ -43,6 +45,7 @@ function job(overrides: Partial<TileJob> = {}): TileJob {
     state: "queued",
     progress: null,
     queue_position: null,
+    candidate_count: null,
     ...overrides,
   };
 }
@@ -65,11 +68,43 @@ describe("vodTileState", () => {
         undefined,
         {},
       ),
-    ).toEqual({ kind: "analyzed", jobId: "job_done" });
+    ).toEqual({ kind: "analyzed", jobId: "job_done", clips: null });
     expect(vodTileState(vod({ analyzed: true }), undefined, {})).toEqual({
       kind: "analyzed",
       jobId: null,
+      clips: null,
     });
+  });
+
+  it("opens a finished job found elsewhere when the listing names none", () => {
+    expect(
+      vodTileState(vod({ analyzed: true }), undefined, {}, "job_found"),
+    ).toEqual({ kind: "analyzed", jobId: "job_found", clips: null });
+    // The listing's job is gone: the one found is used instead.
+    expect(
+      vodTileState(
+        vod({ analyzed: true, last_job_id: "job_gone" }),
+        undefined,
+        { job_gone: MISSING_JOB },
+        "job_found",
+      ),
+    ).toEqual({ kind: "analyzed", jobId: "job_found", clips: null });
+  });
+
+  it("counts a finished job's clips once its status says", () => {
+    expect(
+      vodTileState(
+        vod({ analyzed: true, last_job_id: "job_done" }),
+        undefined,
+        {
+          job_done: job({
+            job_id: "job_done",
+            state: "done",
+            candidate_count: 10,
+          }),
+        },
+      ),
+    ).toEqual({ kind: "analyzed", jobId: "job_done", clips: 10 });
   });
 
   it("shows an active job from the listing as queued until its status arrives", () => {
@@ -115,7 +150,7 @@ describe("vodTileState", () => {
 
     expect(
       vodTileState(listed, undefined, { job_1: job({ state: "done" }) }),
-    ).toEqual({ kind: "analyzed", jobId: "job_1" });
+    ).toEqual({ kind: "analyzed", jobId: "job_1", clips: null });
     expect(
       vodTileState(listed, undefined, { job_1: job({ state: "failed" }) }),
     ).toEqual({ kind: "failed", jobId: "job_1" });
@@ -137,30 +172,91 @@ describe("vodTileState", () => {
       }),
     ).toEqual({ kind: "idle" });
   });
+
+  it("doesn't call a remembered job queued before its status arrives", () => {
+    // A job from the ledger (another tab, days ago) waits for its status, not shown as queued.
+    expect(vodTileState(vod(), "job_old", {})).toEqual({ kind: "idle" });
+  });
+
+  it("shows a finished analysis over an older failed attempt", () => {
+    expect(
+      vodTileState(
+        vod({ analyzed: true, last_job_id: "job_done" }),
+        "job_failed",
+        { job_failed: job({ job_id: "job_failed", state: "failed" }) },
+      ),
+    ).toEqual({ kind: "analyzed", jobId: "job_done", clips: null });
+  });
+
+  it("shows the listing's running job even when a remembered one failed", () => {
+    expect(
+      vodTileState(vod({ active_job_id: "job_new" }), "job_failed", {
+        job_failed: job({ job_id: "job_failed", state: "failed" }),
+        job_new: job({ job_id: "job_new", state: "running" }),
+      }).kind,
+    ).toBe("running");
+  });
+
+  it("shows a remembered job's failure on a VOD with no analysis", () => {
+    expect(
+      vodTileState(vod(), "job_failed", {
+        job_failed: job({ job_id: "job_failed", state: "failed" }),
+      }),
+    ).toEqual({ kind: "failed", jobId: "job_failed" });
+  });
 });
 
 describe("tile helpers", () => {
-  it("opens results, progress or the setup page", () => {
+  it("opens the job's page (results, progress or failure) or the setup page", () => {
     const listed = vod();
     expect(vodHref(listed, { kind: "idle" })).toBe("/new?vod=9000000003");
-    expect(vodHref(listed, { kind: "analyzed", jobId: "job_1" })).toBe(
-      "/jobs/job_1/results",
-    );
-    expect(vodHref(listed, { kind: "analyzed", jobId: null })).toBe(
-      "/new?vod=9000000003",
-    );
+    expect(
+      vodHref(listed, { kind: "analyzed", jobId: "job_1", clips: 3 }),
+    ).toBe("/jobs/job_1/results");
+    expect(
+      vodHref(listed, { kind: "analyzed", jobId: null, clips: null }),
+    ).toBe("/new?vod=9000000003");
     expect(
       vodHref(listed, { kind: "queued", jobId: "job_2", position: 1 }),
-    ).toBe("/jobs/job_2");
+    ).toBe("/jobs/job_2/results");
+    expect(
+      vodHref(listed, {
+        kind: "running",
+        jobId: "job_4",
+        percent: 10,
+        etaS: null,
+        stepLabel: null,
+      }),
+    ).toBe("/jobs/job_4/results");
     expect(vodHref(listed, { kind: "failed", jobId: "job_3" })).toBe(
-      "/new?vod=9000000003",
+      "/jobs/job_3/results",
     );
+  });
+
+  it("counts processed, active and open tiles", () => {
+    expect(
+      countStates([
+        { kind: "idle" },
+        { kind: "failed", jobId: "f" },
+        { kind: "analyzed", jobId: "a", clips: 1 },
+        { kind: "queued", jobId: "q", position: null },
+        {
+          kind: "running",
+          jobId: "r",
+          percent: null,
+          etaS: null,
+          stepLabel: null,
+        },
+      ]),
+    ).toEqual({ analyzed: 1, active: 2, open: 2 });
   });
 
   it("offers checkboxes only for VODs that can be queued", () => {
     expect(isSelectable({ kind: "idle" })).toBe(true);
     expect(isSelectable({ kind: "failed", jobId: "j" })).toBe(true);
-    expect(isSelectable({ kind: "analyzed", jobId: null })).toBe(false);
+    expect(isSelectable({ kind: "analyzed", jobId: null, clips: null })).toBe(
+      false,
+    );
     expect(isSelectable({ kind: "queued", jobId: "j", position: null })).toBe(
       false,
     );
@@ -235,6 +331,59 @@ describe("defaultProfileJobOptions", () => {
     });
   });
 
+  describe("caption colours and placement, as the setup page sends them", () => {
+    const withColours = (
+      captionOptions: Partial<CaptionOptions> | null,
+    ): ProfileSettings => ({
+      ...settings,
+      profiles: settings.profiles.map((profile) => ({
+        ...profile,
+        caption_options: captionOptions as CaptionOptions | null,
+      })),
+    });
+    const rendersThem: Health = { ...health, caption_options: true };
+
+    it("sends the profile's options, normalized, to a server that renders them", () => {
+      expect(
+        defaultProfileJobOptions(
+          withColours({ text_color: "#00ff00", placement: "top" }),
+          rendersThem,
+        ).options.caption_options,
+      ).toEqual({
+        text_color: "#00FF00",
+        stroke_color: null,
+        highlight_color: null,
+        placement: "top",
+      });
+    });
+
+    it("leaves the field out for a server from before caption options", () => {
+      const profile = withColours({ text_color: "#00FF00" });
+      for (const older of [
+        health,
+        { ...health, caption_options: false },
+        null,
+      ]) {
+        expect(
+          "caption_options" in defaultProfileJobOptions(profile, older).options,
+        ).toBe(false);
+      }
+    });
+
+    it("leaves the field out when the profile has none", () => {
+      for (const none of [null, {}, { text_color: null, placement: null }]) {
+        expect(
+          "caption_options" in
+            defaultProfileJobOptions(withColours(none), rendersThem).options,
+        ).toBe(false);
+      }
+      expect(
+        "caption_options" in
+          defaultProfileJobOptions(settings, rendersThem).options,
+      ).toBe(false);
+    });
+  });
+
   it("leaves out a layout or caption style the server doesn't list", () => {
     expect(
       defaultProfileJobOptions(settings, {
@@ -294,6 +443,27 @@ describe("rejected profile options", () => {
     expect(rejectedOptionFields({ fields: ["vod"] }, options)).toEqual([]);
     expect(rejectedOptionFields(null, options)).toEqual([]);
     expect(rejectedOptionFields({ fields: "layout" }, options)).toEqual([]);
+  });
+
+  it("finds rejected caption options too", () => {
+    expect(
+      rejectedOptionFields(
+        { fields: ["body.caption_options.text_color"] },
+        {
+          ...options,
+          caption_options: {
+            text_color: "#FFFFFF",
+            stroke_color: null,
+            highlight_color: null,
+            placement: null,
+          },
+        },
+      ),
+    ).toEqual(["caption_options"]);
+    // Not sent, so not left out.
+    expect(
+      rejectedOptionFields({ fields: ["caption_options"] }, options),
+    ).toEqual([]);
   });
 
   it("drops only those fields", () => {
