@@ -61,7 +61,12 @@ import {
   MIN_RECT_SIZE,
 } from "@/lib/api/types";
 import { INVALID_CHANNEL_MESSAGE, parseChannel } from "@/lib/api/channel";
-import { EXPORT_STAGES, HIGHLIGHTS_STAGES, JOB_STAGES } from "@/lib/api/stages";
+import {
+  EXPORT_STAGES,
+  HIGHLIGHTS_STAGES,
+  JOB_STAGES,
+  LOCAL_AUDIO_MESSAGE,
+} from "@/lib/api/stages";
 import {
   hasSupportedVideoExtension,
   INVALID_VOD_MESSAGE,
@@ -415,19 +420,33 @@ export function jobAt(
     };
   }
   const startedAt = iso(startMs);
+  // A job with its own video file converts its audio rather than downloading it, unmeasured
+  // like the server's (§ 3.4, #302).
+  const localAudio = hasVideoFile(stored);
+  const jobProgress = (
+    index: number,
+    fraction: number | null,
+    at: number,
+  ): Progress => {
+    const reported = progress(JOB_STAGES, index, fraction, estimate(at));
+    return localAudio && reported.stage === "downloading_audio"
+      ? { ...reported, message: LOCAL_AUDIO_MESSAGE }
+      : reported;
+  };
   let stageStart = startMs;
   for (let index = 1; index <= lastStage; index++) {
     const length = STAGE_STEPS[index - 1] * stepMs;
     if (now < stageStart + length) {
       const fraction =
         scenario.fractions &&
+        !localAudio &&
         JOB_STAGES[index - 1].stage === "downloading_audio"
           ? Math.min(1, (now - stageStart) / length)
           : null;
       return {
         ...base,
         state: "running",
-        progress: progress(JOB_STAGES, index, fraction, estimate(now)),
+        progress: jobProgress(index, fraction, now),
         warnings: [],
         error: null,
         started_at: startedAt,
@@ -442,7 +461,7 @@ export function jobAt(
     return {
       ...base,
       state: "failed",
-      progress: progress(JOB_STAGES, lastStage, null, estimate(stageStart)),
+      progress: jobProgress(lastStage, null, stageStart),
       warnings: scenario.warnings,
       error: scenario.error,
       started_at: startedAt,
@@ -3082,6 +3101,11 @@ function findCandidate(result: AnalysisResult, candidateId: string) {
     );
   }
   return candidate;
+}
+
+/** Whether a job has its own video file: a `video_path` or an upload. */
+function hasVideoFile(stored: StoredJob): boolean {
+  return stored.video_path !== null || (stored.upload_id ?? null) !== null;
 }
 
 /** Whether the mock has video for a job: every VOD but 9000000007, unless it has a file. */

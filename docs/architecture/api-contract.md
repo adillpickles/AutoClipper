@@ -210,7 +210,7 @@ Analysis stages, in order. Skipped stages (e.g. served from a cache) are passed 
 | 1 | `resolving_vod` | Resolve VOD metadata (1a) |
 | 2 | `fetching_clips` | Fetch viewer clips (1b) |
 | 3 | `downloading_chat` | Chat replay and pseudonymization (1c) |
-| 4 | `downloading_audio` | Audio (1d) |
+| 4 | `downloading_audio` | Audio (1d). For a job with its own video file (a `video_path` or an upload) nothing is downloaded: the file's audio is converted, the stage's `message` says `"Converting the video's audio"` instead of `"Downloading audio"` (#302), and it has no `stage_fraction` |
 | 5 | `computing_features` | Windows and chat/audio features (2b, 3) |
 | 6 | `ranking` | Scoring and candidate generation (4) |
 

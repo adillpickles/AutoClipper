@@ -16,6 +16,12 @@ export const JOB_STAGES: readonly StageInfo[] = [
   { stage: "ranking", message: "Ranking moments" },
 ];
 
+/**
+ * `downloading_audio`'s message for a job with its own video file (a `video_path` or an upload,
+ * #302): it converts the file's audio instead of downloading it (contract § 3.4).
+ */
+export const LOCAL_AUDIO_MESSAGE = "Converting the video's audio";
+
 /** The three export stages, in order. */
 export const EXPORT_STAGES: readonly StageInfo[] = [
   { stage: "obtaining_media", message: "Getting the video" },

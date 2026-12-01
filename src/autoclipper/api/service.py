@@ -3559,6 +3559,8 @@ class MockService:
             if record is None:
                 return
             scenario = mock.scenario_for(record.video_id)
+            # A job with its own video file converts its audio rather than downloading it.
+            local_audio = self._has_local_source(record)
             range_error = mock.range_failure(record.video_id, record.options)
             if range_error is not None:  # the worker's check of § 3.5, which the mock can make
                 scenario = mock.Scenario(error=range_error, fail_at_stage=1)
@@ -3570,10 +3572,13 @@ class MockService:
             self._persist_job(record)
         for index in range(1, len(mock.JOB_STAGES) + 1):
             # The audio stage reports a made-up measured fraction as it goes (§ 3.4, #302),
-            # unless the scenario fails there (`9000000005`, whose progress has none, § 11).
+            # unless the scenario fails there (`9000000005`, whose progress has none, § 11) or
+            # the job converts its own file's audio, which pipeline mode doesn't measure.
             fractions: tuple[float | None, ...] = (
                 mock.MOCK_AUDIO_FRACTIONS
-                if index == mock.AUDIO_STAGE_INDEX and scenario.fail_at_stage != index
+                if index == mock.AUDIO_STAGE_INDEX
+                and scenario.fail_at_stage != index
+                and not local_audio
                 else (None,)
             )
             for part, fraction in enumerate(fractions):
@@ -3582,7 +3587,9 @@ class MockService:
                         record = self._jobs.get(job_id)
                         if record is None:
                             return
-                        record.progress = mock.mock_stage_progress(index, self.step_s, fraction)
+                        record.progress = mock.mock_stage_progress(
+                            index, self.step_s, fraction, local_audio=local_audio
+                        )
                         record.times.updated_at = self.clock()
                         self._persist_job(record)
                 if len(fractions) == 1:
@@ -3677,7 +3684,9 @@ class MockService:
                 estimate = self._estimates.get(job_id)
                 if estimate is not None:
                     estimate.stage_began(name, self.monotonic())
-                rec.progress = self._estimated_progress_locked(job_id, mock.stage_progress(index))
+                # A job with its own video file converts its audio rather than downloading it.
+                progress = mock.stage_progress(index, local_audio=source_file is not None)
+                rec.progress = self._estimated_progress_locked(job_id, progress)
                 rec.times.updated_at = self.clock()
                 self._persist_job(rec)
 

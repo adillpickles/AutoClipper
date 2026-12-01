@@ -840,3 +840,57 @@ def test_a_job_and_its_saved_result_agree_on_lost_chat_after_a_restart(
     assert [w["code"] for w in third.get(f"{API}/jobs/{job['job_id']}").json()["warnings"]] == (
         codes
     )
+
+
+# --- The audio stage of a job with its own video file (#302) -----------------------------------
+
+
+def test_a_pipeline_job_with_its_own_file_says_it_converts_the_audio(
+    make: Make, tmp_path: Path
+) -> None:
+    video = tmp_path / "vod.mp4"
+    video.write_bytes(b"video")
+    analysis = FakeAnalysis(audio_fractions=(0.5,))
+    client, service = _pipeline(make, tmp_path, analyze=analysis)
+    analysis.service = service
+
+    _job(client, video_path=str(video))
+
+    audio = [p for p in analysis.seen if p["stage"] == "downloading_audio"]
+    assert audio
+    assert {p["message"] for p in audio} == {mock.LOCAL_AUDIO_MESSAGE}
+
+
+def test_a_link_jobs_audio_stage_says_it_downloads(make: Make, tmp_path: Path) -> None:
+    analysis = FakeAnalysis(audio_fractions=(0.5,))
+    client, service = _pipeline(make, tmp_path, analyze=analysis)
+    analysis.service = service
+
+    _job(client)
+
+    audio = [p for p in analysis.seen if p["stage"] == "downloading_audio"]
+    assert {p["message"] for p in audio} == {"Downloading audio"}
+
+
+def test_the_mock_runner_says_a_local_file_is_converted_without_a_fraction(
+    make: Make, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[tuple[str, str, float | None]] = []
+
+    def look(self: MockService, share: float | None = None) -> None:
+        del share
+        for job in self.list_jobs().items:
+            if job.state == "running" and job.progress is not None:
+                progress = job.progress
+                seen.append((progress.stage, progress.message, progress.stage_fraction))
+
+    monkeypatch.setattr(MockService, "_sleep", look)
+    monkeypatch.setattr(MockService, "_sleep_part", look)
+    video = tmp_path / "vod.mp4"
+    video.write_bytes(b"video")
+    client, _ = make()
+
+    _job(client, video_path=str(video))
+
+    audio = [entry for entry in seen if entry[0] == "downloading_audio"]
+    assert audio == [("downloading_audio", mock.LOCAL_AUDIO_MESSAGE, None)]

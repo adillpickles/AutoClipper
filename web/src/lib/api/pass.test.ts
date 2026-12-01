@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import type { ApiClient } from "@/lib/api/client";
 import { ApiRequestError } from "@/lib/api/errors";
+import { LOCAL_AUDIO_MESSAGE } from "@/lib/api/stages";
 import {
   BUILTIN_PROFILES,
   captionOptionsFrom,
@@ -295,6 +296,32 @@ describe("mock automatic renders", () => {
       const exported = await client.getExport(render.render_id);
       expect(exported.caption_options ?? null).toBeNull();
     }
+  });
+});
+
+describe("mock audio stage of a job with its own video file", () => {
+  it("says it converts the file's audio, without a fraction", async () => {
+    // In the audio stage: queued one step, then three stages of one step each.
+    const inAudio = async (request: CreateJobRequest) => {
+      resetMockStore();
+      now = T0;
+      const { job } = await client.createJob(request);
+      now += 5 * MOCK_STEP_MS;
+      return (await client.getJob(job.job_id)).progress;
+    };
+
+    const converting = await inAudio({
+      vod: "9000000001",
+      video_path: "/videos/vod.mp4",
+    });
+    const downloading = await inAudio({ vod: "9000000001" });
+
+    expect(converting?.stage).toBe("downloading_audio");
+    expect(converting?.message).toBe(LOCAL_AUDIO_MESSAGE);
+    expect(converting?.stage_fraction).toBeNull();
+    expect(downloading?.stage).toBe("downloading_audio");
+    expect(downloading?.message).toBe("Downloading audio");
+    expect(downloading?.stage_fraction).not.toBeNull();
   });
 });
 

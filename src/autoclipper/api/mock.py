@@ -443,15 +443,27 @@ def scenario_for(video_id: str) -> Scenario:
     return Scenario(result=_example_result(video_id))
 
 
+LOCAL_AUDIO_MESSAGE: Final = "Converting the video's audio"
+"""``downloading_audio``'s message for a job with its own video file (a ``video_path`` or an
+upload, #302): nothing is downloaded, the file's audio is converted (§ 3.4)."""
+
+
 def stage_progress(
     index: int,
     fraction: float | None = None,
     *,
     overall_fraction: float | None = None,
     eta_s: float | None = None,
+    local_audio: bool = False,
 ) -> Progress:
-    """`Progress` for the 1-based analysis stage `index`."""
+    """`Progress` for the 1-based analysis stage `index`.
+
+    With `local_audio` (the job has its own video file), ``downloading_audio`` says it converts
+    the file's audio instead of downloading it.
+    """
     stage, message = JOB_STAGES[index - 1]
+    if local_audio and stage == "downloading_audio":
+        message = LOCAL_AUDIO_MESSAGE
     return Progress(
         stage=stage,
         stage_index=index,
@@ -472,11 +484,14 @@ third of the stage each: the download starting, half way, then done (0.71 is the
 share of the stage, `autoclipper.analyze.AUDIO_DOWNLOAD_SHARE`) while the file is converted."""
 
 
-def mock_stage_progress(index: int, step_s: float, fraction: float | None = None) -> Progress:
+def mock_stage_progress(
+    index: int, step_s: float, fraction: float | None = None, *, local_audio: bool = False
+) -> Progress:
     """The mock runner's progress in stage `index` (#259), `fraction` of the way through it.
 
     Every stage takes `step_s`, so the estimate rises by one sixth per stage and the ETA
     counts down; `fraction` is reported as the stage's measured ``stage_fraction``.
+    `local_audio` is `stage_progress`'s.
     """
     stages = len(JOB_STAGES)
     done = index - 1 + (fraction or 0.0)
@@ -485,6 +500,7 @@ def mock_stage_progress(index: int, step_s: float, fraction: float | None = None
         fraction,
         overall_fraction=round(done / stages, 3),
         eta_s=round((stages - done) * step_s, 3),
+        local_audio=local_audio,
     )
 
 
