@@ -339,7 +339,10 @@ function PlacementChoice({
             >
               <PlacementIcon placement={placement} />
               {/* The name too, where the segments are wide enough for it. */}
-              <span aria-hidden="true" className="hidden truncate @sm:inline">
+              <span
+                aria-hidden="true"
+                className="hidden truncate @xs/rows:inline"
+              >
                 {name}
               </span>
             </button>
@@ -470,7 +473,7 @@ export function CaptionOptionsControl({
             className={layout === null ? "w-48 @lg:w-52" : "w-16 @lg:w-36"}
           />
         )}
-        <div className="flex min-w-0 flex-1 flex-col gap-3">
+        <div className="@container/rows flex min-w-0 flex-1 flex-col gap-3">
           {COLOR_ROWS.map(({ field, label }) => (
             <ColorRow
               key={field}
