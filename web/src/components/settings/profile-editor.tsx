@@ -215,13 +215,14 @@ function ExampleFrame() {
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img
         src={LAYOUT_EXAMPLE_FRAME_SRC}
-        alt=""
+        // Described like the pictures beside it are named: what's in it, for a screen reader.
+        alt="A drawn example of a game stream, with the streamer's facecam in the bottom-left corner"
         draggable={false}
         decoding="async"
         className="aspect-video w-full rounded-control bg-black object-cover"
       />
       <figcaption className="text-xs text-pretty text-ink-tertiary">
-        This stream frame, in each layout
+        Example frame, shown in each layout
       </figcaption>
     </figure>
   );

@@ -58,7 +58,7 @@ describe("CaptionStyleThumb", () => {
     "minimal",
   ];
 
-  it("centres every style's sample on one line, Minimal too", () => {
+  it("centres every style's sample, Minimal too", () => {
     const placements = STYLES.map((style) => {
       const { container } = render(<CaptionStyleThumb style={style} />);
       const sample = container.querySelector(
@@ -71,16 +71,20 @@ describe("CaptionStyleThumb", () => {
     for (const classes of placements) {
       expect(classes).toContain("top-1/2");
       expect(classes).toContain("-translate-y-1/2");
-      expect(classes).toContain("whitespace-nowrap");
+      expect(classes).toContain("text-center");
     }
     // The same placement for every style: none sits lower than the rest.
     expect(new Set(placements).size).toBe(1);
   });
 
-  it("sizes the sample to its card, so it fits a small tile and a large one alike", () => {
+  it("sizes the sample to its card, but never below a readable size, wrapping on a narrow card", () => {
     const { container } = render(<CaptionStyleThumb style="bold" compact />);
     const card = container.firstElementChild as HTMLElement;
     expect(card.className).toContain("[container-type:size]");
-    expect(container.innerHTML).toMatch(/text-\[\d+(\.\d+)?cqw\]/);
+    const sample = container.querySelector(
+      "[data-caption-sample]",
+    ) as HTMLElement;
+    expect(sample.className).toContain("text-[max(12px,11cqw)]");
+    expect(sample.className).not.toContain("whitespace-nowrap");
   });
 });

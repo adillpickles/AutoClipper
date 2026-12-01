@@ -935,14 +935,20 @@ export function ClipEditor() {
       fallbackId: result.vod.video_id,
     });
 
-  // On a phone the score moves into the (i), so the rank and title keep their room.
+  // On a phone the score moves into the (i), so the rank and title keep their room, and a long
+  // title wraps onto a second line instead of being cut short.
   const title = (
     <div className="flex min-w-0 items-center gap-2">
       <h1 className="flex min-w-0 items-baseline gap-2 overflow-hidden text-base font-semibold tracking-tight sm:text-title">
         <span className="shrink-0 font-medium text-ink-tertiary tabular-nums">
           #{candidate.rank}
         </span>
-        <span className="min-w-0 truncate">{clipTitle}</span>
+        <span
+          data-testid="clip-title"
+          className="min-w-0 truncate max-sm:line-clamp-2 max-sm:leading-tight max-sm:whitespace-normal"
+        >
+          {clipTitle}
+        </span>
       </h1>
       {score !== undefined && (
         <span
@@ -1029,7 +1035,12 @@ export function ClipEditor() {
               href={render.url}
               download={downloadFilename}
               aria-label="Download clip"
-              className={iconButtonClasses({ variant: "control", size: "lg" })}
+              // 40px, the height of Reset, Export and Share beside it.
+              className={iconButtonClasses({
+                variant: "control",
+                size: "lg",
+                className: "size-10!",
+              })}
             >
               <DownloadIcon />
             </a>

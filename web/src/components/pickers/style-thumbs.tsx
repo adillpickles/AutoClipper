@@ -41,10 +41,11 @@ export function LayoutThumb({ layout }: { layout: SetupLayout }) {
 }
 
 /**
- * Sample words in `style`, as the renderer draws them (§ 6.6), on a plain dark card: one line in
- * the middle of the card, sized to the card's width (container units), so every style sits in
- * the same place at every size. `compact` is kept for older callers; it no longer changes
- * anything, since the sample always fits.
+ * Sample words in `style`, as the renderer draws them (§ 6.6), in the middle of a plain dark
+ * card, so every style sits in the same place at every size. The words scale with the card's
+ * width (container units) but never below a readable 12px: a wide card shows them on one line,
+ * a narrow one (the setup page's) wraps them onto two, still centred. `compact` is kept for
+ * older callers; it no longer changes anything.
  */
 export function CaptionStyleThumb({
   style,
@@ -59,7 +60,7 @@ export function CaptionStyleThumb({
     >
       <span
         data-caption-sample={style}
-        className="absolute inset-x-0 top-1/2 -translate-y-1/2 text-center text-[11cqw] leading-[1.1] whitespace-nowrap"
+        className="absolute inset-x-1.5 top-1/2 -translate-y-1/2 text-center text-[max(12px,11cqw)] leading-[1.15] text-balance"
       >
         <CaptionSampleText style={style} />
       </span>

@@ -170,22 +170,25 @@ test("the layouts show their example pictures and say what each one does", async
   }
 });
 
-test("settings sits in the app's page column, its form at the column's start", async ({
+test("settings fills its page column, starting at the column's left edge", async ({
   page,
 }) => {
   await page.setViewportSize(DESKTOP);
   const settings = settingsPage(page);
-  await page.goto("/library");
-  const library = (await page.locator("#main-content").boundingBox())!;
   await page.goto("/settings");
   await expect(settings.profiles).toBeVisible();
   const main = (await page.locator("#main-content").boundingBox())!;
-  expect(main.x).toBeCloseTo(library.x, 0);
-  expect(main.width).toBeCloseTo(library.width, 0);
+  // A wide column beside the sidebar, whatever width the other pages use.
+  expect(main.width).toBeGreaterThanOrEqual(DESKTOP.width * 0.75);
   const heading = (await page
     .getByRole("heading", { name: /^profiles$/i })
     .boundingBox())!;
   expect(heading.x).toBeCloseTo(main.x, 0);
+  // The editor beside the list reaches the column's right edge: no narrow block on the left.
+  const editor = (await settings.editor.boundingBox())!;
+  expect(editor.x + editor.width).toBeGreaterThanOrEqual(
+    main.x + main.width - 1,
+  );
 
   // Each profile's summary shows in full (it wraps rather than being cut off).
   for (const row of await settings.rows.all()) {

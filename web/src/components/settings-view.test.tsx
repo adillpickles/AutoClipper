@@ -273,7 +273,10 @@ describe("SettingsView: profiles", () => {
       "Zooms into the middle to fill the screen",
     );
     expect(
-      within(editor()).getByText("This stream frame, in each layout"),
+      within(editor()).getByText("Example frame, shown in each layout"),
+    ).toBeTruthy();
+    expect(
+      within(editor()).getByRole("img", { name: /example of a game stream/ }),
     ).toBeTruthy();
     // No panels around the list or the editor.
     expect(editor().closest(".bg-surface-panel")).toBeNull();

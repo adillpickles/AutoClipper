@@ -72,7 +72,7 @@ function panesFor(
  * The 9:16 output preview: the source preview video laid out per layout in CSS, with the crop
  * boxes deciding which part of the frame each pane shows, and a caption sample in the chosen
  * style. Fill shows the main box; Split facecam the facecam box on top of the gameplay box;
- * Gameplay the whole frame fit to width over a blurred copy; ScreenShare the frame (or its box)
+ * Full frame the whole frame fit to width over a blurred copy; Screen share the frame (or its box)
  * on top and the facecam enlarged below.
  *
  * The lead `<video>` (the main pane's) keeps its element across layout changes, so playback
@@ -102,9 +102,9 @@ export function EditorCanvas({
   /** The lead video's accessible name ("Preview of clip 1"). */
   label: string;
   layout: SetupLayout;
-  /** The main pane's box; ignored by Gameplay, which shows the whole frame. */
+  /** The main pane's box; ignored by Full frame, which shows the whole frame. */
   mainCrop: Rect | null;
-  /** The facecam pane's box (Split facecam, ScreenShare). */
+  /** The facecam pane's box (Split facecam, Screen share). */
   facecamCrop: Rect | null;
   /**
    * The streamer's face, when the server trims the facecam pane around it (its own facecam, the
@@ -206,7 +206,7 @@ export function EditorCanvas({
           ) : null}
           {captionStyle && (
             // Where the renderer puts captions (export/captions.py): centred about 74 % down,
-            // and `minimal` 370 px above the bottom of the 1920 px frame (19.3 %). ScreenShare
+            // and `minimal` 370 px above the bottom of the 1920 px frame (19.3 %). Screen share
             // centres every style on the seam above the enlarged facecam (`caption_center_y`).
             <span
               data-testid="caption-sample"

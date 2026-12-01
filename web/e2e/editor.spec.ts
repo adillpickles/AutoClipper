@@ -75,6 +75,15 @@ async function expectRoomyTopBar(page: Page) {
   expect(exportBox.y).toBeGreaterThanOrEqual(8);
 }
 
+/**
+ * On a phone the clip's title keeps a readable width beside the actions (it may wrap onto a
+ * second line rather than being cut short), also while the clip exports.
+ */
+async function expectPhoneTitleRoom(page: Page) {
+  const title = (await page.getByTestId("clip-title").boundingBox())!;
+  expect(title.width).toBeGreaterThanOrEqual(100);
+}
+
 test("the clip editor fits a phone screen with a playable preview", async ({
   page,
 }) => {
@@ -110,6 +119,7 @@ test("the clip editor fits a phone screen with a playable preview", async ({
 
   await page.setViewportSize(PHONE);
   await expect(editor.canvas).toBeVisible();
+  await expectPhoneTitleRoom(page);
   await expect(editor.setStartToPlayhead).toBeVisible();
   await expectNoSidewaysScroll(page);
 
@@ -213,6 +223,9 @@ test("the clip editor fits a phone screen with a playable preview", async ({
   // After an export the top bar also holds the download and Share; the rank and title keep
   // some room and nothing in the bar leaves the screen.
   await editor.exportButton.click();
+  // While it exports, the compact progress pill leaves the title its room.
+  await expect(page.getByTestId("export-progress")).toBeVisible();
+  await expectPhoneTitleRoom(page);
   await expect(editor.download).toBeVisible({ timeout: RENDER_TIMEOUT_MS });
   const heading = await editor.title.boundingBox();
   expect(heading && heading.width >= 24).toBe(true);

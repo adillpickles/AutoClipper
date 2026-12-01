@@ -223,7 +223,7 @@ function plans() {
     },
   ];
 
-  // screenshare ("ScreenShare"): the whole frame on top, the facecam filling the rest.
+  // screenshare ("Screen share"): the whole frame on top, the facecam filling the rest.
   const topMax =
     OUTPUT_HEIGHT -
     even(pyRound(OUTPUT_HEIGHT * MIN_SCREENSHARE_FACECAM_FRACTION));
@@ -521,10 +521,28 @@ function paint({ plans, preview, frameSize, blur, quality }) {
     for (let i = 0; i < 3; i += 1) heart(ctx, 52 + i * 64, 44, 52, "#f43f5e");
     heart(ctx, 244, 44, 52, "rgba(255,255,255,0.18)");
     coin(ctx, 72, 152, 22);
-    ctx.font = "bold 44px system-ui, sans-serif";
-    ctx.fillStyle = "#ffffff";
-    ctx.textBaseline = "middle";
-    ctx.fillText("× 24", 104, 154);
+    // "× 24" drawn as strokes, not text, so the picture doesn't depend on the installed fonts.
+    ctx.save();
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 7;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    ctx.moveTo(108, 145);
+    ctx.lineTo(124, 161);
+    ctx.moveTo(124, 145);
+    ctx.lineTo(108, 161);
+    ctx.moveTo(142, 143);
+    ctx.quadraticCurveTo(152, 131, 162, 140);
+    ctx.quadraticCurveTo(168, 151, 157, 160);
+    ctx.lineTo(142, 172);
+    ctx.lineTo(166, 172);
+    ctx.moveTo(194, 172);
+    ctx.lineTo(194, 135);
+    ctx.lineTo(177, 162);
+    ctx.lineTo(203, 162);
+    ctx.stroke();
+    ctx.restore();
 
     ctx.beginPath();
     ctx.arc(1790, 140, 96, 0, Math.PI * 2);
