@@ -2,7 +2,7 @@
 // editor): an example of each 9:16 layout (contract § 6.1) and a sample of each caption style
 // (§ 6.6).
 
-import type { CaptionStyle } from "@/lib/api/types";
+import type { CaptionOptions, CaptionStyle } from "@/lib/api/types";
 import type { SetupLayout } from "@/lib/profiles";
 
 import { CaptionSampleText } from "./style-samples";
@@ -49,9 +49,12 @@ export function LayoutThumb({ layout }: { layout: SetupLayout }) {
  */
 export function CaptionStyleThumb({
   style,
+  options = null,
 }: {
   style: CaptionStyle;
   compact?: boolean;
+  /** Caption colours (§ 6.6a) to draw it with: each style shows the colours chosen for it. */
+  options?: CaptionOptions | null;
 }) {
   return (
     <span
@@ -62,7 +65,7 @@ export function CaptionStyleThumb({
         data-caption-sample={style}
         className="absolute inset-x-1.5 top-1/2 -translate-y-1/2 text-center text-[max(12px,11cqw)] leading-[1.15] text-balance"
       >
-        <CaptionSampleText style={style} />
+        <CaptionSampleText style={style} options={options} />
       </span>
     </span>
   );

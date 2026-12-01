@@ -6,6 +6,7 @@ import {
   CaptionStylePicker,
   LayoutThumbPicker,
 } from "@/components/pickers/style-pickers";
+import { CaptionOptionsControl } from "@/components/pickers/caption-options";
 import { LAYOUT_EXAMPLE_FRAME_SRC } from "@/components/pickers/style-thumbs";
 import { FOCUS_RING } from "@/components/ui/button";
 import {
@@ -22,6 +23,7 @@ import { Menu, MenuItem } from "@/components/ui/menu";
 import { StatusChip } from "@/components/ui/status";
 import { Switch } from "@/components/ui/switch";
 import { CLIP_LENGTHS_S, type Profile } from "@/lib/api/types";
+import { normalizedCaptionOptions } from "@/lib/automatic-outputs";
 import {
   CLIP_LENGTH_ORDER,
   clipLengthLabel,
@@ -229,8 +231,8 @@ function ExampleFrame() {
 }
 
 /**
- * The selected profile's options: the outputs, the clips' layout, captions with their style and
- * the clip length. Layouts and caption styles are the ones this server renders (`/health`).
+ * The selected profile's options: the outputs, the clips' layout, captions with their style,
+ * colours and placement, and the clip length. Layouts and caption styles are the ones this server renders (`/health`).
  */
 export function ProfileEditor({
   profile,
@@ -249,6 +251,12 @@ export function ProfileEditor({
   const { clips, highlights } = profile.outputs;
   const available = capabilities.captionsAvailable;
   const captions = available && profile.captions !== false;
+  const layout = supportedLayout(profile.layout, capabilities);
+  const captionStyle = supportedCaptionStyle(
+    profile.caption_style,
+    capabilities,
+  );
+  const captionOptions = normalizedCaptionOptions(profile.caption_options);
   // Under the name heading (h3) beside the list; directly under "Profiles" (h2) below a row.
   const titleLevel = header ? "h4" : "h3";
   return (
@@ -314,8 +322,8 @@ export function ProfileEditor({
           describe="auto"
           className="max-w-[40rem]"
           layouts={capabilities.layouts}
-          value={supportedLayout(profile.layout, capabilities)}
-          onChange={(layout) => onChange({ layout })}
+          value={layout}
+          onChange={(next) => onChange({ layout: next })}
         />
       </SettingRow>
 
@@ -339,14 +347,28 @@ export function ProfileEditor({
         // Turned off here; when the server can't caption, the picker is disabled instead.
         dimmed={available && !captions}
       >
-        <CaptionStylePicker
-          aspect="4/3"
-          thumbClassName="w-24 @2xl:w-28"
-          styles={capabilities.captionStyles}
-          value={supportedCaptionStyle(profile.caption_style, capabilities)}
-          disabled={!available}
-          onChange={(captionStyle) => onChange({ caption_style: captionStyle })}
-        />
+        <div className="flex flex-col gap-5">
+          <CaptionStylePicker
+            aspect="4/3"
+            thumbClassName="w-24 @2xl:w-28"
+            styles={capabilities.captionStyles}
+            value={captionStyle}
+            captionOptions={captionOptions}
+            disabled={!available}
+            onChange={(next) => onChange({ caption_style: next })}
+          />
+          {/* Colours and placement, saved with the profile (§ 6.6a); the preview shows the
+              profile's own layout. */}
+          <CaptionOptionsControl
+            style={captionStyle}
+            value={captionOptions}
+            onChange={(next) => onChange({ caption_options: next })}
+            layout={profile.outputs.clips ? layout : null}
+            disabled={!available}
+            unsupported={!capabilities.captionOptions}
+            className="max-w-[40rem]"
+          />
+        </div>
       </SettingRow>
 
       <SettingRow

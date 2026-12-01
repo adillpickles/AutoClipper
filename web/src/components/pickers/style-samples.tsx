@@ -1,86 +1,240 @@
 // Caption samples and layout icons at any size, for the pickers, the clip editor's canvas and
-// its menus. The caption sample draws each style (contract § 6.6) in `em`, so the parent's font
-// size scales it; `CaptionStyleThumb` in `style-thumbs.tsx` draws the same sample, so a style
-// looks the same on a thumbnail and over the preview. The menu icons are small line drawings:
-// each layout's split, as its example picture shows it, and each caption style's look.
+// its menus. The caption sample draws each style (contract § 6.6) with any caption options
+// (§ 6.6a) the way the renderer does (`autoclipper.export.captions`, overview § 4.6): its
+// colours, its outline and its lit word, in `em`, so the parent's font size scales it.
+// `CaptionStyleThumb` in `style-thumbs.tsx` draws the same sample, so a style looks the same on
+// a thumbnail, in the caption options' preview and over the editor's preview. The menu icons are
+// small line drawings: each layout's split, as its example picture shows it, and each caption
+// style's look.
 
-import type { CaptionStyle } from "@/lib/api/types";
+import type { CSSProperties } from "react";
+
+import type {
+  CaptionOptions,
+  CaptionPlacement,
+  CaptionStyle,
+} from "@/lib/api/types";
 import type { SetupLayout } from "@/lib/profiles";
 
-/** A thin black outline around white caption text, in `em` so it scales with the text. */
-const STROKE = "[-webkit-text-stroke:0.15em_#000] [paint-order:stroke_fill]";
-const HEAVY_STROKE =
-  "[-webkit-text-stroke:0.2em_#000] [paint-order:stroke_fill]";
+/** The renderer's own colours (overview § 4.6): white text, a black outline, the lit words. */
+export const STYLE_TEXT_COLOR = "#FFFFFF";
+export const STYLE_STROKE_COLOR = "#000000";
+const STYLE_HIGHLIGHT_COLOR: Readonly<Record<CaptionStyle, string | null>> = {
+  classic: null,
+  bold: "#FFE600",
+  karaoke: "#4ADE80",
+  boxed: null,
+  minimal: null,
+};
 
 /**
- * Sample words in `style`, as the renderer draws it (§ 6.6). Sizes are in `em`, so the parent's
- * font size scales the whole sample (a share of the canvas width in the clip editor). The
- * caller positions it.
+ * The colour a style lights its lit word in with these options: the option, else the style's
+ * own (`bold`'s yellow, `karaoke`'s green), else none (`classic`, `boxed` and `minimal` light a
+ * word only when a highlight colour is set).
  */
-export function CaptionSampleText({ style }: { style: CaptionStyle }) {
+export function litColor(
+  style: CaptionStyle,
+  options: CaptionOptions | null | undefined,
+): string | null {
+  return options?.highlight_color ?? STYLE_HIGHLIGHT_COLOR[style];
+}
+
+/** `#RRGGBB` at `alpha`, for `minimal`'s half-transparent halo. */
+function withAlpha(hex: string, alpha: number): string {
+  const value = Number.parseInt(hex.slice(1), 16);
+  return `rgb(${(value >> 16) & 255} ${(value >> 8) & 255} ${value & 255} / ${alpha})`;
+}
+
+/**
+ * An outline of `width` (in `em`) around the text: CSS draws a stroke on both sides of the
+ * glyph's edge, so it's twice the renderer's outline, painted under the fill.
+ */
+function outline(color: string, width: number): CSSProperties {
+  return {
+    WebkitTextStroke: `${width}em ${color}`,
+    paintOrder: "stroke fill",
+  };
+}
+
+/** The sample's words, and which of them each style lights at this moment of the line. */
+const WORDS = ["What", "a", "play"] as const;
+const LIT_WORDS: Readonly<Record<CaptionStyle, readonly number[]>> = {
+  // The word being spoken.
+  classic: [2],
+  bold: [2],
+  boxed: [2],
+  minimal: [2],
+  // Every word spoken so far: the last one is still to come.
+  karaoke: [0, 1],
+};
+
+/**
+ * Sample words in `style` with `options`, as the renderer draws them (§ 6.6, § 6.6a). Sizes
+ * follow the renderer's (classic 84, bold 100, karaoke 88, boxed 72, minimal 64 at 1080×1920),
+ * in `em`, so the parent's font size scales the whole sample. The caller positions it.
+ */
+export function CaptionSampleText({
+  style,
+  options = null,
+}: {
+  style: CaptionStyle;
+  options?: CaptionOptions | null;
+}) {
+  const text = options?.text_color ?? STYLE_TEXT_COLOR;
+  const stroke = options?.stroke_color ?? STYLE_STROKE_COLOR;
+  const lit = litColor(style, options);
+  const words = WORDS.map((word, index) => (
+    <span
+      key={word}
+      data-lit={lit && LIT_WORDS[style].includes(index) ? "" : undefined}
+      style={
+        lit && LIT_WORDS[style].includes(index) ? { color: lit } : undefined
+      }
+    >
+      {index > 0 ? " " : ""}
+      {word}
+    </span>
+  ));
   switch (style) {
     case "bold":
       return (
         <span
-          className={`text-[1.15em] font-black tracking-tight text-white uppercase ${HEAVY_STROKE}`}
+          data-sample-style="bold"
+          className="text-[1.15em] font-black tracking-tight uppercase"
+          style={{ color: text, ...outline(stroke, 0.2) }}
         >
-          What a <span className="text-[#facc15]">play</span>
+          {words}
         </span>
       );
     case "karaoke":
       return (
-        <span className={`font-bold ${STROKE}`}>
-          <span className="text-white">What </span>
-          <span className="text-[#7dd3fc]">a</span>
-          <span className="text-white/40"> play</span>
+        <span
+          data-sample-style="karaoke"
+          className="text-[1.05em] font-bold"
+          style={{ color: text, ...outline(stroke, 0.14) }}
+        >
+          {words}
         </span>
       );
     case "boxed":
+      // No outline of its own; a stroke colour gives the text a thin one on the same box.
       return (
-        <span className="inline-block rounded-[0.38em] bg-black px-[0.5em] py-[0.33em] text-[0.92em] leading-[1.15] font-semibold text-white">
-          What a play
+        <span
+          data-sample-style="boxed"
+          className="inline-block rounded-[0.32em] px-[0.45em] py-[0.22em] text-[0.88em] leading-[1.15] font-bold"
+          style={{
+            color: text,
+            backgroundColor: "rgb(20 20 20 / 0.85)",
+            ...(options?.stroke_color ? outline(stroke, 0.11) : {}),
+          }}
+        >
+          {words}
         </span>
       );
     case "minimal":
+      // Regular weight in a soft, half-transparent halo.
       return (
-        <span className="text-[0.85em] font-medium text-white/95 [text-shadow:0_0.08em_0.16em_rgb(0_0_0/0.7)]">
-          What a play
+        <span
+          data-sample-style="minimal"
+          className="text-[0.8em] font-medium"
+          style={{
+            color: text,
+            textShadow: `0 0 0.1em ${withAlpha(stroke, 0.5)}, 0 0 0.2em ${withAlpha(stroke, 0.5)}, 0 0.04em 0.04em ${withAlpha(stroke, 0.6)}`,
+          }}
+        >
+          {words}
         </span>
       );
     default:
       return (
-        <span className={`font-bold text-white ${STROKE}`}>What a play</span>
+        <span
+          data-sample-style="classic"
+          className="font-bold"
+          style={{ color: text, ...outline(stroke, 0.16) }}
+        >
+          {words}
+        </span>
       );
   }
 }
 
+/** Where a placed caption sits (§ 6.6a), as a share of the frame's height (overview § 4.6). */
+export const PLACEMENT_SHARE = {
+  /** `top` hangs the text 300 px below the top of 1920 (169 of 1080 on the highlights video). */
+  top: 300 / 1920,
+  /** `bottom` stands it 460 px above the bottom of 1920 (259 of 1080). */
+  bottom: 460 / 1920,
+} as const;
+
+/** Where the sample's box goes in its frame: its top, middle or bottom edge, in percent. */
+export type SamplePosition =
+  | { edge: "top"; percent: number }
+  | { edge: "center"; percent: number }
+  | { edge: "bottom"; percent: number };
+
 /**
- * Where a caption sits in a frame: `minimal` lower down, the rest around `centerY` (a share of
- * the height from the top). With `minimalBottom` null, `minimal` is centred on `centerY` too.
+ * Where the renderer puts a caption in a frame. A `placement` puts every style in the same place
+ * (top, middle or bottom, § 6.6a). Without one each style keeps its own height: centred on
+ * `centerY` (a percentage from the top), and `minimal` with its bottom `minimalBottom` percent
+ * up, or on `centerY` too when that's null (Screen share's seam).
  */
+export function captionSamplePosition({
+  style,
+  placement,
+  centerY,
+  minimalBottom,
+}: {
+  style: CaptionStyle;
+  placement: CaptionPlacement | null | undefined;
+  centerY: number;
+  minimalBottom: number | null;
+}): SamplePosition {
+  if (placement === "top")
+    return { edge: "top", percent: PLACEMENT_SHARE.top * 100 };
+  if (placement === "center") return { edge: "center", percent: 50 };
+  if (placement === "bottom")
+    return { edge: "bottom", percent: PLACEMENT_SHARE.bottom * 100 };
+  if (style === "minimal" && minimalBottom !== null)
+    return { edge: "bottom", percent: minimalBottom };
+  return { edge: "center", percent: centerY };
+}
+
+/** A caption sample placed in its frame like the renderer places it (`captionSamplePosition`). */
 export function CaptionSample({
   style,
+  options = null,
   centerY,
   minimalBottom,
   className = "",
 }: {
   style: CaptionStyle;
-  /** The vertical centre of every style but `minimal`, as a percentage from the top. */
+  options?: CaptionOptions | null;
+  /** The vertical centre of an unplaced caption, as a percentage from the top. */
   centerY: number;
-  /** The bottom edge of `minimal` captions, as a percentage from the bottom; null centres them. */
+  /** The bottom edge of unplaced `minimal` captions, in percent from the bottom; null centres it. */
   minimalBottom: number | null;
   className?: string;
 }) {
-  const lowered = style === "minimal" && minimalBottom !== null;
+  const position = captionSamplePosition({
+    style,
+    placement: options?.placement,
+    centerY,
+    minimalBottom,
+  });
   return (
     <span
       aria-hidden="true"
+      data-caption-edge={position.edge}
       className={`absolute inset-x-[6%] text-center leading-[1.1] ${
-        lowered ? "" : "-translate-y-1/2"
+        position.edge === "center" ? "-translate-y-1/2" : ""
       } ${className}`}
-      style={lowered ? { bottom: `${minimalBottom}%` } : { top: `${centerY}%` }}
+      style={
+        position.edge === "bottom"
+          ? { bottom: `${position.percent}%` }
+          : { top: `${position.percent}%` }
+      }
     >
-      <CaptionSampleText style={style} />
+      <CaptionSampleText style={style} options={options} />
     </span>
   );
 }

@@ -159,6 +159,7 @@ describe("serverCapabilities", () => {
       captionsAvailable: true,
       captionStyles: ["classic", "bold"],
       layouts: ["stacked", "center_crop", "fit", "screenshare"],
+      captionOptions: false,
     });
     // Pipeline mode before the new layouts render.
     expect(
@@ -185,8 +186,26 @@ describe("serverCapabilities", () => {
       captionsAvailable: false,
       captionStyles: ["classic"],
       layouts: ["stacked", "center_crop"],
+      captionOptions: false,
     });
     expect(serverCapabilities(null).captionStyles).toEqual(["classic"]);
+  });
+
+  it("renders caption options only on a server that says so", () => {
+    const health = {
+      status: "ok" as const,
+      schema_version: "1.2",
+      job_runner: "mock" as const,
+      captions_available: true,
+    };
+    expect(
+      serverCapabilities({ ...health, caption_options: true }).captionOptions,
+    ).toBe(true);
+    expect(
+      serverCapabilities({ ...health, caption_options: false }).captionOptions,
+    ).toBe(false);
+    expect(serverCapabilities(health).captionOptions).toBe(false);
+    expect(serverCapabilities(null).captionOptions).toBe(false);
   });
 
   it("replaces what the server can't do", () => {

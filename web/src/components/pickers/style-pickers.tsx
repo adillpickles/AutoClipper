@@ -5,7 +5,7 @@
 
 import type { ComponentProps } from "react";
 
-import type { CaptionStyle } from "@/lib/api/types";
+import type { CaptionOptions, CaptionStyle } from "@/lib/api/types";
 import {
   CAPTION_STYLE_LABELS,
   LAYOUT_DESCRIPTIONS,
@@ -50,18 +50,22 @@ export function LayoutThumbPicker({
 }
 
 /**
- * Sample words in each of `styles` (what the server renders), centred on a dark card: 3:4 cards
- * by default, or `compact` landscape tiles where space is short.
+ * Sample words in each of `styles` (what the server renders), centred on a dark card and drawn in
+ * `captionOptions`' colours: 3:4 cards by default, or `compact` landscape tiles where space is
+ * short.
  */
 export function CaptionStylePicker({
   styles,
   label = "Caption style",
   compact = false,
+  captionOptions = null,
   ...rest
 }: PickerProps<CaptionStyle> & {
   styles: readonly CaptionStyle[];
   label?: string;
   compact?: boolean;
+  /** Caption colours (§ 6.6a): each sample is drawn in them, so the styles preview the look. */
+  captionOptions?: CaptionOptions | null;
 }) {
   return (
     <PreviewPicker
@@ -71,7 +75,7 @@ export function CaptionStylePicker({
       options={styles.map((style) => ({
         value: style,
         label: CAPTION_STYLE_LABELS[style],
-        thumb: <CaptionStyleThumb style={style} />,
+        thumb: <CaptionStyleThumb style={style} options={captionOptions} />,
       }))}
       {...rest}
     />
