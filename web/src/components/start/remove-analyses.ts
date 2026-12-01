@@ -1,10 +1,16 @@
-// Removing analyses from the start page's Recent (#306): one at a time, or every finished one
-// for a fresh start. `DELETE /jobs/{id}` (api-contract.md § 3.8) only takes finished jobs, and
-// the list shows one row per VOD and source (§ 3.7): deleting the shown row can reveal an older
-// analysis of the same source, so both helpers keep going until nothing they removed comes
-// back. (A server whose delete takes the whole row at once just ends the loop sooner.)
+// Removing analyses from the start page's Recent (#306): one VOD after a confirm, or every
+// finished one for a fresh start. `DELETE /jobs/{id}` (api-contract.md § 3.8) only takes finished
+// jobs, and the list shows one row per VOD, source and analysis (§ 3.7): deleting the shown row
+// can reveal an older analysis of the same row, so both helpers delete those too, until nothing
+// they removed comes back. (A server whose delete takes the whole row at once just ends that
+// sooner.) They delete only what was counted when the user confirmed: a job that was running
+// then is never deleted, even if it has finished since.
 
-import type { ApiClient } from "@/lib/api/client";
+import {
+  ApiRequestError,
+  requestErrorMessage,
+  type ApiClient,
+} from "@/lib/api/client";
 import type { JobSummary } from "@/lib/api/types";
 
 type JobsClient = Pick<ApiClient, "listJobs" | "deleteJob">;
@@ -18,6 +24,20 @@ const PAGE = 100;
 /** Only a finished job can be deleted; a queued or running one is `409 job_in_progress`. */
 export function isRemovable(job: JobSummary): boolean {
   return job.state === "done" || job.state === "failed";
+}
+
+/**
+ * What makes jobs one Library row (§ 3.7): the VOD, the video file and the analysis (range and
+ * clip length). An older job with the same key is hidden behind the row's newest one.
+ */
+export function rowKey(job: JobSummary): string {
+  return JSON.stringify([
+    job.video_id,
+    job.video_path,
+    job.options?.range_start_s ?? null,
+    job.options?.range_end_s ?? null,
+    job.options?.clip_length ?? null,
+  ]);
 }
 
 async function listAll(client: JobsClient, q?: string): Promise<JobSummary[]> {
@@ -44,74 +64,144 @@ async function rowsOf(
   );
 }
 
+/** Delete one job; one that's already gone (404) counts as deleted. */
+async function deleteOne(client: JobsClient, jobId: string): Promise<void> {
+  try {
+    await client.deleteJob(jobId);
+  } catch (error) {
+    if (error instanceof ApiRequestError && error.status === 404) return;
+    throw error;
+  }
+}
+
+function olderThan(a: JobSummary, b: JobSummary): boolean {
+  return Date.parse(a.created_at) <= Date.parse(b.created_at);
+}
+
 /**
- * Delete `job`, then any older analysis of the same VOD and file that takes its place in the
- * list, so the tile doesn't come back. Other analyses of the VOD (another range, another file)
- * were rows already and stay. Throws what the first delete throws.
+ * Delete the older analyses of the same rows that the deletes of `deleted` revealed, so a removed
+ * tile doesn't come back. `skip` holds jobs never to delete (seen before, or running when the
+ * user confirmed).
+ */
+async function deleteRevealed(
+  client: JobsClient,
+  videoId: string,
+  deleted: JobSummary[],
+  skip: Set<string>,
+): Promise<void> {
+  for (let pass = 0; pass < MAX_PASSES; pass += 1) {
+    const revealed = (await rowsOf(client, videoId)).filter(
+      (row) =>
+        !skip.has(row.job_id) &&
+        isRemovable(row) &&
+        deleted.some(
+          (gone) => rowKey(gone) === rowKey(row) && olderThan(row, gone),
+        ),
+    );
+    if (revealed.length === 0) return;
+    for (const row of revealed) {
+      skip.add(row.job_id);
+      await deleteOne(client, row.job_id);
+      deleted.push(row);
+    }
+  }
+}
+
+/**
+ * Remove one Recent tile: delete `job`, then any older analysis of the same row the delete
+ * reveals. Other analyses of the VOD (another range or file) are rows of their own and stay.
+ * Throws what the first delete throws (a job already gone is fine).
  */
 export async function removeAnalysis(
   client: JobsClient,
   job: JobSummary,
 ): Promise<void> {
-  const seen = new Set(
-    (await rowsOf(client, job.video_id)).map((r) => r.job_id),
+  const skip = new Set(
+    (await rowsOf(client, job.video_id)).map((row) => row.job_id),
   );
-  seen.add(job.job_id);
-  await client.deleteJob(job.job_id);
-  for (let pass = 0; pass < MAX_PASSES; pass += 1) {
-    const revealed = (await rowsOf(client, job.video_id)).filter(
-      (row) =>
-        !seen.has(row.job_id) &&
-        row.video_path === job.video_path &&
-        isRemovable(row),
-    );
-    if (revealed.length === 0) return;
-    for (const row of revealed) {
-      seen.add(row.job_id);
-      await client.deleteJob(row.job_id);
-    }
-  }
+  skip.add(job.job_id);
+  await deleteOne(client, job.job_id);
+  await deleteRevealed(client, job.video_id, [job], skip);
 }
 
-/** Every finished analysis in the library: how many there are and how many are still running. */
-export async function finishedAnalyses(
-  client: JobsClient,
-): Promise<{ removable: number; active: number }> {
+/** What "Clear all" would remove, counted when its dialog opens. */
+export interface ClearPlan {
+  /** The finished analyses to delete, in list order. */
+  targets: readonly JobSummary[];
+  /** The VODs they belong to: what the dialog, the progress and the toast count. */
+  vodCount: number;
+  /** Queued or running analyses, which stay (and are never deleted, even if they finish). */
+  activeIds: ReadonlySet<string>;
+}
+
+/** Count every finished analysis in the library, by VOD, and the ones still running. */
+export async function planClear(client: JobsClient): Promise<ClearPlan> {
   const rows = await listAll(client);
-  const removable = rows.filter(isRemovable).length;
-  return { removable, active: rows.length - removable };
+  const targets = rows.filter(isRemovable);
+  return {
+    targets,
+    vodCount: new Set(targets.map((row) => row.video_id)).size,
+    activeIds: new Set(
+      rows.filter((row) => !isRemovable(row)).map((row) => row.job_id),
+    ),
+  };
 }
 
 export interface ClearOutcome {
+  /** VODs whose counted analyses are all gone. */
   removed: number;
-  /** Analyses the server refused to delete (a render still running, a file it couldn't remove). */
+  /** VODs with an analysis the server wouldn't delete. */
   failed: number;
+  /** Why, in the server's words, for the first one that failed. */
+  error: string | null;
 }
 
 /**
- * Delete every finished analysis, including the older ones each delete reveals. Running and
- * queued ones stay. `onProgress` gets the count removed so far.
+ * Delete what `plan` counted, VOD by VOD, with the older analyses each delete reveals. Nothing
+ * else: a job that was queued or running when the plan was made stays. `onProgress` gets the
+ * number of VODs done so far.
  */
-export async function clearFinishedAnalyses(
+export async function clearAnalyses(
   client: JobsClient,
-  onProgress?: (removed: number) => void,
+  plan: ClearPlan,
+  onProgress?: (vodsDone: number) => void,
 ): Promise<ClearOutcome> {
-  const refused = new Set<string>();
+  const byVod = new Map<string, JobSummary[]>();
+  for (const row of plan.targets) {
+    byVod.set(row.video_id, [...(byVod.get(row.video_id) ?? []), row]);
+  }
+  const skip = new Set<string>([
+    ...plan.activeIds,
+    ...plan.targets.map((row) => row.job_id),
+  ]);
   let removed = 0;
-  for (let pass = 0; pass < MAX_PASSES; pass += 1) {
-    const targets = (await listAll(client)).filter(
-      (row) => isRemovable(row) && !refused.has(row.job_id),
-    );
-    if (targets.length === 0) break;
-    for (const row of targets) {
+  let failed = 0;
+  let error: string | null = null;
+  let done = 0;
+  for (const [videoId, rows] of byVod) {
+    const deleted: JobSummary[] = [];
+    let ok = true;
+    for (const row of rows) {
       try {
-        await client.deleteJob(row.job_id);
-        removed += 1;
-        onProgress?.(removed);
-      } catch {
-        refused.add(row.job_id);
+        await deleteOne(client, row.job_id);
+        deleted.push(row);
+      } catch (caught) {
+        ok = false;
+        error ??= requestErrorMessage(caught);
       }
     }
+    try {
+      if (deleted.length > 0) {
+        await deleteRevealed(client, videoId, deleted, skip);
+      }
+    } catch (caught) {
+      ok = false;
+      error ??= requestErrorMessage(caught);
+    }
+    if (ok) removed += 1;
+    else failed += 1;
+    done += 1;
+    onProgress?.(done);
   }
-  return { removed, failed: refused.size };
+  return { removed, failed, error };
 }

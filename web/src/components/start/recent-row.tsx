@@ -1,14 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
+import { MAIN_CONTENT_ID } from "@/components/shell/main-content";
 import { Avatar } from "@/components/ui/avatar";
 import { Button, FOCUS_RING } from "@/components/ui/button";
 import { Dialog, DialogHeader } from "@/components/ui/dialog";
@@ -29,17 +24,16 @@ import { schedulePoll } from "@/lib/poll";
 
 import { outputTone, toneStyle } from "./output-tone";
 import {
-  clearFinishedAnalyses,
-  finishedAnalyses,
+  clearAnalyses,
   isRemovable,
+  planClear,
   removeAnalysis,
+  type ClearOutcome,
+  type ClearPlan,
 } from "./remove-analyses";
 
 /** How many recent analyses the start page shows: two rows of four on a wide screen. */
 export const RECENT_COUNT = 8;
-
-/** How long a removed tile offers Undo before the analysis is deleted. */
-export const UNDO_MS = 5000;
 
 /**
  * A job's progress over its whole run, 0–100: the server's estimate when it sends one (#259),
@@ -122,52 +116,92 @@ function FallbackCover({ job }: { job: JobSummary }) {
   );
 }
 
-/** The slot of a tile just removed, until its Undo runs out. */
-function RemovedSlot({ title, onUndo }: { title: string; onUndo: () => void }) {
-  // The remove button is gone: keep keyboard focus here, on Undo.
-  const undoRef = useRef<HTMLButtonElement | null>(null);
-  useEffect(() => {
-    undoRef.current?.focus();
-  }, []);
+/** What a remove or clear says it does, in the library's words, so both pages read alike. */
+const REMOVE_TEXT =
+  "Removes this VOD's analyses and clips from the library. Downloaded chat and audio are kept.";
+
+function vods(count: number): string {
+  return count === 1 ? "1 VOD" : `${count} VODs`;
+}
+
+type Removal = { job: JobSummary; pending: boolean; error: string | null };
+
+/** Confirm removing one Recent tile. */
+function RemoveDialog({
+  removal,
+  onConfirm,
+  onClose,
+}: {
+  removal: Removal;
+  onConfirm: () => void;
+  onClose: () => void;
+}) {
+  const titleId = useId();
+  const descriptionId = useId();
+  const close = () => {
+    if (!removal.pending) onClose();
+  };
   return (
-    <div className="flex aspect-video flex-col items-center justify-center gap-2 rounded-card border border-dashed border-border-strong px-4 text-center motion-safe:animate-pop-in">
-      <p className="line-clamp-2 text-sm text-ink-secondary">
-        Removed <span className="text-ink-primary">{title}</span>
-      </p>
-      <Button
-        ref={undoRef}
-        variant="secondary"
-        size="sm"
-        onClick={onUndo}
-        aria-label={`Undo removing ${title}`}
-      >
-        Undo
-      </Button>
-    </div>
+    <Dialog labelledBy={titleId} describedBy={descriptionId} onClose={close}>
+      <DialogHeader
+        titleId={titleId}
+        title="Remove this VOD?"
+        description={tileTitle(removal.job)}
+        onClose={close}
+      />
+      <div className="flex flex-col gap-3 px-5 pb-2 text-sm text-ink-secondary sm:px-6">
+        <p id={descriptionId} className="text-pretty">
+          {REMOVE_TEXT}
+        </p>
+        {removal.error && (
+          <p role="alert" className="font-medium text-status-failed">
+            {removal.error}
+          </p>
+        )}
+      </div>
+      <div className="flex flex-wrap justify-end gap-2 px-5 pt-3 pb-5 sm:px-6">
+        <Button variant="secondary" disabled={removal.pending} onClick={close}>
+          Cancel
+        </Button>
+        <Button
+          variant="danger"
+          disabled={removal.pending}
+          aria-busy={removal.pending || undefined}
+          onClick={onConfirm}
+        >
+          {removal.pending ? "Removing…" : "Remove"}
+        </Button>
+      </div>
+    </Dialog>
   );
 }
 
 type ClearPhase =
   | { kind: "counting" }
-  | { kind: "ready"; removable: number; active: number }
-  | { kind: "clearing"; removed: number; total: number }
+  | { kind: "ready"; plan: ClearPlan }
+  | { kind: "clearing"; done: number; total: number }
   | { kind: "failed"; message: string };
 
-/** "Clear all": a confirm that counts what it removes, then removes it with its progress. */
+/**
+ * "Clear all": a confirm that counts what it removes, by VOD, then removes exactly that (never a
+ * job that was still running when it counted), with its progress in the same count.
+ */
 function ClearAllDialog({
   onClose,
   onCleared,
 }: {
   onClose: () => void;
-  onCleared: (outcome: { removed: number; failed: number }) => void;
+  onCleared: (outcome: ClearOutcome) => void;
 }) {
+  const titleId = useId();
+  const descriptionId = useId();
   const [phase, setPhase] = useState<ClearPhase>({ kind: "counting" });
 
   useEffect(() => {
     let cancelled = false;
-    finishedAnalyses(getApiClient())
-      .then((counts) => {
-        if (!cancelled) setPhase({ kind: "ready", ...counts });
+    planClear(getApiClient())
+      .then((plan) => {
+        if (!cancelled) setPhase({ kind: "ready", plan });
       })
       .catch((error: unknown) => {
         if (!cancelled)
@@ -178,16 +212,13 @@ function ClearAllDialog({
     };
   }, []);
 
-  async function clear(total: number) {
-    setPhase({ kind: "clearing", removed: 0, total });
-    try {
-      const outcome = await clearFinishedAnalyses(getApiClient(), (removed) =>
-        setPhase({ kind: "clearing", removed, total }),
-      );
-      onCleared(outcome);
-    } catch (error) {
-      setPhase({ kind: "failed", message: requestErrorMessage(error) });
-    }
+  async function clear(plan: ClearPlan) {
+    const total = plan.vodCount;
+    setPhase({ kind: "clearing", done: 0, total });
+    const outcome = await clearAnalyses(getApiClient(), plan, (done) =>
+      setPhase({ kind: "clearing", done, total }),
+    );
+    onCleared(outcome);
   }
 
   const clearing = phase.kind === "clearing";
@@ -195,31 +226,30 @@ function ClearAllDialog({
   if (phase.kind === "counting") description = "Counting your analyses…";
   else if (phase.kind === "failed") description = phase.message;
   else if (phase.kind === "clearing")
-    description = `Removing ${Math.min(phase.removed + 1, phase.total)} of ${phase.total}…`;
-  else if (phase.removable === 0)
+    description = `Removing ${Math.min(phase.done + 1, phase.total)} of ${vods(phase.total)}…`;
+  else if (phase.plan.vodCount === 0)
     description =
       "Nothing to clear: analyses that are still running can't be removed.";
-  else
-    description = `${phase.removable} finished ${
-      phase.removable === 1 ? "analysis leaves" : "analyses leave"
-    } Recent and the Library, results included.${
-      phase.active > 0
-        ? ` ${phase.active} still running ${phase.active === 1 ? "stays" : "stay"}.`
+  else {
+    const running = phase.plan.activeIds.size;
+    description = `Removes the analyses and clips of ${vods(
+      phase.plan.vodCount,
+    )} from the library. Downloaded chat and audio are kept.${
+      running > 0
+        ? ` ${running} still running ${running === 1 ? "stays" : "stay"}.`
         : ""
-    } Videos already rendered stay on disk.`;
+    }`;
+  }
+  const close = () => {
+    if (!clearing) onClose();
+  };
 
   return (
-    <Dialog
-      labelledBy="clear-recent-title"
-      describedBy="clear-recent-description"
-      onClose={() => {
-        if (!clearing) onClose();
-      }}
-    >
+    <Dialog labelledBy={titleId} describedBy={descriptionId} onClose={close}>
       <DialogHeader
-        titleId="clear-recent-title"
+        titleId={titleId}
         title="Clear all analyses?"
-        descriptionId="clear-recent-description"
+        descriptionId={descriptionId}
         description={
           <span
             role={phase.kind === "failed" ? "alert" : undefined}
@@ -228,20 +258,18 @@ function ClearAllDialog({
             {description}
           </span>
         }
-        onClose={() => {
-          if (!clearing) onClose();
-        }}
+        onClose={close}
       />
-      <div className="flex flex-wrap items-center justify-end gap-2 px-5 pb-5 sm:px-6">
-        <Button variant="ghost" disabled={clearing} onClick={onClose}>
+      <div className="flex flex-wrap items-center justify-end gap-2 px-5 pt-1 pb-5 sm:px-6">
+        <Button variant="secondary" disabled={clearing} onClick={close}>
           Cancel
         </Button>
         <Button
-          variant="primary"
-          disabled={phase.kind !== "ready" || phase.removable === 0}
+          variant="danger"
+          disabled={phase.kind !== "ready" || phase.plan.vodCount === 0}
           aria-busy={clearing || undefined}
           onClick={() => {
-            if (phase.kind === "ready") void clear(phase.removable);
+            if (phase.kind === "ready") void clear(phase.plan);
           }}
         >
           {clearing ? "Clearing…" : "Clear all"}
@@ -251,30 +279,53 @@ function ClearAllDialog({
   );
 }
 
+/** Where focus goes when a removal leaves nothing to land on: the page itself. */
+const FOCUS_PAGE = "";
+
+/** The newest analyses, and whether the library has anything "Clear all" could remove. */
+async function loadRecent(): Promise<{
+  items: JobSummary[];
+  clearable: boolean;
+}> {
+  const client = getApiClient();
+  const [recent, done, failed] = await Promise.all([
+    client.listJobs({ limit: RECENT_COUNT }),
+    client.listJobs({ state: "done", limit: 1 }).catch(() => null),
+    client.listJobs({ state: "failed", limit: 1 }).catch(() => null),
+  ]);
+  const items = recent.items.slice(0, RECENT_COUNT);
+  return {
+    items,
+    clearable:
+      done && failed ? done.total + failed.total > 0 : items.some(isRemovable),
+  };
+}
+
 /**
  * "Recent" under the composer, as wide as the page: the newest analyses as big thumbnails (a
  * sideways row on a phone, a grid from 640px), each opening its job's page, with the progress
- * on the cover while it runs. A finished one can be removed (with a few seconds to undo it), and
- * "Clear all" removes every finished analysis after a confirm. Hidden when there are none or
- * the library can't be read.
+ * on the cover while it runs. A finished one can be removed after a confirm, and "Clear all"
+ * removes every finished analysis in the library after a confirm that counts them. Hidden when
+ * there are none or the library can't be read.
  */
 export function RecentRow() {
   const toast = useToast();
   const [jobs, setJobs] = useState<JobSummary[] | null>(null);
+  const [clearable, setClearable] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [clearing, setClearing] = useState(false);
-  /** Removed tiles still offering Undo, by job ID. */
-  const [pending, setPending] = useState<ReadonlyMap<string, JobSummary>>(
-    () => new Map(),
-  );
-  const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const [removal, setRemoval] = useState<Removal | null>(null);
+  /** A job whose tile link takes focus once the list shows it, or `FOCUS_PAGE`. */
+  const focusAfter = useRef<string | null>(null);
+  const listRef = useRef<HTMLUListElement | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    getApiClient()
-      .listJobs({ limit: RECENT_COUNT })
-      .then((response) => {
-        if (!cancelled) setJobs(response.items.slice(0, RECENT_COUNT));
+    loadRecent()
+      .then((next) => {
+        if (cancelled) return;
+        setJobs(next.items);
+        setClearable(next.clearable);
       })
       .catch(() => {
         if (!cancelled) setJobs((current) => current ?? []);
@@ -290,61 +341,59 @@ export function RecentRow() {
     return schedulePoll(() => setRefresh((n) => n + 1), POLL_INTERVAL_MS);
   }, [active, jobs]);
 
-  const commit = useCallback(
-    (job: JobSummary) => {
-      const timer = timers.current.get(job.job_id);
-      if (timer) clearTimeout(timer);
-      timers.current.delete(job.job_id);
-      removeAnalysis(getApiClient(), job)
-        .catch((error: unknown) => {
-          toast.show(
-            `Couldn't remove ${tileTitle(job)}. ${requestErrorMessage(error)}`,
-            { tone: "failed" },
+  // After a removal, focus the next tile (the dialog's own return target is gone), or the page.
+  useEffect(() => {
+    const wanted = focusAfter.current;
+    if (wanted === null) return;
+    focusAfter.current = null;
+    const target =
+      wanted === FOCUS_PAGE
+        ? document.getElementById(MAIN_CONTENT_ID)
+        : listRef.current?.querySelector<HTMLElement>(
+            `[data-job-id=${JSON.stringify(wanted)}] [data-tile-open]`,
           );
-        })
-        .finally(() => {
-          setPending((current) => {
-            const next = new Map(current);
-            next.delete(job.job_id);
-            return next;
-          });
-          setRefresh((n) => n + 1);
-        });
-    },
-    [toast],
-  );
+    target?.focus();
+  }, [jobs]);
 
-  // Leaving the page (or Next hiding it in an <Activity>) deletes what's waiting for Undo.
-  const pendingRef = useRef(pending);
-  useLayoutEffect(() => {
-    pendingRef.current = pending;
-  }, [pending]);
-  useLayoutEffect(() => {
-    const waiting = timers.current;
-    return () => {
-      for (const job of pendingRef.current.values()) {
-        if (waiting.has(job.job_id)) commit(job);
-      }
-    };
-  }, [commit]);
-
-  function remove(job: JobSummary) {
-    setPending((current) => new Map(current).set(job.job_id, job));
-    timers.current.set(
-      job.job_id,
-      setTimeout(() => commit(job), UNDO_MS),
-    );
+  async function confirmRemove() {
+    if (!removal || removal.pending) return;
+    const { job } = removal;
+    setRemoval({ job, pending: true, error: null });
+    try {
+      await removeAnalysis(getApiClient(), job);
+    } catch (error) {
+      setRemoval({ job, pending: false, error: requestErrorMessage(error) });
+      return;
+    }
+    const current = jobs ?? [];
+    const index = current.findIndex((item) => item.job_id === job.job_id);
+    const neighbour = current[index + 1] ?? current[index - 1];
+    focusAfter.current = neighbour?.job_id ?? FOCUS_PAGE;
+    setJobs(current.filter((item) => item.job_id !== job.job_id));
+    setRemoval(null);
+    setRefresh((n) => n + 1);
   }
 
-  function undo(job: JobSummary) {
-    const timer = timers.current.get(job.job_id);
-    if (timer) clearTimeout(timer);
-    timers.current.delete(job.job_id);
-    setPending((current) => {
-      const next = new Map(current);
-      next.delete(job.job_id);
-      return next;
-    });
+  async function cleared(outcome: ClearOutcome) {
+    let next: Awaited<ReturnType<typeof loadRecent>> | null = null;
+    try {
+      next = await loadRecent();
+    } catch {
+      // The next poll or visit shows the list.
+    }
+    // On a failure focus goes back to "Clear all", to try again; else to the first tile left.
+    if (outcome.failed === 0) {
+      focusAfter.current = next?.items[0]?.job_id ?? FOCUS_PAGE;
+    }
+    setJobs(next ? next.items : (current) => current);
+    if (next) setClearable(next.clearable);
+    setClearing(false);
+    toast.show(
+      outcome.failed > 0
+        ? `Removed ${vods(outcome.removed)}. ${vods(outcome.failed)} couldn't be removed: ${outcome.error ?? "the server refused."}`
+        : `Removed ${vods(outcome.removed)}.`,
+      { tone: outcome.failed > 0 ? "failed" : "done" },
+    );
   }
 
   if (jobs === null) {
@@ -364,8 +413,6 @@ export function RecentRow() {
   }
   if (jobs.length === 0) return null;
 
-  const canClear = jobs.some(isRemovable);
-
   return (
     <section
       aria-labelledby="recent-heading"
@@ -379,7 +426,7 @@ export function RecentRow() {
           Recent
         </h2>
         <span className="flex-1" />
-        {canClear && (
+        {clearable && (
           <Button
             variant="ghost"
             size="sm"
@@ -399,75 +446,65 @@ export function RecentRow() {
         </Link>
       </div>
       <ul
+        ref={listRef}
         aria-label="Recent analyses"
         className="-mx-4 flex snap-x snap-mandatory [scrollbar-width:none] gap-4 overflow-x-auto px-4 pb-1 sm:mx-0 sm:grid sm:snap-none sm:grid-cols-2 sm:gap-x-5 sm:gap-y-7 sm:overflow-visible sm:px-0 lg:grid-cols-3 xl:grid-cols-4"
       >
         {jobs.map((job) => {
           const title = tileTitle(job);
-          const removed = pending.has(job.job_id);
           return (
             <li
               key={job.job_id}
+              data-job-id={job.job_id}
               className="w-[82%] max-w-[22rem] min-w-0 shrink-0 snap-start sm:w-auto sm:max-w-none"
             >
-              {removed ? (
-                <RemovedSlot title={title} onUndo={() => undo(job)} />
-              ) : (
-                <MediaTile
-                  href={jobHref(job)}
-                  src={job.thumbnail_url}
-                  cover={
-                    job.thumbnail_url ? undefined : <FallbackCover job={job} />
-                  }
-                  title={title}
-                  meta={job.broadcaster_display_name ?? `VOD ${job.video_id}`}
-                  tint={job.state === "failed" ? "failed" : undefined}
-                  overlays={{
-                    center: statusOverlay(job),
-                    bottomRight:
-                      job.duration_s !== null && job.state === "done" ? (
-                        <MediaChip>{formatTime(job.duration_s)}</MediaChip>
-                      ) : undefined,
-                  }}
-                  actions={
-                    isRemovable(job) ? (
-                      <IconButton
-                        label={`Remove ${title}`}
-                        size="sm"
-                        tooltip={false}
-                        onClick={() => remove(job)}
-                        className="text-ink-tertiary [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-focus-within/tile:opacity-100 [@media(hover:hover)]:group-hover/tile:opacity-100"
-                      >
-                        <TrashIcon />
-                      </IconButton>
-                    ) : undefined
-                  }
-                />
-              )}
+              <MediaTile
+                href={jobHref(job)}
+                src={job.thumbnail_url}
+                cover={
+                  job.thumbnail_url ? undefined : <FallbackCover job={job} />
+                }
+                title={title}
+                meta={job.broadcaster_display_name ?? `VOD ${job.video_id}`}
+                tint={job.state === "failed" ? "failed" : undefined}
+                overlays={{
+                  center: statusOverlay(job),
+                  bottomRight:
+                    job.duration_s !== null && job.state === "done" ? (
+                      <MediaChip>{formatTime(job.duration_s)}</MediaChip>
+                    ) : undefined,
+                }}
+                actions={
+                  isRemovable(job) ? (
+                    <IconButton
+                      label={`Remove ${title}`}
+                      size="sm"
+                      tooltip={false}
+                      onClick={() =>
+                        setRemoval({ job, pending: false, error: null })
+                      }
+                      className="text-ink-tertiary [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-focus-within/tile:opacity-100 [@media(hover:hover)]:group-hover/tile:opacity-100"
+                    >
+                      <TrashIcon />
+                    </IconButton>
+                  ) : undefined
+                }
+              />
             </li>
           );
         })}
       </ul>
+      {removal && (
+        <RemoveDialog
+          removal={removal}
+          onConfirm={() => void confirmRemove()}
+          onClose={() => setRemoval(null)}
+        />
+      )}
       {clearing && (
         <ClearAllDialog
           onClose={() => setClearing(false)}
-          onCleared={({ removed, failed }) => {
-            setClearing(false);
-            setRefresh((n) => n + 1);
-            if (failed > 0) {
-              toast.show(
-                `Removed ${removed}. ${failed} couldn't be removed while their videos render; try again shortly.`,
-                { tone: "failed" },
-              );
-            } else {
-              toast.show(
-                removed === 1
-                  ? "Removed 1 analysis."
-                  : `Removed ${removed} analyses.`,
-                { tone: "done" },
-              );
-            }
-          }}
+          onCleared={(outcome) => void cleared(outcome)}
         />
       )}
     </section>
