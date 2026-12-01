@@ -492,7 +492,9 @@ def _framed_stacked(
     )
     if on_framing is not None:
         on_framing(framing)
-    if framing.facecam_source == "estimated":
+    if framing.facecam_source == "estimated" and framing.remembered is None:
+        # A box estimated around a borderless webcam is a guess the first time; once the
+        # VOD's or channel's memory has confirmed it, it's no more a guess than a detection.
         warn(f"{detection.message}; using that estimate", _NOTE_ESTIMATED)
     elif framing.facecam_source == "preset" and detection.status != "found_padded":
         warn(

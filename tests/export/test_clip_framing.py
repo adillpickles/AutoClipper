@@ -151,6 +151,21 @@ def test_a_remembered_facecam_is_reported(
     assert framings[0].facecam_source == "detected"
 
 
+def test_an_estimated_box_warns_until_the_memory_confirms_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rendered: list[ExportRequest]
+) -> None:
+    first = detection("FFFFFFFFFF", "found_padded")
+    remembered = detection("FFFFFFFFFF", "found_padded", origin="vod")
+
+    _, guessed, _, _ = _render(tmp_path, monkeypatch, first)
+    _, confirmed, framings, _ = _render(tmp_path, monkeypatch, remembered)
+
+    assert [w.note for w in guessed] == [clip_module._NOTE_ESTIMATED]  # pyright: ignore[reportPrivateUsage]
+    assert confirmed == []
+    assert framings[0].facecam_source == "estimated"
+    assert framings[0].remembered == "vod"
+
+
 def test_a_webcam_only_clip_is_full_camera_not_no_facecam(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rendered: list[ExportRequest]
 ) -> None:
