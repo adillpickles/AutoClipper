@@ -27,7 +27,7 @@ export const MAX_SEEN_VODS = 100;
  * A channel's "auto-process new VODs" switch, while it's on. A VOD counts as new when Twitch
  * created it after `after`, the newest VOD listed when the switch went on (or any VOD, when the
  * channel had none then). A stream that was live then isn't listed yet, so it counts as new
- * once it ends.
+ * once it ends. A damaged `after` is read as `since`: unknown never means "queue everything".
  */
 export interface AutoProcess {
   /** When the switch went on (UTC ISO-8601). */
@@ -164,7 +164,13 @@ function parseAutoProcess(value: unknown): AutoProcess | null {
   if (!isTimestamp(entry.since)) return null;
   return {
     since: entry.since,
-    after: isTimestamp(entry.after) ? entry.after : null,
+    // Only an explicit null means "the channel had no VODs"; anything else broken falls back.
+    after:
+      entry.after === null
+        ? null
+        : isTimestamp(entry.after)
+          ? entry.after
+          : entry.since,
   };
 }
 
@@ -353,13 +359,19 @@ export function setAutoProcess(
   if (index < 0) return;
   const current = channels[index];
   if (on === (current.auto_process !== null)) return;
+  const since = now.toISOString();
   const next = [...channels];
   next[index] = {
     ...current,
     auto_process: on
       ? {
-          since: now.toISOString(),
-          after: isTimestamp(newestCreatedAt) ? newestCreatedAt : null,
+          since,
+          after:
+            newestCreatedAt === null
+              ? null
+              : isTimestamp(newestCreatedAt)
+                ? newestCreatedAt
+                : since,
         }
       : null,
   };

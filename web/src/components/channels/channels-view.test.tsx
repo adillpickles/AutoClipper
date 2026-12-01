@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChannelsView } from "@/components/channels/channels-view";
 import {
   claimVod,
+  QUEUE_LEDGER_KEY,
   readLedger,
   resetLedgerCache,
   settleVod,
@@ -718,6 +719,32 @@ describe("ChannelsView", () => {
     expect(readTrackedChannels()[0].auto_process).toBeNull();
     // Nothing was queued by turning it on.
     expect(state.createJob).not.toHaveBeenCalled();
+  });
+
+  it("says auto-processing is paused when this browser can't save its queue", async () => {
+    track("user_001", "User_001");
+    const setItem = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string,
+    ) {
+      if (key.startsWith(QUEUE_LEDGER_KEY)) {
+        throw new DOMException("Full", "QuotaExceededError");
+      }
+      setItem.call(this, key, value);
+    });
+    resetLedgerCache();
+    state.searchParams = new URLSearchParams("channel=user_001");
+    state.getChannelVods.mockResolvedValue(MIXED);
+    render(<ChannelsView />);
+    const toggle = await screen.findByRole("switch", {
+      name: "Auto-process new VODs",
+    });
+    expect(
+      document.getElementById(toggle.getAttribute("aria-describedby") ?? "")
+        ?.textContent,
+    ).toBe("Paused: this browser can't save its queue");
   });
 
   it("shows a job another tab or the auto checker queued", async () => {

@@ -32,6 +32,7 @@ import {
 } from "./auto-process";
 import {
   claimVod,
+  QUEUE_LEDGER_KEY,
   readLedger,
   resetLedgerCache,
   settleVod,
@@ -191,6 +192,73 @@ describe("runAutoCheck", () => {
     expect(third.createJob).not.toHaveBeenCalled();
   });
 
+  it("never queues again a VOD whose job was deleted", async () => {
+    track("user_001");
+    const listing = { user_001: [vod("v1", "2026-11-30T11:00:00Z")] };
+    const first = makeClient(listing);
+    await runAutoCheck({ client: first, now: () => NOW });
+    expect(queuedIds(first)).toEqual(["v1"]);
+
+    // Done…
+    const done = makeClient(listing, [summary("job_v1", { state: "done" })]);
+    await runAutoCheck({ client: done, now: () => NOW + AUTO_CHECK_MS });
+    expect(done.createJob).not.toHaveBeenCalled();
+
+    // …then deleted in the Library: the listing says it isn't analyzed, and the status call
+    // leaves the job out. Not even much later.
+    const deleted = makeClient(listing, []);
+    for (const later of [AUTO_CHECK_MS * 2, AUTO_RETRY_AFTER_MS * 10]) {
+      await runAutoCheck({ client: deleted, now: () => NOW + later });
+    }
+    expect(deleted.createJob).not.toHaveBeenCalled();
+  });
+
+  it("keeps counting a VOD whose request keeps failing, and waits between tries", async () => {
+    track("user_001");
+    const listing = { user_001: [vod("v1", "2026-11-30T11:00:00Z")] };
+    const client = makeClient(listing);
+    client.createJob.mockRejectedValue(new TypeError("Failed to fetch"));
+    let at = NOW;
+    await runAutoCheck({ client, now: () => at });
+    expect(client.createJob).toHaveBeenCalledTimes(1);
+    expect(readLedger().v1).toMatchObject({ attempts: 1, pending: false });
+
+    // The next check, five minutes on: too soon.
+    at += AUTO_CHECK_MS;
+    await runAutoCheck({ client, now: () => at });
+    expect(client.createJob).toHaveBeenCalledTimes(1);
+
+    // Every half hour after a failure, at most three tries in all.
+    for (let i = 0; i < 5; i += 1) {
+      at += AUTO_RETRY_AFTER_MS;
+      await runAutoCheck({ client, now: () => at });
+    }
+    expect(client.createJob).toHaveBeenCalledTimes(AUTO_MAX_ATTEMPTS);
+    expect(readLedger().v1.attempts).toBe(AUTO_MAX_ATTEMPTS);
+  });
+
+  it("queues nothing when this browser can't save its queue", async () => {
+    track("user_001");
+    const setItem = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string,
+    ) {
+      if (key.startsWith(QUEUE_LEDGER_KEY)) {
+        throw new DOMException("Full", "QuotaExceededError");
+      }
+      setItem.call(this, key, value);
+    });
+    resetLedgerCache();
+    const client = makeClient({
+      user_001: [vod("v1", "2026-11-30T11:00:00Z")],
+    });
+    expect(await runAutoCheck({ client, now: () => NOW })).toEqual([]);
+    expect(client.createJob).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
+  });
+
   it("waits for statuses before deciding", async () => {
     track("user_001");
     claimVod("v1", "user_001", "auto", new Date(NOW - AUTO_CHECK_MS));
@@ -245,10 +313,16 @@ describe("mayAutoQueue", () => {
     resetLedgerCache();
   });
 
-  function ledgerWith(jobId: string | null, at: number, attempts = 1) {
+  function ledgerWith(
+    jobId: string | null,
+    at: number,
+    attempts = 1,
+    pending = false,
+  ) {
     return {
       v1: {
         job_id: jobId,
+        pending,
         channel: "c",
         by: "auto" as const,
         at: new Date(at).toISOString(),
@@ -257,20 +331,24 @@ describe("mayAutoQueue", () => {
     };
   }
 
+  const failed = (
+    code: string,
+    details: Record<string, unknown> | null = null,
+    finishedAt: number | null = null,
+  ) =>
+    new Map([
+      [
+        "job_1",
+        summary("job_1", {
+          state: "failed",
+          error: { code, message: "", details },
+          finished_at:
+            finishedAt === null ? null : new Date(finishedAt).toISOString(),
+        }),
+      ],
+    ]);
+
   it("tries a failed job again later when the failure may pass", () => {
-    const failed = (
-      code: string,
-      details: Record<string, unknown> | null = null,
-    ) =>
-      new Map([
-        [
-          "job_1",
-          summary("job_1", {
-            state: "failed",
-            error: { code, message: "", details },
-          }),
-        ],
-      ]);
     const early = ledgerWith("job_1", NOW - 60_000);
     const late = ledgerWith("job_1", NOW - AUTO_RETRY_AFTER_MS);
     expect(mayAutoQueue("v1", early, failed("upstream_unavailable"), NOW)).toBe(
@@ -301,14 +379,74 @@ describe("mayAutoQueue", () => {
     ).toBe(false);
   });
 
-  it("skips a claim in flight and asks again for a job the server lost", () => {
+  it("waits from when the job failed, not from when it was queued", () => {
+    // Queued three hours ago, ran for hours, failed five minutes ago.
+    const queuedLongAgo = ledgerWith("job_1", NOW - 3 * 3_600_000);
     expect(
-      mayAutoQueue("v1", ledgerWith(null, NOW - 1000), new Map(), NOW),
+      mayAutoQueue(
+        "v1",
+        queuedLongAgo,
+        failed("upstream_unavailable", null, NOW - 5 * 60_000),
+        NOW,
+      ),
     ).toBe(false);
-    expect(mayAutoQueue("v1", ledgerWith("job_1", NOW), new Map(), NOW)).toBe(
-      true,
-    );
+    expect(
+      mayAutoQueue(
+        "v1",
+        queuedLongAgo,
+        failed("upstream_unavailable", null, NOW - AUTO_RETRY_AFTER_MS),
+        NOW,
+      ),
+    ).toBe(true);
+  });
+
+  it("never brings back a VOD whose job is gone (deleted in the Library)", () => {
+    // The status call leaves deleted jobs out (§ 3.7).
+    expect(
+      mayAutoQueue(
+        "v1",
+        ledgerWith("job_1", NOW - 10 * AUTO_RETRY_AFTER_MS),
+        new Map(),
+        NOW,
+      ),
+    ).toBe(false);
     expect(mayAutoQueue("v1", {}, new Map(), NOW)).toBe(true);
+  });
+
+  it("skips a claim in flight, unless its time is in the future (the clock moved back)", () => {
+    expect(
+      mayAutoQueue("v1", ledgerWith(null, NOW - 1000, 1, true), new Map(), NOW),
+    ).toBe(false);
+    expect(
+      mayAutoQueue(
+        "v1",
+        ledgerWith(null, NOW + 3_600_000, 1, true),
+        new Map(),
+        NOW,
+      ),
+    ).toBe(true);
+  });
+
+  it("waits after a failed request and keeps counting the attempts", () => {
+    expect(
+      mayAutoQueue("v1", ledgerWith(null, NOW - 60_000), new Map(), NOW),
+    ).toBe(false);
+    expect(
+      mayAutoQueue(
+        "v1",
+        ledgerWith(null, NOW - AUTO_RETRY_AFTER_MS),
+        new Map(),
+        NOW,
+      ),
+    ).toBe(true);
+    expect(
+      mayAutoQueue(
+        "v1",
+        ledgerWith(null, NOW - AUTO_RETRY_AFTER_MS, AUTO_MAX_ATTEMPTS),
+        new Map(),
+        NOW,
+      ),
+    ).toBe(false);
   });
 });
 
@@ -321,6 +459,14 @@ describe("runAutoCheckIfDue", () => {
   afterEach(() => {
     window.localStorage.clear();
     resetLedgerCache();
+  });
+
+  it("isn't held up by a last check in the future (the clock moved back)", () => {
+    window.localStorage.setItem(
+      "autoclipper.auto-process.last-check",
+      String(NOW + 3_600_000),
+    );
+    expect(autoCheckDue(NOW)).toBe(true);
   });
 
   it("checks once per interval across tabs", async () => {

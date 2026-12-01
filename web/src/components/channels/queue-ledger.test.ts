@@ -5,8 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CLAIM_TTL_MS,
   claimVod,
+  ledgerWritable,
   MAX_LEDGER_ENTRIES,
   parseLedger,
+  probeLedger,
   QUEUE_LEDGER_KEY,
   readLedger,
   releaseVod,
@@ -35,6 +37,7 @@ describe("queue ledger", () => {
     settleVod("v1", "job_1");
     expect(readLedger().v1).toEqual({
       job_id: "job_1",
+      pending: false,
       channel: "user_001",
       by: "manual",
       at: T0.toISOString(),
@@ -53,12 +56,49 @@ describe("queue ledger", () => {
     expect(readLedger().v1.attempts).toBe(2);
   });
 
-  it("drops a claim whose request failed", () => {
-    claimVod("v1", "user_001", "manual", T0);
-    releaseVod("v1");
-    expect(readLedger()).toEqual({});
-    expect(window.localStorage.getItem(QUEUE_LEDGER_KEY)).toBeNull();
+  it("frees a VOD whose request failed and keeps its attempt count", () => {
+    claimVod("v1", "user_001", "auto", T0);
+    const failedAt = new Date(T0.getTime() + 5000);
+    releaseVod("v1", failedAt);
+    expect(readLedger().v1).toEqual({
+      job_id: null,
+      pending: false,
+      channel: "user_001",
+      by: "auto",
+      at: failedAt.toISOString(),
+      attempts: 1,
+    });
+    expect(claimVod("v1", "user_001", "auto", failedAt)).toBe(true);
+    expect(readLedger().v1.attempts).toBe(2);
+  });
+
+  it("doesn't let a claim dated in the future block (the clock moved back)", () => {
+    expect(
+      claimVod("v1", "user_001", "manual", new Date(T0.getTime() + 3_600_000)),
+    ).toBe(true);
     expect(claimVod("v1", "user_001", "manual", T0)).toBe(true);
+  });
+
+  it("knows when it can't save, and the checker's claims fail then", () => {
+    const setItem = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string,
+    ) {
+      if (key.startsWith(QUEUE_LEDGER_KEY)) {
+        throw new DOMException("Full", "QuotaExceededError");
+      }
+      setItem.call(this, key, value);
+    });
+    resetLedgerCache();
+    expect(ledgerWritable()).toBe(false);
+    expect(claimVod("v1", "user_001", "auto", T0)).toBe(false);
+    // A click still queues (the server reuses jobs); the tab keeps its copy.
+    expect(claimVod("v2", "user_001", "manual", T0)).toBe(true);
+    vi.restoreAllMocks();
+    expect(probeLedger()).toBe(true);
+    expect(ledgerWritable()).toBe(true);
   });
 
   it("is shared through localStorage and tells listeners", () => {
@@ -106,6 +146,8 @@ describe("queue ledger", () => {
     ).toEqual({
       good: {
         job_id: null,
+        // An entry from before `pending` existed: without a job, it was a claim.
+        pending: true,
         channel: "c",
         by: "auto",
         at: T0.toISOString(),

@@ -289,13 +289,25 @@ describe("tracked channels", () => {
           },
         },
         { login: "no_after", auto_process: { since: "2026-11-28T12:00:00Z" } },
+        {
+          login: "no_vods",
+          auto_process: { since: "2026-11-28T12:00:00Z", after: null },
+        },
+        {
+          login: "bad_after",
+          auto_process: { since: "2026-11-28T12:00:00Z", after: "junk" },
+        },
         { login: "broken", auto_process: { since: "not a date" } },
         { login: "off", auto_process: null },
       ]),
     );
     expect(parsed.map((entry) => entry.auto_process)).toEqual([
       { since: "2026-11-28T12:00:00Z", after: "2026-11-27T18:00:00Z" },
+      // A damaged or missing `after` falls back to when it went on: never "everything".
+      { since: "2026-11-28T12:00:00Z", after: "2026-11-28T12:00:00Z" },
+      // Only an explicit null means the channel had no VODs then.
       { since: "2026-11-28T12:00:00Z", after: null },
+      { since: "2026-11-28T12:00:00Z", after: "2026-11-28T12:00:00Z" },
       null,
       null,
     ]);
@@ -326,6 +338,12 @@ describe("auto-process switch", () => {
     );
     setAutoProcess("user_001", false);
     expect(readTrackedChannels()[0].auto_process).toBeNull();
+    // A broken newest VOD time falls back to now.
+    setAutoProcess("user_001", true, "junk", now);
+    expect(readTrackedChannels()[0].auto_process?.after).toBe(
+      "2026-11-30T09:00:00.000Z",
+    );
+    setAutoProcess("user_001", false);
     // An untracked channel has no switch.
     setAutoProcess("other", true);
     expect(readTrackedChannels()).toHaveLength(1);

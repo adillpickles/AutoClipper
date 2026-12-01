@@ -13,6 +13,7 @@ import { libraryUrl } from "@/lib/library";
 import type { TrackedChannel } from "@/lib/tracked-channels";
 
 import { WandIcon } from "./icons";
+import { useLedgerWritable } from "./queue-ledger";
 import { channelHref } from "./tracked-channels-bar";
 import type { StateCounts } from "./vod-state";
 
@@ -86,8 +87,9 @@ function Stats({
 }
 
 /**
- * The "Auto-process new VODs" switch, with the one line that says when it works. Off until the
- * channel's VODs are listed (turning it on remembers the newest one).
+ * The "Auto-process new VODs" switch, with the one line that says when it works (or that it's
+ * paused because this browser can't save its queue). Shown once the channel's VODs are listed
+ * (turning it on remembers the newest one).
  */
 function AutoSwitch({
   channel,
@@ -100,6 +102,8 @@ function AutoSwitch({
 }) {
   const id = useId();
   const on = channel.auto_process !== null;
+  // The checker queues nothing it can't remember (a full or blocked localStorage).
+  const paused = !useLedgerWritable();
   return (
     <div className="flex items-center gap-2.5">
       <Switch
@@ -115,15 +119,20 @@ function AutoSwitch({
           className="inline-flex items-center gap-1.5 text-sm font-medium text-ink-primary"
         >
           Auto-process new VODs
-          {on && (
+          {on && !paused && (
             <span
               aria-hidden="true"
               className="size-1.5 rounded-full bg-accent motion-safe:animate-pulse"
             />
           )}
         </span>
-        <span id={`${id}-note`} className="text-2xs text-ink-tertiary">
-          Runs while AutoClipper is open
+        <span
+          id={`${id}-note`}
+          className={`text-2xs ${paused ? "text-status-warning" : "text-ink-tertiary"}`}
+        >
+          {paused
+            ? "Paused: this browser can't save its queue"
+            : "Runs while AutoClipper is open"}
         </span>
       </div>
     </div>

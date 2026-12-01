@@ -168,7 +168,8 @@ describe("queueVods", () => {
     expect(outcome.queued).toEqual({ "1": "job_1" });
     expect(outcome.failed).toEqual(["2"]);
     expect(outcome.serverMessage).toBe("Twitch is down.");
-    expect(readLedger()["2"]).toBeUndefined();
+    // Free to claim again, and not shown as having a job.
+    expect(readLedger()["2"]).toMatchObject({ job_id: null, pending: false });
     // The second VOD went straight out without the rejected fields.
     const last = vi.mocked(api.createJob).mock.calls.at(-1)?.[0];
     expect(last).toEqual({ vod: "https://www.twitch.tv/videos/2" });

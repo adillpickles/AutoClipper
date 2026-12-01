@@ -72,6 +72,7 @@ export async function queueVods(
     profile,
     shouldContinue = () => true,
     onQueued,
+    now = () => Date.now(),
   }: {
     client: QueueClient;
     channel: string;
@@ -79,6 +80,8 @@ export async function queueVods(
     profile: ProfileOptions;
     shouldContinue?: () => boolean;
     onQueued?: (videoId: string, job: Job) => void;
+    /** The clock the ledger's times come from (the checker's). */
+    now?: () => number;
   },
 ): Promise<QueueOutcome> {
   let options = profile.options;
@@ -97,7 +100,7 @@ export async function queueVods(
     if (seen.has(vod.video_id)) continue;
     seen.add(vod.video_id);
     if (!shouldContinue()) break;
-    if (!claimVod(vod.video_id, channel, by)) {
+    if (!claimVod(vod.video_id, channel, by, new Date(now()))) {
       outcome.skipped.push(vod.video_id);
       continue;
     }
@@ -131,7 +134,7 @@ export async function queueVods(
       outcome.queued[vod.video_id] = job.job_id;
       onQueued?.(vod.video_id, job);
     } catch (error) {
-      releaseVod(vod.video_id);
+      releaseVod(vod.video_id, new Date(now()));
       outcome.failed.push(vod.video_id);
       if (error instanceof ApiRequestError) {
         outcome.serverMessage = error.error.message;

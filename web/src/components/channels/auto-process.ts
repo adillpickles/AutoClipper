@@ -6,10 +6,12 @@
 // Never twice: one check runs at a time across tabs (a Web Lock, or a short lease in
 // localStorage where locks don't exist), tabs share one schedule (the last check's time is
 // stored), and every VOD goes through the queue ledger (`queue-ledger.ts`), which records the
-// job it got. A VOD that is analyzed, queued, running or claimed is skipped; one whose job
-// failed for a reason that may pass (Twitch or the server was down) is tried again later, at
-// most three times. Twitch doesn't list a stream that is still live (§ 9.7), so it's picked up
-// on a later check once it ends.
+// job it got. A VOD that is analyzed, queued, running or claimed is skipped, and so is one whose
+// job is gone (deleted in the Library: the checker never brings it back, the tile still can).
+// One whose job failed for a reason that may pass (Twitch or the server was down), or whose
+// request failed, is tried again 30 minutes after the failure, at most three times in all.
+// Twitch doesn't list a stream that is still live (§ 9.7), so it's picked up on a later check
+// once it ends. When this browser can't save the ledger, the checker queues nothing.
 
 import type { ApiClient } from "@/lib/api/client";
 import type { ChannelVod, JobSummary } from "@/lib/api/types";
@@ -20,7 +22,13 @@ import {
 } from "@/lib/tracked-channels";
 
 import { loadDefaultOptions, queueVods, type QueueClient } from "./queue";
-import { isPendingClaim, readLedger, type Ledger } from "./queue-ledger";
+import {
+  elapsedSince,
+  isPendingClaim,
+  probeLedger,
+  readLedger,
+  type Ledger,
+} from "./queue-ledger";
 import { CHANNEL_VOD_LIMIT } from "./use-channel-feed";
 
 /** How often tabs check (shared: a check in one tab counts for all). */
@@ -31,9 +39,12 @@ export const AUTO_FIRST_CHECK_MS = 15_000;
 export const AUTO_TICK_MS = 60_000;
 /** The most new VODs queued per channel in one check. */
 export const AUTO_MAX_PER_CHANNEL = 3;
-/** The most auto-queued jobs waiting in line at once; more wait for a later check. */
+/**
+ * The most jobs this browser auto-queued that are still waiting in line (the server's own queue
+ * isn't counted); more wait for a later check.
+ */
 export const AUTO_MAX_WAITING = 4;
-/** A failed job is tried again after this long… */
+/** A failed job (or request) is tried again this long after it failed… */
 export const AUTO_RETRY_AFTER_MS = 30 * 60_000;
 /** …at most this many times in all. */
 export const AUTO_MAX_ATTEMPTS = 3;
@@ -72,7 +83,8 @@ function retryable(job: JobSummary): boolean {
 
 /**
  * Whether the checker may queue this VOD now, by what the ledger knows of it. `statuses` holds
- * the status of the ledger's jobs (a job missing from it is gone from the server).
+ * the status of the ledger's jobs; a job missing from it is gone from the server (deleted in
+ * the Library), and the checker leaves the VOD alone.
  */
 export function mayAutoQueue(
   videoId: string,
@@ -84,11 +96,19 @@ export function mayAutoQueue(
   if (!entry) return true;
   if (isPendingClaim(entry, now)) return false;
   if (entry.attempts >= AUTO_MAX_ATTEMPTS) return false;
-  if (entry.job_id === null) return true;
+  if (entry.job_id === null) {
+    // The last request failed (or its tab closed mid-request): wait, from then.
+    return elapsedSince(entry.at, now) >= AUTO_RETRY_AFTER_MS;
+  }
   const job = statuses.get(entry.job_id);
-  if (!job) return true;
-  if (job.state !== "failed") return false;
-  return retryable(job) && now - Date.parse(entry.at) >= AUTO_RETRY_AFTER_MS;
+  if (!job || job.state !== "failed" || !retryable(job)) return false;
+  // From when it failed (a job can run for hours before it does).
+  return (
+    Math.min(
+      elapsedSince(job.finished_at ?? job.updated_at, now),
+      elapsedSince(entry.at, now),
+    ) >= AUTO_RETRY_AFTER_MS
+  );
 }
 
 /** The VODs of a listing the switch should queue, newest first (before the ledger check). */
@@ -150,6 +170,8 @@ export async function runAutoCheck({
     (channel) => channel.auto_process !== null,
   );
   if (channels.length === 0) return [];
+  // It queues only what it can remember: without a ledger it could queue a VOD every check.
+  if (!probeLedger()) return [];
 
   // 1. The listings, one channel at a time (Twitch asks are rate limited).
   const listings: Array<{ channel: TrackedChannel; vods: ChannelVod[] }> = [];
@@ -210,6 +232,7 @@ export async function runAutoCheck({
       by: "auto",
       profile,
       shouldContinue: () => isAlive() && stillOn(channel.login),
+      now,
     });
     const count = outcome.created.length;
     waiting += count;
@@ -233,10 +256,15 @@ function recordAutoCheck(at: number): void {
   }
 }
 
-/** Whether a check is due: none ran in any tab in the last `AUTO_CHECK_MS`. */
+/**
+ * Whether a check is due: none ran in any tab in the last `AUTO_CHECK_MS`. A last check in the
+ * future (the clock moved back) doesn't hold the checker up.
+ */
 export function autoCheckDue(now: number): boolean {
+  const last = lastAutoCheck();
+  if (last > now) return true;
   // A little slack, so a tab that ticks just before the mark doesn't wait a whole extra tick.
-  return now - lastAutoCheck() >= AUTO_CHECK_MS - AUTO_TICK_MS / 4;
+  return now - last >= AUTO_CHECK_MS - AUTO_TICK_MS / 4;
 }
 
 interface Lease {
