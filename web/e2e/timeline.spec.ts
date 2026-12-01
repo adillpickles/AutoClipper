@@ -31,9 +31,11 @@ async function settledPlayer(page: Page): Promise<boolean> {
       async () => {
         const mode = await timeline.player.getAttribute("data-mode");
         if (mode === "none") return (state = "none");
-        const ready = await timeline.playerVideo
-          .evaluate((video: HTMLVideoElement) => video.readyState)
-          .catch(() => 0);
+        // `evaluateAll` doesn't wait for the video: it may be gone (dropped as unplayable).
+        const ready = await timeline.playerVideo.evaluateAll(
+          (videos) =>
+            (videos[0] as HTMLVideoElement | undefined)?.readyState ?? 0,
+        );
         return (state = ready >= 1 ? "file" : "waiting");
       },
       { timeout: 30_000 },
