@@ -955,9 +955,10 @@ def test_list_jobs_includes_progress_while_running_and_clears_when_done(tmp_path
                 "stage_count": 6,
                 "stage_fraction": None,
                 "message": "Looking up the VOD",
-                # The mock's estimate (#259): nothing done yet, six 0.01 s stages to go.
+                # The mock's estimate (#259): nothing done yet, six 0.01 s stages to go, which
+                # is 0 in whole seconds (§ 3.4).
                 "overall_fraction": 0.0,
-                "eta_s": 0.06,
+                "eta_s": 0.0,
             }
             status = client.post(f"{API}/jobs/status", json={"job_ids": [job_id, "missing"]})
             assert status.status_code == 200

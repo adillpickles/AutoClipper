@@ -89,7 +89,7 @@ from autoclipper.features.speech import (
 )
 from autoclipper.ffmpeg import FFmpegError, MediaInfo, Runner, probe
 from autoclipper.ingest.catalog import CatalogEntry, read_catalog
-from autoclipper.ingest.chat_coverage import chat_coverage, partly_missing_warning
+from autoclipper.ingest.chat_coverage import chat_coverage
 from autoclipper.ingest.media import normalized_audio_path, validate_video_id
 from autoclipper.ingest.twitch_api import Broadcaster, Vod
 from autoclipper.ingest.vod import (
@@ -516,13 +516,9 @@ def analyze_vod(
         messages = pl.read_parquet(chat_path(data_dir, video_id))
         n_chat_messages = messages.height
         # A replay with long holes inside busy chat (#240), warned about inside the range only.
-        offsets = messages["offset_s"].to_list()
-        gappy = partly_missing_warning(offsets, vod.duration_s, span=span)
+        gappy, chat_gaps = _chat_gaps(messages["offset_s"].to_list(), vod.duration_s, span)
         if gappy is not None:
             add_warning("chat_partly_missing", gappy)
-        # A VOD without a positive length (Helix reports 0s for some) can't be measured.
-        if math.isfinite(vod.duration_s) and vod.duration_s > 0:
-            chat_gaps = chat_coverage(offsets, vod.duration_s).suspect_gaps
         chat_features = _timed(
             "chat_features", lambda: compute_chat_features(windows, messages, lexicon=lexicon)
         )
@@ -1105,6 +1101,22 @@ def _broadcaster(
         )
         return broadcaster_id, None
     return (cached.display_name, cached) if cached is not None else (broadcaster_id, None)
+
+
+def _chat_gaps(
+    offsets_s: Sequence[float], duration_s: float, span: tuple[float, float] | None
+) -> tuple[str | None, tuple[tuple[float, float], ...]]:
+    """The replay's ``chat_partly_missing`` warning and suspect gaps, from one coverage check.
+
+    The warning names only the gaps overlapping `span` (#265); the gaps are all of them, for
+    the Chat grade. A VOD without a positive length (Helix reports ``0s`` for some) can't be
+    measured: no warning and no gaps.
+    """
+    if not (math.isfinite(duration_s) and duration_s > 0):
+        return None, ()
+    coverage = chat_coverage(offsets_s, duration_s)
+    warning = coverage.warning_message(span=span) if coverage.suspect_gaps_in(span) else None
+    return warning, coverage.suspect_gaps
 
 
 def result_path(artifacts_dir: Path, video_id: str, out_path: Path | None = None) -> Path:

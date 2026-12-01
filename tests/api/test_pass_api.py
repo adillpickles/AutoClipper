@@ -894,3 +894,26 @@ def test_the_mock_runner_says_a_local_file_is_converted_without_a_fraction(
 
     audio = [entry for entry in seen if entry[0] == "downloading_audio"]
     assert audio == [("downloading_audio", mock.LOCAL_AUDIO_MESSAGE, None)]
+
+
+def test_an_older_job_starts_counting_when_a_reuse_adds_outputs(make: Make, tmp_path: Path) -> None:
+    client, _ = make(auto_export_top=1)
+    old = _job(client)
+    _restart(client)
+    # As a job and its renders saved before #302 read: nothing marked.
+    with sqlite3.connect(tmp_path / "artifacts" / "library-mock.db") as conn:
+        conn.execute("UPDATE jobs SET renders_tracked = NULL WHERE job_id = ?", (old["job_id"],))
+        conn.execute("UPDATE renders SET automatic = NULL WHERE job_id = ?", (old["job_id"],))
+    again, _ = make(auto_export_top=1)
+    assert again.get(f"{API}/jobs/{old['job_id']}").json()["automatic_renders"] is None
+
+    reused = again.post(f"{API}/jobs", json={"vod": "9000000001", "outputs": {"highlights": True}})
+
+    assert reused.status_code == 200
+    # Only the highlights video it queued now counts: the older clips were never marked.
+    assert again.get(f"{API}/jobs/{old['job_id']}").json()["automatic_renders"] == {
+        "total": 1,
+        "done": 1,
+        "failed": 0,
+        "queuing": False,
+    }

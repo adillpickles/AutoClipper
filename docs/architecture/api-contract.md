@@ -146,11 +146,11 @@ The digits become `video_id`. Not accepted in v1: clip links, channel pages, oth
 | `error` | `ApiError` \| null | Non-null **iff** `state` is `failed`; codes in § 3.5 |
 | `created_at` | timestamp | Job accepted |
 | `started_at` | timestamp \| null | Entered `running` |
-| `updated_at` | timestamp | Last change to any field |
+| `updated_at` | timestamp | Last change to any field, except `warnings` gaining `chat_partly_missing` when a saved result is read (§ 3.5, #302): that describes the saved result, not new work |
 | `finished_at` | timestamp \| null | Entered `done` or `failed` |
 | `options` | `JobOptions` | The options it was created with (§ 3.1, #259), normalized: an open start is `null`. Jobs saved before 1.2 load with the defaults. |
 | `queue_position` | int \| null | 1-based place in the order the analysis workers will start the queued jobs while `queued` (1 starts next), `null` in every other state (#259). Jobs start first in, first out, except that a job waits while a worker analyzes its VOD, so a newer job for another VOD can come first (§ 9.3, #262). |
-| `automatic_renders` | `JobRenderProgress` \| null | Once `done`: how far the renders the job makes by itself have got (§ 3.4 "The render step", § 6.1a, #302). `null` while `queued` or `running`, when `failed`, and for a job that finished before #302, whose renders weren't marked as its own: unknown, not "nothing to render". Older servers omit it. |
+| `automatic_renders` | `JobRenderProgress` \| null | Once `done`: how far the renders the job makes by itself have got (§ 3.4 "The render step", § 6.1a, #302). `null` while `queued` or `running`, when `failed`, and for a job that finished before #302, whose renders weren't marked as its own: unknown, not "nothing to render". Such a job starts counting when a reuse adds outputs to it (§ 3.1), from the renders queued then on. Older servers omit it. |
 
 `JobOptions` has the request's option fields, always present: `range_start_s` and `range_end_s` (float \| null), `clip_length`, `outputs` (`JobOutputs`: `clips` and `highlights`, both bool), `layout`, `caption_style`, `captions` and, from #302, `caption_options` (each nullable, `null` meaning the server's default; a `caption_options` object that sets nothing is stored and echoed as `null`).
 

@@ -1558,15 +1558,19 @@ class MockService:
             return self._job_model(record), None
         record.options = record.options.model_copy(update={"outputs": merged})
         record.times.updated_at = self.clock()
-        self._persist_job(record)
         added = JobOutputs(
             clips=merged.clips and not outputs.clips,
             highlights=merged.highlights and not outputs.highlights,
         )
+        if record.state == "done":
+            # The caller queues the new outputs now; until then the count isn't known (§ 3.4).
+            record.queuing_outputs = self.auto_export_top > 0
+            # A job finished before #302 starts counting here: the renders queued from now on
+            # are marked as its own, so its `automatic_renders` say how far they've got.
+            record.renders_tracked = True
+        self._persist_job(record)
         if record.state != "done":
             return self._job_model(record), None
-        # The caller queues the new outputs now; until then the count isn't known (§ 3.4).
-        record.queuing_outputs = self.auto_export_top > 0
         return self._job_model(record), added
 
     def reanalyze_job(self, job_id: str) -> tuple[Job, bool]:
@@ -2031,6 +2035,8 @@ class MockService:
         record.result = result
         if record.warnings != result.warnings:
             record.warnings = result.warnings
+            # `updated_at` stays: the warnings describe the saved result as read now, and
+            # nothing about the job's work changed (contract § 3.2).
             self._store.upsert_job(record.to_stored())
 
     def _job_result(self, record: _JobRecord) -> AnalysisResult:

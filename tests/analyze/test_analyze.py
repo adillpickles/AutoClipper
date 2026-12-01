@@ -6,6 +6,7 @@ covers the post-ingest stages end to end on real (generated) data.
 """
 
 import json
+import math
 import os
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
@@ -25,6 +26,7 @@ from autoclipper.features.chat import Lexicon, load_lexicon
 from autoclipper.ffmpeg import ffmpeg_command, probe, run_command
 from autoclipper.ingest.catalog import CatalogEntry, Status, read_catalog
 from autoclipper.ingest.chat import PINNED_TOOL_VERSION, CommandResult
+from autoclipper.ingest.chat_coverage import ChatCoverage
 from autoclipper.ingest.media import (
     DownloadedMedia,
     DownloadRequest,
@@ -1911,23 +1913,25 @@ def test_a_gappy_chat_replay_warns_chat_partly_missing(
 def test_a_vod_without_a_length_gets_no_coverage_warning(
     tmp_path: Path, lexicon: Lexicon, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The coverage check is skipped for a non-positive VOD length instead of raising."""
+    """The coverage check runs once, and is skipped for a non-positive VOD length."""
     import autoclipper.analyze as analyze_module
+
+    # Helix reports 0s for some VODs: no warning and no gaps rather than an error.
+    assert analyze_module._chat_gaps([1.0, 2.0], 0.0, None) == (None, ())  # pyright: ignore[reportPrivateUsage]
+    assert analyze_module._chat_gaps([1.0], math.nan, None) == (None, ())  # pyright: ignore[reportPrivateUsage]
 
     root = tmp_path / "synthetic"
     generate_dataset(root, seed=1)
     video_id = str(pl.read_parquet(root / "processed" / "vods.parquet")["video_id"][0])
     _adapt_clip_snapshot(root, video_id)
     durations: list[float] = []
-    real = analyze_module.partly_missing_warning
+    real = analyze_module.chat_coverage
 
-    def spy(
-        offsets_s: Sequence[float], duration_s: float, *, span: tuple[float, float] | None = None
-    ) -> str | None:
+    def spy(offsets_s: Sequence[float], duration_s: float) -> ChatCoverage:
         durations.append(duration_s)
-        return real(offsets_s, 0.0, span=span)  # as if Helix had reported no length
+        return real(offsets_s, duration_s)
 
-    monkeypatch.setattr(analyze_module, "partly_missing_warning", spy)
+    monkeypatch.setattr(analyze_module, "chat_coverage", spy)
     result = analyze_vod(
         video_id,
         data_dir=root,
@@ -1937,6 +1941,7 @@ def test_a_vod_without_a_length_gets_no_coverage_warning(
         clock=lambda: NOW,
     )
 
+    # Once for both the warning and the Chat grade's gaps.
     assert durations == [result.vod.duration_s]
     assert "chat_partly_missing" not in {w.code for w in result.warnings}
 

@@ -563,7 +563,8 @@ function estimateAt(
   const elapsed = Math.min(Math.max(0, elapsedMs), totalMs);
   return {
     overall_fraction: Math.round((elapsed / totalMs) * 1000) / 1000,
-    eta_s: Math.round((totalMs - elapsed) / 100) / 10,
+    // Whole seconds, like the server's (§ 3.4).
+    eta_s: Math.round((totalMs - elapsed) / 1000),
   };
 }
 

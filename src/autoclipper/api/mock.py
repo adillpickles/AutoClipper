@@ -490,8 +490,8 @@ def mock_stage_progress(
     """The mock runner's progress in stage `index` (#259), `fraction` of the way through it.
 
     Every stage takes `step_s`, so the estimate rises by one sixth per stage and the ETA
-    counts down; `fraction` is reported as the stage's measured ``stage_fraction``.
-    `local_audio` is `stage_progress`'s.
+    counts down, in whole seconds like the pipeline's (§ 3.4); `fraction` is reported as the
+    stage's measured ``stage_fraction``. `local_audio` is `stage_progress`'s.
     """
     stages = len(JOB_STAGES)
     done = index - 1 + (fraction or 0.0)
@@ -499,7 +499,7 @@ def mock_stage_progress(
         index,
         fraction,
         overall_fraction=round(done / stages, 3),
-        eta_s=round((stages - done) * step_s, 3),
+        eta_s=float(round((stages - done) * step_s)),
         local_audio=local_audio,
     )
 
