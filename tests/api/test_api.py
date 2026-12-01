@@ -2543,11 +2543,16 @@ def test_shutting_down_mid_copy_leaves_no_partial_file(
     real_copy = service_module.copy_into_folder
 
     def copy_until_stopped(
-        source: Path, folder: Path, filename: str, *, stop: threading.Event
+        source: Path,
+        folder: Path,
+        filename: str,
+        *,
+        stop: threading.Event,
+        replacing: Path | None = None,
     ) -> Path:
         copying.set()
         assert stop.wait(timeout=10)  # close() asks the copy to stop
-        return real_copy(source, folder, filename, stop=stop)
+        return real_copy(source, folder, filename, stop=stop, replacing=replacing)
 
     monkeypatch.setattr(service_module, "copy_into_folder", copy_until_stopped)
     client, service = make_client(synchronous=False, step_s=0.0)
