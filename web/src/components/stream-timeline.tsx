@@ -557,10 +557,12 @@ export function StreamTimeline({
 
   return (
     <div className="grid min-w-0 grid-cols-1 gap-x-6 gap-y-5 lg:grid-cols-[minmax(0,1fr)_minmax(17rem,22rem)]">
-      {/* The player, kept in view on a phone while the track and list scroll under it. */}
+      {/* The player, kept in view on a phone while the track and list scroll under it. Its
+          `before:` strip fills the few pixels between it and the top bar, so nothing scrolling
+          under them shows through there. */}
       <section
         aria-label="VOD player"
-        className="sticky top-12 z-20 flex min-w-0 flex-col gap-2 bg-surface-canvas pb-2 sm:static sm:pb-0 lg:col-start-1 lg:row-start-1"
+        className="sticky top-12 z-20 flex min-w-0 flex-col gap-2 bg-surface-canvas pb-2 before:absolute before:inset-x-0 before:-top-3 before:h-3 before:bg-surface-canvas sm:static sm:pb-0 sm:before:hidden lg:col-start-1 lg:row-start-1"
       >
         <VodPlayer
           ref={playerRef}
