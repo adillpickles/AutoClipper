@@ -14,6 +14,8 @@ const FOCUSABLE = [
   "input:not([disabled]):not([type='hidden'])",
   "select:not([disabled])",
   "textarea:not([disabled])",
+  // A <details> element's summary is a Tab stop (the clip pop-up's "Details").
+  "details > summary:first-of-type",
   // Media with native controls is a Tab stop in every browser (the highlights player).
   "video[controls]",
   "audio[controls]",

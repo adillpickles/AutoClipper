@@ -62,16 +62,22 @@ const ClipTile = memo(function ClipTile({
         aspect="1/1"
         appear
         cover={
-          <ClipCover
-            candidate={candidate}
-            clip={clip}
-            backdrop={backdrop}
-            onRetry={() => onRetry(candidate)}
-            onRender={render}
-          />
+          <>
+            <ClipCover
+              candidate={candidate}
+              clip={clip}
+              backdrop={backdrop}
+              onRetry={() => onRetry(candidate)}
+              onRender={render}
+            />
+            {/* In the cover, under the tile's open area, so a click on the score opens the
+                clip like the rest of the cover does. */}
+            <span className="pointer-events-none absolute top-2 left-2">
+              <ScoreRing value={score} />
+            </span>
+          </>
         }
         overlays={{
-          topLeft: <ScoreRing value={score} />,
           bottomRight: <DurationChip seconds={clipLengthS(candidate, clip)} />,
         }}
         actions={

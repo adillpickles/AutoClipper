@@ -108,12 +108,13 @@ describe("Dialog", () => {
       <span tabindex="-1">e</span>
       <video controls aria-label="f"></video>
       <video aria-label="g"></video>
+      <details><summary>h</summary><p>i</p></details>
     `;
     expect(
       focusableWithin(root).map(
         (el) => el.textContent || el.getAttribute("aria-label"),
       ),
-    ).toEqual(["a", "d", "f"]);
+    ).toEqual(["a", "d", "f", "h"]);
   });
 });
 

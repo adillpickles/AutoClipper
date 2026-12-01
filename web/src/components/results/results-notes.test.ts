@@ -24,16 +24,18 @@ function fellBack(
   rank: number,
   layout: string,
   effective: string | null,
+  note = "A note from the server.",
 ): FallbackClip {
   return {
     rank,
-    export: {
-      layout,
-      effective_layout: effective,
-      layout_note: "A note from the server.",
-    },
+    export: { layout, effective_layout: effective, layout_note: note },
   };
 }
+
+const PRESET =
+  "No facecam found in this part of the stream, so this clip uses the channel's saved facecam position.";
+const STYLE =
+  "The caption style this analysis asked for isn't available on this server now, so this clip uses classic captions.";
 
 describe("layoutFallbackMessages", () => {
   it("says plainly that no facecam was found and what the clips use instead", () => {
@@ -46,22 +48,41 @@ describe("layoutFallbackMessages", () => {
     expect(
       layoutFallbackMessages([fellBack(4, "stacked", "center_crop")]),
     ).toEqual(["No facecam was found in clip 4, so it uses a center crop."]);
+    expect(layoutFallbackMessages([fellBack(1, "screenshare", "fit")])).toEqual(
+      ["No facecam was found in clip 1, so it shows the whole frame."],
+    );
   });
 
-  it("keeps each kind of fallback to one entry", () => {
+  it("claims no cause for any other fallback: clips with the same note share one entry", () => {
     expect(
       layoutFallbackMessages([
-        fellBack(1, "screenshare", "fit"),
-        fellBack(2, "stacked", "stacked"),
+        fellBack(2, "stacked", "stacked", PRESET),
         fellBack(3, "stacked", "center_crop"),
-        fellBack(5, "configured_region", "center_crop"),
-        fellBack(6, "stacked", "center_crop"),
+        fellBack(4, "stacked", "stacked", STYLE),
+        fellBack(5, "stacked", "stacked", PRESET),
+        fellBack(6, "stacked", "stacked", PRESET),
+        fellBack(7, "configured_region", "center_crop", STYLE),
       ]),
     ).toEqual([
-      "No facecam was found in clips 3 and 6, so they use a center crop.",
-      "No facecam was found in clip 1, so it shows the whole frame.",
-      "The facecam's position was estimated in clip 2.",
-      "Clip 5 uses a different layout or caption style than this analysis asked for. Open it to see why.",
+      "No facecam was found in clip 3, so it uses a center crop.",
+      `Clips 2, 5 and 6: ${PRESET}`,
+      `Clips 4 and 7: ${STYLE}`,
+    ]);
+  });
+
+  it("never calls a caption-style fallback on a stacked job an estimated facecam", () => {
+    const [message] = layoutFallbackMessages([
+      fellBack(4, "stacked", "stacked", STYLE),
+    ]);
+    expect(message).toBe(`Clip 4: ${STYLE}`);
+    expect(message).not.toMatch(/estimated/);
+  });
+
+  it("stays neutral when a clip has no note", () => {
+    expect(
+      layoutFallbackMessages([fellBack(8, "fit", "center_crop", "")]),
+    ).toEqual([
+      "Clip 8 looks a little different from what this analysis asked for. Open it to see why.",
     ]);
   });
 

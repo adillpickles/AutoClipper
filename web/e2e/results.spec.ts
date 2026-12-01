@@ -54,6 +54,10 @@ test("the results page names the VOD once and opens each clip in one centred car
   await expect(
     dialog.getByRole("list", { name: /^grades$/i }).getByRole("listitem"),
   ).toHaveCount(3);
+  // Tab from Details reaches the round actions (the focus trap lets it through).
+  await dialog.locator("summary").focus();
+  await page.keyboard.press("Tab");
+  await expect(results.clipActions.locator(":focus")).toHaveCount(1);
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
 

@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ResultsScreen } from "@/components/results-screen";
 import { TopBarSlotContext } from "@/components/shell/top-bar-title";
+import { focusableWithin } from "@/components/ui/dialog";
 import { createMockClient, MOCK_STEP_MS, resetMockStore } from "@/lib/api/mock";
 import type {
   AnalysisResult,
@@ -988,10 +989,9 @@ describe("ResultsScreen shows why a finished clip fell back (#268)", () => {
 
     expect(await findReady(1)).toBeTruthy();
     const warnings = openWarnings();
-    expect(warnings).toContain(
-      "Clip 1 uses a different layout or caption style than this analysis asked for. Open it to see why.",
-    );
-    expect(warnings).not.toContain(NOTE);
+    // No cause is guessed: the entry names the clip and gives the server's own note.
+    expect(warnings).toContain(`Clip 1: ${NOTE}`);
+    expect(warnings.split(NOTE)).toHaveLength(2);
     // The grid doesn't repeat it.
     expect(screen.queryByTestId("clip-layout-note")).toBeNull();
 
@@ -1176,12 +1176,24 @@ describe("ResultsScreen re-analyze", () => {
         .getByRole("link", { name: "user_001's analyses in the Library" })
         .getAttribute("href"),
     ).toBe("/library?channel=user_001");
-    // The VOD's length is on its thumbnail, once.
+    // The VOD's length is on its thumbnail, once, and in words for screen readers (the
+    // thumbnail is hidden from them).
     expect(screen.getByTestId("results-thumbnail").textContent).toContain(
       "6:00",
     );
+    expect(screen.getByText("6:00 long").className).toContain("sr-only");
     expect(screen.queryByRole("button", { name: "More actions" })).toBeNull();
     await act(async () => undefined);
+  });
+
+  it("names the channel without a link when its login isn't known", async () => {
+    // The Library's ?channel= takes a login; a broadcaster ID would list nothing.
+    render(<ResultsScreen />);
+    await findReady(1);
+    expect(screen.getByText("user_001")).toBeTruthy();
+    expect(
+      screen.queryByRole("link", { name: /analyses in the Library/ }),
+    ).toBeNull();
   });
 });
 
@@ -1263,9 +1275,13 @@ describe("ResultsScreen views and the clip pop-up", () => {
     expect(tiles).toHaveLength(3);
     expect(tiles[0].textContent).not.toContain("#1");
     expect(tiles[0].textContent).not.toContain("Top pick");
-    // The score is a ring over the cover, ahead of the title.
+    // The score is a ring over the cover, ahead of the title. It lets clicks through to the
+    // tile, so a click on it opens the clip like the rest of the cover.
     const ring = within(tiles[0]).getByTestId("score-ring");
     expect(ring.textContent).toContain("Score 99");
+    expect(ring.closest(".pointer-events-none")).not.toBeNull();
+    // Every class name resolved (a style that failed to load would read "undefined").
+    expect(document.querySelector('[class*="undefined"]')).toBeNull();
     expect(
       ring.compareDocumentPosition(
         within(tiles[0]).getByRole("button", { name: /^clip 1:/i }),
@@ -1363,6 +1379,17 @@ describe("ResultsScreen views and the clip pop-up", () => {
     // Download, Share and Edit are round icon buttons with names and no words.
     const actions = within(dialog).getByRole("group", { name: "Clip actions" });
     expect(actions.textContent?.trim()).toBe("");
+    // Tab from Details goes on to Download: the focus trap lets it through instead of
+    // jumping back to the first control.
+    const details = within(dialog).getByText("Details");
+    details.focus();
+    const order = focusableWithin(dialog);
+    expect(order[order.indexOf(details) + 1]).toBe(
+      within(actions).getByRole("link", { name: "Download clip 2" }),
+    );
+    expect(fireEvent.keyDown(details, { key: "Tab" })).toBe(true);
+    expect(document.activeElement).toBe(details);
+    expect(dialog.querySelector('[class*="undefined"]')).toBeNull();
     expect(
       within(actions).getByRole("link", { name: "Download clip 2" }),
     ).toBeTruthy();
@@ -1567,6 +1594,8 @@ describe("ResultsScreen views and the clip pop-up", () => {
     expect(
       screen.getByRole("radio", { name: "Grid" }).getAttribute("aria-checked"),
     ).toBe("true");
+    // The stale value is dropped.
+    expect(window.localStorage.getItem("autoclipper.results-view")).toBeNull();
 
     fireEvent.click(screen.getByRole("radio", { name: "List" }));
     fireEvent.click(screen.getByRole("radio", { name: "Timeline" }));

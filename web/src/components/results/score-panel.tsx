@@ -5,6 +5,8 @@
 // letter grades for Chat, Audio and Viewer clips, always all three, with their one-line notes.
 // Scores and grades come from `lib/score.ts`; nothing here decides them.
 
+import { useEffect, useRef } from "react";
+
 import { Tooltip } from "@/components/ui/tooltip";
 import {
   gradeTone,
@@ -14,8 +16,6 @@ import {
   type ScoreTone,
   type SignalGrade,
 } from "@/lib/score";
-
-import styles from "./score-panel.module.css";
 
 /** The colored 0–100 score (the timeline's moment list). */
 export function ScoreValue({
@@ -50,10 +50,14 @@ const RING_STROKE: Record<ScoreTone, string> = {
   low: "stroke-score-low",
 };
 
+/** How long the ring takes to fill when it appears, and the app's ease-out curve. */
+const RING_FILL = { duration: 700, easing: "cubic-bezier(0.16, 1, 0.3, 1)" };
+
 /**
  * The score as a ring filled to its value, with the number inside. `sm` sits on a dark disc in
- * a cover's corner; `lg` stands beside the grades in the pop-up. The ring fills in when it
- * appears (not under reduced motion).
+ * a cover's corner; `lg` stands beside the grades in the pop-up. The ring fills in from empty
+ * when it appears (a Web Animation, so the drawn value is always the real one; skipped under
+ * reduced motion and where the browser can't animate).
  */
 export function ScoreRing({
   value,
@@ -67,6 +71,17 @@ export function ScoreRing({
   const tone = scoreTone(value);
   const filled = Math.min(100, Math.max(0, value));
   const large = size === "lg";
+  const arcRef = useRef<SVGCircleElement | null>(null);
+  useEffect(() => {
+    const arc = arcRef.current;
+    if (!arc || typeof arc.animate !== "function") return;
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    const animation = arc.animate(
+      [{ strokeDashoffset: 100 }, { strokeDashoffset: 100 - filled }],
+      RING_FILL,
+    );
+    return () => animation.cancel();
+  }, [filled]);
   return (
     <span
       data-testid="score-ring"
@@ -90,6 +105,7 @@ export function ScoreRing({
           className="stroke-white/12"
         />
         <circle
+          ref={arcRef}
           cx="18"
           cy="18"
           r="15.5"
@@ -99,7 +115,7 @@ export function ScoreRing({
           strokeLinecap="round"
           strokeDasharray="100"
           strokeDashoffset={100 - filled}
-          className={`${RING_STROKE[tone]} ${styles.arc}`}
+          className={RING_STROKE[tone]}
         />
       </svg>
       <span

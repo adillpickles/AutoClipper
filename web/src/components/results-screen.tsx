@@ -96,9 +96,12 @@ function preloadWhenIdle(): () => void {
 function storedView(): ResultsView {
   try {
     const value = window.localStorage.getItem(VIEW_STORAGE_KEY);
-    return (REMEMBERED_VIEWS as readonly string[]).includes(value ?? "")
-      ? (value as ResultsView)
-      : "grid";
+    if ((REMEMBERED_VIEWS as readonly string[]).includes(value ?? "")) {
+      return value as ResultsView;
+    }
+    // A value an older version saved ("timeline") or anything else: drop it.
+    if (value !== null) window.localStorage.removeItem(VIEW_STORAGE_KEY);
+    return "grid";
   } catch {
     return "grid";
   }

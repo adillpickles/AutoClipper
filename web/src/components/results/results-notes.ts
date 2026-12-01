@@ -48,27 +48,29 @@ const FACECAM_LAYOUTS = new Set(["stacked", "screenshare"]);
 
 /**
  * The warnings popover's entries for clips that didn't render exactly as the analysis asked, in
- * plain words, one per kind of fallback: no facecam found (a center crop, or the whole frame),
- * a facecam position that was estimated, or a layout this server doesn't offer any more. Each
- * clip's own pop-up gives its full note.
+ * plain words. Two cases come from the export's structured fields and are named outright: no
+ * facecam found, so a facecam layout became a center crop or the whole frame. Every other case
+ * (a channel's saved facecam position, an estimated one, a layout or caption style this server
+ * doesn't offer any more, and kinds still to come) claims no cause of its own: clips with the
+ * same note from the server share one entry, "Clips 2–10: <note>". Each clip's pop-up gives its
+ * own note.
  */
 export function layoutFallbackMessages(
   clips: readonly FallbackClip[],
 ): string[] {
   const centerCrop: number[] = [];
   const wholeFrame: number[] = [];
-  const estimated: number[] = [];
-  const other: number[] = [];
+  // The server's note, in the order first seen, with the clips that have it.
+  const byNote = new Map<string, number[]>();
   for (const { rank, export: exp } of clips) {
     const facecamAsked = FACECAM_LAYOUTS.has(exp.layout);
     if (facecamAsked && exp.effective_layout === "center_crop") {
       centerCrop.push(rank);
     } else if (facecamAsked && exp.effective_layout === "fit") {
       wholeFrame.push(rank);
-    } else if (facecamAsked && exp.effective_layout === exp.layout) {
-      estimated.push(rank);
     } else {
-      other.push(rank);
+      const note = exp.layout_note?.trim() ?? "";
+      byNote.set(note, [...(byNote.get(note) ?? []), rank]);
     }
   }
   const messages: string[] = [];
@@ -83,14 +85,11 @@ export function layoutFallbackMessages(
       `No facecam was found in ${lower(clipRanges(wholeFrame))}, so ${they(wholeFrame)} ${wholeFrame.length === 1 ? "shows" : "show"} the whole frame.`,
     );
   }
-  if (estimated.length > 0) {
+  for (const [note, ranks] of byNote) {
     messages.push(
-      `The facecam's position was estimated in ${lower(clipRanges(estimated))}.`,
-    );
-  }
-  if (other.length > 0) {
-    messages.push(
-      `${clipRanges(other)} ${other.length === 1 ? "uses" : "use"} a different layout or caption style than this analysis asked for. Open ${other.length === 1 ? "it" : "one"} to see why.`,
+      note
+        ? `${clipRanges(ranks)}: ${note}`
+        : `${clipRanges(ranks)} ${ranks.length === 1 ? "looks" : "look"} a little different from what this analysis asked for. Open ${ranks.length === 1 ? "it" : "one"} to see why.`,
     );
   }
   return messages;

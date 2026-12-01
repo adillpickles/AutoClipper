@@ -41,12 +41,15 @@ export function ResultsBackLink({ jobId }: { jobId: string | null }) {
   );
 }
 
-/** Where the Library lists this channel's analyses (its login, else its broadcaster ID). */
+/**
+ * Where the Library lists this channel's analyses, by its login (`?channel=` expects one); null
+ * without a login, where there's nothing to link to.
+ */
 export function channelLibraryHref(
   login: string | null | undefined,
-  broadcasterId: string,
-): string {
-  return `/library?channel=${encodeURIComponent(login || broadcasterId)}`;
+): string | null {
+  const trimmed = login?.trim();
+  return trimmed ? `/library?channel=${encodeURIComponent(trimmed)}` : null;
 }
 
 export function ResultsHeader({
@@ -69,6 +72,21 @@ export function ResultsHeader({
 }) {
   const twitch = vodTimestampUrl(vod.video_id);
   const channel = vod.broadcaster_display_name;
+  const channelHref = channelLibraryHref(channelLogin);
+  const channelName = channel && (
+    <>
+      <Avatar src={avatarUrl} name={channel} size="sm" decorative />
+      <span
+        className={
+          channelHref
+            ? "group-hover/channel:underline group-hover/channel:underline-offset-4"
+            : ""
+        }
+      >
+        {channel}
+      </span>
+    </>
+  );
   return (
     <header className="relative isolate pt-2 pb-2 sm:pt-4">
       {thumbnailUrl && (
@@ -98,23 +116,30 @@ export function ResultsHeader({
             {vod.title || `VOD ${vod.video_id}`}
           </h1>
           <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-sm text-ink-secondary md:justify-start">
-            {channel && (
-              <Link
-                href={channelLibraryHref(channelLogin, vod.broadcaster_id)}
-                aria-label={`${channel}'s analyses in the Library`}
-                className={`group/channel -ml-0.5 inline-flex items-center gap-2 rounded-pill py-0.5 pr-1 pl-0.5 font-medium text-ink-primary ${FOCUS_RING}`}
-              >
-                <Avatar src={avatarUrl} name={channel} size="sm" decorative />
-                <span className="group-hover/channel:underline group-hover/channel:underline-offset-4">
-                  {channel}
+            {channelName &&
+              (channelHref ? (
+                <Link
+                  href={channelHref}
+                  aria-label={`${channel}'s analyses in the Library`}
+                  className={`group/channel -ml-0.5 inline-flex items-center gap-2 rounded-pill py-0.5 pr-1 pl-0.5 font-medium text-ink-primary ${FOCUS_RING}`}
+                >
+                  {channelName}
+                </Link>
+              ) : (
+                // Without a login the Library can't list the channel, so it's not a link.
+                <span className="-ml-0.5 inline-flex items-center gap-2 py-0.5 pr-1 pl-0.5 font-medium text-ink-primary">
+                  {channelName}
                 </span>
-              </Link>
-            )}
+              ))}
             {vod.created_at && (
               <span className="tabular-nums">
                 <span className="sr-only">Streamed </span>
                 {formatBroadcastDate(vod.created_at)}
               </span>
+            )}
+            {vod.duration_s > 0 && (
+              // Shown on the thumbnail, which screen readers skip.
+              <span className="sr-only">{formatTime(vod.duration_s)} long</span>
             )}
           </div>
           {reused && (
