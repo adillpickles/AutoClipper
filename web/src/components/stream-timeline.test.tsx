@@ -6,6 +6,7 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -14,13 +15,76 @@ import type { Candidate, CandidateMedia } from "@/lib/api/types";
 
 const api = vi.hoisted(() => ({
   getCandidateMedia: vi.fn(),
+  getHealth: vi.fn(),
+  getJob: vi.fn(),
   resolveUrl: vi.fn((url: string) => `http://api.test${url}`),
 }));
+
+// Browser mock mode unless a test says the app talks to a server.
+const mode = vi.hoisted(() => ({ browserMock: true }));
 
 vi.mock("@/lib/api/client", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   getApiClient: () => api,
+  isMockMode: () => mode.browserMock,
 }));
+
+interface FakePlayer {
+  element: HTMLElement;
+  options: Record<string, unknown>;
+  seek: ReturnType<typeof vi.fn>;
+  play: ReturnType<typeof vi.fn>;
+  pause: ReturnType<typeof vi.fn>;
+  time: number;
+  fire: (event: string, params?: unknown) => void;
+}
+
+// Twitch's script is never loaded in tests: a fake player stands in for it.
+const twitch = vi.hoisted(() => ({
+  load: vi.fn(),
+  players: [] as FakePlayer[],
+}));
+
+vi.mock("@/components/timeline/twitch-embed", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  loadTwitchEmbed: twitch.load,
+}));
+
+class FakeTwitchPlayer implements FakePlayer {
+  static READY = "ready";
+  static PLAY = "play";
+  static PLAYING = "playing";
+  static PAUSE = "pause";
+  static ENDED = "ended";
+  static SEEK = "seek";
+  listeners = new Map<string, (params?: unknown) => void>();
+  time = 0;
+  seek = vi.fn((t: number) => {
+    this.time = t;
+  });
+  play = vi.fn();
+  pause = vi.fn();
+  constructor(
+    public element: HTMLElement,
+    public options: Record<string, unknown>,
+  ) {
+    twitch.players.push(this);
+  }
+  addEventListener(event: string, callback: (params?: unknown) => void) {
+    this.listeners.set(event, callback);
+  }
+  fire(event: string, params?: unknown) {
+    act(() => {
+      this.listeners.get(event)?.(params);
+    });
+  }
+  getCurrentTime() {
+    return this.time;
+  }
+  isPaused() {
+    return true;
+  }
+}
 
 const OVERLAPPING_CANDIDATES: Candidate[] = [
   {
@@ -87,6 +151,45 @@ function media(
   };
 }
 
+/** Previews only around #1 and #3, as a real analysis without a local file has. */
+function segmentMedia(_job: string, id: string): Promise<CandidateMedia> {
+  if (id === "c001") {
+    return Promise.resolve(
+      media(id, {
+        url: "/api/v1/media/med_seg1",
+        media_start_s: 100,
+        media_end_s: 170,
+      }),
+    );
+  }
+  if (id === "c003") {
+    return Promise.resolve(
+      media(id, {
+        url: "/api/v1/media/med_seg3",
+        media_start_s: 250,
+        media_end_s: 300,
+      }),
+    );
+  }
+  return Promise.resolve(
+    media(id, {
+      status: "unavailable",
+      kind: null,
+      url: null,
+      media_start_s: null,
+      media_end_s: null,
+      reason: "fetch_failed",
+    }),
+  );
+}
+
+/** The app talks to a server whose jobs are `runner`'s, for a job of Twitch video `videoId`. */
+function useServer(runner: "pipeline" | "mock", videoId = "2345678901") {
+  mode.browserMock = false;
+  api.getHealth.mockResolvedValue({ status: "ok", job_runner: runner });
+  api.getJob.mockResolvedValue({ job_id: "job_1", video_id: videoId });
+}
+
 /** `onSelect` is the timeline's `onOpen`: it opens the moment's clip pop-up. */
 function renderTimeline(
   overrides: Partial<Omit<Parameters<typeof StreamTimeline>[0], "onOpen">> = {},
@@ -126,16 +229,33 @@ async function flushPromises() {
   });
 }
 
+/** Let every pending request answer, and the renders they cause happen. */
+async function settle() {
+  for (let i = 0; i < 5; i += 1) await flushPromises();
+}
+
+const playhead = () => screen.getByRole("slider", { name: "Playhead" });
+
 describe("StreamTimeline", () => {
   beforeEach(() => {
+    mode.browserMock = true;
+    twitch.players.length = 0;
+    twitch.load.mockReset();
+    twitch.load.mockResolvedValue(FakeTwitchPlayer);
     api.getCandidateMedia.mockReset();
     api.getCandidateMedia.mockImplementation((_job: string, id: string) =>
       Promise.resolve(media(id, {})),
     );
+    // jsdom has no media playback.
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() =>
+      Promise.resolve(),
+    );
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
   });
 
   afterEach(() => {
     cleanup();
+    vi.restoreAllMocks();
     vi.clearAllMocks();
   });
 
@@ -259,56 +379,107 @@ describe("StreamTimeline", () => {
       { ...OVERLAPPING_CANDIDATES[0], start_s: 330, end_s: 360 },
     ];
     const { onSelect } = renderTimeline({ candidates: tail });
-    const slider = screen.getByRole("slider");
+    const slider = playhead();
 
     fireEvent.keyDown(slider, { key: "End" });
     expect(slider.getAttribute("aria-valuenow")).toBe("360");
-    expect(slider.getAttribute("aria-valuetext")).toContain("inside moment #1");
+    expect(slider.getAttribute("aria-valuetext")).toContain("inside moment 1");
     fireEvent.keyDown(slider, { key: "Enter" });
     expect(onSelect).toHaveBeenCalledWith(tail[0]);
 
-    // The track's right edge maps to the end too.
+    // The track's right edge maps to the end too, and the bar names the moment there.
     onSelect.mockClear();
-    fireEvent.click(sizeTrack(), { clientX: 360 });
+    fireEvent.keyDown(slider, { key: "Home" });
+    const track = sizeTrack();
+    fireEvent.pointerDown(track, { clientX: 360, pointerId: 1 });
+    fireEvent.pointerUp(track, { clientX: 360, pointerId: 1 });
+    fireEvent.click(
+      within(screen.getByTestId("current-moment")).getByRole("button", {
+        name: "Open clip 1",
+      }),
+    );
     expect(onSelect).toHaveBeenCalledWith(tail[0]);
   });
 
-  it("opens the moment under the pointer when the track is clicked", () => {
-    const { onSelect } = renderTimeline();
+  it("moves the player to a clicked moment's start, and the bar offers its clip", () => {
+    const { onSelect } = renderTimeline({
+      selectedId: null,
+      scores: new Map([["c001", 99]]),
+    });
     const track = sizeTrack();
 
-    // 140 s is inside both #1 and #2; the better rank wins.
-    fireEvent.click(track, { clientX: 140 });
-    expect(onSelect).toHaveBeenLastCalledWith(OVERLAPPING_CANDIDATES[0]);
-
-    fireEvent.click(track, { clientX: 275 });
-    expect(onSelect).toHaveBeenLastCalledWith(OVERLAPPING_CANDIDATES[2]);
-
-    // Empty stretch: nothing to open.
-    onSelect.mockClear();
-    fireEvent.click(track, { clientX: 20 });
+    // 140 s is inside both #1 and #2: the better rank wins, played from its start.
+    fireEvent.pointerDown(track, { clientX: 140, pointerId: 1 });
+    fireEvent.pointerUp(track, { clientX: 140, pointerId: 1 });
+    expect(playhead().getAttribute("aria-valuenow")).toBe("118");
+    const current = screen.getByTestId("current-moment");
+    expect(current.textContent).toContain("Loud audio & laughing chat");
+    expect(current.textContent).toContain("Score 99");
+    // A click moves the player; it never opens a pop-up by itself.
     expect(onSelect).not.toHaveBeenCalled();
+    fireEvent.click(
+      within(screen.getByTestId("current-moment")).getByRole("button", {
+        name: "Open clip 1",
+      }),
+    );
+    expect(onSelect).toHaveBeenCalledWith(OVERLAPPING_CANDIDATES[0]);
+
+    // An empty stretch: the playhead goes there, and the bar offers the next moment.
+    fireEvent.pointerDown(track, { clientX: 20, pointerId: 2 });
+    fireEvent.pointerUp(track, { clientX: 20, pointerId: 2 });
+    expect(playhead().getAttribute("aria-valuenow")).toBe("20");
+    expect(screen.queryByTestId("current-moment")).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: /^Go to moment 1, in 1:38/ }),
+    );
+    expect(playhead().getAttribute("aria-valuenow")).toBe("118");
   });
 
-  it("doesn't open a moment on the click that ends a drag, but does on a plain tap", () => {
+  it("snaps to a top moment's start while dragging, and lets go when dragged on", () => {
     const { onSelect } = renderTimeline();
     const track = sizeTrack();
+    const value = () => playhead().getAttribute("aria-valuenow");
+    const snapped = () =>
+      screen.getByTestId("playhead").getAttribute("data-snapped");
 
-    // Drag from an empty stretch across #3 and release on it (touch or mouse).
+    // 1 px is 1 s here. #3 starts at 260 s; a mouse's magnet reaches 12 px.
     fireEvent.pointerDown(track, { clientX: 200, pointerId: 1 });
+    expect(value()).toBe("200");
     fireEvent.pointerMove(track, { clientX: 240, pointerId: 1 });
+    expect(value()).toBe("240");
+    expect(snapped()).toBeNull();
+    fireEvent.pointerMove(track, { clientX: 250, pointerId: 1 });
+    expect(value()).toBe("260");
+    expect(snapped()).toBe("true");
+    expect(
+      document
+        .querySelector('[data-span-id="c003"]')
+        ?.getAttribute("data-snapped"),
+    ).toBe("true");
+    expect(track.getAttribute("data-dragging")).toBe("true");
+    // It holds a little past the start, then lets go.
     fireEvent.pointerMove(track, { clientX: 275, pointerId: 1 });
-    fireEvent.pointerUp(track, { clientX: 275, pointerId: 1 });
-    fireEvent.pointerLeave(track, { pointerId: 1 });
-    fireEvent.click(track, { clientX: 275 });
+    expect(value()).toBe("260");
+    fireEvent.pointerMove(track, { clientX: 285, pointerId: 1 });
+    expect(value()).toBe("285");
+    expect(snapped()).toBeNull();
+    fireEvent.pointerUp(track, { clientX: 285, pointerId: 1 });
+    expect(track.getAttribute("data-dragging")).toBeNull();
     expect(onSelect).not.toHaveBeenCalled();
 
-    // A tap with only a little jitter still opens the moment.
-    fireEvent.pointerDown(track, { clientX: 275, pointerId: 2 });
-    fireEvent.pointerMove(track, { clientX: 277, pointerId: 2 });
-    fireEvent.pointerUp(track, { clientX: 277, pointerId: 2 });
-    fireEvent.click(track, { clientX: 277 });
-    expect(onSelect).toHaveBeenCalledWith(OVERLAPPING_CANDIDATES[2]);
+    // A finger gets a wider magnet.
+    fireEvent.pointerDown(track, {
+      clientX: 200,
+      pointerId: 2,
+      pointerType: "touch",
+    });
+    fireEvent.pointerMove(track, {
+      clientX: 241,
+      pointerId: 2,
+      pointerType: "touch",
+    });
+    expect(value()).toBe("260");
+    fireEvent.pointerUp(track, { clientX: 241, pointerId: 2 });
   });
 
   it("captures the pointer while dragging so scrubbing continues past the track's edges", () => {
@@ -321,7 +492,7 @@ describe("StreamTimeline", () => {
     expect(capture).toHaveBeenCalledWith(7);
     // Past the right edge the playhead clamps to the end.
     fireEvent.pointerMove(track, { clientX: 900, pointerId: 7 });
-    expect(screen.getByTestId("scrub-preview").textContent).toContain("6:00");
+    expect(playhead().getAttribute("aria-valuenow")).toBe("360");
   });
 
   it("shows the time and moment title while hovering, and hides it on leave", async () => {
@@ -333,10 +504,12 @@ describe("StreamTimeline", () => {
     const preview = screen.getByTestId("scrub-preview");
     expect(preview.textContent).toContain("2:30");
     expect(preview.textContent).toContain("#2 · Loud audio spike");
-    expect(preview.textContent).toContain("Click to open");
+    expect(preview.textContent).toContain("Click to play it");
     expect(
-      Number.parseFloat(screen.getByTestId("playhead").style.left),
+      Number.parseFloat(screen.getByTestId("hover-line").style.left),
     ).toBeCloseTo((150 / 360) * 100, 3);
+    // Hovering doesn't move the player.
+    expect(playhead().getAttribute("aria-valuenow")).toBe("118");
 
     fireEvent.pointerMove(track, { clientX: 20 });
     expect(screen.getByTestId("scrub-preview").textContent).not.toContain("#");
@@ -345,39 +518,53 @@ describe("StreamTimeline", () => {
     expect(
       screen.getByTestId("scrub-preview").getAttribute("data-visible"),
     ).toBe("false");
-    expect(screen.queryByTestId("playhead")).toBeNull();
+    expect(screen.queryByTestId("hover-line")).toBeNull();
+    // The playhead is the player's position: it stays.
+    expect(screen.getByTestId("playhead")).toBeTruthy();
     await flushPromises();
   });
 
-  it("scrubs and opens moments from the keyboard on the scrub bar", () => {
+  it("moves through the stream, jumps between top moments and opens them from the keyboard", async () => {
     const { onSelect } = renderTimeline({ selectedId: null });
-    const slider = screen.getByRole("slider", {
-      name: "Scrub through the stream",
-    });
+    await settle();
+    const slider = playhead();
 
-    // Starts at the selected (top-ranked) moment.
+    // Starts at the best moment.
     expect(slider.getAttribute("aria-valuenow")).toBe("118");
-    expect(slider.getAttribute("aria-valuetext")).toContain("inside moment #1");
+    expect(slider.getAttribute("aria-valuetext")).toContain("inside moment 1");
 
     fireEvent.keyDown(slider, { key: "PageDown" });
     expect(slider.getAttribute("aria-valuenow")).toBe("130");
     fireEvent.keyDown(slider, { key: "PageDown" });
     expect(slider.getAttribute("aria-valuenow")).toBe("260");
-    expect(screen.getByTestId("scrub-preview").textContent).toContain(
-      "Press Enter to open",
-    );
-
     fireEvent.keyDown(slider, { key: "Enter" });
     expect(onSelect).toHaveBeenLastCalledWith(OVERLAPPING_CANDIDATES[2]);
+    fireEvent.keyDown(slider, { key: "PageUp" });
+    expect(slider.getAttribute("aria-valuenow")).toBe("130");
+
+    // The bar's buttons do the same.
+    fireEvent.click(screen.getByRole("button", { name: "Next moment" }));
+    expect(slider.getAttribute("aria-valuenow")).toBe("260");
+    expect(
+      screen
+        .getByRole("button", { name: "Next moment" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Previous moment" }));
+    expect(slider.getAttribute("aria-valuenow")).toBe("130");
 
     fireEvent.keyDown(slider, { key: "Home" });
     expect(slider.getAttribute("aria-valuenow")).toBe("0");
     expect(slider.getAttribute("aria-valuetext")).toContain(
       "no ranked moment here",
     );
+    // Space plays (the sample video covers 0:00 here), and never opens a clip.
     onSelect.mockClear();
+    const video = screen.getByTestId("vod-player-video");
+    Object.defineProperty(video, "readyState", { get: () => 4 });
     fireEvent.keyDown(slider, { key: " " });
     expect(onSelect).not.toHaveBeenCalled();
+    expect(HTMLMediaElement.prototype.play).toHaveBeenCalled();
 
     fireEvent.keyDown(slider, { key: "ArrowRight" });
     expect(slider.getAttribute("aria-valuenow")).toBe("4"); // 1 % of 360 s, rounded
@@ -385,7 +572,7 @@ describe("StreamTimeline", () => {
     expect(slider.getAttribute("aria-valuenow")).toBe("360");
   });
 
-  it("lists the top moments in stream order under the track, each opening its clip", () => {
+  it("lists the top moments in stream order: a row plays it, its icon opens the clip", async () => {
     const { onSelect } = renderTimeline({
       scores: new Map([
         ["c001", 99],
@@ -393,49 +580,36 @@ describe("StreamTimeline", () => {
         ["c003", 50],
       ]),
     });
-    const rows = screen.getAllByRole("button", { name: /^Open clip/ });
+    await settle();
+    const video = screen.getByTestId("vod-player-video");
+    Object.defineProperty(video, "readyState", { get: () => 4 });
+    const rows = screen.getAllByRole("button", { name: /^Play moment/ });
     expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual([
-      "Open clip 1, 1:58–2:28: Loud audio & laughing chat",
-      "Open clip 2, 2:10–2:45: Loud audio spike",
-      "Open clip 3, 4:20–4:50: Viewer-clipped moment",
+      "Play moment 1 from 1:58: Loud audio & laughing chat",
+      "Play moment 2 from 2:10: Loud audio spike",
+      "Play moment 3 from 4:20: Viewer-clipped moment",
     ]);
     expect(rows[0].textContent).toContain("Score 99");
+    // The row under the playhead is marked.
     expect(rows[0].getAttribute("aria-current")).toBe("true");
-    expect(rows[1].getAttribute("aria-current")).toBeNull();
+    expect(rows[2].getAttribute("aria-current")).toBeNull();
 
     fireEvent.click(rows[2]);
-    expect(onSelect).toHaveBeenCalledWith(OVERLAPPING_CANDIDATES[2]);
-  });
+    expect(playhead().getAttribute("aria-valuenow")).toBe("260");
+    expect((video as HTMLVideoElement).currentTime).toBe(260);
+    expect(HTMLMediaElement.prototype.play).toHaveBeenCalled();
+    expect(
+      screen
+        .getByRole("button", { name: /^Play moment 3/ })
+        .getAttribute("aria-current"),
+    ).toBe("true");
+    expect(onSelect).not.toHaveBeenCalled();
 
-  it("shows a row's moment over the track on keyboard focus but not when a mouse press focuses it", () => {
-    let focusVisible = false;
-    const original = Element.prototype.matches;
-    const spy = vi
-      .spyOn(Element.prototype, "matches")
-      .mockImplementation(function (this: Element, selector: string) {
-        return selector === ":focus-visible"
-          ? focusVisible
-          : original.call(this, selector);
-      });
-    try {
-      renderTimeline();
-      const row2 = screen.getByRole("button", { name: /^Open clip 2/ });
-      const preview = () =>
-        screen.getByTestId("scrub-preview").getAttribute("data-visible");
-
-      fireEvent.focus(row2);
-      expect(preview()).toBe("false");
-
-      fireEvent.blur(row2);
-      focusVisible = true;
-      fireEvent.focus(row2);
-      expect(preview()).toBe("true");
-      expect(screen.getByTestId("scrub-preview").textContent).toContain(
-        "#2 · Loud audio spike",
-      );
-    } finally {
-      spy.mockRestore();
-    }
+    const list = screen.getByTestId("moment-list");
+    fireEvent.click(within(list).getByRole("button", { name: "Open clip 2" }));
+    expect(onSelect).toHaveBeenCalledWith(OVERLAPPING_CANDIDATES[1]);
+    // Opening a clip pauses the player.
+    expect(HTMLMediaElement.prototype.pause).toHaveBeenCalled();
   });
 
   it("outlines the moment whose clip is open", () => {
@@ -447,11 +621,6 @@ describe("StreamTimeline", () => {
 
     rerender(<StreamTimeline {...props} selectedId="c002" />);
     expect(span("c002").className).toContain("border-ink-primary");
-    expect(
-      screen
-        .getByRole("button", { name: /^Open clip 2/ })
-        .getAttribute("aria-current"),
-    ).toBe("true");
   });
 
   it("shows a preview frame while scrubbing when one preview covers the whole VOD", async () => {
@@ -685,5 +854,271 @@ describe("StreamTimeline", () => {
     ).toBeTruthy();
     expect(screen.queryByRole("slider")).toBeNull();
     expect(api.getCandidateMedia).not.toHaveBeenCalled();
+  });
+
+  describe("the player", () => {
+    const note = () => screen.queryByTestId("vod-player-note")?.textContent;
+    const playerMode = () =>
+      screen.getByTestId("vod-player").getAttribute("data-mode");
+
+    it("plays the sample video in browser mock mode, never Twitch's player", async () => {
+      renderTimeline();
+      await settle();
+
+      expect(playerMode()).toBe("file");
+      expect(screen.getByTestId("vod-player-video").getAttribute("src")).toBe(
+        "http://api.test/api/v1/media/med_whole",
+      );
+      expect(note()).toContain("Sample data");
+      expect(twitch.load).not.toHaveBeenCalled();
+      expect(api.getHealth).not.toHaveBeenCalled();
+      expect(document.querySelector("script[src*='twitch']")).toBeNull();
+    });
+
+    it("never loads Twitch's player for a --jobs mock server either", async () => {
+      useServer("mock");
+      api.getCandidateMedia.mockImplementation(segmentMedia);
+      renderTimeline();
+      await settle();
+
+      expect(playerMode()).toBe("file");
+      expect(note()).toContain("Sample data");
+      expect(twitch.load).not.toHaveBeenCalled();
+      expect(api.getJob).not.toHaveBeenCalled();
+    });
+
+    it("plays a whole-VOD file (a local file or an upload) without Twitch", async () => {
+      useServer("pipeline");
+      renderTimeline();
+      await settle();
+
+      expect(playerMode()).toBe("file");
+      expect(note()).toBeUndefined();
+      expect(twitch.load).not.toHaveBeenCalled();
+    });
+
+    it("plays the VOD in Twitch's player, both ways in sync with the playhead", async () => {
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+      try {
+        useServer("pipeline", "2345678901");
+        api.getCandidateMedia.mockImplementation(segmentMedia);
+        renderTimeline({ selectedId: null });
+        await settle();
+
+        expect(playerMode()).toBe("twitch");
+        expect(twitch.load).toHaveBeenCalledTimes(1);
+        const [player] = twitch.players;
+        expect(player.options).toMatchObject({
+          video: "2345678901",
+          parent: [window.location.hostname],
+          autoplay: false,
+          time: "0h1m58s", // the playhead's moment, #1
+        });
+        expect(
+          screen.getByTestId("vod-player-twitch").contains(player.element),
+        ).toBe(true);
+        // Play waits for the player to be ready.
+        const play = screen.getByTestId("player-play");
+        expect(play.hasAttribute("disabled")).toBe(true);
+        player.fire("ready");
+        expect(play.hasAttribute("disabled")).toBe(false);
+        // Twitch's own controls move the playhead.
+        player.fire("seek", { position: 200 });
+        expect(playhead().getAttribute("aria-valuenow")).toBe("200");
+
+        // The timeline moves the player.
+        const track = sizeTrack();
+        fireEvent.pointerDown(track, { clientX: 275, pointerId: 1 });
+        fireEvent.pointerUp(track, { clientX: 275, pointerId: 1 });
+        expect(player.seek).toHaveBeenLastCalledWith(260);
+
+        // Playing moves the playhead.
+        fireEvent.click(play);
+        expect(player.play).toHaveBeenCalled();
+        player.fire("playing");
+        expect(play.getAttribute("aria-label")).toBe("Pause");
+        player.time = 262;
+        act(() => {
+          vi.advanceTimersByTime(300);
+        });
+        expect(playhead().getAttribute("aria-valuenow")).toBe("262");
+        player.time = 271;
+        act(() => {
+          vi.advanceTimersByTime(300);
+        });
+        expect(playhead().getAttribute("aria-valuenow")).toBe("271");
+        player.fire("pause");
+        expect(play.getAttribute("aria-label")).toBe("Play");
+        // No sound or fullscreen buttons: Twitch's player has its own.
+        expect(screen.queryByRole("button", { name: "Mute" })).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("falls back to the video around each moment when Twitch's player doesn't load", async () => {
+      useServer("pipeline");
+      api.getCandidateMedia.mockImplementation(segmentMedia);
+      twitch.load.mockRejectedValue(new Error("blocked"));
+      renderTimeline({ selectedId: null });
+      await settle();
+
+      expect(playerMode()).toBe("file");
+      expect(note()).toBe(
+        "Twitch's player didn't load, so only the video around each top moment plays here.",
+      );
+      expect(screen.getByTestId("vod-player-video").getAttribute("src")).toBe(
+        "http://api.test/api/v1/media/med_seg1",
+      );
+
+      // Moving to #3 loads its file and starts it at the playhead.
+      const track = sizeTrack();
+      fireEvent.pointerDown(track, { clientX: 275, pointerId: 1 });
+      fireEvent.pointerUp(track, { clientX: 275, pointerId: 1 });
+      const video = screen.getByTestId("vod-player-video") as HTMLVideoElement;
+      expect(video.getAttribute("src")).toBe(
+        "http://api.test/api/v1/media/med_seg3",
+      );
+      Object.defineProperty(video, "readyState", { get: () => 1 });
+      fireEvent.loadedMetadata(video);
+      expect(video.currentTime).toBe(10); // 260 s is 10 s into a file from 250 s
+
+      // Where no file covers the playhead, the frame says so.
+      fireEvent.pointerDown(track, { clientX: 20, pointerId: 2 });
+      fireEvent.pointerUp(track, { clientX: 20, pointerId: 2 });
+      expect(screen.getByTestId("vod-player-message").textContent).toContain(
+        "No video at 0:20",
+      );
+      expect(screen.getByTestId("player-play").hasAttribute("disabled")).toBe(
+        true,
+      );
+    });
+
+    it("gives up on a VOD Twitch doesn't open, and says why", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        useServer("pipeline");
+        api.getCandidateMedia.mockImplementation(segmentMedia);
+        renderTimeline();
+        await settle();
+        expect(playerMode()).toBe("twitch");
+
+        act(() => {
+          vi.advanceTimersByTime(15_000);
+        });
+        expect(playerMode()).toBe("file");
+        expect(note()).toContain("deleted, expired or subscriber-only");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("doesn't try Twitch offline", async () => {
+      const onLine = vi
+        .spyOn(window.navigator, "onLine", "get")
+        .mockReturnValue(false);
+      try {
+        useServer("pipeline");
+        api.getCandidateMedia.mockImplementation(segmentMedia);
+        renderTimeline();
+        await settle();
+
+        expect(twitch.load).not.toHaveBeenCalled();
+        expect(note()).toContain("You're offline");
+      } finally {
+        onLine.mockRestore();
+      }
+    });
+
+    it("says there is no video when nothing can play", async () => {
+      useServer("pipeline");
+      api.getCandidateMedia.mockImplementation((_job: string, id: string) =>
+        segmentMedia(_job, id === "c001" || id === "c003" ? "c002" : id),
+      );
+      twitch.load.mockRejectedValue(new Error("blocked"));
+      renderTimeline();
+      await settle();
+
+      expect(playerMode()).toBe("none");
+      expect(screen.getByTestId("vod-player-message").textContent).toContain(
+        "so there's no video to play here.",
+      );
+    });
+
+    it("pauses at the start of a drag and plays on after it", async () => {
+      renderTimeline();
+      await settle();
+      const video = screen.getByTestId("vod-player-video");
+      Object.defineProperty(video, "readyState", { get: () => 4 });
+      fireEvent.click(screen.getByTestId("player-play"));
+      fireEvent.play(video);
+      expect(screen.getByTestId("player-play").getAttribute("aria-label")).toBe(
+        "Pause",
+      );
+
+      const track = sizeTrack();
+      vi.mocked(HTMLMediaElement.prototype.play).mockClear();
+      fireEvent.pointerDown(track, { clientX: 20, pointerId: 1 });
+      fireEvent.pointerMove(track, { clientX: 60, pointerId: 1 });
+      expect(HTMLMediaElement.prototype.pause).toHaveBeenCalled();
+      fireEvent.pointerUp(track, { clientX: 60, pointerId: 1 });
+      expect(HTMLMediaElement.prototype.play).toHaveBeenCalled();
+      expect((video as HTMLVideoElement).currentTime).toBe(60);
+    });
+  });
+
+  describe("chat activity", () => {
+    it("draws a quiet chat on a baseline and a chat with no data as hatched bands", () => {
+      const chat: (number | null)[] = [
+        ...Array(10).fill(2),
+        ...Array(10).fill(null), // 100–200 s: the replay has no chat here
+        ...Array(16).fill(0), // 200–360 s: measured, and quiet
+      ];
+      renderTimeline({ activity: { step_s: 10, chat, loudness: null } });
+
+      const gaps = screen.getAllByTestId("chat-gap");
+      expect(gaps).toHaveLength(1);
+      expect(gaps[0].getAttribute("data-start-s")).toBe("100");
+      expect(gaps[0].getAttribute("data-end-s")).toBe("200");
+      expect(Number.parseFloat(gaps[0].style.left)).toBeCloseTo(
+        (100 / 360) * 100,
+        3,
+      );
+      // The quiet stretch is drawn, on the baseline.
+      const paths = screen
+        .getByTestId("activity-curve")
+        .querySelectorAll('[data-activity="chat"]');
+      expect(paths).toHaveLength(2);
+      expect(paths[1].getAttribute("d")).toMatch(/^M555\.56 97 /);
+      expect(
+        screen.getByRole("list", { name: "Timeline legend" }).textContent,
+      ).toContain("No chat data");
+      expect(screen.getByTestId("activity-summary").textContent).toContain(
+        "Chat has no data for 1:40 in one stretch: missing, not quiet.",
+      );
+
+      // Hovering the gap says so.
+      const track = sizeTrack();
+      fireEvent.pointerMove(track, { clientX: 180 });
+      expect(screen.getByTestId("scrub-preview").textContent).toContain(
+        "No chat data here",
+      );
+    });
+
+    it("shows no gap for a chat measured everywhere, even a quiet one", () => {
+      renderTimeline({
+        activity: { step_s: 10, chat: Array(36).fill(0), loudness: null },
+      });
+
+      expect(screen.queryAllByTestId("chat-gap")).toHaveLength(0);
+      expect(
+        screen.getByRole("list", { name: "Timeline legend" }).textContent,
+      ).not.toContain("No chat data");
+      expect(
+        screen
+          .getByTestId("activity-curve")
+          .querySelectorAll('[data-activity="chat"]'),
+      ).toHaveLength(1);
+    });
   });
 });
