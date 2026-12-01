@@ -367,3 +367,14 @@ def test_a_preset_isnt_grown() -> None:
     layout = parts[0].layout
     assert isinstance(layout, StackedLayout)
     assert layout.facecam == FACECAM.facecam
+
+
+def test_a_box_holding_every_face_isnt_grown() -> None:
+    from autoclipper.export.framing import holding_faces
+    from autoclipper.export.reframe import FixedRegion
+
+    webcam = FixedRegion(0.733, 0.0, 0.267, 0.29, fit="crop")
+    # The streamer leans toward the webcam's bottom edge, but stays inside it.
+    faces: list[Region] = [(0.83, 0.1, 0.05, 0.12), (0.84, 0.16, 0.05, 0.12)]
+
+    assert holding_faces(webcam, faces) == webcam

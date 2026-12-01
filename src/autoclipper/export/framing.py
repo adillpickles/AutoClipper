@@ -345,11 +345,14 @@ def _median_face(faces: Sequence[Region]) -> Region | None:
 
 
 def holding_faces(region: FixedRegion, faces: Sequence[Region]) -> FixedRegion:
-    """`region` grown to hold every face in `faces`, with `FACE_MARGIN` face sizes around.
+    """`region` grown just enough to hold every face in `faces`.
 
     The facecam box found or remembered can be narrower than the webcam (a door frame behind
     the streamer stays put like a border), and a streamer leans; the facecam pane is cut from
-    the box, so a face outside it would be cut off. The box is kept inside the frame. Grown
+    the box, so a face outside it would be cut off. A side moves out only where a face pokes
+    past it, to `FACE_MARGIN` face sizes beyond that face (room for hair or a chin the face box
+    misses); a side every face stays inside isn't moved, so a box that is the webcam stays the
+    webcam and the pane shows nothing from around it. The box is kept inside the frame. Grown
     past `MAX_OVERLAY_AREA` (faces far apart), it holds just the median face instead, and if
     even that is too large, it stays as it was.
     """
@@ -359,10 +362,16 @@ def holding_faces(region: FixedRegion, faces: Sequence[Region]) -> FixedRegion:
     my = FACE_MARGIN * float(np.median([f[3] for f in faces]))
 
     def grown(around: Sequence[Region]) -> FixedRegion | None:
-        left = max(0.0, min(region.x, min(f[0] for f in around) - mx))
-        top = max(0.0, min(region.y, min(f[1] for f in around) - my))
-        right = min(1.0, max(region.x + region.width, max(f[0] + f[2] for f in around) + mx))
-        bottom = min(1.0, max(region.y + region.height, max(f[1] + f[3] for f in around) + my))
+        left, top = region.x, region.y
+        right, bottom = region.x + region.width, region.y + region.height
+        if min(f[0] for f in around) < left:
+            left = max(0.0, min(f[0] for f in around) - mx)
+        if min(f[1] for f in around) < top:
+            top = max(0.0, min(f[1] for f in around) - my)
+        if max(f[0] + f[2] for f in around) > right:
+            right = min(1.0, max(f[0] + f[2] for f in around) + mx)
+        if max(f[1] + f[3] for f in around) > bottom:
+            bottom = min(1.0, max(f[1] + f[3] for f in around) + my)
         if (right - left) * (bottom - top) > MAX_OVERLAY_AREA:
             return None
         return FixedRegion(left, top, right - left, bottom - top, fit=region.fit)
