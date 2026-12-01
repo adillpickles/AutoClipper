@@ -263,10 +263,35 @@ const PLACEMENT_CHOICES: readonly (CaptionPlacement | null)[] = [
   "bottom",
 ];
 
+/** A 9:16 frame with the caption's bar where `placement` puts it; dashed for the style's own. */
+function PlacementIcon({ placement }: { placement: CaptionPlacement | null }) {
+  const y = placement === "top" ? 4.5 : placement === "center" ? 8 : 11.5;
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.4}
+      strokeLinecap="round"
+      aria-hidden="true"
+      focusable="false"
+      className="size-4 shrink-0"
+    >
+      <rect x="4" y="1" width="8" height="14" rx="1.6" opacity="0.7" />
+      <path
+        d={`M6 ${y}h4`}
+        strokeWidth={2}
+        strokeDasharray={placement === null ? "1.2 1.6" : undefined}
+      />
+    </svg>
+  );
+}
+
 /**
  * Where captions sit: the style's own height ("Default") or top, middle or bottom (§ 6.6a). Four
- * equal segments that share whatever width there is, so they fit the editor's narrow panel. A
- * radio group: one Tab stop, arrows move and select.
+ * equal segments, each an icon of where the caption goes with its name beside it where there's
+ * room (always its accessible name and tooltip), so they fit the editor's narrow panel. A radio
+ * group: one Tab stop, arrows move and select.
  */
 function PlacementChoice({
   value,
@@ -291,27 +316,32 @@ function PlacementChoice({
       >
         {PLACEMENT_CHOICES.map((placement) => {
           const selected = placement === value;
+          const name =
+            placement === null ? "Default" : PLACEMENT_LABELS[placement];
           return (
             <button
               key={placement ?? "default"}
               type="button"
               role="radio"
               aria-checked={selected}
+              aria-label={name}
               // The style's own height: Screen share's seam, Minimal a little lower.
               title={
-                placement === null
-                  ? "The caption style's own height"
-                  : undefined
+                placement === null ? "Default: the style's own height" : name
               }
               tabIndex={selected ? 0 : -1}
               onClick={() => onChange(placement)}
-              className={`h-7 min-w-0 truncate rounded-pill px-1.5 text-sm transition-colors duration-150 ${FOCUS_RING} ${
+              className={`flex h-7 min-w-0 items-center justify-center gap-1 rounded-pill px-1.5 text-sm transition-colors duration-150 ${FOCUS_RING} ${
                 selected
                   ? "bg-surface-elevated font-medium text-ink-primary"
                   : "text-ink-secondary hover:text-ink-primary"
               }`}
             >
-              {placement === null ? "Default" : PLACEMENT_LABELS[placement]}
+              <PlacementIcon placement={placement} />
+              {/* The name too, where the segments are wide enough for it. */}
+              <span aria-hidden="true" className="hidden truncate @sm:inline">
+                {name}
+              </span>
             </button>
           );
         })}
@@ -424,13 +454,20 @@ export function CaptionOptionsControl({
         disabled ? "opacity-45" : ""
       } ${className}`}
     >
-      <div className="flex min-w-0 items-start gap-3 @lg:gap-5">
+      <div
+        className={`flex min-w-0 gap-3 @lg:gap-5 ${
+          // The wide highlights picture goes above the rows until there's room beside them.
+          preview && layout === null
+            ? "flex-col @lg:flex-row @lg:items-start"
+            : "items-start"
+        }`}
+      >
         {preview && (
           <CaptionOptionsPreview
             style={style}
             options={options}
             layout={layout}
-            className={layout === null ? "w-28 @lg:w-52" : "w-16 @lg:w-36"}
+            className={layout === null ? "w-48 @lg:w-52" : "w-16 @lg:w-36"}
           />
         )}
         <div className="flex min-w-0 flex-1 flex-col gap-3">
