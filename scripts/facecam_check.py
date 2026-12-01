@@ -11,9 +11,10 @@ The labels are local and never committed (they describe real streams): by defaul
       ]
     }
 
-``facecam`` is the streamer's webcam overlay as fractions of the frame, one per VOD (it doesn't
-move within these streams; null when the VOD has none). ``states`` has one letter per labelled
-time, the clip's interval cut into equal shares and each share's middle (`label_times`):
+``facecam`` is the streamer's webcam overlay as fractions of the frame, one per VOD (null when
+the VOD has none); a clip whose overlay sits elsewhere gives its own ``facecam``. ``states`` has
+one letter per labelled time, the clip's interval cut into equal shares and each share's middle
+(`label_times`):
 ``F`` the facecam overlay is on screen, ``C`` the streamer's camera fills the frame, ``-``
 neither (gameplay, a hand-held camera). Times are seconds of the file.
 
@@ -48,7 +49,7 @@ from typing import Annotated, Final, Literal
 
 import typer
 
-app = typer.Typer(add_completion=False, help=__doc__.split("\n")[0])
+app = typer.Typer(add_completion=False, help="A labelled check of the facecam framing (#301).")
 
 DEFAULT_DIR: Final = Path("data/facecam_check")
 # An ``F`` time counts when at least this share of the predicted facecam region is inside the
@@ -69,6 +70,7 @@ class LabelledClip:
     start_s: float
     end_s: float
     states: str
+    facecam: "Region | None" = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,30 +94,34 @@ def label_times(start_s: float, end_s: float, count: int) -> list[float]:
     return [start_s + (end_s - start_s) * (i + 0.5) / count for i in range(count)]
 
 
+def _box(value: object, where: str) -> Region | None:
+    if value is None:
+        return None
+    if not isinstance(value, list) or len(value) != 4 or not all(0 <= float(v) <= 1 for v in value):
+        raise ValueError(f"{where} must be 4 fractions, got {value!r}")
+    return (float(value[0]), float(value[1]), float(value[2]), float(value[3]))
+
+
 def read_labels(path: Path) -> Labels:
     """Read and check a labels file; raises ValueError naming what's wrong."""
     data = json.loads(path.read_text(encoding="utf-8"))
-    facecams: dict[str, Region | None] = {}
-    for video_id, vod in data.get("vods", {}).items():
-        box = vod.get("facecam")
-        if box is not None:
-            if len(box) != 4 or not all(0 <= float(v) <= 1 for v in box):
-                raise ValueError(f"vods.{video_id}.facecam must be 4 fractions, got {box!r}")
-            facecams[str(video_id)] = (float(box[0]), float(box[1]), float(box[2]), float(box[3]))
-        else:
-            facecams[str(video_id)] = None
+    facecams: dict[str, Region | None] = {
+        str(video_id): _box(vod.get("facecam"), f"vods.{video_id}.facecam")
+        for video_id, vod in data.get("vods", {}).items()
+    }
     clips: list[LabelledClip] = []
     for index, clip in enumerate(data.get("clips", [])):
         states = str(clip["states"])
         if not states or set(states) - STATES:
             raise ValueError(f"clips[{index}].states must use only F, C and -, got {states!r}")
         video_id = str(clip["video_id"])
-        if "F" in states and facecams.get(video_id) is None:
-            raise ValueError(f"clips[{index}] has F labels but vods.{video_id} has no facecam")
+        own = _box(clip.get("facecam"), f"clips[{index}].facecam")
+        if "F" in states and own is None and facecams.get(video_id) is None:
+            raise ValueError(f"clips[{index}] has F labels but no facecam box")
         start_s, end_s = float(clip["start_s"]), float(clip["end_s"])
         if not 0 <= start_s < end_s:
             raise ValueError(f"clips[{index}] needs 0 <= start_s < end_s")
-        clips.append(LabelledClip(Path(clip["source"]), video_id, start_s, end_s, states))
+        clips.append(LabelledClip(Path(clip["source"]), video_id, start_s, end_s, states, own))
     return Labels(tuple(clips), facecams)
 
 
@@ -192,7 +198,8 @@ def check(labels: Labels, framer: Framer, *, method: str) -> Report:
         if len(predictions) != len(times):
             raise ValueError(f"the framer gave {len(predictions)} predictions for {len(times)}")
         for label, predicted in zip(clip.states, predictions, strict=True):
-            hit = is_hit(label, predicted, labels.facecams.get(clip.video_id))
+            facecam = clip.facecam or labels.facecams.get(clip.video_id)
+            hit = is_hit(label, predicted, facecam)
             counts = by_label.setdefault(label, [0, 0])
             counts[0] += int(hit)
             counts[1] += 1
@@ -351,7 +358,7 @@ def sheets(
             for index, t in enumerate(label_times(start_s, end_s, samples)):
                 frame = read_frame(path, t, width=480)
                 blank = np.zeros((270, 480, 3), np.uint8)
-                tile = blank if frame is None else np.ascontiguousarray(frame)
+                tile = blank if frame is None else frame.copy()
                 for k in range(1, 10):
                     x, y = round(k * tile.shape[1] / 10), round(k * tile.shape[0] / 10)
                     cv2.line(tile, (x, 0), (x, tile.shape[0]), (0, 255, 255), 1)
