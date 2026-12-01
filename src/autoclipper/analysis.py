@@ -224,8 +224,8 @@ class Activity(_Model):
     Point ``i`` covers ``[i * step_s, (i + 1) * step_s)`` of the VOD, the last one cut at its
     end. The series may stop up to one step short of the end (a tail too short for a window).
     ``chat`` is chat messages per second, ``loudness`` the mean frame RMS in dBFS. A family that
-    didn't arrive is ``None``; a point where nothing was measured (no window, no audio frames, a
-    Twitch-muted window) is a ``None`` entry, never 0.
+    didn't arrive is ``None``; a point where nothing was measured (no window, chat the replay
+    lost, no audio frames, a Twitch-muted window) is a ``None`` entry, never 0.
     """
 
     step_s: FiniteFloat = Field(gt=0)
