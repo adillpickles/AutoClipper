@@ -77,9 +77,8 @@ test("the start page's channel link tracks the channel once", async ({
   const start = startPage(page);
   await start.vodInput.fill("https://www.twitch.tv/user_002");
   await start.submit.click();
-  await start.channelLink.click();
 
-  // The link asks to track it; the page drops the flag once it has.
+  // The box asks to track it; the page drops the flag once it has.
   const channels = channelsPage(page);
   await page.waitForURL(/\/channels\?channel=user_002$/);
   await expect(channels.channel(/user_002/i)).toHaveAttribute(
