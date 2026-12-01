@@ -129,12 +129,21 @@ export const SETUP_LAYOUTS = [
 
 export type SetupLayout = (typeof SETUP_LAYOUTS)[number];
 
+/** Each layout's name in the app; the API values (`center_crop`, `fit`, …) stay as they are. */
 export const LAYOUT_LABELS: Readonly<Record<Layout, string>> = {
   stacked: "Split facecam",
   center_crop: "Fill",
-  fit: "Gameplay",
+  fit: "Full frame",
   screenshare: "ScreenShare",
   configured_region: "Custom region",
+};
+
+/** One short line on what each layout makes, shown with its preview in the layout pickers. */
+export const LAYOUT_DESCRIPTIONS: Readonly<Record<SetupLayout, string>> = {
+  stacked: "Facecam on top, gameplay below",
+  center_crop: "Zooms into the middle to fill the screen",
+  fit: "The whole stream on a blurred backdrop",
+  screenshare: "The whole stream on top, a big facecam below",
 };
 
 export const CAPTION_STYLE_LABELS: Readonly<Record<CaptionStyle, string>> = {

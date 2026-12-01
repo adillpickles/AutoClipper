@@ -1,8 +1,8 @@
-// Caption samples and layout icons at any size, for the clip editor's canvas and menus. The
-// caption sample draws each style (contract § 6.6) in `em`, so the parent's font size scales it;
-// it matches `CaptionStyleThumb` in `style-thumbs.tsx` (13px there), so a style looks the same
-// on a thumbnail and over the preview. The menu icons are small line drawings: each layout's
-// split, like `LayoutThumb`, and each caption style's look.
+// Caption samples and layout icons at any size, for the pickers, the clip editor's canvas and
+// its menus. The caption sample draws each style (contract § 6.6) in `em`, so the parent's font
+// size scales it; `CaptionStyleThumb` in `style-thumbs.tsx` draws the same sample, so a style
+// looks the same on a thumbnail and over the preview. The menu icons are small line drawings:
+// each layout's split, as its example picture shows it, and each caption style's look.
 
 import type { CaptionStyle } from "@/lib/api/types";
 import type { SetupLayout } from "@/lib/profiles";
