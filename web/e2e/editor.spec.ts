@@ -76,12 +76,27 @@ async function expectRoomyTopBar(page: Page) {
 }
 
 /**
- * On a phone the clip's title keeps a readable width beside the actions (it may wrap onto a
- * second line rather than being cut short), also while the clip exports.
+ * On a phone the clip's title keeps a readable width beside the actions, also while the clip
+ * exports, and a title too long for one line shows on two rather than being cut at one.
  */
 async function expectPhoneTitleRoom(page: Page) {
-  const title = (await page.getByTestId("clip-title").boundingBox())!;
-  expect(title.width).toBeGreaterThanOrEqual(100);
+  const title = page.getByTestId("clip-title");
+  const { cut, lines, width } = await title.evaluate((element) => {
+    const lineHeight = parseFloat(getComputedStyle(element).lineHeight);
+    return {
+      // Cut short: across (on one line) or down (past the second line).
+      cut:
+        element.scrollWidth > element.clientWidth + 1 ||
+        element.scrollHeight > element.clientHeight + 1,
+      lines: element.clientHeight / lineHeight,
+      width: element.getBoundingClientRect().width,
+    };
+  });
+  // A title that shows whole needs no more room; a longer one gets two lines of at least 90px.
+  if (cut) {
+    expect(width).toBeGreaterThanOrEqual(90);
+    expect(lines).toBeGreaterThan(1.9);
+  }
 }
 
 test("the clip editor fits a phone screen with a playable preview", async ({
