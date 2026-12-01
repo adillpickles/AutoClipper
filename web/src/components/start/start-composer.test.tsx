@@ -113,10 +113,19 @@ describe("StartComposer", () => {
     const track = screen.getByRole("button", { name: "Track channel" });
     expect(track.getAttribute("aria-describedby")).toBeNull();
     expect(linkInput().getAttribute("aria-describedby")).toBeTruthy();
+    // A file attached meanwhile has nothing to go with once the channel is tracked.
+    fireEvent.change(screen.getByLabelText("Choose a VOD video file"), {
+      target: { files: [video()] },
+    });
+    expect(screen.getByTestId("attached-file")).toBeTruthy();
     fireEvent.click(track);
     expect(state.push).toHaveBeenCalledWith(
       "/channels?channel=user_001&track=1",
     );
+    // Back here later, the form starts clean.
+    expect((linkInput() as HTMLInputElement).value).toBe("");
+    expect(screen.queryByTestId("attached-file")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Track channel" })).toBeNull();
 
     typeLink("@User_002");
     fireEvent.click(screen.getByRole("button", { name: "Track channel" }));

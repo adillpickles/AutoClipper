@@ -231,9 +231,17 @@ function ComposerForm() {
       linkInputRef.current?.focus();
       return;
     }
-    // A channel: track it on the Channels page (which drops `&track=1` once it has).
+    // A channel: track it on the Channels page (which drops `&track=1` once it has). The form
+    // starts clean for the next visit: a file attached for a VOD has nothing to go with now.
     if (target.kind === "channel") {
       router.push(trackChannelHref(target.login));
+      if (uploadKey) removeUpload(uploadKey);
+      setUploadKey(null);
+      setFileError(null);
+      setPathMode(false);
+      setPath("");
+      setPathError(null);
+      setLink("");
       return;
     }
 

@@ -32,7 +32,7 @@ export function parseTwitchLink(text: string): TwitchLink | null {
 
 /** Shown for anything that is neither a VOD nor a channel and has no more specific message. */
 export const TWITCH_LINK_MESSAGE =
-  "That isn't a Twitch link. Paste a VOD link (twitch.tv/videos/…) or a channel (twitch.tv/name).";
+  "That isn't a VOD or channel link. Paste a VOD link (twitch.tv/videos/…) or a channel (twitch.tv/name).";
 
 const EMPTY_MESSAGE =
   "Paste a Twitch VOD link to analyze it, or a channel link to track the channel.";

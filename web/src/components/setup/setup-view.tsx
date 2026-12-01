@@ -507,13 +507,13 @@ export function SetupView() {
     content = (
       <>
         <div className={GRID}>
-          {/* Two columns from 1024px; on a phone one, in reading order: the cover, the VOD, the
-              range, then the actions (the wrappers are `contents` there, and `order` sorts). */}
-          <div className="contents lg:col-start-1 lg:row-start-1 lg:flex lg:min-w-0 lg:flex-col lg:gap-5">
-            <div className="order-1 min-w-0">
+          {/* Two columns from 1024px: the cover with the range under it, the VOD and the actions
+              beside them. On a phone one column in the same order, so focus follows the eye. */}
+          <div className="flex min-w-0 flex-col gap-5">
+            <div className="min-w-0">
               <Cover info={info} />
             </div>
-            <div className="order-3 min-w-0">
+            <div className="min-w-0">
               <RangeStrip
                 durationS={info.duration_s}
                 draft={current}
@@ -536,8 +536,8 @@ export function SetupView() {
             </div>
           </div>
 
-          <div className="contents lg:col-start-2 lg:row-start-1 lg:flex lg:min-w-0 lg:flex-col lg:gap-6 lg:pt-1">
-            <div className="order-2 flex min-w-0 flex-col gap-3">
+          <div className="flex min-w-0 flex-col gap-6 lg:pt-1">
+            <div className="flex min-w-0 flex-col gap-3">
               <Link
                 href={`/channels?channel=${encodeURIComponent(info.broadcaster_login)}`}
                 className={`inline-flex items-center gap-2 self-start rounded-pill pr-2 text-sm font-medium text-ink-secondary transition-colors hover:text-ink-primary ${FOCUS_RING}`}
@@ -563,7 +563,7 @@ export function SetupView() {
               </p>
             </div>
 
-            <div className="order-4 flex min-w-0 flex-col gap-6">
+            <div className="flex min-w-0 flex-col gap-6">
               {info.existing_job_id && (
                 <AnalyzedBefore
                   jobId={info.existing_job_id}

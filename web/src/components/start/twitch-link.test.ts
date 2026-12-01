@@ -47,6 +47,14 @@ describe("twitchLinkMessage", () => {
   it("names both kinds of link, or the specific problem", () => {
     expect(twitchLinkMessage("")).toMatch(/VOD link .* channel link/);
     expect(twitchLinkMessage("not a link")).toBe(TWITCH_LINK_MESSAGE);
+    for (const text of [
+      "twitch.tv/directory",
+      "twitch.tv/videos/abc",
+      "twitch.tv/12345",
+    ]) {
+      expect(twitchLinkMessage(text)).toBe(TWITCH_LINK_MESSAGE);
+    }
+    expect(TWITCH_LINK_MESSAGE).toMatch(/^That isn't a VOD or channel link\./);
     expect(twitchLinkMessage("https://clips.twitch.tv/Abc")).toMatch(
       /clip link/,
     );
