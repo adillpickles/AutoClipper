@@ -974,3 +974,22 @@ def test_the_mock_server_reuses_a_stacked_render_on_its_real_framing(
     assert first["layout_note_kind"] == "no_facecam"
     assert first["parts"] == [{"start_s": 118.0, "end_s": 148.0, "kind": "gameplay"}]
     assert not (tmp_path / "artifacts" / "facecam").exists()
+
+
+def test_a_facecam_found_in_another_place_doesnt_replace_the_clip_s_own(
+    framed: tuple[Callable[..., TestClient], Path, _Detector],
+) -> None:
+    """The memory's place for the VOD's other scenes can be confirmed by another face in this
+    clip; a clip already framed on its own webcam keeps it, and keeps showing a facecam."""
+    build, media, detector = framed
+    client = build()
+    job_id = _job(client, media)
+    _, first = _post(client, _export(job_id))
+
+    detector.detection = _detection("found", (0.0, 0.6, 0.25, 0.35), (0.06, 0.66, 0.1, 0.16))
+    elsewhere = _post(client, _export(job_id))
+    detector.detection = _detection("not_found")
+    gone = _post(client, _export(job_id))
+
+    assert elsewhere == (200, first)
+    assert gone == (200, first)

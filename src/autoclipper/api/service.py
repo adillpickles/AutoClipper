@@ -100,6 +100,7 @@ from autoclipper.export.facecam import (
     DETECTOR_VERSION,
     Region,
 )
+from autoclipper.export.facecam_memory import same_place
 from autoclipper.export.filenames import (
     build_archive_filename,
     build_clip_filename,
@@ -5789,21 +5790,57 @@ class _Replace(NamedTuple):
 
 
 def _framing_matches(framing: RenderFraming | None, check: _FramingCheck) -> bool:
-    """Whether a finished render's framing is still the one a new render would get (#313).
+    """Whether a finished render's framing stands against what a new render would get (#313).
 
-    The same fingerprint, or layouts close enough that a viewer would see the same clip
-    (`layouts_close`: every region within a hundredth of the frame, every part boundary within
-    half a second). A render saved without either renders again.
+    It stands when the layouts are the same (the fingerprint) or close enough that a viewer
+    would see the same clip (`layouts_close`: every region within a hundredth of the frame,
+    every part boundary within half a second). A new framing that only refines the clip's own
+    webcam (its box moved or grew, the parts changed) or finds a facecam the render didn't have
+    is a reason to render again. One that would drop the render's facecam, or show a facecam in
+    another place (every one of the render's boxes elsewhere: the memory's place for the VOD's
+    other scenes, which another face in this clip can confirm), isn't: the render's own framing
+    of its clip stands. A render saved without a layout renders again.
     """
     if framing is None or check.fingerprint is None:
         return False
     if framing.fingerprint is not None and framing.fingerprint == check.fingerprint:
         return True
-    return (
-        framing.layout is not None
-        and check.layout is not None
-        and layouts_close(framing.layout, check.layout)
-    )
+    if framing.layout is None or check.layout is None:
+        return False
+    if layouts_close(framing.layout, check.layout):
+        return True
+    rendered, now = _facecam_boxes(framing.layout), _facecam_boxes(check.layout)
+    if rendered and not now:
+        return True  # never drop a facecam the clip showed
+    return bool(rendered) and not any(same_place(box, other) for box in now for other in rendered)
+
+
+def _facecam_boxes(signature: object) -> list[tuple[float, float, float, float]]:
+    """The facecam boxes a `layout_signature` shows (each split part's), in order."""
+    boxes: list[tuple[float, float, float, float]] = []
+
+    def walk(node: object) -> None:
+        if isinstance(node, dict):
+            facecam = node.get("facecam")
+            if isinstance(facecam, dict) and all(
+                k in facecam for k in ("x", "y", "width", "height")
+            ):
+                boxes.append(
+                    (
+                        float(facecam["x"]),
+                        float(facecam["y"]),
+                        float(facecam["width"]),
+                        float(facecam["height"]),
+                    )
+                )
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(signature)
+    return boxes
 
 
 def _automatic_note(options: JobOptions, request: CreateExportRequest) -> str | None:
