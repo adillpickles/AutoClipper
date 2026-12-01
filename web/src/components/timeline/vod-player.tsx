@@ -531,6 +531,7 @@ export function VodPlayer({
   onSourceError,
   onTogglePlay,
   onRetry,
+  twitchOpening = false,
 }: {
   ref?: Ref<VodPlayerHandle>;
   mode: PlayerMode;
@@ -553,6 +554,8 @@ export function VodPlayer({
   onTogglePlay: () => void;
   /** Set when the player fell back or found nothing: "Try again" chooses the source anew. */
   onRetry?: () => void;
+  /** Twitch's player is still opening the VOD (it says so over the frame). */
+  twitchOpening?: boolean;
 }) {
   const handleRef = useRef<VodPlayerHandle | null>(null);
   useImperativeHandle(
@@ -591,6 +594,20 @@ export function VodPlayer({
             onPlayingChange={onPlayingChange}
             onStatus={onTwitchStatus}
           />
+        )}
+        {mode.kind === "twitch" && twitchOpening && (
+          // Until Twitch's player is ready (or gives up), say what's happening over it.
+          <div
+            role="status"
+            data-testid="vod-player-opening"
+            className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-3 bg-surface-media text-sm text-white/75"
+          >
+            <span
+              aria-hidden="true"
+              className="size-6 rounded-full border-2 border-white/60 border-t-transparent motion-safe:animate-spin"
+            />
+            Opening the VOD on Twitch…
+          </div>
         )}
         {mode.kind === "file" && (
           <FileFrame

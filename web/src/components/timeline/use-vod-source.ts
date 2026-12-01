@@ -31,11 +31,24 @@ export function useOnline(): boolean {
   );
 }
 
+/**
+ * Whether the job was given its own video: a file on the server (`video_path`), or, once the API
+ * says so, an upload (`video_source`, not in the contract yet: an upload keeps `video_path`
+ * `null`, so until then it can't be told apart from a VOD the server downloads).
+ */
+export function hasOwnVideo(job: {
+  video_path?: string | null;
+  video_source?: unknown;
+}): boolean {
+  if ((job.video_path ?? null) !== null) return true;
+  return job.video_source === "file" || job.video_source === "upload";
+}
+
 export interface VodSource {
   runner: Runner;
   videoId: string | null;
   videoIdPending: boolean;
-  /** Whether the job was given a video file on the server (`video_path`); `false` until known. */
+  /** Whether the job was given its own video (`hasOwnVideo`); `false` until known. */
   localFile: boolean;
   online: boolean;
   /** Ask again about whatever failed (the health check, the job lookup). */
@@ -89,7 +102,7 @@ export function useVodSource(jobId: string): VodSource {
           setLookup({
             jobId,
             videoId: job.video_id || null,
-            localFile: (job.video_path ?? null) !== null,
+            localFile: hasOwnVideo(job),
             failed: false,
           });
         }

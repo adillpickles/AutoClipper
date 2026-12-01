@@ -10,8 +10,11 @@
 /** Twitch's embed script. */
 export const TWITCH_EMBED_SRC = "https://player.twitch.tv/js/embed/v1.js";
 
-/** How long the player may take to say it's ready before the timeline gives up on it. */
-export const TWITCH_READY_TIMEOUT_MS = 15_000;
+/**
+ * How long the player may take to say it's ready before the timeline plays the server's video
+ * instead. Twitch is usually ready within a couple of seconds; a VOD it won't open never is.
+ */
+export const TWITCH_READY_TIMEOUT_MS = 8_000;
 
 /** The subset of Twitch's player options the timeline uses. */
 export interface TwitchPlayerOptions {

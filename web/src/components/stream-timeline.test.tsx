@@ -912,6 +912,22 @@ describe("StreamTimeline", () => {
       expect(twitch.load).not.toHaveBeenCalled();
     });
 
+    it("plays an uploaded file straight away once the job says it has one", async () => {
+      useServer("pipeline");
+      api.getJob.mockResolvedValue({
+        job_id: "job_1",
+        video_id: "2345678901",
+        video_path: null,
+        video_source: "upload",
+      });
+      renderTimeline();
+      await settle();
+
+      expect(playerMode()).toBe("file");
+      expect(note()).toBeUndefined();
+      expect(twitch.load).not.toHaveBeenCalled();
+    });
+
     it("plays in Twitch without asking the server for the moments' media", async () => {
       useServer("pipeline");
       renderTimeline();
@@ -949,8 +965,13 @@ describe("StreamTimeline", () => {
         // Play waits for the player to be ready.
         const play = screen.getByTestId("player-play");
         expect(play.hasAttribute("disabled")).toBe(true);
+        // Until then the frame says what's happening.
+        expect(screen.getByTestId("vod-player-opening").textContent).toContain(
+          "Opening the VOD on Twitch",
+        );
         player.fire("ready");
         expect(play.hasAttribute("disabled")).toBe(false);
+        expect(screen.queryByTestId("vod-player-opening")).toBeNull();
         // Twitch opens on whole seconds: once ready it's sent the playhead itself.
         expect(player.seek).toHaveBeenLastCalledWith(118);
         // Twitch's own controls move the playhead.

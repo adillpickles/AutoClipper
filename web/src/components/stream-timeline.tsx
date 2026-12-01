@@ -579,6 +579,7 @@ export function StreamTimeline({
           onSourceError={markFailed}
           onTogglePlay={togglePlay}
           onRetry={canRetry ? retrySource : undefined}
+          twitchOpening={twitch !== "ready"}
         />
         <PlayerBar
           timeS={timeS}
