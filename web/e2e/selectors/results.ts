@@ -19,6 +19,22 @@ export function resultsPage(page: Page) {
         .getByRole("main")
         .getByRole("button", { name: new RegExp(`^clip ${rank}:`, "i") }),
     clipDialog: page.getByRole("dialog"),
+    /** The pop-up's round Download, Share and Edit buttons. */
+    clipActions: page
+      .getByRole("dialog")
+      .getByRole("group", { name: /^clip actions$/i }),
+    /** The finished results' one heading: the VOD's title. */
+    vodTitle: page.getByRole("main").getByRole("heading", { level: 1 }),
+    /** Re-analyze, a button in the page's header (it asks to confirm). */
+    reanalyze: page
+      .getByRole("main")
+      .getByRole("button", { name: /^re-analyze$/i }),
+    /** The top bar's way back to the Library. */
+    backToLibrary: page
+      .getByRole("banner")
+      .getByRole("link", { name: /^library$/i }),
+    /** Grid, List or Timeline in the toolbar. */
+    view: (name: RegExp) => page.getByRole("radio", { name }),
   };
 }
 
