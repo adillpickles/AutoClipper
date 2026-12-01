@@ -79,15 +79,23 @@ def _check_writable(folder: Path) -> None:
 
 
 def copy_into_folder(
-    source: Path, folder: Path, filename: str, *, stop: threading.Event | None = None
+    source: Path,
+    folder: Path,
+    filename: str,
+    *,
+    stop: threading.Event | None = None,
+    replacing: Path | None = None,
 ) -> Path:
     """Copy `source` into `folder` as `filename`, adding ``_2``, ``_3``, ... on a name clash.
 
     The copy goes to a partial file first and is renamed into place, so the folder never shows a
-    half-written MP4 under its final name and an existing file is never replaced. `stop` is
-    checked between chunks; once set, the partial file is removed and `CopyCancelled` raised.
-    Raises `OutputFolderError` if the folder is gone or unusable, `FileNotFoundError` if
-    `source` is gone, `OSError` for other failures.
+    half-written MP4 under its final name and an existing file is never replaced, except
+    `replacing`: a file in `folder` this copy takes the place of (the earlier copy of a clip
+    rendered again, #313). The finished copy is then renamed over it and keeps its name; if
+    that fails (on Windows, while another program has the file open), the copy gets a name of
+    its own as without `replacing`. `stop` is checked between chunks; once set, the partial
+    file is removed and `CopyCancelled` raised. Raises `OutputFolderError` if the folder is
+    gone or unusable, `FileNotFoundError` if `source` is gone, `OSError` for other failures.
     """
     if not folder.is_dir():
         raise OutputFolderError("not_creatable")
@@ -106,6 +114,12 @@ def copy_into_folder(
                     if stop is not None and stop.is_set():
                         raise CopyCancelled
                     partial.write(chunk)
+            if replacing is not None and replacing.parent == folder:
+                try:
+                    partial_path.replace(replacing)
+                    return replacing
+                except OSError as exc:
+                    log.warning("couldn't replace %s with its new copy: %s", replacing, exc)
             return _rename_unique(partial_path, folder, filename)
         except BaseException:
             with contextlib.suppress(OSError):

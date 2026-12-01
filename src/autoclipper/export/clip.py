@@ -33,6 +33,14 @@ preset or an estimated box, or detection failing. ``screenshare`` uses the same 
 memory for the whole clip. A caller that passes `facecam_detector` (tests, the API's mock) gets
 the whole-clip behaviour of #191.
 
+`resolve_layout` gives the `Layout` a render of a spec would encode, without rendering, so the
+API can tell whether a finished render still matches what the same request would get now
+(`autoclipper.export.reframe.layout_fingerprint`, #313).
+
+Captions (#313): `ClipSpec.caption_options` recolours and places the captions
+(`autoclipper.export.captions.CaptionOptions`); on a split layout a placed caption keeps clear
+of the seam between the panes, in every part of a clip framed in parts.
+
 Crop overrides (#260): `ClipSpec.crop` is the source area of the main pane (``center_crop``,
 and ``configured_region``, which then renders like ``center_crop``), the gameplay pane
 (``stacked``, shown where it was put instead of being moved off the facecam) or the top pane
@@ -45,8 +53,11 @@ ignores both; ``center_crop`` and ``configured_region`` ignore `facecam_crop`. A
 ``screenshare`` that falls back to ``fit`` drops its crop with the facecam.
 """
 
+import dataclasses
 import logging
 import math
+import threading
+from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -54,6 +65,7 @@ from typing import Final, Literal
 
 from autoclipper.export.captions import (
     DEFAULT_CAPTION_STYLE,
+    CaptionOptions,
     CaptionStyle,
     Stage,
     Transcriber,
@@ -105,6 +117,10 @@ LAYOUT_NAMES: Final[tuple[LayoutName, ...]] = (
 )
 # The longest clip (api-contract.md § 5 `max_duration_s`, labeling.md § 2 export preset).
 MAX_CLIP_DURATION_S: Final = 90.0
+# Bumped when clip exports start rendering `ClipSpec.caption_options` differently. Exports from
+# before #313 were saved with their options but rendered without them; a reuse key with this
+# version (the API's) never matches theirs, so they render again with the options.
+CAPTION_OPTIONS_VERSION: Final = 1
 
 # Finds the facecam overlay in a source over an interval (file times); tests pass a fake.
 type FacecamDetector = Callable[[Path, Interval], FacecamDetection]
@@ -128,7 +144,8 @@ class LayoutWarning:
             (#218); empty when the caller didn't set one.
         kind: ``fallback`` (no facecam, a preset, an estimate, or detection failed) or
             ``full_camera`` (#301: the streamer's camera fills the frame for the whole clip, so
-            it's a crop centered on them; ``effective_layout`` is ``center_crop``).
+            ``stacked`` is a crop centered on them, ``effective_layout`` ``center_crop``, and
+            ``screenshare`` shows the whole frame, ``fit``).
     """
 
     message: str
@@ -185,8 +202,15 @@ class ClipSpec:
             ``screenshare``): used instead of detection, regions and presets; other layouts
             ignore it.
         video_id: The Twitch VOD the clip is from (#301), for the facecam memory; None reads
-            it from a downloaded segment's path (``…/video/<video_id>/segment-*.mp4``).
+            it from a downloaded segment's path (``…/video/<video_id>/segment-*.mp4``), and an
+            empty string means no VOD: with no `channel`, no memory is read or saved, whatever
+            the file is called (the API's mock jobs, #313).
         channel: The broadcaster's login (#301), for the channel's facecam memory.
+        caption_options: Caption colours and placement (#305, #313); None is the style's own
+            look. Used only with `captions`.
+        remember_facecam: Save the facecam this render finds to the memory (#313). Off for a
+            render that only re-frames a clip whose sighting the memory already holds (the
+            API's settle pass), so the memory stays as the checks that chose it saw it.
     """
 
     source: Path
@@ -203,6 +227,8 @@ class ClipSpec:
     facecam_crop: Rect | None = None
     video_id: str | None = None
     channel: str | None = None
+    caption_options: CaptionOptions | None = None
+    remember_facecam: bool = True
 
 
 def available_layouts(
@@ -337,6 +363,7 @@ def frame_clip(
     detector: FacecamDetector | None = None,
     split: bool = True,
     memory: FacecamMemory | None = None,
+    learn: bool = True,
 ) -> ClipFraming:
     """How a ``stacked`` render frames `source` over `interval`, part by part (#301).
 
@@ -351,7 +378,7 @@ def frame_clip(
         source: The video file.
         interval: The clip, in seconds of the file.
         preset: The channel's `stacked_layout` preset, if any.
-        video_id: The VOD, for the memory (else read from a segment's path).
+        video_id: The VOD, for the memory (None: read from a segment's path; empty: none).
         channel: The broadcaster's login, for the channel's memory.
         frame_size: The frame's size, asked for at most once.
         runner: Executes FFmpeg.
@@ -360,6 +387,8 @@ def frame_clip(
             detection usually has no per-frame samples, so the clip is one part.
         split: Frame part by part (off: one framing for the whole clip).
         memory: The facecam memory; defaults to the one under the configured artifacts dir.
+        learn: Save what detection finds to the memory (`detect_facecam`'s `learn`); off for a
+            question about a render (the API's reuse check and framing endpoint, #313).
 
     Raises:
         Whatever detection raises (FFmpeg errors, OpenCV failing, the file vanishing);
@@ -381,6 +410,7 @@ def frame_clip(
             memory=memory,
             video_id=video_id,
             channel=channel,
+            learn=learn,
         )
     else:
         detection = detector(source, interval)
@@ -418,6 +448,7 @@ def _framed_stacked(
     cache: FacecamCache | None,
     on_warning: Callable[[LayoutWarning], None] | None,
     on_framing: Callable[[ClipFraming], None] | None,
+    learn: bool = True,
 ) -> Layout:
     """The layout of a ``stacked`` render framed with `frame_clip` (#301), and its warnings.
 
@@ -464,6 +495,7 @@ def _framed_stacked(
             runner=runner,
             cache=cache,
             split=main is None,
+            learn=learn,
         )
     except Exception as exc:  # detection is best effort; it must never fail the render
         log.warning("facecam detection failed source=%s", spec.source, exc_info=True)
@@ -567,12 +599,17 @@ def _detected_facecam(
         *,
         failed: bool = False,
         effective: EffectiveLayout = name,
+        kind: LayoutWarningKind = "fallback",
     ) -> None:
         log.warning("%s export source=%s: %s", name, spec.source, message)
         if on_warning is not None:
             on_warning(
                 LayoutWarning(
-                    message, detection_failed=failed, effective_layout=effective, note=note
+                    message,
+                    detection_failed=failed,
+                    effective_layout=effective,
+                    note=note,
+                    kind=kind,
                 )
             )
 
@@ -620,8 +657,15 @@ def _detected_facecam(
     if source == "preset":
         warn(f"{reason}; using the channel's stacked_layout preset", _NOTE_PRESET)
         return facecam
-    note = fallback.full_camera if detection.status == "full_camera" else fallback.no_facecam
-    warn(f"{reason}; {instead}", note, effective=fallback.layout)
+    if detection.status == "full_camera":
+        warn(
+            f"{reason}; {instead}",
+            fallback.full_camera,
+            effective=fallback.layout,
+            kind="full_camera",
+        )
+    else:
+        warn(f"{reason}; {instead}", fallback.no_facecam, effective=fallback.layout)
     return None
 
 
@@ -737,13 +781,16 @@ def _resolve_layout(
     runner: Runner | None = None,
     cache: FacecamCache | None = None,
     on_framing: Callable[[ClipFraming], None] | None = None,
+    learn: bool = True,
 ) -> Layout:
     """The `Layout` `spec` renders with: its name, regions, detection and crop overrides.
 
     `detector` None frames ``stacked`` part by part with the facecam memory (`frame_clip`)
     and finds ``screenshare``'s facecam with the memory too; a `detector` is used as is for
-    the whole clip (#191).
+    the whole clip (#191). Detection saves to the memory only with `learn` and
+    `spec.remember_facecam`.
     """
+    learn = learn and spec.remember_facecam
     # Checked whichever layout uses them, so a bad override is never silently dropped.
     main = None if spec.crop is None else crop_override(spec.crop, what="crop")
     cam = (
@@ -771,6 +818,7 @@ def _resolve_layout(
             cache=cache,
             on_warning=on_warning,
             on_framing=on_framing,
+            learn=learn,
         )
     else:
         whole: FacecamDetector = detector or (
@@ -781,6 +829,7 @@ def _resolve_layout(
                 runner=runner,
                 video_id=spec.video_id,
                 channel=spec.channel,
+                learn=learn,
             )
         )
         facecam = _detected_facecam(spec, name, whole, on_warning, frame_size)
@@ -795,6 +844,150 @@ def _resolve_layout(
         # The editor previews overrides with the default split, so render them with it too.
         facecam = replace(facecam, facecam_fraction=DEFAULT_FACECAM_FRACTION)
     return facecam
+
+
+# Frame sizes probed, by file (path, size, modification time), so resolving the layout of a
+# clip whose detection comes from the cache costs no FFprobe run (#313). Most recent last.
+_MAX_FRAME_SIZES: Final = 256
+_FRAME_SIZES: "OrderedDict[tuple[str, int, int], tuple[int, int]]" = OrderedDict()
+_FRAME_SIZES_LOCK = threading.Lock()
+
+
+def _frame_size_of(source: Path, runner: Runner | None) -> FrameSize:
+    """A `FrameSize` that probes `source` when first asked; None if it can't be read.
+
+    A size read once is kept per file (`_FRAME_SIZES`); a replaced or edited file is probed
+    again. A file that can't be read isn't kept, so it's tried again next time.
+    """
+
+    def frame_size() -> tuple[int, int] | None:
+        try:
+            stat = source.stat()
+            key = (str(source.resolve()), stat.st_size, stat.st_mtime_ns)
+        except OSError:
+            return None  # the export itself reports a missing source
+        with _FRAME_SIZES_LOCK:
+            known = _FRAME_SIZES.get(key)
+            if known is not None:
+                _FRAME_SIZES.move_to_end(key)
+                return known
+        try:
+            video = probe(source, runner=runner).video_streams[0]
+        except (FFmpegError, OSError, IndexError):
+            return None  # the export itself reports an unreadable source
+        size = (video.width, video.height)
+        with _FRAME_SIZES_LOCK:
+            _FRAME_SIZES[key] = size
+            while len(_FRAME_SIZES) > _MAX_FRAME_SIZES:
+                _FRAME_SIZES.popitem(last=False)
+        return size
+
+    return frame_size
+
+
+# How far two layouts of one clip may differ and still render the same clip to a viewer
+# (`layouts_close`, #313): every region coordinate (x, y, width, height, a face, a focus) within
+# this share of the frame, 19 px across a 1920 px source and 11 px down a 1080 px one...
+LAYOUT_REGION_TOLERANCE: Final = 0.01
+# ...and every part boundary within this many seconds (a part's framing starts or ends at most
+# half a second earlier or later, against samples about 2.5 s apart).
+LAYOUT_TIME_TOLERANCE: Final = 0.5
+_TIME_FIELDS: Final = frozenset({"start_s", "end_s"})
+# A focus left at None is the centre of the frame (`CenterCrop.focus`, `StackedLayout`).
+_FOCUS_FIELDS: Final = frozenset({"focus", "gameplay_focus"})
+
+
+def layout_signature(layout: object) -> object:
+    """`layout` as JSON-ready nested data, with each dataclass's type, for `layouts_close`.
+
+    Layouts are frozen dataclasses of numbers, strings, tuples and other layouts, so this
+    keeps everything a render reads from them. Floats are rounded to 5 decimals.
+    """
+    if dataclasses.is_dataclass(layout) and not isinstance(layout, type):
+        signature: dict[str, object] = {"type": type(layout).__name__}
+        for item in dataclasses.fields(layout):
+            signature[item.name] = layout_signature(getattr(layout, item.name))
+        return signature
+    if isinstance(layout, tuple | list):
+        return [layout_signature(value) for value in layout]
+    if isinstance(layout, float):
+        return round(layout, 5)
+    return layout
+
+
+def layouts_close(
+    a: object,
+    b: object,
+    *,
+    region_tolerance: float = LAYOUT_REGION_TOLERANCE,
+    time_tolerance: float = LAYOUT_TIME_TOLERANCE,
+) -> bool:
+    """Whether two `layout_signature`s would render the same clip to a viewer (#313).
+
+    The same kinds of layout and parts, in the same order, with every region coordinate within
+    `region_tolerance` of the frame and every part boundary within `time_tolerance` seconds;
+    everything else (a pane split's flags, a fit mode, a missing face) must be equal. A shift
+    under a hundredth of the frame, as the remembered facecam box settles, isn't a change.
+    """
+
+    def close(x: object, y: object, field: str | None) -> bool:
+        if field in _FOCUS_FIELDS:
+            x = 0.5 if x is None else x
+            y = 0.5 if y is None else y
+        if isinstance(x, dict) and isinstance(y, dict):
+            return x.keys() == y.keys() and all(close(x[k], y[k], str(k)) for k in x)
+        if isinstance(x, list) and isinstance(y, list):
+            return len(x) == len(y) and all(close(i, j, field) for i, j in zip(x, y, strict=True))
+        if isinstance(x, bool) or isinstance(y, bool):
+            return x == y
+        if isinstance(x, int | float) and isinstance(y, int | float):
+            limit = time_tolerance if field in _TIME_FIELDS else region_tolerance
+            return abs(float(x) - float(y)) <= limit + 1e-9
+        return x == y
+
+    return close(a, b, None)
+
+
+def resolve_layout(
+    spec: ClipSpec,
+    *,
+    region: tuple[float, float, float, float] | None = None,
+    facecam_region: tuple[float, float, float, float] | None = None,
+    stacked_layout: StackedLayout | None = None,
+    runner: Runner | None = None,
+    facecam_detector: FacecamDetector | None = None,
+    facecam_cache: FacecamCache | None = None,
+    on_warning: Callable[[LayoutWarning], None] | None = None,
+    on_framing: Callable[[ClipFraming], None] | None = None,
+    learn: bool = True,
+) -> Layout:
+    """The `Layout` `render_clip` would encode `spec` with now, without rendering (#313).
+
+    The same steps and arguments as `render_clip`: detection (cached, with the facecam
+    memory), the channel preset, the crop overrides. `layout_fingerprint` of it equals that of
+    a render's `ExportResult.layout` exactly when the render would frame the clip the same way,
+    so a caller can reuse a finished render while it still matches (or compare the two with
+    `layouts_close`). Detection that raises is treated as `render_clip` treats it (a fallback
+    and a warning), never raised. With `learn` off it only reads the facecam memory: a question
+    about a render must not change what renders are framed with.
+
+    Raises:
+        NoRegionConfiguredError, NoFacecamConfiguredError, InvalidLayoutError: As for
+            `render_clip`.
+    """
+    return _resolve_layout(
+        spec,
+        region=region,
+        facecam_region=facecam_region,
+        stacked_layout=stacked_layout,
+        detector=facecam_detector,
+        on_warning=on_warning,
+        frame_size=_frame_size_of(spec.source, runner),
+        runner=runner,
+        cache=facecam_cache,
+        on_framing=on_framing,
+        learn=learn,
+    )
 
 
 def render_clip(
@@ -860,23 +1053,15 @@ def render_clip(
     if not spec.source.is_file():
         raise SourceMissingError(f"video file not found: {spec.source}")
 
-    def frame_size() -> tuple[int, int] | None:
-        try:
-            video = probe(spec.source, runner=runner).video_streams[0]
-        except (FFmpegError, OSError, IndexError):
-            return None  # the export itself reports an unreadable source
-        return video.width, video.height
-
-    layout = _resolve_layout(
+    layout = resolve_layout(
         spec,
         region=region,
         facecam_region=facecam_region,
         stacked_layout=stacked_layout,
-        detector=facecam_detector,
-        on_warning=on_warning,
-        frame_size=frame_size,
         runner=runner,
-        cache=facecam_cache,
+        facecam_detector=facecam_detector,
+        facecam_cache=facecam_cache,
+        on_warning=on_warning,
         on_framing=on_framing,
     )
     request = ExportRequest(spec.source, interval, spec.output, layout, overwrite=spec.overwrite)
@@ -898,7 +1083,7 @@ def render_clip(
 
     log.info(
         "render clip source=%s start_s=%.3f end_s=%.3f layout=%s crop=%s facecam_crop=%s "
-        "captions=%s",
+        "captions=%s caption_options=%s",
         spec.source,
         interval.start_s,
         interval.end_s,
@@ -906,6 +1091,7 @@ def render_clip(
         spec.crop,
         spec.facecam_crop,
         spec.captions,
+        spec.caption_options if spec.captions else None,
     )
     if not spec.captions:
 
@@ -925,4 +1111,5 @@ def render_clip(
         check_cut=check_exact,
         on_stage=report,
         caption_style=caption_style,
+        caption_options=spec.caption_options,
     )

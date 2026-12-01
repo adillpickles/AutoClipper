@@ -683,10 +683,11 @@ function mediaFor(
 
 /**
  * What a finished `stacked` export reports in the mock: the sample video has no facecam, so,
- * like the real server on such a scene, it falls back to a center crop and says so (#218).
+ * like the real server on such a scene, it's framed on the gameplay and says so (#218, #313:
+ * `layout_note_kind` `no_facecam`, one `gameplay` part).
  */
 export const MOCK_STACKED_FALLBACK_NOTE =
-  "No facecam found in this part of the stream, so this clip is a center crop.";
+  "No facecam found in this clip, so it's framed on the gameplay.";
 
 /**
  * What a finished `screenshare` export reports in the mock: without a facecam in the sample
@@ -868,6 +869,10 @@ export function exportAt(
         : base.layout === "screenshare"
           ? ["fit", MOCK_SCREENSHARE_FALLBACK_NOTE]
           : null;
+  // A `stacked` render without a facecam crop is framed part by part (#313): here one part,
+  // on the gameplay. The sample stands in for every mock VOD, so nothing is remembered.
+  const framed =
+    base.layout === "stacked" && (base.facecam_crop ?? null) === null;
   return {
     ...base,
     state: "done",
@@ -877,6 +882,11 @@ export function exportAt(
     filename: resolvedFilename,
     effective_layout: fallback?.[0] ?? null,
     layout_note: fallback?.[1] ?? null,
+    layout_note_kind: fallback ? "no_facecam" : null,
+    parts: framed
+      ? [{ start_s: base.start_s, end_s: base.end_s, kind: "gameplay" }]
+      : null,
+    facecam_remembered: null,
     started_at: iso(startMs),
     updated_at: finishedAt,
     finished_at: finishedAt,
@@ -1267,11 +1277,8 @@ function queueAutomaticOutputs(
   const exports = { ...store.exports };
   const reels = { ...store.highlights };
   const starts = renderSchedule(store.exports, store.highlights);
-  // The job's caption options go with its captions (§ 6.1a, #302).
-  const withOptions = <T extends { captions?: boolean }>(request: T): T =>
-    request.captions && options.caption_options
-      ? { ...request, caption_options: options.caption_options }
-      : request;
+  // The look carries the job's caption options with its captions (§ 6.1a, #302, #313), so
+  // these are exactly the requests the results page and the highlights dialog send.
   if (clips) {
     for (const candidate of candidates) {
       const base = automaticExportRequest(
@@ -1282,7 +1289,7 @@ function queueAutomaticOutputs(
         look,
       );
       if (base === null) continue;
-      const request = withOptions(base);
+      const request = base;
       const existing = Object.values(store.exports).some(
         (entry) =>
           sameExportRequest(entry, request) &&
@@ -1297,10 +1304,9 @@ function queueAutomaticOutputs(
       exports[created.export.export_id] = created;
     }
   }
-  const automaticReel = highlights
+  const reel = highlights
     ? automaticHighlightsRequest(stored.job_id, candidates, availability, look)
     : null;
-  const reel = automaticReel === null ? null : withOptions(automaticReel);
   if (reel !== null) {
     const segments = reel.segments ?? [];
     const existing = Object.values(store.highlights).some(
@@ -2705,8 +2711,8 @@ export function createMockClient(
 
     async getFraming(jobId: string, candidateId: string): Promise<Framing> {
       const { stored, result } = doneJob(jobId, now());
-      findCandidate(result, candidateId);
-      return mockFraming(hasVideo(stored));
+      const candidate = findCandidate(result, candidateId);
+      return mockFraming(hasVideo(stored), candidate);
     },
 
     async getClipTimeline(
@@ -3248,7 +3254,15 @@ export const MOCK_FACECAM: Rect = { x: 0.02, y: 0.64, w: 0.25, h: 0.32 };
 /** The streamer's face in the upper middle of that webcam, as a detection finds it (§ 11). */
 export const MOCK_FACE: Rect = { x: 0.09, y: 0.67, w: 0.11, h: 0.16 };
 
-function mockFraming(videoAvailable: boolean): Framing {
+/**
+ * The mock's framing of a candidate (§ 6.7, § 11): a detected bottom-left facecam on screen
+ * throughout the candidate, so a `stacked` render is one `facecam` part (#313), found in the clip
+ * rather than remembered.
+ */
+function mockFraming(
+  videoAvailable: boolean,
+  candidate: Pick<Candidate, "start_s" | "end_s">,
+): Framing {
   if (!videoAvailable) {
     return {
       status: "unavailable",
@@ -3261,6 +3275,8 @@ function mockFraming(videoAvailable: boolean): Framing {
       stacked_facecam_fraction: STACKED_FACECAM_FRACTION,
       message:
         "The framing can't be shown: this VOD's video isn't available. Analyze it again with the video file to adjust the crop.",
+      parts: null,
+      facecam_remembered: null,
     };
   }
   return {
@@ -3273,6 +3289,10 @@ function mockFraming(videoAvailable: boolean): Framing {
     default_layout: "stacked",
     stacked_facecam_fraction: STACKED_FACECAM_FRACTION,
     message: null,
+    parts: [
+      { start_s: candidate.start_s, end_s: candidate.end_s, kind: "facecam" },
+    ],
+    facecam_remembered: null,
   };
 }
 

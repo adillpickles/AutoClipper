@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { JOB_STAGES } from "@/lib/api/stages";
-import type { JobRenderSummary, Progress } from "@/lib/api/types";
+import type { Progress } from "@/lib/api/types";
 
 import {
   announcement,
@@ -9,7 +9,6 @@ import {
   locate,
   queueLine,
   renderAbout,
-  rendersLine,
   stageFraction,
   stepFraction,
   stepPercent,
@@ -199,52 +198,6 @@ describe("renderAbout", () => {
     expect(renderAbout(options(false, false))).toBe(
       "No automatic clips or video",
     );
-  });
-});
-
-describe("rendersLine", () => {
-  const render = (
-    kind: "export" | "highlights",
-    state: JobRenderSummary["state"],
-  ): JobRenderSummary => ({
-    render_id: `${kind}-${state}-${Math.random()}`,
-    kind,
-    candidate_id: kind === "export" ? "c001" : null,
-    state,
-    file_available: state === "done",
-    download_url: null,
-    duration_s: null,
-    created_at: "2026-11-20T12:00:00Z",
-    finished_at: null,
-  });
-
-  it("counts the renders still going", () => {
-    expect(
-      rendersLine(
-        [
-          render("export", "running"),
-          render("export", "queued"),
-          render("export", "done"),
-        ],
-        [],
-      ),
-    ).toBe("2 clips rendering");
-    expect(
-      rendersLine(
-        [render("export", "queued")],
-        [render("highlights", "queued")],
-      ),
-    ).toBe("1 clip and the highlights video rendering");
-    expect(rendersLine([], [render("highlights", "running")])).toBe(
-      "The highlights video rendering",
-    );
-  });
-
-  it("is null when nothing is rendering", () => {
-    expect(rendersLine(undefined, undefined)).toBeNull();
-    expect(
-      rendersLine([render("export", "done")], [render("highlights", "failed")]),
-    ).toBeNull();
   });
 });
 

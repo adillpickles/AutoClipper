@@ -605,6 +605,9 @@ describe("mock framing and clip timeline", () => {
       default_layout: "stacked",
       stacked_facecam_fraction: 0.35,
       message: null,
+      // On screen throughout c001 (118-148 s), found in the clip (#313).
+      parts: [{ start_s: 118, end_s: 148, kind: "facecam" }],
+      facecam_remembered: null,
     });
 
     const none = await client.getFraming(await doneJob("9000000007"), "c001");

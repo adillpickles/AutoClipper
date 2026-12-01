@@ -163,3 +163,36 @@ def test_without_hard_links_the_copy_falls_back_to_a_checked_rename(
     assert copied.read_bytes() == b"rendered clip"
     assert (folder / "clip.mp4").read_bytes() == b"someone else's file"
     assert _partials(folder) == []
+
+
+def test_a_copy_replacing_an_earlier_one_takes_its_place_and_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A clip rendered again (#313) saves its copy over the earlier copy, never beside it."""
+    source = tmp_path / "exp_2.mp4"
+    source.write_bytes(b"framed again")
+    folder = tmp_path / "out"
+    folder.mkdir()
+    earlier = folder / "clip.mp4"
+    earlier.write_bytes(b"first framing")
+    elsewhere = tmp_path / "old" / "clip.mp4"
+
+    replaced = copy_into_folder(source, folder, "clip.mp4", replacing=earlier)
+    # The earlier copy is in another folder (the setting changed): a copy of its own.
+    beside = copy_into_folder(source, folder, "clip.mp4", replacing=elsewhere)
+
+    assert replaced == earlier
+    assert earlier.read_bytes() == b"framed again"
+    assert beside.name == "clip_2.mp4"
+
+    # When the earlier copy can't be replaced (open in a player on Windows), the copy is kept
+    # under a name of its own.
+    def refuse(src: object, dst: object) -> None:
+        raise PermissionError(errno.EACCES, "in use")
+
+    monkeypatch.setattr(os, "replace", refuse)
+    kept = copy_into_folder(source, folder, "clip.mp4", replacing=earlier)
+
+    assert kept.name == "clip_3.mp4"
+    assert kept.read_bytes() == b"framed again"
+    assert _partials(folder) == []

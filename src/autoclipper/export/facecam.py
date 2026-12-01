@@ -1196,12 +1196,19 @@ def _median_region(regions: Sequence[Region]) -> Region:
 
 
 def _resolve(
-    clip: _Clip, whole: FacecamDetection, remembered: RememberedFacecam | None
+    clip: _Clip,
+    whole: FacecamDetection,
+    remembered: RememberedFacecam | None,
+    span: str = "",
 ) -> tuple[FacecamDetection, FacecamObservation | None]:
     """The clip's detection with its per-frame samples, and what to remember from it.
 
     A remembered facecam is used when a live face of the right size shows up in it in enough
-    frames (`MIN_REGION_SHARE`); otherwise the clip's own (whole or partial) facecam is.
+    frames (`MIN_REGION_SHARE`); otherwise the clip's own (whole or partial) facecam is. `span`
+    names the clip as its sightings are saved (`_sighting_key`: its VOD and
+    ``<file>@<start>-<end>``): when its own box joins the remembered sightings, its own earlier
+    sighting among them is left out (#313), so one clip's box never counts twice; the same span
+    of another VOD is another clip.
     """
     n = len(clip.frames)
     if n == 0:
@@ -1238,7 +1245,18 @@ def _resolve(
                 # different edge of the webcam, and the edges they agree on are its edges.
                 region = memory.region
                 if own[0].kind == "found":
-                    pool = (*remembered.sightings, (own[0].region, float(own[1])))
+                    others = (
+                        tuple(
+                            sighting
+                            for sighting, seen_in in zip(
+                                remembered.sightings, remembered.sources, strict=True
+                            )
+                            if not span or seen_in != span
+                        )
+                        if len(remembered.sources) == len(remembered.sightings)
+                        else remembered.sightings
+                    )
+                    pool = (*others, (own[0].region, float(own[1])))
                     agreed = consensus_box(pool)
                     if agreed[2] * agreed[3] <= MAX_OVERLAY_AREA:
                         region = agreed
@@ -1549,6 +1567,45 @@ class FacecamCache:
 # Shared by every export in this process (the API server exports many clips of one VOD).
 _DEFAULT_CACHE = FacecamCache()
 
+# What read-only detections (`detect_facecam(learn=False)`, #313) would have saved, by their
+# cache key: a learning call that later gets the same answer from the cache saves it then, so a
+# clip framed or checked first is still learned when it's rendered. The oldest are dropped
+# beyond `_MAX_PENDING`; losing one only means a clip isn't learned.
+_MAX_PENDING: Final = 256
+_PENDING: "OrderedDict[str, tuple[FacecamMemory, str | None, str | None, FacecamObservation]]" = (
+    OrderedDict()
+)
+_PENDING_LOCK = threading.Lock()
+
+
+def _keep_pending(
+    key: str,
+    store: FacecamMemory,
+    video_id: str | None,
+    channel: str | None,
+    observation: FacecamObservation,
+) -> None:
+    with _PENDING_LOCK:
+        _PENDING[key] = (store, video_id, channel, observation)
+        _PENDING.move_to_end(key)
+        while len(_PENDING) > _MAX_PENDING:
+            _PENDING.popitem(last=False)
+
+
+def _drop_pending(key: str) -> None:
+    """Forget the sighting a read-only detection left under `key`: its answer has changed."""
+    with _PENDING_LOCK:
+        _PENDING.pop(key, None)
+
+
+def _learn_pending(key: str) -> None:
+    """Save the sighting a read-only detection left under `key`, if any (best effort)."""
+    with _PENDING_LOCK:
+        pending = _PENDING.pop(key, None)
+    if pending is not None:
+        store, video_id, channel, observation = pending
+        store.learn(video_id, channel, observation)
+
 
 class _Memo:
     """A face detector that runs once per frame object, so a frame is never searched twice."""
@@ -1566,6 +1623,33 @@ class _Memo:
         return list(self._seen[key])
 
 
+def _search_vod(
+    store: FacecamMemory | None,
+    vod: str | None,
+    channel: str | None,
+    source: Path,
+    detector: FaceDetector,
+    runner: Runner | None,
+    remembered: RememberedFacecam | None,
+) -> RememberedFacecam | None:
+    """Search the VOD's other video (`scan_vod_facecam`); the memory's facecam if that moved it.
+
+    None when there's no VOD or memory, the search found nothing, or the memory's facecam is
+    the one already `remembered`.
+    """
+    if store is None or not vod:
+        return None
+    if not scan_vod_facecam(store, vod, channel, source, face_detector=detector, runner=runner):
+        return None
+    again = store.recall(vod, channel)
+    return again if again is not None and again != remembered else None
+
+
+def _sighting_key(video_id: str | None, span: str) -> str:
+    """How a sighting is told apart in `RememberedFacecam.sources`: its VOD and its span."""
+    return f"{video_id or ''}|{span}"
+
+
 def _context(detector: FaceDetector, remembered: RememberedFacecam | None) -> str:
     return f"{detector_name(detector)}|{'-' if remembered is None else remembered.fingerprint}"
 
@@ -1581,6 +1665,7 @@ def detect_facecam(
     memory: FacecamMemory | None = None,
     video_id: str | None = None,
     channel: str | None = None,
+    learn: bool = True,
 ) -> FacecamDetection:
     """Find the facecam overlay in `source` over `interval` (file times), cached.
 
@@ -1595,10 +1680,19 @@ def detect_facecam(
         runner: Executes FFmpeg.
         memory: The facecam memory (#301); defaults to the one under the configured artifacts
             dir. Used only when the VOD or the channel is known.
-        video_id: The VOD `source` is part of; by default read from a segment's path
-            (`vod_of`). With it, a facecam found is remembered for the VOD, and a remembered
-            one is used once confirmed in this clip.
+        video_id: The VOD `source` is part of; None reads it from a segment's path
+            (`vod_of`), and an empty string means none (not read from the path either). With
+            it, a facecam found is remembered for the VOD, and a remembered one is used once
+            confirmed in this clip; without it or a `channel`, no memory is read or saved.
         channel: The broadcaster's login, for the channel's memory.
+        learn: Save what's found to the memory: the clip's sighting, and what a VOD-wide
+            search finds. Off for a question about a render (the API's reuse check and its
+            framing endpoint, #313), which reads the memory and leaves it as it was, and runs
+            no VOD-wide search (that search saves what it finds). The sighting it would have
+            saved stays with its cached answer, so a learning call that gets that answer from
+            the cache saves it then. A learning call that finds an answer whose VOD-wide search
+            was skipped runs that search first; the answer is its own too unless the search
+            changed what the memory knows, so the clip isn't searched again.
 
     Raises:
         FFmpegError: A frame couldn't be read.
@@ -1614,32 +1708,60 @@ def detect_facecam(
     results = _DEFAULT_CACHE if cache is None else cache
     key = FacecamCache.key(source, interval, count, context=_context(detector, remembered))
     cached = results.get(key)
+    # A read-only answer that skipped the VOD-wide search a render would run is kept apart
+    # (under `read_only_key`), so the next render runs that search itself.
+    read_only_key = FacecamCache.key(
+        source, interval, count, context=f"{_context(detector, remembered)}|read-only"
+    )
+    answered = results.get(read_only_key) if cached is None else None
+    if answered is not None and not learn:
+        cached = answered
+    elif answered is not None:
+        again = _search_vod(store, vod, channel, source, detector, runner, remembered)
+        if again is None:  # nothing new: the question's answer is this render's too
+            results.put(key, answered)
+            cached = answered
+        else:  # the clip is resolved again with what the search found
+            _drop_pending(key)
+            remembered = again
+            key = FacecamCache.key(source, interval, count, context=_context(detector, again))
+            cached = results.get(key)
     if cached is not None:
         log.debug("facecam cache hit source=%s status=%s", source, cached.status)
+        if learn:
+            _learn_pending(key)
         return cached
     read = read_frames(source, sample_times(interval, count), runner=runner)
     frames = [frame for _, frame in read]
     memo = _Memo(detector)
     whole = locate_facecam(frames, face_detector=memo)
     clip = _Clip([t for t, _ in read], frames, [memo(frame) for frame in frames])
-    detection, learned = _resolve(clip, whole, remembered)
+    span = f"{source.name}@{interval.start_s:.1f}-{interval.end_s:.1f}"
+    # A clip's own sighting is known by its VOD and span (`_same_sighting`).
+    sighting = _sighting_key(vod, span)
+    detection, learned = _resolve(clip, whole, remembered, sighting)
     keys = [key]
-    if (
+    searches = (
         store is not None
-        and vod
+        and bool(vod)
         and detection.status not in _FOUND
         and (remembered is None or remembered.scope != "vod")
-        and scan_vod_facecam(store, vod, channel, source, face_detector=detector, runner=runner)
+    )
+    if searches and not learn:
+        # A render would search the VOD's other video for a facecam this clip can't show; a
+        # question doesn't, so its answer is cached on its own: the next render runs that
+        # search before it takes the answer (and its sighting, kept below) as its own.
+        keys = [read_only_key]
+    elif searches and (
+        again := _search_vod(store, vod, channel, source, detector, runner, remembered)
     ):
-        again = store.recall(vod, channel)
-        if again is not None and again != remembered:
-            detection, learned = _resolve(clip, whole, again)
-            remembered = again
-            keys.append(
-                FacecamCache.key(source, interval, count, context=_context(detector, again))
-            )
-    if store is not None and learned is not None:
-        span = f"{source.name}@{interval.start_s:.1f}-{interval.end_s:.1f}"
+        detection, learned = _resolve(clip, whole, again, sighting)
+        remembered = again
+        keys.append(FacecamCache.key(source, interval, count, context=_context(detector, again)))
+    if store is not None and learned is not None and not learn:
+        observation = replace(learned, source=span, video_id=vod, detector=detector_name(detector))
+        _keep_pending(key, store, vod, channel, observation)
+    elif store is not None and learned is not None:
         store.learn(
             vod,
             channel,

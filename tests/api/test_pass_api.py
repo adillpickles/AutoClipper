@@ -442,8 +442,9 @@ def test_health_says_whether_renders_apply_caption_options(make: Make, tmp_path:
     mock_client, _ = make()
     pipeline_client, _ = _pipeline(make, tmp_path, store_path=tmp_path / "pipeline.db")
 
+    # Both runners render them in clip exports (#313) and highlights videos (#305).
     assert mock_client.get(f"{API}/health").json()["caption_options"] is True
-    assert pipeline_client.get(f"{API}/health").json()["caption_options"] is False
+    assert pipeline_client.get(f"{API}/health").json()["caption_options"] is True
 
 
 # --- A done job's automatic renders ------------------------------------------------------------

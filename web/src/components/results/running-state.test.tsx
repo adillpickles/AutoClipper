@@ -381,7 +381,7 @@ describe("RunningState", () => {
     expect(steps()[1]).toBe("Chat No chat replay for this VOD, done");
   });
 
-  it("counts automatic renders the summary already reports", () => {
+  it("keeps the Render step as the plan while the analysis runs", () => {
     const render_ = (state: "queued" | "running") => ({
       render_id: `r-${state}`,
       kind: "export" as const,
@@ -393,12 +393,14 @@ describe("RunningState", () => {
       created_at: "2026-11-20T12:00:00Z",
       finished_at: null,
     });
+    // The job renders nothing until its analysis is done, when the results page takes over
+    // and counts the clips as they finish; renders in the summary aren't the step's.
     const summary: JobSummary = {
       ...SUMMARY,
       exports: [render_("running"), render_("queued")],
     };
     render(<RunningState job={running("ranking")} summary={summary} />);
-    expect(steps()[4]).toBe("Render 2 clips rendering, not started");
+    expect(steps()[4]).toBe("Render Your top 10 clips, not started");
   });
 });
 

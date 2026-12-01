@@ -1,15 +1,15 @@
 // The five steps the progress view shows for an analysis (#307): Fetch, Chat, Audio, Analyze
 // and Render. The contract's six analysis stages (api-contract.md § 3.4) map onto the first
 // four; Render is the automatic clip renders that follow a finished analysis (§ 6.1a), so while
-// the analysis runs it's the last, upcoming step. `stage` is an open enum: a stage this client
-// doesn't know is placed by its position among the server's stages and described in the
-// server's own words.
+// the analysis runs it's the last, upcoming step: the view gives way to the results page when
+// the analysis is done, and that page's toolbar counts the clips as they finish ("Top 10 · 7
+// ready"). `stage` is an open enum: a stage this client doesn't know is placed by its position
+// among the server's stages and described in the server's own words.
 
 import type {
   AnalysisWarning,
   Job,
   JobOptions,
-  JobRenderSummary,
   Progress,
 } from "@/lib/api/types";
 import { ordinal } from "@/components/ui/progress-pill";
@@ -235,24 +235,6 @@ export function renderAbout(options: JobOptions | undefined): string {
   return outputs.highlights
     ? "Your highlights video"
     : "No automatic clips or video";
-}
-
-/** "3 clips rendering", "1 clip and the highlights video rendering", or null when none are. */
-export function rendersLine(
-  exports: readonly JobRenderSummary[] | undefined,
-  highlights: readonly JobRenderSummary[] | undefined,
-): string | null {
-  const active = (r: JobRenderSummary) =>
-    r.state === "queued" || r.state === "running";
-  const clips = (exports ?? []).filter(active).length;
-  const video = (highlights ?? []).some(active);
-  if (clips === 0 && !video) return null;
-  const parts = [
-    clips > 0 ? `${clips} ${clips === 1 ? "clip" : "clips"}` : null,
-    video ? "the highlights video" : null,
-  ].filter(Boolean);
-  const what = parts.join(" and ");
-  return `${what.charAt(0).toUpperCase()}${what.slice(1)} rendering`;
 }
 
 /** A warning a finished step left behind (§ 3.5), in a few words, or null. */

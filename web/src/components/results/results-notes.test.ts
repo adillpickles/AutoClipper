@@ -32,6 +32,34 @@ function fellBack(
   };
 }
 
+/** A finished clip from a server that names its note's kind (#313). */
+function noted(
+  rank: number,
+  kind: string | null,
+  effective: string,
+  note: string,
+  parts: FallbackClip["export"]["parts"] = null,
+  layout = "stacked",
+): FallbackClip {
+  return {
+    rank,
+    export: {
+      layout,
+      effective_layout: effective,
+      layout_note: note,
+      layout_note_kind: kind,
+      parts,
+    },
+  };
+}
+
+const NO_FACECAM =
+  "No facecam found in this clip, so it's framed on the gameplay.";
+const CAMERA =
+  "The streamer's camera fills the screen in this clip, so it's framed on them.";
+const PART =
+  "The facecam is shown while it's on screen; the rest of the clip is framed on the streamer's camera or the gameplay.";
+
 const PRESET =
   "No facecam found in this part of the stream, so this clip uses the channel's saved facecam position.";
 const STYLE =
@@ -51,6 +79,72 @@ describe("layoutFallbackMessages", () => {
     expect(layoutFallbackMessages([fellBack(1, "screenshare", "fit")])).toEqual(
       ["No facecam was found in clip 1, so it shows the whole frame."],
     );
+  });
+
+  it("says how clips were framed in plain words, from the note's kind (#313)", () => {
+    const gameplay = [{ start_s: 0, end_s: 30, kind: "gameplay" }];
+    const cameraThenGameplay = [
+      { start_s: 0, end_s: 12, kind: "full_camera" },
+      { start_s: 12, end_s: 30, kind: "gameplay" },
+    ];
+    expect(
+      layoutFallbackMessages([
+        noted(2, "no_facecam", "center_crop", NO_FACECAM, gameplay),
+        noted(3, "no_facecam", "center_crop", NO_FACECAM, gameplay),
+        noted(4, "no_facecam", "center_crop", NO_FACECAM, gameplay),
+        noted(5, "facecam_part", "stacked", PART),
+        noted(7, "full_camera", "center_crop", CAMERA),
+        noted(
+          8,
+          "no_facecam",
+          "center_crop",
+          "Isn't on screen.",
+          cameraThenGameplay,
+        ),
+        noted(9, "no_facecam", "fit", "None found.", null, "screenshare"),
+      ]),
+    ).toEqual([
+      "No facecam was on screen in clips 2–4, so they're framed on the gameplay.",
+      "The facecam isn't on screen in clip 8, so it's framed on the streamer's camera and the gameplay.",
+      "No facecam was found in clip 9, so it shows the whole frame.",
+      "The whole frame is the streamer's camera in clip 7, so it's framed on the streamer.",
+      "The facecam is on screen only for part of clip 5, so the rest of it is framed on the streamer's camera or the gameplay.",
+    ]);
+    expect(
+      layoutFallbackMessages([
+        noted(1, "full_camera", "center_crop", CAMERA),
+        noted(6, "full_camera", "fit", CAMERA, null, "screenshare"),
+        noted(3, "facecam_part", "stacked", PART),
+        noted(4, "facecam_part", "stacked", PART),
+      ]),
+    ).toEqual([
+      "The whole frame is the streamer's camera in clips 1 and 6, so they're framed on the streamer.",
+      "The facecam is on screen only for part of clips 3 and 4, so the rest of each is framed on the streamer's camera or the gameplay.",
+    ]);
+  });
+
+  it("reads an export saved before the kinds (null) as an older server's", () => {
+    const before = (rank: number) =>
+      noted(
+        rank,
+        null,
+        "center_crop",
+        "No facecam found in this part of the stream, so this clip is a center crop.",
+        null,
+      );
+    expect(layoutFallbackMessages([before(2), before(3), before(4)])).toEqual([
+      "No facecam was found in clips 2–4, so they use a center crop.",
+    ]);
+  });
+
+  it("groups notes of other kinds, or none, by what the server says", () => {
+    expect(
+      layoutFallbackMessages([
+        noted(2, "detection_failed", "center_crop", "Detection didn't work."),
+        noted(3, null, "stacked", PRESET),
+        noted(4, "a_kind_from_later", "stacked", PRESET),
+      ]),
+    ).toEqual(["Clip 2: Detection didn't work.", `Clips 3 and 4: ${PRESET}`]);
   });
 
   it("claims no cause for any other fallback: clips with the same note share one entry", () => {

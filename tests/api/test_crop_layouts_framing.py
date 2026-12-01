@@ -725,6 +725,8 @@ def test_framing_is_preparing_while_the_facecam_is_looked_for(
         "default_layout": "center_crop",
         "stacked_facecam_fraction": 0.35,
         "message": None,
+        "parts": None,
+        "facecam_remembered": None,
     }
     assert ready["facecam_source"] == "detected"
     assert len(detector.calls) == 1  # polling while preparing doesn't start another search

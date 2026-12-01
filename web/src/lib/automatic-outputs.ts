@@ -1,11 +1,12 @@
 // A finished job's automatic outputs (§ 6.1a of the API contract, #268): the server renders
 // its top clips, and a highlights video when the job asked for one, with the job's own layout,
-// captions and caption style. The results page asks for exactly these renders, so the server
-// returns them (`200`) instead of rendering them again, and the in-browser mock queues the
-// same ones when a job finishes. Both build their requests here.
+// captions, caption style and caption options. The results page asks for exactly these
+// renders, so the server returns them (`200`) instead of rendering them again, and the
+// in-browser mock queues the same ones when a job finishes. Both build their requests here.
 
 import {
   CAPTION_STYLES,
+  type CaptionOptions,
   type CaptionStyle,
   type Candidate,
   type CreateExportRequest,
@@ -22,12 +23,17 @@ export interface AutomaticLook {
   captions: boolean;
   /** Only with captions on; null is classic, the server's default. */
   caption_style: CaptionStyle | null;
+  /**
+   * The job's caption options (§ 6.6a, #302), only with captions on; null is the style's own
+   * look. Missing (a look built before #313) counts as null.
+   */
+  caption_options?: CaptionOptions | null;
 }
 
 /** The job options the automatic renders read (§ 3.2); missing on servers before 1.2. */
 export type LookOptions = Pick<
   JobOptions,
-  "layout" | "captions" | "caption_style"
+  "layout" | "captions" | "caption_style" | "caption_options"
 >;
 
 /** What a job makes automatically, as the results page needs it. */
@@ -57,11 +63,13 @@ function isCaptionStyle(
 }
 
 /**
- * The captions and caption style of a job's automatic renders: captions unless the job turned
- * them off, when the server can caption (`null` and `true` both mean "on when available"); the
- * job's style while captions are on and the server lists it, else none (classic).
- * `captionStyles` is `Health.caption_styles`: missing (an older server) means only classic,
- * and null means `/health` didn't answer, so the job's style is trusted.
+ * The captions, caption style and caption options of a job's automatic renders: captions
+ * unless the job turned them off, when the server can caption (`null` and `true` both mean "on
+ * when available"); the job's style while captions are on and the server lists it, else none
+ * (classic); the job's caption options while captions are on, as the server's automatic
+ * renders take them (§ 6.1a). `captionStyles` is `Health.caption_styles`: missing (an older
+ * server) means only classic, and null means `/health` didn't answer, so the job's style is
+ * trusted.
  */
 export function automaticLook(
   options: LookOptions | undefined,
@@ -76,6 +84,65 @@ export function automaticLook(
   return {
     captions,
     caption_style: captions && isCaptionStyle(wanted) && listed ? wanted : null,
+    caption_options: captions
+      ? normalizedCaptionOptions(options?.caption_options)
+      : null,
+  };
+}
+
+const CAPTION_OPTION_FIELDS = [
+  "text_color",
+  "stroke_color",
+  "highlight_color",
+  "placement",
+] as const;
+
+/**
+ * Caption options as the server keeps them (§ 6.6a): colours upper-cased, every field present,
+ * and null when nothing is set. A job's options come back normalized already; this also reads
+ * an older client's partial object the same way.
+ */
+export function normalizedCaptionOptions(
+  value: Partial<CaptionOptions> | null | undefined,
+): CaptionOptions | null {
+  if (!value) return null;
+  const color = (raw: string | null | undefined) =>
+    typeof raw === "string" && raw !== "" ? raw.toUpperCase() : null;
+  const options: CaptionOptions = {
+    text_color: color(value.text_color),
+    stroke_color: color(value.stroke_color),
+    highlight_color: color(value.highlight_color),
+    placement: value.placement ?? null,
+  };
+  return CAPTION_OPTION_FIELDS.every((key) => options[key] === null)
+    ? null
+    : options;
+}
+
+/** Whether two renders' caption options are the same look; missing and null are both none. */
+export function sameCaptionOptions(
+  a: Partial<CaptionOptions> | null | undefined,
+  b: Partial<CaptionOptions> | null | undefined,
+): boolean {
+  const left = normalizedCaptionOptions(a);
+  const right = normalizedCaptionOptions(b);
+  if (left === null || right === null) return left === right;
+  return CAPTION_OPTION_FIELDS.every((key) => left[key] === right[key]);
+}
+
+/**
+ * The caption fields of a render request with this look (§ 6.1a): the style and the options
+ * only with captions on, each left out when it's the default, exactly as the server's own
+ * automatic renders have them.
+ */
+export function captionFields(
+  look: AutomaticLook,
+  captions: boolean = look.captions,
+): Pick<CreateExportRequest, "caption_style" | "caption_options"> {
+  if (!captions) return {};
+  return {
+    ...(look.caption_style ? { caption_style: look.caption_style } : {}),
+    ...(look.caption_options ? { caption_options: look.caption_options } : {}),
   };
 }
 
@@ -122,7 +189,7 @@ export function automaticExportRequest(
     end_s: candidate.end_s,
     layout,
     captions: look.captions,
-    ...(look.caption_style ? { caption_style: look.caption_style } : {}),
+    ...captionFields(look),
   };
 }
 
@@ -134,7 +201,7 @@ const MAX_HIGHLIGHTS_SEGMENTS = 20;
 /**
  * The automatic highlights video of a job's top candidates (§ 6.1a), or null when none of
  * them can be exported: each moment with its own bounds, in stream order, with the job's
- * captions and caption style. Moments whose export isn't available, whose bounds aren't
+ * captions, caption style and caption options. Moments whose export isn't available, whose bounds aren't
  * exportable, or that would take it past 15 minutes are left out, lowest ranked first;
  * `availabilityOf` returns undefined for a moment whose availability isn't known.
  */
@@ -167,7 +234,7 @@ export function automaticHighlightsRequest(
     segments: streamOrder(picked),
     order: "chronological",
     captions: look.captions,
-    ...(look.caption_style ? { caption_style: look.caption_style } : {}),
+    ...captionFields(look),
   };
 }
 
@@ -205,7 +272,7 @@ function streamOrder(candidates: readonly Candidate[]): HighlightsSegment[] {
 /**
  * Whether `video` is the render `request` would get back (§ 7.1): the same moments in the
  * same order with the same trims, the same order and captions, and, with captions on, the same
- * style (null is classic).
+ * style (null is classic) and caption options (§ 6.6a).
  */
 export function isHighlightsFor(
   video: HighlightsVideo,
@@ -218,7 +285,9 @@ export function isHighlightsFor(
     video.job_id === request.job_id &&
     video.order === (request.order ?? "chronological") &&
     video.captions === captions &&
-    (!captions || look(video.caption_style) === look(request.caption_style)) &&
+    (!captions ||
+      (look(video.caption_style) === look(request.caption_style) &&
+        sameCaptionOptions(video.caption_options, request.caption_options))) &&
     video.segments.length === segments.length &&
     video.segments.every(
       (segment, i) =>

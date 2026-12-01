@@ -156,6 +156,9 @@ class RememberedFacecam:
         scope: ``vod`` (seen in this VOD) or ``channel`` (seen in the channel's other VODs).
         sightings: The bordered sightings the box was agreed from, as ``(region, weight)``, so
             a clip's own box can join them (`consensus_box`).
+        sources: Where each of `sightings` was seen, as ``<video_id>|<source>``
+            (`FacecamObservation.video_id` and `.source`), in order, so a clip joining them can
+            leave out its own earlier sighting (#313); empty when unknown.
     """
 
     region: Region
@@ -165,6 +168,7 @@ class RememberedFacecam:
     weight: float
     scope: MemoryScope
     sightings: tuple[tuple[Region, float], ...] = ()
+    sources: tuple[str, ...] = ()
 
     @property
     def fingerprint(self) -> str:
@@ -295,7 +299,8 @@ def summarize(
     bordered = [o for o in best if o.kind == "found"] or best
     # Boxes the fallback face detector found count only until a better one has seen the place.
     better = [o for o in bordered if o.detector and o.detector != "haar"]
-    sightings = tuple((o.region, o.weight) for o in (better or bordered))
+    agreed = better or bordered
+    sightings = tuple((o.region, o.weight) for o in agreed)
     region = consensus_box(sightings)
     if region[2] * region[3] > MAX_REMEMBERED_AREA:
         region = _median_region([o.region for o in best], [o.weight for o in best])
@@ -320,6 +325,7 @@ def summarize(
         weight=weight,
         scope=scope,
         sightings=sightings,
+        sources=tuple(f"{o.video_id or ''}|{o.source}" for o in agreed),
     )
 
 
@@ -360,7 +366,13 @@ class FacecamMemory:
     def learn(
         self, video_id: str | None, channel: str | None, observation: FacecamObservation
     ) -> None:
-        """Add `observation` to the VOD's and the channel's memory (best effort, never raises)."""
+        """Add `observation` to the VOD's and the channel's memory (best effort, never raises).
+
+        An earlier sighting from the same place (the same `source` span of the same VOD: one
+        clip rendered again) is replaced, not added to (#313): two copies of one clip's box would
+        count as two sightings in `consensus_box`, so an edge only that clip reached would be
+        taken as agreed.
+        """
         targets: list[Path] = []
         if video_id:
             targets.append(self._path("vods", video_id))
@@ -371,7 +383,11 @@ class FacecamMemory:
                 with self._locked(path):
                     data = self._read(path)
                     old = data.get("observations")
-                    items: list[object] = list(old) if isinstance(old, list) else []
+                    items: list[object] = [
+                        item
+                        for item in (old if isinstance(old, list) else [])
+                        if not _same_sighting(item, observation)
+                    ]
                     items.append(observation.to_json())
                     data["observations"] = items[-MAX_OBSERVATIONS:]
                     self._write(path, data)
@@ -517,6 +533,20 @@ else:
 
     def _unlock(fd: int) -> None:
         fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+def _same_sighting(item: object, observation: FacecamObservation) -> bool:
+    """Whether a saved observation is `observation`'s earlier sighting of the same clip.
+
+    Only a clip's own span (``<file>@<start>-<end>``, as `detect_facecam` names it) counts; a
+    VOD-wide search's sightings and other labels are kept, each one counting.
+    """
+    return (
+        "@" in observation.source
+        and isinstance(item, dict)
+        and item.get("source") == observation.source
+        and item.get("video_id") == observation.video_id
+    )
 
 
 def default_facecam_memory() -> FacecamMemory | None:

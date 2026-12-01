@@ -86,7 +86,7 @@ export const CAPTION_PLACEMENTS: readonly CaptionPlacement[] = [
  * Colours are `#RRGGBB` (any case in a request; the server echoes them upper-case, and a bad one
  * is `422 invalid_request` naming e.g. `caption_options.text_color`). An object whose fields are
  * all null is the same as `null`, and the server echoes it as `null`. `Health.caption_options`
- * says whether this server's renders apply them yet.
+ * says whether this server's renders apply them (both runners do, from #313).
  */
 export interface CaptionOptions {
   text_color: string | null;
@@ -434,6 +434,20 @@ export interface CreateExportRequest {
   caption_options?: CaptionOptionsRequest | null;
 }
 
+/**
+ * One part of a clip framed part by part (§ 6.2, § 6.7, #313), in VOD seconds. `kind` is an open
+ * enum: `facecam` (the facecam over the gameplay), `full_camera` (a crop on the streamer, whose
+ * camera fills the frame) or `gameplay` (a crop on the action).
+ */
+export interface FramedPart {
+  start_s: number;
+  end_s: number;
+  kind: "facecam" | "full_camera" | "gameplay" | (string & {});
+}
+
+/** Where a clip's facecam came from when it's the remembered one (§ 6.2, #313). */
+export type FacecamRemembered = "vod" | "channel";
+
 export interface Export {
   export_id: string;
   job_id: string;
@@ -458,6 +472,16 @@ export interface Export {
   caption_style?: OpenCaptionStyle | null;
   /** As requested, normalized (#302); a reused render returns the options it was made with. */
   caption_options?: CaptionOptions | null;
+  /**
+   * What `layout_note` is about (§ 6.2, #313), open enum: `no_facecam`, `full_camera`,
+   * `facecam_part` or `detection_failed`; null for other notes (a preset, an estimated box, a
+   * job option that fell back). Older servers omit it.
+   */
+  layout_note_kind?: string | null;
+  /** How a done `stacked` export was framed, part by part (#313); null when not framed so. */
+  parts?: FramedPart[] | null;
+  /** Whether its facecam is the one remembered for the VOD or the channel (#313). */
+  facecam_remembered?: FacecamRemembered | null;
   created_at: string;
   started_at: string | null;
   updated_at: string;
@@ -550,8 +574,8 @@ export interface Health {
   /** Layouts this server renders (#259, open enum); job and profile layouts must be one. */
   layouts?: string[];
   /**
-   * Whether this server's renders apply `caption_options` (#302). Every server stores and
-   * echoes them; older servers omit this (treat as false).
+   * Whether this server's renders apply `caption_options` (#302): true in both runners from #313.
+   * Every server stores and echoes them; older servers omit this (treat as false).
    */
   caption_options?: boolean;
 }
@@ -671,6 +695,13 @@ export interface Framing {
    */
   stacked_facecam_fraction: number;
   message: string | null;
+  /**
+   * How a `stacked` export of the candidate is framed, part by part, in VOD seconds (#313); null
+   * for a configured facecam, a failed detection or while not ready. Older servers omit it.
+   */
+  parts?: FramedPart[] | null;
+  /** Whether that facecam is the one remembered for the VOD or the channel (#313). */
+  facecam_remembered?: FacecamRemembered | null;
 }
 
 /** One horizontal sprite of frame thumbnails across a timeline span (§ 6.8). */

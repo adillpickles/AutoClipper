@@ -52,6 +52,7 @@ class _FakeClipRenderer:
         transcriber: Transcriber | None,
         on_stage: object,
         on_warning: object = None,
+        on_framing: object = None,
     ) -> object:
         del region, transcriber
         if callable(on_stage):
@@ -198,6 +199,8 @@ def test_store_round_trips_jobs_and_renders(tmp_path: Path) -> None:
         started_at=job.created_at,
         updated_at=job.created_at,
         finished_at=job.created_at,
+        copy_held=True,
+        copied_to=tmp_path / "Clips" / "user_001_2026-10-12_Clip_00-00-10.mp4",
     )
     hl_render = StoredRenderRecord(
         render_id="hl_1",

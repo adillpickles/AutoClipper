@@ -32,6 +32,7 @@ from autoclipper.schemas import (
     ChannelInfo,
     ChannelVod,
     ChannelVodsResponse,
+    FramedPart,
     FrameRegion,
     Framing,
     JobOptions,
@@ -790,10 +791,12 @@ NO_FRAMING_MESSAGE: Final = (
 )
 
 
-def mock_framing(*, video_available: bool) -> Framing:
+def mock_framing(*, video_available: bool, interval: tuple[float, float] | None = None) -> Framing:
     """The mock's framing of a candidate (§ 6.7): a detected bottom-left facecam in 1080p.
 
-    Without the VOD's video (`9000000007` without a file of its own) there's nothing to frame.
+    It's on screen throughout the candidate's `interval` (VOD seconds), so a ``stacked`` render
+    is one ``facecam`` part (#313); it was found in the clip, not remembered. Without the VOD's
+    video (`9000000007` without a file of its own) there's nothing to frame.
     """
     if not video_available:
         return Framing(
@@ -816,6 +819,10 @@ def mock_framing(*, video_available: bool) -> Framing:
         default_layout="stacked",
         stacked_facecam_fraction=DEFAULT_FACECAM_FRACTION,
         message=None,
+        parts=None
+        if interval is None
+        else (FramedPart(start_s=interval[0], end_s=interval[1], kind="facecam"),),
+        facecam_remembered=None,
     )
 
 

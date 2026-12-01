@@ -393,3 +393,23 @@ def test_the_detector_is_kept_with_a_sighting(tmp_path: Path) -> None:
 
     data = json.loads((tmp_path / "vods" / "123.json").read_text(encoding="utf-8"))
     assert data["observations"][0]["detector"] == "haar"
+
+
+def test_a_clip_seen_again_replaces_its_earlier_sighting(tmp_path: Path) -> None:
+    """One clip rendered again counts once (#313); a different clip, or VOD, counts on its own."""
+    from dataclasses import replace
+
+    memory = FacecamMemory(tmp_path)
+    first = replace(seen(weight=4.0), source="a.mp4@10.0-40.0", video_id="123")
+    memory.learn("123", "streamer", first)
+    memory.learn("123", "streamer", replace(first, weight=5.0))
+    memory.learn("123", "streamer", replace(first, source="a.mp4@50.0-80.0"))
+    memory.learn("124", "streamer", replace(first, video_id="124"))
+
+    vod = json.loads((tmp_path / "vods" / "123.json").read_text(encoding="utf-8"))
+    channel = json.loads((tmp_path / "channels" / "streamer.json").read_text(encoding="utf-8"))
+    assert [(o["source"], o["weight"]) for o in vod["observations"]] == [
+        ("a.mp4@10.0-40.0", 5.0),
+        ("a.mp4@50.0-80.0", 4.0),
+    ]
+    assert len(channel["observations"]) == 3

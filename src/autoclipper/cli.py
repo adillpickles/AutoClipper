@@ -46,6 +46,7 @@ if TYPE_CHECKING:
     # Only needed to match the signatures overridden in _RootGroup.
     from typer._click import Context
 
+    from autoclipper.export.captions import CaptionOptions
     from autoclipper.schemas import ClipLength
 
 
@@ -411,6 +412,44 @@ _CAPTION_STYLE_HELP = (
 )
 
 
+class CaptionPlacementOption(StrEnum):
+    """Where captions sit (api-contract.md § 6.6a `placement`, #305)."""
+
+    TOP = "top"
+    CENTER = "center"
+    BOTTOM = "bottom"
+
+
+_CAPTION_COLOR_HELP = "as #RRGGBB (the style's own when omitted). Implies --captions."
+
+
+def _caption_options(
+    text_color: str | None,
+    stroke_color: str | None,
+    highlight_color: str | None,
+    placement: CaptionPlacementOption | None,
+) -> "CaptionOptions | None":
+    """The `--caption-*` flags as `CaptionOptions` (#313), or None when none is given.
+
+    Exits with a usage error naming the flag when a colour isn't ``#RRGGBB``.
+    """
+    from autoclipper.export.captions import CaptionOptions, InvalidCaptionOptionError
+
+    if (text_color, stroke_color, highlight_color, placement) == (None, None, None, None):
+        return None
+    try:
+        return CaptionOptions(
+            text_color=text_color,
+            stroke_color=stroke_color,
+            highlight_color=highlight_color,
+            placement=None if placement is None else placement.value,
+        )
+    except InvalidCaptionOptionError as exc:
+        flag = f"--caption-{exc.field.replace('_', '-')}"
+        typer.echo(f"Error: invalid {flag}: {exc}", err=True)
+        raise typer.Exit(ExitCode.USER_ERROR) from None
+
+
 def _parse_region_option(value: str) -> tuple[float, float, float, float]:
     """Parse ``x,y,width,height`` normalized coordinates from a CLI flag."""
     parts = value.split(",")
@@ -503,6 +542,28 @@ def export(
         CaptionStyleOption | None,
         typer.Option(help=_CAPTION_STYLE_HELP, show_default=False),
     ] = None,
+    caption_text_color: Annotated[
+        str | None,
+        typer.Option(help=f"Caption text colour {_CAPTION_COLOR_HELP}", show_default=False),
+    ] = None,
+    caption_stroke_color: Annotated[
+        str | None,
+        typer.Option(help=f"Caption outline colour {_CAPTION_COLOR_HELP}", show_default=False),
+    ] = None,
+    caption_highlight_color: Annotated[
+        str | None,
+        typer.Option(
+            help=f"Colour of the word being spoken {_CAPTION_COLOR_HELP}", show_default=False
+        ),
+    ] = None,
+    caption_placement: Annotated[
+        CaptionPlacementOption | None,
+        typer.Option(
+            help="Where captions sit: top, center or bottom (the style's own when omitted); "
+            "on a split layout they keep clear of the seam. Implies --captions.",
+            show_default=False,
+        ),
+    ] = None,
     output: Annotated[
         Path | None,
         typer.Option(
@@ -533,6 +594,9 @@ def export(
     if end <= start:
         typer.echo("Error: --end must be after --start", err=True)
         raise typer.Exit(ExitCode.USER_ERROR)
+    caption_options = _caption_options(
+        caption_text_color, caption_stroke_color, caption_highlight_color, caption_placement
+    )
     if facecam_crop is not None and facecam_region is not None:
         typer.echo("Error: pass --facecam-crop or --facecam-region, not both", err=True)
         raise typer.Exit(ExitCode.USER_ERROR)
@@ -577,7 +641,7 @@ def export(
         interval=Interval(start, end),
         output=target,
         layout=layout.value,
-        captions=captions or caption_style is not None,
+        captions=captions or caption_style is not None or caption_options is not None,
         caption_style=(caption_style or CaptionStyleOption.CLASSIC).value,
         overwrite=overwrite,
         stacked_layout=stacked,
@@ -587,6 +651,7 @@ def export(
         facecam_crop=crops["--facecam-crop"],
         video_id=video_id,
         channel=channel,
+        caption_options=caption_options,
     )
     cache = FacecamCache(settings.artifacts_dir / "cache" / "facecam")
     framings: list[ClipFraming] = []
@@ -659,6 +724,28 @@ def highlights(
         CaptionStyleOption | None,
         typer.Option(help=_CAPTION_STYLE_HELP, show_default=False),
     ] = None,
+    caption_text_color: Annotated[
+        str | None,
+        typer.Option(help=f"Caption text colour {_CAPTION_COLOR_HELP}", show_default=False),
+    ] = None,
+    caption_stroke_color: Annotated[
+        str | None,
+        typer.Option(help=f"Caption outline colour {_CAPTION_COLOR_HELP}", show_default=False),
+    ] = None,
+    caption_highlight_color: Annotated[
+        str | None,
+        typer.Option(
+            help=f"Colour of the word being spoken {_CAPTION_COLOR_HELP}", show_default=False
+        ),
+    ] = None,
+    caption_placement: Annotated[
+        CaptionPlacementOption | None,
+        typer.Option(
+            help="Where captions sit: top, center or bottom (the style's own when omitted). "
+            "Implies --captions.",
+            show_default=False,
+        ),
+    ] = None,
     segments: Annotated[
         Path | None,
         typer.Option(
@@ -694,6 +781,9 @@ def highlights(
         resolve_segments,
     )
 
+    caption_options = _caption_options(
+        caption_text_color, caption_stroke_color, caption_highlight_color, caption_placement
+    )
     if not result.is_file():
         typer.echo(f"Error: analysis result not found: {result}", err=True)
         raise typer.Exit(ExitCode.USER_ERROR)
@@ -773,9 +863,10 @@ def highlights(
             segments=chosen,
             output=target,
             order=order.value,  # type: ignore[arg-type]
-            captions=captions or caption_style is not None,
+            captions=captions or caption_style is not None or caption_options is not None,
             overwrite=overwrite,
             caption_style=(caption_style or CaptionStyleOption.CLASSIC).value,
+            caption_options=caption_options,
         )
         rendered = render_highlights(request)
     except InvalidHighlightsBoundsError as exc:

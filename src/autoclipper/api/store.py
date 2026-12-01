@@ -31,6 +31,7 @@ from autoclipper.schemas import (
     CaptionOptions,
     CaptionStyle,
     CreateExportRequest,
+    FramedPart,
     HighlightsSegment,
     JobOptions,
     Order,
@@ -126,7 +127,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     options_json TEXT,
     broadcaster_login TEXT,
     profile_image_url TEXT,
-    renders_tracked INTEGER
+    renders_tracked INTEGER,
+    renders_settled INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs (created_at DESC, seq DESC, job_id DESC);
 
@@ -150,6 +152,11 @@ CREATE TABLE IF NOT EXISTS renders (
     caption_style TEXT,
     caption_options_json TEXT,
     automatic INTEGER,
+    framing_json TEXT,
+    supersedes TEXT,
+    superseded_by TEXT,
+    copy_held INTEGER,
+    copied_to TEXT,
     duration_s REAL,
     created_at TEXT NOT NULL,
     started_at TEXT,
@@ -215,6 +222,9 @@ class StoredJobRecord:
     # Finished under #302 or later, so its automatic renders are marked (`automatic`); jobs
     # finished before it read as False and report no `automatic_renders`.
     renders_tracked: bool = False
+    # Whether its automatic clips were settled (#313): None for jobs from before it (never
+    # settled), False while the settle pass is still to run, True once it has.
+    renders_settled: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -250,6 +260,78 @@ class StoredRenderRecord:
     caption_options: CaptionOptions | None = None
     # Queued by its job when the job finished (§ 6.1a), whatever its queue priority now.
     automatic: bool = False
+    # How an export was framed (#313): see `RenderFraming`. None before #313 and for
+    # highlights videos.
+    framing: "RenderFraming | None" = None
+    # A re-render of a clip whose framing changed (#313): the render it replaces, and on the
+    # replaced (or a failed replacement) the render that stands instead of it.
+    supersedes: str | None = None
+    superseded_by: str | None = None
+    # Its copy into the output folder waits for its job's settle pass (#313); and where its
+    # copy was saved, so a render replacing it saves its copy over that file. False and None
+    # before #313.
+    copy_held: bool = False
+    copied_to: Path | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RenderFraming:
+    """How a finished export was framed (#313), saved so reuse and the API survive a restart.
+
+    Attributes:
+        fingerprint: `autoclipper.export.reframe.layout_fingerprint` of the layout the render
+            encoded; reuse compares it with the layout a new request would get.
+        note_kind: What the export's `layout_note` is about (§ 6.2 `layout_note_kind`).
+        parts: The parts a clip framed part by part showed, in VOD seconds.
+        remembered: ``vod`` or ``channel`` when its facecam came from the facecam memory.
+        layout: `autoclipper.export.clip.layout_signature` of the encoded layout, so reuse can
+            tell a shift a viewer would see from one they wouldn't (`layouts_close`).
+    """
+
+    fingerprint: str | None = None
+    note_kind: str | None = None
+    parts: tuple[FramedPart, ...] | None = None
+    remembered: Literal["vod", "channel"] | None = None
+    layout: object = None
+
+    def to_json(self) -> str:
+        """The framing as saved in the ``framing_json`` column."""
+        return json.dumps(
+            {
+                "fingerprint": self.fingerprint,
+                "note_kind": self.note_kind,
+                "parts": None
+                if self.parts is None
+                else [part.model_dump(mode="json") for part in self.parts],
+                "remembered": self.remembered,
+                "layout": self.layout,
+            },
+            separators=(",", ":"),
+        )
+
+    @classmethod
+    def from_json(cls, raw: object) -> "RenderFraming | None":
+        """A saved framing, or None for NULL or one that can't be read (it's only a hint)."""
+        if raw is None:
+            return None
+        try:
+            data = json.loads(raw) if isinstance(raw, str) else None
+            if not isinstance(data, dict):
+                raise ValueError("framing_json must be a JSON object")
+            parts = data.get("parts")
+            remembered = data.get("remembered")
+            return cls(
+                fingerprint=_parse_opt_str(data.get("fingerprint"), "fingerprint"),
+                note_kind=_parse_opt_str(data.get("note_kind"), "note_kind"),
+                parts=None
+                if parts is None
+                else tuple(FramedPart.model_validate(part) for part in parts),
+                remembered=remembered if remembered in ("vod", "channel") else None,
+                layout=data.get("layout"),
+            )
+        except (ValueError, TypeError) as exc:
+            log.warning("ignoring an unreadable saved framing: %s", exc)
+            return None
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -455,6 +537,24 @@ class JobStore:
                 if column not in render_cols:
                     conn.execute(f"ALTER TABLE renders ADD COLUMN {column} {kind}")
                     conn.commit()
+            # Renders from before #313 have no saved framing; their rows read it as NULL, so a
+            # facecam layout's render without a layout fingerprint renders again once. They
+            # neither replace nor were replaced by another render, hold no copy for the output
+            # folder and have no copy known there, and their jobs read `renders_settled` as
+            # NULL: never settled.
+            for column, kind in (
+                ("framing_json", "TEXT"),
+                ("supersedes", "TEXT"),
+                ("superseded_by", "TEXT"),
+                ("copy_held", "INTEGER"),
+                ("copied_to", "TEXT"),
+            ):
+                if column not in render_cols:
+                    conn.execute(f"ALTER TABLE renders ADD COLUMN {column} {kind}")
+                    conn.commit()
+            if "renders_settled" not in job_cols:
+                conn.execute("ALTER TABLE jobs ADD COLUMN renders_settled INTEGER")
+                conn.commit()
             conn.execute(_SETTINGS_DDL)
             conn.commit()
             return conn
@@ -577,6 +677,7 @@ class JobStore:
             record.broadcaster_login,
             record.profile_image_url,
             1 if record.renders_tracked else 0,
+            None if record.renders_settled is None else int(record.renders_settled),
         )
         with self._lock, self._conn:
             self._conn.execute(
@@ -586,9 +687,9 @@ class JobStore:
                     broadcaster_id, broadcaster_display_name, duration_s, thumbnail_url,
                     candidate_count, result_path, progress_json, warnings_json, error_json,
                     created_at, started_at, updated_at, finished_at, options_json,
-                    broadcaster_login, profile_image_url, renders_tracked
+                    broadcaster_login, profile_image_url, renders_tracked, renders_settled
                 ) VALUES (
-                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
                 )
                 ON CONFLICT(job_id) DO UPDATE SET
                     seq = excluded.seq,
@@ -614,7 +715,8 @@ class JobStore:
                     options_json = excluded.options_json,
                     broadcaster_login = excluded.broadcaster_login,
                     profile_image_url = excluded.profile_image_url,
-                    renders_tracked = excluded.renders_tracked
+                    renders_tracked = excluded.renders_tracked,
+                    renders_settled = excluded.renders_settled
                 """,
                 params,
             )
@@ -648,6 +750,12 @@ class JobStore:
             record.caption_style,
             caption_options_json,
             1 if record.automatic else 0,
+            None if record.framing is None else record.framing.to_json(),
+            record.supersedes,
+            record.superseded_by,
+            1 if record.copy_held else 0,
+            # As the copy returned it, not resolved: it's compared with the folder setting.
+            None if record.copied_to is None else str(record.copied_to),
             record.duration_s,
             _iso(record.created_at),
             _iso(record.started_at),
@@ -661,9 +769,11 @@ class JobStore:
                     render_id, job_id, kind, video_id, captions, request_json, segments_json,
                     sort_order, state, progress_json, error_json, file_path, filename, layout_key,
                     effective_layout, layout_note, caption_style, caption_options_json,
-                    automatic, duration_s, created_at, started_at, updated_at, finished_at
+                    automatic, framing_json, supersedes, superseded_by, copy_held, copied_to,
+                    duration_s, created_at, started_at, updated_at, finished_at
                 ) VALUES (
-                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                    ?, ?
                 )
                 ON CONFLICT(render_id) DO UPDATE SET
                     job_id = excluded.job_id,
@@ -684,6 +794,11 @@ class JobStore:
                     caption_style = excluded.caption_style,
                     caption_options_json = excluded.caption_options_json,
                     automatic = excluded.automatic,
+                    framing_json = excluded.framing_json,
+                    supersedes = excluded.supersedes,
+                    superseded_by = excluded.superseded_by,
+                    copy_held = excluded.copy_held,
+                    copied_to = excluded.copied_to,
                     duration_s = excluded.duration_s,
                     created_at = excluded.created_at,
                     started_at = excluded.started_at,
@@ -804,6 +919,7 @@ def _row_to_job(row: sqlite3.Row, base_dir: Path) -> StoredJobRecord:
             _optional_column(row, "profile_image_url"), "profile_image_url"
         ),
         renders_tracked=bool(_optional_column(row, "renders_tracked")),
+        renders_settled=_optional_flag(_optional_column(row, "renders_settled")),
     )
 
 
@@ -832,6 +948,11 @@ def _parse_caption_options(raw: object) -> CaptionOptions | None:
         raise ValueError("caption_options_json must be a JSON string or null")
     options = CaptionOptions.model_validate_json(raw)
     return None if options.is_default() else options
+
+
+def _optional_flag(raw: object) -> bool | None:
+    """A nullable 0/1 column: NULL stays None."""
+    return None if raw is None else bool(raw)
 
 
 def _optional_column(row: sqlite3.Row, name: str) -> object:
@@ -913,4 +1034,9 @@ def _row_to_render(row: sqlite3.Row, base_dir: Path) -> StoredRenderRecord:
         caption_style=_parse_caption_style(_optional_column(row, "caption_style")),
         caption_options=_parse_caption_options(_optional_column(row, "caption_options_json")),
         automatic=bool(_optional_column(row, "automatic")),
+        framing=RenderFraming.from_json(_optional_column(row, "framing_json")),
+        supersedes=_parse_opt_str(_optional_column(row, "supersedes"), "supersedes"),
+        superseded_by=_parse_opt_str(_optional_column(row, "superseded_by"), "superseded_by"),
+        copy_held=bool(_optional_column(row, "copy_held")),
+        copied_to=_parse_opt_path(_optional_column(row, "copied_to"), base_dir),
     )

@@ -592,6 +592,19 @@ FACECAM_LAYOUTS: Final = frozenset({"stacked", "screenshare"})
 """Layouts with a facecam pane: the only ones `CreateExportRequest.facecam_crop` applies to."""
 
 
+class FramedPart(_Response):
+    """One part of a clip framed part by part (§ 6.2, § 6.7, #301, #313), in VOD seconds.
+
+    ``kind`` is an open enum: ``facecam`` (the facecam stacked over the gameplay),
+    ``full_camera`` (a 9:16 crop on the streamer, whose camera fills the frame) or
+    ``gameplay`` (a 9:16 crop on the action).
+    """
+
+    start_s: float
+    end_s: float
+    kind: str
+
+
 class Export(_Response):
     """A clip export (§ 6.2)."""
 
@@ -621,6 +634,15 @@ class Export(_Response):
     facecam_crop: Rect | None = None
     caption_style: CaptionStyle | None = None
     caption_options: CaptionOptionsField = None
+    # What the layout note is about (#313), an open enum set exactly when `layout_note` is:
+    # ``no_facecam``, ``full_camera``, ``facecam_part`` or ``detection_failed``; null for other
+    # notes (a channel preset, an estimated box, a job option that fell back).
+    layout_note_kind: str | None = None
+    # How a done ``stacked`` export without a ``facecam_crop`` was framed (#301, #313): its
+    # parts in VOD seconds, and whether the facecam came from the VOD's (``vod``) or the
+    # channel's (``channel``) facecam memory. Null when it wasn't framed that way.
+    parts: tuple[FramedPart, ...] | None = None
+    facecam_remembered: Literal["vod", "channel"] | None = None
 
 
 class HighlightsSegment(BaseModel):
@@ -873,6 +895,10 @@ class Framing(_Response):
     # overrides (§ 6.1), so the editor can lock its boxes to the panes' shapes.
     stacked_facecam_fraction: float = Field(gt=0, lt=1)
     message: str | None = None
+    # How a ``stacked`` export of the untrimmed candidate is framed (#301, #313): its parts in
+    # VOD seconds and whether the facecam is the remembered one. Null when not framed that way.
+    parts: tuple[FramedPart, ...] | None = None
+    facecam_remembered: Literal["vod", "channel"] | None = None
 
 
 class Filmstrip(_Response):
