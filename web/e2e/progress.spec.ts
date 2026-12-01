@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { freshVodUrl, highlightedJobId, startAnalysis } from "./flows";
 import { RESULTS_URL, resultsPage } from "./selectors";
@@ -95,6 +95,16 @@ async function holdJob(
   };
 }
 
+/** How many CSS animations are running in `locator`'s element and its descendants. */
+function runningAnimations(locator: Locator): Promise<number> {
+  return locator.evaluate(
+    (element) =>
+      element
+        .getAnimations({ subtree: true })
+        .filter((animation) => animation.playState === "running").length,
+  );
+}
+
 /** Open a new job's page once it's running (held at the audio step in backend mode). */
 async function openRunning(page: Page) {
   const jobId = await startJob(page);
@@ -128,6 +138,12 @@ test("shows each step of a running analysis, then its clips", async ({
   await expect(progress.scene).toHaveAttribute("data-step", "audio");
   await expect(progress.estimate).toBeVisible();
   await expect(progress.announcer).toHaveText(/^Audio: /);
+  // It moves: the scene on the thumbnail and the current step's ring and bar. (The
+  // reduced-motion test below checks that nothing does.)
+  await expect.poll(() => runningAnimations(progress.scene)).toBeGreaterThan(0);
+  await expect
+    .poll(() => runningAnimations(progress.current))
+    .toBeGreaterThan(0);
 
   // When the analysis finishes, the clips take the steps' place.
   held?.release();
@@ -167,14 +183,7 @@ test.describe("on a phone, with reduced motion", () => {
     await expect(progress.scene).toHaveAttribute("data-animated", "false");
     await expect(progress.current).toBeVisible();
     await expect(page.getByTestId("job-step")).not.toBeEmpty();
-    const running = await page.evaluate(
-      () =>
-        document
-          .querySelector("main")
-          ?.getAnimations({ subtree: true })
-          .filter((animation) => animation.playState === "running").length ?? 0,
-    );
-    expect(running).toBe(0);
+    expect(await runningAnimations(page.getByRole("main"))).toBe(0);
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth - window.innerWidth,
     );
