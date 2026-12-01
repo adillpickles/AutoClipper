@@ -565,7 +565,7 @@ describe("ClipEditor", () => {
       options,
       automaticLook(options, true, HEALTH.caption_styles),
     );
-    expect(automatic.caption_options).toEqual(options.caption_options);
+    expect(automatic?.caption_options).toEqual(options.caption_options);
     // The same request: the editor names the classic style the automatic request leaves out,
     // which the server counts as the same (§ 6.1).
     await vi.waitFor(() =>
