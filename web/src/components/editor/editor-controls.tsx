@@ -328,7 +328,10 @@ export function ToolPanel({
   );
 }
 
-/** The Layout panel: the layout thumbnails, and Reset framing once a box has moved. */
+/**
+ * The Layout panel: the layouts' example pictures with the line under them saying what the
+ * selected one does, and Reset framing once a box has moved.
+ */
 export function LayoutPanelContent({
   layouts,
   value,
@@ -350,6 +353,8 @@ export function LayoutPanelContent({
         layouts={layouts}
         layout="grid"
         columns={2}
+        // The phone's bottom sheet is the screen's width: all four in one row.
+        className="max-sm:grid-cols-4!"
         aspect="9/16"
         value={value}
         onChange={onChange}
