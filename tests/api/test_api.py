@@ -235,6 +235,8 @@ def test_health_reports_the_mock_runner(
         "job_runner": "mock",
         "captions_available": False,
         "caption_styles": ["classic", "bold", "karaoke", "boxed", "minimal"],
+        # The mock says it applies caption options so the screens can be built against it.
+        "caption_options": True,
         "layouts": ["center_crop", "stacked", "fit", "screenshare"],
     }
 
@@ -348,6 +350,7 @@ def test_a_job_from_start_to_finish(client: TestClient) -> None:
     assert set(job) == {
         "job_id", "video_id", "video_path", "state", "progress", "warnings", "error",
         "created_at", "started_at", "updated_at", "finished_at", "options", "queue_position",
+        "automatic_renders",
     }  # fmt: skip
     assert job["job_id"].startswith("job_")
     assert len(job["job_id"]) == 4 + 16
@@ -366,7 +369,9 @@ def test_a_job_from_start_to_finish(client: TestClient) -> None:
     assert [c["source"] for c in result["candidates"]] == ["both", "discovered", "viewer_clips"]
     assert result["candidates"][0]["top_signals"] == ["chat_msg_rate_z", "audio_rms_max_z"]
     assert result["candidates"][0]["title"] == "Loud audio & laughing chat"
-    assert "3 viewer clips" in result["candidates"][0]["reason"]
+    # One plain sentence (#303); the numbers are in the details.
+    assert "a few viewers clipped it" in result["candidates"][0]["reason"]
+    assert result["candidates"][0]["display_score"] == 75
     assert len(result["candidates"][0]["signal_details"]) >= 3
     assert result["n_viewer_clips_total"] == 4
     # Made-up timeline activity (#213), one point per 10 s of the 360 s VOD.
@@ -461,7 +466,7 @@ def test_scenario_9000000002_has_no_viewer_clips(client: TestClient) -> None:
             "n_viewer_clips": 0,
             "top_signals": ["chat_msg_rate_z"],
             "title": "Hype chat surge",
-            "reason": "Chat jumped to 4\u00d7 its usual rate with lots of hype reactions",
+            "reason": "Chat got hyped",
             "signal_details": [
                 {
                     "kind": "chat_rate",
@@ -475,6 +480,15 @@ def test_scenario_9000000002_has_no_viewer_clips(client: TestClient) -> None:
                 },
             ],
             "signal_strength": {"chat_z": 2.4, "audio_z": 1.1},
+            "display_score": 58,
+            "grades": {
+                "chat": {"grade": "B", "note": "Clearly more hype in chat than usual"},
+                "audio": {"grade": "C", "note": "A little louder than usual"},
+                "viewer_clips": {
+                    "grade": None,
+                    "note": "Nobody has clipped this VOD yet, so the score leaves viewer clips out",
+                },
+            },
         }
     ]
 
@@ -3009,6 +3023,7 @@ class PipelineProbe:
         self.error = error
         self.calls: list[dict[str, object]] = []
         self.service: MockService | None = None
+        self.on_stage_fraction: Callable[[str, float], None] | None = None
 
     def __call__(
         self,
@@ -3027,8 +3042,10 @@ class PipelineProbe:
         range_end_s: float | None = None,
         clip_length: str = "auto",
         on_broadcaster: Callable[[Broadcaster], None] | None = None,
+        on_stage_fraction: Callable[[str, float], None] | None = None,
     ) -> AnalysisResult:
         del lexicon, clock, on_broadcaster  # unused by the fake; the call records the rest
+        self.on_stage_fraction = on_stage_fraction
         assert self.service is not None
         call: dict[str, object] = {
             "video_id": video_id,
@@ -3103,6 +3120,8 @@ def test_the_health_endpoint_reports_the_pipeline_runner(
         "job_runner": "pipeline",
         "captions_available": False,
         "caption_styles": ["classic", "bold", "karaoke", "boxed", "minimal"],
+        # Pipeline renders don't apply caption options yet (#313 wires them in).
+        "caption_options": False,
         "layouts": ["center_crop", "stacked", "fit", "screenshare"],
     }
 
@@ -3217,9 +3236,10 @@ class GatedAnalysis:
         range_end_s: float | None = None,
         clip_length: str = "auto",
         on_broadcaster: Callable[[Broadcaster], None] | None = None,
+        on_stage_fraction: Callable[[str, float], None] | None = None,
     ) -> AnalysisResult:
         del data_dir, artifacts_dir, tools, lexicon, baseline, clock, on_warnings
-        del range_start_s, range_end_s, clip_length, on_broadcaster
+        del range_start_s, range_end_s, clip_length, on_broadcaster, on_stage_fraction
         with self._lock:
             self.started.append((video_id, video_file))
             self.active.append(video_id)
@@ -3452,9 +3472,10 @@ class ScriptedAnalysis:
         range_end_s: float | None = None,
         clip_length: str = "auto",
         on_broadcaster: Callable[[Broadcaster], None] | None = None,
+        on_stage_fraction: Callable[[str, float], None] | None = None,
     ) -> AnalysisResult:
         del data_dir, artifacts_dir, tools, lexicon, video_file, baseline, clock, on_warnings
-        del range_start_s, range_end_s, clip_length, on_broadcaster
+        del range_start_s, range_end_s, clip_length, on_broadcaster, on_stage_fraction
         assert self.service is not None
         jobs = self.service._jobs.items()  # pyright: ignore[reportPrivateUsage]
         (job_id,) = [job_id for job_id, record in jobs if record.state == "running"]
@@ -3555,7 +3576,7 @@ def test_a_cached_vod_shortens_the_estimate_and_a_range_only_its_ranking(
 
     # Every ingest stage will be passed over: only the features and the ranking are left.
     rest = STAGE_COSTS["computing_features"].seconds(1.0) + STAGE_COSTS["ranking"].seconds(1.0)
-    assert analysis.seen == [(0.0, round(rest, 1))]
+    assert analysis.seen == [(0.0, round(rest))]  # eta_s is whole seconds
 
     # A range of the first half of an uncached VOD shortens only the ranking: ingest and the
     # features cover the whole VOD whatever the range (#265).
@@ -3569,7 +3590,7 @@ def test_a_cached_vod_shortens_the_estimate_and_a_range_only_its_ranking(
     names = list(STAGE_COSTS)
     whole_vod = sum(STAGE_COSTS[name].seconds(1.0) for name in names[:5])
     assert names[5] == "ranking"
-    assert other.seen == [(0.0, round(whole_vod + STAGE_COSTS["ranking"].seconds(0.5), 1))]
+    assert other.seen == [(0.0, round(whole_vod + STAGE_COSTS["ranking"].seconds(0.5)))]
 
 
 @pytest.mark.parametrize("workers", [0, MAX_ANALYSIS_WORKERS + 1])

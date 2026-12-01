@@ -16,6 +16,8 @@ import type {
   ApiError,
   Candidate,
   CandidateMedia,
+  CaptionOptions,
+  CaptionPlacement,
   CaptionStyle,
   ChannelVod,
   ChannelVodsResponse,
@@ -33,6 +35,7 @@ import type {
   Job,
   JobListResponse,
   JobOptions,
+  JobRenderProgress,
   JobRenderSummary,
   JobSummary,
   ListJobsParams,
@@ -49,6 +52,8 @@ import type {
 } from "@/lib/api/types";
 import {
   BUILTIN_PROFILE_IDS,
+  CAPTION_COLOR_PATTERN,
+  CAPTION_PLACEMENTS,
   CAPTION_STYLES,
   CLIP_LENGTHS_S,
   MAX_PROFILES,
@@ -56,7 +61,12 @@ import {
   MIN_RECT_SIZE,
 } from "@/lib/api/types";
 import { INVALID_CHANNEL_MESSAGE, parseChannel } from "@/lib/api/channel";
-import { EXPORT_STAGES, HIGHLIGHTS_STAGES, JOB_STAGES } from "@/lib/api/stages";
+import {
+  EXPORT_STAGES,
+  HIGHLIGHTS_STAGES,
+  JOB_STAGES,
+  LOCAL_AUDIO_MESSAGE,
+} from "@/lib/api/stages";
 import {
   hasSupportedVideoExtension,
   INVALID_VOD_MESSAGE,
@@ -109,7 +119,11 @@ function scenarioFor(videoId: string): Scenario {
     fixture as AnalysisResult;
   switch (videoId) {
     case "9000000002":
-      return { result: result(noClips), warnings: [], fractions: true };
+      return {
+        result: result(noClips),
+        warnings: [],
+        fractions: true,
+      };
     case "9000000003":
       return {
         result: result(chatMissing),
@@ -141,7 +155,11 @@ function scenarioFor(videoId: string): Scenario {
         fractions: false,
       };
     case "9000000006":
-      return { result: result(emptyResult), warnings: [], fractions: true };
+      return {
+        result: result(emptyResult),
+        warnings: [],
+        fractions: true,
+      };
     default: {
       const base = result(exampleResult);
       return {
@@ -402,19 +420,33 @@ export function jobAt(
     };
   }
   const startedAt = iso(startMs);
+  // A job with its own video file converts its audio rather than downloading it, unmeasured
+  // like the server's (§ 3.4, #302).
+  const localAudio = hasVideoFile(stored);
+  const jobProgress = (
+    index: number,
+    fraction: number | null,
+    at: number,
+  ): Progress => {
+    const reported = progress(JOB_STAGES, index, fraction, estimate(at));
+    return localAudio && reported.stage === "downloading_audio"
+      ? { ...reported, message: LOCAL_AUDIO_MESSAGE }
+      : reported;
+  };
   let stageStart = startMs;
   for (let index = 1; index <= lastStage; index++) {
     const length = STAGE_STEPS[index - 1] * stepMs;
     if (now < stageStart + length) {
       const fraction =
         scenario.fractions &&
+        !localAudio &&
         JOB_STAGES[index - 1].stage === "downloading_audio"
           ? Math.min(1, (now - stageStart) / length)
           : null;
       return {
         ...base,
         state: "running",
-        progress: progress(JOB_STAGES, index, fraction, estimate(now)),
+        progress: jobProgress(index, fraction, now),
         warnings: [],
         error: null,
         started_at: startedAt,
@@ -429,7 +461,7 @@ export function jobAt(
     return {
       ...base,
       state: "failed",
-      progress: progress(JOB_STAGES, lastStage, null, estimate(stageStart)),
+      progress: jobProgress(lastStage, null, stageStart),
       warnings: scenario.warnings,
       error: scenario.error,
       started_at: startedAt,
@@ -454,13 +486,51 @@ function jobNow(store: Store, jobId: string, now: number): Job | null {
   if (!stored) return null;
   const starts = schedule(store.jobs);
   const positions = queuePositions(store.jobs, starts, now);
-  return jobAt(
+  const job = jobAt(
     stored,
     now,
     starts.get(jobId),
     MOCK_STEP_MS,
     positions.get(jobId) ?? null,
   );
+  return { ...job, automatic_renders: automaticRendersAt(store, job, now) };
+}
+
+/**
+ * How far a done job's automatic renders have got at `at` (§ 3.4, #302); null until done. The
+ * mock queues them as it reads the store, so they're never still being queued.
+ */
+function automaticRendersAt(
+  store: Store,
+  job: Job,
+  at: number,
+  renderStarts?: Map<string, number>,
+): JobRenderProgress | null {
+  if (job.state !== "done") return null;
+  const starts =
+    renderStarts ?? renderSchedule(store.exports, store.highlights);
+  const states: State[] = [
+    ...Object.values(store.exports)
+      .filter((entry) => entry.auto && entry.export.job_id === job.job_id)
+      .map((entry) =>
+        exportStateAt(entry, at, starts.get(entry.export.export_id)),
+      ),
+    ...Object.values(store.highlights)
+      .filter((entry) => entry.auto && entry.highlights.job_id === job.job_id)
+      .map((entry) =>
+        highlightsStateAt(
+          entry,
+          at,
+          starts.get(entry.highlights.highlights_id),
+        ),
+      ),
+  ];
+  return {
+    total: states.length,
+    done: states.filter((state) => state === "done").length,
+    failed: states.filter((state) => state === "failed").length,
+    queuing: false,
+  };
 }
 
 /**
@@ -493,7 +563,8 @@ function estimateAt(
   const elapsed = Math.min(Math.max(0, elapsedMs), totalMs);
   return {
     overall_fraction: Math.round((elapsed / totalMs) * 1000) / 1000,
-    eta_s: Math.round((totalMs - elapsed) / 100) / 10,
+    // Whole seconds, like the server's (§ 3.4).
+    eta_s: Math.round((totalMs - elapsed) / 1000),
   };
 }
 
@@ -1121,15 +1192,19 @@ function storedExport(
   crop: Rect | null = null,
   facecamCrop: Rect | null = null,
 ): StoredExport {
+  // Normalized; left out when it changes nothing, so older stored records read the same.
+  const { caption_options: asked, ...rest } = request;
+  const captionOptions = captionOptionsFrom(asked, "caption_options");
   return {
     export: {
       export_id: randomId("exp"),
       video_id: videoId,
       created_at: iso(at),
-      ...request,
+      ...rest,
       crop,
       facecam_crop: facecamCrop,
       caption_style: request.caption_style ?? null,
+      ...(captionOptions ? { caption_options: captionOptions } : {}),
     },
     created_ms: at,
     seq,
@@ -1146,6 +1221,7 @@ function storedHighlights(
   captionStyle: CaptionStyle | null,
   at: number,
   seq: number,
+  captionOptions: CaptionOptions | null = null,
 ): StoredHighlights {
   return {
     highlights: {
@@ -1156,6 +1232,7 @@ function storedHighlights(
       order,
       captions,
       caption_style: captionStyle,
+      ...(captionOptions ? { caption_options: captionOptions } : {}),
       created_at: iso(at),
     },
     created_ms: at,
@@ -1190,16 +1267,22 @@ function queueAutomaticOutputs(
   const exports = { ...store.exports };
   const reels = { ...store.highlights };
   const starts = renderSchedule(store.exports, store.highlights);
+  // The job's caption options go with its captions (§ 6.1a, #302).
+  const withOptions = <T extends { captions?: boolean }>(request: T): T =>
+    request.captions && options.caption_options
+      ? { ...request, caption_options: options.caption_options }
+      : request;
   if (clips) {
     for (const candidate of candidates) {
-      const request = automaticExportRequest(
+      const base = automaticExportRequest(
         stored.job_id,
         candidate,
         availability(candidate),
         options,
         look,
       );
-      if (request === null) continue;
+      if (base === null) continue;
+      const request = withOptions(base);
       const existing = Object.values(store.exports).some(
         (entry) =>
           sameExportRequest(entry, request) &&
@@ -1214,9 +1297,10 @@ function queueAutomaticOutputs(
       exports[created.export.export_id] = created;
     }
   }
-  const reel = highlights
+  const automaticReel = highlights
     ? automaticHighlightsRequest(stored.job_id, candidates, availability, look)
     : null;
+  const reel = automaticReel === null ? null : withOptions(automaticReel);
   if (reel !== null) {
     const segments = reel.segments ?? [];
     const existing = Object.values(store.highlights).some(
@@ -1239,6 +1323,7 @@ function queueAutomaticOutputs(
           reel.caption_style ?? null,
           at,
           ++seq,
+          captionOptionsFrom(reel.caption_options, "caption_options"),
         ),
         auto: true,
       };
@@ -1392,7 +1477,8 @@ function sameExportRequest(
     (base.crop ?? null) === null &&
     (base.facecam_crop ?? null) === null &&
     (!request.captions ||
-      captionLook(base.caption_style) === captionLook(request.caption_style))
+      (captionLook(base.caption_style) === captionLook(request.caption_style) &&
+        sameCaptionOptions(base.caption_options, request.caption_options)))
   );
 }
 
@@ -1409,7 +1495,8 @@ function sameHighlights(
     base.order === (request.order ?? "chronological") &&
     base.captions === captions &&
     (!captions ||
-      captionLook(base.caption_style) === captionLook(request.caption_style)) &&
+      (captionLook(base.caption_style) === captionLook(request.caption_style) &&
+        sameCaptionOptions(base.caption_options, request.caption_options))) &&
     base.segments.length === segments.length &&
     base.segments.every(
       (segment, i) =>
@@ -1436,6 +1523,18 @@ function activeJobsByVideo(store: Store, at: number): Map<string, string> {
 }
 
 function doneJobsByVideo(store: Store, at: number): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const [videoId, entry] of doneJobsWithTimes(store, at)) {
+    map.set(videoId, entry.jobId);
+  }
+  return map;
+}
+
+/** Each VOD's most recently finished job and when it finished. */
+function doneJobsWithTimes(
+  store: Store,
+  at: number,
+): Map<string, { finishedAt: string; jobId: string }> {
   const latest = new Map<string, { finishedAt: string; jobId: string }>();
   const starts = schedule(store.jobs);
   for (const stored of Object.values(store.jobs)) {
@@ -1447,11 +1546,7 @@ function doneJobsByVideo(store: Store, at: number): Map<string, string> {
       latest.set(job.video_id, { finishedAt, jobId: job.job_id });
     }
   }
-  const map = new Map<string, string>();
-  for (const [videoId, entry] of latest.entries()) {
-    map.set(videoId, entry.jobId);
-  }
-  return map;
+  return latest;
 }
 
 /** Length of one simulated upload step in browser mock mode. */
@@ -1502,6 +1597,8 @@ export function createMockClient(
         captions_available: true,
         caption_styles: [...CAPTION_STYLES],
         layouts: [...LAYOUTS],
+        // Like the mock server: on, so the caption options screens can be built against it.
+        caption_options: true,
       };
     },
 
@@ -1805,6 +1902,7 @@ export function createMockClient(
               duration_s: evaluated.end_s - evaluated.start_s,
               created_at: evaluated.created_at,
               finished_at: evaluated.finished_at,
+              automatic: entry.auto === true,
             };
           });
 
@@ -1835,6 +1933,7 @@ export function createMockClient(
               duration_s: evaluated.duration_s,
               created_at: evaluated.created_at,
               finished_at: evaluated.finished_at,
+              automatic: entry.auto === true,
             };
           });
 
@@ -1868,6 +1967,7 @@ export function createMockClient(
           queue_position: job.queue_position ?? null,
           broadcaster_login: vod?.broadcaster_login ?? null,
           profile_image_url: vod?.profile_image_url ?? null,
+          automatic_renders: automaticRendersAt(store, job, at, renderStarts),
         };
       });
 
@@ -2093,15 +2193,29 @@ export function createMockClient(
       if (!stored) throw JOB_NOT_FOUND();
       const at = now();
       const jobStarts = schedule(store.jobs);
-      const job = jobAt(stored, at, jobStarts.get(jobId));
+      // The whole Library row goes (§ 3.8, #302): the job and the older analyses of the same
+      // VOD, source and options hidden behind it, so none comes back.
+      const key = jobSourceKey(stored);
+      const members = [
+        stored,
+        ...Object.values(store.jobs)
+          .filter(
+            (entry) => entry.job_id !== jobId && jobSourceKey(entry) === key,
+          )
+          .sort(compareJobsNewestFirst),
+      ];
+      const memberIds = new Set(members.map((entry) => entry.job_id));
+      const states = members.map(
+        (entry) => jobAt(entry, at, jobStarts.get(entry.job_id)).state,
+      );
       const renderStarts = renderSchedule(store.exports, store.highlights);
       const childExports = Object.values(store.exports)
-        .filter((entry) => entry.export.job_id === jobId)
+        .filter((entry) => memberIds.has(entry.export.job_id))
         .map((entry) =>
           exportAt(entry, at, renderStarts.get(entry.export.export_id)),
         );
       const childHighlights = Object.values(store.highlights)
-        .filter((entry) => entry.highlights.job_id === jobId)
+        .filter((entry) => memberIds.has(entry.highlights.job_id))
         .map((entry) =>
           highlightsAt(
             entry,
@@ -2112,8 +2226,8 @@ export function createMockClient(
       // Only a render that is actually running blocks the delete; ones still queued are
       // cancelled with the job (§ 3.8, #187).
       if (
-        job.state === "queued" ||
-        job.state === "running" ||
+        states.includes("queued") ||
+        states.includes("running") ||
         childExports.some((e) => e.state === "running") ||
         childHighlights.some((h) => h.state === "running")
       ) {
@@ -2130,7 +2244,7 @@ export function createMockClient(
         : 0;
       const nextJobs: Record<string, StoredJob> = {};
       for (const [id, entry] of Object.entries(store.jobs)) {
-        if (id === jobId) continue;
+        if (memberIds.has(id)) continue;
         nextJobs[id] =
           entry.start_ms !== undefined
             ? entry
@@ -2138,7 +2252,7 @@ export function createMockClient(
       }
       const nextExports: Record<string, StoredExport> = {};
       for (const [id, entry] of Object.entries(store.exports)) {
-        if (entry.export.job_id === jobId) continue;
+        if (memberIds.has(entry.export.job_id)) continue;
         nextExports[id] =
           entry.start_ms !== undefined
             ? entry
@@ -2146,7 +2260,7 @@ export function createMockClient(
       }
       const nextHighlights: Record<string, StoredHighlights> = {};
       for (const [id, entry] of Object.entries(store.highlights)) {
-        if (entry.highlights.job_id === jobId) continue;
+        if (memberIds.has(entry.highlights.job_id)) continue;
         nextHighlights[id] =
           entry.start_ms !== undefined
             ? entry
@@ -2162,6 +2276,7 @@ export function createMockClient(
         job_id: jobId,
         deleted: true,
         deleted_files: deletedFiles,
+        deleted_job_ids: members.map((entry) => entry.job_id),
       };
     },
 
@@ -2175,6 +2290,11 @@ export function createMockClient(
     },
 
     async createExport(request: CreateExportRequest) {
+      // The body's shape comes first, as on the server (§ 6.1).
+      const captionOptions = captionOptionsFrom(
+        request.caption_options,
+        "caption_options",
+      );
       const { stored, result } = doneJob(request.job_id, now());
       const media = mediaFor(stored, result, request.candidate_id).export;
       if (media.status !== "available") {
@@ -2272,10 +2392,14 @@ export function createMockClient(
           !same ||
           !sameRect(quantisedRect(existing.export.crop), crop) ||
           !sameRect(quantisedRect(existing.export.facecam_crop), facecamCrop) ||
-          // The style only matters with captions on, and null is classic (§ 6.6).
+          // The style and options only matter with captions on; null is classic (§ 6.6).
           (request.captions &&
-            captionLook(existing.export.caption_style) !==
-              captionLook(request.caption_style))
+            (captionLook(existing.export.caption_style) !==
+              captionLook(request.caption_style) ||
+              !sameCaptionOptions(
+                existing.export.caption_options,
+                captionOptions,
+              )))
         ) {
           continue;
         }
@@ -2337,6 +2461,10 @@ export function createMockClient(
     },
 
     async createHighlights(request: CreateHighlightsRequest) {
+      const captionOptions = captionOptionsFrom(
+        request.caption_options,
+        "caption_options",
+      );
       const { stored, result } = doneJob(request.job_id, now());
       const order = request.order ?? "chronological";
       const count = request.count ?? 10;
@@ -2466,8 +2594,12 @@ export function createMockClient(
           existing.highlights.order === order &&
           existing.highlights.captions === captions &&
           (!captions ||
-            captionLook(existing.highlights.caption_style) ===
-              captionLook(captionStyle)) &&
+            (captionLook(existing.highlights.caption_style) ===
+              captionLook(captionStyle) &&
+              sameCaptionOptions(
+                existing.highlights.caption_options,
+                captionOptions,
+              ))) &&
           existing.highlights.segments.length === segments.length &&
           existing.highlights.segments.every(
             (segment, i) =>
@@ -2510,6 +2642,7 @@ export function createMockClient(
         captionStyle,
         at,
         seq,
+        captionOptions,
       );
       const next = {
         ...store,
@@ -2559,9 +2692,14 @@ export function createMockClient(
           "This VOD isn't available on Twitch. It may have been deleted, expired or made private.",
         );
       }
+      const store = current();
+      const at = now();
+      const done = doneJobsWithTimes(store, at).get(videoId);
       return {
         ...info,
-        existing_job_id: doneJobsByVideo(current(), now()).get(videoId) ?? null,
+        existing_job_id: done?.jobId ?? null,
+        existing_job_finished_at: done?.finishedAt ?? null,
+        active_job_id: activeJobsByVideo(store, at).get(videoId) ?? null,
       };
     },
 
@@ -2809,6 +2947,12 @@ function jobOptionsFrom(request: CreateJobRequest): JobOptions {
     ),
     captions: optionalBoolean(request.captions, "captions"),
   };
+  // Echoed only when it changes something, so jobs read like they did before #302.
+  const captionOptions = captionOptionsFrom(
+    request.caption_options,
+    "caption_options",
+  );
+  if (captionOptions) options.caption_options = captionOptions;
   let message: string | null = null;
   if (start !== null && start < 0) {
     message = "The range can't start before the beginning of the VOD.";
@@ -2829,6 +2973,69 @@ function jobOptionsFrom(request: CreateJobRequest): JobOptions {
 
 function checkCaptionStyle(style: unknown): void {
   optionalEnum<CaptionStyle>(style, CAPTION_STYLES, "caption_style");
+}
+
+const CAPTION_OPTION_FIELDS: readonly (keyof CaptionOptions)[] = [
+  "text_color",
+  "stroke_color",
+  "highlight_color",
+  "placement",
+];
+
+/**
+ * Caption options checked and normalized like the server's (§ 6.6a, #302): `#RRGGBB` colours
+ * upper-cased, a placement from `CAPTION_PLACEMENTS`, and null when nothing is set. A bad value
+ * is `422 invalid_request` naming e.g. `caption_options.text_color`.
+ */
+export function captionOptionsFrom(
+  value: unknown,
+  field: string,
+): CaptionOptions | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "object" || Array.isArray(value)) {
+    throw invalidRequest(field, `${field} has an invalid value`);
+  }
+  const raw = value as Record<string, unknown>;
+  for (const key of Object.keys(raw)) {
+    if (!(CAPTION_OPTION_FIELDS as readonly string[]).includes(key)) {
+      throw invalidRequest(
+        `${field}.${key}`,
+        `${field}.${key} isn't a known field`,
+      );
+    }
+  }
+  const color = (key: "text_color" | "stroke_color" | "highlight_color") => {
+    const given = raw[key];
+    if (given === undefined || given === null) return null;
+    if (typeof given !== "string" || !CAPTION_COLOR_PATTERN.test(given)) {
+      throw invalidRequest(
+        `${field}.${key}`,
+        `${field}.${key} has an invalid value`,
+      );
+    }
+    return given.toUpperCase();
+  };
+  const options: CaptionOptions = {
+    text_color: color("text_color"),
+    stroke_color: color("stroke_color"),
+    highlight_color: color("highlight_color"),
+    placement: optionalEnum<CaptionPlacement>(
+      raw.placement,
+      CAPTION_PLACEMENTS,
+      `${field}.placement`,
+    ),
+  };
+  return CAPTION_OPTION_FIELDS.every((key) => options[key] === null)
+    ? null
+    : options;
+}
+
+/** Whether two renders' caption options are the same look; missing and null are both none. */
+function sameCaptionOptions(a: unknown, b: unknown): boolean {
+  const left = captionOptionsFrom(a ?? null, "caption_options");
+  const right = captionOptionsFrom(b ?? null, "caption_options");
+  if (left === null || right === null) return left === right;
+  return CAPTION_OPTION_FIELDS.every((key) => left[key] === right[key]);
 }
 
 /** The style a render uses: `null` (or none) is classic (§ 6.6). */
@@ -2895,6 +3102,11 @@ function findCandidate(result: AnalysisResult, candidateId: string) {
     );
   }
   return candidate;
+}
+
+/** Whether a job has its own video file: a `video_path` or an upload. */
+function hasVideoFile(stored: StoredJob): boolean {
+  return stored.video_path !== null || (stored.upload_id ?? null) !== null;
 }
 
 /** Whether the mock has video for a job: every VOD but 9000000007, unless it has a file. */
@@ -3292,6 +3504,7 @@ const PROFILE_FIELDS = new Set([
   "caption_style",
   "captions",
   "clip_length",
+  "caption_options",
 ]);
 
 function profileFrom(raw: unknown, index: number): Profile {
@@ -3342,7 +3555,17 @@ function profileFrom(raw: unknown, index: number): Profile {
         Object.keys(CLIP_LENGTHS_S),
         field("clip_length"),
       ) ?? "auto",
+    // Like a job's, kept only when it changes something (#302).
+    ...withCaptionOptions(
+      captionOptionsFrom(profile.caption_options, field("caption_options")),
+    ),
   };
+}
+
+function withCaptionOptions(options: CaptionOptions | null): {
+  caption_options?: CaptionOptions;
+} {
+  return options ? { caption_options: options } : {};
 }
 
 /** The profiles to save, checked like the server: shape first, then the rules (§ 9.10). */

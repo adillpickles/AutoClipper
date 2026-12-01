@@ -259,6 +259,7 @@ DEFAULT_OPTIONS = {
     "layout": None,
     "caption_style": None,
     "captions": None,
+    "caption_options": None,
 }
 
 
@@ -286,7 +287,7 @@ def test_job_options_are_echoed_listed_and_persisted(make: Callable[..., TestCli
     }
     client = make()
     job = _done_job(client, **options)
-    expected = {**options, "range_start_s": None}
+    expected = {**options, "range_start_s": None, "caption_options": None}
     assert job["options"] == expected
     assert client.get(f"{API}/jobs").json()["items"][0]["options"] == expected
     status = client.post(f"{API}/jobs/status", json={"job_ids": [job["job_id"]]}).json()
@@ -465,16 +466,24 @@ def test_mock_progress_estimates_rise_while_the_eta_falls(
             if record.progress is not None:
                 seen.append((record.progress.overall_fraction, record.progress.eta_s))
 
+    def record_part(self: MockService, share: float) -> None:
+        del share
+        record_progress(self)
+
     monkeypatch.setattr(MockService, "_sleep", record_progress)
+    monkeypatch.setattr(MockService, "_sleep_part", record_part)
     client = make(step_s=1.0)
 
     job = _done_job(client)
 
+    # The audio stage moves through its made-up fractions (0, 0.35, 0.71 of the stage, #302).
     assert seen == [
         (0.0, 6.0),
         (0.167, 5.0),
         (0.333, 4.0),
         (0.5, 3.0),
+        (0.558, 3.0),
+        (0.618, 2.0),
         (0.667, 2.0),
         (0.833, 1.0),
     ]
@@ -583,6 +592,8 @@ def test_the_mock_looks_up_any_valid_vod(client: TestClient) -> None:
         "created_at": "2026-10-12T18:00:00Z",
         "duration_s": 360.0,
         "existing_job_id": None,
+        "existing_job_finished_at": None,
+        "active_job_id": None,
     }
     assert info["profile_image_url"].startswith("data:image/svg+xml,")
     assert info["thumbnail_url"].startswith("data:image/svg+xml,")
@@ -655,6 +666,8 @@ def test_the_pipeline_lookup_asks_twitch_and_prefills_the_next_job(
         "duration_s": 11313.0,
         "thumbnail_url": "https://example.invalid/thumb-320x180.jpg",
         "existing_job_id": None,
+        "existing_job_finished_at": None,
+        "active_job_id": None,
     }
     job = client.post(f"{API}/jobs", json={"vod": "9100000001"}).json()
     (summary,) = client.post(f"{API}/jobs/status", json={"job_ids": [job["job_id"]]}).json()
@@ -738,6 +751,7 @@ def test_a_fresh_library_has_the_three_builtin_profiles(client: TestClient) -> N
         "caption_style": "classic",
         "captions": True,
         "clip_length": "auto",
+        "caption_options": None,
     }
 
 

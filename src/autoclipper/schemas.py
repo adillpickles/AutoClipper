@@ -10,7 +10,7 @@ import math
 import re
 from typing import Annotated, Final, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from autoclipper.analysis import (
     AnalysisResult,
@@ -33,6 +33,8 @@ __all__ = [
     "ArchiveStatus",
     "Candidate",
     "CandidateMedia",
+    "CaptionOptions",
+    "CaptionPlacement",
     "CaptionStyle",
     "ChannelInfo",
     "ChannelVod",
@@ -56,6 +58,7 @@ __all__ = [
     "JobListResponse",
     "JobOptions",
     "JobOutputs",
+    "JobRenderProgress",
     "JobRenderSummary",
     "JobSummary",
     "OutputCopy",
@@ -79,6 +82,7 @@ __all__ = [
     "VideoUpload",
     "VodInfo",
     "VodSummary",
+    "caption_options_or_none",
     "parse_channel",
     "parse_vod",
 ]
@@ -96,6 +100,8 @@ type CaptionStyle = Literal["classic", "bold", "karaoke", "boxed", "minimal"]
 # Clip length presets for analysis (§ 3.1); `auto` is the default 20-45 s.
 type ClipLength = Literal["auto", "short", "medium", "long"]
 type Order = Literal["chronological", "rank"]
+# Where burned-in captions sit (§ 6.6a); null keeps the caption style's own height.
+type CaptionPlacement = Literal["top", "center", "bottom"]
 
 CAPTION_STYLES: Final[tuple[CaptionStyle, ...]] = ("classic", "bold", "karaoke", "boxed", "minimal")
 """Every caption style the contract defines, in display order (§ 6.6)."""
@@ -116,6 +122,7 @@ MIN_RECT_SIZE: Final = 0.05
 
 _RECT_TOLERANCE: Final = 1e-6
 _ID_PATTERN: Final = r"^[A-Za-z0-9_-]{1,64}$"
+_HEX_COLOR: Final = re.compile(r"^#[0-9A-Fa-f]{6}$")
 type PreflightStatus = Literal["ok", "warn", "fail"]
 type ToolSetupState = Literal["idle", "running", "done", "failed"]
 type ToolSetupName = Literal["ffmpeg", "twitch_downloader"]
@@ -242,6 +249,50 @@ class JobOutputs(BaseModel):
     highlights: bool = False
 
 
+class CaptionOptions(BaseModel):
+    """Changes to a caption style's look (§ 6.6a): its colours and where captions sit.
+
+    A null field keeps the style's own value. Colours are ``#RRGGBB``, any case, kept
+    upper-case. An object whose fields are all null is the style's own look and is stored and
+    echoed as null (`caption_options_or_none`), so ``{}`` and ``null`` are the same request.
+    Strict in requests, echoed in responses.
+    """
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    text_color: str | None = None
+    stroke_color: str | None = None
+    # The lit word: `bold`'s word being spoken and `karaoke`'s words already spoken; `classic`,
+    # `boxed` and `minimal` light the word being spoken in it when it's set.
+    highlight_color: str | None = None
+    placement: CaptionPlacement | None = None
+
+    @field_validator("text_color", "stroke_color", "highlight_color")
+    @classmethod
+    def _hex_color(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if _HEX_COLOR.fullmatch(value) is None:
+            raise ValueError("must be a colour written #RRGGBB")
+        return value.upper()
+
+    def is_default(self) -> bool:
+        """True when every field is null: the caption style's own look."""
+        return all(
+            value is None
+            for value in (self.text_color, self.stroke_color, self.highlight_color, self.placement)
+        )
+
+
+def caption_options_or_none(options: CaptionOptions | None) -> CaptionOptions | None:
+    """`options`, or None when it changes nothing (absent, or every field null)."""
+    return None if options is None or options.is_default() else options
+
+
+# How every model holds caption options: an object that changes nothing becomes null.
+CaptionOptionsField = Annotated[CaptionOptions | None, AfterValidator(caption_options_or_none)]
+
+
 class JobOptions(BaseModel):
     """A job's analysis and output options, as stored and echoed on `Job` (§ 3.1, § 3.2).
 
@@ -258,6 +309,8 @@ class JobOptions(BaseModel):
     layout: Layout | None = None
     caption_style: CaptionStyle | None = None
     captions: bool | None = None
+    # Colours and placement for the automatic renders' captions (§ 6.6a); null is the style's.
+    caption_options: CaptionOptionsField = None
 
     @field_validator("range_start_s", "range_end_s")
     @classmethod
@@ -316,6 +369,7 @@ class CreateJobRequest(_Request):
     layout: Layout | None = None
     caption_style: CaptionStyle | None = None
     captions: bool | None = None
+    caption_options: CaptionOptionsField = None
 
     @field_validator("range_start_s", "range_end_s")
     @classmethod
@@ -336,7 +390,23 @@ class CreateJobRequest(_Request):
             layout=self.layout,
             caption_style=self.caption_style,
             captions=self.captions,
+            caption_options=self.caption_options,
         )
+
+
+class JobRenderProgress(_Response):
+    """How far the renders a job makes by itself once it's done have got (§ 3.4, § 6.1a).
+
+    They are the job's automatic renders (`JobRenderSummary.automatic`): its top clips and, when
+    it asked for one, its highlights video. Renders dropped by the waiting cap aren't counted.
+    """
+
+    total: int = Field(ge=0)
+    done: int = Field(ge=0)
+    failed: int = Field(ge=0)
+    # True for the moment between the job turning done and its renders being queued: `total`
+    # isn't known yet.
+    queuing: bool = False
 
 
 class Job(_Response):
@@ -357,6 +427,8 @@ class Job(_Response):
     options: JobOptions = JobOptions()
     # 1-based place in the analysis queue while queued (1 = starts next), else null.
     queue_position: int | None = Field(default=None, ge=1)
+    # Once done: how far its automatic renders have got (§ 3.4); null before and when failed.
+    automatic_renders: JobRenderProgress | None = None
 
 
 class JobRenderSummary(_Response):
@@ -371,6 +443,8 @@ class JobRenderSummary(_Response):
     duration_s: FiniteFloat | None
     created_at: UtcDatetime
     finished_at: UtcDatetime | None
+    # Queued by the job itself when it finished (§ 6.1a), not asked for by a user.
+    automatic: bool = False
 
 
 class ArchiveOmission(_Response):
@@ -424,6 +498,8 @@ class JobSummary(_Response):
     queue_position: int | None = Field(default=None, ge=1)
     broadcaster_login: str | None = None
     profile_image_url: str | None = None
+    # As on `Job` (§ 3.4).
+    automatic_renders: JobRenderProgress | None = None
 
 
 class JobListResponse(_Response):
@@ -449,6 +525,8 @@ class DeleteJobResponse(_Response):
     job_id: str
     deleted: Literal[True] = True
     deleted_files: int = Field(ge=0)
+    # Every job removed: `job_id` and the older analyses of its Library row (§ 3.8).
+    deleted_job_ids: tuple[str, ...] = ()
 
 
 class PreviewMedia(_Response):
@@ -499,6 +577,8 @@ class CreateExportRequest(_Request):
     crop: Rect | None = None
     facecam_crop: Rect | None = None
     caption_style: CaptionStyle | None = None
+    # Colours and placement of the captions (§ 6.6a); null is the style's own look.
+    caption_options: CaptionOptionsField = None
 
     @field_validator("start_s", "end_s")
     @classmethod
@@ -540,6 +620,7 @@ class Export(_Response):
     crop: Rect | None = None
     facecam_crop: Rect | None = None
     caption_style: CaptionStyle | None = None
+    caption_options: CaptionOptionsField = None
 
 
 class HighlightsSegment(BaseModel):
@@ -572,6 +653,7 @@ class CreateHighlightsRequest(_Request):
     order: Order = "chronological"
     captions: bool = False
     caption_style: CaptionStyle | None = None
+    caption_options: CaptionOptionsField = None
 
 
 class HighlightsVideo(_Response):
@@ -594,6 +676,7 @@ class HighlightsVideo(_Response):
     updated_at: UtcDatetime
     finished_at: UtcDatetime | None
     caption_style: CaptionStyle | None = None
+    caption_options: CaptionOptions | None = None
 
 
 class Health(_Response):
@@ -605,6 +688,8 @@ class Health(_Response):
     captions_available: bool = False
     # The caption styles this server renders (§ 6.6, open enum); requests must use one of them.
     caption_styles: tuple[str, ...] = ("classic",)
+    # Whether renders apply `caption_options` (§ 6.6a); they're accepted and stored either way.
+    caption_options: bool = False
     # The layouts this server renders (§ 6.1, open enum); job and profile layouts must be one.
     layouts: tuple[str, ...] = ("center_crop", "stacked")
 
@@ -732,6 +817,11 @@ class VodInfo(_Response):
     thumbnail_url: str | None
     # The newest job of this VOD that is done with its result on disk (any source or options).
     existing_job_id: str | None
+    # When `existing_job_id` finished, so the setup page can say "analyzed 2 days ago".
+    existing_job_finished_at: UtcDatetime | None = None
+    # The newest queued or running job of this VOD (any source or options), like
+    # `ChannelVod.active_job_id`, so the setup page can open its progress instead.
+    active_job_id: str | None = None
 
 
 type MediaStatus = Literal["ready", "preparing", "unavailable"]
@@ -909,6 +999,8 @@ class Profile(BaseModel):
     caption_style: CaptionStyle | None = None
     captions: bool | None = None
     clip_length: ClipLength = "auto"
+    # As on a job (§ 3.1, § 6.6a); the built-ins have none.
+    caption_options: CaptionOptionsField = None
 
     @field_validator("name")
     @classmethod

@@ -89,7 +89,7 @@ from autoclipper.features.speech import (
 )
 from autoclipper.ffmpeg import FFmpegError, MediaInfo, Runner, probe
 from autoclipper.ingest.catalog import CatalogEntry, read_catalog
-from autoclipper.ingest.chat_coverage import partly_missing_warning
+from autoclipper.ingest.chat_coverage import chat_coverage
 from autoclipper.ingest.media import normalized_audio_path, validate_video_id
 from autoclipper.ingest.twitch_api import Broadcaster, Vod
 from autoclipper.ingest.vod import (
@@ -129,6 +129,16 @@ DEFAULT_SCORER: Final = "chat_loudness"
 
 VIDEO_MISMATCH_TOLERANCE_S: Final = 2.0
 """How far a --video file's duration may be from the VOD's (api-contract.md § 3.1)."""
+
+AUDIO_DOWNLOAD_SHARE: Final = 85.2 / (85.2 + 35.0)
+"""The download's share of the ``downloading_audio`` stage (#287), about 71 %.
+
+The pilot ingest (docs/data/pilot-report.md § 9) took 85.2 s per VOD-hour to download audio.
+Checking the downloaded file and converting it to WAV took about 35 s per VOD-hour in #302's
+real-run check, on a machine running other work (the pilot's 5.2 s per hour timed the
+conversion alone). The stage's ``stage_fraction`` is the download's fraction times
+this, and holds there while the file is checked and converted.
+`autoclipper.api.estimate.STAGE_COSTS` uses the same figures."""
 
 type FailureCode = Literal[
     "invalid_range",
@@ -200,6 +210,7 @@ def analyze_vod(
     range_end_s: float | None = None,
     clip_length: ClipLength = "auto",
     on_broadcaster: Callable[[Broadcaster], None] | None = None,
+    on_stage_fraction: Callable[[str, float], None] | None = None,
 ) -> AnalysisResult:
     """Run the whole pipeline for one VOD and write its ranked candidates.
 
@@ -250,6 +261,12 @@ def analyze_vod(
             else from the channel's row cached on disk (no avatar). Not called when neither has
             it. An exception it raises propagates and fails the run. The API worker uses it for
             the job's ``broadcaster_login`` and ``profile_image_url`` (#265).
+        on_stage_fraction: Called with a stage name and the fraction of it done (0-1) while
+            the stage measures one (#287): ``downloading_audio`` while the audio downloads (the
+            download's fraction times `AUDIO_DOWNLOAD_SHARE`), throttled to about once a second.
+            Never called for a stage that doesn't measure its progress, nor while a file the
+            user has is converted. An exception it raises is logged and stops the reports. The
+            API worker uses it for the job's ``stage_fraction`` and estimate (§ 3.4).
 
     Returns:
         The written `AnalysisResult`, ranked candidates first.
@@ -362,6 +379,11 @@ def analyze_vod(
                 f"{step.step}_missing", _missing_message(step.step, step.outcome, step.detail)
             )
 
+    def audio_progress(fraction: float) -> None:
+        # The download is most of the audio stage; the WAV conversion is the rest (#287).
+        if on_stage_fraction is not None:
+            on_stage_fraction("downloading_audio", round(fraction * AUDIO_DOWNLOAD_SHARE, 4))
+
     _timed(
         "ingest",
         lambda: ingest_vod(
@@ -371,6 +393,7 @@ def analyze_vod(
             media_file=video_file,
             after_vod_meta=check_vod,
             on_step=None if (on_stage is None and on_warnings is None) else step_stage,
+            on_audio_progress=None if on_stage_fraction is None else audio_progress,
         ),
     )
     catalog = read_catalog(data_dir)
@@ -487,11 +510,13 @@ def analyze_vod(
     # The chat replay is read once: its features, and its message count for the result (#188).
     n_chat_messages: int | None = None
     chat_features: pl.DataFrame | None = None
+    # Stretches the replay lost (#240): no chat reading there for the Chat grade (#303).
+    chat_gaps: tuple[tuple[float, float], ...] = ()
     if chat_ok:
         messages = pl.read_parquet(chat_path(data_dir, video_id))
         n_chat_messages = messages.height
-        # A replay with long holes inside busy chat (#240), counted inside the range only.
-        gappy = partly_missing_warning(messages["offset_s"].to_list(), vod.duration_s, span=span)
+        # A replay with long holes inside busy chat (#240), warned about inside the range only.
+        gappy, chat_gaps = _chat_gaps(messages["offset_s"].to_list(), vod.duration_s, span)
         if gappy is not None:
             add_warning("chat_partly_missing", gappy)
         chat_features = _timed(
@@ -622,6 +647,10 @@ def analyze_vod(
             duration_s=vod.duration_s,
             audio_path=audio_wav,
             ranking_flags=flags,
+            # Whether the VOD's clips couldn't be fetched (None) or it has none (0), and its
+            # clip rate, for the Viewer clips grade; lost chat isn't graded as quiet (#303).
+            n_viewer_clips_total=n_viewer_clips_total,
+            chat_missing_spans=chat_gaps or None,
         ),
     )
     if title_polisher is not None:
@@ -1072,6 +1101,22 @@ def _broadcaster(
         )
         return broadcaster_id, None
     return (cached.display_name, cached) if cached is not None else (broadcaster_id, None)
+
+
+def _chat_gaps(
+    offsets_s: Sequence[float], duration_s: float, span: tuple[float, float] | None
+) -> tuple[str | None, tuple[tuple[float, float], ...]]:
+    """The replay's ``chat_partly_missing`` warning and suspect gaps, from one coverage check.
+
+    The warning names only the gaps overlapping `span` (#265); the gaps are all of them, for
+    the Chat grade. A VOD without a positive length (Helix reports ``0s`` for some) can't be
+    measured: no warning and no gaps.
+    """
+    if not (math.isfinite(duration_s) and duration_s > 0):
+        return None, ()
+    coverage = chat_coverage(offsets_s, duration_s)
+    warning = coverage.warning_message(span=span) if coverage.suspect_gaps_in(span) else None
+    return warning, coverage.suspect_gaps
 
 
 def result_path(artifacts_dir: Path, video_id: str, out_path: Path | None = None) -> Path:

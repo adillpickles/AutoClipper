@@ -200,6 +200,7 @@ def ingest_vod(
     media_file: Path | None = None,
     after_vod_meta: Callable[[Vod | None], None] | None = None,
     on_step: Callable[[StepResult], None] | None = None,
+    on_audio_progress: Callable[[float], None] | None = None,
 ) -> IngestReport:
     """Run the four ingest steps for one VOD, skipping the ones already done.
 
@@ -220,6 +221,9 @@ def ingest_vod(
             ``after_vod_meta`` passes, so a VOD rejected there never reads as completed. The
             API worker uses it to report job progress (api-contract.md § 3.4); an exception it
             raises propagates like ``after_vod_meta``'s.
+        on_audio_progress: Called with the fraction of the audio download done while it runs
+            (#287), throttled; not while a file the user has is converted. An exception it
+            raises is logged and stops the reports, never the download.
 
     Raises:
         InvalidVideoIdError: `video_id` isn't a Twitch video ID.
@@ -490,7 +494,11 @@ def ingest_vod(
                 # normalize_audio call never reuses it by duration alone.
                 _unlink_quietly(wav)
                 audio = prepare_vod_audio(
-                    video_id, data_dir=data_dir, downloader=tools.downloader, runner=tools.runner
+                    video_id,
+                    data_dir=data_dir,
+                    downloader=tools.downloader,
+                    runner=tools.runner,
+                    on_progress=on_audio_progress,
                 )
             if media_file is not None and vod is not None:
                 _check_media_length(audio.duration_s, vod.duration_s, media_file)

@@ -19,6 +19,7 @@ from autoclipper.analysis import (
     AnalysisResult,
     AnalysisWarning,
     Candidate,
+    CandidateGrades,
     ScorerInfo,
     SignalDetail,
     SignalStrength,
@@ -98,6 +99,26 @@ def _vod(video_id: str, number: int, duration_s: float, created_at: datetime) ->
 
 _GENERATED_AT: Final = datetime(2026, 10, 19, 15, 2, 41, tzinfo=UTC)
 
+type _Grade = tuple[str | None, str]
+"""A family's letter (None when it wasn't available) and its note."""
+
+_CLIPPED_ELSEWHERE: Final = "Viewers clipped other moments of this stream, but not this one"
+
+
+def _grades(chat: _Grade, audio: _Grade, viewer_clips: _Grade) -> CandidateGrades:
+    """A scenario candidate's grades (#303, docs/ml/scores-and-grades.md), as the § 4.7 examples."""
+    return CandidateGrades.model_validate(
+        {
+            family: {"grade": grade, "note": note}
+            for family, (grade, note) in (
+                ("chat", chat),
+                ("audio", audio),
+                ("viewer_clips", viewer_clips),
+            )
+        }
+    )
+
+
 _EXAMPLE_CANDIDATES: Final = (
     Candidate(
         candidate_id="c001",
@@ -110,8 +131,8 @@ _EXAMPLE_CANDIDATES: Final = (
         top_signals=("chat_msg_rate_z", "audio_rms_max_z"),
         title="Loud audio & laughing chat",
         reason=(
-            "Chat jumped to 6\u00d7 its usual rate with lots of laugh reactions; "
-            "loudest moment of the stream; 3 viewer clips"
+            "Chat erupted in laughter while the stream hit its loudest point, and a few viewers "
+            "clipped it"
         ),
         signal_details=(
             SignalDetail(
@@ -132,6 +153,12 @@ _EXAMPLE_CANDIDATES: Final = (
             ),
         ),
         signal_strength=SignalStrength(chat_z=3.4, audio_z=2.6),
+        display_score=75,
+        grades=_grades(
+            ("A", "Chat was far busier than usual"),
+            ("B", "Clearly louder than usual for this stream"),
+            ("B", "A few viewers clipped this moment"),
+        ),
     ),
     Candidate(
         candidate_id="c002",
@@ -143,7 +170,7 @@ _EXAMPLE_CANDIDATES: Final = (
         n_viewer_clips=0,
         top_signals=("audio_rms_max_z",),
         title="Loud audio spike",
-        reason="Sudden audio loudness spike; trimmed cleanly on speech pauses",
+        reason="The audio got loud",
         signal_details=(
             SignalDetail(
                 kind="audio_loudness",
@@ -157,6 +184,12 @@ _EXAMPLE_CANDIDATES: Final = (
             ),
         ),
         signal_strength=SignalStrength(chat_z=0.8, audio_z=2.9),
+        display_score=44,
+        grades=_grades(
+            ("D", "Chat stayed near its usual pace"),
+            ("B", "Clearly louder than usual for this stream"),
+            ("D", _CLIPPED_ELSEWHERE),
+        ),
     ),
     Candidate(
         candidate_id="c003",
@@ -168,7 +201,7 @@ _EXAMPLE_CANDIDATES: Final = (
         n_viewer_clips=1,
         top_signals=(),
         title="Viewer-clipped moment",
-        reason="1 viewer clip",
+        reason="A viewer clipped it",
         signal_details=(
             SignalDetail(
                 kind="viewer_clips",
@@ -177,6 +210,16 @@ _EXAMPLE_CANDIDATES: Final = (
             ),
         ),
         signal_strength=SignalStrength(chat_z=0.6, audio_z=0.4),
+        display_score=33,
+        grades=_grades(
+            ("D", "Chat stayed near its usual pace"),
+            (
+                None,
+                "The audio is silent here (often music muted out of the VOD), so the score "
+                "leaves it out",
+            ),
+            ("C", "One viewer clipped this moment"),
+        ),
     ),
 )
 
@@ -274,7 +317,7 @@ def scenario_for(video_id: str) -> Scenario:
                     n_viewer_clips=0,
                     top_signals=("chat_msg_rate_z",),
                     title="Hype chat surge",
-                    reason="Chat jumped to 4\u00d7 its usual rate with lots of hype reactions",
+                    reason="Chat got hyped",
                     signal_details=(
                         SignalDetail(
                             kind="chat_rate",
@@ -288,6 +331,15 @@ def scenario_for(video_id: str) -> Scenario:
                         ),
                     ),
                     signal_strength=SignalStrength(chat_z=2.4, audio_z=1.1),
+                    display_score=58,
+                    grades=_grades(
+                        ("B", "Clearly more hype in chat than usual"),
+                        ("C", "A little louder than usual"),
+                        (
+                            None,
+                            "Nobody has clipped this VOD yet, so the score leaves viewer clips out",
+                        ),
+                    ),
                 ),
             ),
         )
@@ -312,7 +364,7 @@ def scenario_for(video_id: str) -> Scenario:
                     n_viewer_clips=0,
                     top_signals=("audio_rms_max_z",),
                     title="Loudest moment of stream",
-                    reason="Loudest moment of the stream",
+                    reason="The stream hit its loudest point",
                     signal_details=(
                         SignalDetail(
                             kind="audio_loudness",
@@ -321,7 +373,18 @@ def scenario_for(video_id: str) -> Scenario:
                         ),
                     ),
                     signal_strength=SignalStrength(chat_z=None, audio_z=2.1),
+                    display_score=45,
+                    grades=_grades(
+                        (
+                            None,
+                            "No chat replay was available for this VOD, so the score leaves "
+                            "chat out",
+                        ),
+                        ("B", "Clearly louder than usual for this stream"),
+                        ("D", _CLIPPED_ELSEWHERE),
+                    ),
                 ),
+                # As a result saved before #303 has it: no display score, no grades.
                 Candidate(
                     candidate_id="c002",
                     rank=2,
@@ -380,15 +443,27 @@ def scenario_for(video_id: str) -> Scenario:
     return Scenario(result=_example_result(video_id))
 
 
+LOCAL_AUDIO_MESSAGE: Final = "Converting the video's audio"
+"""``downloading_audio``'s message for a job with its own video file (a ``video_path`` or an
+upload, #302): nothing is downloaded, the file's audio is converted (§ 3.4)."""
+
+
 def stage_progress(
     index: int,
     fraction: float | None = None,
     *,
     overall_fraction: float | None = None,
     eta_s: float | None = None,
+    local_audio: bool = False,
 ) -> Progress:
-    """`Progress` for the 1-based analysis stage `index`."""
+    """`Progress` for the 1-based analysis stage `index`.
+
+    With `local_audio` (the job has its own video file), ``downloading_audio`` says it converts
+    the file's audio instead of downloading it.
+    """
     stage, message = JOB_STAGES[index - 1]
+    if local_audio and stage == "downloading_audio":
+        message = LOCAL_AUDIO_MESSAGE
     return Progress(
         stage=stage,
         stage_index=index,
@@ -400,17 +475,32 @@ def stage_progress(
     )
 
 
-def mock_stage_progress(index: int, step_s: float) -> Progress:
-    """The mock runner's progress at the start of stage `index` (#259).
+AUDIO_STAGE_INDEX: Final = 4
+"""``downloading_audio``'s place in `JOB_STAGES`."""
+
+MOCK_AUDIO_FRACTIONS: Final[tuple[float, ...]] = (0.0, 0.35, 0.71)
+"""The made-up ``stage_fraction`` the mock runner reports through its audio stage (#302), a
+third of the stage each: the download starting, half way, then done (0.71 is the download's
+share of the stage, `autoclipper.analyze.AUDIO_DOWNLOAD_SHARE`) while the file is converted."""
+
+
+def mock_stage_progress(
+    index: int, step_s: float, fraction: float | None = None, *, local_audio: bool = False
+) -> Progress:
+    """The mock runner's progress in stage `index` (#259), `fraction` of the way through it.
 
     Every stage takes `step_s`, so the estimate rises by one sixth per stage and the ETA
-    counts down.
+    counts down, in whole seconds like the pipeline's (§ 3.4); `fraction` is reported as the
+    stage's measured ``stage_fraction``. `local_audio` is `stage_progress`'s.
     """
     stages = len(JOB_STAGES)
+    done = index - 1 + (fraction or 0.0)
     return stage_progress(
         index,
-        overall_fraction=round((index - 1) / stages, 3),
-        eta_s=round((stages - index + 1) * step_s, 3),
+        fraction,
+        overall_fraction=round(done / stages, 3),
+        eta_s=float(round((stages - done) * step_s)),
+        local_audio=local_audio,
     )
 
 

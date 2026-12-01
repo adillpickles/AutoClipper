@@ -6,6 +6,7 @@ covers the post-ingest stages end to end on real (generated) data.
 """
 
 import json
+import math
 import os
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
@@ -18,13 +19,14 @@ from pydantic import SecretStr
 from typer.testing import CliRunner
 
 from autoclipper.analysis import AnalysisRange, AnalysisResult, ScorerInfo, VodSummary, rank_key
-from autoclipper.analyze import AnalyzeError, analyze_vod, result_path
+from autoclipper.analyze import AUDIO_DOWNLOAD_SHARE, AnalyzeError, analyze_vod, result_path
 from autoclipper.cli import ExitCode, app
 from autoclipper.config import TwitchCredentials
 from autoclipper.features.chat import Lexicon, load_lexicon
 from autoclipper.ffmpeg import ffmpeg_command, probe, run_command
 from autoclipper.ingest.catalog import CatalogEntry, Status, read_catalog
 from autoclipper.ingest.chat import PINNED_TOOL_VERSION, CommandResult
+from autoclipper.ingest.chat_coverage import ChatCoverage
 from autoclipper.ingest.media import (
     DownloadedMedia,
     DownloadRequest,
@@ -409,6 +411,12 @@ def test_a_vod_with_zero_viewer_clips_is_not_a_warning(
     assert result.candidates
     assert all(candidate.source == "discovered" for candidate in result.candidates)
     assert all(candidate.n_viewer_clips == 0 for candidate in result.candidates)
+    # Nobody clipping the VOD yet isn't a D for every moment: the grade is unavailable, and
+    # says why (the result's clip total reaches the explanations, #302).
+    for candidate in result.candidates:
+        assert candidate.grades is not None
+        assert candidate.grades.viewer_clips.grade is None
+        assert "Nobody has clipped this VOD yet" in candidate.grades.viewer_clips.note
     # The progress screen's counts (#188): every chat message read, every 10 s window scored.
     assert result.n_chat_messages == pl.read_parquet(chat_path(data, VIDEO_ID)).height > 0
     assert result.n_windows == 360  # a 3600 s VOD in 10 s windows
@@ -986,6 +994,11 @@ def test_an_unreadable_snapshot_degrades_with_recovery_advice(
         assert str(data) not in advice  # no absolute host path in user-facing warnings
         assert result.n_viewer_clips_total is None
         assert all(candidate.source == "discovered" for candidate in result.candidates)
+        # The clips couldn't be read, which the Viewer clips grade says (#302).
+        for candidate in result.candidates:
+            assert candidate.grades is not None
+            assert candidate.grades.viewer_clips.grade is None
+            assert "couldn't be fetched" in candidate.grades.viewer_clips.note
         damaged.write_bytes(keep)
 
 
@@ -1881,6 +1894,14 @@ def test_a_gappy_chat_replay_warns_chat_partly_missing(
     warnings = {w.code: w.message for w in result.warnings}
     assert "minutes 1-3 of the VOD" in warnings["chat_partly_missing"]  # 80-200 s
     assert result.candidates  # chat signals degrade, the job still ranks
+    # Chat the download lost isn't graded as a quiet chat (#302): a moment inside the hole has
+    # no Chat grade, and one outside it has one.
+    inside = [c for c in result.candidates if c.start_s >= 80.0 and c.end_s <= 200.0]
+    outside = [c for c in result.candidates if c.end_s <= 80.0 or c.start_s >= 200.0]
+    assert inside
+    assert outside
+    assert all(c.grades is not None and c.grades.chat.grade is None for c in inside)
+    assert all(c.grades is not None and c.grades.chat.grade is not None for c in outside)
     assert pl.read_parquet(chat_file).height == gappy.height  # kept, not deleted
     # A range that ends before the hole doesn't hear about it (#265 review).
     before = run("before", range_end_s=70.0)
@@ -1892,23 +1913,25 @@ def test_a_gappy_chat_replay_warns_chat_partly_missing(
 def test_a_vod_without_a_length_gets_no_coverage_warning(
     tmp_path: Path, lexicon: Lexicon, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The coverage check is skipped for a non-positive VOD length instead of raising."""
+    """The coverage check runs once, and is skipped for a non-positive VOD length."""
     import autoclipper.analyze as analyze_module
+
+    # Helix reports 0s for some VODs: no warning and no gaps rather than an error.
+    assert analyze_module._chat_gaps([1.0, 2.0], 0.0, None) == (None, ())  # pyright: ignore[reportPrivateUsage]
+    assert analyze_module._chat_gaps([1.0], math.nan, None) == (None, ())  # pyright: ignore[reportPrivateUsage]
 
     root = tmp_path / "synthetic"
     generate_dataset(root, seed=1)
     video_id = str(pl.read_parquet(root / "processed" / "vods.parquet")["video_id"][0])
     _adapt_clip_snapshot(root, video_id)
     durations: list[float] = []
-    real = analyze_module.partly_missing_warning
+    real = analyze_module.chat_coverage
 
-    def spy(
-        offsets_s: Sequence[float], duration_s: float, *, span: tuple[float, float] | None = None
-    ) -> str | None:
+    def spy(offsets_s: Sequence[float], duration_s: float) -> ChatCoverage:
         durations.append(duration_s)
-        return real(offsets_s, 0.0, span=span)  # as if Helix had reported no length
+        return real(offsets_s, duration_s)
 
-    monkeypatch.setattr(analyze_module, "partly_missing_warning", spy)
+    monkeypatch.setattr(analyze_module, "chat_coverage", spy)
     result = analyze_vod(
         video_id,
         data_dir=root,
@@ -1918,5 +1941,47 @@ def test_a_vod_without_a_length_gets_no_coverage_warning(
         clock=lambda: NOW,
     )
 
+    # Once for both the warning and the Chat grade's gaps.
     assert durations == [result.vod.duration_s]
     assert "chat_partly_missing" not in {w.code for w in result.warnings}
+
+
+class ReportingDownloader(FakeDownloader):
+    """A `FakeDownloader` that reports its progress like `YtDlpDownloader`."""
+
+    def __call__(self, request: DownloadRequest, /) -> DownloadedMedia:
+        assert request.on_progress is not None
+        for fraction in (0.25, 0.5, 1.0):
+            request.on_progress(fraction)
+        return super().__call__(request)
+
+
+@pytest.mark.ffmpeg
+def test_the_audio_downloads_fraction_is_the_audio_stages_measured_share(
+    tmp_path: Path, chat_binary: Path, audio_source: Path, lexicon: Lexicon
+) -> None:
+    """#287: the download is most of the stage; the WAV conversion after it is the rest."""
+    events: list[tuple[str, float | None]] = []
+
+    analyze_vod(
+        VIDEO_ID,
+        data_dir=tmp_path / "data",
+        artifacts_dir=tmp_path / "artifacts",
+        tools=tools(chat_binary, downloader=ReportingDownloader(audio_source)),
+        lexicon=lexicon,
+        clock=lambda: NOW,
+        on_stage=lambda stage: events.append((stage, None)),
+        on_stage_fraction=lambda stage, fraction: events.append((stage, fraction)),
+    )
+
+    reported = [event for event in events if event[1] is not None]
+    assert reported == [
+        ("downloading_audio", round(fraction * AUDIO_DOWNLOAD_SHARE, 4))
+        for fraction in (0.25, 0.5, 1.0)
+    ]
+    # Reported inside the audio stage: after it begins and before the features.
+    begins = [stage for stage, fraction in events if fraction is None]
+    first = events.index(reported[0])
+    assert events[first - 1] == ("downloading_audio", None)
+    assert begins.index("computing_features") > begins.index("downloading_audio")
+    assert events.index(("computing_features", None)) > events.index(reported[-1])

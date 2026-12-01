@@ -267,6 +267,7 @@ def create_app(
                 job_runner=service.job_runner,
                 captions_available=service.captions_available,
                 caption_styles=service.caption_styles,
+                caption_options=service.caption_options_rendered,
                 layouts=service.layouts,
             )
         )
