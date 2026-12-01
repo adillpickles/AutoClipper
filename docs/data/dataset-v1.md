@@ -3,7 +3,7 @@
 For the implementation changes, findings and step-by-step process, see the
 [v1 build breakdown](dataset-v1-build-breakdown.md).
 The [issue #40 audit](dataset-v1-audit.md) records the reproduced defects,
-their fixes and the remaining acceptance checks.
+their fixes and the acceptance checks.
 The [acceptance handoff](dataset-v1-acceptance.md) lists the exact playback and
 teammate rebuild steps, prepared bundles and evidence locations.
 
@@ -51,18 +51,17 @@ git show --no-patch cbfe5f2673bb191ed6c9312fbda0cd15006b898b
 - The saved folds keep streamers together even when their label densities differ.
   Candidate/export duration limits apply after connected moments are merged.
 - The private QC report covers missing clip offsets, chat gaps and label density.
-- **Visual review is limited.** All 10 seeded positives and 10 confident negatives
+- **Initial frame review.** All 10 seeded positives and 10 confident negatives
   were visually inspected as ten sequential frames per 10 s window (1 Hz), from
-  downloaded MP4s with 5 s context on each side. Continuous playback and audio
-  were not assessed. Findings are recorded in the private dataset's `README.md`
-  and `review.json`; review media stays outside git.
+  downloaded MP4s with 5 s context on each side. The private dataset's `README.md`
+  and `review.json` contain the initial observations.
 - Viewer-clip distance determines eligibility for a confident negative. See the
   private review notes for examples and playback observations.
 
-The frozen manifest/QC retain their original build-time `manual_review: pending`.
-Later visual findings are separate review records; frozen files were not rewritten.
-Full-motion/audio review is still unverified, so that limitation must accompany
-any claim that the issue's viewing requirement is complete.
+The later playback review covered all twenty clips end to end at 1× with audio.
+See the private record linked in the
+[acceptance handoff](dataset-v1-acceptance.md#current-evidence) for the findings.
+The frozen manifest and QC retain their original build-time `manual_review: pending`.
 
 For the old clip-start reading, the same inputs and seed were also built separately
 as `v1-clip-start-comparison` with rules `v0`. Its private quality report
@@ -93,9 +92,10 @@ uv run python scripts/verify_dataset.py --data-dir "<pilot data root>" --compare
 The original builder at `cbfe5f2` produced identical manifests in two local
 output roots on macOS ARM64. The audited builder records more precise input
 lineage. Compare its rebuilt tables, QC and folds with the frozen original
-using the verifier above. Source files were shared read-only between the local
-roots. A teammate has not independently repeated the build,
-and byte identity across operating systems/CPU architectures is unverified.
+using the verifier above. Source files were shared read-only between those
+local roots. A teammate later matched all seven table hashes and the frozen QC
+from a fresh checkout and fresh input copy on macOS ARM64. See the attestation
+and command log in the [acceptance handoff](dataset-v1-acceptance.md#current-evidence).
 The verifier reads derived outputs only; the builder rechecks source hashes before
 publication. It never overwrites a dataset or changes a review note.
 

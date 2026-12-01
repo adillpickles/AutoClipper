@@ -11,14 +11,20 @@ after the dataset build merged in [PR #284](https://github.com/adillpickles/Auto
 - [x] Quality exceptions are recorded in the private dataset README and QC report.
 - [x] Original outputs, local rebuild and extracted bundle pass verification.
 - [x] Selected VODs, coverage, all seeded folds, label weights and feature schemas pass verification.
-- [ ] Watch the ten seeded positives and ten confident negatives at normal speed
-  with audio, and record the observations.
-- [ ] A teammate rebuilds from the shared sources in a fresh root and records
-  matching counts and the comparison result.
+- [x] Review the ten seeded positives and ten confident negatives at 1× with
+  audible audio and record observations for all twenty labeled windows.
+- [x] A teammate rebuilt from a fresh copy of the shared sources and matched
+  the frozen counts and all seven table hashes.
 - [x] Team access to the dataset, review and acceptance bundles confirmed.
 
-Keep the issue open until the full-speed playback observations and the
-teammate's execution record are available.
+The playback review and teammate rebuild were completed on 2026-12-01.
+The records contain the operators, UTC completion times, observations and
+verification output. The rebuild used the pinned checkout and a fresh copy of
+the verified inputs on macOS ARM64.
+
+- [Playback review](https://drive.google.com/file/d/1p73T2bT7nFYGYw_qBQ1HXL67qoIuQEuj/view)
+- [Rebuild attestation](https://drive.google.com/file/d/1ejoLh2qx5IPNxRNnilbzlo3HB3nPwngN/view)
+- [Rebuild command log](https://drive.google.com/file/d/1buf_EjaFlVU56vttKf4y3n1oK1AxW8ma/view)
 
 ## Artifacts and access
 
@@ -57,23 +63,28 @@ evidence in private team storage.
    Weak negatives do not establish absence of a highlight. Keep labels, folds
    and thresholds fixed during this review.
 4. Save the completed template as `playback-review.json`, with the reviewer and
-   UTC completion time, in the private handoff folder.
+   UTC completion time, in the restricted team folder for evidence.
    Keep the original frame-sequence review and immutable manifest/QC intact.
 
 ## Teammate rebuild
 
-The teammate uses their own fresh checkout and a fresh copy of the source
-collection's `data/` directory. The compact dataset ZIP alone cannot rebuild
-features because it does not contain source chat or audio. Do not rebuild into
-the frozen dataset directory or reuse prebuilt outputs.
+Use a fresh checkout and two separate directories. Copy `processed/vods.parquet`,
+`processed/clips/`, `interim/chat/` and `interim/audio/` from the source
+collection's `data/` directory into `pilot-source`, preserving those relative
+paths. Check each copied file's size and SHA-256 against `MANIFEST.tsv`. Keep
+the metadata table intact and let `configs/pilot_vods.txt` select the active VODs.
+Extract `dataset-v1.zip` into `frozen-reference` so `splits/v1.json` and
+`processed/datasets/v1/` are directly below it. Keep this reference intact.
 
 From the checkout root:
 
 ```bash
-uv sync --locked
+git fetch origin refs/pull/284/head
+git switch --detach 0978376c847846ba2f7ab5c3e2e287567e94fc9d
 git rev-parse HEAD
-uv run autoclipper build-dataset --data-dir "<fresh source data root>" --vods configs/pilot_vods.txt --dataset-version v1 --label-rules-version v1 --seed 42
-uv run python scripts/verify_dataset.py --data-dir "<fresh source data root>" --compare-data-dir "<extracted frozen dataset root>" --dataset-version v1
+uv sync --locked
+uv run --locked autoclipper build-dataset --data-dir "/path/to/pilot-source" --vods configs/pilot_vods.txt --dataset-version v1 --label-rules-version v1 --seed 42
+uv run --locked python scripts/verify_dataset.py --data-dir "/path/to/pilot-source" --compare-data-dir "/path/to/frozen-reference" --dataset-version v1
 ```
 
 Expect seven verified tables and `rebuild_compared: true`. Compare the
@@ -81,14 +92,14 @@ printed counts to the frozen private `quality.json`. The comparison checks
 consumed source digests, folds, coverage, QC and all output hashes. If it fails,
 record the error and environment rather than editing either manifest to match.
 
-Save the command output and complete `rebuild-attestation-template.json` as
-`rebuild-attestation.json`, including the teammate, UTC time, checked-out commit
-and verification result. Put the record and command output in the private
-handoff folder.
+Save the command output as `rebuild-log.txt`. Complete
+`rebuild-attestation-template.json` as `rebuild-attestation.json`, including
+the teammate, UTC completion time, checkout SHA, operating system,
+architecture and verification result. Store both files in the restricted team
+folder for evidence.
 
 ## Closing the issue
 
-Once playback and teammate reproduction are confirmed, link the private
-evidence location from the build report. Update this checklist, the audit and
-project status in the same PR. Use `Closes #40` in that PR description.
-Real baseline/model experiments remain #41–#43.
+Both checks are verified. The acceptance follow-up closes #40 on merge with
+`Closes #40` in its PR description. The real baseline and model experiments
+follow in #41–#43.
