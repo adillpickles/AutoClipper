@@ -201,3 +201,31 @@ def test_a_timed_layout_renders_each_part_with_its_framing(
     assert isinstance(result.reframe, TimedReframePlan)
     info = probe(result.output)
     assert info.video_streams[0].width == 1080
+
+
+def test_captions_burn_in_over_the_joined_parts(
+    make_test_media: Callable[..., Path], tmp_path: Path
+) -> None:
+    from autoclipper.export.captions import (
+        CaptionLine,
+        Word,
+        ass_subtitles,
+        ffmpeg_supports_subtitles,
+        subtitles_filter,
+    )
+
+    if not ffmpeg_supports_subtitles():
+        pytest.skip("this FFmpeg has no subtitles filter")
+    source = make_test_media("vod.mp4", duration_s=4.0, video_size=(320, 180))
+    words = [Word("across", 0.2, 0.6), Word("the", 0.7, 0.9), Word("parts", 1.0, 2.6)]
+    ass = tmp_path / "captions.ass"
+    line = CaptionLine("across the parts", 0.2, 2.6, tuple(words))
+    ass.write_text(ass_subtitles([line]), encoding="utf-8")
+    layout = _timed((0.0, 1.5, STACKED), (1.5, 3.0, CenterCrop(focus=0.3)))
+
+    result = export_clip(
+        ExportRequest(source, Interval(0.5, 3.5), tmp_path / "out.mp4", layout),
+        video_filters=[subtitles_filter(ass)],
+    )
+
+    assert result.duration_s == pytest.approx(3.0, abs=0.05)
