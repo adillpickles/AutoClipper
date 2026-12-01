@@ -369,7 +369,9 @@ def test_a_job_from_start_to_finish(client: TestClient) -> None:
     assert [c["source"] for c in result["candidates"]] == ["both", "discovered", "viewer_clips"]
     assert result["candidates"][0]["top_signals"] == ["chat_msg_rate_z", "audio_rms_max_z"]
     assert result["candidates"][0]["title"] == "Loud audio & laughing chat"
-    assert "3 viewer clips" in result["candidates"][0]["reason"]
+    # One plain sentence (#303); the numbers are in the details.
+    assert "a few viewers clipped it" in result["candidates"][0]["reason"]
+    assert result["candidates"][0]["display_score"] == 75
     assert len(result["candidates"][0]["signal_details"]) >= 3
     assert result["n_viewer_clips_total"] == 4
     # Made-up timeline activity (#213), one point per 10 s of the 360 s VOD.
@@ -464,7 +466,7 @@ def test_scenario_9000000002_has_no_viewer_clips(client: TestClient) -> None:
             "n_viewer_clips": 0,
             "top_signals": ["chat_msg_rate_z"],
             "title": "Hype chat surge",
-            "reason": "Chat jumped to 4\u00d7 its usual rate with lots of hype reactions",
+            "reason": "Chat got hyped",
             "signal_details": [
                 {
                     "kind": "chat_rate",
@@ -478,6 +480,15 @@ def test_scenario_9000000002_has_no_viewer_clips(client: TestClient) -> None:
                 },
             ],
             "signal_strength": {"chat_z": 2.4, "audio_z": 1.1},
+            "display_score": 58,
+            "grades": {
+                "chat": {"grade": "B", "note": "Clearly more hype in chat than usual"},
+                "audio": {"grade": "C", "note": "A little louder than usual"},
+                "viewer_clips": {
+                    "grade": None,
+                    "note": "Nobody has clipped this VOD yet, so the score leaves viewer clips out",
+                },
+            },
         }
     ]
 

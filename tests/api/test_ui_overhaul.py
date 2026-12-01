@@ -466,16 +466,24 @@ def test_mock_progress_estimates_rise_while_the_eta_falls(
             if record.progress is not None:
                 seen.append((record.progress.overall_fraction, record.progress.eta_s))
 
+    def record_part(self: MockService, share: float) -> None:
+        del share
+        record_progress(self)
+
     monkeypatch.setattr(MockService, "_sleep", record_progress)
+    monkeypatch.setattr(MockService, "_sleep_part", record_part)
     client = make(step_s=1.0)
 
     job = _done_job(client)
 
+    # The audio stage moves through its made-up fractions (0, 0.35, 0.71 of the stage, #302).
     assert seen == [
         (0.0, 6.0),
         (0.167, 5.0),
         (0.333, 4.0),
         (0.5, 3.0),
+        (0.558, 2.65),
+        (0.618, 2.29),
         (0.667, 2.0),
         (0.833, 1.0),
     ]

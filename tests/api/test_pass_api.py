@@ -767,3 +767,76 @@ def test_the_mocks_scores_follow_the_documented_scale(video_id: str) -> None:
             assert grade.grade == grade_for_points(value), (candidate.candidate_id, family)
         assert candidate.display_score == display_score_for(points)  # type: ignore[arg-type]
         assert not any(ch.isdigit() for ch in candidate.reason or "")
+
+
+# --- Saved results with chat a download lost (#304) --------------------------------------------
+
+
+def _gappy_result(video_id: str) -> AnalysisResult:
+    """An hour at 30 s points, chat at 2 a second except minutes 5-30, saved as zeros (#304)."""
+    from autoclipper.analysis import Activity, ScorerInfo, VodSummary
+
+    chat = tuple(0.0 if 300.0 <= i * 30.0 < 1800.0 else 2.0 for i in range(120))
+    return AnalysisResult(
+        generated_at=datetime(2026, 11, 28, 12, tzinfo=UTC),
+        vod=VodSummary(
+            video_id=video_id,
+            title="Synthetic stream",
+            broadcaster_id="9100000001",
+            broadcaster_display_name="user_001",
+            duration_s=3600.0,
+            created_at=datetime(2026, 11, 27, 18, tzinfo=UTC),
+        ),
+        scorer=ScorerInfo(kind="heuristic", name="chat_loudness"),
+        n_viewer_clips_total=0,
+        candidates=(),
+        activity=Activity(step_s=30.0, chat=chat, loudness=None),
+    )
+
+
+def test_a_saved_result_with_lost_chat_loads_with_it_marked_missing(tmp_path: Path) -> None:
+    from autoclipper.api.store import read_result_json, write_result_json
+
+    path = tmp_path / "job_x.json"
+    write_result_json(path, _gappy_result("9000000001"))
+
+    loaded = read_result_json(path)
+
+    assert loaded is not None
+    assert loaded.activity is not None
+    assert loaded.activity.chat is not None
+    assert loaded.activity.chat[10:60] == (None,) * 50  # minutes 5-30: missing, not quiet
+    assert loaded.activity.chat[:10] == (2.0,) * 10
+    assert [w.code for w in loaded.warnings] == ["chat_partly_missing"]
+    assert "Re-analyze" in loaded.warnings[0].message
+
+
+def test_a_job_and_its_saved_result_agree_on_lost_chat_after_a_restart(
+    make: Make, tmp_path: Path
+) -> None:
+    """Contract § 4.5: a done job's warnings are its result's, also once a load adds one."""
+    from autoclipper.api.store import write_result_json
+
+    client, _ = make()
+    job = _job(client)
+    assert job["warnings"] == []
+    _restart(client)
+    # As a result saved before #304: lost chat drawn as zeros, and no warning.
+    write_result_json(
+        tmp_path / "artifacts" / "analysis" / f"{job['job_id']}.json", _gappy_result("9000000001")
+    )
+
+    again, _ = make()
+
+    codes = ["chat_partly_missing"]
+    got = again.get(f"{API}/jobs/{job['job_id']}").json()
+    assert [w["code"] for w in got["warnings"]] == codes
+    result = again.get(f"{API}/jobs/{job['job_id']}/result").json()
+    assert [w["code"] for w in result["warnings"]] == codes
+    assert _summary(again, job["job_id"])["warning_count"] == 1
+    # And the job's record was saved with them: a second restart agrees without loading anew.
+    _restart(again)
+    third, _ = make()
+    assert [w["code"] for w in third.get(f"{API}/jobs/{job['job_id']}").json()["warnings"]] == (
+        codes
+    )

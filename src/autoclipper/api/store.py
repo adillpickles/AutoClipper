@@ -24,6 +24,7 @@ from typing import Final, Literal, cast
 from pydantic import ValidationError
 
 from autoclipper.analysis import AnalysisResult, AnalysisWarning
+from autoclipper.features.activity import mark_missing_chat
 from autoclipper.schemas import (
     CAPTION_STYLES,
     ApiError,
@@ -331,7 +332,12 @@ def write_result_json(path: Path, result: AnalysisResult) -> None:
 
 
 def read_result_json(path: Path) -> AnalysisResult | None:
-    """Load and validate an `AnalysisResult` JSON file, or return None if missing or corrupt."""
+    """Load and validate an `AnalysisResult` JSON file, or return None if missing or corrupt.
+
+    Chat a partial download lost is marked missing, not quiet, with the ``chat_partly_missing``
+    warning, in results saved before #304 (`mark_missing_chat`); the caller keeps its job's
+    warnings equal to the result's (api-contract.md § 4.5).
+    """
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -340,10 +346,15 @@ def read_result_json(path: Path) -> AnalysisResult | None:
         log.warning("couldn't read analysis result path=%s: %s", path, exc)
         return None
     try:
-        return AnalysisResult.model_validate_json(text)
+        result = AnalysisResult.model_validate_json(text)
     except (ValidationError, ValueError) as exc:
         log.warning("corrupt analysis result JSON path=%s: %s", path, exc)
         return None
+    try:
+        return mark_missing_chat(result)
+    except Exception:  # a nicety on top of a valid result: never lose the result over it
+        log.warning("couldn't check saved chat for lost stretches path=%s", path, exc_info=True)
+        return result
 
 
 class JobStore:

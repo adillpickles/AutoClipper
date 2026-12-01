@@ -1090,7 +1090,7 @@ class MockService:
             elif record.state == "done" and record.result_path is not None:
                 loaded = read_result_json(record.result_path)
                 if loaded is not None:
-                    record.result = loaded
+                    self._attach_result_locked(record, loaded)
             self._jobs[record.job_id] = record
             if record.upload_id is not None:
                 self._resolve_upload_path(record.upload_id)  # warm the cache before workers start
@@ -2014,9 +2014,24 @@ class MockService:
                 record.result = None
                 return False
             if record.result is None:
-                record.result = read_result_json(record.result_path)
+                loaded = read_result_json(record.result_path)
+                if loaded is not None:
+                    self._attach_result_locked(record, loaded)
             return record.result is not None
         return record.result is not None
+
+    def _attach_result_locked(self, record: _JobRecord, result: AnalysisResult) -> None:
+        """Give a done job its loaded result, with the job's warnings equal to the result's.
+
+        A saved result can gain a warning when it's read (`read_result_json` marks chat a
+        download lost, #304), and a done job's `warnings` are its result's (§ 4.5), so the job
+        record is updated and saved when they differ. Call with the lock held (or before the
+        workers start).
+        """
+        record.result = result
+        if record.warnings != result.warnings:
+            record.warnings = result.warnings
+            self._store.upsert_job(record.to_stored())
 
     def _job_result(self, record: _JobRecord) -> AnalysisResult:
         if not self._result_available(record) or record.result is None:
@@ -2939,7 +2954,11 @@ class MockService:
         if job.result is not None:
             return job.result
         if job.result_path is not None:
-            job.result = read_result_json(job.result_path)
+            loaded = read_result_json(job.result_path)
+            if loaded is not None and job.state == "done":
+                self._attach_result_locked(job, loaded)
+            else:
+                job.result = loaded
             return job.result
         return None
 
