@@ -1,0 +1,295 @@
+"""Tests for per-part framing and the action focus (#301)."""
+
+from collections.abc import Sequence
+
+import numpy as np
+import pytest
+
+from autoclipper.export.cut import Interval
+from autoclipper.export.facecam import (
+    MOTION_COLUMNS,
+    MOTION_ROWS,
+    FacecamDetection,
+    FacecamSample,
+    FacecamStatus,
+    Region,
+    SampleState,
+)
+from autoclipper.export.framing import (
+    MAX_PARTS,
+    ClipFraming,
+    FramedPart,
+    action_focus,
+    plan_parts,
+)
+from autoclipper.export.reframe import (
+    CenterCrop,
+    LayoutPart,
+    StackedLayout,
+    TimedLayout,
+    stacked_layout_from_region,
+)
+
+CAM: Region = (0.74, 0.0, 0.26, 0.45)
+FACE: Region = (0.83, 0.08, 0.05, 0.09)
+FACECAM = stacked_layout_from_region(CAM, face=FACE)
+SPACING_S = 2.5
+LETTERS: dict[str, SampleState] = {"F": "facecam", "C": "full_camera", "-": "no_face"}
+
+
+def _motion(columns: Sequence[float] | None = None) -> tuple[float, ...]:
+    """A motion grid with the same change in every row: one value per column (default 0)."""
+    row = list(columns) if columns is not None else [0.0] * MOTION_COLUMNS
+    assert len(row) == MOTION_COLUMNS
+    return tuple(float(v) for v in np.tile(row, MOTION_ROWS))
+
+
+def detection(
+    states: str,
+    *,
+    status: FacecamStatus = "found",
+    start_s: float = 0.0,
+    faces: dict[str, Region] | None = None,
+    motion: tuple[float, ...] | None = None,
+) -> tuple[FacecamDetection, Interval]:
+    """A detection whose samples have `states` (F, C, -), 2.5 s apart from `start_s`."""
+    face_for = {"F": FACE, "C": (0.4, 0.3, 0.15, 0.3), **(faces or {})}
+    samples = tuple(
+        FacecamSample(
+            start_s + SPACING_S * (i + 0.5),
+            LETTERS[letter],
+            face_for.get(letter),
+            _motion() if motion is None else motion,
+        )
+        for i, letter in enumerate(states)
+    )
+    region = CAM if status in ("found", "found_padded") else None
+    found = FacecamDetection(status, region, FACE, len(states), len(states), "test", samples)
+    return found, Interval(start_s, start_s + SPACING_S * len(states))
+
+
+def kinds(parts: Sequence[FramedPart]) -> list[str]:
+    return [part.kind for part in parts]
+
+
+# --- Parts -------------------------------------------------------------------------------------
+
+
+def test_a_facecam_on_screen_all_through_is_one_stacked_part() -> None:
+    found, interval = detection("FFFFFFF")
+
+    parts = plan_parts(found, interval, FACECAM)
+
+    assert kinds(parts) == ["facecam"]
+    assert isinstance(parts[0].layout, StackedLayout)
+    assert parts[0].layout.facecam == FACECAM.facecam
+    assert (parts[0].start_s, parts[0].end_s) == (interval.start_s, interval.end_s)
+
+
+def test_a_full_screened_webcam_gets_its_own_part_centered_on_the_streamer() -> None:
+    found, interval = detection("FFFFCCCCCC", start_s=100.0)
+
+    parts = plan_parts(found, interval, FACECAM)
+
+    assert kinds(parts) == ["facecam", "full_camera"]
+    # The change sits halfway between the last facecam sample and the first full-camera one.
+    assert parts[0].end_s == parts[1].start_s == pytest.approx(100.0 + 2.5 * 4)
+    assert parts[1].end_s == interval.end_s
+    assert parts[1].layout == CenterCrop(focus=pytest.approx(0.475))
+    assert parts[1].focus == pytest.approx(0.475)
+
+
+def test_a_lone_missed_sample_doesnt_change_the_framing() -> None:
+    found, interval = detection("FFF-FFF")
+
+    assert kinds(plan_parts(found, interval, FACECAM)) == ["facecam"]
+
+
+def test_a_short_gap_between_two_parts_framed_alike_is_bridged() -> None:
+    # Two samples (5 s) without a face between facecam parts: not long enough to switch.
+    found, interval = detection("FFFF--FFFF")
+    camera, camera_interval = detection("CCCC--CCCC", status="full_camera")
+
+    assert kinds(plan_parts(found, interval, FACECAM)) == ["facecam"]
+    assert kinds(plan_parts(camera, camera_interval, None)) == ["full_camera"]
+
+
+def test_a_long_gap_falls_back_for_that_part_only() -> None:
+    found, interval = detection("FFFF----FFFF")
+
+    parts = plan_parts(found, interval, FACECAM)
+
+    assert kinds(parts) == ["facecam", "gameplay", "facecam"]
+    assert isinstance(parts[1].layout, CenterCrop)
+    assert parts[1].end_s - parts[1].start_s == pytest.approx(10.0)
+
+
+def test_a_short_part_at_the_end_joins_its_neighbour() -> None:
+    found, interval = detection("FFFFFFF-")
+
+    assert kinds(plan_parts(found, interval, FACECAM)) == ["facecam"]
+
+
+def test_parts_flipping_back_and_forth_are_merged_down_to_the_limit() -> None:
+    found, interval = detection("FFFF----" * 6)
+
+    parts = plan_parts(found, interval, FACECAM)
+
+    assert len(parts) <= MAX_PARTS
+    assert parts[0].start_s == interval.start_s
+    assert parts[-1].end_s == interval.end_s
+    assert all(a.end_s == b.start_s for a, b in zip(parts, parts[1:], strict=False))
+
+
+def test_without_a_facecam_no_part_shows_one() -> None:
+    found, interval = detection("FFFFCCCC", status="not_found")
+
+    parts = plan_parts(found, interval, None)
+
+    assert kinds(parts) == ["gameplay", "full_camera"]
+
+
+def test_a_hand_held_camera_is_one_gameplay_part() -> None:
+    found, interval = detection("-------", status="not_found")
+
+    parts = plan_parts(found, interval, None)
+
+    assert kinds(parts) == ["gameplay"]
+    assert parts[0].layout == CenterCrop()
+
+
+def test_without_splitting_the_clip_is_one_part() -> None:
+    found, interval = detection("FFFFCCCCCC")
+    camera, _ = detection("CCCCCCC", status="full_camera")
+
+    assert kinds(plan_parts(found, interval, FACECAM, split=False)) == ["facecam"]
+    assert kinds(plan_parts(camera, interval, None, split=False)) == ["full_camera"]
+    assert kinds(plan_parts(None, interval, FACECAM)) == ["facecam"]
+    assert kinds(plan_parts(None, interval, None)) == ["gameplay"]
+
+
+def test_each_facecam_part_trims_around_its_own_face() -> None:
+    lean: Region = (0.8, 0.1, 0.05, 0.09)
+    found, interval = detection("FFFFFFF", faces={"F": lean})
+
+    parts = plan_parts(found, interval, FACECAM)
+
+    layout = parts[0].layout
+    assert isinstance(layout, StackedLayout)
+    assert layout.face == pytest.approx(lean)
+
+
+def test_a_detection_without_samples_frames_the_whole_clip() -> None:
+    found = FacecamDetection("found", CAM, FACE, 7, 7, "from a fake detector")
+
+    parts = plan_parts(found, Interval(0.0, 10.0), FACECAM)
+
+    assert kinds(parts) == ["facecam"]
+    assert parts[0].layout == FACECAM  # no motion known: the pane stays centered
+
+
+# --- Focus -------------------------------------------------------------------------------------
+
+
+def _left_action() -> tuple[float, ...]:
+    return _motion([40.0] * 5 + [2.0] * 11)
+
+
+def test_the_crop_follows_the_action_when_it_isnt_in_the_center() -> None:
+    samples = [FacecamSample(1.0, "no_face", None, _left_action())] * 3
+
+    focus = action_focus(samples, 0.32)
+
+    assert focus is not None
+    assert focus < 0.35
+
+
+def test_action_spread_evenly_keeps_the_crop_centered() -> None:
+    samples = [FacecamSample(1.0, "no_face", None, _motion([20.0] * MOTION_COLUMNS))] * 3
+
+    assert action_focus(samples, 0.32) is None
+
+
+def test_a_still_picture_keeps_the_crop_centered() -> None:
+    samples = [FacecamSample(1.0, "no_face", None, _motion([0.5] * MOTION_COLUMNS))] * 3
+
+    assert action_focus(samples, 0.32) is None
+    assert action_focus([FacecamSample(1.0, "no_face")], 0.32) is None
+    assert action_focus(samples, 1.0) is None
+
+
+def test_the_facecams_own_motion_isnt_action() -> None:
+    # Only the facecam's columns change, in its rows: that's the streamer, not the action.
+    grid = np.zeros((MOTION_ROWS, MOTION_COLUMNS))
+    grid[:4, 12:] = 60.0
+    samples = [FacecamSample(1.0, "facecam", FACE, tuple(grid.flatten()))] * 3
+
+    assert action_focus(samples, 0.32) is not None
+    assert action_focus(samples, 0.32, exclude=CAM) is None
+
+
+def test_the_focus_moves_the_stacked_gameplay_pane() -> None:
+    found, interval = detection("FFFFFFF", motion=_left_action())
+
+    parts = plan_parts(found, interval, FACECAM)
+
+    layout = parts[0].layout
+    assert isinstance(layout, StackedLayout)
+    assert layout.gameplay_focus is not None
+    assert layout.gameplay_focus < 0.4
+
+
+# --- The framing as a whole --------------------------------------------------------------------
+
+
+def _framing(parts: Sequence[FramedPart], **kwargs: object) -> ClipFraming:
+    return ClipFraming(tuple(parts), **kwargs)  # pyright: ignore[reportArgumentType]
+
+
+def test_parts_become_a_timed_layout_in_clip_time() -> None:
+    found, interval = detection("FFFFCCCCCC", start_s=100.0)
+    framing = _framing(plan_parts(found, interval, FACECAM))
+
+    layout = framing.layout(interval)
+
+    assert isinstance(layout, TimedLayout)
+    assert [(p.start_s, p.end_s) for p in layout.parts] == pytest.approx([(0.0, 10.0), (10.0, 25.0)])
+    assert isinstance(layout.parts[0], LayoutPart)
+    assert framing.per_part
+
+
+def test_one_part_is_its_own_layout() -> None:
+    found, interval = detection("FFFFFFF")
+    framing = _framing(plan_parts(found, interval, FACECAM))
+
+    assert framing.layout(interval) == framing.parts[0].layout
+    assert not framing.per_part
+    assert framing.notice is None
+
+
+@pytest.mark.parametrize(
+    ("states", "facecam", "status", "words"),
+    [
+        pytest.param("FFFFCCCCCC", True, "found", "while it's on screen", id="parts"),
+        pytest.param("CCCCCCC", False, "full_camera", "camera fills the screen", id="camera"),
+        pytest.param("-------", False, "not_found", "No facecam found", id="none"),
+        pytest.param("CCCC----", False, "not_found", "camera and the gameplay", id="mixed"),
+    ],
+)
+def test_the_notice_says_why_in_plain_words(
+    states: str, facecam: bool, status: FacecamStatus, words: str
+) -> None:
+    found, interval = detection(states, status=status)
+    layout: StackedLayout | None = FACECAM if facecam else None
+    framing = _framing(plan_parts(found, interval, layout), detection=found)
+
+    assert framing.notice is not None
+    assert words in framing.notice
+
+
+def test_a_remembered_facecam_off_screen_says_it_isnt_on_screen() -> None:
+    found, interval = detection("-------", status="not_found")
+    framing = _framing(plan_parts(found, interval, None), detection=found, remembered="vod")
+
+    assert framing.notice is not None
+    assert "isn't on screen" in framing.notice

@@ -248,7 +248,7 @@ class FacecamSample:
         if state not in _SAMPLE_STATES:
             raise ValueError(f"bad sample state {state!r}")
         motion = data.get("motion") or []
-        if not isinstance(motion, list):
+        if not isinstance(motion, list | tuple):
             raise TypeError("motion must be a list")
         return cls(
             time_s=float(data["time_s"]),
@@ -302,7 +302,7 @@ class FacecamDetection:
         if not isinstance(frames, int) or not isinstance(face_frames, int):
             raise ValueError("bad frame counts")
         samples = data.get("samples") or []
-        if not isinstance(samples, list):
+        if not isinstance(samples, list | tuple):
             raise TypeError("samples must be a list")
         origin = data.get("origin", "clip")
         if origin not in _ORIGINS:

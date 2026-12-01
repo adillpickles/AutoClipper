@@ -1,0 +1,242 @@
+"""Tests for the facecam memory (#301): per VOD, per channel, on disk, under concurrency."""
+
+import json
+import os
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from autoclipper.export import facecam_memory as memory_module
+from autoclipper.export.facecam_memory import (
+    MIN_CHANNEL_WEIGHT,
+    MIN_VOD_WEIGHT,
+    FacecamMemory,
+    FacecamObservation,
+    iou,
+    summarize,
+)
+
+TOP_RIGHT = (0.74, 0.0, 0.26, 0.45)
+TOP_RIGHT_FACE = (0.84, 0.08, 0.05, 0.09)
+BOTTOM_LEFT = (0.0, 0.6, 0.3, 0.4)
+
+
+def seen(
+    region: tuple[float, float, float, float] = TOP_RIGHT,
+    weight: float = 6.0,
+    *,
+    kind: str = "found",
+    appearance: tuple[float, ...] = (0.5, 0.5),
+) -> FacecamObservation:
+    assert kind in ("found", "found_padded")
+    return FacecamObservation(
+        region=region,
+        face=TOP_RIGHT_FACE if region == TOP_RIGHT else (0.1, 0.7, 0.08, 0.14),
+        kind="found" if kind == "found" else "found_padded",
+        weight=weight,
+        appearance=appearance,
+        source="test",
+    )
+
+
+def test_a_facecam_seen_once_with_confidence_is_remembered_for_the_vod(tmp_path: Path) -> None:
+    memory = FacecamMemory(tmp_path)
+
+    memory.learn("123", None, seen(weight=MIN_VOD_WEIGHT))
+    remembered = memory.recall("123", None)
+
+    assert remembered is not None
+    assert remembered.scope == "vod"
+    assert remembered.region == pytest.approx(TOP_RIGHT)
+    assert remembered.face == pytest.approx(TOP_RIGHT_FACE)
+    assert remembered.kind == "found"
+    assert memory.recall("456", None) is None
+
+
+def test_too_little_evidence_is_not_remembered(tmp_path: Path) -> None:
+    memory = FacecamMemory(tmp_path)
+
+    memory.learn("123", None, seen(weight=MIN_VOD_WEIGHT - 1))
+
+    assert memory.recall("123", None) is None
+
+
+def test_the_memory_persists_on_disk_for_a_new_instance(tmp_path: Path) -> None:
+    FacecamMemory(tmp_path).learn("123", "SomeStreamer", seen())
+
+    again = FacecamMemory(tmp_path)
+
+    assert again.recall("123", None) is not None
+    assert (tmp_path / "vods" / "123.json").is_file()
+    assert (tmp_path / "channels" / "somestreamer.json").is_file()  # logins are lowercased
+
+
+def test_a_channels_facecam_is_a_prior_for_its_next_vod(tmp_path: Path) -> None:
+    memory = FacecamMemory(tmp_path)
+    memory.learn("111", "streamer", seen(weight=MIN_CHANNEL_WEIGHT / 2))
+    assert memory.recall("222", "streamer") is None  # not enough for a channel prior yet
+
+    memory.learn("112", "streamer", seen(weight=MIN_CHANNEL_WEIGHT / 2))
+    prior = memory.recall("222", "streamer")
+
+    assert prior is not None
+    assert prior.scope == "channel"
+    assert prior.region == pytest.approx(TOP_RIGHT)
+
+
+def test_the_vods_own_facecam_beats_the_channel_prior(tmp_path: Path) -> None:
+    memory = FacecamMemory(tmp_path)
+    memory.learn("111", "streamer", seen(TOP_RIGHT, weight=20))
+    memory.learn("222", None, seen(BOTTOM_LEFT, weight=5))
+
+    remembered = memory.recall("222", "streamer")
+
+    assert remembered is not None
+    assert remembered.scope == "vod"
+    assert remembered.region == pytest.approx(BOTTOM_LEFT)
+
+
+def test_the_place_with_the_most_weight_wins() -> None:
+    observations = [seen(TOP_RIGHT, 10), seen(BOTTOM_LEFT, 4), seen(TOP_RIGHT, 3)]
+
+    remembered = summarize(observations, "vod")
+
+    assert remembered is not None
+    assert remembered.region == pytest.approx(TOP_RIGHT)
+    assert remembered.weight == pytest.approx(13)
+
+
+def test_no_place_with_most_of_the_weight_is_not_remembered() -> None:
+    observations = [seen(TOP_RIGHT, 5), seen(BOTTOM_LEFT, 4), seen((0.4, 0.0, 0.2, 0.2), 4)]
+
+    assert summarize(observations, "vod") is None
+
+
+def test_regions_that_overlap_merge_into_their_median() -> None:
+    shifted = (0.75, 0.01, 0.25, 0.44)
+
+    remembered = summarize([seen(TOP_RIGHT, 4), seen(shifted, 5), seen(TOP_RIGHT, 4)], "vod")
+
+    assert remembered is not None
+    assert iou(remembered.region, TOP_RIGHT) > 0.9
+
+
+def test_estimated_boxes_count_as_estimated_unless_outweighed() -> None:
+    padded = summarize([seen(weight=4, kind="found_padded")], "vod")
+    mixed = summarize([seen(weight=4, kind="found_padded"), seen(weight=5)], "vod")
+
+    assert padded is not None
+    assert padded.kind == "found_padded"
+    assert mixed is not None
+    assert mixed.kind == "found"
+
+
+def test_the_appearance_is_the_weighted_mean() -> None:
+    remembered = summarize(
+        [seen(weight=3, appearance=(1.0, 0.0)), seen(weight=1, appearance=(0.0, 1.0))], "vod"
+    )
+
+    assert remembered is not None
+    assert remembered.appearance == pytest.approx((0.75, 0.25))
+
+
+def test_scanned_files_are_noted(tmp_path: Path) -> None:
+    memory = FacecamMemory(tmp_path)
+    assert memory.scanned_files("123") == frozenset()
+
+    memory.mark_scanned("123", ["a.mp4:10"])
+    memory.mark_scanned("123", ["b.mp4:20"])
+    memory.learn("123", None, seen())
+
+    assert memory.scanned_files("123") == {"a.mp4:10", "b.mp4:20"}
+    assert memory.recall("123", None) is not None
+
+
+def test_an_unreadable_file_counts_as_empty(tmp_path: Path) -> None:
+    (tmp_path / "vods").mkdir()
+    (tmp_path / "vods" / "123.json").write_text("{not json", encoding="utf-8")
+    memory = FacecamMemory(tmp_path)
+
+    assert memory.recall("123", None) is None
+    memory.learn("123", None, seen())  # replaces the broken file
+    assert memory.recall("123", None) is not None
+
+
+def test_a_bad_entry_is_skipped(tmp_path: Path) -> None:
+    memory = FacecamMemory(tmp_path)
+    memory.learn("123", None, seen())
+    path = tmp_path / "vods" / "123.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["observations"].append({"region": [0, 0, -1, 1], "kind": "found", "weight": 3})
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    assert memory.recall("123", None) is not None
+
+
+def test_names_cant_escape_the_memory_directory(tmp_path: Path) -> None:
+    memory = FacecamMemory(tmp_path / "memory")
+
+    memory.learn("../../evil", "../x", seen())
+
+    assert not list(tmp_path.glob("*.json"))
+    assert len(list((tmp_path / "memory").rglob("*.json"))) == 2
+
+
+def test_concurrent_writers_in_threads_and_processes_lose_nothing(tmp_path: Path) -> None:
+    # Separate instances stand for separate processes: only the lock file keeps them apart.
+    writers = 8
+    per_writer = 5
+    barrier = threading.Barrier(writers)
+
+    def write(index: int) -> None:
+        memory = FacecamMemory(tmp_path)
+        barrier.wait()
+        for _ in range(per_writer):
+            memory.learn("123", None, seen(weight=float(index + 1)))
+
+    threads = [threading.Thread(target=write, args=(i,)) for i in range(writers)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    data = json.loads((tmp_path / "vods" / "123.json").read_text(encoding="utf-8"))
+    assert len(data["observations"]) == writers * per_writer
+    assert not list((tmp_path / "vods").glob("*.lock"))
+    assert not list((tmp_path / "vods").glob("*.tmp"))
+
+
+def test_a_stale_lock_left_by_a_crash_is_broken(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "vods").mkdir()
+    lock = tmp_path / "vods" / "123.json.lock"
+    lock.write_text("", encoding="utf-8")
+    old = time.time() - memory_module.STALE_LOCK_S - 5
+    os.utime(lock, (old, old))
+
+    FacecamMemory(tmp_path, lock_timeout_s=2.0).learn("123", None, seen())
+
+    assert FacecamMemory(tmp_path).recall("123", None) is not None
+
+
+def test_a_lock_that_isnt_released_drops_the_update_without_raising(tmp_path: Path) -> None:
+    (tmp_path / "vods").mkdir()
+    (tmp_path / "vods" / "123.json.lock").write_text("", encoding="utf-8")  # fresh: not stale
+
+    FacecamMemory(tmp_path, lock_timeout_s=0.1).learn("123", None, seen())
+
+    assert FacecamMemory(tmp_path).recall("123", None) is None
+
+
+def test_the_default_memory_lives_under_the_artifacts_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AUTOCLIPPER_ARTIFACTS_DIR", str(tmp_path / "art"))
+
+    memory = memory_module.default_facecam_memory()
+
+    assert memory is not None
+    assert memory.directory == tmp_path / "art" / "facecam"
