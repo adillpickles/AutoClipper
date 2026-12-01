@@ -7,7 +7,7 @@
 // it the position and arrows, the title, the score next to the grades with their notes, the
 // summary, Details, why the layout fell back, and the actions pinned at the bottom.
 
-import { memo, type ReactNode } from "react";
+import { memo, useId, type ReactNode } from "react";
 
 import { FOCUS_RING } from "@/components/ui/button";
 import {
@@ -63,27 +63,35 @@ export interface ClipRowProps {
 /** The pop-up card's height from 1024px; the player is that tall and sets the card's width. */
 const CARD_HEIGHT = "lg:h-[min(86dvh,48rem)]";
 
-/** The clip's title, linking to its moment in the VOD on Twitch when the VOD is a Twitch one. */
+/** What following a clip's title does: "Watch on Twitch from 1:58". */
+function watchLine(candidate: Candidate): string {
+  return `Watch on Twitch from ${formatTime(candidate.start_s)}`;
+}
+
+/**
+ * The clip's title, linking to its moment in the VOD on Twitch when the VOD is a Twitch one. The
+ * link's description (`describedBy`, "Watch on Twitch from 1:58") lives outside the heading, so
+ * the heading, and a dialog labelled by it, read as the title alone.
+ */
 export function ClipTitle({
   candidate,
   videoId,
+  describedBy,
 }: {
   candidate: Candidate;
   videoId: string;
+  describedBy?: string;
 }) {
   const text = titleFor(candidate);
   const href = vodTimestampUrl(videoId, candidate.start_s);
   if (!href) return <>{text}</>;
   return (
-    <Tooltip
-      content={`Watch on Twitch from ${formatTime(candidate.start_s)}`}
-      side="bottom"
-      describe
-    >
+    <Tooltip content={watchLine(candidate)} side="bottom">
       <a
         href={href}
         target="_blank"
         rel="noreferrer"
+        aria-describedby={describedBy}
         className={`group/title rounded-[4px] decoration-ink-tertiary underline-offset-4 transition-colors hover:underline ${FOCUS_RING}`}
       >
         {text}
@@ -140,6 +148,12 @@ export const ClipRow = memo(function ClipRow({
   header,
 }: ClipRowProps) {
   const inDialog = variant === "dialog";
+  const watchId = useId();
+  const watch = vodTimestampUrl(vod.video_id, candidate.start_s) ? (
+    <span id={watchId} hidden>
+      {watchLine(candidate)}
+    </span>
+  ) : null;
   const grades = gradesFor(candidate, warnings ?? []);
   const allDetails = signalDetailsFor(candidate);
   // The pop-up shows each grade's note, so Details leaves out a line a note already says.
@@ -189,8 +203,13 @@ export const ClipRow = memo(function ClipRow({
             className="text-[0.9375rem] leading-6 font-semibold text-pretty break-words text-ink-primary"
           >
             <span className="sr-only">Clip {candidate.rank}: </span>
-            <ClipTitle candidate={candidate} videoId={vod.video_id} />
+            <ClipTitle
+              candidate={candidate}
+              videoId={vod.video_id}
+              describedBy={watch ? watchId : undefined}
+            />
           </h3>
+          {watch}
           <GradeList grades={grades} variant="chips" />
           <p className="text-sm text-pretty break-words text-ink-secondary">
             {summary}
@@ -222,8 +241,13 @@ export const ClipRow = memo(function ClipRow({
           id={titleId}
           className="text-[1.25rem] leading-7 font-semibold tracking-[-0.01em] text-balance break-words text-ink-primary"
         >
-          <ClipTitle candidate={candidate} videoId={vod.video_id} />
+          <ClipTitle
+            candidate={candidate}
+            videoId={vod.video_id}
+            describedBy={watch ? watchId : undefined}
+          />
         </h2>
+        {watch}
         <div className="flex items-start gap-4">
           <ScoreRing value={score} size="lg" />
           <GradeList grades={grades} className="flex-1 pt-0.5" />

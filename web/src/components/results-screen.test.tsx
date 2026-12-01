@@ -989,7 +989,7 @@ describe("ResultsScreen shows why a finished clip fell back (#268)", () => {
     expect(await findReady(1)).toBeTruthy();
     const warnings = openWarnings();
     expect(warnings).toContain(
-      "Clip 1 didn't render exactly as this analysis asked. Open it to see why.",
+      "Clip 1 uses a different layout or caption style than this analysis asked for. Open it to see why.",
     );
     expect(warnings).not.toContain(NOTE);
     // The grid doesn't repeat it.
@@ -999,6 +999,27 @@ describe("ResultsScreen shows why a finished clip fell back (#268)", () => {
     const note = await screen.findByTestId("clip-layout-note");
     expect(note.textContent).toBe(NOTE);
     expect(note.closest('[role="dialog"]')).not.toBeNull();
+  });
+
+  it("says in plain words when no facecam was found", async () => {
+    const FACECAM_NOTE =
+      "No facecam found in this part of the stream, so this clip is a center crop.";
+    api.createExport.mockImplementation(async (req: CreateExportRequest) => ({
+      export: makeExport(req, {
+        layout: "stacked",
+        effective_layout: "center_crop",
+        layout_note: FACECAM_NOTE,
+      }),
+      created: false,
+    }));
+    render(<ResultsScreen />);
+
+    expect(await findReady(1)).toBeTruthy();
+    const warnings = openWarnings();
+    expect(warnings).toContain(
+      "No facecam was found in clip 1, so it uses a center crop.",
+    );
+    expect(warnings).not.toContain("didn't render exactly");
   });
 
   it("not while the clip is still rendering", async () => {
@@ -1031,11 +1052,9 @@ describe("ResultsScreen re-analyze", () => {
     }));
   });
 
-  /** ⋯ → "Re-analyze…": the confirm dialog. */
+  /** The header's "Re-analyze" (one click, on the page): the confirm dialog. */
   function openReanalyze() {
-    const more = screen.getByRole("button", { name: "More actions" });
-    fireEvent.keyDown(more, { key: "Enter" });
-    fireEvent.click(screen.getByRole("menuitem", { name: /re-analyze/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Re-analyze" }));
     return screen.getByRole("dialog", { name: "Analyze this VOD again?" });
   }
 
@@ -1087,7 +1106,7 @@ describe("ResultsScreen re-analyze", () => {
     expect(router.push).not.toHaveBeenCalled();
   });
 
-  it("says quietly when an earlier analysis was opened, with Re-analyze and a dismiss", async () => {
+  it("says plainly when these are an earlier analysis's clips, with Re-analyze first", async () => {
     startAt("/jobs/job_1/results?reused=1&clip=c001");
     api.reanalyzeJob.mockResolvedValue({
       job: { job_id: "job_new", state: "queued" },
@@ -1098,41 +1117,71 @@ describe("ResultsScreen re-analyze", () => {
     // The pop-up from `?clip=` is open too; close it first.
     fireEvent.keyDown(window, { key: "Escape" });
 
-    const note = screen.getByText("Opened your earlier analysis of this VOD.")
-      .parentElement as HTMLElement;
+    const note = screen.getByTestId("reused-note");
+    expect(note.textContent).toContain(
+      "These are the clips from your earlier analysis of this VOD.",
+    );
     expect(screen.queryByRole("alert")).toBeNull();
-    fireEvent.click(within(note).getByRole("button", { name: "Re-analyze" }));
+    // Re-analyze becomes the page's main button.
+    const reanalyze = screen.getByRole("button", { name: "Re-analyze" });
+    expect(reanalyze.className).toContain("bg-primary");
+    fireEvent.click(reanalyze);
     const confirm = screen.getByRole("dialog", {
       name: "Analyze this VOD again?",
     });
     fireEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
 
     fireEvent.click(within(note).getByRole("button", { name: "Dismiss" }));
-    expect(
-      screen.queryByText("Opened your earlier analysis of this VOD."),
-    ).toBeNull();
+    expect(screen.queryByTestId("reused-note")).toBeNull();
     expect(window.location.search).toBe("");
+    // Re-analyze stays on the page, as a quieter button.
+    expect(
+      screen.getByRole("button", { name: "Re-analyze" }).className,
+    ).not.toContain("bg-primary");
   });
 
   it("shows no note without ?reused=1", async () => {
     render(<ResultsScreen />);
     await findReady(1);
-    expect(
-      screen.queryByText("Opened your earlier analysis of this VOD."),
-    ).toBeNull();
+    expect(screen.queryByTestId("reused-note")).toBeNull();
+    expect(screen.getByRole("button", { name: "Re-analyze" })).toBeTruthy();
   });
 
-  it("links the VOD on Twitch from the ⋯ menu", async () => {
-    render(<ResultsScreen />);
+  it("names the VOD once, with its channel and the VOD on Twitch", async () => {
+    api.getJobStatuses.mockResolvedValue([
+      makeSummary({ broadcaster_login: "user_001", thumbnail_url: "/t.jpg" }),
+    ]);
+    const slot = renderWithTopBar();
     await findReady(1);
-    fireEvent.keyDown(screen.getByRole("button", { name: "More actions" }), {
-      key: "Enter",
+
+    // The title appears once: the page's heading, not the top bar.
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(
+      "Synthetic stream 1",
+    );
+    expect(screen.getAllByText("Synthetic stream 1")).toHaveLength(1);
+    expect(slot.textContent).toBe("Library");
+    expect(
+      within(slot).getByRole("link", { name: "Library" }).getAttribute("href"),
+    ).toBe("/library?highlight=job_1");
+
+    const twitch = screen.getByRole("link", {
+      name: "Watch the VOD on Twitch",
     });
-    const link = screen.getByRole("menuitem", { name: "Open on Twitch" });
-    expect(link.getAttribute("href")).toBe(
+    expect(twitch.getAttribute("href")).toBe(
       "https://www.twitch.tv/videos/9000000001",
     );
-    expect(link.getAttribute("target")).toBe("_blank");
+    expect(twitch.getAttribute("target")).toBe("_blank");
+    expect(
+      screen
+        .getByRole("link", { name: "user_001's analyses in the Library" })
+        .getAttribute("href"),
+    ).toBe("/library?channel=user_001");
+    // The VOD's length is on its thumbnail, once.
+    expect(screen.getByTestId("results-thumbnail").textContent).toContain(
+      "6:00",
+    );
+    expect(screen.queryByRole("button", { name: "More actions" })).toBeNull();
+    await act(async () => undefined);
   });
 });
 
@@ -1206,13 +1255,22 @@ describe("ResultsScreen views and the clip pop-up", () => {
     });
   });
 
-  it("shows a grid with scores relative to this result and the top pick marked", async () => {
+  it("shows a grid with each score in its cover's corner and no rank badge", async () => {
     render(<ResultsScreen />);
     await findReady(3);
 
     const tiles = screen.getAllByTestId("clip-tile");
     expect(tiles).toHaveLength(3);
-    expect(tiles[0].textContent).toContain("Top pick, rank #1");
+    expect(tiles[0].textContent).not.toContain("#1");
+    expect(tiles[0].textContent).not.toContain("Top pick");
+    // The score is a ring over the cover, ahead of the title.
+    const ring = within(tiles[0]).getByTestId("score-ring");
+    expect(ring.textContent).toContain("Score 99");
+    expect(
+      ring.compareDocumentPosition(
+        within(tiles[0]).getByRole("button", { name: /^clip 1:/i }),
+      ) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     // Three moments: scaled from the lowest (1.05) to the best (3.42), √ of the position.
     expect(tiles[0].textContent).toContain("Score 99");
     expect(tiles[1].textContent).toContain(
@@ -1270,6 +1328,84 @@ describe("ResultsScreen views and the clip pop-up", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(window.location.search).toBe("");
+  });
+
+  it("shows a clip in one card: title linking to the moment, all three grades, round actions", async () => {
+    render(<ResultsScreen />);
+    await findReady(3);
+
+    fireEvent.click(screen.getByRole("button", { name: /^Clip 2:/ }));
+    const dialog = await screen.findByRole("dialog", {
+      name: /Loud audio spike/,
+    });
+    // Named by the title alone.
+    expect(screen.getByRole("dialog", { name: "Loud audio spike" })).toBe(
+      dialog,
+    );
+    // The title links to the moment on Twitch; there's no separate timestamp row.
+    const title = within(dialog).getByRole("link", {
+      name: "Loud audio spike",
+    });
+    expect(title.getAttribute("href")).toBe(
+      "https://www.twitch.tv/videos/9000000001?t=4m11s",
+    );
+    expect(
+      document.getElementById(title.getAttribute("aria-describedby")!)
+        ?.textContent,
+    ).toBe("Watch on Twitch from 4:11");
+    expect(dialog.textContent).not.toMatch(/\d+:\d\d–\d+:\d\d/);
+    // Chat, Audio and Viewer clips, always: one without a grade says why.
+    const grades = within(dialog).getByRole("list", { name: "Grades" });
+    expect(within(grades).getAllByRole("listitem")).toHaveLength(3);
+    expect(grades.textContent).toContain("Viewer clips:");
+    expect(grades.textContent).toContain("not available");
+    expect(grades.textContent).toContain("Nobody clipped this moment");
+    // Download, Share and Edit are round icon buttons with names and no words.
+    const actions = within(dialog).getByRole("group", { name: "Clip actions" });
+    expect(actions.textContent?.trim()).toBe("");
+    expect(
+      within(actions).getByRole("link", { name: "Download clip 2" }),
+    ).toBeTruthy();
+    expect(
+      within(actions).getByRole("button", { name: "Share clip 2" }),
+    ).toBeTruthy();
+    expect(
+      within(actions).getByRole("link", { name: "Edit clip 2" }),
+    ).toBeTruthy();
+  });
+
+  it("puts the raw statistics behind Details, without repeating a grade's note", async () => {
+    startAt("/jobs/job_1/results?clip=c001");
+    api.getResult.mockResolvedValue({
+      ...THREE,
+      candidates: [
+        {
+          ...THREE.candidates[0],
+          signal_details: [
+            {
+              kind: "chat_rate",
+              label: "Chat rate",
+              detail: "6× usual (z=3.4)",
+            },
+            {
+              kind: "chat_laugh",
+              label: "Chat reaction",
+              detail: "High laugh-reaction activity",
+            },
+          ],
+        },
+        ...THREE.candidates.slice(1),
+      ],
+    });
+    render(<ResultsScreen />);
+    const dialog = await screen.findByRole("dialog", { name: /laughing/ });
+    const details = within(dialog).getByText("Details").closest("details")!;
+    expect(details.open).toBe(false);
+    const signals = within(details).getByRole("list", { name: "Signals" });
+    // The chat rate is the Chat grade's note already, so Details doesn't say it again.
+    expect(signals.textContent).toContain("High laugh-reaction activity");
+    expect(signals.textContent).not.toContain("6× usual");
+    expect(dialog.textContent?.match(/6× usual/g)).toHaveLength(1);
   });
 
   it("closes the pop-up with the browser's Back, staying on the results", async () => {
@@ -1403,12 +1539,15 @@ describe("ResultsScreen views and the clip pop-up", () => {
     fireEvent.click(screen.getByRole("radio", { name: "List" }));
     const rows = screen.getAllByTestId("clip-row");
     expect(rows).toHaveLength(3);
-    const grades = within(rows[0]).getAllByRole("list", { name: "Grades" })[0];
+    const grades = within(rows[0]).getByRole("list", { name: "Grades" });
     expect(grades.textContent).toContain("AChat: Chat rate: 6× usual (z=3.4)");
     expect(grades.textContent).toContain("A-Audio");
+    expect(within(rows[0]).getByTestId("score-ring").textContent).toContain(
+      "Score 99",
+    );
     expect(
       within(rows[0])
-        .getByRole("link", { name: "Watch clip 1 on Twitch" })
+        .getByRole("link", { name: "Loud audio & laughing chat" })
         .getAttribute("href"),
     ).toBe("https://www.twitch.tv/videos/9000000001?t=1m58s");
     expect(window.localStorage.getItem("autoclipper.results-view")).toBe(
@@ -1419,6 +1558,23 @@ describe("ResultsScreen views and the clip pop-up", () => {
     render(<ResultsScreen />);
     await findReady(3);
     expect(screen.getAllByTestId("clip-row")).toHaveLength(3);
+  });
+
+  it("opens on the grid, not the timeline, even after the timeline was picked", async () => {
+    window.localStorage.setItem("autoclipper.results-view", "timeline");
+    render(<ResultsScreen />);
+    await findReady(3);
+    expect(
+      screen.getByRole("radio", { name: "Grid" }).getAttribute("aria-checked"),
+    ).toBe("true");
+
+    fireEvent.click(screen.getByRole("radio", { name: "List" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Timeline" }));
+    // Picking the timeline isn't remembered: the next visit opens on the list.
+    expect(window.localStorage.getItem("autoclipper.results-view")).toBe(
+      "list",
+    );
+    await act(async () => undefined);
   });
 
   it("puts warnings behind an icon with a count, never a banner", async () => {
@@ -1640,11 +1796,14 @@ describe("ResultsScreen while the analysis runs", () => {
     // The same quiet style as a failed analysis: no card.
     expect(document.querySelector(".rounded-large")).toBeNull();
     expect(screen.getByRole("link", { name: "Open the Library" })).toBeTruthy();
-    expect(slot.textContent).toContain("Not found");
+    expect(slot.textContent).toBe("Library");
+    expect(
+      within(slot).getByRole("link", { name: "Library" }).getAttribute("href"),
+    ).toBe("/library");
     await act(async () => undefined);
   });
 
-  it("names the VOD the same way in the breadcrumb and the header", async () => {
+  it("names the VOD in the page only, with the top bar leading back to the Library", async () => {
     api.getJob.mockResolvedValue(
       makeJob({
         state: "failed",
@@ -1663,7 +1822,7 @@ describe("ResultsScreen while the analysis runs", () => {
     expect(
       await screen.findByRole("heading", { level: 1, name: "VOD 9000000004" }),
     ).toBeTruthy();
-    expect(slot.textContent).toBe("Library/VOD 9000000004");
+    expect(slot.textContent).toBe("Library");
     await act(async () => undefined);
   });
 });

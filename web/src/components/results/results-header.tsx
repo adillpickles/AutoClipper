@@ -101,13 +101,13 @@ export function ResultsHeader({
             {channel && (
               <Link
                 href={channelLibraryHref(channelLogin, vod.broadcaster_id)}
+                aria-label={`${channel}'s analyses in the Library`}
                 className={`group/channel -ml-0.5 inline-flex items-center gap-2 rounded-pill py-0.5 pr-1 pl-0.5 font-medium text-ink-primary ${FOCUS_RING}`}
               >
                 <Avatar src={avatarUrl} name={channel} size="sm" decorative />
                 <span className="group-hover/channel:underline group-hover/channel:underline-offset-4">
                   {channel}
                 </span>
-                <span className="sr-only"> in the Library</span>
               </Link>
             )}
             {vod.created_at && (

@@ -421,7 +421,8 @@ function ResultsView({
         onReanalyze={() => setReanalyzeOpen(true)}
         onDismissReused={() => replaceParam("reused", null)}
       />
-      <div className="flex flex-col gap-5">
+      {/* Positioned, so the header's glow fades out under it, not over it. */}
+      <div className="relative flex flex-col gap-5">
         <ResultsToolbar
           jobId={jobId}
           view={view}
