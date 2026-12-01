@@ -34,6 +34,7 @@ import numpy as np
 
 from autoclipper.export.cut import Interval
 from autoclipper.export.facecam import (
+    MAX_OVERLAY_AREA,
     MOTION_COLUMNS,
     MOTION_ROWS,
     FacecamDetection,
@@ -45,6 +46,7 @@ from autoclipper.export.reframe import (
     OUTPUT_HEIGHT,
     OUTPUT_WIDTH,
     CenterCrop,
+    FixedRegion,
     Layout,
     LayoutPart,
     StackedLayout,
@@ -65,6 +67,8 @@ MIN_FOCUS_MOTION: Final = 2.0
 # of all the energy in the frame.
 _CENTER_PULL: Final = 0.3
 _FOCUS_STEPS: Final = 129
+# A facecam part's box holds every face seen in the part with this many face sizes around it.
+FACE_MARGIN: Final = 0.5
 
 # What a part shows (module docs).
 type PartKind = Literal["facecam", "full_camera", "gameplay"]
@@ -338,6 +342,34 @@ def _median_face(faces: Sequence[Region]) -> Region | None:
     return (round(x, 4), round(y, 4), round(w, 4), round(h, 4))
 
 
+def holding_faces(region: FixedRegion, faces: Sequence[Region]) -> FixedRegion:
+    """`region` grown to hold every face in `faces`, with `FACE_MARGIN` face sizes around.
+
+    The facecam box found or remembered can be narrower than the webcam (a door frame behind
+    the streamer stays put like a border), and a streamer leans; the facecam pane is cut from
+    the box, so a face outside it would be cut off. The box is kept inside the frame. Grown
+    past `MAX_OVERLAY_AREA` (faces far apart), it holds just the median face instead, and if
+    even that is too large, it stays as it was.
+    """
+    if not faces:
+        return region
+    mx = FACE_MARGIN * float(np.median([f[2] for f in faces]))
+    my = FACE_MARGIN * float(np.median([f[3] for f in faces]))
+
+    def grown(around: Sequence[Region]) -> FixedRegion | None:
+        left = max(0.0, min(region.x, min(f[0] for f in around) - mx))
+        top = max(0.0, min(region.y, min(f[1] for f in around) - my))
+        right = min(1.0, max(region.x + region.width, max(f[0] + f[2] for f in around) + mx))
+        bottom = min(1.0, max(region.y + region.height, max(f[1] + f[3] for f in around) + my))
+        if (right - left) * (bottom - top) > MAX_OVERLAY_AREA:
+            return None
+        return FixedRegion(left, top, right - left, bottom - top, fit=region.fit)
+
+    middle = _median_face(faces)
+    assert middle is not None
+    return grown(faces) or grown([middle]) or region
+
+
 def plan_parts(
     detection: FacecamDetection | None,
     interval: Interval,
@@ -345,6 +377,7 @@ def plan_parts(
     *,
     split: bool = True,
     aspect: float = 16 / 9,
+    grow: bool = True,
 ) -> tuple[FramedPart, ...]:
     """Split a clip into parts by what it shows and frame each (module docs).
 
@@ -357,6 +390,8 @@ def plan_parts(
         split: Frame part by part; off, the whole clip is one part: the facecam if there is
             one, else the streamer's camera for a ``full_camera`` detection, else the gameplay.
         aspect: The source frame's width over its height.
+        grow: Grow each ``facecam`` part's box to hold the faces seen in it (`holding_faces`);
+            off for a channel preset, which is shown as configured.
     """
     samples = [
         s
@@ -386,8 +421,11 @@ def plan_parts(
             assert facecam is not None
             focus = action_focus(mine, _pane_window(facecam, aspect), exclude=region)
             faces = [s.face for s in mine if s.state == "facecam" and s.face is not None]
-            face = _median_face(faces) if split and faces else facecam.face
-            layout: CenterCrop | StackedLayout = replace(facecam, face=face, gameplay_focus=focus)
+            face = _median_face(faces) if faces else facecam.face
+            box = holding_faces(facecam.facecam, faces) if grow else facecam.facecam
+            layout: CenterCrop | StackedLayout = replace(
+                facecam, facecam=box, face=face if grow else facecam.face, gameplay_focus=focus
+            )
         elif run.kind == "full_camera":
             faces = [s.face for s in mine if s.state == "full_camera" and s.face is not None]
             if not faces and detection is not None and detection.face is not None:

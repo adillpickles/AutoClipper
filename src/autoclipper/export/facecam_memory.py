@@ -12,7 +12,8 @@ around a borderless webcam), a weight (how many sampled frames showed the face t
 for an estimate) and the face's colour histogram (its appearance, to tell the streamer from
 another face). `recall` clusters them by overlap and returns the heaviest cluster once it
 holds enough weight, so a facecam that moved part-way through a stream is remembered where it
-spent most of its time.
+spent most of its time; the box remembered is the union of that place's bordered sightings,
+since each can stop at a different edge of the webcam.
 
 The files are JSON under ``<artifacts dir>/facecam/``: ``vods/<video_id>.json`` and
 ``channels/<login>.json``. Render workers in one process and separate processes (the CLI next
@@ -50,6 +51,8 @@ MIN_VOD_WEIGHT: Final = 3.0
 MIN_CHANNEL_WEIGHT: Final = 6.0
 # The remembered cluster must hold at least this share of all the weight.
 MIN_SHARE: Final = 0.5
+# A remembered box is at most this share of the frame (`facecam.MAX_OVERLAY_AREA` is this).
+MAX_REMEMBERED_AREA: Final = 0.25
 LOCK_TIMEOUT_S: Final = 10.0
 STALE_LOCK_S: Final = 30.0
 _LOCK_POLL_S: Final = 0.01
@@ -170,6 +173,14 @@ def iou(a: Region, b: Region) -> float:
     return inter / union if union > 0 else 0.0
 
 
+def union(a: Region, b: Region) -> Region:
+    """The smallest region holding both `a` and `b`."""
+    left, top = min(a[0], b[0]), min(a[1], b[1])
+    right = max(a[0] + a[2], b[0] + b[2])
+    bottom = max(a[1] + a[3], b[1] + b[3])
+    return (left, top, right - left, bottom - top)
+
+
 def _weighted_median(values: list[float], weights: list[float]) -> float:
     order = sorted(range(len(values)), key=lambda i: values[i])
     half = sum(weights) / 2
@@ -215,7 +226,16 @@ def summarize(
     needed = MIN_VOD_WEIGHT if scope == "vod" else MIN_CHANNEL_WEIGHT
     if weight < needed or weight < MIN_SHARE * total:
         return None
-    region = _median_region([o.region for o in best], [o.weight for o in best])
+    # Each sighting can stop at a different edge of the webcam (a door frame behind the
+    # streamer stays put like a border), so the place is the union of its bordered sightings
+    # (of all of them when none had a border); a union past `MAX_REMEMBERED_AREA` (a stray
+    # sighting) falls back to the weighted median.
+    bordered = [o for o in best if o.kind == "found"] or best
+    region = bordered[0].region
+    for other in bordered[1:]:
+        region = union(region, other.region)
+    if region[2] * region[3] > MAX_REMEMBERED_AREA:
+        region = _median_region([o.region for o in best], [o.weight for o in best])
     faces = [(o.face, o.weight) for o in best if o.face is not None]
     face = _median_region([f for f, _ in faces], [w for _, w in faces]) if faces else None
     found = sum(o.weight for o in best if o.kind == "found")

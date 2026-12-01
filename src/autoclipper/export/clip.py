@@ -393,6 +393,7 @@ def frame_clip(
         facecam,
         split=split and facecam_source != "preset",
         aspect=aspect,
+        grow=facecam_source != "preset",
     )
     remembered = (
         detection.origin

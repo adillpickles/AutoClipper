@@ -75,12 +75,14 @@ from autoclipper.export.face_model import (
     to_gray,
 )
 from autoclipper.export.facecam_memory import (
+    MAX_REMEMBERED_AREA,
     SAME_REGION_IOU,
     FacecamMemory,
     FacecamObservation,
     RememberedFacecam,
     default_facecam_memory,
     iou,
+    union,
 )
 from autoclipper.ffmpeg import (
     TIMELINE_OPTIONS,
@@ -122,8 +124,9 @@ _MIN_FACE_CHANGE: Final = 3.0
 # A face wider than this share of the frame is a full-screen (or near full-screen) camera.
 MAX_OVERLAY_FACE_WIDTH: Final = 0.22
 # An overlay larger than this share of the frame area isn't an overlay (#301: 0.25, was 0.35:
-# a webcam-only shot of a still room has borders that stay put around the face too).
-MAX_OVERLAY_AREA: Final = 0.25
+# a webcam-only shot of a still room has borders that stay put around the face too). The memory
+# keeps remembered boxes under the same limit.
+MAX_OVERLAY_AREA: Final = MAX_REMEMBERED_AREA
 
 # How far from the face's side, in face sizes, each side of the overlay is searched for. The top
 # search starts a little inside the face box: Haar boxes include the forehead, and a webcam
@@ -1135,14 +1138,16 @@ def _resolve(
             [clip.grays[i] for i, _ in seen], [box for _, box in seen]
         ):
             chosen = memory
-            if (
-                own is not None
-                and own[0].kind == "found"
-                and iou(own[0].region, memory.region) >= SAME_REGION_IOU
-            ):
-                chosen = _Candidate(
-                    memory.region, memory.face, "found", memory.origin, memory.appearance
+            if own is not None and iou(own[0].region, memory.region) >= SAME_REGION_IOU:
+                # The clip's own box and the remembered one are the same webcam; each can stop
+                # at a different edge (a door frame behind the streamer), so together they
+                # cover more of it than either alone.
+                both = union(own[0].region, memory.region)
+                region = both if both[2] * both[3] <= MAX_OVERLAY_AREA else memory.region
+                kind: Literal["found", "found_padded"] = (
+                    "found" if "found" in (own[0].kind, memory.kind) else "found_padded"
                 )
+                chosen = _Candidate(region, memory.face, kind, memory.origin, memory.appearance)
     if chosen is None and own is not None:
         chosen = own[0]
     reference: tuple[float, ...] = remembered.appearance if remembered is not None else ()
