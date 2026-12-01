@@ -190,8 +190,9 @@ for (const width of [1440, 375]) {
 /**
  * Against the backend mock every test shares one server, and every mock channel lists the same
  * five VODs, so a test that queues them would leave the others none to queue. These tests give
- * the listing VOD IDs of their own there (the mock analyzes any ID); in the browser mock each
- * test has its own store already.
+ * the listing VOD IDs of their own there (the mock analyzes any ID), and their jobs render
+ * nothing by themselves, so they don't fill the render queue other tests wait on (§ 6.1a). In
+ * the browser mock each test has its own store already.
  */
 async function ownVods(page: Page) {
   if (!process.env.E2E_API_ORIGIN) return;
@@ -218,6 +219,23 @@ async function ownVods(page: Page) {
     });
     await route.fulfill({ response, json: body });
   });
+  await page.route(
+    (url) => url.pathname === "/api/v1/jobs",
+    async (route) => {
+      const request = route.request();
+      if (request.method() !== "POST") {
+        await route.continue();
+        return;
+      }
+      const body = request.postDataJSON() as Record<string, unknown>;
+      await route.continue({
+        postData: JSON.stringify({
+          ...body,
+          outputs: { clips: false, highlights: false },
+        }),
+      });
+    },
+  );
 }
 
 /** Track `login` from the empty page and wait for its grid. */
