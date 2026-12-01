@@ -51,10 +51,10 @@ from autoclipper.export.reframe import (
     TimedLayout,
 )
 
-# A part lasts at least this long; one without the facecam between two with it, at least
-# `MIN_GAP_S` (a missed face or a glance away keeps the facecam).
+# A part lasts at least this long; one between two parts framed alike, at least `MIN_GAP_S`
+# (a face missed for a moment, a glance away or a mic in front of the face keeps the framing).
 MIN_PART_S: Final = 4.0
-MIN_GAP_S: Final = 6.0
+MIN_GAP_S: Final = 7.5
 MAX_PARTS: Final = 6
 # The crop moves toward the action only when its window then holds this many times the change
 # the centered window does, and the whole picture changed by at least this many gray levels on
@@ -226,13 +226,8 @@ def _runs(
 
 
 def _minimum(runs: list[_Run], index: int) -> float:
-    run = runs[index]
-    between = (
-        0 < index < len(runs) - 1
-        and runs[index - 1].kind == "facecam"
-        and runs[index + 1].kind == "facecam"
-    )
-    return MIN_GAP_S if run.kind != "facecam" and between else MIN_PART_S
+    between = 0 < index < len(runs) - 1 and runs[index - 1].kind == runs[index + 1].kind
+    return MIN_GAP_S if between else MIN_PART_S
 
 
 def _merge(runs: list[_Run], index: int) -> None:

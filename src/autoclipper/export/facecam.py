@@ -121,8 +121,9 @@ _MIN_FACE_CHANGE: Final = 3.0
 
 # A face wider than this share of the frame is a full-screen (or near full-screen) camera.
 MAX_OVERLAY_FACE_WIDTH: Final = 0.22
-# An overlay larger than this share of the frame area isn't an overlay.
-MAX_OVERLAY_AREA: Final = 0.35
+# An overlay larger than this share of the frame area isn't an overlay (#301: 0.25, was 0.35:
+# a webcam-only shot of a still room has borders that stay put around the face too).
+MAX_OVERLAY_AREA: Final = 0.25
 
 # How far from the face's side, in face sizes, each side of the overlay is searched for. The top
 # search starts a little inside the face box: Haar boxes include the forehead, and a webcam
@@ -159,12 +160,13 @@ _SNAP: Final = 0.03
 # --- Frame by frame (#301) ---
 # A remembered (or partly seen) facecam is used for a clip when a live face of the right size
 # shows up in it in at least this share of the frames, and in at least two of them.
-MIN_REGION_SHARE: Final = 0.25
+MIN_REGION_SHARE: Final = 0.15
 MIN_REGION_FRAMES: Final = 2
 # A face counts as the facecam's when its center is in the region and its width is within these
 # multiples of the facecam face's usual width, and it's narrower than this share of the region.
 _REGION_FACE_SCALE: Final = (0.5, 1.8)
 _MAX_REGION_FACE_SHARE: Final = 0.75
+_REGION_FACE_SLACK: Final = 1.0
 # A face at least this wide (share of the frame width) outside the facecam is the streamer's
 # camera filling the frame; with the streamer's colours known, it must match them too.
 FULL_CAMERA_FACE_WIDTH: Final = 0.1
@@ -967,8 +969,17 @@ def _center_in(face: Region, region: Region, slack: float = 0.01) -> bool:
 
 
 def _fits(face: Region, candidate: _Candidate) -> bool:
-    """Whether `face` is the facecam's: centered in its region and the right size."""
-    if not _center_in(face, candidate.region):
+    """Whether `face` is the facecam's: centered in its region and the right size.
+
+    With the facecam's usual face known, the face's center may be up to `_REGION_FACE_SLACK`
+    face sizes outside the region: the region found can be tighter than the overlay (a door
+    frame behind the streamer stays put too), and streamers lean.
+    """
+    slack_x = 0.01 if candidate.face is None else _REGION_FACE_SLACK * candidate.face[2]
+    slack_y = 0.01 if candidate.face is None else _REGION_FACE_SLACK * candidate.face[3]
+    cx, cy = face[0] + face[2] / 2, face[1] + face[3] / 2
+    x, y, w, h = candidate.region
+    if not (x - slack_x <= cx <= x + w + slack_x and y - slack_y <= cy <= y + h + slack_y):
         return False
     if face[2] > _MAX_REGION_FACE_SHARE * candidate.region[2]:
         return False
@@ -1028,7 +1039,15 @@ def _classify(
     whole: FacecamDetection,
     reference: Sequence[float],
 ) -> list[tuple[SampleState, FaceBox | None]]:
-    """Each frame's state and the streamer's face in it (module docs, "Frame by frame")."""
+    """Each frame's state and the streamer's face in it (module docs, "Frame by frame").
+
+    A face outside the facecam counts as the streamer's camera filling the frame from
+    `FULL_CAMERA_FACE_WIDTH`, or from `_REGION_FACE_SCALE`'s upper bound times the facecam's
+    usual face when that's smaller (a camera full-screened from far away).
+    """
+    full_width = FULL_CAMERA_FACE_WIDTH
+    if candidate is not None and candidate.face is not None:
+        full_width = min(full_width, _REGION_FACE_SCALE[1] * candidate.face[2])
     states: list[tuple[SampleState, FaceBox | None]] = []
     for index, faces in enumerate(clip.faces):
         if candidate is not None:
@@ -1039,7 +1058,7 @@ def _classify(
         large = [
             box
             for box in faces
-            if clip.norm(box)[2] >= FULL_CAMERA_FACE_WIDTH
+            if clip.norm(box)[2] >= full_width
             and appearance_distance(clip.look(index, box), reference) <= APPEARANCE_MATCH
         ]
         if not large and whole.status == "full_camera" and whole.face is not None:
@@ -1086,6 +1105,17 @@ def _resolve(
     needed = max(MIN_REGION_FRAMES, math.ceil(MIN_REGION_SHARE * n))
     own = _own_overlay(clip, whole)
     chosen: _Candidate | None = None
+    if (
+        remembered is not None
+        and remembered.face is not None
+        and own is not None
+        and own[0].face is not None
+        and iou(own[0].region, remembered.region) < SAME_REGION_IOU
+        and own[0].face[2] > _REGION_FACE_SCALE[1] * remembered.face[2]
+    ):
+        # A steady face much larger than the streamer's facecam face, elsewhere: the camera
+        # full-screened (a static room behind it has borders that stay put too), not an overlay.
+        own = None
     if remembered is not None:
         memory = _Candidate(
             remembered.region,
