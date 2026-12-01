@@ -442,3 +442,28 @@ def test_a_clips_own_whole_box_widens_a_narrower_remembered_one(
     assert (found.status, found.origin) == ("found", "vod")
     assert found.region is not None
     assert found.region == pytest.approx(CAM, abs=0.02)
+
+
+def test_a_box_ends_where_its_side_border_ends_not_at_a_line_under_the_webcam() -> None:
+    # A dark webcam over a black panel, with a bright bar further down: the webcam's bottom
+    # border is faint, the bar's edge strong, and only the webcam's side border ends there.
+    rng = np.random.default_rng(5)
+    cam: Region = (0.6, 0.0, 0.4, 0.45)
+    face: Region = (0.75, 0.1, 0.08, 0.15)
+    frames: list[GrayFrame] = []
+    boxes: dict[int, list[FaceBox]] = {}
+    for _ in range(7):
+        frame = rng.integers(120, 255, size=(HEIGHT, WIDTH), dtype=np.uint8)
+        frame[round(0.45 * HEIGHT) : round(0.55 * HEIGHT), round(0.55 * WIDTH) :] = 10
+        frame[round(0.55 * HEIGHT) : round(0.65 * HEIGHT), round(0.55 * WIDTH) :] = 230
+        x, y, w, h = _px(cam)
+        frame[y : y + h, x : x + w] = 25
+        fx, fy, fw, fh = _px(face)
+        frame[fy : fy + fh, fx : fx + fw] = rng.integers(140, 255, size=(fh, fw), dtype=np.uint8)
+        boxes[id(frame)] = [(fx, fy, fw, fh)]
+        frames.append(frame)
+
+    found = locate_facecam(frames, face_detector=lambda frame: boxes[id(frame)])
+
+    assert found.status == "found"
+    assert found.region == pytest.approx(cam, abs=0.02)

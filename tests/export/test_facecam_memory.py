@@ -219,15 +219,41 @@ def test_the_default_memory_lives_under_the_artifacts_dir(
     assert memory.directory == tmp_path / "art" / "facecam"
 
 
-def test_the_remembered_box_is_the_union_of_its_bordered_sightings() -> None:
-    # Each sighting stopped at a different edge of the same webcam.
-    narrow = (0.83, 0.04, 0.17, 0.25)
-    whole = (0.733, 0.0, 0.267, 0.29)
+WHOLE = (0.733, 0.0, 0.267, 0.29)
 
-    remembered = summarize([seen(narrow, 6), seen(narrow, 6), seen(whole, 4)], "vod")
+
+def test_one_sighting_running_past_the_webcam_doesnt_stretch_the_box() -> None:
+    too_tall = (0.733, 0.0, 0.267, 0.40)  # ran on to a line under the webcam
+
+    remembered = summarize([seen(WHOLE, 6), seen(WHOLE, 6), seen(too_tall, 6)], "vod")
 
     assert remembered is not None
-    assert remembered.region == pytest.approx(whole)
+    assert remembered.region == pytest.approx(WHOLE)
+
+
+def test_sightings_of_the_two_halves_make_the_whole_webcam() -> None:
+    # Each stopped at a line in the room behind the streamer, one on each side of the face.
+    left_part = (0.733, 0.0, 0.167, 0.29)
+    right_part = (0.83, 0.04, 0.17, 0.25)
+
+    remembered = summarize([seen(left_part, 6), seen(right_part, 6)], "vod")
+
+    assert remembered is not None
+    assert remembered.region == pytest.approx(WHOLE)
+    assert len(remembered.sightings) == 2
+
+
+def test_a_lone_sighting_is_its_own_box() -> None:
+    from autoclipper.export.facecam_memory import consensus_box
+
+    assert consensus_box([(WHOLE, 3.0)]) == pytest.approx(WHOLE)
+
+
+def test_overlapping_sightings_are_one_place_even_with_little_overlap() -> None:
+    from autoclipper.export.facecam_memory import same_place
+
+    assert same_place((0.733, 0.0, 0.167, 0.29), (0.83, 0.04, 0.17, 0.25))
+    assert not same_place(WHOLE, (0.0, 0.6, 0.3, 0.4))
 
 
 def test_an_estimate_doesnt_widen_a_bordered_box() -> None:

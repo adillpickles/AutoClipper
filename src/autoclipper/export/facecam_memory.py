@@ -10,10 +10,10 @@ What is kept is a list of observations per VOD and per channel: each a facecam r
 face in it, how it was found (``found``: a bordered overlay; ``found_padded``: a box estimated
 around a borderless webcam), a weight (how many sampled frames showed the face there, halved
 for an estimate) and the face's colour histogram (its appearance, to tell the streamer from
-another face). `recall` clusters them by overlap and returns the heaviest cluster once it
-holds enough weight, so a facecam that moved part-way through a stream is remembered where it
-spent most of its time; the box remembered is the union of that place's bordered sightings,
-since each can stop at a different edge of the webcam.
+another face). `recall` groups them by overlap and returns the heaviest group once it holds
+enough weight, so a facecam that moved part-way through a stream is remembered where it spent
+most of its time. The box remembered is agreed edge by edge from that place's bordered
+sightings (`consensus_box`): each can stop short of the webcam's edge or, rarely, run past it.
 
 The files are JSON under ``<artifacts dir>/facecam/``: ``vods/<video_id>.json`` and
 ``channels/<login>.json``. Render workers in one process and separate processes (the CLI next
@@ -56,6 +56,12 @@ MIN_CHANNEL_WEIGHT: Final = 6.0
 MIN_SHARE: Final = 0.5
 # A remembered box is at most this share of the frame (`facecam.MAX_OVERLAY_AREA` is this).
 MAX_REMEMBERED_AREA: Final = 0.25
+# Two boxes are one webcam when they share this much of the smaller one's area; each edge of the
+# remembered box is backed by two sightings reaching it (within the tolerance) or this share of
+# the weight (`consensus_box`).
+SAME_PLACE_OVERLAP: Final = 0.2
+EDGE_TOLERANCE: Final = 0.01
+EDGE_SHARE: Final = 0.4
 LOCK_TIMEOUT_S: Final = 10.0
 _LOCK_POLL_S: Final = 0.01
 _REPLACE_ATTEMPTS: Final = 5
@@ -142,6 +148,8 @@ class RememberedFacecam:
         appearance: The streamer's face, as a mean colour histogram, or empty.
         weight: The weight behind it.
         scope: ``vod`` (seen in this VOD) or ``channel`` (seen in the channel's other VODs).
+        sightings: The bordered sightings the box was agreed from, as ``(region, weight)``, so
+            a clip's own box can join them (`consensus_box`).
     """
 
     region: Region
@@ -150,6 +158,7 @@ class RememberedFacecam:
     appearance: tuple[float, ...]
     weight: float
     scope: MemoryScope
+    sightings: tuple[tuple[Region, float], ...] = ()
 
     @property
     def fingerprint(self) -> str:
@@ -173,6 +182,45 @@ def iou(a: Region, b: Region) -> float:
     inter = max(0.0, w) * max(0.0, h)
     union = a[2] * a[3] + b[2] * b[3] - inter
     return inter / union if union > 0 else 0.0
+
+
+def same_place(a: Region, b: Region) -> bool:
+    """Whether two boxes are sightings of one webcam.
+
+    They are when they share `SAME_PLACE_OVERLAP` of the smaller one's area: one can stop at
+    the webcam's left edge and the other at its right.
+    """
+    w = min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0])
+    h = min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1])
+    smaller = min(a[2] * a[3], b[2] * b[3])
+    return w > 0 and h > 0 and w * h >= SAME_PLACE_OVERLAP * smaller
+
+
+def consensus_box(sightings: Iterable[tuple[Region, float]]) -> Region:
+    """The box the `sightings` of one webcam agree on, edge by edge.
+
+    Each sighting can stop short at a line in the room behind the streamer, or (rarely) run
+    past the webcam onto something under it. So each edge is the outermost one that is backed:
+    reached (within `EDGE_TOLERANCE`) by at least two sightings, or by sightings holding at
+    least `EDGE_SHARE` of the weight. A lone sighting is its own box; a box seen whole once and
+    in parts since stays whole; one sighting running past two others doesn't stretch it.
+    """
+    items = list(sightings)
+    total = sum(w for _, w in items) or 1.0
+
+    def outermost(values: list[tuple[float, float]], outward: int) -> float:
+        # `values` are (edge, weight); outward is -1 for left/top, +1 for right/bottom.
+        for edge, _ in sorted(values, key=lambda v: -outward * v[0]):
+            backing = [w for e, w in values if outward * (e - edge) >= -EDGE_TOLERANCE]
+            if len(backing) >= 2 or sum(backing) >= EDGE_SHARE * total:
+                return edge
+        return values[0][0]
+
+    left = outermost([(r[0], w) for r, w in items], -1)
+    top = outermost([(r[1], w) for r, w in items], -1)
+    right = outermost([(r[0] + r[2], w) for r, w in items], 1)
+    bottom = outermost([(r[1] + r[3], w) for r, w in items], 1)
+    return (left, top, max(1e-4, right - left), max(1e-4, bottom - top))
 
 
 def union(a: Region, b: Region) -> Region:
@@ -211,31 +259,36 @@ def summarize(
     observations: Iterable[FacecamObservation], scope: MemoryScope
 ) -> RememberedFacecam | None:
     """The facecam `observations` agree on, or None without enough weight behind one place."""
-    items = sorted(observations, key=lambda o: o.weight, reverse=True)
-    clusters: list[list[FacecamObservation]] = []
-    for item in items:
-        for cluster in clusters:
-            if iou(cluster[0].region, item.region) >= SAME_REGION_IOU:
-                cluster.append(item)
-                break
-        else:
-            clusters.append([item])
-    if not clusters:
+    items = list(observations)
+    if not items:
         return None
+    # Sightings of one webcam can each stop at a different edge, so two that overlap at all
+    # (`same_place`) are one place, and so are their neighbours' neighbours.
+    group = list(range(len(items)))
+
+    def root(i: int) -> int:
+        while group[i] != i:
+            group[i] = group[group[i]]
+            i = group[i]
+        return i
+
+    for i in range(len(items)):
+        for j in range(i + 1, len(items)):
+            if same_place(items[i].region, items[j].region):
+                group[root(i)] = root(j)
+    by_root: dict[int, list[FacecamObservation]] = {}
+    for i, item in enumerate(items):
+        by_root.setdefault(root(i), []).append(item)
+    clusters = list(by_root.values())
     total = sum(o.weight for o in items)
     best = max(clusters, key=lambda c: sum(o.weight for o in c))
     weight = sum(o.weight for o in best)
     needed = MIN_VOD_WEIGHT if scope == "vod" else MIN_CHANNEL_WEIGHT
     if weight < needed or weight < MIN_SHARE * total:
         return None
-    # Each sighting can stop at a different edge of the webcam (a door frame behind the
-    # streamer stays put like a border), so the place is the union of its bordered sightings
-    # (of all of them when none had a border); a union past `MAX_REMEMBERED_AREA` (a stray
-    # sighting) falls back to the weighted median.
     bordered = [o for o in best if o.kind == "found"] or best
-    region = bordered[0].region
-    for other in bordered[1:]:
-        region = union(region, other.region)
+    sightings = tuple((o.region, o.weight) for o in bordered)
+    region = consensus_box(sightings)
     if region[2] * region[3] > MAX_REMEMBERED_AREA:
         region = _median_region([o.region for o in best], [o.weight for o in best])
     faces = [(o.face, o.weight) for o in best if o.face is not None]
@@ -258,6 +311,7 @@ def summarize(
         appearance=appearance,
         weight=weight,
         scope=scope,
+        sightings=sightings,
     )
 
 

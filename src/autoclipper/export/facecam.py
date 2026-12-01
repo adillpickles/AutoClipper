@@ -77,13 +77,12 @@ from autoclipper.export.face_model import (
 )
 from autoclipper.export.facecam_memory import (
     MAX_REMEMBERED_AREA,
-    SAME_REGION_IOU,
     FacecamMemory,
     FacecamObservation,
     RememberedFacecam,
+    consensus_box,
     default_facecam_memory,
-    iou,
-    union,
+    same_place,
 )
 from autoclipper.ffmpeg import (
     TIMELINE_OPTIONS,
@@ -1215,7 +1214,7 @@ def _resolve(
         and remembered.face is not None
         and own is not None
         and own[0].face is not None
-        and iou(own[0].region, remembered.region) < SAME_REGION_IOU
+        and not same_place(own[0].region, remembered.region)
         and own[0].face[2] > _REGION_FACE_SCALE[1] * remembered.face[2]
     ):
         # A steady face much larger than the streamer's facecam face, elsewhere: the camera
@@ -1234,12 +1233,15 @@ def _resolve(
             [clip.grays[i] for i, _ in seen], [box for _, box in seen]
         ):
             chosen = memory
-            if own is not None and iou(own[0].region, memory.region) >= SAME_REGION_IOU:
-                # The clip's own box and the remembered one are the same webcam; each can stop
-                # at a different edge (a door frame behind the streamer), so together they
-                # cover more of it than either alone.
-                both = union(own[0].region, memory.region)
-                region = both if both[2] * both[3] <= MAX_OVERLAY_AREA else memory.region
+            if own is not None and same_place(own[0].region, memory.region):
+                # The clip's own box joins the remembered sightings: each can stop at a
+                # different edge of the webcam, and the edges they agree on are its edges.
+                region = memory.region
+                if own[0].kind == "found":
+                    pool = (*remembered.sightings, (own[0].region, float(own[1])))
+                    agreed = consensus_box(pool)
+                    if agreed[2] * agreed[3] <= MAX_OVERLAY_AREA:
+                        region = agreed
                 kind: Literal["found", "found_padded"] = (
                     "found" if "found" in (own[0].kind, memory.kind) else "found_padded"
                 )
@@ -1314,7 +1316,7 @@ def _resolve(
         own is not None
         and own[1] >= MIN_LEARN_FRAMES
         and chosen is not None
-        and iou(own[0].region, chosen.region) >= SAME_REGION_IOU
+        and same_place(own[0].region, chosen.region)
     ):
         mine = own[0]
         learned = FacecamObservation(
