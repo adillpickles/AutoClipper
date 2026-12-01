@@ -160,10 +160,12 @@ class ClipFraming:
                 "The facecam isn't on screen in this clip, so it's framed on the streamer's "
                 "camera and the gameplay."
             )
-        if self.remembered is not None or (
-            self.detection is not None and self.detection.status in ("found", "found_padded")
-        ):
-            return "The facecam isn't on screen in this clip, so it's framed on the gameplay."
+        if self.detection is not None and self.detection.status in ("found", "found_padded"):
+            # Found, but on screen too briefly to keep a part of its own.
+            return (
+                "The facecam is on screen only for moments in this clip, so it's framed on the "
+                "gameplay."
+            )
         return "No facecam found in this clip, so it's framed on the gameplay."
 
     def layout(self, interval: Interval) -> Layout:

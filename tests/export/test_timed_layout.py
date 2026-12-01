@@ -282,3 +282,16 @@ def test_each_part_of_a_timed_render_is_framed_its_own_way(tmp_path: Path) -> No
     assert right.mean() > 190
     assert stacked[:30].mean() < 60  # the facecam pane, cut from the dark top-left
     assert 90 < stacked[40:].mean() < 170  # the gameplay pane, the middle of the gradient
+
+
+def test_a_layout_fingerprint_is_stable_and_tells_layouts_apart() -> None:
+    from autoclipper.export.reframe import layout_fingerprint
+
+    one = _timed((0.0, 1.0, CenterCrop(focus=0.25)), (1.0, 3.0, STACKED))
+    same = _timed((0.0, 1.0, CenterCrop(focus=0.25)), (1.0, 3.0, stacked_layout_from_region(CAM)))
+    moved = _timed((0.0, 1.5, CenterCrop(focus=0.25)), (1.5, 3.0, STACKED))
+
+    assert layout_fingerprint(one) == layout_fingerprint(same)
+    assert layout_fingerprint(one) != layout_fingerprint(moved)
+    assert layout_fingerprint(CenterCrop()) != layout_fingerprint(CenterCrop(focus=0.5))
+    assert len(layout_fingerprint(one)) == 16

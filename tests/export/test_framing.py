@@ -290,12 +290,13 @@ def test_the_notice_says_why_in_plain_words(
     assert words in framing.notice
 
 
-def test_a_remembered_facecam_off_screen_says_it_isnt_on_screen() -> None:
-    found, interval = detection("-------", status="not_found")
-    framing = _framing(plan_parts(found, interval, None), detection=found, remembered="vod")
+def test_a_facecam_on_screen_only_for_moments_says_so() -> None:
+    found, interval = detection("-F--F--F--", status="found")
+    framing = _framing(plan_parts(found, interval, FACECAM), detection=found)
 
+    assert framing.kinds == ("gameplay",)
     assert framing.notice is not None
-    assert "isn't on screen" in framing.notice
+    assert "only for moments" in framing.notice
 
 
 # --- The whole face in the facecam pane --------------------------------------------------------

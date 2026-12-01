@@ -377,6 +377,18 @@ class TimedLayout:
 type Layout = CenterCrop | FixedRegion | StackedLayout | FitLayout | ScreenShareLayout | TimedLayout
 
 
+def layout_fingerprint(layout: Layout) -> str:
+    """A short stable hash of everything `layout` renders from (#301).
+
+    Two layouts with the same fingerprint render the same frames from the same source, so a
+    caller can reuse a render when the layout it would use now has the render's fingerprint.
+    Layouts are frozen dataclasses of numbers and strings, so their ``repr`` is stable.
+    """
+    import hashlib
+
+    return hashlib.sha256(repr(layout).encode("utf-8")).hexdigest()[:16]
+
+
 def layout_from_settings(region: tuple[float, float, float, float] | None) -> Layout:
     """The layout set in config: `CenterCrop` for None, otherwise `FixedRegion` cropped to 9:16.
 
