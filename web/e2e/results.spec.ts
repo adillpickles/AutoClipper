@@ -58,6 +58,10 @@ test("the results page names the VOD once and opens each clip in one centred car
   await dialog.locator("summary").focus();
   await page.keyboard.press("Tab");
   await expect(results.clipActions.locator(":focus")).toHaveCount(1);
+  // Keyboard focus shows the button's tooltip, which the first Escape closes; the next one
+  // closes the pop-up.
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
 
