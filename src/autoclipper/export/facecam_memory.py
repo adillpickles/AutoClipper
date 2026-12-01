@@ -18,9 +18,11 @@ since each can stop at a different edge of the webcam.
 The files are JSON under ``<artifacts dir>/facecam/``: ``vods/<video_id>.json`` and
 ``channels/<login>.json``. Render workers in one process and separate processes (the CLI next
 to the server) can update them at once: every update rereads the file under a lock (a thread
-lock, plus a lock file created exclusively for other processes, broken when it's older than
-`STALE_LOCK_S`) and replaces it atomically. The memory is best effort: a file that can't be
-read counts as empty, and an update that can't get the lock is logged and dropped.
+lock, plus an OS lock on a ``.lock`` file next to it for other processes: ``msvcrt`` on
+Windows, ``fcntl`` elsewhere, released by the OS when its process ends, however it ends, so a
+crash never leaves the memory locked) and replaces it atomically. The memory is best effort: a
+file that can't be read counts as empty, and an update that can't get the lock is logged and
+dropped.
 """
 
 import json
@@ -28,6 +30,7 @@ import logging
 import math
 import os
 import re
+import sys
 import threading
 import time
 import uuid
@@ -54,7 +57,6 @@ MIN_SHARE: Final = 0.5
 # A remembered box is at most this share of the frame (`facecam.MAX_OVERLAY_AREA` is this).
 MAX_REMEMBERED_AREA: Final = 0.25
 LOCK_TIMEOUT_S: Final = 10.0
-STALE_LOCK_S: Final = 30.0
 _LOCK_POLL_S: Final = 0.01
 _REPLACE_ATTEMPTS: Final = 5
 
@@ -374,7 +376,11 @@ class FacecamMemory:
 
     @contextmanager
     def _locked(self, path: Path) -> Iterator[None]:
-        """Hold `path`'s lock: a thread lock, and a lock file for other processes."""
+        """Hold `path`'s lock: a thread lock, and an OS lock on its ``.lock`` file.
+
+        The lock file is never deleted (deleting it would let two processes hold locks on two
+        different files); the OS lock on it goes with the process that holds it.
+        """
         thread_lock = _thread_lock(path.resolve())
         deadline = time.monotonic() + self.lock_timeout_s
         if not thread_lock.acquire(timeout=self.lock_timeout_s):
@@ -382,31 +388,51 @@ class FacecamMemory:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             lock = path.with_name(f"{path.name}.lock")
-            while True:
-                try:
-                    fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                    break
-                except FileExistsError:
-                    try:
-                        age = time.time() - lock.stat().st_mtime
-                    except FileNotFoundError:
-                        continue
-                    if age > STALE_LOCK_S:
-                        log.warning("breaking a stale facecam memory lock %s", lock)
-                        lock.unlink(missing_ok=True)
-                        continue
-                except PermissionError:  # Windows: the lock file is being deleted right now
-                    pass
-                if time.monotonic() > deadline:
-                    raise MemoryLockTimeoutError(f"timed out waiting for {lock}")
-                time.sleep(_LOCK_POLL_S)
-            os.close(fd)
+            fd = os.open(lock, os.O_RDWR | os.O_CREAT)
             try:
-                yield
+                while not _try_lock(fd):
+                    if time.monotonic() > deadline:
+                        raise MemoryLockTimeoutError(f"timed out waiting for {lock}")
+                    time.sleep(_LOCK_POLL_S)
+                try:
+                    yield
+                finally:
+                    _unlock(fd)
             finally:
-                lock.unlink(missing_ok=True)
+                os.close(fd)
         finally:
             thread_lock.release()
+
+
+if sys.platform == "win32":
+    import msvcrt
+
+    def _try_lock(fd: int) -> bool:
+        """Take the OS lock on the open lock file `fd` if no other process holds it."""
+        os.lseek(fd, 0, os.SEEK_SET)
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        return True
+
+    def _unlock(fd: int) -> None:
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+
+else:
+    import fcntl
+
+    def _try_lock(fd: int) -> bool:
+        """Take the OS lock on the open lock file `fd` if no other process holds it."""
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return False
+        return True
+
+    def _unlock(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_UN)
 
 
 def default_facecam_memory() -> FacecamMemory | None:

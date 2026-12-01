@@ -58,6 +58,7 @@ import re
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, replace
@@ -101,6 +102,8 @@ log = logging.getLogger(__name__)
 # 4: YuNet, the facecam memory, per-frame states and per-part framing (#301).
 DETECTOR_VERSION: Final = 4
 
+# Detections a `FacecamCache` keeps in memory (the most recently used).
+MAX_CACHED_DETECTIONS: Final = 128
 # The fewest and most frames sampled per clip, and the spacing between them in between.
 DEFAULT_SAMPLES: Final = 7
 MAX_SAMPLES: Final = 24
@@ -1369,13 +1372,25 @@ class FacecamCache:
     The key is the resolved path, size and modification time of the source plus the interval
     (to the millisecond), the sample count, `DETECTOR_VERSION` and a context (the face detector
     and the remembered facecam the detection used), so an edited or replaced file, or a facecam
-    learned since, is detected again.
+    learned since, is detected again. In memory it keeps the `max_entries` most recently used
+    detections (each carries its samples' motion grids, about 100 KB), so a long-running server
+    doesn't grow without end; the files on disk are kept.
     """
 
-    def __init__(self, directory: Path | None = None) -> None:
+    def __init__(
+        self, directory: Path | None = None, *, max_entries: int = MAX_CACHED_DETECTIONS
+    ) -> None:
         self.directory = directory
-        self._memory: dict[str, FacecamDetection] = {}
+        self.max_entries = max_entries
+        self._memory: OrderedDict[str, FacecamDetection] = OrderedDict()
         self._lock = threading.Lock()
+
+    def _keep(self, key: str, detection: FacecamDetection) -> None:
+        """Keep `detection` as the most recently used; the caller holds the lock."""
+        self._memory[key] = detection
+        self._memory.move_to_end(key)
+        while len(self._memory) > self.max_entries:
+            self._memory.popitem(last=False)
 
     @staticmethod
     def key(source: Path, interval: Interval, samples: int, *, context: str = "") -> str:
@@ -1399,6 +1414,8 @@ class FacecamCache:
         """The cached detection for `key`, or None (an unreadable file counts as a miss)."""
         with self._lock:
             hit = self._memory.get(key)
+            if hit is not None:
+                self._memory.move_to_end(key)
         if hit is not None or self.directory is None:
             return hit
         path = self.directory / f"{key}.json"
@@ -1410,13 +1427,13 @@ class FacecamCache:
             log.warning("ignoring unreadable facecam cache entry %s: %s", path, exc)
             return None
         with self._lock:
-            self._memory[key] = detection
+            self._keep(key, detection)
         return detection
 
     def put(self, key: str, detection: FacecamDetection) -> None:
         """Keep `detection` under `key`; a failed disk write is logged, not raised."""
         with self._lock:
-            self._memory[key] = detection
+            self._keep(key, detection)
         if self.directory is None:
             return
         try:

@@ -1,7 +1,6 @@
 """Tests for the facecam memory (#301): per VOD, per channel, on disk, under concurrency."""
 
 import json
-import os
 import subprocess
 import sys
 import threading
@@ -186,8 +185,8 @@ def test_names_cant_escape_the_memory_directory(tmp_path: Path) -> None:
     assert len(list((tmp_path / "memory").rglob("*.json"))) == 2
 
 
-def test_concurrent_writers_in_threads_and_processes_lose_nothing(tmp_path: Path) -> None:
-    # Separate instances stand for separate processes: only the lock file keeps them apart.
+def test_concurrent_writers_in_threads_lose_nothing(tmp_path: Path) -> None:
+    # Separate processes are tested below (`test_writers_in_separate_processes_lose_nothing`).
     writers = 8
     per_writer = 5
     barrier = threading.Barrier(writers)
@@ -206,31 +205,7 @@ def test_concurrent_writers_in_threads_and_processes_lose_nothing(tmp_path: Path
 
     data = json.loads((tmp_path / "vods" / "123.json").read_text(encoding="utf-8"))
     assert len(data["observations"]) == writers * per_writer
-    assert not list((tmp_path / "vods").glob("*.lock"))
     assert not list((tmp_path / "vods").glob("*.tmp"))
-
-
-def test_a_stale_lock_left_by_a_crash_is_broken(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    (tmp_path / "vods").mkdir()
-    lock = tmp_path / "vods" / "123.json.lock"
-    lock.write_text("", encoding="utf-8")
-    old = time.time() - memory_module.STALE_LOCK_S - 5
-    os.utime(lock, (old, old))
-
-    FacecamMemory(tmp_path, lock_timeout_s=2.0).learn("123", None, seen())
-
-    assert FacecamMemory(tmp_path).recall("123", None) is not None
-
-
-def test_a_lock_that_isnt_released_drops_the_update_without_raising(tmp_path: Path) -> None:
-    (tmp_path / "vods").mkdir()
-    (tmp_path / "vods" / "123.json.lock").write_text("", encoding="utf-8")  # fresh: not stale
-
-    FacecamMemory(tmp_path, lock_timeout_s=0.1).learn("123", None, seen())
-
-    assert FacecamMemory(tmp_path).recall("123", None) is None
 
 
 def test_the_default_memory_lives_under_the_artifacts_dir(
