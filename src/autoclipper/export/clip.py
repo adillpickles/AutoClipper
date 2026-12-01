@@ -493,16 +493,9 @@ def _framed_stacked(
     )
     if on_framing is not None:
         on_framing(framing)
-    if framing.facecam_source == "estimated" and framing.remembered is None:
-        # A box estimated around a borderless webcam is a guess the first time; once the
-        # VOD's or channel's memory has confirmed it, it's no more a guess than a detection.
-        warn(f"{detection.message}; using that estimate", _NOTE_ESTIMATED)
-    elif framing.facecam_source == "preset" and detection.status != "found_padded":
-        warn(
-            f"no facecam detected: {detection.message}; using the channel's stacked_layout preset",
-            _NOTE_PRESET,
-        )
-    elif framing.facecam is None:
+    if "facecam" not in framing.kinds:
+        # No part shows the facecam (none found, or seen too briefly to keep a part), so the
+        # clip renders as a crop, whatever the detection said.
         if framing.full_camera:
             warn(
                 f"{detection.message}; rendering center_crop on the streamer instead of stacked",
@@ -517,6 +510,15 @@ def _framed_stacked(
                 framing.notice or _NOTE_CENTER,
                 effective="center_crop",
             )
+    elif framing.facecam_source == "estimated" and framing.remembered is None:
+        # A box estimated around a borderless webcam is a guess the first time; once the
+        # VOD's or channel's memory has confirmed it, it's no more a guess than a detection.
+        warn(f"{detection.message}; using that estimate", _NOTE_ESTIMATED)
+    elif framing.facecam_source == "preset" and detection.status != "found_padded":
+        warn(
+            f"no facecam detected: {detection.message}; using the channel's stacked_layout preset",
+            _NOTE_PRESET,
+        )
     if main is not None:
         layout = framing.parts[0].layout
         if isinstance(layout, StackedLayout):

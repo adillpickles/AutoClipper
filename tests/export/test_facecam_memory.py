@@ -240,3 +240,23 @@ def test_the_default_memory_lives_under_the_artifacts_dir(
 
     assert memory is not None
     assert memory.directory == tmp_path / "art" / "facecam"
+
+
+def test_the_remembered_box_is_the_union_of_its_bordered_sightings() -> None:
+    # Each sighting stopped at a different edge of the same webcam.
+    narrow = (0.83, 0.04, 0.17, 0.25)
+    whole = (0.733, 0.0, 0.267, 0.29)
+
+    remembered = summarize([seen(narrow, 6), seen(narrow, 6), seen(whole, 4)], "vod")
+
+    assert remembered is not None
+    assert remembered.region == pytest.approx(whole)
+
+
+def test_an_estimate_doesnt_widen_a_bordered_box() -> None:
+    padded = (0.7, 0.0, 0.3, 0.3)
+
+    remembered = summarize([seen(TOP_RIGHT, 6), seen(padded, 6, kind="found_padded")], "vod")
+
+    assert remembered is not None
+    assert remembered.region == pytest.approx(TOP_RIGHT)

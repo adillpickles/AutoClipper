@@ -424,3 +424,21 @@ def test_faces_of_different_colours_look_different() -> None:
     assert appearance_distance(warm, warm) == pytest.approx(0.0, abs=1e-6)
     assert appearance_distance(warm, blue) > 0.9
     assert appearance_distance(warm, ()) == 0.0  # unknown: no reason to refuse
+
+
+def test_a_clips_own_whole_box_widens_a_narrower_remembered_one(
+    tmp_path: Path, files: Files
+) -> None:
+    from autoclipper.export.facecam_memory import FacecamObservation
+
+    scenes = Scenes()
+    memory = FacecamMemory(tmp_path / "memory")
+    narrow: Region = (0.8, 0.02, 0.2, 0.3)  # stopped short of the webcam's left and bottom
+    memory.learn("111", None, FacecamObservation(narrow, FACE, "found", 6.0, source="test"))
+    clip = files.add(tmp_path / "a.mp4", [scenes.overlay() for _ in range(7)])
+
+    found = _detect(clip, scenes, memory, video_id="111")
+
+    assert (found.status, found.origin) == ("found", "vod")
+    assert found.region is not None
+    assert found.region == pytest.approx(CAM, abs=0.02)

@@ -296,3 +296,73 @@ def test_a_remembered_facecam_off_screen_says_it_isnt_on_screen() -> None:
 
     assert framing.notice is not None
     assert "isn't on screen" in framing.notice
+
+
+# --- The whole face in the facecam pane --------------------------------------------------------
+
+
+def _pixels(region: Region, width: int = 1920, height: int = 1080) -> tuple[int, int, int, int]:
+    x, y, w, h = region
+    return (round(x * width), round(y * height), round((x + w) * width), round((y + h) * height))
+
+
+def test_a_face_at_the_edge_of_a_narrow_box_is_whole_in_the_facecam_pane() -> None:
+    from autoclipper.export.reframe import plan_reframe
+
+    # The box stops at a door frame behind the streamer, left of which the face sits.
+    narrow = stacked_layout_from_region((0.83, 0.04, 0.17, 0.25), face=(0.86, 0.1, 0.05, 0.09))
+    leaning: Region = (0.79, 0.09, 0.05, 0.09)
+    found, interval = detection("FFFFFFF", faces={"F": leaning})
+
+    parts = plan_parts(found, interval, narrow)
+
+    layout = parts[0].layout
+    assert isinstance(layout, StackedLayout)
+    top = plan_reframe(layout, 1920, 1080).top.crop
+    left, upper, right, lower = _pixels(leaning)
+    assert top.x <= left
+    assert top.y <= upper
+    assert top.x + top.width >= right
+    assert top.y + top.height >= lower
+
+
+def test_the_box_grows_by_half_a_face_around_the_faces_and_stays_in_the_frame() -> None:
+    from autoclipper.export.framing import holding_faces
+    from autoclipper.export.reframe import FixedRegion
+
+    box = FixedRegion(0.83, 0.0, 0.17, 0.25, fit="crop")
+    faces: list[Region] = [(0.79, 0.0, 0.05, 0.09), (0.8, 0.02, 0.05, 0.09)]
+
+    grown = holding_faces(box, faces)
+
+    assert grown.x == pytest.approx(0.79 - 0.025)
+    assert grown.y == 0.0  # clamped to the frame
+    assert grown.x + grown.width == pytest.approx(1.0)
+    assert holding_faces(box, []) == box
+
+
+def test_faces_too_far_apart_keep_the_box_around_the_middle_one() -> None:
+    from autoclipper.export.framing import holding_faces
+    from autoclipper.export.reframe import FixedRegion
+
+    box = FixedRegion(0.83, 0.0, 0.17, 0.25, fit="crop")
+    apart: list[Region] = [
+        (0.05, 0.8, 0.05, 0.09),
+        (0.86, 0.1, 0.05, 0.09),
+        (0.87, 0.1, 0.05, 0.09),
+    ]
+
+    grown = holding_faces(box, apart)
+
+    assert grown.width * grown.height <= 0.25
+    assert grown.x >= 0.8
+
+
+def test_a_preset_isnt_grown() -> None:
+    found, interval = detection("FFFFFFF", faces={"F": (0.7, 0.1, 0.05, 0.09)})
+
+    parts = plan_parts(found, interval, FACECAM, grow=False)
+
+    layout = parts[0].layout
+    assert isinstance(layout, StackedLayout)
+    assert layout.facecam == FACECAM.facecam

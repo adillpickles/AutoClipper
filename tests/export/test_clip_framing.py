@@ -191,6 +191,29 @@ def test_no_facecam_anywhere_falls_back_with_a_warning(
     assert not warnings[0].detection_failed
 
 
+def test_a_facecam_seen_too_briefly_to_keep_a_part_still_warns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rendered: list[ExportRequest]
+) -> None:
+    # Found (three isolated samples), but each is smoothed away: the clip is a plain crop.
+    flicker = detection("-F--F--F--")
+
+    layout, warnings, framings, _ = _render(tmp_path, monkeypatch, flicker)
+
+    assert framings[0].kinds == ("gameplay",)
+    assert isinstance(layout, CenterCrop)
+    assert [(w.kind, w.effective_layout) for w in warnings] == [("fallback", "center_crop")]
+    assert warnings[0].note == framings[0].notice
+
+
+def test_a_found_facecam_whose_clip_is_all_camera_warns_as_full_camera(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rendered: list[ExportRequest]
+) -> None:
+    layout, warnings, _, _ = _render(tmp_path, monkeypatch, detection("FCCCCCCCCC"))
+
+    assert isinstance(layout, CenterCrop)
+    assert [(w.kind, w.effective_layout) for w in warnings] == [("full_camera", "center_crop")]
+
+
 def test_without_a_facecam_the_preset_frames_the_whole_clip(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rendered: list[ExportRequest]
 ) -> None:
