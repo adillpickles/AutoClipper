@@ -1,8 +1,8 @@
 // Removing analyses from the start page's Recent (#306): one at a time, or every finished one
 // for a fresh start. `DELETE /jobs/{id}` (api-contract.md § 3.8) only takes finished jobs, and
-// the list shows one row per VOD and source (§ 3.7): deleting the shown row reveals an older
+// the list shows one row per VOD and source (§ 3.7): deleting the shown row can reveal an older
 // analysis of the same source, so both helpers keep going until nothing they removed comes
-// back.
+// back. (A server whose delete takes the whole row at once just ends the loop sooner.)
 
 import type { ApiClient } from "@/lib/api/client";
 import type { JobSummary } from "@/lib/api/types";
