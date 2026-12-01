@@ -5,5 +5,10 @@ export const RESULTS_URL = /\/jobs\/[^/]+\/results$/;
 export const EDITOR_URL = /\/jobs\/[^/]+\/results\/[^/]+$/;
 /** The setup page between the start page and the analysis. */
 export const SETUP_URL = /\/new\?/;
-/** The library with the job just created outlined. */
-export const LIBRARY_HIGHLIGHT_URL = /\/library\?highlight=[^&]+/;
+/**
+ * Where "Find moments" lands. Since #306 that's the new job's page (`/jobs/<id>/results`);
+ * before, it was the library with the job outlined (`/library?highlight=<id>`). Both match, so
+ * specs written for the library keep working; `highlightedJobId` (flows.ts) reads either.
+ */
+export const LIBRARY_HIGHLIGHT_URL =
+  /\/library\?highlight=[^&]+|\/jobs\/[^/?]+\/results$/;
