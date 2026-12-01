@@ -20,7 +20,6 @@ import {
   locate,
   queueLine,
   renderAbout,
-  rendersLine,
   hasOwnVideo,
   stepFraction,
   stepStatuses,
@@ -41,8 +40,6 @@ export function RunningState({ job, summary }: { job: Job; summary: Summary }) {
     queued ? null : (job.progress?.eta_s ?? null),
     job,
   );
-  // The job's own renders (§ 3.4): none while the analysis runs, so its plan shows instead.
-  const renders = rendersLine(job.automatic_renders);
   const sceneStep = queued ? null : STEPS[at?.index ?? 0].key;
   return (
     <VodHero
@@ -60,7 +57,7 @@ export function RunningState({ job, summary }: { job: Job; summary: Summary }) {
         activity={at?.activity ?? (queued ? null : "Starting")}
         fraction={stepFraction(job.progress)}
         warnings={job.warnings}
-        about={{ render: renders ?? renderAbout(job.options) }}
+        about={{ render: renderAbout(job.options) }}
         animated={animated}
       />
       {queued ? (

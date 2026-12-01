@@ -123,6 +123,20 @@ describe("layoutFallbackMessages", () => {
     ]);
   });
 
+  it("reads an export saved before the kinds (null) as an older server's", () => {
+    const before = (rank: number) =>
+      noted(
+        rank,
+        null,
+        "center_crop",
+        "No facecam found in this part of the stream, so this clip is a center crop.",
+        null,
+      );
+    expect(layoutFallbackMessages([before(2), before(3), before(4)])).toEqual([
+      "No facecam was found in clips 2–4, so they use a center crop.",
+    ]);
+  });
+
   it("groups notes of other kinds, or none, by what the server says", () => {
     expect(
       layoutFallbackMessages([

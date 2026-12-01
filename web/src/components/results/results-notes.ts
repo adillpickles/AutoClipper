@@ -81,12 +81,15 @@ const FRAMED_MESSAGES: Record<
 
 /**
  * How a clip with a note was framed, or null when its note names no framing of its own.
- * `layout_note_kind` (#313) says it on servers that send it; an older server's export only
- * says a facecam layout became a center crop or the whole frame.
+ * `layout_note_kind` (#313) says it when it's set; without it, an export only says a facecam
+ * layout became a center crop or the whole frame.
  */
 function framedAs(exp: FallbackClip["export"]): Framed | null {
   const facecamAsked = FACECAM_LAYOUTS.has(exp.layout);
-  if (exp.layout_note_kind === undefined) {
+  // No kind: an older server's export (the field is missing), or one saved before the kinds
+  // (#313, null), or a note of another kind; a facecam layout that became a center crop or the
+  // whole frame still found no facecam to show.
+  if (exp.layout_note_kind == null) {
     if (facecamAsked && exp.effective_layout === "center_crop") {
       return "center_crop";
     }

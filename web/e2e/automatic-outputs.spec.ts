@@ -37,6 +37,9 @@ test("opening the results of a job with caption options renders nothing again", 
   const created = await request.post(`${api}/api/v1/jobs`, {
     data: {
       vod: vodIdOf(freshVodUrl()),
+      // Split facecam: the backend frames each clip with the real detection, so reusing a
+      // finished clip goes through its framing check (#313).
+      layout: "stacked",
       caption_options: { text_color: "#00ff00", placement: "top" },
     },
   });

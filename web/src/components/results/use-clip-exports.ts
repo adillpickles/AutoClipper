@@ -228,6 +228,10 @@ export function useClipExports(
       if (known) {
         try {
           const existing = await client.getExport(known);
+          if (existing.export_id !== known) {
+            // The server rendered the clip again, framed anew (#313): follow the new render.
+            rememberExport(jobId, candidate.candidate_id, existing.export_id);
+          }
           if (
             !useCaptions &&
             existing.state === "failed" &&

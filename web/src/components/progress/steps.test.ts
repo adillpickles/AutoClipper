@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { JOB_STAGES } from "@/lib/api/stages";
-import type { JobRenderProgress, Progress } from "@/lib/api/types";
+import type { Progress } from "@/lib/api/types";
 
 import {
   announcement,
@@ -9,8 +9,6 @@ import {
   locate,
   queueLine,
   renderAbout,
-  rendering,
-  rendersLine,
   stageFraction,
   stepFraction,
   stepPercent,
@@ -200,55 +198,6 @@ describe("renderAbout", () => {
     expect(renderAbout(options(false, false))).toBe(
       "No automatic clips or video",
     );
-  });
-});
-
-describe("rendersLine", () => {
-  const renders = (
-    done: number,
-    total: number,
-    { failed = 0, queuing = false } = {},
-  ): JobRenderProgress => ({ total, done, failed, queuing });
-
-  it("counts the job's own renders from its automatic_renders (#313)", () => {
-    expect(rendersLine(renders(3, 11))).toBe("3 of 11 rendered");
-    expect(rendersLine(renders(0, 10))).toBe("0 of 10 rendered");
-    expect(rendersLine(renders(4, 10, { failed: 1 }))).toBe(
-      "4 of 10 rendered, 1 failed",
-    );
-    expect(rendersLine(renders(0, 0, { queuing: true }))).toBe(
-      "Getting the renders ready",
-    );
-  });
-
-  it("is null without a count, with nothing to render, and once all have finished", () => {
-    expect(rendersLine(undefined)).toBeNull();
-    expect(rendersLine(null)).toBeNull(); // a job from before the count
-    expect(rendersLine(renders(0, 0))).toBeNull();
-    expect(rendersLine(renders(9, 10, { failed: 1 }))).toBeNull();
-  });
-
-  it("keeps a done job's Render step current while its renders go", () => {
-    const done = { state: "done" as const, progress: null };
-    expect(
-      stepStatuses({ ...done, automatic_renders: renders(3, 10) }),
-    ).toEqual(["done", "done", "done", "done", "current"]);
-    expect(
-      stepStatuses({
-        ...done,
-        automatic_renders: renders(0, 0, { queuing: true }),
-      }),
-    ).toEqual(["done", "done", "done", "done", "current"]);
-    for (const finished of [renders(10, 10), renders(0, 0), null, undefined]) {
-      expect(rendering(finished)).toBe(false);
-      expect(stepStatuses({ ...done, automatic_renders: finished })).toEqual([
-        "done",
-        "done",
-        "done",
-        "done",
-        "done",
-      ]);
-    }
   });
 });
 
