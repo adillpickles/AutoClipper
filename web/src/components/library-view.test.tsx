@@ -9,10 +9,12 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { Activity, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { LIBRARY_LAYOUT_KEY } from "@/components/library/layout-store";
 import { LibraryView } from "@/components/library-view";
+import { ToastProvider } from "@/components/ui/toast";
 import { ApiRequestError, POLL_INTERVAL_MS } from "@/lib/api/client";
 import { JOBS_CHANGED_EVENT } from "@/lib/api/events";
 import { createMockClient, resetMockStore } from "@/lib/api/mock";
@@ -1801,5 +1803,336 @@ describe("LibraryView", () => {
       "disabled",
       false,
     );
+  });
+});
+
+describe("LibraryView after review", () => {
+  beforeEach(() => {
+    state.searchParams = new URLSearchParams();
+    state.loadStatusCounts.mockResolvedValue(NO_COUNTS);
+    window.localStorage.clear();
+    window.history.replaceState(null, "", "/library");
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    cleanup();
+    vi.resetAllMocks();
+  });
+
+  function withToasts(children: ReactNode) {
+    return <ToastProvider>{children}</ToastProvider>;
+  }
+
+  function bar() {
+    return within(screen.getByRole("region", { name: "Selected analyses" }));
+  }
+
+  it("waits for the list of a new filter or search before Select all, Delete or Clear all", async () => {
+    const done = makeSummary({ job_id: "job_done", title: "Done stream" });
+    const failed = makeSummary({
+      job_id: "job_failed",
+      title: "Failed stream",
+      state: "failed",
+      error: { code: "vod_unavailable", message: "Gone.", details: null },
+    });
+    let answerFailed: ((value: JobListResponse) => void) | undefined;
+    state.listJobs
+      .mockResolvedValueOnce(page([done, failed]))
+      .mockImplementationOnce(
+        () =>
+          new Promise<JobListResponse>((resolve) => {
+            answerFailed = resolve;
+          }),
+      )
+      .mockResolvedValue(page([failed]));
+
+    render(<LibraryView />);
+    await screen.findByText("Done stream");
+    fireEvent.click(screen.getByRole("button", { name: "Select" }));
+    await act(async () => {
+      fireEvent.click(chip(/failed/i));
+    });
+
+    // The Failed list hasn't come yet: nothing may act on the list still on screen.
+    expect(bar().getByRole("button", { name: "Select all" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(bar().getByRole("button", { name: "Loading…" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    await act(async () => {
+      answerFailed?.(page([failed]));
+    });
+
+    await act(async () => {
+      fireEvent.click(bar().getByRole("button", { name: "Clear all" }));
+    });
+    const dialog = within(
+      screen.getByRole("dialog", { name: "Delete this analysis?" }),
+    );
+    expect(dialog.getByText("Failed stream")).toBeTruthy();
+    expect(dialog.queryByText("Done stream")).toBeNull();
+    fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+
+    // A search still being typed is not the view yet either.
+    fireEvent.change(screen.getByRole("searchbox"), {
+      target: { value: "nothing like it" },
+    });
+    expect(bar().getByRole("button", { name: "Loading…" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+  });
+
+  it("counts a VOD deleted elsewhere as deleted and loads the list again", async () => {
+    state.listJobs
+      .mockResolvedValueOnce(page(history(2)))
+      .mockResolvedValue(page([history(2)[1]]));
+    state.deleteJob.mockRejectedValueOnce(
+      new ApiRequestError(404, {
+        code: "job_not_found",
+        message: "This analysis no longer exists.",
+        details: null,
+      }),
+    );
+
+    render(withToasts(<LibraryView />));
+    await screen.findByText("Stream 1");
+    const dialog = openDelete("Stream 1");
+    await act(async () => {
+      fireEvent.click(dialog.getByRole("button", { name: "Delete" }));
+    });
+
+    // No dialog stuck on a job that isn't there; the tile goes, and the list is reloaded.
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByText("Stream 1")).toBeNull();
+    expect(state.listJobs.mock.calls.length).toBeGreaterThan(1);
+    await waitFor(() => expect(statuses()).toEqual(["Done"]));
+  });
+
+  it("words deletes for a server that removes only the analysis shown, and says when an older one is shown", async () => {
+    // Two analyses of one VOD (the newer one is its row), and another VOD.
+    const newer = makeSummary({
+      job_id: "job_new",
+      video_id: "9000000077",
+      title: "Stream again",
+    });
+    const older = { ...newer, job_id: "job_old" };
+    state.listJobs
+      .mockResolvedValueOnce(page([newer, ...history(1)]))
+      .mockResolvedValue(page([older, ...history(1)]));
+    // No `deleted_job_ids`: only the job asked for went.
+    state.deleteJob.mockResolvedValue({
+      job_id: "job_new",
+      deleted: true,
+      deleted_files: 0,
+    });
+
+    render(withToasts(<LibraryView />));
+    await screen.findByText("Stream again");
+    let dialog = openDelete("Stream again");
+    await act(async () => {
+      fireEvent.click(dialog.getByRole("button", { name: "Delete" }));
+    });
+
+    expect(
+      await screen.findByText(
+        "An older analysis of “Stream again” is now shown.",
+      ),
+    ).toBeTruthy();
+    // The server has said what it deletes: the next confirmation says it plainly.
+    dialog = openDelete("Stream 1");
+    expect(screen.getByRole("dialog").textContent).toContain(
+      "If the VOD has an older analysis, that one stays and takes its place.",
+    );
+  });
+
+  it("words deletes for a server that removes a VOD's whole row once one has said so", async () => {
+    state.listJobs.mockResolvedValue(page(history(2)));
+    state.deleteJob.mockImplementation((jobId: string) =>
+      Promise.resolve(finishDelete(jobId)),
+    );
+
+    render(withToasts(<LibraryView />));
+    await screen.findByText("Stream 1");
+    let dialog = openDelete("Stream 1");
+    await act(async () => {
+      fireEvent.click(dialog.getByRole("button", { name: "Delete" }));
+    });
+    expect(screen.getByText("Deleted “Stream 1”.")).toBeTruthy();
+
+    dialog = openDelete("Stream 2");
+    expect(
+      screen.getByRole("dialog", { name: "Delete this VOD?" }).textContent,
+    ).toContain("Removes this VOD's analyses and clips from the library.");
+    expect(dialog.getByRole("button", { name: "Delete" })).toBeTruthy();
+  });
+
+  it("says there's nothing to clear when everything in view is still running", async () => {
+    const running = makeSummary({
+      job_id: "job_run",
+      title: "Running stream",
+      state: "running",
+      result_available: false,
+    });
+    state.listJobs.mockResolvedValue(page([running]));
+    state.getJobStatuses.mockResolvedValue([running]);
+
+    render(withToasts(<LibraryView />));
+    await screen.findByText("Running stream");
+    fireEvent.click(screen.getByRole("button", { name: "Select" }));
+    await act(async () => {
+      fireEvent.click(bar().getByRole("button", { name: "Clear all" }));
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(
+      screen.getByText(
+        "Nothing to clear: everything here is still being analyzed or rendering.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("says which selected analyses stay when they started rendering since", async () => {
+    vi.useFakeTimers();
+    const queuedRender = makeSummary({
+      job_id: "job_1",
+      title: "Stream 1",
+      exports: [renderJob("queued")],
+    });
+    const rendering = { ...queuedRender, exports: [renderJob("running")] };
+    state.listJobs.mockResolvedValue(
+      page([
+        queuedRender,
+        makeSummary({ job_id: "job_2", title: "Stream 2" }),
+        // Not selected, so the selection isn't the whole view.
+        makeSummary({ job_id: "job_3", title: "Stream 3" }),
+      ]),
+    );
+    state.getJobStatuses.mockResolvedValue([rendering]);
+
+    await act(async () => {
+      render(<LibraryView />);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Select" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select Stream 1" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select Stream 2" }));
+    // A poll: Stream 1's clip has started rendering, so it can't be deleted now.
+    await tickPoll();
+    fireEvent.click(bar().getByRole("button", { name: "Delete 2" }));
+
+    const dialog = within(
+      screen.getByRole("dialog", { name: "Delete this analysis?" }),
+    );
+    expect(dialog.getByText("Stream 2")).toBeTruthy();
+    expect(
+      dialog.getByText(
+        "1 analysis stays: it's still being analyzed or rendering.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("in select mode, shows a tile's channel as text, not a link it would leave the page by", async () => {
+    state.listJobs.mockResolvedValue(page(history(1)));
+    render(<LibraryView />);
+    await screen.findByText("Stream 1");
+    const tile = link("Stream 1").closest("li") as HTMLLIElement;
+    expect(within(tile).getByRole("link", { name: "user_001" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Select" }));
+    expect(within(tile).queryByRole("link", { name: "user_001" })).toBeNull();
+    expect(within(tile).getByText("user_001")).toBeTruthy();
+  });
+
+  it("puts a tile's own link before its controls in the tab order", async () => {
+    state.listJobs.mockResolvedValue(page(history(1)));
+    render(<LibraryView />);
+    await screen.findByText("Stream 1");
+    const title = link("Stream 1");
+    const tile = title.closest("li") as HTMLLIElement;
+    for (const control of [
+      within(tile).getByRole("button", { name: "Delete Stream 1" }),
+      within(tile).getByRole("button", { name: "More actions for Stream 1" }),
+    ]) {
+      expect(
+        title.compareDocumentPosition(control) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    }
+  });
+
+  it("keeps the selection bar above a phone's home indicator", async () => {
+    state.listJobs.mockResolvedValue(page(history(1)));
+    render(<LibraryView />);
+    await screen.findByText("Stream 1");
+    fireEvent.click(screen.getByRole("button", { name: "Select" }));
+    const region = screen.getByRole("region", { name: "Selected analyses" });
+    expect(region.parentElement?.className).toContain("safe-area-inset-bottom");
+  });
+
+  it("loads the list again when the page shows again, and leaves select mode when it's hidden", async () => {
+    state.listJobs.mockResolvedValueOnce(page([]));
+    const view = (mode: "visible" | "hidden") => (
+      <Activity mode={mode}>
+        <LibraryView />
+      </Activity>
+    );
+    const { rerender } = render(view("visible"));
+    expect(await screen.findByText("No analyses yet")).toBeTruthy();
+
+    // Away from the library, a VOD is analyzed (its events go unheard while it's hidden).
+    await act(async () => {
+      rerender(view("hidden"));
+    });
+    state.listJobs.mockResolvedValue(page(history(2)));
+    await act(async () => {
+      rerender(view("visible"));
+    });
+    expect(await screen.findByText("Stream 1")).toBeTruthy();
+
+    // Select mode and its selection don't come back after leaving.
+    fireEvent.click(screen.getByRole("button", { name: "Select" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select Stream 1" }));
+    expect(screen.getByText("1 selected")).toBeTruthy();
+    await act(async () => {
+      rerender(view("hidden"));
+    });
+    await act(async () => {
+      rerender(view("visible"));
+    });
+    expect(
+      screen.queryByRole("region", { name: "Selected analyses" }),
+    ).toBeNull();
+    expect(
+      screen
+        .getByRole("button", { name: "Select" })
+        .getAttribute("aria-pressed"),
+    ).toBe("false");
+  });
+
+  it("loads the list again for a ?highlight= that arrives after it, before giving up on it", async () => {
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    state.listJobs.mockResolvedValueOnce(page(history(2)));
+    const { rerender } = render(<LibraryView />);
+    await screen.findByText("Stream 1");
+
+    // A job made on another page since, and a link to it.
+    const fresh = makeSummary({ job_id: "job_fresh", title: "Fresh stream" });
+    state.listJobs.mockResolvedValue(page([fresh, ...history(2)]));
+    state.searchParams = new URLSearchParams("highlight=job_fresh");
+    window.history.replaceState(null, "", "/library?highlight=job_fresh");
+    await act(async () => {
+      rerender(<LibraryView />);
+    });
+
+    expect(await screen.findByText("Fresh stream")).toBeTruthy();
+    const tile = document.getElementById("library-job-job_fresh");
+    await waitFor(() =>
+      expect(tile?.firstElementChild?.className).toContain("outline-accent"),
+    );
+    expect(scrolled.mock.contexts).toContain(tile);
   });
 });
