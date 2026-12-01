@@ -15,9 +15,13 @@ import pytest
 
 from autoclipper.analysis import Candidate
 from autoclipper.models.explain import (
+    AUDIO_EVENT_MIN_PROB,
     AUDIO_EVENT_POINTS,
     GRADE_WEIGHTS,
+    REACTION_MIN_RATE,
+    REACTION_MIN_STD,
     SILENT_AUDIO_FRAC,
+    clip_lift_points,
     clip_points,
     display_score_for,
     explain_candidates,
@@ -323,20 +327,41 @@ def test_a_reaction_is_named_only_when_it_is_a_real_share_of_chat() -> None:
     assert "hype" not in out.grades.chat.note
 
 
-def test_audio_events_lift_the_audio_grade_to_at_least_b() -> None:
+def test_a_confident_audio_event_makes_audio_a_b_without_claiming_loudness() -> None:
     n = 60
-    out = _explain_at(chat_z=0.3, audio_z=0.5, extra={"audio_evt_scream": _spike(n, 10, 0.9)})
+    out = _explain_at(chat_z=0.3, audio_z=0.2, extra={"audio_evt_scream": _spike(n, 10, 0.9)})
     assert out.grades is not None
     assert out.grades.audio.grade == "B"
     assert out.grades.audio.note == "A scream or shout was detected in the audio"
-    assert out.title == "Loud scream moment"
+    # The loudness itself was ordinary, so nothing says "Loud".
+    assert out.title == "Scream moment"
     assert out.reason == "The streamer screamed"
     assert any(d.kind == "audio_event" and "90%" in d.detail for d in out.signal_details)
-    # Music doesn't count toward the grade.
+    assert any(d.detail == "Peak loudness (z=0.2)" for d in out.signal_details)
+
+    loud = _explain_at(audio_z=2.4, extra={"audio_evt_scream": _spike(n, 10, 0.9)})
+    assert loud.title == "Loud scream moment"
+    laugh = _explain_at(audio_z=0.2, extra={"audio_evt_laughter": _spike(n, 10, 0.9)})
+    assert laugh.title == "Laugh moment"
+    big_laugh = _explain_at(audio_z=3.1, extra={"audio_evt_laughter": _spike(n, 10, 0.9)})
+    assert big_laugh.title == "Big laugh moment"
+    assert AUDIO_EVENT_POINTS == 60.0
+
+
+def test_an_unsure_audio_event_is_a_detail_only() -> None:
+    n = 60
+    unsure = _explain_at(
+        audio_z=0.2, extra={"audio_evt_scream": _spike(n, 10, AUDIO_EVENT_MIN_PROB - 0.1)}
+    )
+    assert unsure.grades is not None
+    assert unsure.grades.audio.grade == "D"
+    assert "scream" not in (unsure.title or "").lower()
+    assert "scream" not in (unsure.reason or "").lower()
+    assert any(d.kind == "audio_event" for d in unsure.signal_details)
+    # Music never counts toward the grade.
     music = _explain_at(audio_z=0.5, extra={"audio_evt_music": _spike(n, 10, 0.95)})
     assert music.grades is not None
     assert music.grades.audio.grade == "D"
-    assert AUDIO_EVENT_POINTS == 60.0
 
 
 # --- Unavailable signals ------------------------------------------------------------------------
@@ -426,7 +451,7 @@ def test_nothing_measured_has_no_score_but_still_three_grades() -> None:
     (out,) = explain_candidates([_candidate(1)])
     assert out.display_score is None
     assert _grades(out) == (None, None, None)
-    assert out.title == "Quiet stream moment"
+    assert out.title == "Unmeasured moment"
     assert out.reason == "No chat, audio or viewer clips were measured for this moment"
 
 
@@ -678,7 +703,7 @@ def test_optional_audio_events_with_null_unscored_windows() -> None:
 
     out = explain_candidates([c1, c2, c3], windows=win, features=features, duration_s=150.0)
 
-    assert out[0].title == "Big laugh moment"
+    assert out[0].title == "Laugh moment"  # detected, but no loudness reading to call it big
     assert out[0].reason == "The streamer burst out laughing"
     assert any(d.kind == "audio_event" and "88%" in d.detail for d in out[0].signal_details)
     assert out[1].title == "Hype shout & chat surge"
@@ -945,3 +970,234 @@ def test_signal_strength_is_null_for_a_missing_family() -> None:
     )
     # And the grades say the same in words.
     assert '"audio":{"grade":null,"note":"No audio was available' in with_chat.model_dump_json()
+
+
+# --- Review regressions (#303) ------------------------------------------------------------------
+
+
+def test_one_reaction_message_on_a_stream_where_reactions_are_rare_stays_low() -> None:
+    """A single "lol" in a quiet window must not make chat an A and the moment a 100."""
+    n = 1440  # 4 hours of 10 s windows
+    win = _windows(n)
+    rng = np.random.default_rng(7)
+    msg_rate = np.clip(rng.normal(0.3, 0.18, n), 0.0, None)
+    laugh = np.zeros(n)
+    laugh[rng.choice(np.arange(200, n), size=12, replace=False)] = 0.1  # 12 scattered laughs
+    msg_rate[100] = 0.5  # 5 messages...
+    laugh[100] = 0.1  # ...one of them a laugh: 20% of the window
+    msg_z = (msg_rate - msg_rate.mean()) / msg_rate.std()
+    features = pl.DataFrame(
+        {
+            "window_id": win["window_id"],
+            "chat_msg_rate": msg_rate,
+            "chat_msg_rate_z": msg_z,
+            "chat_laugh_rate": laugh,
+        }
+    )
+    (out,) = explain_candidates(
+        [_candidate(1, start_s=990.0, end_s=1010.0)],
+        windows=win,
+        features=features,
+        n_viewer_clips_total=0,
+    )
+    assert _grades(out)[0] in ("C", "D")
+    assert out.display_score is not None
+    assert out.display_score < 60
+    assert "laugh" not in (out.title or "").lower()
+    assert all(d.kind != "chat_laugh" for d in out.signal_details)
+
+
+def test_a_few_reaction_messages_cannot_reach_b() -> None:
+    """Three laughs (the minimum that counts) on a stream where reactions are rare: at most C."""
+    n = 1440
+    win = _windows(n)
+    msg_rate = np.full(n, 0.3)
+    msg_rate[100] = 0.6
+    laugh = np.zeros(n)
+    laugh[100] = REACTION_MIN_RATE  # 3 laughs in 10 s, half the window's messages
+    features = pl.DataFrame(
+        {
+            "window_id": win["window_id"],
+            "chat_msg_rate": msg_rate,
+            "chat_msg_rate_z": np.zeros(n),
+            "chat_laugh_rate": laugh,
+        }
+    )
+    (out,) = explain_candidates(
+        [_candidate(1, start_s=990.0, end_s=1010.0)], windows=win, features=features
+    )
+    assert _grades(out)[0] == "C"  # the reaction counts, but its z-score has a floor on spread
+    reaction = next(d for d in out.signal_details if d.kind == "chat_laugh")
+    expected_z = round((REACTION_MIN_RATE - laugh.mean()) / REACTION_MIN_STD, 1)
+    assert f"reactions z={expected_z:.1f}" in reaction.detail
+    assert out.title == "Small chat bump"
+
+
+def test_audio_past_the_end_of_the_audio_is_unavailable_not_quiet() -> None:
+    """Windows with no audio frames (loudness and silence both 0) aren't graded as quiet."""
+    n = 200
+    win = _windows(n)
+    rms = np.full(n, 0.2)
+    rms[150:] = 0.0
+    silence = np.full(n, 0.1)
+    silence[150:] = 0.0
+    rms_z = np.full(n, 0.3)
+    rms_z[150:] = -6.0
+    features = pl.DataFrame(
+        {
+            "window_id": win["window_id"],
+            "chat_msg_rate": np.ones(n),
+            "chat_msg_rate_z": _spike(n, 170, 4.0),
+            "audio_rms_max": rms,
+            "audio_rms_max_z": rms_z,
+            "audio_silence_frac": silence,
+            "audio_is_muted": np.zeros(n),
+        }
+    )
+    (out,) = explain_candidates(
+        [_candidate(1, start_s=1690.0, end_s=1720.0)], windows=win, features=features
+    )
+    assert out.grades is not None
+    assert out.grades.audio.grade is None
+    assert out.grades.audio.note.startswith("There's no audio for this part of the VOD")
+    assert out.display_score == round(z_points(4.0))  # chat alone
+    assert out.signal_strength is not None
+    assert out.signal_strength.audio_z is None
+
+
+def test_a_gap_in_the_chat_replay_is_unavailable_not_quiet() -> None:
+    n = 120
+    win = _windows(n)
+    msg_rate = np.ones(n)
+    msg_rate[30:60] = 0.0  # lost by the download, not a quiet chat
+    features = pl.DataFrame(
+        {
+            "window_id": win["window_id"],
+            "chat_msg_rate": msg_rate,
+            "chat_msg_rate_z": (msg_rate - msg_rate.mean()) / msg_rate.std(),
+            "audio_rms_max": np.full(n, 0.2),
+            "audio_rms_max_z": _spike(n, 40, 4.0),
+            "audio_is_muted": np.zeros(n),
+        }
+    )
+    in_gap = _candidate(1, start_s=395.0, end_s=425.0)
+    straddling = _candidate(2, score=1.0, start_s=585.0, end_s=625.0)
+
+    trusting = explain_candidates([in_gap], windows=win, features=features)
+    assert _grades(trusting[0])[0] == "D"  # today's behaviour without the spans
+
+    out = explain_candidates(
+        [in_gap, straddling],
+        windows=win,
+        features=features,
+        chat_missing_spans=[(300.0, 600.0)],
+    )
+    assert out[0].grades is not None
+    assert out[0].grades.chat.grade is None
+    assert out[0].grades.chat.note.startswith("The chat replay is missing here")
+    assert out[0].display_score == round(z_points(4.0))  # audio alone, not dragged to 35
+    assert all(not d.kind.startswith("chat_") for d in out[0].signal_details)
+    assert out[0].signal_strength is not None
+    assert out[0].signal_strength.chat_z is None
+    # Partly inside: graded on the windows outside the gap, and the note says so.
+    assert out[1].grades is not None
+    assert out[1].grades.chat.grade is not None
+    assert out[1].grades.chat.note.endswith("(part of the chat replay is missing here)")
+
+
+@pytest.mark.parametrize("clips", [1, 2, 6])
+def test_a_single_viewer_clip_is_never_named(clips: int) -> None:
+    out = _explain_at(chat_z=0.2, audio_z=2.4, clips=clips)
+    clip_grade = _grades(out)[2]
+    if "clip" in (out.title or "").lower():
+        assert clip_grade in ("A", "B"), (out.title, clip_grade)
+    # The sentence names viewer clips exactly when they're graded A or B.
+    named_in_reason = "clipped" in (out.reason or "").lower()
+    assert named_in_reason == (clip_grade in ("A", "B")), (out.reason, clip_grade)
+    if clips == 1:
+        assert clip_grade == "C"
+        assert out.reason == "The stream hit its loudest point"
+    no_loudest = _explain_at(
+        chat_z=0.2,
+        audio_z=2.4,
+        clips=clips,
+        extra={"audio_rms_max": _spike(60, 40, 0.9, base=0.3)},  # a later window is louder
+    )
+    expected = {"C": "Loud audio spike", "B": "Loud moment with viewer clips"}
+    assert no_loudest.title == expected.get(_grades(no_loudest)[2], "Loud moment with viewer clips")
+
+
+def test_viewer_clips_are_graded_against_the_vod_s_own_clip_rate() -> None:
+    """On a heavily clipped VOD a handful of clips is ordinary; on a rarely clipped one it isn't."""
+    n = 360  # one hour
+    win = _windows(n)
+    features = pl.DataFrame({"window_id": win["window_id"], "chat_msg_rate_z": np.zeros(n)})
+
+    def clips_grade(count: int, total: int) -> tuple[str | None, str, str]:
+        moment = _candidate(1, start_s=1000.0, end_s=1040.0, source="both", n_viewer_clips=count)
+        (out,) = explain_candidates(
+            [moment], windows=win, features=features, n_viewer_clips_total=total
+        )
+        assert out.grades is not None
+        detail = next(d.detail for d in out.signal_details if d.kind == "viewer_clips")
+        return out.grades.viewer_clips.grade, out.grades.viewer_clips.note, detail
+
+    # 150 clips an hour: 40 s of stream gets about 1.7 clips on average.
+    # 6 clips is A on counts, but only 3.6x the average.
+    grade, note, detail = clips_grade(6, 150)
+    assert grade == "B"
+    assert note.startswith("Clipped more than a typical moment of this stream")
+    assert detail == "6 viewer clips overlap this moment (4\u00d7 this stream's usual clip rate)"
+    assert clips_grade(23, 150)[0] == "A"
+    assert clips_grade(2, 150)[0] == "C"
+    # 5 clips an hour: the counts decide, as without a total.
+    assert clips_grade(1, 5)[0] == "C"
+    assert clips_grade(2, 5)[0] == "B"
+    assert clips_grade(5, 5)[0] == "A"
+    assert clip_lift_points(1.0) == 40.0
+    assert clip_lift_points(10.0) == 80.0
+
+
+@pytest.mark.parametrize(
+    ("chat_z", "rate", "note"),
+    [
+        (0.4, 4.0, "Chat stayed near its usual pace"),
+        (-0.8, 4.0, "Chat was quieter than usual"),
+        (-1.2, 0.0, "Nobody chatted here"),
+    ],
+)
+def test_d_notes_say_quiet_or_silent(chat_z: float, rate: float, note: str) -> None:
+    n = 60
+    win = _windows(n)
+    # Every window of the candidate (9-12) gets the value, so the peak is it.
+    span = slice(9, 13)
+    msg_rate = np.full(n, 1.0)
+    msg_rate[span] = rate
+    msg_z = np.zeros(n)
+    msg_z[span] = chat_z
+    audio_z = np.full(n, 0.5)
+    audio_z[span] = -0.7
+    features = pl.DataFrame(
+        {
+            "window_id": win["window_id"],
+            "chat_msg_rate": msg_rate,
+            "chat_msg_rate_z": msg_z,
+            "audio_rms_max": np.full(n, 0.2),
+            "audio_rms_max_z": audio_z,
+        }
+    )
+    (out,) = explain_candidates(
+        [_candidate(1, start_s=95.0, end_s=125.0)], windows=win, features=features
+    )
+    assert out.grades is not None
+    assert out.grades.chat.grade == "D"
+    assert out.grades.chat.note == note
+    assert out.grades.audio.note == "Quieter than usual for this stream"
+
+
+def test_the_number_behind_the_chat_grade_is_always_listed() -> None:
+    """Unique chatters beating the message rate set the grade, so their z is in the details."""
+    n = 60
+    out = _explain_at(chat_z=0.2, extra={"chat_unique_rate_z": _spike(n, 10, 0.7)})
+    assert _grades(out)[0] == "D"
+    assert any(d.kind == "chat_unique" and "z=0.7" in d.detail for d in out.signal_details)
