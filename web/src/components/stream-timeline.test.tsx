@@ -912,21 +912,27 @@ describe("StreamTimeline", () => {
       expect(twitch.load).not.toHaveBeenCalled();
     });
 
-    it("plays an uploaded file straight away once the job says it has one", async () => {
-      useServer("pipeline");
-      api.getJob.mockResolvedValue({
-        job_id: "job_1",
-        video_id: "2345678901",
-        video_path: null,
-        video_source: "upload",
-      });
-      renderTimeline();
-      await settle();
+    it.each(["upload", "file"] as const)(
+      "plays the job's own video straight away when its source is %s, never loading Twitch",
+      async (videoSource) => {
+        useServer("pipeline");
+        api.getJob.mockResolvedValue({
+          job_id: "job_1",
+          video_id: "2345678901",
+          video_path: null,
+          video_source: videoSource,
+        });
+        renderTimeline();
+        await settle();
 
-      expect(playerMode()).toBe("file");
-      expect(note()).toBeUndefined();
-      expect(twitch.load).not.toHaveBeenCalled();
-    });
+        expect(playerMode()).toBe("file");
+        expect(note()).toBeUndefined();
+        // No wait on Twitch first: its script is never asked for.
+        expect(twitch.load).not.toHaveBeenCalled();
+        expect(document.querySelector("script[src*='twitch']")).toBeNull();
+        expect(screen.queryByTestId("vod-player-twitch")).toBeNull();
+      },
+    );
 
     it("plays in Twitch without asking the server for the moments' media", async () => {
       useServer("pipeline");
