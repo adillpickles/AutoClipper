@@ -130,8 +130,14 @@ function history(count: number) {
   );
 }
 
-function finishDelete(jobId: string): DeleteJobResponse {
-  return { job_id: jobId, deleted: true, deleted_files: 0 };
+/** A delete as the server answers it once it removes a VOD's whole Library row. */
+function finishDelete(jobId: string, deletedFiles = 0): DeleteJobResponse {
+  return {
+    job_id: jobId,
+    deleted: true,
+    deleted_files: deletedFiles,
+    deleted_job_ids: [jobId],
+  } as DeleteJobResponse;
 }
 
 function renderJob(state_: "queued" | "running"): JobRenderSummary {
@@ -203,7 +209,7 @@ function openMenu(title: string, item: string) {
 /** Delete from a tile's or row's trash button. */
 function openDelete(title: string) {
   fireEvent.click(screen.getByRole("button", { name: `Delete ${title}` }));
-  return within(screen.getByRole("dialog", { name: "Delete this analysis?" }));
+  return within(screen.getByRole("dialog", { name: "Delete this VOD?" }));
 }
 
 function chip(name: RegExp) {
@@ -600,11 +606,7 @@ describe("LibraryView", () => {
         }),
       ]),
     );
-    state.deleteJob.mockResolvedValueOnce({
-      job_id: "job_del",
-      deleted: true,
-      deleted_files: 3,
-    });
+    state.deleteJob.mockResolvedValueOnce(finishDelete("job_del", 3));
 
     render(<LibraryView />);
     expect(await screen.findByText("Synthetic stream 1")).toBeTruthy();
@@ -613,13 +615,13 @@ describe("LibraryView", () => {
     const text = screen.getByRole("dialog").textContent ?? "";
     // Plain words: no index, no JSON.
     expect(text).toContain(
-      "It leaves your library with its moments and scores.",
+      "Removes this VOD's analyses and clips from the library.",
     );
     expect(text).toContain(
-      "Its rendered videos stay in your output folder unless you tick the box.",
+      "The rendered videos stay in your output folder unless you tick the box.",
     );
     expect(text).toContain(
-      "The VOD on Twitch isn't touched, and neither is your video file my_stream.mp4.",
+      "Downloaded chat and audio are kept, and the VOD on Twitch isn't touched, nor your video file my_stream.mp4.",
     );
     expect(text).not.toMatch(/index|JSON|MP4/);
     const checkbox = dialog.getByRole("checkbox", {
@@ -645,6 +647,34 @@ describe("LibraryView", () => {
         .getByRole("link", { name: "Track a channel" })
         .getAttribute("href"),
     ).toBe("/channels");
+  });
+
+  it("shows the older analysis a delete reveals on a server that deletes one job at a time", async () => {
+    const newer = makeSummary({ job_id: "job_new", title: "Stream again" });
+    const older = makeSummary({ job_id: "job_old", title: "Stream again" });
+    state.listJobs
+      .mockResolvedValueOnce(page([newer, ...history(1)]))
+      .mockResolvedValue(page([older, ...history(1)]));
+    // No `deleted_job_ids`: only the job asked for went.
+    state.deleteJob.mockResolvedValueOnce({
+      job_id: "job_new",
+      deleted: true,
+      deleted_files: 0,
+    });
+
+    render(<LibraryView />);
+    await screen.findByText("Stream again");
+    const dialog = openDelete("Stream again");
+    await act(async () => {
+      fireEvent.click(dialog.getByRole("button", { name: "Delete" }));
+    });
+
+    // The list loads again and shows the VOD's older analysis, as the server does.
+    await waitFor(() =>
+      expect(link("Stream again").getAttribute("href")).toBe(
+        "/jobs/job_old/results",
+      ),
+    );
   });
 
   it("surfaces delete errors in the dialog without removing the job", async () => {
@@ -813,7 +843,7 @@ describe("LibraryView", () => {
 
     fireEvent.click(bar.getByRole("button", { name: "Delete 2" }));
     const dialog = within(
-      screen.getByRole("dialog", { name: "Delete 2 analyses?" }),
+      screen.getByRole("dialog", { name: "Delete 2 VODs?" }),
     );
     expect(dialog.getByText("Stream 1 and Stream 3")).toBeTruthy();
     expect(dialog.getByRole("checkbox").getAttribute("type")).toBe("checkbox");
@@ -875,10 +905,10 @@ describe("LibraryView", () => {
       before: undefined,
     });
     const dialog = within(
-      screen.getByRole("dialog", { name: "Clear all 25 analyses?" }),
+      screen.getByRole("dialog", { name: "Clear all 25 VODs?" }),
     );
     expect(
-      dialog.getByText("1 analysis still in progress stays."),
+      dialog.getByText("1 VOD that is still being analyzed stays."),
     ).toBeTruthy();
     await act(async () => {
       fireEvent.click(dialog.getByRole("button", { name: "Clear all" }));
@@ -924,7 +954,7 @@ describe("LibraryView", () => {
     await act(async () => {
       fireEvent.click(
         within(
-          screen.getByRole("dialog", { name: "Clear all 3 analyses?" }),
+          screen.getByRole("dialog", { name: "Clear all 3 VODs?" }),
         ).getByRole("button", { name: "Clear all" }),
       );
     });
@@ -933,10 +963,10 @@ describe("LibraryView", () => {
     expect(tiles()).toHaveLength(1);
     expect(within(tiles()[0]).getByText("Stream 2")).toBeTruthy();
     const dialog = within(
-      screen.getByRole("dialog", { name: "Delete this analysis?" }),
+      screen.getByRole("dialog", { name: "Delete this VOD?" }),
     );
     expect(dialog.getByRole("alert").textContent).toBe(
-      "1 analysis couldn't be deleted. A clip of it is rendering.",
+      "1 VOD couldn't be deleted. A clip of it is rendering.",
     );
     expect(dialog.getByText("Stream 2")).toBeTruthy();
   });

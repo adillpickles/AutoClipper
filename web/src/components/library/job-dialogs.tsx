@@ -14,7 +14,6 @@ import {
 import type { AnalysisWarning, JobSummary } from "@/lib/api/types";
 import { formatDateTime, formatTime, localFileName } from "@/lib/format";
 import {
-  analysesLabel,
   channelName,
   failureReason,
   hasRunningRender,
@@ -22,6 +21,7 @@ import {
   jobHref,
   jobPercent,
   renderedFileCount,
+  vodsLabel,
 } from "@/lib/library";
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
@@ -270,23 +270,24 @@ export function deleteWording(request: Pick<DeleteRequest, "jobs" | "all">): {
   confirm: string;
 } {
   const count = request.jobs.length;
-  if (count <= 1) return { title: "Delete this analysis?", confirm: "Delete" };
+  if (count <= 1) return { title: "Delete this VOD?", confirm: "Delete" };
   if (request.all) {
     return {
-      title: `Clear all ${analysesLabel(count)}?`,
+      title: `Clear all ${vodsLabel(count)}?`,
       confirm: "Clear all",
     };
   }
   return {
-    title: `Delete ${analysesLabel(count)}?`,
+    title: `Delete ${vodsLabel(count)}?`,
     confirm: `Delete ${count}`,
   };
 }
 
 /**
- * Confirm deleting finished or failed analyses (§ 3.8): what goes (the analysis, its moments and
- * scores), what stays (rendered videos unless ticked, the VOD on Twitch, a local video file),
- * and whether the rendered videos go too. A render in progress blocks a single delete.
+ * Confirm deleting VODs from the library (§ 3.8): what goes (each VOD's Library row: its
+ * analyses and clips), what stays (rendered videos unless ticked, downloaded chat and audio,
+ * the VOD on Twitch, a local video file), and whether the rendered videos go too. A render in
+ * progress blocks the delete.
  */
 export function DeleteJobDialog({
   request,
@@ -322,21 +323,20 @@ export function DeleteJobDialog({
       <div className="flex flex-col gap-3 px-5 pb-2 text-sm text-ink-secondary sm:px-6">
         <p id={descriptionId} className="text-pretty">
           {single
-            ? "It leaves your library with its moments and scores."
-            : "They leave your library with their moments and scores."}
+            ? "Removes this VOD's analyses and clips from the library."
+            : "Removes these VODs' analyses and clips from the library."}
           {renderFiles > 0 &&
-            (single
-              ? " Its rendered videos stay in your output folder unless you tick the box."
-              : " Their rendered videos stay in your output folder unless you tick the box.")}{" "}
-          The VOD on Twitch isn&apos;t touched
-          {fileName ? `, and neither is your video file ${fileName}.` : "."}
+            " The rendered videos stay in your output folder unless you tick the box."}{" "}
+          Downloaded chat and audio are kept, and the VOD on Twitch isn&apos;t
+          touched
+          {fileName ? `, nor your video file ${fileName}.` : "."}
         </p>
 
         {skipped > 0 && (
           <p className="text-pretty">
             {skipped === 1
-              ? "1 analysis still in progress stays."
-              : `${skipped} analyses still in progress stay.`}
+              ? "1 VOD that is still being analyzed stays."
+              : `${skipped} VODs that are still being analyzed stay.`}
           </p>
         )}
 

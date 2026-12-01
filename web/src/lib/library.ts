@@ -129,6 +129,11 @@ export interface DeleteOutcome {
   deleted: string[];
   /** The jobs that weren't deleted, with the server's reason. */
   failed: Array<{ jobId: string; message: string }>;
+  /**
+   * Some delete didn't say which analyses went with it (a server from before whole-row
+   * deletes): an older analysis of that VOD may now be its Library row, so reload the list.
+   */
+  mayRevealOlder: boolean;
 }
 
 /** How many deletes run at once when clearing several analyses. */
@@ -137,6 +142,10 @@ const DELETE_CONCURRENCY = 3;
 /**
  * Delete `jobIds` (§ 3.8), a few at a time. Never throws: each failure is reported with its
  * message (the server's, or `fallback` when it couldn't be reached).
+ *
+ * A server that deletes a VOD's whole Library row answers with `deleted_job_ids` (every
+ * analysis of that VOD); one that doesn't deletes only the job asked for, which can leave an
+ * older analysis of the VOD as its row (`mayRevealOlder`).
  */
 export async function deleteJobs(
   jobIds: readonly string[],
@@ -153,12 +162,21 @@ export async function deleteJobs(
 ): Promise<DeleteOutcome> {
   const api = getApiClient();
   const results = new Map<string, string | null>();
+  let mayRevealOlder = false;
   let next = 0;
   async function worker() {
     while (next < jobIds.length) {
       const jobId = jobIds[next++];
       try {
-        await api.deleteJob(jobId, { deleteExports });
+        // `deleted_job_ids` is read without a type: the whole-row answer is newer than it.
+        const response: object | undefined = await api.deleteJob(jobId, {
+          deleteExports,
+        });
+        const ids =
+          response && "deleted_job_ids" in response
+            ? response.deleted_job_ids
+            : undefined;
+        if (!Array.isArray(ids)) mayRevealOlder = true;
         results.set(jobId, null);
       } catch (error) {
         results.set(jobId, errorMessage(error) ?? fallback);
@@ -170,7 +188,7 @@ export async function deleteJobs(
       worker(),
     ),
   );
-  const outcome: DeleteOutcome = { deleted: [], failed: [] };
+  const outcome: DeleteOutcome = { deleted: [], failed: [], mayRevealOlder };
   for (const jobId of jobIds) {
     const message = results.get(jobId);
     if (message === null) outcome.deleted.push(jobId);

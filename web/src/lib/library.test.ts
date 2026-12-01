@@ -511,15 +511,33 @@ describe("deleting", () => {
         { jobId: "b", message: "Busy." },
         { jobId: "d", message: "Can't reach the server." },
       ],
+      // These answers don't list the jobs that went: an older one may be the row now.
+      mayRevealOlder: true,
     });
     expect(deleteJob).toHaveBeenCalledWith("a", { deleteExports: true });
     expect(most).toBeLessThanOrEqual(3);
   });
 
+  it("knows a whole-row delete leaves nothing older behind", async () => {
+    deleteJob.mockImplementation(async (jobId: string) => ({
+      job_id: jobId,
+      deleted: true,
+      deleted_files: 0,
+      deleted_job_ids: [jobId, `${jobId}_older`],
+    }));
+    await expect(
+      deleteJobs(["a", "b"], { fallback: "x", errorMessage: () => null }),
+    ).resolves.toEqual({
+      deleted: ["a", "b"],
+      failed: [],
+      mayRevealOlder: false,
+    });
+  });
+
   it("does nothing for no jobs", async () => {
     await expect(
       deleteJobs([], { fallback: "x", errorMessage: () => null }),
-    ).resolves.toEqual({ deleted: [], failed: [] });
+    ).resolves.toEqual({ deleted: [], failed: [], mayRevealOlder: false });
     expect(deleteJob).not.toHaveBeenCalled();
   });
 });

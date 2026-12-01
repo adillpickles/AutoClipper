@@ -64,6 +64,7 @@ import {
   PAGE_SIZE,
   parseStateFilter,
   UNKNOWN_CHANNEL_NAME,
+  vodsLabel,
   type JobPage,
   type LibraryLayout,
   type StateFilter,
@@ -850,6 +851,10 @@ export function LibraryView() {
           focusAfter.current = FOCUS_SEARCH;
         }
         removeJobs(deletedJobs);
+        // A server that deletes only the job asked for may now show an older analysis of the
+        // same VOD as its row: load the list again to show it. One that deletes the whole row
+        // says so, and the list is already right.
+        if (outcome.mayRevealOlder) refresh();
       }
 
       if (outcome.failed.length > 0) {
@@ -863,7 +868,7 @@ export function LibraryView() {
                 pending: false,
                 error: single
                   ? message
-                  : `${analysesLabel(outcome.failed.length)} couldn't be deleted. ${message}`,
+                  : `${vodsLabel(outcome.failed.length)} couldn't be deleted. ${message}`,
               }
             : value,
         );
@@ -877,7 +882,7 @@ export function LibraryView() {
         });
       } else {
         toast.show(
-          `${all ? "Cleared" : "Deleted"} ${analysesLabel(deletedJobs.length)}.`,
+          `${all ? "Cleared" : "Deleted"} ${vodsLabel(deletedJobs.length)}.`,
           { tone: "done" },
         );
         exitSelectMode();
