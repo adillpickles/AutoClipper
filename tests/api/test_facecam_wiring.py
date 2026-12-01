@@ -63,6 +63,7 @@ class _Renderer:
         self.specs: list[ClipSpec] = []
         self.framing = framing
         self.warning = warning
+        self.fail = False
 
     def __call__(
         self,
@@ -74,6 +75,10 @@ class _Renderer:
         **_: object,
     ) -> object:
         self.specs.append(spec)
+        if self.fail:
+            from autoclipper.export.errors import ExportError
+
+            raise ExportError("the encoder broke")
         spec.output.parent.mkdir(parents=True, exist_ok=True)
         spec.output.write_bytes(b"clip")
         if self.framing is not None and on_framing is not None:
@@ -782,3 +787,190 @@ def test_the_stacked_framing_of_a_real_render_matches_its_reuse_check(
     check = service._framing_check(job, candidate, record.request)  # pyright: ignore[reportPrivateUsage]
     assert check.fingerprint is not None
     assert check.fingerprint == record.framing.fingerprint
+
+
+# --- Mock jobs, replacements, the ZIP and notes (#313 review) -----------------------------------
+
+
+def test_a_mock_job_with_its_own_file_never_uses_the_facecam_memory(
+    make: Callable[..., TestClient], video: Path
+) -> None:
+    """A mock VOD's ID can be a real one's, and its channel is made up: neither keys a memory."""
+    renderer = _Renderer()
+    client = make(render=renderer, job_runner="mock")
+    job_id = _job(client, video)
+
+    client.post(f"{API}/exports", json=_export(job_id, **C001))
+    client.post(f"{API}/exports", json=_export(job_id, "screenshare", **C001))
+
+    assert [(spec.video_id, spec.channel) for spec in renderer.specs] == [(None, None)] * 2
+
+
+def test_a_replacement_that_fails_leaves_the_render_it_was_replacing(
+    framed: tuple[Callable[..., TestClient], Path, _Detector],
+    monkeypatch: pytest.MonkeyPatch,
+    services: dict[int, MockService],
+) -> None:
+    from autoclipper.export import clip as clip_module
+    from autoclipper.export.errors import ExportError
+
+    build, media, detector = framed
+    client = build()
+    job_id = _job(client, media)
+    _, first = _post(client, _export(job_id))
+    detector.detection = _detection("found", OTHER_BOX, FACE)
+
+    def broken(request: ExportRequest, **_: object) -> ExportRequest:
+        raise ExportError("the encoder broke")
+
+    monkeypatch.setattr(clip_module, "export_clip", broken)
+    created = client.post(f"{API}/exports", json=_export(job_id))
+
+    assert created.status_code == 201
+    replacement = created.json()["export_id"]
+    # The failed replacement answers with the clip that stands, which every list still shows.
+    assert client.get(f"{API}/exports/{replacement}").json()["export_id"] == first["export_id"]
+    summary = client.post(f"{API}/jobs/status", json={"job_ids": [job_id]}).json()[0]
+    assert [e["render_id"] for e in summary["exports"]] == [first["export_id"]]
+    assert client.get(f"{API}/exports/{first['export_id']}/file").status_code == 200
+
+
+def test_a_replaced_render_stays_replaced_after_a_restart(
+    framed: tuple[Callable[..., TestClient], Path, _Detector],
+    services: dict[int, MockService],
+) -> None:
+    build, media, detector = framed
+    client = build()
+    job_id = _job(client, media)
+    _, first = _post(client, _export(job_id))
+    old_file = services[id(client)]._renders[first["export_id"]].file  # pyright: ignore[reportPrivateUsage]
+    detector.detection = _detection("found", OTHER_BOX, FACE)
+    _, second = _post(client, _export(job_id))
+
+    restarted = build()
+
+    assert old_file is not None
+    assert not old_file.exists()  # the replaced clip's file is removed
+    answered = restarted.get(f"{API}/exports/{first['export_id']}").json()
+    assert answered["export_id"] == second["export_id"]
+    # The download name stays the clip's.
+    assert answered["filename"] == first["filename"]
+    summary = restarted.post(f"{API}/jobs/status", json={"job_ids": [job_id]}).json()[0]
+    assert [e["render_id"] for e in summary["exports"]] == [second["export_id"]]
+    assert _post(restarted, _export(job_id)) == (200, answered)
+
+
+def test_the_zip_takes_each_clip_s_newest_finished_render(
+    make: Callable[..., TestClient], video: Path, services: dict[int, MockService]
+) -> None:
+    """A newer render of the clip that failed (or is still rendering) doesn't leave it out."""
+    renderer = _Renderer()
+    client = make(render=renderer)
+    job_id = _job(client, video)
+    _, done = _post(client, _export(job_id, "center_crop", **C001))
+    renderer.fail = True
+    trimmed = client.post(
+        f"{API}/exports", json=_export(job_id, "center_crop", start_s=119.0, end_s=147.0)
+    )
+    assert client.get(f"{API}/exports/{trimmed.json()['export_id']}").json()["state"] == "failed"
+
+    plan = services[id(client)].export_archive(job_id, "clips")
+
+    assert [member.path.name for member in plan.members] == [f"{done['export_id']}.mp4"]
+    assert not plan.omitted
+
+
+def test_a_part_by_part_notice_keeps_the_job_option_note(
+    make: Callable[..., TestClient], video: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The job's caption style isn't offered any more, and the clip switches framing: both."""
+    renderer = _Renderer(_framing("facecam", "full_camera"))
+    client = make(render=renderer, auto_export_top=1)
+    created = client.post(
+        f"{API}/jobs",
+        json={
+            "vod": "9000000001",
+            "video_path": str(video),
+            "layout": "stacked",
+            "caption_style": "bold",
+            "outputs": {"clips": False, "highlights": False},
+        },
+    ).json()
+    monkeypatch.setattr(MockService, "caption_styles", property(lambda self: ("classic",)))
+    job_id = created["job_id"]
+    # A reuse that adds the clips queues them now, with the style fallen back to classic.
+    client.post(
+        f"{API}/jobs",
+        json={
+            "vod": "9000000001",
+            "video_path": str(video),
+            "outputs": {"clips": True, "highlights": False},
+        },
+    )
+    summary = client.post(f"{API}/jobs/status", json={"job_ids": [job_id]}).json()[0]
+    (clip,) = summary["exports"]
+    done = client.get(f"{API}/exports/{clip['render_id']}").json()
+
+    assert done["layout_note"] == (
+        "The facecam is shown while it's on screen; the rest of the clip is framed on the "
+        "streamer's camera or the gameplay. The caption style this analysis asked for isn't "
+        "available on this server now, so this clip's captions use the classic style."
+    )
+    assert done["layout_note_kind"] is None  # two things said: shown whole
+
+
+def test_caption_options_and_the_framing_check_reuse_a_styled_render(
+    framed: tuple[Callable[..., TestClient], Path, _Detector],
+    monkeypatch: pytest.MonkeyPatch,
+    services: dict[int, MockService],
+) -> None:
+    from autoclipper.export import clip as clip_module
+
+    def export_clip_with_captions(request: ExportRequest, **kwargs: object) -> ExportRequest:
+        assert kwargs["caption_options"] == RenderCaptionOptions(text_color="#00FF00")
+        request.output.parent.mkdir(parents=True, exist_ok=True)
+        request.output.write_bytes(b"styled clip")
+        return request
+
+    monkeypatch.setattr(clip_module, "export_clip_with_captions", export_clip_with_captions)
+    build, media, _ = framed
+    client = build()
+    job_id = _job(client, media)
+    styled = _export(job_id, captions=True, caption_options={"text_color": "#00ff00"})
+
+    first_status, first = _post(client, styled)
+    again_status, again = _post(client, styled)
+
+    assert (first_status, again_status) == (201, 200)
+    assert again["export_id"] == first["export_id"]
+    record = services[id(client)]._renders[first["export_id"]]  # pyright: ignore[reportPrivateUsage]
+    assert record.layout_key is not None
+    assert record.layout_key.endswith(":captions1")
+
+
+@pytest.mark.ffmpeg
+def test_the_mock_server_reuses_a_stacked_render_on_its_real_framing(
+    make: Callable[..., TestClient],
+    make_test_media: Callable[..., Path],
+    fake_encode: None,
+    tmp_path: Path,
+) -> None:
+    """`--jobs mock` renders the sample with the real `render_clip` and detection (§ 11)."""
+    del fake_encode
+    sample = make_test_media("sample.mp4", duration_s=400.0, video_size=(320, 180), tone_hz=None)
+    client = make(
+        samples=SampleMedia(sample),
+        job_runner="mock",
+        render=render_clip,
+    )
+    job_id = _job(client)
+
+    first_status, first = _post(client, _export(job_id, **C001))
+    again_status, again = _post(client, _export(job_id, **C001))
+
+    assert (first_status, again_status) == (201, 200)
+    assert again["export_id"] == first["export_id"]
+    # The test pattern has no webcam; the mock never keeps a facecam memory of the sample.
+    assert first["layout_note_kind"] == "no_facecam"
+    assert first["parts"] == [{"start_s": 118.0, "end_s": 148.0, "kind": "gameplay"}]
+    assert not (tmp_path / "artifacts" / "facecam").exists()
