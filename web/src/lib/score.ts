@@ -1,78 +1,147 @@
-// The results screen's score and letter grades (#264).
+// The results screen's score and letter grades (#264, #303).
 //
-// A candidate's `score` only compares moments within one result (api-contract.md § 4.3), so the
-// screen shows it as a 0–100 number scaled within this result, from a low anchor to its best:
-// p = (score − low) / (best − low), clamped to [0, 1], and the display is 50 + 49 × √p. The low
-// anchor is the lower of the median and the 11th-best score (the lowest score when there are 10
-// or fewer), so the top 10 always sit above it: on a big result that's the median, and a small
-// one (a short range) doesn't show half its top 10 as 50. The best moment gets 99, anything at or
-// below the anchor 50, and the moments in between spread out by how far above it they scored (so
-// a clear winner stands apart from a close second). The square root keeps one dominant moment
-// from pushing the rest of the top 10 down to the floor: on real results the top 10 then read
-// roughly 99 down to the 60s or 70s.
-// It is never a percentage or a chance and never labelled as one.
+// The pipeline grades every moment itself (`docs/ml/scores-and-grades.md`): each candidate
+// carries `display_score`, 0–100 on a fixed scale, and `grades` for Chat, Audio and Viewer
+// clips, each a letter A–D (or `null` when the signal wasn't available) with one plain note.
+// This module shows those as they are. The score never depends on the other moments of the
+// result, and it is never a percentage or a chance.
 //
-// The grades say which signal family carried a moment: Chat and Audio from the peak window
-// z-scores in `signal_strength` (§ 4.2, #259), Viewer clips from `n_viewer_clips`. Results saved
-// before `signal_strength` existed fall back to whether the family appears in the explanation,
-// and to the result's warnings for a family that never arrived.
+// Results saved before those fields get an approximation on the same scale, from what they
+// carry: Chat and Audio from the peak z-scores in `signal_strength` (#259), Viewer clips from
+// `n_viewer_clips`, with the documented thresholds and weights. It is only an approximation:
+// the pipeline also weighs unique chatters, chat reactions, audio events and the VOD's own clip
+// volume, so analysing the VOD again gives the real grades. A result saved before
+// `signal_strength` gets grades from its viewer clips only and no score.
 
-import type { AnalysisWarning, Candidate, SignalDetail } from "@/lib/api/types";
+import type {
+  AnalysisWarning,
+  Candidate,
+  SignalGrade as ServerGrade,
+} from "@/lib/api/types";
 
-/** The display score's range: the low anchor (and below) gets 50, the best 99. */
-export const SCORE_FLOOR = 50;
-export const SCORE_SPAN = 49;
+// --- The scale (the same constants as `autoclipper.models.explain`) -----------------------------
 
-/** The median of `values` (the mean of the middle two for an even count); `NaN` when empty. */
-function median(values: readonly number[]): number {
-  if (values.length === 0) return Number.NaN;
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = sorted.length >> 1;
-  return sorted.length % 2 === 1
-    ? sorted[mid]
-    : (sorted[mid - 1] + sorted[mid]) / 2;
+/** Each family's weight in the score; an unavailable family is left out. */
+export const GRADE_WEIGHTS = {
+  chat: 0.45,
+  audio: 0.3,
+  viewer_clips: 0.25,
+} as const;
+
+/** Chat and audio z-scores to points: 1 → 40 (C), 2 → 60 (B), 3 → 80 (A), 6 → 100. */
+const Z_KNOTS = [0, 1, 2, 3, 6] as const;
+const Z_POINTS = [0, 40, 60, 80, 100] as const;
+/** Viewer clips to points: 0 → 25 (D), 1 → 50 (C), 2 → 60 (B), 5 → 80 (A), 10 → 100. */
+const CLIP_KNOTS = [0, 1, 2, 5, 10] as const;
+const CLIP_POINTS = [25, 50, 60, 80, 100] as const;
+
+function interpolate(
+  x: number,
+  knots: readonly number[],
+  points: readonly number[],
+): number {
+  if (x <= knots[0]) return points[0];
+  for (let i = 1; i < knots.length; i++) {
+    if (x <= knots[i]) {
+      const t = (x - knots[i - 1]) / (knots[i] - knots[i - 1]);
+      return points[i - 1] + t * (points[i] - points[i - 1]);
+    }
+  }
+  return points[points.length - 1];
 }
 
-/** The 0–100 display score for a position `p` in [0, 1] (already square-rooted, see above). */
-export function scoreFromPosition(p: number): number {
-  const clamped = Number.isFinite(p) ? Math.min(1, Math.max(0, p)) : 0;
-  return Math.round(SCORE_FLOOR + SCORE_SPAN * clamped);
+/** Points (0–100) for a chat or audio z-score, rounded to one decimal first as the server does. */
+export function zPoints(z: number): number {
+  return interpolate(Math.round(z * 10) / 10, Z_KNOTS, Z_POINTS);
 }
+
+/** Points (0–100) for a moment's viewer-clip count. */
+export function clipPoints(count: number): number {
+  return interpolate(count, CLIP_KNOTS, CLIP_POINTS);
+}
+
+/** The letter whose band holds `points`: A from 80, B from 60, C from 40, else D. */
+export function gradeForPoints(points: number): "A" | "B" | "C" | "D" {
+  if (points >= 80) return "A";
+  if (points >= 60) return "B";
+  if (points >= 40) return "C";
+  return "D";
+}
+
+/** The weighted mean of the available families' points, rounded half up; null when none is. */
+function scoreFromPoints(
+  points: Record<GradeFamily, number | null>,
+): number | null {
+  let total = 0;
+  let weighted = 0;
+  for (const family of FAMILIES) {
+    const value = points[family];
+    if (value === null) continue;
+    total += GRADE_WEIGHTS[family];
+    weighted += GRADE_WEIGHTS[family] * value;
+  }
+  if (total === 0) return null;
+  return Math.min(100, Math.max(0, Math.floor(weighted / total + 0.5)));
+}
+
+// --- Score --------------------------------------------------------------------------------------
 
 /**
- * Every candidate's display score, keyed by `candidate_id`, scaled between the low anchor and the
- * best score of all the result's candidates (not just the top 10 on screen). Equal scores get
- * equal values. When the best equals the anchor (one moment, or a tie at the top of most of
- * them), everything at or above the anchor gets 99.
+ * Every candidate's 0–100 score, keyed by `candidate_id`: its `display_score`, or for a result
+ * saved before it, the approximation above. A candidate with neither (nothing could be graded,
+ * or a result saved before `signal_strength`) has no entry. `warnings` are the result's: they
+ * only matter for older results whose viewer clips couldn't be fetched.
  */
 export function displayScores(
-  candidates: readonly Pick<Candidate, "candidate_id" | "score">[],
+  candidates: readonly ScoredCandidate[],
+  warnings: readonly Pick<AnalysisWarning, "code">[] = [],
 ): Map<string, number> {
-  const finite = candidates.map((c) => c.score).filter(Number.isFinite);
-  const descending = [...finite].sort((a, b) => b - a);
-  // The 11th-best score, or the lowest when there are 10 or fewer: the top 10 stay above it.
-  const belowTop = descending[Math.min(10, descending.length - 1)];
-  const mid = Math.min(median(finite), belowTop ?? Number.NaN);
-  const best = finite.length > 0 ? Math.max(...finite) : Number.NaN;
-  const spread = best - mid;
-  return new Map(
-    candidates.map((c) => {
-      const score = c.score;
-      let p: number;
-      if (!Number.isFinite(score) || !Number.isFinite(mid)) p = 0;
-      else if (spread > 0) p = (score - mid) / spread;
-      else p = score >= mid ? 1 : 0;
-      return [
-        c.candidate_id,
-        scoreFromPosition(Math.sqrt(Math.min(1, Math.max(0, p)))),
-      ];
-    }),
-  );
+  const scores = new Map<string, number>();
+  for (const candidate of candidates) {
+    const score = scoreFor(candidate, warnings);
+    if (score !== null) scores.set(candidate.candidate_id, score);
+  }
+  return scores;
+}
+
+type ScoredCandidate = Pick<Candidate, "candidate_id"> &
+  Partial<
+    Pick<
+      Candidate,
+      | "n_viewer_clips"
+      | "signal_strength"
+      | "display_score"
+      | "grades"
+      | "score"
+    >
+  >;
+
+function scoreFor(
+  candidate: Omit<ScoredCandidate, "candidate_id">,
+  warnings: readonly Pick<AnalysisWarning, "code">[],
+): number | null {
+  const server = candidate.display_score;
+  if (typeof server === "number" && Number.isFinite(server)) {
+    return Math.round(server);
+  }
+  // Graded by the server without a score: nothing could be measured.
+  if (candidate.grades) return null;
+  // Without a chat or audio reading the old result can't be placed on the scale honestly.
+  if (!candidate.signal_strength) return null;
+  const estimate = estimatedGrades(candidate, warnings);
+  return scoreFromPoints({
+    chat: estimate.chat.points,
+    audio: estimate.audio.points,
+    viewer_clips: estimate.viewer_clips.points,
+  });
 }
 
 export type ScoreTone = "high" | "mid" | "low";
 
-/** ≥ 80 high (lime), 60–79 mid (yellow), below 60 low (orange). */
+/**
+ * The score's colour, on the grade bands: 80 and up (an A's points) high (lime), 60–79 (a B's)
+ * mid (yellow), below 60 (a C's or D's) low (orange), the same as `gradeTone` of those letters.
+ */
 export function scoreTone(display: number): ScoreTone {
   if (display >= 80) return "high";
   if (display >= 60) return "mid";
@@ -88,23 +157,31 @@ export const SCORE_TEXT: Record<ScoreTone | "none", string> = {
 
 // --- Grades -------------------------------------------------------------------------------------
 
-export type Grade = "A" | "A-" | "B" | "C" | "D" | "–";
+/** A letter, or "–" when the signal wasn't available. */
+export type Grade = "A" | "B" | "C" | "D" | "–";
 
 export type GradeFamily = "chat" | "audio" | "viewer_clips";
+
+const FAMILIES: readonly GradeFamily[] = ["chat", "audio", "viewer_clips"];
+
+const LABEL: Record<GradeFamily, SignalGrade["label"]> = {
+  chat: "Chat",
+  audio: "Audio",
+  viewer_clips: "Viewer clips",
+};
 
 export interface SignalGrade {
   family: GradeFamily;
   label: "Chat" | "Audio" | "Viewer clips";
   grade: Grade;
-  /** One line saying why: the matching `signal_details` entry when there is one. */
+  /** One plain line saying why it got that grade, or why the signal wasn't available. */
   reason: string;
 }
 
-/** A/A- lime, B yellow, C/D orange, "–" (nothing to grade) quiet. */
+/** A lime, B yellow, C/D orange, "–" (not available) quiet. */
 export function gradeTone(grade: Grade): ScoreTone | "none" {
   switch (grade) {
     case "A":
-    case "A-":
       return "high";
     case "B":
       return "mid";
@@ -116,163 +193,189 @@ export function gradeTone(grade: Grade): ScoreTone | "none" {
   }
 }
 
-/** Chat and audio peaks: A ≥ 3, A- ≥ 2.5, B ≥ 2, C ≥ 1, else D; no measurement is "–". */
+/** A chat or audio z-score's letter (A ≥ 3, B ≥ 2, C ≥ 1, else D); no reading is "–". */
 export function gradeFromZ(z: number | null | undefined): Grade {
   if (z === null || z === undefined || !Number.isFinite(z)) return "–";
-  if (z >= 3) return "A";
-  if (z >= 2.5) return "A-";
-  if (z >= 2) return "B";
-  if (z >= 1) return "C";
-  return "D";
+  return gradeForPoints(zPoints(z));
 }
 
-/** Viewer clips: A for 3 or more, B for 2, C for 1, "–" for none. */
+/** A viewer-clip count's letter: A for 5 or more, B for 2–4, C for 1, D for none. */
 export function gradeFromCount(count: number): Grade {
-  if (!Number.isFinite(count) || count <= 0) return "–";
-  if (count >= 3) return "A";
-  if (count === 2) return "B";
-  return "C";
+  if (!Number.isFinite(count)) return "–";
+  return gradeForPoints(clipPoints(Math.max(0, count)));
 }
 
-type GradedCandidate = Pick<
-  Candidate,
-  "top_signals" | "n_viewer_clips" | "signal_details" | "signal_strength"
+type GradedCandidate = Partial<
+  Pick<
+    Candidate,
+    | "n_viewer_clips"
+    | "signal_strength"
+    | "grades"
+    | "top_signals"
+    | "signal_details"
+  >
 >;
 
-const PREFIX: Record<"chat" | "audio", string> = {
-  chat: "chat_",
-  audio: "audio_",
-};
-
-/** The most telling `signal_details` entry of a family: its rate or loudness line first. */
-function detailFor(
-  details: readonly SignalDetail[],
-  family: GradeFamily,
-): SignalDetail | null {
-  if (family === "viewer_clips") {
-    return details.find((d) => d.kind === "viewer_clips") ?? null;
-  }
-  const preferred = family === "chat" ? "chat_rate" : "audio_loudness";
-  return (
-    details.find((d) => d.kind === preferred) ??
-    details.find((d) => d.kind.startsWith(PREFIX[family])) ??
-    null
-  );
-}
-
 /**
- * The fallback for results without `signal_strength`: A when the family is among the top two
- * signals, B when it's listed anywhere in the explanation, else "–".
- */
-function gradeFromPresence(
-  candidate: GradedCandidate,
-  family: "chat" | "audio",
-): Grade {
-  const prefix = PREFIX[family];
-  const details = candidate.signal_details ?? [];
-  const ordered =
-    candidate.top_signals.length > 0
-      ? candidate.top_signals
-      : details.map((d) => d.kind);
-  if (ordered.slice(0, 2).some((s) => s.startsWith(prefix))) return "A";
-  const listed =
-    candidate.top_signals.some((s) => s.startsWith(prefix)) ||
-    details.some((d) => d.kind.startsWith(prefix));
-  return listed ? "B" : "–";
-}
-
-const GENERIC: Record<"chat" | "audio", Record<Grade, string>> = {
-  chat: {
-    A: "Chat spiked far above its usual rate",
-    "A-": "Chat spiked well above its usual rate",
-    B: "Chat picked up clearly",
-    C: "Chat picked up a little",
-    D: "Chat stayed near its usual rate",
-    "–": "Chat didn't stand out here",
-  },
-  audio: {
-    A: "Far louder than usual for this stream",
-    "A-": "Much louder than usual for this stream",
-    B: "Clearly louder than usual",
-    C: "A little louder than usual",
-    D: "About as loud as usual",
-    "–": "Audio didn't stand out here",
-  },
-};
-
-function familyReason(
-  family: "chat" | "audio",
-  grade: Grade,
-  detail: SignalDetail | null,
-  measured: boolean | null,
-): string {
-  if (measured === false) {
-    return family === "chat"
-      ? "No chat replay was available for this VOD"
-      : "No audio was available for this VOD";
-  }
-  if (detail) return `${detail.label}: ${detail.detail}`;
-  return GENERIC[family][grade];
-}
-
-/** The warning that says a whole signal family never arrived (api-contract.md § 3.5). */
-const MISSING_WARNING: Record<"chat" | "audio", string> = {
-  chat: "chat_missing",
-  audio: "audio_missing",
-};
-
-/**
- * Grades for Chat, Audio and Viewer clips, in that order. `warnings` are the result's: for
- * results without `signal_strength` they tell a family that never arrived from one that was
- * there but quiet.
+ * Grades for Chat, Audio and Viewer clips, in that order: the server's letters and notes, or for
+ * a result saved before them, the approximation above with notes in the same plain words.
+ * `warnings` are the result's; for older results they tell a family that never arrived from one
+ * that wasn't measured here.
  */
 export function gradesFor(
   candidate: GradedCandidate,
   warnings: readonly Pick<AnalysisWarning, "code">[] = [],
 ): SignalGrade[] {
-  const details = candidate.signal_details ?? [];
-  const strength = candidate.signal_strength ?? null;
+  const server = candidate.grades;
+  if (server) {
+    return FAMILIES.map((family) => fromServer(family, server[family]));
+  }
+  const estimate = estimatedGrades(candidate, warnings);
+  return FAMILIES.map((family) => ({
+    family,
+    label: LABEL[family],
+    grade: estimate[family].grade ?? "–",
+    reason: estimate[family].note,
+  }));
+}
 
-  const family = (key: "chat" | "audio"): SignalGrade => {
-    const z = strength
-      ? key === "chat"
-        ? strength.chat_z
-        : strength.audio_z
-      : undefined;
-    // With `signal_strength`, a null z means the family never arrived (§ 4.2); without it, the
-    // result's warnings say so.
-    const measured = strength
-      ? z !== null && z !== undefined
-      : warnings.some((w) => w.code === MISSING_WARNING[key])
-        ? false
-        : null;
-    const grade = strength
-      ? gradeFromZ(z)
-      : measured === false
-        ? "–"
-        : gradeFromPresence(candidate, key);
-    return {
-      family: key,
-      label: key === "chat" ? "Chat" : "Audio",
-      grade,
-      reason: familyReason(key, grade, detailFor(details, key), measured),
-    };
+function fromServer(
+  family: GradeFamily,
+  grade: ServerGrade | undefined,
+): SignalGrade {
+  const letter = grade?.grade;
+  return {
+    family,
+    label: LABEL[family],
+    grade:
+      letter === "A" || letter === "B" || letter === "C" || letter === "D"
+        ? letter
+        : "–",
+    reason: grade?.note?.trim() || `${LABEL[family]} wasn't graded here`,
+  };
+}
+
+// --- The approximation for results saved before the grades --------------------------------------
+
+export interface EstimatedGrade {
+  grade: "A" | "B" | "C" | "D" | null;
+  /** Its points on the scale; null when the signal wasn't available (left out of the score). */
+  points: number | null;
+  note: string;
+}
+
+const CHAT_NOTES = {
+  A: "Chat was far busier than usual",
+  B: "Chat was clearly busier than usual",
+  C: "Chat was a little busier than usual",
+} as const;
+const AUDIO_NOTES = {
+  A: "Much louder than usual for this stream",
+  B: "Clearly louder than usual for this stream",
+  C: "A little louder than usual",
+} as const;
+const CLIP_NOTES = {
+  A: "Lots of viewers clipped this moment",
+  B: "A few viewers clipped this moment",
+  C: "One viewer clipped this moment",
+  D: "Nobody clipped this moment",
+} as const;
+
+const UNAVAILABLE = {
+  chatMissing:
+    "No chat replay was available for this VOD, so the score leaves chat out",
+  chatUnmeasured: "Chat wasn't measured here, so the score leaves it out",
+  audioMissing:
+    "No audio was available for this VOD, so the score leaves audio out",
+  audioUnmeasured:
+    "There's no usable audio here (muted or missing), so the score leaves it out",
+  clipsMissing:
+    "Twitch's viewer clips couldn't be fetched for this VOD, so the score leaves them out",
+  beforeGrades: (what: string) =>
+    `This result was saved before ${what} was graded; analyse it again to grade it`,
+} as const;
+
+function hasWarning(
+  warnings: readonly Pick<AnalysisWarning, "code">[],
+  code: string,
+): boolean {
+  return warnings.some((warning) => warning.code === code);
+}
+
+function zGrade(
+  z: number,
+  notes: { A: string; B: string; C: string },
+  steady: string,
+  quieter: string,
+): EstimatedGrade {
+  const points = zPoints(z);
+  const grade = gradeForPoints(points);
+  const note =
+    grade === "D"
+      ? Math.round(z * 10) / 10 < 0
+        ? quieter
+        : steady
+      : notes[grade];
+  return { grade, points, note };
+}
+
+/**
+ * The approximate grades of a result saved before the pipeline graded its moments: the
+ * documented thresholds applied to `signal_strength` and `n_viewer_clips` (counts only; the
+ * pipeline also measures them against the VOD's own clip rate). Exported for `lib/reason.ts`.
+ */
+export function estimatedGrades(
+  candidate: Partial<Pick<Candidate, "n_viewer_clips" | "signal_strength">>,
+  warnings: readonly Pick<AnalysisWarning, "code">[] = [],
+): Record<GradeFamily, EstimatedGrade> {
+  const strength = candidate.signal_strength ?? null;
+  const family = (
+    z: number | null | undefined,
+    missingCode: string,
+    what: "chat" | "audio",
+  ): EstimatedGrade => {
+    const missing = hasWarning(warnings, missingCode);
+    if (typeof z === "number" && Number.isFinite(z) && !missing) {
+      return what === "chat"
+        ? zGrade(
+            z,
+            CHAT_NOTES,
+            "Chat stayed near its usual pace",
+            "Chat was quieter than usual",
+          )
+        : zGrade(
+            z,
+            AUDIO_NOTES,
+            "About as loud as usual",
+            "Quieter than usual for this stream",
+          );
+    }
+    const note = missing
+      ? what === "chat"
+        ? UNAVAILABLE.chatMissing
+        : UNAVAILABLE.audioMissing
+      : !strength
+        ? UNAVAILABLE.beforeGrades(what)
+        : what === "chat"
+          ? UNAVAILABLE.chatUnmeasured
+          : UNAVAILABLE.audioUnmeasured;
+    return { grade: null, points: null, note };
   };
 
-  const clips = candidate.n_viewer_clips;
-  const clipDetail = detailFor(details, "viewer_clips");
-  return [
-    family("chat"),
-    family("audio"),
-    {
-      family: "viewer_clips",
-      label: "Viewer clips",
-      grade: gradeFromCount(clips),
-      reason: clipDetail
-        ? `${clipDetail.label}: ${clipDetail.detail}`
-        : clips > 0
-          ? `${clips} viewer ${clips === 1 ? "clip overlaps" : "clips overlap"} this moment`
-          : "Nobody clipped this moment",
-    },
-  ];
+  const clipCount = candidate.n_viewer_clips ?? 0;
+  const count = Number.isFinite(clipCount) ? Math.max(0, clipCount) : 0;
+  const clips: EstimatedGrade =
+    count === 0 && hasWarning(warnings, "viewer_clips_missing")
+      ? { grade: null, points: null, note: UNAVAILABLE.clipsMissing }
+      : (() => {
+          const points = clipPoints(count);
+          const grade = gradeForPoints(points);
+          return { grade, points, note: CLIP_NOTES[grade] };
+        })();
+
+  return {
+    chat: family(strength?.chat_z, "chat_missing", "chat"),
+    audio: family(strength?.audio_z, "audio_missing", "audio"),
+    viewer_clips: clips,
+  };
 }

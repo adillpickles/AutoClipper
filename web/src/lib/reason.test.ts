@@ -145,3 +145,88 @@ describe("signalDetailsFor", () => {
     );
   });
 });
+
+describe("reasonFor on results saved before the grades (#303)", () => {
+  const old = (
+    reason: string,
+    chatZ: number | null,
+    audioZ: number | null,
+    clips: number,
+    title = "Loud audio & laughing chat",
+  ) => ({
+    top_signals: ["chat_msg_rate_z"],
+    n_viewer_clips: clips,
+    title,
+    reason,
+    signal_strength: { chat_z: chatZ, audio_z: audioZ },
+  });
+
+  it("says a reason that repeats its details' numbers plainly instead", () => {
+    const reason = reasonFor(
+      old(
+        "Chat jumped to 6\u00d7 its usual rate with lots of laugh reactions; loudest moment in the last 20 minutes; 3 viewer clips",
+        3.4,
+        2.6,
+        3,
+      ),
+    );
+    expect(reason).toBe(
+      "Chat erupted in laughter while the audio got loud, and a few viewers clipped it",
+    );
+    expect(reason).not.toMatch(/\d/);
+  });
+
+  it("names only what the approximate grades rate A or B, and keeps what lowered the rank", () => {
+    expect(
+      reasonFor(
+        old(
+          "Chat jumped to 1.9\u00d7 its usual rate with shocked reactions; loud audio spike; 1 viewer clip; ranked lower: near the start of the stream",
+          1.6,
+          1.2,
+          1,
+          "Loud audio & shocked chat",
+        ),
+      ),
+    ).toBe(
+      "Chat and audio picked up a little; ranked lower: near the start of the stream",
+    );
+    expect(
+      reasonFor(
+        old("Loudest moment of the stream; 25 viewer clips", -0.3, 5.4, 25),
+      ),
+    ).toBe("The stream hit its loudest point, and lots of viewers clipped it");
+    expect(
+      reasonFor(old("Steady activity throughout; 2 viewer clips", 0.2, 0.1, 0)),
+    ).toBe("Nothing stood out much here");
+  });
+
+  it("keeps the server's sentence when it has the grades, no numbers, or no readings", () => {
+    const plain = "Chat laughed while the audio got loud";
+    expect(
+      reasonFor({
+        ...old(plain, 2.4, 2.1, 0),
+        grades: {
+          chat: { grade: "B", note: "Chat was clearly busier than usual" },
+          audio: {
+            grade: "B",
+            note: "Clearly louder than usual for this stream",
+          },
+          viewer_clips: {
+            grade: "D",
+            note: "Viewers clipped other moments of this stream, but not this one",
+          },
+        },
+      }),
+    ).toBe(plain);
+    expect(reasonFor(old("Loudest moment of the stream", 1.2, 0.4, 0))).toBe(
+      "Loudest moment of the stream",
+    );
+    expect(
+      reasonFor({
+        top_signals: [],
+        n_viewer_clips: 3,
+        reason: "Chat jumped to 6\u00d7 its usual rate; 3 viewer clips",
+      }),
+    ).toBe("Chat jumped to 6\u00d7 its usual rate; 3 viewer clips");
+  });
+});

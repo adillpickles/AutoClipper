@@ -2,13 +2,20 @@
 // contributing signals. Prefers server-supplied `title`, `reason`, and `signal_details`
 // (schema 1.1; api-contract.md § 4.2) and falls back cleanly to `top_signals` and
 // `n_viewer_clips` for older 1.0 results.
+//
+// The server's reason is one plain sentence with no numbers since #303; the numbers are in the
+// details. A result saved before then has reasons like "Chat jumped to 6× its usual rate; 3
+// viewer clips", which repeat its details word for word, so when it has `signal_strength` its
+// reason is rewritten as a plain sentence from the same approximate grades `lib/score.ts` shows.
 
 import type { Candidate, SignalDetail } from "@/lib/api/types";
+import { estimatedGrades, type EstimatedGrade } from "@/lib/score";
 
 type CandidateSummary = Pick<
   Candidate,
   "top_signals" | "n_viewer_clips" | "title" | "reason" | "signal_details"
->;
+> &
+  Partial<Pick<Candidate, "signal_strength" | "grades">>;
 
 // Prefixes of the feature names in docs/ml/features.md, most specific first.
 const PHRASES: ReadonlyArray<
@@ -89,7 +96,17 @@ export function titleFor(candidate: CandidateSummary): string {
 /** One-line "why this moment" reason, preferring server `reason` with a fallback for 1.0 results. */
 export function reasonFor(candidate: CandidateSummary): string {
   const serverReason = candidate.reason?.trim();
-  if (serverReason) return serverReason;
+  if (serverReason) {
+    // Saved before #303 and quoting statistics its details also show: say it plainly instead.
+    if (
+      !candidate.grades &&
+      candidate.signal_strength &&
+      /\d/.test(serverReason)
+    ) {
+      return plainReason(candidate, serverReason);
+    }
+    return serverReason;
+  }
 
   const phrases: string[] = [];
   for (const signal of candidate.top_signals) {
@@ -147,4 +164,71 @@ export function signalDetailsFor(candidate: CandidateSummary): SignalDetail[] {
     });
   }
   return details;
+}
+
+// --- Plain reasons for results saved before #303 ------------------------------------------------
+
+type Mood = "laugh" | "hype" | "shock";
+
+const CHAT_PHRASE: Record<Mood | "none", { A: string; B: string }> = {
+  laugh: { A: "chat erupted in laughter", B: "chat laughed" },
+  hype: { A: "chat went wild with hype", B: "chat got hyped" },
+  shock: { A: "chat erupted in shock", B: "chat reacted in shock" },
+  none: { A: "chat exploded", B: "chat spiked" },
+};
+
+const CLIPS_PHRASE = {
+  A: "lots of viewers clipped it",
+  B: "a few viewers clipped it",
+} as const;
+
+const RANKED_LOWER = "; ranked lower:";
+
+function strong(grade: EstimatedGrade): "A" | "B" | null {
+  return grade.grade === "A" || grade.grade === "B" ? grade.grade : null;
+}
+
+/**
+ * The server's wording rules applied to a result saved before them: name only what is graded A
+ * or B (the mild Cs only when nothing is higher), no numbers, and keep what lowered the rank.
+ * The chat reaction comes from the old reason's or title's words; it can't be measured again.
+ */
+function plainReason(candidate: CandidateSummary, oldReason: string): string {
+  const grades = estimatedGrades(candidate);
+  const words = `${oldReason} ${candidate.title ?? ""}`.toLowerCase();
+  const mood: Mood | "none" = words.includes("laugh")
+    ? "laugh"
+    : words.includes("hype")
+      ? "hype"
+      : words.includes("shock")
+        ? "shock"
+        : "none";
+
+  const chatGrade = strong(grades.chat);
+  const audioGrade = strong(grades.audio);
+  const chat = chatGrade ? CHAT_PHRASE[mood][chatGrade] : null;
+  const audio = audioGrade
+    ? words.includes("loudest moment of the stream")
+      ? "the stream hit its loudest point"
+      : audioGrade === "A"
+        ? "the audio got really loud"
+        : "the audio got loud"
+    : null;
+  let main = chat && audio ? `${chat} while ${audio}` : (chat ?? audio);
+  if (!main) {
+    const mildChat = grades.chat.grade === "C";
+    const mildAudio = grades.audio.grade === "C";
+    if (mildChat && mildAudio) main = "chat and audio picked up a little";
+    else if (mildChat) main = "chat picked up a little";
+    else if (mildAudio) main = "the audio got a little louder";
+  }
+  const clipsGrade = strong(grades.viewer_clips);
+  const clips = clipsGrade ? CLIPS_PHRASE[clipsGrade] : null;
+  const sentence =
+    main && clips
+      ? `${main}, and ${clips}`
+      : (main ?? clips ?? "nothing stood out much here");
+  const lowered = oldReason.indexOf(RANKED_LOWER);
+  const suffix = lowered >= 0 ? oldReason.slice(lowered) : "";
+  return capitalize(sentence) + suffix;
 }
