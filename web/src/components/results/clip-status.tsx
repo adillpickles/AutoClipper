@@ -36,9 +36,21 @@ export function ClipProgressPill({
 }
 
 /**
+ * Why a clip's render failed in the server's (or the request's) own words, or null when it said
+ * nothing more than that it failed.
+ */
+export function failureReason(clip: ClipExport): string | null {
+  if (clip.kind === "error") return clip.message.trim() || null;
+  if (clip.kind === "export" && clip.export.state === "failed") {
+    return clip.export.error?.message?.trim() || null;
+  }
+  return null;
+}
+
+/**
  * The centre of a clip's frame while there's no video: progress, a failure with a retry, or the
- * reason it can't be exported. `compact` is for grid covers (no message text, just the pill and
- * the retry).
+ * reason it can't be exported. `compact` is for grid covers (the pill, the server's reason for a
+ * failure in one short line, and the retry).
  */
 export function ClipStatus({
   clip,
@@ -90,18 +102,33 @@ export function ClipStatus({
   }
   const failure = clipFailure(clip);
   if (failure !== null) {
+    // A grid cover says why in one short line when the server said ("couldn't be fetched, try
+    // again later"), so it shows without opening the clip.
+    const reason = compact ? failureReason(clip) : failure;
     return (
-      <div role="alert" className="flex flex-col items-center gap-2.5">
+      <div
+        role="alert"
+        className={`flex flex-col items-center ${compact ? "gap-2" : "gap-2.5"}`}
+      >
         <ProgressPill
           size={compact ? "sm" : "md"}
           state="failed"
           label="Render failed"
         />
-        {!compact && (
-          <p className="max-w-48 text-center text-sm text-pretty text-white/80">
-            {failure}
-          </p>
-        )}
+        {reason !== null &&
+          (compact ? (
+            <p
+              data-testid="clip-failure-reason"
+              title={reason}
+              className="line-clamp-2 max-w-full px-1 text-center text-2xs leading-4 text-pretty break-words text-white/80"
+            >
+              {reason}
+            </p>
+          ) : (
+            <p className="max-w-48 text-center text-sm text-pretty text-white/80">
+              {reason}
+            </p>
+          ))}
         <Button variant="media" size="sm" onClick={onRetry}>
           Try again <span className="sr-only">rendering {subject}</span>
         </Button>
