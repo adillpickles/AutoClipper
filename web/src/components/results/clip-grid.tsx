@@ -12,6 +12,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import type { Candidate, VodSummary } from "@/lib/api/types";
 import { PENDING_CLIP, type ClipExport } from "@/lib/clip-export";
 import { reasonFor, titleFor } from "@/lib/reason";
+import type { ClipContext } from "@/lib/score";
 
 import { ClipIconActions } from "./clip-actions";
 import { ClipCover, clipLengthS, DurationChip } from "./clip-frames";
@@ -43,16 +44,19 @@ const ClipTile = memo(function ClipTile({
   onOpen,
   onRetry,
   onRender,
+  clipContext,
 }: {
   jobId: string;
   candidate: Candidate;
-  score: number;
+  /** The 0–100 score, or undefined when it has none: then no ring, never a made-up one. */
+  score?: number;
   clip: ClipExport;
   vod: Vod;
   backdrop: string | null;
   onOpen: (candidate: Candidate) => void;
   onRetry: (candidate: Candidate) => void;
   onRender?: (candidate: Candidate) => void;
+  clipContext?: ClipContext;
 }) {
   const render =
     clip.kind === "idle" && onRender ? () => onRender(candidate) : undefined;
@@ -72,9 +76,11 @@ const ClipTile = memo(function ClipTile({
             />
             {/* In the cover, under the tile's open area, so a click on the score opens the
                 clip like the rest of the cover does. */}
-            <span className="pointer-events-none absolute top-2 left-2">
-              <ScoreRing value={score} />
-            </span>
+            {score !== undefined && (
+              <span className="pointer-events-none absolute top-2 left-2">
+                <ScoreRing value={score} />
+              </span>
+            )}
           </>
         }
         overlays={{
@@ -96,7 +102,7 @@ const ClipTile = memo(function ClipTile({
             {titleFor(candidate)}
           </>
         }
-        titleTooltip={reasonFor(candidate)}
+        titleTooltip={reasonFor(candidate, clipContext)}
         titleLines={2}
         onOpen={() => onOpen(candidate)}
       />
@@ -114,6 +120,7 @@ export function ClipGrid({
   onOpen,
   onRetry,
   onRender,
+  clipContext,
 }: {
   jobId: string;
   candidates: readonly Candidate[];
@@ -126,6 +133,8 @@ export function ClipGrid({
   onRetry: (candidate: Candidate) => void;
   /** Starts rendering a clip nobody has asked for yet (a job that made no clips). */
   onRender?: (candidate: Candidate) => void;
+  /** The result's clip total and VOD length, for an older result's plain reasons. */
+  clipContext?: ClipContext;
 }) {
   return (
     <ol role="list" aria-label="Clips" className={GRID_CLASS}>
@@ -134,13 +143,14 @@ export function ClipGrid({
           key={candidate.candidate_id}
           jobId={jobId}
           candidate={candidate}
-          score={scores.get(candidate.candidate_id) ?? 50}
+          score={scores.get(candidate.candidate_id)}
           clip={clips[candidate.candidate_id] ?? PENDING_CLIP}
           vod={vod}
           backdrop={backdrop}
           onOpen={onOpen}
           onRetry={onRetry}
           onRender={onRender}
+          clipContext={clipContext}
         />
       ))}
     </ol>

@@ -2180,6 +2180,7 @@ describe("ClipEditor", () => {
               detail: "Start and end aligned to speech pauses",
             },
           ],
+          display_score: 75,
         },
       ],
     };
@@ -2190,8 +2191,8 @@ describe("ClipEditor", () => {
 
     const heading = await screen.findByRole("heading", { level: 1 });
     expect(heading.textContent).toBe("#1Loud audio & laughing chat");
-    // The score is scaled within the result, as on the results page: the best moment gets 99.
-    expect(screen.getByTestId("clip-score").textContent).toBe("Score 99");
+    // The moment's own fixed-scale score (#303), as on the results page.
+    expect(screen.getByTestId("clip-score").textContent).toBe("Score 75");
     expect(screen.queryByText("6× usual stream rate (z=3.4)")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Why this moment" }));
