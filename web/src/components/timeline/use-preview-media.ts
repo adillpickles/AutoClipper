@@ -66,6 +66,8 @@ export function usePreviewMedia(
   // Whether the server answered about any moment's preview yet (whatever the answer).
   const [answered, setAnswered] = useState(false);
   const statusRef = useRef<Map<string, Status>>(new Map());
+  /** Files the browser couldn't load: another moment answering with one gets no source. */
+  const failedUrlsRef = useRef<Set<string>>(new Set());
   const sourcesRef = useRef<PreviewSource[]>([]);
   const runningRef = useRef(false);
   /** No pass before this time (set when the server reported a preview still `preparing`). */
@@ -107,10 +109,12 @@ export function usePreviewMedia(
               if (mountedRef.current) setAnswered(true);
             });
           const preview = media.preview;
+          const url = preview.url ? client.resolveUrl(preview.url) : null;
           if (
             preview.status === "available" &&
             preview.kind === "video_file" &&
-            preview.url &&
+            url !== null &&
+            !failedUrlsRef.current.has(url) &&
             preview.media_start_s !== null &&
             preview.media_end_s !== null
           ) {
@@ -119,7 +123,7 @@ export function usePreviewMedia(
             });
             const source: PreviewSource = {
               candidateId: candidate.candidate_id,
-              url: client.resolveUrl(preview.url),
+              url,
               startS: preview.media_start_s,
               endS: preview.media_end_s,
             };
@@ -147,9 +151,13 @@ export function usePreviewMedia(
     }
   }, [candidates, durationS, jobId, publish]);
 
-  /** Drop a source whose file failed to load in the browser, so the timeline shows no frame. */
+  /**
+   * Drop a source whose file failed to load in the browser, so the timeline shows no frame, and
+   * don't take that file again from another moment (in mock mode every moment shares one).
+   */
   const markFailed = useCallback(
     (url: string) => {
+      failedUrlsRef.current.add(url);
       const failed = sourcesRef.current.filter((s) => s.url === url);
       for (const source of failed) {
         statusRef.current.set(source.candidateId, { kind: "unavailable" });

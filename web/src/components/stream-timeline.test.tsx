@@ -1045,6 +1045,30 @@ describe("StreamTimeline", () => {
       );
     });
 
+    it("says there's no video when the sample file can't load, and doesn't take it back", async () => {
+      renderTimeline();
+      await settle();
+      expect(playerMode()).toBe("file");
+
+      // The file 404s (the sample videos weren't made): the player drops it and says so.
+      fireEvent.error(screen.getByTestId("vod-player-video"));
+      await settle();
+      expect(playerMode()).toBe("none");
+      expect(screen.getByTestId("vod-player-message").textContent).toContain(
+        "Sample data",
+      );
+      expect(screen.getByTestId("player-play").hasAttribute("disabled")).toBe(
+        true,
+      );
+
+      // Hovering asks about the other moments, which answer with the same file: it stays out.
+      fireEvent.pointerEnter(sizeTrack());
+      await settle();
+      expect(api.getCandidateMedia).toHaveBeenCalledWith("job_1", "c002");
+      expect(playerMode()).toBe("none");
+      expect(screen.queryByTestId("vod-player-video")).toBeNull();
+    });
+
     it("pauses at the start of a drag and plays on after it", async () => {
       renderTimeline();
       await settle();
