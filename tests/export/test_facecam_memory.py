@@ -338,3 +338,34 @@ def test_a_lock_held_by_a_process_that_died_is_free_at_once(tmp_path: Path) -> N
 
     assert time.monotonic() - started < 2.0
     assert _observations(tmp_path) == 1
+
+
+def test_a_file_system_without_locks_doesnt_stall_the_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import errno
+
+    def no_locks(_fd: int) -> None:
+        raise OSError(errno.ENOLCK, "no locks available")
+
+    monkeypatch.setattr(memory_module, "_os_lock", no_locks)
+    started = time.monotonic()
+
+    FacecamMemory(tmp_path, lock_timeout_s=5.0).learn("123", "streamer", seen())
+
+    assert time.monotonic() - started < 2.0
+    assert FacecamMemory(tmp_path).recall("123", None) is not None
+
+
+def test_a_busy_lock_is_waited_for(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import errno
+
+    def busy(_fd: int) -> None:
+        raise OSError(errno.EACCES, "locked by another process")
+
+    monkeypatch.setattr(memory_module, "_os_lock", busy)
+
+    FacecamMemory(tmp_path, lock_timeout_s=0.2).learn("123", None, seen())
+
+    monkeypatch.undo()
+    assert FacecamMemory(tmp_path).recall("123", None) is None  # dropped after the timeout

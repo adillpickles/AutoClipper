@@ -25,6 +25,7 @@ file that can't be read counts as empty, and an update that can't get the lock i
 dropped.
 """
 
+import errno
 import json
 import logging
 import math
@@ -444,31 +445,58 @@ class FacecamMemory:
             lock = path.with_name(f"{path.name}.lock")
             fd = os.open(lock, os.O_RDWR | os.O_CREAT)
             try:
-                while not _try_lock(fd):
+                state = _try_lock(fd)
+                while state == "busy":
                     if time.monotonic() > deadline:
                         raise MemoryLockTimeoutError(f"timed out waiting for {lock}")
                     time.sleep(_LOCK_POLL_S)
+                    state = _try_lock(fd)
+                if state == "unsupported":
+                    _warn_no_os_lock(lock)
                 try:
                     yield
                 finally:
-                    _unlock(fd)
+                    if state == "locked":
+                        _unlock(fd)
             finally:
                 os.close(fd)
         finally:
             thread_lock.release()
 
 
+# The errors a lock attempt gives when another process holds the lock; any other means the
+# file system can't lock (some network drives), and the thread lock alone is used.
+_BUSY_ERRNOS: Final = frozenset(
+    {errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, getattr(errno, "EDEADLOCK", errno.EDEADLK)}
+)
+_no_os_lock_warned: set[Path] = set()
+
+
+def _try_lock(fd: int) -> Literal["locked", "busy", "unsupported"]:
+    """Take the OS lock on the open lock file `fd`: ``locked``, ``busy`` or ``unsupported``."""
+    try:
+        _os_lock(fd)
+    except OSError as exc:
+        return "busy" if exc.errno in _BUSY_ERRNOS else "unsupported"
+    return "locked"
+
+
+def _warn_no_os_lock(lock: Path) -> None:
+    folder = lock.parent
+    if folder not in _no_os_lock_warned:
+        _no_os_lock_warned.add(folder)
+        log.warning(
+            "the file system can't lock %s; the facecam memory is locked within this process only",
+            folder,
+        )
+
+
 if sys.platform == "win32":
     import msvcrt
 
-    def _try_lock(fd: int) -> bool:
-        """Take the OS lock on the open lock file `fd` if no other process holds it."""
+    def _os_lock(fd: int) -> None:
         os.lseek(fd, 0, os.SEEK_SET)
-        try:
-            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-        except OSError:
-            return False
-        return True
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
 
     def _unlock(fd: int) -> None:
         os.lseek(fd, 0, os.SEEK_SET)
@@ -477,13 +505,8 @@ if sys.platform == "win32":
 else:
     import fcntl
 
-    def _try_lock(fd: int) -> bool:
-        """Take the OS lock on the open lock file `fd` if no other process holds it."""
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            return False
-        return True
+    def _os_lock(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def _unlock(fd: int) -> None:
         fcntl.flock(fd, fcntl.LOCK_UN)
