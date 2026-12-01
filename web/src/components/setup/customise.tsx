@@ -33,7 +33,7 @@ import {
   type SetupDraft,
 } from "./setup-options";
 
-/** One setting: its name on the left (above it on a phone), the control beside it. */
+/** One setting: its name, and the control under it. */
 function Row({
   label,
   labelId,
@@ -46,8 +46,8 @@ function Row({
   children: ReactNode;
 }) {
   return (
-    <div className="grid gap-2 sm:grid-cols-[6.5rem_minmax(0,1fr)] sm:items-start sm:gap-4">
-      <div className="flex h-7 items-center gap-1 sm:h-9">
+    <div className="flex min-w-0 flex-col gap-2">
+      <div className="flex items-center gap-1">
         <span id={labelId} className="text-sm text-ink-secondary">
           {label}
         </span>
@@ -110,6 +110,7 @@ export function Customise({
           <ToneSelector
             label="Make"
             size="md"
+            hideIconsOnPhone
             options={OUTPUT_TONES.map((tone) => ({
               value: tone,
               label: TONE_LABELS[tone],
@@ -146,7 +147,8 @@ export function Customise({
                 layouts={capabilities.layouts}
                 value={draft.layout}
                 onChange={(layout) => set({ layout })}
-                size="sm"
+                thumbClassName="w-[5.5rem]"
+                pictureClassName="w-16"
               />
             </Row>
           </>
@@ -164,7 +166,7 @@ export function Customise({
           }
         >
           <div className="flex flex-col gap-3">
-            <div className="flex h-7 items-center sm:h-9">
+            <div className="flex h-6 items-center">
               <Switch
                 checked={draft.captions}
                 disabled={!capabilities.captionsAvailable}
