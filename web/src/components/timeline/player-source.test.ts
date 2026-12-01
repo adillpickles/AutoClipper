@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  MOCK_NO_VIDEO_NOTE,
   MOCK_NOTE,
   playerMode,
   TWITCH_REASONS,
-  type Runner,
-  type TwitchStatus,
+  wantsPreviews,
+  type PlayerInputs,
 } from "./player-source";
 import type { PreviewSource } from "./use-preview-media";
 
@@ -22,29 +23,26 @@ const SEGMENT: PreviewSource = {
   endS: 170,
 };
 
-function mode(
-  overrides: Partial<{
-    runner: Runner;
-    videoId: string | null;
-    videoIdPending: boolean;
-    online: boolean;
-    twitch: TwitchStatus;
-    sources: PreviewSource[];
-    previewsAnswered: boolean;
-  }> = {},
-) {
-  return playerMode({
+function inputs(overrides: Partial<PlayerInputs> = {}): PlayerInputs {
+  return {
     runner: "pipeline",
     videoId: "2345678901",
     videoIdPending: false,
+    localFile: false,
     online: true,
     twitch: "idle",
-    sources: [SEGMENT],
-    previewsAnswered: true,
+    sources: [],
+    previewsAnswered: false,
     durationS: 360,
+    gaveUp: false,
     ...overrides,
-  });
+  };
 }
+
+const mode = (overrides: Partial<PlayerInputs> = {}) =>
+  playerMode(inputs(overrides));
+const wants = (overrides: Partial<PlayerInputs> = {}) =>
+  wantsPreviews(inputs(overrides));
 
 describe("playerMode", () => {
   it("waits until it knows who runs the jobs", () => {
@@ -57,10 +55,11 @@ describe("playerMode", () => {
         kind: "file",
         note: MOCK_NOTE,
       });
-      expect(mode({ runner, sources: [], previewsAnswered: false })).toEqual({
-        kind: "pending",
+      expect(mode({ runner })).toEqual({ kind: "pending" });
+      expect(mode({ runner, previewsAnswered: true })).toEqual({
+        kind: "none",
+        note: MOCK_NO_VIDEO_NOTE,
       });
-      expect(mode({ runner, sources: [] }).kind).toBe("none");
       // Even a Twitch status left over can't bring it back.
       expect(mode({ runner, twitch: "ready", sources: [WHOLE] }).kind).toBe(
         "file",
@@ -68,23 +67,32 @@ describe("playerMode", () => {
     }
   });
 
-  it("plays a whole-VOD file of a real analysis without a note or Twitch", () => {
-    expect(mode({ sources: [SEGMENT, WHOLE] })).toEqual({
-      kind: "file",
-      note: null,
+  it("plays a real analysis in Twitch straight away, without waiting for the moments' media", () => {
+    expect(mode()).toEqual({ kind: "twitch", videoId: "2345678901" });
+    expect(mode({ sources: [SEGMENT], previewsAnswered: true })).toEqual({
+      kind: "twitch",
+      videoId: "2345678901",
     });
-  });
-
-  it("plays the VOD in Twitch once the first preview answer shows no whole file", () => {
-    expect(mode({ previewsAnswered: false })).toEqual({ kind: "pending" });
+    // Only the job's video ID is waited for.
     expect(mode({ videoId: null, videoIdPending: true })).toEqual({
       kind: "pending",
     });
-    expect(mode()).toEqual({ kind: "twitch", videoId: "2345678901" });
-    // Nothing previewable at all still plays in Twitch.
-    expect(mode({ sources: [] })).toEqual({
+  });
+
+  it("plays a job's local file as the whole VOD, once the server offers it", () => {
+    expect(mode({ localFile: true })).toEqual({ kind: "pending" });
+    expect(
+      mode({ localFile: true, sources: [WHOLE], previewsAnswered: true }),
+    ).toEqual({ kind: "file", note: null });
+    // The file isn't offered (still being prepared, or gone): Twitch plays the VOD.
+    expect(mode({ localFile: true, previewsAnswered: true })).toEqual({
       kind: "twitch",
       videoId: "2345678901",
+    });
+    // Any whole-VOD file plays without Twitch, whatever the job said.
+    expect(mode({ sources: [WHOLE], previewsAnswered: true })).toEqual({
+      kind: "file",
+      note: null,
     });
   });
 
@@ -98,7 +106,7 @@ describe("playerMode", () => {
   });
 
   it("falls back to the moments' video with a line saying why Twitch isn't playing", () => {
-    const cases: [Parameters<typeof mode>[0], string][] = [
+    const cases: [Partial<PlayerInputs>, string][] = [
       [{ twitch: "failed" }, TWITCH_REASONS.failed],
       [{ twitch: "timeout" }, TWITCH_REASONS.timeout],
       [{ online: false }, TWITCH_REASONS.offline],
@@ -107,21 +115,73 @@ describe("playerMode", () => {
       [{ videoId: null }, TWITCH_REASONS.noVideoId],
     ];
     for (const [overrides, reason] of cases) {
-      expect(mode(overrides)).toEqual({
+      expect(
+        mode({ ...overrides, sources: [SEGMENT], previewsAnswered: true }),
+      ).toEqual({
         kind: "file",
         note: `${reason}, so only the video around each top moment plays here.`,
       });
+      // Until the server answers about the moments, it may still have some.
+      expect(mode(overrides)).toEqual({ kind: "pending" });
     }
   });
 
   it("says there's nothing to play when Twitch can't and no moment has video", () => {
-    expect(mode({ twitch: "failed", sources: [] })).toEqual({
+    expect(mode({ twitch: "failed", previewsAnswered: true })).toEqual({
       kind: "none",
       note: `${TWITCH_REASONS.failed}, so there's no video to play here.`,
     });
-    // Until the server answers about previews, it may still have some.
-    expect(
-      mode({ twitch: "failed", sources: [], previewsAnswered: false }),
-    ).toEqual({ kind: "pending" });
+  });
+
+  it("stops waiting once it gave up, and says what it has", () => {
+    // The server never said who runs the jobs.
+    expect(mode({ runner: "pending", gaveUp: true })).toEqual({
+      kind: "none",
+      note: `${TWITCH_REASONS.unreachable}, so there's no video to play here.`,
+    });
+    // The job lookup never answered.
+    expect(mode({ videoId: null, videoIdPending: true, gaveUp: true })).toEqual(
+      {
+        kind: "none",
+        note: `${TWITCH_REASONS.noVideoId}, so there's no video to play here.`,
+      },
+    );
+    // A local file never offered: Twitch plays.
+    expect(mode({ localFile: true, gaveUp: true })).toEqual({
+      kind: "twitch",
+      videoId: "2345678901",
+    });
+    // Mock media that never answered.
+    expect(mode({ runner: "browser-mock", gaveUp: true })).toEqual({
+      kind: "none",
+      note: MOCK_NO_VIDEO_NOTE,
+    });
+  });
+});
+
+describe("wantsPreviews", () => {
+  it("asks for the moments' media for mock data and for a job with a local file", () => {
+    expect(wants({ runner: "browser-mock" })).toBe(true);
+    expect(wants({ runner: "server-mock" })).toBe(true);
+    expect(wants({ localFile: true })).toBe(true);
+  });
+
+  it("doesn't ask while Twitch can play a real analysis, or before the runner is known", () => {
+    expect(wants()).toBe(false);
+    expect(wants({ twitch: "ready" })).toBe(false);
+    expect(wants({ videoId: null, videoIdPending: true })).toBe(false);
+    expect(wants({ runner: "pending" })).toBe(false);
+  });
+
+  it("asks once Twitch can't play", () => {
+    for (const overrides of [
+      { twitch: "failed" },
+      { twitch: "timeout" },
+      { online: false },
+      { runner: "unreachable" },
+      { videoId: null },
+    ] as Partial<PlayerInputs>[]) {
+      expect(wants(overrides)).toBe(true);
+    }
   });
 });

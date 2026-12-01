@@ -1020,9 +1020,9 @@ describe("StreamTimeline", () => {
       expect(screen.getByTestId("vod-player-message").textContent).toContain(
         "No video at 0:20",
       );
-      // It says how many moments have video, not that they all do (#2 has none).
+      // #2 has no file of its own, but it starts inside #1's: every top moment has video.
       expect(screen.getByTestId("vod-player-message").textContent).toContain(
-        "There's video around 2 of the 3 top moments",
+        "There's video around each top moment: pick one to watch it.",
       );
       expect(screen.getByTestId("player-play").hasAttribute("disabled")).toBe(
         true,
@@ -1103,6 +1103,21 @@ describe("StreamTimeline", () => {
       expect(api.getCandidateMedia).toHaveBeenCalledWith("job_1", "c002");
       expect(playerMode()).toBe("none");
       expect(screen.queryByTestId("vod-player-video")).toBeNull();
+    });
+
+    it("says how many top moments have video when not all do", async () => {
+      useServer("pipeline");
+      api.getCandidateMedia.mockImplementation((job: string, id: string) =>
+        segmentMedia(job, id === "c003" ? "c003" : "c002"),
+      );
+      twitch.load.mockRejectedValue(new Error("blocked"));
+      renderTimeline({ selectedId: null });
+      await settle();
+
+      expect(playerMode()).toBe("file");
+      expect(screen.getByTestId("vod-player-message").textContent).toContain(
+        "There's video around 1 of the 3 top moments: pick one to watch it.",
+      );
     });
 
     it("reopens Twitch's player at the playhead, paused, after the page was hidden", async () => {
