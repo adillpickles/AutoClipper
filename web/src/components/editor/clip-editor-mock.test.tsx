@@ -272,3 +272,55 @@ it("trims the Split facecam pane around the mock's face, where the server's rend
   expect(parseFloat(video.style.top)).toBeCloseTo(parseFloat(faced.top), 2);
   expect(parseFloat(faced.top)).toBeGreaterThan(parseFloat(centred.top) + 5);
 });
+
+it("exports an untouched clip of a job with caption colours as its automatic render, colours and all", async () => {
+  const client = state.client!;
+  const captionOptions = {
+    text_color: "#4ADE80",
+    stroke_color: null,
+    highlight_color: "#F472B6",
+    placement: "top" as const,
+  };
+  const { job } = await client.createJob({
+    vod: "9000000001",
+    layout: "center_crop",
+    caption_style: "karaoke",
+    captions: true,
+    caption_options: captionOptions,
+  });
+  now += 10 * 60_000;
+  const result = await client.getResult(job.job_id);
+  const candidate = result.candidates[0];
+  state.params = { jobId: job.job_id, candidateId: candidate.candidate_id };
+  // The clip's automatic export: the job's style and caption options (§ 6.1a).
+  const { export: automatic } = await client.createExport({
+    job_id: job.job_id,
+    candidate_id: candidate.candidate_id,
+    start_s: candidate.start_s,
+    end_s: candidate.end_s,
+    layout: "center_crop",
+    captions: true,
+    caption_style: "karaoke",
+    caption_options: captionOptions,
+  });
+  const createExport = vi.spyOn(client, "createExport");
+
+  render(<ClipEditor />);
+  await screen.findByLabelText(`Preview of clip ${candidate.rank}`);
+  await vi.waitFor(() =>
+    expect(screen.queryByTestId("framing-skeleton")).toBeNull(),
+  );
+  await waitForTrimLimits();
+
+  fireEvent.click(screen.getByRole("button", { name: "Export" }));
+  await vi.waitFor(() => expect(createExport).toHaveBeenCalledTimes(1));
+  expect(createExport.mock.calls[0][0].caption_options).toEqual(captionOptions);
+  // No new render: the mock answers with the automatic one (200, `created: false`).
+  const reply = (await createExport.mock.results[0].value) as {
+    export: Export;
+    created: boolean;
+  };
+  expect(reply.created).toBe(false);
+  expect(reply.export.export_id).toBe(automatic.export_id);
+  expect(reply.export.caption_options).toEqual(captionOptions);
+});

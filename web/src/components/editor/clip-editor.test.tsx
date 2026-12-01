@@ -519,6 +519,160 @@ describe("ClipEditor", () => {
     );
   });
 
+  it("sends the job's caption colours with an untouched export, so the server returns the automatic render", async () => {
+    api.getHealth.mockResolvedValue({ ...HEALTH, caption_options: true });
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    const options = jobOptions({
+      captions: true,
+      caption_options: {
+        text_color: "#4ADE80",
+        stroke_color: null,
+        highlight_color: null,
+        placement: "top",
+      },
+    });
+    api.getJob.mockResolvedValue(makeJob(options));
+    api.createExport.mockResolvedValue({
+      export: makeExport("done"),
+      created: false,
+    });
+
+    render(<ClipEditor />);
+    await readyCanvas();
+    await waitForMediaLimits();
+    // The canvas shows the job's look: its colour, at the top.
+    const sample = screen.getByTestId("caption-sample");
+    expect(
+      sample
+        .querySelector("[data-caption-edge]")
+        ?.getAttribute("data-caption-edge"),
+    ).toBe("top");
+    expect(
+      (sample.querySelector("[data-sample-style]") as HTMLElement).style.color,
+    ).toBe("rgb(74, 222, 128)");
+    // Nothing to reset: the job's own look isn't a change.
+    expect(
+      (screen.getByRole("button", { name: "Reset" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+
+    fireEvent.click(exportButton());
+    const automatic = automaticExportRequest(
+      "job_1",
+      RESULT.candidates[0],
+      AVAILABLE_MEDIA.export,
+      options,
+      automaticLook(options, true, HEALTH.caption_styles),
+    );
+    expect(automatic.caption_options).toEqual(options.caption_options);
+    // The same request: the editor names the classic style the automatic request leaves out,
+    // which the server counts as the same (§ 6.1).
+    await vi.waitFor(() =>
+      expect(api.createExport).toHaveBeenCalledWith({
+        ...automatic,
+        caption_style: "classic",
+      }),
+    );
+  });
+
+  it("picks caption colours and placement in the Captions panel, sends them, and Reset brings back the job's", async () => {
+    api.getHealth.mockResolvedValue({ ...HEALTH, caption_options: true });
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    const options = jobOptions({
+      captions: true,
+      caption_options: {
+        text_color: null,
+        stroke_color: null,
+        highlight_color: "#FFE600",
+        placement: null,
+      },
+    });
+    api.getJob.mockResolvedValue(makeJob(options));
+    api.createExport.mockResolvedValue({
+      export: makeExport("done"),
+      created: true,
+    });
+
+    render(<ClipEditor />);
+    await readyCanvas();
+    await waitForMediaLimits();
+
+    fireEvent.click(screen.getByRole("button", { name: "Captions" }));
+    const panel = screen.getByRole("region", { name: "Captions" });
+    const colours = within(panel).getByRole("group", {
+      name: "Caption colours and placement",
+    });
+    // The job's highlight is the chosen chip.
+    const highlight = within(colours).getByRole("radiogroup", {
+      name: "Highlight",
+    });
+    expect(
+      within(highlight)
+        .getByRole("radio", { name: "Yellow" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+    fireEvent.click(
+      within(
+        within(colours).getByRole("radiogroup", { name: "Text" }),
+      ).getByRole("radio", { name: "Pink" }),
+    );
+    fireEvent.click(within(colours).getByRole("radio", { name: "Bottom" }));
+    expect(
+      screen
+        .getByTestId("caption-sample")
+        .querySelector("[data-caption-edge]")
+        ?.getAttribute("data-caption-edge"),
+    ).toBe("bottom");
+
+    fireEvent.click(exportButton());
+    await vi.waitFor(() =>
+      expect(api.createExport).toHaveBeenCalledWith(
+        expect.objectContaining({
+          captions: true,
+          caption_options: {
+            text_color: "#F472B6",
+            stroke_color: null,
+            highlight_color: "#FFE600",
+            placement: "bottom",
+          },
+        }),
+      ),
+    );
+
+    // Reset puts back the job's look; Export then asks for it again.
+    fireEvent.click(screen.getByRole("button", { name: "Reset" }));
+    await vi.waitFor(() => expect(exportButton().disabled).toBe(false));
+    fireEvent.click(exportButton());
+    await vi.waitFor(() =>
+      expect(api.createExport).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          caption_options: options.caption_options,
+        }),
+      ),
+    );
+  });
+
+  it("says caption colours need a newer server when it doesn't render them", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+
+    render(<ClipEditor />);
+    await readyCanvas();
+
+    fireEvent.click(screen.getByRole("button", { name: "Captions" }));
+    const panel = screen.getByRole("region", { name: "Captions" });
+    expect(
+      within(panel).getByTestId("caption-options-unsupported").textContent,
+    ).toMatch(/newer AutoClipper server/);
+    expect(
+      within(panel).queryByRole("group", {
+        name: "Caption colours and placement",
+      }),
+    ).toBeNull();
+  });
+
   it("starts on Split facecam for a stacked job, the framing's facecam in its box, and an untouched export is the automatic one (#268)", async () => {
     api.getResult.mockResolvedValue(RESULT);
     api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
