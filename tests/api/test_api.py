@@ -3565,7 +3565,7 @@ def test_a_cached_vod_shortens_the_estimate_and_a_range_only_its_ranking(
 
     # Every ingest stage will be passed over: only the features and the ranking are left.
     rest = STAGE_COSTS["computing_features"].seconds(1.0) + STAGE_COSTS["ranking"].seconds(1.0)
-    assert analysis.seen == [(0.0, round(rest, 1))]
+    assert analysis.seen == [(0.0, round(rest))]  # eta_s is whole seconds
 
     # A range of the first half of an uncached VOD shortens only the ranking: ingest and the
     # features cover the whole VOD whatever the range (#265).
@@ -3579,7 +3579,7 @@ def test_a_cached_vod_shortens_the_estimate_and_a_range_only_its_ranking(
     names = list(STAGE_COSTS)
     whole_vod = sum(STAGE_COSTS[name].seconds(1.0) for name in names[:5])
     assert names[5] == "ranking"
-    assert other.seen == [(0.0, round(whole_vod + STAGE_COSTS["ranking"].seconds(0.5), 1))]
+    assert other.seen == [(0.0, round(whole_vod + STAGE_COSTS["ranking"].seconds(0.5)))]
 
 
 @pytest.mark.parametrize("workers", [0, MAX_ANALYSIS_WORKERS + 1])
