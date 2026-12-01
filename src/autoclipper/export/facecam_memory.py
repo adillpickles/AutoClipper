@@ -360,7 +360,13 @@ class FacecamMemory:
     def learn(
         self, video_id: str | None, channel: str | None, observation: FacecamObservation
     ) -> None:
-        """Add `observation` to the VOD's and the channel's memory (best effort, never raises)."""
+        """Add `observation` to the VOD's and the channel's memory (best effort, never raises).
+
+        An earlier sighting from the same place (the same `source` span of the same VOD: one
+        clip rendered again) is replaced, not added to (#313): two copies of one clip's box would
+        count as two sightings in `consensus_box`, so an edge only that clip reached would be
+        taken as agreed.
+        """
         targets: list[Path] = []
         if video_id:
             targets.append(self._path("vods", video_id))
@@ -371,7 +377,11 @@ class FacecamMemory:
                 with self._locked(path):
                     data = self._read(path)
                     old = data.get("observations")
-                    items: list[object] = list(old) if isinstance(old, list) else []
+                    items: list[object] = [
+                        item
+                        for item in (old if isinstance(old, list) else [])
+                        if not _same_sighting(item, observation)
+                    ]
                     items.append(observation.to_json())
                     data["observations"] = items[-MAX_OBSERVATIONS:]
                     self._write(path, data)
@@ -517,6 +527,16 @@ else:
 
     def _unlock(fd: int) -> None:
         fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+def _same_sighting(item: object, observation: FacecamObservation) -> bool:
+    """Whether a saved observation is `observation`'s earlier sighting of the same clip."""
+    return (
+        bool(observation.source)
+        and isinstance(item, dict)
+        and item.get("source") == observation.source
+        and item.get("video_id") == observation.video_id
+    )
 
 
 def default_facecam_memory() -> FacecamMemory | None:

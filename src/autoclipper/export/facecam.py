@@ -1549,6 +1549,39 @@ class FacecamCache:
 # Shared by every export in this process (the API server exports many clips of one VOD).
 _DEFAULT_CACHE = FacecamCache()
 
+# What read-only detections (`detect_facecam(learn=False)`, #313) would have saved, by their
+# cache key: a learning call that later gets the same answer from the cache saves it then, so a
+# clip framed or checked first is still learned when it's rendered. The oldest are dropped
+# beyond `_MAX_PENDING`; losing one only means a clip isn't learned.
+_MAX_PENDING: Final = 256
+_PENDING: "OrderedDict[str, tuple[FacecamMemory, str | None, str | None, FacecamObservation]]" = (
+    OrderedDict()
+)
+_PENDING_LOCK = threading.Lock()
+
+
+def _keep_pending(
+    key: str,
+    store: FacecamMemory,
+    video_id: str | None,
+    channel: str | None,
+    observation: FacecamObservation,
+) -> None:
+    with _PENDING_LOCK:
+        _PENDING[key] = (store, video_id, channel, observation)
+        _PENDING.move_to_end(key)
+        while len(_PENDING) > _MAX_PENDING:
+            _PENDING.popitem(last=False)
+
+
+def _learn_pending(key: str) -> None:
+    """Save the sighting a read-only detection left under `key`, if any (best effort)."""
+    with _PENDING_LOCK:
+        pending = _PENDING.pop(key, None)
+    if pending is not None:
+        store, video_id, channel, observation = pending
+        store.learn(video_id, channel, observation)
+
 
 class _Memo:
     """A face detector that runs once per frame object, so a frame is never searched twice."""
@@ -1581,6 +1614,7 @@ def detect_facecam(
     memory: FacecamMemory | None = None,
     video_id: str | None = None,
     channel: str | None = None,
+    learn: bool = True,
 ) -> FacecamDetection:
     """Find the facecam overlay in `source` over `interval` (file times), cached.
 
@@ -1599,6 +1633,12 @@ def detect_facecam(
             (`vod_of`). With it, a facecam found is remembered for the VOD, and a remembered
             one is used once confirmed in this clip.
         channel: The broadcaster's login, for the channel's memory.
+        learn: Save what's found to the memory: the clip's sighting, and what a VOD-wide
+            search finds. Off for a question about a render (the API's reuse check and its
+            framing endpoint, #313), which reads the memory and leaves it as it was, and runs
+            no VOD-wide search (that search saves what it finds). The sighting it would have
+            saved stays with its cached answer, so a learning call that gets that answer from
+            the cache saves it then.
 
     Raises:
         FFmpegError: A frame couldn't be read.
@@ -1616,6 +1656,8 @@ def detect_facecam(
     cached = results.get(key)
     if cached is not None:
         log.debug("facecam cache hit source=%s status=%s", source, cached.status)
+        if learn:
+            _learn_pending(key)
         return cached
     read = read_frames(source, sample_times(interval, count), runner=runner)
     frames = [frame for _, frame in read]
@@ -1626,6 +1668,7 @@ def detect_facecam(
     keys = [key]
     if (
         store is not None
+        and learn
         and vod
         and detection.status not in _FOUND
         and (remembered is None or remembered.scope != "vod")
@@ -1638,7 +1681,11 @@ def detect_facecam(
             keys.append(
                 FacecamCache.key(source, interval, count, context=_context(detector, again))
             )
-    if store is not None and learned is not None:
+    if store is not None and learned is not None and not learn:
+        span = f"{source.name}@{interval.start_s:.1f}-{interval.end_s:.1f}"
+        observation = replace(learned, source=span, video_id=vod, detector=detector_name(detector))
+        _keep_pending(key, store, vod, channel, observation)
+    elif store is not None and learned is not None:
         span = f"{source.name}@{interval.start_s:.1f}-{interval.end_s:.1f}"
         store.learn(
             vod,
