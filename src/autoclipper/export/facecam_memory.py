@@ -88,6 +88,8 @@ class FacecamObservation:
             or empty.
         source: Where it was seen (a file name and interval, or ``scan``), for the log.
         video_id: The VOD it was seen in, if known.
+        detector: The face detector that saw it (`face_model.detector_name`): ``haar`` when
+            the fallback did, while YuNet's weights were downloading or out of reach.
     """
 
     region: Region
@@ -97,6 +99,7 @@ class FacecamObservation:
     appearance: tuple[float, ...] = ()
     source: str = ""
     video_id: str | None = None
+    detector: str = ""
 
     def to_json(self) -> dict[str, object]:
         """A JSON-ready dict."""
@@ -108,6 +111,7 @@ class FacecamObservation:
             "appearance": [round(v, 5) for v in self.appearance],
             "source": self.source,
             "video_id": self.video_id,
+            "detector": self.detector,
             "at": round(time.time(), 1),
         }
 
@@ -135,6 +139,7 @@ class FacecamObservation:
             appearance=tuple(float(v) for v in appearance),
             source=str(data.get("source", "")),
             video_id=None if video_id is None else str(video_id),
+            detector=str(data.get("detector", "")),
         )
 
 
@@ -288,7 +293,9 @@ def summarize(
     if weight < needed or weight < MIN_SHARE * total:
         return None
     bordered = [o for o in best if o.kind == "found"] or best
-    sightings = tuple((o.region, o.weight) for o in bordered)
+    # Boxes the fallback face detector found count only until a better one has seen the place.
+    better = [o for o in bordered if o.detector and o.detector != "haar"]
+    sightings = tuple((o.region, o.weight) for o in (better or bordered))
     region = consensus_box(sightings)
     if region[2] * region[3] > MAX_REMEMBERED_AREA:
         region = _median_region([o.region for o in best], [o.weight for o in best])

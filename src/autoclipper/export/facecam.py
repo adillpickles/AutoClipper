@@ -1386,11 +1386,14 @@ def scan_vod_facecam(
     with _SCAN_LOCKS_GUARD:
         lock = _SCAN_LOCKS.setdefault(video_id, threading.Lock())
     with lock:
+        seen_by = detector_name(face_detector)
         files = _vod_files(source)
         tags: dict[str, tuple[Path, float | None]] = {}
         for path, length in files:
             try:
-                tags[f"{path.name}:{path.stat().st_size}"] = (path, length)
+                # The detector is part of the tag: a VOD searched with the fallback while
+                # YuNet's weights were out of reach is searched again once they're here.
+                tags[f"{path.name}:{path.stat().st_size}:{seen_by}"] = (path, length)
             except OSError:
                 continue
         known = memory.scanned_files(video_id)
@@ -1452,6 +1455,7 @@ def scan_vod_facecam(
                 weight=float(found.face_frames) * (1.0 if kind == "found" else 0.5),
                 appearance=looks,
                 source="scan",
+                detector=seen_by,
                 video_id=video_id,
             ),
         )
@@ -1636,7 +1640,11 @@ def detect_facecam(
             )
     if store is not None and learned is not None:
         span = f"{source.name}@{interval.start_s:.1f}-{interval.end_s:.1f}"
-        store.learn(vod, channel, replace(learned, source=span, video_id=vod))
+        store.learn(
+            vod,
+            channel,
+            replace(learned, source=span, video_id=vod, detector=detector_name(detector)),
+        )
         after = store.recall(vod, channel)
         if after is not None and after != remembered:
             # The next render of this clip asks with what was just learned; it's this answer.

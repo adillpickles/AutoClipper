@@ -343,9 +343,9 @@ def test_the_vods_other_segments_find_a_facecam_the_clip_cant(tmp_path: Path, fi
 
     assert (found.status, found.origin) == ("found", "vod")
     assert memory.scanned_files("555") == {
-        "segment-0-105.mp4:5",
-        "segment-300-405.mp4:5",
-        "segment-600-705.mp4:5",
+        "segment-0-105.mp4:5:custom",
+        "segment-300-405.mp4:5:custom",
+        "segment-600-705.mp4:5:custom",
     }
     reads = len(files.reads)
     _detect(clip, scenes, memory, samples=8)  # another sample count: detected again
@@ -467,3 +467,33 @@ def test_a_box_ends_where_its_side_border_ends_not_at_a_line_under_the_webcam() 
 
     assert found.status == "found"
     assert found.region == pytest.approx(cam, abs=0.02)
+
+
+class _Named:
+    """A fake face detector with a name, as `face_model.detector_name` reads it."""
+
+    def __init__(self, scenes: Scenes, name: str) -> None:
+        self.scenes = scenes
+        self.detector_name = name
+
+    def __call__(self, frame: GrayFrame) -> list[FaceBox]:
+        return self.scenes.detector(frame)
+
+
+def test_a_vod_searched_with_the_fallback_detector_is_searched_again_by_a_better_one(
+    tmp_path: Path, files: Files
+) -> None:
+    from autoclipper.export.facecam import scan_vod_facecam
+
+    scenes = Scenes()
+    memory = FacecamMemory(tmp_path / "memory")
+    clip = files.add(_segment(tmp_path, "777", 0, 105), [scenes.gameplay() for _ in range(4)])
+    files.add(_segment(tmp_path, "777", 300, 405), [scenes.gameplay() for _ in range(4)])
+
+    first = scan_vod_facecam(memory, "777", None, clip, face_detector=_Named(scenes, "haar"))
+    reads = len(files.reads)
+    again = scan_vod_facecam(memory, "777", None, clip, face_detector=_Named(scenes, "haar"))
+    better = scan_vod_facecam(memory, "777", None, clip, face_detector=_Named(scenes, "yunet"))
+
+    assert (first, again, better) == (False, False, False)
+    assert len(files.reads) == reads + 2  # not again with the fallback; again with YuNet

@@ -369,3 +369,27 @@ def test_a_busy_lock_is_waited_for(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
     monkeypatch.undo()
     assert FacecamMemory(tmp_path).recall("123", None) is None  # dropped after the timeout
+
+
+def test_boxes_from_the_fallback_detector_yield_to_a_better_detectors() -> None:
+    from dataclasses import replace
+
+    haar = replace(seen((0.7, 0.0, 0.3, 0.35), 20), detector="haar")
+    yunet = replace(seen(WHOLE, 4), detector="yunet")
+
+    remembered = summarize([haar, yunet], "vod")
+    only_haar = summarize([haar], "vod")
+
+    assert remembered is not None
+    assert remembered.region == pytest.approx(WHOLE)
+    assert only_haar is not None
+    assert only_haar.region == pytest.approx((0.7, 0.0, 0.3, 0.35))
+
+
+def test_the_detector_is_kept_with_a_sighting(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    FacecamMemory(tmp_path).learn("123", None, replace(seen(), detector="haar"))
+
+    data = json.loads((tmp_path / "vods" / "123.json").read_text(encoding="utf-8"))
+    assert data["observations"][0]["detector"] == "haar"
