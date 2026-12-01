@@ -96,6 +96,14 @@ When no signal at all is available, the candidate has no `display_score` (omitte
 
 `display_score` and `grades` are optional: results saved before #303 load unchanged with both omitted, and serialize back without them.
 
+The web app (`web/src/lib/score.ts`) shows such a result on the same scale as far as its data allows. It is an **approximation**:
+
+- Chat and Audio are graded from `signal_strength` (the peak message-rate and loudness z-scores), Viewer clips from the count, with the thresholds and weights above, and the notes are in the same plain words.
+- It can't see unique chatters, chat reactions, audio events or the VOD's clip volume.
+- A result saved before `signal_strength` (#259) gets Viewer clips grades but no score.
+
+Analysing the VOD again gives the real grades.
+
 ## 7. Checking the scale
 
 The scale was checked by re-running the explanations on the saved real results of the pilot VODs. Before, the median-to-best scaling put almost every top 10 in the 80s and 90s. Now the top 10 of a typical VOD spreads out, and moments with a C or D grade stay out of the 90s. On a big channel whose chat is busy all stream, chat grades come out lower than on a small one, and the reaction z-score lifts the moments where chat clearly laughed. On heavily clipped VODs, the Viewer clips grade spreads across the letters instead of giving most clipped moments an A. This is a sanity check on a handful of VODs, not an evaluation result; whether the thresholds should move is a question for dataset v1 ([evaluation](evaluation.md)).
