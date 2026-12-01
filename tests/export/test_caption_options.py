@@ -2,7 +2,7 @@
 
 The ASS each style and option writes, placement on every layout (clear of a split layout's
 seam), unset options writing exactly the style's own document, invalid values, and real
-FFmpeg renders of a styled clip and a styled highlights video on generated media.
+FFmpeg renders of a styled clip and a styled highlights video on synthetic media.
 """
 
 import re
@@ -32,6 +32,7 @@ from autoclipper.export.captions import (
     caption_center_y,
     caption_seam,
     export_clip_with_captions,
+    ffmpeg_supports_subtitles,
     group_words,
 )
 from autoclipper.export.cut import ContextPadding, CutPlan, Interval
@@ -638,7 +639,18 @@ def test_the_clip_export_without_options_is_unchanged(
     assert document == ass_subtitles(LINES, style="bold", center_y=608)
 
 
-# --- Rendered on generated speech media --------------------------------------------------------
+# --- Rendered on synthetic speech media --------------------------------------------------------
+
+
+@pytest.fixture
+def libass() -> None:
+    """Skip a render test on an FFmpeg built without libass (no ``subtitles`` filter).
+
+    A missing FFmpeg is still the `ffmpeg` marker's business (tests/conftest.py): it fails
+    in CI before this fixture runs.
+    """
+    if not ffmpeg_supports_subtitles():
+        pytest.skip("this FFmpeg has no subtitles filter (it was built without libass)")
 
 
 def gray_video_with_tone(path: Path, seconds: float = 4.0, size: str = "640x360") -> Path:
@@ -732,6 +744,7 @@ def render(
 
 
 @pytest.mark.ffmpeg
+@pytest.mark.usefixtures("libass")
 def test_a_styled_karaoke_clip_renders_green_with_a_white_stroke_turning_yellow(
     tmp_path: Path,
 ) -> None:
@@ -759,6 +772,7 @@ def test_a_styled_karaoke_clip_renders_green_with_a_white_stroke_turning_yellow(
 
 
 @pytest.mark.ffmpeg
+@pytest.mark.usefixtures("libass")
 def test_a_highlight_colour_lights_classic_s_spoken_word(tmp_path: Path) -> None:
     options = CaptionOptions(highlight_color=YELLOW)
     video = render(tmp_path, "classic-lit", CenterCrop(), options)
@@ -778,6 +792,7 @@ SEAMS = {"fill": None, "split": 672, "screenshare": 608}
 
 
 @pytest.mark.ffmpeg
+@pytest.mark.usefixtures("libass")
 @pytest.mark.parametrize("layout_name", list(RENDER_LAYOUTS))
 @pytest.mark.parametrize("placement", CAPTION_PLACEMENTS)
 def test_each_placement_lands_where_it_says_on_each_layout(
@@ -802,6 +817,7 @@ def test_each_placement_lands_where_it_says_on_each_layout(
 
 
 @pytest.mark.ffmpeg
+@pytest.mark.usefixtures("libass")
 def test_a_centered_caption_moves_off_a_seam_in_the_middle(tmp_path: Path) -> None:
     layout = StackedLayout(facecam=CAM, facecam_fraction=0.5)  # seam at 960
 
@@ -814,6 +830,7 @@ def test_a_centered_caption_moves_off_a_seam_in_the_middle(tmp_path: Path) -> No
 
 
 @pytest.mark.ffmpeg
+@pytest.mark.usefixtures("libass")
 def test_the_highlights_video_renders_the_caption_options(tmp_path: Path) -> None:
     source = gray_video_with_tone(tmp_path / "vod.mp4", size="1280x720")
 
