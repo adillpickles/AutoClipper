@@ -1,8 +1,10 @@
 // `GET /vods/lookup` (contract § 3.10) with a short memory, so the setup page opens instantly
 // with what the start page just looked up. Only successes are kept: a failed lookup is asked
-// again, since credentials or Twitch may be back.
+// again, since credentials or Twitch may be back. Creating, re-analyzing or deleting a job
+// forgets them all, since `existing_job_id` ("Analyzed before") may have changed.
 
 import { getApiClient } from "@/lib/api/client";
+import { onJobsChanged } from "@/lib/api/events";
 import type { VodInfo } from "@/lib/api/types";
 
 /**
@@ -12,6 +14,8 @@ import type { VodInfo } from "@/lib/api/types";
 const FRESH_MS = 15_000;
 
 const cache = new Map<string, { info: VodInfo; at: number }>();
+
+if (typeof window !== "undefined") onJobsChanged(() => cache.clear());
 
 /** The cached lookup of `videoId` if it's fresh, else null. */
 export function cachedVodInfo(videoId: string): VodInfo | null {
