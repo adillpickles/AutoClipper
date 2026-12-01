@@ -1,0 +1,192 @@
+"use client";
+
+import { useId, useState, type ReactNode } from "react";
+
+import {
+  CaptionStylePicker,
+  LayoutThumbPicker,
+} from "@/components/pickers/style-pickers";
+import { outputsIcon } from "@/components/start/preset-row";
+import {
+  OUTPUT_TONES,
+  TONE_LABELS,
+  TONE_OUTPUTS,
+} from "@/components/start/output-tone";
+import { ToneSelector } from "@/components/start/tone-selector";
+import { FOCUS_RING } from "@/components/ui/button";
+import { ChevronDownIcon } from "@/components/ui/icons";
+import { InfoTip } from "@/components/ui/info-tip";
+import { SegmentedToggle } from "@/components/ui/segmented-toggle";
+import { Switch } from "@/components/ui/switch";
+import type { ClipLength } from "@/lib/api/types";
+import { CLIP_LENGTHS_S } from "@/lib/api/types";
+import {
+  CLIP_LENGTH_ORDER,
+  clipLengthName,
+  type ServerCapabilities,
+} from "@/lib/profiles";
+
+import {
+  customiseSummary,
+  draftTone,
+  withTone,
+  type SetupDraft,
+} from "./setup-options";
+
+/** One setting: its name, and the control under it. */
+function Row({
+  label,
+  labelId,
+  info,
+  children,
+}: {
+  label: string;
+  labelId?: string;
+  info?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <div className="flex min-w-0 flex-col gap-2">
+      <div className="flex items-center gap-1">
+        <span id={labelId} className="text-sm text-ink-secondary">
+          {label}
+        </span>
+        {info}
+      </div>
+      <div className="min-w-0">{children}</div>
+    </div>
+  );
+}
+
+/**
+ * The job's options for this VOD, folded away under one quiet line that sums them up: what to
+ * make, the clip length, the layout and the captions. They start from the profile the start page
+ * picked (the defaults from Settings), so most analyses never open it.
+ */
+export function Customise({
+  draft,
+  capabilities,
+  onChange,
+}: {
+  draft: SetupDraft;
+  capabilities: ServerCapabilities;
+  onChange: (next: SetupDraft) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const regionId = useId();
+  const captionsLabelId = useId();
+  const set = (next: Partial<SetupDraft>) => onChange({ ...draft, ...next });
+
+  return (
+    <div className="flex flex-col">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={regionId}
+        onClick={() => setOpen((value) => !value)}
+        className={`group -mx-2 flex min-w-0 items-center gap-3 rounded-card px-2 py-2 text-left transition-colors hover:bg-surface-panel ${FOCUS_RING}`}
+      >
+        <span className="text-label font-medium text-ink-primary">
+          Customise
+        </span>
+        <span
+          data-testid="customise-summary"
+          className="min-w-0 flex-1 truncate text-sm text-ink-tertiary"
+        >
+          {customiseSummary(draft)}
+        </span>
+        <ChevronDownIcon
+          className={`size-4 text-ink-secondary transition-transform duration-200 ease-out ${
+            open ? "rotate-180" : ""
+          }`}
+        />
+      </button>
+      <div
+        id={regionId}
+        role="region"
+        aria-label="Customise"
+        hidden={!open}
+        className="flex flex-col gap-5 pt-3 pb-1 motion-safe:animate-rise-in"
+      >
+        <Row label="Make">
+          <ToneSelector
+            label="Make"
+            size="md"
+            hideIconsOnPhone
+            options={OUTPUT_TONES.map((tone) => ({
+              value: tone,
+              label: TONE_LABELS[tone],
+              icon: outputsIcon(TONE_OUTPUTS[tone]),
+              tone,
+            }))}
+            value={draftTone(draft)}
+            onChange={(tone) => onChange(withTone(draft, tone))}
+            className="w-fit"
+          />
+        </Row>
+        {draft.clips && (
+          <>
+            <Row label="Clip length">
+              <SegmentedToggle<ClipLength>
+                label="Clip length"
+                options={CLIP_LENGTH_ORDER.map((length) => {
+                  const [low, high] = CLIP_LENGTHS_S[length];
+                  return {
+                    value: length,
+                    label:
+                      length === "auto"
+                        ? `${clipLengthName(length)} ${low}–${high}s`
+                        : `${low}–${high}s`,
+                  };
+                })}
+                value={draft.clipLength}
+                onChange={(clipLength) => set({ clipLength })}
+                className="max-w-full [scrollbar-width:none] overflow-x-auto"
+              />
+            </Row>
+            <Row label="Layout">
+              <LayoutThumbPicker
+                layouts={capabilities.layouts}
+                value={draft.layout}
+                onChange={(layout) => set({ layout })}
+                thumbClassName="w-[5.5rem]"
+                pictureClassName="w-16"
+              />
+            </Row>
+          </>
+        )}
+        <Row
+          label="Captions"
+          labelId={captionsLabelId}
+          info={
+            !capabilities.captionsAvailable && (
+              <InfoTip label="Why captions are off">
+                This server can&apos;t burn in captions. Install the captions
+                extra (uv sync --extra captions) and restart it to turn them on.
+              </InfoTip>
+            )
+          }
+        >
+          <div className="flex flex-col gap-3">
+            <div className="flex h-6 items-center">
+              <Switch
+                checked={draft.captions}
+                disabled={!capabilities.captionsAvailable}
+                onCheckedChange={(captions) => set({ captions })}
+                aria-labelledby={captionsLabelId}
+              />
+            </div>
+            {draft.captions && (
+              <CaptionStylePicker
+                styles={capabilities.captionStyles}
+                value={draft.captionStyle}
+                onChange={(captionStyle) => set({ captionStyle })}
+              />
+            )}
+            {/* The caption colors and placement (the Settings lane's control) go here. */}
+          </div>
+        </Row>
+      </div>
+    </div>
+  );
+}

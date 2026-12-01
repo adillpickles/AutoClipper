@@ -1,38 +1,33 @@
 "use client";
 
+import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   useCallback,
   useEffect,
-  useId,
   useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
 } from "react";
 
-import { CaptionStylePicker } from "@/components/pickers/style-pickers";
 import { FocusTopBar } from "@/components/shell/focus-shell";
 import { MainContent } from "@/components/shell/main-content";
 import { AttachedFile, uploadPercent } from "@/components/start/attached-file";
+import { toneStyle } from "@/components/start/output-tone";
 import { Avatar } from "@/components/ui/avatar";
-import { Button, ButtonLink } from "@/components/ui/button";
+import { Button, ButtonLink, FOCUS_RING } from "@/components/ui/button";
 import { ErrorState } from "@/components/ui/error-state";
 import { IconButton } from "@/components/ui/icon-button";
 import {
-  CaptionsIcon,
-  ChevronDownIcon,
+  CheckCircleIcon,
+  ClockIcon,
   CloseIcon,
   FileVideoIcon,
-  FilmIcon,
-  ScissorsIcon,
+  RefreshIcon,
 } from "@/components/ui/icons";
-import { InfoTip } from "@/components/ui/info-tip";
-import { MediaChip } from "@/components/ui/media-tile";
-import { Menu, MenuItem } from "@/components/ui/menu";
 import { Notice } from "@/components/ui/notice";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Switch } from "@/components/ui/switch";
 import {
   ApiRequestError,
   getApiClient,
@@ -47,15 +42,13 @@ import type {
   Activity,
   ApiError,
   Health,
-  Profile,
+  Job,
   ProfileSettings,
   VodInfo,
 } from "@/lib/api/types";
 import { parseVod } from "@/lib/api/vod";
-import { formatBroadcastDate, formatTime, localFileName } from "@/lib/format";
+import { formatBroadcastDate, localFileName } from "@/lib/format";
 import {
-  CLIP_LENGTH_ORDER,
-  clipLengthLabel,
   loadProfiles,
   pickProfile,
   serverCapabilities,
@@ -72,14 +65,20 @@ import {
 import { lookupVod } from "@/lib/vod-lookup";
 
 import { CredentialsHelp } from "./credentials-help";
-import { LayoutPicker } from "./layout-picker";
+import { Customise } from "./customise";
+import {
+  FindMomentsButton,
+  MobileSubmitBar,
+  type SubmitPhase,
+} from "./find-moments";
 import { RangeStrip } from "./range-strip";
 import {
-  applyProfile,
   draftFromProfile,
+  draftTone,
+  formatSpan,
   hasOutput,
   jobRequest,
-  matchesProfile,
+  largeThumbnailUrl,
   rangeEditable,
   withRangeEnd,
   withRangeMoved,
@@ -87,11 +86,6 @@ import {
   type SetupDraft,
   type VideoSource,
 } from "./setup-options";
-import {
-  MobileSubmitBar,
-  SetupSummary,
-  type SubmitPhase,
-} from "./setup-summary";
 
 const LOADING = { kind: "loading" } as const satisfies Load;
 
@@ -118,86 +112,25 @@ type Load =
       capabilities: ServerCapabilities;
     };
 
-/** A row of the Outputs section: icon, name, an optional (i), a switch, and its options under it. */
-function OutputRow({
-  icon,
-  title,
-  info,
-  checked,
-  disabled = false,
-  onCheckedChange,
-  children,
-}: {
-  icon: ReactNode;
-  title: string;
-  info?: ReactNode;
-  checked: boolean;
-  disabled?: boolean;
-  onCheckedChange: (checked: boolean) => void;
-  children?: ReactNode;
-}) {
-  const labelId = useId();
-  return (
-    <div className="flex flex-col gap-3 px-2 py-3">
-      <div className="flex items-center gap-3">
-        <span
-          aria-hidden="true"
-          className="flex size-8 shrink-0 items-center justify-center rounded-control bg-surface-control text-ink-secondary"
-        >
-          {icon}
-        </span>
-        <span id={labelId} className="text-label font-medium text-ink-primary">
-          {title}
-        </span>
-        {info}
-        <span className="flex-1" />
-        <Switch
-          checked={checked}
-          disabled={disabled}
-          onCheckedChange={onCheckedChange}
-          aria-labelledby={labelId}
-        />
-      </div>
-      {children && (
-        <div
-          inert={!checked || disabled}
-          className={`pl-11 transition-opacity duration-150 ${
-            checked && !disabled ? "" : "opacity-45"
-          }`}
-        >
-          {children}
-        </div>
-      )}
-    </div>
-  );
-}
+/** Which button started the submit: Find moments, or Re-analyze on a VOD analyzed before. */
+type SubmitAction = "find" | "reanalyze";
+
+/** The page's grid: the cover and the range on the left, the VOD and the actions beside it. */
+const GRID =
+  "grid gap-x-10 gap-y-6 lg:grid-cols-[minmax(0,1.55fr)_minmax(20rem,1fr)] xl:gap-x-14";
 
 function SetupSkeleton() {
   return (
-    <div
-      aria-busy="true"
-      aria-label="Loading the VOD…"
-      className="grid gap-6 min-[900px]:grid-cols-[minmax(0,35rem)_15rem] min-[900px]:justify-center min-[900px]:gap-10"
-    >
-      <div className="flex flex-col gap-3">
-        <div className="grid gap-4 rounded-large bg-surface-panel p-4 sm:grid-cols-[15rem_minmax(0,1fr)]">
-          <Skeleton className="aspect-video" />
-          <div className="flex flex-col gap-2.5">
-            <Skeleton className="h-4 w-20" />
-            <Skeleton className="h-11" />
-            <Skeleton className="h-8" />
-          </div>
-        </div>
-        <div className="flex flex-col gap-4 rounded-large bg-surface-panel p-4">
-          {[0, 1, 2].map((i) => (
-            <Skeleton key={i} className="h-8" />
-          ))}
-        </div>
+    <div aria-busy="true" aria-label="Loading the VOD…" className={GRID}>
+      <div className="flex flex-col gap-5">
+        <Skeleton className="aspect-video w-full rounded-large" />
+        <Skeleton className="h-14 w-full rounded-[8px]" />
       </div>
-      <div className="flex flex-col gap-3">
-        <Skeleton className="h-10" />
-        <Skeleton className="h-28" />
-        <Skeleton className="h-10 rounded-pill" />
+      <div className="flex flex-col gap-4 lg:pt-2">
+        <Skeleton className="h-5 w-40" />
+        <Skeleton className="h-9 w-full" />
+        <Skeleton className="h-9 w-3/4" />
+        <Skeleton className="mt-6 h-12 w-48 rounded-pill max-lg:hidden" />
       </div>
     </div>
   );
@@ -262,6 +195,86 @@ function LookupFailure({
   );
 }
 
+/** The VOD's cover, as large as the column: Twitch's bigger thumbnail, else the one it gave. */
+function Cover({ info }: { info: VodInfo }) {
+  const large = largeThumbnailUrl(info.thumbnail_url);
+  const [src, setSrc] = useState(large);
+  return (
+    <div className="relative aspect-video w-full overflow-hidden rounded-large bg-surface-media">
+      {src ? (
+        // Twitch thumbnails are remote images.
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={src}
+          alt=""
+          onError={() => {
+            if (src !== info.thumbnail_url) setSrc(info.thumbnail_url);
+          }}
+          className="size-full object-cover"
+        />
+      ) : (
+        <span
+          aria-hidden="true"
+          className="flex size-full items-center justify-center bg-[radial-gradient(circle_at_50%_40%,color-mix(in_oklab,var(--tone)_22%,var(--surface-control)),var(--surface-panel)_75%)]"
+        >
+          <Avatar
+            src={info.profile_image_url}
+            name={info.broadcaster_display_name}
+            size="2xl"
+            decorative
+          />
+        </span>
+      )}
+    </div>
+  );
+}
+
+/** "Analyzed before": open those results, or start a new analysis of the VOD. */
+function AnalyzedBefore({
+  jobId,
+  busy,
+  disabled,
+  onReanalyze,
+}: {
+  jobId: string;
+  busy: boolean;
+  disabled: boolean;
+  onReanalyze: () => void;
+}) {
+  return (
+    <div
+      data-testid="analyzed-before"
+      className="flex flex-wrap items-center gap-x-3 gap-y-2 border-l-2 border-status-done py-1 pl-3"
+    >
+      <p className="flex items-center gap-1.5 text-sm font-medium text-ink-primary">
+        <CheckCircleIcon className="size-4 text-status-done" />
+        Analyzed before
+      </p>
+      <div className="flex flex-wrap items-center gap-1">
+        <ButtonLink
+          href={`/jobs/${encodeURIComponent(jobId)}/results`}
+          variant="secondary"
+          size="sm"
+        >
+          Open results
+        </ButtonLink>
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={disabled}
+          aria-busy={busy || undefined}
+          onClick={onReanalyze}
+        >
+          <RefreshIcon
+            className={`size-4 ${busy ? "motion-safe:animate-spin" : ""}`}
+          />
+          {busy ? "Starting…" : "Re-analyze"}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 /** The setup page's path. */
 const SETUP_PATH = "/new";
 
@@ -279,9 +292,20 @@ function useSetupParams(): ReturnType<typeof useSearchParams> {
   return showing ? live : own;
 }
 
+/** Where a new job opens: its page, which shows the progress while it runs (#264). */
+export function jobPageHref(job: Job, reused: boolean): string {
+  const base = `/jobs/${encodeURIComponent(job.job_id)}/results`;
+  // A finished analysis came back (the same one was done before): say so on its results, since
+  // a new layout or caption style isn't applied to the clips it already has.
+  return reused ? `${base}?reused=1` : base;
+}
+
 /**
- * The setup page (`/new?vod=…&profile=…[&upload=…|&path=…]`): the VOD with its range and layout,
- * the outputs, and a summary with "Find moments", which creates the job and opens the library.
+ * The setup page (`/new?vod=…&profile=…[&upload=…|&path=…]`): the VOD's cover as large as the
+ * page allows with its title beside it, the range under the cover, and "Find moments", which
+ * creates the job and opens its page. The options start from the profile the start page picked
+ * and fold away under "Customise". A VOD analyzed before says so, with its results and a
+ * re-analysis one click away.
  */
 export function SetupView() {
   const router = useRouter();
@@ -301,9 +325,14 @@ export function SetupView() {
         : loaded;
   const [attempt, setAttempt] = useState(0);
   const [draft, setDraft] = useState<SetupDraft | null>(null);
-  const [profileId, setProfileId] = useState<string | null>(null);
-  const [activity, setActivity] = useState<Activity | null>(null);
+  // The earlier analysis's activity, with the job it belongs to: the page outlives a VOD (#184),
+  // so a VOD without an earlier analysis must not draw the one opened before it (#304).
+  const [earlier, setEarlier] = useState<{
+    jobId: string;
+    activity: Activity | null;
+  } | null>(null);
   const [phase, setPhase] = useState<SubmitPhase>({ kind: "idle" });
+  const [action, setAction] = useState<SubmitAction>("find");
   const [submitError, setSubmitError] = useState<string | null>(null);
   const submitSeq = useRef(0);
   const upload = useUpload(uploadKey);
@@ -322,7 +351,6 @@ export function SetupView() {
         if (cancelled) return;
         const capabilities = serverCapabilities(health);
         const profile = pickProfile(settings, profileParam);
-        setProfileId(profile.profile_id);
         setDraft(draftFromProfile(profile, capabilities, info.duration_s));
         setLoad({ kind: "ready", videoId, info, settings, capabilities });
       })
@@ -344,13 +372,22 @@ export function SetupView() {
   // An earlier analysis of this VOD draws its chat activity on the range strip.
   const existingJobId =
     load.kind === "ready" ? load.info.existing_job_id : null;
+  const activity =
+    existingJobId !== null && earlier?.jobId === existingJobId
+      ? earlier.activity
+      : null;
   useEffect(() => {
     if (!existingJobId) return;
     let cancelled = false;
     getApiClient()
       .getResult(existingJobId)
       .then((result) => {
-        if (!cancelled) setActivity(result.activity ?? null);
+        if (!cancelled) {
+          setEarlier({
+            jobId: existingJobId,
+            activity: result.activity ?? null,
+          });
+        }
       })
       .catch(() => {});
     return () => {
@@ -376,21 +413,14 @@ export function SetupView() {
     [params, router],
   );
 
-  const title =
-    load.kind === "ready" ? (
-      <h1 className="truncate">{load.info.title}</h1>
-    ) : load.kind === "loading" ? (
-      <Skeleton className="h-4 w-56 max-w-full" />
-    ) : (
-      <h1 className="truncate">New analysis</h1>
-    );
-
   let content: ReactNode;
+  let tone = draft ? draftTone(draft) : "clips";
   if (load.kind === "loading" || (load.kind === "ready" && !draft)) {
     content = <SetupSkeleton />;
   } else if (load.kind === "failed") {
     content = (
-      <div className="mx-auto w-full max-w-[35rem]">
+      <div className="mx-auto w-full max-w-[35rem] pt-6">
+        <h1 className="sr-only">New analysis</h1>
         <LookupFailure
           error={load.error}
           onRetry={() => {
@@ -401,28 +431,27 @@ export function SetupView() {
       </div>
     );
   } else {
-    const { info, settings, capabilities } = load;
+    const { info, capabilities } = load;
     const current = draft as SetupDraft;
-    const profile: Profile = pickProfile(settings, profileId);
-    const edited = !matchesProfile(current, profile, capabilities);
+    tone = draftTone(current);
     const uploadLost = uploadKey !== null && upload === null;
     const uploadFailed =
       upload !== null &&
       (upload.status === "failed" || upload.status === "cancelled");
     const blockedReason = !hasOutput(current)
-      ? "Turn on clips or the highlights video."
+      ? "Choose what to make under Customise."
       : uploadLost
         ? "Attach the video file again or remove it."
         : uploadFailed
           ? "The video upload didn't finish. Try it again or remove the file."
           : null;
     const canSubmit = blockedReason === null;
-    const set = (next: Partial<SetupDraft>) =>
-      setDraft((d) => (d ? { ...d, ...next } : d));
+    const busy = phase.kind !== "idle";
 
-    async function submit() {
+    async function submit(kind: SubmitAction) {
       if (!canSubmit || phase.kind !== "idle") return;
       const seq = ++submitSeq.current;
+      setAction(kind);
       setSubmitError(null);
       let source: VideoSource = { kind: "none" };
       if (uploadKey) {
@@ -444,25 +473,21 @@ export function SetupView() {
       }
       setPhase({ kind: "creating" });
       try {
-        const { job } = await getApiClient().createJob(
-          jobRequest({
+        // Re-analyze asks for a new analysis with what this page shows (range, options, file);
+        // Find moments reuses a finished one of the same analysis (§ 3.1).
+        const { job } = await getApiClient().createJob({
+          ...jobRequest({
             videoId: info.video_id,
             draft: current,
             durationS: info.duration_s,
             source,
           }),
-        );
+          ...(kind === "reanalyze" ? { reanalyze: true } : {}),
+        });
         if (seq !== submitSeq.current) return;
         // The next visit to the start page begins with an empty form.
         noteAnalysisStarted();
-        // A finished job came back (the same analysis was done before): open its results, and
-        // say so there (`reused=1`), since a new layout or caption style isn't applied to the
-        // clips it already has (the results page re-exports them).
-        router.push(
-          job.state === "done"
-            ? `/jobs/${job.job_id}/results?reused=1`
-            : `/library?highlight=${encodeURIComponent(job.job_id)}`,
-        );
+        router.push(jobPageHref(job, job.state === "done"));
       } catch (error) {
         if (seq !== submitSeq.current) return;
         setPhase({ kind: "idle" });
@@ -475,93 +500,78 @@ export function SetupView() {
       phase.kind === "uploading" && upload
         ? { kind: "uploading", percent: uploadPercent(upload) }
         : phase;
+    const findPhase: SubmitPhase =
+      action === "find" ? shownPhase : { kind: "idle" };
+    const message = submitError ?? blockedReason;
 
     content = (
       <>
-        <div className="grid gap-6 min-[900px]:grid-cols-[minmax(0,35rem)_15rem] min-[900px]:justify-center min-[900px]:gap-10">
-          <div className="flex min-w-0 flex-col gap-3">
-            <section
-              aria-label="Source"
-              className="flex flex-col gap-4 rounded-large bg-surface-panel p-4"
-            >
-              <div className="grid gap-4 sm:grid-cols-[15rem_minmax(0,1fr)]">
-                {/* As tall as the range column beside it (at least 16:9), so the two line up. */}
-                <div className="relative aspect-video overflow-hidden rounded-control bg-surface-media sm:aspect-auto sm:h-full sm:min-h-[8.4375rem]">
-                  {info.thumbnail_url ? (
-                    // Twitch thumbnails are remote images.
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={info.thumbnail_url}
-                      alt=""
-                      className="size-full object-cover"
-                    />
-                  ) : (
-                    <span
-                      aria-hidden="true"
-                      className="block size-full bg-surface-control"
-                    />
-                  )}
-                  <span className="absolute top-2 left-2 inline-flex max-w-[calc(100%-1rem)] items-center gap-1.5 rounded-pill bg-black/65 py-0.5 pr-2 pl-0.5 text-2xs font-semibold text-white backdrop-blur-sm">
-                    <Avatar
-                      src={info.profile_image_url}
-                      name={info.broadcaster_display_name}
-                      size="xs"
-                      decorative
-                    />
-                    <span className="truncate">
-                      {info.broadcaster_display_name}
-                    </span>
-                  </span>
-                  <MediaChip className="absolute bottom-2 left-2">
-                    {formatBroadcastDate(info.created_at)}
-                  </MediaChip>
-                  <MediaChip className="absolute right-2 bottom-2">
-                    {formatTime(info.duration_s)}
-                  </MediaChip>
-                </div>
-                <div className="flex min-w-0 flex-col gap-2">
-                  <div className="flex items-center gap-1">
-                    <h2 className="text-sm font-medium text-ink-primary">
-                      Range
-                    </h2>
-                    <InfoTip label="About the range">
-                      Only this part of the VOD is analyzed. Drag the handles or
-                      the selection, or type the times. It has to be at least a
-                      minute.
-                      {activity?.chat &&
-                        " The amber area is chat activity from the last analysis."}
-                    </InfoTip>
-                  </div>
-                  <RangeStrip
-                    durationS={info.duration_s}
-                    startS={current.rangeStartS}
-                    endS={current.rangeEndS}
-                    activity={activity}
-                    disabled={!rangeEditable(info.duration_s)}
-                    onStart={(s) =>
-                      setDraft((d) =>
-                        d ? withRangeStart(d, s, info.duration_s) : d,
-                      )
-                    }
-                    onEnd={(s) =>
-                      setDraft((d) =>
-                        d ? withRangeEnd(d, s, info.duration_s) : d,
-                      )
-                    }
-                    onMove={(s) =>
-                      setDraft((d) =>
-                        d ? withRangeMoved(d, s, info.duration_s) : d,
-                      )
-                    }
-                  />
-                  <LayoutPicker
-                    layouts={capabilities.layouts}
-                    value={current.layout}
-                    disabled={!current.clips}
-                    onChange={(layout) => set({ layout })}
-                  />
-                </div>
-              </div>
+        <div className={GRID}>
+          {/* Two columns from 1024px: the cover with the range under it, the VOD and the actions
+              beside them. On a phone one column in the same order, so focus follows the eye. */}
+          <div className="flex min-w-0 flex-col gap-5">
+            <div className="min-w-0">
+              <Cover info={info} />
+            </div>
+            <div className="min-w-0">
+              <RangeStrip
+                durationS={info.duration_s}
+                draft={current}
+                activity={activity}
+                disabled={!rangeEditable(info.duration_s)}
+                onStart={(s) =>
+                  setDraft((d) =>
+                    d ? withRangeStart(d, s, info.duration_s) : d,
+                  )
+                }
+                onEnd={(s) =>
+                  setDraft((d) => (d ? withRangeEnd(d, s, info.duration_s) : d))
+                }
+                onMove={(s) =>
+                  setDraft((d) =>
+                    d ? withRangeMoved(d, s, info.duration_s) : d,
+                  )
+                }
+              />
+            </div>
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-6 lg:pt-1">
+            <div className="flex min-w-0 flex-col gap-3">
+              <Link
+                href={`/channels?channel=${encodeURIComponent(info.broadcaster_login)}`}
+                className={`inline-flex items-center gap-2 self-start rounded-pill pr-2 text-sm font-medium text-ink-secondary transition-colors hover:text-ink-primary ${FOCUS_RING}`}
+              >
+                <Avatar
+                  src={info.profile_image_url}
+                  name={info.broadcaster_display_name}
+                  size="sm"
+                  decorative
+                />
+                {info.broadcaster_display_name}
+              </Link>
+              <h1 className="line-clamp-4 text-[clamp(1.375rem,2.2vw,2rem)] leading-tight font-semibold tracking-[-0.015em] text-balance break-words text-ink-primary">
+                {info.title}
+              </h1>
+              <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-ink-secondary tabular-nums">
+                <span>{formatBroadcastDate(info.created_at)}</span>
+                <span className="inline-flex items-center gap-1.5">
+                  <ClockIcon className="size-4 text-ink-tertiary" />
+                  <span className="sr-only">Length </span>
+                  {formatSpan(info.duration_s)}
+                </span>
+              </p>
+            </div>
+
+            <div className="flex min-w-0 flex-col gap-6">
+              {info.existing_job_id && (
+                <AnalyzedBefore
+                  jobId={info.existing_job_id}
+                  busy={action === "reanalyze" && busy}
+                  disabled={!canSubmit || busy}
+                  onReanalyze={() => void submit("reanalyze")}
+                />
+              )}
 
               {uploadKey && upload && (
                 <AttachedFile
@@ -611,118 +621,43 @@ export function SetupView() {
                   </IconButton>
                 </div>
               )}
-            </section>
 
-            <section
-              aria-labelledby="outputs-heading"
-              className="flex flex-col rounded-large bg-surface-panel p-2"
-            >
-              <h2
-                id="outputs-heading"
-                className="px-2 pt-2 text-sm font-medium text-ink-tertiary"
-              >
-                Outputs
-              </h2>
-              <OutputRow
-                icon={<ScissorsIcon />}
-                title="Clips"
-                checked={current.clips}
-                onCheckedChange={(clips) => set({ clips })}
-              >
-                <Menu
-                  label="Clip length"
-                  align="start"
-                  trigger={(props) => (
-                    <button
-                      type="button"
-                      {...props}
-                      className="-ml-2 inline-flex h-7 items-center gap-1 rounded-pill px-2 text-sm text-ink-secondary transition-colors hover:bg-surface-control hover:text-ink-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring aria-expanded:bg-surface-control"
-                    >
-                      Clip length:
-                      <span className="font-medium text-ink-primary">
-                        {clipLengthLabel(current.clipLength)}
-                      </span>
-                      <ChevronDownIcon className="size-3.5" />
-                    </button>
-                  )}
-                >
-                  {CLIP_LENGTH_ORDER.map((length) => (
-                    <MenuItem
-                      key={length}
-                      checked={current.clipLength === length}
-                      onSelect={() => set({ clipLength: length })}
-                    >
-                      {clipLengthLabel(length)}
-                    </MenuItem>
-                  ))}
-                </Menu>
-              </OutputRow>
-              <OutputRow
-                icon={<CaptionsIcon />}
-                title="Captions"
-                info={
-                  !capabilities.captionsAvailable && (
-                    <InfoTip label="Why captions are off">
-                      This server can&apos;t burn in captions. Install the
-                      captions extra (uv sync --extra captions) and restart it
-                      to turn them on.
-                    </InfoTip>
-                  )
-                }
-                checked={current.captions}
-                disabled={!capabilities.captionsAvailable}
-                onCheckedChange={(captions) => set({ captions })}
-              >
-                <CaptionStylePicker
-                  styles={capabilities.captionStyles}
-                  value={current.captionStyle}
-                  onChange={(captionStyle) => set({ captionStyle })}
+              <div className="flex flex-col gap-2 max-lg:hidden">
+                <FindMomentsButton
+                  phase={findPhase}
+                  disabled={!canSubmit || busy}
+                  onClick={() => void submit("find")}
+                  className="self-start"
                 />
-              </OutputRow>
-              <OutputRow
-                icon={<FilmIcon />}
-                title="Highlights video"
-                info={
-                  <InfoTip label="About the highlights video">
-                    One 16:9 video that joins the top moments, to watch or
-                    share.
-                  </InfoTip>
-                }
-                checked={current.highlights}
-                onCheckedChange={(highlights) => set({ highlights })}
-              />
-            </section>
-          </div>
+                {blockedReason && !submitError && (
+                  <p className="text-sm text-ink-tertiary">{blockedReason}</p>
+                )}
+              </div>
+              {/* Shown under the button on a desktop; on a phone the bottom bar shows it, and
+                  screen readers still hear it from here. */}
+              {submitError && (
+                <p
+                  role="alert"
+                  className="-mt-4 text-sm text-status-failed max-lg:sr-only"
+                >
+                  {submitError}
+                </p>
+              )}
 
-          <SetupSummary
-            profiles={settings.profiles}
-            profile={profile}
-            edited={edited}
-            draft={current}
-            phase={shownPhase}
-            canSubmit={canSubmit}
-            blockedReason={blockedReason}
-            error={submitError}
-            existingJobId={info.existing_job_id}
-            onProfile={(id) => {
-              setProfileId(id);
-              setDraft((d) =>
-                d
-                  ? applyProfile(d, pickProfile(settings, id), capabilities)
-                  : d,
-              );
-            }}
-            onSubmit={() => void submit()}
-          />
+              <Customise
+                draft={current}
+                capabilities={capabilities}
+                onChange={setDraft}
+              />
+            </div>
+          </div>
         </div>
         <MobileSubmitBar
-          profile={profile}
-          draft={current}
-          phase={shownPhase}
-          canSubmit={canSubmit}
-          blockedReason={blockedReason}
-          error={submitError}
-          onSubmit={() => void submit()}
+          phase={findPhase}
+          canSubmit={canSubmit && !busy}
+          message={message}
+          failed={submitError !== null}
+          onSubmit={() => void submit("find")}
         />
       </>
     );
@@ -730,8 +665,11 @@ export function SetupView() {
 
   return (
     <>
-      <FocusTopBar back={{ href: "/", label: "Back" }} title={title} />
-      <MainContent className="w-full flex-1 px-4 pt-4 pb-28 min-[900px]:pb-12 sm:px-6 sm:pt-6">
+      <FocusTopBar back={{ href: "/", label: "Back" }} title={null} />
+      <MainContent
+        style={toneStyle(tone)}
+        className="mx-auto w-full max-w-[96rem] flex-1 px-4 pt-2 pb-36 sm:px-8 sm:pt-4 lg:px-10 lg:pb-16"
+      >
         {content}
       </MainContent>
     </>

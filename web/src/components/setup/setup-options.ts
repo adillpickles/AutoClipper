@@ -8,17 +8,21 @@ import type {
   JobOptions,
   Profile,
 } from "@/lib/api/types";
-import { MIN_RANGE_S } from "@/lib/api/types";
-import { formatTime } from "@/lib/format";
+import { CLIP_LENGTHS_S, MIN_RANGE_S } from "@/lib/api/types";
 import {
   CAPTION_STYLE_LABELS,
   LAYOUT_LABELS,
-  clipLengthName,
   supportedCaptionStyle,
   supportedLayout,
   type ServerCapabilities,
   type SetupLayout,
 } from "@/lib/profiles";
+
+import {
+  outputTone,
+  TONE_OUTPUTS,
+  type OutputTone,
+} from "@/components/start/output-tone";
 
 export interface SetupDraft {
   /** Analyzed part of the VOD, whole seconds from its start. */
@@ -32,9 +36,6 @@ export interface SetupDraft {
   captionStyle: CaptionStyle;
 }
 
-/** How many clips the automatic exports render (§ 6.1a). */
-export const AUTO_CLIP_COUNT = 10;
-
 /** The options of `profile` that this server can honour, over the whole VOD. */
 export function draftFromProfile(
   profile: Profile,
@@ -46,15 +47,6 @@ export function draftFromProfile(
     rangeEndS: wholeDuration(durationS),
     ...profileOutputs(profile, capabilities),
   };
-}
-
-/** Switch to `profile`: its outputs, layout, captions and clip length; the range stays. */
-export function applyProfile(
-  draft: SetupDraft,
-  profile: Profile,
-  capabilities: ServerCapabilities,
-): SetupDraft {
-  return { ...draft, ...profileOutputs(profile, capabilities) };
 }
 
 function profileOutputs(
@@ -70,23 +62,6 @@ function profileOutputs(
     captions: capabilities.captionsAvailable && profile.captions !== false,
     captionStyle: supportedCaptionStyle(profile.caption_style, capabilities),
   };
-}
-
-/** Whether the draft's outputs still match `profile` (else the summary marks it edited). */
-export function matchesProfile(
-  draft: SetupDraft,
-  profile: Profile,
-  capabilities: ServerCapabilities,
-): boolean {
-  const own = profileOutputs(profile, capabilities);
-  return (
-    draft.clips === own.clips &&
-    draft.highlights === own.highlights &&
-    draft.clipLength === own.clipLength &&
-    draft.layout === own.layout &&
-    draft.captions === own.captions &&
-    draft.captionStyle === own.captionStyle
-  );
 }
 
 // --- Range ----------------------------------------------------------------------------------
@@ -250,42 +225,74 @@ export function jobRequest({
   };
 }
 
-// --- Summary --------------------------------------------------------------------------------
+// --- Customise ----------------------------------------------------------------------------
 
-export interface SummaryItem {
-  label: string;
-  value: string;
+/** What the draft makes, as one of the output choice's three options. */
+export function draftTone(draft: SetupDraft): OutputTone {
+  return outputTone({ clips: draft.clips, highlights: draft.highlights });
 }
 
-/** The summary's line items (Range, Length, Clips, Layout, Captions, Highlights). */
-export function summaryItems(draft: SetupDraft): SummaryItem[] {
-  const items: SummaryItem[] = [
-    {
-      label: "Range",
-      value: `${formatTime(draft.rangeStartS)}–${formatTime(draft.rangeEndS)}`,
-    },
-    { label: "Length", value: formatSpan(draft.rangeEndS - draft.rangeStartS) },
-    {
-      label: "Clips",
-      value: draft.clips
-        ? `Top ${AUTO_CLIP_COUNT} · ${clipLengthName(draft.clipLength)}`
-        : "Off",
-    },
-  ];
-  if (draft.clips) {
-    items.push({ label: "Layout", value: LAYOUT_LABELS[draft.layout] });
-  }
-  items.push(
-    {
-      label: "Captions",
-      value: draft.captions ? CAPTION_STYLE_LABELS[draft.captionStyle] : "Off",
-    },
-    { label: "Highlights", value: draft.highlights ? "On" : "Off" },
+/** Make what `tone` stands for (the output choice always asks for something). */
+export function withTone(draft: SetupDraft, tone: OutputTone): SetupDraft {
+  return { ...draft, ...TONE_OUTPUTS[tone] };
+}
+
+/**
+ * The folded Customise section in a few words: the layout, captions and clip length, the parts
+ * that apply to what the draft makes ("Split facecam, Classic captions, 20–45s clips").
+ */
+export function customiseSummary(draft: SetupDraft): string {
+  const parts: string[] = [];
+  if (draft.clips) parts.push(LAYOUT_LABELS[draft.layout]);
+  parts.push(
+    draft.captions
+      ? `${CAPTION_STYLE_LABELS[draft.captionStyle]} captions`
+      : "No captions",
   );
-  return items;
+  if (draft.clips) {
+    const [low, high] = CLIP_LENGTHS_S[draft.clipLength];
+    parts.push(`${low}–${high}s clips`);
+  }
+  return parts.join(", ");
 }
 
 /** Whether the draft asks for anything at all. */
 export function hasOutput(draft: SetupDraft): boolean {
   return draft.clips || draft.highlights;
+}
+
+// --- Range readout ---------------------------------------------------------------------------
+
+/** Whether the range is the whole VOD. */
+type RangeOf = Pick<SetupDraft, "rangeStartS" | "rangeEndS">;
+
+export function isWholeRange(draft: RangeOf, durationS: number): boolean {
+  return draft.rangeStartS <= 0 && draft.rangeEndS >= wholeDuration(durationS);
+}
+
+/** The range under the strip: "Whole stream", or "0:12:00 – 1:45:00" and its length. */
+export function rangeReadout(
+  draft: RangeOf,
+  durationS: number,
+): { span: string; length: string | null } {
+  if (isWholeRange(draft, durationS))
+    return { span: "Whole stream", length: null };
+  return {
+    span: `${formatClock(draft.rangeStartS)} – ${formatClock(draft.rangeEndS)}`,
+    length: formatSpan(draft.rangeEndS - draft.rangeStartS),
+  };
+}
+
+// --- Thumbnail -------------------------------------------------------------------------------
+
+/**
+ * A larger copy of a Twitch thumbnail for the setup page's big cover: Twitch serves its CDN
+ * thumbnails at any size named in the file name, and the lookup's is 320×180 (§ 3.10). Other
+ * URLs come back as they are.
+ */
+export function largeThumbnailUrl(url: string | null): string | null {
+  if (!url) return null;
+  return /^https:\/\/[^/]*jtvnw\.net\//.test(url)
+    ? url.replace(/-320x180(\.\w+)(\?|$)/, "-1280x720$1$2")
+    : url;
 }

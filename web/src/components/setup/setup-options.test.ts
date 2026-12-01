@@ -4,20 +4,22 @@ import type { Profile } from "@/lib/api/types";
 import { BUILTIN_PROFILES, serverCapabilities } from "@/lib/profiles";
 
 import {
-  applyProfile,
+  customiseSummary,
   draftFromProfile,
   draftOptions,
+  draftTone,
   formatClock,
   formatSpan,
   hasOutput,
   jobRequest,
-  matchesProfile,
+  largeThumbnailUrl,
   parseClock,
   rangeEditable,
-  summaryItems,
+  rangeReadout,
   withRangeEnd,
   withRangeMoved,
   withRangeStart,
+  withTone,
 } from "./setup-options";
 
 const FULL = serverCapabilities({
@@ -63,18 +65,18 @@ describe("draftFromProfile", () => {
     expect(draft.layout).toBe("stacked");
   });
 
-  it("keeps the range when another profile is applied, and tracks edits", () => {
+  it("switches what it makes and keeps the rest", () => {
     let draft = withRangeStart(draftFromProfile(CLIPS, FULL, HOUR), 600, HOUR);
-    expect(matchesProfile(draft, CLIPS, FULL)).toBe(true);
-    draft = { ...draft, highlights: true };
-    expect(matchesProfile(draft, CLIPS, FULL)).toBe(false);
-    draft = applyProfile(draft, HIGHLIGHTS, FULL);
+    expect(draftTone(draft)).toBe("clips");
+    draft = withTone(draft, "highlights");
     expect(draft).toMatchObject({
       rangeStartS: 600,
       clips: false,
       highlights: true,
+      layout: "stacked",
     });
-    expect(matchesProfile(draft, HIGHLIGHTS, FULL)).toBe(true);
+    expect(draftTone(draft)).toBe("highlights");
+    expect(draftTone(withTone(draft, "both"))).toBe("both");
   });
 });
 
@@ -186,36 +188,63 @@ describe("request", () => {
   });
 });
 
-describe("summaryItems", () => {
-  it("lists the range, length and outputs", () => {
+describe("customiseSummary", () => {
+  it("sums up the layout, captions and clip length", () => {
+    expect(customiseSummary(draftFromProfile(BOTH, FULL, HOUR))).toBe(
+      "Split facecam, Classic captions, 20–45s clips",
+    );
+    expect(
+      customiseSummary({
+        ...draftFromProfile(CLIPS, FULL, HOUR),
+        captions: false,
+        clipLength: "long",
+        layout: "fit",
+      }),
+    ).toMatch(/^(Gameplay|Full frame), No captions, 60–90s clips$/);
+  });
+
+  it("leaves out the clip options without clips", () => {
+    const draft = draftFromProfile(HIGHLIGHTS, FULL, 360);
+    expect(customiseSummary(draft)).toBe("Classic captions");
+    expect(hasOutput(draft)).toBe(true);
+    expect(hasOutput({ ...draft, highlights: false })).toBe(false);
+  });
+});
+
+describe("rangeReadout", () => {
+  it("says whole stream without repeating the length", () => {
+    const draft = draftFromProfile(CLIPS, FULL, 4 * HOUR + 0.4);
+    expect(rangeReadout(draft, 4 * HOUR + 0.4)).toEqual({
+      span: "Whole stream",
+      length: null,
+    });
+  });
+
+  it("gives a part's ends and length", () => {
     const draft = withRangeEnd(
       withRangeStart(draftFromProfile(BOTH, FULL, 4 * HOUR), 3720, 4 * HOUR),
       12600,
       4 * HOUR,
     );
-    expect(summaryItems(draft)).toEqual([
-      { label: "Range", value: "1:02:00–3:30:00" },
-      { label: "Length", value: "2h 28m" },
-      { label: "Clips", value: "Top 10 · Auto" },
-      { label: "Layout", value: "Split facecam" },
-      { label: "Captions", value: "Classic" },
-      { label: "Highlights", value: "On" },
-    ]);
-  });
-
-  it("drops the layout without clips and says when nothing is on", () => {
-    const draft = {
-      ...draftFromProfile(HIGHLIGHTS, FULL, 360),
-      captions: false,
-    };
-    expect(summaryItems(draft).map((item) => item.label)).not.toContain(
-      "Layout",
-    );
-    expect(summaryItems(draft)).toContainEqual({
-      label: "Captions",
-      value: "Off",
+    expect(rangeReadout(draft, 4 * HOUR)).toEqual({
+      span: "1:02:00 – 3:30:00",
+      length: "2h 28m",
     });
-    expect(hasOutput(draft)).toBe(true);
-    expect(hasOutput({ ...draft, highlights: false })).toBe(false);
+  });
+});
+
+describe("largeThumbnailUrl", () => {
+  it("asks Twitch's CDN for a bigger thumbnail and leaves other URLs alone", () => {
+    expect(
+      largeThumbnailUrl(
+        "https://static-cdn.jtvnw.net/cf_vods/abc/thumb/thumb0-320x180.jpg",
+      ),
+    ).toBe(
+      "https://static-cdn.jtvnw.net/cf_vods/abc/thumb/thumb0-1280x720.jpg",
+    );
+    expect(largeThumbnailUrl("https://example.invalid/thumb-320x180.jpg")).toBe(
+      "https://example.invalid/thumb-320x180.jpg",
+    );
+    expect(largeThumbnailUrl(null)).toBeNull();
   });
 });

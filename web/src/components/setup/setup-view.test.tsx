@@ -87,73 +87,87 @@ async function ready() {
   return screen.findByRole("heading", { level: 1, name: "Synthetic stream 1" });
 }
 
-/** The summary's button (the mobile bar has the same one, hidden by CSS). */
+/** The page's button (the phone bar has the same one, hidden by CSS). */
 const findMoments = () =>
   screen.getAllByRole("button", {
     name: /Find moments|Starting|Uploading/,
   })[0] as HTMLButtonElement;
 
-function summaryValue(label: string): string {
-  const summary = screen.getByRole("complementary", { name: "Summary" });
-  const term = within(summary).getByText(label, { selector: "dt" });
-  return term.nextElementSibling?.textContent ?? "";
+/** Open the folded Customise section. */
+function openCustomise() {
+  const toggle = screen.getByRole("button", { name: /^Customise/ });
+  if (toggle.getAttribute("aria-expanded") !== "true") fireEvent.click(toggle);
+  return screen.getByRole("region", { name: "Customise" });
 }
 
 describe("SetupView", () => {
-  it("sends the range, layout, captions, clip length and outputs with the job", async () => {
+  it("shows the VOD once: a big cover, the title beside it, the length in one place", async () => {
+    await renderSetup("vod=9000000001&profile=clips");
+    await ready();
+    expect(
+      screen.getByRole("link", { name: "user_001" }).getAttribute("href"),
+    ).toBe("/channels?channel=user_001");
+    // 6 minutes, said once; the range reads "Whole stream", not the length again.
+    expect(screen.getAllByText(/^6m$/)).toHaveLength(1);
+    expect(screen.getByText("Whole stream")).toBeTruthy();
+    // (The end handle's time only floats over it on hover, focus or a drag.)
+    expect(
+      screen.queryByText("0:06:00", { ignore: '[aria-hidden="true"]' }),
+    ).toBeNull();
+    // No summary panel, and no output switches outside Customise.
+    expect(screen.queryByRole("complementary")).toBeNull();
+    expect(screen.queryByRole("switch", { name: "Clips" })).toBeNull();
+    // Customise starts folded, with what it holds in one line.
+    expect(
+      screen
+        .getByRole("button", { name: /^Customise/ })
+        .getAttribute("aria-expanded"),
+    ).toBe("false");
+    expect(screen.getByTestId("customise-summary").textContent).toBe(
+      "Split facecam, Classic captions, 20–45s clips",
+    );
+  });
+
+  it("sends the range, layout, captions, clip length and outputs, then opens the job's page", async () => {
     await renderSetup("vod=9000000001&profile=clips_highlights");
     await ready();
-    expect(screen.getByText("user_001")).toBeTruthy();
-    expect(summaryValue("Range")).toBe("0:00–6:00");
-    expect(summaryValue("Highlights")).toBe("On");
 
-    // Range: the start handle by keyboard, the end by typing.
+    // Range: the start handle by keyboard, the end by typing after Enter.
     const start = screen.getByRole("slider", { name: "Range start" });
     fireEvent.keyDown(start, { key: "ArrowRight" });
     fireEvent.keyDown(start, { key: "ArrowRight" });
     expect(start.getAttribute("aria-valuenow")).toBe("10");
-    const endField = screen.getByLabelText("End time");
+    const end = screen.getByRole("slider", { name: "Range end" });
+    end.focus();
+    fireEvent.keyDown(end, { key: "Enter" });
+    const endField = screen.getByLabelText("End time") as HTMLInputElement;
+    expect(document.activeElement).toBe(endField);
+    expect(endField.value).toBe("0:06:00");
     fireEvent.change(endField, { target: { value: "5:00" } });
     fireEvent.keyDown(endField, { key: "Enter" });
-    expect(
-      screen
-        .getByRole("slider", { name: "Range end" })
-        .getAttribute("aria-valuenow"),
-    ).toBe("300");
+    expect(end.getAttribute("aria-valuenow")).toBe("300");
+    expect(document.activeElement).toBe(end);
+    expect(screen.queryByLabelText("End time")).toBeNull();
+    expect(screen.getByText("0:00:10 – 0:05:00")).toBeTruthy();
+    expect(screen.getByText("4m 50s")).toBeTruthy();
 
-    // Layout from the picker popover.
+    // The options, from Customise.
+    const customise = openCustomise();
+    fireEvent.click(within(customise).getByRole("radio", { name: "Clips" }));
+    fireEvent.click(within(customise).getByRole("radio", { name: "60–90s" }));
+    // "Gameplay" until the Settings lane renames it "Full frame" (#319).
     fireEvent.click(
-      screen.getByRole("button", { name: "Layout: Split facecam" }),
+      within(customise).getByRole("radio", { name: /^(Gameplay|Full frame)$/ }),
     );
-    const picker = screen.getByRole("dialog", { name: "Layout" });
-    fireEvent.click(within(picker).getByRole("radio", { name: "Gameplay" }));
-    expect(screen.queryByRole("dialog", { name: "Layout" })).toBeNull();
-
-    // Clip length, caption style and outputs.
-    fireEvent.click(screen.getByRole("button", { name: /Clip length/ }));
-    fireEvent.click(
-      screen.getByRole("menuitemradio", { name: "Long (60–90s)" }),
+    fireEvent.click(within(customise).getByRole("radio", { name: "Karaoke" }));
+    expect(screen.getByTestId("customise-summary").textContent).toMatch(
+      /^(Gameplay|Full frame), Karaoke captions, 60–90s clips$/,
     );
-    fireEvent.click(screen.getByRole("radio", { name: "Karaoke" }));
-    fireEvent.click(screen.getByRole("switch", { name: "Highlights video" }));
-
-    expect(summaryValue("Range")).toBe("0:10–5:00");
-    expect(summaryValue("Length")).toBe("4m 50s");
-    expect(summaryValue("Clips")).toBe("Top 10 · Long");
-    expect(summaryValue("Layout")).toBe("Gameplay");
-    expect(summaryValue("Captions")).toBe("Karaoke");
-    expect(summaryValue("Highlights")).toBe("Off");
-    expect(
-      screen.getByRole("button", {
-        name: /Preset: Clips \+ highlights \(edited\)/,
-      }),
-    ).toBeTruthy();
 
     fireEvent.click(findMoments());
     await waitFor(() => expect(state.push).toHaveBeenCalled());
-    const target = new URL(state.push.mock.calls[0][0], "http://app");
-    expect(target.pathname).toBe("/library");
-    const jobId = target.searchParams.get("highlight") ?? "";
+    const target = state.push.mock.calls[0][0] as string;
+    const jobId = /^\/jobs\/([^/]+)\/results$/.exec(target)?.[1] ?? "";
     const job = await state.client!.getJob(jobId);
     expect(job.options).toEqual({
       range_start_s: 10,
@@ -171,8 +185,12 @@ describe("SetupView", () => {
     now += 10 * 60_000;
     await renderSetup("vod=9000000001&profile=clips");
     await ready();
+    const before = screen.getByTestId("analyzed-before");
+    expect(before.textContent).toContain("Analyzed before");
     expect(
-      screen.getByRole("link", { name: "Open results" }).getAttribute("href"),
+      within(before)
+        .getByRole("link", { name: "Open results" })
+        .getAttribute("href"),
     ).toBe(`/jobs/${job.job_id}/results`);
     // The earlier analysis's chat activity is drawn on the range strip.
     await screen.findByTestId("range-activity");
@@ -185,51 +203,68 @@ describe("SetupView", () => {
     );
   });
 
-  it("switching the preset resets the outputs to it", async () => {
+  it("re-analyzes a VOD analyzed before with what the page shows", async () => {
+    const { job } = await state.client!.createJob({ vod: "9000000001" });
+    now += 10 * 60_000;
+    const createJob = vi.spyOn(state.client!, "createJob");
     await renderSetup("vod=9000000001&profile=clips");
     await ready();
-    fireEvent.click(screen.getByRole("radio", { name: "Bold" }));
-    expect(screen.getByRole("button", { name: /\(edited\)/ })).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("button", { name: /Preset: Clips/ }));
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "Highlights" }));
-    expect(
-      screen.getByRole("button", { name: "Preset: Highlights" }),
-    ).toBeTruthy();
-    expect(
-      screen
-        .getByRole("switch", { name: "Clips" })
-        .getAttribute("aria-checked"),
-    ).toBe("false");
-    expect(
-      screen
-        .getByRole("switch", { name: "Highlights video" })
-        .getAttribute("aria-checked"),
-    ).toBe("true");
-    expect(
-      screen
-        .getByRole("radio", { name: "Classic" })
-        .getAttribute("aria-checked"),
-    ).toBe("true");
+    fireEvent.keyDown(screen.getByRole("slider", { name: "Range start" }), {
+      key: "PageUp",
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Re-analyze" }));
+    await waitFor(() => expect(state.push).toHaveBeenCalled());
+    expect(createJob.mock.calls[0][0]).toMatchObject({
+      vod: "9000000001",
+      reanalyze: true,
+      range_start_s: 60,
+    });
+    const target = state.push.mock.calls[0][0] as string;
+    expect(target).toMatch(/^\/jobs\/[^/]+\/results$/);
+    expect(target).not.toContain(job.job_id);
   });
 
-  it("needs at least one output", async () => {
+  it("doesn't keep an earlier VOD's chat activity for a VOD without an analysis", async () => {
+    await state.client!.createJob({ vod: "9000000001" });
+    now += 10 * 60_000;
+    const view = await renderSetup("vod=9000000001&profile=clips");
+    await ready();
+    await screen.findByTestId("range-activity");
+
+    // Next keeps the page mounted, so the same SetupView gets the next VOD (#304).
+    state.params = new URLSearchParams("vod=9000000003&profile=clips");
+    view.rerender(<SetupView />);
+    await screen.findByRole("heading", {
+      level: 1,
+      name: "Synthetic stream 3",
+    });
+    expect(screen.queryByTestId("range-activity")).toBeNull();
+    expect(screen.queryByTestId("analyzed-before")).toBeNull();
+  });
+
+  it("shows the layout and clip length only for clips, and colors the page by what it makes", async () => {
     await renderSetup("vod=9000000001&profile=clips");
     await ready();
-    fireEvent.click(screen.getByRole("switch", { name: "Clips" }));
-    expect(findMoments().disabled).toBe(true);
+    const customise = openCustomise();
+    const main = screen.getByRole("main");
+    expect(main.getAttribute("style")).toContain("--option-clips");
     expect(
-      screen.getAllByText("Turn on clips or the highlights video."),
-    ).toHaveLength(2);
-    // The phone bar says it too, next to its button.
-    expect(screen.getByTestId("mobile-submit-message").textContent).toBe(
-      "Turn on clips or the highlights video.",
+      within(customise).getByRole("radiogroup", { name: "Layout" }),
+    ).toBeTruthy();
+    fireEvent.click(
+      within(customise).getByRole("radio", { name: "Highlights" }),
     );
-    // The layout only applies to clips.
     expect(
-      (screen.getByRole("button", { name: /^Layout:/ }) as HTMLButtonElement)
-        .disabled,
-    ).toBe(true);
+      within(customise).queryByRole("radiogroup", { name: "Layout" }),
+    ).toBeNull();
+    expect(
+      within(customise).queryByRole("radiogroup", { name: "Clip length" }),
+    ).toBeNull();
+    expect(screen.getByTestId("customise-summary").textContent).toBe(
+      "Classic captions",
+    );
+    expect(main.getAttribute("style")).toContain("--option-highlights");
+    expect(findMoments().disabled).toBe(false);
   });
 
   it("turns captions off and offers only the server's layouts", async () => {
@@ -243,7 +278,11 @@ describe("SetupView", () => {
     });
     await renderSetup("vod=9000000001");
     await ready();
-    const captions = screen.getByRole("switch", {
+    expect(screen.getByTestId("customise-summary").textContent).toContain(
+      "No captions",
+    );
+    const customise = openCustomise();
+    const captions = within(customise).getByRole("switch", {
       name: "Captions",
     }) as HTMLButtonElement;
     expect(captions.disabled).toBe(true);
@@ -252,14 +291,9 @@ describe("SetupView", () => {
       screen.getByRole("button", { name: "Why captions are off" }),
     ).toBeTruthy();
     expect(screen.queryByRole("radio", { name: "Karaoke" })).toBeNull();
-    expect(summaryValue("Captions")).toBe("Off");
     // Only the layouts the server lists are offered.
-    fireEvent.click(
-      screen.getByRole("button", { name: "Layout: Split facecam" }),
-    );
-    const picker = screen.getByRole("dialog", { name: "Layout" });
     expect(
-      within(picker)
+      within(within(customise).getByRole("radiogroup", { name: "Layout" }))
         .getAllByRole("radio")
         .map((radio) => radio.getAttribute("aria-label")),
     ).toEqual(["Split facecam", "Fill"]);
@@ -290,7 +324,7 @@ describe("SetupView", () => {
       screen.getByRole("dialog", { name: "Which settings are missing" })
         .textContent,
     ).toMatch(/TWITCH_CLIENT_ID/);
-    // The top bar has the page's one h1; the failure is a section under it.
+    // The page keeps one h1 (for screen readers); the failure is a section under it.
     expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
   });
 
@@ -325,16 +359,6 @@ describe("SetupView", () => {
     await renderSetup("vod=9000000001&profile=clips");
     await ready();
     expect(document.querySelectorAll("#main-content")).toHaveLength(1);
-  });
-
-  it("opens the preset menu at least as wide as its button", async () => {
-    await renderSetup("vod=9000000001&profile=clips");
-    await ready();
-    const button = screen.getByRole("button", { name: /^Preset:/ });
-    vi.spyOn(button, "offsetWidth", "get").mockReturnValue(240);
-    fireEvent.click(button);
-    const menu = screen.getByRole("menu", { name: "Preset" });
-    expect(menu.style.minWidth).toBe("240px");
   });
 
   it("retries a failed lookup", async () => {
@@ -412,7 +436,7 @@ describe("SetupView", () => {
     );
   });
 
-  it("shows a submit error in the summary and in the phone bar", async () => {
+  it("shows a submit error under the button and in the phone bar", async () => {
     state.client!.createJob = async () => {
       throw new TypeError("offline");
     };
@@ -469,11 +493,45 @@ describe("SetupView", () => {
     fireEvent.pointerUp(strip, { pointerId: 1 });
     expect(end.getAttribute("aria-valuenow")).toBe("206");
 
-    const startField = screen.getByLabelText("Start time") as HTMLInputElement;
-    fireEvent.change(startField, { target: { value: "later" } });
-    fireEvent.keyDown(startField, { key: "Enter" });
-    expect(startField.getAttribute("aria-invalid")).toBe("true");
-    fireEvent.blur(startField);
-    expect(startField.value).toBe("0:00:00");
+    // Double-click a handle to type its time; nonsense is refused, Escape keeps the old one.
+    fireEvent.pointerDown(end, { button: 0, clientX: 206, pointerId: 2 });
+    fireEvent.pointerUp(strip, { pointerId: 2 });
+    fireEvent.doubleClick(strip);
+    const endField = screen.getByLabelText("End time") as HTMLInputElement;
+    expect(endField.value).toBe("0:03:26");
+    fireEvent.change(endField, { target: { value: "later" } });
+    fireEvent.keyDown(endField, { key: "Enter" });
+    expect(endField.getAttribute("aria-invalid")).toBe("true");
+    fireEvent.keyDown(endField, { key: "Escape" });
+    expect(screen.queryByLabelText("End time")).toBeNull();
+    expect(end.getAttribute("aria-valuenow")).toBe("206");
+  });
+
+  it("floats a handle's time over it while it's dragged", async () => {
+    await renderSetup("vod=9000000001");
+    await ready();
+    const strip = screen.getByTestId("range-strip");
+    strip.getBoundingClientRect = () =>
+      ({
+        left: 0,
+        width: 360,
+        top: 0,
+        height: 44,
+        right: 360,
+        bottom: 44,
+      }) as DOMRect;
+    strip.setPointerCapture = () => {};
+    strip.hasPointerCapture = () => true;
+    strip.releasePointerCapture = () => {};
+    const start = screen.getByRole("slider", { name: "Range start" });
+    const bubble = within(start).getByText("0:00:00");
+    expect(bubble.className).toContain("opacity-0");
+    fireEvent.pointerDown(start, { button: 0, clientX: 0, pointerId: 1 });
+    fireEvent.pointerMove(strip, { clientX: 90, pointerId: 1 });
+    expect(within(start).getByText("0:01:30").className).toContain(
+      "opacity-100",
+    );
+    fireEvent.pointerUp(strip, { pointerId: 1 });
+    expect(within(start).getByText("0:01:30").className).toContain("opacity-0");
   });
 });
