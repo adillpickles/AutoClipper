@@ -29,6 +29,7 @@ const FULL = serverCapabilities({
   captions_available: true,
   caption_styles: ["classic", "bold", "karaoke", "boxed", "minimal"],
   layouts: ["center_crop", "stacked", "fit", "screenshare"],
+  caption_options: true,
 });
 const [CLIPS, BOTH, HIGHLIGHTS] = BUILTIN_PROFILES;
 const HOUR = 3600;
@@ -44,6 +45,63 @@ describe("draftFromProfile", () => {
       layout: "stacked",
       captions: true,
       captionStyle: "classic",
+      captionOptions: null,
+    });
+  });
+
+  it("leaves a profile's caption colours out for a server that doesn't render them", () => {
+    const profile: Profile = {
+      ...BOTH,
+      caption_options: {
+        text_color: "#4ADE80",
+        stroke_color: null,
+        highlight_color: null,
+        placement: "top",
+      },
+    };
+    // A server from before caption options: it doesn't report them, and would refuse the field.
+    const older = serverCapabilities({
+      status: "ok",
+      schema_version: "1.2",
+      job_runner: "mock",
+      captions_available: true,
+    });
+    const draft = draftFromProfile(profile, older, HOUR);
+    expect(draft.captionOptions).toBeNull();
+    expect(
+      jobRequest({
+        videoId: "9000000001",
+        draft,
+        durationS: HOUR,
+        source: { kind: "none" },
+      }),
+    ).not.toHaveProperty("caption_options");
+    // One that says it doesn't render them.
+    const off = serverCapabilities({
+      status: "ok",
+      schema_version: "1.2",
+      job_runner: "mock",
+      captions_available: true,
+      caption_options: false,
+    });
+    expect(draftFromProfile(profile, off, HOUR).captionOptions).toBeNull();
+  });
+
+  it("starts from the profile's caption colours and placement, as the server keeps them", () => {
+    const profile: Profile = {
+      ...BOTH,
+      caption_options: {
+        text_color: "#4ade80",
+        stroke_color: null,
+        highlight_color: null,
+        placement: "top",
+      },
+    };
+    expect(draftFromProfile(profile, FULL, HOUR).captionOptions).toEqual({
+      text_color: "#4ADE80",
+      stroke_color: null,
+      highlight_color: null,
+      placement: "top",
     });
   });
 
@@ -149,6 +207,30 @@ describe("request", () => {
     });
   });
 
+  it("sends caption options only when there are some", () => {
+    const draft = draftFromProfile(BOTH, FULL, 360);
+    expect(draftOptions(draft, 360)).not.toHaveProperty("caption_options");
+    expect(
+      draftOptions(
+        {
+          ...draft,
+          captionOptions: {
+            text_color: "#f472b6",
+            stroke_color: null,
+            highlight_color: null,
+            placement: null,
+          },
+        },
+        360,
+      ).caption_options,
+    ).toEqual({
+      text_color: "#F472B6",
+      stroke_color: null,
+      highlight_color: null,
+      placement: null,
+    });
+  });
+
   it("carries the range, the options and the video source", () => {
     let draft = draftFromProfile(CLIPS, FULL, HOUR);
     draft = withRangeEnd(withRangeStart(draft, 120, HOUR), 900, HOUR);
@@ -157,6 +239,12 @@ describe("request", () => {
       clipLength: "long",
       layout: "fit",
       captionStyle: "bold",
+      captionOptions: {
+        text_color: "#22D3EE",
+        stroke_color: null,
+        highlight_color: "#F472B6",
+        placement: "bottom",
+      },
     };
     expect(
       jobRequest({
@@ -175,6 +263,12 @@ describe("request", () => {
       outputs: { clips: true, highlights: false },
       layout: "fit",
       caption_style: "bold",
+      caption_options: {
+        text_color: "#22D3EE",
+        stroke_color: null,
+        highlight_color: "#F472B6",
+        placement: "bottom",
+      },
       captions: true,
     });
     expect(

@@ -16,7 +16,6 @@ import {
   type ReactNode,
 } from "react";
 
-import { FocusTopBar } from "@/components/shell/focus-shell";
 import { MainContent } from "@/components/shell/main-content";
 import { ShareMenu } from "@/components/share-menu";
 import { Button, ButtonLink, buttonClasses } from "@/components/ui/button";
@@ -36,6 +35,7 @@ import type {
   AnalysisResult,
   Candidate,
   CandidateMedia,
+  CaptionOptions,
   CaptionStyle,
   CreateExportRequest,
   Export,
@@ -59,7 +59,11 @@ import {
   usesMainCrop,
   type SourceSize,
 } from "@/lib/crop";
-import { automaticLayout } from "@/lib/automatic-outputs";
+import {
+  automaticLayout,
+  normalizedCaptionOptions,
+  sameCaptionOptions,
+} from "@/lib/automatic-outputs";
 import { buildClipFilename } from "@/lib/filenames";
 import {
   clearRememberedTrim,
@@ -75,7 +79,12 @@ import {
   type SetupLayout,
 } from "@/lib/profiles";
 import { reasonFor, signalDetailsFor, titleFor } from "@/lib/reason";
-import { displayScores, SCORE_TEXT, scoreTone } from "@/lib/score";
+import {
+  clipContextOf,
+  displayScores,
+  SCORE_TEXT,
+  scoreTone,
+} from "@/lib/score";
 import {
   trimError,
   unavailableReasonLabel,
@@ -96,6 +105,7 @@ import {
   type ToolPanelId,
 } from "./editor-controls";
 import { EditorCanvas } from "./editor-canvas";
+import { EditorTopBar } from "./editor-top-bar";
 import { ExportButton } from "./export-button";
 import { playQuietly } from "./follower-video";
 import { ClipTimeline } from "./timeline/clip-timeline";
@@ -124,11 +134,18 @@ type RenderState =
 type CaptionsStatus = "checking" | "available" | "unavailable" | "unknown";
 
 /** Where the facecam and the source frame come from (§ 6.7). */
-type FramingState =
+export type FramingState =
   | { status: "loading" }
   | { status: "preparing"; message: string | null }
   | { status: "ready"; framing: Framing }
   | { status: "unavailable"; framing: Framing | null };
+
+/**
+ * The panel a preview message (loading, unavailable) sits in over the canvas: dark, so the
+ * message reads over the caption sample, and only as big as the message.
+ */
+const OVERLAY_PANEL =
+  "flex max-w-full flex-col items-center gap-3 rounded-card bg-black/80 px-4 py-4 backdrop-blur-sm";
 
 /** The main box's name in each layout. */
 const MAIN_BOX_LABEL: Record<SetupLayout, string> = {
@@ -139,25 +156,51 @@ const MAIN_BOX_LABEL: Record<SetupLayout, string> = {
 };
 
 /** A quiet line saying where the facecam box started (`Framing.facecam_source`). */
-function facecamNote(framing: FramingState): string {
+export function facecamNote(framing: FramingState): string {
   if (framing.status !== "ready") {
     return "The facecam box starts in the bottom-left corner: move it onto the webcam.";
   }
   if (framing.framing.facecam === null) {
     return "No facecam was found, so its box starts in the bottom-left corner.";
   }
-  switch (framing.framing.facecam_source) {
-    case "detected":
-      return "The facecam box starts where the facecam was detected.";
-    case "estimated":
-      return "The facecam box starts around the streamer's face.";
-    case "preset":
-      return "The facecam box starts at the channel's preset.";
-    case "configured":
-      return "The facecam box starts at the configured region.";
-    default:
-      return "The facecam box starts at the server's framing.";
-  }
+  const start = (() => {
+    switch (framing.framing.facecam_source) {
+      case "detected":
+        return "The facecam box starts where the facecam was detected.";
+      case "estimated":
+        return "The facecam box starts around the streamer's face.";
+      case "preset":
+        return "The facecam box starts at the channel's preset.";
+      case "configured":
+        return "The facecam box starts at the configured region.";
+      default:
+        return "The facecam box starts at the server's framing.";
+    }
+  })();
+  // The facecam the server remembers for the stream or the channel (§ 6.2, #313), and a clip
+  // Split facecam frames part by part as the camera changes (`parts`).
+  const remembered = framing.framing.facecam_remembered;
+  const memory =
+    remembered === "vod"
+      ? " It's where this stream's facecam usually sits."
+      : remembered === "channel"
+        ? " It's where this channel's facecam sat in earlier streams."
+        : "";
+  const parts = framing.framing.parts?.length ?? 0;
+  const split =
+    parts > 1
+      ? ` Split facecam frames this clip in ${parts} parts, as the camera changes.`
+      : "";
+  return start + memory + split;
+}
+
+/** The top bar's title before the clip loads, or when it can't be opened. */
+function EditorHeading() {
+  return (
+    <span className="text-base font-semibold tracking-tight sm:text-title">
+      Edit clip
+    </span>
+  );
 }
 
 function isSetupLayout(value: string | null | undefined): value is SetupLayout {
@@ -187,6 +230,10 @@ export function ClipEditor() {
   const [layoutChoice, setLayoutChoice] = useState<SetupLayout | null>(null);
   const [captionsChoice, setCaptionsChoice] = useState<boolean | null>(null);
   const [styleChoice, setStyleChoice] = useState<CaptionStyle | null>(null);
+  // Caption colours and placement (§ 6.6a); undefined follows the job's.
+  const [optionsChoice, setOptionsChoice] = useState<
+    CaptionOptions | null | undefined
+  >(undefined);
   // Boxes the user moved: the main box per layout (each has its own shape) and the facecam.
   const [mainEdits, setMainEdits] = useState<
     Partial<Record<SetupLayout, Rect>>
@@ -432,9 +479,9 @@ export function ClipEditor() {
   if (loaded.kind === "loading") {
     return (
       <>
-        <FocusTopBar
+        <EditorTopBar
           back={{ href: backHref, label: "Back to results" }}
-          title="Edit clip"
+          title={<EditorHeading />}
         />
         <MainContent className="flex flex-1 flex-col items-center px-4 py-6">
           <h1 role="status" className="sr-only">
@@ -452,9 +499,9 @@ export function ClipEditor() {
   if (loaded.kind === "problem") {
     return (
       <>
-        <FocusTopBar
+        <EditorTopBar
           back={{ href: backHref, label: "Back to results" }}
-          title="Edit clip"
+          title={<EditorHeading />}
         />
         <MainContent className="flex flex-1 flex-col items-center justify-center px-4">
           {/* The app's error look: an icon, the title, the message and what to do next. */}
@@ -541,6 +588,13 @@ export function ClipEditor() {
     styleChoice && capabilities.captionStyles.includes(styleChoice)
       ? styleChoice
       : defaultStyle;
+  // The job's colours and placement, as its automatic renders have them, until the user picks:
+  // so an untouched export asks for the automatic render and gets it back (§ 6.1a).
+  const defaultCaptionOptions = normalizedCaptionOptions(
+    jobOptions?.caption_options,
+  );
+  const captionOptions =
+    optionsChoice === undefined ? defaultCaptionOptions : optionsChoice;
 
   const source: SourceSize | null = framingReady
     ? {
@@ -563,6 +617,17 @@ export function ClipEditor() {
     facecamEdit !== null &&
     facecamCrop !== null &&
     !sameRect(facecamCrop, startingFacecamCrop);
+  // Whether the clip shows a facecam pane at all: not when the framing found none (the render
+  // falls back) or frames every part without one, unless the user placed the facecam box.
+  const facecamInClip =
+    usesFacecam(layout) &&
+    (facecamEdit !== null ||
+      !(
+        framingReady !== null &&
+        (framingReady.facecam === null ||
+          ((framingReady.parts?.length ?? 0) > 0 &&
+            !framingReady.parts!.some((part) => part.kind === "facecam")))
+      ));
   // An export that leaves the facecam box alone uses the server's facecam, whose pane the server
   // trims around the streamer's face (§ 6.7 `face`); a moved box is shown from its middle.
   const facecamFocus =
@@ -651,6 +716,7 @@ export function ClipEditor() {
     layout !== defaultLayout ||
     captions !== (captionsAllowed && defaultCaptions) ||
     (captions && captionStyle !== defaultStyle) ||
+    (captions && !sameCaptionOptions(captionOptions, defaultCaptionOptions)) ||
     framingEdited;
   const canReset = (trimModified && !trimLocked) || lookModified;
 
@@ -777,6 +843,12 @@ export function ClipEditor() {
     clearStaleRender();
   }
 
+  function chooseCaptionOptions(next: CaptionOptions | null) {
+    if (sameCaptionOptions(next, captionOptions)) return;
+    setOptionsChoice(normalizedCaptionOptions(next));
+    clearStaleRender();
+  }
+
   function changeBox(id: CropBoxSpec["id"], rect: Rect) {
     if (id === "main") {
       setMainEdits((current) => ({ ...current, [layout]: rect }));
@@ -807,6 +879,7 @@ export function ClipEditor() {
     setLayoutChoice(null);
     setCaptionsChoice(null);
     setStyleChoice(null);
+    setOptionsChoice(undefined);
     setMainEdits({});
     setFacecamEdit(null);
     setCropMode(false);
@@ -838,6 +911,8 @@ export function ClipEditor() {
     if (requestCrop) request.crop = requestCrop;
     if (requestFacecamCrop) request.facecam_crop = requestFacecamCrop;
     if (captions) request.caption_style = captionStyle;
+    // Left out when they're the style's own look, as the automatic export asks (§ 6.6a).
+    if (captions && captionOptions) request.caption_options = captionOptions;
 
     try {
       const { export: started } = await client.createExport(request);
@@ -911,8 +986,10 @@ export function ClipEditor() {
   // --- Rendering -------------------------------------------------------------------------
 
   const clipTitle = titleFor(candidate);
-  // The 0–100 score scaled within this result, as on the results page (`lib/score.ts`).
-  const score = displayScores(result.candidates).get(candidate.candidate_id);
+  // The moment's fixed-scale score (`lib/score.ts`); none when it has no score.
+  const score = displayScores(result.candidates, clipContextOf(result)).get(
+    candidate.candidate_id,
+  );
   const clipReason = reasonFor(candidate);
   const signalDetails = signalDetailsFor(candidate);
   const downloadFilename =
@@ -926,19 +1003,26 @@ export function ClipEditor() {
       fallbackId: result.vod.video_id,
     });
 
-  // On a phone the score moves into the (i), so the rank and title keep their room.
+  // On a phone the score moves into the (i) and the rank is read out but not shown (the
+  // timeline's clip label shows it just below), so the title keeps its room; a long title
+  // wraps onto a second line instead of being cut short.
   const title = (
-    <div className="flex min-w-0 items-center gap-1.5">
-      <h1 className="flex min-w-0 items-baseline gap-2 overflow-hidden text-sm font-medium">
-        <span className="shrink-0 text-ink-secondary tabular-nums">
+    <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+      <h1 className="flex min-w-0 items-baseline gap-1.5 overflow-hidden text-base font-semibold tracking-tight sm:gap-2 sm:text-title">
+        <span className="shrink-0 font-medium text-ink-tertiary tabular-nums max-sm:sr-only">
           #{candidate.rank}
         </span>
-        <span className="min-w-0 truncate">{clipTitle}</span>
+        <span
+          data-testid="clip-title"
+          className="min-w-0 truncate max-sm:line-clamp-2 max-sm:leading-tight max-sm:whitespace-normal"
+        >
+          {clipTitle}
+        </span>
       </h1>
       {score !== undefined && (
         <span
           data-testid="clip-score"
-          className={`shrink-0 text-sm font-semibold tabular-nums max-sm:hidden ${SCORE_TEXT[scoreTone(score)]}`}
+          className={`shrink-0 text-title font-semibold tabular-nums max-sm:hidden ${SCORE_TEXT[scoreTone(score)]}`}
         >
           <span className="sr-only">Score </span>
           {score}
@@ -985,15 +1069,17 @@ export function ClipEditor() {
         describe
       >
         <Button
-          variant="ghost"
-          size="sm"
+          variant="secondary"
+          size="lg"
           onClick={resetAll}
           disabled={!canReset}
           aria-describedby={
             trimLocked && !lookModified ? trimStatusId : undefined
           }
+          // A round button on a phone, where the title needs the room.
+          className="max-sm:w-10 max-sm:px-0"
         >
-          <RefreshIcon className="size-4 sm:hidden" />
+          <RefreshIcon className="size-4" />
           <span className="max-sm:sr-only">Reset</span>
         </Button>
       </Tooltip>
@@ -1018,7 +1104,12 @@ export function ClipEditor() {
               href={render.url}
               download={downloadFilename}
               aria-label="Download clip"
-              className={iconButtonClasses({ variant: "control" })}
+              // 40px, the height of Reset, Export and Share beside it.
+              className={iconButtonClasses({
+                variant: "control",
+                size: "lg",
+                className: "size-10!",
+              })}
             >
               <DownloadIcon />
             </a>
@@ -1031,7 +1122,7 @@ export function ClipEditor() {
             videoId={result.vod.video_id}
             startS={render.export.start_s}
             subject="this clip"
-            size="sm"
+            size="lg"
             align="end"
             trigger={phone ? "icon" : "button"}
             iconVariant="control"
@@ -1049,88 +1140,93 @@ export function ClipEditor() {
       (mediaError === null &&
         (previewInfo?.status === "preparing" || media === null));
     overlay = loading ? (
-      <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center text-sm text-white/80">
-        <span
-          className="size-7 rounded-full border-2 border-accent border-t-transparent motion-safe:animate-spin"
-          aria-hidden="true"
-        />
-        <p>
-          {retryingPreview
-            ? "Trying the video preview again…"
-            : (previewInfo?.message ?? "Loading video preview…")}
-        </p>
+      <div className="absolute inset-0 flex items-center justify-center p-4 text-center text-sm text-white/80">
+        {/* The message in its own panel: the caption sample around it stays visible. */}
+        <div className={OVERLAY_PANEL}>
+          <span
+            className="size-7 rounded-full border-2 border-accent border-t-transparent motion-safe:animate-spin"
+            aria-hidden="true"
+          />
+          <p>
+            {retryingPreview
+              ? "Trying the video preview again…"
+              : (previewInfo?.message ?? "Loading video preview…")}
+          </p>
+        </div>
       </div>
     ) : (
       <div
         role={mediaError !== null ? "alert" : "status"}
-        className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-5 text-center"
+        className="absolute inset-0 flex items-center justify-center p-4 text-center"
       >
-        <span
-          className={`rounded-pill px-2.5 py-1 text-2xs font-semibold ${
-            isPermanentUnavailable
-              ? "bg-status-failed-soft text-status-failed"
-              : "bg-status-warning-soft text-status-warning"
-          }`}
-        >
-          {videoFailed
-            ? "Preview playback failed"
-            : mediaError !== null && previewInfo?.status !== "unavailable"
-              ? "Connection failed"
-              : unavailableReasonLabel(previewInfo?.reason ?? null)}
-        </span>
-        <h2 className="text-base font-semibold text-white">
-          Video unavailable
-        </h2>
-        <p className="text-sm text-pretty text-white/75">
-          {videoFailed
-            ? "The preview video couldn't be played in this browser."
-            : mediaError !== null && previewInfo?.status !== "unavailable"
-              ? mediaError
-              : (previewInfo?.message ??
-                "Preview isn't available for this moment.")}
-        </p>
-        {canRetryPreview && (
-          <>
-            {exportInfo?.status === "available" && (
-              <p className="text-sm text-pretty text-white/55">
-                Your trim and export settings are kept. You can try the preview
-                again or export directly.
-              </p>
-            )}
-            {exportInfo === null && (
-              <p className="text-sm text-pretty text-white/55">
-                Trimming and export are paused until the media limits load. Try
-                again to load them.
-              </p>
-            )}
-            {exportInfo !== null && exportInfo.status !== "available" && (
-              <p className="text-sm text-pretty text-white/55">
-                Trimming and export are paused while this clip can&apos;t be
-                exported. Try again to check.
-              </p>
-            )}
-            <button
-              type="button"
-              onClick={retryPreview}
+        <div className={OVERLAY_PANEL}>
+          <span
+            className={`rounded-pill px-2.5 py-1 text-2xs font-semibold ${
+              isPermanentUnavailable
+                ? "bg-status-failed-soft text-status-failed"
+                : "bg-status-warning-soft text-status-warning"
+            }`}
+          >
+            {videoFailed
+              ? "Preview playback failed"
+              : mediaError !== null && previewInfo?.status !== "unavailable"
+                ? "Connection failed"
+                : unavailableReasonLabel(previewInfo?.reason ?? null)}
+          </span>
+          <h2 className="text-base font-semibold text-white">
+            Video unavailable
+          </h2>
+          <p className="text-sm text-pretty text-white/75">
+            {videoFailed
+              ? "The preview video couldn't be played in this browser."
+              : mediaError !== null && previewInfo?.status !== "unavailable"
+                ? mediaError
+                : (previewInfo?.message ??
+                  "Preview isn't available for this moment.")}
+          </p>
+          {canRetryPreview && (
+            <>
+              {exportInfo?.status === "available" && (
+                <p className="text-sm text-pretty text-white/55">
+                  Your trim and export settings are kept. You can try the
+                  preview again or export directly.
+                </p>
+              )}
+              {exportInfo === null && (
+                <p className="text-sm text-pretty text-white/55">
+                  Trimming and export are paused until the media limits load.
+                  Try again to load them.
+                </p>
+              )}
+              {exportInfo !== null && exportInfo.status !== "available" && (
+                <p className="text-sm text-pretty text-white/55">
+                  Trimming and export are paused while this clip can&apos;t be
+                  exported. Try again to check.
+                </p>
+              )}
+              <button
+                type="button"
+                onClick={retryPreview}
+                className={buttonClasses({ variant: "secondary", size: "sm" })}
+              >
+                Try again
+              </button>
+            </>
+          )}
+          {previewInfo?.reason === "source_unavailable" && !videoFailed && (
+            <Link
+              href="/"
               className={buttonClasses({ variant: "secondary", size: "sm" })}
             >
-              Try again
-            </button>
-          </>
-        )}
-        {previewInfo?.reason === "source_unavailable" && !videoFailed && (
-          <Link
-            href="/"
-            className={buttonClasses({ variant: "secondary", size: "sm" })}
-          >
-            Analyze with a local file
-          </Link>
-        )}
-        {previewInfo?.reason && !videoFailed && (
-          <p className="text-2xs text-white/50 tabular-nums">
-            Reason: {previewInfo.reason}
-          </p>
-        )}
+              Analyze with a local file
+            </Link>
+          )}
+          {previewInfo?.reason && !videoFailed && (
+            <p className="text-2xs text-white/50 tabular-nums">
+              Reason: {previewInfo.reason}
+            </p>
+          )}
+        </div>
       </div>
     );
   } else if (!framingSettled || jobOptions === undefined) {
@@ -1203,7 +1299,7 @@ export function ClipEditor() {
 
   return (
     <>
-      <FocusTopBar
+      <EditorTopBar
         back={{ href: backHref, label: "Back to results" }}
         title={title}
         actions={actions}
@@ -1211,7 +1307,7 @@ export function ClipEditor() {
       <MainContent
         // A phone and a desktop fit the screen: the canvas takes what the tools, the notes and
         // the timeline leave, so nothing hides under the phone's bottom bar.
-        className="flex min-h-0 flex-1 flex-col max-sm:h-[calc(100dvh-3rem)] max-sm:pb-14 lg:h-[calc(100dvh-3rem)]"
+        className="flex min-h-0 flex-1 flex-col max-sm:h-[calc(100dvh-3.5rem)] max-sm:pb-14 lg:h-[calc(100dvh-4rem)]"
       >
         <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
           <section
@@ -1276,6 +1372,7 @@ export function ClipEditor() {
                   source={source}
                   facecamFraction={facecamFraction}
                   captionStyle={captions ? captionStyle : null}
+                  captionOptions={captionOptions}
                   onVideo={handleVideo}
                   onLoadedMetadata={handleLoadedMetadata}
                   onTimeUpdate={handleTimeUpdate}
@@ -1337,7 +1434,10 @@ export function ClipEditor() {
             }}
           />
           {panel && (
-            <div className="contents sm:order-2 sm:flex sm:pr-3">
+            // Beside the canvas the panel takes the height the canvas row has and scrolls inside
+            // it: sized without its content (`contain: size`), so a tall panel (the captions with
+            // their colours) never makes the row taller and pushes the timeline off the screen.
+            <div className="contents sm:order-2 sm:flex sm:w-[272px] sm:shrink-0 sm:pr-3 sm:[contain:size]">
               <ToolPanel
                 // A new element per tool, so switching tools on a phone moves focus too.
                 key={panel}
@@ -1361,6 +1461,17 @@ export function ClipEditor() {
                     captions={captions}
                     style={captionStyle}
                     onChange={chooseCaptions}
+                    captionOptions={captionOptions}
+                    onCaptionOptionsChange={chooseCaptionOptions}
+                    // Only a server that has answered can be too old: while /health is
+                    // loading the control waits (disabled), and after a failed request it's
+                    // offered as usual.
+                    optionsSupported={
+                      healthKnown ? capabilities.captionOptions : true
+                    }
+                    optionsPreview={!showVideo}
+                    facecamShown={facecamInClip}
+                    layout={layout}
                     available={captionsAvailable}
                     checking={captionsChecking}
                   />

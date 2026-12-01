@@ -17,6 +17,7 @@ import {
   useState,
 } from "react";
 
+import { CaptionOptionsControl } from "@/components/pickers/caption-options";
 import { PosterVideo } from "@/components/poster-video";
 import { ShareMenu } from "@/components/share-menu";
 import { Button, buttonClasses } from "@/components/ui/button";
@@ -40,6 +41,7 @@ import { createPollWaiter } from "@/lib/poll";
 import { HIGHLIGHTS_STAGES } from "@/lib/api/stages";
 import type {
   Candidate,
+  CaptionOptions,
   CreateHighlightsRequest,
   ExportAvailability,
   HighlightsVideo,
@@ -47,6 +49,7 @@ import type {
 import {
   automaticHighlightsRequest,
   isHighlightsFor,
+  normalizedCaptionOptions,
   type AutomaticOutputs,
 } from "@/lib/automatic-outputs";
 import { buildHighlightsFilename } from "@/lib/filenames";
@@ -179,6 +182,32 @@ export function HighlightsDialog({
   const [captionsChoice, setCaptions] = useState<boolean | null>(null);
   const captions = captionsChoice ?? automatic?.captions ?? false;
   const captionStyle = automatic?.caption_style ?? null;
+  // The caption colours and placement (§ 6.6a): the job's, as its automatic video has them, until
+  // the user picks (undefined follows the job's), so the default request still matches that video.
+  const [optionsChoice, setOptionsChoice] = useState<
+    CaptionOptions | null | undefined
+  >(undefined);
+  const captionOptions =
+    optionsChoice === undefined
+      ? normalizedCaptionOptions(automatic?.caption_options)
+      : optionsChoice;
+  // Whether this server renders them (`Health.caption_options`); assumed until it answers.
+  const [optionsSupported, setOptionsSupported] = useState(true);
+  useEffect(() => {
+    let cancelled = false;
+    // From a settled promise, so a failure of any kind lands in `catch`.
+    Promise.resolve()
+      .then(() => getApiClient().getHealth())
+      .then((health) => {
+        if (!cancelled) setOptionsSupported(health.caption_options === true);
+      })
+      .catch(() => {
+        // Unknown: keep offering them; the server ignores what it can't render.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   // The job asked for a highlights video, so the server made one when the analysis finished
   // (§ 6.1a): find it and show it instead of making another. It's the job's automatic request,
   // the top moments as generated; a waiting one is asked for again, which moves it up the
@@ -320,6 +349,10 @@ export function HighlightsDialog({
         order,
         captions: captioned,
         ...(captioned && captionStyle ? { caption_style: captionStyle } : {}),
+        // Left out when they're the style's own look, as the automatic video asks (§ 6.1a).
+        ...(captioned && captionOptions
+          ? { caption_options: captionOptions }
+          : {}),
       };
       return (await getApiClient().createHighlights(request)).highlights;
     });
@@ -615,6 +648,15 @@ export function HighlightsDialog({
                 onCheckedChange={setCaptions}
               />
             </div>
+            {captionsAllowed && captions && (
+              <CaptionOptionsControl
+                style={captionStyle ?? "classic"}
+                value={captionOptions}
+                onChange={(next) => setOptionsChoice(next)}
+                layout={null}
+                unsupported={!optionsSupported}
+              />
+            )}
           </>
         )}
 

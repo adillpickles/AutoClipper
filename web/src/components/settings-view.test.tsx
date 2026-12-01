@@ -247,11 +247,86 @@ describe("SettingsView: profiles", () => {
       within(layouts)
         .getAllByRole("radio")
         .map((radio) => radio.getAttribute("aria-label")),
-    ).toEqual(["Split facecam", "Fill", "Gameplay", "ScreenShare"]);
+    ).toEqual(["Split facecam", "Fill", "Full frame", "Screen share"]);
     const styles = within(editor()).getByRole("radiogroup", {
       name: "Caption style",
     });
     expect(within(styles).getAllByRole("radio")).toHaveLength(5);
+  });
+
+  it("shows each layout's example picture with a line on what it does, and the frame they come from", async () => {
+    render(<SettingsView />);
+    await profileList();
+
+    const layouts = within(editor()).getByRole("radiogroup", {
+      name: "Layout",
+    });
+    const fill = within(layouts).getByRole("radio", { name: "Fill" });
+    expect(fill.querySelector("img")?.getAttribute("src")).toBe(
+      "/layouts/center_crop.webp",
+    );
+    // Under each layout's name on a wide screen (and read with it by a screen reader).
+    const description = document.getElementById(
+      fill.getAttribute("aria-describedby")!,
+    );
+    expect(description?.textContent).toBe(
+      "Zooms into the middle to fill the screen",
+    );
+    expect(
+      within(editor()).getByText("Example frame, shown in each layout"),
+    ).toBeTruthy();
+    expect(
+      within(editor()).getByRole("img", { name: /example of a game stream/ }),
+    ).toBeTruthy();
+    // No panels around the list or the editor.
+    expect(editor().closest(".bg-surface-panel")).toBeNull();
+    expect((await profileList()).closest(".bg-surface-panel")).toBeNull();
+  });
+
+  it("saves caption colours and placement with the profile", async () => {
+    state.getHealth.mockResolvedValue({ ...HEALTH, caption_options: true });
+    render(<SettingsView />);
+    await profileList();
+
+    const colours = within(editor()).getByRole("group", {
+      name: "Caption colours and placement",
+    });
+    fireEvent.click(
+      within(
+        within(colours).getByRole("radiogroup", { name: "Text" }),
+      ).getByRole("radio", { name: "Yellow" }),
+    );
+    fireEvent.click(within(colours).getByRole("radio", { name: "Middle" }));
+    // The style samples show the colour too.
+    const styles = within(editor()).getByRole("radiogroup", {
+      name: "Caption style",
+    });
+    expect(
+      (
+        within(styles)
+          .getByRole("radio", { name: "Classic" })
+          .querySelector("[data-sample-style]") as HTMLElement
+      ).style.color,
+    ).toBe("rgb(255, 230, 0)");
+
+    await waitFor(
+      () => expect(state.updateProfiles).toHaveBeenCalled(),
+      SAVE_WAIT,
+    );
+    expect(lastSaved().profiles[0].caption_options).toEqual({
+      text_color: "#FFE600",
+      stroke_color: null,
+      highlight_color: null,
+      placement: "center",
+    });
+  });
+
+  it("says caption colours need a newer server when it doesn't render them", async () => {
+    render(<SettingsView />);
+    await profileList();
+    expect(
+      within(editor()).getByTestId("caption-options-unsupported"),
+    ).toBeTruthy();
   });
 
   it("auto-saves edits after a pause and shows a Saved tick", async () => {

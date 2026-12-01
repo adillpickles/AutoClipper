@@ -2,6 +2,7 @@
 // profile, edited on the page, and turned into a `POST /jobs` request (contract § 3.1).
 
 import type {
+  CaptionOptions,
   CaptionStyle,
   ClipLength,
   CreateJobRequest,
@@ -9,6 +10,7 @@ import type {
   Profile,
 } from "@/lib/api/types";
 import { CLIP_LENGTHS_S, MIN_RANGE_S } from "@/lib/api/types";
+import { normalizedCaptionOptions } from "@/lib/automatic-outputs";
 import {
   CAPTION_STYLE_LABELS,
   LAYOUT_LABELS,
@@ -34,6 +36,8 @@ export interface SetupDraft {
   layout: SetupLayout;
   captions: boolean;
   captionStyle: CaptionStyle;
+  /** Caption colours and placement (§ 6.6a), normalized; null is the style's own look. */
+  captionOptions: CaptionOptions | null;
 }
 
 /** The options of `profile` that this server can honour, over the whole VOD. */
@@ -61,6 +65,11 @@ function profileOutputs(
     // `null` and `true` both mean "on when the server can caption" (§ 9.10).
     captions: capabilities.captionsAvailable && profile.captions !== false,
     captionStyle: supportedCaptionStyle(profile.caption_style, capabilities),
+    // Only for a server that renders them (`Health.caption_options`): an older one would
+    // keep a look it can't make, or refuse the field.
+    captionOptions: capabilities.captionOptions
+      ? normalizedCaptionOptions(profile.caption_options)
+      : null,
   };
 }
 
@@ -185,6 +194,7 @@ export function draftOptions(
   durationS: number,
 ): DraftOptions {
   const duration = wholeDuration(durationS);
+  const captionOptions = normalizedCaptionOptions(draft.captionOptions);
   return {
     range_start_s: draft.rangeStartS > 0 ? draft.rangeStartS : null,
     // "To the end" is null, so equal analyses are reused (§ 3.1).
@@ -196,6 +206,10 @@ export function draftOptions(
     outputs: { clips: draft.clips, highlights: draft.highlights },
     layout: draft.layout,
     caption_style: draft.captionStyle,
+    // Only when set, as the automatic renders ask (§ 6.6a): a server from before caption
+    // options refuses the field, and leaving it out is the style's own look anyway. Sent with
+    // captions on or off, like the style; they count only while captions are on.
+    ...(captionOptions ? { caption_options: captionOptions } : {}),
     captions: draft.captions,
   };
 }

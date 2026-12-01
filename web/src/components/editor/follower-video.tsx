@@ -23,7 +23,7 @@ const PAUSED_DRIFT_S = 0.04;
 
 /**
  * A muted copy of the lead video that plays, pauses and seeks with it: the second pane of a
- * split layout, the blurred fill behind Gameplay, the crop frame. Hidden from assistive
+ * split layout, the blurred fill behind Full frame, the crop frame. Hidden from assistive
  * technology; the lead video is the one that's announced and heard.
  */
 export function FollowerVideo({

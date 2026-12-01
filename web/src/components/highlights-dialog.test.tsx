@@ -13,6 +13,7 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -879,5 +880,117 @@ describe("HighlightsDialog trims and play order", () => {
     expect(order.lastElementChild?.getAttribute("aria-label")).toBe(
       "10th: moment #10, 0:20",
     );
+  });
+});
+
+describe("HighlightsDialog caption colours", () => {
+  const options = {
+    text_color: "#4ADE80",
+    stroke_color: null,
+    highlight_color: null,
+    placement: "top" as const,
+  };
+  const automatic = {
+    captions: true,
+    caption_style: "bold" as const,
+    caption_options: options,
+    highlights: false,
+  };
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    api.createHighlights.mockResolvedValue({
+      highlights: video("done", {
+        download_url: "/mock-media/highlights.mp4",
+        duration_s: 55,
+      }),
+      created: false,
+    });
+    api.getHighlights.mockResolvedValue(
+      video("done", {
+        download_url: "/mock-media/highlights.mp4",
+        duration_s: 55,
+      }),
+    );
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    api.getHighlights.mockReset();
+  });
+
+  function renderDialog() {
+    render(
+      <HighlightsDialog
+        jobId="job_1"
+        videoId="9000000001"
+        vodDurationS={360}
+        candidates={candidates}
+        automatic={automatic}
+        onClose={() => undefined}
+      />,
+    );
+    return screen.getByRole("group", {
+      name: "Caption colours and placement",
+    });
+  }
+
+  it("starts from the job's colours and sends them, so the default request is its automatic video's", async () => {
+    const colours = renderDialog();
+    expect(
+      within(within(colours).getByRole("radiogroup", { name: "Text" }))
+        .getByRole("radio", { name: "Green" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(
+      within(colours)
+        .getByRole("radio", { name: "Top" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Make highlights video" }),
+    );
+    await vi.waitFor(() => expect(api.createHighlights).toHaveBeenCalled());
+    expect(api.createHighlights.mock.calls[0][0]).toMatchObject({
+      captions: true,
+      caption_style: "bold",
+      caption_options: options,
+    });
+  });
+
+  it("sends the colours and placement picked, and none with captions off", async () => {
+    const colours = renderDialog();
+    fireEvent.click(
+      within(
+        within(colours).getByRole("radiogroup", { name: "Text" }),
+      ).getByRole("radio", { name: "Pink" }),
+    );
+    fireEvent.click(within(colours).getByRole("radio", { name: "Bottom" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Make highlights video" }),
+    );
+    await vi.waitFor(() => expect(api.createHighlights).toHaveBeenCalled());
+    expect(api.createHighlights.mock.calls[0][0].caption_options).toEqual({
+      ...options,
+      text_color: "#F472B6",
+      placement: "bottom",
+    });
+    cleanup();
+    vi.clearAllMocks();
+
+    renderDialog();
+    fireEvent.click(screen.getByRole("switch", { name: "Burn in captions" }));
+    expect(
+      screen.queryByRole("group", { name: "Caption colours and placement" }),
+    ).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Make highlights video" }),
+    );
+    await vi.waitFor(() => expect(api.createHighlights).toHaveBeenCalled());
+    const request = api.createHighlights.mock.calls[0][0];
+    expect(request.captions).toBe(false);
+    expect(request).not.toHaveProperty("caption_options");
   });
 });

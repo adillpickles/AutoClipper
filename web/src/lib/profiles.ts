@@ -129,12 +129,21 @@ export const SETUP_LAYOUTS = [
 
 export type SetupLayout = (typeof SETUP_LAYOUTS)[number];
 
+/** Each layout's name in the app; the API values (`center_crop`, `fit`, …) stay as they are. */
 export const LAYOUT_LABELS: Readonly<Record<Layout, string>> = {
   stacked: "Split facecam",
   center_crop: "Fill",
-  fit: "Gameplay",
-  screenshare: "ScreenShare",
+  fit: "Full frame",
+  screenshare: "Screen share",
   configured_region: "Custom region",
+};
+
+/** One short line on what each layout makes, shown with its preview in the layout pickers. */
+export const LAYOUT_DESCRIPTIONS: Readonly<Record<SetupLayout, string>> = {
+  stacked: "Facecam on top, gameplay below",
+  center_crop: "Zooms into the middle to fill the screen",
+  fit: "The whole stream on a blurred backdrop",
+  screenshare: "The whole stream on top, a big facecam below",
 };
 
 export const CAPTION_STYLE_LABELS: Readonly<Record<CaptionStyle, string>> = {
@@ -185,13 +194,18 @@ export interface ServerCapabilities {
   captionsAvailable: boolean;
   captionStyles: readonly CaptionStyle[];
   layouts: readonly SetupLayout[];
+  /**
+   * Whether the server's renders apply caption colours and placement (`Health.caption_options`,
+   * § 6.6a). An older server omits it: it stores them but renders the style's own look.
+   */
+  captionOptions: boolean;
 }
 
 const KNOWN_STYLES = new Set<string>(Object.keys(CAPTION_STYLE_LABELS));
 
 /**
- * Captions, caption styles and layouts the server takes (`Health.caption_styles` and
- * `Health.layouts`, § 9.5); a job asking for anything else is refused. A server older than 1.2
+ * Captions, caption styles, layouts and caption options the server takes (`Health.caption_styles`,
+ * `Health.layouts` and `Health.caption_options`, § 9.5); a job asking for anything else is refused. A server older than 1.2
  * lists neither: it renders classic captions and the stacked and center-crop layouts. Names
  * this client doesn't know are left out. Without health (unreachable), assume an older server.
  */
@@ -207,6 +221,7 @@ export function serverCapabilities(
     captionsAvailable: health?.captions_available ?? true,
     captionStyles: styles.length > 0 ? styles : ["classic"],
     layouts: layouts.length > 0 ? layouts : ["center_crop"],
+    captionOptions: health?.caption_options === true,
   };
 }
 

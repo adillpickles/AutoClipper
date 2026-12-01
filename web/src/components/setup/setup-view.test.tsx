@@ -160,6 +160,16 @@ describe("SetupView", () => {
       within(customise).getByRole("radio", { name: /^(Gameplay|Full frame)$/ }),
     );
     fireEvent.click(within(customise).getByRole("radio", { name: "Karaoke" }));
+    // Caption colours and placement for this VOD.
+    const colours = within(customise).getByRole("group", {
+      name: "Caption colours and placement",
+    });
+    fireEvent.click(
+      within(
+        within(colours).getByRole("radiogroup", { name: "Text" }),
+      ).getByRole("radio", { name: "Pink" }),
+    );
+    fireEvent.click(within(colours).getByRole("radio", { name: "Top" }));
     expect(screen.getByTestId("customise-summary").textContent).toMatch(
       /^(Gameplay|Full frame), Karaoke captions, 60–90s clips$/,
     );
@@ -176,6 +186,12 @@ describe("SetupView", () => {
       outputs: { clips: true, highlights: false },
       layout: "fit",
       caption_style: "karaoke",
+      caption_options: {
+        text_color: "#F472B6",
+        stroke_color: null,
+        highlight_color: null,
+        placement: "top",
+      },
       captions: true,
     });
   });

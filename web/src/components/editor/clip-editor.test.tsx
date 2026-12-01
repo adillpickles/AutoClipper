@@ -11,7 +11,7 @@ import {
 import type { MouseEvent, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ClipEditor } from "@/components/editor/clip-editor";
+import { ClipEditor, facecamNote } from "@/components/editor/clip-editor";
 import type {
   AnalysisResult,
   CandidateMedia,
@@ -519,6 +519,315 @@ describe("ClipEditor", () => {
     );
   });
 
+  it("sends the job's caption colours with an untouched export, so the server returns the automatic render", async () => {
+    api.getHealth.mockResolvedValue({ ...HEALTH, caption_options: true });
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    const options = jobOptions({
+      captions: true,
+      caption_options: {
+        text_color: "#4ADE80",
+        stroke_color: null,
+        highlight_color: null,
+        placement: "top",
+      },
+    });
+    api.getJob.mockResolvedValue(makeJob(options));
+    api.createExport.mockResolvedValue({
+      export: makeExport("done"),
+      created: false,
+    });
+
+    render(<ClipEditor />);
+    await readyCanvas();
+    await waitForMediaLimits();
+    // The canvas shows the job's look: its colour, at the top.
+    const sample = screen.getByTestId("caption-sample");
+    expect(
+      sample
+        .querySelector("[data-caption-edge]")
+        ?.getAttribute("data-caption-edge"),
+    ).toBe("top");
+    expect(
+      (sample.querySelector("[data-sample-style]") as HTMLElement).style.color,
+    ).toBe("rgb(74, 222, 128)");
+    // Nothing to reset: the job's own look isn't a change.
+    expect(
+      (screen.getByRole("button", { name: "Reset" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+
+    fireEvent.click(exportButton());
+    const automatic = automaticExportRequest(
+      "job_1",
+      RESULT.candidates[0],
+      AVAILABLE_MEDIA.export,
+      options,
+      automaticLook(options, true, HEALTH.caption_styles),
+    );
+    expect(automatic?.caption_options).toEqual(options.caption_options);
+    // The same request: the editor names the classic style the automatic request leaves out,
+    // which the server counts as the same (§ 6.1).
+    await vi.waitFor(() =>
+      expect(api.createExport).toHaveBeenCalledWith({
+        ...automatic,
+        caption_style: "classic",
+      }),
+    );
+  });
+
+  it("picks caption colours and placement in the Captions panel, sends them, and Reset brings back the job's", async () => {
+    api.getHealth.mockResolvedValue({ ...HEALTH, caption_options: true });
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    const options = jobOptions({
+      captions: true,
+      caption_options: {
+        text_color: null,
+        stroke_color: null,
+        highlight_color: "#FFE600",
+        placement: null,
+      },
+    });
+    api.getJob.mockResolvedValue(makeJob(options));
+    api.createExport.mockResolvedValue({
+      export: makeExport("done"),
+      created: true,
+    });
+
+    render(<ClipEditor />);
+    await readyCanvas();
+    await waitForMediaLimits();
+
+    fireEvent.click(screen.getByRole("button", { name: "Captions" }));
+    const panel = screen.getByRole("region", { name: "Captions" });
+    const colours = within(panel).getByRole("group", {
+      name: "Caption colours and placement",
+    });
+    // The canvas, over the video, is the preview: the panel has none of its own.
+    expect(within(panel).queryByTestId("caption-options-preview")).toBeNull();
+    // The job's highlight is the chosen chip.
+    const highlight = within(colours).getByRole("radiogroup", {
+      name: "Highlight",
+    });
+    expect(
+      within(highlight)
+        .getByRole("radio", { name: "Yellow" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+    fireEvent.click(
+      within(
+        within(colours).getByRole("radiogroup", { name: "Text" }),
+      ).getByRole("radio", { name: "Pink" }),
+    );
+    fireEvent.click(within(colours).getByRole("radio", { name: "Bottom" }));
+    expect(
+      screen
+        .getByTestId("caption-sample")
+        .querySelector("[data-caption-edge]")
+        ?.getAttribute("data-caption-edge"),
+    ).toBe("bottom");
+
+    fireEvent.click(exportButton());
+    await vi.waitFor(() =>
+      expect(api.createExport).toHaveBeenCalledWith(
+        expect.objectContaining({
+          captions: true,
+          caption_options: {
+            text_color: "#F472B6",
+            stroke_color: null,
+            highlight_color: "#FFE600",
+            placement: "bottom",
+          },
+        }),
+      ),
+    );
+
+    // Reset puts back the job's look; Export then asks for it again.
+    fireEvent.click(screen.getByRole("button", { name: "Reset" }));
+    await vi.waitFor(() => expect(exportButton().disabled).toBe(false));
+    fireEvent.click(exportButton());
+    await vi.waitFor(() =>
+      expect(api.createExport).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          caption_options: options.caption_options,
+        }),
+      ),
+    );
+  });
+
+  it("shows the caption look on the canvas without a playable preview: unavailable, or failing to play", async () => {
+    api.getHealth.mockResolvedValue({ ...HEALTH, caption_options: true });
+    api.getResult.mockResolvedValue(RESULT);
+    const options = jobOptions({
+      captions: true,
+      caption_options: {
+        text_color: "#4ADE80",
+        stroke_color: null,
+        highlight_color: null,
+        placement: "top",
+      },
+    });
+    api.getJob.mockResolvedValue(makeJob(options));
+    // No preview at all: the server can't make one for this moment.
+    api.getCandidateMedia.mockResolvedValue({
+      ...AVAILABLE_MEDIA,
+      preview: {
+        status: "unavailable",
+        kind: null,
+        url: null,
+        media_start_s: null,
+        media_end_s: null,
+        reason: "source_unavailable",
+        message: "The VOD can't be downloaded.",
+      },
+    });
+
+    const { unmount } = render(<ClipEditor />);
+    expect(await screen.findByText("Video unavailable")).toBeTruthy();
+    const expectSample = () => {
+      const sample = screen.getByTestId("caption-sample");
+      expect(
+        sample
+          .querySelector("[data-caption-edge]")
+          ?.getAttribute("data-caption-edge"),
+      ).toBe("top");
+      expect(
+        (sample.querySelector("[data-sample-style]") as HTMLElement).style
+          .color,
+      ).toBe("rgb(74, 222, 128)");
+    };
+    expectSample();
+    expect(
+      screen.getByTestId("editor-canvas").querySelector("video"),
+    ).toBeNull();
+    // With no video under the canvas's sample, the Captions panel shows its own preview.
+    fireEvent.click(screen.getByRole("button", { name: "Captions" }));
+    const preview = within(
+      screen.getByRole("region", { name: "Captions" }),
+    ).getByTestId("caption-options-preview");
+    expect(
+      preview
+        .querySelector("[data-caption-edge]")
+        ?.getAttribute("data-caption-edge"),
+    ).toBe("top");
+    unmount();
+
+    // A preview the browser can't play (a missing file, an unplayable codec).
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    render(<ClipEditor />);
+    const video = await screen.findByLabelText("Preview of clip 1");
+    fireEvent.error(video);
+    expect(await screen.findByText("Preview playback failed")).toBeTruthy();
+    expectSample();
+  });
+
+  it("warns that Top lands on the facecam only when the clip shows one", async () => {
+    api.getHealth.mockResolvedValue({ ...HEALTH, caption_options: true });
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    const options = jobOptions({
+      layout: "stacked",
+      captions: true,
+      caption_options: {
+        text_color: null,
+        stroke_color: null,
+        highlight_color: null,
+        placement: "top",
+      },
+    });
+    api.getJob.mockResolvedValue(makeJob(options));
+    const note = "On Split facecam, Top puts the captions over the facecam.";
+
+    // The framing found a facecam: the note.
+    api.getFraming.mockResolvedValue(FRAMING_READY);
+    const { unmount } = render(<ClipEditor />);
+    await readyCanvas();
+    fireEvent.click(screen.getByRole("button", { name: "Captions" }));
+    expect(
+      within(screen.getByRole("region", { name: "Captions" })).getByText(note),
+    ).toBeTruthy();
+    unmount();
+
+    // None was found (the render falls back): no note.
+    api.getFraming.mockResolvedValue({
+      ...FRAMING_READY,
+      facecam: null,
+      facecam_source: null,
+    });
+    render(<ClipEditor />);
+    await readyCanvas();
+    fireEvent.click(screen.getByRole("button", { name: "Captions" }));
+    const panel = screen.getByRole("region", { name: "Captions" });
+    expect(
+      within(panel).getByRole("group", {
+        name: "Caption colours and placement",
+      }),
+    ).toBeTruthy();
+    expect(within(panel).queryByText(note)).toBeNull();
+  });
+
+  it("doesn't call the server too old before /health answers, or when it can't be asked", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    // Still waiting: the control shows, waiting (disabled), without the "newer server" reason.
+    api.getHealth.mockReturnValue(new Promise(() => {}));
+    const { unmount } = render(<ClipEditor />);
+    await screen.findByLabelText("Preview of clip 1");
+    fireEvent.click(screen.getByRole("button", { name: "Captions" }));
+    let panel = screen.getByRole("region", { name: "Captions" });
+    expect(
+      within(panel).queryByTestId("caption-options-unsupported"),
+    ).toBeNull();
+    expect(
+      within(panel)
+        .getByRole("group", { name: "Caption colours and placement" })
+        .hasAttribute("inert"),
+    ).toBe(true);
+    unmount();
+
+    // The request failed: offered as usual (captions start off then; turning them on is enough).
+    api.getHealth.mockRejectedValue(new TypeError("Failed to fetch"));
+    render(<ClipEditor />);
+    await screen.findByLabelText("Preview of clip 1");
+    fireEvent.click(screen.getByRole("button", { name: "Captions" }));
+    panel = screen.getByRole("region", { name: "Captions" });
+    const show = within(panel).getByRole("switch", { name: "Show captions" });
+    await vi.waitFor(() =>
+      expect((show as HTMLButtonElement).disabled).toBe(false),
+    );
+    fireEvent.click(show);
+    await vi.waitFor(() =>
+      expect(
+        within(panel)
+          .getByRole("group", { name: "Caption colours and placement" })
+          .hasAttribute("inert"),
+      ).toBe(false),
+    );
+    expect(
+      within(panel).queryByTestId("caption-options-unsupported"),
+    ).toBeNull();
+  });
+
+  it("says caption colours need a newer server when it doesn't render them", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+
+    render(<ClipEditor />);
+    await readyCanvas();
+
+    fireEvent.click(screen.getByRole("button", { name: "Captions" }));
+    const panel = screen.getByRole("region", { name: "Captions" });
+    expect(
+      within(panel).getByTestId("caption-options-unsupported").textContent,
+    ).toMatch(/newer AutoClipper server/);
+    expect(
+      within(panel).queryByRole("group", {
+        name: "Caption colours and placement",
+      }),
+    ).toBeNull();
+  });
+
   it("starts on Split facecam for a stacked job, the framing's facecam in its box, and an untouched export is the automatic one (#268)", async () => {
     api.getResult.mockResolvedValue(RESULT);
     api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
@@ -631,10 +940,10 @@ describe("ClipEditor", () => {
     const picker = within(panel).getByRole("radiogroup", { name: "Layout" });
     expect(within(picker).getAllByRole("radio")).toHaveLength(4);
 
-    fireEvent.click(within(picker).getByRole("radio", { name: "Gameplay" }));
+    fireEvent.click(within(picker).getByRole("radio", { name: "Full frame" }));
     expect(canvas.getAttribute("data-layout")).toBe("fit");
     expect(within(canvas).queryByTestId("facecam-pane")).toBeNull();
-    // Gameplay shows the whole frame, so there's nothing to crop.
+    // Full frame shows the whole frame, so there's nothing to crop.
     expect(
       (screen.getByRole("button", { name: "Crop" }) as HTMLButtonElement)
         .disabled,
@@ -646,7 +955,9 @@ describe("ClipEditor", () => {
     expect(fitRequest.crop).toBeUndefined();
     expect(fitRequest.facecam_crop).toBeUndefined();
 
-    fireEvent.click(within(picker).getByRole("radio", { name: "ScreenShare" }));
+    fireEvent.click(
+      within(picker).getByRole("radio", { name: "Screen share" }),
+    );
     expect(canvas.getAttribute("data-layout")).toBe("screenshare");
     expect(within(canvas).getByTestId("facecam-pane")).toBeTruthy();
     fireEvent.click(exportButton());
@@ -1005,7 +1316,7 @@ describe("ClipEditor", () => {
     expect(request.crop).toEqual(toRequestRect(shown));
   });
 
-  it("draws the caption sample where the renderer puts it, on ScreenShare's seam", async () => {
+  it("draws the caption sample where the renderer puts it, on Screen share's seam", async () => {
     api.getResult.mockResolvedValue(RESULT);
     api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
     api.getFraming.mockResolvedValue(FRAMING_READY);
@@ -1025,8 +1336,8 @@ describe("ClipEditor", () => {
     expect(sample().style.bottom).toBe("19.3%");
     expect(sample().style.top).toBe("");
 
-    // ScreenShare: every style, Minimal too, is centred on the seam above the facecam.
-    await pickLayout("ScreenShare");
+    // Screen share: every style, Minimal too, is centred on the seam above the facecam.
+    await pickLayout("Screen share");
     const seam = screenshareTopFraction({ width: 1920, height: 1080 }) * 100;
     expect(parseFloat(sample().style.top)).toBeCloseTo(seam, 3);
     expect(sample().style.bottom).toBe("");
@@ -2145,7 +2456,7 @@ describe("ClipEditor", () => {
     }) as HTMLButtonElement;
     expect(reset.disabled).toBe(true);
 
-    await pickLayout("ScreenShare");
+    await pickLayout("Screen share");
     fireEvent.click(screen.getByRole("button", { name: "Crop" }));
     fireEvent.keyDown(screen.getByRole("group", { name: "Facecam box" }), {
       key: "ArrowLeft",
@@ -2233,5 +2544,37 @@ describe("ClipEditor", () => {
     const polls = api.getExport.mock.calls.length;
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(api.getExport.mock.calls.length).toBe(polls);
+  });
+});
+
+describe("facecamNote", () => {
+  it("says where the box starts, and when the facecam is remembered or the clip is framed in parts", () => {
+    expect(facecamNote({ status: "ready", framing: FRAMING_READY })).toBe(
+      "The facecam box starts where the facecam was detected.",
+    );
+    expect(
+      facecamNote({
+        status: "ready",
+        framing: { ...FRAMING_READY, facecam_remembered: "vod" },
+      }),
+    ).toBe(
+      "The facecam box starts where the facecam was detected. It's where this stream's facecam usually sits.",
+    );
+    expect(
+      facecamNote({
+        status: "ready",
+        framing: {
+          ...FRAMING_READY,
+          facecam_remembered: "channel",
+          parts: [
+            { start_s: 118, end_s: 130, kind: "facecam" },
+            { start_s: 130, end_s: 148, kind: "full_camera" },
+          ],
+        },
+      }),
+    ).toBe(
+      "The facecam box starts where the facecam was detected. It's where this channel's facecam sat in earlier streams. Split facecam frames this clip in 2 parts, as the camera changes.",
+    );
+    expect(facecamNote({ status: "loading" })).toMatch(/bottom-left corner/);
   });
 });

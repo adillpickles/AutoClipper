@@ -21,6 +21,10 @@ export function settingsPage(page: Page) {
     newProfile: page.getByRole("button", { name: /^new profile$/i }),
     nameField: page.getByRole("textbox", { name: /^profile name$/i }),
     editor: page.getByTestId("profile-editor"),
+    /** The editor's layout choices: an example picture of each layout, with its name. */
+    layouts: page
+      .getByTestId("profile-editor")
+      .getByRole("radiogroup", { name: /^layout$/i }),
     saved: page.getByRole("status").filter({ hasText: /^saved$/i }),
     folder: page.getByRole("textbox", { name: /^output folder$/i }),
   };

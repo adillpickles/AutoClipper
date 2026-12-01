@@ -5,9 +5,20 @@ import {
   RENDER_TIMEOUT_MS,
   freshVodUrl,
   highlightedJobId,
+  openSetup,
   startAnalysis,
 } from "./flows";
-import { EDITOR_URL, RESULTS_URL, editorPage, resultsPage } from "./selectors";
+import {
+  EDITOR_URL,
+  LIBRARY_HIGHLIGHT_URL,
+  RESULTS_URL,
+  editorPage,
+  resultsPage,
+  setupPage,
+} from "./selectors";
+
+/** Requests can be watched on the network only against a real backend. */
+const BACKEND = Boolean(process.env.E2E_API_ORIGIN?.trim());
 
 // The clip editor on a phone. With a playable preview the trim region also shows the playback
 // row and "Set start/end to playhead", which once made the page wider than the screen and
@@ -50,6 +61,56 @@ function onScreen(box: {
   );
 }
 
+/**
+ * The title reads as a heading, and Reset and Export are full-size buttons with room between
+ * them and away from the window's corner.
+ */
+async function expectRoomyTopBar(page: Page) {
+  const editor = editorPage(page);
+  const fontSize = await editor.title.evaluate((heading) =>
+    parseFloat(getComputedStyle(heading).fontSize),
+  );
+  expect(fontSize).toBeGreaterThanOrEqual(18);
+  const reset = (await editor.reset.boundingBox())!;
+  const exportBox = (await editor.exportButton.boundingBox())!;
+  expect(reset.height).toBeGreaterThanOrEqual(40);
+  expect(exportBox.height).toBeGreaterThanOrEqual(40);
+  expect(exportBox.width).toBeGreaterThanOrEqual(96);
+  expect(exportBox.x - (reset.x + reset.width)).toBeGreaterThanOrEqual(8);
+  const { innerWidth } = await page.evaluate(() => ({
+    innerWidth: window.innerWidth,
+  }));
+  expect(innerWidth - (exportBox.x + exportBox.width)).toBeGreaterThanOrEqual(
+    20,
+  );
+  expect(exportBox.y).toBeGreaterThanOrEqual(8);
+}
+
+/**
+ * On a phone the clip's title keeps a readable width beside the actions, also while the clip
+ * exports, and a title too long for one line shows on two rather than being cut at one.
+ */
+async function expectPhoneTitleRoom(page: Page) {
+  const title = page.getByTestId("clip-title");
+  const { cut, lines, width } = await title.evaluate((element) => {
+    const lineHeight = parseFloat(getComputedStyle(element).lineHeight);
+    return {
+      // Cut short: across (on one line) or down (past the second line).
+      cut:
+        element.scrollWidth > element.clientWidth + 1 ||
+        element.scrollHeight > element.clientHeight + 1,
+      lines: element.clientHeight / lineHeight,
+      width: element.getBoundingClientRect().width,
+    };
+  });
+  // A title that shows whole needs no more room; a longer one gets two lines of at least 84px
+  // (with every status chip the top bar can show, a server's setup warning included).
+  if (cut) {
+    expect(width).toBeGreaterThanOrEqual(84);
+    expect(lines).toBeGreaterThan(1.9);
+  }
+}
+
 test("the clip editor fits a phone screen with a playable preview", async ({
   page,
 }) => {
@@ -81,9 +142,11 @@ test("the clip editor fits a phone screen with a playable preview", async ({
   await expect(chatLane).toBeVisible();
   const chat = await chatLane.boundingBox();
   expect(chat && chat.y + chat.height).toBeLessThanOrEqual(DESKTOP.height - 16);
+  await expectRoomyTopBar(page);
 
   await page.setViewportSize(PHONE);
   await expect(editor.canvas).toBeVisible();
+  await expectPhoneTitleRoom(page);
   await expect(editor.setStartToPlayhead).toBeVisible();
   await expectNoSidewaysScroll(page);
 
@@ -174,10 +237,10 @@ test("the clip editor fits a phone screen with a playable preview", async ({
   expect(topmost).toBe("main");
   await facecam.click();
   await expect(facecam).toBeFocused();
-  // ScreenShare's screen box starts as the whole frame, around the facecam box: focusing it
+  // Screen share's screen box starts as the whole frame, around the facecam box: focusing it
   // must not cover the facecam box.
   await editor.layout.click();
-  await editor.layoutOption(/^screenshare$/i).click();
+  await editor.layoutOption(/^screen share$/i).click();
   await editor.cropBox(/^screen box$/i).click({ position: { x: 4, y: 40 } });
   await expect(editor.cropBox(/^screen box$/i)).toBeFocused();
   await facecam.click();
@@ -187,6 +250,9 @@ test("the clip editor fits a phone screen with a playable preview", async ({
   // After an export the top bar also holds the download and Share; the rank and title keep
   // some room and nothing in the bar leaves the screen.
   await editor.exportButton.click();
+  // While it exports, the compact progress pill leaves the title its room.
+  await expect(page.getByTestId("export-progress")).toBeVisible();
+  await expectPhoneTitleRoom(page);
   await expect(editor.download).toBeVisible({ timeout: RENDER_TIMEOUT_MS });
   const heading = await editor.title.boundingBox();
   expect(heading && heading.width >= 24).toBe(true);
@@ -199,4 +265,105 @@ test("the clip editor fits a phone screen with a playable preview", async ({
     expect(box && onScreen(box)).toBe(true);
   }
   await expectNoSidewaysScroll(page);
+});
+
+test("a job's caption colours reach its clips, and an untouched export is the automatic clip", async ({
+  page,
+}) => {
+  test.setTimeout(RENDER_TEST_TIMEOUT_MS);
+  await page.setViewportSize(DESKTOP);
+  await page.goto("/");
+  await openSetup(page, freshVodUrl());
+
+  // Green text at the top, chosen for this VOD under Customise (when the server can caption).
+  const setup = setupPage(page);
+  await setup.customiseToggle.click();
+  const colours = setup.customise.getByRole("group", {
+    name: /^caption colours and placement$/i,
+  });
+  // Settled first: the colours, the reason they need a newer server, or captions off (a server
+  // that can't caption), so the check below never skips the colours just for being early.
+  const captionsSwitch = setup.customise.getByRole("switch", {
+    name: /^captions$/i,
+  });
+  await expect(captionsSwitch).toBeVisible();
+  if ((await captionsSwitch.getAttribute("aria-checked")) === "true") {
+    await expect(
+      colours.or(setup.customise.getByTestId("caption-options-unsupported")),
+    ).toBeVisible();
+  }
+  const captioned = await colours.isVisible();
+  if (captioned) {
+    await colours
+      .getByRole("radiogroup", { name: /^text$/i })
+      .getByRole("radio", { name: /^green$/i })
+      .click();
+    await colours.getByRole("radio", { name: /^top$/i }).click();
+  }
+  await setup.findMoments.click();
+  await page.waitForURL(
+    (url) =>
+      LIBRARY_HIGHLIGHT_URL.test(url.pathname + url.search) ||
+      RESULTS_URL.test(url.pathname),
+  );
+  if (!RESULTS_URL.test(new URL(page.url()).pathname)) {
+    await page.goto(`/jobs/${highlightedJobId(page)}`);
+  }
+  await page.waitForURL(RESULTS_URL);
+  const results = resultsPage(page);
+  await expect(results.count).toBeVisible({ timeout: 90_000 });
+  await results.editClip(1).click();
+  await page.waitForURL(EDITOR_URL);
+  const editor = editorPage(page);
+  await expect(editor.canvas).toBeVisible();
+
+  // The canvas shows the job's look: the sample at the top, in green.
+  if (captioned) {
+    const sample = page.getByTestId("caption-sample");
+    await expect(sample.locator("[data-caption-edge]")).toHaveAttribute(
+      "data-caption-edge",
+      "top",
+    );
+    await expect(sample.locator("[data-sample-style]")).toHaveCSS(
+      "color",
+      "rgb(74, 222, 128)",
+    );
+  }
+
+  // Exported untouched, it asks for exactly the automatic render, which the server hands back:
+  // every export posted from here on is answered 200 (a match), never 201 (a new render).
+  const candidateId = decodeURIComponent(
+    new URL(page.url()).pathname.split("/").pop() ?? "",
+  );
+  const posted: { status: number; body: Record<string, unknown> }[] = [];
+  page.on("response", (response) => {
+    const request = response.request();
+    if (
+      request.method() === "POST" &&
+      new URL(response.url()).pathname.endsWith("/api/v1/exports") &&
+      (request.postDataJSON() as { candidate_id?: string })?.candidate_id ===
+        candidateId
+    ) {
+      posted.push({
+        status: response.status(),
+        body: request.postDataJSON() as Record<string, unknown>,
+      });
+    }
+  });
+  await expect(editor.exportButton).toBeEnabled({ timeout: 60_000 });
+  await editor.exportButton.click();
+  await expect(editor.download).toBeVisible({ timeout: RENDER_TIMEOUT_MS });
+  if (BACKEND) {
+    expect(posted.length).toBeGreaterThan(0);
+    expect(posted.map((entry) => entry.status)).toEqual(posted.map(() => 200));
+    const sent = posted[posted.length - 1].body;
+    if (captioned && sent.captions === true) {
+      expect(sent.caption_options).toEqual({
+        text_color: "#4ADE80",
+        stroke_color: null,
+        highlight_color: null,
+        placement: "top",
+      });
+    }
+  }
 });

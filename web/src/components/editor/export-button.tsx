@@ -6,10 +6,11 @@ import { buttonClasses, FOCUS_RING } from "@/components/ui/button";
 import type { Export } from "@/lib/api/types";
 import { renderPercent } from "@/lib/render-progress";
 
-const RENDERING_CLASS = `relative inline-flex h-8 min-w-28 cursor-default items-center justify-center overflow-hidden rounded-pill border border-primary/60 px-3.5 text-sm font-semibold whitespace-nowrap tabular-nums ${FOCUS_RING}`;
+// Compact on a phone (just the percentage shows), so the clip's title keeps its room.
+const RENDERING_CLASS = `relative inline-flex h-10 min-w-16 cursor-default items-center justify-center overflow-hidden rounded-pill border border-primary/60 px-3 text-label font-semibold whitespace-nowrap tabular-nums sm:min-w-32 sm:px-5 ${FOCUS_RING}`;
 
 /**
- * The editor's main action: a white "Export" pill. While the clip renders it becomes a pill
+ * The editor's main action: a large white "Export" pill. While the clip renders it becomes a pill
  * that fills up with the render's progress ("Exporting 40%", or "Queued" while it waits).
  *
  * It's one `<button>` from start to finish, so keyboard focus stays on it while the clip
@@ -41,7 +42,11 @@ export function ExportButton({
         onClick={onExport}
         disabled={disabled}
         aria-describedby={describedBy}
-        className={buttonClasses({ size: "sm", className })}
+        className={buttonClasses({
+          size: "lg",
+          // Compact on a phone, where the clip's title needs the room.
+          className: `max-sm:px-4 sm:min-w-32 ${className ?? ""}`,
+        })}
       >
         Export
       </button>
@@ -84,7 +89,15 @@ export function ExportButton({
         data-testid="export-progress"
         className="relative text-white mix-blend-difference"
       >
-        {text}
+        {queued || percent === null ? (
+          text
+        ) : (
+          <>
+            {/* "88%" on a phone; the progress bar's value text says it in full. */}
+            <span className="max-sm:hidden">Exporting </span>
+            {percent}%
+          </>
+        )}
       </span>
     </button>
   );

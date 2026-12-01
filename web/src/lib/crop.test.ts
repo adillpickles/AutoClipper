@@ -78,19 +78,19 @@ describe("aspects and panes", () => {
     // Split facecam: 1080 × 1920·(1−f) below a 1080 × 1920·f facecam.
     expect(mainPaneAspect("stacked", SOURCE, F)).toBeCloseTo(1080 / 1248);
     expect(facecamPaneAspect("stacked", SOURCE, F)).toBeCloseTo(1080 / 672);
-    // ScreenShare: the whole frame fit to width on top, the facecam in the rest.
+    // Screen share: the whole frame fit to width on top, the facecam in the rest.
     expect(mainPaneAspect("screenshare", SOURCE, F)).toBeCloseTo(16 / 9);
     expect(facecamPaneAspect("screenshare", SOURCE, F)).toBeCloseTo(
       1080 / (1920 - 607.5),
     );
     expect(fitToWidthFraction(SOURCE)).toBeCloseTo(607.5 / 1920);
-    // Gameplay takes no crop at all.
+    // Full frame takes no crop at all.
     expect(mainPaneAspect("fit", SOURCE, F)).toBeNull();
     expect(facecamPaneAspect("fit", SOURCE, F)).toBeNull();
     expect(facecamPaneAspect("center_crop", SOURCE, F)).toBeNull();
   });
 
-  it("caps the ScreenShare top pane at 1248 px so the facecam keeps 35 %", () => {
+  it("caps the Screen share top pane at 1248 px so the facecam keeps 35 %", () => {
     expect(screenshareTopFraction(SOURCE)).toBeCloseTo(607.5 / 1920);
     expect(screenshareTopFraction({ width: 1080, height: 1080 })).toBeCloseTo(
       1080 / 1920,
@@ -106,7 +106,7 @@ describe("aspects and panes", () => {
     expect(crop.w).toBeCloseTo(1);
     expect(pixelAspect(crop, vertical)).toBeCloseTo(1080 / 1248);
     expect(crop.y + crop.h / 2).toBeCloseTo(0.5);
-    // The Gameplay band isn't capped.
+    // The Full frame band isn't capped.
     expect(fitToWidthFraction(vertical)).toBeCloseTo(1);
   });
 
@@ -422,7 +422,7 @@ describe("starting boxes", () => {
     expect(crop.x + crop.w / 2).toBeCloseTo(0.5);
   });
 
-  it("starts ScreenShare with the whole frame and Gameplay with no box", () => {
+  it("starts Screen share with the whole frame and Full frame with no box", () => {
     expect(defaultMainCrop("screenshare", SOURCE, F, MOCK_FACECAM)).toEqual({
       x: 0,
       y: 0,

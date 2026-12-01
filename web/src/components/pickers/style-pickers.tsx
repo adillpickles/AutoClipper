@@ -1,40 +1,47 @@
 "use client";
 
-// The layout and caption-style thumbnail pickers, shared by the setup page and settings so a
-// profile's layout and caption style look the same everywhere.
+// The layout and caption-style pickers, shared by the setup page, settings and the clip editor
+// so a profile's layout and caption style look the same everywhere.
 
 import type { ComponentProps } from "react";
 
-import { ThumbPicker } from "@/components/ui/thumb-picker";
-import type { CaptionStyle } from "@/lib/api/types";
+import type { CaptionOptions, CaptionStyle } from "@/lib/api/types";
 import {
   CAPTION_STYLE_LABELS,
+  LAYOUT_DESCRIPTIONS,
   LAYOUT_LABELS,
   type SetupLayout,
 } from "@/lib/profiles";
 
+import { PreviewPicker } from "./preview-picker";
 import { CaptionStyleThumb, LayoutThumb } from "./style-thumbs";
 
 type PickerProps<T extends string> = Omit<
-  ComponentProps<typeof ThumbPicker<T>>,
+  ComponentProps<typeof PreviewPicker<T>>,
   "label" | "options"
 >;
 
-/** 9:16 layout diagrams for `layouts` (what the server renders, in picker order). */
+/**
+ * The example picture of each of `layouts` (what the server renders, in picker order), with its
+ * name and what it does: the selected layout's line under the pictures by default (`describe`).
+ */
 export function LayoutThumbPicker({
   layouts,
   label = "Layout",
+  describe = "selected",
   ...rest
 }: PickerProps<SetupLayout> & {
   layouts: readonly SetupLayout[];
   label?: string;
 }) {
   return (
-    <ThumbPicker
+    <PreviewPicker
       label={label}
+      describe={describe}
       options={layouts.map((layout) => ({
         value: layout,
         label: LAYOUT_LABELS[layout],
+        description: LAYOUT_DESCRIPTIONS[layout],
         thumb: <LayoutThumb layout={layout} />,
       }))}
       {...rest}
@@ -43,28 +50,32 @@ export function LayoutThumbPicker({
 }
 
 /**
- * Sample words in each of `styles` (what the server renders): 3:4 cards, or `compact` 84px
- * landscape tiles where space is short (settings' editor).
+ * Sample words in each of `styles` (what the server renders), centred on a dark card and drawn in
+ * `captionOptions`' colours: 3:4 cards by default, or `compact` landscape tiles where space is
+ * short.
  */
 export function CaptionStylePicker({
   styles,
   label = "Caption style",
   compact = false,
+  captionOptions = null,
   ...rest
 }: PickerProps<CaptionStyle> & {
   styles: readonly CaptionStyle[];
   label?: string;
   compact?: boolean;
+  /** Caption colours (§ 6.6a): each sample is drawn in them, so the styles preview the look. */
+  captionOptions?: CaptionOptions | null;
 }) {
   return (
-    <ThumbPicker
+    <PreviewPicker
       label={label}
       aspect={compact ? "4/3" : "3/4"}
       thumbClassName={compact ? "w-[5.25rem]" : "w-[4.75rem]"}
       options={styles.map((style) => ({
         value: style,
         label: CAPTION_STYLE_LABELS[style],
-        thumb: <CaptionStyleThumb style={style} compact={compact} />,
+        thumb: <CaptionStyleThumb style={style} options={captionOptions} />,
       }))}
       {...rest}
     />
