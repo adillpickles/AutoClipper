@@ -5,9 +5,20 @@ import {
   RENDER_TIMEOUT_MS,
   freshVodUrl,
   highlightedJobId,
+  openSetup,
   startAnalysis,
 } from "./flows";
-import { EDITOR_URL, RESULTS_URL, editorPage, resultsPage } from "./selectors";
+import {
+  EDITOR_URL,
+  LIBRARY_HIGHLIGHT_URL,
+  RESULTS_URL,
+  editorPage,
+  resultsPage,
+  setupPage,
+} from "./selectors";
+
+/** Requests can be watched on the network only against a real backend. */
+const BACKEND = Boolean(process.env.E2E_API_ORIGIN?.trim());
 
 // The clip editor on a phone. With a playable preview the trim region also shows the playback
 // row and "Set start/end to playhead", which once made the page wider than the screen and
@@ -254,4 +265,94 @@ test("the clip editor fits a phone screen with a playable preview", async ({
     expect(box && onScreen(box)).toBe(true);
   }
   await expectNoSidewaysScroll(page);
+});
+
+test("a job's caption colours reach its clips, and an untouched export is the automatic clip", async ({
+  page,
+}) => {
+  test.setTimeout(RENDER_TEST_TIMEOUT_MS);
+  await page.setViewportSize(DESKTOP);
+  await page.goto("/");
+  await openSetup(page, freshVodUrl());
+
+  // Green text at the top, chosen for this VOD under Customise (when the server can caption).
+  const setup = setupPage(page);
+  await setup.customiseToggle.click();
+  const colours = setup.customise.getByRole("group", {
+    name: /^caption colours and placement$/i,
+  });
+  const captioned = await colours.isVisible();
+  if (captioned) {
+    await colours
+      .getByRole("radiogroup", { name: /^text$/i })
+      .getByRole("radio", { name: /^green$/i })
+      .click();
+    await colours.getByRole("radio", { name: /^top$/i }).click();
+  }
+  await setup.findMoments.click();
+  await page.waitForURL(
+    (url) =>
+      LIBRARY_HIGHLIGHT_URL.test(url.pathname + url.search) ||
+      RESULTS_URL.test(url.pathname),
+  );
+  if (!RESULTS_URL.test(new URL(page.url()).pathname)) {
+    await page.goto(`/jobs/${highlightedJobId(page)}`);
+  }
+  await page.waitForURL(RESULTS_URL);
+  const results = resultsPage(page);
+  await expect(results.count).toBeVisible({ timeout: 90_000 });
+  await results.editClip(1).click();
+  await page.waitForURL(EDITOR_URL);
+  const editor = editorPage(page);
+  await expect(editor.canvas).toBeVisible();
+
+  // The canvas shows the job's look: the sample at the top, in green.
+  if (captioned) {
+    const sample = page.getByTestId("caption-sample");
+    await expect(sample.locator("[data-caption-edge]")).toHaveAttribute(
+      "data-caption-edge",
+      "top",
+    );
+    await expect(sample.locator("[data-sample-style]")).toHaveCSS(
+      "color",
+      "rgb(74, 222, 128)",
+    );
+  }
+
+  // Exported untouched, it asks for exactly the automatic render, which the server hands back:
+  // every export posted from here on is answered 200 (a match), never 201 (a new render).
+  const candidateId = decodeURIComponent(
+    new URL(page.url()).pathname.split("/").pop() ?? "",
+  );
+  const posted: { status: number; body: Record<string, unknown> }[] = [];
+  page.on("response", (response) => {
+    const request = response.request();
+    if (
+      request.method() === "POST" &&
+      new URL(response.url()).pathname.endsWith("/api/v1/exports") &&
+      (request.postDataJSON() as { candidate_id?: string })?.candidate_id ===
+        candidateId
+    ) {
+      posted.push({
+        status: response.status(),
+        body: request.postDataJSON() as Record<string, unknown>,
+      });
+    }
+  });
+  await expect(editor.exportButton).toBeEnabled({ timeout: 60_000 });
+  await editor.exportButton.click();
+  await expect(editor.download).toBeVisible({ timeout: RENDER_TIMEOUT_MS });
+  if (BACKEND) {
+    expect(posted.length).toBeGreaterThan(0);
+    expect(posted.map((entry) => entry.status)).toEqual(posted.map(() => 200));
+    const sent = posted[posted.length - 1].body;
+    if (captioned && sent.captions === true) {
+      expect(sent.caption_options).toEqual({
+        text_color: "#4ADE80",
+        stroke_color: null,
+        highlight_color: null,
+        placement: "top",
+      });
+    }
+  }
 });
