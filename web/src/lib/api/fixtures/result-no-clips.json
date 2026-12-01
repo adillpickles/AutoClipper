@@ -43,6 +43,21 @@
       "signal_strength": {
         "chat_z": 2.4,
         "audio_z": 1.1
+      },
+      "display_score": 58,
+      "grades": {
+        "chat": {
+          "grade": "B",
+          "note": "Clearly more hype in chat than usual"
+        },
+        "audio": {
+          "grade": "C",
+          "note": "A little louder than usual"
+        },
+        "viewer_clips": {
+          "grade": null,
+          "note": "Nobody has clipped this VOD yet, so the score leaves viewer clips out"
+        }
       }
     }
   ],

@@ -1939,7 +1939,7 @@ Minor changes too: optional request fields with defaults that keep the behaviour
 | `VodInfo.existing_job_finished_at`, `active_job_id` (§ 3.10) | Real | Real |
 | Deleting a Library row, `deleted_job_ids` (§ 3.8) | Real | Real, plus the VOD's saved analysis when no job of it is left |
 | A job's thumbnail without a lookup (§ 3.7) | From the scenario | From Twitch when the job starts |
-| `Candidate.display_score`, `grades` (§ 4.2) | Fixture mode only; the mock backend's scenarios gain them with #303 | Computed by #303 |
+| `Candidate.display_score`, `grades` (§ 4.2) | On the scenario candidates, as in § 4.7 | Computed (#303), with the result's clip total and the chat replay's lost stretches |
 
 ## 11. Mock scenarios (#28)
 
@@ -1971,7 +1971,7 @@ Each mock job should take a few seconds so `queued` and `running` are visible, a
 **1.2 additions in the mock (#259).** Both mocks implement every 1.2 endpoint and field (§ 10.1) so the screens can be built against them:
 
 - **Jobs** store and echo their options and reuse jobs like the server (§ 3.1); a mock job's analysis ignores the range and `clip_length`. While a job runs, `Progress.overall_fraction` rises and `eta_s` falls (the mock backend counts six equal stages of `--step-s` each; the fixture mode the job's whole run), queued jobs report `queue_position`, and a job's summary has the scenario's `title`, channel, `broadcaster_login`, avatar and thumbnail from the moment it's created (except `9000000004`, which Twitch doesn't have). A reuse merges the outputs as in § 3.1. A `range_start_s` that leaves under a minute of the scenario's VOD (e.g. `250` on the 300 s `9000000003`) fails the job with `invalid_range` at `resolving_vod`, as the worker check of § 3.5 will. Exports and highlights videos estimate `overall_fraction` too, and channel listings report `active_job_id`. The mock's avatars and thumbnails are small generated SVG `data:` URLs; clients use them like any image URL.
-- **Candidates** of every scenario carry `signal_strength`, matching their `signal_details` (e.g. `c001` of the first § 4.7 result has `chat_z` 3.4 and `audio_z` 2.6; `9000000003` has `chat_z: null`). In the fixture mode they also carry the § 4.7 examples' `display_score`, `grades` and plain `reason` (#302; the first two from `web/src/lib/api/fixtures/candidate-scores.json`, kept apart from the result files the backend's tests load until its model has them): a spread of scores, an unavailable audio grade (`c003` of the first result) and an unavailable chat grade (`9000000003`), and `9000000003`'s second candidate as a result saved before them has it. The mock backend's candidates gain them when the scores lane (#303) computes them.
+- **Candidates** of every scenario carry `signal_strength`, matching their `signal_details` (e.g. `c001` of the first § 4.7 result has `chat_z` 3.4 and `audio_z` 2.6; `9000000003` has `chat_z: null`). In both mocks they also carry the § 4.7 examples' `display_score`, `grades` and plain `reason` (#302, on the scale of [scores and grades](../ml/scores-and-grades.md)): a spread of scores, an unavailable audio grade (`c003` of the first result), an unavailable chat grade (`9000000003`) and an unavailable viewer-clips grade (`9000000002`), and `9000000003`'s second candidate as a result saved before them has it.
 - **VOD lookup** (§ 3.10) returns the scenario's VOD for any valid ID, with `existing_job_id` set once a job of that VOD is done, and these lookup failures (the jobs of these IDs behave like any other ID's):
 
 | `vod` | Lookup outcome |

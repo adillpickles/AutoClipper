@@ -728,3 +728,42 @@ def test_automatic_renders_survive_a_restart_and_are_unknown_for_older_jobs(
     # Unknown, not "nothing to render".
     assert again.get(f"{API}/jobs/{old['job_id']}").json()["automatic_renders"] is None
     assert _summary(again, old["job_id"])["automatic_renders"] is None
+
+
+@pytest.mark.parametrize("video_id", ["9000000001", "9000000002", "9000000003"])
+def test_the_mocks_scores_follow_the_documented_scale(video_id: str) -> None:
+    """The scenario candidates' grades and display scores are what #303's scale gives."""
+    from autoclipper.models.explain import (
+        clip_points,
+        display_score_for,
+        grade_for_points,
+        z_points,
+    )
+
+    result = mock.scenario_for(video_id).result
+    assert result is not None
+    for candidate in result.candidates:
+        if candidate.grades is None:  # a candidate as saved before #303
+            assert candidate.display_score is None
+            continue
+        strength = candidate.signal_strength
+        assert strength is not None
+        readings = {
+            "chat": strength.chat_z,
+            "audio": strength.audio_z,
+            "viewer_clips": candidate.n_viewer_clips,
+        }
+        points: dict[str, float | None] = {}
+        for family, reading in readings.items():
+            grade = getattr(candidate.grades, family)
+            if grade.grade is None:
+                points[family] = None
+                continue
+            assert reading is not None
+            value = (
+                clip_points(int(reading)) if family == "viewer_clips" else z_points(float(reading))
+            )
+            points[family] = value
+            assert grade.grade == grade_for_points(value), (candidate.candidate_id, family)
+        assert candidate.display_score == display_score_for(points)  # type: ignore[arg-type]
+        assert not any(ch.isdigit() for ch in candidate.reason or "")

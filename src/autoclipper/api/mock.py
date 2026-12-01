@@ -19,6 +19,7 @@ from autoclipper.analysis import (
     AnalysisResult,
     AnalysisWarning,
     Candidate,
+    CandidateGrades,
     ScorerInfo,
     SignalDetail,
     SignalStrength,
@@ -98,6 +99,26 @@ def _vod(video_id: str, number: int, duration_s: float, created_at: datetime) ->
 
 _GENERATED_AT: Final = datetime(2026, 10, 19, 15, 2, 41, tzinfo=UTC)
 
+type _Grade = tuple[str | None, str]
+"""A family's letter (None when it wasn't available) and its note."""
+
+_CLIPPED_ELSEWHERE: Final = "Viewers clipped other moments of this stream, but not this one"
+
+
+def _grades(chat: _Grade, audio: _Grade, viewer_clips: _Grade) -> CandidateGrades:
+    """A scenario candidate's grades (#303, docs/ml/scores-and-grades.md), as the § 4.7 examples."""
+    return CandidateGrades.model_validate(
+        {
+            family: {"grade": grade, "note": note}
+            for family, (grade, note) in (
+                ("chat", chat),
+                ("audio", audio),
+                ("viewer_clips", viewer_clips),
+            )
+        }
+    )
+
+
 _EXAMPLE_CANDIDATES: Final = (
     Candidate(
         candidate_id="c001",
@@ -110,8 +131,8 @@ _EXAMPLE_CANDIDATES: Final = (
         top_signals=("chat_msg_rate_z", "audio_rms_max_z"),
         title="Loud audio & laughing chat",
         reason=(
-            "Chat jumped to 6\u00d7 its usual rate with lots of laugh reactions; "
-            "loudest moment of the stream; 3 viewer clips"
+            "Chat erupted in laughter while the stream hit its loudest point, and a few viewers "
+            "clipped it"
         ),
         signal_details=(
             SignalDetail(
@@ -132,6 +153,12 @@ _EXAMPLE_CANDIDATES: Final = (
             ),
         ),
         signal_strength=SignalStrength(chat_z=3.4, audio_z=2.6),
+        display_score=75,
+        grades=_grades(
+            ("A", "Chat was far busier than usual"),
+            ("B", "Clearly louder than usual for this stream"),
+            ("B", "A few viewers clipped this moment"),
+        ),
     ),
     Candidate(
         candidate_id="c002",
@@ -143,7 +170,7 @@ _EXAMPLE_CANDIDATES: Final = (
         n_viewer_clips=0,
         top_signals=("audio_rms_max_z",),
         title="Loud audio spike",
-        reason="Sudden audio loudness spike; trimmed cleanly on speech pauses",
+        reason="The audio got loud",
         signal_details=(
             SignalDetail(
                 kind="audio_loudness",
@@ -157,6 +184,12 @@ _EXAMPLE_CANDIDATES: Final = (
             ),
         ),
         signal_strength=SignalStrength(chat_z=0.8, audio_z=2.9),
+        display_score=44,
+        grades=_grades(
+            ("D", "Chat stayed near its usual pace"),
+            ("B", "Clearly louder than usual for this stream"),
+            ("D", _CLIPPED_ELSEWHERE),
+        ),
     ),
     Candidate(
         candidate_id="c003",
@@ -168,7 +201,7 @@ _EXAMPLE_CANDIDATES: Final = (
         n_viewer_clips=1,
         top_signals=(),
         title="Viewer-clipped moment",
-        reason="1 viewer clip",
+        reason="A viewer clipped it",
         signal_details=(
             SignalDetail(
                 kind="viewer_clips",
@@ -177,6 +210,16 @@ _EXAMPLE_CANDIDATES: Final = (
             ),
         ),
         signal_strength=SignalStrength(chat_z=0.6, audio_z=0.4),
+        display_score=33,
+        grades=_grades(
+            ("D", "Chat stayed near its usual pace"),
+            (
+                None,
+                "The audio is silent here (often music muted out of the VOD), so the score "
+                "leaves it out",
+            ),
+            ("C", "One viewer clipped this moment"),
+        ),
     ),
 )
 
@@ -274,7 +317,7 @@ def scenario_for(video_id: str) -> Scenario:
                     n_viewer_clips=0,
                     top_signals=("chat_msg_rate_z",),
                     title="Hype chat surge",
-                    reason="Chat jumped to 4\u00d7 its usual rate with lots of hype reactions",
+                    reason="Chat got hyped",
                     signal_details=(
                         SignalDetail(
                             kind="chat_rate",
@@ -288,6 +331,15 @@ def scenario_for(video_id: str) -> Scenario:
                         ),
                     ),
                     signal_strength=SignalStrength(chat_z=2.4, audio_z=1.1),
+                    display_score=58,
+                    grades=_grades(
+                        ("B", "Clearly more hype in chat than usual"),
+                        ("C", "A little louder than usual"),
+                        (
+                            None,
+                            "Nobody has clipped this VOD yet, so the score leaves viewer clips out",
+                        ),
+                    ),
                 ),
             ),
         )
@@ -312,7 +364,7 @@ def scenario_for(video_id: str) -> Scenario:
                     n_viewer_clips=0,
                     top_signals=("audio_rms_max_z",),
                     title="Loudest moment of stream",
-                    reason="Loudest moment of the stream",
+                    reason="The stream hit its loudest point",
                     signal_details=(
                         SignalDetail(
                             kind="audio_loudness",
@@ -321,7 +373,18 @@ def scenario_for(video_id: str) -> Scenario:
                         ),
                     ),
                     signal_strength=SignalStrength(chat_z=None, audio_z=2.1),
+                    display_score=45,
+                    grades=_grades(
+                        (
+                            None,
+                            "No chat replay was available for this VOD, so the score leaves "
+                            "chat out",
+                        ),
+                        ("B", "Clearly louder than usual for this stream"),
+                        ("D", _CLIPPED_ELSEWHERE),
+                    ),
                 ),
+                # As a result saved before #303 has it: no display score, no grades.
                 Candidate(
                     candidate_id="c002",
                     rank=2,

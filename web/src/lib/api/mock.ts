@@ -6,7 +6,6 @@
 
 import type { ApiClient } from "@/lib/api/client";
 import { ApiRequestError } from "@/lib/api/errors";
-import candidateScores from "@/lib/api/fixtures/candidate-scores.json";
 import chatMissing from "@/lib/api/fixtures/result-chat-missing.json";
 import emptyResult from "@/lib/api/fixtures/result-empty.json";
 import exampleResult from "@/lib/api/fixtures/result-example.json";
@@ -110,43 +109,19 @@ const AUDIO_MISSING: AnalysisWarning = {
     "Audio isn't available for this VOD, so moments are ranked from chat and viewer clips only.",
 };
 
-/**
- * A fixture result with the score fields of `candidate-scores.json` (#302, contract § 4.2).
- * They're kept apart from the `result-*.json` files, which the backend's tests load with its
- * own result model; it gains `display_score` and `grades` with #303.
- */
-function withScores(
-  fixture: unknown,
-  scores: Record<string, Pick<Candidate, "display_score" | "grades">>,
-): AnalysisResult {
-  const base = fixture as AnalysisResult;
-  return {
-    ...base,
-    candidates: base.candidates.map((candidate) => ({
-      ...candidate,
-      ...scores[candidate.candidate_id],
-    })),
-  };
-}
-
-const SCORES = candidateScores as Record<
-  string,
-  Record<string, Pick<Candidate, "display_score" | "grades">>
->;
-
 function scenarioFor(videoId: string): Scenario {
-  const result = (fixture: unknown, name: string): AnalysisResult =>
-    withScores(fixture, SCORES[name] ?? {});
+  const result = (fixture: unknown): AnalysisResult =>
+    fixture as AnalysisResult;
   switch (videoId) {
     case "9000000002":
       return {
-        result: result(noClips, "result-no-clips"),
+        result: result(noClips),
         warnings: [],
         fractions: true,
       };
     case "9000000003":
       return {
-        result: result(chatMissing, "result-chat-missing"),
+        result: result(chatMissing),
         warnings: [CHAT_MISSING],
         fractions: true,
       };
@@ -176,12 +151,12 @@ function scenarioFor(videoId: string): Scenario {
       };
     case "9000000006":
       return {
-        result: result(emptyResult, "result-empty"),
+        result: result(emptyResult),
         warnings: [],
         fractions: true,
       };
     default: {
-      const base = result(exampleResult, "result-example");
+      const base = result(exampleResult);
       return {
         result: { ...base, vod: { ...base.vod, video_id: videoId } },
         warnings: [],
