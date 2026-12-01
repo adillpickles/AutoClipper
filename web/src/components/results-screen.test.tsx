@@ -1590,6 +1590,63 @@ describe("ResultsScreen views and the clip pop-up", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("shows no score for a moment that has none, never a made-up one (#303)", async () => {
+    // c002: graded by the pipeline but nothing could be scored; c003: saved before the fields
+    // and before signal_strength, so no honest score exists.
+    const [first, second, third] = THREE.candidates;
+    const unmeasured = { ...second, display_score: undefined };
+    const older = { ...third, display_score: undefined, grades: undefined };
+    api.getResult.mockResolvedValue({
+      ...THREE,
+      candidates: [first, unmeasured, older],
+    });
+    render(<ResultsScreen />);
+    await findReady(3);
+
+    const tiles = screen.getAllByTestId("clip-tile");
+    expect(within(tiles[0]).getByTestId("score-ring").textContent).toContain(
+      "Score 75",
+    );
+    for (const tile of tiles.slice(1)) {
+      expect(within(tile).queryByTestId("score-ring")).toBeNull();
+      expect(tile.textContent).not.toContain("Score");
+    }
+
+    fireEvent.click(screen.getByRole("radio", { name: "List" }));
+    const rows = screen.getAllByTestId("clip-row");
+    expect(within(rows[0]).getByTestId("score-ring")).toBeTruthy();
+    for (const row of rows.slice(1)) {
+      expect(within(row).queryByTestId("score-ring")).toBeNull();
+      expect(row.textContent).not.toMatch(/Score \d/);
+    }
+    // The old moment's grades say why chat and audio aren't graded.
+    expect(
+      within(rows[2]).getByRole("list", { name: "Grades" }).textContent,
+    ).toContain("This result was saved before chat was graded");
+  });
+
+  it("leaves the score out of the pop-up of a moment that has none (#303)", async () => {
+    startAt("/jobs/job_1/results?clip=c003");
+    const older = {
+      ...THREE.candidates[2],
+      display_score: undefined,
+      grades: undefined,
+    };
+    api.getResult.mockResolvedValue({
+      ...THREE,
+      candidates: [THREE.candidates[0], THREE.candidates[1], older],
+    });
+    render(<ResultsScreen />);
+    const dialog = await screen.findByRole("dialog", {
+      name: /Viewer-clipped/,
+    });
+    expect(within(dialog).queryByTestId("score-ring")).toBeNull();
+    expect(dialog.textContent).not.toMatch(/Score \d/);
+    const grades = within(dialog).getByRole("list", { name: "Grades" });
+    expect(within(grades).getAllByRole("listitem")).toHaveLength(3);
+    expect(grades.textContent).toContain("One viewer clipped this moment");
+  });
+
   it("shows the list with grades and a Twitch link, and remembers the view", async () => {
     render(<ResultsScreen />);
     await findReady(3);

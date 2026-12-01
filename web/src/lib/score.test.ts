@@ -8,6 +8,7 @@ import {
   GRADE_WEIGHTS,
   gradeForPoints,
   gradeFromCount,
+  gradedZ,
   gradeFromZ,
   gradesFor,
   gradeTone,
@@ -319,5 +320,104 @@ describe("gradesFor", () => {
     expect(estimate.chat.points).toBeCloseTo(zPoints(2.2));
     expect(gradesFor(candidate).map((g) => g.grade)).toEqual(["B", "D", "A"]);
     expect(displayScores([candidate]).get("a")).toBe(expected(2.2, 0.5, 5));
+  });
+});
+
+describe("review fixes (#303)", () => {
+  const longOld = (
+    clips: number,
+    chatZ: number | null = 3,
+    audioZ: number | null = 3,
+  ): Partial303 & { start_s: number; end_s: number } => ({
+    ...older("m", chatZ, audioZ, clips),
+    start_s: 100,
+    end_s: 130,
+  });
+
+  it("clamps the server's display_score to 0–100", () => {
+    const scores = displayScores([graded("hi", 150), graded("lo", -5)]);
+    expect(scores.get("hi")).toBe(100);
+    expect(scores.get("lo")).toBe(0);
+  });
+
+  it("leaves viewer clips out on a VOD nobody has clipped, as the pipeline does", () => {
+    const context = { n_viewer_clips_total: 0, duration_s: 14_400 };
+    const [, , clips] = gradesFor(longOld(0), context);
+    expect(clips).toMatchObject({
+      grade: "–",
+      reason:
+        "Nobody has clipped this VOD yet, so the score leaves viewer clips out",
+    });
+    // Chat z = 3 and audio z = 3 with clips left out: 80, not 66.
+    expect(
+      displayScores([{ ...longOld(0), candidate_id: "m" }], context).get("m"),
+    ).toBe(80);
+  });
+
+  it("treats a clip total of null like a clip list that couldn't be fetched", () => {
+    const context = { n_viewer_clips_total: null, duration_s: 14_400 };
+    expect(gradesFor(longOld(0), context)[2]).toMatchObject({
+      grade: "–",
+      reason:
+        "Twitch's viewer clips couldn't be fetched for this VOD, so the score leaves them out",
+    });
+  });
+
+  it("measures clips against the VOD's clip rate on a heavily clipped VOD", () => {
+    // 400 clips over 4 hours: a 30 s moment gets 0.83 on average, so 5 clips is a 6× lift (B).
+    const context = { n_viewer_clips_total: 400, duration_s: 14_400 };
+    const [, , clips] = gradesFor(longOld(5), context);
+    expect(clips.grade).toBe("B");
+    expect(clips.reason).toBe(
+      "Clipped more than a typical moment of this stream, which gets clipped a lot",
+    );
+    // Without the context the count alone decides: A.
+    expect(gradesFor(longOld(5))[2].grade).toBe("A");
+    // A rarely clipped VOD keeps the counts.
+    const rare = { n_viewer_clips_total: 4, duration_s: 14_400 };
+    expect(gradesFor(longOld(1), rare)[2]).toMatchObject({
+      grade: "C",
+      reason: "One viewer clipped this moment",
+    });
+    expect(gradesFor(longOld(0), rare)[2]).toMatchObject({
+      grade: "D",
+      reason: "Viewers clipped other moments of this stream, but not this one",
+    });
+  });
+
+  it("scores and grades an older result with the same context", () => {
+    // Chat z = 3, audio z = 2, no clips, and the clip list couldn't be fetched: A, B, –.
+    const candidate = { ...longOld(0, 3, 2), candidate_id: "m" };
+    const context = {
+      warnings: [{ code: "viewer_clips_missing" }],
+      n_viewer_clips_total: null,
+      duration_s: 3600,
+    };
+    expect(gradesFor(candidate, context).map((g) => g.grade)).toEqual([
+      "A",
+      "B",
+      "–",
+    ]);
+    // (0.45 × 80 + 0.30 × 60) / 0.75 = 72, the score the grades imply.
+    expect(displayScores([candidate], context).get("m")).toBe(72);
+  });
+
+  it.each([
+    [2.95, 2.9, "B"], // stored halfway: rounded down, never more generous than the server
+    [2.96, 3.0, "A"],
+    [2.94, 2.9, "B"],
+    [1.95, 1.9, "C"],
+    [-0.05, -0.1, "D"],
+    [-0.04, 0, "D"],
+  ])("grades stored z %s as %s (%s)", (stored, graded, letter) => {
+    expect(gradedZ(stored)).toBeCloseTo(graded, 9);
+    expect(gradeFromZ(stored)).toBe(letter);
+  });
+
+  it("says quieter for a stored −0.05, as the server does", () => {
+    const [, audio] = gradesFor(older("a", 1, -0.05, 0));
+    expect(audio.reason).toBe("Quieter than usual for this stream");
+    const [, steady] = gradesFor(older("a", 1, -0.04, 0));
+    expect(steady.reason).toBe("About as loud as usual");
   });
 });

@@ -187,6 +187,33 @@ describe("ClipRow", () => {
     }
   });
 
+  it("shows no score ring without a score, in a row or the pop-up (#303)", () => {
+    const unscored = { ...RICH_CANDIDATE, display_score: undefined };
+    const { rerender } = render(
+      <ClipRow
+        jobId="job_1"
+        candidate={unscored}
+        clip={DONE}
+        vod={VOD}
+        onRetry={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTestId("score-ring")).toBeNull();
+    rerender(
+      <ClipRow
+        jobId="job_1"
+        candidate={unscored}
+        clip={DONE}
+        vod={VOD}
+        onRetry={vi.fn()}
+        variant="dialog"
+        titleId="title"
+      />,
+    );
+    expect(screen.queryByTestId("score-ring")).toBeNull();
+    expect(screen.getByRole("list", { name: "Grades" })).toBeTruthy();
+  });
+
   it("falls back cleanly for legacy 1.0 candidates without explanation fields", () => {
     renderRow(DONE, {
       candidate_id: "c009",

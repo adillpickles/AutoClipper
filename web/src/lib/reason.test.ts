@@ -230,3 +230,84 @@ describe("reasonFor on results saved before the grades (#303)", () => {
     ).toBe("Chat jumped to 6\u00d7 its usual rate; 3 viewer clips");
   });
 });
+
+describe("reasonFor's chat mood on older results (#303 review)", () => {
+  const old = (reason: string, title: string, chatZ = 2.4) => ({
+    top_signals: ["chat_msg_rate_z"],
+    n_viewer_clips: 0,
+    title,
+    reason,
+    signal_strength: { chat_z: chatZ, audio_z: 0.3 },
+  });
+
+  it("doesn't turn the streamer's laughter into chat laughter", () => {
+    expect(
+      reasonFor(
+        old(
+          "Chat jumped to 4\u00d7 its usual rate; laughter detected in audio",
+          "Big laugh & chat spike",
+        ),
+      ),
+    ).toBe("Chat spiked");
+    expect(
+      reasonFor(
+        old(
+          "Chat jumped to 4× its usual rate; scream or shout detected",
+          "Loud scream & chat spike",
+        ),
+      ),
+    ).toBe("Chat spiked");
+  });
+
+  it.each([
+    [
+      "Chat jumped to 4\u00d7 its usual rate with lots of laugh reactions",
+      "Chat surge",
+      "Chat laughed",
+    ],
+    [
+      "Chat jumped to 4\u00d7 its usual rate with lots of hype reactions",
+      "Chat surge",
+      "Chat got hyped",
+    ],
+    [
+      "Chat jumped to 4\u00d7 its usual rate with shocked reactions",
+      "Chat surge",
+      "Chat reacted in shock",
+    ],
+    [
+      "Chat jumped to 4\u00d7 its usual rate",
+      "Loud audio & laughing chat",
+      "Chat laughed",
+    ],
+    [
+      "Chat jumped to 4\u00d7 its usual rate",
+      "Hype chat surge",
+      "Chat got hyped",
+    ],
+  ])(
+    "takes the mood from chat's own words: %s / %s",
+    (reason, title, expected) => {
+      expect(reasonFor(old(reason, title))).toBe(expected);
+    },
+  );
+
+  it("grades viewer clips against the VOD when given the result's context", () => {
+    const candidate = {
+      ...old(
+        "Chat jumped to 4\u00d7 its usual rate; 5 viewer clips",
+        "Chat surge",
+      ),
+      n_viewer_clips: 5,
+      start_s: 100,
+      end_s: 130,
+    };
+    expect(reasonFor(candidate)).toBe(
+      "Chat spiked, and lots of viewers clipped it",
+    );
+    // 400 clips over 4 hours: 5 clips on 30 s is a B ("a few").
+    expect(
+      reasonFor(candidate, { n_viewer_clips_total: 400, duration_s: 14_400 }),
+    ).toBe("Chat spiked, and a few viewers clipped it");
+  });
+});
