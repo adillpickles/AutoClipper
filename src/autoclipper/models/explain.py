@@ -6,15 +6,17 @@ docs/data/data-governance.md § 2), viewer-clip counts and optional speech-pause
 attach these fields to each `Candidate` (#65, #265, #303):
 
 - ``grades``: a letter (A-D) for Chat, Audio and Viewer clips from fixed thresholds on each
-  signal's own strength, with one plain line saying why. A signal that wasn't available (no
-  chat replay, audio muted or silent in every window, no viewer clips for the VOD) has no
-  letter and its line says why.
+  signal's own strength against the stream's usual level, with one plain line saying why. A
+  signal that wasn't available (no chat replay or a gap in it, audio muted, silent or ended in
+  every window, no viewer clips for the VOD) has no letter and its line says why.
 - ``display_score``: 0-100 on a fixed scale, the weighted mean of the available signals' points
   (the same points the letters are bands of), so a score never disagrees with its grades.
   Not relative to the other candidates of the result.
-- ``title``: short 2-5 word human title. It names only signals graded A or B.
-- ``reason``: one short plain sentence about the signals graded A or B (and C when nothing
-  stood out more), with no number: the numbers are in ``signal_details``.
+- ``title``: short 2-5 word human title. It names only signals graded A or B ("Small chat
+  bump" style titles name Cs as small), and "Loud"/"Big" only when the loudness itself is.
+- ``reason``: one short plain sentence about the signals graded A or B (and the chat and audio
+  Cs, as small, when nothing stood out more), with no number: the numbers are in
+  ``signal_details``.
 - ``signal_details``: the raw statistics (rates, z-scores, counts) behind the grades, one entry
   per statistic, for the UI's expander.
 - ``signal_strength``: the candidate's peak ``chat_msg_rate_z`` and ``audio_rms_max_z``

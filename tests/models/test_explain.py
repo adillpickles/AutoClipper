@@ -1123,8 +1123,8 @@ def test_a_single_viewer_clip_is_never_named(clips: int) -> None:
         clips=clips,
         extra={"audio_rms_max": _spike(60, 40, 0.9, base=0.3)},  # a later window is louder
     )
-    expected = {"C": "Loud audio spike", "B": "Loud moment with viewer clips"}
-    assert no_loudest.title == expected.get(_grades(no_loudest)[2], "Loud moment with viewer clips")
+    named = _grades(no_loudest)[2] in ("A", "B")
+    assert no_loudest.title == ("Loud moment with viewer clips" if named else "Loud audio spike")
 
 
 def test_viewer_clips_are_graded_against_the_vod_s_own_clip_rate() -> None:
