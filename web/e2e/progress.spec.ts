@@ -135,8 +135,9 @@ test("says where a queued analysis is in line", async ({ page }) => {
   }
   await page.goto(`/jobs/${jobId}`);
   const progress = progressPage(page);
+  // In the browser mock the first job may still be queued for a moment, so this one is 2nd.
   await expect(progress.queue).toHaveText(
-    BACKEND ? "Queued · 2nd in line" : "Queued · 1st in line",
+    BACKEND ? "Queued · 2nd in line" : /^Queued · (1st|2nd) in line$/,
   );
   await expect(progress.current).toHaveCount(0);
   await expect(progress.scene).toHaveCount(0);

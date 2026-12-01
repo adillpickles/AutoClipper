@@ -12,8 +12,8 @@ export function progressPage(page: Page) {
     current: steps.locator('[aria-current="step"]'),
     /** "About 4 min left", "Less than a minute left". */
     estimate: main.getByText(/^(about .+|less than a minute) left$/i),
-    /** "Queued · 2nd in line". */
-    queue: main.getByText(/^queued\b/i),
+    /** "Queued · 2nd in line" (the announcer says it too, so not by text alone). */
+    queue: main.getByTestId("job-step").filter({ hasText: /^queued\b/i }),
     /** The polite live region that announces step changes. */
     announcer: main.getByTestId("progress-announcer"),
     /** The current step drawn on the thumbnail (`data-step`, `data-animated`). */
