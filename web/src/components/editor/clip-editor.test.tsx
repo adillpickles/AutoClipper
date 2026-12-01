@@ -11,7 +11,7 @@ import {
 import type { MouseEvent, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ClipEditor } from "@/components/editor/clip-editor";
+import { ClipEditor, facecamNote } from "@/components/editor/clip-editor";
 import type {
   AnalysisResult,
   CandidateMedia,
@@ -2389,5 +2389,37 @@ describe("ClipEditor", () => {
     const polls = api.getExport.mock.calls.length;
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(api.getExport.mock.calls.length).toBe(polls);
+  });
+});
+
+describe("facecamNote", () => {
+  it("says where the box starts, and when the facecam is remembered or the clip is framed in parts", () => {
+    expect(facecamNote({ status: "ready", framing: FRAMING_READY })).toBe(
+      "The facecam box starts where the facecam was detected.",
+    );
+    expect(
+      facecamNote({
+        status: "ready",
+        framing: { ...FRAMING_READY, facecam_remembered: "vod" },
+      }),
+    ).toBe(
+      "The facecam box starts where the facecam was detected. It's where this stream's facecam usually sits.",
+    );
+    expect(
+      facecamNote({
+        status: "ready",
+        framing: {
+          ...FRAMING_READY,
+          facecam_remembered: "channel",
+          parts: [
+            { start_s: 118, end_s: 130, kind: "facecam" },
+            { start_s: 130, end_s: 148, kind: "full_camera" },
+          ],
+        },
+      }),
+    ).toBe(
+      "The facecam box starts where the facecam was detected. It's where this channel's facecam sat in earlier streams. Split facecam frames this clip in 2 parts, as the camera changes.",
+    );
+    expect(facecamNote({ status: "loading" })).toMatch(/bottom-left corner/);
   });
 });

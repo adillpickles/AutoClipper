@@ -134,7 +134,7 @@ type RenderState =
 type CaptionsStatus = "checking" | "available" | "unavailable" | "unknown";
 
 /** Where the facecam and the source frame come from (§ 6.7). */
-type FramingState =
+export type FramingState =
   | { status: "loading" }
   | { status: "preparing"; message: string | null }
   | { status: "ready"; framing: Framing }
@@ -149,25 +149,42 @@ const MAIN_BOX_LABEL: Record<SetupLayout, string> = {
 };
 
 /** A quiet line saying where the facecam box started (`Framing.facecam_source`). */
-function facecamNote(framing: FramingState): string {
+export function facecamNote(framing: FramingState): string {
   if (framing.status !== "ready") {
     return "The facecam box starts in the bottom-left corner: move it onto the webcam.";
   }
   if (framing.framing.facecam === null) {
     return "No facecam was found, so its box starts in the bottom-left corner.";
   }
-  switch (framing.framing.facecam_source) {
-    case "detected":
-      return "The facecam box starts where the facecam was detected.";
-    case "estimated":
-      return "The facecam box starts around the streamer's face.";
-    case "preset":
-      return "The facecam box starts at the channel's preset.";
-    case "configured":
-      return "The facecam box starts at the configured region.";
-    default:
-      return "The facecam box starts at the server's framing.";
-  }
+  const start = (() => {
+    switch (framing.framing.facecam_source) {
+      case "detected":
+        return "The facecam box starts where the facecam was detected.";
+      case "estimated":
+        return "The facecam box starts around the streamer's face.";
+      case "preset":
+        return "The facecam box starts at the channel's preset.";
+      case "configured":
+        return "The facecam box starts at the configured region.";
+      default:
+        return "The facecam box starts at the server's framing.";
+    }
+  })();
+  // The facecam the server remembers for the stream or the channel (§ 6.2, #313), and a clip
+  // Split facecam frames part by part as the camera changes (`parts`).
+  const remembered = framing.framing.facecam_remembered;
+  const memory =
+    remembered === "vod"
+      ? " It's where this stream's facecam usually sits."
+      : remembered === "channel"
+        ? " It's where this channel's facecam sat in earlier streams."
+        : "";
+  const parts = framing.framing.parts?.length ?? 0;
+  const split =
+    parts > 1
+      ? ` Split facecam frames this clip in ${parts} parts, as the camera changes.`
+      : "";
+  return start + memory + split;
 }
 
 /** The top bar's title before the clip loads, or when it can't be opened. */
