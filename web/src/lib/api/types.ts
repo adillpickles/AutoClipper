@@ -71,6 +71,33 @@ export const CAPTION_STYLES: readonly CaptionStyle[] = [
   "minimal",
 ];
 
+/** Where burned-in captions sit (§ 6.6a); null keeps the caption style's own height. */
+export type CaptionPlacement = "top" | "center" | "bottom";
+
+/** Every caption placement, top to bottom (§ 6.6a). */
+export const CAPTION_PLACEMENTS: readonly CaptionPlacement[] = ["top", "center", "bottom"];
+
+/**
+ * Changes to a caption style's look (§ 6.6a, #302). A null field keeps the style's own value.
+ * Colours are `#RRGGBB` (any case in a request; the server echoes them upper-case, and a bad one
+ * is `422 invalid_request` naming e.g. `caption_options.text_color`). An object whose fields are
+ * all null is the same as `null`, and the server echoes it as `null`. `Health.caption_options`
+ * says whether this server's renders apply them yet.
+ */
+export interface CaptionOptions {
+  text_color: string | null;
+  stroke_color: string | null;
+  /** The word being spoken, in the styles that light it up (karaoke, bold). */
+  highlight_color: string | null;
+  placement: CaptionPlacement | null;
+}
+
+/** What a request may send: any field left out is null. */
+export type CaptionOptionsRequest = Partial<CaptionOptions>;
+
+/** A colour the server accepts in `CaptionOptions` (§ 6.6a). */
+export const CAPTION_COLOR_PATTERN = /^#[0-9A-Fa-f]{6}$/;
+
 /** Clip length presets (§ 3.1): auto 20-45 s, short 15-30, medium 30-60, long 60-90. */
 export type ClipLength = "auto" | "short" | "medium" | "long";
 
@@ -103,6 +130,8 @@ export interface JobOptions {
   layout: OpenLayout | null;
   caption_style: OpenCaptionStyle | null;
   captions: boolean | null;
+  /** The automatic renders' caption colours and placement (#302); missing from older servers. */
+  caption_options?: CaptionOptions | null;
 }
 
 export interface CreateJobRequest {
@@ -120,6 +149,22 @@ export interface CreateJobRequest {
   layout?: Layout | null;
   caption_style?: CaptionStyle | null;
   captions?: boolean | null;
+  /** Caption colours and placement for the automatic renders (#302); null is the style's. */
+  caption_options?: CaptionOptionsRequest | null;
+}
+
+/**
+ * How far a done job's own renders have got (§ 3.4, § 6.1a, #302): its automatic top clips and,
+ * when it asked for one, its highlights video. The progress page's last step reads it:
+ * `queuing` means the job just finished and the count isn't known yet; otherwise the step is
+ * done when `done + failed === total` (nothing to render when `total` is 0). Renders the waiting
+ * cap dropped aren't counted.
+ */
+export interface JobRenderProgress {
+  total: number;
+  done: number;
+  failed: number;
+  queuing: boolean;
 }
 
 export interface Job {
@@ -138,6 +183,8 @@ export interface Job {
   options?: JobOptions;
   /** 1-based place in the analysis queue while queued (1 = starts next), else null. */
   queue_position?: number | null;
+  /** Once done, its automatic renders' progress (#302); null before, and missing on older servers. */
+  automatic_renders?: JobRenderProgress | null;
 }
 
 export interface JobRenderSummary {
@@ -150,6 +197,8 @@ export interface JobRenderSummary {
   duration_s: number | null;
   created_at: string;
   finished_at: string | null;
+  /** Queued by the job itself when it finished (§ 6.1a, #302); missing on older servers. */
+  automatic?: boolean;
 }
 
 export interface JobSummary {
@@ -182,6 +231,8 @@ export interface JobSummary {
   queue_position?: number | null;
   broadcaster_login?: string | null;
   profile_image_url?: string | null;
+  /** As on `Job` (#302). */
+  automatic_renders?: JobRenderProgress | null;
 }
 
 export interface ListJobsParams {
@@ -205,6 +256,11 @@ export interface DeleteJobResponse {
   job_id: string;
   deleted: true;
   deleted_files: number;
+  /**
+   * Every job removed (#302): the job and the older analyses of its Library row (same VOD,
+   * video source and options). Missing from older servers, which removed only `job_id`.
+   */
+  deleted_job_ids?: string[];
 }
 
 export interface VodSummary {
@@ -236,6 +292,26 @@ export interface SignalStrength {
   audio_z: number | null;
 }
 
+/** A letter grade for one signal family (§ 4.2, #303). */
+export type Grade = "A" | "B" | "C" | "D";
+
+/**
+ * One signal family's grade (§ 4.2, #303). `grade: null` means the signal wasn't available
+ * (no chat replay, muted audio, ...) and `note` says why; otherwise `note` is one plain line on
+ * why it got that grade.
+ */
+export interface SignalGrade {
+  grade: Grade | null;
+  note: string;
+}
+
+/** The three families' grades; all three are always present when `grades` is. */
+export interface CandidateGrades {
+  chat: SignalGrade;
+  audio: SignalGrade;
+  viewer_clips: SignalGrade;
+}
+
 export interface Candidate {
   candidate_id: string;
   rank: number;
@@ -250,6 +326,13 @@ export interface Candidate {
   signal_details?: SignalDetail[];
   /** Omitted on results saved before #259. */
   signal_strength?: SignalStrength | null;
+  /**
+   * How strong the moment's signals were, an integer 0-100 on a fixed scale (#303): not
+   * relative to the other moments of the result. Omitted on results saved before it.
+   */
+  display_score?: number;
+  /** Per-signal letter grades with a plain note each (#303). Omitted on older results. */
+  grades?: CandidateGrades;
 }
 
 /**
@@ -339,6 +422,8 @@ export interface CreateExportRequest {
   facecam_crop?: Rect | null;
   /** Must be one of `Health.caption_styles` (#259); null is classic. */
   caption_style?: CaptionStyle | null;
+  /** Caption colours and placement (#302); null is the style's own look. */
+  caption_options?: CaptionOptionsRequest | null;
 }
 
 export interface Export {
@@ -363,6 +448,8 @@ export interface Export {
   crop?: Rect | null;
   facecam_crop?: Rect | null;
   caption_style?: OpenCaptionStyle | null;
+  /** As requested, normalized (#302); a reused render returns the options it was made with. */
+  caption_options?: CaptionOptions | null;
   created_at: string;
   started_at: string | null;
   updated_at: string;
@@ -382,6 +469,8 @@ export interface CreateHighlightsRequest {
   order?: "chronological" | "rank";
   captions?: boolean;
   caption_style?: CaptionStyle | null;
+  /** Caption colours and placement (#302); null is the style's own look. */
+  caption_options?: CaptionOptionsRequest | null;
 }
 
 export interface HighlightsVideo {
@@ -402,6 +491,8 @@ export interface HighlightsVideo {
   updated_at: string;
   finished_at: string | null;
   caption_style?: OpenCaptionStyle | null;
+  /** As requested, normalized (#302). */
+  caption_options?: CaptionOptions | null;
 }
 
 // A job's ZIP download (§ 7.6): what it would contain right now.
@@ -450,6 +541,11 @@ export interface Health {
   caption_styles?: string[];
   /** Layouts this server renders (#259, open enum); job and profile layouts must be one. */
   layouts?: string[];
+  /**
+   * Whether this server's renders apply `caption_options` (#302). Every server stores and
+   * echoes them; older servers omit this (treat as false).
+   */
+  caption_options?: boolean;
 }
 
 export type PreflightStatus = "ok" | "warn" | "fail";
@@ -538,6 +634,10 @@ export interface VodInfo {
   thumbnail_url: string | null;
   /** The newest finished job of this VOD (any source or options), or null. */
   existing_job_id: string | null;
+  /** When `existing_job_id` finished (#302); missing from older servers. */
+  existing_job_finished_at?: string | null;
+  /** The newest queued or running job of this VOD (#302), like `ChannelVod.active_job_id`. */
+  active_job_id?: string | null;
 }
 
 export type MediaStatus = "ready" | "preparing" | "unavailable";
@@ -613,6 +713,8 @@ export interface Profile {
   caption_style: OpenCaptionStyle | null;
   captions: boolean | null;
   clip_length: ClipLength;
+  /** Caption colours and placement (#302); the built-ins have none. Missing on older servers. */
+  caption_options?: CaptionOptions | null;
 }
 
 /** `GET`/`PUT /profiles` (§ 9.10). */
