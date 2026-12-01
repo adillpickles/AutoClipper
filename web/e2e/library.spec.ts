@@ -132,7 +132,9 @@ test("deletes a VOD from its tile, then clears a view, and both stay gone after 
   await tile.hover();
   await library.deleteButton(tile).click();
   await expect(library.confirmDialog).toContainText(
-    /removes this vod's analyses and clips from the library/i,
+    // Before a delete has said whether the server removes the VOD's whole row, the words say
+    // what's true either way; after, they name the VOD or the analysis.
+    /removes this (vod's analyses|analysis) and (its )?clips from the library/i,
   );
   await library.confirm(/^delete$/i).click();
   await expect(library.confirmDialog).toBeHidden();
