@@ -98,7 +98,7 @@ export function captionOptionNotes(
     (placement === "center" || placement === "bottom")
   ) {
     notes.push(
-      `On Screen share, ${PLACEMENT_LABELS[placement]} puts the captions over the facecam; Style default keeps them on the seam above it.`,
+      `On Screen share, ${PLACEMENT_LABELS[placement]} puts the captions over the facecam; Default keeps them on the seam above it.`,
     );
   }
   return notes;
@@ -117,7 +117,7 @@ function Chip({
   return (
     <span
       aria-hidden="true"
-      className={`relative flex size-6 items-center justify-center overflow-hidden rounded-full @lg:size-7 ${
+      className={`relative flex size-5 items-center justify-center overflow-hidden rounded-full @lg:size-7 ${
         dashed
           ? "border border-dashed border-ink-secondary"
           : "border border-white/25"
@@ -186,14 +186,14 @@ function ColorRow({
       <span id={labelId} className="text-sm text-ink-secondary @lg:w-20">
         {label}
       </span>
-      <div className="flex flex-wrap items-center gap-1.5">
+      <div className="flex flex-wrap items-center gap-1 @lg:gap-1.5">
         <div
           role="radiogroup"
           aria-labelledby={labelId}
           onKeyDown={(event: KeyboardEvent<HTMLDivElement>) =>
             handleRovingKey(event, values, tabbable, onChange)
           }
-          className="flex flex-wrap items-center gap-1.5"
+          className="flex flex-wrap items-center gap-1 @lg:gap-1.5"
         >
           {values.map((color) => {
             const selected = !custom && color === current;
@@ -232,7 +232,7 @@ function ColorRow({
           />
           <span
             aria-hidden="true"
-            className={`flex size-6 items-center justify-center rounded-full border border-white/25 @lg:size-7 ${
+            className={`flex size-5 items-center justify-center rounded-full border border-white/25 @lg:size-7 ${
               custom ? "outline-2 outline-offset-2 outline-primary" : ""
             }`}
             style={{
@@ -361,13 +361,13 @@ export function CaptionOptionsControl({
         disabled ? "opacity-45" : ""
       } ${className}`}
     >
-      <div className="flex min-w-0 items-start gap-4">
+      <div className="flex min-w-0 items-start gap-3 @lg:gap-5">
         {preview && (
           <CaptionOptionsPreview
             style={style}
             options={options}
             layout={layout}
-            className={layout === null ? "w-36 @lg:w-48" : "w-20 @lg:w-28"}
+            className={layout === null ? "w-28 @lg:w-52" : "w-16 @lg:w-36"}
           />
         )}
         <div className="flex min-w-0 flex-1 flex-col gap-3">
@@ -389,7 +389,7 @@ export function CaptionOptionsControl({
               label="Caption placement"
               size="sm"
               options={[
-                { value: "default", label: "Style default" },
+                { value: "default", label: "Default" },
                 ...(["top", "center", "bottom"] as const).map((placement) => ({
                   value: placement,
                   label: PLACEMENT_LABELS[placement],

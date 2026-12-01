@@ -2,6 +2,7 @@
 
 import { useId, useState, type ReactNode } from "react";
 
+import { CaptionOptionsControl } from "@/components/pickers/caption-options";
 import {
   CaptionStylePicker,
   LayoutThumbPicker,
@@ -177,13 +178,24 @@ export function Customise({
               />
             </div>
             {draft.captions && (
-              <CaptionStylePicker
-                styles={capabilities.captionStyles}
-                value={draft.captionStyle}
-                onChange={(captionStyle) => set({ captionStyle })}
-              />
+              <>
+                <CaptionStylePicker
+                  styles={capabilities.captionStyles}
+                  value={draft.captionStyle}
+                  captionOptions={draft.captionOptions}
+                  onChange={(captionStyle) => set({ captionStyle })}
+                />
+                {/* Colours and placement for this VOD, starting from the profile's. */}
+                <CaptionOptionsControl
+                  style={draft.captionStyle}
+                  value={draft.captionOptions}
+                  onChange={(captionOptions) => set({ captionOptions })}
+                  layout={draft.clips ? draft.layout : null}
+                  unsupported={!capabilities.captionOptions}
+                  className="max-w-[40rem]"
+                />
+              </>
             )}
-            {/* The caption colors and placement (the Settings lane's control) go here. */}
           </div>
         </Row>
       </div>

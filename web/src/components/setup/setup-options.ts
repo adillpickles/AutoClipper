@@ -2,6 +2,7 @@
 // profile, edited on the page, and turned into a `POST /jobs` request (contract § 3.1).
 
 import type {
+  CaptionOptions,
   CaptionStyle,
   ClipLength,
   CreateJobRequest,
@@ -9,6 +10,7 @@ import type {
   Profile,
 } from "@/lib/api/types";
 import { CLIP_LENGTHS_S, MIN_RANGE_S } from "@/lib/api/types";
+import { normalizedCaptionOptions } from "@/lib/automatic-outputs";
 import {
   CAPTION_STYLE_LABELS,
   LAYOUT_LABELS,
@@ -34,6 +36,8 @@ export interface SetupDraft {
   layout: SetupLayout;
   captions: boolean;
   captionStyle: CaptionStyle;
+  /** Caption colours and placement (§ 6.6a), normalized; null is the style's own look. */
+  captionOptions: CaptionOptions | null;
 }
 
 /** The options of `profile` that this server can honour, over the whole VOD. */
@@ -61,6 +65,7 @@ function profileOutputs(
     // `null` and `true` both mean "on when the server can caption" (§ 9.10).
     captions: capabilities.captionsAvailable && profile.captions !== false,
     captionStyle: supportedCaptionStyle(profile.caption_style, capabilities),
+    captionOptions: normalizedCaptionOptions(profile.caption_options),
   };
 }
 
@@ -196,6 +201,8 @@ export function draftOptions(
     outputs: { clips: draft.clips, highlights: draft.highlights },
     layout: draft.layout,
     caption_style: draft.captionStyle,
+    // Sent like the style, captions on or off; they count only while captions are on (§ 6.6a).
+    caption_options: normalizedCaptionOptions(draft.captionOptions),
     captions: draft.captions,
   };
 }

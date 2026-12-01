@@ -44,6 +44,25 @@ describe("draftFromProfile", () => {
       layout: "stacked",
       captions: true,
       captionStyle: "classic",
+      captionOptions: null,
+    });
+  });
+
+  it("starts from the profile's caption colours and placement, as the server keeps them", () => {
+    const profile: Profile = {
+      ...BOTH,
+      caption_options: {
+        text_color: "#4ade80",
+        stroke_color: null,
+        highlight_color: null,
+        placement: "top",
+      },
+    };
+    expect(draftFromProfile(profile, FULL, HOUR).captionOptions).toEqual({
+      text_color: "#4ADE80",
+      stroke_color: null,
+      highlight_color: null,
+      placement: "top",
     });
   });
 
@@ -145,6 +164,7 @@ describe("request", () => {
       outputs: { clips: true, highlights: true },
       layout: "stacked",
       caption_style: "classic",
+      caption_options: null,
       captions: true,
     });
   });
@@ -157,6 +177,12 @@ describe("request", () => {
       clipLength: "long",
       layout: "fit",
       captionStyle: "bold",
+      captionOptions: {
+        text_color: "#22D3EE",
+        stroke_color: null,
+        highlight_color: "#F472B6",
+        placement: "bottom",
+      },
     };
     expect(
       jobRequest({
@@ -175,6 +201,12 @@ describe("request", () => {
       outputs: { clips: true, highlights: false },
       layout: "fit",
       caption_style: "bold",
+      caption_options: {
+        text_color: "#22D3EE",
+        stroke_color: null,
+        highlight_color: "#F472B6",
+        placement: "bottom",
+      },
       captions: true,
     });
     expect(
