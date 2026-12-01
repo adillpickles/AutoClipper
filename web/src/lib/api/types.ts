@@ -75,7 +75,11 @@ export const CAPTION_STYLES: readonly CaptionStyle[] = [
 export type CaptionPlacement = "top" | "center" | "bottom";
 
 /** Every caption placement, top to bottom (§ 6.6a). */
-export const CAPTION_PLACEMENTS: readonly CaptionPlacement[] = ["top", "center", "bottom"];
+export const CAPTION_PLACEMENTS: readonly CaptionPlacement[] = [
+  "top",
+  "center",
+  "bottom",
+];
 
 /**
  * Changes to a caption style's look (§ 6.6a, #302). A null field keeps the style's own value.

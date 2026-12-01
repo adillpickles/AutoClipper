@@ -491,7 +491,11 @@ function automaticRendersAt(
     ...Object.values(store.highlights)
       .filter((entry) => entry.auto && entry.highlights.job_id === job.job_id)
       .map((entry) =>
-        highlightsStateAt(entry, at, starts.get(entry.highlights.highlights_id)),
+        highlightsStateAt(
+          entry,
+          at,
+          starts.get(entry.highlights.highlights_id),
+        ),
       ),
   ];
   return {
@@ -2167,7 +2171,9 @@ export function createMockClient(
       const members = [
         stored,
         ...Object.values(store.jobs)
-          .filter((entry) => entry.job_id !== jobId && jobSourceKey(entry) === key)
+          .filter(
+            (entry) => entry.job_id !== jobId && jobSourceKey(entry) === key,
+          )
           .sort(compareJobsNewestFirst),
       ];
       const memberIds = new Set(members.map((entry) => entry.job_id));
@@ -2964,14 +2970,20 @@ export function captionOptionsFrom(
   const raw = value as Record<string, unknown>;
   for (const key of Object.keys(raw)) {
     if (!(CAPTION_OPTION_FIELDS as readonly string[]).includes(key)) {
-      throw invalidRequest(`${field}.${key}`, `${field}.${key} isn't a known field`);
+      throw invalidRequest(
+        `${field}.${key}`,
+        `${field}.${key} isn't a known field`,
+      );
     }
   }
   const color = (key: "text_color" | "stroke_color" | "highlight_color") => {
     const given = raw[key];
     if (given === undefined || given === null) return null;
     if (typeof given !== "string" || !CAPTION_COLOR_PATTERN.test(given)) {
-      throw invalidRequest(`${field}.${key}`, `${field}.${key} has an invalid value`);
+      throw invalidRequest(
+        `${field}.${key}`,
+        `${field}.${key} has an invalid value`,
+      );
     }
     return given.toUpperCase();
   };
@@ -3517,9 +3529,9 @@ function profileFrom(raw: unknown, index: number): Profile {
   };
 }
 
-function withCaptionOptions(
-  options: CaptionOptions | null,
-): { caption_options?: CaptionOptions } {
+function withCaptionOptions(options: CaptionOptions | null): {
+  caption_options?: CaptionOptions;
+} {
   return options ? { caption_options: options } : {};
 }
 
