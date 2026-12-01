@@ -239,10 +239,11 @@ export interface DeleteRequest {
    */
   skipped: number;
   /**
-   * The server deletes a VOD's whole Library row (every analysis of it); otherwise only the
-   * analysis shown, and an older one of the same VOD can take its place.
+   * What the server deletes, from an earlier delete's answer (`deleted_job_ids`, § 3.8): a
+   * VOD's whole Library row (true), or only the analysis shown, which an older one of the same
+   * VOD can replace (false). Null before any delete: the words then hold for either.
    */
-  wholeRows: boolean;
+  wholeRows: boolean | null;
   deleteExports: boolean;
   pending: boolean;
   /** Why a single delete failed. */
@@ -285,8 +286,11 @@ function titlesSummary(jobs: readonly JobSummary[]): string {
 }
 
 /** "1 VOD", "3 VODs" on a server that deletes whole rows, else "1 analysis", "3 analyses". */
-export function deleteUnitLabel(count: number, wholeRows: boolean): string {
-  return wholeRows ? vodsLabel(count) : analysesLabel(count);
+export function deleteUnitLabel(
+  count: number,
+  wholeRows: boolean | null,
+): string {
+  return wholeRows === true ? vodsLabel(count) : analysesLabel(count);
 }
 
 /** The dialog's title and its confirm button, by how many go. */
@@ -299,7 +303,10 @@ export function deleteWording(
   const count = request.jobs.length;
   if (count <= 1) {
     return {
-      title: request.wholeRows ? "Delete this VOD?" : "Delete this analysis?",
+      title:
+        request.wholeRows === true
+          ? "Delete this VOD?"
+          : "Delete this analysis?",
       confirm: "Delete",
     };
   }
@@ -309,20 +316,29 @@ export function deleteWording(
   return { title: `Delete ${label}?`, confirm: `Delete ${count}` };
 }
 
-/** What a delete removes, in the server's terms: whole VODs, or the analyses shown. */
-function removesText(single: boolean, wholeRows: boolean): string {
-  if (wholeRows) {
+/**
+ * What a delete removes, in the server's terms: whole VODs, or the analyses shown (an older
+ * analysis of the VOD then takes its place). Before the server has said which, only what's
+ * true of both: the analysis shown goes.
+ */
+function removesText(single: boolean, wholeRows: boolean | null): string {
+  if (wholeRows === true) {
     return single
       ? "Removes this VOD's analyses and clips from the library."
       : "Removes these VODs' analyses and clips from the library.";
   }
+  if (wholeRows === false) {
+    return single
+      ? "Removes this analysis and its clips from the library. If the VOD has an older analysis, that one stays and takes its place."
+      : "Removes these analyses and their clips from the library. A VOD with an older analysis keeps that one in its place.";
+  }
   return single
-    ? "Removes this analysis and its clips from the library. If the VOD has an older analysis, that one stays and takes its place."
-    : "Removes these analyses and their clips from the library. A VOD with an older analysis keeps that one in its place.";
+    ? "Removes this analysis and its clips from the library."
+    : "Removes these analyses and their clips from the library.";
 }
 
 /** "1 VOD stays: it's still being analyzed or rendering." */
-function skippedText(skipped: number, wholeRows: boolean): string {
+function skippedText(skipped: number, wholeRows: boolean | null): string {
   const label = deleteUnitLabel(skipped, wholeRows);
   return skipped === 1
     ? `${label} stays: it's still being analyzed or rendering.`
@@ -331,7 +347,8 @@ function skippedText(skipped: number, wholeRows: boolean): string {
 
 /**
  * Confirm deleting from the library (§ 3.8): what goes (on a server that deletes whole rows,
- * each VOD's analyses and clips; on an older one, the analyses shown), what stays (rendered
+ * each VOD's analyses and clips; on an older one, the analyses shown; before a delete has
+ * said which, the analyses shown, true of both), what stays (rendered
  * videos unless ticked, downloaded chat and audio, the VOD on Twitch, a local video file), and
  * whether the rendered videos go too. A render in progress blocks the delete. After a partial
  * failure it lists the ones left, how many went, and each reason.

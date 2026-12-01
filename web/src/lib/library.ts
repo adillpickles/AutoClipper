@@ -175,15 +175,10 @@ export async function deleteJobs(
     while (next < jobIds.length) {
       const jobId = jobIds[next++];
       try {
-        // `deleted_job_ids` is read without a type: the whole-row answer is newer than it.
-        const response: object | undefined = await api.deleteJob(jobId, {
-          deleteExports,
-        });
-        const ids =
-          response && "deleted_job_ids" in response
-            ? response.deleted_job_ids
-            : undefined;
-        if (!Array.isArray(ids)) mayRevealOlder = true;
+        const response = await api.deleteJob(jobId, { deleteExports });
+        // `deleted_job_ids` lists every job of the row that went (§ 3.8); an older server
+        // leaves it out, having deleted only this one.
+        if (!Array.isArray(response?.deleted_job_ids)) mayRevealOlder = true;
         results.set(jobId, null);
       } catch (error) {
         if (
@@ -215,16 +210,6 @@ export async function deleteJobs(
     else outcome.failed.push({ jobId, message: message ?? fallback });
   }
   return outcome;
-}
-
-/**
- * Whether the server deletes a VOD's whole Library row (every analysis of it) rather than only
- * the job asked for. Servers with the #302 additions do, and they're told apart by those
- * fields (api-contract.md § 10.2): `Health.caption_options` is present.
- */
-export async function serverDeletesWholeRows(): Promise<boolean> {
-  const health: object = await getApiClient().getHealth();
-  return "caption_options" in health;
 }
 
 /**

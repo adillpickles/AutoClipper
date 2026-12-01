@@ -60,7 +60,6 @@ import {
   loadAllJobs,
   loadPages,
   loadStatusCounts,
-  serverDeletesWholeRows,
   matchesChannel,
   matchesQuery,
   NO_CHANNEL,
@@ -240,7 +239,8 @@ export function LibraryView() {
   const [selectedAll, setSelectedAll] = useState(false);
   // Loading the whole view to select or clear all of it.
   const [selectBusy, setSelectBusy] = useState(false);
-  // Whether the server deletes a VOD's whole Library row; null until Health or a delete says.
+  // Whether the server deletes a VOD's whole Library row: null until a delete's answer says
+  // (`deleted_job_ids`, § 3.8); until then the dialogs use words true of either kind.
   const [wholeRows, setWholeRows] = useState<boolean | null>(null);
   // After a delete that may reveal older analyses: the deleted rows, looked for once the list
   // loaded after it arrives.
@@ -482,23 +482,6 @@ export function LibraryView() {
       setDeletion(null);
     };
   }, [refresh]);
-
-  // What the server deletes, so the delete dialogs say it before anything is deleted. Until
-  // it's known (or if Health fails) they word deletes per analysis; a delete's answer settles it.
-  useEffect(() => {
-    let cancelled = false;
-    serverDeletesWholeRows().then(
-      (value) => {
-        if (!cancelled) setWholeRows((known) => known ?? value);
-      },
-      () => {
-        // Health didn't answer: the per-analysis wording stays until a delete says more.
-      },
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   // After a delete on a server that removes only the job asked for: once the list has loaded
   // again, say when an older analysis of a deleted VOD now stands in its place.
@@ -900,7 +883,7 @@ export function LibraryView() {
       jobs,
       all,
       skipped,
-      wholeRows: wholeRows ?? false,
+      wholeRows,
       deleteExports: false,
       pending: false,
       error: null,
