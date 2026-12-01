@@ -226,7 +226,12 @@ async function trackAndOpen(page: Page, login: string) {
   const channels = channelsPage(page);
   await channels.channelInput.fill(login);
   await channels.track.click();
-  await page.waitForURL(new RegExp(`/channels\?channel=${login}$`));
+  await page.waitForURL(
+    (url) =>
+      url.pathname === "/channels" &&
+      url.searchParams.get("channel") === login &&
+      !url.searchParams.has("track"),
+  );
   await expect(channels.tiles.first()).toBeVisible();
   return channels;
 }
