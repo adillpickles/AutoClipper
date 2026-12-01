@@ -7,7 +7,8 @@
 // or mock mode). Otherwise each top moment's own segment gives frames around that moment.
 // A `preparing` answer ends the pass: a local file being converted is shared by every moment, so
 // asking the other nine would only repeat the same answer. The next pass, on a later interaction
-// at least `PREVIEW_RETRY_MS` later, asks again.
+// at least `PREVIEW_RETRY_MS` later, asks again. `answered` turns true once the server has answered
+// about any moment (whatever the answer), so the timeline's player knows what it can play (#309).
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -31,7 +32,11 @@ type Status =
   | { kind: "unavailable" }
   | { kind: "retry"; at: number };
 
-function coversWholeVod(source: PreviewSource, durationS: number): boolean {
+/** Whether a preview covers the whole VOD (to within a second at each end). */
+export function coversWholeVod(
+  source: Pick<PreviewSource, "startS" | "endS">,
+  durationS: number,
+): boolean {
   return source.startS <= 1 && source.endS >= durationS - 1;
 }
 
@@ -58,7 +63,11 @@ export function usePreviewMedia(
   durationS: number,
 ) {
   const [sources, setSources] = useState<PreviewSource[]>([]);
+  // Whether the server answered about any moment's preview yet (whatever the answer).
+  const [answered, setAnswered] = useState(false);
   const statusRef = useRef<Map<string, Status>>(new Map());
+  /** Files the browser couldn't load: another moment answering with one gets no source. */
+  const failedUrlsRef = useRef<Set<string>>(new Set());
   const sourcesRef = useRef<PreviewSource[]>([]);
   const runningRef = useRef(false);
   /** No pass before this time (set when the server reported a preview still `preparing`). */
@@ -94,15 +103,18 @@ export function usePreviewMedia(
         }
         if (status?.kind === "retry" && Date.now() < status.at) continue;
         try {
-          const media = await client.getCandidateMedia(
-            jobId,
-            candidate.candidate_id,
-          );
+          const media = await client
+            .getCandidateMedia(jobId, candidate.candidate_id)
+            .finally(() => {
+              if (mountedRef.current) setAnswered(true);
+            });
           const preview = media.preview;
+          const url = preview.url ? client.resolveUrl(preview.url) : null;
           if (
             preview.status === "available" &&
             preview.kind === "video_file" &&
-            preview.url &&
+            url !== null &&
+            !failedUrlsRef.current.has(url) &&
             preview.media_start_s !== null &&
             preview.media_end_s !== null
           ) {
@@ -111,7 +123,7 @@ export function usePreviewMedia(
             });
             const source: PreviewSource = {
               candidateId: candidate.candidate_id,
-              url: client.resolveUrl(preview.url),
+              url,
               startS: preview.media_start_s,
               endS: preview.media_end_s,
             };
@@ -139,9 +151,13 @@ export function usePreviewMedia(
     }
   }, [candidates, durationS, jobId, publish]);
 
-  /** Drop a source whose file failed to load in the browser, so the timeline shows no frame. */
+  /**
+   * Drop a source whose file failed to load in the browser, so the timeline shows no frame, and
+   * don't take that file again from another moment (in mock mode every moment shares one).
+   */
   const markFailed = useCallback(
     (url: string) => {
+      failedUrlsRef.current.add(url);
       const failed = sourcesRef.current.filter((s) => s.url === url);
       for (const source of failed) {
         statusRef.current.set(source.candidateId, { kind: "unavailable" });
@@ -151,5 +167,17 @@ export function usePreviewMedia(
     [publish],
   );
 
-  return { sources, ensure, markFailed };
+  /**
+   * Forget files that failed to load and answers that said unavailable or to wait, so the next
+   * `ensure` asks again ("Try again" under the timeline's player).
+   */
+  const retry = useCallback(() => {
+    failedUrlsRef.current.clear();
+    for (const [id, status] of statusRef.current) {
+      if (status.kind !== "available") statusRef.current.delete(id);
+    }
+    pauseUntilRef.current = 0;
+  }, []);
+
+  return { sources, answered, ensure, markFailed, retry };
 }
