@@ -140,6 +140,13 @@ export type FramingState =
   | { status: "ready"; framing: Framing }
   | { status: "unavailable"; framing: Framing | null };
 
+/**
+ * The panel a preview message (loading, unavailable) sits in over the canvas: dark, so the
+ * message reads over the caption sample, and only as big as the message.
+ */
+const OVERLAY_PANEL =
+  "flex max-w-full flex-col items-center gap-3 rounded-card bg-black/80 px-4 py-4 backdrop-blur-sm";
+
 /** The main box's name in each layout. */
 const MAIN_BOX_LABEL: Record<SetupLayout, string> = {
   center_crop: "Frame",
@@ -1122,88 +1129,93 @@ export function ClipEditor() {
       (mediaError === null &&
         (previewInfo?.status === "preparing" || media === null));
     overlay = loading ? (
-      <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center text-sm text-white/80">
-        <span
-          className="size-7 rounded-full border-2 border-accent border-t-transparent motion-safe:animate-spin"
-          aria-hidden="true"
-        />
-        <p>
-          {retryingPreview
-            ? "Trying the video preview again…"
-            : (previewInfo?.message ?? "Loading video preview…")}
-        </p>
+      <div className="absolute inset-0 flex items-center justify-center p-4 text-center text-sm text-white/80">
+        {/* The message in its own panel: the caption sample around it stays visible. */}
+        <div className={OVERLAY_PANEL}>
+          <span
+            className="size-7 rounded-full border-2 border-accent border-t-transparent motion-safe:animate-spin"
+            aria-hidden="true"
+          />
+          <p>
+            {retryingPreview
+              ? "Trying the video preview again…"
+              : (previewInfo?.message ?? "Loading video preview…")}
+          </p>
+        </div>
       </div>
     ) : (
       <div
         role={mediaError !== null ? "alert" : "status"}
-        className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-5 text-center"
+        className="absolute inset-0 flex items-center justify-center p-4 text-center"
       >
-        <span
-          className={`rounded-pill px-2.5 py-1 text-2xs font-semibold ${
-            isPermanentUnavailable
-              ? "bg-status-failed-soft text-status-failed"
-              : "bg-status-warning-soft text-status-warning"
-          }`}
-        >
-          {videoFailed
-            ? "Preview playback failed"
-            : mediaError !== null && previewInfo?.status !== "unavailable"
-              ? "Connection failed"
-              : unavailableReasonLabel(previewInfo?.reason ?? null)}
-        </span>
-        <h2 className="text-base font-semibold text-white">
-          Video unavailable
-        </h2>
-        <p className="text-sm text-pretty text-white/75">
-          {videoFailed
-            ? "The preview video couldn't be played in this browser."
-            : mediaError !== null && previewInfo?.status !== "unavailable"
-              ? mediaError
-              : (previewInfo?.message ??
-                "Preview isn't available for this moment.")}
-        </p>
-        {canRetryPreview && (
-          <>
-            {exportInfo?.status === "available" && (
-              <p className="text-sm text-pretty text-white/55">
-                Your trim and export settings are kept. You can try the preview
-                again or export directly.
-              </p>
-            )}
-            {exportInfo === null && (
-              <p className="text-sm text-pretty text-white/55">
-                Trimming and export are paused until the media limits load. Try
-                again to load them.
-              </p>
-            )}
-            {exportInfo !== null && exportInfo.status !== "available" && (
-              <p className="text-sm text-pretty text-white/55">
-                Trimming and export are paused while this clip can&apos;t be
-                exported. Try again to check.
-              </p>
-            )}
-            <button
-              type="button"
-              onClick={retryPreview}
+        <div className={OVERLAY_PANEL}>
+          <span
+            className={`rounded-pill px-2.5 py-1 text-2xs font-semibold ${
+              isPermanentUnavailable
+                ? "bg-status-failed-soft text-status-failed"
+                : "bg-status-warning-soft text-status-warning"
+            }`}
+          >
+            {videoFailed
+              ? "Preview playback failed"
+              : mediaError !== null && previewInfo?.status !== "unavailable"
+                ? "Connection failed"
+                : unavailableReasonLabel(previewInfo?.reason ?? null)}
+          </span>
+          <h2 className="text-base font-semibold text-white">
+            Video unavailable
+          </h2>
+          <p className="text-sm text-pretty text-white/75">
+            {videoFailed
+              ? "The preview video couldn't be played in this browser."
+              : mediaError !== null && previewInfo?.status !== "unavailable"
+                ? mediaError
+                : (previewInfo?.message ??
+                  "Preview isn't available for this moment.")}
+          </p>
+          {canRetryPreview && (
+            <>
+              {exportInfo?.status === "available" && (
+                <p className="text-sm text-pretty text-white/55">
+                  Your trim and export settings are kept. You can try the
+                  preview again or export directly.
+                </p>
+              )}
+              {exportInfo === null && (
+                <p className="text-sm text-pretty text-white/55">
+                  Trimming and export are paused until the media limits load.
+                  Try again to load them.
+                </p>
+              )}
+              {exportInfo !== null && exportInfo.status !== "available" && (
+                <p className="text-sm text-pretty text-white/55">
+                  Trimming and export are paused while this clip can&apos;t be
+                  exported. Try again to check.
+                </p>
+              )}
+              <button
+                type="button"
+                onClick={retryPreview}
+                className={buttonClasses({ variant: "secondary", size: "sm" })}
+              >
+                Try again
+              </button>
+            </>
+          )}
+          {previewInfo?.reason === "source_unavailable" && !videoFailed && (
+            <Link
+              href="/"
               className={buttonClasses({ variant: "secondary", size: "sm" })}
             >
-              Try again
-            </button>
-          </>
-        )}
-        {previewInfo?.reason === "source_unavailable" && !videoFailed && (
-          <Link
-            href="/"
-            className={buttonClasses({ variant: "secondary", size: "sm" })}
-          >
-            Analyze with a local file
-          </Link>
-        )}
-        {previewInfo?.reason && !videoFailed && (
-          <p className="text-2xs text-white/50 tabular-nums">
-            Reason: {previewInfo.reason}
-          </p>
-        )}
+              Analyze with a local file
+            </Link>
+          )}
+          {previewInfo?.reason && !videoFailed && (
+            <p className="text-2xs text-white/50 tabular-nums">
+              Reason: {previewInfo.reason}
+            </p>
+          )}
+        </div>
       </div>
     );
   } else if (!framingSettled || jobOptions === undefined) {
@@ -1411,7 +1423,10 @@ export function ClipEditor() {
             }}
           />
           {panel && (
-            <div className="contents sm:order-2 sm:flex sm:pr-3">
+            // Beside the canvas the panel takes the height the canvas row has and scrolls inside
+            // it: sized without its content (`contain: size`), so a tall panel (the captions with
+            // their colours) never makes the row taller and pushes the timeline off the screen.
+            <div className="contents sm:order-2 sm:flex sm:w-[272px] sm:shrink-0 sm:pr-3 sm:[contain:size]">
               <ToolPanel
                 // A new element per tool, so switching tools on a phone moves focus too.
                 key={panel}
@@ -1438,6 +1453,7 @@ export function ClipEditor() {
                     captionOptions={captionOptions}
                     onCaptionOptionsChange={chooseCaptionOptions}
                     optionsSupported={capabilities.captionOptions}
+                    optionsPreview={!showVideo}
                     layout={layout}
                     available={captionsAvailable}
                     checking={captionsChecking}

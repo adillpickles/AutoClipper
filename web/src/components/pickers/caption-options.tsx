@@ -459,10 +459,11 @@ export function CaptionOptionsControl({
     >
       <div
         className={`flex min-w-0 gap-3 @lg:gap-5 ${
-          // The wide highlights picture goes above the rows until there's room beside them.
+          // A picture goes above the rows until there's room beside them: the wide highlights
+          // one up to 32rem, a 9:16 one in a narrow panel (the editor's, without a video).
           preview && layout === null
             ? "flex-col @lg:flex-row @lg:items-start"
-            : "items-start"
+            : "flex-col @xs:flex-row @xs:items-start"
         }`}
       >
         {preview && (

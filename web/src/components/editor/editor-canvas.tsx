@@ -207,28 +207,30 @@ export function EditorCanvas({
               />
             </div>
           ) : null}
-          {captionStyle && (
-            // Where the renderer puts captions (export/captions.py): centred about 74 % down,
-            // and `minimal` 370 px above the bottom of the 1920 px frame (19.3 %). Screen share
-            // centres every style on the seam above the enlarged facecam (`caption_center_y`).
-            // A placement (§ 6.6a) puts every style at the top, middle or bottom instead.
-            <span
-              data-testid="caption-sample"
-              className="pointer-events-none absolute inset-0 text-[7.8cqw]"
-            >
-              <CaptionSample
-                style={captionStyle}
-                options={captionOptions}
-                centerY={
-                  layout === "screenshare"
-                    ? screenshareTopFraction(source) * 100
-                    : 74
-                }
-                minimalBottom={layout === "screenshare" ? null : 19.3}
-              />
-            </span>
-          )}
         </>
+      )}
+      {captionStyle && (
+        // The chosen caption look, with or without a playable preview (it shows the style,
+        // colours and placement, not the video). Where the renderer puts captions
+        // (export/captions.py): centred about 74 % down, and `minimal` 370 px above the bottom
+        // of the 1920 px frame (19.3 %). Screen share centres every style on the seam above
+        // the enlarged facecam (`caption_center_y`). A placement (§ 6.6a) puts every style at
+        // the top, middle or bottom instead. An overlay (loading, unavailable) covers it.
+        <span
+          data-testid="caption-sample"
+          className="pointer-events-none absolute inset-0 text-[7.8cqw]"
+        >
+          <CaptionSample
+            style={captionStyle}
+            options={captionOptions}
+            centerY={
+              layout === "screenshare"
+                ? screenshareTopFraction(source) * 100
+                : 74
+            }
+            minimalBottom={layout === "screenshare" ? null : 19.3}
+          />
+        </span>
       )}
       {overlay}
     </div>

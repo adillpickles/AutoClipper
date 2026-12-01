@@ -388,6 +388,7 @@ export function CaptionsPanelContent({
   onCaptionOptionsChange,
   optionsSupported = false,
   layout = null,
+  optionsPreview = false,
   available,
   checking,
 }: {
@@ -402,6 +403,11 @@ export function CaptionsPanelContent({
   optionsSupported?: boolean;
   /** The clip's layout, for the notes on where captions land. */
   layout?: SetupLayout | null;
+  /**
+   * Give the caption options their own preview (on the layout's example picture): while the
+   * canvas has no video to show them over.
+   */
+  optionsPreview?: boolean;
   available: boolean;
   checking: boolean;
 }) {
@@ -432,13 +438,14 @@ export function CaptionsPanelContent({
         onChange={(next) => onChange(true, next)}
       />
       {onCaptionOptionsChange && (
-        // No preview of its own: the canvas beside it shows the colours and the placement.
+        // The canvas beside it shows the colours and the placement over the video; without a
+        // video the control shows its own preview.
         <CaptionOptionsControl
           style={style}
           value={captionOptions}
           onChange={onCaptionOptionsChange}
           layout={layout}
-          preview={false}
+          preview={optionsPreview}
           disabled={!usable || !captions}
           unsupported={!optionsSupported}
           className="border-t border-border-subtle pt-3"

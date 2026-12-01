@@ -604,6 +604,8 @@ describe("ClipEditor", () => {
     const colours = within(panel).getByRole("group", {
       name: "Caption colours and placement",
     });
+    // The canvas, over the video, is the preview: the panel has none of its own.
+    expect(within(panel).queryByTestId("caption-options-preview")).toBeNull();
     // The job's highlight is the chosen chip.
     const highlight = within(colours).getByRole("radiogroup", {
       name: "Highlight",
@@ -652,6 +654,72 @@ describe("ClipEditor", () => {
         }),
       ),
     );
+  });
+
+  it("shows the caption look on the canvas without a playable preview: unavailable, or failing to play", async () => {
+    api.getHealth.mockResolvedValue({ ...HEALTH, caption_options: true });
+    api.getResult.mockResolvedValue(RESULT);
+    const options = jobOptions({
+      captions: true,
+      caption_options: {
+        text_color: "#4ADE80",
+        stroke_color: null,
+        highlight_color: null,
+        placement: "top",
+      },
+    });
+    api.getJob.mockResolvedValue(makeJob(options));
+    // No preview at all: the server can't make one for this moment.
+    api.getCandidateMedia.mockResolvedValue({
+      ...AVAILABLE_MEDIA,
+      preview: {
+        status: "unavailable",
+        kind: null,
+        url: null,
+        media_start_s: null,
+        media_end_s: null,
+        reason: "source_unavailable",
+        message: "The VOD can't be downloaded.",
+      },
+    });
+
+    const { unmount } = render(<ClipEditor />);
+    expect(await screen.findByText("Video unavailable")).toBeTruthy();
+    const expectSample = () => {
+      const sample = screen.getByTestId("caption-sample");
+      expect(
+        sample
+          .querySelector("[data-caption-edge]")
+          ?.getAttribute("data-caption-edge"),
+      ).toBe("top");
+      expect(
+        (sample.querySelector("[data-sample-style]") as HTMLElement).style
+          .color,
+      ).toBe("rgb(74, 222, 128)");
+    };
+    expectSample();
+    expect(
+      screen.getByTestId("editor-canvas").querySelector("video"),
+    ).toBeNull();
+    // With no video under the canvas's sample, the Captions panel shows its own preview.
+    fireEvent.click(screen.getByRole("button", { name: "Captions" }));
+    const preview = within(
+      screen.getByRole("region", { name: "Captions" }),
+    ).getByTestId("caption-options-preview");
+    expect(
+      preview
+        .querySelector("[data-caption-edge]")
+        ?.getAttribute("data-caption-edge"),
+    ).toBe("top");
+    unmount();
+
+    // A preview the browser can't play (a missing file, an unplayable codec).
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    render(<ClipEditor />);
+    const video = await screen.findByLabelText("Preview of clip 1");
+    fireEvent.error(video);
+    expect(await screen.findByText("Preview playback failed")).toBeTruthy();
+    expectSample();
   });
 
   it("says caption colours need a newer server when it doesn't render them", async () => {
