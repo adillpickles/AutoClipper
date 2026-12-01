@@ -43,21 +43,6 @@
       "signal_strength": {
         "chat_z": null,
         "audio_z": 2.1
-      },
-      "display_score": 45,
-      "grades": {
-        "chat": {
-          "grade": null,
-          "note": "No chat replay was available for this VOD, so the score leaves chat out"
-        },
-        "audio": {
-          "grade": "B",
-          "note": "Clearly louder than usual for this stream"
-        },
-        "viewer_clips": {
-          "grade": "D",
-          "note": "Viewers clipped other moments of this stream, but not this one"
-        }
       }
     },
     {

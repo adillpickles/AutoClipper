@@ -1,0 +1,93 @@
+{
+  "result-example": {
+    "c001": {
+      "display_score": 75,
+      "grades": {
+        "chat": {
+          "grade": "A",
+          "note": "Chat was far busier than usual"
+        },
+        "audio": {
+          "grade": "B",
+          "note": "Clearly louder than usual for this stream"
+        },
+        "viewer_clips": {
+          "grade": "B",
+          "note": "A few viewers clipped this moment"
+        }
+      }
+    },
+    "c002": {
+      "display_score": 44,
+      "grades": {
+        "chat": {
+          "grade": "D",
+          "note": "Chat stayed near its usual pace"
+        },
+        "audio": {
+          "grade": "B",
+          "note": "Clearly louder than usual for this stream"
+        },
+        "viewer_clips": {
+          "grade": "D",
+          "note": "Viewers clipped other moments of this stream, but not this one"
+        }
+      }
+    },
+    "c003": {
+      "display_score": 33,
+      "grades": {
+        "chat": {
+          "grade": "D",
+          "note": "Chat stayed near its usual pace"
+        },
+        "audio": {
+          "grade": null,
+          "note": "The audio is silent here (often music muted out of the VOD), so the score leaves it out"
+        },
+        "viewer_clips": {
+          "grade": "C",
+          "note": "One viewer clipped this moment"
+        }
+      }
+    }
+  },
+  "result-no-clips": {
+    "c001": {
+      "display_score": 58,
+      "grades": {
+        "chat": {
+          "grade": "B",
+          "note": "Clearly more hype in chat than usual"
+        },
+        "audio": {
+          "grade": "C",
+          "note": "A little louder than usual"
+        },
+        "viewer_clips": {
+          "grade": null,
+          "note": "Nobody has clipped this VOD yet, so the score leaves viewer clips out"
+        }
+      }
+    }
+  },
+  "result-chat-missing": {
+    "c001": {
+      "display_score": 45,
+      "grades": {
+        "chat": {
+          "grade": null,
+          "note": "No chat replay was available for this VOD, so the score leaves chat out"
+        },
+        "audio": {
+          "grade": "B",
+          "note": "Clearly louder than usual for this stream"
+        },
+        "viewer_clips": {
+          "grade": "D",
+          "note": "Viewers clipped other moments of this stream, but not this one"
+        }
+      }
+    }
+  }
+}

@@ -6,9 +6,6 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import type { ApiClient } from "@/lib/api/client";
 import { ApiRequestError } from "@/lib/api/errors";
-import chatMissing from "@/lib/api/fixtures/result-chat-missing.json";
-import exampleResult from "@/lib/api/fixtures/result-example.json";
-import noClips from "@/lib/api/fixtures/result-no-clips.json";
 import {
   BUILTIN_PROFILES,
   captionOptionsFrom,
@@ -358,9 +355,17 @@ describe("fixture score fields", () => {
     D: [0, 40],
   };
   const WEIGHTS = { chat: 0.45, audio: 0.3, viewer_clips: 0.25 } as const;
-  const candidates = [exampleResult, noClips, chatMissing].flatMap(
-    (result) => (result as unknown as AnalysisResult).candidates,
-  );
+  // The mock's results for the scenarios with candidates: the example, no clips, chat missing.
+  let candidates: Candidate[] = [];
+
+  beforeEach(async () => {
+    const results: AnalysisResult[] = [];
+    for (const vod of ["9000000001", "9000000002", "9000000003"]) {
+      const job = await finishedJob({ vod });
+      results.push(await client.getResult(job.job_id));
+    }
+    candidates = results.flatMap((result) => result.candidates);
+  });
 
   it("spread on the fixed scale, with the grades and the score agreeing", () => {
     const graded = candidates.filter(

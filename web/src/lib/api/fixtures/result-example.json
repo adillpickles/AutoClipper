@@ -53,21 +53,6 @@
       "signal_strength": {
         "chat_z": 3.4,
         "audio_z": 2.6
-      },
-      "display_score": 75,
-      "grades": {
-        "chat": {
-          "grade": "A",
-          "note": "Chat was far busier than usual"
-        },
-        "audio": {
-          "grade": "B",
-          "note": "Clearly louder than usual for this stream"
-        },
-        "viewer_clips": {
-          "grade": "B",
-          "note": "A few viewers clipped this moment"
-        }
       }
     },
     {
@@ -96,21 +81,6 @@
       "signal_strength": {
         "chat_z": 0.8,
         "audio_z": 2.9
-      },
-      "display_score": 44,
-      "grades": {
-        "chat": {
-          "grade": "D",
-          "note": "Chat stayed near its usual pace"
-        },
-        "audio": {
-          "grade": "B",
-          "note": "Clearly louder than usual for this stream"
-        },
-        "viewer_clips": {
-          "grade": "D",
-          "note": "Viewers clipped other moments of this stream, but not this one"
-        }
       }
     },
     {
@@ -134,21 +104,6 @@
       "signal_strength": {
         "chat_z": 0.6,
         "audio_z": 0.4
-      },
-      "display_score": 33,
-      "grades": {
-        "chat": {
-          "grade": "D",
-          "note": "Chat stayed near its usual pace"
-        },
-        "audio": {
-          "grade": null,
-          "note": "The audio is silent here (often music muted out of the VOD), so the score leaves it out"
-        },
-        "viewer_clips": {
-          "grade": "C",
-          "note": "One viewer clipped this moment"
-        }
       }
     }
   ],
