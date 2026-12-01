@@ -237,9 +237,27 @@ def test_a_padded_corner_box_always_holds_a_small_face_with_a_margin(face: Regio
 
 
 def test_a_padded_box_that_would_be_too_large_is_not_found() -> None:
-    # A large face in the top-left corner needs a box over 35 % of the frame.
+    # A large face in the top-left corner needs a box over a quarter of the frame.
     assert _padded_corner_box((0.02, 0.15, 0.2, 0.35), WIDTH, HEIGHT) == "too_large"
     assert _padded_corner_box((0.42, 0.3, 0.12, 0.2), WIDTH, HEIGHT) == "not_in_corner"
+
+
+def test_a_small_webcam_docked_halfway_down_a_side_gets_a_box_flush_with_that_side() -> None:
+    # A green-screen cutout halfway down the left edge (#301): no corner, but a facecam.
+    face: Region = (0.07, 0.32, 0.065, 0.15)
+
+    box = _padded_corner_box(face, WIDTH, HEIGHT)
+
+    assert isinstance(box, tuple)
+    x, y, _, h = box
+    assert x == 0.0
+    assert 0.0 < y < face[1]
+    assert y + h > face[1] + face[3]
+    assert y + h < 1.0
+
+
+def test_a_larger_face_at_a_side_away_from_the_corners_is_the_camera() -> None:
+    assert _padded_corner_box((0.05, 0.3, 0.14, 0.25), WIDTH, HEIGHT) == "not_in_corner"
 
 
 def test_a_steady_face_without_an_overlay_box_is_a_full_screen_camera() -> None:
