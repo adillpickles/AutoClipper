@@ -117,6 +117,8 @@ function TwitchFrame({
       clearInterval(poll);
       poll = undefined;
     };
+    // Read when called, so the cleanup tells the timeline's current callback.
+    const reportStopped = () => callbacks.current.onPlayingChange(false);
     const startPolling = () => {
       if (poll !== undefined) return;
       poll = setInterval(() => {
@@ -239,7 +241,7 @@ function TwitchFrame({
       player = null;
       // Hidden (another page shown) or gone: its iframe goes, and nothing plays.
       mount.remove();
-      callbacks.current.onPlayingChange(false);
+      reportStopped();
     };
   }, [videoId, handleRef, callbacks, timeRef]);
 
