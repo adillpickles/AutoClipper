@@ -27,10 +27,10 @@ Layouts:
   the same decoded frames and the parts are joined in one encode (`TimedReframePlan`).
 - Focus (#301): `CenterCrop.focus` and `StackedLayout.gameplay_focus` move the 9:16 crop and the
   gameplay pane sideways to where the action (or the streamer) is, instead of the center.
-- `FitLayout` (``"fit"``, "Gameplay" in the app, #260): the whole frame scaled to the 1080 px
+- `FitLayout` (``"fit"``, "Full frame" in the app, #260): the whole frame scaled to the 1080 px
   width (or to the 1920 px height for a source narrower than 9:16) and centered over a blurred
   copy of the frame's center that fills 1080x1920.
-- `ScreenShareLayout` (``"screenshare"``, "ScreenShare" in the app, #260): the whole frame
+- `ScreenShareLayout` (``"screenshare"``, "Screen share" in the app, #260): the whole frame
   scaled to the 1080 px width at the top, with the facecam region enlarged to fill the rest of
   the frame below it. The top pane is at most 1248 px high, so the facecam keeps at least 35 %
   of the height; a frame too narrow to fill that pane (a portrait source) is centered in it
@@ -286,7 +286,7 @@ class StackedLayout:
 
 @dataclass(frozen=True, slots=True)
 class FitLayout:
-    """Show the whole frame over a blurred copy of itself ("Gameplay", #260).
+    """Show the whole frame over a blurred copy of itself ("Full frame", #260).
 
     The frame is scaled to the 1080 px output width (to the 1920 px height if it's narrower than
     9:16) and centered; behind it, the largest 9:16 area of the frame's center, blurred, fills
@@ -298,7 +298,7 @@ class FitLayout:
 
 @dataclass(frozen=True, slots=True)
 class ScreenShareLayout:
-    """Show the whole frame at the top and the facecam enlarged below it ("ScreenShare", #260).
+    """Show the whole frame at the top and the facecam enlarged below it ("Screen share", #260).
 
     The frame is scaled to the 1080 px output width (608 px high for 16:9), in a pane at most
     1248 px high (`MIN_SCREENSHARE_FACECAM_FRACTION`); a frame too narrow for that pane is
