@@ -85,6 +85,16 @@ export function playerMode({
     };
   }
 
+  // Twitch already showing: keep it, whatever previews arrive later.
+  if (
+    runner === "pipeline" &&
+    online &&
+    videoId &&
+    (twitch === "loading" || twitch === "ready")
+  ) {
+    return { kind: "twitch", videoId };
+  }
+
   // A real analysis: a whole-VOD file plays the full stream without Twitch.
   if (whole) return { kind: "file", note: null };
 
@@ -95,10 +105,6 @@ export function playerMode({
   else if (twitch === "timeout") reason = TWITCH_REASONS.timeout;
 
   if (reason === null) {
-    // Twitch already showing: keep it, whatever previews arrive later.
-    if (twitch === "loading" || twitch === "ready") {
-      return videoId ? { kind: "twitch", videoId } : { kind: "pending" };
-    }
     if (!previewsAnswered || (videoId === null && videoIdPending)) {
       return { kind: "pending" };
     }
