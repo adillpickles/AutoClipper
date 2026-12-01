@@ -1055,6 +1055,10 @@ describe("StreamTimeline", () => {
       expect(screen.getByTestId("player-play").getAttribute("aria-label")).toBe(
         "Pause",
       );
+      // The moment playing shows moving bars in the list.
+      expect(
+        within(screen.getByTestId("moment-list")).getByTestId("playing-bars"),
+      ).toBeTruthy();
 
       const track = sizeTrack();
       vi.mocked(HTMLMediaElement.prototype.play).mockClear();
