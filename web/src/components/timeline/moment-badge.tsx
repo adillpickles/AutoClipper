@@ -1,6 +1,14 @@
 import { SCORE_TEXT, scoreTone } from "@/lib/score";
 
-import styles from "./now-playing.module.css";
+/**
+ * The bars' keyframes, shipped with them: React puts one copy in the document's head however many
+ * bars render (`href` dedupes it), so they don't depend on a global stylesheet.
+ */
+const BARS_KEYFRAMES =
+  "@keyframes timeline-now-playing{0%,100%{transform:scaleY(.35)}50%{transform:scaleY(1)}}";
+
+const BAR =
+  "h-full w-[3px] origin-bottom rounded-[1px] bg-current motion-safe:animate-[timeline-now-playing_900ms_ease-in-out_infinite] motion-reduce:scale-y-[0.7]";
 
 /** A top moment's rank in the accent pill used on the track, the bar and the list. */
 export function RankBadge({
@@ -42,10 +50,17 @@ export function MomentScore({
 /** Three bouncing bars: the player is playing this moment (still under reduced motion). */
 export function PlayingBars({ className = "" }: { className?: string }) {
   return (
-    <span aria-hidden="true" className={`${styles.bars} ${className}`}>
-      <span />
-      <span />
-      <span />
+    <span
+      aria-hidden="true"
+      data-testid="playing-bars"
+      className={`inline-flex h-3 items-end gap-0.5 ${className}`}
+    >
+      <style href="timeline-now-playing" precedence="default">
+        {BARS_KEYFRAMES}
+      </style>
+      <span className={BAR} />
+      <span className={`${BAR} [animation-delay:-300ms]`} />
+      <span className={`${BAR} [animation-delay:-600ms]`} />
     </span>
   );
 }
