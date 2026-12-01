@@ -5519,6 +5519,8 @@ class MockService:
             if check.fingerprint is None or _framing_matches(target.framing, check):
                 continue
             with self._lock:
+                if job_id in self._deleting or self._jobs.get(job_id) is not job:
+                    break  # the job is being deleted (or is gone): nothing more for it
                 if target.superseded_by is not None or target.render_id not in self._renders:
                     continue
                 if any(

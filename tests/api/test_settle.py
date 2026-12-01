@@ -336,3 +336,27 @@ def test_a_mock_job_with_a_segment_named_file_reads_and_saves_no_memory(
 
     assert not (memory.directory / "vods").exists()
     assert not (memory.directory / "channels").exists()
+
+
+def test_a_job_deleted_while_it_settles_gets_no_new_render(
+    make: Callable[..., TestClient],
+    memory: FacecamMemory,
+    video: Path,
+    services: dict[int, MockService],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The pass checks without the lock; a delete can start meanwhile (#313)."""
+    real_check = MockService._framing_check  # pyright: ignore[reportPrivateUsage]
+
+    def check_while_deleting(self: MockService, *args: object) -> object:
+        job_id = args[0].job_id  # pyright: ignore[reportAttributeAccessIssue]
+        self._deleting.add(job_id)  # pyright: ignore[reportPrivateUsage]
+        return real_check(self, *args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(MockService, "_framing_check", check_while_deleting)
+    client = make()
+    job_id = _job(client, video)
+    renders = services[id(client)]._renders  # pyright: ignore[reportPrivateUsage]
+
+    assert not [r for r in renders.values() if r.supersedes is not None]
+    assert len([r for r in renders.values() if r.job_id == job_id]) == 10
