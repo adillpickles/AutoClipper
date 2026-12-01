@@ -24,7 +24,9 @@ async function lookUp(ids: readonly string[]): Promise<void> {
       const page = await getApiClient().listJobs({ q: id, limit: 10 });
       const job = page.items.find(
         (item) =>
-          item.video_id === id && item.state === "done" && item.result_available,
+          item.video_id === id &&
+          item.state === "done" &&
+          item.result_available,
       );
       found.set(id, job?.job_id ?? null);
     } catch {

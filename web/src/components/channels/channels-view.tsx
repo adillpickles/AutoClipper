@@ -29,8 +29,9 @@ import { useToast } from "@/components/ui/toast";
 import { CredentialsHelp } from "@/components/setup/credentials-help";
 import { parseChannel } from "@/lib/api/channel";
 import { getApiClient, SERVER_UNREACHABLE_MESSAGE } from "@/lib/api/client";
-import type { ChannelVod, ChannelVodsResponse } from "@/lib/api/types";
+import type { ChannelVod, ChannelVodsResponse, Job } from "@/lib/api/types";
 import { loadProfiles, pickProfile } from "@/lib/profiles";
+import { useMediaQuery } from "@/lib/use-media-query";
 import {
   isNewVod,
   markVodsSeen,
@@ -67,29 +68,29 @@ import {
 } from "./vod-state";
 import { VodTile } from "./vod-tile";
 
-/** The most VODs a channel shows in "All" (two rows on a wide window, a swipe row on a phone). */
+/** The most VODs a channel shows in "All" (a phone's swipe row; two rows of six on a wide window). */
 export const ROW_VOD_COUNT = 12;
 
 /** One channel's page: as many big tiles as fit across, 17rem at least. */
 const GRID =
   "grid grid-cols-[repeat(auto-fill,minmax(min(100%,17rem),1fr))] gap-x-4 gap-y-7";
 /**
- * "All": two rows of the same tiles from a tablet up (whole rows only, see `rowItemClass`), a
- * row that swipes sideways on a phone, with a fade on the side with more.
+ * "All": two whole rows of the same tiles from a tablet up (`useRowVodCount` says how many fit),
+ * a row that swipes sideways on a phone, with a fade on the side with more.
  */
 const ROW =
   "grid gap-x-4 gap-y-7 max-sm:snap-x max-sm:auto-cols-[78%] max-sm:grid-flow-col max-sm:overflow-x-auto max-sm:pb-2 max-sm:[scrollbar-width:thin] sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 min-[1920px]:grid-cols-6";
+const ROW_ITEM = "min-w-0 max-sm:snap-start";
 
-/** Hides the tiles past the second row at each width of `ROW`. */
-function rowItemClass(index: number): string {
-  return [
-    "min-w-0 max-sm:snap-start",
-    index < 4 ? "sm:block" : "sm:hidden",
-    index < 6 ? "md:block" : "md:hidden",
-    index < 8 ? "xl:block" : "xl:hidden",
-    index < 10 ? "2xl:block" : "2xl:hidden",
-    index < 12 ? "min-[1920px]:block" : "min-[1920px]:hidden",
-  ].join(" ");
+/** How many tiles make two rows of `ROW` at this window's width (a phone swipes through all). */
+function useRowVodCount(): number {
+  const six = useMediaQuery("(min-width: 1920px)");
+  const five = useMediaQuery("(min-width: 96rem)");
+  const four = useMediaQuery("(min-width: 80rem)");
+  const three = useMediaQuery("(min-width: 48rem)");
+  const two = useMediaQuery("(min-width: 40rem)");
+  const columns = six ? 6 : five ? 5 : four ? 4 : three ? 3 : two ? 2 : 0;
+  return columns === 0 ? ROW_VOD_COUNT : columns * 2;
 }
 
 /** Where the URL last brought the page, and whether a link asked to track its channel. */
@@ -297,10 +298,13 @@ export function ChannelsView() {
   const localJobs = useMemo(() => {
     const merged: Record<string, string> = {};
     for (const [videoId, entry] of Object.entries(ledger)) {
-      if (entry.job_id && listedIds.has(videoId)) merged[videoId] = entry.job_id;
+      // A VOD this page is still queuing takes its job when the batch ends, with the rest.
+      if (entry.job_id && listedIds.has(videoId) && !starting.has(videoId)) {
+        merged[videoId] = entry.job_id;
+      }
     }
     return { ...merged, ...pageJobs };
-  }, [ledger, listedIds, pageJobs]);
+  }, [ledger, listedIds, pageJobs, starting]);
 
   const jobIds = useMemo(() => {
     const ids = new Set(Object.values(localJobs));
@@ -348,16 +352,17 @@ export function ChannelsView() {
     return byChannel;
   }, [channels, loads, localJobs, jobs, finished, starting]);
 
-  // The tiles on screen per channel: one channel's whole listing, or a row's worth in "All".
+  // The tiles on screen per channel: one channel's whole listing, or two rows' worth in "All".
+  const rowCount = useRowVodCount();
   const shown = useMemo(() => {
     const byChannel: Record<string, ShownVod[]> = {};
     for (const { login } of channels) {
       if (selected && login !== selected) continue;
       const vods = states[login]?.vods ?? [];
-      byChannel[login] = selected ? vods : vods.slice(0, ROW_VOD_COUNT);
+      byChannel[login] = selected ? vods : vods.slice(0, rowCount);
     }
     return byChannel;
-  }, [selected, channels, states]);
+  }, [selected, channels, states, rowCount]);
   const visible = useMemo(() => Object.values(shown).flat(), [shown]);
 
   // The selected VODs that are on screen and can still be queued, in display order, by channel.
@@ -422,8 +427,9 @@ export function ChannelsView() {
   }
 
   /**
-   * Queue VODs (grouped by channel) one after another with the default profile. Tiles flip to
-   * "queued" as their jobs arrive. Returns the VODs that couldn't be queued and why.
+   * Queue VODs (grouped by channel) one after another with the default profile. Their tiles say
+   * "Starting" until the batch is sent, then show their jobs, all at once so the status poll
+   * restarts once. Returns the VODs that couldn't be queued and why.
    */
   async function queue(
     groups: ReadonlyArray<{ login: string; vods: readonly ChannelVod[] }>,
@@ -436,6 +442,8 @@ export function ChannelsView() {
     const profile = await loadDefaultOptions(client);
     const failed = new Set<string>();
     const dropped = new Set(profile.dropped);
+    const created: Job[] = [];
+    const queued: Record<string, string> = {};
     let message: string | null = null;
     for (const { login, vods } of groups) {
       let done = 0;
@@ -444,22 +452,20 @@ export function ChannelsView() {
         channel: login,
         by: "manual",
         profile,
-        onQueued: (videoId, job) => {
-          remember(tileJobFrom(job));
-          setPageJobs((previous) => ({ ...previous, [videoId]: job.job_id }));
-          setStarting((previous) => {
-            const next = new Set(previous);
-            next.delete(videoId);
-            return next;
-          });
+        onQueued: () => {
           done += 1;
           onProgress?.(login, done);
         },
       });
+      created.push(...outcome.created);
+      Object.assign(queued, outcome.queued);
       for (const id of outcome.failed) failed.add(id);
       for (const field of outcome.dropped) dropped.add(field);
       message = outcome.serverMessage ?? message;
     }
+    for (const job of created) remember(tileJobFrom(job));
+    if (created.length > 0)
+      setPageJobs((previous) => ({ ...previous, ...queued }));
     setStarting((previous) => {
       const next = new Set(previous);
       for (const id of ids) next.delete(id);
@@ -489,14 +495,12 @@ export function ChannelsView() {
       ...previous,
       [login]: { done: 0, total: vods.length },
     }));
-    const { failed, message } = await queue(
-      [{ login, vods }],
-      (_, done) =>
-        setProcessing((previous) =>
-          previous[login]
-            ? { ...previous, [login]: { ...previous[login], done } }
-            : previous,
-        ),
+    const { failed, message } = await queue([{ login, vods }], (_, done) =>
+      setProcessing((previous) =>
+        previous[login]
+          ? { ...previous, [login]: { ...previous[login], done } }
+          : previous,
+      ),
     );
     setProcessing((previous) => {
       const next = { ...previous };
@@ -525,7 +529,9 @@ export function ChannelsView() {
       return;
     }
     setSelectedIds(failed);
-    setQueueError(`${failureText(failed.size, message)} They're still selected.`);
+    setQueueError(
+      `${failureText(failed.size, message)} They're still selected.`,
+    );
   }
 
   const newCounts = useMemo(() => {
@@ -601,6 +607,7 @@ export function ChannelsView() {
       load: loads[channel.login],
       state,
       vods: shown[channel.login] ?? [],
+      rowCount,
       selectMode,
       selectedIds,
       starting,
@@ -729,6 +736,8 @@ interface ChannelSectionProps {
   state: ChannelState | undefined;
   /** The tiles to show. */
   vods: ShownVod[];
+  /** How many tiles a row of "All" shows (its loading placeholders too). */
+  rowCount: number;
   selectMode: boolean;
   selectedIds: ReadonlySet<string>;
   starting: ReadonlySet<string>;
@@ -820,7 +829,7 @@ function header(
 
 /** "All": one channel's header and its newest VODs in two rows (a swipe row on a phone). */
 function ChannelRow(props: ChannelSectionProps) {
-  const { channel, load, vods, onRetry, onUntrack } = props;
+  const { channel, load, vods, rowCount, onRetry, onUntrack } = props;
   const headingId = useId();
   const [fadeTarget, fadeStyle] = useEdgeFade<HTMLUListElement>();
   return (
@@ -837,7 +846,7 @@ function ChannelRow(props: ChannelSectionProps) {
           aria-label={`Loading ${channel.display_name}`}
           className={ROW}
         >
-          <TileSkeletons count={ROW_VOD_COUNT} itemClass={rowItemClass} />
+          <TileSkeletons count={rowCount} itemClass={() => ROW_ITEM} />
         </ul>
       ) : load.status === "error" ? (
         <RowMessage
@@ -871,7 +880,7 @@ function ChannelRow(props: ChannelSectionProps) {
           style={fadeStyle}
           className={ROW}
         >
-          {tiles(props, rowItemClass)}
+          {tiles(props, () => ROW_ITEM)}
         </ul>
       )}
     </section>

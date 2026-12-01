@@ -30,7 +30,12 @@ import {
   withAutoLock,
   type AutoClient,
 } from "./auto-process";
-import { claimVod, readLedger, resetLedgerCache, settleVod } from "./queue-ledger";
+import {
+  claimVod,
+  readLedger,
+  resetLedgerCache,
+  settleVod,
+} from "./queue-ledger";
 
 const SWITCHED_ON = "2026-11-30T09:00:00Z";
 const NEWEST_THEN = "2026-11-29T18:00:00Z";
@@ -144,9 +149,7 @@ describe("runAutoCheck", () => {
     });
     const queued = await runAutoCheck({ client, now: () => NOW });
     expect(queuedIds(client)).toEqual(["new_b", "new_a"]);
-    expect(queued).toEqual([
-      { channel: readTrackedChannels()[0], count: 2 },
-    ]);
+    expect(queued).toEqual([{ channel: readTrackedChannels()[0], count: 2 }]);
     expect(readLedger().new_b).toMatchObject({
       job_id: "job_new_b",
       by: "auto",
@@ -192,7 +195,9 @@ describe("runAutoCheck", () => {
     track("user_001");
     claimVod("v1", "user_001", "auto", new Date(NOW - AUTO_CHECK_MS));
     settleVod("v1", "job_v1");
-    const client = makeClient({ user_001: [vod("v1", "2026-11-30T11:00:00Z")] });
+    const client = makeClient({
+      user_001: [vod("v1", "2026-11-30T11:00:00Z")],
+    });
     client.getJobStatuses.mockRejectedValue(new Error("offline"));
     await runAutoCheck({ client, now: () => NOW });
     expect(client.createJob).not.toHaveBeenCalled();
@@ -226,7 +231,9 @@ describe("runAutoCheck", () => {
 
   it("queues nothing once the tab is going away", async () => {
     track("user_001");
-    const client = makeClient({ user_001: [vod("v1", "2026-11-30T11:00:00Z")] });
+    const client = makeClient({
+      user_001: [vod("v1", "2026-11-30T11:00:00Z")],
+    });
     await runAutoCheck({ client, now: () => NOW, isAlive: () => false });
     expect(client.createJob).not.toHaveBeenCalled();
   });
@@ -251,7 +258,10 @@ describe("mayAutoQueue", () => {
   }
 
   it("tries a failed job again later when the failure may pass", () => {
-    const failed = (code: string, details: Record<string, unknown> | null = null) =>
+    const failed = (
+      code: string,
+      details: Record<string, unknown> | null = null,
+    ) =>
       new Map([
         [
           "job_1",
@@ -270,10 +280,17 @@ describe("mayAutoQueue", () => {
       true,
     );
     expect(
-      mayAutoQueue("v1", late, failed("vod_unsupported", { reason: "live" }), NOW),
+      mayAutoQueue(
+        "v1",
+        late,
+        failed("vod_unsupported", { reason: "live" }),
+        NOW,
+      ),
     ).toBe(true);
     // Trying again won't help.
-    expect(mayAutoQueue("v1", late, failed("vod_unavailable"), NOW)).toBe(false);
+    expect(mayAutoQueue("v1", late, failed("vod_unavailable"), NOW)).toBe(
+      false,
+    );
     expect(
       mayAutoQueue(
         "v1",
@@ -285,9 +302,9 @@ describe("mayAutoQueue", () => {
   });
 
   it("skips a claim in flight and asks again for a job the server lost", () => {
-    expect(mayAutoQueue("v1", ledgerWith(null, NOW - 1000), new Map(), NOW)).toBe(
-      false,
-    );
+    expect(
+      mayAutoQueue("v1", ledgerWith(null, NOW - 1000), new Map(), NOW),
+    ).toBe(false);
     expect(mayAutoQueue("v1", ledgerWith("job_1", NOW), new Map(), NOW)).toBe(
       true,
     );

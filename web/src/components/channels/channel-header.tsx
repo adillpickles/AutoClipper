@@ -46,7 +46,10 @@ function Stats({
         href={libraryUrl({ state: "done", channel: login })}
         className={STAT_LINK}
       >
-        <span aria-hidden="true" className="size-2 rounded-full bg-status-done" />
+        <span
+          aria-hidden="true"
+          className="size-2 rounded-full bg-status-done"
+        />
         {counts.analyzed} processed
       </Link>,
     );
@@ -271,7 +274,7 @@ export function ChannelHeader({
   /** The channel's VODs are listed (the switch and "Process all" need them). */
   listed: boolean;
   newestCreatedAt: string | null;
-  /** How many VODs the listing has, for "View all" in a row. */
+  /** How many VODs the listing has, for "View all" in a row (0 until it's listed). */
   vodCount: number;
   onProcessAll: () => void;
   onAutoChange: (on: boolean, newestCreatedAt: string | null) => void;
@@ -314,14 +317,14 @@ export function ChannelHeader({
         <div className="flex min-w-0 flex-col gap-1">
           <div className="flex min-w-0 items-center gap-2">
             {name}
-            {!page && vodCount > 0 && (
+            {!page && (
               <Link
                 href={channelHref(channel.login)}
                 scroll={false}
                 aria-label={`View all from ${channel.display_name}`}
-                className={`inline-flex shrink-0 items-center gap-0.5 rounded-[4px] text-sm text-ink-secondary transition-colors hover:text-ink-primary ${FOCUS_RING}`}
+                className={`inline-flex shrink-0 items-center gap-0.5 rounded-[4px] text-sm text-ink-secondary tabular-nums transition-colors hover:text-ink-primary ${FOCUS_RING}`}
               >
-                View all {vodCount}
+                View all{vodCount > 0 ? ` ${vodCount}` : ""}
                 <ChevronRightIcon className="size-3.5" />
               </Link>
             )}

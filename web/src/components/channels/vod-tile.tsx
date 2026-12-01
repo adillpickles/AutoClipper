@@ -116,7 +116,10 @@ export function VodTile({
 }) {
   const selectable = selectMode && isSelectable(state);
   const canProcess =
-    !selectMode && !starting && onProcess !== undefined && state.kind === "idle";
+    !selectMode &&
+    !starting &&
+    onProcess !== undefined &&
+    state.kind === "idle";
   const center = starting ? (
     <ProgressPill state="running" percent={null} />
   ) : state.kind === "running" ? (

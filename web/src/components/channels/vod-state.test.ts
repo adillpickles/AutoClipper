@@ -93,13 +93,17 @@ describe("vodTileState", () => {
 
   it("counts a finished job's clips once its status says", () => {
     expect(
-      vodTileState(vod({ analyzed: true, last_job_id: "job_done" }), undefined, {
-        job_done: job({
-          job_id: "job_done",
-          state: "done",
-          candidate_count: 10,
-        }),
-      }),
+      vodTileState(
+        vod({ analyzed: true, last_job_id: "job_done" }),
+        undefined,
+        {
+          job_done: job({
+            job_id: "job_done",
+            state: "done",
+            candidate_count: 10,
+          }),
+        },
+      ),
     ).toEqual({ kind: "analyzed", jobId: "job_done", clips: 10 });
   });
 

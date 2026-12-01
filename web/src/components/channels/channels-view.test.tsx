@@ -14,6 +14,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ChannelsView } from "@/components/channels/channels-view";
 import {
+  claimVod,
+  readLedger,
+  resetLedgerCache,
+  settleVod,
+} from "@/components/channels/queue-ledger";
+import { resetFinishedJobs } from "@/components/channels/use-finished-jobs";
+import {
   CHANNEL_REFRESH_MS,
   FOCUS_REFRESH_MIN_MS,
 } from "@/components/channels/use-channel-feed";
@@ -45,6 +52,7 @@ const state = vi.hoisted(() => ({
   createJob: vi.fn(),
   getProfiles: vi.fn(),
   getHealth: vi.fn(),
+  listJobs: vi.fn(),
 }));
 
 vi.mock("next/navigation", () => ({
@@ -82,6 +90,7 @@ vi.mock("@/lib/api/client", async () => {
       createJob: state.createJob,
       getProfiles: state.getProfiles,
       getHealth: state.getHealth,
+      listJobs: state.listJobs,
     }),
   };
 });
@@ -227,8 +236,18 @@ describe("ChannelsView", () => {
   beforeEach(() => {
     window.localStorage.clear();
     window.sessionStorage.clear();
+    resetLedgerCache();
+    resetFinishedJobs();
     state.searchParams = new URLSearchParams();
     state.getJobStatuses.mockResolvedValue([]);
+    state.listJobs.mockResolvedValue({
+      items: [],
+      total: 0,
+      limit: 10,
+      offset: 0,
+      has_more: false,
+      next_cursor: null,
+    });
     state.getProfiles.mockResolvedValue(PROFILES);
     state.getHealth.mockResolvedValue({
       status: "ok",
@@ -374,14 +393,14 @@ describe("ChannelsView", () => {
     expect(readTrackedChannels()).toEqual([]);
   });
 
-  it("shows one row per channel with View all and at most six VODs", async () => {
+  it("shows one section per channel with View all and at most twelve VODs", async () => {
     track("user_001", "User_001");
     track("other", "Other");
     state.getChannelVods.mockImplementation(async (login: string) =>
       login === "user_001"
         ? listing(
             "user_001",
-            Array.from({ length: 8 }, (_, i) => vod(`u${i}`)),
+            Array.from({ length: 14 }, (_, i) => vod(`u${i}`)),
             "User_001",
           )
         : listing("other", [], "Other"),
@@ -404,10 +423,17 @@ describe("ChannelsView", () => {
     const row = await screen.findByRole("list", {
       name: "User_001's newest VODs",
     });
-    expect(within(row).getAllByRole("article")).toHaveLength(6);
+    // A phone's swipe row (jsdom has no media queries): twelve, then "View all 14".
+    expect(within(row).getAllByRole("article")).toHaveLength(12);
+    const viewAll = screen.getByRole("link", {
+      name: "View all from User_001",
+    });
+    expect(viewAll.getAttribute("href")).toBe("/channels?channel=user_001");
+    expect(viewAll.textContent).toBe("View all 14");
+    // The channel's name opens it too.
     expect(
-      screen
-        .getByRole("link", { name: "View all from User_001" })
+      within(screen.getByRole("heading", { level: 2, name: "User_001" }))
+        .getByRole("link")
         .getAttribute("href"),
     ).toBe("/channels?channel=user_001");
     expect(screen.getByText("No past broadcasts yet.")).toBeTruthy();
@@ -433,13 +459,16 @@ describe("ChannelsView", () => {
         },
       }),
       summary({ job_id: "job_queue", state: "queued", queue_position: 2 }),
+      summary({ job_id: "job_done", state: "done", result_available: true }),
     ]);
     render(<ChannelsView />);
 
     const grid = await screen.findByRole("list", { name: "User_001's VODs" });
     expect(within(grid).getAllByRole("article")).toHaveLength(5);
+    // The finished job is asked once too, for its clip count.
     await waitFor(() =>
       expect(state.getJobStatuses).toHaveBeenCalledWith([
+        "job_done",
         "job_queue",
         "job_run",
       ]),
@@ -450,12 +479,16 @@ describe("ChannelsView", () => {
     expect(within(fresh).getByRole("link").getAttribute("href")).toBe(
       "/new?vod=1",
     );
+    expect(
+      within(fresh).getByRole("button", { name: "Process Fresh stream" }),
+    ).toBeTruthy();
 
     const done = tile("Done stream");
-    expect(within(done).getByRole("img", { name: "Analyzed" })).toBeTruthy();
+    expect(within(done).getByRole("img", { name: "Processed" })).toBeTruthy();
     expect(within(done).getByRole("link").getAttribute("href")).toBe(
       "/jobs/job_done/results",
     );
+    expect(within(done).queryByRole("button")).toBeNull();
 
     const running = tile("Running stream");
     expect(
@@ -464,14 +497,251 @@ describe("ChannelsView", () => {
       ),
     ).toBe("56% · ~4 min left");
     expect(within(running).getByRole("link").getAttribute("href")).toBe(
-      "/jobs/job_run",
+      "/jobs/job_run/results",
     );
 
     expect(
       await within(tile("Queued stream")).findByText("Queued · 2nd in line"),
     ).toBeTruthy();
     expect(within(tile("Old stream")).queryByText("New")).toBeNull();
-    expect(screen.getByText("5 past broadcasts")).toBeTruthy();
+
+    // The header: the name, and what's processed and in progress, opening the Library on it.
+    expect(
+      screen.getByRole("heading", { level: 1, name: "User_001" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("link", { name: "1 processed" }).getAttribute("href"),
+    ).toBe("/library?state=done&channel=user_001");
+    expect(
+      screen.getByRole("link", { name: "2 in progress" }).getAttribute("href"),
+    ).toBe("/library?channel=user_001");
+    expect(screen.getByText("1 new")).toBeTruthy();
+  });
+
+  it("shows a finished job's clip count", async () => {
+    track("user_001", "User_001");
+    state.searchParams = new URLSearchParams("channel=user_001");
+    state.getChannelVods.mockResolvedValue(MIXED);
+    state.getJobStatuses.mockImplementation(async (ids: string[]) =>
+      ids.includes("job_done")
+        ? [
+            summary({
+              job_id: "job_done",
+              state: "done",
+              result_available: true,
+              candidate_count: 10,
+            }),
+          ]
+        : [],
+    );
+    render(<ChannelsView />);
+    expect(
+      await within(
+        await screen.findByText("Done stream").then(() => tile("Done stream")),
+      ).findByText(/· 10 clips$/),
+    ).toBeTruthy();
+  });
+
+  it("opens the Library's finished job of an analyzed VOD the listing names none for", async () => {
+    track("user_001", "User_001");
+    state.searchParams = new URLSearchParams("channel=user_001");
+    state.getChannelVods.mockResolvedValue(
+      listing(
+        "user_001",
+        [
+          vod("7", { title: "Found stream", analyzed: true }),
+          vod("8", { title: "Outside stream", analyzed: true }),
+        ],
+        "User_001",
+      ),
+    );
+    state.listJobs.mockImplementation(async ({ q }: { q: string }) => ({
+      items:
+        q === "7"
+          ? [
+              summary({
+                job_id: "job_found",
+                video_id: "7",
+                state: "done",
+                result_available: true,
+              }),
+            ]
+          : [],
+      total: q === "7" ? 1 : 0,
+      limit: 10,
+      offset: 0,
+      has_more: false,
+      next_cursor: null,
+    }));
+    render(<ChannelsView />);
+    await screen.findByText("Found stream");
+    await waitFor(() =>
+      expect(
+        within(tile("Found stream")).getByRole("link").getAttribute("href"),
+      ).toBe("/jobs/job_found/results"),
+    );
+    // Analyzed outside the app (no job): its setup page, which offers its results.
+    expect(
+      within(tile("Outside stream")).getByRole("link").getAttribute("href"),
+    ).toBe("/new?vod=8");
+    expect(state.listJobs).toHaveBeenCalledWith({ q: "7", limit: 10 });
+  });
+
+  it("processes a VOD with one click and opens its job from then on", async () => {
+    track("user_001", "User_001");
+    state.searchParams = new URLSearchParams("channel=user_001");
+    state.getChannelVods.mockResolvedValue(MIXED);
+    state.createJob.mockResolvedValue({
+      job: job({ job_id: "job_1", video_id: "1", queue_position: 3 }),
+      created: true,
+    });
+    state.getJobStatuses.mockImplementation(async (ids: string[]) =>
+      ids.includes("job_1")
+        ? [summary({ job_id: "job_1", state: "queued", queue_position: 3 })]
+        : [],
+    );
+    render(<ChannelsView />);
+    await screen.findByText("Fresh stream");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Process Fresh stream" }),
+    );
+    await waitFor(() =>
+      expect(
+        within(tile("Fresh stream")).getByRole("link").getAttribute("href"),
+      ).toBe("/jobs/job_1/results"),
+    );
+    expect(state.createJob).toHaveBeenCalledTimes(1);
+    expect(state.createJob.mock.calls[0][0]).toMatchObject({
+      vod: "https://www.twitch.tv/videos/1",
+      outputs: { clips: true, highlights: true },
+    });
+    expect(
+      within(tile("Fresh stream")).getByText("Queued · 3rd in line"),
+    ).toBeTruthy();
+    expect(
+      within(tile("Fresh stream")).queryByRole("button", {
+        name: "Process Fresh stream",
+      }),
+    ).toBeNull();
+    // Remembered for every tab and the auto checker.
+    expect(readLedger()["1"]).toMatchObject({
+      job_id: "job_1",
+      channel: "user_001",
+      by: "manual",
+    });
+  });
+
+  it("says how many Process all queues and that they run in turn, then queues each once", async () => {
+    track("user_001", "User_001");
+    state.searchParams = new URLSearchParams("channel=user_001");
+    state.getChannelVods.mockResolvedValue(MIXED);
+    state.getJobStatuses.mockImplementation(async (ids: string[]) =>
+      ids.map((id) =>
+        summary({
+          job_id: id,
+          state:
+            id === "job_run"
+              ? "running"
+              : id === "job_done"
+                ? "done"
+                : "queued",
+        }),
+      ),
+    );
+    state.createJob.mockImplementation(
+      async ({ vod: url }: { vod: string }) => {
+        const id = url.split("/").pop() ?? "";
+        return {
+          job: job({ job_id: `job_${id}`, video_id: id }),
+          created: true,
+        };
+      },
+    );
+    render(<ChannelsView />);
+    await screen.findByText("Fresh stream");
+
+    // Two of the five aren't processed or on their way.
+    fireEvent.click(await screen.findByRole("button", { name: /Process all/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Process all" });
+    expect(dialog.textContent).toContain("Process 2 VODs?");
+    expect(dialog.textContent).toContain("run one after another");
+    expect(dialog.textContent).toContain("Clips + highlights");
+    expect(state.createJob).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Process 2" }));
+
+    await waitFor(() => expect(state.createJob).toHaveBeenCalledTimes(2));
+    expect(state.createJob.mock.calls.map(([request]) => request.vod)).toEqual([
+      "https://www.twitch.tv/videos/1",
+      "https://www.twitch.tv/videos/5",
+    ]);
+    // Nothing left: a second press queues nothing.
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("button", { name: /Process all/ })
+          .getAttribute("aria-disabled"),
+      ).toBe("true"),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Process all/ }));
+    expect(screen.queryByRole("dialog", { name: "Process all" })).toBeNull();
+    expect(state.createJob).toHaveBeenCalledTimes(2);
+  });
+
+  it("turns auto-processing on from the newest VOD listed and says when it runs", async () => {
+    track("user_001", "User_001");
+    state.searchParams = new URLSearchParams("channel=user_001");
+    state.getChannelVods.mockResolvedValue(
+      listing(
+        "user_001",
+        [
+          vod("2", { created_at: "2026-11-29T18:00:00Z" }),
+          vod("1", { created_at: "2026-11-20T18:00:00Z" }),
+        ],
+        "User_001",
+      ),
+    );
+    render(<ChannelsView />);
+    const toggle = await screen.findByRole("switch", {
+      name: "Auto-process new VODs",
+    });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(
+      document.getElementById(toggle.getAttribute("aria-describedby") ?? "")
+        ?.textContent,
+    ).toBe("Runs while AutoClipper is open");
+    fireEvent.click(toggle);
+    expect(readTrackedChannels()[0].auto_process?.after).toBe(
+      "2026-11-29T18:00:00Z",
+    );
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(toggle);
+    expect(readTrackedChannels()[0].auto_process).toBeNull();
+    // Nothing was queued by turning it on.
+    expect(state.createJob).not.toHaveBeenCalled();
+  });
+
+  it("shows a job another tab or the auto checker queued", async () => {
+    track("user_001", "User_001");
+    claimVod("1", "user_001", "auto");
+    settleVod("1", "job_auto");
+    state.searchParams = new URLSearchParams("channel=user_001");
+    state.getChannelVods.mockResolvedValue(MIXED);
+    state.getJobStatuses.mockImplementation(async (ids: string[]) =>
+      ids.includes("job_auto")
+        ? [summary({ job_id: "job_auto", state: "queued", queue_position: 1 })]
+        : [],
+    );
+    render(<ChannelsView />);
+    expect(
+      await within(
+        await screen
+          .findByText("Fresh stream")
+          .then(() => tile("Fresh stream")),
+      ).findByText("Queued · 1st in line"),
+    ).toBeTruthy();
+    expect(
+      within(tile("Fresh stream")).getByRole("link").getAttribute("href"),
+    ).toBe("/jobs/job_auto/results");
   });
 
   it("shows a checkbox only in select mode, and only on VODs that can be queued", async () => {
@@ -596,7 +866,7 @@ describe("ChannelsView", () => {
     ).toBeTruthy();
     expect(
       within(tile("Old stream")).getByRole("link").getAttribute("href"),
-    ).toBe("/jobs/job_5");
+    ).toBe("/jobs/job_5/results");
   });
 
   it("leaves out only the options the server rejects, and says so", async () => {
@@ -1041,7 +1311,7 @@ describe("ChannelsView", () => {
       ),
     );
     render(<ChannelsView />);
-    const state_ = await screen.findByText(", analyzed");
+    const state_ = await screen.findByText(", processed");
     // Its positioned box is inside the truncated link, which clips it: placed at the end of
     // the full title, it ran far past the tile and widened the page sideways.
     const box = state_.parentElement as HTMLElement;
@@ -1072,11 +1342,11 @@ describe("ChannelsView", () => {
 
   it("marks only the VODs on screen as seen and keeps the marks for this tab", async () => {
     track("user_001", "User_001");
-    markVodsSeen("user_001", ["u7"]);
+    markVodsSeen("user_001", ["u13"]);
     state.getChannelVods.mockResolvedValue(
       listing(
         "user_001",
-        Array.from({ length: 8 }, (_, i) => vod(`u${i}`)),
+        Array.from({ length: 14 }, (_, i) => vod(`u${i}`)),
         "User_001",
       ),
     );
@@ -1084,19 +1354,14 @@ describe("ChannelsView", () => {
     const row = await screen.findByRole("list", {
       name: "User_001's newest VODs",
     });
-    expect(within(row).getAllByText("New")).toHaveLength(6);
-    expect(screen.getByText("1 channel · 7 new")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "User_001, 7 new" })).toBeTruthy();
-    // The row shows six; the seventh, never shown, stays unseen.
+    expect(within(row).getAllByText("New")).toHaveLength(12);
+    expect(screen.getByText("13 new")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "User_001, 13 new" })).toBeTruthy();
+    // The row shows twelve; the thirteenth, never shown, stays unseen.
     await waitFor(() =>
       expect(readTrackedChannels()[0].seen_vod_ids).toEqual([
-        "u0",
-        "u1",
-        "u2",
-        "u3",
-        "u4",
-        "u5",
-        "u7",
+        ...Array.from({ length: 12 }, (_, i) => `u${i}`),
+        "u13",
       ]),
     );
 
@@ -1106,7 +1371,7 @@ describe("ChannelsView", () => {
     const again = await screen.findByRole("list", {
       name: "User_001's newest VODs",
     });
-    expect(within(again).getAllByText("New")).toHaveLength(6);
+    expect(within(again).getAllByText("New")).toHaveLength(12);
   });
 
   it("shows one notice when no channel could be listed", async () => {
