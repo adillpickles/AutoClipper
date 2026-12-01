@@ -530,9 +530,13 @@ else:
 
 
 def _same_sighting(item: object, observation: FacecamObservation) -> bool:
-    """Whether a saved observation is `observation`'s earlier sighting of the same clip."""
+    """Whether a saved observation is `observation`'s earlier sighting of the same clip.
+
+    Only a clip's own span (``<file>@<start>-<end>``, as `detect_facecam` names it) counts; a
+    VOD-wide search's sightings and other labels are kept, each one counting.
+    """
     return (
-        bool(observation.source)
+        "@" in observation.source
         and isinstance(item, dict)
         and item.get("source") == observation.source
         and item.get("video_id") == observation.video_id

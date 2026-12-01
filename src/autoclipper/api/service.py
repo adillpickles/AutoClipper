@@ -83,6 +83,8 @@ from autoclipper.export.clip import (
     available_layouts,
     choose_facecam,
     frame_clip,
+    layout_signature,
+    layouts_close,
     render_clip,
     resolve_layout,
 )
@@ -554,6 +556,9 @@ class _JobRecord:
     # It finished under #302 or later, so its automatic renders are marked (`automatic`) and
     # `automatic_renders` can count them; jobs finished before it report None. Persisted.
     renders_tracked: bool = False
+    # Its automatic clips' settle pass (#313, `MockService._settle_job`): None for a job from
+    # before it, False while it's still to run, True once it has run. Persisted.
+    renders_settled: bool | None = None
 
     def model(
         self,
@@ -605,6 +610,7 @@ class _JobRecord:
             broadcaster_login=self.broadcaster_login,
             profile_image_url=self.profile_image_url,
             renders_tracked=self.renders_tracked,
+            renders_settled=self.renders_settled,
         )
 
 
@@ -644,6 +650,12 @@ class _RenderRecord:
     # How a finished export was framed (#313): the fingerprint of the layout it encoded (for
     # reuse), what its layout note is about, its parts and whether its facecam was remembered.
     framing: RenderFraming | None = None
+    # A re-render of a clip whose framing changed (#313): the render it replaces. Once it's
+    # done, the replaced render's `superseded_by` names it (its file is removed and its ID
+    # answers with this one); if it fails, its own `superseded_by` names the replaced one,
+    # which stands. A superseded render is in no summary, count, ZIP or reuse.
+    supersedes: str | None = None
+    superseded_by: str | None = None
 
     def export_model(self, *, filename: str | None = None) -> Export:
         assert self.request is not None
@@ -759,6 +771,8 @@ class _RenderRecord:
             caption_options=self.caption_options,
             automatic=self.automatic,
             framing=self.framing,
+            supersedes=self.supersedes,
+            superseded_by=self.superseded_by,
         )
 
 
@@ -970,6 +984,8 @@ class MockService:
     _store: JobStore = field(init=False)
     _next_seq: int = field(default=0, init=False)
     _deleting: set[str] = field(default_factory=set, init=False)
+    # Jobs whose settle pass is on the render queue (#313), so it's queued once.
+    _settles_queued: set[str] = field(default_factory=set, init=False)
     _jobs: dict[str, _JobRecord] = field(default_factory=dict, init=False)
     _renders: dict[str, _RenderRecord] = field(default_factory=dict, init=False)
     _uploads: dict[str, Path] = field(default_factory=dict, init=False)
@@ -1057,6 +1073,7 @@ class MockService:
         self._preview_media_id = new_id("med")
         self._media[self._preview_media_id] = self.samples.preview
         if self.synchronous:
+            self._resume_settles()
             return
         renders = (
             [("render", self._run_renders)]
@@ -1079,6 +1096,14 @@ class MockService:
             thread = threading.Thread(target=target, name=f"autoclipper-{name}", daemon=True)
             thread.start()
             self._threads.append(thread)
+        self._resume_settles()
+
+    def _resume_settles(self) -> None:
+        """Queue the settle passes (#313) a stopped server left to run, once their clips are in."""
+        with self._lock:
+            pending = [job.job_id for job in self._jobs.values() if job.renders_settled is False]
+        for job_id in pending:
+            self._schedule_settle(job_id)
 
     def _load_persisted(self) -> None:
         """Restore saved jobs and renders on startup, marking in-flight work as interrupted."""
@@ -1116,6 +1141,7 @@ class MockService:
                 broadcaster_login=stored.broadcaster_login,
                 profile_image_url=stored.profile_image_url,
                 renders_tracked=stored.renders_tracked,
+                renders_settled=stored.renders_settled,
             )
             if record.state in ("queued", "running"):
                 record.state = "failed"
@@ -1162,6 +1188,8 @@ class MockService:
                 caption_options=stored_render.caption_options,
                 automatic=stored_render.automatic,
                 framing=stored_render.framing,
+                supersedes=stored_render.supersedes,
+                superseded_by=stored_render.superseded_by,
             )
             if render.state in ("queued", "running"):
                 render.state = "failed"
@@ -1171,6 +1199,17 @@ class MockService:
                 render.times.updated_at = render.times.finished_at = now
                 self._store.upsert_render(render.to_stored())
             self._renders[render.render_id] = render
+        # A re-render the server stopped (or that failed) leaves the render it was replacing in
+        # place; one that finished replaces it, also when the server stopped in between.
+        for render in list(self._renders.values()):
+            replaced = self._renders.get(render.supersedes) if render.supersedes else None
+            if replaced is None or render.superseded_by is not None:
+                continue
+            if render.state == "failed":
+                render.superseded_by = replaced.render_id
+                self._store.upsert_render(render.to_stored())
+            elif render.state == "done" and replaced.superseded_by is None:
+                self._supersede_locked(replaced, render)
 
         self._next_seq = max_seq
 
@@ -1986,6 +2025,7 @@ class MockService:
         queue_positions: Mapping[str, int],
     ) -> JobSummary:
         """One job's summary; `queue_positions` is `_queue_positions_locked`'s answer."""
+        renders = [r for r in renders if r.superseded_by is None]  # replaced ones (#313)
         ordered = sorted(
             renders,
             key=lambda r: (r.times.created_at, r.render_id),
@@ -2122,7 +2162,9 @@ class MockService:
         if record.state != "done" or not record.renders_tracked:
             return None
         pool = self._renders.values() if renders is None else renders
-        mine = [r for r in pool if r.job_id == record.job_id and r.automatic]
+        mine = [
+            r for r in pool if r.job_id == record.job_id and r.automatic and r.superseded_by is None
+        ]
         return JobRenderProgress(
             total=len(mine),
             done=sum(r.state == "done" for r in mine),
@@ -2433,6 +2475,7 @@ class MockService:
                 channel=channel,
                 frame_size=lambda: size,
                 detector=self.facecam_detector,
+                learn=False,  # a question about a render saves nothing (#313)
             )
         except Exception:  # best effort, as in renders: fall back to the preset
             log.warning("framing facecam detection failed source=%s", source, exc_info=True)
@@ -2692,7 +2735,9 @@ class MockService:
                         existing.automatic = True
                         self._persist_render(existing)
                     reused = existing.export_model(filename=filename)
-                elif found is None:
+                elif not isinstance(found, _CheckFraming):
+                    # A finished render whose framing moved is replaced by this one (#313).
+                    replaced = found.render if isinstance(found, _Replace) else None
                     now = self.clock()
                     record = _RenderRecord(
                         "export",
@@ -2706,7 +2751,8 @@ class MockService:
                         effective_layout=request.layout if layout_note is not None else None,
                         layout_note=layout_note,
                         auto=auto,
-                        automatic=auto,
+                        automatic=auto or (replaced is not None and replaced.automatic),
+                        supersedes=None if replaced is None else replaced.render_id,
                     )
                     self._persist_render(record)
                     self._renders[record.render_id] = record
@@ -2788,24 +2834,27 @@ class MockService:
 
     def _reusable_export_locked(
         self, request: CreateExportRequest, render_key: str, check: "_FramingCheck | None"
-    ) -> "_RenderRecord | _CheckFraming | None":
-        """The render an identical export request gets back, `_CHECK_FRAMING`, or None (new).
+    ) -> "_RenderRecord | _CheckFraming | _Replace | None":
+        """The render an identical export request gets back; else what to make instead.
 
         Identical requests reuse the queued, running or finished render (#186), so a page that
         asks for its top clips again doesn't render them twice. A failed render, or a finished
-        one whose file was removed, is retried with a new export, and so is one whose layout
-        region (#191) or caption rendering (#313, `_render_key`) changed. A queued or running
-        one is always reused: it renders with what the memory knows when it starts. A finished
-        one whose framing reads the facecam memory (`_reads_framing`) is reused only while its
-        layout fingerprint is the one the request would get now (`check`, #313); without a
-        check yet, the answer is `_CHECK_FRAMING`. When the check can't tell, the newest such
-        render stands. Call with the service lock held.
+        one whose file was removed, is retried with a new export (None), and so is one whose
+        layout region (#191) or caption rendering (#313, `_render_key`) changed. A queued or
+        running one is always reused: it renders with what the memory knows when it starts. A
+        finished one whose framing reads the facecam memory (`_reads_framing`) is reused only
+        while the layout the request would get now is close to its own (`check`,
+        `_framing_matches`, #313); without a check yet, the answer is `_CHECK_FRAMING`, and when
+        the framing has moved, `_Replace`: a new render that replaces the newest finished one.
+        When the check can't tell, the newest such render stands. A render a re-render replaced
+        is never reused. Call with the service lock held.
         """
         framed = self._reads_framing(request)
         finished: list[_RenderRecord] = []
         for existing in self._renders.values():
             if not (
                 existing.kind == "export"
+                and existing.superseded_by is None
                 and existing.request is not None
                 and _reuse_form(existing.request) == _reuse_form(request)
                 and _same_layout(existing.layout_key, render_key, request.layout)
@@ -2824,12 +2873,8 @@ class MockService:
             return _CHECK_FRAMING
         if check.fingerprint is None:
             return finished[-1]
-        matching = [
-            record
-            for record in finished
-            if record.framing is not None and record.framing.fingerprint == check.fingerprint
-        ]
-        return matching[-1] if matching else None
+        matching = [record for record in finished if _framing_matches(record.framing, check)]
+        return matching[-1] if matching else _Replace(finished[-1])
 
     def _reads_framing(self, request: CreateExportRequest) -> bool:
         """Whether a render of `request` frames its facecam by detection with the facecam memory.
@@ -2849,14 +2894,15 @@ class MockService:
     def _framing_check(
         self, job: _JobRecord, candidate: Candidate, request: CreateExportRequest
     ) -> "_FramingCheck":
-        """The fingerprint of the layout a render of `request` would encode now, if it can tell.
+        """The layout a render of `request` would encode now, if it can tell (#313).
 
         Resolved from the video a render would cut (`_source_at_hand`), with the render's own
         spec (`_clip_spec`), detection cache and facecam memory, without rendering: from the
         cache it's instant, and after the memory has learned since, detection runs again (a
-        second or two). The fingerprint is None when the video isn't at hand without a download
-        (a segment not fetched since the server started) or detection fails: a finished render
-        then stands. Call without the service lock.
+        second or two). It only reads the memory (`learn=False`): a question about a render
+        must not change what renders are framed with. The answer is None when the video isn't
+        at hand without a download (a segment not fetched since the server started) or
+        detection fails: a finished render then stands. Call without the service lock.
         """
         at_hand = self._source_at_hand(job, candidate, request)
         if at_hand is None:
@@ -2872,6 +2918,7 @@ class MockService:
                 region=self.export_region,
                 facecam_detector=self.facecam_detector,
                 on_warning=lambda warning: failed.append(warning.detection_failed),
+                learn=False,
             )
         except Exception:  # a check that can't run leaves the finished render in place
             log.warning(
@@ -2885,7 +2932,7 @@ class MockService:
             self._release_segment_path(leased)
         if any(failed):
             return _FramingCheck(None)
-        return _FramingCheck(layout_fingerprint(layout))
+        return _FramingCheck(layout_fingerprint(layout), layout_signature(layout))
 
     def _source_at_hand(
         self, job: _JobRecord, candidate: Candidate, request: CreateExportRequest
@@ -2965,11 +3012,13 @@ class MockService:
         """The VOD and channel the facecam memory keeps `source`'s facecam under (#301, #313).
 
         Renders of the VOD's own video (a downloaded segment, or the job's file or upload) are
-        remembered under the job's VOD and, when known, its channel's login. The mock's sample
-        video stands in for every mock VOD, so it's remembered under neither. Call without the
-        service lock: the login may be read from the shared tables.
+        remembered under the job's VOD and, when known, its channel's login. A mock job is
+        remembered under neither, whatever its source: the mock's sample video stands in for
+        every mock VOD, a mock VOD's ID may be a real VOD's, and the mock's channel is made up,
+        so a mock job must never read or change a real facecam memory. Call without the service
+        lock: the login may be read from the shared tables.
         """
-        if source == self.samples.preview:
+        if job.runner == "mock" or source == self.samples.preview:
             return None, None
         login = job.broadcaster_login
         if not login and job.result is not None:
@@ -3145,23 +3194,36 @@ class MockService:
     def export_archive(self, job_id: str, kind: ArchiveKind) -> ArchivePlan:
         """Snapshot the job's finished files for a ZIP download (§ 7.6).
 
-        Clips take each candidate's newest export, the one the results screen shows; an older
-        trim of the same moment is left out. Highlights take every reel requested for the job.
-        Renders that aren't finished or whose file is gone are listed as omitted.
+        Clips take each candidate's newest finished export (the newest one when none has
+        finished), the one the results screen shows; an older trim of the same moment, and a
+        render replaced by a re-render (#313), are left out, and a clip being rendered again
+        keeps its finished file in the ZIP until then. Highlights take every reel requested for
+        the job. Renders that aren't finished or whose file is gone are listed as omitted.
         """
         with self._lock:
             job = self._job(job_id)
             channel, created_at, candidates = self._naming_context(job, job.times.created_at)
             render_kind = "export" if kind == "clips" else "highlights"
             records = [
-                r for r in self._renders.values() if r.job_id == job_id and r.kind == render_kind
+                r
+                for r in self._renders.values()
+                if r.job_id == job_id and r.kind == render_kind and r.superseded_by is None
             ]
             if kind == "clips":
+
+                def finished(record: _RenderRecord) -> bool:
+                    return (
+                        record.state == "done" and record.file is not None and record.file.is_file()
+                    )
+
                 newest: dict[str, _RenderRecord] = {}
                 for record in records:  # insertion order breaks timestamp ties
                     assert record.request is not None
                     current = newest.get(record.request.candidate_id)
-                    if current is None or record.times.created_at >= current.times.created_at:
+                    if current is None or (finished(record), record.times.created_at) >= (
+                        finished(current),
+                        current.times.created_at,
+                    ):
                         newest[record.request.candidate_id] = record
                 rank_of = {cid: c.rank for cid, c in candidates.items()}
                 records = sorted(
@@ -3321,7 +3383,15 @@ class MockService:
         raise ApiException(404, "candidate_not_found", "This moment isn't part of the analysis.")
 
     def _render(self, render_id: str, kind: Literal["export", "highlights"]) -> _RenderRecord:
+        """The render with `render_id`, or the one that replaced it (#313); `404` if unknown."""
         record = self._renders.get(render_id)
+        seen: set[str] = set()
+        while record is not None and record.superseded_by is not None:
+            seen.add(record.render_id)
+            successor = self._renders.get(record.superseded_by)
+            if successor is None or successor.render_id in seen:
+                break
+            record = successor
         if record is None or record.kind != kind:
             if kind == "export":
                 raise ApiException(
@@ -4175,6 +4245,7 @@ class MockService:
             record = self._jobs.get(job_id)
             if record is not None:
                 record.queuing_outputs = False
+        self._schedule_settle(job_id)  # at once, when they all finished while being queued
 
     def _queue_automatic_outputs(
         self, job_id: str, *, clips: bool | None = None, highlights: bool | None = None
@@ -4197,6 +4268,10 @@ class MockService:
                 if record is None:
                     return
                 outputs = record.options.outputs
+                if (outputs.clips if clips is None else clips) and not record.renders_settled:
+                    # Its clips are settled once they've all finished (#313).
+                    record.renders_settled = False
+                    self._persist_job(record)
             if outputs.clips if clips is None else clips:
                 for request, note in self._default_export_requests(job_id):
                     try:
@@ -4955,6 +5030,9 @@ class MockService:
         return segment.path, segment.begin_s, segment.path
 
     def _run_render_safely(self, render_id: str) -> None:
+        if render_id.startswith(_SETTLE_PREFIX):
+            self._settle_job_safely(render_id.removeprefix(_SETTLE_PREFIX))
+            return
         try:
             self._run_render(render_id)
         except Exception:  # a bug: fail the render, keep the worker alive
@@ -5296,8 +5374,13 @@ class MockService:
             record.state = "done" if error is None else "failed"
             record.file = file
             record.error = error
+            replaced = self._renders.get(record.supersedes) if record.supersedes else None
+            if replaced is not None and replaced.superseded_by is not None:
+                replaced = None  # already replaced by another re-render
             if error is None:
                 record.progress = None
+                if replaced is not None and replaced.filename is not None:
+                    record.filename = replaced.filename  # the clip keeps its download name
                 self._assign_render_filename(record)
                 # Published with the state, so a status read never sees done with the
                 # planned duration still in place (§ 7.2; the highlights probed it).
@@ -5311,10 +5394,163 @@ class MockService:
                     log.exception("couldn't persist failed render state id=%s", record.render_id)
                 else:
                     raise
+            if replaced is not None:
+                if error is None:
+                    self._supersede_locked(replaced, record)
+                else:  # the render it was replacing stands
+                    record.superseded_by = replaced.render_id
+                    self._persist_render(record)
             if error is None and file is not None:
                 copy_to = self._output_folder
         if copy_to is not None:
             self._enqueue(self._copy_queue, (record.render_id, copy_to), self._run_copy_safely)
+        if record.kind == "export" and record.automatic:
+            self._schedule_settle(record.job_id)
+
+    def _supersede_locked(self, replaced: _RenderRecord, by: _RenderRecord) -> None:
+        """`by` replaces `replaced` (#313): its ID answers with `by`, and its file is removed.
+
+        Call with the lock held (or before the workers start).
+        """
+        replaced.superseded_by = by.render_id
+        old = replaced.file
+        replaced.file = None
+        self._persist_render(replaced)
+        if old is not None and old != by.file and _is_within(old, self.output_dir):
+            try:
+                old.unlink(missing_ok=True)
+            except OSError as exc:
+                log.warning("couldn't remove a replaced render's file path=%s: %s", old, exc)
+        log.info("render id=%s replaced by id=%s", replaced.render_id, by.render_id)
+
+    # --- Settling a job's automatic clips (#313) -----------------------------------------------
+
+    def _settle_due_locked(self, job_id: str) -> bool:
+        """Whether a job's settle pass can run now.
+
+        It can once it's still to run, the job's automatic clips are all queued and none of
+        them is queued or running. Call with the lock held.
+        """
+        job = self._jobs.get(job_id)
+        if (
+            job is None
+            or job.renders_settled is not False
+            or job.queuing_outputs
+            or job.state != "done"
+            or job_id in self._deleting
+        ):
+            return False
+        return not any(
+            r.job_id == job_id
+            and r.kind == "export"
+            and r.automatic
+            and r.superseded_by is None
+            and r.state in ("queued", "running")
+            for r in self._renders.values()
+        )
+
+    def _schedule_settle(self, job_id: str) -> None:
+        """Queue a job's settle pass once its automatic clips have all finished (#313).
+
+        It goes on the render queue at automatic priority, after everything a user asked for
+        and the renders already waiting.
+        """
+        with self._lock:
+            if job_id in self._settles_queued or not self._settle_due_locked(job_id):
+                return
+            self._settles_queued.add(job_id)
+        self._enqueue_render(f"{_SETTLE_PREFIX}{job_id}", auto=True)
+
+    def _settle_job_safely(self, job_id: str) -> None:
+        try:
+            self._settle_job(job_id)
+        except Exception:  # a bug: the clips stay as they are
+            log.exception("settling job_id=%s failed", job_id)
+        finally:
+            with self._lock:
+                self._settles_queued.discard(job_id)
+
+    def _settle_job(self, job_id: str) -> None:
+        """Re-render, once, the automatic clips whose framing has moved since (#313).
+
+        A job's first clips are rendered before the facecam memory has seen the VOD's other
+        clips, so the facecam box they used can differ from the one the memory settles on. Once
+        all of the job's automatic clips have finished, each one framed with the memory is
+        checked (`_framing_check`, reading the memory only) and the ones whose layout moved
+        beyond `layouts_close`'s tolerance are rendered again as automatic renders that replace
+        them, without adding to the memory (`ClipSpec.remember_facecam`), so the memory stays as
+        the checks saw it and the results page's own requests find nothing to change. It runs
+        at most once per job (`renders_settled`, persisted) and its re-renders don't start
+        another pass.
+        """
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None or job.renders_settled is not False or job_id in self._deleting:
+                return
+            job.renders_settled = True
+            self._persist_job(job)
+            targets = [
+                r
+                for r in self._renders.values()
+                if r.job_id == job_id
+                and r.kind == "export"
+                and r.automatic
+                and r.state == "done"
+                and r.superseded_by is None
+                and r.supersedes is None
+                and r.request is not None
+                and r.file is not None
+                and r.file.is_file()
+                and self._reads_framing(r.request)
+            ]
+        redone = 0
+        for target in targets:
+            request = target.request
+            assert request is not None
+            try:
+                with self._lock:
+                    candidate = self._candidate(job, request.candidate_id)
+            except ApiException:
+                continue  # the result is gone
+            check = self._framing_check(job, candidate, request)
+            if check.fingerprint is None or _framing_matches(target.framing, check):
+                continue
+            with self._lock:
+                if target.superseded_by is not None or target.render_id not in self._renders:
+                    continue
+                if any(
+                    other is not target
+                    and other.kind == "export"
+                    and other.superseded_by is None
+                    and other.request is not None
+                    and _reuse_form(other.request) == _reuse_form(request)
+                    and other.times.created_at >= target.times.created_at
+                    and other.state in ("queued", "running", "done")
+                    for other in self._renders.values()
+                ):
+                    continue  # a newer render of the same clip is already on its way
+                note = _automatic_note(job.options, request)
+                now = self.clock()
+                record = _RenderRecord(
+                    "export",
+                    new_id("exp"),
+                    job.job_id,
+                    job.video_id,
+                    request.captions,
+                    _Timestamps(now, now),
+                    request=request,
+                    layout_key=(target.layout_key or "").removesuffix(":detect-error") or None,
+                    effective_layout=request.layout if note is not None else None,
+                    layout_note=note,
+                    auto=True,
+                    automatic=True,
+                    supersedes=target.render_id,
+                )
+                self._persist_render(record)
+                self._renders[record.render_id] = record
+            self._enqueue_render(record.render_id, auto=True)
+            redone += 1
+        log.info("settled job_id=%s checked=%d rendering_again=%d", job_id, len(targets), redone)
 
     def _run_export(self, record: _RenderRecord) -> None:
         """Render one export for real (§ 6.3): obtain the media, transcribe, render."""
@@ -5342,6 +5578,9 @@ class MockService:
             folder = self.output_dir / "exports"
             target = folder / f"{record.render_id}.mp4"
             spec = self._clip_spec(job, request, source, offset_s, target)
+            if record.supersedes is not None:
+                # It re-frames a clip whose sighting the memory already holds (#313).
+                spec = replace(spec, remember_facecam=False)
             warnings: list[LayoutWarning] = []
             framings: list[ClipFraming] = []
             render = self.render
@@ -5389,12 +5628,15 @@ class MockService:
                 # Facecam detection errored, so this render isn't what an identical request
                 # would get next time; don't reuse it (#191).
                 record.layout_key = f"{record.layout_key}:detect-error"
+            # A note saved when the render was made: a job option that fell back (§ 6.1a).
+            job_note = record.layout_note
+            note: str | None = None
             note_kind: str | None = None
             if warnings:
                 # Tell the user a facecam layout fell back, and why (#218); the last word wins.
                 last = warnings[-1]
                 record.effective_layout = last.effective_layout
-                record.layout_note = last.note or last.message
+                note = last.note or last.message
                 note_kind = _note_kind(last)
             elif (
                 framing is not None
@@ -5405,12 +5647,17 @@ class MockService:
                 # Rendered as asked, the facecam shown while it's on screen; the rest of the
                 # clip is framed on the camera or the gameplay, which is said in plain words.
                 record.effective_layout = request.layout
-                record.layout_note = framing.notice
+                note = framing.notice
                 note_kind = "facecam_part"
+            if note is not None:
+                # Both are said; a note of two things has no one kind, so clients show it whole.
+                record.layout_note = f"{note} {job_note}" if job_note else note
+                note_kind = None if job_note else note_kind
             # The layout the render encoded (`ExportResult.layout`), for reuse; a stand-in
             # renderer that returns none leaves its render without a fingerprint.
             encoded = getattr(result, "layout", None)
             record.framing = RenderFraming(
+                layout=None if encoded is None else layout_signature(encoded),
                 fingerprint=None if encoded is None else layout_fingerprint(encoded),
                 note_kind=note_kind if record.layout_note else None,
                 parts=None if framing is None else _framed_parts(framing, offset_s),
@@ -5525,10 +5772,55 @@ class _FramingCheck(NamedTuple):
     """What `MockService._framing_check` found.
 
     `fingerprint` is the layout fingerprint a render would encode now, or None when it couldn't
-    tell.
+    tell; `layout` is that layout's `layout_signature`.
     """
 
     fingerprint: str | None
+    layout: object = None
+
+
+class _Replace(NamedTuple):
+    """A finished render's framing moved: make a new render that replaces `render` (#313).
+
+    `MockService._reusable_export_locked`'s answer then.
+    """
+
+    render: "_RenderRecord"
+
+
+def _framing_matches(framing: RenderFraming | None, check: _FramingCheck) -> bool:
+    """Whether a finished render's framing is still the one a new render would get (#313).
+
+    The same fingerprint, or layouts close enough that a viewer would see the same clip
+    (`layouts_close`: every region within a hundredth of the frame, every part boundary within
+    half a second). A render saved without either renders again.
+    """
+    if framing is None or check.fingerprint is None:
+        return False
+    if framing.fingerprint is not None and framing.fingerprint == check.fingerprint:
+        return True
+    return (
+        framing.layout is not None
+        and check.layout is not None
+        and layouts_close(framing.layout, check.layout)
+    )
+
+
+def _automatic_note(options: JobOptions, request: CreateExportRequest) -> str | None:
+    """The `layout_note` the job's automatic export of `request` was made with (§ 6.1a).
+
+    Its layout or caption style fell back when the job asked for one the request doesn't use.
+    """
+    return _fallback_note(
+        layout=options.layout is not None and request.layout != options.layout,
+        caption_style=(
+            request.captions and options.caption_style is not None and request.caption_style is None
+        ),
+    )
+
+
+# A settle pass's place on the render queue (`MockService._schedule_settle`).
+_SETTLE_PREFIX: Final = "settle:"
 
 
 class _CheckFraming:
