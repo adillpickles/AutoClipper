@@ -1,0 +1,693 @@
+"""API tests for wiring the facecam memory and caption options into renders (#313).
+
+docs/architecture/api-contract.md § 6.1 (reuse), § 6.2 (`parts`, `facecam_remembered`,
+`layout_note_kind`), § 6.6a (caption options) and § 6.7 (framing). Renders are faked unless a
+test says otherwise; the media is generated test patterns, never stream footage.
+"""
+
+import sqlite3
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from autoclipper.analysis import AnalysisResult
+from autoclipper.api import mock
+from autoclipper.api import service as service_module
+from autoclipper.api.app import create_app
+from autoclipper.api.service import MockService, SampleMedia
+from autoclipper.api.store import DEFAULT_DB_NAME
+from autoclipper.export.captions import CaptionOptions as RenderCaptionOptions
+from autoclipper.export.clip import ClipSpec, LayoutWarning, render_clip
+from autoclipper.export.cut import Interval
+from autoclipper.export.encode import ExportRequest
+from autoclipper.export.facecam import FacecamDetection, FacecamSample, FacecamStatus
+from autoclipper.export.framing import ClipFraming
+from autoclipper.export.framing import FramedPart as EnginePart
+from autoclipper.export.reframe import CenterCrop, Layout, stacked_layout_from_region
+from autoclipper.features.chat import load_lexicon
+from autoclipper.ingest.media import VideoSegment
+from autoclipper.ingest.vod import IngestTools
+
+API = "/api/v1"
+LEXICON_PATH = Path(__file__).parents[2] / "configs" / "lexicon.yaml"
+TOP_RIGHT = (0.74, 0.04, 0.24, 0.3)
+FACE = (0.8, 0.08, 0.1, 0.16)
+OTHER_BOX = (0.7, 0.02, 0.28, 0.34)
+STYLED = {"text_color": "#00ff00", "stroke_color": "#FFFFFF", "highlight_color": "#ffff00"}
+CAM = stacked_layout_from_region(TOP_RIGHT, face=FACE)
+
+
+# --- Fakes and fixtures ---------------------------------------------------------------------
+
+
+@dataclass
+class _Rendered:
+    """What a fake render returns: the layout it would have encoded, as `ExportResult` has."""
+
+    layout: Layout
+
+
+class _Renderer:
+    """Records each spec, writes a stand-in file, and plays the framing it's given."""
+
+    def __init__(
+        self,
+        framing: ClipFraming | None = None,
+        warning: LayoutWarning | None = None,
+    ) -> None:
+        self.specs: list[ClipSpec] = []
+        self.framing = framing
+        self.warning = warning
+
+    def __call__(
+        self,
+        spec: ClipSpec,
+        /,
+        *,
+        on_warning: Callable[[LayoutWarning], None] | None = None,
+        on_framing: Callable[[ClipFraming], None] | None = None,
+        **_: object,
+    ) -> object:
+        self.specs.append(spec)
+        spec.output.parent.mkdir(parents=True, exist_ok=True)
+        spec.output.write_bytes(b"clip")
+        if self.framing is not None and on_framing is not None:
+            on_framing(self.framing)
+        if self.warning is not None and on_warning is not None:
+            on_warning(self.warning)
+        return _Rendered(CenterCrop())
+
+
+class _Detector:
+    """Plays `detect_facecam` for a whole clip: answers `detection`, which a test may change."""
+
+    def __init__(self, detection: FacecamDetection) -> None:
+        self.detection = detection
+        self.calls = 0
+        self.error: Exception | None = None
+
+    def __call__(self, source: Path, interval: Interval, /) -> FacecamDetection:
+        del source, interval
+        self.calls += 1
+        if self.error is not None:
+            raise self.error
+        return self.detection
+
+
+def _detection(
+    status: FacecamStatus,
+    region: tuple[float, float, float, float] | None = None,
+    face: tuple[float, float, float, float] | None = None,
+    *,
+    samples: tuple[FacecamSample, ...] = (),
+    origin: str = "clip",
+) -> FacecamDetection:
+    return FacecamDetection(
+        status,
+        region,
+        face,
+        7,
+        7 if region else 0,
+        f"{status} for the test",
+        samples=samples,
+        origin=origin,  # type: ignore[arg-type]
+    )
+
+
+def _fake_analyze(
+    video_id: str, /, *, on_stage: Callable[[str], None], **_: object
+) -> AnalysisResult:
+    on_stage("resolving_vod")
+    result = mock.scenario_for("9000000001").result
+    assert result is not None
+    return result.model_copy(update={"vod": result.vod.model_copy(update={"video_id": video_id})})
+
+
+def _no_fetch(video_id: str, begin_s: float, end_s: float, /) -> VideoSegment:
+    raise AssertionError(f"no segment should be fetched here ({video_id} {begin_s}-{end_s})")
+
+
+@pytest.fixture
+def services() -> dict[int, MockService]:
+    return {}
+
+
+@pytest.fixture
+def make(tmp_path: Path, services: dict[int, MockService]) -> Iterator[Callable[..., TestClient]]:
+    """Build pipeline-mode clients (the real export and framing paths) on one library."""
+    samples = tmp_path / "samples" / "preview.mp4"
+    samples.parent.mkdir(exist_ok=True)
+    samples.write_bytes(b"preview.mp4" * 100)
+    clients: list[TestClient] = []
+
+    def build(**kwargs: object) -> TestClient:
+        options: dict[str, object] = {
+            "samples": SampleMedia(samples),
+            "output_dir": tmp_path / "artifacts",
+            "step_s": 0.0,
+            "synchronous": True,
+            "probe_video": lambda path: path.suffix == ".mp4",
+            "render": _Renderer(),
+            "auto_export_top": 0,
+            "job_runner": "pipeline",
+            "data_dir": tmp_path / "data",
+            "artifacts_dir": tmp_path / "artifacts",
+            "lexicon": load_lexicon(LEXICON_PATH),
+            "tools_for": IngestTools,
+            "analyze": _fake_analyze,
+            "segment_fetcher": _no_fetch,
+            "captions_supported": True,
+        }
+        options.update(kwargs)
+        service = MockService(**options)  # type: ignore[arg-type]
+        client = TestClient(create_app(service), raise_server_exceptions=False)
+        client.__enter__()
+        clients.append(client)
+        services[id(client)] = service
+        return client
+
+    yield build
+    for client in clients:
+        client.__exit__(None, None, None)
+
+
+@pytest.fixture
+def video(tmp_path: Path) -> Path:
+    """A local VOD file for jobs whose renders are faked (it's never decoded)."""
+    path = tmp_path / "vod.mp4"
+    path.write_bytes(b"video")
+    return path
+
+
+@pytest.fixture
+def fake_encode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let the real `render_clip` resolve its layout, but write a stand-in file."""
+    from autoclipper.export import clip as clip_module
+
+    def export_clip(request: ExportRequest, **_: object) -> ExportRequest:
+        request.output.parent.mkdir(parents=True, exist_ok=True)
+        request.output.write_bytes(b"clip")
+        return request  # has the `layout` it was asked to encode, like `ExportResult`
+
+    monkeypatch.setattr(clip_module, "export_clip", export_clip)
+
+
+def _job(client: TestClient, video: Path | None = None) -> str:
+    body: dict[str, object] = {"vod": "9000000001"}
+    if video is not None:
+        body["video_path"] = str(video)
+    response = client.post(f"{API}/jobs", json=body)
+    assert response.status_code in (200, 201), response.text
+    job = client.get(f"{API}/jobs/{response.json()['job_id']}").json()
+    assert job["state"] == "done", job
+    return job["job_id"]
+
+
+def _export(job_id: str, layout: str = "stacked", /, **changes: object) -> dict[str, object]:
+    return {
+        "job_id": job_id,
+        "candidate_id": "c001",
+        "start_s": 0.5,
+        "end_s": 1.5,
+        "layout": layout,
+        "captions": False,
+        **changes,
+    }
+
+
+def _post(client: TestClient, body: dict[str, object]) -> tuple[int, dict[str, Any]]:
+    response = client.post(f"{API}/exports", json=body)
+    assert response.status_code in (200, 201), response.text
+    export = client.get(f"{API}/exports/{response.json()['export_id']}").json()
+    return response.status_code, export
+
+
+# --- The VOD, the channel and the caption options reach the renderer -------------------------
+
+
+def test_exports_pass_the_vod_channel_and_caption_options_to_the_renderer(
+    make: Callable[..., TestClient], video: Path, services: dict[int, MockService]
+) -> None:
+    renderer = _Renderer()
+    client = make(render=renderer)
+    job_id = _job(client, video)
+    services[id(client)]._jobs[job_id].broadcaster_login = " SomeStreamer "  # pyright: ignore[reportPrivateUsage]
+
+    stacked = client.post(
+        f"{API}/exports",
+        json=_export(job_id, captions=True, caption_options={**STYLED, "placement": "top"}),
+    )
+    plain = client.post(
+        f"{API}/exports", json=_export(job_id, "center_crop", caption_options=STYLED)
+    )
+
+    assert (stacked.status_code, plain.status_code) == (201, 201)
+    first, second = renderer.specs
+    # The facecam memory keys a facecam layout's renders by the VOD and the channel's login.
+    assert (first.video_id, first.channel) == ("9000000001", "somestreamer")
+    assert first.caption_options == RenderCaptionOptions(
+        text_color="#00FF00", stroke_color="#FFFFFF", highlight_color="#FFFF00", placement="top"
+    )
+    # A layout without a facecam doesn't need the memory; options count only with captions.
+    assert (second.video_id, second.channel, second.caption_options) == (None, None, None)
+
+
+def test_automatic_exports_use_the_facecam_memory_too(
+    make: Callable[..., TestClient], video: Path
+) -> None:
+    renderer = _Renderer()
+    client = make(render=renderer, auto_export_top=1)
+    response = client.post(
+        f"{API}/jobs",
+        json={
+            "vod": "9000000001",
+            "video_path": str(video),
+            "layout": "stacked",
+            "caption_options": {"placement": "center"},
+        },
+    )
+    assert response.status_code == 201, response.text
+
+    (spec,) = renderer.specs
+    assert (spec.layout, spec.video_id) == ("stacked", "9000000001")
+    assert spec.caption_options == RenderCaptionOptions(placement="center")
+
+
+def test_the_mock_sample_is_never_remembered_as_a_vod_s_facecam(
+    make: Callable[..., TestClient],
+) -> None:
+    """A mock job without a file renders the shared sample video, which is no VOD's video."""
+    renderer = _Renderer()
+    client = make(render=renderer, job_runner="mock")
+    job_id = _job(client)
+
+    client.post(f"{API}/exports", json=_export(job_id, start_s=118.0, end_s=148.0))
+
+    (spec,) = renderer.specs
+    assert (spec.video_id, spec.channel) == (None, None)
+
+
+# --- Caption options and reuse ------------------------------------------------------------------
+
+
+def test_exports_saved_with_caption_options_before_they_rendered_render_again(
+    make: Callable[..., TestClient], video: Path, services: dict[int, MockService]
+) -> None:
+    """Before #313 exports were saved with their options but rendered without them (§ 6.6a)."""
+    renderer = _Renderer()
+    client = make(render=renderer)
+    job_id = _job(client, video)
+    styled = _export(job_id, "center_crop", captions=True, caption_options=STYLED)
+    plain = _export(job_id, "center_crop", captions=True)
+    _, old_styled = _post(client, styled)
+    _, old_plain = _post(client, plain)
+    # As a render from before #313 was saved: its key without the caption rendering's version.
+    renders = services[id(client)]._renders  # pyright: ignore[reportPrivateUsage]
+    assert renders[old_styled["export_id"]].layout_key == "center_crop:captions1"
+    assert renders[old_plain["export_id"]].layout_key == "center_crop"
+    renders[old_styled["export_id"]].layout_key = "center_crop"
+
+    status_styled, again_styled = _post(client, styled)
+    status_plain, again_plain = _post(client, plain)
+
+    assert status_styled == 201
+    assert again_styled["export_id"] != old_styled["export_id"]
+    assert again_styled["caption_options"] == {
+        **{k: v.upper() for k, v in STYLED.items()},
+        "placement": None,
+    }
+    # Without options nothing changed, so the render is still reused.
+    assert (status_plain, again_plain["export_id"]) == (200, old_plain["export_id"])
+    # And the new styled render is reused from now on.
+    assert _post(client, styled) == (200, again_styled)
+
+
+# --- A finished facecam render is reused while its framing holds --------------------------------
+
+
+@pytest.fixture
+def framed(
+    make: Callable[..., TestClient],
+    make_test_media: Callable[..., Path],
+    short_preview_scenario: None,
+    fake_encode: None,
+) -> tuple[Callable[..., TestClient], Path, _Detector]:
+    """The real layout resolution (`render_clip`) on a small test video, with a fake detector."""
+    del short_preview_scenario, fake_encode  # c001 is 0.5-1.5 s; renders write stand-ins
+    media = make_test_media("vod.mp4", duration_s=2.0, video_size=(320, 180))
+    detector = _Detector(_detection("found", TOP_RIGHT, FACE))
+
+    def build(**kwargs: object) -> TestClient:
+        return make(render=render_clip, facecam_detector=detector, **kwargs)
+
+    return build, media, detector
+
+
+def test_a_finished_stacked_render_is_reused_while_its_framing_holds(
+    framed: tuple[Callable[..., TestClient], Path, _Detector],
+) -> None:
+    build, media, _ = framed
+    client = build()
+    job_id = _job(client, media)
+
+    first_status, first = _post(client, _export(job_id))
+    again_status, again = _post(client, _export(job_id))
+
+    assert (first_status, first["state"]) == (201, "done")
+    assert (again_status, again["export_id"]) == (200, first["export_id"])
+
+
+def test_a_render_framed_before_the_facecam_was_known_renders_once_more(
+    framed: tuple[Callable[..., TestClient], Path, _Detector],
+) -> None:
+    build, media, detector = framed
+    detector.detection = _detection("not_found")
+    client = build()
+    job_id = _job(client, media)
+    _, early = _post(client, _export(job_id))
+    assert early["effective_layout"] == "center_crop"
+
+    # The memory has learned the facecam since: the same request now frames it.
+    detector.detection = _detection("found", TOP_RIGHT, FACE)
+    status, later = _post(client, _export(job_id))
+    status_again, again = _post(client, _export(job_id))
+
+    assert status == 201
+    assert later["export_id"] != early["export_id"]
+    assert (later["effective_layout"], later["layout_note"]) == (None, None)
+    # Then it's stable: nothing renders a third time.
+    assert (status_again, again["export_id"]) == (200, later["export_id"])
+
+
+def test_a_moved_facecam_box_renders_again_but_explicit_crops_win(
+    framed: tuple[Callable[..., TestClient], Path, _Detector],
+) -> None:
+    build, media, detector = framed
+    client = build()
+    job_id = _job(client, media)
+    crops = {"facecam_crop": {"x": 0.7, "y": 0.0, "w": 0.3, "h": 0.3}}
+    _, framed_render = _post(client, _export(job_id))
+    _, cropped = _post(client, _export(job_id, **crops))
+    calls = detector.calls
+
+    detector.detection = _detection("found", OTHER_BOX, FACE)
+    moved_status, moved = _post(client, _export(job_id))
+    cropped_status, cropped_again = _post(client, _export(job_id, **crops))
+
+    assert moved_status == 201
+    assert moved["export_id"] != framed_render["export_id"]
+    # An explicit facecam crop doesn't read detection: reused, and not even checked.
+    assert (cropped_status, cropped_again["export_id"]) == (200, cropped["export_id"])
+    assert detector.calls == calls + 2  # the moved one's check and its render
+
+
+def test_reuse_survives_a_restart(
+    framed: tuple[Callable[..., TestClient], Path, _Detector],
+) -> None:
+    build, media, _ = framed
+    client = build()
+    job_id = _job(client, media)
+    _, first = _post(client, _export(job_id))
+
+    restarted = build()
+    status, again = _post(restarted, _export(job_id))
+
+    assert (status, again["export_id"]) == (200, first["export_id"])
+
+
+def test_a_render_saved_without_a_fingerprint_renders_once_more(
+    framed: tuple[Callable[..., TestClient], Path, _Detector], tmp_path: Path
+) -> None:
+    build, media, _ = framed
+    client = build()
+    job_id = _job(client, media)
+    _, first = _post(client, _export(job_id))
+    # As a render saved before #313: no framing, so no layout fingerprint.
+    with sqlite3.connect(tmp_path / "artifacts" / DEFAULT_DB_NAME) as conn:
+        conn.execute("UPDATE renders SET framing_json = NULL")
+
+    restarted = build()
+    status, again = _post(restarted, _export(job_id))
+    status_after, after = _post(restarted, _export(job_id))
+
+    assert status == 201
+    assert again["export_id"] != first["export_id"]
+    assert (status_after, after["export_id"]) == (200, again["export_id"])
+
+
+def test_a_check_that_cannot_tell_leaves_the_finished_render_in_place(
+    framed: tuple[Callable[..., TestClient], Path, _Detector],
+) -> None:
+    build, media, detector = framed
+    client = build()
+    job_id = _job(client, media)
+    _, first = _post(client, _export(job_id))
+
+    detector.error = OSError("the detector broke")
+    status, again = _post(client, _export(job_id))
+
+    assert (status, again["export_id"]) == (200, first["export_id"])
+
+
+# --- What the export says about its framing -----------------------------------------------------
+
+
+def _framing(*kinds: str, remembered: str | None = None) -> ClipFraming:
+    """A framing of c001 (118-148 s in the mock result) in equal parts of `kinds`."""
+    step = 30.0 / len(kinds)
+    parts = tuple(
+        EnginePart(
+            118.0 + i * step,
+            118.0 + (i + 1) * step,
+            kind,  # type: ignore[arg-type]
+            CAM if kind == "facecam" else CenterCrop(focus=0.5),
+        )
+        for i, kind in enumerate(kinds)
+    )
+    return ClipFraming(
+        parts=parts,
+        detection=_detection("found", TOP_RIGHT, FACE),
+        facecam=CAM,
+        facecam_source="detected",
+        remembered=remembered,  # type: ignore[arg-type]
+    )
+
+
+C001 = {"start_s": 118.0, "end_s": 148.0}
+
+
+def test_a_clip_with_the_facecam_throughout_says_nothing(
+    make: Callable[..., TestClient], video: Path
+) -> None:
+    client = make(render=_Renderer(_framing("facecam", remembered="vod")))
+    job_id = _job(client, video)
+
+    _, done = _post(client, _export(job_id, **C001))
+
+    assert (done["effective_layout"], done["layout_note"], done["layout_note_kind"]) == (
+        None,
+        None,
+        None,
+    )
+    assert done["parts"] == [{"start_s": 118.0, "end_s": 148.0, "kind": "facecam"}]
+    assert done["facecam_remembered"] == "vod"
+
+
+def test_a_clip_with_the_facecam_in_one_part_says_so_in_plain_words(
+    make: Callable[..., TestClient], video: Path, services: dict[int, MockService]
+) -> None:
+    client = make(render=_Renderer(_framing("facecam", "full_camera", remembered="channel")))
+    job_id = _job(client, video)
+
+    _, done = _post(client, _export(job_id, **C001))
+
+    assert done["effective_layout"] == "stacked"
+    assert done["layout_note"] == (
+        "The facecam is shown while it's on screen; the rest of the clip is framed on the "
+        "streamer's camera or the gameplay."
+    )
+    assert done["layout_note_kind"] == "facecam_part"
+    assert done["parts"] == [
+        {"start_s": 118.0, "end_s": 133.0, "kind": "facecam"},
+        {"start_s": 133.0, "end_s": 148.0, "kind": "full_camera"},
+    ]
+    assert done["facecam_remembered"] == "channel"
+    # Saved with the render: a restart reads the same.
+    services.clear()
+    again = make(render=_Renderer())
+    assert again.get(f"{API}/exports/{done['export_id']}").json() == done
+
+
+@pytest.mark.parametrize(
+    ("warning", "kind"),
+    [
+        (
+            LayoutWarning(
+                "camera",
+                effective_layout="center_crop",
+                note="The streamer's camera fills the screen in this clip, so it's framed on them.",
+                kind="full_camera",
+            ),
+            "full_camera",
+        ),
+        (
+            LayoutWarning(
+                "none",
+                effective_layout="center_crop",
+                note="No facecam found in this clip, so it's framed on the gameplay.",
+            ),
+            "no_facecam",
+        ),
+        (
+            LayoutWarning("broke", detection_failed=True, effective_layout="center_crop"),
+            "detection_failed",
+        ),
+        (LayoutWarning("preset", effective_layout="stacked", note="Saved position."), None),
+    ],
+    ids=["full-camera", "no-facecam", "detection-failed", "preset"],
+)
+def test_each_fallback_names_its_kind(
+    make: Callable[..., TestClient], video: Path, warning: LayoutWarning, kind: str | None
+) -> None:
+    client = make(render=_Renderer(_framing("gameplay"), warning))
+    job_id = _job(client, video)
+
+    _, done = _post(client, _export(job_id, **C001))
+
+    assert done["effective_layout"] == warning.effective_layout
+    assert done["layout_note"] == (warning.note or warning.message)
+    assert done["layout_note_kind"] == kind
+
+
+def test_exports_without_a_framing_report_none(
+    make: Callable[..., TestClient], video: Path
+) -> None:
+    client = make(render=_Renderer())
+    job_id = _job(client, video)
+
+    created = client.post(f"{API}/exports", json=_export(job_id, "screenshare", **C001)).json()
+    _, done = _post(client, _export(job_id, "screenshare", **C001))
+
+    assert (created["parts"], created["facecam_remembered"]) == (None, None)  # still queued
+    assert (done["parts"], done["facecam_remembered"], done["layout_note_kind"]) == (
+        None,
+        None,
+        None,
+    )
+
+
+# --- Framing ------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def long_candidate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make c001 the first 12 s of the VOD, long enough to frame in parts."""
+    scenario_for = mock.scenario_for
+
+    def with_long_candidate(video_id: str) -> mock.Scenario:
+        scenario = scenario_for(video_id)
+        assert scenario.result is not None
+        first, *others = scenario.result.candidates
+        first = first.model_copy(update={"start_s": 0.0, "end_s": 12.0})
+        return replace(
+            scenario,
+            result=scenario.result.model_copy(update={"candidates": (first, *others)}),
+        )
+
+    monkeypatch.setattr(mock, "scenario_for", with_long_candidate)
+
+
+@pytest.mark.usefixtures("long_candidate")
+def test_framing_answers_with_the_parts_a_render_frames(
+    make: Callable[..., TestClient],
+    make_test_media: Callable[..., Path],
+    services: dict[int, MockService],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    media = make_test_media("vod.mp4", duration_s=12.5, video_size=(320, 180), tone_hz=None)
+    samples = tuple(
+        FacecamSample(t + 0.5, "facecam" if t < 6 else "full_camera", FACE) for t in range(12)
+    )
+    detector = _Detector(
+        _detection("found", TOP_RIGHT, FACE, samples=samples, origin="vod"),
+    )
+    seen: list[dict[str, object]] = []
+    real_frame_clip = service_module.frame_clip
+
+    def spying_frame_clip(source: Path, interval: Interval, **kwargs: object) -> ClipFraming:
+        seen.append(kwargs)
+        return real_frame_clip(source, interval, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(service_module, "frame_clip", spying_frame_clip)
+    client = make(facecam_detector=detector)
+    job_id = _job(client, media)
+    services[id(client)]._jobs[job_id].broadcaster_login = "somestreamer"  # pyright: ignore[reportPrivateUsage]
+
+    framing = client.get(f"{API}/jobs/{job_id}/candidates/c001/framing").json()
+
+    assert framing["status"] == "ready", framing
+    # The memory is asked with the render's keys, and answered with the VOD's facecam.
+    assert (seen[0]["video_id"], seen[0]["channel"]) == ("9000000001", "somestreamer")
+    assert framing["facecam_remembered"] == "vod"
+    assert [part["kind"] for part in framing["parts"]] == ["facecam", "full_camera"]
+    assert framing["parts"][0]["start_s"] == 0.0
+    assert framing["parts"][-1]["end_s"] == 12.0
+    assert framing["facecam_source"] == "detected"
+    assert framing["default_layout"] == "stacked"
+
+
+def test_framing_without_a_facecam_part_shows_no_facecam(
+    make: Callable[..., TestClient],
+    make_test_media: Callable[..., Path],
+    short_preview_scenario: None,
+) -> None:
+    """A full-screen camera: a render frames it on the streamer, so there's no facecam."""
+    del short_preview_scenario
+    media = make_test_media("vod.mp4", duration_s=2.0, video_size=(320, 180))
+    client = make(facecam_detector=_Detector(_detection("full_camera", face=FACE)))
+    job_id = _job(client, media)
+
+    framing = client.get(f"{API}/jobs/{job_id}/candidates/c001/framing").json()
+
+    assert (framing["facecam"], framing["default_layout"]) == (None, "center_crop")
+    assert framing["parts"] == [{"start_s": 0.5, "end_s": 1.5, "kind": "full_camera"}]
+
+
+def test_the_configured_facecam_region_has_no_parts(
+    make: Callable[..., TestClient],
+    make_test_media: Callable[..., Path],
+    short_preview_scenario: None,
+) -> None:
+    del short_preview_scenario
+    media = make_test_media("vod.mp4", duration_s=2.0, video_size=(320, 180))
+    client = make(export_facecam_region=TOP_RIGHT)
+    job_id = _job(client, media)
+
+    framing = client.get(f"{API}/jobs/{job_id}/candidates/c001/framing").json()
+
+    assert framing["facecam_source"] == "configured"
+    assert (framing["parts"], framing["facecam_remembered"]) == (None, None)
+
+
+def test_the_stacked_framing_of_a_real_render_matches_its_reuse_check(
+    framed: tuple[Callable[..., TestClient], Path, _Detector], services: dict[int, MockService]
+) -> None:
+    """The fingerprint saved with a render is the one the check computes for the same request."""
+    build, media, _ = framed
+    client = build()
+    job_id = _job(client, media)
+    _, done = _post(client, _export(job_id))
+
+    service = services[id(client)]
+    record = service._renders[done["export_id"]]  # pyright: ignore[reportPrivateUsage]
+    job = service._jobs[job_id]  # pyright: ignore[reportPrivateUsage]
+    candidate = service._candidate(job, "c001")  # pyright: ignore[reportPrivateUsage]
+    assert record.request is not None
+    assert record.framing is not None
+    check = service._framing_check(job, candidate, record.request)  # pyright: ignore[reportPrivateUsage]
+    assert check.fingerprint is not None
+    assert check.fingerprint == record.framing.fingerprint

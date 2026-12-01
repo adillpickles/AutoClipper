@@ -92,7 +92,7 @@ from autoclipper.export.cut import (
     Interval,
     IntervalTooShortError,
 )
-from autoclipper.export.encode import EncodeSettings, ExportResult, encode_timeout_s
+from autoclipper.export.encode import EncodeSettings, encode_timeout_s
 from autoclipper.export.errors import ExportError
 from autoclipper.export.facecam import (
     DETECTOR_VERSION,
@@ -5407,10 +5407,11 @@ class MockService:
                 record.effective_layout = request.layout
                 record.layout_note = framing.notice
                 note_kind = "facecam_part"
+            # The layout the render encoded (`ExportResult.layout`), for reuse; a stand-in
+            # renderer that returns none leaves its render without a fingerprint.
+            encoded = getattr(result, "layout", None)
             record.framing = RenderFraming(
-                fingerprint=(
-                    layout_fingerprint(result.layout) if isinstance(result, ExportResult) else None
-                ),
+                fingerprint=None if encoded is None else layout_fingerprint(encoded),
                 note_kind=note_kind if record.layout_note else None,
                 parts=None if framing is None else _framed_parts(framing, offset_s),
                 remembered=None if framing is None else framing.remembered,

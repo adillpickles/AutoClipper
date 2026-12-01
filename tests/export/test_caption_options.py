@@ -45,8 +45,10 @@ from autoclipper.export.reframe import (
     FitLayout,
     FixedRegion,
     Layout,
+    LayoutPart,
     ScreenShareLayout,
     StackedLayout,
+    TimedLayout,
     plan_reframe,
 )
 from autoclipper.ffmpeg import ffmpeg_command, run_command
@@ -446,6 +448,28 @@ def planned(name: str) -> tuple[Layout, AnyReframePlan]:
     return layout, plan_reframe(layout, width, height)
 
 
+# A clip framed in parts (#301): the facecam over the gameplay with a facecam pane whose seam
+# (346 px) a plain top caption (300 px) would cross, then a 9:16 crop on the streamer.
+PARTS = TimedLayout(
+    (
+        LayoutPart(0.0, 1.2, StackedLayout(facecam=CAM, facecam_fraction=0.18)),
+        LayoutPart(1.2, 3.0, CenterCrop(focus=0.4)),
+    )
+)
+
+
+def test_a_clip_framed_in_parts_keeps_clear_of_its_split_parts_seam() -> None:
+    """#313: one caption position for the whole clip, clear of the facecam parts' seam."""
+    plan = plan_reframe(PARTS, 1920, 1080)
+
+    assert caption_seam(PARTS, plan) == CaptionSeam(346, facecam_below=False)
+    # Parts without a split have no seam to keep clear of.
+    crops = TimedLayout(
+        (LayoutPart(0.0, 1.2, CenterCrop()), LayoutPart(1.2, 3.0, CenterCrop(focus=0.3)))
+    )
+    assert caption_seam(crops, plan_reframe(crops, 1920, 1080)) is None
+
+
 def test_the_seam_is_between_a_split_layout_s_panes() -> None:
     assert caption_seam(*planned("split")) == CaptionSeam(672, facecam_below=False)
     assert caption_seam(*planned("split-small-cam")) == CaptionSeam(288, facecam_below=False)
@@ -627,6 +651,17 @@ def test_the_clip_export_renders_its_options_clear_of_the_seam(
     assert style_line(document)[3:6] == ["&H0000FFFF", "&H0000FF00", "&H00FFFFFF"]
     # Karaoke's 88 px row keeps 24 + 6 + 2 px from the 288 px seam.
     assert anchors(document) == {(8, 540, 288 + 32)}
+
+
+def test_the_clip_export_framed_in_parts_places_its_captions_clear_of_the_seam(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (document,) = documents_written(
+        monkeypatch, tmp_path, PARTS, (1920, 1080), caption_options=CaptionOptions(placement="top")
+    )
+
+    # As on the split layout alone: classic keeps 24 + 9 px below the 346 px seam, in every part.
+    assert anchors(document) == {(8, 540, 346 + 33)}
 
 
 def test_the_clip_export_without_options_is_unchanged(
@@ -827,6 +862,25 @@ def test_a_centered_caption_moves_off_a_seam_in_the_middle(tmp_path: Path) -> No
     # Below the seam, off the facecam on top, and only as far as it must go.
     assert 960 + 24 <= top <= 960 + 24 + 40
     assert bottom < 960 + 24 + 84 + 40
+
+
+@pytest.mark.ffmpeg
+@pytest.mark.usefixtures("libass")
+def test_a_clip_framed_in_parts_shows_its_caption_in_one_place_clear_of_the_seam(
+    tmp_path: Path,
+) -> None:
+    """#313: the caption doesn't jump at a part's edge and never sits on the facecam seam."""
+    video = render(tmp_path, "parts", PARTS, CaptionOptions(placement="top"))
+
+    split, crop = frame(video, 0.7, tmp_path), frame(video, 1.7, tmp_path)
+
+    split_top, split_bottom, _, _ = bbox(white(split))
+    crop_top, crop_bottom, _, _ = bbox(white(crop))
+    # Hung just below the 346 px seam (the plain top, 300 px, would cross it), outline included.
+    assert 346 + 24 <= split_top <= 346 + 24 + 30
+    # The same place after the framing changed to the crop.
+    assert abs(crop_top - split_top) <= 4
+    assert abs(crop_bottom - split_bottom) <= 12
 
 
 @pytest.mark.ffmpeg
