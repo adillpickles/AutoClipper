@@ -184,8 +184,17 @@ class Report:
 type Framer = Callable[[LabelledClip, list[float]], list[Prediction]]
 
 
-def check(labels: Labels, framer: Framer, *, method: str) -> Report:
-    """Frame every labelled clip with `framer`, in order, and count the hits."""
+def check(
+    labels: Labels,
+    framer: Framer,
+    *,
+    method: str,
+    on_clip: Callable[[int, str, str, float], None] | None = None,
+) -> Report:
+    """Frame every labelled clip with `framer`, in order, and count the hits.
+
+    `on_clip` gets each clip's index, labels, predicted states and seconds (``--details``).
+    """
     hits = 0
     total = 0
     by_label: dict[str, list[int]] = {}
@@ -197,6 +206,9 @@ def check(labels: Labels, framer: Framer, *, method: str) -> Report:
         seconds.append(time.perf_counter() - started)
         if len(predictions) != len(times):
             raise ValueError(f"the framer gave {len(predictions)} predictions for {len(times)}")
+        if on_clip is not None:
+            shown = "".join(p.state for p in predictions)
+            on_clip(len(seconds) - 1, clip.states, shown, seconds[-1])
         for label, predicted in zip(clip.states, predictions, strict=True):
             facecam = clip.facecam or labels.facecams.get(clip.video_id)
             hit = is_hit(label, predicted, facecam)
@@ -299,6 +311,9 @@ def run(
     summary: Annotated[
         Path | None, typer.Option(help="Also write the summary (counts only) as JSON here.")
     ] = None,
+    details: Annotated[
+        bool, typer.Option(help="Print each clip's labels and framing (by index), for tuning.")
+    ] = False,
 ) -> None:
     """Frame every labelled clip and print the hit rate."""
     if method not in ("before", "after"):
@@ -306,7 +321,20 @@ def run(
     parsed = read_labels(labels)
     with tempfile.TemporaryDirectory(prefix="facecam-check-") as memory_dir:
         framer = before_framer() if method == "before" else after_framer(Path(memory_dir))
-        report = check(parsed, framer, method=method)
+        report = check(
+            parsed,
+            framer,
+            method=method,
+            on_clip=(
+                (
+                    lambda i, want, got, s: typer.echo(
+                        f"clip {i:3d} labels {want} got {got} {s:5.1f}s"
+                    )
+                )
+                if details
+                else None
+            ),
+        )
     typer.echo(format_report(report))
     if summary is not None:
         summary.parent.mkdir(parents=True, exist_ok=True)
