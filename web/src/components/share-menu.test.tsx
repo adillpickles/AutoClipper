@@ -443,4 +443,37 @@ describe("ShareMenu icon trigger", () => {
       expect.stringContaining("Copy VOD timestamp link"),
     ]);
   });
+
+  it("is 40px beside 40px buttons when it follows a large size", () => {
+    const { rerender } = render(
+      <ShareMenu
+        fileUrl="/api/v1/exports/exp_1/file"
+        filename="clip.mp4"
+        title="Chat lost it"
+        videoId="9000000001"
+        subject="clip 1"
+        trigger="icon"
+        size="lg"
+        environment={{ fetch: mp4Fetch() }}
+      />,
+    );
+    // The editor's top bar on a phone: Reset and Download beside it are 40px (`size-10`).
+    expect(trigger().className).toContain("size-10!");
+    // An explicit icon size wins (the results tiles pass theirs).
+    rerender(
+      <ShareMenu
+        fileUrl="/api/v1/exports/exp_1/file"
+        filename="clip.mp4"
+        title="Chat lost it"
+        videoId="9000000001"
+        subject="clip 1"
+        trigger="icon"
+        size="lg"
+        iconSize="sm"
+        environment={{ fetch: mp4Fetch() }}
+      />,
+    );
+    expect(trigger().className).not.toContain("size-10");
+    expect(trigger().className).toContain("size-7");
+  });
 });
