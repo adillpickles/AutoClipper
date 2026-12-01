@@ -497,3 +497,83 @@ def test_a_vod_searched_with_the_fallback_detector_is_searched_again_by_a_better
 
     assert (first, again, better) == (False, False, False)
     assert len(files.reads) == reads + 2  # not again with the fallback; again with YuNet
+
+
+# --- Questions about a render don't write (#313) --------------------------------------------
+
+
+def test_a_read_only_detection_saves_nothing_until_a_render_gets_its_answer(
+    tmp_path: Path, files: Files
+) -> None:
+    scenes = Scenes()
+    memory = FacecamMemory(tmp_path / "memory")
+    cache = FacecamCache()
+    clip = files.add(tmp_path / "a.mp4", [scenes.overlay() for _ in range(7)])
+
+    def detect(*, learn: bool) -> FacecamDetection:
+        return detect_facecam(
+            clip,
+            SEVEN,
+            cache=cache,
+            face_detector=scenes.detector,
+            memory=memory,
+            video_id="111",
+            learn=learn,
+        )
+
+    asked = detect(learn=False)
+    assert asked.status == "found"
+    assert memory.recall("111", None) is None  # a question saved nothing
+    assert not (tmp_path / "memory" / "vods" / "111.json").exists()
+
+    rendered = detect(learn=True)  # the render gets the same answer from the cache...
+
+    assert rendered == asked
+    assert files.reads == ["a.mp4"]
+    remembered = memory.recall("111", None)  # ...and saves what the question found
+    assert remembered is not None
+    assert remembered.region == pytest.approx(asked.region)
+
+
+def test_a_read_only_detection_runs_no_vod_wide_search(tmp_path: Path, files: Files) -> None:
+    scenes = Scenes()
+    memory = FacecamMemory(tmp_path / "memory")
+    root = tmp_path / "data" / "raw" / "video" / "4242"
+    for begin in (100, 300, 500):
+        files.add(root / f"segment-{begin}-{begin + 105}.mp4", [scenes.overlay() for _ in range(7)])
+    blind = files.add(root / "segment-700-805.mp4", [scenes.gameplay() for _ in range(7)])
+
+    found = _detect(blind, scenes, memory, learn=False)
+
+    assert found.status == "not_found"
+    assert files.reads == ["segment-700-805.mp4"]  # no other segment was read
+    assert memory.scanned_files("4242") == frozenset()
+
+
+def test_a_clip_rendered_again_leaves_its_own_earlier_sighting_out(
+    tmp_path: Path, files: Files
+) -> None:
+    """Its own box mustn't count twice: an edge only it reached would be taken as agreed."""
+    from autoclipper.export.facecam_memory import FacecamObservation
+
+    scenes = Scenes()
+    memory = FacecamMemory(tmp_path / "memory")
+    tall: Region = (0.74, 0.0, 0.26, 0.53)  # runs on past the webcam
+    clip = files.add(tmp_path / "a.mp4", [scenes.overlay() for _ in range(7)])
+    # Three other clips saw the webcam; this clip, the first one rendered, saw it too tall.
+    for i in range(3):
+        memory.learn(
+            "111",
+            None,
+            FacecamObservation(CAM, FACE, "found", 7.0, source=f"b.mp4@{i}.0-1.0", video_id="111"),
+        )
+    memory.learn(
+        "111",
+        None,
+        FacecamObservation(tall, FACE, "found", 7.0, source="a.mp4@0.0-17.5", video_id="111"),
+    )
+
+    found = _detect(clip, scenes, memory, video_id="111", learn=False)
+
+    assert found.region is not None
+    assert found.region == pytest.approx(CAM, abs=0.02)
