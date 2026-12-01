@@ -154,6 +154,9 @@ _PAD_FACE_DROP: Final = 0.45
 # The estimated box keeps at least this many face sizes around the face on the far sides.
 _PAD_FACE_MARGIN: Final = 0.5
 _PAD_CORNER_SLACK: Final = 0.12
+# A borderless webcam docked to a side edge away from the corners has a face at most this wide
+# (share of the frame width); a larger face there is the camera filling the frame (#301).
+_SIDE_DOCK_MAX_FACE: Final = 0.1
 # Sides within this share of the frame edge are snapped to it.
 _SNAP: Final = 0.03
 
@@ -574,7 +577,7 @@ def _locate_in(
             _rounded(face),
             n,
             len(support),
-            f"a steady face in a corner in {len(support)} of {n} frames, but no overlay border; "
+            f"a steady face at an edge in {len(support)} of {n} frames, but no overlay border; "
             "the box is estimated around the face",
         )
     if region[2] * region[3] > MAX_OVERLAY_AREA:
@@ -599,15 +602,17 @@ def _locate_in(
 def _padded_corner_box(
     face: Region, width: int, height: int
 ) -> Region | Literal["not_in_corner", "too_large"]:
-    """A webcam-shaped box around a face near a frame corner.
+    """A webcam-shaped box around a face near a frame corner, or docked to a side (#301).
 
     The box is `_PAD_BOX_FACES` face widths wide at 4:3 (in pixels), centered on the face across
     and with the face's center `_PAD_FACE_DROP` of the way down, then moved flush with the frame
-    edges it comes within `_PAD_CORNER_SLACK` of. It must touch a side edge and the top or
-    bottom: borderless webcams sit in corners, and a face elsewhere is a full-screen camera
-    (``"not_in_corner"``). Moving it flush can leave a small face near the box's far side, so
-    the box then grows until the face and `_PAD_FACE_MARGIN` of it fit; a box that ends up
-    larger than `MAX_OVERLAY_AREA` is ``"too_large"``.
+    edges it comes within `_PAD_CORNER_SLACK` of. It must touch a side edge, and the top or
+    bottom too unless the face is small (at most `_SIDE_DOCK_MAX_FACE` of the frame width): a
+    borderless webcam sits in a corner or is docked to a side (a green-screen cutout halfway
+    down the left edge), and a face elsewhere is a full-screen camera (``"not_in_corner"``).
+    Moving it flush can leave a small face near the box's far side, so the box then grows until
+    the face and `_PAD_FACE_MARGIN` of it fit; a box that ends up larger than `MAX_OVERLAY_AREA`
+    is ``"too_large"``.
     """
     fx, fy, fw, fh = face
     mx, my = _PAD_FACE_MARGIN * fw, _PAD_FACE_MARGIN * fh
@@ -631,8 +636,9 @@ def _padded_corner_box(
         y, vertical = 1.0 - h, True
     else:
         vertical = False
-    if not (horizontal and vertical):
+    if not horizontal or (not vertical and fw > _SIDE_DOCK_MAX_FACE):
         return "not_in_corner"
+    y = min(max(y, 0.0), 1.0 - h)
     if w * h > MAX_OVERLAY_AREA:
         return "too_large"
     return (x, y, w, h)
