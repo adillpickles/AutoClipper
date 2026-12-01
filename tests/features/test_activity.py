@@ -354,7 +354,8 @@ def test_an_old_long_vod_result_is_marked_where_the_pipeline_would_mark_it(
     assert new is not None
     assert new.chat is not None
     step_s = new.step_s
-    old = saved_result(old_style_chat(windows, rates, step_s), step_s=step_s, duration_s=duration_s)
+    old_chat = old_style_chat(windows, rates, step_s)
+    old = saved_result(old_chat, step_s=step_s, duration_s=duration_s)
 
     marked = mark_missing_chat(old)
 
@@ -366,7 +367,7 @@ def test_an_old_long_vod_result_is_marked_where_the_pipeline_would_mark_it(
     assert [w.code for w in marked.warnings] == ["chat_partly_missing"]
     # The points at the gap's edges keep their (lower) old values: nothing measured is blanked.
     edges = [nulls[0] - 1, nulls[-1] + 1]
-    assert [marked.activity.chat[i] for i in edges] == [old.activity.chat[i] for i in edges]
+    assert [marked.activity.chat[i] for i in edges] == [old_chat[i] for i in edges]
 
 
 def test_a_new_result_is_already_marked() -> None:
