@@ -15,6 +15,12 @@ export const VIEW_H = 100;
 /** Highest a curve reaches by default, leaving the top of the track to the rank labels. */
 const CURVE_TOP = 24;
 /**
+ * Where a height of 0 sits, above the bottom edge (#309, #304): a measured quiet stretch draws a
+ * thin baseline instead of vanishing into the edge, so quiet never looks like missing data
+ * (`null`, a gap in the curve, see `missingStretches`).
+ */
+export const CURVE_FLOOR = 3;
+/**
  * Highest the loudness line reaches: 60% of the track, anchored at the bottom, so it reads as
  * context behind the chat area rather than competing with it.
  */
@@ -111,19 +117,25 @@ function fmt(n: number): string {
 /**
  * One SVG path per run of measured points. Each point sits at the centre of its step; a run's
  * ends extend flat to its outer step edges, so a lone point still shows as a short plateau.
- * `area` closes each run down to the baseline; `top` is the y a height of 1 reaches.
+ * `area` closes each run down to the bottom edge; `top` is the y a height of 1 reaches and
+ * `floor` how far above the bottom edge a height of 0 sits (a measured zero stays visible).
  */
 export function curvePaths(
   heights: Series,
   stepS: number,
   durationS: number,
-  { area, top = CURVE_TOP }: { area: boolean; top?: number },
+  {
+    area,
+    top = CURVE_TOP,
+    floor = CURVE_FLOOR,
+  }: { area: boolean; top?: number; floor?: number },
 ): string[] {
   const duration = safeDuration(durationS);
   if (!(stepS > 0)) return [];
   const x = (s: number) =>
     (Math.min(Math.max(s, 0), duration) / duration) * VIEW_W;
-  const y = (h: number) => VIEW_H - h * (VIEW_H - top);
+  const base = VIEW_H - floor;
+  const y = (h: number) => base - h * (base - top);
   // Points past the VOD's end can't be placed; drop them.
   const placed = heights.map((h, i) => (i * stepS < duration ? h : null));
   return seriesRuns(placed).map(([first, last]) => {
@@ -141,6 +153,49 @@ export function curvePaths(
     if (!area) return line;
     return `${line} L${fmt(endX)} ${VIEW_H} L${fmt(vertices[0][0])} ${VIEW_H} Z`;
   });
+}
+
+/** A stretch of the VOD in seconds. */
+export interface Stretch {
+  startS: number;
+  endS: number;
+}
+
+/**
+ * The stretches where a series has no measurement (`null` points): for chat, a replay with a gap
+ * (lost, not quiet, #304). Empty when every point was measured or none was (then the whole
+ * family is missing, which the timeline says separately).
+ */
+export function missingStretches(
+  values: Series | null | undefined,
+  stepS: number,
+  durationS: number,
+): Stretch[] {
+  if (!values || !(stepS > 0) || !values.some((v) => v !== null)) return [];
+  const duration = safeDuration(durationS);
+  const stretches: Stretch[] = [];
+  let first: number | null = null;
+  const close = (last: number) => {
+    if (first === null) return;
+    const startS = first * stepS;
+    const endS = Math.min((last + 1) * stepS, duration);
+    if (endS > startS) stretches.push({ startS, endS });
+    first = null;
+  };
+  values.forEach((v, i) => {
+    if (v === null && first === null) first = i;
+    if (v !== null) close(i - 1);
+  });
+  close(values.length - 1);
+  return stretches;
+}
+
+/** Whether `timeS` falls in one of `stretches`. */
+export function inStretch(
+  timeS: number,
+  stretches: readonly Stretch[],
+): boolean {
+  return stretches.some((s) => timeS >= s.startS && timeS < s.endS);
 }
 
 /**
@@ -222,6 +277,7 @@ export function activitySummary(
   if (!activity || (!series.chat && !series.loudness)) return null;
   const parts: string[] = [];
   const gaps: string[] = [];
+  let chatGap: string | null = null;
   if (series.chat) {
     const p = peak(series.chat, activity.step_s, durationS);
     if (p) {
@@ -229,7 +285,13 @@ export function activitySummary(
         `chat is busiest around ${formatTime(p.timeS)}, at ${p.value.toFixed(1)} messages a second`,
       );
     }
-    if (gapCount(series.chat) > 0) gaps.push("chat");
+    const missing = missingStretches(series.chat, activity.step_s, durationS);
+    if (missing.length > 0) {
+      const total = missing.reduce((sum, m) => sum + (m.endS - m.startS), 0);
+      chatGap = `Chat has no data for ${formatTime(total)} in ${
+        missing.length === 1 ? "one stretch" : `${missing.length} stretches`
+      }: missing, not quiet.`;
+    }
   }
   if (series.loudness) {
     const p = peak(series.loudness, activity.step_s, durationS);
@@ -242,6 +304,7 @@ export function activitySummary(
   ].filter((m): m is string => m !== null);
   let text = `Activity behind the timeline: ${parts.join("; ")}.`;
   if (missing.length > 0) text += ` No ${missing.join(" or ")} was measured.`;
+  if (chatGap) text += ` ${chatGap}`;
   if (gaps.length > 0) {
     text += ` Some stretches have no ${gaps.join(" or ")} measurement.`;
   }
