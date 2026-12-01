@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { CaptionOptionsControl } from "@/components/pickers/caption-options";
 import { CaptionGlyph, LayoutGlyph } from "@/components/pickers/style-samples";
 import {
   CaptionStylePicker,
@@ -24,7 +25,7 @@ import {
 import { InfoTip } from "@/components/ui/info-tip";
 import { Menu, MenuItem, MenuLabel, MenuSeparator } from "@/components/ui/menu";
 import { Switch } from "@/components/ui/switch";
-import type { CaptionStyle } from "@/lib/api/types";
+import type { CaptionOptions, CaptionStyle } from "@/lib/api/types";
 import {
   CAPTION_STYLE_LABELS,
   LAYOUT_LABELS,
@@ -374,12 +375,19 @@ export function LayoutPanelContent({
   );
 }
 
-/** The Captions panel: the Show captions switch and a 2-column grid of style thumbnails. */
+/**
+ * The Captions panel: the Show captions switch, a 2-column grid of style thumbnails and the
+ * caption colours and placement.
+ */
 export function CaptionsPanelContent({
   styles,
   captions,
   style,
   onChange,
+  captionOptions = null,
+  onCaptionOptionsChange,
+  optionsSupported = false,
+  layout = null,
   available,
   checking,
 }: {
@@ -387,6 +395,13 @@ export function CaptionsPanelContent({
   captions: boolean;
   style: CaptionStyle;
   onChange: (captions: boolean, style: CaptionStyle) => void;
+  /** Caption colours and placement (§ 6.6a); the canvas shows them. */
+  captionOptions?: CaptionOptions | null;
+  onCaptionOptionsChange?: (next: CaptionOptions | null) => void;
+  /** Whether the server renders them (`Health.caption_options`). */
+  optionsSupported?: boolean;
+  /** The clip's layout, for the notes on where captions land. */
+  layout?: SetupLayout | null;
   available: boolean;
   checking: boolean;
 }) {
@@ -412,9 +427,23 @@ export function CaptionsPanelContent({
         columns={2}
         aspect="16/9"
         value={style}
+        captionOptions={captionOptions}
         disabled={!usable}
         onChange={(next) => onChange(true, next)}
       />
+      {onCaptionOptionsChange && (
+        // No preview of its own: the canvas beside it shows the colours and the placement.
+        <CaptionOptionsControl
+          style={style}
+          value={captionOptions}
+          onChange={onCaptionOptionsChange}
+          layout={layout}
+          preview={false}
+          disabled={!usable || !captions}
+          unsupported={!optionsSupported}
+          className="border-t border-border-subtle pt-3"
+        />
+      )}
     </>
   );
 }

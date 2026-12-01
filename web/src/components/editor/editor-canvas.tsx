@@ -8,7 +8,7 @@ import {
 } from "react";
 
 import { CaptionSample } from "@/components/pickers/style-samples";
-import type { CaptionStyle, Rect } from "@/lib/api/types";
+import type { CaptionOptions, CaptionStyle, Rect } from "@/lib/api/types";
 import {
   facecamPaneAspect,
   fitToWidthFraction,
@@ -88,6 +88,7 @@ export function EditorCanvas({
   source,
   facecamFraction,
   captionStyle,
+  captionOptions = null,
   onVideo,
   onLoadedMetadata,
   onTimeUpdate,
@@ -115,6 +116,8 @@ export function EditorCanvas({
   facecamFraction: number;
   /** The caption sample's style, or null for no captions. */
   captionStyle: CaptionStyle | null;
+  /** The caption sample's colours and placement (§ 6.6a); null is the style's own look. */
+  captionOptions?: CaptionOptions | null;
   onVideo: (video: HTMLVideoElement | null) => void;
   onLoadedMetadata?: (video: HTMLVideoElement) => void;
   onTimeUpdate?: (video: HTMLVideoElement) => void;
@@ -208,12 +211,14 @@ export function EditorCanvas({
             // Where the renderer puts captions (export/captions.py): centred about 74 % down,
             // and `minimal` 370 px above the bottom of the 1920 px frame (19.3 %). Screen share
             // centres every style on the seam above the enlarged facecam (`caption_center_y`).
+            // A placement (§ 6.6a) puts every style at the top, middle or bottom instead.
             <span
               data-testid="caption-sample"
               className="pointer-events-none absolute inset-0 text-[7.8cqw]"
             >
               <CaptionSample
                 style={captionStyle}
+                options={captionOptions}
                 centerY={
                   layout === "screenshare"
                     ? screenshareTopFraction(source) * 100

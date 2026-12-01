@@ -35,6 +35,7 @@ import type {
   AnalysisResult,
   Candidate,
   CandidateMedia,
+  CaptionOptions,
   CaptionStyle,
   CreateExportRequest,
   Export,
@@ -58,7 +59,11 @@ import {
   usesMainCrop,
   type SourceSize,
 } from "@/lib/crop";
-import { automaticLayout } from "@/lib/automatic-outputs";
+import {
+  automaticLayout,
+  normalizedCaptionOptions,
+  sameCaptionOptions,
+} from "@/lib/automatic-outputs";
 import { buildClipFilename } from "@/lib/filenames";
 import {
   clearRememberedTrim,
@@ -74,7 +79,12 @@ import {
   type SetupLayout,
 } from "@/lib/profiles";
 import { reasonFor, signalDetailsFor, titleFor } from "@/lib/reason";
-import { displayScores, SCORE_TEXT, scoreTone } from "@/lib/score";
+import {
+  clipContextOf,
+  displayScores,
+  SCORE_TEXT,
+  scoreTone,
+} from "@/lib/score";
 import {
   trimError,
   unavailableReasonLabel,
@@ -196,6 +206,10 @@ export function ClipEditor() {
   const [layoutChoice, setLayoutChoice] = useState<SetupLayout | null>(null);
   const [captionsChoice, setCaptionsChoice] = useState<boolean | null>(null);
   const [styleChoice, setStyleChoice] = useState<CaptionStyle | null>(null);
+  // Caption colours and placement (§ 6.6a); undefined follows the job's.
+  const [optionsChoice, setOptionsChoice] = useState<
+    CaptionOptions | null | undefined
+  >(undefined);
   // Boxes the user moved: the main box per layout (each has its own shape) and the facecam.
   const [mainEdits, setMainEdits] = useState<
     Partial<Record<SetupLayout, Rect>>
@@ -550,6 +564,13 @@ export function ClipEditor() {
     styleChoice && capabilities.captionStyles.includes(styleChoice)
       ? styleChoice
       : defaultStyle;
+  // The job's colours and placement, as its automatic renders have them, until the user picks:
+  // so an untouched export asks for the automatic render and gets it back (§ 6.1a).
+  const defaultCaptionOptions = normalizedCaptionOptions(
+    jobOptions?.caption_options,
+  );
+  const captionOptions =
+    optionsChoice === undefined ? defaultCaptionOptions : optionsChoice;
 
   const source: SourceSize | null = framingReady
     ? {
@@ -660,6 +681,7 @@ export function ClipEditor() {
     layout !== defaultLayout ||
     captions !== (captionsAllowed && defaultCaptions) ||
     (captions && captionStyle !== defaultStyle) ||
+    (captions && !sameCaptionOptions(captionOptions, defaultCaptionOptions)) ||
     framingEdited;
   const canReset = (trimModified && !trimLocked) || lookModified;
 
@@ -786,6 +808,12 @@ export function ClipEditor() {
     clearStaleRender();
   }
 
+  function chooseCaptionOptions(next: CaptionOptions | null) {
+    if (sameCaptionOptions(next, captionOptions)) return;
+    setOptionsChoice(normalizedCaptionOptions(next));
+    clearStaleRender();
+  }
+
   function changeBox(id: CropBoxSpec["id"], rect: Rect) {
     if (id === "main") {
       setMainEdits((current) => ({ ...current, [layout]: rect }));
@@ -816,6 +844,7 @@ export function ClipEditor() {
     setLayoutChoice(null);
     setCaptionsChoice(null);
     setStyleChoice(null);
+    setOptionsChoice(undefined);
     setMainEdits({});
     setFacecamEdit(null);
     setCropMode(false);
@@ -847,6 +876,8 @@ export function ClipEditor() {
     if (requestCrop) request.crop = requestCrop;
     if (requestFacecamCrop) request.facecam_crop = requestFacecamCrop;
     if (captions) request.caption_style = captionStyle;
+    // Left out when they're the style's own look, as the automatic export asks (§ 6.6a).
+    if (captions && captionOptions) request.caption_options = captionOptions;
 
     try {
       const { export: started } = await client.createExport(request);
@@ -920,8 +951,10 @@ export function ClipEditor() {
   // --- Rendering -------------------------------------------------------------------------
 
   const clipTitle = titleFor(candidate);
-  // The 0–100 score scaled within this result, as on the results page (`lib/score.ts`).
-  const score = displayScores(result.candidates).get(candidate.candidate_id);
+  // The moment's fixed-scale score (`lib/score.ts`); none when it has no score.
+  const score = displayScores(result.candidates, clipContextOf(result)).get(
+    candidate.candidate_id,
+  );
   const clipReason = reasonFor(candidate);
   const signalDetails = signalDetailsFor(candidate);
   const downloadFilename =
@@ -1299,6 +1332,7 @@ export function ClipEditor() {
                   source={source}
                   facecamFraction={facecamFraction}
                   captionStyle={captions ? captionStyle : null}
+                  captionOptions={captionOptions}
                   onVideo={handleVideo}
                   onLoadedMetadata={handleLoadedMetadata}
                   onTimeUpdate={handleTimeUpdate}
@@ -1384,6 +1418,10 @@ export function ClipEditor() {
                     captions={captions}
                     style={captionStyle}
                     onChange={chooseCaptions}
+                    captionOptions={captionOptions}
+                    onCaptionOptionsChange={chooseCaptionOptions}
+                    optionsSupported={capabilities.captionOptions}
+                    layout={layout}
                     available={captionsAvailable}
                     checking={captionsChecking}
                   />
