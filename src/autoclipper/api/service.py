@@ -3563,9 +3563,7 @@ class MockService:
                         record = self._jobs.get(job_id)
                         if record is None:
                             return
-                        record.progress = mock.mock_stage_progress(
-                            index, self.step_s, fraction
-                        )
+                        record.progress = mock.mock_stage_progress(index, self.step_s, fraction)
                         record.times.updated_at = self.clock()
                         self._persist_job(record)
                 if len(fractions) == 1:
