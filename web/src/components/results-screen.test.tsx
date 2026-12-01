@@ -1649,7 +1649,7 @@ describe("ResultsScreen while the analysis runs", () => {
     }));
   });
 
-  it("shows the progress on the thumbnail and empty tiles, then the clips", async () => {
+  it("shows the steps of the running analysis, then the clips", async () => {
     const running = makeJob({
       state: "running",
       finished_at: null,
@@ -1671,16 +1671,19 @@ describe("ResultsScreen while the analysis runs", () => {
     ]);
     render(<ResultsScreen />);
 
-    const pill = await screen.findByRole("progressbar", { name: "Progress" });
-    expect(pill.getAttribute("aria-valuetext")).toBe("56% · ~4 min left");
+    const bar = await screen.findByRole("progressbar", {
+      name: "Audio progress",
+    });
+    expect(bar.getAttribute("aria-valuenow")).toBe("40");
     expect(screen.getByTestId("job-step").textContent).toBe(
-      "Downloading audio (40%) · step 4 of 6",
+      "Downloading the stream's audio",
+    );
+    expect(screen.getByTestId("job-estimate").textContent).toBe(
+      "About 4 min left",
     );
     expect(
-      screen.getByRole("list", {
-        name: "Clips appear here when the analysis finishes",
-      }).children,
-    ).toHaveLength(10);
+      screen.getByRole("list", { name: "Analysis steps" }).children,
+    ).toHaveLength(5);
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(
       "Synthetic stream 1",
     );
@@ -1702,13 +1705,13 @@ describe("ResultsScreen while the analysis runs", () => {
       }),
     );
     render(<ResultsScreen />);
-    expect(await screen.findByText("Queued · 2nd in line")).toBeTruthy();
-    expect(screen.getByTestId("job-step").textContent).toBe(
-      "Waiting for the analyses ahead of it",
+    // By its test ID: the hidden announcer says the same words.
+    expect((await screen.findByTestId("job-step")).textContent).toBe(
+      "Queued · 2nd in line",
     );
   });
 
-  it("falls back to the step when the server has no estimate", async () => {
+  it("shows a sliding bar and no estimate when the server has neither", async () => {
     api.getJob.mockResolvedValue(
       makeJob({
         state: "running",
@@ -1725,10 +1728,11 @@ describe("ResultsScreen while the analysis runs", () => {
       }),
     );
     render(<ResultsScreen />);
-    const pill = await screen.findByRole("progressbar", {
-      name: "Step 3 of 6",
+    const bar = await screen.findByRole("progressbar", {
+      name: "Chat progress",
     });
-    expect(pill.textContent).toContain("Step 3 of 6");
+    expect(bar.getAttribute("aria-valuenow")).toBeNull();
+    expect(screen.queryByTestId("job-estimate")).toBeNull();
   });
 
   it("shows a failed analysis quietly, with where it stopped and Try again first when it may help", async () => {
@@ -1759,8 +1763,8 @@ describe("ResultsScreen while the analysis runs", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("Twitch kept failing.");
-    expect(alert.textContent).toContain(
-      "Stopped while downloading audio · step 4 of 6",
+    expect(within(alert).getByRole("heading").textContent).toBe(
+      "The analysis stopped at the Audio step",
     );
     const tryAgain = within(alert).getByRole("button", { name: "Try again" });
     expect(tryAgain.className).toContain("bg-primary");
