@@ -22,6 +22,7 @@ from autoclipper import __version__, tables
 from autoclipper.eval.harness import current_git_sha
 from autoclipper.features.audio import compute_audio_features
 from autoclipper.features.chat import compute_chat_features, load_lexicon
+from autoclipper.fsutil import retry_windows_lock
 from autoclipper.ingest.chat_coverage import chat_coverage
 from autoclipper.labels.annotations import (
     LABEL_RULES,
@@ -547,7 +548,8 @@ def _publish(
         (staging / "manifest.json").write_text(_json(metadata), encoding="utf-8")
         if out.exists() or split_path.exists():
             raise ValueError(f"dataset version {out.name} already exists")
-        staging.rename(out)
+        # A scanner briefly holding a just-written file blocks the rename on Windows (#276).
+        retry_windows_lock(lambda: staging.rename(out))
         published = True
         # Exclusive create prevents accidentally replacing an already frozen split.
         with split_path.open("x", encoding="utf-8") as file:

@@ -37,6 +37,7 @@ from sklearn.metrics import average_precision_score
 
 from autoclipper import __version__
 from autoclipper.eval.harness import current_git_sha
+from autoclipper.fsutil import retry_windows_lock
 from autoclipper.labels.splits import validate_version
 from autoclipper.models.base import Scorer, ScorerError, make_scorer
 from autoclipper.models.trained import TrainedScorer
@@ -315,6 +316,7 @@ def _publish(out: Path, scorer: Scorer, config: TrainConfig, run: dict, *, force
             if not force:
                 raise RunExistsError(f"{out} already exists")
             shutil.rmtree(out)
-        staging.rename(out)
+        # A scanner briefly holding a just-written file blocks the rename on Windows (#276).
+        retry_windows_lock(lambda: staging.rename(out))
     finally:
         shutil.rmtree(staging, ignore_errors=True)

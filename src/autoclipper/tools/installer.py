@@ -28,6 +28,7 @@ from typing import Final, Literal
 
 import httpx
 
+from autoclipper.fsutil import replace_with_retry, retry_windows_lock
 from autoclipper.tools.discovery import managed_bin_dir
 from autoclipper.tools.manifest import (
     ALL_TOOL_GROUPS,
@@ -639,7 +640,9 @@ def install_tool(
                     backup_path = backup_dir / name
                     shutil.copy2(dest_path, backup_path)
                 try:
-                    src_path.replace(dest_path)
+                    # A scanner opening the new binary blocks it for a moment on Windows (#276);
+                    # a running copy of the old one keeps it locked, and that still fails.
+                    replace_with_retry(src_path, dest_path)
                 except OSError as exc:
                     raise ToolInstallError(
                         f"Could not write {dest_path}: {exc}. Close any running AutoClipper "
@@ -666,10 +669,12 @@ def install_tool(
         except Exception:
             for dest_path, backup_path in reversed(published):
                 with contextlib.suppress(OSError):
+                    # Retried like the install: a briefly locked file mustn't keep the new
+                    # binary in place of the old one (#276).
                     if backup_path is not None and backup_path.exists():
-                        backup_path.replace(dest_path)
+                        replace_with_retry(backup_path, dest_path)
                     else:
-                        dest_path.unlink(missing_ok=True)
+                        retry_windows_lock(lambda path=dest_path: path.unlink(missing_ok=True))
             raise
 
         log.info(

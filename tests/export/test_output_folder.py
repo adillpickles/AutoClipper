@@ -58,7 +58,7 @@ def test_a_folder_that_cant_be_written_is_not_writable(
     def refuse(*args: object, **kwargs: object) -> object:
         raise PermissionError(13, "Permission denied")
 
-    monkeypatch.setattr(tempfile, "NamedTemporaryFile", refuse)
+    monkeypatch.setattr(tempfile, "mkstemp", refuse)
 
     with pytest.raises(OutputFolderError) as caught:
         validate_output_folder(str(tmp_path))

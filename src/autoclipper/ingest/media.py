@@ -73,6 +73,7 @@ from autoclipper.ffmpeg import (
     run_command,
     run_subprocess,
 )
+from autoclipper.fsutil import replace_with_retry
 from autoclipper.ingest.chat import (
     TOOL_NAME as TWITCHDOWNLOADER_TOOL_NAME,
 )
@@ -988,7 +989,7 @@ def download_audio(
         raise DownloadIntegrityError(video_id, problem)
 
     final = audio_dir / f"{video_id}.{_container_extension(info) or extension}"
-    media.path.replace(final)
+    replace_with_retry(media.path, final)  # a scanner may hold the new file a moment
     log.info("downloaded audio video_id=%s path=%s", video_id, final)
     return final
 
@@ -1236,7 +1237,7 @@ def download_video_segment(
         raise DownloadIntegrityError(video_id, problem)
 
     final = output_dir / f"{name}.{_container_extension(info) or 'mp4'}"
-    staging.replace(final)
+    replace_with_retry(staging, final)
     log.info(
         "downloaded video segment video_id=%s range=%g-%g path=%s",
         video_id,
@@ -1748,7 +1749,7 @@ def normalize_audio(
                 f"decoded (damaged file); FFmpeg said:\n{exc.stderr_tail}"
             ) from exc
         info = _check_normalized(probe(partial, runner=runner), source_info, played_s)
-        partial.replace(output)
+        replace_with_retry(partial, output)
     finally:
         partial.unlink(missing_ok=True)
     log.info(

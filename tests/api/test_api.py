@@ -501,6 +501,7 @@ def test_scenario_9000000003_is_done_with_a_chat_missing_warning(client: TestCli
     result = client.get(f"{API}/jobs/{job['job_id']}/result").json()
 
     assert [w["code"] for w in job["warnings"]] == ["chat_missing"]  # type: ignore[union-attr]
+    assert job["warnings"][0]["reason"] == "no_replay"  # type: ignore[index]
     assert result["warnings"] == job["warnings"]
     assert result["vod"]["duration_s"] == 300.0
     assert [c["source"] for c in result["candidates"]] == ["discovered", "viewer_clips"]
@@ -1814,14 +1815,17 @@ def test_closing_waits_for_all_workers_against_one_deadline(
     for n in range(3):
         client.post(f"{API}/exports", json=export_body(job, end_s=140.0 + n))
     wait_until(lambda: renderer.running == 3)
-    monkeypatch.setattr(service_mod, "_CLOSE_TIMEOUT_S", 0.3)
+    monkeypatch.setattr(service_mod, "_CLOSE_TIMEOUT_S", 1.0)
 
     started = time.monotonic()
-    service.close()  # three stuck renders: one shared 0.3 s wait, not 0.3 s each
+    service.close()  # three stuck renders: one shared 1 s wait, not 1 s each
     elapsed = time.monotonic() - started
 
     renderer.release(3)
-    assert elapsed < 0.8
+    # One shared wait takes about 1 s, three separate ones 3 s. The bound sits a whole second
+    # from each, so a loaded runner's thread wake-ups and store closing can't tip it (#276: the
+    # old 0.3 s wait against a 0.8 s bound failed once at 0.906 s on Windows CI).
+    assert 1.0 <= elapsed < 2.0
 
 
 @pytest.mark.parametrize("workers", [0, MAX_RENDER_WORKERS + 1])

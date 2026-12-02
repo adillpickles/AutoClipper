@@ -47,6 +47,7 @@ from pydantic import SecretStr
 
 from autoclipper import tables
 from autoclipper.ffmpeg import Runner, probe
+from autoclipper.fsutil import replace_with_retry
 from autoclipper.ingest import chat as chat_module
 from autoclipper.ingest.catalog import (
     SHARED_TABLES_LOCK,
@@ -594,7 +595,7 @@ def _write_audio_source(path: Path, identity: dict[str, object]) -> None:
         part.write_text(
             json.dumps(identity, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n"
         )
-        part.replace(path)
+        replace_with_retry(part, path)
     except BaseException:
         _unlink_quietly(part)
         raise
@@ -789,7 +790,7 @@ def _take_snapshot(
     temp = manifest_path.with_name(f".{manifest_path.name}.part")
     try:
         temp.write_text(text, encoding="utf-8", newline="\n")
-        temp.replace(manifest_path)
+        replace_with_retry(temp, manifest_path)
     except BaseException:
         # A snapshot without its manifest isn't pinned: remove it, so a retry leaves one.
         temp.unlink(missing_ok=True)

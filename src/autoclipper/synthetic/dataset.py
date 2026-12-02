@@ -34,6 +34,7 @@ import pyarrow.parquet as pq
 from autoclipper import __version__
 from autoclipper import tables as schemas
 from autoclipper.ffmpeg import Runner, ffmpeg_version, run_command
+from autoclipper.fsutil import retry_windows_lock
 from autoclipper.synthetic.media import VideoOptions, render_audio, video_command, write_wav
 from autoclipper.synthetic.scenario import BASE_TIME, Scenario, build_scenario
 
@@ -183,8 +184,10 @@ def _publish(staging: Path, out_dir: Path) -> None:
     """
     if out_dir.exists() and not any(out_dir.iterdir()):
         out_dir.rmdir()
+    # A scanner briefly holding a just-written file blocks a directory rename on Windows
+    # (#276): `retry_windows_lock` waits that out.
     if not out_dir.exists():
-        staging.rename(out_dir)
+        retry_windows_lock(lambda: staging.rename(out_dir))
         return
     backup = out_dir.with_name(f".{out_dir.name}-{uuid.uuid4().hex}.old")
     try:
@@ -195,9 +198,9 @@ def _publish(staging: Path, out_dir: Path) -> None:
             "programs using its files and try again. Nothing was changed."
         ) from exc
     try:
-        staging.rename(out_dir)
+        retry_windows_lock(lambda: staging.rename(out_dir))
     except BaseException as exc:
-        backup.rename(out_dir)
+        retry_windows_lock(lambda: backup.rename(out_dir))
         if isinstance(exc, OSError):
             raise OutputDirError(
                 f"can't move the new dataset into {out_dir} ({exc}); the earlier dataset was "

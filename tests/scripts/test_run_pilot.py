@@ -861,8 +861,15 @@ def alive(pid: int) -> bool:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    stat = Path(f"/proc/{pid}/stat")
-    return not (stat.is_file() and stat.read_text().split(")")[-1].split()[0] == "Z")
+    if not Path("/proc/self/stat").is_file():  # no /proc (macOS): kill(pid, 0) is all there is
+        return True
+    # The process can be reaped between the check above and reading its stat file (#276): a
+    # stat file that is gone, or empty, means it isn't running any more.
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text().split(")")[-1].split()
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+    return bool(fields) and fields[0] != "Z"
 
 
 def wait_for(condition: Callable[[], bool], timeout: float = 30) -> bool:
