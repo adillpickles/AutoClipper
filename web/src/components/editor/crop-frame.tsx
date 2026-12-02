@@ -254,6 +254,7 @@ function CropBox({
 export function CropFrame({
   lead,
   src,
+  pending = false,
   source,
   boxes,
   onChange,
@@ -262,6 +263,8 @@ export function CropFrame({
 }: {
   lead: HTMLVideoElement | null;
   src: string | null;
+  /** The preview is still being prepared or loaded (no `src` yet): a placeholder, not black. */
+  pending?: boolean;
   source: SourceSize | null;
   boxes: readonly CropBoxSpec[];
   onChange: (id: CropBoxSpec["id"], rect: Rect) => void;
@@ -274,10 +277,10 @@ export function CropFrame({
   const [announcement, setAnnouncement] = useState("");
   // The focused box (the one last touched or tabbed to) draws its corner handles on top.
   const [focusedId, setFocusedId] = useState<CropBoxSpec["id"] | null>(null);
-  // The source frame's video until it has a frame: a placeholder, not a black box (a slow
-  // preview can take a while).
+  // The source frame's video until it has a frame, and before there's one to load while the
+  // preview is prepared: a placeholder, not a black box (a slow preview can take a while).
   const [frameFor, setFrameFor] = useState<string | null>(null);
-  const loading = src !== null && lead !== null && frameFor !== src;
+  const loading = src !== null ? lead !== null && frameFor !== src : pending;
 
   return (
     <div

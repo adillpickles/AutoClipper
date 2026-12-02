@@ -699,6 +699,13 @@ export function ClipEditor() {
   const mediaStartS = previewInfo?.media_start_s ?? 0;
   const mediaEndS = previewInfo?.media_end_s ?? result.vod.duration_s;
 
+  // The preview is on its way: asked for, being prepared, or tried again.
+  const previewLoading =
+    !showVideo &&
+    (retryingPreview ||
+      (mediaError === null &&
+        (previewInfo?.status === "preparing" || media === null)));
+
   const canRetryPreview =
     videoFailed ||
     mediaError !== null ||
@@ -1135,11 +1142,7 @@ export function ClipEditor() {
   // What covers the canvas: the preview loading or unavailable, or the framing still coming.
   let overlay: ReactNode = null;
   if (!showVideo) {
-    const loading =
-      retryingPreview ||
-      (mediaError === null &&
-        (previewInfo?.status === "preparing" || media === null));
-    overlay = loading ? (
+    overlay = previewLoading ? (
       <div className="absolute inset-0 flex items-center justify-center p-4 text-center text-sm text-white/80">
         {/* The message in its own panel: the caption sample around it stays visible. */}
         <div className={OVERLAY_PANEL}>
@@ -1356,6 +1359,7 @@ export function ClipEditor() {
                   <CropFrame
                     lead={lead}
                     src={previewUrl}
+                    pending={previewLoading}
                     source={source}
                     boxes={cropBoxes}
                     onChange={changeBox}
