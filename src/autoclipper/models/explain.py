@@ -179,10 +179,16 @@ _RANKING_FLAG_TEXT: Final[dict[str, str]] = {
 # --- Words --------------------------------------------------------------------------------------
 
 _NO_CHAT_NOTE: Final = "No chat replay was available for this VOD, so the score leaves chat out"
+_CHAT_NOT_DOWNLOADED_NOTE: Final = (
+    "The chat replay couldn't be downloaded, so the score leaves chat out"
+)
 _CHAT_UNMEASURED_NOTE: Final = "Chat wasn't measured here, so the score leaves it out"
 _CHAT_GAP_NOTE: Final = "The chat replay is missing here, so the score leaves chat out"
 _CHAT_PART_GAP: Final = " (part of the chat replay is missing here)"
 _NO_AUDIO_NOTE: Final = "No audio was available for this VOD, so the score leaves audio out"
+_AUDIO_NOT_DOWNLOADED_NOTE: Final = (
+    "The audio couldn't be downloaded, so the score leaves audio out"
+)
 _AUDIO_MUTED_NOTE: Final = "Twitch muted the audio here, so the score leaves it out"
 _AUDIO_SILENT_NOTE: Final = (
     "The audio is silent here (often music muted out of the VOD), so the score leaves it out"
@@ -383,6 +389,8 @@ def explain_candidates(
     n_viewer_clips_total: int | EllipsisType | None = ...,
     chat_missing_spans: Sequence[tuple[float, float]] | None = None,
     silence_frac_min: float = SILENT_AUDIO_FRAC,
+    chat_download_failed: bool = False,
+    audio_download_failed: bool = False,
 ) -> list[Candidate]:
     """Attach the explanation fields, the grades and the display score to each candidate.
 
@@ -419,6 +427,10 @@ def explain_candidates(
         silence_frac_min: The share of silent frames from which a window's audio isn't usable
             (it doesn't count toward the Audio grade): the ranking rules' ``silence_frac_min``
             (``configs/ranking.yaml``), so both call the same windows silent.
+        chat_download_failed: The chat replay is missing because its download failed (the
+            ``chat_missing`` warning's ``download_failed`` reason), not because the VOD has
+            none: the Chat grade's note says so. Only read when no chat arrived.
+        audio_download_failed: The same for the audio and the Audio grade's note.
 
     Returns:
         New list of `Candidate` objects in the exact input order with the fields populated.
@@ -468,7 +480,13 @@ def explain_candidates(
                 wav_failed = True
 
         flags = () if ranking_flags is None else ranking_flags.get(candidate.candidate_id, ())
-        assessment = _assess(candidate, index, clip_context)
+        assessment = _assess(
+            candidate,
+            index,
+            clip_context,
+            no_chat_note=_CHAT_NOT_DOWNLOADED_NOTE if chat_download_failed else _NO_CHAT_NOTE,
+            no_audio_note=_AUDIO_NOT_DOWNLOADED_NOTE if audio_download_failed else _NO_AUDIO_NOTE,
+        )
         title, reason, details = _explain_one(assessment, pause_state, flags)
         explained.append(
             candidate.model_copy(
@@ -692,6 +710,9 @@ def _assess(
     candidate: Candidate,
     index: _FeatureIndex | None,
     clip_context: _ClipContext,
+    *,
+    no_chat_note: str = _NO_CHAT_NOTE,
+    no_audio_note: str = _NO_AUDIO_NOTE,
 ) -> _Assessment:
     inside = (
         (index.starts < candidate.end_s) & (index.ends > candidate.start_s)
@@ -699,8 +720,9 @@ def _assess(
         else None
     )
     assessment = _Assessment(
-        chat=_Family(None, None, _NO_CHAT_NOTE),
-        audio=_Family(None, None, _NO_AUDIO_NOTE),
+        # The note of a family that never arrived: a failed download says so (#299).
+        chat=_Family(None, None, no_chat_note),
+        audio=_Family(None, None, no_audio_note),
         clips=_Family(None, None, clip_context.missing_note),
     )
     if index is not None and inside is not None:

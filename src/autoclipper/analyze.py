@@ -677,6 +677,12 @@ def analyze_vod(
             # The rules' own threshold (configs/ranking.yaml), so a window the ranking calls
             # silent has no usable audio for the Audio grade either.
             silence_frac_min=rules.silence_frac_min,
+            # A download that failed isn't a VOD without chat or audio: the grade's note says
+            # which. Read from the warnings as recorded (§ 3.5 `reason`), so a note can't say
+            # more than its warning: a supplied video file whose audio couldn't be read was
+            # never downloaded, and its warning has no reason.
+            chat_download_failed=_warning_reason(warnings, "chat_missing") == "download_failed",
+            audio_download_failed=_warning_reason(warnings, "audio_missing") == "download_failed",
         ),
     )
     if title_polisher is not None:
@@ -844,6 +850,11 @@ def _clock(seconds: float) -> str:
 def _missing_reason(step: str, entry: CatalogEntry | None) -> tuple[str, str | None]:
     """A `*_missing` warning's message and reason, from the step's catalog entry."""
     return _missing_message(step, None if entry is None else entry.status)
+
+
+def _warning_reason(warnings: Sequence[AnalysisWarning], code: str) -> str | None:
+    """The `reason` of the recorded warning with `code`, or None (no such warning, or no reason)."""
+    return next((warning.reason for warning in warnings if warning.code == code), None)
 
 
 def _muted_message(spans_s: Sequence[tuple[float, float]], span: tuple[float, float] | None) -> str:
