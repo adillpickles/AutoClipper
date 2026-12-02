@@ -40,6 +40,7 @@ import type {
 import {
   markVodsSeen,
   readTrackedChannels,
+  setAutoProcess,
   trackChannel,
   TRACKED_CHANNELS_KEY,
 } from "@/lib/tracked-channels";
@@ -774,6 +775,43 @@ describe("ChannelsView", () => {
     expect(readTrackedChannels()[0].auto_process).toBeNull();
     // Nothing was queued by turning it on.
     expect(state.createJob).not.toHaveBeenCalled();
+  });
+
+  it("shows the auto-process switch while the VODs load or can't be listed", async () => {
+    track("user_001", "User_001");
+    state.searchParams = new URLSearchParams("channel=user_001");
+    state.getChannelVods.mockImplementation(() => new Promise(() => {}));
+    const view = render(<ChannelsView />);
+    // Still loading: there, but it can't be turned on without the newest VOD to start from.
+    const waiting = (await screen.findByRole("switch", {
+      name: "Auto-process new VODs",
+    })) as HTMLButtonElement;
+    expect(waiting.disabled).toBe(true);
+    expect(
+      document.getElementById(waiting.getAttribute("aria-describedby") ?? "")
+        ?.textContent,
+    ).toBe("Can be turned on once the VODs are listed");
+    expect(screen.queryByRole("button", { name: /Process all/ })).toBeNull();
+    view.unmount();
+
+    // On, with a listing that failed: it can still be turned off.
+    setAutoProcess("user_001", true, "2026-11-29T18:00:00Z");
+    state.getChannelVods.mockRejectedValue(
+      new ApiRequestError(502, {
+        code: "upstream_unavailable",
+        message: "Twitch didn't answer.",
+        details: null,
+      }),
+    );
+    render(<ChannelsView />);
+    await screen.findByText("Twitch didn't answer.", { exact: false });
+    const on = screen.getByRole("switch", {
+      name: "Auto-process new VODs",
+    }) as HTMLButtonElement;
+    expect(on.disabled).toBe(false);
+    expect(on.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(on);
+    expect(readTrackedChannels()[0].auto_process).toBeNull();
   });
 
   it("says auto-processing is paused when this browser can't save its queue", async () => {

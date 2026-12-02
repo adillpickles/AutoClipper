@@ -117,6 +117,47 @@ describe("AutoProcessor", () => {
     expect(api.getChannelVods).toHaveBeenCalledTimes(1);
   });
 
+  it("still says what it queued when the shell went away during the check", async () => {
+    trackChannel({
+      login: "user_001",
+      display_name: "User_001",
+      profile_image_url: null,
+    });
+    setAutoProcess("user_001", true, "2026-11-29T18:00:00Z");
+    let finish: () => void = () => {};
+    api.createJob.mockImplementation(
+      (request: CreateJobRequest) =>
+        new Promise((resolve) => {
+          finish = () =>
+            resolve({
+              job: {
+                job_id: `job_${request.vod.split("/").pop()}`,
+                state: "queued",
+                progress: null,
+              },
+              created: true,
+            });
+        }),
+    );
+    // The toasts live in the root layout; the shell (and its checker) comes and goes.
+    const view = render(
+      <ToastProvider>
+        <AutoProcessor />
+      </ToastProvider>,
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(AUTO_FIRST_CHECK_MS);
+    });
+    expect(api.createJob).toHaveBeenCalledTimes(1);
+    // An app page gives way to a focus page while the job is being created.
+    view.rerender(<ToastProvider>{null}</ToastProvider>);
+    await act(async () => {
+      finish();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByText("Queued 1 new VOD from User_001.")).toBeTruthy();
+  });
+
   it("asks nothing while no channel has the switch on, and stops when unmounted", async () => {
     trackChannel({
       login: "user_001",
