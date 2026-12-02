@@ -24,6 +24,7 @@ from typing import Final, Literal, cast
 from pydantic import ValidationError
 
 from autoclipper.analysis import AnalysisResult, AnalysisWarning
+from autoclipper.analyze import plain_warnings
 from autoclipper.features.activity import mark_missing_chat
 from autoclipper.schemas import (
     CAPTION_STYLES,
@@ -286,6 +287,10 @@ class RenderFraming:
         remembered: ``vod`` or ``channel`` when its facecam came from the facecam memory.
         layout: `autoclipper.export.clip.layout_signature` of the encoded layout, so reuse can
             tell a shift a viewer would see from one they wouldn't (`layouts_close`).
+        facecam_source: Where its facecam box came from (`ClipFraming.facecam_source`:
+            ``detected``, ``estimated``, ``preset`` or ``configured``), or None when it showed
+            none or was saved before this was kept. A box that was only estimated or a preset
+            gives way to one found in the clip or remembered (`_framing_matches`).
     """
 
     fingerprint: str | None = None
@@ -293,6 +298,7 @@ class RenderFraming:
     parts: tuple[FramedPart, ...] | None = None
     remembered: Literal["vod", "channel"] | None = None
     layout: object = None
+    facecam_source: str | None = None
 
     def to_json(self) -> str:
         """The framing as saved in the ``framing_json`` column."""
@@ -305,6 +311,7 @@ class RenderFraming:
                 else [part.model_dump(mode="json") for part in self.parts],
                 "remembered": self.remembered,
                 "layout": self.layout,
+                "facecam_source": self.facecam_source,
             },
             separators=(",", ":"),
         )
@@ -328,6 +335,7 @@ class RenderFraming:
                 else tuple(FramedPart.model_validate(part) for part in parts),
                 remembered=remembered if remembered in ("vod", "channel") else None,
                 layout=data.get("layout"),
+                facecam_source=_parse_opt_str(data.get("facecam_source"), "facecam_source"),
             )
         except (ValueError, TypeError) as exc:
             log.warning("ignoring an unreadable saved framing: %s", exc)
@@ -417,8 +425,9 @@ def read_result_json(path: Path) -> AnalysisResult | None:
     """Load and validate an `AnalysisResult` JSON file, or return None if missing or corrupt.
 
     Chat a partial download lost is marked missing, not quiet, with the ``chat_partly_missing``
-    warning, in results saved before #304 (`mark_missing_chat`); the caller keeps its job's
-    warnings equal to the result's (api-contract.md § 4.5).
+    warning, in results saved before #304 (`mark_missing_chat`), and warnings saved before #299
+    are read in today's plain sentences (`plain_warnings`); the file isn't rewritten. The
+    caller keeps its job's warnings equal to the result's (api-contract.md § 4.5).
     """
     try:
         text = path.read_text(encoding="utf-8")
@@ -433,10 +442,11 @@ def read_result_json(path: Path) -> AnalysisResult | None:
         log.warning("corrupt analysis result JSON path=%s: %s", path, exc)
         return None
     try:
-        return mark_missing_chat(result)
+        result = mark_missing_chat(result)
     except Exception:  # a nicety on top of a valid result: never lose the result over it
         log.warning("couldn't check saved chat for lost stretches path=%s", path, exc_info=True)
-        return result
+    plain = plain_warnings(result.warnings)
+    return result if plain == result.warnings else result.model_copy(update={"warnings": plain})
 
 
 class JobStore:
@@ -868,7 +878,9 @@ def _row_to_job(row: sqlite3.Row, base_dir: Path) -> StoredJobRecord:
     raw_warnings = json.loads(row["warnings_json"])
     if not isinstance(raw_warnings, list):
         raise ValueError("warnings_json must be a JSON array")
-    warnings = tuple(AnalysisWarning.model_validate(item) for item in raw_warnings)
+    # Warnings saved before #299 are read in today's plain sentences (`plain_warnings`); the
+    # row itself isn't rewritten.
+    warnings = plain_warnings(AnalysisWarning.model_validate(item) for item in raw_warnings)
     progress = (
         Progress.model_validate_json(row["progress_json"])
         if row["progress_json"] is not None

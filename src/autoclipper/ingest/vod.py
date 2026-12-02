@@ -9,7 +9,7 @@ in the catalog (`autoclipper.ingest.catalog`):
    ``processed/clips/<snapshot_id>.parquet`` with a manifest ``<snapshot_id>.json`` next to it:
    capture times, the creation-time span searched, coverage, and whether the VOD was at least
    7 days old at capture (docs/data/labeling.md § 7). A snapshot is immutable: once taken, a
-   re-run never takes another.
+   re-run never takes another, unless it can no longer be read (`_snapshot_exists`).
 3. ``chat``: the chat replay (`download_chat`), saved pseudonymized as
    ``interim/chat/<video_id>.parquet``. The raw file with usernames is deleted after parsing,
    and also when the download or the parse fails, so no username stays on disk.
@@ -34,6 +34,7 @@ import dataclasses
 import hashlib
 import json
 import logging
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -47,6 +48,7 @@ from pydantic import SecretStr
 
 from autoclipper import tables
 from autoclipper.ffmpeg import Runner, probe
+from autoclipper.fsutil import replace_with_retry
 from autoclipper.ingest import chat as chat_module
 from autoclipper.ingest.catalog import (
     SHARED_TABLES_LOCK,
@@ -138,6 +140,8 @@ class IngestTools:
         clock: The current time, timezone-aware.
         missing_helix: Why `helix` is None, shown in the catalog.
         missing_salt: Why `salt` is None, shown in the catalog.
+        stop: Set when the caller is shutting down: a failed chat download isn't tried again
+            (`autoclipper.ingest.chat.download_chat`'s `stop`).
     """
 
     helix: HelixClient | None = None
@@ -149,6 +153,7 @@ class IngestTools:
     clock: Callable[[], datetime] = lambda: datetime.now(tz=UTC)
     missing_helix: str = "Twitch API credentials are not configured"
     missing_salt: str = "AUTOCLIPPER_CHAT_HASH_SALT is not configured"
+    stop: threading.Event | None = None
 
 
 # --- Paths -------------------------------------------------------------------------------------
@@ -372,6 +377,7 @@ def ingest_vod(
                     runner=tools.chat_runner,
                     # A stalled tool fails the step instead of hanging the run (#89).
                     timeout_s=chat_module.chat_download_timeout_s(duration_s),
+                    stop=tools.stop,
                 )
             finally:
                 # The raw replay holds usernames: never leave it behind, not after a failure
@@ -594,7 +600,7 @@ def _write_audio_source(path: Path, identity: dict[str, object]) -> None:
         part.write_text(
             json.dumps(identity, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n"
         )
-        part.replace(path)
+        replace_with_retry(part, path)
     except BaseException:
         _unlink_quietly(part)
         raise
@@ -722,12 +728,29 @@ def read_broadcaster_login(data_dir: Path, broadcaster_id: str) -> str | None:
 
 
 def _snapshot_exists(data_dir: Path, video_id: str) -> bool:
-    """A snapshot counts only with both its Parquet file and its manifest."""
+    """A snapshot counts only with both its Parquet file and its manifest, and both readable.
+
+    A damaged snapshot (a file cut short or overwritten) can't give any moment, so the next run
+    takes a new one instead of keeping it forever; the damaged files stay, and readers take the
+    newest readable snapshot.
+    """
     directory = clips_dir(data_dir)
     return any(
-        manifest.with_suffix(".parquet").is_file()
+        _readable_snapshot(manifest, manifest.with_suffix(".parquet"))
         for manifest in directory.glob(f"{validate_video_id(video_id)}-*.json")
     )
+
+
+def _readable_snapshot(manifest: Path, parquet: Path) -> bool:
+    if not parquet.is_file():
+        return False
+    try:
+        data: object = json.loads(manifest.read_text(encoding="utf-8"))
+        pq.read_metadata(parquet)
+    except Exception as exc:  # unreadable JSON or Parquet, whatever the library raises
+        log.warning("clip snapshot unreadable path=%s error=%s", manifest, type(exc).__name__)
+        return False
+    return isinstance(data, dict)
 
 
 def _take_snapshot(
@@ -772,7 +795,7 @@ def _take_snapshot(
     temp = manifest_path.with_name(f".{manifest_path.name}.part")
     try:
         temp.write_text(text, encoding="utf-8", newline="\n")
-        temp.replace(manifest_path)
+        replace_with_retry(temp, manifest_path)
     except BaseException:
         # A snapshot without its manifest isn't pinned: remove it, so a retry leaves one.
         temp.unlink(missing_ok=True)

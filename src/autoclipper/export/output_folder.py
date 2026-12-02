@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Final, Literal
 
 from autoclipper.export.filenames import collision_key, deduplicate_filename
+from autoclipper.fsutil import retry_windows_lock
 
 log = logging.getLogger(__name__)
 
@@ -70,12 +71,19 @@ def validate_output_folder(raw: str) -> Path:
 
 
 def _check_writable(folder: Path) -> None:
-    # Actually write: permission bits and ACLs (Windows) don't reliably say.
+    # Actually write: permission bits and ACLs (Windows) don't reliably say. The probe is
+    # deleted explicitly, not on close: on Windows a delete-on-close file stays listed while a
+    # scanner still has it open, and a plain delete is retried past such a brief lock (#276).
     try:
-        with tempfile.NamedTemporaryFile(dir=folder, prefix=_PARTIAL_PREFIX, suffix=".tmp"):
-            pass
+        handle, name = tempfile.mkstemp(dir=folder, prefix=_PARTIAL_PREFIX, suffix=".tmp")
     except OSError as exc:
         raise OutputFolderError("not_writable") from exc
+    os.close(handle)
+    probe = Path(name)
+    try:
+        retry_windows_lock(lambda: probe.unlink(missing_ok=True))
+    except OSError:
+        log.warning("couldn't remove the output folder's write check file path=%s", probe)
 
 
 def copy_into_folder(

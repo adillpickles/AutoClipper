@@ -13,6 +13,7 @@ it errors in CI, so a CI runner without FFmpeg can't pass by skipping them.
 import os
 import re
 import sys
+import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -113,6 +114,18 @@ def _isolate_from_local_setup(
         monkeypatch.setattr(
             tool_discovery, "_default_tools_dir", lambda: tmp_path / ".managed-tools"
         )
+        # A failed chat or video download is tried again after a few seconds; tests don't wait
+        # (the tries themselves still happen, so a fake tool sees every one), but a set stop
+        # event still ends the tries, as it would after the wait.
+        from autoclipper.ingest import chat as chat_module
+        from autoclipper.ingest import media as media_module
+
+        def no_wait(seconds: float, stop: threading.Event | None) -> bool:
+            del seconds
+            return stop is not None and stop.is_set()
+
+        monkeypatch.setattr(chat_module, "_wait", no_wait)
+        monkeypatch.setattr(media_module, "_wait", no_wait)
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()

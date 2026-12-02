@@ -24,10 +24,17 @@ don't change, so they add nothing), it shows where the action is. The crop is ce
 its window holds the most change, less a pull toward the center, and only when that beats the
 centered crop by `FOCUS_GAIN`; otherwise it stays centered. One focus per part: the crop never
 moves within a part, so it can't jitter or chase noise.
+
+**A streamer who moves** (`_split_moving_camera`). A ``full_camera`` part is centered on the
+median of the streamer's faces in it. When the faces move farther apart than one 9:16 crop can
+hold (the streamer walks across the room), the part is split where the face leaves the crop
+centered on the faces so far, each piece with its own fixed focus. A piece shorter than
+`MIN_PART_S` joins its neighbours, and a split that would pass `MAX_PARTS` isn't made.
 """
 
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from itertools import pairwise
 from typing import Final, Literal
 
 import numpy as np
@@ -135,8 +142,11 @@ class ClipFraming:
 
     @property
     def full_camera(self) -> bool:
-        """Whether the whole clip is the streamer's camera filling the frame."""
-        return self.kinds == ("full_camera",)
+        """Whether the whole clip is the streamer's camera filling the frame.
+
+        In one part or more: a streamer who moves gets a part per place (`_split_moving_camera`).
+        """
+        return set(self.kinds) == {"full_camera"}
 
     @property
     def notice(self) -> str | None:
@@ -166,7 +176,7 @@ class ClipFraming:
                 "The facecam is on screen only for moments in this clip, so it's framed on the "
                 "gameplay."
             )
-        return "No facecam found in this clip, so it's framed on the gameplay."
+        return "No facecam found in this clip, so it's framed on the middle of the picture."
 
     def layout(self, interval: Interval) -> Layout:
         """The layout that renders this framing over `interval` (a `TimedLayout` for parts)."""
@@ -265,6 +275,86 @@ def _parts(samples: Sequence[FacecamSample], interval: Interval, allow_facecam: 
         pool = short or list(range(len(runs)))
         _merge(runs, min(pool, key=lambda i: (runs[i].duration_s, i)))
     return runs
+
+
+def _split_moving_camera(
+    runs: list[_Run], samples: Sequence[FacecamSample], window: float
+) -> list[_Run]:
+    """Split each ``full_camera`` run whose faces one 9:16 crop can't hold (module docs).
+
+    `window` is the crop's width as a share of the frame's. A face stays whole in a crop while
+    its center is within ``(window - face width) / 2`` of the crop's center; a run is cut where
+    the next face would leave the crop centered on the median of the faces since the last cut.
+    A piece shorter than `MIN_PART_S` (a step aside for a moment) isn't a place of its own: its
+    faces are left out and the rest grouped again. A run is left whole when its pieces would take
+    the clip past `MAX_PARTS`.
+    """
+    out: list[_Run] = []
+    for index, run in enumerate(runs):
+        pieces = _camera_pieces(run, samples, window) if run.kind == "full_camera" else [run]
+        if len(out) + len(pieces) + (len(runs) - index - 1) > MAX_PARTS:
+            pieces = [run]
+        out.extend(pieces)
+    return out
+
+
+def _camera_pieces(run: _Run, samples: Sequence[FacecamSample], window: float) -> list[_Run]:
+    faced = [
+        (i, face)
+        for i in range(run.first, run.last + 1)
+        if samples[i].state == "full_camera" and (face := samples[i].face) is not None
+    ]
+    if len(faced) < 2:
+        return [run]
+    room = (window - float(np.median([face[2] for _, face in faced]))) / 2
+    centers = [face[0] + face[2] / 2 for _, face in faced]
+    if room <= 0 or max(centers) - min(centers) <= 2 * room:
+        return [run]  # one crop holds every face (or no crop holds even one)
+    while True:
+        pieces, groups = _pieces_of(run, samples, faced, room)
+        short = [g for g, piece in enumerate(pieces) if piece.duration_s < MIN_PART_S]
+        if len(pieces) == 1 or not short:
+            return pieces
+        # A piece too short to keep (a step aside for a moment) isn't a place of its own: its
+        # faces are left out and the rest is grouped again, so it joins its neighbours.
+        dropped = {k for g in short for k in groups[g]}
+        faced = [entry for k, entry in enumerate(faced) if k not in dropped]
+        if len(faced) < 2:
+            return [run]
+
+
+def _pieces_of(
+    run: _Run,
+    samples: Sequence[FacecamSample],
+    faced: list[tuple[int, Region]],
+    room: float,
+) -> tuple[list[_Run], list[list[int]]]:
+    """`run` cut where the next face leaves the crop centered on the faces since the last cut.
+
+    Returns the pieces and, for each, the indexes into `faced` of its faces.
+    """
+    centers = [face[0] + face[2] / 2 for _, face in faced]
+    groups: list[list[int]] = [[0]]
+    for k in range(1, len(faced)):
+        held = [*groups[-1], k]
+        middle = float(np.median([centers[j] for j in held]))
+        if all(abs(centers[j] - middle) <= room for j in held):
+            groups[-1] = held
+        else:
+            groups.append([k])
+    pieces: list[_Run] = []
+    for g, group in enumerate(groups):
+        first = run.first if g == 0 else faced[group[0]][0]
+        last = run.last if g == len(groups) - 1 else faced[groups[g + 1][0]][0] - 1
+        start_s = (
+            run.start_s
+            if g == 0
+            else (samples[faced[groups[g - 1][-1]][0]].time_s + samples[first].time_s) / 2
+        )
+        pieces.append(_Run("full_camera", first, last, start_s, run.end_s))
+    for before, after in pairwise(pieces):
+        before.end_s = after.start_s
+    return pieces, groups
 
 
 def _cells_outside(region: Region | None) -> np.ndarray:
@@ -416,6 +506,7 @@ def plan_parts(
     )
     if split and samples:
         runs = _parts(samples, interval, allow_facecam=facecam is not None)
+        runs = _split_moving_camera(runs, samples, _pane_window(None, aspect))
     else:
         kind: PartKind = (
             "facecam"

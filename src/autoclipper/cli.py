@@ -9,6 +9,7 @@ import json
 import logging
 import math
 import re
+import threading
 from enum import IntEnum, StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, cast
@@ -1518,11 +1519,18 @@ def serve(
         from autoclipper.ingest.media import VideoSegment, download_video_segment, raw_video_dir
 
         segments = raw_video_dir(settings.data_dir)
+        # Set when the server stops (`MockService.close`): a failed segment download waiting
+        # to be tried again stops instead.
+        download_stop = threading.Event()
 
         def fetch_segment(video_id: str, begin_s: float, end_s: float, /) -> VideoSegment:
             # The fetcher's own cache (by video and range) makes repeat requests cheap (#46).
             return download_video_segment(
-                video_id, begin_s=begin_s, end_s=end_s, output_dir=segments / video_id
+                video_id,
+                begin_s=begin_s,
+                end_s=end_s,
+                output_dir=segments / video_id,
+                stop=download_stop,
             )
 
         options.update(
@@ -1530,6 +1538,7 @@ def serve(
             artifacts_dir=settings.artifacts_dir,
             tools_for=tools_for,
             segment_fetcher=fetch_segment,
+            download_stop=download_stop,
         )
         from autoclipper.models.ranking_rules import RankingRules
         from autoclipper.models.title_polish import title_polisher_config

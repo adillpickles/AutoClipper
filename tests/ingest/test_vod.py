@@ -499,7 +499,8 @@ def test_a_vod_deleted_after_the_first_ingest_keeps_its_saved_replay(
     tmp_path: Path, chat_binary: Path
 ) -> None:
     """The metadata step is done, so ingest only learns from the chat tool that the VOD is gone:
-    one failed call, and the saved replay is kept."""
+    one failed download (the tool tried three times, as for any crash), and the saved replay is
+    kept."""
     data = tmp_path / "data"
     saved = save_legacy_gappy_replay(data, chat_binary)
     deleted = SequenceChatTool(WHOLE)
@@ -507,7 +508,7 @@ def test_a_vod_deleted_after_the_first_ingest_keeps_its_saved_replay(
 
     step = chat_step(ingest_chat(data, chat_binary, deleted))
 
-    assert deleted.calls == 1
+    assert deleted.calls == 3  # CHAT_RETRY_DELAYS_S: two more tries after the first
     assert step.outcome == "ok"
     assert "downloading it again failed (ChatDownloadError)" in step.detail
     assert chat_path(data, VIDEO_ID).read_bytes() == saved

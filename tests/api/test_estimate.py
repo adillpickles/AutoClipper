@@ -41,10 +41,13 @@ def seconds(names: Sequence[str], hours: float = 1.0) -> float:
 
 def test_every_analysis_stage_has_an_expected_duration_in_order() -> None:
     assert list(STAGE_COSTS) == STAGES
-    # The downloads dominate: audio, then chat.
+    # The two downloads dominate (since #299's re-tune of the audio, a busy chat's download is
+    # planned longer per hour than the audio's).
     per_hour = {name: cost.per_hour_s for name, cost in STAGE_COSTS.items()}
-    assert max(per_hour, key=per_hour.__getitem__) == "downloading_audio"
-    assert sorted(per_hour, key=per_hour.__getitem__)[-2] == "downloading_chat"
+    assert set(sorted(per_hour, key=per_hour.__getitem__)[-2:]) == {
+        "downloading_audio",
+        "downloading_chat",
+    }
 
 
 @pytest.mark.parametrize(
@@ -370,3 +373,91 @@ def test_cached_stages_come_from_the_catalog() -> None:
     local_wav = {("audio", "9000000101"): _entry("audio", tool=LOCAL_FILE_TOOL)}
     assert cached_stages(local_wav, "9000000101", local_audio=True) == {"downloading_audio"}
     assert cached_stages(local_wav, "9000000101", local_audio=False) == frozenset()
+
+
+def test_a_recorded_run_ends_its_audio_stage_close_to_the_real_time_left() -> None:
+    """Recorded stage timings (synthetic numbers shaped like the second pass's QA run, a 3-hour
+    VOD): the estimate at the end of the audio download is within half a minute of the time
+    really left. With the old 35 s per hour for checking and converting the file it stayed
+    about 100 s high there."""
+    vod_hours = 3.0
+    timings = {  # seconds each stage took
+        "resolving_vod": 1.0,
+        "fetching_clips": 20.0,
+        "downloading_chat": 220.0,
+    }
+    download_s, convert_s, features_s, ranking_s = 250.0, 25.0, 3.0, 1.0
+    estimate = JobEstimate(started=0.0, vod_s=vod_hours * HOUR)
+    now = 0.0
+    for name, took in timings.items():
+        estimate.stage_began(name, now)
+        now += took
+    estimate.stage_began("downloading_audio", now)
+    download_start = now + 1.0
+    while now < download_start + download_s:
+        now += 1.0
+        done = min(max(now - download_start, 0.0) / download_s, 1.0)
+        estimate.stage_progress("downloading_audio", done * AUDIO_DOWNLOAD_SHARE, now)
+    actual_left = convert_s + features_s + ranking_s
+
+    _, eta = estimate.estimate(now)
+
+    assert eta is not None
+    assert abs(eta - actual_left) <= 30.0
+
+
+def test_a_chat_download_that_fails_at_once_takes_its_planned_time_with_it() -> None:
+    """A 5-hour VOD whose chat download failed at once: once the audio stage begins, the chat's
+    planned minutes are gone from the estimate, which is then the audio and what follows."""
+    vod_hours = 5.0
+    estimate = JobEstimate(started=0.0, vod_s=vod_hours * HOUR)
+    estimate.stage_began("fetching_clips", 1.0)
+    estimate.stage_began("downloading_chat", 20.0)
+    _, during = estimate.estimate(20.0)
+    estimate.stage_began("downloading_audio", 21.0)  # the chat failed after a second
+
+    _, after = estimate.estimate(21.0)
+
+    assert during is not None
+    assert after is not None
+    assert after == pytest.approx(seconds(STAGES[3:], vod_hours), abs=1.0)
+    assert during - after >= seconds(["downloading_chat"], vod_hours) - 2.0
+
+
+def test_a_ranged_run_whose_chat_fails_is_estimated_within_a_third_once_the_chat_ends() -> None:
+    """Recorded stage timings (synthetic numbers shaped like a review run): a 30-minute range
+    of a 5.4-hour VOD. Resolving 5 s, clips 5 s, the chat failing after 28 s, the whole VOD's
+    audio in 292 s (download, then the check and conversion) and the rest 7 s: 337 s in all.
+
+    The first estimate still holds the chat's plan, since nothing tells it the chat will fail.
+    From the moment the chat ends it must be within 30 % of the time really left (the plan of
+    95 s per VOD-hour for the audio said 506 s with 297 s left), and it stays there through the
+    audio stage as the measured download speed takes over."""
+    vod_hours = 5.4
+    estimate = JobEstimate(
+        started=0.0, vod_s=vod_hours * HOUR, range_start_s=3600.0, range_end_s=5400.0
+    )
+    download_s, convert_s, rest_s = 240.0, 52.0, 7.0
+    estimate.stage_began("fetching_clips", 5.0)
+    estimate.stage_began("downloading_chat", 10.0)
+    chat_end = 38.0
+    estimate.stage_began("downloading_audio", chat_end)
+    job_end = chat_end + download_s + convert_s + rest_s
+
+    _, at_chat_end = estimate.estimate(chat_end)
+
+    assert at_chat_end is not None
+    left = job_end - chat_end
+    assert abs(at_chat_end - left) <= 0.3 * left
+    assert at_chat_end >= 0.9 * left  # not optimistic
+
+    now = chat_end
+    while now < chat_end + download_s + convert_s:
+        now += 1.0
+        downloaded = min((now - chat_end) / download_s, 1.0)
+        estimate.stage_progress("downloading_audio", downloaded * AUDIO_DOWNLOAD_SHARE, now)
+        if round(now) % 10 == 0:
+            _, eta = estimate.estimate(now)
+            assert eta is not None
+            actual = job_end - now
+            assert abs(eta - actual) <= 0.3 * actual + 15.0, (now, eta, actual)

@@ -633,3 +633,86 @@ def test_the_same_span_of_another_vod_is_another_clip_s_sighting(
     assert found.origin == "channel"
     assert found.region is not None
     assert found.region == pytest.approx(tall, abs=0.02)
+
+
+# --- The memory's appearance check -------------------------------------------------------------
+
+# BGR colour ranges of two people's faces: the streamer's warm skin and another person's
+# blue-lit one (a reaction video's webcam).
+_WARM = ((30, 60), (70, 110), (170, 230))
+_BLUE = ((170, 230), (100, 140), (20, 60))
+# The streamer's webcam after it moved to the left of the screen, with a larger face (so the
+# clip's own detection picks it), and the top-right box now holding someone else's webcam.
+_MOVED_FACE: Region = (0.13, 0.2, 0.12, 0.2)
+
+
+def _colour_frame(
+    scenes: Scenes, faces: Sequence[tuple[Region, Sequence[tuple[int, int]]]]
+) -> GrayFrame:
+    """Gameplay in colour (BGR) with the two webcam boxes, each face a live patch of its colour."""
+    gray = scenes._with_box(scenes._with_box(scenes._gameplay(), CAM), OTHER_CAM, 170)
+    frame = np.repeat(gray[:, :, None], 3, axis=2)
+    boxes: list[FaceBox] = []
+    for face, colour in faces:
+        x, y, w, h = _px(face)
+        for channel, (low, high) in enumerate(colour):
+            frame[y : y + h, x : x + w, channel] = scenes.rng.integers(
+                low, high, size=(h, w), dtype=np.uint8
+            )
+        boxes.append((x, y, w, h))
+    scenes.faces[id(frame)] = boxes
+    return frame
+
+
+def _streamer_look(scenes: Scenes) -> tuple[float, ...]:
+    frame = _colour_frame(scenes, [(FACE, _WARM)])
+    return tuple(float(v) for v in face_appearance(frame, _px(FACE)))
+
+
+@pytest.mark.parametrize(
+    ("top_right", "expected_x"),
+    [
+        pytest.param(_WARM, 0.74, id="the-streamer-in-the-remembered-place"),
+        pytest.param(_BLUE, 0.1, id="someone-else-in-the-remembered-place"),
+    ],
+)
+def test_the_memory_wins_only_when_its_place_shows_the_streamer(
+    tmp_path: Path, files: Files, top_right: Sequence[tuple[int, int]], expected_x: float
+) -> None:
+    """A VOD whose webcam changed corners: the clip's own overlay is on the left, and the
+    remembered top-right box shows a face. The streamer there (a co-stream, as today): the
+    memory wins. Another person there (a reaction scene's webcam): the clip's own overlay does,
+    so the other webcam never lands in the facecam pane."""
+    from autoclipper.export.facecam_memory import FacecamObservation
+
+    scenes = Scenes()
+    memory = FacecamMemory(tmp_path / "memory")
+    look = _streamer_look(scenes)
+    memory.learn(
+        "111", None, FacecamObservation(CAM, FACE, "found", 6.0, appearance=look, source="t")
+    )
+    left = _BLUE if top_right is _WARM else _WARM  # the other face is the streamer's
+    frames = [_colour_frame(scenes, [(FACE, top_right), (_MOVED_FACE, left)]) for _ in range(7)]
+    clip = files.add(tmp_path / "clip.mp4", frames)
+
+    found = _detect(clip, scenes, memory, video_id="111")
+
+    assert found.status == "found"
+    assert found.region is not None
+    assert found.region[0] == pytest.approx(expected_x, abs=0.03)
+    assert found.origin == ("vod" if expected_x > 0.5 else "clip")
+
+
+def test_the_two_looks_are_told_apart_by_the_appearance_limit() -> None:
+    """The limit the check uses (`APPEARANCE_MATCH`): the same streamer in another frame is
+    well inside it, another person's face well outside."""
+    from autoclipper.export.facecam import APPEARANCE_MATCH
+
+    scenes = Scenes()
+    one = _colour_frame(scenes, [(FACE, _WARM)])
+    two = _colour_frame(scenes, [(FACE, _WARM)])
+    other = _colour_frame(scenes, [(FACE, _BLUE)])
+    streamer = face_appearance(one, _px(FACE))
+
+    assert appearance_distance(streamer, face_appearance(two, _px(FACE))) < APPEARANCE_MATCH / 2
+    assert appearance_distance(streamer, face_appearance(other, _px(FACE))) > APPEARANCE_MATCH

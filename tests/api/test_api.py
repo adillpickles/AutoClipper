@@ -64,6 +64,7 @@ from autoclipper.ingest.media import (
     DownloadRequest,
     VideoSegment,
     VodAccessRestrictedError,
+    VodNotFoundByToolError,
 )
 from autoclipper.ingest.twitch_api import Broadcaster, HelixClient
 from autoclipper.ingest.vod import IngestTools
@@ -351,8 +352,9 @@ def test_a_job_from_start_to_finish(client: TestClient) -> None:
     assert set(job) == {
         "job_id", "video_id", "video_path", "state", "progress", "warnings", "error",
         "created_at", "started_at", "updated_at", "finished_at", "options", "queue_position",
-        "automatic_renders",
+        "automatic_renders", "video_source",
     }  # fmt: skip
+    assert job["video_source"] == "download"
     assert job["job_id"].startswith("job_")
     assert len(job["job_id"]) == 4 + 16
 
@@ -500,6 +502,7 @@ def test_scenario_9000000003_is_done_with_a_chat_missing_warning(client: TestCli
     result = client.get(f"{API}/jobs/{job['job_id']}/result").json()
 
     assert [w["code"] for w in job["warnings"]] == ["chat_missing"]  # type: ignore[union-attr]
+    assert job["warnings"][0]["reason"] == "no_replay"  # type: ignore[index]
     assert result["warnings"] == job["warnings"]
     assert result["vod"]["duration_s"] == 300.0
     assert [c["source"] for c in result["candidates"]] == ["discovered", "viewer_clips"]
@@ -1813,14 +1816,17 @@ def test_closing_waits_for_all_workers_against_one_deadline(
     for n in range(3):
         client.post(f"{API}/exports", json=export_body(job, end_s=140.0 + n))
     wait_until(lambda: renderer.running == 3)
-    monkeypatch.setattr(service_mod, "_CLOSE_TIMEOUT_S", 0.3)
+    monkeypatch.setattr(service_mod, "_CLOSE_TIMEOUT_S", 1.0)
 
     started = time.monotonic()
-    service.close()  # three stuck renders: one shared 0.3 s wait, not 0.3 s each
+    service.close()  # three stuck renders: one shared 1 s wait, not 1 s each
     elapsed = time.monotonic() - started
 
     renderer.release(3)
-    assert elapsed < 0.8
+    # One shared wait takes about 1 s, three separate ones 3 s. The bound sits a whole second
+    # from each, so a loaded runner's thread wake-ups and store closing can't tip it (#276: the
+    # old 0.3 s wait against a 0.8 s bound failed once at 0.906 s on Windows CI).
+    assert 1.0 <= elapsed < 2.0
 
 
 @pytest.mark.parametrize("workers", [0, MAX_RENDER_WORKERS + 1])
@@ -4076,12 +4082,12 @@ def segment_client(
 ) -> tuple[TestClient, MockService]:
     """A pipeline client whose jobs produce the first scenario's result, with a fake fetch."""
     probe = PipelineProbe(_scenario_result("9000000001"))
+    kwargs.setdefault("tools_for", IngestTools)
     client, service = make_client(
         job_runner="pipeline",
         data_dir=tmp_path / "data",
         artifacts_dir=tmp_path / "artifacts",
         lexicon=load_lexicon(LEXICON_PATH),
-        tools_for=IngestTools,
         analyze=probe,
         segment_fetcher=fetcher,
         **kwargs,
@@ -4162,6 +4168,132 @@ def test_a_segment_fetch_failure_reports_the_contract_reasons(
     highlights = client.post(f"{API}/highlights", json={"job_id": job["job_id"]})
     assert (export.status_code, error_code(export)) == (409, "media_unavailable")
     assert (highlights.status_code, error_code(highlights)) == (409, "media_unavailable")
+    assert export.json()["error"]["details"] == {"reason": "source_unavailable"}
+
+
+class StubHelix:
+    """Answers Get Videos for the segment check: the VOD listed (`gone` False) or not."""
+
+    def __init__(self, *, gone: bool) -> None:
+        self.gone = gone
+        self.video_calls = 0
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.host == "id.twitch.tv":
+            return httpx.Response(
+                200, json={"access_token": "t", "expires_in": 3600, "token_type": "bearer"}
+            )
+        self.video_calls += 1
+        if self.gone:
+            return httpx.Response(200, json={"data": [], "pagination": {}})
+        video_id = request.url.params["id"]
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "id": video_id,
+                        "stream_id": "9200000001",
+                        "user_id": "9100000001",
+                        "user_login": "user_001",
+                        "user_name": "user_001",
+                        "title": "Synthetic stream",
+                        "description": "",
+                        "created_at": "2026-10-01T18:00:00Z",
+                        "published_at": "2026-10-01T18:00:00Z",
+                        "url": f"https://www.twitch.tv/videos/{video_id}",
+                        "thumbnail_url": "",
+                        "viewable": "public",
+                        "view_count": 1,
+                        "language": "en",
+                        "type": "archive",
+                        "duration": "1h0m0s",
+                        "muted_segments": None,
+                    }
+                ],
+                "pagination": {},
+            },
+        )
+
+
+def _helix_tools(helix: StubHelix) -> Callable[[], IngestTools]:
+    credentials = TwitchCredentials(SecretStr("fake-client-id"), SecretStr("fake-client-secret"))
+
+    def tools_for() -> IngestTools:
+        http = httpx.Client(transport=httpx.MockTransport(helix))
+        return IngestTools(helix=HelixClient(credentials, http_client=http))
+
+    return tools_for
+
+
+_INVALID_VOD = VodNotFoundByToolError(
+    "9000000001", "TwitchDownloaderCLI exited with code 3762504530: Invalid VOD, deleted/expired"
+)
+
+
+@pytest.mark.parametrize("helix", [None, "listed"], ids=["no-twitch-credentials", "helix-lists"])
+def test_a_failed_fetch_is_not_remembered_as_a_missing_vod(
+    make_client: Callable[..., tuple[TestClient, MockService]],
+    make_test_media: Callable[..., Path],
+    tmp_path: Path,
+    helix: str | None,
+) -> None:
+    """The final QA: the downloader said "Invalid VOD" for a public VOD Helix still listed. That
+    is a failed fetch, not a VOD that is gone (§ 5): the preview says so once, the export stays
+    available, a render fails with the contract's message, and once the tool works again the
+    next preview request and "Try again" on the render fetch anew, without a re-analysis."""
+    video = make_test_media("vod.mp4", duration_s=90.0, video_size=(64, 36), frame_rate=5)
+    fetcher = FakeSegmentFetcher(video, tmp_path / "raw" / "video", error=_INVALID_VOD)
+    renderer = FakeRenderer()
+    stub = StubHelix(gone=False)
+    tools: dict[str, object] = {} if helix is None else {"tools_for": _helix_tools(stub)}
+    client, _ = segment_client(make_client, tmp_path, fetcher, render=renderer, **tools)
+    job = done_job(client)
+
+    media = wait_until_media(client, job["job_id"], "c001")
+    assert media["preview"]["status"] == "unavailable"
+    assert media["preview"]["reason"] == "fetch_failed"
+    assert "Twitch doesn't offer" not in media["preview"]["message"]
+    assert media["export"]["status"] == "available"
+    if helix is not None:
+        assert stub.video_calls >= 1  # asked before deciding
+
+    failed = client.post(f"{API}/exports", json=export_body(job["job_id"], captions=False))
+    assert failed.status_code == 201
+    render = client.get(f"{API}/exports/{failed.json()['export_id']}").json()
+    assert render["state"] == "failed"
+    assert render["error"] == {
+        "code": "media_unavailable",
+        "message": "The video for this clip couldn't be fetched. Try again later.",
+        "details": {"reason": "fetch_failed"},
+    }
+
+    fetcher.error = None  # the tool works again
+    media = wait_until_media(client, job["job_id"], "c001")
+    assert media["preview"]["status"] == "available"
+    retried = client.post(f"{API}/exports", json=export_body(job["job_id"], captions=False))
+    assert retried.status_code == 201  # a new render: the failed one isn't reused
+    assert retried.json()["export_id"] != failed.json()["export_id"]
+    assert client.get(f"{API}/exports/{retried.json()['export_id']}").json()["state"] == "done"
+    assert renderer.specs
+
+
+def test_helix_confirming_the_vod_is_gone_makes_it_unavailable(
+    make_client: Callable[..., tuple[TestClient, MockService]],
+    tmp_path: Path,
+) -> None:
+    """Real evidence: the tool's "Invalid VOD" and Helix no longer listing the VOD."""
+    video = tmp_path / "vod.mp4"
+    video.write_bytes(b"never fetched")
+    fetcher = FakeSegmentFetcher(video, tmp_path / "raw" / "video", error=_INVALID_VOD)
+    stub = StubHelix(gone=True)
+    client, _ = segment_client(make_client, tmp_path, fetcher, tools_for=_helix_tools(stub))
+    job = done_job(client)
+
+    media = wait_until_media(client, job["job_id"], "c001")
+    assert media["preview"]["reason"] == "source_unavailable"
+    assert media["export"]["status"] == "unavailable"
+    export = client.post(f"{API}/exports", json=export_body(job["job_id"]))
     assert export.json()["error"]["details"] == {"reason": "source_unavailable"}
 
 
@@ -5287,11 +5419,6 @@ def test_stacked_layout_resolves_channel_preset_by_broadcaster_id_and_login(
     ("stdout", "stderr"),
     [
         pytest.param(
-            b"[ERROR] - Invalid VOD, deleted/expired VOD possibly?\n",
-            b"",
-            id="deleted-vod-stdout",
-        ),
-        pytest.param(
             b"",
             b"Unhandled exception. System.NullReferenceException: Insufficient access to VOD, "
             b"OAuth may be required.\n   at TwitchDownloaderCore.VideoDownloader."
@@ -5913,3 +6040,34 @@ def test_serve_passes_the_configured_title_polisher_to_pipeline_jobs(
     assert isinstance(polished, functools.partial)
     assert polished.func is analyze_vod
     assert polished.keywords["title_polisher"].model == "local"
+
+
+def test_closing_the_service_stops_the_downloads_its_jobs_would_try_again(
+    make_client: Callable[..., tuple[TestClient, MockService]], tmp_path: Path
+) -> None:
+    """A pipeline job's ingest tools carry the service's stop event, which `close()` sets, so a
+    failed chat download waiting to be tried again starts no further tool run (`download_chat`'s
+    `stop`; the CLI hands the same event to its segment fetcher)."""
+    probe_runner = PipelineProbe(_scenario_result("9000000001"))
+    client, service = make_client(
+        job_runner="pipeline",
+        data_dir=tmp_path / "data",
+        artifacts_dir=tmp_path / "artifacts",
+        lexicon=load_lexicon(LEXICON_PATH),
+        tools_for=IngestTools,
+        analyze=probe_runner,
+        segment_fetcher=unused_fetcher,
+    )
+    probe_runner.service = service
+    done_job(client)
+    (call,) = probe_runner.calls
+    tools = call["tools"]
+    assert isinstance(tools, IngestTools)
+    stop = tools.stop
+    assert stop is not None
+    assert stop is service.download_stop
+    assert not stop.is_set()
+
+    service.close()
+
+    assert stop.is_set()

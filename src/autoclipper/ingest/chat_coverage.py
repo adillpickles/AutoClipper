@@ -21,7 +21,7 @@ chat text.
 """
 
 import math
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -91,30 +91,63 @@ class ChatCoverage:
         spans = [f"{_minutes(start)}-{_minutes(end)}" for start, end in gaps]
         return ",".join(spans) if compact else f"{', '.join(spans)} min"
 
+    def missing_in(self, span: tuple[float, float] | None) -> tuple[tuple[float, float], ...]:
+        """The suspect gaps' parts inside ``span`` (all of every gap for None), in VOD order."""
+        if span is None:
+            return self.suspect_gaps
+        lo, hi = span
+        return tuple((max(start, lo), min(end, hi)) for start, end in self.suspect_gaps_in(span))
+
     def warning_message(
         self, *, span: tuple[float, float] | None = None, saved_result: bool = False
     ) -> str:
-        """The ``chat_partly_missing`` analysis warning: where chat is missing, and the fix.
+        """The ``chat_partly_missing`` analysis warning, in plain words for the user.
 
-        With `span` (the analyzed part of the VOD), it names only the gaps overlapping it. With
-        `saved_result`, the gaps were found in a result saved before ingest checked its chat
-        downloads (#304). Analyzing the VOD again rebuilds the result from the VOD's current
-        chat: a replay saved before the fix is downloaded again first, one downloaded again
-        since is simply reused.
+        Which parts of the stream have no chat, and what that means for the ranking: moments
+        there get no help from chat. With `span` (the analyzed part of the VOD) it counts only
+        the parts of the gaps inside it. It offers no retry: ingest already downloaded the
+        replay a second time, and analyzing again reuses the saved replay (its details are in
+        the ingest log, `_log_partly_missing`). With `saved_result`, the gaps were found in a
+        result saved before ingest checked its chat (#304), whose scores counted the lost chat
+        as quiet chat: re-analyzing rebuilds them from the saved replay (downloading it again
+        first if it predates #240).
         """
-        spans = self.describe_gaps(span=span)[: -len(" min")]
-        fix = (
-            "Re-analyze the VOD to rebuild its chat activity from the latest chat download"
-            if saved_result
-            else "Ingest already downloaded it a second time; to try once more, delete the "
-            "VOD's file in interim/chat of the data directory and analyze again"
+        if span is not None and span[0] <= 0 and span[1] >= self.duration_s:
+            span = None  # a range covering the whole VOD is the whole VOD
+        return lost_chat_message(
+            self.missing_in(span), ranged=span is not None, saved_result=saved_result
         )
-        return (
-            f"The chat replay has no messages for minutes {spans} of the VOD although chat is "
-            "busy right before and after, so the download most likely lost them (chat in "
-            f"{self.n_covered} of {self.n_stretches} five-minute stretches); chat signals are "
-            f"missing there. {fix}"
-        )
+
+
+def lost_chat_message(
+    gaps_s: Sequence[tuple[float, float]], *, ranged: bool = False, saved_result: bool = False
+) -> str:
+    """The ``chat_partly_missing`` sentence for `gaps_s` (``(start_s, end_s)``, in VOD order).
+
+    `ChatCoverage.warning_message` builds it from a replay's gaps; results saved before the
+    sentence was plain have theirs rebuilt from the minutes they name
+    (`autoclipper.analyze.plain_warnings`). `ranged` says "the selected part of this stream",
+    and `saved_result` adds the result's hint to re-analyze.
+    """
+    minutes = sum(end - start for start, end in gaps_s) / 60
+    listed = [f"{_minutes(start)}-{_minutes(end)}" for start, end in gaps_s]
+    joined = listed[0] if len(listed) == 1 else f"{', '.join(listed[:-1])} and {listed[-1]}"
+    where = "the selected part of this stream" if ranged else "this stream"
+    whole = round(minutes)
+    amount = (
+        "less than a minute"
+        if whole == 0
+        else "about 1 minute"
+        if whole == 1
+        else f"about {whole} minutes"
+    )
+    message = (
+        f"Twitch's chat replay is missing {amount} of {where} ({joined} min), so moments "
+        "there could only rank on their audio and viewer clips."
+    )
+    if saved_result:
+        message += " This result is older than the check for lost chat. Re-analyze to update it."
+    return message
 
 
 def chat_coverage(offsets_s: Iterable[float], duration_s: float) -> ChatCoverage:

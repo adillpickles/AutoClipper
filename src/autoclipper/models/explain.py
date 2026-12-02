@@ -53,6 +53,7 @@ from autoclipper.analysis import (
     SignalStrength,
 )
 from autoclipper.models.pauses import PauseSnapParams, find_pauses_in_wav
+from autoclipper.models.ranking_rules import RankingRules
 
 log = logging.getLogger(__name__)
 
@@ -128,8 +129,9 @@ CLIP_LIFT_POINTS: Final[tuple[float, ...]] = (20.0, 40.0, 60.0, 80.0, 100.0)
 AUDIO_EVENT_POINTS: Final = 60.0
 AUDIO_EVENT_MIN_PROB: Final = 0.8
 # A window whose frames are at least this silent has no usable audio (music muted out of the
-# VOD, which Twitch doesn't report; the ranking rules' default `silence_frac_min`).
-SILENT_AUDIO_FRAC: Final = 0.95
+# VOD, which Twitch doesn't report). The default is the ranking rules' own (`RankingRules`, the
+# values of configs/ranking.yaml); `explain_candidates` takes the rules in use.
+SILENT_AUDIO_FRAC: Final = RankingRules().silence_frac_min
 # Strengths are rounded to this many decimals before grading, as the details show them.
 _STRENGTH_DECIMALS_GRADED: Final = 1
 
@@ -380,6 +382,7 @@ def explain_candidates(
     ranking_flags: Mapping[str, Sequence[str]] | None = None,
     n_viewer_clips_total: int | EllipsisType | None = ...,
     chat_missing_spans: Sequence[tuple[float, float]] | None = None,
+    silence_frac_min: float = SILENT_AUDIO_FRAC,
 ) -> list[Candidate]:
     """Attach the explanation fields, the grades and the display score to each candidate.
 
@@ -413,6 +416,9 @@ def explain_candidates(
             gap, not a quiet chat). A window starting inside one has no chat reading: a
             candidate entirely inside gaps has no Chat grade, one partly inside is graded on
             the rest. None, the default, trusts every window.
+        silence_frac_min: The share of silent frames from which a window's audio isn't usable
+            (it doesn't count toward the Audio grade): the ranking rules' ``silence_frac_min``
+            (``configs/ranking.yaml``), so both call the same windows silent.
 
     Returns:
         New list of `Candidate` objects in the exact input order with the fields populated.
@@ -420,7 +426,7 @@ def explain_candidates(
     if not candidates:
         return []
 
-    index = _build_feature_index(windows, features, chat_missing_spans)
+    index = _build_feature_index(windows, features, chat_missing_spans, silence_frac_min)
     wav = audio_path if audio_path is not None and audio_path.is_file() else None
     snap_params = pause_snap or PauseSnapParams()
     snapped_set = set(pause_snapped_ids) if pause_snapped_ids is not None else None
@@ -560,6 +566,7 @@ def _build_feature_index(
     windows: pl.DataFrame | None,
     features: pl.DataFrame | None,
     chat_missing_spans: Sequence[tuple[float, float]] | None = None,
+    silence_frac_min: float = SILENT_AUDIO_FRAC,
 ) -> _FeatureIndex | None:
     if features is None or features.height == 0:
         return None
@@ -603,7 +610,7 @@ def _build_feature_index(
     usable_audio = unmuted.copy()
     if "audio_silence_frac" in cols:
         silence = cols["audio_silence_frac"]
-        usable_audio &= ~(np.isfinite(silence) & (silence >= SILENT_AUDIO_FRAC))
+        usable_audio &= ~(np.isfinite(silence) & (silence >= silence_frac_min))
         if "audio_rms_max" in cols:
             # No audio frames at all (past the end of the audio): the features write 0 for
             # both, which real audio, even digital silence, never gives (features.md § Timeline

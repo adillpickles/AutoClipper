@@ -550,29 +550,36 @@ def test_a_stalled_name_lookup_cannot_extend_the_deadline(
 
     real_getaddrinfo = socket.getaddrinfo
     lookups = threading.Event()
+    release = threading.Event()
 
-    def slow_getaddrinfo(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+    def stalled_getaddrinfo(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
         lookups.set()
-        time.sleep(6.0)
+        release.wait(30.0)  # stuck until the test is over, however long the polish waits
         return real_getaddrinfo(*args, **kwargs)
 
-    monkeypatch.setattr(socket, "getaddrinfo", slow_getaddrinfo)
+    monkeypatch.setattr(socket, "getaddrinfo", stalled_getaddrinfo)
     candidates, stats = explained
     config = TitlePolisherConfig(
         base_url="http://slow-dns.example.invalid/v1",
         model="local",
         api_key=None,
-        timeout_s=1.0,
+        timeout_s=2.0,
     )
 
     started = time.monotonic()
-    with caplog.at_level(logging.WARNING):
-        out = polish_titles(candidates, stats, config)
-    elapsed = time.monotonic() - started
+    try:
+        with caplog.at_level(logging.WARNING):
+            out = polish_titles(candidates, stats, config)
+        elapsed = time.monotonic() - started
+        # The request really goes through the stuck lookup. On a loaded runner its thread may
+        # get there only after the deadline (#276: `is_set()` was false on Windows CI), so this
+        # waits for it instead of checking at once; the lookup never returns either way.
+        assert lookups.wait(10.0)
+    finally:
+        release.set()
 
-    assert lookups.is_set()  # the request really was stuck resolving the host name
     assert out == candidates
-    assert elapsed < 1.8
+    assert elapsed < config.timeout_s + 1.5  # the deadline holds, not the 30 s lookup
     assert "timed out" in caplog.text
     assert "slow-dns" not in caplog.text
 

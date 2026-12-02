@@ -61,7 +61,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Final, Literal
+from typing import Final, Literal, TypeGuard, cast
 
 from autoclipper.export.captions import (
     DEFAULT_CAPTION_STYLE,
@@ -889,6 +889,14 @@ def _frame_size_of(source: Path, runner: Runner | None) -> FrameSize:
 # (`layouts_close`, #313): every region coordinate (x, y, width, height, a face, a focus) within
 # this share of the frame, 19 px across a 1920 px source and 11 px down a 1080 px one...
 LAYOUT_REGION_TOLERANCE: Final = 0.01
+# ...except the facecam box, whose every edge may move by this share of the box's own width or
+# height. The box is scaled up to fill the 1080 px wide facecam pane (a quarter of a 1920 px
+# frame becomes about 2.2 times larger), so what a viewer sees is the edge's move relative to
+# the box: 8 % lets the remembered box settle by the 1-2 % of the frame the #313 review saw on
+# most clips of a VOD (a sliver of the webcam's margin, in a clip that is watched on its own),
+# while a box that grows to show the whole webcam (a tight guess around the face replaced by
+# the overlay's borders: a quarter of the box or more) still renders again.
+FACECAM_BOX_TOLERANCE: Final = 0.08
 # ...and every part boundary within this many seconds (a part's framing starts or ends at most
 # half a second earlier or later, against samples about 2.5 s apart).
 LAYOUT_TIME_TOLERANCE: Final = 0.5
@@ -915,6 +923,36 @@ def layout_signature(layout: object) -> object:
     return layout
 
 
+def _is_box(value: object) -> TypeGuard[dict[str, object]]:
+    return isinstance(value, dict) and all(
+        isinstance(value.get(k), int | float) and not isinstance(value.get(k), bool)
+        for k in ("x", "y", "width", "height")
+    )
+
+
+def _boxes_close(a: dict[str, object], b: dict[str, object], floor: float) -> bool:
+    """Whether two facecam boxes (`layout_signature`s of a `FixedRegion`) look the same.
+
+    Every edge within `FACECAM_BOX_TOLERANCE` of the box's own size (at least `floor` of the
+    frame), and every other field (the region's kind, its fit) equal.
+    """
+    edges = ("x", "y", "width", "height")
+    if {k: v for k, v in a.items() if k not in edges} != {
+        k: v for k, v in b.items() if k not in edges
+    }:
+        return False
+    ax, ay, aw, ah = (float(cast(float, a[k])) for k in edges)
+    bx, by, bw, bh = (float(cast(float, b[k])) for k in edges)
+    across = max(floor, FACECAM_BOX_TOLERANCE * max(aw, bw)) + 1e-9
+    down = max(floor, FACECAM_BOX_TOLERANCE * max(ah, bh)) + 1e-9
+    return (
+        abs(ax - bx) <= across
+        and abs((ax + aw) - (bx + bw)) <= across
+        and abs(ay - by) <= down
+        and abs((ay + ah) - (by + bh)) <= down
+    )
+
+
 def layouts_close(
     a: object,
     b: object,
@@ -927,10 +965,13 @@ def layouts_close(
     The same kinds of layout and parts, in the same order, with every region coordinate within
     `region_tolerance` of the frame and every part boundary within `time_tolerance` seconds;
     everything else (a pane split's flags, a fit mode, a missing face) must be equal. A shift
-    under a hundredth of the frame, as the remembered facecam box settles, isn't a change.
+    under a hundredth of the frame isn't a change. The facecam box is measured against its own
+    size (`FACECAM_BOX_TOLERANCE`): it fills the facecam pane, so that is what a viewer sees.
     """
 
     def close(x: object, y: object, field: str | None) -> bool:
+        if field == "facecam" and _is_box(x) and _is_box(y):
+            return _boxes_close(x, y, region_tolerance)
         if field in _FOCUS_FIELDS:
             x = 0.5 if x is None else x
             y = 0.5 if y is None else y

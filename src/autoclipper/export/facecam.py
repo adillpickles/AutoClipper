@@ -1204,7 +1204,9 @@ def _resolve(
     """The clip's detection with its per-frame samples, and what to remember from it.
 
     A remembered facecam is used when a live face of the right size shows up in it in enough
-    frames (`MIN_REGION_SHARE`); otherwise the clip's own (whole or partial) facecam is. `span`
+    frames (`MIN_REGION_SHARE`), and, when the clip's own overlay is somewhere else and the
+    streamer's appearance is known, when those faces look like the streamer's
+    (`APPEARANCE_MATCH`); otherwise the clip's own (whole or partial) facecam is. `span`
     names the clip as its sightings are saved (`_sighting_key`: its VOD and
     ``<file>@<start>-<end>``): when its own box joins the remembered sightings, its own earlier
     sighting among them is left out (#313), so one clip's box never counts twice; the same span
@@ -1236,9 +1238,22 @@ def _resolve(
             remembered.appearance,
         )
         seen = _region_faces(clip, memory)
-        if len(seen) >= needed and _is_live(
+        confirmed = len(seen) >= needed and _is_live(
             [clip.grays[i] for i, _ in seen], [box for _, box in seen]
+        )
+        if (
+            confirmed
+            and own is not None
+            and not same_place(own[0].region, memory.region)
+            and remembered.appearance
         ):
+            # The clip has its own overlay elsewhere: a webcam that moved corners, with another
+            # person's webcam (a reaction scene) where the streamer's used to be. The memory
+            # wins only when the faces in its place look like the streamer's.
+            confirmed = (
+                appearance_distance(clip.mean_look(seen), remembered.appearance) <= APPEARANCE_MATCH
+            )
+        if confirmed:
             chosen = memory
             if own is not None and same_place(own[0].region, memory.region):
                 # The clip's own box joins the remembered sightings: each can stop at a

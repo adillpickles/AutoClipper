@@ -22,6 +22,7 @@ from autoclipper.analysis import AnalysisRange, AnalysisResult, ScorerInfo, VodS
 from autoclipper.analyze import AUDIO_DOWNLOAD_SHARE, AnalyzeError, analyze_vod, result_path
 from autoclipper.cli import ExitCode, app
 from autoclipper.config import TwitchCredentials
+from autoclipper.features.activity import mark_missing_chat
 from autoclipper.features.chat import Lexicon, load_lexicon
 from autoclipper.ffmpeg import ffmpeg_command, probe, run_command
 from autoclipper.ingest.catalog import CatalogEntry, Status, read_catalog
@@ -454,6 +455,15 @@ def test_missing_chat_warns_and_degrades_the_scorer(
     )
 
     assert "chat_missing" in warning_codes(result)
+    # A failed download is said plainly, by cause; the tool, the exception and its exit code
+    # stay in the log (the final QA showed the raw "ChatDownloadError: ... exit code ...").
+    (chat,) = [w for w in result.warnings if w.code == "chat_missing"]
+    assert chat.message == (
+        "The chat couldn't be downloaded from Twitch, so moments were ranked without it. "
+        "Re-analyze to try again."
+    )
+    assert chat.reason == "download_failed"
+    assert '"reason":"download_failed"' in chat.model_dump_json()
     assert result.scorer.name == "loudness"  # chat_loudness without chat
     assert result.scorer.kind == "heuristic"
     assert result.candidates
@@ -475,6 +485,10 @@ def test_missing_audio_warns_and_degrades_the_scorer(
     )
 
     assert "audio_missing" in warning_codes(result)
+    (audio,) = [w for w in result.warnings if w.code == "audio_missing"]
+    assert audio.reason == "download_failed"
+    assert "RuntimeError" not in audio.message
+    assert "offline" not in audio.message
     assert result.scorer.name == "chat_spike"  # chat_loudness without audio
     assert result.candidates
     assert result.n_chat_messages is not None
@@ -954,29 +968,20 @@ def test_a_local_video_of_another_length_is_video_mismatch(
 
 
 @pytest.mark.ffmpeg
-def test_an_unreadable_snapshot_degrades_with_recovery_advice(
-    tmp_path: Path, chat_binary: Path, audio_source: Path, lexicon: Lexicon
+def test_an_unreadable_snapshot_is_taken_again(
+    tmp_path: Path,
+    chat_binary: Path,
+    audio_source: Path,
+    lexicon: Lexicon,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A damaged clip snapshot (bad manifest or bad Parquet) is a warning, not a crash, and
-    the warning says what to remove, because ingest never re-takes a snapshot it considers
-    present."""
+    """A damaged clip snapshot (bad manifest or bad Parquet) is taken again by the next run, so
+    re-analyzing brings the viewer clips back. If it still can't be read when the analysis
+    reads it, that is a plain warning, not a crash, and it names no folder."""
     data = tmp_path / "data"
-    analyze_vod(
-        VIDEO_ID,
-        data_dir=data,
-        artifacts_dir=tmp_path / "artifacts",
-        tools=tools(chat_binary, downloader=FakeDownloader(audio_source)),
-        lexicon=lexicon,
-        clock=lambda: NOW,
-    )
-    (manifest,) = (tmp_path / "data" / "processed" / "clips").glob(f"{VIDEO_ID}-*.json")
-    (parquet,) = (tmp_path / "data" / "processed" / "clips").glob(f"{VIDEO_ID}-*.parquet")
 
-    for damaged in (manifest, parquet):
-        keep = damaged.read_bytes()
-        damaged.write_bytes(b"corrupt file, not the format it claims" * 8)
-
-        result = analyze_vod(
+    def run() -> AnalysisResult:
+        return analyze_vod(
             VIDEO_ID,
             data_dir=data,
             artifacts_dir=tmp_path / "artifacts",
@@ -985,21 +990,36 @@ def test_an_unreadable_snapshot_degrades_with_recovery_advice(
             clock=lambda: NOW,
         )
 
-        assert "viewer_clips_missing" in warning_codes(result)
-        advice = next(
-            warning.message for warning in result.warnings if warning.code == "viewer_clips_missing"
-        )
-        assert "couldn't be read" in advice
-        assert "processed" in advice  # names where the broken snapshot lives
-        assert str(data) not in advice  # no absolute host path in user-facing warnings
-        assert result.n_viewer_clips_total is None
-        assert all(candidate.source == "discovered" for candidate in result.candidates)
-        # The clips couldn't be read, which the Viewer clips grade says (#302).
-        for candidate in result.candidates:
-            assert candidate.grades is not None
-            assert candidate.grades.viewer_clips.grade is None
-            assert "couldn't be fetched" in candidate.grades.viewer_clips.note
-        damaged.write_bytes(keep)
+    first = run()
+    (manifest,) = (tmp_path / "data" / "processed" / "clips").glob(f"{VIDEO_ID}-*.json")
+    (parquet,) = (tmp_path / "data" / "processed" / "clips").glob(f"{VIDEO_ID}-*.parquet")
+
+    for damaged in (manifest, parquet):
+        damaged.write_bytes(b"corrupt file, not the format it claims" * 8)
+
+        result = run()
+
+        assert "viewer_clips_missing" not in warning_codes(result)
+        assert result.n_viewer_clips_total == first.n_viewer_clips_total
+
+    import autoclipper.analyze as analyze_module
+
+    monkeypatch.setattr(analyze_module, "_read_snapshot", lambda *_: None)
+    result = run()
+
+    (warning,) = [w for w in result.warnings if w.code == "viewer_clips_missing"]
+    assert warning.message == (
+        "This VOD's saved viewer clips couldn't be read, so no moment comes from them. "
+        "Re-analyze to fetch them again."
+    )
+    assert "processed" not in warning.message
+    assert result.n_viewer_clips_total is None
+    assert all(candidate.source == "discovered" for candidate in result.candidates)
+    # The clips couldn't be read, which the Viewer clips grade says (#302).
+    for candidate in result.candidates:
+        assert candidate.grades is not None
+        assert candidate.grades.viewer_clips.grade is None
+        assert "couldn't be fetched" in candidate.grades.viewer_clips.note
 
 
 @pytest.mark.ffmpeg
@@ -1892,7 +1912,10 @@ def test_a_gappy_chat_replay_warns_chat_partly_missing(
     result = run("gappy")
 
     warnings = {w.code: w.message for w in result.warnings}
-    assert "minutes 1-3 of the VOD" in warnings["chat_partly_missing"]  # 80-200 s
+    assert warnings["chat_partly_missing"] == (  # 80-200 s
+        "Twitch's chat replay is missing about 2 minutes of this stream (1-3 min), so moments "
+        "there could only rank on their audio and viewer clips."
+    )
     assert result.candidates  # chat signals degrade, the job still ranks
     # Chat the download lost isn't graded as a quiet chat (#302): a moment inside the hole has
     # no Chat grade, and one outside it has one.
@@ -1907,7 +1930,25 @@ def test_a_gappy_chat_replay_warns_chat_partly_missing(
     before = run("before", range_end_s=70.0)
     assert before.analysis_range is not None
     assert "chat_partly_missing" not in {w.code for w in before.warnings}
-    assert "chat_partly_missing" in {w.code for w in run("into", range_end_s=120.0).warnings}
+    into = {w.code: w.message for w in run("into", range_end_s=120.0).warnings}
+    # Only the part of the hole inside the range is named: 80-120 s, not the whole 80-200 s.
+    assert (
+        "about 1 minute of the selected part of this stream (1-2 min)"
+        in (into["chat_partly_missing"])
+    )
+
+    # A stretch where chat only posted clip links counts as lost too, as the features drop
+    # those messages: the warning, the timeline and a saved result's check agree (#304).
+    links = messages.filter(pl.col("offset_s").is_between(120.0, 140.0, closed="left")).head(10)
+    assert links.height
+    gappy.vstack(
+        links.with_columns(text=pl.lit("https://clips.twitch.tv/SomeClipSlug-abc123"))
+    ).sort("offset_s").write_parquet(chat_file)
+    linked = run("links")
+    (warning,) = [w for w in linked.warnings if w.code == "chat_partly_missing"]
+    assert "(1-3 min)" in warning.message
+    assert linked.activity is not None
+    assert mark_missing_chat(linked) is linked  # nothing more to mark
 
 
 def test_a_vod_without_a_length_gets_no_coverage_warning(
@@ -1917,21 +1958,24 @@ def test_a_vod_without_a_length_gets_no_coverage_warning(
     import autoclipper.analyze as analyze_module
 
     # Helix reports 0s for some VODs: no warning and no gaps rather than an error.
-    assert analyze_module._chat_gaps([1.0, 2.0], 0.0, None) == (None, ())  # pyright: ignore[reportPrivateUsage]
-    assert analyze_module._chat_gaps([1.0], math.nan, None) == (None, ())  # pyright: ignore[reportPrivateUsage]
+    windows = pl.DataFrame({"window_id": ["w0"], "start_s": [0.0], "end_s": [10.0]})
+    features = pl.DataFrame({"window_id": ["w0"], "chat_msg_rate": [0.2]})
+    gaps = analyze_module._chat_gaps  # pyright: ignore[reportPrivateUsage]
+    assert gaps(windows, features, 0.0, None) == (None, ())
+    assert gaps(windows, features, math.nan, None) == (None, ())
 
     root = tmp_path / "synthetic"
     generate_dataset(root, seed=1)
     video_id = str(pl.read_parquet(root / "processed" / "vods.parquet")["video_id"][0])
     _adapt_clip_snapshot(root, video_id)
     durations: list[float] = []
-    real = analyze_module.chat_coverage
+    real = analyze_module.binned_chat_coverage
 
-    def spy(offsets_s: Sequence[float], duration_s: float) -> ChatCoverage:
+    def spy(starts_s: Sequence[float], counts: Sequence[float], duration_s: float) -> ChatCoverage:
         durations.append(duration_s)
-        return real(offsets_s, duration_s)
+        return real(starts_s, counts, duration_s)
 
-    monkeypatch.setattr(analyze_module, "chat_coverage", spy)
+    monkeypatch.setattr(analyze_module, "binned_chat_coverage", spy)
     result = analyze_vod(
         video_id,
         data_dir=root,
@@ -1985,3 +2029,149 @@ def test_the_audio_downloads_fraction_is_the_audio_stages_measured_share(
     assert events[first - 1] == ("downloading_audio", None)
     assert begins.index("computing_features") > begins.index("downloading_audio")
     assert events.index(("computing_features", None)) > events.index(reported[-1])
+
+
+def test_the_muted_audio_warning_is_a_plain_sentence() -> None:
+    """Minutes, not "1234s+360s"; with a range, only the muted parts inside it."""
+    import autoclipper.analyze as analyze_module
+
+    message = analyze_module._muted_message  # pyright: ignore[reportPrivateUsage]
+
+    assert message([(720.0, 1080.0), (1800.0, 1830.0)], None) == (
+        "Twitch muted about 6 minutes of this stream's audio (12-18 and 30-31 min), so loudness "
+        "couldn't help rank moments there."
+    )
+    assert message([(720.0, 1080.0)], (900.0, 3600.0)) == (
+        "Twitch muted about 3 minutes of the selected part of this stream's audio (15-18 min), "
+        "so loudness couldn't help rank moments there."
+    )
+    assert "less than a minute" in message([(0.0, 20.0)], None)
+
+
+# --- Warnings saved before the messages were plain (#299) ----------------------------------------
+
+_OLD_CHAT_FAILED = (
+    "chat failed: ChatDownloadError: TwitchDownloaderCLI chatdownload failed for "
+    "video_id=9000000001 with exit code 3762504530. Its output is not shown because it can "
+    "contain chat content; run the command by hand to see it.; trying again later may help"
+)
+
+
+@pytest.mark.parametrize(
+    ("code", "old", "message", "reason"),
+    [
+        pytest.param(
+            "chat_missing",
+            _OLD_CHAT_FAILED,
+            "The chat couldn't be downloaded from Twitch, so moments were ranked without it. "
+            "Re-analyze to try again.",
+            "download_failed",
+            id="chat-failed",
+        ),
+        pytest.param(
+            "chat_missing",
+            "chat couldn't be obtained for this VOD; trying again later won't help",
+            "Twitch has no chat replay for this VOD, so moments were ranked without it.",
+            "no_replay",
+            id="chat-unavailable",
+        ),
+        pytest.param(
+            "audio_missing",
+            "audio failed: DownloadNetworkError: network failure while downloading VOD "
+            "9000000001; run again to resume: timed out; trying again later may help",
+            "The audio couldn't be downloaded from Twitch, so moments were ranked without it. "
+            "Re-analyze to try again.",
+            "download_failed",
+            id="audio-failed",
+        ),
+        pytest.param(
+            "viewer_clips_missing",
+            "the viewer clip list failed: TwitchUnavailableError: 503 Service Unavailable; "
+            "trying again later may help; no candidate is built from viewer clips",
+            "Twitch's viewer clips couldn't be fetched, so no moment comes from them. Re-analyze "
+            "to try again.",
+            "download_failed",
+            id="clips-failed",
+        ),
+        pytest.param(
+            "viewer_clips_missing",
+            "the viewer clip list couldn't be obtained for this VOD; trying again later won't "
+            "help; no candidate is built from viewer clips",
+            "Twitch's viewer clips couldn't be obtained for this VOD, so no moment comes from "
+            "them.",
+            None,
+            id="clips-unavailable",
+        ),
+        pytest.param(
+            "viewer_clips_missing",
+            "the clip snapshot on disk couldn't be read; remove the 9000000001-* files from "
+            "processed/clips in the data directory and analyze again to re-take it",
+            "This VOD's saved viewer clips couldn't be read, so no moment comes from them. "
+            "Re-analyze to fetch them again.",
+            None,
+            id="snapshot-unreadable",
+        ),
+        pytest.param(
+            "viewer_clips_incomplete",
+            "the clip list hit a query limit, so some viewer clips may be missing",
+            "Twitch returned only part of this VOD's viewer clips (its clip search has a "
+            "limit), so some clipped moments may be missing.",
+            None,
+            id="clips-incomplete",
+        ),
+        pytest.param(
+            "audio_partly_muted",
+            "Twitch muted part of the VOD's audio (720s+360s, 1800s+30s); audio signals are "
+            "unreliable there",
+            "Twitch muted about 6 minutes of this stream's audio (12-18 and 30-31 min), so "
+            "loudness couldn't help rank moments there.",
+            None,
+            id="muted",
+        ),
+        pytest.param(
+            "chat_partly_missing",
+            "The chat replay has no messages for minutes 5-30, 45-65 of the VOD although chat is "
+            "busy right before and after, so the download most likely lost them (chat in 10 of "
+            "27 five-minute stretches); chat signals are missing there. Ingest already "
+            "downloaded it a second time; to try once more, delete the VOD's file in "
+            "interim/chat of the data directory and analyze again",
+            "Twitch's chat replay is missing about 45 minutes of this stream (5-30 and 45-65 "
+            "min), so moments there could only rank on their audio and viewer clips.",
+            None,
+            id="lost-chat",
+        ),
+        pytest.param(
+            "chat_partly_missing",
+            "The chat replay has no messages for minutes 5-30 of the VOD although chat is busy "
+            "right before and after, so the download most likely lost them (chat in 4 of 12 "
+            "five-minute stretches); chat signals are missing there. Re-analyze the VOD to "
+            "rebuild its chat activity from the latest chat download",
+            "Twitch's chat replay is missing about 25 minutes of this stream (5-30 min), so "
+            "moments there could only rank on their audio and viewer clips. This result is older "
+            "than the check for lost chat. Re-analyze to update it.",
+            None,
+            id="lost-chat-saved-result",
+        ),
+    ],
+)
+def test_warnings_saved_before_299_are_read_in_plain_words(
+    code: str, old: str, message: str, reason: str | None
+) -> None:
+    from autoclipper.analysis import AnalysisWarning
+    from autoclipper.analyze import plain_warnings
+
+    (plain,) = plain_warnings([AnalysisWarning(code=code, message=old)])
+
+    assert (plain.code, plain.message, plain.reason) == (code, message, reason)
+
+
+def test_plain_warnings_leave_todays_and_unknown_ones_alone() -> None:
+    from autoclipper.analysis import AnalysisWarning
+    from autoclipper.analyze import plain_warnings
+
+    today = AnalysisWarning(code="chat_missing", message="Anything.", reason="no_replay")
+    other = AnalysisWarning(code="speech_unavailable", message="speech features skipped: x")
+    # The right words under another code aren't this format.
+    mismatched = AnalysisWarning(code="audio_missing", message=_OLD_CHAT_FAILED)
+
+    assert plain_warnings([today, other, mismatched]) == (today, other, mismatched)

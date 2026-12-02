@@ -48,6 +48,7 @@ import math
 import mmap
 import os
 import re
+import threading
 import time
 import traceback
 import warnings
@@ -73,12 +74,17 @@ from autoclipper.ffmpeg import (
     run_command,
     run_subprocess,
 )
+from autoclipper.fsutil import replace_with_retry
+from autoclipper.ingest.chat import (
+    RETRY_WITHIN_S as CHAT_RETRY_WITHIN_S,
+)
 from autoclipper.ingest.chat import (
     TOOL_NAME as TWITCHDOWNLOADER_TOOL_NAME,
 )
 from autoclipper.ingest.chat import (
     ChatDownloadError,
     find_twitchdownloader,
+    wait_or_stop,
 )
 
 log = logging.getLogger(__name__)
@@ -290,6 +296,22 @@ class DownloadToolError(AudioDownloadError):
     )
 
 
+class VodNotFoundByToolError(DownloadToolError):
+    """TwitchDownloaderCLI found no video for the VOD: its "Invalid VOD" answer.
+
+    The tool says "Invalid VOD, deleted/expired VOD possibly?" whenever Twitch answers its
+    video query with empty data. Twitch does that for a deleted VOD, but it also did it for a
+    while for public VODs that Helix still listed, so the tool's answer alone isn't evidence
+    that the VOD is gone: it is a failed fetch, worth trying again, unless Twitch's API
+    confirms the VOD doesn't exist.
+    """
+
+    headline = (
+        "TwitchDownloaderCLI found no video data for VOD {video_id} (its guess is a deleted or "
+        "expired VOD, which only Twitch's API can confirm)"
+    )
+
+
 class MissingDownloadToolError(DownloadToolError):
     """A required external download tool (TwitchDownloaderCLI or FFmpeg) is not installed.
 
@@ -371,9 +393,14 @@ _VIDEO_HTTP_FORBIDDEN: Final = re.compile(
     r"|\b403\s*\(\s*forbidden\s*\)",
     re.IGNORECASE,
 )
+# TwitchDownloaderCLI 1.56.5's answer when Twitch's video query comes back empty
+# (VideoDownloader / ChatDownloader: "Invalid VOD, deleted/expired VOD possibly?"). Not
+# evidence on its own (`VodNotFoundByToolError`), so it is checked before `_VIDEO_UNAVAILABLE`.
+_TOOL_VOD_NOT_FOUND: Final = re.compile(
+    r"invalid\s+vod|deleted/expired\s+vod|expired\s+vod\s+possibly", re.IGNORECASE
+)
 _VIDEO_UNAVAILABLE: Final = re.compile(
     _UNAVAILABLE.pattern
-    + r"|invalid\s+vod|deleted/expired\s+vod|expired\s+vod"
     + r"|\b(?:vod|video)\s+(?:is\s+)?(?:not\s+found|deleted|expired|unavailable)"
     + r"|unable\s+to\s+(?:get|find)\s+(?:video|vod)\s+info",
     re.IGNORECASE,
@@ -408,11 +435,15 @@ def classify_video_download_error(
     4. `VodAccessRestrictedError`: subscriber-only, insufficient VOD access / OAuth-required,
        private, or VOD-level HTTP 403 refusal (fragment/part 403s stay retryable as
        `DownloadNetworkError`).
-    5. `VodUnavailableError`: deleted, expired, invalid/nonexistent VOD, or VOD-level HTTP
-       404/410 refusal (fragment/header 404s stay retryable as `DownloadNetworkError`).
-    6. `DownloadNetworkError`: transient network/connectivity, fragment 403/404, or HTTP
+    5. `VodNotFoundByToolError`: the tool's own "Invalid VOD, deleted/expired VOD possibly?",
+       which Twitch's empty answers trigger for VODs that exist too: a failed fetch, not proof
+       that the VOD is gone (the API service asks Helix before calling it unavailable).
+    6. `VodUnavailableError`: deleted, expired or nonexistent VOD in other words, or a
+       VOD-level HTTP 404/410 refusal (fragment/header 404s stay retryable as
+       `DownloadNetworkError`).
+    7. `DownloadNetworkError`: transient network/connectivity, fragment 403/404, or HTTP
        429/502/503/504 failure.
-    7. `DownloadToolError`: any other tool failure.
+    8. `DownloadToolError`: any other tool failure, e.g. a crash with an unknown message.
     """
     if isinstance(exc, MissingDownloadToolError):
         return exc
@@ -438,6 +469,8 @@ def classify_video_download_error(
         return DownloadToolError(video_id, f"the video download failed: {detail}")
     if _VIDEO_RESTRICTED.search(combined):
         return VodAccessRestrictedError(video_id, detail)
+    if _TOOL_VOD_NOT_FOUND.search(combined):
+        return VodNotFoundByToolError(video_id, detail)
     if _VIDEO_UNAVAILABLE.search(combined):
         return VodUnavailableError(video_id, detail)
     if _VIDEO_HTTP_FORBIDDEN.search(combined):
@@ -961,7 +994,7 @@ def download_audio(
         raise DownloadIntegrityError(video_id, problem)
 
     final = audio_dir / f"{video_id}.{_container_extension(info) or extension}"
-    media.path.replace(final)
+    replace_with_retry(media.path, final)  # a scanner may hold the new file a moment
     log.info("downloaded audio video_id=%s path=%s", video_id, final)
     return final
 
@@ -974,6 +1007,31 @@ VIDEO_SEGMENT_TIMEOUT_BASE_S: Final = 120.0
 VIDEO_SEGMENT_TIMEOUT_PER_S: Final = 10.0
 """Roughly ten times real time, far more than a healthy download needs."""
 VIDEO_SEGMENT_TIMEOUT_CAP_S: Final = 7200.0
+VIDEO_SEGMENT_RETRY_DELAYS_S: tuple[float, ...] = (2.0, 5.0)
+"""Seconds to wait before each new try of a failed ``videodownload`` (so three tries in all).
+
+Only failures that may pass are tried again (`_worth_retrying`): a tool crash, the tool's
+"Invalid VOD" answer for a VOD Twitch still lists (`VodNotFoundByToolError`) and network
+errors, and only when the try failed within `chat.RETRY_WITHIN_S` (a minute). A timeout already
+took its whole limit, a late failure most of it, and a missing tool or a refusal won't change,
+so they fail at once. A segment is about a minute of video, so a render waits at most a few
+seconds more. The waits end early, with no further try, when the caller's `stop` is set (the
+server is stopping). Read at call time."""
+
+_wait = wait_or_stop
+"""How segment downloads wait between tries; tests replace it so they don't wait."""
+
+_monotonic = time.monotonic
+"""The clock a try is timed with; tests replace it."""
+
+
+def _worth_retrying(error: AudioDownloadError, cause: BaseException) -> bool:
+    """Whether a failed tool run may work when tried again in a moment."""
+    if isinstance(cause, FFmpegTimeoutError):
+        return False
+    return isinstance(error, DownloadNetworkError | DownloadToolError) and not isinstance(
+        error, MissingDownloadToolError
+    )
 
 
 def build_videodownload_command(
@@ -1034,6 +1092,7 @@ def download_video_segment(
     end_s: float,
     output_dir: Path,
     runner: Runner | None = None,
+    stop: threading.Event | None = None,
 ) -> VideoSegment:
     """Download one video segment of a VOD with TwitchDownloaderCLI (#46), to ``<output_dir>``.
 
@@ -1055,6 +1114,10 @@ def download_video_segment(
     `VideoSegment.end_s` is the *probed* duration, not the requested one, so preview coverage
     and export bounds stay honest.
 
+    A tool run that fails within a minute in a way that may pass (a crash, a network error, the
+    tool's "Invalid VOD" answer) is tried again after `VIDEO_SEGMENT_RETRY_DELAYS_S`, unless
+    `stop` is set while it waits; each try is logged.
+
     Args:
         video_id: The Twitch video ID, digits only.
         begin_s: Where the segment starts, in seconds from the VOD's start.
@@ -1062,6 +1125,7 @@ def download_video_segment(
         output_dir: The segment's directory, normally ``raw_video_dir(data_dir)/<video_id>``.
         runner: Executes TwitchDownloaderCLI, FFmpeg and FFprobe. Defaults to the real
             binaries with timeouts; tests pass a fake.
+        stop: Set when the caller is shutting down: no further try starts.
 
     Returns:
         The complete, checked segment.
@@ -1074,6 +1138,8 @@ def download_video_segment(
             (deleted, expired, nonexistent, subscriber-only or otherwise restricted).
         MissingDownloadToolError: TwitchDownloaderCLI or FFmpeg is not installed on ``PATH``.
         DownloadNetworkError: The video download timed out or failed transiently on the network.
+        VodNotFoundByToolError: TwitchDownloaderCLI found no video for the VOD on every try,
+            which doesn't prove it is gone (a `DownloadToolError`).
         DownloadToolError: TwitchDownloaderCLI failed for another reason.
         DownloadIntegrityError: The finished segment was damaged or the wrong length; it has
             been deleted.
@@ -1139,18 +1205,43 @@ def download_video_segment(
         binary,
     )
     execute = run_subprocess if runner is None else runner
-    try:
-        result = execute(command, timeout_s=timeout_s)
-    except FFmpegError as exc:
+    delays = VIDEO_SEGMENT_RETRY_DELAYS_S
+    for attempt in range(1, len(delays) + 2):
+        error: AudioDownloadError
+        cause: Exception
+        started = _monotonic()
+        try:
+            result = execute(command, timeout_s=timeout_s)
+        except FFmpegError as exc:
+            error, cause = classify_video_download_error(exc, video_id), exc
+        else:
+            if result.returncode == 0:
+                break
+            cause = FFmpegExitError(command, result.returncode, result.stderr)
+            stdout_text = result.stdout.decode("utf-8", errors="replace").strip()
+            error = classify_video_download_error(cause, video_id, stdout=stdout_text)
         staging.unlink(missing_ok=True)
-        raise classify_video_download_error(exc, video_id) from exc
-    if result.returncode != 0:
-        staging.unlink(missing_ok=True)
-        exit_error = FFmpegExitError(command, result.returncode, result.stderr)
-        stdout_text = result.stdout.decode("utf-8", errors="replace").strip()
-        raise classify_video_download_error(
-            exit_error, video_id, stdout=stdout_text
-        ) from exit_error
+        took_s = _monotonic() - started
+        retry = (
+            attempt <= len(delays)
+            and _worth_retrying(error, cause)
+            and took_s <= CHAT_RETRY_WITHIN_S
+        )
+        log.warning(
+            "video segment download try %d failed video_id=%s range=%g-%g error=%s after_s=%.0f%s",
+            attempt,
+            video_id,
+            begin,
+            end,
+            type(error).__name__,
+            took_s,
+            f"; trying again in {delays[attempt - 1]:g} s" if retry else "",
+        )
+        if retry and _wait(delays[attempt - 1], stop):
+            log.info("video segment not tried again: stopping video_id=%s", video_id)
+            retry = False
+        if not retry:
+            raise error from cause
 
     try:
         info = probe(staging, runner=runner)
@@ -1166,7 +1257,7 @@ def download_video_segment(
         raise DownloadIntegrityError(video_id, problem)
 
     final = output_dir / f"{name}.{_container_extension(info) or 'mp4'}"
-    staging.replace(final)
+    replace_with_retry(staging, final)
     log.info(
         "downloaded video segment video_id=%s range=%g-%g path=%s",
         video_id,
@@ -1678,7 +1769,7 @@ def normalize_audio(
                 f"decoded (damaged file); FFmpeg said:\n{exc.stderr_tail}"
             ) from exc
         info = _check_normalized(probe(partial, runner=runner), source_info, played_s)
-        partial.replace(output)
+        replace_with_retry(partial, output)
     finally:
         partial.unlink(missing_ok=True)
     log.info(

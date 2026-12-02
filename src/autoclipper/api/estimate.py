@@ -1,10 +1,11 @@
 """How far along a pipeline analysis job is, and how long it has left (api-contract.md § 3.4).
 
-The six analysis stages differ a lot in length: downloading a VOD's audio takes about 90 s per
-VOD-hour, scoring it about a second. So each stage has an expected duration, a fixed part plus a
+The six analysis stages differ a lot in length: downloading a VOD's audio takes about a minute
+per VOD-hour, scoring it about a second. So each stage has an expected duration, a fixed part plus a
 part per hour, from measured runs: the 25-VOD pilot ingest (docs/data/pilot-report.md § 9, 103
-VOD-hours) for the clips and audio, the single-thread chat download of #240 for the chat, and
-the analyze profile of #252 for features and ranking. The ingest stages and the features scale
+VOD-hours) for the clips, the second pass's real jobs (#299) for the audio, the single-thread
+chat download of #240 for the chat, and the analyze profile of #252 for features and
+ranking. The ingest stages and the features scale
 with the whole VOD even for a job with a range (#265): ingest downloads and caches all of it,
 and the features cover the whole stream so that its z-scores and ``activity`` describe all of
 it. Only the ranking scales with the part the job analyzes (its range, else the whole VOD), and
@@ -48,7 +49,11 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from typing import Final
 
-from autoclipper.analyze import AUDIO_DOWNLOAD_SHARE
+from autoclipper.analyze import (
+    AUDIO_CHECK_PER_HOUR_S,
+    AUDIO_DOWNLOAD_PER_HOUR_S,
+    AUDIO_DOWNLOAD_SHARE,
+)
 from autoclipper.api.mock import JOB_STAGES
 from autoclipper.ingest.catalog import CatalogEntry
 from autoclipper.ingest.vod import LOCAL_FILE_TOOL
@@ -75,9 +80,9 @@ STAGE_COSTS: Final[Mapping[str, StageCost]] = {
     # messages a second; 76 s per VOD-hour on the demo VOD measured there). A busy chat takes
     # longer; the pilot's 29 s per hour was four threads, which lost messages.
     "downloading_chat": StageCost(2.0, 76.0),
-    # Download 85.2 s/h (pilot), then checking and converting the file 35 s/h (#302's real-run
-    # check; `autoclipper.analyze.AUDIO_DOWNLOAD_SHARE`).
-    "downloading_audio": StageCost(2.0, 120.2),
+    # Download, then checking and converting the file (`autoclipper.analyze`'s
+    # `AUDIO_DOWNLOAD_PER_HOUR_S`, `AUDIO_CHECK_PER_HOUR_S` and `AUDIO_DOWNLOAD_SHARE`).
+    "downloading_audio": StageCost(2.0, AUDIO_DOWNLOAD_PER_HOUR_S + AUDIO_CHECK_PER_HOUR_S),
     # #252's profile: windows and chat and audio features about 0.9 s per VOD-hour, scoring to
     # activity under 1 s whatever the length.
     "computing_features": StageCost(1.0, 1.0),

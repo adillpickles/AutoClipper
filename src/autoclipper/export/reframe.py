@@ -243,7 +243,7 @@ def _check_face(face: Rect | None) -> None:
 
 @dataclass(frozen=True, slots=True)
 class StackedLayout:
-    """Stack a facecam region above a gameplay region inside a 1080x1920 frame (#68).
+    """Stack a facecam region above a gameplay region in a 1080x1920 frame ("Split facecam", #68).
 
     Attributes:
         facecam: Normalized region of the streamer's facecam (placed in the top pane).

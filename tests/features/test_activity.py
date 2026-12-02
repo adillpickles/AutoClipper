@@ -281,8 +281,9 @@ def test_a_saved_result_shows_its_lost_chat_as_missing_with_a_warning() -> None:
     assert marked.activity.loudness is None
     assert [w.code for w in marked.warnings] == ["audio_partly_silent", "chat_partly_missing"]
     message = marked.warnings[-1].message
-    assert "minutes 5-30 of the VOD" in message
-    assert "Re-analyze the VOD" in message
+    assert "about 25 minutes of this stream (5-30 min)" in message
+    assert message.endswith("Re-analyze to update it.")
+    assert "interim/chat" not in message
     # Marking it again changes nothing, and the result still passes the contract's checks.
     assert mark_missing_chat(marked) is marked
     assert AnalysisResult.model_validate_json(marked.model_dump_json()) == marked

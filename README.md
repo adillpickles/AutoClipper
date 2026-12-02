@@ -66,7 +66,7 @@ Paste a Twitch VOD link; AutoClipper reads the chat and audio and comes back wit
 **What it does today**
 
 - **Top 10 vertical clips:** ranked 9:16 clips with burned-in captions, each with a score out of 100 and a one-line reason. They render automatically when an analysis finishes, along with a highlights video if you asked for one.
-- **Four layouts, five caption styles:** Fill, Split facecam (the webcam over the gameplay; the webcam box is detected automatically, a heuristic that falls back to a center crop), Full frame and Screen share (both keep the whole game screen in view); captions in Classic, Bold, Karaoke, Boxed or Minimal.
+- **Four layouts, five caption styles:** Fill, Split facecam (the webcam over the gameplay; the webcam box is detected automatically, a heuristic that falls back to Fill), Full frame and Screen share (both keep the whole game screen in view); captions in Classic, Bold, Karaoke, Boxed or Minimal.
 - **Profiles:** saved presets for the outputs, layout, captions and clip length, picked on the start page and fine-tuned on the setup page, along with the part of the stream to analyze.
 - **Clip editor:** preview each layout, drag the crop boxes for the gameplay and facecam, and trim on a timeline with a filmstrip, waveform and chat lane.
 - **Highlights video:** join the moments you pick into one 16:9 video, in stream order or best first.

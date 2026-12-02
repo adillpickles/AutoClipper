@@ -255,6 +255,8 @@ describe("createMockClient", () => {
     now += 12 * MOCK_STEP_MS;
     const result = await client.getResult(warned.job_id);
     expect(result.warnings.map((w) => w.code)).toEqual(["chat_missing"]);
+    // Twitch has no replay for this VOD, which the warning's reason says (§ 3.5).
+    expect(result.warnings[0].reason).toBe("no_replay");
     expect((await client.getJob(warned.job_id)).warnings).toEqual(
       result.warnings,
     );
@@ -314,10 +316,34 @@ describe("createMockClient", () => {
       upload_id: uploaded.upload_id,
     });
     expect(job.video_path).toBeNull();
+    // The timeline plays an upload's own video at once (§ 3.2 `video_source`).
+    expect(job.video_source).toBe("upload");
     now += 12 * MOCK_STEP_MS;
     expect(
       (await client.getCandidateMedia(job.job_id, "c001")).preview.status,
     ).toBe("available");
+    const [summary] = (await client.listJobs()).items;
+    expect(summary.video_source).toBe("upload");
+  });
+
+  it("says where each job's video comes from", async () => {
+    const client = createMockClient(() => T0);
+    const file = (
+      await client.createJob({
+        vod: "9000000001",
+        video_path: "/videos/vod.mp4",
+      })
+    ).job;
+    const download = (await client.createJob({ vod: "9000000002" })).job;
+    expect(file.video_source).toBe("file");
+    expect(download.video_source).toBe("download");
+    const sources = Object.fromEntries(
+      (await client.listJobs()).items.map((s) => [s.job_id, s.video_source]),
+    );
+    expect(sources).toEqual({
+      [file.job_id]: "file",
+      [download.job_id]: "download",
+    });
   });
 
   it("answers an unknown job with job_not_found", async () => {

@@ -47,6 +47,7 @@ import type {
   State,
   UpdateProfilesRequest,
   UploadVideoOptions,
+  VideoSource,
   VideoUpload,
   VodInfo,
 } from "@/lib/api/types";
@@ -107,6 +108,8 @@ const CHAT_MISSING: AnalysisWarning = {
   code: "chat_missing",
   message:
     "Chat replay isn't available for this VOD, so moments are ranked from audio and viewer clips only.",
+  // Twitch has no replay; a failed download would be "download_failed" (§ 3.5).
+  reason: "no_replay",
 };
 const AUDIO_MISSING: AnalysisWarning = {
   code: "audio_missing",
@@ -399,6 +402,7 @@ export function jobAt(
     job_id: stored.job_id,
     video_id: stored.video_id,
     video_path: stored.video_path,
+    video_source: videoSource(stored),
     created_at: iso(stored.created_ms),
     options: stored.options ?? DEFAULT_JOB_OPTIONS,
     queue_position: null,
@@ -687,7 +691,7 @@ function mediaFor(
  * `layout_note_kind` `no_facecam`, one `gameplay` part).
  */
 export const MOCK_STACKED_FALLBACK_NOTE =
-  "No facecam found in this clip, so it's framed on the gameplay.";
+  "No facecam found in this clip, so it's framed on the middle of the picture.";
 
 /**
  * What a finished `screenshare` export reports in the mock: without a facecam in the sample
@@ -1974,6 +1978,7 @@ export function createMockClient(
           broadcaster_login: vod?.broadcaster_login ?? null,
           profile_image_url: vod?.profile_image_url ?? null,
           automatic_renders: automaticRendersAt(store, job, at, renderStarts),
+          video_source: videoSource(stored),
         };
       });
 
@@ -3108,6 +3113,12 @@ function findCandidate(result: AnalysisResult, candidateId: string) {
     );
   }
   return candidate;
+}
+
+/** Where a job's video comes from (§ 3.2): its `video_path`, an upload, or downloads. */
+function videoSource(stored: StoredJob): VideoSource {
+  if (stored.video_path !== null) return "file";
+  return (stored.upload_id ?? null) !== null ? "upload" : "download";
 }
 
 /** Whether a job has its own video file: a `video_path` or an upload. */

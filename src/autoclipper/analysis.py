@@ -84,10 +84,17 @@ class ScorerInfo(_Model):
 
 
 class AnalysisWarning(_Model):
-    """A degraded-input notice (api-contract.md § 3.5), e.g. ``chat_missing``."""
+    """A degraded-input notice (api-contract.md § 3.5), e.g. ``chat_missing``.
+
+    `reason` says why an input is missing, when that is known (an open enum, § 3.5):
+    ``download_failed`` when a download was tried and failed (analyzing again may help),
+    ``no_replay`` when Twitch has no chat replay for the VOD. Omitted otherwise, and absent from
+    results and servers that predate it.
+    """
 
     code: str = Field(min_length=1)
     message: str
+    reason: str | None = Field(default=None, min_length=1, exclude_if=lambda v: v is None)
 
 
 class SignalDetail(_Model):

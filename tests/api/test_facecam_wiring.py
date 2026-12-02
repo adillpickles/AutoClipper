@@ -9,7 +9,7 @@ import sqlite3
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from fastapi.testclient import TestClient
@@ -634,7 +634,7 @@ def test_a_clip_with_the_facecam_in_one_part_says_so_in_plain_words(
             LayoutWarning(
                 "none",
                 effective_layout="center_crop",
-                note="No facecam found in this clip, so it's framed on the gameplay.",
+                note="No facecam found in this clip, so it's framed on the middle of the picture.",
             ),
             "no_facecam",
         ),
@@ -860,6 +860,46 @@ def test_a_replaced_render_stays_replaced_after_a_restart(
     assert _post(restarted, _export(job_id)) == (200, answered)
 
 
+@pytest.mark.parametrize("then", ["restart", "delete"])
+def test_a_replaced_file_windows_kept_open_is_removed_later(
+    framed: tuple[Callable[..., TestClient], Path, _Detector],
+    services: dict[int, MockService],
+    monkeypatch: pytest.MonkeyPatch,
+    then: str,
+) -> None:
+    """A replaced clip's file that can't be removed then (Windows: a player still has it open)
+    is kept track of, and removed on the next start or when the job is deleted, instead of
+    staying on disk for good."""
+    build, media, detector = framed
+    client = build()
+    job_id = _job(client, media)
+    _, first = _post(client, _export(job_id))
+    old_file = services[id(client)]._renders[first["export_id"]].file  # pyright: ignore[reportPrivateUsage]
+    assert old_file is not None
+    real_unlink = Path.unlink
+
+    def locked(self: Path, missing_ok: bool = False) -> None:
+        if self == old_file:
+            raise PermissionError(32, "The process cannot access the file")
+        real_unlink(self, missing_ok=missing_ok)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", locked)
+        detector.detection = _detection("found", OTHER_BOX, FACE)
+        _, second = _post(client, _export(job_id))
+    assert second["export_id"] != first["export_id"]
+    assert old_file.exists()  # still open at that moment
+
+    if then == "restart":
+        build()
+    else:
+        deleted = client.delete(f"{API}/jobs/{job_id}")
+        assert deleted.status_code == 200, deleted.text
+        assert deleted.json()["deleted_files"] == 0  # not one of the user's exports
+
+    assert not old_file.exists()
+
+
 def test_the_zip_takes_each_clip_s_newest_finished_render(
     make: Callable[..., TestClient], video: Path, services: dict[int, MockService]
 ) -> None:
@@ -993,3 +1033,80 @@ def test_a_facecam_found_in_another_place_doesnt_replace_the_clip_s_own(
 
     assert elsewhere == (200, first)
     assert gone == (200, first)
+
+
+def test_a_guessed_box_gives_way_to_a_facecam_found_in_another_place(
+    make: Callable[..., TestClient],
+    make_test_media: Callable[..., Path],
+    short_preview_scenario: None,
+    fake_encode: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A clip's own framing stands against a facecam found elsewhere (above); but a box only
+    estimated around a face (a borderless webcam) is a guess, so a facecam detected in the clip
+    later replaces it even in another place, and then that framing stands. Through the
+    production path (`frame_clip`, part by part), with detection itself faked."""
+    del short_preview_scenario, fake_encode
+    import autoclipper.export.clip as clip_module
+
+    media = make_test_media("vod.mp4", duration_s=2.0, video_size=(320, 180))
+    answer = {"detection": _detection("found_padded", TOP_RIGHT, FACE)}
+    monkeypatch.setattr(clip_module, "detect_facecam", lambda *_, **__: answer["detection"])
+    client = make(render=render_clip)
+    job_id = _job(client, media)
+    _, guessed = _post(client, _export(job_id))
+    assert "estimated" in guessed["layout_note"]
+
+    answer["detection"] = _detection("found", (0.0, 0.6, 0.25, 0.35), (0.06, 0.66, 0.1, 0.16))
+    status, found = _post(client, _export(job_id))
+    again_status, again = _post(client, _export(job_id))
+
+    assert status == 201
+    assert found["export_id"] != guessed["export_id"]
+    assert (again_status, again["export_id"]) == (200, found["export_id"])
+
+
+def test_the_guard_reads_where_a_render_s_box_came_from() -> None:
+    """`_framing_matches` on saved framings: a guess (estimated, a preset) gives way to a
+    detected or remembered box elsewhere; a detected or remembered box, and a render saved
+    before the source was kept, stand as before."""
+    from autoclipper.api.service import (
+        _framing_matches,  # pyright: ignore[reportPrivateUsage]
+        _FramingCheck,  # pyright: ignore[reportPrivateUsage]
+    )
+    from autoclipper.api.store import RenderFraming
+
+    def signature(box: tuple[float, float, float, float]) -> dict[str, object]:
+        x, y, w, h = box
+        return {"kind": "stacked", "facecam": {"x": x, "y": y, "width": w, "height": h}}
+
+    here, there = signature(TOP_RIGHT), signature((0.0, 0.6, 0.25, 0.35))
+
+    def stands(
+        source: str | None, remembered: Literal["vod", "channel"] | None, now: _FramingCheck
+    ) -> bool:
+        saved = RenderFraming(
+            fingerprint="old", layout=here, facecam_source=source, remembered=remembered
+        )
+        return _framing_matches(saved, now)
+
+    detected_there = _FramingCheck("new", there, facecam_source="detected")
+    remembered_there = _FramingCheck("new", there, facecam_source="estimated", remembered="vod")
+    estimated_there = _FramingCheck("new", there, facecam_source="estimated")
+
+    assert not stands("estimated", None, detected_there)
+    assert not stands("preset", None, remembered_there)
+    assert stands("estimated", None, estimated_there)  # a guess doesn't replace a guess
+    assert stands("detected", None, detected_there)
+    assert stands("estimated", "vod", detected_there)  # remembered, not a guess
+    assert stands(None, None, detected_there)  # saved before the source was kept
+
+
+def test_a_saved_framing_keeps_its_facecam_source() -> None:
+    from autoclipper.api.store import RenderFraming
+
+    saved = RenderFraming(fingerprint="f", facecam_source="preset")
+
+    assert RenderFraming.from_json(saved.to_json()) == saved
+    old = '{"fingerprint":"f","note_kind":null,"parts":null,"remembered":null,"layout":null}'
+    assert RenderFraming.from_json(old) == RenderFraming(fingerprint="f")

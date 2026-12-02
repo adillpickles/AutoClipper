@@ -162,9 +162,15 @@ from autoclipper.ingest.media import (
     MissingDownloadToolError,
     VideoSegment,
     VodAccessRestrictedError,
+    VodNotFoundByToolError,
     VodUnavailableError,
 )
-from autoclipper.ingest.twitch_api import Broadcaster, HelixClient, resolve_thumbnail_url
+from autoclipper.ingest.twitch_api import (
+    Broadcaster,
+    HelixClient,
+    TwitchNotFoundError,
+    resolve_thumbnail_url,
+)
 from autoclipper.ingest.vod import IngestTools, read_vod
 from autoclipper.schemas import (
     BUILTIN_PROFILE_IDS,
@@ -287,9 +293,9 @@ _PREPARING_LOCAL_MESSAGE: Final = "Preparing the video for playback…"
 _FETCH_FAILED_PREVIEW: Final = (
     "Preview isn't available: downloading the video failed. Trying again later may work."
 )
-_FETCH_FAILED_EXPORT: Final = (
-    "Export isn't available: downloading the video failed. Trying again later may work."
-)
+# A render whose video couldn't be fetched (§ 6.3): the export stays available, so this is the
+# failed render's message, and "Try again" fetches anew.
+_FETCH_FAILED_EXPORT: Final = "The video for this clip couldn't be fetched. Try again later."
 _MISSING_TWITCHDOWNLOADER_PREVIEW: Final = (
     f"Preview isn't available: {TWITCHDOWNLOADER_TOOL_NAME} isn't installed on PATH. "
     f"Install release {TWITCHDOWNLOADER_VERSION} (see docs/development/setup.md), or analyze "
@@ -582,7 +588,15 @@ class _JobRecord:
             options=self.options,
             queue_position=queue_position,
             automatic_renders=automatic_renders,
+            video_source=self.video_source,
         )
+
+    @property
+    def video_source(self) -> Literal["file", "upload", "download"]:
+        """Where its video comes from (§ 3.2), from what the record keeps (old ones too)."""
+        if self.video_path is not None:
+            return "file"
+        return "upload" if self.upload_id is not None else "download"
 
     def to_stored(self) -> StoredJobRecord:
         return StoredJobRecord(
@@ -898,7 +912,13 @@ class _MediaUnavailable(Exception):
 
 
 def _classify_segment_error(exc: Exception) -> tuple[str, str, str]:
-    """Map a segment-download exception to contract `(reason, preview_message, export_message)`."""
+    """Map a segment-download exception to contract `(reason, preview_message, export_message)`.
+
+    Only real evidence makes a VOD's video `source_unavailable` (§ 5): Twitch refusing it in
+    words the downloader can't get wrong. The tool's own "Invalid VOD" guess
+    (`VodNotFoundByToolError`) is a failed fetch here; `MockService._segment_failure` asks Helix
+    before calling it unavailable.
+    """
     if isinstance(exc, VodUnavailableError | VodAccessRestrictedError):
         return ("source_unavailable", _SOURCE_PREVIEW_UNAVAILABLE, _SOURCE_EXPORT_UNAVAILABLE)
     if isinstance(exc, MissingDownloadToolError):
@@ -980,6 +1000,9 @@ class MockService:
     analyze: AnalyzeRunner = field(default=analyze_vod, kw_only=True)
     baseline: str = DEFAULT_SCORER
     segment_fetcher: SegmentFetcher | None = field(default=None, kw_only=True)
+    # Set by `close()`: a failed chat or video download waiting to be tried again stops instead
+    # (the pipeline's ingest tools get it; the CLI's segment fetcher shares it).
+    download_stop: threading.Event = field(default_factory=threading.Event, kw_only=True)
     store_path: Path | None = field(default=None, kw_only=True)
     auto_export_top: int = field(default=AUTO_EXPORT_TOP, kw_only=True)
     max_queued_auto_exports: int = field(default=MAX_QUEUED_AUTO_EXPORTS, kw_only=True)
@@ -1230,6 +1253,7 @@ class MockService:
                 self._store.upsert_render(render.to_stored())
             elif render.state == "done" and replaced.superseded_by is None:
                 self._supersede_locked(replaced, render)
+        self._remove_replaced_files_locked()
 
         self._next_seq = max_seq
 
@@ -1294,6 +1318,7 @@ class MockService:
     def close(self) -> None:
         """Stop the workers: queued work is dropped, the work in hand finishes."""
         self._copy_stop.set()
+        self.download_stop.set()  # no download starts another try after this
         if not self.synchronous:
             with self._analysis_ready:  # queued jobs are dropped like any queued work
                 self._analysis_pending.clear()
@@ -1959,9 +1984,20 @@ class MockService:
             child_renders = [r for r in child_renders if r.state != "queued"]
             self._deleting.update(member_ids)
             result_paths = [m.result_path for m in members if m.result_path is not None]
-            render_files = [r.file for r in child_renders if r.file is not None]
+            render_files = [
+                r.file for r in child_renders if r.file is not None and r.superseded_by is None
+            ]
+            # Files of replaced renders Windows couldn't remove then (`_supersede_locked`): no
+            # one's exports, so they go whatever `delete_exports` says, and aren't counted.
+            leftovers = [
+                r.file for r in child_renders if r.file is not None and r.superseded_by is not None
+            ]
             vod_result = self._vod_result_path(record.video_id)
 
+        for leftover in leftovers:
+            if _is_within(leftover, self.output_dir):
+                with contextlib.suppress(OSError):
+                    leftover.unlink(missing_ok=True)
         deleted_files = 0
         failed_paths: list[Path] = []
         try:
@@ -2103,6 +2139,7 @@ class MockService:
             broadcaster_login=record.broadcaster_login,
             profile_image_url=record.profile_image_url,
             automatic_renders=self._automatic_renders_locked(record, renders),
+            video_source=record.video_source,
         )
 
     def _result_available(self, record: _JobRecord) -> bool:
@@ -2929,6 +2966,7 @@ class MockService:
             return _FramingCheck(None)
         source, offset_s, leased = at_hand
         failed: list[bool] = []
+        framings: list[ClipFraming] = []
         try:
             spec = self._clip_spec(
                 job, request, source, offset_s, self.output_dir / "exports" / "framing-check.mp4"
@@ -2938,6 +2976,7 @@ class MockService:
                 region=self.export_region,
                 facecam_detector=self.facecam_detector,
                 on_warning=lambda warning: failed.append(warning.detection_failed),
+                on_framing=framings.append,
                 learn=False,
             )
         except Exception:  # a check that can't run leaves the finished render in place
@@ -2952,7 +2991,13 @@ class MockService:
             self._release_segment_path(leased)
         if any(failed):
             return _FramingCheck(None)
-        return _FramingCheck(layout_fingerprint(layout), layout_signature(layout))
+        framing = framings[-1] if framings else None
+        return _FramingCheck(
+            layout_fingerprint(layout),
+            layout_signature(layout),
+            facecam_source=None if framing is None else framing.facecam_source,
+            remembered=None if framing is None else framing.remembered,
+        )
 
     def _source_at_hand(
         self, job: _JobRecord, candidate: Candidate, request: CreateExportRequest
@@ -4116,6 +4161,8 @@ class MockService:
                     self._persist_job(rec)
 
         tools = self.tools_for()
+        if tools.stop is None:
+            tools = replace(tools, stop=self.download_stop)
         log.info("pipeline job start job_id=%s video_id=%s", job_id, video_id)
         try:
             self._fill_vod_from_twitch(job_id, video_id, tools.helix)
@@ -4697,7 +4744,7 @@ class MockService:
                 lease_path=True,
             )
         except Exception as exc:  # the downloader's typed errors (§ 5.2 reasons)
-            reason, preview_message, _ = _classify_segment_error(exc)
+            reason, preview_message, _ = self._segment_failure(video_id, exc)
             log.warning("video segment failed job_id=%s reason=%s: %s", job_id, reason, exc)
             self._store_segment(
                 job,
@@ -4889,10 +4936,49 @@ class MockService:
                 lease_path=lease_path,
             )
         except Exception as exc:
-            reason, _, export_message = _classify_segment_error(exc)
+            reason, _, export_message = self._segment_failure(job.video_id, exc)
             if reason != "source_unavailable":
                 log.warning("video segment fetch failed video_id=%s: %s", job.video_id, exc)
             raise _MediaUnavailable(reason, export_message) from None
+
+    def _segment_failure(self, video_id: str, exc: Exception) -> tuple[str, str, str]:
+        """`_classify_segment_error`, with the downloader's "Invalid VOD" guess checked.
+
+        TwitchDownloaderCLI says "Invalid VOD, deleted/expired VOD possibly?" whenever Twitch
+        answers its video query with empty data, which it did for a while for VODs that exist
+        (`VodNotFoundByToolError`). Only Helix saying the VOD is gone makes that
+        `source_unavailable`, which the service remembers; anything else is `fetch_failed`, so
+        the next preview or "Try again" fetches anew. Call without the service lock.
+        """
+        if isinstance(exc, VodNotFoundByToolError) and self._vod_gone(video_id):
+            return ("source_unavailable", _SOURCE_PREVIEW_UNAVAILABLE, _SOURCE_EXPORT_UNAVAILABLE)
+        return _classify_segment_error(exc)
+
+    def _vod_gone(self, video_id: str) -> bool:
+        """Whether Helix says `video_id` doesn't exist (one Get Videos call); False if unsure.
+
+        Without Twitch credentials, or when the call fails, the job's own metadata (the VOD was
+        a public archive when it was analyzed) is the best evidence there is: not gone.
+        """
+        if self.tools_for is None:
+            return False
+        helix: HelixClient | None = None
+        try:
+            helix = self.tools_for().helix
+            if helix is None:
+                return False
+            helix.get_videos([video_id])
+        except TwitchNotFoundError:
+            log.warning("helix confirms the vod is gone video_id=%s", video_id)
+            return True
+        except Exception as exc:  # unsure: treat the download as failed, not the VOD as gone
+            log.info("helix check of a failed video download failed video_id=%s: %r", video_id, exc)
+            return False
+        finally:
+            if helix is not None:
+                helix.close()
+        log.info("helix still lists the vod after a failed video download video_id=%s", video_id)
+        return False
 
     def _store_segment(
         self,
@@ -5267,7 +5353,7 @@ class MockService:
                         lease_path=True,
                     )
                 except Exception as exc:
-                    reason, _, export_message = _classify_segment_error(exc)
+                    reason, _, export_message = self._segment_failure(job.video_id, exc)
                     if reason == "source_unavailable":
                         with self._lock:
                             candidates_to_mark = [
@@ -5481,13 +5567,35 @@ class MockService:
         replaced.superseded_by = by.render_id
         old = replaced.file
         replaced.file = None
-        self._persist_render(replaced)
         if old is not None and old != by.file and _is_within(old, self.output_dir):
             try:
                 old.unlink(missing_ok=True)
-            except OSError as exc:
-                log.warning("couldn't remove a replaced render's file path=%s: %s", old, exc)
+            except OSError as exc:  # Windows: a player or the copy worker still has it open
+                # Kept on the record (a replaced render's file is never served), so the next
+                # start (`_remove_replaced_files_locked`) or deleting the job removes it.
+                log.warning("couldn't remove a replaced render's file yet path=%s: %s", old, exc)
+                replaced.file = old
+        self._persist_render(replaced)
         log.info("render id=%s replaced by id=%s", replaced.render_id, by.render_id)
+
+    def _remove_replaced_files_locked(self) -> None:
+        """Remove the files of replaced renders that couldn't be removed when they were replaced.
+
+        A replaced render keeps its file on its record only while the file is still there to
+        remove (`_supersede_locked`). Call with the lock held (or before the workers start).
+        """
+        for record in self._renders.values():
+            old = record.file
+            if record.superseded_by is None or old is None:
+                continue
+            if _is_within(old, self.output_dir):
+                try:
+                    old.unlink(missing_ok=True)
+                except OSError as exc:
+                    log.warning("couldn't remove a replaced render's file path=%s: %s", old, exc)
+                    continue
+            record.file = None
+            self._persist_render(record)
 
     # --- Settling a job's automatic clips (#313) -----------------------------------------------
 
@@ -5780,6 +5888,7 @@ class MockService:
                 note_kind=note_kind if record.layout_note else None,
                 parts=None if framing is None else _framed_parts(framing, offset_s),
                 remembered=None if framing is None else framing.remembered,
+                facecam_source=None if framing is None else framing.facecam_source,
             )
         self._finish_render(record, file=target)
 
@@ -5890,11 +5999,14 @@ class _FramingCheck(NamedTuple):
     """What `MockService._framing_check` found.
 
     `fingerprint` is the layout fingerprint a render would encode now, or None when it couldn't
-    tell; `layout` is that layout's `layout_signature`.
+    tell; `layout` is that layout's `layout_signature`; `facecam_source` and `remembered` say
+    where its facecam would come from (`ClipFraming`).
     """
 
     fingerprint: str | None
     layout: object = None
+    facecam_source: str | None = None
+    remembered: str | None = None
 
 
 class _Replace(NamedTuple):
@@ -5916,7 +6028,9 @@ def _framing_matches(framing: RenderFraming | None, check: _FramingCheck) -> boo
     is a reason to render again. One that would drop the render's facecam, or show a facecam in
     another place (every one of the render's boxes elsewhere: the memory's place for the VOD's
     other scenes, which another face in this clip can confirm), isn't: the render's own framing
-    of its clip stands. A render saved without a layout renders again.
+    of its clip stands, unless its box was only a guess (estimated around a face, or the channel
+    preset): a facecam detected in the clip or remembered for the VOD replaces that even in
+    another place. A render saved without a layout renders again.
     """
     if framing is None or check.fingerprint is None:
         return False
@@ -5929,7 +6043,20 @@ def _framing_matches(framing: RenderFraming | None, check: _FramingCheck) -> boo
     rendered, now = _facecam_boxes(framing.layout), _facecam_boxes(check.layout)
     if rendered and not now:
         return True  # never drop a facecam the clip showed
-    return bool(rendered) and not any(same_place(box, other) for box in now for other in rendered)
+    elsewhere = bool(rendered) and not any(
+        same_place(box, other) for box in now for other in rendered
+    )
+    if elsewhere and _guessed(framing) and (check.facecam_source == "detected" or check.remembered):
+        # The render's box was only estimated around a face or the channel preset: a facecam
+        # found in the clip, or the one remembered for the VOD, is better evidence wherever it
+        # is. Renders saved before the source was kept (None) stand, as before.
+        return False
+    return elsewhere
+
+
+def _guessed(framing: RenderFraming) -> bool:
+    """Whether a render's facecam box was a guess: estimated or the preset, not remembered."""
+    return framing.facecam_source in ("estimated", "preset") and framing.remembered is None
 
 
 def _facecam_boxes(signature: object) -> list[tuple[float, float, float, float]]:
