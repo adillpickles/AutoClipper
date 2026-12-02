@@ -88,9 +88,10 @@ function isActive(job: JobSummary): boolean {
 
 /**
  * The cover of a job without a thumbnail (an older link job, a local file): the channel's
- * avatar on a wash of the color of what the job makes.
+ * avatar, or "Twitch VOD" / "Your file", on a wash of the color of what the job makes. Without
+ * `emblem` (a status pill sits in the middle) only the wash, so nothing peeks out around the pill.
  */
-function FallbackCover({ job }: { job: JobSummary }) {
+function FallbackCover({ job, emblem }: { job: JobSummary; emblem: boolean }) {
   const tone = outputTone(
     job.options?.outputs ?? { clips: true, highlights: false },
   );
@@ -101,18 +102,19 @@ function FallbackCover({ job }: { job: JobSummary }) {
       style={toneStyle(tone)}
       className="flex size-full items-center justify-center bg-[radial-gradient(circle_at_50%_40%,color-mix(in_oklab,var(--tone)_26%,var(--surface-control)),var(--surface-panel)_75%)]"
     >
-      {name ? (
-        <Avatar
-          src={job.profile_image_url ?? null}
-          name={name}
-          size="xl"
-          decorative
-        />
-      ) : (
-        <span className="text-label font-medium text-ink-secondary">
-          {localFileName(job.video_path) ? "Your file" : "Twitch VOD"}
-        </span>
-      )}
+      {emblem &&
+        (name ? (
+          <Avatar
+            src={job.profile_image_url ?? null}
+            name={name}
+            size="xl"
+            decorative
+          />
+        ) : (
+          <span className="text-label font-medium text-ink-secondary">
+            {localFileName(job.video_path) ? "Your file" : "Twitch VOD"}
+          </span>
+        ))}
     </span>
   );
 }
@@ -460,10 +462,13 @@ export function RecentRow() {
         ref={setList}
         style={fadeStyle}
         aria-label="Recent analyses"
-        className="-mx-4 flex snap-x snap-mandatory [scrollbar-width:none] gap-4 overflow-x-auto px-4 pb-1 sm:mx-0 sm:grid sm:snap-none sm:grid-cols-2 sm:gap-x-5 sm:gap-y-7 sm:overflow-visible sm:px-0 lg:grid-cols-3 xl:grid-cols-4"
+        // The scroll padding matches the side padding, so on a phone the row rests with its first
+        // tile inside the padding (a mandatory snap without it scrolls the row 16 px on load).
+        className="-mx-4 flex snap-x snap-mandatory scroll-px-4 [scrollbar-width:none] gap-4 overflow-x-auto px-4 pb-1 sm:mx-0 sm:grid sm:snap-none sm:scroll-px-0 sm:grid-cols-2 sm:gap-x-5 sm:gap-y-7 sm:overflow-visible sm:px-0 lg:grid-cols-3 xl:grid-cols-4"
       >
         {jobs.map((job) => {
           const title = tileTitle(job);
+          const status = statusOverlay(job);
           return (
             <li
               key={job.job_id}
@@ -474,15 +479,18 @@ export function RecentRow() {
                 href={jobHref(job)}
                 src={job.thumbnail_url}
                 cover={
-                  job.thumbnail_url ? undefined : <FallbackCover job={job} />
+                  job.thumbnail_url ? undefined : (
+                    <FallbackCover job={job} emblem={status === null} />
+                  )
                 }
                 title={title}
                 meta={job.broadcaster_display_name ?? `VOD ${job.video_id}`}
                 tint={job.state === "failed" ? "failed" : undefined}
                 overlays={{
-                  center: statusOverlay(job),
+                  center: status,
+                  // The VOD's length whenever it's known, running or not, as in the Library.
                   bottomRight:
-                    job.duration_s !== null && job.state === "done" ? (
+                    job.duration_s !== null ? (
                       <MediaChip>{formatTime(job.duration_s)}</MediaChip>
                     ) : undefined,
                 }}

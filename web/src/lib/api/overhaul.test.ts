@@ -14,6 +14,7 @@ import {
   MOCK_RENDER_STEP_MS,
   MOCK_SCREENSHARE_FALLBACK_NOTE,
   MOCK_STEP_MS,
+  mockThumbnailUrl,
   queuePositions,
   resetMockStore,
   schedule,
@@ -294,6 +295,28 @@ describe("mock job options, queue positions and estimates", () => {
     expect(summary.broadcaster_login).toBe("user_001");
     expect(summary.profile_image_url).toMatch(/^data:image\/svg\+xml,/);
     expect(summary.thumbnail_url).toMatch(/^data:image\/svg\+xml,/);
+  });
+});
+
+describe("mock thumbnails", () => {
+  it("draw the title in the top third, clear of the status pill in the middle", () => {
+    const url = mockThumbnailUrl("9000000006", "Synthetic stream 6 & co");
+    expect(url).toMatch(/^data:image\/svg\+xml,/);
+    const svg = decodeURIComponent(url.slice("data:image/svg+xml,".length));
+    const attr = (tag: string, name: string) =>
+      Number(new RegExp(` ${name}="([0-9.]+)"`).exec(tag)?.[1]);
+    const [, textTag, title] = /(<text [^>]*>)([^<]*)<\/text>/.exec(svg) ?? [];
+    expect(title).toBe("Synthetic stream 6 &amp; co");
+    const baseline = attr(textTag, "y");
+    const height = attr(/<svg [^>]*>/.exec(svg)?.[0] ?? "", "height");
+    expect(baseline).toBeGreaterThan(attr(textTag, "font-size"));
+    expect(baseline).toBeLessThanOrEqual(height / 3);
+    const facecamTop = Math.min(
+      ...[...svg.matchAll(/<rect [^>]*>/g)]
+        .map(([tag]) => attr(tag, "y"))
+        .filter((y) => !Number.isNaN(y)),
+    );
+    expect(baseline).toBeLessThan(facecamTop);
   });
 });
 

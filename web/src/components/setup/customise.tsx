@@ -160,7 +160,8 @@ export function Customise({
                 layouts={capabilities.layouts}
                 value={draft.layout}
                 onChange={(layout) => set({ layout })}
-                thumbClassName="w-[5.5rem]"
+                // Wide enough for the longest name with its check on one line.
+                thumbClassName="w-[6.5rem]"
                 pictureClassName="w-16"
               />
             </Row>

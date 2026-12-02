@@ -11,6 +11,8 @@ from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
+from xml.etree import ElementTree
 
 import httpx
 import pytest
@@ -541,6 +543,26 @@ def test_mock_jobs_know_their_vod_and_channel_from_the_start(client: TestClient)
         None,
         None,
     )
+
+
+def test_mock_thumbnails_draw_the_title_clear_of_the_status_pill() -> None:
+    url = mock.mock_thumbnail_url("9000000006", "Synthetic stream 6 & co")
+    assert url.startswith("data:image/svg+xml,")
+    svg = ElementTree.fromstring(unquote(url.removeprefix("data:image/svg+xml,")))
+    ns = "{http://www.w3.org/2000/svg}"
+    text = svg.find(f"{ns}text")
+    assert text is not None
+    assert text.text == "Synthetic stream 6 & co"
+    baseline = float(text.attrib["y"])
+    size = float(text.attrib["font-size"])
+    height = float(svg.attrib["height"])
+    # The whole line sits in the top third: above the middle, where tiles draw their progress
+    # or status pill, and well above the facecam box along the bottom.
+    assert size < baseline <= height / 3
+    facecam_top = min(
+        float(rect.attrib["y"]) for rect in svg.iter(f"{ns}rect") if "y" in rect.attrib
+    )
+    assert baseline < facecam_top
 
 
 # --- signal_strength ---------------------------------------------------------------------------

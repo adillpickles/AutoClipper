@@ -15,48 +15,48 @@
 
 ## What it looks like
 
-Paste a Twitch VOD link; AutoClipper reads the chat and audio and comes back with the top 10 moments as ranked, captioned vertical clips. These screens use the app's built-in mock data, placeholder channel names and synthetic test-pattern video, not real stream footage; the sample stream has only 3 moments, so the screens show a top 3 rather than a top 10.
+Paste a Twitch VOD link; AutoClipper reads the chat and audio and comes back with the top 10 moments as ranked, captioned vertical clips. These screens use the app's built-in mock data, placeholder channel names and thumbnails, and synthetic test-pattern video, not real stream footage; the sample stream has only 3 moments, so the screens show a top 3 rather than a top 10.
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/img/screenshots/start.webp" alt="Start page: a Paste a Twitch VOD link box with a plus button for a video file and Continue, preset chips for Clips, Clips + highlights, Highlights and a saved Gameplay shorts profile, and a Recent row of analyses with done checks, one failed and one at 33% with about 3 minutes left"><br><sub><b>Start:</b> paste a VOD link, pick a preset</sub></td>
-    <td width="50%"><img src="docs/img/screenshots/results-list.webp" alt="Results in list view: each ranked clip with a score out of 100, letter grades for chat, audio and viewer clips, a 9:16 player, its time range, a one-line reason, the signals behind it, and Download, Share and Edit"><br><sub><b>Results:</b> ranked clips, each with a score and a reason</sub></td>
+    <td width="50%"><img src="docs/img/screenshots/start.webp" alt="Start page: the heading Find the best moments in a stream over one box for a Twitch VOD or channel link, with a plus button for a video file and an arrow to continue; under it the profiles Clips, Clips + highlights, Highlights and a saved Gameplay shorts, with a settings button; then Recent, four analyses as large covers with their lengths, one still running at 33% with about 4 minutes left, with Clear all and Library links"><br><sub><b>Start:</b> paste a VOD or channel link, pick a profile</sub></td>
+    <td width="50%"><img src="docs/img/screenshots/results-list.webp" alt="Results in list view: the VOD's thumbnail, title, channel and date with Re-analyze and a Twitch button; a toolbar with Grid, List and Timeline, Top 3 · 3 ready, Highlights video and Download; then each ranked clip as a 9:16 player with a score ring of 75, 44 or 33, its title, letter grades for chat, audio and viewer clips, a one-line reason, Details, and Download, Share and Edit buttons"><br><sub><b>Results:</b> ranked clips with a score, grades and a reason</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/img/screenshots/editor.webp" alt="Clip editor: a 9:16 Split facecam preview with a Bold caption sample, Layout, Crop and Captions controls above it, a Layout and Captions tool strip on the right, Export in the top bar, and a timeline underneath with a filmstrip, a waveform, a chat activity lane and the clip's trim handles"><br><sub><b>Clip editor:</b> layout, captions and trim on a timeline</sub></td>
-    <td width="50%"><img src="docs/img/screenshots/library.webp" alt="Library gallery: analyses as 16:9 thumbnails with search, status filters with counts and By channel, All and Gallery views; one running at 33% with about 3 minutes left, four done and one failed"><br><sub><b>Library:</b> every analysis, running or done</sub></td>
+    <td width="50%"><img src="docs/img/screenshots/editor.webp" alt="Clip editor: the clip's title and its score of 75 with Reset and Export in the top bar; a 9:16 Split facecam preview with a Bold caption sample in the middle of the frame and its lit word in cyan; Layout, Crop and Captions controls above it; the Captions panel open on the right with the five caption styles, text, outline and highlight colours and the placement (Default, Top, Middle or Bottom, Middle picked); and a timeline underneath with a filmstrip, a waveform, a chat lane and the clip's trim handles"><br><sub><b>Clip editor:</b> layout, caption look and trim on a timeline</sub></td>
+    <td width="50%"><img src="docs/img/screenshots/library.webp" alt="Library gallery: analyses as 16:9 covers with search, status filters with counts and By channel, All and Gallery views; one still running at 33% with about 4 minutes left, three done with their clip counts and one failed with its reason; Select mode is on with two covers ticked and a floating bar with 2 selected, Select all and Delete 2"><br><sub><b>Library:</b> every analysis, one click from its results; delete what you don't need</sub></td>
   </tr>
 </table>
 
 <details>
-<summary>More screens: setup, progress, clip grid and pop-up, timeline, crop boxes, highlights video, channels, settings, phone, Split facecam output</summary>
+<summary>More screens: setup, settings, progress, clip grid, clip pop-up, highlights video, timeline, crop boxes, channels, phone, Split facecam output</summary>
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/img/screenshots/setup.webp" alt="Setup page: the VOD's thumbnail, a range picker over the stream's chat activity with start and end times, the Split facecam layout, the outputs (clips with their length, captions with five style swatches, a highlights video) and a summary with the Clips + highlights preset and Find moments"><br><sub><b>Setup:</b> range, layout, clips, captions, highlights</sub></td>
-    <td width="50%"><img src="docs/img/screenshots/progress.webp" alt="A running analysis on the results page: the VOD's thumbnail with a 33%, about 3 minutes left pill, the current step (downloading chat replay, step 3 of 6) and ten empty clip tiles waiting to fill in"><br><sub><b>Progress:</b> a running analysis</sub></td>
+    <td width="50%"><img src="docs/img/screenshots/setup.webp" alt="Setup page: the VOD's cover with its title, channel, date and length and Find moments; under the cover a range bar with trim handles and typed start and end times, 0:01:00 to 0:04:30 (3m 30s); Customise open beside it with Clips, Clips + highlights or Highlights, the clip length, the four layouts as pictures (Split facecam picked, Fill, Full frame, Screen share), the captions switch, the five caption styles, and text, outline and highlight colours and placement with a sample"><br><sub><b>Setup:</b> range with typed times, layout pictures, captions</sub></td>
+    <td width="50%"><img src="docs/img/screenshots/settings.webp" alt="Settings: the profiles (Clips as the default, Clips + highlights, Highlights and a custom Gameplay shorts) beside the selected Gameplay shorts profile: clips on and no highlights video, the four layouts as pictures with Full frame picked, Bold captions with white text, a black outline, a yellow highlight and middle placement on a live sample, and short clips; the output folder below"><br><sub><b>Settings:</b> profiles with layout pictures and caption colours</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/img/screenshots/results.webp" alt="Results grid: square clip covers with their length and a #1 badge on the top pick, each with a colored score, download, share and edit buttons, and the title; a toolbar with Grid, List and Timeline views, Highlights video and Download"><br><sub><b>Results grid:</b> covers, scores and quick actions</sub></td>
-    <td width="50%"><img src="docs/img/screenshots/clip-popup.webp" alt="Clip pop-up over the dimmed results: a 99 out of 100 score with chat, audio and viewer-clip grades, the clip's 9:16 player, title, time range, reason and signal details, Download, Share and Edit, and up, down and close buttons"><br><sub><b>Clip pop-up:</b> scores, reason and actions</sub></td>
+    <td width="50%"><img src="docs/img/screenshots/progress.webp" alt="A running analysis on its results page: the VOD's thumbnail with chat activity bars rising over it, the title and channel, and five steps: Fetch done, Chat in progress while the chat replay downloads, then Audio, Analyze and Render, with About 4 min left under them"><br><sub><b>Progress:</b> the step it's on and the time left</sub></td>
+    <td width="50%"><img src="docs/img/screenshots/results.webp" alt="Results grid: square clip covers with a score ring of 75, 44 or 33 and their length, each with its title and download, share and edit buttons; above them the Grid, List and Timeline toggle, Top 3 · 3 ready, Highlights video and Download"><br><sub><b>Results grid:</b> covers, scores and quick actions</sub></td>
   </tr>
   <tr>
-    <td colspan="2"><img src="docs/img/screenshots/timeline.webp" alt="Timeline view: the whole stream with chat activity and loudness drawn behind the three ranked moments, a hover preview of moment #1 at 2:12, and the moments listed in stream order"><br><sub><b>Timeline:</b> chat and loudness across the stream</sub></td>
+    <td width="50%"><img src="docs/img/screenshots/clip-popup.webp" alt="Clip pop-up: the clip's 9:16 player beside Clip 1 of 3 with up, down and close buttons, the title, a score ring of 75 with chat, audio and viewer-clip grades of A, B and B and a note for each, the reason, Details, and Download, Share and Edit"><br><sub><b>Clip pop-up:</b> score, grades, reason and actions</sub></td>
+    <td width="50%"><img src="docs/img/screenshots/highlights.webp" alt="Highlights video dialog: stream order or best first, the play order with each moment's length against the 15-minute limit, the three moments ticked with start and end fields, a Burn in captions switch with a sample frame, text, outline and highlight colours and placement, and Make highlights video"><br><sub><b>Highlights video:</b> pick, order and trim the moments</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/img/screenshots/editor-crop.webp" alt="Clip editor in crop mode: the whole source frame with a Gameplay box and a Facecam box, each with corner handles, beside a small 9:16 preview of the result"><br><sub><b>Crop boxes:</b> move the gameplay and facecam areas</sub></td>
-    <td width="50%"><img src="docs/img/screenshots/highlights.webp" alt="Highlights video dialog: stream order or best first, the play order with each moment's length, the three moments ticked with start and end fields, a Burn in captions switch and Make highlights video"><br><sub><b>Highlights video:</b> pick, order and trim the moments</sub></td>
+    <td colspan="2"><img src="docs/img/screenshots/timeline.webp" alt="Timeline view: a large player showing the stream at 1:58 above a bar that names moment #1, Loud audio and laughing chat with a score of 75, and Open clip; the top moments listed beside it in stream order; under it the whole stream as a track with chat activity and loudness drawn behind the three ranked moments and the playhead on moment #1"><br><sub><b>Timeline:</b> the VOD player over the stream's chat and loudness</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/img/screenshots/channels.webp" alt="Channels: a bar of three tracked channels with All and Add, and one channel's five past broadcasts as 16:9 tiles, four checked as analyzed and one with a 33%, about 3 minutes left progress pill"><br><sub><b>Channels:</b> tracked channels and their newest VODs</sub></td>
-    <td width="50%"><img src="docs/img/screenshots/settings.webp" alt="Settings: a list of profiles (Clips as the default, Clips + highlights, Highlights and a custom Gameplay shorts) beside an editor for the selected profile's outputs, layout (Split facecam, Fill, Full frame, Screen share), caption style and clip length, and the output folder below"><br><sub><b>Settings:</b> saved profiles and the output folder</sub></td>
+    <td width="50%"><img src="docs/img/screenshots/editor-crop.webp" alt="Clip editor in crop mode: the whole source frame with a Gameplay box and a Facecam box, each with corner handles, beside a small 9:16 preview of the result, and a note that the facecam box starts where the facecam was detected"><br><sub><b>Crop boxes:</b> move the gameplay and facecam areas</sub></td>
+    <td width="50%"><img src="docs/img/screenshots/channels.webp" alt="Channels: a bar of three tracked channels with All and Add; user_001's header with 3 processed and 1 in progress, an Auto-process new VODs switch turned on and Process all; its five VODs as 16:9 tiles, three checked as processed with their clip counts, one at 33% with about 4 minutes left and one not processed yet"><br><sub><b>Channels:</b> processed VODs, Process all and auto-process</sub></td>
   </tr>
 </table>
 
 <table>
   <tr>
-    <td><img src="docs/img/screenshots/results-phone.webp" width="220" alt="Results grid on a 375 px wide phone: two columns of clip covers with scores, actions and titles, and a compact toolbar"><br><sub><b>Results on a phone</b></sub></td>
-    <td><img src="docs/img/screenshots/editor-phone.webp" width="220" alt="Clip editor on a 375 px wide phone: layout, crop and caption controls, the 9:16 preview, a timeline with filmstrip, waveform and chat lane, and Layout and Captions tools along the bottom"><br><sub><b>Editor on a phone</b></sub></td>
+    <td><img src="docs/img/screenshots/results-phone.webp" width="220" alt="Results on a 375 px wide phone: the VOD's thumbnail, title, channel and Re-analyze, a compact toolbar, and two columns of clip covers with scores, lengths, titles and actions"><br><sub><b>Results on a phone</b></sub></td>
+    <td><img src="docs/img/screenshots/editor-phone.webp" width="220" alt="Clip editor on a 375 px wide phone: the title and Export, layout, crop and caption controls, the 9:16 preview, a timeline with filmstrip, waveform and chat lane, and Layout and Captions tools along the bottom"><br><sub><b>Editor on a phone</b></sub></td>
     <td><img src="docs/img/stacked-output.png" width="180" alt="A Split facecam 9:16 export of test-pattern video: the facecam region on top, gameplay below"><br><sub><b>Split facecam output</b></sub></td>
   </tr>
 </table>
@@ -65,14 +65,14 @@ Paste a Twitch VOD link; AutoClipper reads the chat and audio and comes back wit
 
 **What it does today**
 
-- **Top 10 vertical clips:** ranked 9:16 clips with burned-in captions, each with a score out of 100 and a one-line reason. They render automatically when an analysis finishes, along with a highlights video if you asked for one.
-- **Four layouts, five caption styles:** Fill, Split facecam (the webcam over the gameplay; the webcam box is detected automatically, a heuristic that falls back to Fill), Full frame and Screen share (both keep the whole game screen in view); captions in Classic, Bold, Karaoke, Boxed or Minimal.
-- **Profiles:** saved presets for the outputs, layout, captions and clip length, picked on the start page and fine-tuned on the setup page, along with the part of the stream to analyze.
-- **Clip editor:** preview each layout, drag the crop boxes for the gameplay and facecam, and trim on a timeline with a filmstrip, waveform and chat lane.
-- **Highlights video:** join the moments you pick into one 16:9 video, in stream order or best first.
-- **Timeline:** the whole stream, with measured chat rate and loudness behind every ranked moment.
-- **Channels:** track several channels, see their newest VODs and queue a batch of them for analysis.
-- **Share, download and library:** share a finished clip, copy a caption with a timestamped VOD link, download one clip or a ZIP of all of them, and reopen or re-analyze past analyses from the library.
+- **Top 10 vertical clips:** ranked 9:16 clips with burned-in captions, each with a score out of 100, letter grades for chat, audio and viewer clips, and a one-line reason. They render automatically when an analysis finishes, along with a highlights video if you asked for one. While an analysis runs, its page shows the step it's on and about how long is left.
+- **Four layouts, five caption styles:** Fill, Split facecam (the webcam over the gameplay; the webcam box is detected automatically, a heuristic that falls back to Fill), Full frame and Screen share (both keep the whole game screen in view), each shown as a picture where you choose it; captions in Classic, Bold, Karaoke, Boxed or Minimal, with your own text, outline and highlight colours and top, middle or bottom placement.
+- **Profiles:** saved presets for the outputs, layout, captions and clip length, picked on the start page and fine-tuned on the setup page, where you also choose the part of the stream to analyze by dragging the range or typing its start and end times.
+- **Clip editor:** preview each layout and caption look, drag the crop boxes for the gameplay and facecam, and trim on a timeline with a filmstrip, waveform and chat lane.
+- **Highlights video:** join the moments you pick into one 16:9 video, in stream order or best first, with each moment's start and end adjustable.
+- **Timeline:** a large VOD player above the whole stream, with measured chat rate and loudness behind every ranked moment; dragging the track moves the player and snaps to the top moments.
+- **Channels:** track several channels, see which of their VODs are processed, open or process any of them, process them all, or switch on auto-process to queue new VODs while the app is open.
+- **Share, download and library:** share a finished clip, copy a caption with a timestamped VOD link, download one clip or a ZIP of all of them, and find every analysis in the library, which opens its results and lets you re-analyze or delete VODs.
 
 Ranking today uses chat activity and loudness. The trained scorers (logistic regression and LightGBM) are built but so far trained only on synthetic data; training on real Twitch data is in progress.
 

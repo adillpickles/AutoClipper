@@ -24,6 +24,6 @@ Opening `index.html` directly also works, but some browsers block the fonts over
 
 ## Updating
 
-- **Screenshots:** run the web app in mock mode (`cd web && npm run mock-media && npm run dev`), capture at 1440 px wide in dark mode, and save as WebP under ~150 KB. Never use frames from a real streamer's video. The README's screenshots live in `docs/img/screenshots/` and are taken the same way.
+- **Screenshots:** run the web app in mock mode (`cd web && npm run mock-media && npm run dev`), capture in dark mode, and save as WebP under ~150 KB. `screen-start.webp` is the start page in a 760 px wide window; `screen-results.webp` (the results list) and `screen-editor.webp` (the clip editor with its Layout panel open) come from a 1440 px wide window. When a picture's size changes, update its `width` and `height` in `index.html`. Never use frames from a real streamer's video. The README's screenshots live in `docs/img/screenshots/` and are taken the same way.
 - **Demo clip:** record the demo path in mock mode (start → progress → results → clip editor), speed it up to 15 s or less, and encode it silent as H.264 MP4 (`-movflags +faststart`) and VP9 WebM, each under 500 KB (the `check-added-large-files` hook limit), plus a WebP poster frame. The `<video>` has no `autoplay` attribute and `preload="none"`: `main.js` plays it while it's on screen and leaves it paused for visitors who prefer reduced motion.
 - Keep images small and the page free of frameworks and third-party scripts.

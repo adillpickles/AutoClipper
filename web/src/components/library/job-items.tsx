@@ -355,7 +355,9 @@ export function JobTile({
       <SpokenStatus job={job} />
       <MediaTile
         id={jobElementId(job.job_id)}
-        cover={<JobCover job={job} zoom={!selecting} />}
+        cover={
+          <JobCover job={job} zoom={!selecting} emblem={center === undefined} />
+        }
         title={title}
         meta={meta}
         href={selecting ? undefined : jobHref(job)}

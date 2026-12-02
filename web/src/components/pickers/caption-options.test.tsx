@@ -139,6 +139,22 @@ describe("CaptionOptionsControl", () => {
     }
   });
 
+  it("names every placement, also where there's no room for its icon", () => {
+    render(<Control />);
+    const names = within(row("Placement"))
+      .getAllByRole("radio")
+      .map((placement) => {
+        // The name is always shown; the icon only where the segments are wide enough for both.
+        const name = placement.querySelector("span");
+        expect(name?.className).not.toContain("hidden");
+        expect(placement.querySelector("svg")?.getAttribute("class")).toContain(
+          "@xs/rows:block",
+        );
+        return name?.textContent;
+      });
+    expect(names).toEqual(["Default", "Top", "Middle", "Bottom"]);
+  });
+
   it("moves through the colours with the arrow keys", () => {
     const onChange = vi.fn();
     render(<Control onChange={onChange} />);

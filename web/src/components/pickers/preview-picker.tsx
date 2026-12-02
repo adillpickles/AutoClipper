@@ -151,9 +151,15 @@ export function PreviewPicker<T extends string>({
               aria-hidden="true"
               className="flex max-w-full min-w-0 flex-col items-center gap-0.5"
             >
-              {/* Wraps rather than cutting a name off in a narrow grid. */}
+              {/* One line in a row, whose options are as wide as the caller makes them, so the
+                  check never pushes a name onto a second line; a narrow grid wraps a long name
+                  rather than cutting it off. */}
               <span
-                className={`max-w-full text-sm leading-snug text-balance break-words ${
+                className={`max-w-full text-sm leading-snug ${
+                  layout === "row"
+                    ? "whitespace-nowrap"
+                    : "text-balance break-words"
+                } ${
                   selected
                     ? "font-medium text-ink-primary"
                     : "text-ink-secondary group-hover:text-ink-primary"
@@ -161,8 +167,8 @@ export function PreviewPicker<T extends string>({
               >
                 {selected && (
                   <CheckIcon
-                    className="mr-1 inline size-3.5 -translate-y-px align-middle text-primary"
-                    strokeWidth={2.5}
+                    className="mr-0.5 inline size-3 -translate-y-px align-middle text-primary"
+                    strokeWidth={2.75}
                   />
                 )}
                 {option.label}
