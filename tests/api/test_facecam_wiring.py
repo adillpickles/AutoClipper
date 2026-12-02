@@ -860,6 +860,46 @@ def test_a_replaced_render_stays_replaced_after_a_restart(
     assert _post(restarted, _export(job_id)) == (200, answered)
 
 
+@pytest.mark.parametrize("then", ["restart", "delete"])
+def test_a_replaced_file_windows_kept_open_is_removed_later(
+    framed: tuple[Callable[..., TestClient], Path, _Detector],
+    services: dict[int, MockService],
+    monkeypatch: pytest.MonkeyPatch,
+    then: str,
+) -> None:
+    """A replaced clip's file that can't be removed then (Windows: a player still has it open)
+    is kept track of, and removed on the next start or when the job is deleted, instead of
+    staying on disk for good."""
+    build, media, detector = framed
+    client = build()
+    job_id = _job(client, media)
+    _, first = _post(client, _export(job_id))
+    old_file = services[id(client)]._renders[first["export_id"]].file  # pyright: ignore[reportPrivateUsage]
+    assert old_file is not None
+    real_unlink = Path.unlink
+
+    def locked(self: Path, missing_ok: bool = False) -> None:
+        if self == old_file:
+            raise PermissionError(32, "The process cannot access the file")
+        real_unlink(self, missing_ok=missing_ok)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", locked)
+        detector.detection = _detection("found", OTHER_BOX, FACE)
+        _, second = _post(client, _export(job_id))
+    assert second["export_id"] != first["export_id"]
+    assert old_file.exists()  # still open at that moment
+
+    if then == "restart":
+        build()
+    else:
+        deleted = client.delete(f"{API}/jobs/{job_id}")
+        assert deleted.status_code == 200, deleted.text
+        assert deleted.json()["deleted_files"] == 0  # not one of the user's exports
+
+    assert not old_file.exists()
+
+
 def test_the_zip_takes_each_clip_s_newest_finished_render(
     make: Callable[..., TestClient], video: Path, services: dict[int, MockService]
 ) -> None:

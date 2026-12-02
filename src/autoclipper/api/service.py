@@ -1250,6 +1250,7 @@ class MockService:
                 self._store.upsert_render(render.to_stored())
             elif render.state == "done" and replaced.superseded_by is None:
                 self._supersede_locked(replaced, render)
+        self._remove_replaced_files_locked()
 
         self._next_seq = max_seq
 
@@ -1979,9 +1980,20 @@ class MockService:
             child_renders = [r for r in child_renders if r.state != "queued"]
             self._deleting.update(member_ids)
             result_paths = [m.result_path for m in members if m.result_path is not None]
-            render_files = [r.file for r in child_renders if r.file is not None]
+            render_files = [
+                r.file for r in child_renders if r.file is not None and r.superseded_by is None
+            ]
+            # Files of replaced renders Windows couldn't remove then (`_supersede_locked`): no
+            # one's exports, so they go whatever `delete_exports` says, and aren't counted.
+            leftovers = [
+                r.file for r in child_renders if r.file is not None and r.superseded_by is not None
+            ]
             vod_result = self._vod_result_path(record.video_id)
 
+        for leftover in leftovers:
+            if _is_within(leftover, self.output_dir):
+                with contextlib.suppress(OSError):
+                    leftover.unlink(missing_ok=True)
         deleted_files = 0
         failed_paths: list[Path] = []
         try:
@@ -5549,13 +5561,35 @@ class MockService:
         replaced.superseded_by = by.render_id
         old = replaced.file
         replaced.file = None
-        self._persist_render(replaced)
         if old is not None and old != by.file and _is_within(old, self.output_dir):
             try:
                 old.unlink(missing_ok=True)
-            except OSError as exc:
-                log.warning("couldn't remove a replaced render's file path=%s: %s", old, exc)
+            except OSError as exc:  # Windows: a player or the copy worker still has it open
+                # Kept on the record (a replaced render's file is never served), so the next
+                # start (`_remove_replaced_files_locked`) or deleting the job removes it.
+                log.warning("couldn't remove a replaced render's file yet path=%s: %s", old, exc)
+                replaced.file = old
+        self._persist_render(replaced)
         log.info("render id=%s replaced by id=%s", replaced.render_id, by.render_id)
+
+    def _remove_replaced_files_locked(self) -> None:
+        """Remove the files of replaced renders that couldn't be removed when they were replaced.
+
+        A replaced render keeps its file on its record only while the file is still there to
+        remove (`_supersede_locked`). Call with the lock held (or before the workers start).
+        """
+        for record in self._renders.values():
+            old = record.file
+            if record.superseded_by is None or old is None:
+                continue
+            if _is_within(old, self.output_dir):
+                try:
+                    old.unlink(missing_ok=True)
+                except OSError as exc:
+                    log.warning("couldn't remove a replaced render's file path=%s: %s", old, exc)
+                    continue
+            record.file = None
+            self._persist_render(record)
 
     # --- Settling a job's automatic clips (#313) -----------------------------------------------
 
