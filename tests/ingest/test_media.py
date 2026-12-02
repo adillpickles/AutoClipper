@@ -9,6 +9,7 @@ served by `hls_server` on 127.0.0.1 only (an ephemeral port, short timeouts). Te
 import gc
 import io
 import json
+import logging
 import os
 import random
 import shutil
@@ -60,6 +61,7 @@ from autoclipper.ingest.media import (
     NoAudioOnlyFormatError,
     ProgressThrottle,
     VodAccessRestrictedError,
+    VodNotFoundByToolError,
     VodUnavailableError,
     YtDlpDownloader,
     build_videodownload_command,
@@ -1934,8 +1936,15 @@ def test_a_segment_far_shorter_than_requested_is_rejected(
         pytest.param(
             b"[ERROR] - Invalid VOD, deleted/expired VOD possibly?\n",
             b"",
-            VodUnavailableError,
-            id="deleted-expired-stdout",
+            VodNotFoundByToolError,
+            id="tool-invalid-vod-is-not-proof",
+        ),
+        pytest.param(
+            b"",
+            b"Unhandled exception. System.NullReferenceException: Invalid VOD, deleted/expired "
+            b"VOD possibly?\n   at TwitchDownloaderCore.VideoDownloader.DownloadAsync()\n",
+            VodNotFoundByToolError,
+            id="tool-crash-invalid-vod-is-not-proof",
         ),
         pytest.param(
             b"",
@@ -2052,6 +2061,117 @@ def test_video_segment_classifies_permanent_refusals_missing_tools_and_network_e
         assert caught.value.tool == "ffmpeg"
         assert "yt-dlp" not in str(caught.value)
     assert not any(directory.iterdir())
+
+
+_INVALID_VOD_CRASH = (
+    b"Unhandled exception. System.NullReferenceException: Invalid VOD, deleted/expired VOD "
+    b"possibly?\n   at TwitchDownloaderCore.VideoDownloader.DownloadAsync()\n"
+)
+
+
+class FlakyVideoTool(FakeVideoTool):
+    """`FakeVideoTool` whose first `failures` videodownload runs end like the tool's crash."""
+
+    def __init__(self, source: Path, *, failures: int, stderr: bytes = _INVALID_VOD_CRASH) -> None:
+        super().__init__(source)
+        self.failures = failures
+        self.stderr = stderr
+
+    def __call__(self, command: FFmpegCommand, /, *, timeout_s: float) -> CommandResult:
+        if "videodownload" in command.args and self.failures > 0:
+            self.failures -= 1
+            self.commands.append(command)
+            return CommandResult(3762504530 & 0x7FFFFFFF, stderr=self.stderr)
+        return super().__call__(command, timeout_s=timeout_s)
+
+
+@pytest.mark.ffmpeg
+def test_a_tool_crash_is_tried_again_and_the_segment_arrives(
+    data_dir: Path,
+    make_test_media: Callable[..., Path],
+    video_tool_binary: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The final QA's failure: the tool crashed with "Invalid VOD" for a VOD that exists, then
+    worked again. Two failed tries are retried after a short wait and the third one lands."""
+    waits: list[float] = []
+    monkeypatch.setattr("autoclipper.ingest.media._sleep", waits.append)
+    video = make_test_media("vod.mp4", duration_s=10.0)
+    tool = FlakyVideoTool(video, failures=2)
+    directory = raw_video_dir(data_dir) / VIDEO_ID
+    monkeypatch.setenv("PATH", str(video_tool_binary.parent) + os.pathsep + os.environ["PATH"])
+
+    with caplog.at_level(logging.WARNING, logger="autoclipper.ingest.media"):
+        segment = download_video_segment(
+            VIDEO_ID, begin_s=50.0, end_s=60.0, output_dir=directory, runner=tool
+        )
+
+    assert len(tool.commands) == 3
+    assert waits == [2.0, 5.0]
+    assert segment.path.is_file()
+    tries = [r.getMessage() for r in caplog.records if "download try" in r.getMessage()]
+    assert len(tries) == 2
+    assert "try 1 failed" in tries[0]
+    assert "VodNotFoundByToolError" in tries[0]
+
+
+def test_a_tool_that_keeps_failing_gives_up_after_three_tries(
+    data_dir: Path, video_tool_binary: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tool = FlakyVideoTool(tmp_path / "unused.mp4", failures=10)
+    directory = raw_video_dir(data_dir) / VIDEO_ID
+    monkeypatch.setenv("PATH", str(video_tool_binary.parent) + os.pathsep + os.environ["PATH"])
+
+    with pytest.raises(VodNotFoundByToolError) as caught:
+        download_video_segment(
+            VIDEO_ID, begin_s=50.0, end_s=60.0, output_dir=directory, runner=tool
+        )
+
+    assert len(tool.commands) == 3
+    # A failed fetch to try again later, not a VOD that is gone.
+    assert isinstance(caught.value, DownloadToolError)
+    assert not isinstance(caught.value, VodUnavailableError)
+    assert not any(directory.iterdir())
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(
+            FFmpegTimeoutError(FFmpegCommand(("TwitchDownloaderCLI", "videodownload")), 60.0, b""),
+            id="timeout",
+        ),
+        pytest.param(None, id="subscriber-only"),
+    ],
+)
+def test_a_timeout_or_a_refusal_is_not_tried_again(
+    data_dir: Path,
+    video_tool_binary: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception | None,
+) -> None:
+    """A timeout already used its whole limit, and Twitch refusing the VOD won't change."""
+    monkeypatch.setenv("PATH", str(video_tool_binary.parent) + os.pathsep + os.environ["PATH"])
+    directory = raw_video_dir(data_dir) / VIDEO_ID
+    if error is not None:
+        tool: FakeVideoTool = FakeVideoTool(tmp_path / "unused.mp4", error=error)
+        expected: type[AudioDownloadError] = DownloadNetworkError
+    else:
+        tool = FlakyVideoTool(
+            tmp_path / "unused.mp4",
+            failures=10,
+            stderr=b"Insufficient access to VOD, OAuth may be required.\n",
+        )
+        expected = VodAccessRestrictedError
+
+    with pytest.raises(expected):
+        download_video_segment(
+            VIDEO_ID, begin_s=50.0, end_s=60.0, output_dir=directory, runner=tool
+        )
+
+    assert len(tool.commands) == 1
 
 
 def test_missing_video_tool_raises_actionable_missing_tool_error_not_unavailable(

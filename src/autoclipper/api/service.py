@@ -162,9 +162,15 @@ from autoclipper.ingest.media import (
     MissingDownloadToolError,
     VideoSegment,
     VodAccessRestrictedError,
+    VodNotFoundByToolError,
     VodUnavailableError,
 )
-from autoclipper.ingest.twitch_api import Broadcaster, HelixClient, resolve_thumbnail_url
+from autoclipper.ingest.twitch_api import (
+    Broadcaster,
+    HelixClient,
+    TwitchNotFoundError,
+    resolve_thumbnail_url,
+)
 from autoclipper.ingest.vod import IngestTools, read_vod
 from autoclipper.schemas import (
     BUILTIN_PROFILE_IDS,
@@ -287,9 +293,9 @@ _PREPARING_LOCAL_MESSAGE: Final = "Preparing the video for playback…"
 _FETCH_FAILED_PREVIEW: Final = (
     "Preview isn't available: downloading the video failed. Trying again later may work."
 )
-_FETCH_FAILED_EXPORT: Final = (
-    "Export isn't available: downloading the video failed. Trying again later may work."
-)
+# A render whose video couldn't be fetched (§ 6.3): the export stays available, so this is the
+# failed render's message, and "Try again" fetches anew.
+_FETCH_FAILED_EXPORT: Final = "The video for this clip couldn't be fetched. Try again later."
 _MISSING_TWITCHDOWNLOADER_PREVIEW: Final = (
     f"Preview isn't available: {TWITCHDOWNLOADER_TOOL_NAME} isn't installed on PATH. "
     f"Install release {TWITCHDOWNLOADER_VERSION} (see docs/development/setup.md), or analyze "
@@ -898,7 +904,13 @@ class _MediaUnavailable(Exception):
 
 
 def _classify_segment_error(exc: Exception) -> tuple[str, str, str]:
-    """Map a segment-download exception to contract `(reason, preview_message, export_message)`."""
+    """Map a segment-download exception to contract `(reason, preview_message, export_message)`.
+
+    Only real evidence makes a VOD's video `source_unavailable` (§ 5): Twitch refusing it in
+    words the downloader can't get wrong. The tool's own "Invalid VOD" guess
+    (`VodNotFoundByToolError`) is a failed fetch here; `MockService._segment_failure` asks Helix
+    before calling it unavailable.
+    """
     if isinstance(exc, VodUnavailableError | VodAccessRestrictedError):
         return ("source_unavailable", _SOURCE_PREVIEW_UNAVAILABLE, _SOURCE_EXPORT_UNAVAILABLE)
     if isinstance(exc, MissingDownloadToolError):
@@ -4697,7 +4709,7 @@ class MockService:
                 lease_path=True,
             )
         except Exception as exc:  # the downloader's typed errors (§ 5.2 reasons)
-            reason, preview_message, _ = _classify_segment_error(exc)
+            reason, preview_message, _ = self._segment_failure(video_id, exc)
             log.warning("video segment failed job_id=%s reason=%s: %s", job_id, reason, exc)
             self._store_segment(
                 job,
@@ -4889,10 +4901,49 @@ class MockService:
                 lease_path=lease_path,
             )
         except Exception as exc:
-            reason, _, export_message = _classify_segment_error(exc)
+            reason, _, export_message = self._segment_failure(job.video_id, exc)
             if reason != "source_unavailable":
                 log.warning("video segment fetch failed video_id=%s: %s", job.video_id, exc)
             raise _MediaUnavailable(reason, export_message) from None
+
+    def _segment_failure(self, video_id: str, exc: Exception) -> tuple[str, str, str]:
+        """`_classify_segment_error`, with the downloader's "Invalid VOD" guess checked.
+
+        TwitchDownloaderCLI says "Invalid VOD, deleted/expired VOD possibly?" whenever Twitch
+        answers its video query with empty data, which it did for a while for VODs that exist
+        (`VodNotFoundByToolError`). Only Helix saying the VOD is gone makes that
+        `source_unavailable`, which the service remembers; anything else is `fetch_failed`, so
+        the next preview or "Try again" fetches anew. Call without the service lock.
+        """
+        if isinstance(exc, VodNotFoundByToolError) and self._vod_gone(video_id):
+            return ("source_unavailable", _SOURCE_PREVIEW_UNAVAILABLE, _SOURCE_EXPORT_UNAVAILABLE)
+        return _classify_segment_error(exc)
+
+    def _vod_gone(self, video_id: str) -> bool:
+        """Whether Helix says `video_id` doesn't exist (one Get Videos call); False if unsure.
+
+        Without Twitch credentials, or when the call fails, the job's own metadata (the VOD was
+        a public archive when it was analyzed) is the best evidence there is: not gone.
+        """
+        if self.tools_for is None:
+            return False
+        helix: HelixClient | None = None
+        try:
+            helix = self.tools_for().helix
+            if helix is None:
+                return False
+            helix.get_videos([video_id])
+        except TwitchNotFoundError:
+            log.warning("helix confirms the vod is gone video_id=%s", video_id)
+            return True
+        except Exception as exc:  # unsure: treat the download as failed, not the VOD as gone
+            log.info("helix check of a failed video download failed video_id=%s: %r", video_id, exc)
+            return False
+        finally:
+            if helix is not None:
+                helix.close()
+        log.info("helix still lists the vod after a failed video download video_id=%s", video_id)
+        return False
 
     def _store_segment(
         self,
@@ -5267,7 +5318,7 @@ class MockService:
                         lease_path=True,
                     )
                 except Exception as exc:
-                    reason, _, export_message = _classify_segment_error(exc)
+                    reason, _, export_message = self._segment_failure(job.video_id, exc)
                     if reason == "source_unavailable":
                         with self._lock:
                             candidates_to_mark = [

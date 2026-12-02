@@ -107,6 +107,8 @@ const CHAT_MISSING: AnalysisWarning = {
   code: "chat_missing",
   message:
     "Chat replay isn't available for this VOD, so moments are ranked from audio and viewer clips only.",
+  // Twitch has no replay; a failed download would be "download_failed" (§ 3.5).
+  reason: "no_replay",
 };
 const AUDIO_MISSING: AnalysisWarning = {
   code: "audio_missing",

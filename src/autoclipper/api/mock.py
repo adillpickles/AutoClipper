@@ -60,6 +60,7 @@ CHAT_MISSING: Final = AnalysisWarning(
         "Chat replay isn't available for this VOD, so moments are ranked from audio and viewer "
         "clips only."
     ),
+    reason="no_replay",  # Twitch has no replay; a failed download is "download_failed" (§ 3.5)
 )
 AUDIO_MISSING: Final = AnalysisWarning(
     code="audio_missing",

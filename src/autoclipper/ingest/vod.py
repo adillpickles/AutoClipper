@@ -9,7 +9,7 @@ in the catalog (`autoclipper.ingest.catalog`):
    ``processed/clips/<snapshot_id>.parquet`` with a manifest ``<snapshot_id>.json`` next to it:
    capture times, the creation-time span searched, coverage, and whether the VOD was at least
    7 days old at capture (docs/data/labeling.md § 7). A snapshot is immutable: once taken, a
-   re-run never takes another.
+   re-run never takes another, unless it can no longer be read (`_snapshot_exists`).
 3. ``chat``: the chat replay (`download_chat`), saved pseudonymized as
    ``interim/chat/<video_id>.parquet``. The raw file with usernames is deleted after parsing,
    and also when the download or the parse fails, so no username stays on disk.
@@ -722,12 +722,29 @@ def read_broadcaster_login(data_dir: Path, broadcaster_id: str) -> str | None:
 
 
 def _snapshot_exists(data_dir: Path, video_id: str) -> bool:
-    """A snapshot counts only with both its Parquet file and its manifest."""
+    """A snapshot counts only with both its Parquet file and its manifest, and both readable.
+
+    A damaged snapshot (a file cut short or overwritten) can't give any moment, so the next run
+    takes a new one instead of keeping it forever; the damaged files stay, and readers take the
+    newest readable snapshot.
+    """
     directory = clips_dir(data_dir)
     return any(
-        manifest.with_suffix(".parquet").is_file()
+        _readable_snapshot(manifest, manifest.with_suffix(".parquet"))
         for manifest in directory.glob(f"{validate_video_id(video_id)}-*.json")
     )
+
+
+def _readable_snapshot(manifest: Path, parquet: Path) -> bool:
+    if not parquet.is_file():
+        return False
+    try:
+        data: object = json.loads(manifest.read_text(encoding="utf-8"))
+        pq.read_metadata(parquet)
+    except Exception as exc:  # unreadable JSON or Parquet, whatever the library raises
+        log.warning("clip snapshot unreadable path=%s error=%s", manifest, type(exc).__name__)
+        return False
+    return isinstance(data, dict)
 
 
 def _take_snapshot(

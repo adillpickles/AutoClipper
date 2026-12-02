@@ -28,6 +28,12 @@ export interface Progress {
 export interface AnalysisWarning {
   code: string; // open enum
   message: string;
+  /**
+   * Why an input is missing, when known (open enum, § 3.5): "download_failed" (a download was
+   * tried and failed; re-analyzing may help) or "no_replay" (Twitch has no chat replay). Absent
+   * on older servers and results, and for warnings without a known cause.
+   */
+  reason?: string | null;
 }
 
 export interface VideoUpload {

@@ -47,10 +47,13 @@ def test_a_busy_replay_with_long_gaps_is_partly_missing() -> None:
     assert coverage.describe_gaps() == "5-30, 40-55 min"
     assert coverage.describe_gaps(compact=True) == "5-30,40-55"  # one key=value token in logs
     message = coverage.warning_message()
-    assert "minutes 5-30, 40-55 of the VOD" in message
-    assert "4 of 12 five-minute stretches" in message
-    assert "delete the VOD's file in interim/chat" in message
-    assert "Analyzing the VOD again" not in message  # analyze alone doesn't refetch it
+    # One plain sentence for the user: where, how much, and what it did to the ranking. The
+    # technical detail (stretch counts, the second download) stays in the ingest log, and no
+    # retry is offered: analyzing again reuses the saved replay, which was already fetched twice.
+    assert message == (
+        "Twitch's chat replay is missing about 40 minutes of this stream (5-30 and 40-55 min), "
+        "so moments there could only rank on their audio and viewer clips."
+    )
 
 
 def test_a_quiet_stream_ending_in_a_raid_burst_is_not_flagged() -> None:
@@ -153,12 +156,13 @@ def test_a_range_warns_only_about_the_gaps_it_overlaps() -> None:
     inside = partly_missing_warning(gappy, HOUR_S, span=(600.0, 1200.0))  # inside the first gap
 
     assert both is not None
-    assert "minutes 5-30, 40-55 of the VOD" in both
+    assert "about 40 minutes of this stream (5-30 and 40-55 min)" in both
     assert late is not None
-    assert "minutes 40-55 of the VOD" in late
+    # Only the part of a gap inside the range is named (the 40-55 gap from minute 40 to 50).
+    assert "about 10 minutes of the selected part of this stream (40-50 min)" in late
     assert "5-30" not in late
     assert inside is not None
-    assert "minutes 5-30 of the VOD" in inside
+    assert "about 10 minutes of the selected part of this stream (10-20 min)" in inside
     assert partly_missing_warning(gappy, HOUR_S, span=(1800.0, 2400.0)) is None  # touches both
     assert partly_missing_warning(gappy, HOUR_S, span=(0.0, 300.0)) is None
     assert partly_missing_warning(gappy, HOUR_S, span=(0.0, HOUR_S)) == both
@@ -186,13 +190,14 @@ def test_a_saved_result_warning_says_to_reanalyze() -> None:
 
     message = coverage.warning_message(saved_result=True)
 
-    assert "minutes 5-30 of the VOD" in message
-    # True whether re-analyzing downloads the chat again or reuses a copy downloaded since.
+    assert "about 25 minutes of this stream (5-30 min)" in message
+    # True whether re-analyzing downloads the chat again or reuses a copy downloaded since: it
+    # rebuilds the scores without counting the lost chat as quiet chat.
     assert message.endswith(
-        "Re-analyze the VOD to rebuild its chat activity from the latest chat download"
+        "This result is older than the check for lost chat. Re-analyze to update it."
     )
     assert "interim/chat" not in message
-    assert "Ingest already downloaded it a second time" in coverage.warning_message()
+    assert "re-analyze" not in coverage.warning_message().lower()  # a new result can't improve
 
 
 def per_window(offsets: list[float], window_s: float = 10.0) -> tuple[list[float], list[float]]:

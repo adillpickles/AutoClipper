@@ -113,6 +113,13 @@ def _isolate_from_local_setup(
         monkeypatch.setattr(
             tool_discovery, "_default_tools_dir", lambda: tmp_path / ".managed-tools"
         )
+        # A failed chat or video download is tried again after a few seconds; tests don't wait
+        # (the tries themselves still happen, so a fake tool sees every one).
+        from autoclipper.ingest import chat as chat_module
+        from autoclipper.ingest import media as media_module
+
+        monkeypatch.setattr(chat_module, "_sleep", lambda seconds: None)
+        monkeypatch.setattr(media_module, "_sleep", lambda seconds: None)
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()

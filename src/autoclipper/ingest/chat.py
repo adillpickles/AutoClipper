@@ -43,6 +43,7 @@ import math
 import re
 import shutil
 import subprocess
+import time
 import unicodedata
 from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
@@ -227,6 +228,17 @@ more than twice that, and a 12-hour subathon gets 3 h 15 min."""
 CHAT_TIMEOUT_UNKNOWN_VOD_S: Final = 4 * 60 * 60.0
 """The bound when the VOD's length is unknown (its metadata step failed): four hours."""
 
+CHAT_RETRY_DELAYS_S: tuple[float, ...] = (2.0, 5.0)
+"""Seconds to wait before each new try of a ``chatdownload`` that exited with an error (three
+tries in all). A failing run usually ends within seconds (the tool's video query is its first
+step), so the tries add little; a run that times out isn't tried again. Read at call time, so
+tests can set it to zeros."""
+
+
+def _sleep(seconds: float) -> None:
+    """`time.sleep`, separate so tests can skip the waits between tries."""
+    time.sleep(seconds)
+
 
 def chat_download_timeout_s(vod_duration_s: float | None) -> float:
     """How long one ``chatdownload`` may run (#89): generous, and scaled to the VOD's length.
@@ -329,14 +341,17 @@ def download_chat(
         embed_images: Pass ``--embed-images`` so third-party emotes can be counted.
         keep_raw: Keep the raw file after a successful parse.
 
+    A run that exits with an error is tried again after `CHAT_RETRY_DELAYS_S`; each try is
+    logged (exit code only).
+
     Returns:
         The parsed chat, with ``tool_version`` read from the tool's startup banner.
 
     Raises:
         ValueError: ``video_id``, ``raw_path`` or ``salt`` is invalid. Nothing is run.
-        ChatDownloadError: The tool is missing, fails, runs longer than `timeout_s` (it is
-            killed and a partial raw file is deleted), does not report its version or writes
-            no file, or the file is not a chat replay this parser supports.
+        ChatDownloadError: The tool is missing, fails on every try, runs longer than
+            `timeout_s` (it is killed and a partial raw file is deleted), does not report its
+            version or writes no file, or the file is not a chat replay this parser supports.
     """
     _check_video_id(video_id)
     _check_output_path(raw_path)
@@ -345,24 +360,42 @@ def download_chat(
         find_twitchdownloader(binary), video_id, raw_path, embed_images=embed_images
     )
     raw_path.parent.mkdir(parents=True, exist_ok=True)
-    log.info("downloading chat replay video_id=%s", video_id)
-    try:
-        result = runner(command, timeout_s=timeout_s)
-    except subprocess.TimeoutExpired as exc:
-        # A partial raw file holds usernames and is worthless: never keep it (#89).
+    delays = CHAT_RETRY_DELAYS_S
+    result = CommandResult(1, "", "")
+    for attempt in range(1, len(delays) + 2):
+        log.info("downloading chat replay video_id=%s try=%d", video_id, attempt)
+        try:
+            result = runner(command, timeout_s=timeout_s)
+        except subprocess.TimeoutExpired as exc:
+            # A partial raw file holds usernames and is worthless: never keep it (#89). A run
+            # that took its whole limit isn't tried again: that could take hours.
+            raw_path.unlink(missing_ok=True)
+            raise ChatDownloadError(
+                f"{TOOL_NAME} chatdownload timed out after {exc.timeout:g} s and was killed for "
+                f"video_id={video_id}."
+            ) from None
+        except OSError as exc:
+            raise ChatDownloadError(f"could not start {command[0]}: {exc.strerror}") from None
+        if result.returncode == 0:
+            break
+        # A crash (Twitch answering the tool's query with empty data made it exit with an
+        # unhandled exception for a while, for VODs that exist) may pass in a moment.
         raw_path.unlink(missing_ok=True)
-        raise ChatDownloadError(
-            f"{TOOL_NAME} chatdownload timed out after {exc.timeout:g} s and was killed for "
-            f"video_id={video_id}."
-        ) from None
-    except OSError as exc:
-        raise ChatDownloadError(f"could not start {command[0]}: {exc.strerror}") from None
-    if result.returncode != 0:
-        raise ChatDownloadError(
-            f"{TOOL_NAME} chatdownload failed for video_id={video_id} with exit code "
-            f"{result.returncode}. Its output is not shown because it can contain chat content; "
-            f"run the command by hand to see it."
+        retry = attempt <= len(delays)
+        log.warning(
+            "chat download try %d failed video_id=%s exit_code=%d%s",
+            attempt,
+            video_id,
+            result.returncode,
+            f"; trying again in {delays[attempt - 1]:g} s" if retry else "",
         )
+        if not retry:
+            raise ChatDownloadError(
+                f"{TOOL_NAME} chatdownload failed for video_id={video_id} with exit code "
+                f"{result.returncode} on all {attempt} tries. Its output is not shown because it "
+                f"can contain chat content; run the command by hand to see it."
+            )
+        _sleep(delays[attempt - 1])
     match = _BANNER_VERSION.search(result.stdout)
     if match is None:
         raise ChatDownloadError(

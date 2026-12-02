@@ -18,7 +18,8 @@
   "warnings": [
     {
       "code": "chat_missing",
-      "message": "Chat replay isn't available for this VOD, so moments are ranked from audio and viewer clips only."
+      "message": "Chat replay isn't available for this VOD, so moments are ranked from audio and viewer clips only.",
+      "reason": "no_replay"
     }
   ],
   "candidates": [

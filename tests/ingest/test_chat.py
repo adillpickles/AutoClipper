@@ -617,6 +617,71 @@ def test_download_failures_raise_without_tool_output(
     _assert_clean_error(excinfo.value)
 
 
+class CrashThenWork(FakeRunner):
+    """The final QA's tool: crashes (unhandled .NET exception) `crashes` times, then works."""
+
+    def __init__(self, *, crashes: int) -> None:
+        super().__init__(payload=_dump(_fixture()))
+        self.crashes = crashes
+
+    def __call__(self, args: Sequence[str], *, timeout_s: float | None = None) -> CommandResult:
+        if self.crashes > 0:
+            self.crashes -= 1
+            self.commands.append(list(args))
+            # A partial file from the crashed run must not survive into the next try.
+            Path(args[args.index("--output") + 1]).write_bytes(b'{"partial":')
+            return CommandResult(-532462766, BANNER, "Unhandled exception. user_001")
+        return super().__call__(args, timeout_s=timeout_s)
+
+
+def test_a_crashed_download_is_tried_again(
+    fake_binary: Path,
+    raw_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    waits: list[float] = []
+    monkeypatch.setattr("autoclipper.ingest.chat._sleep", waits.append)
+    runner = CrashThenWork(crashes=2)
+
+    with caplog.at_level(logging.WARNING, logger="autoclipper.ingest.chat"):
+        replay = download_chat(VIDEO_ID, raw_path, salt=SALT, binary=fake_binary, runner=runner)
+
+    assert len(runner.commands) == 3
+    assert waits == [2.0, 5.0]
+    assert replay.messages
+    assert "chat download try 1 failed" in caplog.text
+    assert "user_001" not in caplog.text  # the tool's output is never logged
+
+
+def test_a_download_that_keeps_crashing_fails_after_three_tries(
+    fake_binary: Path, raw_path: Path
+) -> None:
+    runner = CrashThenWork(crashes=10)
+
+    with pytest.raises(ChatDownloadError, match="on all 3 tries") as excinfo:
+        download_chat(VIDEO_ID, raw_path, salt=SALT, binary=fake_binary, runner=runner)
+
+    assert len(runner.commands) == 3
+    assert not raw_path.exists()  # a crashed run's partial file (with usernames) is gone
+    _assert_clean_error(excinfo.value)
+
+
+def test_a_timed_out_download_is_not_tried_again(fake_binary: Path, raw_path: Path) -> None:
+    calls: list[float | None] = []
+
+    def runner(args: Sequence[str], *, timeout_s: float | None = None) -> CommandResult:
+        calls.append(timeout_s)
+        raise subprocess.TimeoutExpired(list(args), timeout_s or 0.0)
+
+    with pytest.raises(ChatDownloadError, match="timed out"):
+        download_chat(
+            VIDEO_ID, raw_path, salt=SALT, binary=fake_binary, runner=runner, timeout_s=5.0
+        )
+
+    assert calls == [5.0]
+
+
 def test_download_keeps_the_raw_file_when_parsing_fails(fake_binary: Path, raw_path: Path) -> None:
     runner = FakeRunner(payload=(FIXTURES / "chat_wrong_format.json").read_bytes())
 

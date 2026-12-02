@@ -89,7 +89,7 @@ from autoclipper.features.speech import (
 )
 from autoclipper.ffmpeg import FFmpegError, MediaInfo, Runner, probe
 from autoclipper.ingest.catalog import CatalogEntry, read_catalog
-from autoclipper.ingest.chat_coverage import chat_coverage
+from autoclipper.ingest.chat_coverage import binned_chat_coverage
 from autoclipper.ingest.media import normalized_audio_path, validate_video_id
 from autoclipper.ingest.twitch_api import Broadcaster, Vod
 from autoclipper.ingest.vod import (
@@ -354,7 +354,7 @@ def analyze_vod(
         if on_warnings is not None:
             on_warnings(tuple(warnings))
 
-    def add_warning(code: str, message: str) -> None:
+    def add_warning(code: str, message: str, reason: str | None = None) -> None:
         if all(warning.code != code for warning in warnings):
             if code == "audio_missing" and video_file is not None:
                 # Ingest logs the original failure, which can contain a filesystem path.
@@ -362,7 +362,8 @@ def analyze_vod(
                     "Audio couldn't be read from the supplied video file. Check that the file "
                     "has a playable audio track before trying again."
                 )
-            warnings.append(AnalysisWarning(code=code, message=message))
+                reason = None  # nothing was downloaded
+            warnings.append(AnalysisWarning(code=code, message=message, reason=reason))
             publish_warnings()
 
     def step_stage(step: StepResult) -> None:
@@ -375,9 +376,7 @@ def analyze_vod(
         # for an earlier ok (nothing to report) or an earlier unavailable (the classification
         # follows in moments, with no long download left to hide behind).
         if step.step in ("chat", "audio") and step.outcome in ("failed", "unavailable"):
-            add_warning(
-                f"{step.step}_missing", _missing_message(step.step, step.outcome, step.detail)
-            )
+            add_warning(f"{step.step}_missing", *_missing_message(step.step, step.outcome))
 
     def audio_progress(fraction: float) -> None:
         # The download is most of the audio stage; the WAV conversion is the rest (#287).
@@ -416,11 +415,11 @@ def analyze_vod(
     chat_entry = catalog.get(("chat", video_id))
     chat_ok = chat_entry is not None and chat_entry.status == "ok"
     if not chat_ok:
-        add_warning("chat_missing", _missing_reason("chat", chat_entry))
+        add_warning("chat_missing", *_missing_reason("chat", chat_entry))
     audio_entry = catalog.get(("audio", video_id))
     audio_ok = audio_entry is not None and audio_entry.status == "ok"
     if not audio_ok:
-        add_warning("audio_missing", _missing_reason("audio", audio_entry))
+        add_warning("audio_missing", *_missing_reason("audio", audio_entry))
         # The audio step is `unavailable` only when the download tool was refused the media
         # (deleted, expired or subscriber-only; `VodUnavailableError`, `VodAccessRestrictedError`),
         # so without a user-provided file the VOD itself isn't accessible (§ 3.5).
@@ -441,12 +440,17 @@ def analyze_vod(
         or (segment.offset_s < span[1] and segment.offset_s + segment.duration_s > span[0])
     ]
     if muted_segments:
-        spans = ", ".join(f"{s.offset_s:.0f}s+{s.duration_s:.0f}s" for s in muted_segments)
+        log.info(
+            "muted segments video_id=%s spans=%s",
+            video_id,
+            ",".join(f"{s.offset_s:.0f}+{s.duration_s:.0f}" for s in muted_segments),
+        )
         warnings.append(
             AnalysisWarning(
                 code="audio_partly_muted",
-                message=f"Twitch muted part of the VOD's audio ({spans}); audio signals are "
-                "unreliable there",
+                message=_muted_message(
+                    [(s.offset_s, s.offset_s + s.duration_s) for s in muted_segments], span
+                ),
             )
         )
 
@@ -469,29 +473,28 @@ def analyze_vod(
             warnings.append(
                 AnalysisWarning(
                     code="viewer_clips_incomplete",
-                    message="the clip list hit a query limit, so some viewer clips may be missing",
+                    message="Twitch returned only part of this VOD's viewer clips (its clip "
+                    "search has a limit), so some clipped moments may be missing.",
                 )
             )
     else:
         if clips_entry is not None and clips_entry.status == "ok":
-            # The snapshot is recorded done but can't be read. Ingest considers a snapshot
-            # with both files present done and never re-takes it, so the warning names what
-            # to remove rather than suggesting a plain retry.
+            # The snapshot is recorded done but can't be read. Ingest takes an unreadable
+            # snapshot again on the next run (`_snapshot_exists`), so re-analyzing fixes it.
+            log.warning(
+                "clip snapshot unreadable video_id=%s dir=%s", video_id, clips_dir(data_dir)
+            )
             warnings.append(
                 AnalysisWarning(
                     code="viewer_clips_missing",
-                    message="the clip snapshot on disk couldn't be read; remove the "
-                    f"{video_id}-* files from processed/clips in the data directory and analyze "
-                    "again to re-take it",
+                    message="This VOD's saved viewer clips couldn't be read, so no moment comes "
+                    "from them. Re-analyze to fetch them again.",
                 )
             )
         else:
+            message, reason = _missing_reason("clips", clips_entry)
             warnings.append(
-                AnalysisWarning(
-                    code="viewer_clips_missing",
-                    message=_missing_reason("the viewer clip list", clips_entry)
-                    + "; no candidate is built from viewer clips",
-                )
+                AnalysisWarning(code="viewer_clips_missing", message=message, reason=reason)
             )
 
     publish_warnings()  # the full set, including the snapshot-based warnings
@@ -515,13 +518,15 @@ def analyze_vod(
     if chat_ok:
         messages = pl.read_parquet(chat_path(data_dir, video_id))
         n_chat_messages = messages.height
-        # A replay with long holes inside busy chat (#240), warned about inside the range only.
-        gappy, chat_gaps = _chat_gaps(messages["offset_s"].to_list(), vod.duration_s, span)
-        if gappy is not None:
-            add_warning("chat_partly_missing", gappy)
         chat_features = _timed(
             "chat_features", lambda: compute_chat_features(windows, messages, lexicon=lexicon)
         )
+        # A replay with long holes inside busy chat (#240), warned about inside the range only.
+        # Measured on the features' message counts (clip links left out), like the timeline's
+        # activity and `mark_missing_chat`, so all three find the same gaps.
+        gappy, chat_gaps = _chat_gaps(windows, chat_features, vod.duration_s, span)
+        if gappy is not None:
+            add_warning("chat_partly_missing", gappy)
     audio_features = (
         _timed(
             "audio_features",
@@ -815,10 +820,34 @@ def _clock(seconds: float) -> str:
     return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
 
 
-def _missing_reason(what: str, entry: CatalogEntry | None) -> str:
-    """A `*_missing` warning message: what happened, and whether a retry may help."""
-    return _missing_message(
-        what, None if entry is None else entry.status, None if entry is None else entry.error
+def _missing_reason(step: str, entry: CatalogEntry | None) -> tuple[str, str | None]:
+    """A `*_missing` warning's message and reason, from the step's catalog entry."""
+    return _missing_message(step, None if entry is None else entry.status)
+
+
+def _muted_message(spans_s: Sequence[tuple[float, float]], span: tuple[float, float] | None) -> str:
+    """The ``audio_partly_muted`` warning: which minutes Twitch muted, in plain words.
+
+    With `span` (the analyzed part), only the muted parts inside it count. Minutes are rounded
+    outward, so a short mute still reads as a span ("12-13 min").
+    """
+    lo, hi = (0.0, math.inf) if span is None else span
+    inside = sorted((max(start, lo), min(end, hi)) for start, end in spans_s)
+    inside = [(start, end) for start, end in inside if end > start]
+    minutes = sum(end - start for start, end in inside) / 60
+    listed = [f"{math.floor(start / 60)}-{max(math.ceil(end / 60), 1)}" for start, end in inside]
+    joined = listed[0] if len(listed) == 1 else f"{', '.join(listed[:-1])} and {listed[-1]}"
+    amount = (
+        "less than a minute"
+        if round(minutes) == 0
+        else "about 1 minute"
+        if round(minutes) == 1
+        else f"about {round(minutes)} minutes"
+    )
+    where = "the selected part of this stream's" if span is not None else "this stream's"
+    return (
+        f"Twitch muted {amount} of {where} audio ({joined} min), so loudness couldn't help "
+        "rank moments there."
     )
 
 
@@ -834,11 +863,44 @@ def _silent_message(silent_s: float, *, ranked_lower: bool, ranged: bool = False
     return message + ("; moments there were ranked lower" if ranked_lower else "")
 
 
-def _missing_message(what: str, status: str | None, error: str | None) -> str:
-    """The same message, from a step's outcome and detail as well as a catalog entry."""
-    if status is None or status == "unavailable":
-        return f"{what} couldn't be obtained for this VOD; trying again later won't help"
-    return f"{what} failed: {error or 'no details'}; trying again later may help"
+# What a `*_missing` warning says (api-contract.md § 3.5), by input and cause: plain sentences
+# for the user, with no tool, exception or exit code in them (ingest logs those). `failed` is a
+# download that was tried and failed (a crash, the network, Twitch answering badly): analyzing
+# again downloads it again. `unavailable` is Twitch not having it, which a retry won't change.
+_MISSING_MESSAGES: Final = {
+    ("chat", "failed"): (
+        "The chat couldn't be downloaded from Twitch, so moments were ranked without it. "
+        "Re-analyze to try again.",
+        "download_failed",
+    ),
+    ("chat", "unavailable"): (
+        "Twitch has no chat replay for this VOD, so moments were ranked without it.",
+        "no_replay",
+    ),
+    ("audio", "failed"): (
+        "The audio couldn't be downloaded from Twitch, so moments were ranked without it. "
+        "Re-analyze to try again.",
+        "download_failed",
+    ),
+    ("audio", "unavailable"): ("Twitch doesn't offer this VOD's audio for download.", None),
+    ("clips", "failed"): (
+        "Twitch's viewer clips couldn't be fetched, so no moment comes from them. Re-analyze "
+        "to try again.",
+        "download_failed",
+    ),
+    ("clips", "unavailable"): (
+        "Twitch's viewer clips couldn't be obtained for this VOD, so no moment comes from them.",
+        None,
+    ),
+}
+
+
+def _missing_message(step: str, status: str | None) -> tuple[str, str | None]:
+    """A `*_missing` warning's message and reason, from a step's outcome or catalog status.
+
+    A step without a row (it never ran) reads like one Twitch didn't have the input for.
+    """
+    return _MISSING_MESSAGES[(step, "failed" if status == "failed" else "unavailable")]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1104,17 +1166,33 @@ def _broadcaster(
 
 
 def _chat_gaps(
-    offsets_s: Sequence[float], duration_s: float, span: tuple[float, float] | None
+    windows: pl.DataFrame,
+    chat_features: pl.DataFrame,
+    duration_s: float,
+    span: tuple[float, float] | None,
 ) -> tuple[str | None, tuple[tuple[float, float], ...]]:
     """The replay's ``chat_partly_missing`` warning and suspect gaps, from one coverage check.
 
-    The warning names only the gaps overlapping `span` (#265); the gaps are all of them, for
-    the Chat grade. A VOD without a positive length (Helix reports ``0s`` for some) can't be
-    measured: no warning and no gaps.
+    Coverage is measured on each window's message count from its chat features (its rate times
+    its length), so messages the features leave out (clip links) don't fill a gap: the timeline's
+    activity (`timeline_activity`) and a saved result's check (`mark_missing_chat`) count the
+    same way. The warning names only the parts of the gaps inside `span` (#265); the gaps are
+    all of them, for the Chat grade. A VOD without a positive length (Helix reports ``0s`` for
+    some) can't be measured: no warning and no gaps.
     """
     if not (math.isfinite(duration_s) and duration_s > 0):
         return None, ()
-    coverage = chat_coverage(offsets_s, duration_s)
+    frame = windows.select("window_id", "start_s", "end_s").join(
+        chat_features.select("window_id", "chat_msg_rate"), on="window_id"
+    )
+    starts_s = frame["start_s"].to_list()
+    counts = [
+        rate * (end - start)
+        for rate, start, end in zip(
+            frame["chat_msg_rate"].to_list(), starts_s, frame["end_s"].to_list(), strict=True
+        )
+    ]
+    coverage = binned_chat_coverage(starts_s, counts, duration_s)
     warning = coverage.warning_message(span=span) if coverage.suspect_gaps_in(span) else None
     return warning, coverage.suspect_gaps
 
