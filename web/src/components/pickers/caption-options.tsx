@@ -309,7 +309,8 @@ function PlacementIcon({ placement }: { placement: CaptionPlacement | null }) {
       strokeLinecap="round"
       aria-hidden="true"
       focusable="false"
-      className="size-4 shrink-0"
+      // Only where the segments have room for the name beside it: the name always shows.
+      className="hidden size-4 shrink-0 @xs/rows:block"
     >
       <rect x="4" y="1" width="8" height="14" rx="1.6" opacity="0.7" />
       <path
@@ -323,9 +324,9 @@ function PlacementIcon({ placement }: { placement: CaptionPlacement | null }) {
 
 /**
  * Where captions sit: the style's own height ("Default") or top, middle or bottom (§ 6.6a). Four
- * equal segments, each an icon of where the caption goes with its name beside it where there's
- * room (always its accessible name and tooltip), so they fit the editor's narrow panel. A radio
- * group: one Tab stop, arrows move and select.
+ * equal segments, each named (a little smaller in the editor's narrow panel), with an icon of
+ * where the caption goes beside the name where there's room for both. A radio group: one Tab
+ * stop, arrows move and select.
  */
 function PlacementChoice({
   value,
@@ -365,18 +366,14 @@ function PlacementChoice({
               }
               tabIndex={selected ? 0 : -1}
               onClick={() => onChange(placement)}
-              className={`flex h-7 min-w-0 items-center justify-center gap-1 rounded-pill px-1.5 text-sm transition-colors duration-150 max-sm:h-10 ${FOCUS_RING} ${
+              className={`flex h-7 min-w-0 items-center justify-center gap-1 rounded-pill px-1 text-xs transition-colors duration-150 max-sm:h-10 @xs/rows:px-1.5 @xs/rows:text-sm ${FOCUS_RING} ${
                 selected
                   ? "bg-surface-elevated font-medium text-ink-primary"
                   : "text-ink-secondary hover:text-ink-primary"
               }`}
             >
               <PlacementIcon placement={placement} />
-              {/* The name too, where the segments are wide enough for it. */}
-              <span
-                aria-hidden="true"
-                className="hidden truncate @xs/rows:inline"
-              >
+              <span aria-hidden="true" className="truncate">
                 {name}
               </span>
             </button>
