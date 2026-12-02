@@ -140,12 +140,24 @@ pass's QA saw the estimate stay about 100 s high at the end of a long VOD's audi
 that figure: the conversion finished well inside it. 10 s holds both passes over the file on
 an ordinary machine."""
 
-AUDIO_DOWNLOAD_SHARE: Final = 85.2 / (85.2 + AUDIO_CHECK_PER_HOUR_S)
-"""The download's share of the ``downloading_audio`` stage (#287), about 89 %.
+AUDIO_DOWNLOAD_PER_HOUR_S: Final = 50.0
+"""Seconds per VOD-hour to download a VOD's audio.
 
-The pilot ingest (docs/data/pilot-report.md § 9) took 85.2 s per VOD-hour to download audio;
-checking and converting it takes `AUDIO_CHECK_PER_HOUR_S`. The stage's ``stage_fraction`` is
-the download's fraction times this, and holds there while the file is checked and converted.
+The pilot ingest (docs/data/pilot-report.md § 9) took 85.2 s per VOD-hour. Real jobs in the
+second pass (#299) took about 54 s per VOD-hour for the whole audio stage, download, check and
+conversion together (a 5.4-hour VOD's in 292 s), and the plan of 95 s per VOD-hour kept a
+ranged job's estimate near three times its real length. 50 s for the download plus
+`AUDIO_CHECK_PER_HOUR_S` plans 60 s per VOD-hour: still a little more than measured, and the
+measured download speed (`stage_fraction`) takes over as the download goes."""
+
+AUDIO_DOWNLOAD_SHARE: Final = AUDIO_DOWNLOAD_PER_HOUR_S / (
+    AUDIO_DOWNLOAD_PER_HOUR_S + AUDIO_CHECK_PER_HOUR_S
+)
+"""The download's share of the ``downloading_audio`` stage (#287), about 83 %.
+
+The download takes `AUDIO_DOWNLOAD_PER_HOUR_S`, checking and converting the file
+`AUDIO_CHECK_PER_HOUR_S`. The stage's ``stage_fraction`` is the download's fraction times
+this, and holds there while the file is checked and converted.
 `autoclipper.api.estimate.STAGE_COSTS` uses the same figures."""
 
 type FailureCode = Literal[
