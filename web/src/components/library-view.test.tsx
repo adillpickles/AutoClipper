@@ -1197,6 +1197,53 @@ describe("LibraryView", () => {
     expect(within(ok).queryByTestId("failed-cover")).toBeNull();
   });
 
+  it("leaves the middle of a cover without a thumbnail to its status pill", async () => {
+    state.listJobs.mockResolvedValueOnce(
+      page([
+        makeSummary({
+          job_id: "job_failed",
+          title: "No channel",
+          state: "failed",
+          thumbnail_url: null,
+          broadcaster_id: null,
+          broadcaster_login: null,
+          broadcaster_display_name: null,
+          result_available: false,
+          error: { code: "vod_unavailable", message: "Gone.", details: null },
+        }),
+        makeSummary({
+          job_id: "job_run",
+          video_id: "9000000002",
+          title: "Running one",
+          state: "running",
+          thumbnail_url: null,
+          result_available: false,
+          finished_at: null,
+        }),
+        makeSummary({
+          job_id: "job_ok",
+          video_id: "9000000003",
+          title: "Done one",
+          thumbnail_url: null,
+        }),
+      ]),
+    );
+    render(<LibraryView />);
+    const cover = async (name: string) =>
+      within(
+        (await screen.findByRole("link", { name })).closest(
+          "li",
+        ) as HTMLLIElement,
+      ).getByTestId("placeholder-cover");
+    // Under a pill the cover is only its tint: no file icon or avatar peeks out around it.
+    const failed = await cover("No channel");
+    expect(failed.querySelector("svg")).toBeNull();
+    expect(failed.textContent).toBe("");
+    expect((await cover("Running one")).textContent).toBe("");
+    // A finished tile has nothing in the middle, so it keeps the channel's avatar.
+    expect((await cover("Done one")).textContent).toContain("U0");
+  });
+
   it("falls back to the channel cover when a thumbnail doesn't load", async () => {
     state.listJobs.mockResolvedValueOnce(
       page([makeSummary({ thumbnail_url: "https://example.test/gone.jpg" })]),

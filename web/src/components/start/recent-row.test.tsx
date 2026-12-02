@@ -190,6 +190,72 @@ describe("RecentRow", () => {
     expect(screen.getByText("U0")).toBeTruthy();
   });
 
+  it("keeps a cover without a thumbnail clear of its status pill", async () => {
+    library([
+      summary({
+        job_id: "job_bad",
+        title: "Failed stream",
+        state: "failed",
+        broadcaster_display_name: null,
+      }),
+      summary({ job_id: "job_run", title: "Running stream", state: "running" }),
+      summary({
+        job_id: "job_q",
+        title: "Queued stream",
+        state: "queued",
+        broadcaster_display_name: null,
+      }),
+      summary({
+        job_id: "job_link",
+        title: "Link stream",
+        broadcaster_display_name: null,
+      }),
+    ]);
+    render(<RecentRow />);
+    await screen.findByRole("list", { name: "Recent analyses" });
+    const tile = (name: string) =>
+      screen.getByRole("link", { name }).closest("li") as HTMLLIElement;
+    // A finished one names what it is; under a pill there's only the wash, so no letters or
+    // avatar peek out around the pill.
+    expect(within(tile("Link stream")).getByText("Twitch VOD")).toBeTruthy();
+    expect(within(tile("Failed stream")).queryByText("Twitch VOD")).toBeNull();
+    expect(within(tile("Queued stream")).queryByText("Twitch VOD")).toBeNull();
+    expect(within(tile("Running stream")).queryByText("U0")).toBeNull();
+    expect(within(tile("Failed stream")).getByText("Failed")).toBeTruthy();
+  });
+
+  it("shows the VOD's length on a running or queued cover, as on a finished one", async () => {
+    library([
+      summary({
+        job_id: "job_run",
+        title: "Running stream",
+        state: "running",
+        duration_s: 360,
+      }),
+      summary({
+        job_id: "job_q",
+        title: "Queued stream",
+        state: "queued",
+        duration_s: 5400,
+      }),
+      summary({ job_id: "job_done", title: "Done stream", duration_s: 300 }),
+      summary({
+        job_id: "job_unknown",
+        title: "Unknown length",
+        state: "running",
+        duration_s: null,
+      }),
+    ]);
+    render(<RecentRow />);
+    await screen.findByRole("list", { name: "Recent analyses" });
+    const tile = (name: string) =>
+      screen.getByRole("link", { name }).closest("li") as HTMLLIElement;
+    expect(within(tile("Running stream")).getByText("6:00")).toBeTruthy();
+    expect(within(tile("Queued stream")).getByText("1:30:00")).toBeTruthy();
+    expect(within(tile("Done stream")).getByText("5:00")).toBeTruthy();
+    expect(within(tile("Unknown length")).queryByText(/^\d+:\d\d$/)).toBeNull();
+  });
+
   it("removes one after a confirm, with the older analysis behind it, and focuses the next tile", async () => {
     const older = summary({
       job_id: "job_old",

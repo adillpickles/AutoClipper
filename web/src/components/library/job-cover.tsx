@@ -23,12 +23,18 @@ export function JobCover({
   job,
   size = "large",
   zoom = false,
+  emblem = true,
 }: {
   job: JobSummary;
   /** `small` for the All view's row thumbnails: a smaller avatar or icon. */
   size?: "large" | "small";
   /** Grow the image a little while the tile is hovered (gallery tiles). */
   zoom?: boolean;
+  /**
+   * Draw the avatar or file icon in the middle of a cover without a thumbnail. Off where a status
+   * pill sits in the middle (a running, queued or failed tile), so nothing peeks out around it.
+   */
+  emblem?: boolean;
 }) {
   // The URL that failed to load, so a new thumbnail URL gets its own try.
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
@@ -53,7 +59,7 @@ export function JobCover({
           }`}
         />
       ) : (
-        <PlaceholderCover job={job} size={size} />
+        <PlaceholderCover job={job} size={size} emblem={emblem} />
       )}
       {failed && (
         <span
@@ -69,13 +75,15 @@ export function JobCover({
   );
 }
 
-/** The cover of a job without a thumbnail: its channel's tint and avatar. */
+/** The cover of a job without a thumbnail: its channel's tint and, with `emblem`, its avatar. */
 function PlaceholderCover({
   job,
   size,
+  emblem,
 }: {
   job: JobSummary;
   size: "large" | "small";
+  emblem: boolean;
 }) {
   const hue = coverHue(job);
   const known = channelKey(job) !== NO_CHANNEL;
@@ -88,19 +96,20 @@ function PlaceholderCover({
         backgroundImage: `radial-gradient(120% 90% at 20% 15%, hsl(${hue} 55% 30% / 0.9), transparent 60%), linear-gradient(135deg, hsl(${hue} 40% 17%), hsl(${(hue + 40) % 360} 45% 9%))`,
       }}
     >
-      {known ? (
-        <Avatar
-          src={job.profile_image_url ?? null}
-          name={channelName(job)}
-          size={size === "small" ? "sm" : "xl"}
-          decorative
-          className="ring-2 ring-white/15"
-        />
-      ) : (
-        <FileVideoIcon
-          className={`text-white/55 ${size === "small" ? "size-4" : "size-8"}`}
-        />
-      )}
+      {emblem &&
+        (known ? (
+          <Avatar
+            src={job.profile_image_url ?? null}
+            name={channelName(job)}
+            size={size === "small" ? "sm" : "xl"}
+            decorative
+            className="ring-2 ring-white/15"
+          />
+        ) : (
+          <FileVideoIcon
+            className={`text-white/55 ${size === "small" ? "size-4" : "size-8"}`}
+          />
+        ))}
     </span>
   );
 }
