@@ -1,12 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 import { MAIN_CONTENT_ID } from "@/components/shell/main-content";
 import { Avatar } from "@/components/ui/avatar";
 import { Button, FOCUS_RING } from "@/components/ui/button";
 import { Dialog, DialogHeader } from "@/components/ui/dialog";
+import { useEdgeFade } from "@/components/ui/edge-fade";
 import { IconButton } from "@/components/ui/icon-button";
 import { ChevronRightIcon, TrashIcon } from "@/components/ui/icons";
 import { MediaChip, MediaTile } from "@/components/ui/media-tile";
@@ -318,6 +319,16 @@ export function RecentRow() {
   /** A job whose tile link takes focus once the list shows it, or `FOCUS_PAGE`. */
   const focusAfter = useRef<string | null>(null);
   const listRef = useRef<HTMLUListElement | null>(null);
+  // On a phone the covers are one row that scrolls sideways, fading at the edge that has more
+  // (from 640px they're a grid, which never overflows, so there's no fade).
+  const [fadeTarget, fadeStyle] = useEdgeFade<HTMLUListElement>();
+  const setList = useCallback(
+    (element: HTMLUListElement | null) => {
+      listRef.current = element;
+      fadeTarget(element);
+    },
+    [fadeTarget],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -446,7 +457,8 @@ export function RecentRow() {
         </Link>
       </div>
       <ul
-        ref={listRef}
+        ref={setList}
+        style={fadeStyle}
         aria-label="Recent analyses"
         className="-mx-4 flex snap-x snap-mandatory [scrollbar-width:none] gap-4 overflow-x-auto px-4 pb-1 sm:mx-0 sm:grid sm:snap-none sm:grid-cols-2 sm:gap-x-5 sm:gap-y-7 sm:overflow-visible sm:px-0 lg:grid-cols-3 xl:grid-cols-4"
       >

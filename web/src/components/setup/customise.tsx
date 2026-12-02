@@ -15,6 +15,7 @@ import {
 } from "@/components/start/output-tone";
 import { ToneSelector } from "@/components/start/tone-selector";
 import { FOCUS_RING } from "@/components/ui/button";
+import { useEdgeFade } from "@/components/ui/edge-fade";
 import { ChevronDownIcon } from "@/components/ui/icons";
 import { InfoTip } from "@/components/ui/info-tip";
 import { SegmentedToggle } from "@/components/ui/segmented-toggle";
@@ -74,6 +75,8 @@ export function Customise({
   onChange: (next: SetupDraft) => void;
 }) {
   const [open, setOpen] = useState(false);
+  // The clip lengths scroll sideways on a narrow phone, fading at the edge that has more.
+  const [lengthsRef, lengthsFade] = useEdgeFade<HTMLDivElement>();
   const regionId = useId();
   const captionsLabelId = useId();
   const set = (next: Partial<SetupDraft>) => onChange({ ...draft, ...next });
@@ -128,22 +131,29 @@ export function Customise({
         {draft.clips && (
           <>
             <Row label="Clip length">
-              <SegmentedToggle<ClipLength>
-                label="Clip length"
-                options={CLIP_LENGTH_ORDER.map((length) => {
-                  const [low, high] = CLIP_LENGTHS_S[length];
-                  return {
-                    value: length,
-                    label:
-                      length === "auto"
-                        ? `${clipLengthName(length)} ${low}–${high}s`
-                        : `${low}–${high}s`,
-                  };
-                })}
-                value={draft.clipLength}
-                onChange={(clipLength) => set({ clipLength })}
-                className="max-w-full [scrollbar-width:none] overflow-x-auto"
-              />
+              <div
+                ref={lengthsRef}
+                style={lengthsFade}
+                data-testid="clip-length-row"
+                className="max-w-full [scrollbar-width:none] overflow-x-auto [&::-webkit-scrollbar]:hidden"
+              >
+                <SegmentedToggle<ClipLength>
+                  label="Clip length"
+                  options={CLIP_LENGTH_ORDER.map((length) => {
+                    const [low, high] = CLIP_LENGTHS_S[length];
+                    return {
+                      value: length,
+                      label:
+                        length === "auto"
+                          ? `${clipLengthName(length)} ${low}–${high}s`
+                          : `${low}–${high}s`,
+                    };
+                  })}
+                  value={draft.clipLength}
+                  onChange={(clipLength) => set({ clipLength })}
+                  className="w-max"
+                />
+              </div>
             </Row>
             <Row label="Layout">
               <LayoutThumbPicker
