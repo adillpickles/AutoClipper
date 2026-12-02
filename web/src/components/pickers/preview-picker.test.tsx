@@ -80,6 +80,36 @@ describe("PreviewPicker", () => {
     expect(radio("Beta").querySelector("svg")).toBeNull();
   });
 
+  it("keeps each name on one line in a row, so the check never pushes it onto a second", () => {
+    const { unmount } = render(
+      <PreviewPicker
+        label="Pick"
+        options={OPTIONS}
+        value="a"
+        onChange={() => {}}
+        layout="row"
+      />,
+    );
+    const name = (value: string) =>
+      within(radio(value)).getByText(value, { selector: "span" });
+    expect(name("Alpha").className).toContain("whitespace-nowrap");
+    expect(name("Alpha").querySelector("svg")).toBeTruthy();
+    expect(name("Beta").className).toContain("whitespace-nowrap");
+    unmount();
+    // A grid's columns can be narrow (a phone), so a long name wraps there instead.
+    render(
+      <PreviewPicker
+        label="Pick"
+        options={OPTIONS}
+        value="a"
+        onChange={() => {}}
+        layout="grid"
+      />,
+    );
+    expect(name("Alpha").className).not.toContain("whitespace-nowrap");
+    expect(name("Alpha").className).toContain("break-words");
+  });
+
   it("describes every option under its name with `each`", () => {
     render(<Picker describe="each" />);
     expect(radio("Alpha").getAttribute("aria-describedby")).toBeTruthy();
