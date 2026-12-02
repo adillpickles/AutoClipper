@@ -770,20 +770,22 @@ export function ClipTimeline(props: ClipTimelineProps) {
               </div>
 
               {/* Where the export switches framing (a clip framed in parts): a dashed line
-                  through the chip and the frames, under the trim handles and the playhead. */}
+                  through the frames (a little past them, clear of the chip's title), under the
+                  trim handles and the playhead. */}
               {switches.map((change) => (
                 <span
                   key={change.atS}
                   aria-hidden="true"
                   data-testid="timeline-framing-switch"
                   title={`The clip switches to ${change.shows} here`}
-                  className="absolute top-0 z-10 flex w-2.5 -translate-x-1/2 justify-center"
+                  className="absolute z-10 flex w-2.5 -translate-x-1/2 justify-center"
                   style={{
                     left: timeToX(change.atS, view),
-                    height: FILM_TOP + FILM_H - CHIP_TOP,
+                    top: FILM_TOP - CHIP_TOP - GAP,
+                    height: FILM_H + 2 * GAP,
                   }}
                 >
-                  <span className="h-full border-l-2 border-dashed border-white/85" />
+                  <span className="h-full border-l-2 border-dashed border-white drop-shadow-[0_0_1px_rgb(0_0_0)]" />
                 </span>
               ))}
 
