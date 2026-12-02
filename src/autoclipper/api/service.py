@@ -2950,6 +2950,7 @@ class MockService:
             return _FramingCheck(None)
         source, offset_s, leased = at_hand
         failed: list[bool] = []
+        framings: list[ClipFraming] = []
         try:
             spec = self._clip_spec(
                 job, request, source, offset_s, self.output_dir / "exports" / "framing-check.mp4"
@@ -2959,6 +2960,7 @@ class MockService:
                 region=self.export_region,
                 facecam_detector=self.facecam_detector,
                 on_warning=lambda warning: failed.append(warning.detection_failed),
+                on_framing=framings.append,
                 learn=False,
             )
         except Exception:  # a check that can't run leaves the finished render in place
@@ -2973,7 +2975,13 @@ class MockService:
             self._release_segment_path(leased)
         if any(failed):
             return _FramingCheck(None)
-        return _FramingCheck(layout_fingerprint(layout), layout_signature(layout))
+        framing = framings[-1] if framings else None
+        return _FramingCheck(
+            layout_fingerprint(layout),
+            layout_signature(layout),
+            facecam_source=None if framing is None else framing.facecam_source,
+            remembered=None if framing is None else framing.remembered,
+        )
 
     def _source_at_hand(
         self, job: _JobRecord, candidate: Candidate, request: CreateExportRequest
@@ -5840,6 +5848,7 @@ class MockService:
                 note_kind=note_kind if record.layout_note else None,
                 parts=None if framing is None else _framed_parts(framing, offset_s),
                 remembered=None if framing is None else framing.remembered,
+                facecam_source=None if framing is None else framing.facecam_source,
             )
         self._finish_render(record, file=target)
 
@@ -5950,11 +5959,14 @@ class _FramingCheck(NamedTuple):
     """What `MockService._framing_check` found.
 
     `fingerprint` is the layout fingerprint a render would encode now, or None when it couldn't
-    tell; `layout` is that layout's `layout_signature`.
+    tell; `layout` is that layout's `layout_signature`; `facecam_source` and `remembered` say
+    where its facecam would come from (`ClipFraming`).
     """
 
     fingerprint: str | None
     layout: object = None
+    facecam_source: str | None = None
+    remembered: str | None = None
 
 
 class _Replace(NamedTuple):
@@ -5976,7 +5988,9 @@ def _framing_matches(framing: RenderFraming | None, check: _FramingCheck) -> boo
     is a reason to render again. One that would drop the render's facecam, or show a facecam in
     another place (every one of the render's boxes elsewhere: the memory's place for the VOD's
     other scenes, which another face in this clip can confirm), isn't: the render's own framing
-    of its clip stands. A render saved without a layout renders again.
+    of its clip stands, unless its box was only a guess (estimated around a face, or the channel
+    preset): a facecam detected in the clip or remembered for the VOD replaces that even in
+    another place. A render saved without a layout renders again.
     """
     if framing is None or check.fingerprint is None:
         return False
@@ -5989,7 +6003,20 @@ def _framing_matches(framing: RenderFraming | None, check: _FramingCheck) -> boo
     rendered, now = _facecam_boxes(framing.layout), _facecam_boxes(check.layout)
     if rendered and not now:
         return True  # never drop a facecam the clip showed
-    return bool(rendered) and not any(same_place(box, other) for box in now for other in rendered)
+    elsewhere = bool(rendered) and not any(
+        same_place(box, other) for box in now for other in rendered
+    )
+    if elsewhere and _guessed(framing) and (check.facecam_source == "detected" or check.remembered):
+        # The render's box was only estimated around a face or the channel preset: a facecam
+        # found in the clip, or the one remembered for the VOD, is better evidence wherever it
+        # is. Renders saved before the source was kept (None) stand, as before.
+        return False
+    return elsewhere
+
+
+def _guessed(framing: RenderFraming) -> bool:
+    """Whether a render's facecam box was a guess: estimated or the preset, not remembered."""
+    return framing.facecam_source in ("estimated", "preset") and framing.remembered is None
 
 
 def _facecam_boxes(signature: object) -> list[tuple[float, float, float, float]]:

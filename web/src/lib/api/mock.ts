@@ -691,7 +691,7 @@ function mediaFor(
  * `layout_note_kind` `no_facecam`, one `gameplay` part).
  */
 export const MOCK_STACKED_FALLBACK_NOTE =
-  "No facecam found in this clip, so it's framed on the gameplay.";
+  "No facecam found in this clip, so it's framed on the middle of the picture.";
 
 /**
  * What a finished `screenshare` export reports in the mock: without a facecam in the sample

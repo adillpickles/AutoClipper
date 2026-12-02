@@ -286,6 +286,10 @@ class RenderFraming:
         remembered: ``vod`` or ``channel`` when its facecam came from the facecam memory.
         layout: `autoclipper.export.clip.layout_signature` of the encoded layout, so reuse can
             tell a shift a viewer would see from one they wouldn't (`layouts_close`).
+        facecam_source: Where its facecam box came from (`ClipFraming.facecam_source`:
+            ``detected``, ``estimated``, ``preset`` or ``configured``), or None when it showed
+            none or was saved before this was kept. A box that was only estimated or a preset
+            gives way to one found in the clip or remembered (`_framing_matches`).
     """
 
     fingerprint: str | None = None
@@ -293,6 +297,7 @@ class RenderFraming:
     parts: tuple[FramedPart, ...] | None = None
     remembered: Literal["vod", "channel"] | None = None
     layout: object = None
+    facecam_source: str | None = None
 
     def to_json(self) -> str:
         """The framing as saved in the ``framing_json`` column."""
@@ -305,6 +310,7 @@ class RenderFraming:
                 else [part.model_dump(mode="json") for part in self.parts],
                 "remembered": self.remembered,
                 "layout": self.layout,
+                "facecam_source": self.facecam_source,
             },
             separators=(",", ":"),
         )
@@ -328,6 +334,7 @@ class RenderFraming:
                 else tuple(FramedPart.model_validate(part) for part in parts),
                 remembered=remembered if remembered in ("vod", "channel") else None,
                 layout=data.get("layout"),
+                facecam_source=_parse_opt_str(data.get("facecam_source"), "facecam_source"),
             )
         except (ValueError, TypeError) as exc:
             log.warning("ignoring an unreadable saved framing: %s", exc)

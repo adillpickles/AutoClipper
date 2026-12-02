@@ -176,7 +176,7 @@ class ClipFraming:
                 "The facecam is on screen only for moments in this clip, so it's framed on the "
                 "gameplay."
             )
-        return "No facecam found in this clip, so it's framed on the gameplay."
+        return "No facecam found in this clip, so it's framed on the middle of the picture."
 
     def layout(self, interval: Interval) -> Layout:
         """The layout that renders this framing over `interval` (a `TimedLayout` for parts)."""
