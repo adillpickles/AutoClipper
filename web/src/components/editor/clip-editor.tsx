@@ -660,6 +660,12 @@ export function ClipEditor() {
       : null;
   const framingEdited =
     Object.keys(mainEdits).length > 0 || facecamEdit !== null;
+  // A Split facecam export left to the server's framing is framed part by part as the camera
+  // changes (§ 6.2 `parts`); a moved box frames it one way throughout.
+  const framedParts =
+    layout === "stacked" && requestCrop === null && requestFacecamCrop === null
+      ? (framingReady?.parts ?? null)
+      : null;
   const cropActive = cropMode && usesMainCrop(layout);
 
   // --- Media and trim --------------------------------------------------------------------
@@ -1509,6 +1515,7 @@ export function ClipEditor() {
           playheadS={playheadS}
           lead={lead}
           mediaStartS={mediaStartS}
+          parts={framedParts}
           onTrim={trimFromTimeline}
           onSeek={seekToVodTime}
           onTogglePlay={togglePlay}

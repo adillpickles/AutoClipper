@@ -1171,6 +1171,33 @@ describe("ClipEditor", () => {
     ).toBeNull();
   });
 
+  it("marks on the timeline where a Split facecam export framed in parts switches", async () => {
+    api.getJob.mockResolvedValue(makeJob(jobOptions({ layout: "stacked" })));
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    api.getFraming.mockResolvedValue({
+      ...FRAMING_READY,
+      parts: [
+        { start_s: 118, end_s: 131, kind: "facecam" },
+        { start_s: 131, end_s: 148, kind: "full_camera" },
+      ],
+    });
+
+    render(<ClipEditor />);
+    await readyCanvas();
+    await waitForMediaLimits();
+    await vi.waitFor(() =>
+      expect(screen.getAllByTestId("timeline-framing-switch")).toHaveLength(1),
+    );
+    expect(
+      screen.getByTestId("timeline-framing-switch").getAttribute("title"),
+    ).toBe("The clip switches to the streamer's camera here");
+
+    // Another layout isn't framed in parts.
+    await pickLayout("Fill");
+    expect(screen.queryByTestId("timeline-framing-switch")).toBeNull();
+  });
+
   it("keeps a black frame, not a placeholder, in crop mode when the preview can't play", async () => {
     api.getResult.mockResolvedValue(RESULT);
     api.getCandidateMedia.mockResolvedValue({
