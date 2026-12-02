@@ -15,6 +15,9 @@
 - **Seeds** 0–99 for the random scorer and 0 for the 1,000 VOD bootstrap
   resamples. Average the random scorer's metrics within each VOD before
   resampling VODs.
+- **Run ID and code** `exp-004-baselines`, Git commit
+  `e85e0cc133d8fc548a16eb25d285f8c595ddca59` on macOS ARM64, with the locked
+  dependencies.
 
 ## Reproduce the run
 
@@ -28,6 +31,7 @@ uv run --locked python scripts/evaluate_baselines.py \
     --config experiments/exp-004-baselines/config.yaml \
     --data-dir "/path/to/frozen-data-root" \
     --out artifacts/reports/exp-004-baselines/metrics.json
+cmp artifacts/reports/exp-004-baselines/metrics.json experiments/exp-004-baselines/metrics.json
 ```
 
 The baselines use the saved z-scores on their original windows, with the
@@ -39,4 +43,32 @@ write-up.
 
 ## Results
 
-TBD. This protocol was written before the real-data run.
+The fold contains 5 VODs from one streamer, with 7,297 scored windows and
+554 observed moments. All 5 VODs contributed to both metrics. No scored
+window had a null or NaN scorer input or a dataset mute flag. The intervals
+below are 95% VOD-bootstrap intervals. The checked-in
+[`metrics.json`](metrics.json) matches two independent invocations byte for
+byte and pins the frozen manifest by SHA-256.
+
+| Baseline | Hit rate@10 (95% CI) | Top-clip recall@10 (95% CI) |
+|---|---:|---:|
+| Random | 80.6% (77.5–83.6%) | 13.4% (10.1–16.8%) |
+| Chat spike | 76.0% (66.0–86.0%) | 19.0% (4.0–38.0%) |
+| Loudness | 86.0% (82.0–90.0%) | 14.0% (4.0–23.0%) |
+| Chat + loudness | 84.0% (80.0–88.0%) | 20.0% (0.0–50.0%) |
+
+## Conclusion
+
+The point estimates refute the prespecified ordering on this split. Loudness
+led hit rate, while chat plus loudness led top-clip recall. Random exceeded
+chat spike on hit rate. The intervals overlap, and resampling five VODs from
+one streamer only describes variation within that sample.
+
+## Notes and caveats
+
+Hit rate measures overlap with any observed moment within the matching
+tolerance. With 554 moments across five VODs, there are many opportunities to
+match. Top-clip recall measures recovery of the most-viewed moments. Neither
+metric includes a human judgment of whether the candidate is ready to post.
+The validation streamer is a large pilot channel, so the run leaves
+generalization to small channels unmeasured.

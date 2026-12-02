@@ -3,15 +3,15 @@
 | | |
 |---|---|
 | **Status** | Current. Start with § 0; the later sections are the fuller protocol to grow into. |
-| **Last updated** | 2026-11-28 |
+| **Last updated** | 2026-12-01 |
 
-> **No results exist yet.** This doc defines how results will be produced. Never put numbers in docs unless they come from a run recorded in `experiments/`.
+> The [dataset v1 baseline experiment](../../experiments/exp-004-baselines/README.md) records the first validation results. Report numbers from runs recorded in `experiments/`.
 
 ## 0. Start simple
 
-**Step 1: first numbers.** For each VOD of the test streamer, take the scorer's top 10 candidate moments. **Hit rate@10** is the fraction that match a viewer-clip moment within ±15 seconds, one to one (§ 3). Average over VODs and compare the four baselines: random, chat spike, loudness, and chat + loudness. Also report **top-clip recall@10**: of the moments holding the VOD's 5 most-viewed clips, how many our top 10 found.
+**Step 1: first numbers.** For each VOD of the held-out streamer, take the scorer's top 10 candidate moments. **Hit rate@10** is the fraction that match a viewer-clip moment within ±15 seconds, one to one (§ 3). Average over VODs and compare the four baselines: random, chat spike, loudness, and chat + loudness. Also report **top-clip recall@10**: of the moments holding the VOD's 5 most-viewed clips, how many our top 10 found. Use the validation streamer for development comparisons and reserve the test streamer for final reporting. Report 95% VOD-bootstrap intervals for both metrics.
 
-**Step 2: sharper.** NDCG@10 with relevance from relative clip views; rotate the test streamer across all five folds; 95% bootstrap intervals over VODs; the small-streamer simulation (§ 6).
+**Step 2: sharper.** Add NDCG@10 with relevance from relative clip views, rotate the test streamer across all five folds, and run the small-streamer simulation (§ 6).
 
 **Step 3: people.** Blind taste test: classmates compare our clips with the chat-spike baseline's side by side, without knowing which is which, and may also rate each from 1 to 5 (§ 7).
 
@@ -41,7 +41,8 @@ If a learned model does not beat chat + loudness, report that outcome for the ev
 
 ## 3. Top-10 metrics
 
-Unit: the top 10 candidates of one test VOD. Metrics are averaged over test VODs.
+The unit is the top 10 candidates of one held-out VOD. Average per-VOD metrics
+over the reported split.
 
 **Matching.** A candidate `[s, e)` matches an observed moment `[ms, me)` when the intervals overlap after widening the moment by `TOL_S = 15` s on each side: `s < me + 15` and `e > ms − 15`. Matching is one-to-one: process candidates in descending score (earlier start, then candidate ID breaks ties); each takes the unclaimed matching moment with the largest overlap with its widened interval `[ms − 15, me + 15)` (then earliest start, then `moment_id`). Each moment is matched at most once. Candidates are produced without ground-truth access.
 
@@ -151,7 +152,19 @@ Template table:
 ## 9. Implementation notes
 
 - All metrics live in `autoclipper.eval` with unit tests on hand-computed toy examples.
-- The evaluation CLI writes `artifacts/reports/<run_id>/metrics.json` plus a Markdown summary (`summary.md`) with the dataset version, the moments' label rules version and clip reading (`label_rules_version`, `clip_position`), git commit (`-dirty` if tracked files changed) and seed; the summary `metrics.json` is copied into the experiment's folder ([experiments](experiments.md)). For now it takes the scorer's candidates directly, since candidate generation from window predictions is #27:
+- The [dataset v1 baseline runner](../../experiments/exp-004-baselines/README.md#reproduce-the-run)
+  selects VODs from the saved validation fold and uses every window. It runs
+  the named scorers on the saved features in their original windows with the
+  shared candidate generator and its configured padding. This run uses the
+  derived bundle for discovery and uses the pinned snapshots for evaluation.
+  Its aggregate `metrics.json` is deterministic. The experiment README records
+  the run ID and Git commit.
+- The evaluation CLI accepts an existing candidate table and writes
+  `artifacts/reports/<run_id>/metrics.json` plus a Markdown summary
+  (`summary.md`) with the dataset version, the moments' label rules version and
+  clip reading (`label_rules_version`, `clip_position`), git commit (`-dirty` if
+  tracked files changed) and seed. Keep the per-VOD report under `artifacts/`
+  ([experiments](experiments.md)).
 
   ```bash
   uv run autoclipper evaluate --candidates c.parquet --moments moments.parquet --clips clips.parquet \

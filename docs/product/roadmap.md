@@ -56,8 +56,8 @@ The app was built against fake data from day one, so it never waited for the mod
 | Week of | Goal | Main issues | State |
 |---|---|---|---|
 | **Nov 2** | **Data and building blocks.** Download chat + audio for the five pilot channels (about 5 VODs each). Merge audio download and vertical export. Viewer clips, time windows, chat and audio features. Backend with a fake job; app screens on fake data. | #17, #19, #20, #22, #23, #24, #28, #29, #30, #31, #34, #35 | ✅ Done |
-| **Nov 9** | **First numbers and a working app on fake data.** Baselines, evaluation, candidate moments, labels and splits. Captions and export endpoint. App talks to the backend end to end. | #21, #25, #26, #27, #32, #33, #36, #38 | ✅ Done (baseline numbers on real data wait for #40) |
-| **Nov 16** | **Real VOD in, real clips out.** Training command, dataset v1, logistic regression and LightGBM. Analyze command and real jobs in the app with real media. Highlights video renderer and its button in the app. | #39, #40, #41, #42, #43, #44, #45, #46, #71, #72 | 🟡 App side done; #40–#43 open |
+| **Nov 9** | **First numbers and a working app on fake data.** Baselines, evaluation, candidate moments, labels and splits. Captions and export endpoint. App talks to the backend end to end. | #21, #25, #26, #27, #32, #33, #36, #38 | ✅ Done |
+| **Nov 16** | **Real VOD in, real clips out.** Training command, dataset v1, logistic regression and LightGBM. Analyze command and real jobs in the app with real media. Highlights video renderer and its button in the app. | #39, #40, #41, #42, #43, #44, #45, #46, #71, #72 | 🟡 App side done, dataset v1 frozen, baseline validation recorded. Real model runs pending. |
 | **Nov 23** (Thanksgiving) | **Best scorer in the app, then polish.** Ship the best model, end-to-end test. Then Should items: laughter/scream detector, LLM rerank with reasons, snap clips to speech pauses, timeline view. | #47, #48, #63, #64, #65, #66, #67 | 🟡 Polish done; #47 waits on #42/#43 |
 | **Nov 30** | **Freeze Wed Dec 2.** Dataset and models if they land, results write-up, taste test, demo prep (due Thu Dec 3, 6:30 pm). | #40–#43, #47, #49, #50, #69 | Next |
 | **Dec 4 – Dec 14** | Demo of Demos (Fri Dec 4), dress rehearsal (Fri Dec 11), Demo Night (Mon Dec 14) | #50 | |
@@ -67,7 +67,7 @@ The app was built against fake data from day one, so it never waited for the mod
 | Milestone | Done when | State |
 |---|---|---|
 | **M1 Data** | Pilot VODs collected and reusable through the team's chosen storage; chat, audio and viewer clips parsed for each | ✅ 25 VODs (#35) |
-| **M2 Baselines** | Baseline hit rate@10 on a held-out streamer, reproducible from one command | 🟡 Command built; real numbers wait for #40, #41 |
+| **M2 Baselines** | Baseline hit rate@10 on a held-out streamer, reproducible from one command | [Validation reference recorded in exp-004](../../experiments/exp-004-baselines/README.md) (#41) |
 | **M3 Model + export** | A trained model compared with the baselines; any interval exports as a captioned 9:16 MP4, and a list of moments as a 16:9 highlights video | 🟡 Export and highlights done; real-data models #42, #43 |
 | **M4 App end to end** | A real VOD goes in, 10 ranked clips and a highlights video come out in the app | ✅ Demo VOD 2941757172 |
 | **M5 Demo** | A classmate uses the app without help; results written up honestly | Not started (#49, #50, #69) |
