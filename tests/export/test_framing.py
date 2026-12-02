@@ -378,3 +378,76 @@ def test_a_box_holding_every_face_isnt_grown() -> None:
     faces: list[Region] = [(0.83, 0.1, 0.05, 0.12), (0.84, 0.16, 0.05, 0.12)]
 
     assert holding_faces(webcam, faces) == webcam
+
+
+# --- A streamer who moves ----------------------------------------------------------------------
+
+
+def _moving_camera(
+    centers: Sequence[float], width: float = 0.1
+) -> tuple[FacecamDetection, Interval]:
+    """A full-camera clip whose face is centered at `centers` (one per sample, 2.5 s apart)."""
+    samples = tuple(
+        FacecamSample(SPACING_S * (i + 0.5), "full_camera", (c - width / 2, 0.3, width, 0.2))
+        for i, c in enumerate(centers)
+    )
+    found = FacecamDetection(
+        "full_camera", None, samples[0].face, len(samples), len(samples), "test", samples
+    )
+    return found, Interval(0.0, SPACING_S * len(samples))
+
+
+def _holds(part: FramedPart, face: Region, aspect: float = 16 / 9) -> bool:
+    """Whether the part's 9:16 crop shows the whole face (centered on the focus, in the frame)."""
+    window = (9 / 16) / aspect
+    center = 0.5 if part.focus is None else part.focus
+    left = min(max(center - window / 2, 0.0), 1.0 - window)
+    return left <= face[0] and face[0] + face[2] <= left + window
+
+
+def test_a_streamer_who_walks_across_the_room_is_followed_part_by_part() -> None:
+    """The issue: one focus for a long camera part left a moving streamer half out of frame.
+    Walking from the left third to the right third splits the part, and every face is whole."""
+    centers = [0.25] * 5 + [0.5] * 4 + [0.75] * 5
+    found, interval = _moving_camera(centers)
+
+    parts = plan_parts(found, interval, None)
+
+    assert kinds(parts) == ["full_camera"] * 3
+    assert [part.focus for part in parts] == pytest.approx([0.25, 0.5, 0.75])
+    assert (parts[0].start_s, parts[-1].end_s) == (interval.start_s, interval.end_s)
+    assert all(a.end_s == b.start_s for a, b in pairwise(parts))
+    for sample in found.samples:
+        (part,) = [p for p in parts if p.start_s <= sample.time_s < p.end_s]
+        assert sample.face is not None
+        assert _holds(part, sample.face)
+    assert ClipFraming(parts, found).full_camera  # still a camera clip, framed in places
+
+
+def test_a_streamer_who_moves_within_the_crop_keeps_one_part() -> None:
+    found, interval = _moving_camera([0.45, 0.5, 0.55, 0.5, 0.48, 0.52, 0.5])
+
+    parts = plan_parts(found, interval, None)
+
+    assert kinds(parts) == ["full_camera"]
+    assert parts[0].focus == pytest.approx(0.5)
+
+
+def test_a_brief_step_aside_doesnt_cut_a_piece_shorter_than_a_part() -> None:
+    # One sample (2.5 s) far to the side is shorter than MIN_PART_S: it joins its neighbour.
+    found, interval = _moving_camera([0.3] * 4 + [0.8] + [0.3] * 4)
+
+    parts = plan_parts(found, interval, None)
+
+    assert kinds(parts) == ["full_camera"]
+    assert parts[0].focus == pytest.approx(0.3)
+
+
+def test_a_streamer_pacing_back_and_forth_stays_within_the_part_limit() -> None:
+    centers = [c for _ in range(8) for c in (0.2, 0.2, 0.8, 0.8)]
+    found, interval = _moving_camera(centers)
+
+    parts = plan_parts(found, interval, None)
+
+    assert len(parts) <= MAX_PARTS
+    assert set(kinds(parts)) == {"full_camera"}
