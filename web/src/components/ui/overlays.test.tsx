@@ -143,7 +143,12 @@ describe("Tooltip", () => {
     act(() => vi.advanceTimersByTime(400));
     expect(screen.getByRole("tooltip", { hidden: true })).toBeTruthy();
     fireEvent.mouseLeave(button);
-    fireEvent.pointerDown(button, { pointerType: "touch" });
+    // A pen's tap is a tap too.
+    fireEvent.pointerDown(button, { pointerType: "pen" });
+    fireEvent.mouseEnter(button);
+    act(() => vi.advanceTimersByTime(400));
+    expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull();
+    fireEvent.mouseLeave(button);
     fireEvent.keyDown(document, { key: "Tab" });
     act(() => button.focus());
     expect(screen.getByRole("tooltip", { hidden: true })).toBeTruthy();
