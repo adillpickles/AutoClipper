@@ -1,7 +1,7 @@
 # Dataset v1: acceptance and handoff (#40)
 
 This is the checklist for finishing [issue #40](https://github.com/adillpickles/AutoClipper/issues/40)
-and [PR #284](https://github.com/adillpickles/AutoClipper/pull/284). The
+after the dataset build merged in [PR #284](https://github.com/adillpickles/AutoClipper/pull/284). The
 [build report](dataset-v1.md) records the frozen dataset; the
 [audit](dataset-v1-audit.md) records verification and fixes.
 
@@ -11,43 +11,49 @@ and [PR #284](https://github.com/adillpickles/AutoClipper/pull/284). The
 - [x] Quality exceptions are recorded in the private dataset README and QC report.
 - [x] Original outputs, local rebuild and extracted bundle pass verification.
 - [x] Selected VODs, coverage, all seeded folds, label weights and feature schemas pass verification.
-- [ ] Watch the ten seeded positives and ten confident negatives at normal speed
-  with audio, and record the observations.
-- [ ] A teammate rebuilds from the shared sources in a fresh root and records
-  matching counts and the comparison result.
-- [ ] Confirm the derived dataset and review bundles are accessible in team storage.
+- [x] Review the ten seeded positives and ten confident negatives at 1× with
+  audible audio and record observations for all twenty labeled windows.
+- [x] A teammate rebuilt from a fresh copy of the shared sources and matched
+  the frozen counts and all seven table hashes.
+- [x] Team access to the dataset, review and acceptance bundles confirmed.
 
-The two viewing/rebuild checks require actual observations and a teammate's
-execution record. Existing frame-sequence notes and local checks do not complete
-them. Keep the issue open until the evidence below is recorded.
+The playback review and teammate rebuild were completed on 2026-12-01.
+The records contain the operators, UTC completion times, observations and
+verification output. The rebuild used the pinned checkout and a fresh copy of
+the verified inputs on macOS ARM64.
+
+- [Playback review](https://drive.google.com/file/d/1p73T2bT7nFYGYw_qBQ1HXL67qoIuQEuj/view)
+- [Rebuild attestation](https://drive.google.com/file/d/1ejoLh2qx5IPNxRNnilbzlo3HB3nPwngN/view)
+- [Rebuild command log](https://drive.google.com/file/d/1buf_EjaFlVU56vttKf4y3n1oK1AxW8ma/view)
 
 ## Artifacts and access
 
-The [team Drive folder](https://drive.google.com/drive/folders/1_1UBZ9bxM6yUxjjTOvarANmXPQbq8MKt)
-contains the existing
-[source collection](https://drive.google.com/drive/folders/1nclXvRc0Od8VrjL-vmnqR6jPWt8ma9xD).
-The compact derived dataset and review video are separate bundles:
+The team confirmed access on 2026-11-30. The
+[Dataset v1 handoff folder](https://drive.google.com/drive/folders/1-1_PTnUQ1DlXJVgx4eYJYRxfZW_N75ld)
+contains the three ZIPs. The
+[source collection](https://drive.google.com/drive/folders/1nclXvRc0Od8VrjL-vmnqR6jPWt8ma9xD)
+is a sibling folder with the inputs for a fresh rebuild.
 
-- `data/pilot-v1/dataset-v1.zip`: seven tables, manifest, split, QC, configs and
+The bundle contents and local SHA-256 values are:
+
+- `dataset-v1.zip`: seven tables, manifest, split, QC, configs and
   existing visual-review notes; SHA-256
   `79f1e8fce28d10bcb0e00f1b05720cdcdf2ccb41144580a724414f506291478b`.
-- `data/pilot-v1/review-v1.zip`: the twenty review MP4s and their existing notes;
+- `review-v1.zip`: the twenty review MP4s and their existing notes;
   SHA-256 `21807d2a9b901b9aff9e3517c5a422f54b495799965237ab59f8e551f8c65f38`.
-- `data/pilot-v1/acceptance-v1.zip`: this handoff and blank playback/rebuild
-  evidence templates. A blank template is not completed evidence.
+- `acceptance-v1.zip`: the original handoff and blank playback/rebuild evidence
+  templates. SHA-256
+  `4faebe932100a1908679f61d8aa462395b53cd2a21dd7bb1af11ee1be140319e`.
 
-These paths are local and git-ignored. The attempted connector upload to the
-team folder returned HTTP 403, `insufficientParentPermissions`; no bundle was
-uploaded. An editor of that folder can upload the three prepared ZIPs, or provide
-a writable team folder. Preserve the existing team-only access.
+Local copies under `data/pilot-v1/` are git-ignored. Keep media and completed
+evidence in private team storage.
 
 ## Playback review
 
 1. Extract `review-v1.zip` and `acceptance-v1.zip` locally. Open
    `playback-review-template.json` to see the exact seeded window IDs and files.
-   The same IDs are frozen in the dataset's `quality.json`.
-   All twenty MP4s contain video and audio and pass full FFmpeg decoding; this
-   technical check is separate from watching and listening to them.
+   The 20 template entries match the seeded IDs and time bounds in the frozen
+   `quality.json`. All 20 MP4s pass full FFmpeg decoding of video and audio.
 2. Watch all `positive-01.mp4` through `positive-10.mp4` and
    `confident_negative-01.mp4` through `confident_negative-10.mp4` at 1x with
    audible audio. Each clip includes the window plus five seconds of context on
@@ -57,23 +63,28 @@ a writable team folder. Preserve the existing team-only access.
    Weak negatives do not establish absence of a highlight. Keep labels, folds
    and thresholds fixed during this review.
 4. Save the completed template as `playback-review.json`, with the reviewer and
-   UTC completion time, alongside the private dataset's existing review notes.
+   UTC completion time, in the restricted team folder for evidence.
    Keep the original frame-sequence review and immutable manifest/QC intact.
 
 ## Teammate rebuild
 
-The teammate uses their own fresh checkout and a fresh copy of the source
-collection's `data/` directory. The compact dataset ZIP alone cannot rebuild
-features because it does not contain source chat or audio. Do not rebuild into
-the frozen dataset directory or reuse prebuilt outputs.
+Use a fresh checkout and two separate directories. Copy `processed/vods.parquet`,
+`processed/clips/`, `interim/chat/` and `interim/audio/` from the source
+collection's `data/` directory into `pilot-source`, preserving those relative
+paths. Check each copied file's size and SHA-256 against `MANIFEST.tsv`. Keep
+the metadata table intact and let `configs/pilot_vods.txt` select the active VODs.
+Extract `dataset-v1.zip` into `frozen-reference` so `splits/v1.json` and
+`processed/datasets/v1/` are directly below it. Keep this reference intact.
 
 From the checkout root:
 
 ```bash
-uv sync --locked
+git fetch origin refs/pull/284/head
+git switch --detach 0978376c847846ba2f7ab5c3e2e287567e94fc9d
 git rev-parse HEAD
-uv run autoclipper build-dataset --data-dir "<fresh source data root>" --vods configs/pilot_vods.txt --dataset-version v1 --label-rules-version v1 --seed 42
-uv run python scripts/verify_dataset.py --data-dir "<fresh source data root>" --compare-data-dir "<extracted frozen dataset root>" --dataset-version v1
+uv sync --locked
+uv run --locked autoclipper build-dataset --data-dir "/path/to/pilot-source" --vods configs/pilot_vods.txt --dataset-version v1 --label-rules-version v1 --seed 42
+uv run --locked python scripts/verify_dataset.py --data-dir "/path/to/pilot-source" --compare-data-dir "/path/to/frozen-reference" --dataset-version v1
 ```
 
 Expect seven verified tables and `rebuild_compared: true`. Compare the
@@ -81,15 +92,14 @@ printed counts to the frozen private `quality.json`. The comparison checks
 consumed source digests, folds, coverage, QC and all output hashes. If it fails,
 record the error and environment rather than editing either manifest to match.
 
-Save the command output and complete `rebuild-attestation-template.json` as
-`rebuild-attestation.json`, including the teammate, UTC time, checked-out commit
-and verification result. Put this record in the private team dataset folder.
+Save the command output as `rebuild-log.txt`. Complete
+`rebuild-attestation-template.json` as `rebuild-attestation.json`, including
+the teammate, UTC completion time, checkout SHA, operating system,
+architecture and verification result. Store both files in the restricted team
+folder for evidence.
 
 ## Closing the issue
 
-Once playback, teammate reproduction and bundle access are confirmed, record
-the reviewer, date and matching counts in the private dataset folder. Link the
-evidence location from the build report. Update the checklist here, audit and
-project status in the same PR; replace `Part of #40` with `Closes #40` in the PR description.
-Do not mark the dataset merged in project status before the PR is merged. The
-human handles merging. Real baseline/model experiments remain #41–#43.
+Both checks are verified. The acceptance follow-up closes #40 on merge with
+`Closes #40` in its PR description. The real baseline and model experiments
+follow in #41–#43.

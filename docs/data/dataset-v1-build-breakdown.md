@@ -3,7 +3,7 @@
 - **Build date:** 2026-11-28
 - **Issue:** #40 — Build dataset v1 from the pilot VODs
 - **Branch:** `feat/40-dataset-v1`
-- **State:** original build verified locally. The [audit and fixes](dataset-v1-audit.md) record subsequent verification and outstanding acceptance checks.
+- **State:** original build verified locally. The [audit and fixes](dataset-v1-audit.md) record subsequent verification and completed acceptance checks.
 
 This document explains the implementation, the real-data findings and the steps
 that produced `v1`. The shorter [v1 build report](dataset-v1.md) records the
@@ -233,7 +233,8 @@ produce a long label moment even when an exported clip must be short.
 
 The seeded review used one frame per second with five seconds of context on
 either side of each window. The private `review.json` holds the observations.
-Full-speed playback with audio and the independent teammate rebuild remain open.
+The later full-speed playback review with audio is recorded in the
+[acceptance handoff](dataset-v1-acceptance.md#current-evidence).
 
 ### Local runtime setup affected test execution
 
@@ -264,8 +265,9 @@ PATH=/opt/homebrew/opt/ffmpeg-full/bin:$PATH uv run pytest
 ```
 
 The source-file checks, real build, separate-root rebuild and extracted-bundle
-verification were additional data checks. A teammate has not independently
-repeated the build; cross-OS/CPU byte identity remains unverified.
+verification were additional data checks. The later teammate run also used
+macOS ARM64. Its result and environment are recorded in the
+[acceptance handoff](dataset-v1-acceptance.md#current-evidence).
 
 ## 6. Where the artifacts are and how to reuse them
 
@@ -302,16 +304,11 @@ uv run python scripts/verify_dataset.py --data-dir "<first data root>" --compare
 
 Use a fresh output root for a rebuild; do not overwrite the frozen `v1`.
 
-## 7. Remaining work and the #41 handoff
+## 7. Acceptance and the #41 handoff
 
-Before treating issue #40 as fully closed, complete the full-playback viewing
-check and the team-storage handoff. The bundles are still local and have not been
-uploaded to Drive. The existing private Drive
-collection remains the reusable source for rebuilding.
-The [acceptance handoff](dataset-v1-acceptance.md) now supplies exact playback and
-teammate rebuild instructions and private record templates. The attempted bundle
-upload returned HTTP 403 (`insufficientParentPermissions`), so the local bundles
-still need a writable team destination.
+Both issue #40 acceptance checks are complete. The
+[acceptance handoff](dataset-v1-acceptance.md) links to the playback review,
+rebuild evidence and shared bundles.
 
 For #41, use the saved fold's validation streamer for iteration and reserve test
 numbers for the final write-up. Generate baseline candidates from chat/audio

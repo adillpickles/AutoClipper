@@ -4,9 +4,8 @@ The frozen pilot dataset reproduced locally. The audit covered the original
 implementation through `5649dde`, using the pilot inventory from the team's
 Drive collection. Two builder defects and four verifier defects were reproduced
 on disposable roots. The branch includes a fix and regression coverage for each.
-Full playback and a teammate rebuild remain open. [Issue #40](https://github.com/adillpickles/AutoClipper/issues/40)
-The [acceptance handoff](dataset-v1-acceptance.md) contains the steps and private
-evidence templates for completing those checks.
+The [acceptance handoff](dataset-v1-acceptance.md) links the verified playback
+and independent rebuild records. [Issue #40](https://github.com/adillpickles/AutoClipper/issues/40)
 
 ## What reproduced
 
@@ -78,19 +77,19 @@ replaceable outputs. Check all jobs on the latest PR head before calling the
 CI matrix green. The old commit indicators retain their failed history; the
 new head's check results determine whether the fix passes.
 
-## Evidence needed to close the issue
+## Acceptance evidence
 
-- **Playback.** The review notes cover the correct ten seeded positives and ten
-  confident negatives at one frame per second. Watch those same windows at full
-  speed with audio and record the observations in the private review record.
-- **Independent rebuild.** A teammate should use the shared pilot inputs, run the
-  commands in the build report in a fresh root, and record the resulting counts
-  and comparison. The local bundle is reusable, and the shared Drive folder
-  contains the source collection. Local verification on one machine establishes
-  same-host reproducibility.
-- **Bundle access.** The connector upload to the team folder was rejected with
-  HTTP 403 (`insufficientParentPermissions`). The three handoff ZIPs are prepared
-  locally; a writable team destination or an editor's upload is still needed.
+- **Playback.** The reviewer watched all twenty seeded clips at 1× with audio
+  and recorded a finding for each labeled window. The private playback record
+  is linked from the [acceptance checklist](dataset-v1-acceptance.md#current-evidence).
+- **Independent rebuild.** A teammate reproduced the frozen QC counts and all
+  seven table hashes from a fresh checkout and a checksum-verified copy of the
+  shared inputs. The attestation and log record the macOS ARM64 environment and
+  successful comparison. [Acceptance checklist](dataset-v1-acceptance.md#current-evidence)
+
+The initial connector upload returned HTTP 403 (`insufficientParentPermissions`).
+Team access was confirmed on 2026-11-30 and all three ZIPs are listed in the
+Drive folder linked from the [acceptance handoff](dataset-v1-acceptance.md#artifacts-and-access).
 
 The frozen dataset and review media stay in project storage. The repository
 contains the code and regression tests. Derived statistics stay in private team storage.
