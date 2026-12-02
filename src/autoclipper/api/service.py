@@ -1000,6 +1000,9 @@ class MockService:
     analyze: AnalyzeRunner = field(default=analyze_vod, kw_only=True)
     baseline: str = DEFAULT_SCORER
     segment_fetcher: SegmentFetcher | None = field(default=None, kw_only=True)
+    # Set by `close()`: a failed chat or video download waiting to be tried again stops instead
+    # (the pipeline's ingest tools get it; the CLI's segment fetcher shares it).
+    download_stop: threading.Event = field(default_factory=threading.Event, kw_only=True)
     store_path: Path | None = field(default=None, kw_only=True)
     auto_export_top: int = field(default=AUTO_EXPORT_TOP, kw_only=True)
     max_queued_auto_exports: int = field(default=MAX_QUEUED_AUTO_EXPORTS, kw_only=True)
@@ -1315,6 +1318,7 @@ class MockService:
     def close(self) -> None:
         """Stop the workers: queued work is dropped, the work in hand finishes."""
         self._copy_stop.set()
+        self.download_stop.set()  # no download starts another try after this
         if not self.synchronous:
             with self._analysis_ready:  # queued jobs are dropped like any queued work
                 self._analysis_pending.clear()
@@ -4157,6 +4161,8 @@ class MockService:
                     self._persist_job(rec)
 
         tools = self.tools_for()
+        if tools.stop is None:
+            tools = replace(tools, stop=self.download_stop)
         log.info("pipeline job start job_id=%s video_id=%s", job_id, video_id)
         try:
             self._fill_vod_from_twitch(job_id, video_id, tools.helix)

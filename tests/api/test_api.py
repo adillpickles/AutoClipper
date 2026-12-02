@@ -6040,3 +6040,32 @@ def test_serve_passes_the_configured_title_polisher_to_pipeline_jobs(
     assert isinstance(polished, functools.partial)
     assert polished.func is analyze_vod
     assert polished.keywords["title_polisher"].model == "local"
+
+
+def test_closing_the_service_stops_the_downloads_its_jobs_would_try_again(
+    make_client: Callable[..., tuple[TestClient, MockService]], tmp_path: Path
+) -> None:
+    """A pipeline job's ingest tools carry the service's stop event, which `close()` sets, so a
+    failed chat download waiting to be tried again starts no further tool run (`download_chat`'s
+    `stop`; the CLI hands the same event to its segment fetcher)."""
+    probe_runner = PipelineProbe(_scenario_result("9000000001"))
+    client, service = make_client(
+        job_runner="pipeline",
+        data_dir=tmp_path / "data",
+        artifacts_dir=tmp_path / "artifacts",
+        lexicon=load_lexicon(LEXICON_PATH),
+        tools_for=IngestTools,
+        analyze=probe_runner,
+        segment_fetcher=unused_fetcher,
+    )
+    probe_runner.service = service
+    done_job(client)
+    (call,) = probe_runner.calls
+    tools = call["tools"]
+    assert isinstance(tools, IngestTools)
+    assert tools.stop is service.download_stop
+    assert not tools.stop.is_set()
+
+    service.close()
+
+    assert tools.stop.is_set()

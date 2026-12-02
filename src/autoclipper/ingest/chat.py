@@ -43,6 +43,7 @@ import math
 import re
 import shutil
 import subprocess
+import threading
 import time
 import unicodedata
 from collections import Counter
@@ -229,15 +230,35 @@ CHAT_TIMEOUT_UNKNOWN_VOD_S: Final = 4 * 60 * 60.0
 """The bound when the VOD's length is unknown (its metadata step failed): four hours."""
 
 CHAT_RETRY_DELAYS_S: tuple[float, ...] = (2.0, 5.0)
-"""Seconds to wait before each new try of a ``chatdownload`` that exited with an error (three
-tries in all). A failing run usually ends within seconds (the tool's video query is its first
-step), so the tries add little; a run that times out isn't tried again. Read at call time, so
-tests can set it to zeros."""
+"""Seconds to wait before each new try of a ``chatdownload`` that failed quickly (three tries in
+all). Read at call time."""
+
+RETRY_WITHIN_S: Final = 60.0
+"""Only a try that failed within this many seconds is tried again.
+
+A crash at the tool's first step (its video query: Twitch answering with empty data made it
+exit with an unhandled exception for a while, for VODs that exist) ends within seconds, so
+trying again costs little. A run that fails later, or times out, has already spent most of the
+stage: trying it in full again could triple the stage, so it fails at once. The tool's output
+can't be read (it can contain chat), so a quick refusal is tried again too: two short tries."""
 
 
-def _sleep(seconds: float) -> None:
-    """`time.sleep`, separate so tests can skip the waits between tries."""
-    time.sleep(seconds)
+def wait_or_stop(seconds: float, stop: threading.Event | None) -> bool:
+    """Wait `seconds` before the next try; True, at once, when `stop` is set.
+
+    `stop` is set when the server is stopping, so no further try starts.
+    """
+    if stop is None:
+        time.sleep(seconds)
+        return False
+    return stop.wait(seconds)
+
+
+_wait = wait_or_stop
+"""How the downloads here wait between tries; tests replace it so they don't wait."""
+
+_monotonic = time.monotonic
+"""The clock a try is timed with (`RETRY_WITHIN_S`); tests replace it."""
 
 
 def chat_download_timeout_s(vod_duration_s: float | None) -> float:
@@ -321,6 +342,7 @@ def download_chat(
     timeout_s: float | None = CHAT_TIMEOUT_UNKNOWN_VOD_S,
     embed_images: bool = False,
     keep_raw: bool = False,
+    stop: threading.Event | None = None,
 ) -> ChatReplay:
     """Download a VOD's chat replay with TwitchDownloaderCLI and parse it.
 
@@ -340,9 +362,11 @@ def download_chat(
             of the VOD's length (#89).
         embed_images: Pass ``--embed-images`` so third-party emotes can be counted.
         keep_raw: Keep the raw file after a successful parse.
+        stop: Set when the caller is shutting down: no further try starts (`wait_or_stop`).
 
-    A run that exits with an error is tried again after `CHAT_RETRY_DELAYS_S`; each try is
-    logged (exit code only).
+    A run that exits with an error within `RETRY_WITHIN_S` is tried again after
+    `CHAT_RETRY_DELAYS_S`, unless `stop` is set while it waits; each try is logged (exit code
+    and duration only).
 
     Returns:
         The parsed chat, with ``tool_version`` read from the tool's startup banner.
@@ -364,6 +388,7 @@ def download_chat(
     result = CommandResult(1, "", "")
     for attempt in range(1, len(delays) + 2):
         log.info("downloading chat replay video_id=%s try=%d", video_id, attempt)
+        started = _monotonic()
         try:
             result = runner(command, timeout_s=timeout_s)
         except subprocess.TimeoutExpired as exc:
@@ -378,24 +403,27 @@ def download_chat(
             raise ChatDownloadError(f"could not start {command[0]}: {exc.strerror}") from None
         if result.returncode == 0:
             break
-        # A crash (Twitch answering the tool's query with empty data made it exit with an
-        # unhandled exception for a while, for VODs that exist) may pass in a moment.
+        # A quick crash (`RETRY_WITHIN_S`) may pass in a moment; a late failure fails at once.
         raw_path.unlink(missing_ok=True)
-        retry = attempt <= len(delays)
+        took_s = _monotonic() - started
+        retry = attempt <= len(delays) and took_s <= RETRY_WITHIN_S
         log.warning(
-            "chat download try %d failed video_id=%s exit_code=%d%s",
+            "chat download try %d failed video_id=%s exit_code=%d after_s=%.0f%s",
             attempt,
             video_id,
             result.returncode,
+            took_s,
             f"; trying again in {delays[attempt - 1]:g} s" if retry else "",
         )
+        if retry and _wait(delays[attempt - 1], stop):
+            log.info("chat download not tried again: stopping video_id=%s", video_id)
+            retry = False
         if not retry:
             raise ChatDownloadError(
                 f"{TOOL_NAME} chatdownload failed for video_id={video_id} with exit code "
-                f"{result.returncode} on all {attempt} tries. Its output is not shown because it "
+                f"{result.returncode} (try {attempt}). Its output is not shown because it "
                 f"can contain chat content; run the command by hand to see it."
             )
-        _sleep(delays[attempt - 1])
     match = _BANNER_VERSION.search(result.stdout)
     if match is None:
         raise ChatDownloadError(

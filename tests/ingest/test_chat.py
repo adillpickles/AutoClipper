@@ -7,6 +7,7 @@ import logging
 import os
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import replace
@@ -641,7 +642,9 @@ def test_a_crashed_download_is_tried_again(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     waits: list[float] = []
-    monkeypatch.setattr("autoclipper.ingest.chat._sleep", waits.append)
+    monkeypatch.setattr(
+        "autoclipper.ingest.chat._wait", lambda seconds, stop: bool(waits.append(seconds))
+    )
     runner = CrashThenWork(crashes=2)
 
     with caplog.at_level(logging.WARNING, logger="autoclipper.ingest.chat"):
@@ -659,7 +662,7 @@ def test_a_download_that_keeps_crashing_fails_after_three_tries(
 ) -> None:
     runner = CrashThenWork(crashes=10)
 
-    with pytest.raises(ChatDownloadError, match="on all 3 tries") as excinfo:
+    with pytest.raises(ChatDownloadError, match=r"\(try 3\)") as excinfo:
         download_chat(VIDEO_ID, raw_path, salt=SALT, binary=fake_binary, runner=runner)
 
     assert len(runner.commands) == 3
@@ -845,3 +848,63 @@ def test_run_command_captures_exit_code_and_output() -> None:
     result = run_command([sys.executable, "-c", script])
 
     assert result == CommandResult(3, "out\n", "err\n")
+
+
+def test_a_server_stopping_during_the_wait_starts_no_further_try(
+    fake_binary: Path, raw_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The wait between tries ends when the caller's stop is set (the server's `close()`), and
+    no further tool run starts: none is left running after the server stopped."""
+    from autoclipper.ingest import chat as chat_module
+
+    monkeypatch.setattr(chat_module, "_wait", chat_module.wait_or_stop)  # really wait
+    runner = CrashThenWork(crashes=10)
+    stop = threading.Event()
+    timer = threading.Timer(0.2, stop.set)
+    timer.start()
+    started = time.monotonic()
+    try:
+        with pytest.raises(ChatDownloadError, match="try 1"):
+            download_chat(
+                VIDEO_ID, raw_path, salt=SALT, binary=fake_binary, runner=runner, stop=stop
+            )
+    finally:
+        timer.cancel()
+
+    assert len(runner.commands) == 1
+    assert time.monotonic() - started < 1.5  # not the 2 s wait, let alone another try
+
+
+class SlowCrash(CrashThenWork):
+    """Crashes after running for `took_s` seconds of the module's (fake) clock."""
+
+    def __init__(self, clock: list[float], took_s: float) -> None:
+        super().__init__(crashes=10)
+        self.clock = clock
+        self.took_s = took_s
+
+    def __call__(self, args: Sequence[str], *, timeout_s: float | None = None) -> CommandResult:
+        self.clock[0] += self.took_s
+        return super().__call__(args, timeout_s=timeout_s)
+
+
+@pytest.mark.parametrize(("took_s", "tries"), [(5.0, 3), (59.0, 3), (61.0, 1), (900.0, 1)])
+def test_only_a_quick_failure_is_tried_again(
+    fake_binary: Path,
+    raw_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    took_s: float,
+    tries: int,
+) -> None:
+    """A crash at the tool's first step costs seconds to try again; one late in a long download
+    would cost the whole stage again, so it fails at once (`RETRY_WITHIN_S`)."""
+    from autoclipper.ingest import chat as chat_module
+
+    clock = [1000.0]
+    monkeypatch.setattr(chat_module, "_monotonic", lambda: clock[0])
+    runner = SlowCrash(clock, took_s)
+
+    with pytest.raises(ChatDownloadError, match=f"try {tries}"):
+        download_chat(VIDEO_ID, raw_path, salt=SALT, binary=fake_binary, runner=runner)
+
+    assert len(runner.commands) == tries

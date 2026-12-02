@@ -15,6 +15,8 @@ import random
 import shutil
 import subprocess
 import sys
+import threading
+import time
 import wave
 from array import array
 from collections.abc import Callable, Iterator, Mapping
@@ -2096,7 +2098,9 @@ def test_a_tool_crash_is_tried_again_and_the_segment_arrives(
     """The final QA's failure: the tool crashed with "Invalid VOD" for a VOD that exists, then
     worked again. Two failed tries are retried after a short wait and the third one lands."""
     waits: list[float] = []
-    monkeypatch.setattr("autoclipper.ingest.media._sleep", waits.append)
+    monkeypatch.setattr(
+        "autoclipper.ingest.media._wait", lambda seconds, stop: bool(waits.append(seconds))
+    )
     video = make_test_media("vod.mp4", duration_s=10.0)
     tool = FlakyVideoTool(video, failures=2)
     directory = raw_video_dir(data_dir) / VIDEO_ID
@@ -2366,3 +2370,66 @@ def test_an_hls_download_reports_its_fraction_fragment_by_fragment(
     assert seen[-1] == 1.0
     count = len(hls_server.segments)
     assert {index / count for index in range(1, count)} <= set(seen)
+
+
+def test_a_stopping_server_starts_no_further_segment_try(
+    data_dir: Path, video_tool_binary: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The wait between tries ends when the caller's stop is set, with no further tool run."""
+    from autoclipper.ingest import media as media_module
+
+    monkeypatch.setattr(media_module, "_wait", media_module.wait_or_stop)  # really wait
+    monkeypatch.setenv("PATH", str(video_tool_binary.parent) + os.pathsep + os.environ["PATH"])
+    tool = FlakyVideoTool(tmp_path / "unused.mp4", failures=10)
+    stop = threading.Event()
+    timer = threading.Timer(0.2, stop.set)
+    timer.start()
+    started = time.monotonic()
+    try:
+        with pytest.raises(VodNotFoundByToolError):
+            download_video_segment(
+                VIDEO_ID,
+                begin_s=50.0,
+                end_s=60.0,
+                output_dir=raw_video_dir(data_dir) / VIDEO_ID,
+                runner=tool,
+                stop=stop,
+            )
+    finally:
+        timer.cancel()
+
+    assert len(tool.commands) == 1
+    assert time.monotonic() - started < 1.5
+
+
+@pytest.mark.parametrize(("took_s", "tries"), [(5.0, 3), (120.0, 1)])
+def test_only_a_quick_segment_failure_is_tried_again(
+    data_dir: Path,
+    video_tool_binary: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    took_s: float,
+    tries: int,
+) -> None:
+    from autoclipper.ingest import media as media_module
+
+    clock = [1000.0]
+    monkeypatch.setattr(media_module, "_monotonic", lambda: clock[0])
+    monkeypatch.setenv("PATH", str(video_tool_binary.parent) + os.pathsep + os.environ["PATH"])
+    tool = FlakyVideoTool(tmp_path / "unused.mp4", failures=10)
+    real_call = tool.__call__
+
+    def slow(command: FFmpegCommand, /, *, timeout_s: float) -> CommandResult:
+        clock[0] += took_s
+        return real_call(command, timeout_s=timeout_s)
+
+    with pytest.raises(VodNotFoundByToolError):
+        download_video_segment(
+            VIDEO_ID,
+            begin_s=50.0,
+            end_s=60.0,
+            output_dir=raw_video_dir(data_dir) / VIDEO_ID,
+            runner=slow,
+        )
+
+    assert len(tool.commands) == tries

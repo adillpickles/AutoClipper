@@ -48,6 +48,7 @@ import math
 import mmap
 import os
 import re
+import threading
 import time
 import traceback
 import warnings
@@ -75,11 +76,15 @@ from autoclipper.ffmpeg import (
 )
 from autoclipper.fsutil import replace_with_retry
 from autoclipper.ingest.chat import (
+    RETRY_WITHIN_S as CHAT_RETRY_WITHIN_S,
+)
+from autoclipper.ingest.chat import (
     TOOL_NAME as TWITCHDOWNLOADER_TOOL_NAME,
 )
 from autoclipper.ingest.chat import (
     ChatDownloadError,
     find_twitchdownloader,
+    wait_or_stop,
 )
 
 log = logging.getLogger(__name__)
@@ -1007,14 +1012,17 @@ VIDEO_SEGMENT_RETRY_DELAYS_S: tuple[float, ...] = (2.0, 5.0)
 
 Only failures that may pass are tried again (`_worth_retrying`): a tool crash, the tool's
 "Invalid VOD" answer for a VOD Twitch still lists (`VodNotFoundByToolError`) and network
-errors. A timeout already took its whole limit and a missing tool or a refusal won't change,
+errors, and only when the try failed within `chat.RETRY_WITHIN_S` (a minute). A timeout already
+took its whole limit, a late failure most of it, and a missing tool or a refusal won't change,
 so they fail at once. A segment is about a minute of video, so a render waits at most a few
-seconds more. Read at call time, so tests can set it to zeros."""
+seconds more. The waits end early, with no further try, when the caller's `stop` is set (the
+server is stopping). Read at call time."""
 
+_wait = wait_or_stop
+"""How segment downloads wait between tries; tests replace it so they don't wait."""
 
-def _sleep(seconds: float) -> None:
-    """`time.sleep`, separate so tests can skip the waits between tries."""
-    time.sleep(seconds)
+_monotonic = time.monotonic
+"""The clock a try is timed with; tests replace it."""
 
 
 def _worth_retrying(error: AudioDownloadError, cause: BaseException) -> bool:
@@ -1084,6 +1092,7 @@ def download_video_segment(
     end_s: float,
     output_dir: Path,
     runner: Runner | None = None,
+    stop: threading.Event | None = None,
 ) -> VideoSegment:
     """Download one video segment of a VOD with TwitchDownloaderCLI (#46), to ``<output_dir>``.
 
@@ -1105,8 +1114,9 @@ def download_video_segment(
     `VideoSegment.end_s` is the *probed* duration, not the requested one, so preview coverage
     and export bounds stay honest.
 
-    A tool run that fails in a way that may pass (a crash, a network error, the tool's "Invalid
-    VOD" answer) is tried again after `VIDEO_SEGMENT_RETRY_DELAYS_S`; each try is logged.
+    A tool run that fails within a minute in a way that may pass (a crash, a network error, the
+    tool's "Invalid VOD" answer) is tried again after `VIDEO_SEGMENT_RETRY_DELAYS_S`, unless
+    `stop` is set while it waits; each try is logged.
 
     Args:
         video_id: The Twitch video ID, digits only.
@@ -1115,6 +1125,7 @@ def download_video_segment(
         output_dir: The segment's directory, normally ``raw_video_dir(data_dir)/<video_id>``.
         runner: Executes TwitchDownloaderCLI, FFmpeg and FFprobe. Defaults to the real
             binaries with timeouts; tests pass a fake.
+        stop: Set when the caller is shutting down: no further try starts.
 
     Returns:
         The complete, checked segment.
@@ -1198,6 +1209,7 @@ def download_video_segment(
     for attempt in range(1, len(delays) + 2):
         error: AudioDownloadError
         cause: Exception
+        started = _monotonic()
         try:
             result = execute(command, timeout_s=timeout_s)
         except FFmpegError as exc:
@@ -1209,19 +1221,27 @@ def download_video_segment(
             stdout_text = result.stdout.decode("utf-8", errors="replace").strip()
             error = classify_video_download_error(cause, video_id, stdout=stdout_text)
         staging.unlink(missing_ok=True)
-        retry = attempt <= len(delays) and _worth_retrying(error, cause)
+        took_s = _monotonic() - started
+        retry = (
+            attempt <= len(delays)
+            and _worth_retrying(error, cause)
+            and took_s <= CHAT_RETRY_WITHIN_S
+        )
         log.warning(
-            "video segment download try %d failed video_id=%s range=%g-%g error=%s%s",
+            "video segment download try %d failed video_id=%s range=%g-%g error=%s after_s=%.0f%s",
             attempt,
             video_id,
             begin,
             end,
             type(error).__name__,
+            took_s,
             f"; trying again in {delays[attempt - 1]:g} s" if retry else "",
         )
+        if retry and _wait(delays[attempt - 1], stop):
+            log.info("video segment not tried again: stopping video_id=%s", video_id)
+            retry = False
         if not retry:
             raise error from cause
-        _sleep(delays[attempt - 1])
 
     try:
         info = probe(staging, runner=runner)
