@@ -98,7 +98,7 @@ function ViewToggle({
  * row that scrolls sideways when it doesn't fit, fading at the edge that has more), the channel
  * being shown, then the view toggle (icons below 1280px), Select and refresh. The chips already
  * count the analyses, so the summary ("2 channels · 11 analyses") is only announced to screen
- * readers. On a phone the search takes the first row.
+ * readers. On a phone the search, the chips and the view controls take a row each.
  */
 export function LibraryToolbar({
   searchRef,
@@ -148,7 +148,9 @@ export function LibraryToolbar({
           shortcut
           className="w-full min-w-0 sm:w-60 sm:flex-none"
         />
-        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+        {/* On a phone the chips take a row of their own, so most of them show (the rest scroll
+            in, with the fade as the hint); the view controls follow on the next row. */}
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 max-sm:basis-full">
           {/* One row of chips that scrolls sideways when it doesn't fit, instead of wrapping,
               with a fade at the edge that has more. The channel tag stays outside it, so its
               remove button is always in view. */}
@@ -189,7 +191,7 @@ export function LibraryToolbar({
             />
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1 max-sm:ml-auto">
           <ViewToggle value={layout} onChange={onLayoutChange} />
           <IconButton
             label="Select"

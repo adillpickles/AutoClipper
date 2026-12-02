@@ -7,7 +7,8 @@ export function setupPage(page: Page) {
     title: page.getByRole("heading", { level: 1 }),
     rangeStart: page.getByRole("slider", { name: /range start/i }),
     rangeEnd: page.getByRole("slider", { name: /range end/i }),
-    /** A handle's time, typed in place (double-click the handle or press Enter on it). */
+    /** The range's times as fields under the strip (Enter on a handle focuses its field). */
+    rangeStartField: page.getByLabel(/^start time$/i),
     rangeEndField: page.getByLabel(/^end time$/i),
     /** "Analyzed before", with Open results and Re-analyze. */
     analyzedBefore: page.getByTestId("analyzed-before"),
