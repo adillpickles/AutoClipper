@@ -9,7 +9,7 @@ import sqlite3
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from fastapi.testclient import TestClient
@@ -1082,7 +1082,9 @@ def test_the_guard_reads_where_a_render_s_box_came_from() -> None:
 
     here, there = signature(TOP_RIGHT), signature((0.0, 0.6, 0.25, 0.35))
 
-    def stands(source: str | None, remembered: str | None, now: _FramingCheck) -> bool:
+    def stands(
+        source: str | None, remembered: Literal["vod", "channel"] | None, now: _FramingCheck
+    ) -> bool:
         saved = RenderFraming(
             fingerprint="old", layout=here, facecam_source=source, remembered=remembered
         )
