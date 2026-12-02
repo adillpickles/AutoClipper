@@ -20,8 +20,8 @@ export function layoutPreviewSrc(layout: SetupLayout): string {
 export const LAYOUT_EXAMPLE_FRAME_SRC = "/layouts/frame.webp";
 
 /**
- * The example picture of `layout`, filling its frame. A frame of another shape (3:4 on a
- * phone's smaller thumbnails) shows the whole picture, centred on black.
+ * The example picture of `layout`, filling its frame. A frame of another shape shows the whole
+ * picture, centred on black.
  */
 export function LayoutThumb({ layout }: { layout: SetupLayout }) {
   return (

@@ -128,7 +128,10 @@ export function ShareMenu({
   variant?: ButtonVariant;
   /** The round button's variant when `trigger` is "icon". */
   iconVariant?: IconButtonVariant;
-  /** The round button's size when `trigger` is "icon"; by default it follows `size`. */
+  /**
+   * The round button's size when `trigger` is "icon"; by default it follows `size` (40px for
+   * "lg", the pill's height).
+   */
   iconSize?: IconButtonSize;
   className?: string;
   /** Test seam; defaults to the browser's `navigator`. */
@@ -419,7 +422,15 @@ export function ShareMenu({
             {...triggerProps}
             className={iconButtonClasses({
               variant: iconVariant,
-              size: iconSize ?? (size === "sm" ? "sm" : "md"),
+              size:
+                iconSize ??
+                (size === "sm" ? "sm" : size === "lg" ? "lg" : "md"),
+              // Following a 40px "lg" pill (the editor's top bar on a phone): 40px too, like the
+              // buttons beside it.
+              className:
+                iconSize === undefined && size === "lg"
+                  ? "size-10!"
+                  : undefined,
             })}
           >
             <ShareIcon />

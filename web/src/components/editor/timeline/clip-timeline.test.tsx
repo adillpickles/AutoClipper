@@ -271,7 +271,7 @@ describe("ClipTimeline", () => {
     );
     render(<ClipTimeline {...props()} />);
     expect(await screen.findByText("No audio")).toBeTruthy();
-    expect(screen.getByText("No chat replay")).toBeTruthy();
+    expect(screen.getByText("No chat data")).toBeTruthy();
   });
 
   it("shows a failed request's message where the frames would be", async () => {
@@ -823,5 +823,83 @@ describe("ClipTimeline", () => {
     expect(screen.getByRole("alert").textContent).toBe(
       "Clips must be at least 0.5 seconds long.",
     );
+  });
+
+  it("marks where an export framed in parts switches framing", async () => {
+    render(
+      <ClipTimeline
+        {...props({
+          parts: [
+            { start_s: 118, end_s: 127, kind: "facecam" },
+            { start_s: 127, end_s: 139.5, kind: "full_camera" },
+            { start_s: 139.5, end_s: 148, kind: "gameplay" },
+          ],
+        })}
+      />,
+    );
+    await act(async () => {});
+    const marks = screen.getAllByTestId("timeline-framing-switch");
+    expect(marks).toHaveLength(2);
+    const { x } = lanes();
+    expect(parseFloat(marks[0].style.left)).toBeCloseTo(x(127), 1);
+    expect(parseFloat(marks[1].style.left)).toBeCloseTo(x(139.5), 1);
+    expect(marks[0].getAttribute("title")).toBe(
+      "The clip switches to the streamer's camera here",
+    );
+    // Over the frames, under the trim handles (z-20) and the playhead (z-30).
+    expect(marks[0].className).toContain("z-10");
+    expect(screen.getByTestId("timeline-framing-switches").textContent).toBe(
+      "At 2:07.0 the clip switches to the streamer's camera. At 2:19.5 the clip switches to the gameplay.",
+    );
+  });
+
+  it("marks nothing for a clip framed one way throughout", async () => {
+    const { rerender } = render(
+      <ClipTimeline
+        {...props({ parts: [{ start_s: 118, end_s: 148, kind: "facecam" }] })}
+      />,
+    );
+    await act(async () => {});
+    expect(screen.queryByTestId("timeline-framing-switch")).toBeNull();
+    rerender(<ClipTimeline {...props({ parts: null })} />);
+    expect(screen.queryByTestId("timeline-framing-switches")).toBeNull();
+  });
+
+  it("works in VOD time for a clip far into the stream (a range analysis)", async () => {
+    // An analysis of 1:00:00 to 1:30:00: nothing starts at 0.
+    const bounds: TrimBounds = {
+      minStartS: 3610,
+      maxEndS: 3700,
+      maxDurationS: 90,
+    };
+    api.getClipTimeline.mockResolvedValue(timeline(3610, 3700));
+    render(
+      <ClipTimeline
+        {...props({
+          clip: { rank: 2, title: "Late moment", start_s: 3640, end_s: 3670 },
+          vodDurationS: 7200,
+          reach: bounds,
+          bounds,
+          trim: { startS: 3640, endS: 3670 },
+          playheadS: 3652.5,
+          mediaStartS: 3610,
+        })}
+      />,
+    );
+    await act(async () => {});
+    // The read-out counts from the trimmed start; the ruler and the playhead are VOD time.
+    expect(screen.getByTestId("timeline-time").textContent).toBe(
+      "00:12.50 / 00:30.00",
+    );
+    const playhead = screen.getByRole("slider", { name: "Playhead" });
+    expect(playhead.getAttribute("aria-valuemin")).toBe("3610");
+    expect(playhead.getAttribute("aria-valuemax")).toBe("3700");
+    expect(playhead.getAttribute("aria-valuetext")).toBe("1:00:52.5");
+    expect(
+      screen
+        .getAllByTestId("ruler-label")
+        .every((label) => label.textContent?.startsWith("1:0")),
+    ).toBe(true);
+    expect(handle("start").getAttribute("aria-valuemin")).toBe("3610");
   });
 });

@@ -4,6 +4,8 @@
 // phone (#309). A row plays its moment in the player; the clip icon opens its clip pop-up. The
 // row under the playhead is marked, with moving bars while the player plays.
 
+import { useEffect, useRef } from "react";
+
 import { IconButton } from "@/components/ui/icon-button";
 import type { Candidate } from "@/lib/api/types";
 import { formatTime } from "@/lib/format";
@@ -11,6 +13,26 @@ import { titleFor } from "@/lib/reason";
 
 import { OpenClipIcon } from "./icons";
 import { MomentScore, PlayingBars, RankBadge } from "./moment-badge";
+
+/** Room kept above and below the current row when the list scrolls to it. */
+const ROW_MARGIN_PX = 8;
+
+/**
+ * Scroll `list` (its own scroll only, never the page) the least that shows `row` whole. Nothing
+ * happens when the list doesn't scroll (a phone, where it runs on under the timeline).
+ */
+export function keepRowInView(list: HTMLElement, row: HTMLElement): void {
+  if (list.scrollHeight <= list.clientHeight) return;
+  const listBox = list.getBoundingClientRect();
+  const rowBox = row.getBoundingClientRect();
+  const top = rowBox.top - listBox.top + list.scrollTop;
+  const bottom = top + rowBox.height;
+  if (top - ROW_MARGIN_PX < list.scrollTop) {
+    list.scrollTop = Math.max(0, top - ROW_MARGIN_PX);
+  } else if (bottom + ROW_MARGIN_PX > list.scrollTop + list.clientHeight) {
+    list.scrollTop = bottom + ROW_MARGIN_PX - list.clientHeight;
+  }
+}
 
 export function MomentList({
   moments,
@@ -36,6 +58,17 @@ export function MomentList({
   onOpen: (candidate: Candidate) => void;
   className?: string;
 }) {
+  // The moment under the playhead stays in view as the playhead moves on through the stream.
+  const listRef = useRef<HTMLOListElement | null>(null);
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list || currentId === null) return;
+    const row = Array.from(
+      list.querySelectorAll<HTMLElement>("[data-moment-row]"),
+    ).find((element) => element.dataset.momentRow === currentId);
+    if (row) keepRowInView(list, row);
+  }, [currentId]);
+
   return (
     <section
       aria-labelledby={headingId}
@@ -50,9 +83,13 @@ export function MomentList({
           Top moments{" "}
           <span className="font-normal text-ink-tertiary">in stream order</span>
         </h2>
+        {/* Scrolls on its own beside the player; at its ends the wheel moves the page on (no
+            overscroll containment), so it never traps the wheel. */}
         <ol
+          ref={listRef}
           role="list"
-          className="flex min-h-0 flex-col overflow-y-auto overscroll-contain lg:flex-1"
+          data-testid="moment-list-rows"
+          className="flex min-h-0 flex-col overflow-y-auto lg:flex-1"
         >
           {moments.map((candidate) => {
             const current = candidate.candidate_id === currentId;

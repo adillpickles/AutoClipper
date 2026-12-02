@@ -32,9 +32,9 @@ export function useOnline(): boolean {
 }
 
 /**
- * Whether the job was given its own video: a file on the server (`video_path`), or, once the API
- * says so, an upload (`video_source`, not in the contract yet: an upload keeps `video_path`
- * `null`, so until then it can't be told apart from a VOD the server downloads).
+ * Whether the job was given its own video: a file on the server (`video_path`) or an upload
+ * (`video_source`, contract § 3.2: an upload keeps `video_path` `null`, so a job saved by a
+ * server without the field can't be told apart from a VOD the server downloads).
  */
 export function hasOwnVideo(job: {
   video_path?: string | null;

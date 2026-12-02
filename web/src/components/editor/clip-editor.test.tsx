@@ -737,7 +737,8 @@ describe("ClipEditor", () => {
       },
     });
     api.getJob.mockResolvedValue(makeJob(options));
-    const note = "On Split facecam, Top puts the captions over the facecam.";
+    const note =
+      "On Split facecam, Top puts the captions on the facecam, across the streamer; Default keeps them on the gameplay.";
 
     // The framing found a facecam: the note.
     api.getFraming.mockResolvedValue(FRAMING_READY);
@@ -1117,6 +1118,106 @@ describe("ClipEditor", () => {
     const frame = await screen.findByTestId("crop-frame");
     expect(within(frame).getByTestId("crop-frame-loading")).toBeTruthy();
     fireEvent.loadedData(frame.querySelector("video")!);
+    expect(within(frame).queryByTestId("crop-frame-loading")).toBeNull();
+  });
+
+  it("shows the placeholder in crop mode while the preview is still prepared, then the video", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    // Export is ready (so Crop works) but the preview is still being cut: the editor polls.
+    const preparing: CandidateMedia = {
+      ...AVAILABLE_MEDIA,
+      preview: {
+        ...AVAILABLE_MEDIA.preview,
+        status: "preparing",
+        url: null,
+        media_start_s: null,
+        media_end_s: null,
+        message: "Preparing the preview…",
+      },
+    };
+    let ready = false;
+    api.getCandidateMedia.mockImplementation(async () =>
+      ready ? AVAILABLE_MEDIA : preparing,
+    );
+
+    render(<ClipEditor />);
+    await waitForMediaLimits();
+    const crop = screen.getByRole("button", { name: "Crop" });
+    await vi.waitFor(() => expect(crop.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(crop);
+
+    // No video yet: a placeholder over the frame, not a black box.
+    const frame = await screen.findByTestId("crop-frame");
+    expect(frame.querySelector("video")).toBeNull();
+    expect(within(frame).getByTestId("crop-frame-loading")).toBeTruthy();
+
+    // The preview arrives: the frame's video shows once it has a frame.
+    ready = true;
+    const video = await vi.waitFor(() => {
+      const element = screen.getByTestId("crop-frame").querySelector("video");
+      expect(element).not.toBeNull();
+      return element!;
+    });
+    expect(
+      within(screen.getByTestId("crop-frame")).getByTestId(
+        "crop-frame-loading",
+      ),
+    ).toBeTruthy();
+    fireEvent.loadedData(video);
+    expect(
+      within(screen.getByTestId("crop-frame")).queryByTestId(
+        "crop-frame-loading",
+      ),
+    ).toBeNull();
+  });
+
+  it("marks on the timeline where a Split facecam export framed in parts switches", async () => {
+    api.getJob.mockResolvedValue(makeJob(jobOptions({ layout: "stacked" })));
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    api.getFraming.mockResolvedValue({
+      ...FRAMING_READY,
+      parts: [
+        { start_s: 118, end_s: 131, kind: "facecam" },
+        { start_s: 131, end_s: 148, kind: "full_camera" },
+      ],
+    });
+
+    render(<ClipEditor />);
+    await readyCanvas();
+    await waitForMediaLimits();
+    await vi.waitFor(() =>
+      expect(screen.getAllByTestId("timeline-framing-switch")).toHaveLength(1),
+    );
+    expect(
+      screen.getByTestId("timeline-framing-switch").getAttribute("title"),
+    ).toBe("The clip switches to the streamer's camera here");
+
+    // Another layout isn't framed in parts.
+    await pickLayout("Fill");
+    expect(screen.queryByTestId("timeline-framing-switch")).toBeNull();
+  });
+
+  it("keeps a black frame, not a placeholder, in crop mode when the preview can't play", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue({
+      ...AVAILABLE_MEDIA,
+      preview: {
+        ...AVAILABLE_MEDIA.preview,
+        status: "unavailable",
+        url: null,
+        media_start_s: null,
+        media_end_s: null,
+        reason: "source_unavailable",
+        message: "The VOD can't be downloaded.",
+      },
+    });
+
+    render(<ClipEditor />);
+    await waitForMediaLimits();
+    fireEvent.click(screen.getByRole("button", { name: "Crop" }));
+    const frame = await screen.findByTestId("crop-frame");
+    // The canvas says why; the frame doesn't pretend to be loading.
     expect(within(frame).queryByTestId("crop-frame-loading")).toBeNull();
   });
 

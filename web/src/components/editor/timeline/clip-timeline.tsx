@@ -21,7 +21,7 @@ import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { PauseIcon, PlayIcon } from "@/components/ui/icons";
 import { getApiClient } from "@/lib/api/client";
-import type { Filmstrip } from "@/lib/api/types";
+import type { Filmstrip, FramedPart } from "@/lib/api/types";
 import type { TrimBounds, TrimInterval } from "@/lib/trim";
 
 import { FilmstripLane } from "./filmstrip";
@@ -87,6 +87,34 @@ const NO_FILMSTRIP: Filmstrip = {
   tile_height: null,
 };
 
+/** What a framing part shows, for the mark where the export switches to it. */
+const PART_SHOWS: Readonly<Record<string, string>> = {
+  facecam: "the facecam over the gameplay",
+  full_camera: "the streamer's camera",
+  gameplay: "the gameplay",
+};
+
+/**
+ * Where an export framed part by part (`Framing.parts`, § 6.7) switches framing: each part's start
+ * after the first, with what it shows from there. None for a clip framed one way throughout.
+ */
+export function framingSwitches(
+  parts: readonly FramedPart[] | null | undefined,
+): { atS: number; shows: string }[] {
+  if (!parts || parts.length < 2) return [];
+  const switches: { atS: number; shows: string }[] = [];
+  for (let index = 1; index < parts.length; index += 1) {
+    const part = parts[index];
+    if (part.kind === parts[index - 1].kind) continue;
+    if (!Number.isFinite(part.start_s)) continue;
+    switches.push({
+      atS: part.start_s,
+      shows: PART_SHOWS[part.kind] ?? "another framing",
+    });
+  }
+  return switches;
+}
+
 export interface TimelineClip {
   rank: number;
   title: string;
@@ -120,6 +148,11 @@ export interface ClipTimelineProps {
   /** The canvas's lead video, which the playhead follows while it plays. */
   lead: HTMLVideoElement | null;
   mediaStartS: number;
+  /**
+   * How the export frames the clip part by part (Split facecam with the server's framing), so the
+   * timeline can mark where the picture switches; null when it's framed one way.
+   */
+  parts?: readonly FramedPart[] | null;
   onTrim: (next: TrimInterval) => void;
   onSeek: (vodTimeS: number) => void;
   onTogglePlay: () => void;
@@ -550,6 +583,10 @@ export function ClipTimeline(props: ClipTimelineProps) {
     </>
   );
   const lanesLoading = data.status === "idle" || data.status === "loading";
+  // Where the export's picture switches framing, inside what the lanes show.
+  const switches = framingSwitches(props.parts).filter(
+    (change) => change.atS > span.startS && change.atS < span.endS,
+  );
 
   return (
     <section
@@ -732,6 +769,26 @@ export function ClipTimeline(props: ClipTimelineProps) {
                 </span>
               </div>
 
+              {/* Where the export switches framing (a clip framed in parts): a dashed line
+                  through the frames (a little past them, clear of the chip's title), under the
+                  trim handles and the playhead. */}
+              {switches.map((change) => (
+                <span
+                  key={change.atS}
+                  aria-hidden="true"
+                  data-testid="timeline-framing-switch"
+                  title={`The clip switches to ${change.shows} here`}
+                  className="absolute z-10 flex w-2.5 -translate-x-1/2 justify-center"
+                  style={{
+                    left: timeToX(change.atS, view),
+                    top: FILM_TOP - CHIP_TOP - GAP,
+                    height: FILM_H + 2 * GAP,
+                  }}
+                >
+                  <span className="h-full border-l-2 border-dashed border-white drop-shadow-[0_0_1px_rgb(0_0_0)]" />
+                </span>
+              ))}
+
               <div
                 className="absolute left-0"
                 style={{ top: FILM_TOP - CHIP_TOP }}
@@ -829,9 +886,7 @@ export function ClipTimeline(props: ClipTimelineProps) {
                   </svg>
                 ) : lanesReady ? (
                   <LaneNote>
-                    {timeline?.chat
-                      ? "No chat measured here"
-                      : "No chat replay"}
+                    {timeline?.chat ? "No chat measured here" : "No chat data"}
                   </LaneNote>
                 ) : null}
                 {dim}
@@ -850,6 +905,17 @@ export function ClipTimeline(props: ClipTimelineProps) {
             />
           </div>
         </div>
+
+        {switches.length > 0 ? (
+          <p className="sr-only" data-testid="timeline-framing-switches">
+            {switches
+              .map(
+                (change) =>
+                  `At ${formatEdgeTime(change.atS)} the clip switches to ${change.shows}.`,
+              )
+              .join(" ")}
+          </p>
+        ) : null}
 
         {locked || props.validationError ? (
           // Why the handles are locked, or what's wrong with the trim: under the lanes, and on a
