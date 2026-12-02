@@ -441,7 +441,13 @@ describe("FailedState", () => {
       }),
     ).toBeTruthy();
     expect(alert.textContent).toContain("Twitch kept failing.");
-    const tryAgain = within(alert).getByRole("button", { name: "Try again" });
+    // Only the heading and the message are the alert: the buttons sit outside it, so pressing
+    // one doesn't make a screen reader read the whole block again.
+    expect(within(alert).queryByRole("button")).toBeNull();
+    const block = screen.getByRole("region", {
+      name: "The analysis stopped at the Audio step",
+    });
+    const tryAgain = within(block).getByRole("button", { name: "Try again" });
     expect(tryAgain.className).toContain("bg-primary");
     fireEvent.click(tryAgain);
     expect(onRetry).toHaveBeenCalledOnce();
@@ -463,10 +469,12 @@ describe("FailedState", () => {
     expect(within(alert).getByRole("heading").textContent).toBe(
       "The analysis stopped",
     );
-    const another = within(alert).getByRole("link", {
+    expect(within(alert).queryByRole("link")).toBeNull();
+    const block = screen.getByRole("region", { name: "The analysis stopped" });
+    const another = within(block).getByRole("link", {
       name: "Analyze another VOD",
     });
-    const tryAgain = within(alert).getByRole("button", { name: "Try again" });
+    const tryAgain = within(block).getByRole("button", { name: "Try again" });
     expect(another.className).toContain("bg-primary");
     expect(
       another.compareDocumentPosition(tryAgain) &

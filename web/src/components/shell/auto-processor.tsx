@@ -26,7 +26,8 @@ export function autoQueuedMessage(queued: readonly AutoQueued[]): string {
  * renders nothing. While the app is open in a tab it checks shortly after the app opens and
  * then whenever the shared schedule says a check is due (every few minutes across all tabs),
  * and says in a toast when it queued something. It holds no state the page reads, so it never
- * re-renders the page; a check that's running when the shell goes away queues nothing more.
+ * re-renders the page; a check that's running when the shell goes away queues nothing more, and
+ * still says what it had queued.
  */
 export function AutoProcessor() {
   const { show } = useToast();
@@ -48,7 +49,9 @@ export function AutoProcessor() {
           client: getApiClient(),
           isAlive: () => alive,
         });
-        if (alive && queued && queued.length > 0) {
+        // Said even when the shell went away meanwhile (an app page gave way to a focus
+        // page): the toasts live in the root layout, and these VODs were queued.
+        if (queued && queued.length > 0) {
           showRef.current(autoQueuedMessage(queued));
         }
       } catch {

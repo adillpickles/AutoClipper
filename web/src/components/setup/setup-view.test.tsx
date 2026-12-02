@@ -9,7 +9,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import type { MouseEvent, ReactNode } from "react";
+import { Activity, type MouseEvent, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ApiClient } from "@/lib/api/client";
@@ -146,10 +146,13 @@ describe("SetupView", () => {
     fireEvent.change(endField, { target: { value: "5:00" } });
     fireEvent.keyDown(endField, { key: "Enter" });
     expect(end.getAttribute("aria-valuenow")).toBe("300");
-    expect(document.activeElement).toBe(end);
-    expect(screen.queryByLabelText("End time")).toBeNull();
-    expect(screen.getByText("0:00:10 – 0:05:00")).toBeTruthy();
-    expect(screen.getByText("4m 50s")).toBeTruthy();
+    expect(endField.value).toBe("0:05:00");
+    expect(
+      (screen.getByLabelText("Start time") as HTMLInputElement).value,
+    ).toBe("0:00:10");
+    expect(screen.getByTestId("range-readout").textContent).toBe(
+      "Length 4m 50s",
+    );
 
     // The options, from Customise.
     const customise = openCustomise();
@@ -514,13 +517,164 @@ describe("SetupView", () => {
     fireEvent.pointerUp(strip, { pointerId: 2 });
     fireEvent.doubleClick(strip);
     const endField = screen.getByLabelText("End time") as HTMLInputElement;
+    expect(document.activeElement).toBe(endField);
     expect(endField.value).toBe("0:03:26");
     fireEvent.change(endField, { target: { value: "later" } });
     fireEvent.keyDown(endField, { key: "Enter" });
     expect(endField.getAttribute("aria-invalid")).toBe("true");
     fireEvent.keyDown(endField, { key: "Escape" });
-    expect(screen.queryByLabelText("End time")).toBeNull();
+    expect(endField.getAttribute("aria-invalid")).toBeNull();
+    expect(endField.value).toBe("0:03:26");
     expect(end.getAttribute("aria-valuenow")).toBe("206");
+    // Leaving the field with nonsense in it drops it too.
+    fireEvent.change(endField, { target: { value: "soon" } });
+    fireEvent.blur(endField);
+    expect(endField.value).toBe("0:03:26");
+    expect(end.getAttribute("aria-valuenow")).toBe("206");
+  });
+
+  it("takes typed start and end times in step with the handles, clamped to the VOD", async () => {
+    await renderSetup("vod=9000000001");
+    await ready();
+    const start = screen.getByRole("slider", { name: "Range start" });
+    const end = screen.getByRole("slider", { name: "Range end" });
+    const startField = screen.getByLabelText("Start time") as HTMLInputElement;
+    const endField = screen.getByLabelText("End time") as HTMLInputElement;
+    expect(startField.value).toBe("0:00:00");
+    expect(endField.value).toBe("0:06:00");
+    expect(screen.getByTestId("range-readout").textContent).toBe(
+      "Whole stream",
+    );
+    // The text keyboard on a phone (a numeric keypad has no ":"), with Enter as "done".
+    for (const field of [startField, endField]) {
+      expect(field.getAttribute("inputmode")).not.toBe("numeric");
+      expect(field.getAttribute("inputmode")).not.toBe("decimal");
+      expect(field.getAttribute("enterkeyhint")).toBe("done");
+    }
+
+    // A dot or a space as the separator, for a keyboard that leans numeric.
+    fireEvent.change(startField, { target: { value: "0.02.00" } });
+    fireEvent.keyDown(startField, { key: "Enter" });
+    expect(start.getAttribute("aria-valuenow")).toBe("120");
+    fireEvent.change(startField, { target: { value: "0 01 45" } });
+    fireEvent.keyDown(startField, { key: "Enter" });
+    expect(start.getAttribute("aria-valuenow")).toBe("105");
+
+    // mm:ss, applied on leaving the field.
+    fireEvent.change(startField, { target: { value: "1:30" } });
+    fireEvent.blur(startField);
+    expect(start.getAttribute("aria-valuenow")).toBe("90");
+    expect(startField.value).toBe("0:01:30");
+    // Plain seconds.
+    fireEvent.change(endField, { target: { value: "200" } });
+    fireEvent.keyDown(endField, { key: "Enter" });
+    expect(end.getAttribute("aria-valuenow")).toBe("200");
+    // h:mm:ss past the VOD's end stops at its end.
+    fireEvent.change(endField, { target: { value: "2:30:00" } });
+    fireEvent.keyDown(endField, { key: "Enter" });
+    expect(end.getAttribute("aria-valuenow")).toBe("360");
+    expect(endField.value).toBe("0:06:00");
+    // A start past the end keeps the minute before the end.
+    fireEvent.change(startField, { target: { value: "0:05:59" } });
+    fireEvent.keyDown(startField, { key: "Enter" });
+    expect(start.getAttribute("aria-valuenow")).toBe("300");
+    expect(startField.value).toBe("0:05:00");
+
+    // The handle's keys move the field, and the field's arrows move the handle.
+    fireEvent.keyDown(start, { key: "Home" });
+    expect(startField.value).toBe("0:00:00");
+    fireEvent.keyDown(startField, { key: "ArrowUp" });
+    expect(start.getAttribute("aria-valuenow")).toBe("5");
+    fireEvent.keyDown(startField, { key: "ArrowUp", shiftKey: true });
+    expect(startField.value).toBe("0:01:05");
+    fireEvent.keyDown(startField, { key: "ArrowDown" });
+    expect(start.getAttribute("aria-valuenow")).toBe("60");
+  });
+
+  it("disables the time fields for a VOD too short to pick a part of", async () => {
+    state.client!.lookupVod = async (vod: string) => ({
+      ...(await createMockClient(() => now, 1).lookupVod(vod)),
+      duration_s: 45,
+    });
+    await renderSetup("vod=9000000001");
+    await ready();
+    expect(
+      (screen.getByLabelText("Start time") as HTMLInputElement).disabled,
+    ).toBe(true);
+    expect(
+      (screen.getByLabelText("End time") as HTMLInputElement).disabled,
+    ).toBe(true);
+  });
+
+  it("keeps the range and Customise when the kept page is shown again", async () => {
+    state.params = new URLSearchParams("vod=9000000001&profile=clips");
+    const view = render(
+      <Activity mode="visible">
+        <SetupView />
+      </Activity>,
+    );
+    await ready();
+    fireEvent.keyDown(screen.getByRole("slider", { name: "Range end" }), {
+      key: "Home",
+    });
+    const customise = openCustomise();
+    fireEvent.click(within(customise).getByRole("radio", { name: "60–90s" }));
+    expect(screen.getByTestId("customise-summary").textContent).toContain(
+      "60–90s clips",
+    );
+
+    // Next hides the page behind the job's page, then shows it again on Back (#184).
+    state.pathname = "/jobs/job_1/results";
+    state.params = new URLSearchParams();
+    view.rerender(
+      <Activity mode="hidden">
+        <SetupView />
+      </Activity>,
+    );
+    await act(async () => {});
+    state.pathname = "/new";
+    state.params = new URLSearchParams("vod=9000000001&profile=clips");
+    view.rerender(
+      <Activity mode="visible">
+        <SetupView />
+      </Activity>,
+    );
+    await act(async () => {});
+    await act(async () => {});
+    expect(
+      screen
+        .getByRole("slider", { name: "Range end" })
+        .getAttribute("aria-valuenow"),
+    ).toBe("60");
+    expect(screen.getByTestId("customise-summary").textContent).toContain(
+      "60–90s clips",
+    );
+  });
+
+  it("draws the stretches with no chat data on the range strip", async () => {
+    const { job } = await state.client!.createJob({ vod: "9000000001" });
+    now += 10 * 60_000;
+    const real = state.client!.getResult.bind(state.client);
+    state.client!.getResult = async (jobId: string) => {
+      const result = await real(jobId);
+      const step = 10;
+      const chat = Array.from({ length: 36 }, (_, i) =>
+        i >= 6 && i < 12 ? null : 1 + (i % 4),
+      );
+      return {
+        ...result,
+        activity: { step_s: step, chat, loudness: null },
+      };
+    };
+    await renderSetup("vod=9000000001&profile=clips");
+    await ready();
+    expect(job.job_id).toBeTruthy();
+    const gap = await screen.findByTestId("chat-gap");
+    expect(
+      within(screen.getByTestId("range-strip")).getByTestId("chat-gap"),
+    ).toBe(gap);
+    expect(gap.getAttribute("data-start-s")).toBe("60");
+    expect(gap.getAttribute("data-end-s")).toBe("120");
   });
 
   it("floats a handle's time over it while it's dragged", async () => {

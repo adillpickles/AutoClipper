@@ -88,27 +88,29 @@ function Stats({
 
 /**
  * The "Auto-process new VODs" switch, with the one line that says when it works (or that it's
- * paused because this browser can't save its queue). Shown once the channel's VODs are listed
- * (turning it on remembers the newest one).
+ * paused because this browser can't save its queue). Always shown: while the channel's VODs
+ * aren't listed (loading, or the listing failed) it can't be turned on, since turning it on
+ * remembers the newest one, but a switch that's on can always be turned off.
  */
 function AutoSwitch({
   channel,
-  disabled,
+  listed,
   onChange,
 }: {
   channel: TrackedChannel;
-  disabled: boolean;
+  listed: boolean;
   onChange: (on: boolean) => void;
 }) {
   const id = useId();
   const on = channel.auto_process !== null;
   // The checker queues nothing it can't remember (a full or blocked localStorage).
   const paused = !useLedgerWritable();
+  const waiting = !listed && !on;
   return (
     <div className="flex items-center gap-2.5">
       <Switch
         checked={on}
-        disabled={disabled}
+        disabled={waiting}
         onCheckedChange={onChange}
         aria-labelledby={`${id}-label`}
         aria-describedby={`${id}-note`}
@@ -132,7 +134,9 @@ function AutoSwitch({
         >
           {paused
             ? "Paused: this browser can't save its queue"
-            : "Runs while AutoClipper is open"}
+            : waiting
+              ? "Can be turned on once the VODs are listed"
+              : "Runs while AutoClipper is open"}
         </span>
       </div>
     </div>
@@ -252,7 +256,7 @@ function ProcessAllButton({
 /**
  * A tracked channel's header above its VODs: the avatar and name, what's processed and in
  * progress (links into the Library, filtered to the channel), new VODs, the auto-process switch
- * and "Process all". `variant="page"` is the channel's own page (a larger name, the page's
+ * (always there) and "Process all" (once the VODs are listed). `variant="page"` is the channel's own page (a larger name, the page's
  * heading); `"row"` is a section of "All", where the name and "View all" open the channel.
  */
 export function ChannelHeader({
@@ -341,22 +345,22 @@ export function ChannelHeader({
           <Stats login={channel.login} counts={counts} fresh={fresh} />
         </div>
       </div>
-      {listed && (
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
-          <AutoSwitch
-            channel={channel}
-            disabled={!listed}
-            onChange={(on) => onAutoChange(on, newestCreatedAt)}
-          />
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
+        <AutoSwitch
+          channel={channel}
+          listed={listed}
+          onChange={(on) => onAutoChange(on, newestCreatedAt)}
+        />
+        {listed && (
           <ProcessAllButton
             count={processable}
             progress={progress}
             profileName={profileName}
             onProcessAll={onProcessAll}
           />
-          {actions}
-        </div>
-      )}
+        )}
+        {actions}
+      </div>
     </div>
   );
 }

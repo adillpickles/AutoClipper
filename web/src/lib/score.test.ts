@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import type { Candidate, CandidateGrades } from "@/lib/api/types";
+import type {
+  AnalysisWarning,
+  Candidate,
+  CandidateGrades,
+} from "@/lib/api/types";
 import {
   clipPoints,
   displayScores,
@@ -287,6 +291,21 @@ describe("gradesFor", () => {
         "Twitch's viewer clips couldn't be fetched for this VOD, so the score leaves them out",
       ],
     ]);
+    // A chat download that failed isn't a VOD without a replay (the warning's optional
+    // `reason`; older servers and results have none).
+    const chatWith = (reason: unknown) =>
+      gradesFor(older("a", null, null, 0), [
+        { code: "chat_missing", message: "…", reason } as AnalysisWarning,
+      ])[0].reason;
+    expect(chatWith("download_failed")).toBe(
+      "The chat replay couldn't be downloaded, so the score leaves chat out",
+    );
+    expect(chatWith("no_replay")).toBe(
+      "No chat replay was available for this VOD, so the score leaves chat out",
+    );
+    expect(chatWith(null)).toBe(
+      "No chat replay was available for this VOD, so the score leaves chat out",
+    );
     const unmeasured = gradesFor(older("a", 2.0, null, 0));
     expect(unmeasured[1]).toMatchObject({
       grade: "–",

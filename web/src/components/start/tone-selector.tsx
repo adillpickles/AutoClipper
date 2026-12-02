@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -9,6 +10,7 @@ import {
 } from "react";
 
 import { FOCUS_RING } from "@/components/ui/button";
+import { useEdgeFade } from "@/components/ui/edge-fade";
 import { handleRovingKey } from "@/components/ui/roving";
 
 import { toneStyle, type OutputTone } from "./output-tone";
@@ -31,7 +33,8 @@ const SIZE_CLASS = {
  * One choice of several, each with its own color: a radio group (one Tab stop; arrows move and
  * pick) drawn as a segmented pill. A thumb in the chosen option's color slides to it; the slide
  * is off under reduced motion. Each option's icon carries its color at rest, so the colors read
- * before anything is picked. With more options than fit, the row scrolls sideways.
+ * before anything is picked. With more options than fit, the row scrolls sideways, fading at the
+ * edge that has more.
  */
 export function ToneSelector<T extends string>({
   label,
@@ -55,6 +58,14 @@ export function ToneSelector<T extends string>({
   className?: string;
 }) {
   const listRef = useRef<HTMLDivElement | null>(null);
+  const [fadeTarget, fadeStyle] = useEdgeFade<HTMLDivElement>();
+  const setList = useCallback(
+    (element: HTMLDivElement | null) => {
+      listRef.current = element;
+      fadeTarget(element);
+    },
+    [fadeTarget],
+  );
   const [thumb, setThumb] = useState<Thumb | null>(null);
   // The first placement doesn't slide in from the left edge.
   const [sliding, setSliding] = useState(false);
@@ -97,10 +108,11 @@ export function ToneSelector<T extends string>({
   const values = options.map((option) => option.value);
   return (
     <div
-      ref={listRef}
+      ref={setList}
       role="radiogroup"
       aria-label={label}
       aria-disabled={disabled || undefined}
+      style={fadeStyle}
       onKeyDown={(event) => {
         if (!disabled) handleRovingKey(event, values, value, onChange);
       }}

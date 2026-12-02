@@ -80,10 +80,14 @@ async function holdJob(
 ) {
   let hold: ((job: JobJson) => JobJson) | null = initial;
   await page.route(`**/api/v1/jobs/${jobId}`, async (route) => {
-    if (route.request().method() !== "GET" || !hold) return route.fallback();
+    // Read the hold once: `release()` can run while the fetch below is awaited.
+    const current = hold;
+    if (route.request().method() !== "GET" || !current) {
+      return route.fallback();
+    }
     const response = await route.fetch();
     const job = (await response.json()) as JobJson;
-    await route.fulfill({ response, json: hold(job) });
+    await route.fulfill({ response, json: current(job) });
   });
   return {
     set: (next: (job: JobJson) => JobJson) => {

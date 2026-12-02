@@ -15,6 +15,42 @@ import { useFloatingPosition, useMounted, type FloatingSide } from "./floating";
 
 const OPEN_DELAY_MS = 350;
 
+/**
+ * How the user last pointed or typed, for the whole page: a tooltip repeats a name the control
+ * already shows as an icon, so on touch it only gets in the way (a tap fires emulated mouse
+ * events, and focus a menu hands back to its trigger after a tap can match `:focus-visible`)
+ * and nothing would ever hover off to close it.
+ */
+let lastInput: "mouse" | "touch" | "keyboard" = "mouse";
+let tracking = false;
+
+function trackInput(): void {
+  if (tracking || typeof document === "undefined") return;
+  tracking = true;
+  const options = { capture: true, passive: true } as const;
+  document.addEventListener(
+    "pointerdown",
+    (event) => {
+      lastInput = event.pointerType === "mouse" ? "mouse" : "touch";
+    },
+    options,
+  );
+  document.addEventListener(
+    "pointermove",
+    (event) => {
+      if (event.pointerType === "mouse") lastInput = "mouse";
+    },
+    options,
+  );
+  document.addEventListener(
+    "keydown",
+    () => {
+      lastInput = "keyboard";
+    },
+    options,
+  );
+}
+
 function isFocusVisible(element: Element): boolean {
   try {
     return element.matches(":focus-visible");
@@ -26,10 +62,10 @@ function isFocusVisible(element: Element): boolean {
 
 /**
  * A short label shown next to a control on hover (after a short delay) and on keyboard focus,
- * dismissed with Escape (only the tooltip, never a popover or dialog it sits in). It repeats a
- * name the control already has (an icon button's `aria-label`), so it's hidden from assistive
- * tech unless `describe` is set, in which case the trigger gets `aria-describedby` pointing at
- * it.
+ * never from touch. Escape closes it together with the popover or dialog it sits in, so one
+ * press closes what the user is looking at. It repeats a name the control already has (an icon
+ * button's `aria-label`), so it's hidden from assistive tech unless `describe` is set, in which
+ * case the trigger gets `aria-describedby` pointing at it.
  *
  * The child must be a single element that takes a ref-free DOM role (a button or a link); the
  * tooltip listens on a `display: contents` wrapper and measures the child.
@@ -61,21 +97,23 @@ export function Tooltip({
 
   useEffect(() => {
     if (!visible) return;
-    // A visible tooltip is the topmost layer: Escape closes it and nothing else. Listening in
-    // the capture phase runs before the popovers, menus and dialogs underneath (which listen
-    // while bubbling), and stopping the event keeps them open until the next Escape.
+    // Escape closes the tooltip, and the same press goes on to the popover, menu or dialog
+    // underneath: a label repeating its control's name is never a layer of its own to close
+    // first (the first Escape in a clip's pop-up closes the pop-up).
     function keydown(event: KeyboardEvent) {
-      if (event.key !== "Escape") return;
-      event.stopPropagation();
-      setOpen(false);
+      if (event.key === "Escape") setOpen(false);
     }
     document.addEventListener("keydown", keydown, true);
     return () => document.removeEventListener("keydown", keydown, true);
   }, [visible]);
 
-  useEffect(() => () => clearTimeout(timerRef.current), []);
+  useEffect(() => {
+    trackInput();
+    return () => clearTimeout(timerRef.current);
+  }, []);
 
   function show(delay: number) {
+    if (lastInput === "touch") return;
     anchorRef.current = wrapperRef.current?.firstElementChild ?? null;
     clearTimeout(timerRef.current);
     if (delay === 0) setOpen(true);

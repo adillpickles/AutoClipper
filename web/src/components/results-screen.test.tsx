@@ -548,6 +548,48 @@ describe("ResultsScreen with exports queued when the analysis finished (#187)", 
       expect(tile.querySelectorAll('img[src="/thumb.jpg"]').length).toBe(2),
     );
   });
+
+  it("says on a failed render's cover why it failed, when the server said", async () => {
+    const failed = (message: string | null) =>
+      api.createExport.mockImplementation(async (req: CreateExportRequest) => ({
+        export: makeExport(req, {
+          state: "failed",
+          download_url: null,
+          error:
+            message === null
+              ? null
+              : { code: "upstream_unavailable", message, details: null },
+        }),
+        created: false,
+      }));
+    failed("The VOD couldn't be fetched. Try again later.");
+    render(<ResultsScreen />);
+    const tile = await screen.findByTestId("clip-tile");
+    const reason = await within(tile).findByTestId("clip-failure-reason");
+    expect(reason.textContent).toBe(
+      "The VOD couldn't be fetched. Try again later.",
+    );
+    expect(
+      within(tile).getByRole("button", { name: "Try again rendering clip 1" }),
+    ).toBeTruthy();
+  });
+
+  it("leaves a failed render's cover to its pill when the server gave no reason", async () => {
+    api.createExport.mockImplementation(async (req: CreateExportRequest) => ({
+      export: makeExport(req, {
+        state: "failed",
+        download_url: null,
+        error: null,
+      }),
+      created: false,
+    }));
+    render(<ResultsScreen />);
+    const plain = await screen.findByTestId("clip-tile");
+    await within(plain).findByRole("button", {
+      name: "Try again rendering clip 1",
+    });
+    expect(within(plain).queryByTestId("clip-failure-reason")).toBeNull();
+  });
 });
 
 describe("ResultsScreen follows the job's automatic outputs (#268)", () => {
@@ -1856,10 +1898,14 @@ describe("ResultsScreen while the analysis runs", () => {
     expect(within(alert).getByRole("heading").textContent).toBe(
       "The analysis stopped at the Audio step",
     );
-    const tryAgain = within(alert).getByRole("button", { name: "Try again" });
+    // The actions sit beside the alert, not in it.
+    const block = screen.getByRole("region", {
+      name: "The analysis stopped at the Audio step",
+    });
+    const tryAgain = within(block).getByRole("button", { name: "Try again" });
     expect(tryAgain.className).toContain("bg-primary");
     expect(
-      within(alert).getByRole("link", { name: "Analyze another VOD" })
+      within(block).getByRole("link", { name: "Analyze another VOD" })
         .className,
     ).not.toContain("bg-primary");
     fireEvent.click(tryAgain);
@@ -1886,10 +1932,11 @@ describe("ResultsScreen while the analysis runs", () => {
     expect(alert.textContent).toContain("This VOD isn't available on Twitch.");
     // It never started, so there's no step to name.
     expect(alert.textContent).not.toContain("Stopped");
-    const another = within(alert).getByRole("link", {
+    const block = screen.getByRole("region", { name: "The analysis stopped" });
+    const another = within(block).getByRole("link", {
       name: "Analyze another VOD",
     });
-    const tryAgain = within(alert).getByRole("button", { name: "Try again" });
+    const tryAgain = within(block).getByRole("button", { name: "Try again" });
     expect(another.className).toContain("bg-primary");
     expect(tryAgain.className).not.toContain("bg-primary");
     // The main action comes first.

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { JOB_STAGES } from "@/lib/api/stages";
-import type { Progress } from "@/lib/api/types";
+import type { AnalysisWarning, Progress } from "@/lib/api/types";
 
 import {
   announcement,
@@ -14,6 +14,7 @@ import {
   stepPercent,
   stepStatuses,
   stepWarning,
+  warningReason,
   STEPS,
 } from "./steps";
 
@@ -216,6 +217,39 @@ describe("stepWarning", () => {
     expect(
       stepWarning("fetch", [{ code: "viewer_clips_missing", message: "…" }]),
     ).toBe("Viewer clips not available");
+  });
+
+  it("tells a failed chat download from a VOD without a chat replay", () => {
+    // `reason` is optional (older servers and results don't send it), so the type is widened.
+    const chat = (reason?: unknown) =>
+      stepWarning("chat", [
+        {
+          code: "chat_missing",
+          message: "…",
+          ...(reason === undefined ? {} : { reason }),
+        } as AnalysisWarning,
+      ]);
+    expect(chat("download_failed")).toBe("Chat couldn't be downloaded");
+    expect(chat("no_replay")).toBe("No chat replay for this VOD");
+    expect(chat()).toBe("No chat replay for this VOD");
+    expect(chat(null)).toBe("No chat replay for this VOD");
+    expect(chat("something_new")).toBe("No chat replay for this VOD");
+    expect(warningReason({ code: "chat_missing", message: "…" })).toBeNull();
+  });
+
+  it("tells a failed audio download from a VOD without audio", () => {
+    const audio = (reason?: unknown) =>
+      stepWarning("audio", [
+        {
+          code: "audio_missing",
+          message: "…",
+          ...(reason === undefined ? {} : { reason }),
+        } as AnalysisWarning,
+      ]);
+    expect(audio("download_failed")).toBe("Audio couldn't be downloaded");
+    expect(audio()).toBe("No audio for this VOD");
+    expect(audio(null)).toBe("No audio for this VOD");
+    expect(audio("something_new")).toBe("No audio for this VOD");
   });
 });
 

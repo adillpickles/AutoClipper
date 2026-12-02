@@ -224,14 +224,19 @@ test("the setup page's options and the phone layout", async ({ page }) => {
   await page.keyboard.press("PageUp");
   await expect(setup.rangeStart).toHaveAttribute("aria-valuenow", "60");
 
-  // Enter on a handle types its time in place; Enter applies it and returns to the handle.
+  // The start and end times are fields in step with the handles; Enter on a handle focuses its
+  // field, and Enter there applies the time (h:mm:ss, mm:ss or seconds).
+  await expect(setup.rangeStartField).toHaveValue("0:01:00");
   await setup.rangeEnd.focus();
   await page.keyboard.press("Enter");
   await expect(setup.rangeEndField).toBeFocused();
   await setup.rangeEndField.fill("4:00");
   await page.keyboard.press("Enter");
   await expect(setup.rangeEnd).toHaveAttribute("aria-valuenow", "240");
-  await expect(setup.rangeEnd).toBeFocused();
+  await expect(setup.rangeEndField).toHaveValue("0:04:00");
+  await setup.rangeStartField.fill("90");
+  await setup.rangeStartField.blur();
+  await expect(setup.rangeStart).toHaveAttribute("aria-valuenow", "90");
 
   // The options are folded under Customise; opened, the layouts are thumbnails.
   await expect(setup.customise).toBeHidden();

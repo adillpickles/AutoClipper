@@ -104,7 +104,7 @@ describe("layoutFallbackMessages", () => {
         noted(9, "no_facecam", "fit", "None found.", null, "screenshare"),
       ]),
     ).toEqual([
-      "No facecam was on screen in clips 2–4, so they're framed on the gameplay.",
+      "No facecam was on screen in clips 2–4, so they're framed on the middle of the picture.",
       "The facecam isn't on screen in clip 8, so it's framed on the streamer's camera and the gameplay.",
       "No facecam was found in clip 9, so it shows the whole frame.",
       "The whole frame is the streamer's camera in clip 7, so it's framed on the streamer.",

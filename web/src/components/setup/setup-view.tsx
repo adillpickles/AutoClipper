@@ -325,6 +325,9 @@ export function SetupView() {
         : loaded;
   const [attempt, setAttempt] = useState(0);
   const [draft, setDraft] = useState<SetupDraft | null>(null);
+  // Which VOD and profile the draft was started for. Next shows a kept page again on Back and
+  // re-runs its effects (#184): the same VOD and profile keep what the user set.
+  const draftFor = useRef<string | null>(null);
   // The earlier analysis's activity, with the job it belongs to: the page outlives a VOD (#184),
   // so a VOD without an earlier analysis must not draw the one opened before it (#304).
   const [earlier, setEarlier] = useState<{
@@ -350,8 +353,12 @@ export function SetupView() {
       .then(([info, settings, health]) => {
         if (cancelled) return;
         const capabilities = serverCapabilities(health);
-        const profile = pickProfile(settings, profileParam);
-        setDraft(draftFromProfile(profile, capabilities, info.duration_s));
+        const key = `${videoId}|${profileParam ?? ""}`;
+        if (draftFor.current !== key) {
+          const profile = pickProfile(settings, profileParam);
+          setDraft(draftFromProfile(profile, capabilities, info.duration_s));
+          draftFor.current = key;
+        }
         setLoad({ kind: "ready", videoId, info, settings, capabilities });
       })
       .catch((error: unknown) => {

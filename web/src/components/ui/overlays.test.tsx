@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { Dialog } from "@/components/ui/dialog";
 import { placeFloating } from "@/components/ui/floating";
 import { IconButton } from "@/components/ui/icon-button";
 import { InfoTip } from "@/components/ui/info-tip";
@@ -114,6 +115,43 @@ describe("Tooltip", () => {
     fireEvent.mouseEnter(screen.getByRole("link"));
     act(() => vi.advanceTimersByTime(400));
     expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull();
+  });
+
+  it("never shows from touch: not for a tap, nor for the focus that follows one", () => {
+    vi.useFakeTimers();
+    render(
+      <Tooltip content="Share">
+        <button type="button">S</button>
+      </Tooltip>,
+    );
+    const button = screen.getByRole("button", { name: "S" });
+    // A tap: the touch, then the browser's emulated mouse events and focus.
+    fireEvent.pointerDown(button, { pointerType: "touch" });
+    fireEvent.mouseEnter(button);
+    act(() => button.focus());
+    act(() => vi.advanceTimersByTime(400));
+    expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull();
+    // Focus handed back to it later (a menu closing) still shows nothing.
+    act(() => button.blur());
+    act(() => button.focus());
+    expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull();
+
+    // A mouse, or the keyboard, brings it back.
+    act(() => button.blur());
+    fireEvent.pointerMove(document.body, { pointerType: "mouse" });
+    fireEvent.mouseEnter(button);
+    act(() => vi.advanceTimersByTime(400));
+    expect(screen.getByRole("tooltip", { hidden: true })).toBeTruthy();
+    fireEvent.mouseLeave(button);
+    // A pen's tap is a tap too.
+    fireEvent.pointerDown(button, { pointerType: "pen" });
+    fireEvent.mouseEnter(button);
+    act(() => vi.advanceTimersByTime(400));
+    expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull();
+    fireEvent.mouseLeave(button);
+    fireEvent.keyDown(document, { key: "Tab" });
+    act(() => button.focus());
+    expect(screen.getByRole("tooltip", { hidden: true })).toBeTruthy();
   });
 
   it("describes its trigger when asked", () => {
@@ -403,7 +441,7 @@ describe("Menu", () => {
 });
 
 describe("nested overlays", () => {
-  it("closes a tooltip inside a popover without closing the popover", () => {
+  it("closes a tooltip and the popover it sits in with one Escape", () => {
     render(
       <Popover
         label="Clip actions"
@@ -423,12 +461,28 @@ describe("nested overlays", () => {
     act(() => download.focus());
     expect(screen.getByRole("tooltip", { hidden: true })).toBeTruthy();
 
+    // A label that repeats its button's name isn't a layer of its own to close first.
     fireEvent.keyDown(download, { key: "Escape" });
     expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull();
-    expect(screen.getByRole("dialog", { name: "Clip actions" })).toBeTruthy();
-
-    fireEvent.keyDown(download, { key: "Escape" });
     expect(screen.queryByRole("dialog", { name: "Clip actions" })).toBeNull();
+  });
+
+  it("closes a dialog with the first Escape while a tooltip in it shows", () => {
+    const onClose = vi.fn();
+    render(
+      <Dialog labelledBy="clip-title" onClose={onClose}>
+        <h2 id="clip-title">Clip 1</h2>
+        <Tooltip content="Share">
+          <button type="button">S</button>
+        </Tooltip>
+      </Dialog>,
+    );
+    const share = screen.getByRole("button", { name: "S" });
+    act(() => share.focus());
+    expect(screen.getByRole("tooltip", { hidden: true })).toBeTruthy();
+    fireEvent.keyDown(share, { key: "Escape" });
+    expect(screen.queryByRole("tooltip", { hidden: true })).toBeNull();
+    expect(onClose).toHaveBeenCalledOnce();
   });
 
   it("closes only the topmost one on Escape or an outside press", () => {

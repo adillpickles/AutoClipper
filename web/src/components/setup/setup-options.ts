@@ -149,13 +149,14 @@ export function formatClock(seconds: number): string {
 
 /**
  * Seconds from what the user typed in a range field: `h:mm:ss`, `m:ss`, plain seconds, or
- * `1h2m3s`. Null when it isn't a time.
+ * `1h2m3s`. A dot or a space works as the separator too ("1.30.00", "1 30 00"), for a phone
+ * keyboard that leans numeric. Null when it isn't a time.
  */
 export function parseClock(text: string): number | null {
   const value = text.trim().toLowerCase();
   if (value === "") return null;
-  if (/^\d+(?::\d{1,2}){0,2}$/.test(value)) {
-    const parts = value.split(":").map(Number);
+  if (/^\d+(?:(?::|\.|\s+)\d{1,2}){0,2}$/.test(value)) {
+    const parts = value.split(/[:.]|\s+/).map(Number);
     if (parts.slice(1).some((part) => part >= 60)) return null;
     return parts.reduce((total, part) => total * 60 + part, 0);
   }

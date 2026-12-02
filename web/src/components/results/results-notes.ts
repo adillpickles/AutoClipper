@@ -51,7 +51,7 @@ const FACECAM_LAYOUTS = new Set(["stacked", "screenshare"]);
 
 /** How a clip with a note was framed, as the popover groups it. */
 type Framed =
-  | "gameplay" // no facecam on screen: a crop on the action
+  | "middle" // no facecam on screen: a crop from the middle (gameplay, or a camera shot with no game)
   | "camera_and_gameplay" // no facecam, the streamer's camera full screen part of the time
   | "whole_frame" // no facecam: `screenshare` showed the whole frame
   | "camera" // the streamer's camera fills the frame
@@ -67,8 +67,9 @@ const FRAMED_MESSAGES: Record<
 > = {
   center_crop: (clips, many) =>
     `No facecam was found in ${clips}, so ${many ? "they use" : "it uses"} a center crop.`,
-  gameplay: (clips, many) =>
-    `No facecam was on screen in ${clips}, so ${many ? "they're" : "it's"} framed on the gameplay.`,
+  // The middle, not "the gameplay": a hand-held camera shot with no game is cropped the same way.
+  middle: (clips, many) =>
+    `No facecam was on screen in ${clips}, so ${many ? "they're" : "it's"} framed on the middle of the picture.`,
   camera_and_gameplay: (clips, many) =>
     `The facecam isn't on screen in ${clips}, so ${many ? "they're" : "it's"} framed on the streamer's camera and the gameplay.`,
   whole_frame: (clips, many) =>
@@ -101,7 +102,7 @@ function framedAs(exp: FallbackClip["export"]): Framed | null {
       if (exp.effective_layout === "fit") return "whole_frame";
       return (exp.parts ?? []).some((part) => part.kind === "full_camera")
         ? "camera_and_gameplay"
-        : "gameplay";
+        : "middle";
     case "full_camera":
       return "camera";
     case "facecam_part":
@@ -115,7 +116,7 @@ function framedAs(exp: FallbackClip["export"]): Framed | null {
  * The warnings popover's entries for clips whose layout note says something, in plain words.
  * Clips framed the same way share one line, named outright from the export's structured fields
  * (`layout_note_kind`, #313, and `parts`): no facecam on screen, so a facecam layout is framed
- * on the gameplay or shows the whole frame; the streamer's camera filling the frame; the facecam
+ * on the middle of the picture or shows the whole frame; the streamer's camera filling the frame; the facecam
  * shown for only part of a clip. Every other case (a channel's saved facecam position, an
  * estimated one, detection that didn't work, a layout or caption style this server doesn't
  * offer any more, and kinds still to come) claims no cause of its own: clips with the same note

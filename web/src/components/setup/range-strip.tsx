@@ -1,11 +1,9 @@
 "use client";
 
 import {
-  useEffect,
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type KeyboardEvent,
   type PointerEvent,
 } from "react";
@@ -15,8 +13,10 @@ import {
   VIEW_W,
   curvePaths,
   drawableActivity,
+  missingStretches,
   normalizeSeries,
 } from "@/components/timeline/activity";
+import { ChatGapBands } from "@/components/timeline/activity-curve";
 import {
   pctOf,
   rulerTicks,
@@ -44,7 +44,10 @@ const EDGE_NAMES: Readonly<Record<Edge, string>> = {
   end: "End time",
 };
 
-/** The chat-rate area of an earlier analysis, behind the strip (decorative). */
+/**
+ * The chat-rate area of an earlier analysis, behind the strip, with the stretches its replay has
+ * no data for hatched beside it, so missing chat never looks like a quiet stretch (decorative).
+ */
 function ChatActivity({
   activity,
   durationS,
@@ -62,112 +65,118 @@ function ChatActivity({
       { area: true, top: 10 },
     );
   }, [activity, durationS]);
-  if (paths.length === 0) return null;
   return (
-    <svg
-      aria-hidden="true"
-      focusable="false"
-      data-testid="range-activity"
-      viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
-      preserveAspectRatio="none"
-      className="pointer-events-none absolute inset-0 size-full"
-    >
-      {paths.map((d, i) => (
-        <path
-          key={i}
-          d={d}
-          className="fill-signal/25 stroke-signal/70"
-          strokeWidth={1.25}
-          strokeLinejoin="round"
-          vectorEffect="non-scaling-stroke"
-        />
-      ))}
-    </svg>
+    <>
+      <ChatGapBands activity={activity} durationS={durationS} />
+      {paths.length > 0 && (
+        <svg
+          aria-hidden="true"
+          focusable="false"
+          data-testid="range-activity"
+          viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
+          preserveAspectRatio="none"
+          className="pointer-events-none absolute inset-0 size-full"
+        >
+          {paths.map((d, i) => (
+            <path
+              key={i}
+              d={d}
+              className="fill-signal/25 stroke-signal/70"
+              strokeWidth={1.25}
+              strokeLinejoin="round"
+              vectorEffect="non-scaling-stroke"
+            />
+          ))}
+        </svg>
+      )}
+    </>
   );
-}
-
-/**
- * Where an edge's time floats above the strip: over its handle, reaching into the selection, so
- * the two never cover each other and neither leaves the strip.
- */
-function bubbleStyle(edge: Edge, pct: number): CSSProperties {
-  return edge === "start" ? { left: `${pct}%` } : { right: `${100 - pct}%` };
 }
 
 const BUBBLE =
   "absolute bottom-[calc(100%+0.5rem)] inline-flex h-7 items-center rounded-pill border border-border-strong bg-surface-elevated px-2.5 text-sm font-medium text-ink-primary tabular-nums whitespace-nowrap";
 
-/** An edge's time typed in place: Enter or leaving applies it, Escape keeps the old one. */
+/**
+ * An edge's time as a field beside the strip, in step with its handle: it shows the handle's
+ * time, takes `h:mm:ss`, `mm:ss` or seconds (Enter or leaving applies it, clamped to the VOD;
+ * Escape puts the shown time back), and ↑/↓ step it like the handle's arrows.
+ */
 function EdgeTimeField({
   edge,
-  pct,
   valueS,
+  steps,
+  disabled,
+  inputRef,
   onCommit,
-  onDone,
 }: {
   edge: Edge;
-  pct: number;
   valueS: number;
+  steps: { small: number; large: number };
+  disabled: boolean;
+  inputRef: (element: HTMLInputElement | null) => void;
   onCommit: (seconds: number) => void;
-  /** Editing ended; `refocus` when it ended from the keyboard, so focus goes back to the handle. */
-  onDone: (refocus: boolean) => void;
 }) {
-  const inputRef = useRef<HTMLInputElement | null>(null);
-  const [text, setText] = useState(() => formatClock(valueS));
+  // What the user is typing, while they type; otherwise the field shows the handle's time.
+  const [text, setText] = useState<string | null>(null);
   const [invalid, setInvalid] = useState(false);
-  const finished = useRef(false);
+  const shown = text ?? formatClock(valueS);
 
-  useEffect(() => {
-    inputRef.current?.focus();
-    inputRef.current?.select();
-  }, []);
-
-  function finish(apply: boolean, refocus: boolean) {
-    if (finished.current) return;
-    if (apply) {
-      const seconds = parseClock(text);
-      if (seconds === null) {
-        // Enter on nonsense keeps the field open to fix it; leaving it drops it.
-        if (refocus) {
-          setInvalid(true);
-          return;
-        }
-      } else {
-        onCommit(seconds);
+  function apply(keepTyping: boolean): void {
+    if (text === null) return;
+    const seconds = parseClock(text);
+    if (seconds === null) {
+      // Enter on nonsense keeps it to fix; leaving the field drops it.
+      if (keepTyping) {
+        setInvalid(true);
+        return;
       }
+    } else {
+      onCommit(seconds);
     }
-    finished.current = true;
-    onDone(refocus);
+    setText(null);
+    setInvalid(false);
   }
 
   return (
     <input
       ref={inputRef}
       type="text"
-      inputMode="numeric"
+      // The text keyboard: a phone's numeric keypad has no ":" (iOS). Enter applies the time.
+      inputMode="text"
+      enterKeyHint="done"
       autoComplete="off"
       spellCheck={false}
       aria-label={EDGE_NAMES[edge]}
       aria-invalid={invalid || undefined}
-      value={text}
+      disabled={disabled}
+      value={shown}
       onChange={(event) => {
         setText(event.target.value);
         setInvalid(false);
       }}
-      onBlur={() => finish(true, false)}
+      onFocus={(event) => event.currentTarget.select()}
+      onBlur={() => apply(false)}
       onKeyDown={(event) => {
         if (event.key === "Enter") {
           event.preventDefault();
-          finish(true, true);
-        } else if (event.key === "Escape") {
+          apply(true);
+        } else if (event.key === "Escape" && text !== null) {
           event.preventDefault();
           event.stopPropagation();
-          finish(false, true);
+          setText(null);
+          setInvalid(false);
+        } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+          event.preventDefault();
+          const from = (text !== null ? parseClock(text) : null) ?? valueS;
+          const step = event.shiftKey ? steps.large : steps.small;
+          onCommit(from + (event.key === "ArrowUp" ? step : -step));
+          setText(null);
+          setInvalid(false);
         }
       }}
-      style={bubbleStyle(edge, pct)}
-      className={`${BUBBLE} z-[5] w-[6.25rem] text-center outline-none focus:border-[var(--tone)] ${
-        invalid ? "border-status-failed" : ""
+      // 16px text on a phone, so focusing it doesn't zoom the page.
+      className={`h-10 w-[6.5rem] rounded-control border bg-surface-control px-2 text-center text-base font-medium text-ink-primary tabular-nums transition-colors outline-none hover:border-border-strong focus:border-[var(--tone)] disabled:opacity-60 sm:h-9 sm:text-sm ${
+        invalid ? "border-status-failed" : "border-transparent"
       }`}
     />
   );
@@ -177,8 +186,9 @@ function EdgeTimeField({
  * The part of the VOD to analyze, as wide as the cover above it: a strip with two trim handles
  * (sliders: arrows, Page Up/Down, Home/End) and a selection that drags as a whole, drawn over
  * the chat activity of an earlier analysis when there is one. A handle's time floats above it
- * while it's dragged, hovered or focused (both, while the selection moves); double-click a
- * handle or press Enter on it to type a time. Under it, the range in words.
+ * while it's dragged, hovered or focused (both, while the selection moves). Under it, a start
+ * and an end time field in step with the handles (double-click a handle or press Enter on it to
+ * type there), and the range's length.
  */
 export function RangeStrip({
   durationS,
@@ -199,7 +209,7 @@ export function RangeStrip({
 }) {
   const { rangeStartS: startS, rangeEndS: endS } = draft;
   const stripRef = useRef<HTMLDivElement | null>(null);
-  const handleRefs = useRef<Record<Edge, HTMLDivElement | null>>({
+  const fieldRefs = useRef<Record<Edge, HTMLInputElement | null>>({
     start: null,
     end: null,
   });
@@ -208,13 +218,17 @@ export function RangeStrip({
   const pressRef = useRef<Edge | "move" | null>(null);
   const [dragging, setDragging] = useState<Edge | "move" | null>(null);
   const [focused, setFocused] = useState<Edge | null>(null);
-  const [editing, setEditing] = useState<Edge | null>(null);
   const [lastEdge, setLastEdge] = useState<Edge>("end");
   const steps = rangeSteps(durationS);
   const startPct = pctOf(startS, durationS);
   const endPct = pctOf(endS, durationS);
   const ticks = useMemo(() => rulerTicks(durationS, 6), [durationS]);
   const readout = rangeReadout(draft, durationS);
+  const hasChatGaps = useMemo(() => {
+    if (!activity) return false;
+    const chat = drawableActivity(activity, durationS).chat;
+    return missingStretches(chat, activity.step_s, durationS).length > 0;
+  }, [activity, durationS]);
 
   function timeAt(clientX: number): number {
     const strip = stripRef.current;
@@ -262,10 +276,11 @@ export function RangeStrip({
     }
   }
 
+  /** Type an edge's time: its field takes the focus, with the time selected. */
   function startEditing(edge: Edge) {
     if (disabled) return;
     setLastEdge(edge);
-    setEditing(edge);
+    fieldRefs.current[edge]?.focus();
   }
 
   function handleKey(edge: Edge, event: KeyboardEvent<HTMLDivElement>) {
@@ -315,14 +330,9 @@ export function RangeStrip({
         ? [0, Math.max(0, endS - MIN_RANGE_S)]
         : [Math.min(durationS, startS + MIN_RANGE_S), durationS];
     const shown =
-      editing !== edge &&
-      (dragging === edge || focused === edge) &&
-      dragging !== "move";
+      (dragging === edge || focused === edge) && dragging !== "move";
     return (
       <div
-        ref={(element) => {
-          handleRefs.current[edge] = element;
-        }}
         role="slider"
         tabIndex={disabled ? -1 : 0}
         aria-label={edge === "start" ? "Range start" : "Range end"}
@@ -356,20 +366,18 @@ export function RangeStrip({
           aria-hidden="true"
           className="h-5 w-0.5 rounded-full bg-option-ink/45"
         />
-        {editing !== edge && (
-          <span
-            aria-hidden="true"
-            className={`${BUBBLE} pointer-events-none transition-opacity duration-150 ${
-              edge === "start" ? "left-0" : "right-0"
-            } ${
-              shown
-                ? "opacity-100"
-                : "opacity-0 [@media(hover:hover)]:group-hover/handle:opacity-100"
-            }`}
-          >
-            {formatClock(value)}
-          </span>
-        )}
+        <span
+          aria-hidden="true"
+          className={`${BUBBLE} pointer-events-none transition-opacity duration-150 ${
+            edge === "start" ? "left-0" : "right-0"
+          } ${
+            shown
+              ? "opacity-100"
+              : "opacity-0 [@media(hover:hover)]:group-hover/handle:opacity-100"
+          }`}
+        >
+          {formatClock(value)}
+        </span>
       </div>
     );
   }
@@ -439,20 +447,6 @@ export function RangeStrip({
             {formatClock(startS)} – {formatClock(endS)}
           </span>
         )}
-        {editing && (
-          <EdgeTimeField
-            key={editing}
-            edge={editing}
-            pct={editing === "start" ? startPct : endPct}
-            valueS={editing === "start" ? startS : endS}
-            onCommit={editing === "start" ? onStart : onEnd}
-            onDone={(refocus) => {
-              const edge = editing;
-              setEditing(null);
-              if (refocus) handleRefs.current[edge]?.focus();
-            }}
-          />
-        )}
       </div>
 
       {/* The scale: the times between the ends (the ends are the readout's and the cover's). */}
@@ -471,23 +465,53 @@ export function RangeStrip({
         ))}
       </div>
 
-      <div className="flex items-center gap-2 text-sm">
-        <p className="font-medium text-ink-primary tabular-nums">
-          <span className="sr-only">Range: </span>
-          {readout.span}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm">
+        <div className="flex items-center gap-1.5">
+          {(["start", "end"] as const).map((edge, i) => (
+            <span key={edge} className="contents">
+              {i === 1 && (
+                <span aria-hidden="true" className="text-ink-tertiary">
+                  –
+                </span>
+              )}
+              <EdgeTimeField
+                edge={edge}
+                valueS={edge === "start" ? startS : endS}
+                steps={steps}
+                disabled={disabled}
+                inputRef={(element) => {
+                  fieldRefs.current[edge] = element;
+                }}
+                onCommit={(seconds) => {
+                  setLastEdge(edge);
+                  (edge === "start" ? onStart : onEnd)(seconds);
+                }}
+              />
+            </span>
+          ))}
+        </div>
+        <p
+          data-testid="range-readout"
+          className={`tabular-nums ${
+            readout.length ? "text-ink-tertiary" : "text-ink-secondary"
+          }`}
+        >
+          {readout.length ? (
+            <>
+              <span className="sr-only">Length </span>
+              {readout.length}
+            </>
+          ) : (
+            readout.span
+          )}
         </p>
-        {readout.length && (
-          <span className="text-ink-tertiary tabular-nums">
-            <span className="sr-only">, </span>
-            {readout.length}
-          </span>
-        )}
         <InfoTip label="About the range">
           Only this part of the stream is analyzed. Drag its ends or the whole
-          selection; double-click an end, or press Enter on it, to type a time.
-          It has to be at least a minute.
+          selection, or type the start and end times (1:30:00, 90:00 or 5400 all
+          mean an hour and a half in). It has to be at least a minute.
           {activity?.chat &&
             " The amber area is chat activity from the last analysis."}
+          {hasChatGaps && " Hatched stretches had no chat data."}
         </InfoTip>
       </div>
     </div>
