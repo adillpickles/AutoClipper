@@ -462,7 +462,9 @@ export function RecentRow() {
         ref={setList}
         style={fadeStyle}
         aria-label="Recent analyses"
-        className="-mx-4 flex snap-x snap-mandatory [scrollbar-width:none] gap-4 overflow-x-auto px-4 pb-1 sm:mx-0 sm:grid sm:snap-none sm:grid-cols-2 sm:gap-x-5 sm:gap-y-7 sm:overflow-visible sm:px-0 lg:grid-cols-3 xl:grid-cols-4"
+        // The scroll padding matches the side padding, so on a phone the row rests with its first
+        // tile inside the padding (a mandatory snap without it scrolls the row 16 px on load).
+        className="-mx-4 flex snap-x snap-mandatory scroll-px-4 [scrollbar-width:none] gap-4 overflow-x-auto px-4 pb-1 sm:mx-0 sm:grid sm:snap-none sm:scroll-px-0 sm:grid-cols-2 sm:gap-x-5 sm:gap-y-7 sm:overflow-visible sm:px-0 lg:grid-cols-3 xl:grid-cols-4"
       >
         {jobs.map((job) => {
           const title = tileTitle(job);
