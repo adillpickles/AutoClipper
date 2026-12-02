@@ -6063,9 +6063,11 @@ def test_closing_the_service_stops_the_downloads_its_jobs_would_try_again(
     (call,) = probe_runner.calls
     tools = call["tools"]
     assert isinstance(tools, IngestTools)
-    assert tools.stop is service.download_stop
-    assert not tools.stop.is_set()
+    stop = tools.stop
+    assert stop is not None
+    assert stop is service.download_stop
+    assert not stop.is_set()
 
     service.close()
 
-    assert tools.stop.is_set()
+    assert stop.is_set()
