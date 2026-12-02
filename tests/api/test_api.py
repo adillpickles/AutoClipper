@@ -352,8 +352,9 @@ def test_a_job_from_start_to_finish(client: TestClient) -> None:
     assert set(job) == {
         "job_id", "video_id", "video_path", "state", "progress", "warnings", "error",
         "created_at", "started_at", "updated_at", "finished_at", "options", "queue_position",
-        "automatic_renders",
+        "automatic_renders", "video_source",
     }  # fmt: skip
+    assert job["video_source"] == "download"
     assert job["job_id"].startswith("job_")
     assert len(job["job_id"]) == 4 + 16
 
