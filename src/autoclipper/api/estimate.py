@@ -48,7 +48,7 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from typing import Final
 
-from autoclipper.analyze import AUDIO_DOWNLOAD_SHARE
+from autoclipper.analyze import AUDIO_CHECK_PER_HOUR_S, AUDIO_DOWNLOAD_SHARE
 from autoclipper.api.mock import JOB_STAGES
 from autoclipper.ingest.catalog import CatalogEntry
 from autoclipper.ingest.vod import LOCAL_FILE_TOOL
@@ -75,9 +75,9 @@ STAGE_COSTS: Final[Mapping[str, StageCost]] = {
     # messages a second; 76 s per VOD-hour on the demo VOD measured there). A busy chat takes
     # longer; the pilot's 29 s per hour was four threads, which lost messages.
     "downloading_chat": StageCost(2.0, 76.0),
-    # Download 85.2 s/h (pilot), then checking and converting the file 35 s/h (#302's real-run
-    # check; `autoclipper.analyze.AUDIO_DOWNLOAD_SHARE`).
-    "downloading_audio": StageCost(2.0, 120.2),
+    # Download 85.2 s/h (pilot), then checking and converting the file
+    # (`autoclipper.analyze.AUDIO_CHECK_PER_HOUR_S`, `AUDIO_DOWNLOAD_SHARE`).
+    "downloading_audio": StageCost(2.0, 85.2 + AUDIO_CHECK_PER_HOUR_S),
     # #252's profile: windows and chat and audio features about 0.9 s per VOD-hour, scoring to
     # activity under 1 s whatever the length.
     "computing_features": StageCost(1.0, 1.0),

@@ -370,3 +370,52 @@ def test_cached_stages_come_from_the_catalog() -> None:
     local_wav = {("audio", "9000000101"): _entry("audio", tool=LOCAL_FILE_TOOL)}
     assert cached_stages(local_wav, "9000000101", local_audio=True) == {"downloading_audio"}
     assert cached_stages(local_wav, "9000000101", local_audio=False) == frozenset()
+
+
+def test_a_recorded_run_ends_its_audio_stage_close_to_the_real_time_left() -> None:
+    """Recorded stage timings (synthetic numbers shaped like the second pass's QA run, a 3-hour
+    VOD): the estimate at the end of the audio download is within half a minute of the time
+    really left. With the old 35 s per hour for checking and converting the file it stayed
+    about 100 s high there."""
+    vod_hours = 3.0
+    timings = {  # seconds each stage took
+        "resolving_vod": 1.0,
+        "fetching_clips": 20.0,
+        "downloading_chat": 220.0,
+    }
+    download_s, convert_s, features_s, ranking_s = 250.0, 25.0, 3.0, 1.0
+    estimate = JobEstimate(started=0.0, vod_s=vod_hours * HOUR)
+    now = 0.0
+    for name, took in timings.items():
+        estimate.stage_began(name, now)
+        now += took
+    estimate.stage_began("downloading_audio", now)
+    download_start = now + 1.0
+    while now < download_start + download_s:
+        now += 1.0
+        done = min(max(now - download_start, 0.0) / download_s, 1.0)
+        estimate.stage_progress("downloading_audio", done * AUDIO_DOWNLOAD_SHARE, now)
+    actual_left = convert_s + features_s + ranking_s
+
+    _, eta = estimate.estimate(now)
+
+    assert eta is not None
+    assert abs(eta - actual_left) <= 30.0
+
+
+def test_a_chat_download_that_fails_at_once_takes_its_planned_time_with_it() -> None:
+    """A 5-hour VOD whose chat download failed at once: once the audio stage begins, the chat's
+    planned minutes are gone from the estimate, which is then the audio and what follows."""
+    vod_hours = 5.0
+    estimate = JobEstimate(started=0.0, vod_s=vod_hours * HOUR)
+    estimate.stage_began("fetching_clips", 1.0)
+    estimate.stage_began("downloading_chat", 20.0)
+    _, during = estimate.estimate(20.0)
+    estimate.stage_began("downloading_audio", 21.0)  # the chat failed after a second
+
+    _, after = estimate.estimate(21.0)
+
+    assert during is not None
+    assert after is not None
+    assert after == pytest.approx(seconds(STAGES[3:], vod_hours), abs=1.0)
+    assert during - after >= seconds(["downloading_chat"], vod_hours) - 2.0
