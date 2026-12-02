@@ -677,6 +677,10 @@ def analyze_vod(
             # The rules' own threshold (configs/ranking.yaml), so a window the ranking calls
             # silent has no usable audio for the Audio grade either.
             silence_frac_min=rules.silence_frac_min,
+            # A download that failed isn't a VOD without chat or audio: the grade's note says
+            # which, as the `*_missing` warning does (§ 3.5 `reason`).
+            chat_download_failed=not chat_ok and _download_failed("chat", chat_entry),
+            audio_download_failed=not audio_ok and _download_failed("audio", audio_entry),
         ),
     )
     if title_polisher is not None:
@@ -844,6 +848,11 @@ def _clock(seconds: float) -> str:
 def _missing_reason(step: str, entry: CatalogEntry | None) -> tuple[str, str | None]:
     """A `*_missing` warning's message and reason, from the step's catalog entry."""
     return _missing_message(step, None if entry is None else entry.status)
+
+
+def _download_failed(step: str, entry: CatalogEntry | None) -> bool:
+    """Whether a missing input's `*_missing` warning says its download failed."""
+    return _missing_reason(step, entry)[1] == "download_failed"
 
 
 def _muted_message(spans_s: Sequence[tuple[float, float]], span: tuple[float, float] | None) -> str:

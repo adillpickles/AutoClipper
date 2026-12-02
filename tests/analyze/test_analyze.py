@@ -464,6 +464,13 @@ def test_missing_chat_warns_and_degrades_the_scorer(
     )
     assert chat.reason == "download_failed"
     assert '"reason":"download_failed"' in chat.model_dump_json()
+    # Each clip's Chat grade says the same: a failed download, not a VOD without a replay.
+    for candidate in result.candidates:
+        assert candidate.grades is not None
+        assert candidate.grades.chat.grade is None
+        assert candidate.grades.chat.note == (
+            "The chat replay couldn't be downloaded, so the score leaves chat out"
+        )
     assert result.scorer.name == "loudness"  # chat_loudness without chat
     assert result.scorer.kind == "heuristic"
     assert result.candidates
@@ -489,6 +496,12 @@ def test_missing_audio_warns_and_degrades_the_scorer(
     assert audio.reason == "download_failed"
     assert "RuntimeError" not in audio.message
     assert "offline" not in audio.message
+    for candidate in result.candidates:
+        assert candidate.grades is not None
+        assert candidate.grades.audio.grade is None
+        assert candidate.grades.audio.note == (
+            "The audio couldn't be downloaded, so the score leaves audio out"
+        )
     assert result.scorer.name == "chat_spike"  # chat_loudness without audio
     assert result.candidates
     assert result.n_chat_messages is not None

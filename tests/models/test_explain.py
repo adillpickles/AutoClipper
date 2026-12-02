@@ -387,6 +387,51 @@ def test_missing_audio_is_unavailable() -> None:
     assert out.grades.audio.note.startswith("No audio was available")
 
 
+def test_a_failed_download_is_not_called_a_vod_without_chat_or_audio() -> None:
+    win = _windows(60)
+    cand = _candidate(1, start_s=95.0, end_s=125.0, source="discovered", n_viewer_clips=0)
+    audio_only = pl.DataFrame(
+        {
+            "window_id": win["window_id"],
+            "audio_rms_max": _spike(60, 10, 0.5, base=0.1),
+            "audio_rms_max_z": _spike(60, 10, 3.0),
+            "audio_is_muted": np.zeros(60),
+        }
+    )
+    (no_chat,) = explain_candidates(
+        [cand], windows=win, features=audio_only, chat_download_failed=True
+    )
+    assert no_chat.grades is not None
+    assert no_chat.grades.chat.grade is None
+    assert no_chat.grades.chat.note == (
+        "The chat replay couldn't be downloaded, so the score leaves chat out"
+    )
+    assert no_chat.grades.audio.grade is not None  # the audio that arrived is still graded
+
+    chat_only = pl.DataFrame(
+        {
+            "window_id": win["window_id"],
+            "chat_msg_rate": _spike(60, 10, 4.0, base=1.0),
+            "chat_msg_rate_z": _spike(60, 10, 2.0),
+        }
+    )
+    (no_audio,) = explain_candidates(
+        [cand], windows=win, features=chat_only, audio_download_failed=True
+    )
+    assert no_audio.grades is not None
+    assert no_audio.grades.audio.grade is None
+    assert no_audio.grades.audio.note == (
+        "The audio couldn't be downloaded, so the score leaves audio out"
+    )
+
+    # The flag only words a family that never arrived: chat that did arrive is graded.
+    (graded,) = explain_candidates(
+        [cand], windows=win, features=chat_only, chat_download_failed=True
+    )
+    assert graded.grades is not None
+    assert graded.grades.chat.grade is not None
+
+
 def test_audio_muted_or_silent_in_every_window_is_unavailable_with_the_reason() -> None:
     n = 60
     win = _windows(n)
