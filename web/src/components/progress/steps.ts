@@ -254,6 +254,7 @@ export function stepWarning(
 ): string | null {
   const codes = new Set(warnings.map((w) => w.code));
   const chatMissing = warnings.find((w) => w.code === "chat_missing");
+  const audioMissing = warnings.find((w) => w.code === "audio_missing");
   switch (key) {
     case "fetch":
       if (codes.has("viewer_clips_missing"))
@@ -272,7 +273,12 @@ export function stepWarning(
         return "Parts of the chat replay are missing";
       return null;
     case "audio":
-      if (codes.has("audio_missing")) return "No audio for this VOD";
+      // Likewise a failed audio download, apart from a VOD with no audio.
+      if (audioMissing) {
+        return warningReason(audioMissing) === "download_failed"
+          ? "Audio couldn't be downloaded"
+          : "No audio for this VOD";
+      }
       if (codes.has("audio_partly_muted"))
         return "Twitch muted parts of the audio";
       if (codes.has("audio_partly_silent"))

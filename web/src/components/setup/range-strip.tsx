@@ -141,7 +141,9 @@ function EdgeTimeField({
     <input
       ref={inputRef}
       type="text"
-      inputMode="numeric"
+      // The text keyboard: a phone's numeric keypad has no ":" (iOS). Enter applies the time.
+      inputMode="text"
+      enterKeyHint="done"
       autoComplete="off"
       spellCheck={false}
       aria-label={EDGE_NAMES[edge]}

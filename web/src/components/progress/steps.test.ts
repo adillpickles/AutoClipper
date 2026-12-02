@@ -236,6 +236,21 @@ describe("stepWarning", () => {
     expect(chat("something_new")).toBe("No chat replay for this VOD");
     expect(warningReason({ code: "chat_missing", message: "…" })).toBeNull();
   });
+
+  it("tells a failed audio download from a VOD without audio", () => {
+    const audio = (reason?: unknown) =>
+      stepWarning("audio", [
+        {
+          code: "audio_missing",
+          message: "…",
+          ...(reason === undefined ? {} : { reason }),
+        } as AnalysisWarning,
+      ]);
+    expect(audio("download_failed")).toBe("Audio couldn't be downloaded");
+    expect(audio()).toBe("No audio for this VOD");
+    expect(audio(null)).toBe("No audio for this VOD");
+    expect(audio("something_new")).toBe("No audio for this VOD");
+  });
 });
 
 describe("the audio step of a job with its own video", () => {

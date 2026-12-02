@@ -545,6 +545,20 @@ describe("SetupView", () => {
     expect(screen.getByTestId("range-readout").textContent).toBe(
       "Whole stream",
     );
+    // The text keyboard on a phone (a numeric keypad has no ":"), with Enter as "done".
+    for (const field of [startField, endField]) {
+      expect(field.getAttribute("inputmode")).not.toBe("numeric");
+      expect(field.getAttribute("inputmode")).not.toBe("decimal");
+      expect(field.getAttribute("enterkeyhint")).toBe("done");
+    }
+
+    // A dot or a space as the separator, for a keyboard that leans numeric.
+    fireEvent.change(startField, { target: { value: "0.02.00" } });
+    fireEvent.keyDown(startField, { key: "Enter" });
+    expect(start.getAttribute("aria-valuenow")).toBe("120");
+    fireEvent.change(startField, { target: { value: "0 01 45" } });
+    fireEvent.keyDown(startField, { key: "Enter" });
+    expect(start.getAttribute("aria-valuenow")).toBe("105");
 
     // mm:ss, applied on leaving the field.
     fireEvent.change(startField, { target: { value: "1:30" } });

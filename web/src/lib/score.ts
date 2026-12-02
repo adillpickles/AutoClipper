@@ -362,6 +362,8 @@ const LIFT_NOTES = {
 const UNAVAILABLE = {
   chatMissing:
     "No chat replay was available for this VOD, so the score leaves chat out",
+  chatNotDownloaded:
+    "The chat replay couldn't be downloaded, so the score leaves chat out",
   chatUnmeasured: "Chat wasn't measured here, so the score leaves it out",
   audioMissing:
     "No audio was available for this VOD, so the score leaves audio out",
@@ -377,6 +379,27 @@ const UNAVAILABLE = {
 
 function hasWarning(warnings: Warnings | undefined, code: string): boolean {
   return (warnings ?? []).some((warning) => warning.code === code);
+}
+
+/**
+ * Why the input behind `code` is missing (§ 3.5): `download_failed` when a download was tried and
+ * failed, `no_replay` when Twitch has no chat replay. An optional, open field that older servers
+ * and results don't have, so it's read defensively; null without one.
+ */
+function warningReason(
+  warnings: Warnings | undefined,
+  code: string,
+): string | null {
+  const warning = (warnings ?? []).find((entry) => entry.code === code);
+  const reason = (warning as { reason?: unknown } | undefined)?.reason;
+  return typeof reason === "string" && reason !== "" ? reason : null;
+}
+
+/** The note for a chat replay that never arrived: a failed download isn't a VOD without one. */
+function chatMissingNote(warnings: Warnings | undefined): string {
+  return warningReason(warnings, "chat_missing") === "download_failed"
+    ? UNAVAILABLE.chatNotDownloaded
+    : UNAVAILABLE.chatMissing;
 }
 
 function zGrade(
@@ -470,7 +493,7 @@ export function estimatedGrades(
     }
     const note = missing
       ? what === "chat"
-        ? UNAVAILABLE.chatMissing
+        ? chatMissingNote(resolved.warnings)
         : UNAVAILABLE.audioMissing
       : !strength
         ? UNAVAILABLE.beforeGrades(what)

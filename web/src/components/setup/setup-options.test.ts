@@ -187,6 +187,12 @@ describe("clock fields", () => {
     expect(parseClock(" 90 ")).toBe(90);
     expect(parseClock("1h2m5s")).toBe(3725);
     expect(parseClock("10m")).toBe(600);
+    // A dot or a space as the separator, for a keyboard that leans numeric.
+    expect(parseClock("1.30.00")).toBe(5400);
+    expect(parseClock("1 30 00")).toBe(5400);
+    expect(parseClock("90.00")).toBe(5400);
+    expect(parseClock("1.75")).toBeNull();
+    expect(parseClock("1..30")).toBeNull();
     expect(parseClock("1:75")).toBeNull();
     expect(parseClock("soon")).toBeNull();
     expect(parseClock("")).toBeNull();
