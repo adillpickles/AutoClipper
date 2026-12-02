@@ -656,6 +656,9 @@ def analyze_vod(
             # clip rate, for the Viewer clips grade; lost chat isn't graded as quiet (#303).
             n_viewer_clips_total=n_viewer_clips_total,
             chat_missing_spans=chat_gaps or None,
+            # The rules' own threshold (configs/ranking.yaml), so a window the ranking calls
+            # silent has no usable audio for the Audio grade either.
+            silence_frac_min=rules.silence_frac_min,
         ),
     )
     if title_polisher is not None:

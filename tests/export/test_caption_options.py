@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 import numpy.typing as npt
 import pytest
+from caption_documents import SPOKEN, TIMEOUT_S, style_line, texts
 
 import autoclipper.export.captions as captions_mod
 import autoclipper.ffmpeg as ffmpeg_mod
@@ -53,10 +54,6 @@ from autoclipper.export.reframe import (
 )
 from autoclipper.ffmpeg import ffmpeg_command, run_command
 
-TIMEOUT_S = 240.0
-
-# "no way that" spoken word by word; clip time. One row in every style.
-SPOKEN = (Word("no", 0.5, 0.9), Word("way", 1.0, 1.4), Word("that", 1.5, 1.9))
 LINES = group_words(SPOKEN)
 
 GREEN, WHITE, YELLOW = "#00FF00", "#FFFFFF", "#FFFF00"
@@ -64,21 +61,6 @@ GREEN, WHITE, YELLOW = "#00FF00", "#FFFFFF", "#FFFF00"
 STYLED = CaptionOptions(text_color=GREEN, stroke_color=WHITE, highlight_color=YELLOW)
 
 CAM = FixedRegion(0.0, 0.5, 0.4, 0.5, fit="crop")
-
-
-def style_line(document: str) -> list[str]:
-    """The ``Default`` style's fields, after the name."""
-    line = next(row for row in document.splitlines() if row.startswith("Style: Default,"))
-    return line.removeprefix("Style: ").split(",")
-
-
-def texts(document: str) -> list[str]:
-    """Each event's text (its tenth field, commas kept)."""
-    return [
-        row.removeprefix("Dialogue: ").split(",", 9)[9]
-        for row in document.splitlines()
-        if row.startswith("Dialogue: ")
-    ]
 
 
 def anchors(document: str) -> set[tuple[int, int, int]]:
@@ -204,7 +186,33 @@ def test_bottom_lifts_minimal_to_the_other_styles_height() -> None:
     ],
 )
 def test_each_option_changes_every_style(style: CaptionStyle, options: CaptionOptions) -> None:
-    assert ass_subtitles(LINES, style=style, options=options) != ass_subtitles(LINES, style=style)
+    """Each option changes what it names in every style, and nothing it doesn't name."""
+    own = ass_subtitles(LINES, style=style)
+    document = ass_subtitles(LINES, style=style, options=options)
+    events = " ".join(texts(document))
+    positions = [int(y) for y in re.findall(r"\\pos\(\d+,(\d+)\)", events)]
+
+    if options.text_color is not None:
+        # Green (&H..00FF00 in blue-green-red order) in the style's fill colours; the
+        # events are untouched.
+        assert "&H0000FF00" in style_line(document)[3:5]
+        assert texts(document) == texts(own)
+    elif options.stroke_color is not None:
+        assert style_line(document)[5].endswith("FFFFFF")  # the outline colour, white
+        assert texts(document) == texts(own)
+    elif options.highlight_color is not None:
+        # Yellow on the word being spoken: an override in the events, or karaoke's primary.
+        assert r"\1c&H00FFFF&" in events or style_line(document)[3] == "&H0000FFFF"
+        assert style_line(document)[4:6] == style_line(own)[4:6]
+    elif options.placement == "top":
+        assert positions
+        assert all(y < 960 / 2 for y in positions)  # in the top half, not at the bottom
+        assert style_line(document) == style_line(own)
+    else:
+        assert options.placement == "center"
+        assert positions
+        assert all(y == 960 for y in positions)  # the 1920 px frame's middle
+        assert style_line(document) == style_line(own)
 
 
 def test_colours_are_written_in_the_subtitle_format_s_blue_green_red_order() -> None:

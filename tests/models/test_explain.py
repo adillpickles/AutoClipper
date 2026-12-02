@@ -30,6 +30,8 @@ from autoclipper.models.explain import (
 )
 from autoclipper.models.pauses import snap_interval_to_wav
 
+RANKING_YAML = Path(__file__).resolve().parents[2] / "configs" / "ranking.yaml"
+
 
 def _candidate(
     rank: int,
@@ -415,6 +417,21 @@ def test_audio_muted_or_silent_in_every_window_is_unavailable_with_the_reason() 
     for cand in out:
         assert all(d.kind != "audio_loudness" for d in cand.signal_details)
         assert "loud" not in (cand.title or "").lower()
+
+    # The threshold is the ranking rules' own: a stricter one (configs/ranking.yaml edited to
+    # 0.99) leaves those 95 %-silent windows usable, so the second moment gets an Audio grade.
+    stricter = explain_candidates(
+        [muted_cand, silent_cand], windows=win, features=features, silence_frac_min=0.99
+    )
+    assert stricter[1].grades is not None
+    assert stricter[1].grades.audio.grade is not None
+
+
+def test_the_silence_threshold_is_the_ranking_rules_default() -> None:
+    from autoclipper.models.ranking_rules import RankingRules, load_ranking_rules
+
+    assert RankingRules().silence_frac_min == SILENT_AUDIO_FRAC
+    assert load_ranking_rules(RANKING_YAML).silence_frac_min == SILENT_AUDIO_FRAC
 
 
 @pytest.mark.parametrize(

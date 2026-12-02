@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 import numpy.typing as npt
 import pytest
+from caption_documents import SPOKEN, TIMEOUT_S, dialogues, style_line
 from typer.testing import CliRunner
 
 import autoclipper.export.clip as export_clip_mod
@@ -50,11 +51,6 @@ from autoclipper.export.reframe import (
 from autoclipper.export.text_width import bold_text_width
 from autoclipper.ffmpeg import MediaInfo, VideoStream, ffmpeg_command, run_command
 
-TIMEOUT_S = 240.0
-
-# "no way that" spoken word by word, then a pause; clip time.
-SPOKEN = (Word("no", 0.5, 0.9), Word("way", 1.0, 1.4), Word("that", 1.5, 1.9))
-
 
 def styled(
     style: CaptionStyle,
@@ -63,21 +59,6 @@ def styled(
     play_res: tuple[int, int] = (1080, 1920),
 ) -> str:
     return ass_subtitles(group_words(words), style=style, play_res=play_res)
-
-
-def style_line(document: str) -> list[str]:
-    """The ``Default`` style's fields, after the name."""
-    line = next(row for row in document.splitlines() if row.startswith("Style: Default,"))
-    return line.removeprefix("Style: ").split(",")
-
-
-def dialogues(document: str) -> list[list[str]]:
-    """Each event's ten fields (the text keeps its commas)."""
-    return [
-        row.removeprefix("Dialogue: ").split(",", 9)
-        for row in document.splitlines()
-        if row.startswith("Dialogue: ")
-    ]
 
 
 # --- Names -------------------------------------------------------------------------------------
