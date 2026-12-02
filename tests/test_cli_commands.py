@@ -755,10 +755,18 @@ def test_serve_pipeline_wires_tools_for_and_segment_fetcher(
     monkeypatch.setattr(api_app_mod, "create_app", lambda *_args, **_kwargs: object())
     monkeypatch.setattr(uvicorn, "run", lambda *_args, **_kwargs: None)
 
+    segment_stops: list[object] = []
+
     def _fake_download_segment(
-        video_id: str, *, begin_s: float, end_s: float, output_dir: Path
+        video_id: str,
+        *,
+        begin_s: float,
+        end_s: float,
+        output_dir: Path,
+        stop: object = None,
     ) -> VideoSegment:
         segment_calls.append((video_id, begin_s, end_s, output_dir))
+        segment_stops.append(stop)
         return VideoSegment(path=output_dir / "seg.mp4", begin_s=begin_s, end_s=end_s)
 
     monkeypatch.setattr(ingest_media_mod, "download_video_segment", _fake_download_segment)
@@ -788,6 +796,8 @@ def test_serve_pipeline_wires_tools_for_and_segment_fetcher(
     assert seg.begin_s == 10.0
     assert seg.end_s == 40.0
     assert segment_calls == [("987654", 10.0, 40.0, tmp_path / "data" / "raw" / "video" / "987654")]
+    # The fetcher waits on the service's stop event, which `close()` sets (#299).
+    assert segment_stops == [captured_service_kwargs["download_stop"]]
 
     # Second run with credentials/salt configured to verify HelixClient and salt are wired.
     seen_creds: list[Any] = []
