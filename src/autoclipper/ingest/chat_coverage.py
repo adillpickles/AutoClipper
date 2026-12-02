@@ -21,7 +21,7 @@ chat text.
 """
 
 import math
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -114,28 +114,40 @@ class ChatCoverage:
         """
         if span is not None and span[0] <= 0 and span[1] >= self.duration_s:
             span = None  # a range covering the whole VOD is the whole VOD
-        gaps = self.missing_in(span)
-        minutes = sum(end - start for start, end in gaps) / 60
-        listed = [f"{_minutes(start)}-{_minutes(end)}" for start, end in gaps]
-        joined = listed[0] if len(listed) == 1 else f"{', '.join(listed[:-1])} and {listed[-1]}"
-        where = "the selected part of this stream" if span is not None else "this stream"
-        whole = round(minutes)
-        amount = (
-            "less than a minute"
-            if whole == 0
-            else "about 1 minute"
-            if whole == 1
-            else f"about {whole} minutes"
+        return lost_chat_message(
+            self.missing_in(span), ranged=span is not None, saved_result=saved_result
         )
-        message = (
-            f"Twitch's chat replay is missing {amount} of {where} ({joined} min), so moments "
-            "there could only rank on their audio and viewer clips."
-        )
-        if saved_result:
-            message += (
-                " This result is older than the check for lost chat. Re-analyze to update it."
-            )
-        return message
+
+
+def lost_chat_message(
+    gaps_s: Sequence[tuple[float, float]], *, ranged: bool = False, saved_result: bool = False
+) -> str:
+    """The ``chat_partly_missing`` sentence for `gaps_s` (``(start_s, end_s)``, in VOD order).
+
+    `ChatCoverage.warning_message` builds it from a replay's gaps; results saved before the
+    sentence was plain have theirs rebuilt from the minutes they name
+    (`autoclipper.analyze.plain_warnings`). `ranged` says "the selected part of this stream",
+    and `saved_result` adds the result's hint to re-analyze.
+    """
+    minutes = sum(end - start for start, end in gaps_s) / 60
+    listed = [f"{_minutes(start)}-{_minutes(end)}" for start, end in gaps_s]
+    joined = listed[0] if len(listed) == 1 else f"{', '.join(listed[:-1])} and {listed[-1]}"
+    where = "the selected part of this stream" if ranged else "this stream"
+    whole = round(minutes)
+    amount = (
+        "less than a minute"
+        if whole == 0
+        else "about 1 minute"
+        if whole == 1
+        else f"about {whole} minutes"
+    )
+    message = (
+        f"Twitch's chat replay is missing {amount} of {where} ({joined} min), so moments "
+        "there could only rank on their audio and viewer clips."
+    )
+    if saved_result:
+        message += " This result is older than the check for lost chat. Re-analyze to update it."
+    return message
 
 
 def chat_coverage(offsets_s: Iterable[float], duration_s: float) -> ChatCoverage:

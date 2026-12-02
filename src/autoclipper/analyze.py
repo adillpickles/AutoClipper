@@ -55,8 +55,9 @@ highlights`` (#71) and the frontend fixtures read it.
 import json
 import logging
 import math
+import re
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -89,7 +90,7 @@ from autoclipper.features.speech import (
 )
 from autoclipper.ffmpeg import FFmpegError, MediaInfo, Runner, probe
 from autoclipper.ingest.catalog import CatalogEntry, read_catalog
-from autoclipper.ingest.chat_coverage import binned_chat_coverage
+from autoclipper.ingest.chat_coverage import binned_chat_coverage, lost_chat_message
 from autoclipper.ingest.media import normalized_audio_path, validate_video_id
 from autoclipper.ingest.twitch_api import Broadcaster, Vod
 from autoclipper.ingest.vod import (
@@ -480,8 +481,7 @@ def analyze_vod(
             warnings.append(
                 AnalysisWarning(
                     code="viewer_clips_incomplete",
-                    message="Twitch returned only part of this VOD's viewer clips (its clip "
-                    "search has a limit), so some clipped moments may be missing.",
+                    message=_CLIPS_INCOMPLETE,
                 )
             )
     else:
@@ -494,8 +494,7 @@ def analyze_vod(
             warnings.append(
                 AnalysisWarning(
                     code="viewer_clips_missing",
-                    message="This VOD's saved viewer clips couldn't be read, so no moment comes "
-                    "from them. Re-analyze to fetch them again.",
+                    message=_SNAPSHOT_UNREADABLE,
                 )
             )
         else:
@@ -913,6 +912,91 @@ def _missing_message(step: str, status: str | None) -> tuple[str, str | None]:
     return _MISSING_MESSAGES[(step, "failed" if status == "failed" else "unavailable")]
 
 
+_CLIPS_INCOMPLETE: Final = (
+    "Twitch returned only part of this VOD's viewer clips (its clip search has a limit), so "
+    "some clipped moments may be missing."
+)
+_SNAPSHOT_UNREADABLE: Final = (
+    "This VOD's saved viewer clips couldn't be read, so no moment comes from them. Re-analyze "
+    "to fetch them again."
+)
+
+# The warnings results and jobs were saved with before the messages were plain sentences
+# (#299), as (code, pattern, step) for the `*_missing` ones: "<what> failed: <the exception>;
+# trying again later may help" and "<what> couldn't be obtained for this VOD; trying again
+# later won't help", the viewer clip list's with "; no candidate is built from viewer clips".
+_OLD_STEP_NAMES: Final = {"chat": "chat", "audio": "audio", "the viewer clip list": "clips"}
+_OLD_MISSING: Final = re.compile(
+    r"(?P<what>chat|audio|the viewer clip list) (?:(?P<failed>failed: .*; trying again later "
+    r"may help)|couldn't be obtained for this VOD; trying again later won't help)"
+    r"(?:; no candidate is built from viewer clips)?",
+    re.DOTALL,
+)
+_OLD_MISSING_CODES: Final = {
+    "chat": "chat_missing",
+    "audio": "audio_missing",
+    "the viewer clip list": "viewer_clips_missing",
+}
+_OLD_SNAPSHOT: Final = re.compile(r"the clip snapshot on disk couldn't be read; remove the .*")
+_OLD_INCOMPLETE: Final = "the clip list hit a query limit, so some viewer clips may be missing"
+_OLD_MUTED: Final = re.compile(
+    r"Twitch muted part of the VOD's audio \((?P<spans>[0-9s+, ]+)\); audio signals are "
+    r"unreliable there"
+)
+_OLD_MUTED_SPAN: Final = re.compile(r"(\d+)s\+(\d+)s")
+_OLD_LOST_CHAT: Final = re.compile(
+    r"The chat replay has no messages for minutes (?P<spans>[0-9, -]+) of the VOD .*", re.DOTALL
+)
+_OLD_GAP: Final = re.compile(r"(\d+)-(\d+)")
+
+
+def plain_warnings(warnings: Iterable[AnalysisWarning]) -> tuple[AnalysisWarning, ...]:
+    """`warnings` with the ones saved before #299 in today's plain sentences, with `reason`.
+
+    Results and jobs saved before then kept the raw text: "chat failed: ChatDownloadError: ...
+    exit code ...; trying again later may help", the folder to delete for a damaged clip list,
+    seconds for muted audio, the lost chat's stretch counts. Read on the way out (the files
+    and rows on disk aren't rewritten), they get the sentences `analyze_vod` writes now (the
+    `*_missing` ones from `_MISSING_MESSAGES`). A warning in any other form is kept as it is.
+    """
+    return tuple(_plain(warning) for warning in warnings)
+
+
+def _plain(warning: AnalysisWarning) -> AnalysisWarning:
+    if warning.reason is not None:
+        return warning  # written since #299
+    text = warning.message.strip()
+    missing = _OLD_MISSING.fullmatch(text)
+    if missing is not None and _OLD_MISSING_CODES[missing["what"]] == warning.code:
+        status = "failed" if missing["failed"] else "unavailable"
+        message, reason = _missing_message(_OLD_STEP_NAMES[missing["what"]], status)
+        return warning.model_copy(update={"message": message, "reason": reason})
+    if warning.code == "viewer_clips_missing" and _OLD_SNAPSHOT.fullmatch(text):
+        return warning.model_copy(update={"message": _SNAPSHOT_UNREADABLE})
+    if warning.code == "viewer_clips_incomplete" and text == _OLD_INCOMPLETE:
+        return warning.model_copy(update={"message": _CLIPS_INCOMPLETE})
+    muted = _OLD_MUTED.fullmatch(text)
+    if warning.code == "audio_partly_muted" and muted is not None:
+        spans = [
+            (float(start), float(start) + float(length))
+            for start, length in _OLD_MUTED_SPAN.findall(muted["spans"])
+        ]
+        if spans:
+            return warning.model_copy(update={"message": _muted_message(spans, None)})
+    lost = _OLD_LOST_CHAT.fullmatch(text)
+    if warning.code == "chat_partly_missing" and lost is not None:
+        gaps = [
+            (60.0 * float(start), 60.0 * float(end))
+            for start, end in _OLD_GAP.findall(lost["spans"])
+        ]
+        if gaps:
+            # The old hint to re-analyze was only in a result saved before the check (#304).
+            saved = "Re-analyze the VOD to rebuild" in text
+            message = lost_chat_message(gaps, saved_result=saved)
+            return warning.model_copy(update={"message": message})
+    return warning
+
+
 @dataclass(frozen=True, slots=True)
 class _Snapshot:
     """A VOD's clip snapshot: its Parquet rows and its manifest."""
@@ -1234,5 +1318,6 @@ __all__ = [
     "AnalyzeError",
     "FailureCode",
     "analyze_vod",
+    "plain_warnings",
     "result_path",
 ]

@@ -24,6 +24,7 @@ from typing import Final, Literal, cast
 from pydantic import ValidationError
 
 from autoclipper.analysis import AnalysisResult, AnalysisWarning
+from autoclipper.analyze import plain_warnings
 from autoclipper.features.activity import mark_missing_chat
 from autoclipper.schemas import (
     CAPTION_STYLES,
@@ -424,8 +425,9 @@ def read_result_json(path: Path) -> AnalysisResult | None:
     """Load and validate an `AnalysisResult` JSON file, or return None if missing or corrupt.
 
     Chat a partial download lost is marked missing, not quiet, with the ``chat_partly_missing``
-    warning, in results saved before #304 (`mark_missing_chat`); the caller keeps its job's
-    warnings equal to the result's (api-contract.md § 4.5).
+    warning, in results saved before #304 (`mark_missing_chat`), and warnings saved before #299
+    are read in today's plain sentences (`plain_warnings`); the file isn't rewritten. The
+    caller keeps its job's warnings equal to the result's (api-contract.md § 4.5).
     """
     try:
         text = path.read_text(encoding="utf-8")
@@ -440,10 +442,11 @@ def read_result_json(path: Path) -> AnalysisResult | None:
         log.warning("corrupt analysis result JSON path=%s: %s", path, exc)
         return None
     try:
-        return mark_missing_chat(result)
+        result = mark_missing_chat(result)
     except Exception:  # a nicety on top of a valid result: never lose the result over it
         log.warning("couldn't check saved chat for lost stretches path=%s", path, exc_info=True)
-        return result
+    plain = plain_warnings(result.warnings)
+    return result if plain == result.warnings else result.model_copy(update={"warnings": plain})
 
 
 class JobStore:
@@ -875,7 +878,9 @@ def _row_to_job(row: sqlite3.Row, base_dir: Path) -> StoredJobRecord:
     raw_warnings = json.loads(row["warnings_json"])
     if not isinstance(raw_warnings, list):
         raise ValueError("warnings_json must be a JSON array")
-    warnings = tuple(AnalysisWarning.model_validate(item) for item in raw_warnings)
+    # Warnings saved before #299 are read in today's plain sentences (`plain_warnings`); the
+    # row itself isn't rewritten.
+    warnings = plain_warnings(AnalysisWarning.model_validate(item) for item in raw_warnings)
     progress = (
         Progress.model_validate_json(row["progress_json"])
         if row["progress_json"] is not None

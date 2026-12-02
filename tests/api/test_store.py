@@ -1599,3 +1599,59 @@ def test_settings_persist_and_older_stores_gain_the_settings_table(tmp_path: Pat
     reopened.set_setting("output_folder", None)
     assert reopened.get_setting("output_folder") is None
     reopened.close()
+
+
+def test_old_warnings_are_read_in_plain_words_without_rewriting_the_files(
+    tmp_path: Path,
+) -> None:
+    """Jobs and results saved before #299 kept the raw text ("chat failed: ChatDownloadError:
+    ... exit code ..."). They're served in today's sentences with their `reason`; the job's row
+    and the result's file on disk stay as they were."""
+    from autoclipper.api.store import read_result_json, write_result_json
+
+    old = AnalysisWarning(
+        code="chat_missing",
+        message="chat failed: ChatDownloadError: TwitchDownloaderCLI chatdownload failed for "
+        "video_id=9000000001 with exit code 3762504530.; trying again later may help",
+    )
+    db_path = tmp_path / "artifacts" / DEFAULT_DB_NAME
+    store = JobStore(db_path)
+    store.upsert_job(dataclasses.replace(_sample_job("job_old", state="failed"), warnings=(old,)))
+    (loaded,), _ = store.load_all()
+    store.close()
+
+    (warning,) = loaded.warnings
+    assert warning.reason == "download_failed"
+    assert "ChatDownloadError" not in warning.message
+    assert "exit code" not in warning.message
+    conn = sqlite3.connect(db_path)
+    try:
+        (raw,) = conn.execute("SELECT warnings_json FROM jobs").fetchone()
+    finally:
+        conn.close()
+    assert "ChatDownloadError" in raw  # the row isn't rewritten
+
+    path = tmp_path / "job_old.json"
+    result = AnalysisResult(
+        generated_at=datetime(2026, 11, 1, 12, tzinfo=UTC),
+        vod=VodSummary(
+            video_id="9000000001",
+            title="Synthetic stream",
+            broadcaster_id="9100000001",
+            broadcaster_display_name="user_001",
+            duration_s=360.0,
+            created_at=datetime(2026, 10, 31, 18, tzinfo=UTC),
+        ),
+        scorer=ScorerInfo(kind="heuristic", name="loudness"),
+        n_viewer_clips_total=0,
+        warnings=(old,),
+        candidates=(),
+    )
+    write_result_json(path, result)
+    saved = path.read_bytes()
+
+    served = read_result_json(path)
+
+    assert served is not None
+    assert served.warnings == loaded.warnings
+    assert path.read_bytes() == saved

@@ -2046,3 +2046,132 @@ def test_the_muted_audio_warning_is_a_plain_sentence() -> None:
         "so loudness couldn't help rank moments there."
     )
     assert "less than a minute" in message([(0.0, 20.0)], None)
+
+
+# --- Warnings saved before the messages were plain (#299) ----------------------------------------
+
+_OLD_CHAT_FAILED = (
+    "chat failed: ChatDownloadError: TwitchDownloaderCLI chatdownload failed for "
+    "video_id=9000000001 with exit code 3762504530. Its output is not shown because it can "
+    "contain chat content; run the command by hand to see it.; trying again later may help"
+)
+
+
+@pytest.mark.parametrize(
+    ("code", "old", "message", "reason"),
+    [
+        pytest.param(
+            "chat_missing",
+            _OLD_CHAT_FAILED,
+            "The chat couldn't be downloaded from Twitch, so moments were ranked without it. "
+            "Re-analyze to try again.",
+            "download_failed",
+            id="chat-failed",
+        ),
+        pytest.param(
+            "chat_missing",
+            "chat couldn't be obtained for this VOD; trying again later won't help",
+            "Twitch has no chat replay for this VOD, so moments were ranked without it.",
+            "no_replay",
+            id="chat-unavailable",
+        ),
+        pytest.param(
+            "audio_missing",
+            "audio failed: DownloadNetworkError: network failure while downloading VOD "
+            "9000000001; run again to resume: timed out; trying again later may help",
+            "The audio couldn't be downloaded from Twitch, so moments were ranked without it. "
+            "Re-analyze to try again.",
+            "download_failed",
+            id="audio-failed",
+        ),
+        pytest.param(
+            "viewer_clips_missing",
+            "the viewer clip list failed: TwitchUnavailableError: 503 Service Unavailable; "
+            "trying again later may help; no candidate is built from viewer clips",
+            "Twitch's viewer clips couldn't be fetched, so no moment comes from them. Re-analyze "
+            "to try again.",
+            "download_failed",
+            id="clips-failed",
+        ),
+        pytest.param(
+            "viewer_clips_missing",
+            "the viewer clip list couldn't be obtained for this VOD; trying again later won't "
+            "help; no candidate is built from viewer clips",
+            "Twitch's viewer clips couldn't be obtained for this VOD, so no moment comes from "
+            "them.",
+            None,
+            id="clips-unavailable",
+        ),
+        pytest.param(
+            "viewer_clips_missing",
+            "the clip snapshot on disk couldn't be read; remove the 9000000001-* files from "
+            "processed/clips in the data directory and analyze again to re-take it",
+            "This VOD's saved viewer clips couldn't be read, so no moment comes from them. "
+            "Re-analyze to fetch them again.",
+            None,
+            id="snapshot-unreadable",
+        ),
+        pytest.param(
+            "viewer_clips_incomplete",
+            "the clip list hit a query limit, so some viewer clips may be missing",
+            "Twitch returned only part of this VOD's viewer clips (its clip search has a "
+            "limit), so some clipped moments may be missing.",
+            None,
+            id="clips-incomplete",
+        ),
+        pytest.param(
+            "audio_partly_muted",
+            "Twitch muted part of the VOD's audio (720s+360s, 1800s+30s); audio signals are "
+            "unreliable there",
+            "Twitch muted about 6 minutes of this stream's audio (12-18 and 30-31 min), so "
+            "loudness couldn't help rank moments there.",
+            None,
+            id="muted",
+        ),
+        pytest.param(
+            "chat_partly_missing",
+            "The chat replay has no messages for minutes 5-30, 45-65 of the VOD although chat is "
+            "busy right before and after, so the download most likely lost them (chat in 10 of "
+            "27 five-minute stretches); chat signals are missing there. Ingest already "
+            "downloaded it a second time; to try once more, delete the VOD's file in "
+            "interim/chat of the data directory and analyze again",
+            "Twitch's chat replay is missing about 45 minutes of this stream (5-30 and 45-65 "
+            "min), so moments there could only rank on their audio and viewer clips.",
+            None,
+            id="lost-chat",
+        ),
+        pytest.param(
+            "chat_partly_missing",
+            "The chat replay has no messages for minutes 5-30 of the VOD although chat is busy "
+            "right before and after, so the download most likely lost them (chat in 4 of 12 "
+            "five-minute stretches); chat signals are missing there. Re-analyze the VOD to "
+            "rebuild its chat activity from the latest chat download",
+            "Twitch's chat replay is missing about 25 minutes of this stream (5-30 min), so "
+            "moments there could only rank on their audio and viewer clips. This result is older "
+            "than the check for lost chat. Re-analyze to update it.",
+            None,
+            id="lost-chat-saved-result",
+        ),
+    ],
+)
+def test_warnings_saved_before_299_are_read_in_plain_words(
+    code: str, old: str, message: str, reason: str | None
+) -> None:
+    from autoclipper.analysis import AnalysisWarning
+    from autoclipper.analyze import plain_warnings
+
+    (plain,) = plain_warnings([AnalysisWarning(code=code, message=old)])
+
+    assert (plain.code, plain.message, plain.reason) == (code, message, reason)
+
+
+def test_plain_warnings_leave_todays_and_unknown_ones_alone() -> None:
+    from autoclipper.analysis import AnalysisWarning
+    from autoclipper.analyze import plain_warnings
+
+    today = AnalysisWarning(code="chat_missing", message="Anything.", reason="no_replay")
+    other = AnalysisWarning(code="speech_unavailable", message="speech features skipped: x")
+    # The right words under another code aren't this format.
+    mismatched = AnalysisWarning(code="audio_missing", message=_OLD_CHAT_FAILED)
+
+    assert plain_warnings([today, other, mismatched]) == (today, other, mismatched)
