@@ -271,7 +271,7 @@ describe("ClipTimeline", () => {
     );
     render(<ClipTimeline {...props()} />);
     expect(await screen.findByText("No audio")).toBeTruthy();
-    expect(screen.getByText("No chat replay")).toBeTruthy();
+    expect(screen.getByText("No chat data")).toBeTruthy();
   });
 
   it("shows a failed request's message where the frames would be", async () => {

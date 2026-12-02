@@ -886,9 +886,7 @@ export function ClipTimeline(props: ClipTimelineProps) {
                   </svg>
                 ) : lanesReady ? (
                   <LaneNote>
-                    {timeline?.chat
-                      ? "No chat measured here"
-                      : "No chat replay"}
+                    {timeline?.chat ? "No chat measured here" : "No chat data"}
                   </LaneNote>
                 ) : null}
                 {dim}
