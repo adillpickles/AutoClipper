@@ -3164,7 +3164,14 @@ export function mockAvatarUrl(login: string): string {
   );
 }
 
-/** A made-up 320x180 VOD thumbnail: a gradient, the title and a facecam box. */
+/**
+ * The baseline of a mock thumbnail's title in its 320x180 picture: the upper part, clear of the
+ * middle where tiles draw a status pill, the facecam box in the bottom left and the length badge
+ * in the bottom right (as the mock backend draws it).
+ */
+export const MOCK_THUMBNAIL_TITLE_Y = 52;
+
+/** A made-up 320x180 VOD thumbnail: a gradient, the title near the top and a facecam box. */
 export function mockThumbnailUrl(videoId: string, title: string): string {
   const h = hue(videoId);
   return svgDataUrl(
@@ -3175,7 +3182,8 @@ export function mockThumbnailUrl(videoId: string, title: string): string {
       `</linearGradient></defs><rect width="320" height="180" fill="url(#g)"/>` +
       `<rect x="8" y="114" width="80" height="58" rx="4" fill="#000000" fill-opacity="0.35" ` +
       `stroke="#ffffff" stroke-opacity="0.5"/>` +
-      `<text x="160" y="84" font-family="sans-serif" font-size="18" font-weight="700" ` +
+      `<text x="160" y="${MOCK_THUMBNAIL_TITLE_Y}" font-family="sans-serif" font-size="18" ` +
+      `font-weight="700" ` +
       `text-anchor="middle" fill="#ffffff">${escapeXml(title)}</text></svg>`,
   );
 }

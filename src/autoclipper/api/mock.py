@@ -657,8 +657,14 @@ def mock_avatar_url(login: str) -> str:
     return _svg_data_url(svg)
 
 
+MOCK_THUMBNAIL_TITLE_Y: Final = 52
+"""The baseline of a mock thumbnail's title in its 320x180 picture: the upper part, clear of
+the middle where the app draws a status pill, the facecam box in the bottom left and the length
+badge in the bottom right."""
+
+
 def mock_thumbnail_url(video_id: str, title: str) -> str:
-    """A made-up 320x180 VOD thumbnail (#259): a gradient, the title and a facecam box."""
+    """A made-up 320x180 VOD thumbnail (#259): a gradient, the title near the top, a facecam box."""
     hue = _hue(video_id)
     svg = (
         '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180" viewBox="0 0 320 180">'
@@ -668,7 +674,8 @@ def mock_thumbnail_url(video_id: str, title: str) -> str:
         '</linearGradient></defs><rect width="320" height="180" fill="url(#g)"/>'
         '<rect x="8" y="114" width="80" height="58" rx="4" fill="#000000" fill-opacity="0.35" '
         'stroke="#ffffff" stroke-opacity="0.5"/>'
-        '<text x="160" y="84" font-family="sans-serif" font-size="18" font-weight="700" '
+        f'<text x="160" y="{MOCK_THUMBNAIL_TITLE_Y}" font-family="sans-serif" font-size="18" '
+        'font-weight="700" '
         f'text-anchor="middle" fill="#ffffff">{escape(title)}</text></svg>'
     )
     return _svg_data_url(svg)
