@@ -409,6 +409,10 @@ class JobRenderProgress(_Response):
     queuing: bool = False
 
 
+type VideoSource = Literal["file", "upload", "download"]
+"""Where a job's video comes from (§ 3.2): its `video_path`, an upload, or Twitch downloads."""
+
+
 class Job(_Response):
     """An analysis job (§ 3.2)."""
 
@@ -429,6 +433,8 @@ class Job(_Response):
     queue_position: int | None = Field(default=None, ge=1)
     # Once done: how far its automatic renders have got (§ 3.4); null before and when failed.
     automatic_renders: JobRenderProgress | None = None
+    # Where its video comes from (§ 3.2): the user's `video_path`, an upload, or downloads.
+    video_source: VideoSource = "download"
 
 
 class JobRenderSummary(_Response):
@@ -500,6 +506,8 @@ class JobSummary(_Response):
     profile_image_url: str | None = None
     # As on `Job` (§ 3.4).
     automatic_renders: JobRenderProgress | None = None
+    # As on `Job` (§ 3.2).
+    video_source: VideoSource = "download"
 
 
 class JobListResponse(_Response):

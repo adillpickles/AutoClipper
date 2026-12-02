@@ -588,7 +588,15 @@ class _JobRecord:
             options=self.options,
             queue_position=queue_position,
             automatic_renders=automatic_renders,
+            video_source=self.video_source,
         )
+
+    @property
+    def video_source(self) -> Literal["file", "upload", "download"]:
+        """Where its video comes from (§ 3.2), from what the record keeps (old ones too)."""
+        if self.video_path is not None:
+            return "file"
+        return "upload" if self.upload_id is not None else "download"
 
     def to_stored(self) -> StoredJobRecord:
         return StoredJobRecord(
@@ -2115,6 +2123,7 @@ class MockService:
             broadcaster_login=record.broadcaster_login,
             profile_image_url=record.profile_image_url,
             automatic_renders=self._automatic_renders_locked(record, renders),
+            video_source=record.video_source,
         )
 
     def _result_available(self, record: _JobRecord) -> bool:

@@ -47,6 +47,7 @@ import type {
   State,
   UpdateProfilesRequest,
   UploadVideoOptions,
+  VideoSource,
   VideoUpload,
   VodInfo,
 } from "@/lib/api/types";
@@ -401,6 +402,7 @@ export function jobAt(
     job_id: stored.job_id,
     video_id: stored.video_id,
     video_path: stored.video_path,
+    video_source: videoSource(stored),
     created_at: iso(stored.created_ms),
     options: stored.options ?? DEFAULT_JOB_OPTIONS,
     queue_position: null,
@@ -1976,6 +1978,7 @@ export function createMockClient(
           broadcaster_login: vod?.broadcaster_login ?? null,
           profile_image_url: vod?.profile_image_url ?? null,
           automatic_renders: automaticRendersAt(store, job, at, renderStarts),
+          video_source: videoSource(stored),
         };
       });
 
@@ -3110,6 +3113,12 @@ function findCandidate(result: AnalysisResult, candidateId: string) {
     );
   }
   return candidate;
+}
+
+/** Where a job's video comes from (§ 3.2): its `video_path`, an upload, or downloads. */
+function videoSource(stored: StoredJob): VideoSource {
+  if (stored.video_path !== null) return "file";
+  return (stored.upload_id ?? null) !== null ? "upload" : "download";
 }
 
 /** Whether a job has its own video file: a `video_path` or an upload. */

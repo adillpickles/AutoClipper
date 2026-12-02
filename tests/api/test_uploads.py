@@ -443,6 +443,56 @@ def test_job_upload_id_validation_dedup_and_restart_persistence(
         restarted.close()
 
 
+def test_jobs_say_where_their_video_comes_from(
+    make_upload_client: Callable[..., tuple[TestClient, MockService]],
+    tmp_path: Path,
+    samples: SampleMedia,
+) -> None:
+    """`video_source` (§ 3.2, § 3.7): `file` for a `video_path`, `upload` for an upload (whose
+    `video_path` stays null), else `download`; on the job, its summaries and after a restart,
+    so the timeline plays an upload's own video at once."""
+    client, _ = make_upload_client()
+    upload_id = client.post(f"{API}/uploads?filename=vod.mp4", content=b"video-bytes").json()[
+        "upload_id"
+    ]
+    local_file = tmp_path / "local.mp4"
+    local_file.write_bytes(b"video-bytes")
+
+    jobs = {
+        "upload": client.post(f"{API}/jobs", json={"vod": "9000000001", "upload_id": upload_id}),
+        "file": client.post(
+            f"{API}/jobs", json={"vod": "9000000002", "video_path": str(local_file)}
+        ),
+        "download": client.post(f"{API}/jobs", json={"vod": "9000000003"}),
+    }
+
+    ids = {source: made.json()["job_id"] for source, made in jobs.items()}
+    for source, made in jobs.items():
+        assert made.json()["video_source"] == source
+        assert client.get(f"{API}/jobs/{ids[source]}").json()["video_source"] == source
+    listed = {item["job_id"]: item for item in client.get(f"{API}/jobs").json()["items"]}
+    assert {source: listed[ids[source]]["video_source"] for source in ids} == {
+        source: source for source in ids
+    }
+    statuses = client.post(f"{API}/jobs/status", json={"job_ids": list(ids.values())}).json()
+    assert [status["video_source"] for status in statuses] == list(ids)
+    client.__exit__(None, None, None)
+
+    restarted = MockService(
+        samples=samples,
+        output_dir=tmp_path / "artifacts",
+        step_s=0.0,
+        synchronous=True,
+        probe_video=lambda path: path.suffix == ".mp4",
+    )
+    try:
+        with TestClient(create_app(restarted)) as again:
+            for source, job_id in ids.items():
+                assert again.get(f"{API}/jobs/{job_id}").json()["video_source"] == source
+    finally:
+        restarted.close()
+
+
 def test_an_upload_missing_at_startup_is_found_again_when_put_back(
     make_upload_client: Callable[..., tuple[TestClient, MockService]],
     tmp_path: Path,

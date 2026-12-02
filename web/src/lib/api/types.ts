@@ -181,6 +181,9 @@ export interface JobRenderProgress {
   queuing: boolean;
 }
 
+/** Where a job's video comes from (§ 3.2): its `video_path`, an upload, or Twitch downloads. */
+export type VideoSource = "file" | "upload" | "download";
+
 export interface Job {
   job_id: string;
   video_id: string;
@@ -199,6 +202,8 @@ export interface Job {
   queue_position?: number | null;
   /** Once done, its automatic renders' progress (#302); null before, and missing on older servers. */
   automatic_renders?: JobRenderProgress | null;
+  /** Where its video comes from; missing on older servers. */
+  video_source?: VideoSource;
 }
 
 export interface JobRenderSummary {
@@ -247,6 +252,8 @@ export interface JobSummary {
   profile_image_url?: string | null;
   /** As on `Job` (#302). */
   automatic_renders?: JobRenderProgress | null;
+  /** As on `Job`; missing on older servers. */
+  video_source?: VideoSource;
 }
 
 export interface ListJobsParams {
