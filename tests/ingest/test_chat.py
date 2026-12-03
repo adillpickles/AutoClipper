@@ -594,7 +594,7 @@ def test_download_records_and_warns_about_an_untested_tool_version(
     replay = download_chat(VIDEO_ID, raw_path, salt=SALT, binary=fake_binary, runner=runner)
 
     assert replay.tool_version == "1.57.0"
-    assert "tool_version=1.57.0 pinned_version=1.56.5" in caplog.text
+    assert "tool_version=1.57.0 pinned_version=1.56.6" in caplog.text
 
 
 @pytest.mark.parametrize(
