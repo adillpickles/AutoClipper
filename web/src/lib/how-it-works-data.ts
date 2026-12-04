@@ -1,0 +1,282 @@
+// Verified pipeline constants and frozen experiment numbers for `/how-it-works` (#354).
+//
+// Every value here is transcribed directly from `docs/` and `experiments/` (AGENTS.md § 6.3:
+// never invent results). When #43 (LightGBM), #346 (multi-streamer validation) or #47 (shipped
+// scorer selection) land, update the records below from their checked-in `metrics.json` files.
+
+/** Windowing, labeling, candidate-generation and evaluation constants from `docs/`. */
+export const PIPELINE_CONSTANTS = {
+  /** `docs/data/labeling.md` § 3: fixed non-overlapping 10 s windows. */
+  windowS: 10,
+  strideS: 10,
+  minTailWindowS: 5,
+  /** `docs/ml/features.md` § Normalization: rolling z-score window count (5 min). */
+  rollingZWindows: 30,
+  /** `docs/data/labeling.md` § 2, § 4: clip merging gap and confident-negative buffer. */
+  clipMergeGapS: 5,
+  negBufferS: 60,
+  /** `docs/data/labeling.md` § 5, `experiments/exp-001`–`exp-003`. */
+  chatLagPeakS: 12,
+  chatLagCiLowS: 3,
+  chatLagCiHighS: 16,
+  chatElevatedS: 25,
+  clipEndResidualS: 0.7,
+  /** `docs/ml/modeling-plan.md` § 3, `src/autoclipper/models/candidates.py`. */
+  smoothWindows: 3,
+  minGapS: 60,
+  preS: 20,
+  postS: 10,
+  defaultMinLenS: 20,
+  defaultMaxLenS: 45,
+  exportMaxLenS: 90,
+  shortlistK: 50,
+  topK: 10,
+  /** `docs/ml/modeling-plan.md` § 3: `#192` default app ranking rules. */
+  edgeIntroOutroS: 180,
+  silenceFracMin: 0.95,
+  greetingParticipationMin: 0.25,
+  downweightFactor: 0.5,
+  /** `docs/ml/evaluation.md` § 3: matching tolerance and top-viewed clip count. */
+  matchToleranceS: 15,
+  topViewedClips: 5,
+  /** `docs/data/labeling.md` § 8, `docs/project/status.md`: pilot dataset v1. */
+  pilotStreamers: 5,
+  pilotVods: 25,
+  pilotVodHours: 103.44,
+  trainStreamersPerFold: 3,
+  valStreamersPerFold: 1,
+  testStreamersPerFold: 1,
+} as const;
+
+/** Frozen dataset v1 fold 0 validation population (`exp-004` & `exp-005` `metrics.json`). */
+export const EXPERIMENT_POPULATION = {
+  datasetVersion: "v1",
+  splitFile: "splits/v1.json",
+  fold: 0,
+  split: "val",
+  streamers: 1,
+  vods: 5,
+  scoredWindows: 7297,
+  observedMoments: 554,
+  confidentValWindows: 4727,
+  confidentValPositiveRatePct: 84.8,
+  confidentTrainWindows: 16373,
+  confidentTrainPositiveRatePct: 89.8,
+  bootstrapResamples: 1000,
+  topViewedClips: 5,
+  toleranceS: 15,
+  logregFeatureCount: 39,
+} as const;
+
+export interface MetricEstimate {
+  /** Point estimate in percent (0–100). */
+  meanPct: number;
+  /** Lower bound of the 95% VOD-bootstrap interval in percent. */
+  ciLowPct: number;
+  /** Upper bound of the 95% VOD-bootstrap interval in percent. */
+  ciHighPct: number;
+}
+
+export interface ExperimentScorerRow {
+  id: string;
+  label: string;
+  kind: "baseline" | "trained" | "pending";
+  note: string;
+  source: string;
+  /** True for the baseline currently powering the app (with #192 ranking rules). */
+  appBase?: boolean;
+  hitRateAt10: MetricEstimate | null;
+  topClipRecallAt10: MetricEstimate | null;
+  /** Window-level average precision over the 4,727 confident validation windows (`exp-005`). */
+  valAveragePrecision: number | null;
+  pendingIssue?: string;
+}
+
+/**
+ * Validation results from `experiments/exp-004-baselines/metrics.json` and
+ * `experiments/exp-005-logreg/metrics.json`, plus explicit TBD placeholders for `#43` and `#346`.
+ * Percentages match the experiment README tables (one decimal place).
+ */
+export const EXPERIMENT_RESULTS: readonly ExperimentScorerRow[] = [
+  {
+    id: "random",
+    label: "Random",
+    kind: "baseline",
+    note: "Mean of 100 seeds (0–99)",
+    source: "exp-004",
+    hitRateAt10: { meanPct: 80.6, ciLowPct: 77.5, ciHighPct: 83.6 },
+    topClipRecallAt10: { meanPct: 13.4, ciLowPct: 10.1, ciHighPct: 16.8 },
+    valAveragePrecision: 0.848,
+  },
+  {
+    id: "chat_spike",
+    label: "Chat spike",
+    kind: "baseline",
+    note: "chat_msg_rate_z",
+    source: "exp-004",
+    hitRateAt10: { meanPct: 76.0, ciLowPct: 66.0, ciHighPct: 86.0 },
+    topClipRecallAt10: { meanPct: 19.0, ciLowPct: 4.0, ciHighPct: 38.0 },
+    valAveragePrecision: 0.874,
+  },
+  {
+    id: "loudness",
+    label: "Loudness",
+    kind: "baseline",
+    note: "audio_rms_max_z",
+    source: "exp-004",
+    hitRateAt10: { meanPct: 86.0, ciLowPct: 82.0, ciHighPct: 90.0 },
+    topClipRecallAt10: { meanPct: 14.0, ciLowPct: 4.0, ciHighPct: 23.0 },
+    valAveragePrecision: 0.911,
+  },
+  {
+    id: "chat_loudness",
+    label: "Chat + loudness",
+    kind: "baseline",
+    note: "App base (evaluated without #192 rules)",
+    source: "exp-004",
+    appBase: true,
+    hitRateAt10: { meanPct: 84.0, ciLowPct: 80.0, ciHighPct: 88.0 },
+    topClipRecallAt10: { meanPct: 20.0, ciLowPct: 0.0, ciHighPct: 50.0 },
+    valAveragePrecision: 0.914,
+  },
+  {
+    id: "logreg",
+    label: "Logistic regression",
+    kind: "trained",
+    note: "39 chat + audio features (seeds 0–2, identical)",
+    source: "exp-005",
+    hitRateAt10: { meanPct: 86.0, ciLowPct: 72.0, ciHighPct: 96.0 },
+    topClipRecallAt10: { meanPct: 36.0, ciLowPct: 16.0, ciHighPct: 54.0 },
+    valAveragePrecision: 0.93,
+  },
+  {
+    id: "lightgbm",
+    label: "LightGBM",
+    kind: "pending",
+    note: "Gradient-boosted trees on dataset v1",
+    source: "Pending #43",
+    hitRateAt10: null,
+    topClipRecallAt10: null,
+    valAveragePrecision: null,
+    pendingIssue: "#43",
+  },
+] as const;
+
+/** Paired per-VOD differences of logistic regression (`experiments/exp-005-logreg/README.md`). */
+export const LOGREG_PAIRED_HIGHLIGHTS = {
+  vsRandomTopClipRecallPts: { mean: 22.6, ciLow: 6.0, ciHigh: 38.7 },
+  vsChatLoudnessTopClipRecallPts: { mean: 16.0, ciLow: -8.0, ciHigh: 39.0 },
+  vsChatLoudnessHitRatePts: { mean: 2.0, ciLow: -8.0, ciHigh: 10.0 },
+} as const;
+
+export interface ModelFeatureWeight {
+  feature: string;
+  plainLabel: string;
+  family: "chat" | "audio";
+  /** Standardized logistic-regression coefficient from `exp-005-logreg/metrics.json`. */
+  coefficient: number;
+  note: string;
+}
+
+/**
+ * Interpretable strongest features from `experiments/exp-005-logreg/README.md` (standardized
+ * coefficients over the training streamers' windows). The collinear pair (`chat_msg_rate_z` and
+ * `chat_unique_rate_z`, r = 0.99) is documented separately in `LOGREG_COLLINEAR_PAIR` so it
+ * doesn't distort the chart scale or mislead readers about their individual signs.
+ */
+export const LOGREG_TOP_FEATURES: readonly ModelFeatureWeight[] = [
+  {
+    feature: "chat_laugh_rate",
+    plainLabel: "Laugh reactions in chat",
+    family: "chat",
+    coefficient: 1.437,
+    note: "KEKW, OMEGALUL, LUL, LMAO and laugh emoji per second",
+  },
+  {
+    feature: "audio_zcr_mean",
+    plainLabel: "Audio noisiness / texture",
+    family: "audio",
+    coefficient: 0.499,
+    note: "Higher zero-crossing rate during excited shouts and laughs",
+  },
+  {
+    feature: "chat_hype_rate",
+    plainLabel: "Hype reactions in chat",
+    family: "chat",
+    coefficient: 0.445,
+    note: "POG, W, LETS GO and hype emotes per second",
+  },
+  {
+    feature: "audio_rms_std",
+    plainLabel: "Sudden loudness swings",
+    family: "audio",
+    coefficient: 0.438,
+    note: "Dynamic spikes beat steady background noise",
+  },
+  {
+    feature: "chat_msg_rate",
+    plainLabel: "Raw chat speed",
+    family: "chat",
+    coefficient: 0.347,
+    note: "Messages per second in the window",
+  },
+  {
+    feature: "audio_spectral_centroid_mean",
+    plainLabel: "Average audio brightness",
+    family: "audio",
+    coefficient: -0.602,
+    note: "Lower weight on sustained high-frequency sound",
+  },
+  {
+    feature: "audio_rms_mean",
+    plainLabel: "Steady average loudness",
+    family: "audio",
+    coefficient: -0.378,
+    note: "Constant loud audio matters less than sharp bursts",
+  },
+  {
+    feature: "chat_keyword_rate",
+    plainLabel: "Broad keyword matches",
+    family: "chat",
+    coefficient: -0.344,
+    note: "Specific laugh and hype categories carry the positive signal",
+  },
+] as const;
+
+/**
+ * Collinear top pair from `experiments/exp-005-logreg/README.md` (lines 78–79, 91–95).
+ */
+export const LOGREG_COLLINEAR_PAIR = {
+  first: { feature: "chat_msg_rate_z", coefficient: -2.54 },
+  second: { feature: "chat_unique_rate_z", coefficient: 1.733 },
+  pearsonR: 0.99,
+  summedApprox: -0.8,
+} as const;
+
+export interface RoadmapSlot {
+  issue: string;
+  title: string;
+  detail: string;
+}
+
+/** Explicitly marked slots filled in by later issues (#43, #346, #47). */
+export const COMING_NEXT_SLOTS: readonly RoadmapSlot[] = [
+  {
+    issue: "#43",
+    title: "LightGBM on dataset v1",
+    detail:
+      "Train and evaluate gradient-boosted trees on the same fold 0 split to learn combinations like loud audio + laughing chat.",
+  },
+  {
+    issue: "#346",
+    title: "Multi-streamer validation (≈20 VODs + NDCG@10)",
+    detail:
+      "Rotate validation across all four non-test streamers with top-clip recall@10 as the headline metric to narrow these 5-VOD intervals.",
+  },
+  {
+    issue: "#47",
+    title: "Ship the winning scorer",
+    detail:
+      "Select the best validation scorer for the app and replace the current chat_loudness + #192 ranking-rules default if a trained model clearly wins.",
+  },
+] as const;

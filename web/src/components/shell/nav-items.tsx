@@ -5,11 +5,12 @@ import {
   HomeIcon,
   LibraryIcon,
   SettingsIcon,
+  TimelineIcon,
   type IconProps,
 } from "@/components/ui/icons";
 
 export interface NavItem {
-  href: "/" | "/channels" | "/library" | "/settings";
+  href: "/" | "/channels" | "/library" | "/how-it-works" | "/settings";
   label: string;
   icon: ComponentType<IconProps>;
   match: (path: string) => boolean;
@@ -35,6 +36,13 @@ export const MAIN_NAV: readonly NavItem[] = [
     match: (path) => under("/library")(path) || under("/jobs")(path),
   },
 ];
+
+export const HOW_IT_WORKS_NAV: NavItem = {
+  href: "/how-it-works",
+  label: "How it works",
+  icon: TimelineIcon,
+  match: under("/how-it-works"),
+};
 
 export const SETTINGS_NAV: NavItem = {
   href: "/settings",

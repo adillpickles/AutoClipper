@@ -15,6 +15,7 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { requestLinkFocus } from "@/lib/link-focus";
 
 import {
+  HOW_IT_WORKS_NAV,
   MAIN_NAV,
   normalizePath,
   SETTINGS_NAV,
@@ -265,7 +266,7 @@ export function SidebarContent({
           />
         </div>
         <Nav
-          items={[SETTINGS_NAV]}
+          items={[HOW_IT_WORKS_NAV, SETTINGS_NAV]}
           mode={mode}
           expanded={expanded}
           onNavigate={onNavigate}
