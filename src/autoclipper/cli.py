@@ -1515,7 +1515,8 @@ def serve(
                 helix = HelixClient(settings.require_twitch_credentials())
             except MissingSettingError as exc:
                 built["missing_helix"] = str(exc)
-            return IngestTools(helix=helix, **built)
+            # AUTOCLIPPER_CHAT_PROGRESS=0 runs the chat tool without reading its progress (#333).
+            return IngestTools(helix=helix, chat_progress=settings.chat_progress, **built)
 
         from autoclipper.ingest.media import VideoSegment, download_video_segment, raw_video_dir
 

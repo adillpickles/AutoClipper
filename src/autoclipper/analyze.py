@@ -161,6 +161,16 @@ The download takes `AUDIO_DOWNLOAD_PER_HOUR_S`, checking and converting the file
 this, and holds there while the file is checked and converted.
 `autoclipper.api.estimate.STAGE_COSTS` uses the same figures."""
 
+CHAT_DOWNLOAD_SHARE: Final = 0.93
+"""The comment download's share of the ``downloading_chat`` stage (#333).
+
+TwitchDownloaderCLI 1.56.6 reports ``Downloading N%`` while it fetches the comments, then
+looks up the commenters (``Backfilling Commenter Info``) and writes the file. Two runs on the
+demo VOD 2941757172 took 173-174 s from its first percentage to 100 %, then 13-14 s more: the
+download is about 93 % of the measured part. The stage's ``stage_fraction`` is the
+download's fraction times this, and holds there while the tool finishes.
+`autoclipper.api.estimate.MEASURED_SHARES` uses the same figure."""
+
 type FailureCode = Literal[
     "invalid_range",
     "invalid_video_path",
@@ -284,10 +294,14 @@ def analyze_vod(
             the job's ``broadcaster_login`` and ``profile_image_url`` (#265).
         on_stage_fraction: Called with a stage name and the fraction of it done (0-1) while
             the stage measures one (#287): ``downloading_audio`` while the audio downloads (the
-            download's fraction times `AUDIO_DOWNLOAD_SHARE`), throttled to about once a second.
+            download's fraction times `AUDIO_DOWNLOAD_SHARE`), throttled to about once a second,
+            and ``downloading_chat`` while the chat replay downloads (#333: the tool's
+            percentage times `CHAT_DOWNLOAD_SHARE`, once per new percent, never lower than the
+            last report even when a try starts again; off with `IngestTools.chat_progress`).
             Never called for a stage that doesn't measure its progress, nor while a file the
-            user has is converted. An exception it raises is logged and stops the reports. The
-            API worker uses it for the job's ``stage_fraction`` and estimate (§ 3.4).
+            user has is converted, nor when the chat tool prints no percentage. An exception
+            it raises is logged and stops the reports. The API worker uses it for the job's
+            ``stage_fraction`` and estimate (§ 3.4).
 
     Returns:
         The written `AnalysisResult`, ranked candidates first.
@@ -399,6 +413,16 @@ def analyze_vod(
         if step.step in ("chat", "audio") and step.outcome in ("failed", "unavailable"):
             add_warning(f"{step.step}_missing", *_missing_message(step.step, step.outcome))
 
+    chat_reported = [0.0]
+
+    def chat_progress(fraction: float) -> None:
+        # The comment download is most of the chat stage (#333). A new try, or a second
+        # download of a gappy replay, starts from 0 again: the stage's share holds instead.
+        share = round(fraction * CHAT_DOWNLOAD_SHARE, 4)
+        if on_stage_fraction is not None and share > chat_reported[0]:
+            chat_reported[0] = share
+            on_stage_fraction("downloading_chat", share)
+
     def audio_progress(fraction: float) -> None:
         # The download is most of the audio stage; the WAV conversion is the rest (#287).
         if on_stage_fraction is not None:
@@ -414,6 +438,7 @@ def analyze_vod(
             after_vod_meta=check_vod,
             on_step=None if (on_stage is None and on_warnings is None) else step_stage,
             on_audio_progress=None if on_stage_fraction is None else audio_progress,
+            on_chat_progress=None if on_stage_fraction is None else chat_progress,
         ),
     )
     catalog = read_catalog(data_dir)

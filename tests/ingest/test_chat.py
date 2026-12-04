@@ -1,10 +1,12 @@
 """Tests for autoclipper.ingest.chat: TwitchDownloaderCLI wrapper and chat replay parser."""
 
+import contextlib
 import copy
 import gzip
 import json
 import logging
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -508,7 +510,13 @@ class FakeRunner:
         self.commands: list[list[str]] = []
         self.last_timeout_s: float | None = None
 
-    def __call__(self, args: Sequence[str], *, timeout_s: float | None = None) -> CommandResult:
+    def __call__(
+        self,
+        args: Sequence[str],
+        *,
+        timeout_s: float | None = None,
+        on_progress: Callable[[float], None] | None = None,
+    ) -> CommandResult:
         self.commands.append(list(args))
         self.last_timeout_s = timeout_s
         if self.payload is not None:
@@ -625,7 +633,13 @@ class CrashThenWork(FakeRunner):
         super().__init__(payload=_dump(_fixture()))
         self.crashes = crashes
 
-    def __call__(self, args: Sequence[str], *, timeout_s: float | None = None) -> CommandResult:
+    def __call__(
+        self,
+        args: Sequence[str],
+        *,
+        timeout_s: float | None = None,
+        on_progress: Callable[[float], None] | None = None,
+    ) -> CommandResult:
         if self.crashes > 0:
             self.crashes -= 1
             self.commands.append(list(args))
@@ -673,7 +687,12 @@ def test_a_download_that_keeps_crashing_fails_after_three_tries(
 def test_a_timed_out_download_is_not_tried_again(fake_binary: Path, raw_path: Path) -> None:
     calls: list[float | None] = []
 
-    def runner(args: Sequence[str], *, timeout_s: float | None = None) -> CommandResult:
+    def runner(
+        args: Sequence[str],
+        *,
+        timeout_s: float | None = None,
+        on_progress: Callable[[float], None] | None = None,
+    ) -> CommandResult:
         calls.append(timeout_s)
         raise subprocess.TimeoutExpired(list(args), timeout_s or 0.0)
 
@@ -697,7 +716,12 @@ def test_download_keeps_the_raw_file_when_parsing_fails(fake_binary: Path, raw_p
 
 
 def test_download_reports_a_tool_that_cannot_start(fake_binary: Path, raw_path: Path) -> None:
-    def runner(args: Sequence[str], *, timeout_s: float | None = None) -> CommandResult:
+    def runner(
+        args: Sequence[str],
+        *,
+        timeout_s: float | None = None,
+        on_progress: Callable[[float], None] | None = None,
+    ) -> CommandResult:
         raise PermissionError(13, "Permission denied")
 
     with pytest.raises(ChatDownloadError, match="could not start"):
@@ -752,7 +776,13 @@ def test_a_timed_out_download_fails_with_a_clear_message_and_no_raw_file(
     usernames) is deleted (#89)."""
 
     class Stalled(FakeRunner):
-        def __call__(self, args: Sequence[str], *, timeout_s: float | None = None) -> CommandResult:
+        def __call__(
+            self,
+            args: Sequence[str],
+            *,
+            timeout_s: float | None = None,
+            on_progress: Callable[[float], None] | None = None,
+        ) -> CommandResult:
             super().__call__(args)  # a partial download's leftovers are on disk now
             raise subprocess.TimeoutExpired(list(args), 2.0)
 
@@ -883,7 +913,13 @@ class SlowCrash(CrashThenWork):
         self.clock = clock
         self.took_s = took_s
 
-    def __call__(self, args: Sequence[str], *, timeout_s: float | None = None) -> CommandResult:
+    def __call__(
+        self,
+        args: Sequence[str],
+        *,
+        timeout_s: float | None = None,
+        on_progress: Callable[[float], None] | None = None,
+    ) -> CommandResult:
         self.clock[0] += self.took_s
         return super().__call__(args, timeout_s=timeout_s)
 
@@ -908,3 +944,256 @@ def test_only_a_quick_failure_is_tried_again(
         download_chat(VIDEO_ID, raw_path, salt=SALT, binary=fake_binary, runner=runner)
 
     assert len(runner.commands) == tries
+
+
+# --- Progress while the tool runs (#333) ---------------------------------------------------------
+
+# The tool's piped output as TwitchDownloaderCLI 1.56.6 writes it: the banner, then status lines
+# it rewrites in place with "\r", one update split across writes, a lower percentage, the same
+# one padded with spaces, an impossible one, then the later steps and a byte that isn't UTF-8.
+_STATUS_TOOL = r"""
+import pathlib, sys, time
+out = sys.stdout.buffer
+def write(data):
+    out.write(data)
+    out.flush()
+    time.sleep(0.02)
+write(b"TwitchDownloaderCLI 1.56.6 Copyright (c) lay295 and contributors\n\n")
+write(b"[STATUS] - Downloading 0%")
+write(b"\r[STATUS] - Downloading 5%")
+# Only go on once the 5 % has been reported: the report comes while the tool runs, and before
+# the "\r" of the next update.
+seen = pathlib.Path(sys.argv[1])
+deadline = time.monotonic() + 10
+while not seen.exists():
+    if time.monotonic() > deadline:
+        sys.exit(3)
+    time.sleep(0.01)
+write(b"\r[STATUS] - Downloadi")
+write(b"ng 4")
+write(b"2%")
+write(b"\r[STATUS] - Downloading 30%")
+write(b"\r[STATUS] - Downloading 42%   ")
+write(b"\r[STATUS] - Downloading 150%")
+write(b"\n[STATUS] - Backfilling Commenter Info 50%")
+write(b"\r[STATUS] - Backfilling Commenter Info 100%\n")
+write(b"[INFO] - \xff\xfe\n")
+write(b"[STATUS] - Writing Output File\n")
+sys.stderr.write("something on stderr\n")
+"""
+
+
+def test_run_command_reports_the_download_percentage_while_the_tool_runs(tmp_path: Path) -> None:
+    """Only ``Downloading N%`` counts, as N/100, clamped, once each and never lower."""
+    seen = tmp_path / "seen"
+    fractions: list[float] = []
+
+    def on_progress(fraction: float) -> None:
+        fractions.append(fraction)
+        if fraction >= 0.05:
+            seen.touch()
+
+    result = run_command(
+        [sys.executable, "-c", _STATUS_TOOL, str(seen)], timeout_s=30.0, on_progress=on_progress
+    )
+
+    assert result.returncode == 0
+    assert fractions == [0.0, 0.05, 0.42, 1.0]
+    assert result.stdout.startswith(BANNER)  # the banner is still there for the version
+    assert "�" in result.stdout  # undecodable bytes are replaced, not an error
+    assert result.stderr.strip() == "something on stderr"
+
+
+def test_run_command_without_status_lines_reports_nothing(tmp_path: Path) -> None:
+    """Another version or format: the run completes as before and no percentage is reported."""
+    script = "import sys; print('TwitchDownloaderCLI 1.99.0'); print('Downloading things...')"
+    fractions: list[float] = []
+
+    result = run_command([sys.executable, "-c", script], on_progress=fractions.append)
+
+    assert result.returncode == 0
+    assert "TwitchDownloaderCLI 1.99.0" in result.stdout
+    assert fractions == []
+
+
+def test_a_failing_progress_callback_stops_the_reports_not_the_download(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    script = (
+        "import sys\n"
+        "for n in (1, 2, 3):\n"
+        "    sys.stdout.write(f'\\r[STATUS] - Downloading {n}%')\n"
+        "    sys.stdout.flush()\n"
+    )
+    calls: list[float] = []
+
+    def on_progress(fraction: float) -> None:
+        calls.append(fraction)
+        raise RuntimeError("the job is gone")
+
+    with caplog.at_level(logging.WARNING, logger="autoclipper.ingest.chat"):
+        result = run_command([sys.executable, "-c", script], on_progress=on_progress)
+
+    assert result.returncode == 0
+    assert calls == [0.01]
+    assert [r.getMessage() for r in caplog.records] == [
+        "chat download progress report failed; no further reports"
+    ]
+
+
+def test_run_command_with_progress_ends_a_stalled_child(tmp_path: Path) -> None:
+    """The timeout still kills the tool when its output is read as it runs (#89, #333)."""
+    pid_file = tmp_path / "child.pid"
+    script = (
+        "import os, sys, time, pathlib\n"
+        "pathlib.Path(sys.argv[1]).write_text(str(os.getpid()))\n"
+        "sys.stdout.write('[STATUS] - Downloading 3%')\n"
+        "sys.stdout.flush()\n"
+        "time.sleep(60)\n"
+    )
+    fractions: list[float] = []
+    started = time.monotonic()
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        run_command(
+            [sys.executable, "-c", script, str(pid_file)],
+            timeout_s=2.0,
+            on_progress=fractions.append,
+        )
+
+    assert time.monotonic() - started < 10.0
+    assert not _pid_is_running(int(pid_file.read_text()))
+    assert fractions == [0.03]
+
+
+def test_a_pipe_left_open_cannot_hang_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A process the tool started keeps its stdout open after it exits: the readers get
+    `READER_JOIN_TIMEOUT_S`, then the run returns anyway."""
+    from autoclipper.ingest import chat as chat_module
+
+    monkeypatch.setattr(chat_module, "READER_JOIN_TIMEOUT_S", 0.5)
+    pid_file = tmp_path / "grandchild.pid"
+    script = (
+        "import subprocess, sys, pathlib\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],"
+        " stdout=sys.stdout, stderr=sys.stderr)\n"
+        "pathlib.Path(sys.argv[1]).write_text(str(child.pid))\n"
+        "print('TwitchDownloaderCLI 1.56.6', flush=True)\n"
+    )
+    started = time.monotonic()
+    try:
+        result = run_command(
+            [sys.executable, "-c", script, str(pid_file)],
+            timeout_s=30.0,
+            on_progress=lambda fraction: None,
+        )
+    finally:
+        if pid_file.exists():
+            with contextlib.suppress(OSError):
+                os.kill(int(pid_file.read_text()), signal.SIGTERM)
+
+    assert time.monotonic() - started < 10.0
+    assert result.returncode == 0
+    assert "TwitchDownloaderCLI 1.56.6" in result.stdout
+
+
+def _python_tool(script: str, *extra: str) -> Callable[..., CommandResult]:
+    """A runner that runs `script` with Python in place of the tool, with the tool's arguments
+    after `extra`, through the real `run_command`."""
+
+    def runner(
+        args: Sequence[str],
+        *,
+        timeout_s: float | None = None,
+        on_progress: Callable[[float], None] | None = None,
+    ) -> CommandResult:
+        command = [sys.executable, "-c", script, *extra, *args[1:]]
+        return run_command(command, timeout_s=timeout_s, on_progress=on_progress)
+
+    return runner
+
+
+def test_download_chat_reports_progress_and_parses_as_before(
+    fake_binary: Path, raw_path: Path, tmp_path: Path
+) -> None:
+    payload = tmp_path / "payload.json"
+    payload.write_bytes(_dump(_fixture()))
+    script = (
+        "import shutil, sys\n"
+        "out = sys.argv[sys.argv.index('--output') + 1]\n"
+        "sys.stdout.write('TwitchDownloaderCLI 1.56.6 Copyright\\n\\n')\n"
+        "for n in (0, 50, 100):\n"
+        "    sys.stdout.write(f'\\r[STATUS] - Downloading {n}%')\n"
+        "    sys.stdout.flush()\n"
+        "shutil.copyfile(sys.argv[1], out)\n"
+        "sys.stdout.write('\\n[STATUS] - Writing Output File\\n')\n"
+    )
+    fractions: list[float] = []
+
+    replay = download_chat(
+        VIDEO_ID,
+        raw_path,
+        salt=SALT,
+        binary=fake_binary,
+        runner=_python_tool(script, str(payload)),
+        on_progress=fractions.append,
+    )
+
+    assert fractions == [0.0, 0.5, 1.0]
+    assert replay.tool_version == PINNED_TOOL_VERSION
+    assert replay.messages
+    assert not raw_path.exists()
+
+
+def test_a_timed_out_download_with_progress_deletes_its_partial_file(
+    fake_binary: Path, raw_path: Path
+) -> None:
+    """Timeout, kill and the partial-file cleanup are unchanged when progress is read."""
+    script = (
+        "import pathlib, sys, time\n"
+        "out = pathlib.Path(sys.argv[sys.argv.index('--output') + 1])\n"
+        "out.write_text('{\"partial\": ')\n"
+        "sys.stdout.write('TwitchDownloaderCLI 1.56.6\\n[STATUS] - Downloading 7%')\n"
+        "sys.stdout.flush()\n"
+        "time.sleep(60)\n"
+    )
+    fractions: list[float] = []
+
+    with pytest.raises(ChatDownloadError, match="timed out after 2 s and was killed"):
+        download_chat(
+            VIDEO_ID,
+            raw_path,
+            salt=SALT,
+            binary=fake_binary,
+            runner=_python_tool(script),
+            timeout_s=2.0,
+            on_progress=fractions.append,
+        )
+
+    assert fractions == [0.07]
+    assert not raw_path.exists()
+
+
+def test_download_chat_without_progress_runs_the_tool_as_before(
+    fake_binary: Path, raw_path: Path
+) -> None:
+    """None, the kill switch's value, reaches the runner: `run_command` then uses
+    ``subprocess.run`` as before #333."""
+    runner = FakeRunner(payload=_dump(_fixture()))
+    seen: list[object] = []
+    original = runner.__call__
+
+    def recording(
+        args: Sequence[str],
+        *,
+        timeout_s: float | None = None,
+        on_progress: Callable[[float], None] | None = None,
+    ) -> CommandResult:
+        seen.append(on_progress)
+        return original(args, timeout_s=timeout_s)
+
+    download_chat(VIDEO_ID, raw_path, salt=SALT, binary=fake_binary, runner=recording)
+
+    assert seen == [None]

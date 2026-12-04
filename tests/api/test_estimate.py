@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from autoclipper.analyze import AUDIO_DOWNLOAD_SHARE
+from autoclipper.analyze import AUDIO_DOWNLOAD_SHARE, CHAT_DOWNLOAD_SHARE
 from autoclipper.api import mock
 from autoclipper.api.estimate import (
     LOCAL_AUDIO_COST,
@@ -266,6 +266,24 @@ def test_a_fraction_that_drops_starts_the_measurement_again() -> None:
     _, eta = estimate.estimate(101.0)
 
     assert eta == round(0.9 * planned + rest)
+
+
+def test_the_chat_download_is_measured_up_to_its_share_of_the_stage() -> None:
+    """#333: the chat stage's fraction measures the comment download; the commenter lookup and
+    writing after it keep their planned length."""
+    estimate = JobEstimate(started=0.0, vod_s=HOUR, cached=frozenset(STAGES[:2]))
+    estimate.stage_began("downloading_chat", 0.0)
+    planned = seconds(["downloading_chat"])
+    rest = seconds(STAGES[3:])
+    estimate.stage_progress("downloading_chat", 0.0, 0.0)
+    # A quarter in 60 s, well behind the plan's speed.
+    estimate.stage_progress("downloading_chat", 0.25, 60.0)
+
+    _, eta = estimate.estimate(60.0)
+
+    per_unit = (60.0 + PRIOR_WEIGHT * planned) / (0.25 + PRIOR_WEIGHT)
+    finishing = (1.0 - CHAT_DOWNLOAD_SHARE) * planned
+    assert eta == round((CHAT_DOWNLOAD_SHARE - 0.25) * per_unit + finishing + rest)
 
 
 def test_another_stages_fraction_is_ignored() -> None:

@@ -9,6 +9,7 @@ import json
 import math
 import os
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -19,7 +20,13 @@ from pydantic import SecretStr
 from typer.testing import CliRunner
 
 from autoclipper.analysis import AnalysisRange, AnalysisResult, ScorerInfo, VodSummary, rank_key
-from autoclipper.analyze import AUDIO_DOWNLOAD_SHARE, AnalyzeError, analyze_vod, result_path
+from autoclipper.analyze import (
+    AUDIO_DOWNLOAD_SHARE,
+    CHAT_DOWNLOAD_SHARE,
+    AnalyzeError,
+    analyze_vod,
+    result_path,
+)
 from autoclipper.cli import ExitCode, app
 from autoclipper.config import TwitchCredentials
 from autoclipper.features.activity import mark_missing_chat
@@ -177,7 +184,13 @@ class FakeChatTool:
         self.returncode = returncode
         self.calls = 0
 
-    def __call__(self, args: Sequence[str], *, timeout_s: float | None = None) -> CommandResult:
+    def __call__(
+        self,
+        args: Sequence[str],
+        *,
+        timeout_s: float | None = None,
+        on_progress: Callable[[float], None] | None = None,
+    ) -> CommandResult:
         self.calls += 1
         Path(args[args.index("--output") + 1]).write_bytes(self.payload)
         return CommandResult(self.returncode, BANNER, "")
@@ -2092,6 +2105,85 @@ def test_the_audio_downloads_fraction_is_the_audio_stages_measured_share(
     assert events[first - 1] == ("downloading_audio", None)
     assert begins.index("computing_features") > begins.index("downloading_audio")
     assert events.index(("computing_features", None)) > events.index(reported[-1])
+
+
+class ReportingChatTool(FakeChatTool):
+    """A `FakeChatTool` that reports the tool's percentage like `run_command` does (#333)."""
+
+    def __init__(self, fractions: Sequence[float]) -> None:
+        super().__init__()
+        self.fractions = fractions
+        self.on_progress: list[Callable[[float], None] | None] = []
+
+    def __call__(
+        self,
+        args: Sequence[str],
+        *,
+        timeout_s: float | None = None,
+        on_progress: Callable[[float], None] | None = None,
+    ) -> CommandResult:
+        self.on_progress.append(on_progress)
+        if on_progress is not None:
+            for fraction in self.fractions:
+                on_progress(fraction)
+        return super().__call__(args, timeout_s=timeout_s)
+
+
+@pytest.mark.ffmpeg
+def test_the_chat_downloads_fraction_is_the_chat_stages_measured_share(
+    tmp_path: Path, chat_binary: Path, audio_source: Path, lexicon: Lexicon
+) -> None:
+    """#333: the comment download is most of the stage, and its share never goes back, even
+    when a try starts again from 0."""
+    events: list[tuple[str, float | None]] = []
+    chat = ReportingChatTool((0.2, 0.6, 0.1, 1.0))
+
+    analyze_vod(
+        VIDEO_ID,
+        data_dir=tmp_path / "data",
+        artifacts_dir=tmp_path / "artifacts",
+        tools=tools(chat_binary, chat=chat, downloader=FakeDownloader(audio_source)),
+        lexicon=lexicon,
+        clock=lambda: NOW,
+        on_stage=lambda stage: events.append((stage, None)),
+        on_stage_fraction=lambda stage, fraction: events.append((stage, fraction)),
+    )
+
+    reported = [event for event in events if event[1] is not None]
+    assert reported == [
+        ("downloading_chat", round(fraction * CHAT_DOWNLOAD_SHARE, 4))
+        for fraction in (0.2, 0.6, 1.0)
+    ]
+    # Reported inside the chat stage: after it begins and before the audio's.
+    assert events[events.index(reported[0]) - 1] == ("downloading_chat", None)
+    assert events.index(("downloading_audio", None)) > events.index(reported[-1])
+
+
+@pytest.mark.ffmpeg
+def test_with_chat_progress_off_the_tool_runs_without_it(
+    tmp_path: Path, chat_binary: Path, audio_source: Path, lexicon: Lexicon
+) -> None:
+    """The kill switch (``AUTOCLIPPER_CHAT_PROGRESS=0``): the tool gets no callback, so
+    `run_command` runs it as before #333, and the chat stage reports no fraction."""
+    events: list[tuple[str, float]] = []
+    chat = ReportingChatTool((0.5,))
+    off = replace(
+        tools(chat_binary, chat=chat, downloader=FakeDownloader(audio_source)),
+        chat_progress=False,
+    )
+
+    analyze_vod(
+        VIDEO_ID,
+        data_dir=tmp_path / "data",
+        artifacts_dir=tmp_path / "artifacts",
+        tools=off,
+        lexicon=lexicon,
+        clock=lambda: NOW,
+        on_stage_fraction=lambda stage, fraction: events.append((stage, fraction)),
+    )
+
+    assert chat.on_progress == [None]
+    assert [stage for stage, _ in events if stage == "downloading_chat"] == []
 
 
 def test_the_muted_audio_warning_is_a_plain_sentence() -> None:

@@ -162,6 +162,11 @@ class Settings(BaseSettings):
             the ``stacked`` vertical layout (#68), as ``x,y,width,height`` fractions (0-1). None
             means no default facecam region is configured (channel presets in
             ``configs/channels.yaml`` still apply).
+        chat_progress: ``AUTOCLIPPER_CHAT_PROGRESS``: whether ``autoclipper serve`` reads
+            TwitchDownloaderCLI's output while the chat replay downloads, to show the chat
+            step's percentage and refine the time left (#333). Off (``0``) runs the tool as
+            before #333, reporting no percentage: a kill switch should a tool version's output
+            cause trouble. Defaults to on.
         face_model_download: ``AUTOCLIPPER_FACE_MODEL_DOWNLOAD``: whether facecam detection may
             download its face detector's weights (YuNet, about 230 KB, checksum-verified) into
             ``<artifacts dir>/cache/models`` the first time it needs them (#301). Off, or
@@ -254,6 +259,7 @@ class Settings(BaseSettings):
     face_model_download: bool = Field(
         default=True, validation_alias="AUTOCLIPPER_FACE_MODEL_DOWNLOAD"
     )
+    chat_progress: bool = Field(default=True, validation_alias="AUTOCLIPPER_CHAT_PROGRESS")
     audio_events_top_k: int = Field(
         default=100, ge=1, validation_alias="AUTOCLIPPER_AUDIO_EVENTS_TOP_K"
     )

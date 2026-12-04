@@ -9,6 +9,11 @@ Each ``chatdownload`` run is bounded (#89): one that exceeds its limit (`chat_do
 is killed, and `download_chat` raises `ChatDownloadError` so ingest records a failed step instead
 of hanging.
 
+Progress (#333): given an ``on_progress`` callback, `run_command` reads the tool's stdout while it
+runs and reports the percentage of its ``[STATUS] - Downloading N%`` status line, which the tool
+rewrites in place with a carriage return. Only that number is read, and a run that prints none
+reports nothing. Without a callback the tool runs exactly as before #333.
+
 Privacy (docs/data/data-governance.md §2): the output never contains a commenter's user ID, login
 or display name. Each message's author becomes ``user_hash``, the salted HMAC of the commenter's
 stable Twitch user ID (``commenter._id``). Message text is redacted in three steps:
@@ -37,9 +42,12 @@ Logs and exception messages carry counts, reasons, IDs of videos and version num
 content or tool output (which may contain chat content).
 """
 
+import codecs
+import contextlib
 import json
 import logging
 import math
+import os
 import re
 import shutil
 import subprocess
@@ -47,12 +55,12 @@ import threading
 import time
 import unicodedata
 from collections import Counter
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from itertools import groupby
 from pathlib import Path
 from types import MappingProxyType
-from typing import Final, Literal, Protocol, TypeGuard
+from typing import IO, Final, Literal, Protocol, TypeGuard
 
 from pydantic import SecretStr
 
@@ -182,24 +190,188 @@ class CommandRunner(Protocol):
     `run_command` is the real implementation: it ends the child after `timeout_s` seconds and
     raises `subprocess.TimeoutExpired`, which `download_chat` turns into the timeout message. A
     fake runner in a test only needs to record the command and return a `CommandResult`, or
-    raise `TimeoutExpired` to play a stalled tool.
+    raise `TimeoutExpired` to play a stalled tool. It may ignore `on_progress`.
     """
 
-    def __call__(self, args: Sequence[str], /, *, timeout_s: float | None) -> CommandResult:
-        """Run `args`, ending the child when it runs longer than `timeout_s` seconds."""
+    def __call__(
+        self,
+        args: Sequence[str],
+        /,
+        *,
+        timeout_s: float | None,
+        on_progress: Callable[[float], None] | None,
+    ) -> CommandResult:
+        """Run `args`, ending the child when it runs longer than `timeout_s` seconds.
+
+        `on_progress`, when given, is called with the fraction of the download done (0-1)
+        while the tool runs, as the tool reports it.
+        """
         ...
 
 
-def run_command(args: Sequence[str], *, timeout_s: float | None = None) -> CommandResult:
+_DOWNLOAD_STATUS = re.compile(r"\[STATUS\] - Downloading (\d{1,3})%\s*")
+"""The status line ``chatdownload`` rewrites while it fetches the comments (1.56.6:
+``CliTaskProgress`` with the template ``Downloading {0}%``; trailing spaces blank out a longer
+previous line). Other status lines (``Backfilling Commenter Info N%``, ``Writing Output File``)
+don't match."""
+
+_SEGMENT_MAX_CHARS: Final = 4096
+"""An unfinished output segment longer than this is not a status line and isn't kept."""
+
+READER_JOIN_TIMEOUT_S: Final = 5.0
+"""How long `run_command` waits for its output readers after the tool exits or is killed.
+
+A reader still blocked after that (a pipe some other process holds open) is left behind, so it
+can never hang the job; the readers are daemon threads."""
+
+
+class _DownloadProgress:
+    """Reads the tool's stdout as it arrives and reports its download percentage (#333).
+
+    Only `_DOWNLOAD_STATUS` lines are read, and only their number, clamped to 0-100. A report
+    never goes below the last one, and an exception from the callback is logged once and stops
+    the reports, never the download.
+    """
+
+    def __init__(self, on_progress: Callable[[float], None]) -> None:
+        self._on_progress: Callable[[float], None] | None = on_progress
+        self._segment = ""
+        self._last_percent = -1
+
+    def feed(self, text: str) -> None:
+        """Take the next decoded piece of stdout."""
+        *finished, self._segment = re.split(r"[\r\n]", self._segment + text)
+        for segment in finished:
+            self._report(segment)
+        if len(self._segment) > _SEGMENT_MAX_CHARS:
+            self._segment = ""
+        else:
+            # The tool writes "\r" before the next update, not after this one: a line that
+            # already ends in "%" is complete.
+            self._report(self._segment)
+
+    def _report(self, segment: str) -> None:
+        found = _DOWNLOAD_STATUS.fullmatch(segment)
+        if found is None or self._on_progress is None:
+            return
+        percent = min(max(int(found.group(1)), 0), 100)
+        if percent <= self._last_percent:
+            return
+        self._last_percent = percent
+        try:
+            self._on_progress(percent / 100)
+        except Exception:
+            log.warning("chat download progress report failed; no further reports", exc_info=True)
+            self._on_progress = None
+
+
+def _read_stdout(stream: IO[bytes], parts: list[str], progress: _DownloadProgress) -> None:
+    """Read `stream` to its end into `parts` as UTF-8 (errors replaced), feeding `progress`."""
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    # Each reader closes its own pipe: closing it from another thread while it reads can block.
+    with stream:
+        try:
+            while chunk := os.read(stream.fileno(), 65536):
+                text = decoder.decode(chunk)
+                parts.append(text)
+                progress.feed(text)
+        except OSError:  # the pipe broke; what was read is kept
+            pass
+    tail = decoder.decode(b"", final=True)
+    parts.append(tail)
+    progress.feed(tail)
+
+
+def _drain(stream: IO[bytes], parts: list[bytes]) -> None:
+    """Read `stream` to its end into `parts`, so the tool never blocks on a full pipe."""
+    with stream:
+        try:
+            while chunk := os.read(stream.fileno(), 65536):
+                parts.append(chunk)
+        except OSError:
+            pass
+
+
+def _run_reading_progress(
+    args: Sequence[str], *, timeout_s: float | None, on_progress: Callable[[float], None]
+) -> CommandResult:
+    """`run_command` with `on_progress`: the tool's stdout is read while it runs (#333)."""
+    process = subprocess.Popen(
+        list(args),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        bufsize=0,
+    )
+    stdout, stderr = process.stdout, process.stderr
+    assert stdout is not None
+    assert stderr is not None
+    out: list[str] = []
+    err: list[bytes] = []
+    readers = (
+        threading.Thread(
+            target=_read_stdout,
+            args=(stdout, out, _DownloadProgress(on_progress)),
+            name="chatdownload-stdout",
+            daemon=True,
+        ),
+        threading.Thread(
+            target=_drain, args=(stderr, err), name="chatdownload-stderr", daemon=True
+        ),
+    )
+    for reader in readers:
+        reader.start()
+    try:
+        returncode = process.wait(timeout=timeout_s)
+    except BaseException:
+        # A timeout, or an interrupt such as Ctrl+C: end the tool, as subprocess.run does.
+        process.kill()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=READER_JOIN_TIMEOUT_S)
+        _finish_readers(readers)
+        raise
+    _finish_readers(readers)
+    return CommandResult(returncode, "".join(out), b"".join(err).decode("utf-8", errors="replace"))
+
+
+def _finish_readers(readers: Sequence[threading.Thread]) -> None:
+    """Wait up to `READER_JOIN_TIMEOUT_S` in all for `readers` to reach the end of the output.
+
+    A reader still blocked after that is left to end (and close its pipe) on its own.
+    """
+    deadline = time.monotonic() + READER_JOIN_TIMEOUT_S
+    for reader in readers:
+        reader.join(timeout=max(deadline - time.monotonic(), 0.0))
+    if any(reader.is_alive() for reader in readers):
+        log.warning(
+            "chat download output still open %g s after the tool ended; not waiting for it",
+            READER_JOIN_TIMEOUT_S,
+        )
+
+
+def run_command(
+    args: Sequence[str],
+    *,
+    timeout_s: float | None = None,
+    on_progress: Callable[[float], None] | None = None,
+) -> CommandResult:
     """Run ``args`` without a shell and with no stdin, and capture its output.
 
-    A run longer than ``timeout_s`` seconds is ended: ``subprocess.run`` kills the child and
-    waits for it, then raises. ``chatdownload`` is a single process, so this ends the download.
+    A run longer than ``timeout_s`` seconds is ended: the child is killed and waited for, then
+    `subprocess.TimeoutExpired` is raised. ``chatdownload`` is a single process, so this ends the
+    download. An interrupt (Ctrl+C) kills it too.
+
+    Without `on_progress` this is ``subprocess.run``, as before #333. With it, stdout is read
+    while the tool runs and `on_progress` is called with each new ``Downloading N%`` as N/100
+    (`_DownloadProgress`); output without such lines reports nothing. Either way the whole
+    output is returned once the tool exits, decoded as UTF-8 with errors replaced.
 
     Raises:
         OSError: The program could not be started.
         subprocess.TimeoutExpired: The command ran longer than ``timeout_s`` seconds.
     """
+    if on_progress is not None:
+        return _run_reading_progress(args, timeout_s=timeout_s, on_progress=on_progress)
     completed = subprocess.run(
         list(args),
         capture_output=True,
@@ -343,6 +515,7 @@ def download_chat(
     embed_images: bool = False,
     keep_raw: bool = False,
     stop: threading.Event | None = None,
+    on_progress: Callable[[float], None] | None = None,
 ) -> ChatReplay:
     """Download a VOD's chat replay with TwitchDownloaderCLI and parse it.
 
@@ -363,6 +536,9 @@ def download_chat(
         embed_images: Pass ``--embed-images`` so third-party emotes can be counted.
         keep_raw: Keep the raw file after a successful parse.
         stop: Set when the caller is shutting down: no further try starts (`wait_or_stop`).
+        on_progress: Called with the fraction of the comments downloaded (0-1) while the tool
+            runs, as it reports it (#333); passed to `runner`. Each try starts again from 0.
+            None runs the tool as before #333, reporting nothing.
 
     A run that exits with an error within `RETRY_WITHIN_S` is tried again after
     `CHAT_RETRY_DELAYS_S`, unless `stop` is set while it waits; each try is logged (exit code
@@ -390,7 +566,7 @@ def download_chat(
         log.info("downloading chat replay video_id=%s try=%d", video_id, attempt)
         started = _monotonic()
         try:
-            result = runner(command, timeout_s=timeout_s)
+            result = runner(command, timeout_s=timeout_s, on_progress=on_progress)
         except subprocess.TimeoutExpired as exc:
             # A partial raw file holds usernames and is worthless: never keep it (#89). A run
             # that took its whole limit isn't tried again: that could take hours.

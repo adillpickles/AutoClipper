@@ -142,6 +142,9 @@ class IngestTools:
         missing_salt: Why `salt` is None, shown in the catalog.
         stop: Set when the caller is shutting down: a failed chat download isn't tried again
             (`autoclipper.ingest.chat.download_chat`'s `stop`).
+        chat_progress: Whether the chat download reports its progress to `ingest_vod`'s
+            `on_chat_progress` (#333). False runs the tool as before #333, with no progress
+            (``AUTOCLIPPER_CHAT_PROGRESS=0``, the kill switch).
     """
 
     helix: HelixClient | None = None
@@ -154,6 +157,7 @@ class IngestTools:
     missing_helix: str = "Twitch API credentials are not configured"
     missing_salt: str = "AUTOCLIPPER_CHAT_HASH_SALT is not configured"
     stop: threading.Event | None = None
+    chat_progress: bool = True
 
 
 # --- Paths -------------------------------------------------------------------------------------
@@ -206,6 +210,7 @@ def ingest_vod(
     after_vod_meta: Callable[[Vod | None], None] | None = None,
     on_step: Callable[[StepResult], None] | None = None,
     on_audio_progress: Callable[[float], None] | None = None,
+    on_chat_progress: Callable[[float], None] | None = None,
 ) -> IngestReport:
     """Run the four ingest steps for one VOD, skipping the ones already done.
 
@@ -229,6 +234,10 @@ def ingest_vod(
         on_audio_progress: Called with the fraction of the audio download done while it runs
             (#287), throttled; not while a file the user has is converted. An exception it
             raises is logged and stops the reports, never the download.
+        on_chat_progress: Called with the fraction of the chat replay's comments downloaded
+            while the tool runs (#333), unless `IngestTools.chat_progress` is off. Each try
+            and a second download of a gappy replay start again from 0. An exception it raises
+            is logged and stops the reports, never the download.
 
     Raises:
         InvalidVideoIdError: `video_id` isn't a Twitch video ID.
@@ -378,6 +387,7 @@ def ingest_vod(
                     # A stalled tool fails the step instead of hanging the run (#89).
                     timeout_s=chat_module.chat_download_timeout_s(duration_s),
                     stop=tools.stop,
+                    on_progress=on_chat_progress if tools.chat_progress else None,
                 )
             finally:
                 # The raw replay holds usernames: never leave it behind, not after a failure
