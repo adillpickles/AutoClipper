@@ -1,0 +1,15 @@
+dataset_version: v1
+fold: 0
+split: val
+seed: 0
+scorers: [random, chat_spike, loudness, chat_loudness]
+random_seed_range: [0, 99]  # Inclusive.
+candidate_params:
+  smooth_windows: 3
+  min_gap_s: 60
+  pre_s: 20
+  post_s: 10
+  min_len_s: 20
+  max_len_s: 45
+  shortlist_k: 50
+  half_peak: 0.5

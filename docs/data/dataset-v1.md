@@ -99,9 +99,8 @@ and command log in the [acceptance handoff](dataset-v1-acceptance.md#current-evi
 The verifier reads derived outputs only; the builder rechecks source hashes before
 publication. It never overwrites a dataset or changes a review note.
 
-For #41, read the saved fold and use its validation streamer while test-split
-numbers are reserved for the final write-up. Feed only chat/audio features into
-the four baselines; pass no viewer moments to candidate generation, then join the
-pinned clips/moments for evaluation. The build's training-eligibility flag must
-not filter the evaluation population. Baseline execution is tested on synthetic
-saved datasets; real baseline results remain #41.
+The [dataset v1 baseline experiment](../../experiments/exp-004-baselines/README.md)
+uses the saved fold 0 validation streamer and evaluates all its windows,
+including those outside the training-eligible set. It joins the pinned clips
+and moments after discovery. Test-split numbers are reserved for the final
+write-up.

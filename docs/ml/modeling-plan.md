@@ -84,6 +84,10 @@ Window scores → candidate moments. These rules apply to every scorer, baseline
 
 All of these values are config parameters tuned on validation and recorded in each experiment's config.
 
+The four [named validation baselines](evaluation.md#2-baselines) score the
+saved feature rows in their original VOD windows. Their candidate intervals use
+the padding in step 4 without an additional chat offset.
+
 **Ranking rules (the app's default ranking only, #192).** Busy chat isn't always a moment: the stream's start ("hi", "LATE") and end ("bye"), stretches of silent audio (music muted out of the VOD; Helix reports no muted segments), greeting/farewell waves and answer spam in chat-guessing games. Before step 1, `autoclipper.models.ranking_rules.apply_ranking_rules` **down-weights** (never drops) such windows: each matching rule multiplies the window's height above the VOD's median score by its factor, so a window at or below the median is unchanged and rules compound (0.5 × 0.5 = 0.25). The thresholds and factors are in [`configs/ranking.yaml`](../../configs/ranking.yaml) (`autoclipper analyze --ranking-rules`, `autoclipper serve --ranking-rules`; without the option the commands read that file, or use the built-in `RankingRules()` defaults, which equal it, when run where it isn't):
 
 | Flag | A window matches when | Default |
