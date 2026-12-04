@@ -188,9 +188,24 @@ describe("RunningState", () => {
     const scene = screen.getByTestId("stage-scene");
     expect(scene.dataset.step).toBe("chat");
     expect(scene.dataset.animated).toBe("true");
+    // Chat reads as chat: message lines scrolling up, not bars like the audio's.
+    const chat = within(scene).getByTestId("chat-scene");
+    expect(chat.firstElementChild?.className).toContain("progress-chat-scroll");
+    expect(chat.firstElementChild?.childElementCount).toBe(14);
     expect(scene.getAttribute("aria-hidden")).toBe("true");
     rerender(<RunningState job={running("ranking")} summary={SUMMARY} />);
     expect(screen.getByTestId("stage-scene").dataset.step).toBe("analyze");
+  });
+
+  it("holds the chat lines still with reduced motion", () => {
+    preferReducedMotion();
+    render(
+      <RunningState job={running("downloading_chat")} summary={SUMMARY} />,
+    );
+    const chat = screen.getByTestId("chat-scene");
+    expect(chat.firstElementChild?.className).not.toContain(
+      "progress-chat-scroll",
+    );
   });
 
   it("holds still with reduced motion and says the same", () => {

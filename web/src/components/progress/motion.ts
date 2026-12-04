@@ -7,7 +7,8 @@ export const MOTION = {
   /** The stage scene fading in when the step changes. */
   sceneIn: "progress-scene-in",
   clipTile: "progress-clip-tile",
-  chatBar: "progress-chat-bar",
+  /** The Chat scene's message lines scrolling up. */
+  chatScroll: "progress-chat-scroll",
   audioBar: "progress-audio-bar",
   playhead: "progress-playhead",
   /** The three moments the Analyze scene marks, in order. */
