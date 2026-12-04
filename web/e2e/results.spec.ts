@@ -46,7 +46,9 @@ test("the results page names the VOD once and opens each clip in one centred car
   await expect(dialog).toBeVisible();
   await expectCentred(page, DESKTOP);
   await expect(results.clipActions).toBeVisible();
-  await expect(results.clipActions).toHaveText("");
+  // Download, Share and "Edit clip" say what they do.
+  await expect(results.clipActions).toContainText("Download");
+  await expect(results.clipActions).toContainText("Edit clip");
   await expect(
     results.clipActions.getByRole("link", { name: /^edit clip 1$/i }),
   ).toBeVisible();
@@ -54,20 +56,13 @@ test("the results page names the VOD once and opens each clip in one centred car
   await expect(
     dialog.getByRole("list", { name: /^grades$/i }).getByRole("listitem"),
   ).toHaveCount(3);
-  // Tab from Details reaches the round actions (the focus trap lets it through).
+  // Tab from Details reaches the actions (the focus trap lets it through). They say what
+  // they do, so there's no tooltip to close first: one Escape closes the pop-up.
   await dialog.locator("summary").focus();
   await page.keyboard.press("Tab");
   await expect(results.clipActions.locator(":focus")).toHaveCount(1);
-  // Keyboard focus shows the button's tooltip; one Escape closes it and the pop-up together.
-  // (Focus goes back to the tile that opened it, whose own tooltip may show.)
-  const actionTip = page.locator('[role="tooltip"]');
-  await expect(actionTip).toHaveCount(1);
-  const actionLabel = (await actionTip.textContent()) ?? "";
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
-  await expect(
-    page.locator('[role="tooltip"]', { hasText: actionLabel }),
-  ).toHaveCount(0);
 
   // On a phone it fills the screen, and the page never scrolls sideways.
   await page.setViewportSize(PHONE);
@@ -87,10 +82,10 @@ test("the results page names the VOD once and opens each clip in one centred car
     })
     .toEqual([0, 0, PHONE.width, PHONE.height]);
   await expect(results.clipActions).toBeInViewport();
-  // With an action's tooltip up, the first Escape still closes the pop-up.
+  // With an action focused, the first Escape closes the pop-up.
   await dialog.locator("summary").focus();
   await page.keyboard.press("Tab");
-  await expect(page.locator('[role="tooltip"]')).toHaveCount(1);
+  await expect(results.clipActions.locator(":focus")).toHaveCount(1);
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
   expect(page.url()).toBe(url);
