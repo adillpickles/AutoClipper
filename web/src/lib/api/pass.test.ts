@@ -119,20 +119,27 @@ describe("mock caption options", () => {
     expect(captionOptionsFrom(null, "x")).toBeNull();
   });
 
+  it("reads the Bottom placement (before #353) as the style's own, like the server", () => {
+    expect(
+      captionOptionsFrom({ ...OPTIONS, placement: "bottom" }, "x"),
+    ).toEqual({ ...STORED, placement: null });
+    expect(captionOptionsFrom({ placement: "bottom" }, "x")).toBeNull();
+  });
+
   it("echoes a job's options and keeps them on a reuse", async () => {
     const job = await finishedJob({
-      caption_options: { ...OPTIONS, placement: "bottom" },
+      caption_options: { ...OPTIONS, placement: "center" },
     });
     const plain = await finishedJob({ vod: "9000000002", caption_options: {} });
 
     expect(job.options?.caption_options).toEqual({
       ...STORED,
-      placement: "bottom",
+      placement: "center",
     });
     expect(plain.options?.caption_options ?? null).toBeNull();
     const reused = await client.createJob({ vod: "9000000001" });
     expect(reused.created).toBe(false);
-    expect(reused.job.options?.caption_options?.placement).toBe("bottom");
+    expect(reused.job.options?.caption_options?.placement).toBe("center");
   });
 
   it("echoes them on exports and reuses only the same look", async () => {

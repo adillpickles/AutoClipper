@@ -48,7 +48,6 @@ const COLOR_ROWS: readonly { field: ColorField; label: string }[] = [
 const PLACEMENT_LABELS: Readonly<Record<CaptionPlacement, string>> = {
   top: "Top",
   center: "Middle",
-  bottom: "Bottom",
 };
 
 /** What a colour row's "Style default" shows: the style's own colour, or none. */
@@ -99,12 +98,9 @@ export function captionOptionNotes(
       "On Split facecam, Top puts the captions on the facecam, across the streamer; Default keeps them on the content.",
     );
   }
-  if (
-    layout === "screenshare" &&
-    (placement === "center" || placement === "bottom")
-  ) {
+  if (layout === "screenshare" && placement === "center") {
     notes.push(
-      `On Screen share, ${PLACEMENT_LABELS[placement]} puts the captions over the facecam; Default keeps them on the seam above it.`,
+      "On Screen share, Middle puts the captions over the facecam; Default keeps them on the seam above it.",
     );
   }
   return notes;
@@ -313,11 +309,11 @@ function ColorRow({
   );
 }
 
+// No "Bottom" (#353): it was where four of the five styles already sit, so it looked like Default.
 const PLACEMENT_CHOICES: readonly (CaptionPlacement | null)[] = [
   null,
   "top",
   "center",
-  "bottom",
 ];
 
 /** A 9:16 frame with the caption's bar where `placement` puts it; dashed for the style's own. */
@@ -346,7 +342,7 @@ function PlacementIcon({ placement }: { placement: CaptionPlacement | null }) {
 }
 
 /**
- * Where captions sit: the style's own height ("Default") or top, middle or bottom (§ 6.6a). Four
+ * Where captions sit: the style's own height ("Default"), top or middle (§ 6.6a). Three
  * equal segments, each named (a little smaller in the editor's narrow panel), with an icon of
  * where the caption goes beside the name where there's room for both. A radio group: one Tab
  * stop, arrows move and select.
@@ -370,7 +366,7 @@ function PlacementChoice({
         onKeyDown={(event: KeyboardEvent<HTMLDivElement>) =>
           handleRovingKey(event, PLACEMENT_CHOICES, value, onChange)
         }
-        className="grid w-full max-w-sm grid-cols-4 gap-0.5 rounded-pill bg-surface-control p-0.5"
+        className="grid w-full max-w-sm grid-cols-3 gap-0.5 rounded-pill bg-surface-control p-0.5"
       >
         {PLACEMENT_CHOICES.map((placement) => {
           const selected = placement === value;

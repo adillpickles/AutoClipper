@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { Profile } from "@/lib/api/types";
+import type { CaptionPlacement, Profile } from "@/lib/api/types";
 import { BUILTIN_PROFILES, serverCapabilities } from "@/lib/profiles";
 
 import {
@@ -103,6 +103,36 @@ describe("draftFromProfile", () => {
       highlight_color: null,
       placement: "top",
     });
+  });
+
+  it("starts a profile saved with the Bottom placement (before #353) at Default", () => {
+    const profile: Profile = {
+      ...BOTH,
+      caption_options: {
+        text_color: "#4ade80",
+        stroke_color: null,
+        highlight_color: null,
+        placement: "bottom" as unknown as CaptionPlacement,
+      },
+    };
+    expect(draftFromProfile(profile, FULL, HOUR).captionOptions).toEqual({
+      text_color: "#4ADE80",
+      stroke_color: null,
+      highlight_color: null,
+      placement: null,
+    });
+    const placementOnly: Profile = {
+      ...BOTH,
+      caption_options: {
+        text_color: null,
+        stroke_color: null,
+        highlight_color: null,
+        placement: "bottom" as unknown as CaptionPlacement,
+      },
+    };
+    expect(
+      draftFromProfile(placementOnly, FULL, HOUR).captionOptions,
+    ).toBeNull();
   });
 
   it("turns captions off and falls back to classic when the server can't do them", () => {
@@ -249,7 +279,7 @@ describe("request", () => {
         text_color: "#22D3EE",
         stroke_color: null,
         highlight_color: "#F472B6",
-        placement: "bottom",
+        placement: "center",
       },
     };
     expect(
@@ -273,7 +303,7 @@ describe("request", () => {
         text_color: "#22D3EE",
         stroke_color: null,
         highlight_color: "#F472B6",
-        placement: "bottom",
+        placement: "center",
       },
       captions: true,
     });

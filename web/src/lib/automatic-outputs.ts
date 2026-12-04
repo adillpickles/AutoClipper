@@ -6,6 +6,7 @@
 
 import {
   CAPTION_STYLES,
+  LEGACY_BOTTOM_PLACEMENT,
   type CaptionOptions,
   type CaptionStyle,
   type Candidate,
@@ -100,7 +101,7 @@ const CAPTION_OPTION_FIELDS = [
 /**
  * Caption options as the server keeps them (§ 6.6a): colours upper-cased, every field present,
  * and null when nothing is set. A job's options come back normalized already; this also reads
- * an older client's partial object the same way.
+ * an older client's partial object the same way, and a `bottom` placement (#353) as none.
  */
 export function normalizedCaptionOptions(
   value: Partial<CaptionOptions> | null | undefined,
@@ -112,7 +113,11 @@ export function normalizedCaptionOptions(
     text_color: color(value.text_color),
     stroke_color: color(value.stroke_color),
     highlight_color: color(value.highlight_color),
-    placement: value.placement ?? null,
+    // `bottom`, from settings saved before #353, is the style's own height.
+    placement:
+      (value.placement as string | null | undefined) === LEGACY_BOTTOM_PLACEMENT
+        ? null
+        : (value.placement ?? null),
   };
   return CAPTION_OPTION_FIELDS.every((key) => options[key] === null)
     ? null

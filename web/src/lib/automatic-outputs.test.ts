@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type {
+  CaptionOptions,
   Candidate,
   ExportAvailability,
   HighlightsVideo,
@@ -136,7 +137,21 @@ describe("the job's caption options (#313)", () => {
       ),
     ).toBe(true);
     expect(sameCaptionOptions(null, undefined)).toBe(true);
-    expect(sameCaptionOptions(null, { placement: "bottom" })).toBe(false);
+    expect(sameCaptionOptions(null, { placement: "center" })).toBe(false);
+    // Bottom, from settings saved before #353, is the style's own height.
+    const bottom = {
+      placement: "bottom",
+    } as unknown as Partial<CaptionOptions>;
+    expect(normalizedCaptionOptions(bottom)).toBeNull();
+    expect(sameCaptionOptions(null, bottom)).toBe(true);
+    expect(
+      normalizedCaptionOptions({ ...bottom, text_color: "#00ff00" }),
+    ).toEqual({
+      text_color: "#00FF00",
+      stroke_color: null,
+      highlight_color: null,
+      placement: null,
+    });
     expect(
       sameCaptionOptions(GREEN_TOP, { ...GREEN_TOP, placement: "center" }),
     ).toBe(false);

@@ -10,7 +10,11 @@ import {
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { CaptionOptions, CaptionStyle } from "@/lib/api/types";
+import {
+  CAPTION_STYLES,
+  type CaptionOptions,
+  type CaptionStyle,
+} from "@/lib/api/types";
 
 import {
   CaptionOptionsControl,
@@ -152,7 +156,19 @@ describe("CaptionOptionsControl", () => {
         );
         return name?.textContent;
       });
-    expect(names).toEqual(["Default", "Top", "Middle", "Bottom"]);
+    // No "Bottom" (#353): it sat where four of the five styles already do.
+    expect(names).toEqual(["Default", "Top", "Middle"]);
+  });
+
+  it("draws each placement's icon differently", () => {
+    render(<Control />);
+    const icons = within(screen.getByRole("radiogroup", { name: "Placement" }))
+      .getAllByRole("radio")
+      .map((placement) => {
+        const bar = placement.querySelector("svg path");
+        return `${bar?.getAttribute("d")} ${bar?.getAttribute("stroke-dasharray")}`;
+      });
+    expect(new Set(icons).size).toBe(3);
   });
 
   it("moves through the colours with the arrow keys", () => {
@@ -169,7 +185,7 @@ describe("CaptionOptionsControl", () => {
     expect(onChange).toHaveBeenLastCalledWith({
       ...NONE,
       highlight_color: "#FFFFFF",
-      placement: "bottom",
+      placement: "center",
     });
   });
 
@@ -194,7 +210,7 @@ describe("CaptionOptionsControl", () => {
     render(
       <Control
         style="bold"
-        initial={{ ...NONE, text_color: "#22D3EE", placement: "bottom" }}
+        initial={{ ...NONE, text_color: "#22D3EE", placement: "center" }}
       />,
     );
     const preview = screen.getByTestId("caption-options-preview");
@@ -205,7 +221,7 @@ describe("CaptionOptionsControl", () => {
       preview
         .querySelector("[data-caption-edge]")
         ?.getAttribute("data-caption-edge"),
-    ).toBe("bottom");
+    ).toBe("center");
     const sample = preview.querySelector("[data-sample-style]") as HTMLElement;
     expect(sample.style.color).toBe("rgb(34, 211, 238)");
     // Bold's lit word keeps its own yellow.
@@ -292,11 +308,11 @@ describe("captionOptionNotes", () => {
     expect(
       captionOptionNotes(
         "classic",
-        { ...NONE, placement: "bottom" },
+        { ...NONE, placement: "center" },
         "screenshare",
       ),
     ).toEqual([
-      "On Screen share, Bottom puts the captions over the facecam; Default keeps them on the seam above it.",
+      "On Screen share, Middle puts the captions over the facecam; Default keeps them on the seam above it.",
     ]);
     expect(
       captionOptionNotes("classic", { ...NONE, placement: "top" }, "fit"),
@@ -331,7 +347,7 @@ describe("caption samples", () => {
     expect(
       captionSamplePosition({ style: "minimal", placement: null, ...unplaced }),
     ).toEqual({ edge: "bottom", percent: 19.3 });
-    // A placement is the same for every style: 300 px down, the middle, 460 px up (of 1920).
+    // A placement is the same for every style: 300 px down (of 1920), or the middle.
     expect(
       captionSamplePosition({
         style: "minimal",
@@ -346,13 +362,23 @@ describe("caption samples", () => {
         ...unplaced,
       }),
     ).toEqual({ edge: "center", percent: 50 });
-    expect(
-      captionSamplePosition({
-        style: "minimal",
-        placement: "bottom",
-        ...unplaced,
-      }),
-    ).toEqual({ edge: "bottom", percent: (460 / 1920) * 100 });
+  });
+
+  it("put every style somewhere different for each placement offered", () => {
+    // The vertical clip's own heights (overview § 4.6): 460 px up, minimal 370 (of 1920).
+    const unplaced = { centerY: 74, minimalBottom: (370 / 1920) * 100 };
+    for (const style of CAPTION_STYLES) {
+      const places = [null, "top", "center"].map((placement) =>
+        JSON.stringify(
+          captionSamplePosition({
+            style,
+            placement: placement as CaptionOptions["placement"],
+            ...unplaced,
+          }),
+        ),
+      );
+      expect(new Set(places).size, style).toBe(3);
+    }
   });
 
   it("names the ready-made colours and spells out the rest", () => {

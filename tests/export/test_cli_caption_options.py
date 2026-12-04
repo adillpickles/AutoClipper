@@ -140,6 +140,33 @@ def test_export_rejects_an_unknown_placement(
     assert seen == []
 
 
+@pytest.mark.parametrize(
+    ("flags", "options"),
+    [
+        # Still a caption option, so it still turns captions on.
+        pytest.param([], CaptionOptions(), id="alone"),
+        pytest.param(
+            ["--caption-text-color", "#00ff00"],
+            CaptionOptions(text_color="#00FF00"),
+            id="with-a-colour",
+        ),
+    ],
+)
+def test_export_takes_the_deprecated_bottom_placement_as_the_style_s_own(
+    flags: list[str], options: CaptionOptions, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # `bottom` was dropped in #353: four of the five styles already sit there.
+    code, output, seen = _export(tmp_path, monkeypatch, [*flags, "--caption-placement", "bottom"])
+
+    assert code == ExitCode.SUCCESS, output
+    assert [(spec.captions, spec.caption_options) for spec in seen] == [(True, options)]
+    notices = [line for line in output.splitlines() if "deprecated" in line]
+    assert notices == [
+        "Note: --caption-placement bottom is deprecated and uses the style's own placement; "
+        "leave it out (or pass top or center)."
+    ]
+
+
 def test_highlights_passes_the_caption_options(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

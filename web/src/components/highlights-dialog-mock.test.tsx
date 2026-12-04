@@ -44,7 +44,7 @@ it("asks for the automatic video of a job with caption colours, and gets it back
     text_color: "#4ADE80",
     stroke_color: "#000080",
     highlight_color: null,
-    placement: "bottom" as const,
+    placement: "center" as const,
   };
   const { job } = await client.createJob({
     vod: "9000000001",

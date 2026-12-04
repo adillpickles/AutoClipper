@@ -684,13 +684,13 @@ describe("ClipEditor", () => {
         within(colours).getByRole("radiogroup", { name: "Text" }),
       ).getByRole("radio", { name: "Pink" }),
     );
-    fireEvent.click(within(colours).getByRole("radio", { name: "Bottom" }));
+    fireEvent.click(within(colours).getByRole("radio", { name: "Middle" }));
     expect(
       screen
         .getByTestId("caption-sample")
         .querySelector("[data-caption-edge]")
         ?.getAttribute("data-caption-edge"),
-    ).toBe("bottom");
+    ).toBe("center");
 
     fireEvent.click(exportButton());
     await vi.waitFor(() =>
@@ -701,7 +701,7 @@ describe("ClipEditor", () => {
             text_color: "#F472B6",
             stroke_color: null,
             highlight_color: "#FFE600",
-            placement: "bottom",
+            placement: "center",
           },
         }),
       ),

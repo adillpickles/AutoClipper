@@ -101,7 +101,10 @@ type CaptionStyle = Literal["classic", "bold", "karaoke", "boxed", "minimal"]
 type ClipLength = Literal["auto", "short", "medium", "long"]
 type Order = Literal["chronological", "rank"]
 # Where burned-in captions sit (§ 6.6a); null keeps the caption style's own height.
-type CaptionPlacement = Literal["top", "center", "bottom"]
+type CaptionPlacement = Literal["top", "center"]
+
+LEGACY_BOTTOM_PLACEMENT: Final = "bottom"
+"""A placement before #353, the same height as most styles' own: read as null (§ 6.6a)."""
 
 CAPTION_STYLES: Final[tuple[CaptionStyle, ...]] = ("classic", "bold", "karaoke", "boxed", "minimal")
 """Every caption style the contract defines, in display order (§ 6.6)."""
@@ -255,7 +258,8 @@ class CaptionOptions(BaseModel):
     A null field keeps the style's own value. Colours are ``#RRGGBB``, any case, kept
     upper-case. An object whose fields are all null is the style's own look and is stored and
     echoed as null (`caption_options_or_none`), so ``{}`` and ``null`` are the same request.
-    Strict in requests, echoed in responses.
+    Strict in requests, echoed in responses. The placement ``bottom`` offered before #353 is
+    still accepted, from requests and from saved profiles, jobs and renders, and reads as null.
     """
 
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
@@ -275,6 +279,12 @@ class CaptionOptions(BaseModel):
         if _HEX_COLOR.fullmatch(value) is None:
             raise ValueError("must be a colour written #RRGGBB")
         return value.upper()
+
+    @field_validator("placement", mode="before")
+    @classmethod
+    def _legacy_bottom(cls, value: object) -> object:
+        # `bottom` sat where four of the five styles already do, so #353 dropped it.
+        return None if value == LEGACY_BOTTOM_PLACEMENT else value
 
     def is_default(self) -> bool:
         """True when every field is null: the caption style's own look."""

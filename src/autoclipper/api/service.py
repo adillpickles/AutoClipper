@@ -53,6 +53,7 @@ from autoclipper.api.estimate import JobEstimate, cached_stages
 from autoclipper.api.store import (
     DEFAULT_DB_NAME,
     DEFAULT_MOCK_DB_NAME,
+    LEGACY_PLACEMENT_MARK,
     JobStore,
     RenderFraming,
     StoredJobRecord,
@@ -2909,8 +2910,10 @@ class MockService:
         Identical requests reuse the queued, running or finished render (#186), so a page that
         asks for its top clips again doesn't render them twice. A failed render, or a finished
         one whose file was removed, is retried with a new export (None), and so is one whose
-        layout region (#191) or caption rendering (#313, `_render_key`) changed. A queued or
-        running one is always reused: it renders with what the memory knows when it starts. A
+        layout region (#191) or caption rendering (#313, `_render_key`) changed, or one made
+        with the ``bottom`` placement dropped in #353 (`LEGACY_PLACEMENT_MARK` ends its layout
+        key, so `_same_layout` never matches it). A queued or running one is always reused: it
+        renders with what the memory knows when it starts. A
         finished one whose framing reads the facecam memory (`_reads_framing`) is reused only
         while the layout the request would get now is close to its own (`check`,
         `_framing_matches`, #313); without a check yet, the answer is `_CHECK_FRAMING`, and when
@@ -3291,6 +3294,8 @@ class MockService:
                     and existing.segments == resolved
                     and existing.order == request.order
                     and existing.captions == request.captions
+                    # Made with the `bottom` placement dropped in #353: not the look asked for.
+                    and not (existing.layout_key or "").endswith(LEGACY_PLACEMENT_MARK)
                     # The style only matters with captions on, and null is classic (§ 6.6).
                     and (
                         not request.captions
@@ -5874,7 +5879,10 @@ class MockService:
                     request.captions,
                     _Timestamps(now, now),
                     request=request,
-                    layout_key=(target.layout_key or "").removesuffix(":detect-error") or None,
+                    layout_key=(target.layout_key or "")
+                    .removesuffix(LEGACY_PLACEMENT_MARK)
+                    .removesuffix(":detect-error")
+                    or None,
                     effective_layout=request.layout if note is not None else None,
                     layout_note=note,
                     auto=True,

@@ -415,11 +415,21 @@ _CAPTION_STYLE_HELP = (
 
 
 class CaptionPlacementOption(StrEnum):
-    """Where captions sit (api-contract.md § 6.6a `placement`, #305)."""
+    """Where captions sit (api-contract.md § 6.6a `placement`, #305).
+
+    ``bottom`` was dropped in #353 (four of the five styles already sit there); it's still
+    accepted, with a notice, and means the style's own place.
+    """
 
     TOP = "top"
     CENTER = "center"
     BOTTOM = "bottom"
+
+
+_BOTTOM_PLACEMENT_NOTICE = (
+    "Note: --caption-placement bottom is deprecated and uses the style's own placement; "
+    "leave it out (or pass top or center)."
+)
 
 
 _CAPTION_COLOR_HELP = "as #RRGGBB (the style's own when omitted). Implies --captions."
@@ -433,12 +443,17 @@ def _caption_options(
 ) -> "CaptionOptions | None":
     """The `--caption-*` flags as `CaptionOptions` (#313), or None when none is given.
 
+    ``--caption-placement bottom`` prints a deprecation notice and keeps the style's own
+    placement; like any caption option, it still turns captions on.
     Exits with a usage error naming the flag when a colour isn't ``#RRGGBB``.
     """
     from autoclipper.export.captions import CaptionOptions, InvalidCaptionOptionError
 
     if (text_color, stroke_color, highlight_color, placement) == (None, None, None, None):
         return None
+    if placement is CaptionPlacementOption.BOTTOM:
+        typer.echo(_BOTTOM_PLACEMENT_NOTICE, err=True)
+        placement = None
     try:
         return CaptionOptions(
             text_color=text_color,
@@ -561,8 +576,9 @@ def export(
     caption_placement: Annotated[
         CaptionPlacementOption | None,
         typer.Option(
-            help="Where captions sit: top, center or bottom (the style's own when omitted); "
-            "on a split layout they keep clear of the seam. Implies --captions.",
+            help="Where captions sit: top or center (the style's own when omitted); on a split "
+            "layout they keep clear of the seam. bottom is deprecated and keeps the style's "
+            "own. Implies --captions.",
             show_default=False,
         ),
     ] = None,
@@ -743,8 +759,8 @@ def highlights(
     caption_placement: Annotated[
         CaptionPlacementOption | None,
         typer.Option(
-            help="Where captions sit: top, center or bottom (the style's own when omitted). "
-            "Implies --captions.",
+            help="Where captions sit: top or center (the style's own when omitted). bottom is "
+            "deprecated and keeps the style's own. Implies --captions.",
             show_default=False,
         ),
     ] = None,

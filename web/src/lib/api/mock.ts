@@ -58,6 +58,7 @@ import {
   CAPTION_PLACEMENTS,
   CAPTION_STYLES,
   CLIP_LENGTHS_S,
+  LEGACY_BOTTOM_PLACEMENT,
   MAX_PROFILES,
   MIN_RANGE_S,
   MIN_RECT_SIZE,
@@ -3012,8 +3013,9 @@ const CAPTION_OPTION_FIELDS: readonly (keyof CaptionOptions)[] = [
 
 /**
  * Caption options checked and normalized like the server's (§ 6.6a, #302): `#RRGGBB` colours
- * upper-cased, a placement from `CAPTION_PLACEMENTS`, and null when nothing is set. A bad value
- * is `422 invalid_request` naming e.g. `caption_options.text_color`.
+ * upper-cased, a placement from `CAPTION_PLACEMENTS` (`bottom`, from before #353, is none), and
+ * null when nothing is set. A bad value is `422 invalid_request` naming e.g.
+ * `caption_options.text_color`.
  */
 export function captionOptionsFrom(
   value: unknown,
@@ -3047,8 +3049,9 @@ export function captionOptionsFrom(
     text_color: color("text_color"),
     stroke_color: color("stroke_color"),
     highlight_color: color("highlight_color"),
+    // `bottom` (offered before #353) is the style's own height, as on the server.
     placement: optionalEnum<CaptionPlacement>(
-      raw.placement,
+      raw.placement === LEGACY_BOTTOM_PLACEMENT ? null : raw.placement,
       CAPTION_PLACEMENTS,
       `${field}.placement`,
     ),
