@@ -101,9 +101,12 @@ export function useArchiveDownloads(jobId: string) {
 /** "Download ▾": All clips (ZIP) and All highlights (ZIP). */
 export function ArchiveDownloadMenu({
   busy,
+  highlightsReady = true,
   onDownload,
 }: {
   busy: boolean;
+  /** Whether the job has a finished highlights video; its ZIP is off until it does. */
+  highlightsReady?: boolean;
   onDownload: (kind: ArchiveKind) => void;
 }) {
   // Icon-only with a tooltip on a phone, so the results toolbar fits.
@@ -128,7 +131,10 @@ export function ArchiveDownloadMenu({
       )}
     >
       <MenuItem onSelect={() => onDownload("clips")}>All clips (ZIP)</MenuItem>
-      <MenuItem onSelect={() => onDownload("highlights")}>
+      <MenuItem
+        onSelect={() => onDownload("highlights")}
+        disabled={!highlightsReady}
+      >
         All highlights (ZIP)
       </MenuItem>
     </Menu>
