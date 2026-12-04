@@ -670,8 +670,9 @@ p {
 .term pre {
   margin: 0;
   padding: 1rem 5rem 1rem 1rem;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  /* Commands stay whole (a URL broken mid-word reads wrong): a long line scrolls sideways. */
+  white-space: pre;
+  overflow-x: auto;
   color: var(--ink);
   font-family: var(--font-mono);
   font-size: 0.82rem;
