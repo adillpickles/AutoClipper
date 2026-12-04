@@ -700,6 +700,36 @@ p {
   color: var(--ink-primary);
 }
 
+/*
+ * Scroll motion. The inline script in <head> adds .motion to <html> only when JavaScript runs,
+ * IntersectionObserver exists and the visitor hasn't asked for reduced motion; main.js marks
+ * the blocks below the fold with .reveal and adds .is-in as each one scrolls into view. So
+ * without JavaScript nothing is ever hidden. The transition lives on .is-in only, which makes
+ * hiding instant and showing eased.
+ */
+.motion .reveal:not(.is-in) {
+  opacity: 0;
+  transform: translate3d(0, var(--reveal-rise, 16px), 0);
+}
+.motion .reveal.is-in {
+  transition:
+    opacity 480ms var(--ease-out) var(--reveal-delay, 0ms),
+    transform 480ms var(--ease-out) var(--reveal-delay, 0ms);
+}
+
+/* The hero shot settles from slightly smaller and tilted back to flat over the first scroll. */
+.motion .hero-shot .frame {
+  --p: var(--hero-in, 0);
+  transform-origin: 50% 0;
+  transform: perspective(2000px) rotateX(calc((1 - var(--p)) * 5deg))
+    scale(calc(0.94 + var(--p) * 0.06));
+  will-change: transform;
+}
+.motion .hero-shot.is-settled .frame {
+  transform: none;
+  will-change: auto;
+}
+
 /* Responsive */
 @media (max-width: 1000px) {
   .steps {
@@ -739,6 +769,8 @@ p {
   .clips li {
     flex: 0 0 68%;
     scroll-snap-align: start;
+    /* Fade only: a rise would briefly overflow the sideways scroller. */
+    --reveal-rise: 0px;
   }
 }
 
@@ -783,5 +815,19 @@ p {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+  /* A backstop for the scripts: with reduced motion everything is shown, flat and still. */
+  .motion .reveal:not(.is-in),
+  .motion .hero-shot .frame {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media print {
+  .motion .reveal:not(.is-in),
+  .motion .hero-shot .frame {
+    opacity: 1;
+    transform: none;
   }
 }

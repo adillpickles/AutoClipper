@@ -39,6 +39,18 @@
       crossorigin
     />
     <link rel="stylesheet" href="styles.css" />
+    <!--
+      Motion is opt-in: this flag is set before the first paint so the hero shot doesn't jump
+      when main.js loads. Without JavaScript, or with reduced motion, the page is static.
+    -->
+    <script>
+      if (
+        "IntersectionObserver" in window &&
+        !matchMedia("(prefers-reduced-motion: reduce)").matches
+      ) {
+        document.documentElement.classList.add("motion");
+      }
+    </script>
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to content</a>
