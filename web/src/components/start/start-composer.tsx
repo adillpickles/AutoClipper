@@ -433,7 +433,7 @@ function ComposerForm() {
                 spellCheck={false}
                 aria-invalid={pathError !== null}
                 aria-describedby={pathError ? `${pathId}-error` : undefined}
-                placeholder="C:\Videos\vod.mp4 or /Users/you/vod.mp4"
+                placeholder="e.g. C:\Videos\vod.mp4 or /Users/you/vod.mp4"
                 value={path}
                 onChange={(event) => {
                   setPath(event.target.value);
