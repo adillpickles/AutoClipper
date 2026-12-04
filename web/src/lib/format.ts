@@ -66,6 +66,37 @@ export function formatDateTime(iso: string): string {
   return `${UTC_DATE_FORMATTER.format(date)} · ${UTC_TIME_FORMATTER.format(date)} UTC`;
 }
 
+/** A stretch of time in words: "45 s", "20 min", "1 h 5 min". */
+export function formatSpan(seconds: number): string {
+  const total = Math.max(0, Math.round(seconds));
+  if (total < 60) return `${total} s`;
+  const minutes = Math.round(total / 60);
+  if (minutes < 60) return `${minutes} min`;
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return m === 0 ? `${h} h` : `${h} h ${m} min`;
+}
+
+/**
+ * The part of the VOD an analysis covers, when it isn't the whole stream: "0:30:00–0:50:00
+ * (20 min)", or "from 0:30:00" when the end isn't known. Null for the whole stream.
+ */
+export function analysisRange(
+  range:
+    | { range_start_s?: number | null; range_end_s?: number | null }
+    | null
+    | undefined,
+  vodDurationS: number | null | undefined,
+): string | null {
+  const start = range?.range_start_s ?? null;
+  const end = range?.range_end_s ?? null;
+  if (start === null && end === null) return null;
+  const from = start ?? 0;
+  const to = end ?? (vodDurationS && vodDurationS > 0 ? vodDurationS : null);
+  if (to === null) return `from ${formatTime(from)}`;
+  return `${formatTime(from)}–${formatTime(to)} (${formatSpan(to - from)})`;
+}
+
 /** Extract the file basename from a local Windows or POSIX path, or null when unset. */
 export function localFileName(path: string | null): string | null {
   if (!path) return null;

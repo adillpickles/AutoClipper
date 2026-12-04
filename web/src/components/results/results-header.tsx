@@ -58,10 +58,13 @@ export function ResultsHeader({
   channelLogin,
   avatarUrl,
   reused,
+  range = null,
   onReanalyze,
   onDismissReused,
 }: {
   vod: VodSummary;
+  /** The part of the VOD analyzed ("30:00–50:00 (20 min)"), or null for the whole stream. */
+  range?: string | null;
   thumbnailUrl: string | null;
   channelLogin?: string | null;
   avatarUrl?: string | null;
@@ -140,6 +143,15 @@ export function ResultsHeader({
             {vod.duration_s > 0 && (
               // Shown on the thumbnail, which screen readers skip.
               <span className="sr-only">{formatTime(vod.duration_s)} long</span>
+            )}
+            {range && (
+              // The thumbnail's length is the whole VOD's; this says what was analyzed.
+              <span
+                data-testid="analysis-range"
+                className="rounded-pill bg-surface-control px-2.5 py-0.5 tabular-nums"
+              >
+                Analyzed {range}
+              </span>
             )}
           </div>
           {reused && (

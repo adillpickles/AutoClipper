@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { formatLocalDate, formatTime, parseTime } from "./format";
+import {
+  analysisRange,
+  formatLocalDate,
+  formatSpan,
+  formatTime,
+  parseTime,
+} from "./format";
 
 describe("parseTime", () => {
   it("reads h:mm:ss, m:ss and plain seconds", () => {
@@ -48,5 +54,32 @@ describe("formatLocalDate", () => {
 
   it("gives back text that isn't a date", () => {
     expect(formatLocalDate("soon")).toBe("soon");
+  });
+});
+
+describe("analysisRange", () => {
+  it("names a part of the VOD, and nothing for the whole stream", () => {
+    expect(
+      analysisRange({ range_start_s: 1800, range_end_s: 3000 }, 18202),
+    ).toBe("30:00–50:00 (20 min)");
+    expect(analysisRange({ range_start_s: 600, range_end_s: null }, 4200)).toBe(
+      "10:00–1:10:00 (1 h)",
+    );
+    expect(analysisRange({ range_start_s: null, range_end_s: 90 }, 4200)).toBe(
+      "0:00–1:30 (2 min)",
+    );
+    expect(analysisRange({ range_start_s: 600, range_end_s: null }, null)).toBe(
+      "from 10:00",
+    );
+    expect(
+      analysisRange({ range_start_s: null, range_end_s: null }, 4200),
+    ).toBeNull();
+    expect(analysisRange(undefined, 4200)).toBeNull();
+  });
+
+  it("says a span in words", () => {
+    expect(formatSpan(45)).toBe("45 s");
+    expect(formatSpan(1200)).toBe("20 min");
+    expect(formatSpan(3900)).toBe("1 h 5 min");
   });
 });

@@ -105,6 +105,28 @@ describe("RunningState", () => {
     );
   });
 
+  it("says which part of the VOD it analyzes, when it isn't the whole stream", () => {
+    const job = running("downloading_audio");
+    const { rerender } = render(
+      <RunningState
+        job={{
+          ...job,
+          options: {
+            ...job.options!,
+            range_start_s: 1800,
+            range_end_s: 3000,
+          },
+        }}
+        summary={SUMMARY}
+      />,
+    );
+    expect(screen.getByTestId("analysis-range").textContent).toBe(
+      "Analyzing 30:00–50:00 (20 min)",
+    );
+    rerender(<RunningState job={job} summary={SUMMARY} />);
+    expect(screen.queryByTestId("analysis-range")).toBeNull();
+  });
+
   it("shows a sliding bar without a percentage when the step isn't measured", () => {
     render(
       <RunningState job={running("downloading_audio")} summary={SUMMARY} />,
