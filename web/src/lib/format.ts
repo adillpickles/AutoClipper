@@ -53,10 +53,20 @@ const LOCAL_DATE_FORMATTER = new Intl.DateTimeFormat("en-US", {
  * `Oct 13, 2026`: for when something happened here (an analysis), so an evening analysis isn't
  * dated tomorrow. A stream's date stays in UTC (`formatBroadcastDate`), as the VOD names it.
  */
-export function formatLocalDate(iso: string): string {
+export function formatLocalDate(iso: string, timeZone?: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
-  return LOCAL_DATE_FORMATTER.format(date);
+  // `timeZone`: another zone than the viewer's (tests pin one).
+  const formatter =
+    timeZone === undefined
+      ? LOCAL_DATE_FORMATTER
+      : new Intl.DateTimeFormat("en-US", {
+          month: "short",
+          day: "numeric",
+          year: "numeric",
+          timeZone,
+        });
+  return formatter.format(date);
 }
 
 /** Format a UTC ISO-8601 timestamp with date and time, e.g. `Oct 13, 2026 · 15:00 UTC`. */

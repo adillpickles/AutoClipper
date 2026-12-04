@@ -53,6 +53,15 @@ describe("formatLocalDate", () => {
     expect(formatLocalDate(iso)).toBe(expected);
   });
 
+  it("dates the same moment by each zone's own calendar", () => {
+    const iso = "2026-12-04T00:42:00Z";
+    expect(formatLocalDate(iso, "America/New_York")).toBe("Dec 3, 2026");
+    expect(formatLocalDate(iso, "UTC")).toBe("Dec 4, 2026");
+    expect(formatLocalDate("2026-11-26T15:02:00Z", "Asia/Tokyo")).toBe(
+      "Nov 27, 2026",
+    );
+  });
+
   it("gives back text that isn't a date", () => {
     expect(formatLocalDate("soon")).toBe("soon");
   });
