@@ -25,6 +25,7 @@ import type {
   JobRenderSummary,
   JobSummary,
 } from "@/lib/api/types";
+import { formatLocalDate } from "@/lib/format";
 import type { StatusCounts } from "@/lib/library";
 
 const state = vi.hoisted(() => ({
@@ -1606,10 +1607,13 @@ describe("LibraryView", () => {
         .getAttribute("href"),
     ).toBe("/channels?channel=user_001");
     expect(within(rows[1]).getByText("10 clips")).toBeTruthy();
-    // The analysis's own date, in local time and named as such (the results show the stream's).
+    // The analysis's own date, in local time and named as such (the results show the stream's):
+    // when it finished, by this machine's calendar.
     expect(within(rows[1]).getByTitle("Analyzed").textContent).toBe(
-      "Analyzed Nov 26, 2026",
+      `Analyzed ${formatLocalDate("2026-11-26T15:02:00Z")}`,
     );
+    // A queued job hasn't been analyzed yet: when it was submitted.
+    expect(within(rows[0]).getByTitle("Submitted")).toBeTruthy();
     expect(
       within(rows[1])
         .getByRole("link", { name: "Synthetic stream 1" })

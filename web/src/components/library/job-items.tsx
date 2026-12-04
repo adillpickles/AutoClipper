@@ -262,6 +262,33 @@ function SelectLayer({
   );
 }
 
+/**
+ * How many of a job's moments have a finished clip: each moment once, however many times it was
+ * exported again in the editor, so it matches the results page's "10 ready". The total of
+ * exports (`export_count`) when the summary doesn't list them (an older server).
+ */
+export function clipCount(job: JobSummary): number {
+  if (job.exports.length === 0) return job.export_count;
+  return new Set(
+    job.exports
+      .filter((render) => render.state === "done" && render.file_available)
+      .map((render) => render.candidate_id ?? render.render_id),
+  ).size;
+}
+
+/**
+ * When the job was analyzed (a finished analysis: when it finished), else when it was submitted
+ * (queued, running, or failed before it could finish), in local time.
+ */
+export function jobDate(job: JobSummary): { label: string; date: string } {
+  return job.state === "done"
+    ? {
+        label: "Analyzed",
+        date: formatLocalDate(job.finished_at ?? job.created_at),
+      }
+    : { label: "Submitted", date: formatLocalDate(job.created_at) };
+}
+
 /** The cover's corner label of a finished job: how many clips it rendered, else its moments. */
 function outputChip(job: JobSummary): ReactNode {
   if (job.state !== "done") return undefined;
@@ -270,9 +297,10 @@ function outputChip(job: JobSummary): ReactNode {
       <MediaChip className="text-status-warning">Result missing</MediaChip>
     );
   }
+  const clips = clipCount(job);
   const label =
-    job.export_count > 0
-      ? `${job.export_count} ${job.export_count === 1 ? "clip" : "clips"}`
+    clips > 0
+      ? `${clips} ${clips === 1 ? "clip" : "clips"}`
       : job.candidate_count
         ? `${job.candidate_count} ${job.candidate_count === 1 ? "moment" : "moments"}`
         : null;
@@ -343,7 +371,7 @@ export function JobTile({
         {channel && <ChannelLink job={job} linked={!selecting} />}
         {/* When it was analyzed, in local time (the results page shows the stream's date). */}
         <span className="shrink-0 text-2xs text-ink-tertiary tabular-nums">
-          Analyzed {formatLocalDate(job.created_at)}
+          {jobDate(job).label} {jobDate(job).date}
         </span>
       </span>
     );
@@ -425,9 +453,8 @@ function rowStatus(job: JobSummary): { status: Status; label: string } {
 /** What a finished job made ("10 clips", else "8 moments"), for the All view's last column. */
 function outputLabel(job: JobSummary): string | null {
   if (job.state !== "done") return null;
-  if (job.export_count > 0) {
-    return `${job.export_count} ${job.export_count === 1 ? "clip" : "clips"}`;
-  }
+  const clips = clipCount(job);
+  if (clips > 0) return `${clips} ${clips === 1 ? "clip" : "clips"}`;
   const moments = job.candidate_count ?? 0;
   return `${moments} ${moments === 1 ? "moment" : "moments"}`;
 }
@@ -465,6 +492,7 @@ export function JobRow({
   );
   const outlined = highlighted || (selection?.checked ?? false);
   const clips = outputLabel(job);
+  const date = jobDate(job);
   return (
     <li
       id={jobElementId(job.job_id)}
@@ -516,11 +544,11 @@ export function JobRow({
       </div>
       {/* The date only from 1024px, so titles keep their room on tablets. */}
       <span
-        title="Analyzed"
+        title={date.label}
         className="hidden w-24 shrink-0 text-sm text-ink-tertiary tabular-nums lg:block"
       >
-        <span className="sr-only">Analyzed </span>
-        {formatLocalDate(job.created_at)}
+        <span className="sr-only">{date.label} </span>
+        {date.date}
       </span>
       <span className="hidden w-16 shrink-0 text-sm text-ink-tertiary tabular-nums sm:block">
         {job.duration_s !== null ? formatTime(job.duration_s) : ""}
