@@ -63,11 +63,11 @@ log = logging.getLogger(__name__)
 TOOL_NAME: Final = "TwitchDownloaderCLI"
 """Name of the TwitchDownloader command-line binary, looked up on ``PATH``."""
 
-PINNED_TOOL_VERSION: Final = "1.56.5"
+PINNED_TOOL_VERSION: Final = "1.56.6"
 """The TwitchDownloaderCLI release whose source this parser was checked against."""
 
 SUPPORTED_FORMAT_VERSIONS: Final = frozenset({"1.4.0"})
-"""Chat JSON ``FileInfo.Version`` values this parser accepts (1.4.0 is what 1.56.5 writes)."""
+"""Chat JSON ``FileInfo.Version`` values this parser accepts (1.56.5 and 1.56.6 write 1.4.0)."""
 
 _SETUP_DOCS: Final = "docs/development/setup.md"
 _RELEASES_URL: Final = "https://github.com/lay295/TwitchDownloader/releases"

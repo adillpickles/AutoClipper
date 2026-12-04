@@ -15,7 +15,7 @@
 | FFmpeg | 6+ | Audio/video processing | Run `uv run autoclipper setup-tools` (recommended), or install manually: Windows `winget install Gyan.FFmpeg` · macOS `brew install ffmpeg` · Linux package manager |
 | Caption font (Linux only) | Liberation Sans or Arimo | Burned-in captions ask for Arial; these have the same widths | Windows and macOS ship Arial. Linux: `sudo apt install fonts-liberation` (Debian, Ubuntu), `sudo dnf install liberation-sans-fonts` (Fedora), or Arimo from your package manager. Without one, fontconfig falls back to a wider font (DejaVu Sans) and captions render wider than planned. |
 | yt-dlp | 2026.8.19 or later (locked) | VOD audio download | Nothing to install: a Python dependency, installed by `uv sync` |
-| TwitchDownloaderCLI | 1.56.5 | Chat replay and video segments | Run `uv run autoclipper setup-tools` (recommended), or download manually from <https://github.com/lay295/TwitchDownloader/releases/tag/1.56.5> |
+| TwitchDownloaderCLI | 1.56.6 | Chat replay and video segments | Run `uv run autoclipper setup-tools` (recommended), or download manually from <https://github.com/lay295/TwitchDownloader/releases/tag/1.56.6> |
 | Node.js | 24 LTS (pinned in `web/.nvmrc`) | Web app in `web/` | <https://nodejs.org/> or a version manager (fnm, nvm, nvm-windows, Volta). npm comes with it. See [Frontend](#frontend-web). |
 | GitHub CLI | optional | Issues/PRs from the terminal | <https://cli.github.com/> |
 
@@ -94,7 +94,7 @@ uv run autoclipper --help
 | FFmpeg & FFprobe | Windows x86_64 | 9.0.2 | [Gyan.dev codexffmpeg](https://github.com/GyanD/codexffmpeg/releases/tag/9.0.2) (essentials build, static, `libx264` + `libass`) | GPL-3.0 |
 | FFmpeg & FFprobe | Windows ARM64, Linux x86_64, Linux ARM64 | 9.0.2 (`autobuild-2026-10-31-12-59`) | [BtbN/FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-10-31-12-59) (`gpl-9.0`, static, `libx264` + `libass`) | GPL-3.0 |
 | FFmpeg & FFprobe | macOS ARM64, macOS x86_64 | 9.1 | [Martin Riedl FFmpeg Build Server](https://ffmpeg.martin-riedl.de/) (signed static release builds, `libx264` + `libass`) | GPL-3.0 |
-| TwitchDownloaderCLI | Windows x86_64, macOS ARM64/x86_64, Linux x86_64/ARM64 | 1.56.5 | [lay295/TwitchDownloader](https://github.com/lay295/TwitchDownloader/releases/tag/1.56.5) | MIT |
+| TwitchDownloaderCLI | Windows x86_64, macOS ARM64/x86_64, Linux x86_64/ARM64 | 1.56.6 | [lay295/TwitchDownloader](https://github.com/lay295/TwitchDownloader/releases/tag/1.56.6) | MIT |
 
 Windows ARM64 has no official upstream `TwitchDownloaderCLI` release; pass `--tool ffmpeg` to install FFmpeg only, and provide TwitchDownloaderCLI manually via `PATH` or `AUTOCLIPPER_TWITCH_DOWNLOADER_PATH` if needed.
 

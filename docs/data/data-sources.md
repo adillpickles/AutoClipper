@@ -79,7 +79,7 @@ Subscriber-only VODs are skipped: the downloader tools can't fetch them without 
 ## 2. Chat replay: TwitchDownloader (unofficial)
 
 - **Repo:** <https://github.com/lay295/TwitchDownloader>. We use the **CLI** (`TwitchDownloaderCLI`), not the GUI.
-- **Pinned version:** release **1.56.5** (tag `1.56.5`, commit `f8335ca`), which writes chat JSON format **1.4.0** ([`ChatRootInfo.cs` L16][td-info]). `autoclipper.ingest.chat` rejects other format versions with `ChatDownloadError` and logs a warning for other tool versions. It reads the tool version from the banner the CLI prints first on stdout, `TwitchDownloaderCLI 1.56.5 Copyright (c) …` ([`Program.cs` L79–L94][td-banner]). Per the source, `TwitchDownloaderCLI --version` prints the name and version to stderr and exits with code 1.
+- **Pinned version:** release **1.56.6** (Dec 2 2026), which writes chat JSON format **1.4.0**, the same as 1.56.5. It fixes 1.56.5 reporting every VOD as invalid from Dec 1 2026 on, and chat downloads being cut short (#337). The format was read from the 1.56.5 source (tag `1.56.5`, commit `f8335ca`) ([`ChatRootInfo.cs` L16][td-info]). `autoclipper.ingest.chat` rejects other format versions with `ChatDownloadError` and logs a warning for other tool versions. It reads the tool version from the banner the CLI prints first on stdout, `TwitchDownloaderCLI 1.56.6 Copyright (c) …` ([`Program.cs` L79–L94][td-banner]). Per the source, `TwitchDownloaderCLI --version` prints the name and version to stderr and exits with code 1.
 - The wrapper runs ([`ChatDownloadArgs.cs`][td-args], [`IFileCollisionArgs.cs`][td-collision]):
 
   ```bash

@@ -10,7 +10,7 @@ archives directly from each tool's upstream release host into the user's managed
     ``autobuild-2026-10-31-12-59`` (FFmpeg ``9.0.2`` GPL static, listed on ffmpeg.org)
   - macOS ARM64 & x86_64: Martin Riedl's signed static release ``9.1`` builds
 - **TwitchDownloaderCLI** (MIT license):
-  - ``lay295/TwitchDownloader`` GitHub release ``1.56.5`` (the pinned chat/video release)
+  - ``lay295/TwitchDownloader`` GitHub release ``1.56.6`` (the pinned chat/video release)
 """
 
 import platform as stdlib_platform
@@ -223,7 +223,7 @@ _GYAN_URL: Final = (
 _MR_VERSION: Final = "9.1"
 _MR_PAGE: Final = "https://ffmpeg.martin-riedl.de/"
 
-_TD_VERSION: Final = "1.56.5"
+_TD_VERSION: Final = "1.56.6"
 _TD_BASE: Final = f"https://github.com/lay295/TwitchDownloader/releases/download/{_TD_VERSION}"
 _TD_PAGE: Final = f"https://github.com/lay295/TwitchDownloader/releases/tag/{_TD_VERSION}"
 
@@ -381,9 +381,9 @@ PINNED_TOOLS: Final[dict[tuple[ToolGroup, PlatformKey], ToolSpec]] = {
             ToolArtifact(
                 filename=f"TwitchDownloaderCLI-{_TD_VERSION}-Windows-x64.zip",
                 url=f"{_TD_BASE}/TwitchDownloaderCLI-{_TD_VERSION}-Windows-x64.zip",
-                sha256="8b1b0695f2b1b6bf0d2535fab4b84032951cded8cf4078dfdf4d58e391c813a0",
+                sha256="5372e234b986989f62063bc5eea9c5875ec55ddced0d01336347371a86722971",
                 archive_format="zip",
-                size_bytes=52_226_305,
+                size_bytes=39_881_905,
                 members=(ArchiveMember("TwitchDownloaderCLI.exe", "TwitchDownloaderCLI.exe"),),
             ),
         ),
@@ -400,9 +400,9 @@ PINNED_TOOLS: Final[dict[tuple[ToolGroup, PlatformKey], ToolSpec]] = {
             ToolArtifact(
                 filename=f"TwitchDownloaderCLI-{_TD_VERSION}-MacOSArm64.zip",
                 url=f"{_TD_BASE}/TwitchDownloaderCLI-{_TD_VERSION}-MacOSArm64.zip",
-                sha256="17a0182f83689a0ae429f48cf03c26f1701eed7edcd787fa3d261898a6023d76",
+                sha256="63d9ec29d3c0a432e56d129892d362e9659c94acf03a0a928521a4e5a5cd9a93",
                 archive_format="zip",
-                size_bytes=49_601_971,
+                size_bytes=36_780_208,
                 members=(ArchiveMember("TwitchDownloaderCLI", "TwitchDownloaderCLI"),),
             ),
         ),
@@ -419,9 +419,9 @@ PINNED_TOOLS: Final[dict[tuple[ToolGroup, PlatformKey], ToolSpec]] = {
             ToolArtifact(
                 filename=f"TwitchDownloaderCLI-{_TD_VERSION}-MacOS-x64.zip",
                 url=f"{_TD_BASE}/TwitchDownloaderCLI-{_TD_VERSION}-MacOS-x64.zip",
-                sha256="efaa61d6109dfbce4ddedc28da55e23dc1de30caa2f6a35dc611f9b3bb48b724",
+                sha256="48e0b3a8d9c6321d46c85b045ec4b6c58b9f344a6955ed18b87d38ac699e1d83",
                 archive_format="zip",
-                size_bytes=50_052_910,
+                size_bytes=37_602_263,
                 members=(ArchiveMember("TwitchDownloaderCLI", "TwitchDownloaderCLI"),),
             ),
         ),
@@ -438,9 +438,9 @@ PINNED_TOOLS: Final[dict[tuple[ToolGroup, PlatformKey], ToolSpec]] = {
             ToolArtifact(
                 filename=f"TwitchDownloaderCLI-{_TD_VERSION}-Linux-x64.zip",
                 url=f"{_TD_BASE}/TwitchDownloaderCLI-{_TD_VERSION}-Linux-x64.zip",
-                sha256="f2bcee00d0e6da759d97c23767345634cb9cdb10cdff96cfa96f97983d51bf55",
+                sha256="14f1e0ae471262da855ca89485100ad7d23a7bf2801c4ed7db4cb35a1921e7d7",
                 archive_format="zip",
-                size_bytes=46_731_535,
+                size_bytes=34_390_095,
                 members=(ArchiveMember("TwitchDownloaderCLI", "TwitchDownloaderCLI"),),
             ),
         ),
@@ -457,9 +457,9 @@ PINNED_TOOLS: Final[dict[tuple[ToolGroup, PlatformKey], ToolSpec]] = {
             ToolArtifact(
                 filename=f"TwitchDownloaderCLI-{_TD_VERSION}-LinuxArm64.zip",
                 url=f"{_TD_BASE}/TwitchDownloaderCLI-{_TD_VERSION}-LinuxArm64.zip",
-                sha256="2fde836f07c3ebfcf61cace23742a2c43543fc30fda96071eb96ab8e10c24f7f",
+                sha256="b14ced2f89c37ad05b6a30b678075068f7b04177b8a80f2307105803583f42b5",
                 archive_format="zip",
-                size_bytes=46_109_413,
+                size_bytes=33_763_028,
                 members=(ArchiveMember("TwitchDownloaderCLI", "TwitchDownloaderCLI"),),
             ),
         ),
