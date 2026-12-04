@@ -157,8 +157,15 @@ test("deletes a VOD from its tile, then clears a view, and both stay gone after 
   // In select mode the tile toggles its checkbox instead of opening.
   await expect(library.jobById(jobId)).toHaveCount(0);
   await expect(library.selectionBar).toContainText(/0 selected/i);
+  // Nothing selected deletes nothing: Select all first, then delete them.
+  await expect(
+    library.selectionBar.getByRole("button", { name: /^delete$/i }),
+  ).toBeDisabled();
   await library.selectionBar
-    .getByRole("button", { name: /clear all/i })
+    .getByRole("button", { name: /^select all$/i })
+    .click();
+  await library.selectionBar
+    .getByRole("button", { name: /^(delete \d+|clear all)$/i })
     .click();
   await expect(library.confirmDialog).toBeVisible();
   await library.confirm(/^(delete|clear all)$/i).click();

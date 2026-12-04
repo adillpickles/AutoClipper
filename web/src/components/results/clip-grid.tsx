@@ -98,6 +98,14 @@ const ClipTile = memo(function ClipTile({
         actionsWrap
         title={
           <>
+            {/* The rank, as the editor's title and the timeline show it: the ring is the
+                moment's score, which can disagree with the order. */}
+            <span
+              aria-hidden="true"
+              className="mr-1 font-semibold text-ink-tertiary tabular-nums"
+            >
+              #{candidate.rank}
+            </span>
             <span className="sr-only">Clip {candidate.rank}:</span>{" "}
             {titleFor(candidate)}
           </>

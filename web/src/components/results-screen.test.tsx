@@ -1339,13 +1339,14 @@ describe("ResultsScreen views and the clip pop-up", () => {
     });
   });
 
-  it("shows a grid with each score in its cover's corner and no rank badge", async () => {
+  it("shows a grid with each score in its cover's corner and the rank before the title", async () => {
     render(<ResultsScreen />);
     await findReady(3);
 
     const tiles = screen.getAllByTestId("clip-tile");
     expect(tiles).toHaveLength(3);
-    expect(tiles[0].textContent).not.toContain("#1");
+    // The rank, before the title: the ring's score can disagree with the order.
+    expect(tiles[0].textContent).toContain("#1Clip 1:");
     expect(tiles[0].textContent).not.toContain("Top pick");
     // The score is a ring over the cover, ahead of the title. It lets clicks through to the
     // tile, so a click on it opens the clip like the rest of the cover.
@@ -1363,7 +1364,7 @@ describe("ResultsScreen views and the clip pop-up", () => {
     expect(tiles[0].textContent).toContain("Score 75");
     expect(tiles[1].textContent).toContain("Score 58");
     expect(tiles[2].textContent).toContain("Score 41");
-    expect(tiles[1].textContent).not.toContain("#1");
+    expect(tiles[1].textContent).toContain("#2Clip 2:");
     expect(
       screen.getAllByRole("link", { name: /^edit clip \d$/i }),
     ).toHaveLength(3);
@@ -1416,7 +1417,7 @@ describe("ResultsScreen views and the clip pop-up", () => {
     expect(window.location.search).toBe("");
   });
 
-  it("shows a clip in one card: title linking to the moment, all three grades, round actions", async () => {
+  it("shows a clip in one card: title linking to the moment, all three grades, labeled actions", async () => {
     render(<ResultsScreen />);
     await findReady(3);
 
@@ -1449,9 +1450,9 @@ describe("ResultsScreen views and the clip pop-up", () => {
     expect(grades.textContent).toContain(
       "Viewers clipped other moments of this stream, but not this one",
     );
-    // Download, Share and Edit are round icon buttons with names and no words.
+    // Download, Share and "Edit clip" say what they do (names as on the icon buttons).
     const actions = within(dialog).getByRole("group", { name: "Clip actions" });
-    expect(actions.textContent?.trim()).toBe("");
+    expect(actions.textContent).toContain("Edit clip");
     // Tab from Details goes on to Download: the focus trap lets it through instead of
     // jumping back to the first control.
     const details = within(dialog).getByText("Details");
@@ -1961,7 +1962,9 @@ describe("ResultsScreen while the analysis runs", () => {
       await screen.findByRole("heading", { name: "Analysis not found" }),
     ).toBeTruthy();
     const main = document.body.textContent ?? "";
-    expect(main).toContain("The server has no analysis with the ID job_1.");
+    expect(main).toContain(
+      "There's no analysis job_1 in your Library: it may have been deleted, or the link is wrong.",
+    );
     expect(main).not.toContain("restarted");
     // The same quiet style as a failed analysis: no card.
     expect(document.querySelector(".rounded-large")).toBeNull();

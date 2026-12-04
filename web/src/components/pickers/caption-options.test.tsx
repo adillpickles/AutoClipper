@@ -182,11 +182,11 @@ describe("CaptionOptionsControl", () => {
       />,
     );
     fireEvent.click(
-      screen.getByRole("button", { name: "Use the style's own look" }),
+      screen.getByRole("button", { name: "Reset colours and placement" }),
     );
     expect(onChange).toHaveBeenLastCalledWith(null);
     expect(
-      screen.queryByRole("button", { name: "Use the style's own look" }),
+      screen.queryByRole("button", { name: "Reset colours and placement" }),
     ).toBeNull();
   });
 
@@ -199,7 +199,7 @@ describe("CaptionOptionsControl", () => {
     );
     const preview = screen.getByTestId("caption-options-preview");
     expect(preview.querySelector("img")?.getAttribute("src")).toBe(
-      "/layouts/stacked.webp",
+      "/layouts/previews.svg#stacked",
     );
     expect(
       preview
@@ -287,7 +287,7 @@ describe("captionOptionNotes", () => {
     expect(
       captionOptionNotes("classic", { ...NONE, placement: "top" }, "stacked"),
     ).toEqual([
-      "On Split facecam, Top puts the captions on the facecam, across the streamer; Default keeps them on the gameplay.",
+      "On Split facecam, Top puts the captions on the facecam, across the streamer; Default keeps them on the content.",
     ]);
     expect(
       captionOptionNotes(

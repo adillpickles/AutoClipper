@@ -25,6 +25,7 @@ import type {
   JobRenderSummary,
   JobSummary,
 } from "@/lib/api/types";
+import { formatLocalDate } from "@/lib/format";
 import type { StatusCounts } from "@/lib/library";
 
 const state = vi.hoisted(() => ({
@@ -391,6 +392,17 @@ describe("LibraryView", () => {
     expect(within(doneTile).queryByRole("img")).toBeNull();
     expect(within(doneTile).getByText("user_001")).toBeTruthy();
     expect(within(doneTile).getByText("6:00")).toBeTruthy();
+    // A finished analysis says so on its cover: a check and "Done", not a dot alone.
+    expect(within(doneTile).getByTestId("job-done-mark").textContent).toBe(
+      "Done",
+    );
+    for (const other of [running, queued]) {
+      expect(
+        within(other.closest("li") as HTMLLIElement).queryByTestId(
+          "job-done-mark",
+        ),
+      ).toBeNull();
+    }
     // Warnings are in Details, not on the tile.
     expect(within(doneTile).queryByText(/warning/i)).toBeNull();
 
@@ -885,13 +897,15 @@ describe("LibraryView", () => {
     });
     const rest = history(25);
     state.listJobs
-      // The first page, then the whole view for Clear all, then the reload after it.
+      // The first page, then the whole view for Select all and again for Clear all, then the
+      // reload after it.
       .mockResolvedValueOnce(
         page([running, ...rest.slice(0, 19)], {
           total: 26,
           nextCursor: "c1",
         }),
       )
+      .mockResolvedValueOnce(page([running, ...rest]))
       .mockResolvedValueOnce(page([running, ...rest]))
       .mockResolvedValue(page([running]));
     state.getJobStatuses.mockResolvedValue([running]);
@@ -905,6 +919,14 @@ describe("LibraryView", () => {
     const bar = within(
       screen.getByRole("region", { name: "Selected analyses" }),
     );
+    // Nothing selected deletes nothing (no "Clear all" a stray click could hit).
+    expect(bar.getByRole("button", { name: "Delete" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    await act(async () => {
+      fireEvent.click(bar.getByRole("button", { name: "Select all" }));
+    });
     await act(async () => {
       fireEvent.click(bar.getByRole("button", { name: "Clear all" }));
     });
@@ -1005,7 +1027,10 @@ describe("LibraryView", () => {
     await screen.findByText("Stream 1");
     fireEvent.click(screen.getByRole("button", { name: "Select" }));
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Clear all" }));
+      fireEvent.click(screen.getByRole("button", { name: "Select all" }));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Delete 1" }));
     });
     await act(async () => {
       fireEvent.click(
@@ -1606,7 +1631,13 @@ describe("LibraryView", () => {
         .getAttribute("href"),
     ).toBe("/channels?channel=user_001");
     expect(within(rows[1]).getByText("10 clips")).toBeTruthy();
-    expect(within(rows[1]).getByText("Nov 26, 2026")).toBeTruthy();
+    // The analysis's own date, in local time and named as such (the results show the stream's):
+    // when it finished, by this machine's calendar.
+    expect(within(rows[1]).getByTitle("Analyzed").textContent).toBe(
+      `Analyzed ${formatLocalDate("2026-11-26T15:02:00Z")}`,
+    );
+    // A queued job hasn't been analyzed yet: when it was submitted.
+    expect(within(rows[0]).getByTitle("Submitted")).toBeTruthy();
     expect(
       within(rows[1])
         .getByRole("link", { name: "Synthetic stream 1" })
@@ -1915,7 +1946,10 @@ describe("LibraryView after review", () => {
     });
 
     await act(async () => {
-      fireEvent.click(bar().getByRole("button", { name: "Clear all" }));
+      fireEvent.click(bar().getByRole("button", { name: "Select all" }));
+    });
+    await act(async () => {
+      fireEvent.click(bar().getByRole("button", { name: "Delete 1" }));
     });
     const dialog = within(
       screen.getByRole("dialog", { name: "Delete this analysis?" }),
@@ -2018,7 +2052,7 @@ describe("LibraryView after review", () => {
     expect(dialog.getByRole("button", { name: "Delete" })).toBeTruthy();
   });
 
-  it("says there's nothing to clear when everything in view is still running", async () => {
+  it("offers nothing to delete when everything in view is still running", async () => {
     const running = makeSummary({
       job_id: "job_run",
       title: "Running stream",
@@ -2032,14 +2066,14 @@ describe("LibraryView after review", () => {
     await screen.findByText("Running stream");
     fireEvent.click(screen.getByRole("button", { name: "Select" }));
     await act(async () => {
-      fireEvent.click(bar().getByRole("button", { name: "Clear all" }));
+      fireEvent.click(bar().getByRole("button", { name: "Select all" }));
     });
+    expect(screen.getByText("0 selected")).toBeTruthy();
+    expect(bar().getByRole("button", { name: "Delete" })).toHaveProperty(
+      "disabled",
+      true,
+    );
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(
-      screen.getByText(
-        "Nothing to clear: everything here is still being analyzed or rendering.",
-      ),
-    ).toBeTruthy();
   });
 
   it("says which selected analyses stay when they started rendering since", async () => {

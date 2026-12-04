@@ -12,6 +12,7 @@ import type {
   AppSettings,
   CandidateMedia,
   ChannelVodsResponse,
+  ClipCaptions,
   ClipTimeline,
   ClipTimelineParams,
   CreateExportRequest,
@@ -99,6 +100,11 @@ export interface ApiClient {
     candidateId: string,
     params?: ClipTimelineParams,
   ): Promise<ClipTimeline>;
+  /**
+   * `GET /jobs/{job_id}/candidates/{candidate_id}/captions`: the words burned into the
+   * candidate's newest finished captioned export, in VOD time (§ 6.9).
+   */
+  getClipCaptions(jobId: string, candidateId: string): Promise<ClipCaptions>;
   /** `POST /exports`. */
   createExport(
     request: CreateExportRequest,

@@ -50,10 +50,13 @@ export function VodHero({
   summary,
   muted = false,
   scene,
+  range = null,
   children,
 }: {
   videoId: string;
   summary: HeroSummary;
+  /** The part of the VOD being analyzed ("30:00–50:00 (20 min)"), or null for all of it. */
+  range?: string | null;
   /** Dim the poster: queued, or stopped. */
   muted?: boolean;
   /** Drawn over the bottom of the poster. */
@@ -69,7 +72,7 @@ export function VodHero({
         // the finished header.
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute -inset-x-4 -top-6 -bottom-10 -z-10 overflow-hidden sm:-inset-x-8"
+          className="pointer-events-none absolute -inset-x-4 top-[calc(-3rem-var(--app-topbar-h,3rem))] -bottom-10 -z-10 overflow-hidden sm:-inset-x-8"
         >
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
@@ -91,7 +94,7 @@ export function VodHero({
           scene={scene}
         />
         <div className="flex w-full min-w-0 flex-col gap-7 md:max-w-md lg:max-w-lg">
-          <VodHeading videoId={videoId} summary={summary} />
+          <VodHeading videoId={videoId} summary={summary} range={range} />
           {children}
         </div>
       </div>
@@ -168,9 +171,11 @@ function Poster({
 function VodHeading({
   videoId,
   summary,
+  range,
 }: {
   videoId: string;
   summary: HeroSummary;
+  range: string | null;
 }) {
   const title = summary?.title || `VOD ${videoId}`;
   const channel = summary?.broadcaster_display_name ?? null;
@@ -206,7 +211,7 @@ function VodHeading({
       >
         {title}
       </h1>
-      {(channelName || duration) && (
+      {(channelName || duration || range) && (
         <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-sm text-ink-secondary md:justify-start">
           {channelName &&
             (channelKey ? (
@@ -223,6 +228,15 @@ function VodHeading({
               </span>
             ))}
           {duration && <span className="sr-only">{duration} long</span>}
+          {range && (
+            // The poster's length is the whole VOD's; this says what's being analyzed.
+            <span
+              data-testid="analysis-range"
+              className="rounded-pill bg-surface-control px-2.5 py-0.5 tabular-nums"
+            >
+              Analyzing {range}
+            </span>
+          )}
         </div>
       )}
     </div>

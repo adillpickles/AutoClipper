@@ -479,6 +479,19 @@ export function ProfilesSection({
     saver.edit((s) => updateProfile(s, id, edit));
   }
 
+  // `?new=1` (the start page's + beside the presets) opens on a new profile, being named. The
+  // parameter goes at once, so a reload or Back doesn't add another.
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("new") !== "1") return;
+    const timer = setTimeout(() => {
+      url.searchParams.delete("new");
+      window.history.replaceState(window.history.state, "", url);
+      createProfile();
+    }, 0);
+    return () => clearTimeout(timer);
+  });
+
   const editor = (
     <ProfileEditor
       key={selected.profile_id}
@@ -550,7 +563,7 @@ export function ProfilesSection({
       {/* No panels: the list is a rail (kept in view beside a long editor), the editor sits on
           the page beside it. */}
       <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[18rem_minmax(0,1fr)] lg:gap-10">
-        <div className="-mx-2.5 flex flex-col gap-1 lg:sticky lg:top-16">
+        <div className="-mx-2.5 flex flex-col gap-1 lg:sticky lg:top-[calc(var(--app-topbar-h,3rem)+1rem)]">
           <ul aria-labelledby={headingId} className="flex flex-col gap-1">
             {settings.profiles.map((profile) => {
               const id = profile.profile_id;

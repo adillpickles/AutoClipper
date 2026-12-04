@@ -85,11 +85,15 @@ export function Dialog({
       if (!panel) return;
       (focusableWithin(panel)[0] ?? panel).focus();
     }
+    // A popover or menu opened from inside the panel is portaled to <body>, but it belongs to
+    // the dialog: focus in it stays there (an (i) tip, the Share menu).
     const outside = (target: EventTarget | null) => {
       const panel = panelRef.current;
-      return (
-        panel !== null && !(target instanceof Node && panel.contains(target))
-      );
+      if (panel === null || !(target instanceof Node)) return panel !== null;
+      if (panel.contains(target)) return false;
+      const element = target instanceof Element ? target : target.parentElement;
+      // `data-floating-panel`: set on `Popover` and `Menu` panels.
+      return element?.closest("[data-floating-panel]") == null;
     };
 
     // Escape closes from anywhere, even when focus has left the panel.

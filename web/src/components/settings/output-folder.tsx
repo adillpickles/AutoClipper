@@ -104,7 +104,7 @@ export function OutputFolder({
             type="text"
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
-            placeholder="~/Videos/AutoClipper"
+            placeholder="e.g. ~/Videos/AutoClipper"
             spellCheck={false}
             autoComplete="off"
             disabled={mock}

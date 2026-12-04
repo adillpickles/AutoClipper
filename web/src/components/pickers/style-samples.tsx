@@ -72,24 +72,28 @@ const LIT_WORDS: Readonly<Record<CaptionStyle, readonly number[]>> = {
  * Sample words in `style` with `options`, as the renderer draws them (§ 6.6, § 6.6a). Sizes
  * follow the renderer's (classic 84, bold 100, karaoke 88, boxed 72, minimal 64 at 1080×1920),
  * in `em`, so the parent's font size scales the whole sample. The caller positions it.
+ * `words` and `lit` draw other words (a clip's own line) with those lit; by default the sample
+ * line, lit the way each style lights it.
  */
 export function CaptionSampleText({
   style,
   options = null,
+  words: shown = WORDS,
+  lit: litIndexes = LIT_WORDS[style],
 }: {
   style: CaptionStyle;
   options?: CaptionOptions | null;
+  words?: readonly string[];
+  lit?: readonly number[];
 }) {
   const text = options?.text_color ?? STYLE_TEXT_COLOR;
   const stroke = options?.stroke_color ?? STYLE_STROKE_COLOR;
   const lit = litColor(style, options);
-  const words = WORDS.map((word, index) => (
+  const words = shown.map((word, index) => (
     <span
-      key={word}
-      data-lit={lit && LIT_WORDS[style].includes(index) ? "" : undefined}
-      style={
-        lit && LIT_WORDS[style].includes(index) ? { color: lit } : undefined
-      }
+      key={index}
+      data-lit={lit && litIndexes.includes(index) ? "" : undefined}
+      style={lit && litIndexes.includes(index) ? { color: lit } : undefined}
     >
       {index > 0 ? " " : ""}
       {word}
@@ -206,6 +210,8 @@ export function CaptionSample({
   centerY,
   minimalBottom,
   className = "",
+  words,
+  lit,
 }: {
   style: CaptionStyle;
   options?: CaptionOptions | null;
@@ -214,6 +220,10 @@ export function CaptionSample({
   /** The bottom edge of unplaced `minimal` captions, in percent from the bottom; null centres it. */
   minimalBottom: number | null;
   className?: string;
+  /** Other words to draw (a clip's own line); the sample line by default. */
+  words?: readonly string[];
+  /** Which of `words` are lit. */
+  lit?: readonly number[];
 }) {
   const position = captionSamplePosition({
     style,
@@ -234,7 +244,12 @@ export function CaptionSample({
           : { top: `${position.percent}%` }
       }
     >
-      <CaptionSampleText style={style} options={options} />
+      <CaptionSampleText
+        style={style}
+        options={options}
+        words={words}
+        lit={lit}
+      />
     </span>
   );
 }

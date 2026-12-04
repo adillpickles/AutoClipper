@@ -58,10 +58,13 @@ export function ResultsHeader({
   channelLogin,
   avatarUrl,
   reused,
+  range = null,
   onReanalyze,
   onDismissReused,
 }: {
   vod: VodSummary;
+  /** The part of the VOD analyzed ("30:00–50:00 (20 min)"), or null for the whole stream. */
+  range?: string | null;
   thumbnailUrl: string | null;
   channelLogin?: string | null;
   avatarUrl?: string | null;
@@ -94,7 +97,7 @@ export function ResultsHeader({
         <div
           aria-hidden="true"
           data-testid="results-header-glow"
-          className="pointer-events-none absolute -inset-x-4 -top-6 -bottom-10 -z-10 overflow-hidden sm:-inset-x-8"
+          className="pointer-events-none absolute -inset-x-4 top-[calc(-3rem-var(--app-topbar-h,3rem))] -bottom-10 -z-10 overflow-hidden sm:-inset-x-8"
         >
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
@@ -112,7 +115,7 @@ export function ResultsHeader({
           durationS={vod.duration_s}
         />
         <div className="flex min-w-0 flex-col items-center gap-3 text-center md:items-start md:text-left">
-          <h1 className="line-clamp-3 text-[1.375rem] leading-[1.2] font-semibold tracking-[-0.015em] text-balance break-words text-ink-primary md:text-[1.75rem]">
+          <h1 className="line-clamp-3 text-[1.375rem] leading-[1.2] font-semibold tracking-[-0.015em] text-balance break-words text-ink-primary max-md:px-2 md:text-[1.75rem]">
             {vod.title || `VOD ${vod.video_id}`}
           </h1>
           <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-sm text-ink-secondary md:justify-start">
@@ -140,6 +143,15 @@ export function ResultsHeader({
             {vod.duration_s > 0 && (
               // Shown on the thumbnail, which screen readers skip.
               <span className="sr-only">{formatTime(vod.duration_s)} long</span>
+            )}
+            {range && (
+              // The thumbnail's length is the whole VOD's; this says what was analyzed.
+              <span
+                data-testid="analysis-range"
+                className="rounded-pill bg-surface-control px-2.5 py-0.5 tabular-nums"
+              >
+                Analyzed {range}
+              </span>
             )}
           </div>
           {reused && (

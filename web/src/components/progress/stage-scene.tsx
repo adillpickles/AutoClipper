@@ -48,6 +48,43 @@ function activity(seed: number): number[] {
 const CHAT = activity(7);
 const AUDIO = activity(4111);
 
+/**
+ * The Chat scene's lines, like a stream's chat: a name in its colour, the message (some with an
+ * emote). Widths are shares of the scene's width.
+ */
+const CHAT_LINES: readonly {
+  name: string;
+  nameW: number;
+  msgW: number;
+  emote: boolean;
+}[] = [
+  { name: "bg-accent", nameW: 0.13, msgW: 0.38, emote: false },
+  { name: "bg-signal", nameW: 0.1, msgW: 0.22, emote: true },
+  { name: "bg-loudness", nameW: 0.16, msgW: 0.5, emote: false },
+  { name: "bg-status-done", nameW: 0.11, msgW: 0.14, emote: true },
+  { name: "bg-accent", nameW: 0.14, msgW: 0.31, emote: false },
+  { name: "bg-loudness", nameW: 0.09, msgW: 0.44, emote: true },
+  { name: "bg-signal", nameW: 0.15, msgW: 0.27, emote: false },
+];
+
+function ChatLine({ line }: { line: (typeof CHAT_LINES)[number] }) {
+  return (
+    <div className="flex min-h-0 flex-1 items-center gap-[1.2%]">
+      <span
+        className={`block h-[42%] rounded-pill ${line.name}`}
+        style={{ width: `${line.nameW * 100}%` }}
+      />
+      <span
+        className="block h-[42%] rounded-pill bg-white/75"
+        style={{ width: `${line.msgW * 100}%` }}
+      />
+      {line.emote && (
+        <span className="block aspect-square h-[62%] rounded-[3px] bg-signal/90" />
+      )}
+    </div>
+  );
+}
+
 function delay(seconds: number): CSSProperties {
   return { animationDelay: `${seconds.toFixed(3)}s` };
 }
@@ -68,7 +105,8 @@ export function StageScene({
           {Array.from({ length: 6 }, (_, i) => (
             <span
               key={i}
-              className={`flex aspect-video w-[13%] items-center justify-center rounded-[4px] border-2 border-accent bg-accent/30 text-white ${anim(MOTION.clipTile)}`}
+              // Soft, like the other scenes' bars: viewer clips arriving, not outlined boxes.
+              className={`flex aspect-video w-[13%] items-center justify-center rounded-[4px] border border-white/25 bg-white/15 text-white/85 ${anim(MOTION.clipTile)}`}
               style={animated ? delay(i * 0.28) : undefined}
             >
               <svg viewBox="0 0 10 10" className="h-[38%]" fill="currentColor">
@@ -80,18 +118,20 @@ export function StageScene({
       );
       break;
     case "chat":
+      // The chat replay coming in: message lines scrolling up, fading out at the top. Two
+      // copies of the lines, so the scroll loops without a jump; still under reduced motion.
       body = (
-        <div className="flex h-full items-end gap-[2px]">
-          {CHAT.map((height, i) => (
-            <span
-              key={i}
-              className={`block flex-1 origin-bottom rounded-t-[2px] bg-signal ${anim(MOTION.chatBar)}`}
-              style={{
-                height: `${height * 100}%`,
-                ...(animated ? delay((i / BARS) * 2.4) : {}),
-              }}
-            />
-          ))}
+        <div
+          data-testid="chat-scene"
+          className="relative h-full overflow-hidden [mask-image:linear-gradient(to_bottom,transparent,black_40%)]"
+        >
+          <div
+            className={`absolute inset-x-0 top-0 flex h-[200%] flex-col ${anim(MOTION.chatScroll)}`}
+          >
+            {[...CHAT_LINES, ...CHAT_LINES].map((line, i) => (
+              <ChatLine key={i} line={line} />
+            ))}
+          </div>
         </div>
       );
       break;

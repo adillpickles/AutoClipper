@@ -140,7 +140,7 @@ export const LAYOUT_LABELS: Readonly<Record<Layout, string>> = {
 
 /** One short line on what each layout makes, shown with its preview in the layout pickers. */
 export const LAYOUT_DESCRIPTIONS: Readonly<Record<SetupLayout, string>> = {
-  stacked: "Facecam on top, gameplay below",
+  stacked: "Facecam on top, content below",
   center_crop: "Zooms into the middle to fill the screen",
   fit: "The whole stream on a blurred backdrop",
   screenshare: "The whole stream on top, a big facecam below",
@@ -274,13 +274,15 @@ export function profileForServer(
 /**
  * One line about what the profile makes, as this server would make it: "Clips + highlights ·
  * Split facecam · Bold captions · Auto", ending with the clip length. The layout is left out
- * when it makes no clips. Kept short so a settings row fits it on one line.
+ * when it makes no clips, and the outputs when the profile is named after them (the built-in
+ * "Clips" would read "Clips · Clips · …"). Kept short so a settings row fits it on one line.
  */
 export function profileSummary(
   profile: Profile,
   capabilities: ServerCapabilities,
 ): string {
-  const parts = [outputsLabel(profile.outputs)];
+  const outputs = outputsLabel(profile.outputs);
+  const parts = profile.name.trim() === outputs ? [] : [outputs];
   if (profile.outputs.clips) {
     parts.push(LAYOUT_LABELS[supportedLayout(profile.layout, capabilities)]);
   }

@@ -211,9 +211,7 @@ describe("SettingsView: profiles", () => {
     expect(within(row("Recap")).getByText("Default")).toBeTruthy();
     expect(within(row("Clips")).queryByText("Default")).toBeNull();
     expect(
-      within(row("Highlights")).getByText(
-        "Highlights · Classic captions · Auto",
-      ),
+      within(row("Highlights")).getByText("Classic captions · Auto"),
     ).toBeTruthy();
 
     // The default is selected and open in the editor.
@@ -263,7 +261,7 @@ describe("SettingsView: profiles", () => {
     });
     const fill = within(layouts).getByRole("radio", { name: "Fill" });
     expect(fill.querySelector("img")?.getAttribute("src")).toBe(
-      "/layouts/center_crop.webp",
+      "/layouts/previews.svg#center_crop",
     );
     // Under each layout's name on a wide screen (and read with it by a screen reader).
     const description = document.getElementById(
@@ -382,9 +380,7 @@ describe("SettingsView: profiles", () => {
       captions: false,
     });
     expect(
-      within(row("Clips")).getByText(
-        "Clips · Split facecam · No captions · Long",
-      ),
+      within(row("Clips")).getByText("Split facecam · No captions · Long"),
     ).toBeTruthy();
   });
 
@@ -496,6 +492,31 @@ describe("SettingsView: profiles", () => {
     fireEvent.keyDown(again, { key: "Escape" });
     expect(row("Recaps")).toBeTruthy();
     expect(state.updateProfiles).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens on a new profile, being named, from the start page's + (?new=1)", async () => {
+    window.history.pushState({}, "", "/settings?new=1");
+    try {
+      render(<SettingsView />);
+      const field = await screen.findByRole("textbox", {
+        name: "Profile name",
+      });
+      expect(field).toBeTruthy();
+      // The parameter is gone, so a reload doesn't add another.
+      expect(window.location.search).toBe("");
+      fireEvent.change(field, { target: { value: "Shorts" } });
+      fireEvent.keyDown(field, { key: "Enter" });
+      await waitFor(() =>
+        expect(lastSaved().profiles.map((p) => p.name)).toEqual([
+          "Clips",
+          "Clips + highlights",
+          "Highlights",
+          "Shorts",
+        ]),
+      );
+    } finally {
+      window.history.pushState({}, "", "/");
+    }
   });
 
   it("creates a profile, makes it the default and deletes it", async () => {

@@ -37,13 +37,14 @@ export function Switch({
       disabled={disabled}
       onClick={() => onCheckedChange(!checked)}
       className={`group relative inline-flex h-5 w-9 shrink-0 items-center rounded-pill transition-colors duration-200 ease-out disabled:cursor-not-allowed disabled:opacity-45 ${
-        checked ? "bg-primary" : "bg-surface-elevated"
+        // On: the accent track with a white knob on the right, so it never reads as off.
+        checked ? "bg-accent" : "bg-surface-elevated"
       } ${FOCUS_RING} ${className}`}
     >
       <span
         aria-hidden="true"
         className={`absolute top-0.5 left-0.5 size-4 rounded-full transition-transform duration-200 ease-out ${
-          checked ? "translate-x-4 bg-primary-ink" : "bg-ink-secondary"
+          checked ? "translate-x-4 bg-white" : "bg-ink-secondary"
         }`}
       />
     </button>

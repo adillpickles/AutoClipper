@@ -19,9 +19,12 @@ import {
 import { MainContent } from "@/components/shell/main-content";
 import { ShareMenu } from "@/components/share-menu";
 import { Button, ButtonLink, buttonClasses } from "@/components/ui/button";
-import { iconButtonClasses } from "@/components/ui/icon-button";
 import { ErrorState } from "@/components/ui/error-state";
-import { DownloadIcon, RefreshIcon } from "@/components/ui/icons";
+import {
+  CheckCircleIcon,
+  DownloadIcon,
+  RefreshIcon,
+} from "@/components/ui/icons";
 import { InfoTip } from "@/components/ui/info-tip";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -35,6 +38,7 @@ import type {
   AnalysisResult,
   Candidate,
   CandidateMedia,
+  CaptionLine,
   CaptionOptions,
   CaptionStyle,
   CreateExportRequest,
@@ -118,7 +122,14 @@ const HEALTH_TIMEOUT_MS = 3000;
 type LoadState =
   | { kind: "loading" }
   | { kind: "ready"; result: AnalysisResult; candidate: Candidate }
-  | { kind: "problem"; title: string; message: string; retry?: boolean };
+  | {
+      kind: "problem";
+      title: string;
+      message: string;
+      retry?: boolean;
+      /** The job itself is gone, so "Back to results" would lead to another dead end. */
+      jobMissing?: boolean;
+    };
 
 type RenderState =
   | { kind: "idle" }
@@ -132,6 +143,12 @@ type RenderState =
     };
 
 type CaptionsStatus = "checking" | "available" | "unavailable" | "unknown";
+
+/** The clip's own caption lines (§ 6.9), as far as the editor knows them. */
+type ClipCaptionsState =
+  | { status: "loading" }
+  | { status: "none" }
+  | { status: "ready"; lines: CaptionLine[] };
 
 /** Where the facecam and the source frame come from (§ 6.7). */
 export type FramingState =
@@ -147,10 +164,26 @@ export type FramingState =
 const OVERLAY_PANEL =
   "flex max-w-full flex-col items-center gap-3 rounded-card bg-black/80 px-4 py-4 backdrop-blur-sm";
 
+/** Where a pointer press keeps crop mode open: the crop tools, menus, panels and timeline. */
+const CROP_KEEP = [
+  "[data-crop-keep]",
+  '[data-testid="crop-frame"]',
+  '[data-testid="editor-canvas"]',
+  '[data-testid="editor-timeline"]',
+  '[role="menu"]',
+  '[role="dialog"]',
+  '[role="tooltip"]',
+  '[aria-label="Editor tools"]',
+].join(", ");
+
+/** Where Escape belongs to something else (a menu or dialog), not to crop mode. */
+const CROP_ESCAPE_IGNORED = '[role="menu"], [role="dialog"]';
+
 /** The main box's name in each layout. */
 const MAIN_BOX_LABEL: Record<SetupLayout, string> = {
   center_crop: "Frame",
-  stacked: "Gameplay",
+  // Often a video or the stream itself, not a game.
+  stacked: "Content",
   screenshare: "Screen",
   fit: "Frame",
 };
@@ -251,6 +284,10 @@ export function ClipEditor() {
   const [lead, setLead] = useState<HTMLVideoElement | null>(null);
   const [playing, setPlaying] = useState(false);
   const [playheadS, setPlayheadS] = useState(0);
+  // The words the clip's render burned in (§ 6.9); `none` keeps the labelled sample.
+  const [clipCaptions, setClipCaptions] = useState<ClipCaptionsState>({
+    status: "loading",
+  });
 
   const phone = useMediaQuery(PHONE_QUERY);
   const trimStatusId = useId();
@@ -262,8 +299,8 @@ export function ClipEditor() {
   const toolButtonsRef = useRef<
     Partial<Record<ToolPanelId, HTMLButtonElement | null>>
   >({});
-  // Export keeps focus while the clip renders. On a phone it hides once the render is done, so
-  // focus moves on to the download if Export had it then.
+  // Export keeps focus while the clip renders. It hides once the render is done, so focus moves
+  // on to the download if Export had it then.
   const exportButtonRef = useRef<HTMLButtonElement | null>(null);
   const downloadRef = useRef<HTMLAnchorElement | null>(null);
   const focusDownloadRef = useRef(false);
@@ -362,6 +399,7 @@ export function ClipEditor() {
             kind: "problem",
             title: "Can't open this clip",
             message: error.error.message,
+            jobMissing: error.error.code === "job_not_found",
           });
         } else {
           setLoaded({
@@ -462,11 +500,62 @@ export function ClipEditor() {
     };
   }, [readyData, jobId, candidateId]);
 
+  // Crop mode ends with Done, Escape or a click away from the crop tools; the boxes stay as
+  // they were moved either way (they apply as they move). Escape a menu or a tool panel has
+  // already handled, and clicks on the tools, menus, the timeline or the boxes keep it open.
+  useEffect(() => {
+    if (!cropMode) return;
+    function onKeyDown(event: globalThis.KeyboardEvent) {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      const target = event.target;
+      if (target instanceof Element && target.closest(CROP_ESCAPE_IGNORED))
+        return;
+      setCropMode(false);
+    }
+    function onPointerDown(event: globalThis.PointerEvent) {
+      const target = event.target;
+      if (!(target instanceof Element) || target.closest(CROP_KEEP)) return;
+      setCropMode(false);
+    }
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("pointerdown", onPointerDown);
+    };
+  }, [cropMode]);
+
+  // The clip's own captions (§ 6.9): the newest finished captioned render's words, fetched
+  // again when this editor's export finishes. The first ask may take a few seconds (the server
+  // transcribes the render once); until then, and if it fails, the canvas shows a sample.
+  const doneExportId = render.kind === "done" ? render.export.export_id : null;
+  useEffect(() => {
+    if (!readyData) return;
+    let cancelled = false;
+    const client = getApiClient();
+    Promise.resolve()
+      .then(() => client.getClipCaptions(jobId, candidateId))
+      .then((next) => {
+        if (cancelled) return;
+        setClipCaptions(
+          next?.status === "ready"
+            ? { status: "ready", lines: next.lines }
+            : { status: "none" },
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setClipCaptions({ status: "none" });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [readyData, jobId, candidateId, doneExportId]);
+
   useEffect(() => {
     if (render.kind !== "done" || !focusDownloadRef.current) return;
     focusDownloadRef.current = false;
-    if (phone) downloadRef.current?.focus();
-  }, [render.kind, phone]);
+    downloadRef.current?.focus();
+  }, [render.kind]);
 
   // Cancel any in-flight export polling on unmount.
   useEffect(() => {
@@ -520,12 +609,22 @@ export function ClipEditor() {
                 >
                   Try again
                 </Button>
+              ) : loaded.jobMissing ? (
+                <ButtonLink href="/library" size="sm">
+                  Open the Library
+                </ButtonLink>
               ) : undefined
             }
             secondaryAction={
-              <ButtonLink href={backHref} variant="secondary" size="sm">
-                Back to results
-              </ButtonLink>
+              loaded.jobMissing ? (
+                <ButtonLink href="/" variant="secondary" size="sm">
+                  Analyze a VOD
+                </ButtonLink>
+              ) : (
+                <ButtonLink href={backHref} variant="secondary" size="sm">
+                  Back to results
+                </ButtonLink>
+              )
             }
           />
         </MainContent>
@@ -1096,9 +1195,9 @@ export function ClipEditor() {
           <span className="max-sm:sr-only">Reset</span>
         </Button>
       </Tooltip>
-      {/* On a phone a finished export's download and Share take Export's place: exporting the
-          same clip again would only return the same render, and the rank and title need the
-          room. Any change drops the render and brings Export back. */}
+      {/* A finished export's download (the main action now) and Share take Export's place:
+          exporting the same clip again would only return the same render. Any change drops
+          the render and brings Export back. */}
       <ExportButton
         ref={exportButtonRef}
         rendering={render.kind === "active" ? render.export : null}
@@ -1107,26 +1206,27 @@ export function ClipEditor() {
         describedBy={
           exportInfo?.status === "unavailable" ? exportHintId : undefined
         }
-        className={render.kind === "done" ? "max-sm:hidden" : undefined}
+        // `hidden!`: the button's own `inline-flex` would win over a plain `hidden`.
+        className={render.kind === "done" ? "hidden!" : undefined}
       />
       {render.kind === "done" && (
         <>
-          <Tooltip content="Download clip" side="bottom">
-            <a
-              ref={downloadRef}
-              href={render.url}
-              download={downloadFilename}
-              aria-label="Download clip"
-              // 40px, the height of Reset, Export and Share beside it.
-              className={iconButtonClasses({
-                variant: "control",
-                size: "lg",
-                className: "size-10!",
-              })}
-            >
-              <DownloadIcon />
-            </a>
-          </Tooltip>
+          <a
+            ref={downloadRef}
+            href={render.url}
+            download={downloadFilename}
+            aria-label="Download clip"
+            // The white main action, where Export was; a round button on a phone, where the
+            // title needs the room.
+            className={buttonClasses({
+              size: "lg",
+              className:
+                "motion-safe:animate-pop-in max-sm:w-10 max-sm:px-0 sm:min-w-32",
+            })}
+          >
+            <DownloadIcon className="size-4" />
+            <span className="max-sm:sr-only">Download</span>
+          </a>
           <ShareMenu
             fileUrl={render.url}
             filename={downloadFilename}
@@ -1139,6 +1239,7 @@ export function ClipEditor() {
             align="end"
             trigger={phone ? "icon" : "button"}
             iconVariant="control"
+            iconTooltip={false}
           />
         </>
       )}
@@ -1302,6 +1403,9 @@ export function ClipEditor() {
         >
           Reset framing
         </Button>
+        <Button size="sm" onClick={() => setCropMode(false)}>
+          Done
+        </Button>
       </p>
     );
   }
@@ -1325,7 +1429,10 @@ export function ClipEditor() {
             // container units (a column flex item's `cqh` resolves to 0 there).
             className="flex min-h-0 min-w-0 flex-1 flex-col items-center gap-3 px-3 py-3 max-sm:grid max-sm:grid-rows-[auto_minmax(12rem,1fr)_auto] max-sm:justify-items-center sm:order-1 sm:px-6"
           >
-            <div className="flex flex-wrap items-center justify-center gap-1">
+            <div
+              data-crop-keep=""
+              className="flex flex-wrap items-center justify-center gap-1"
+            >
               <LayoutMenu
                 layouts={layouts}
                 value={layout}
@@ -1383,11 +1490,23 @@ export function ClipEditor() {
                   facecamFraction={facecamFraction}
                   captionStyle={captions ? captionStyle : null}
                   captionOptions={captionOptions}
+                  captionLines={
+                    clipCaptions.status === "ready" ? clipCaptions.lines : null
+                  }
+                  captionsLoading={clipCaptions.status === "loading"}
+                  mediaStartS={mediaStartS}
+                  playing={playing}
+                  playheadS={playheadS}
                   onVideo={handleVideo}
                   onLoadedMetadata={handleLoadedMetadata}
                   onTimeUpdate={handleTimeUpdate}
                   onPlayingChange={handlePlayingChange}
-                  onError={() => setVideoFailed(true)}
+                  onError={() => {
+                    // The video goes away with the error, so no `pause` follows: the transport
+                    // shows Play again here.
+                    setVideoFailed(true);
+                    setPlaying(false);
+                  }}
                   overlay={overlay}
                   className={
                     cropActive
@@ -1402,7 +1521,10 @@ export function ClipEditor() {
                 />
               </div>
             </div>
-            <div className="flex min-h-8 max-w-xl flex-col items-center justify-center text-center text-sm text-ink-tertiary">
+            <div
+              data-crop-keep=""
+              className="flex min-h-8 max-w-xl flex-col items-center justify-center text-center text-sm text-ink-tertiary"
+            >
               {render.kind === "failed" && (
                 <p
                   role="alert"
@@ -1426,7 +1548,10 @@ export function ClipEditor() {
                   when they appear. */}
               <div role="status" aria-live="polite">
                 {render.kind === "done" && (
-                  <p className="sr-only">Clip ready.</p>
+                  <p className="inline-flex items-center gap-1.5 font-medium text-status-done motion-safe:animate-rise-in">
+                    <CheckCircleIcon className="size-4" />
+                    Clip ready.
+                  </p>
                 )}
                 {note}
               </div>
@@ -1447,7 +1572,10 @@ export function ClipEditor() {
             // Beside the canvas the panel takes the height the canvas row has and scrolls inside
             // it: sized without its content (`contain: size`), so a tall panel (the captions with
             // their colours) never makes the row taller and pushes the timeline off the screen.
-            <div className="contents sm:order-2 sm:flex sm:w-[272px] sm:shrink-0 sm:pr-3 sm:[contain:size]">
+            <div
+              data-crop-keep=""
+              className="contents sm:order-2 sm:flex sm:w-[272px] sm:shrink-0 sm:pr-3 sm:[contain:size]"
+            >
               <ToolPanel
                 // A new element per tool, so switching tools on a phone moves focus too.
                 key={panel}

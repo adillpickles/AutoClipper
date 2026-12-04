@@ -25,20 +25,14 @@
   }
 }
 
-/* Chat: the replay is read left to right, each bar rising to its activity. */
-@keyframes progress-chat-read {
-  0% {
-    transform: scaleY(0.08);
-    opacity: 0.35;
+/* Chat: the replay's messages come in, scrolling up like a stream's chat (two copies of the
+   lines, so moving up by half loops without a jump). */
+@keyframes progress-chat-scroll {
+  from {
+    transform: translateY(0);
   }
-  14%,
-  72% {
-    transform: scaleY(1);
-    opacity: 1;
-  }
-  100% {
-    transform: scaleY(0.08);
-    opacity: 0.35;
+  to {
+    transform: translateY(-50%);
   }
 }
 
@@ -205,8 +199,8 @@
     animation: progress-clip-drop 2.8s var(--ease-out, ease-out) infinite both;
   }
 
-  .progress-chat-bar {
-    animation: progress-chat-read 3.2s var(--ease-out, ease-out) infinite both;
+  .progress-chat-scroll {
+    animation: progress-chat-scroll 6s linear infinite;
   }
 
   .progress-audio-bar {

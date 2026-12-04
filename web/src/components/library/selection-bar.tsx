@@ -26,8 +26,9 @@ export function SelectIcon({ className = "size-4" }: { className?: string }) {
 
 /**
  * Select mode's floating bar at the bottom of the window: "3 selected", Select all (or none),
- * and the delete button, which deletes the selection, or clears the whole view while nothing is
- * selected. Escape or × leaves select mode.
+ * and the delete button, which deletes the selection, or clears the whole view once Select all
+ * has selected all of it ("Clear all"). With nothing selected it deletes nothing, so a stray
+ * click never empties the Library. Escape or × leaves select mode.
  */
 export function LibrarySelectionBar({
   count,
@@ -50,7 +51,7 @@ export function LibrarySelectionBar({
   onClearAll: () => void;
   onExit: () => void;
 }) {
-  const clearing = count === 0 || (allSelected && count > 1);
+  const clearing = allSelected && count > 1;
   return (
     // Above a phone's home indicator: the safe-area inset is added to the gap.
     <div className="pointer-events-none fixed inset-x-0 bottom-[calc(1rem+env(safe-area-inset-bottom))] z-40 flex justify-center px-3 sm:bottom-[calc(1.5rem+env(safe-area-inset-bottom))]">
@@ -79,12 +80,18 @@ export function LibrarySelectionBar({
         <Button
           variant="danger"
           size="sm"
-          disabled={busy}
+          disabled={busy || count === 0}
           onClick={clearing ? onClearAll : onDelete}
           className="bg-status-failed-soft px-3.5"
         >
           <TrashIcon />
-          {busy ? "Loading…" : clearing ? "Clear all" : `Delete ${count}`}
+          {busy
+            ? "Loading…"
+            : clearing
+              ? "Clear all"
+              : count === 0
+                ? "Delete"
+                : `Delete ${count}`}
         </Button>
       </div>
     </div>

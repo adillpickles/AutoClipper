@@ -6,6 +6,7 @@
 // (`idle`, a job that made no clips) has "Render" in Download's place, which starts it.
 
 import { ShareMenu } from "@/components/share-menu";
+import { Button, ButtonLink, buttonClasses } from "@/components/ui/button";
 import {
   IconButton,
   iconButtonClasses,
@@ -58,6 +59,91 @@ interface ActionProps {
   /** `strong` (the default) beside a grid tile's title; `control` (filled) in the pop-up. */
   variant?: IconButtonVariant;
   size?: IconButtonSize;
+}
+
+/**
+ * The clip pop-up's actions, with words: Download (the main action), Share and "Edit clip". The
+ * same names for screen readers as the icon buttons ("Download clip 3").
+ */
+export function ClipLabeledActions({
+  jobId,
+  candidate,
+  clip,
+  vod,
+  onRender,
+}: Omit<ActionProps, "variant" | "size">) {
+  const subject = `clip ${candidate.rank}`;
+  const ready = isClipReady(clip);
+  const filename = clipFilename(candidate, clip, vod);
+  return (
+    <>
+      {clip.kind === "idle" && onRender ? (
+        <Button
+          size="lg"
+          aria-label={`Render ${subject} to download it`}
+          onClick={() => onRender(candidate)}
+        >
+          <DownloadIcon />
+          Render
+        </Button>
+      ) : ready ? (
+        <a
+          href={clip.url}
+          download={filename}
+          aria-label={`Download ${subject}`}
+          className={buttonClasses({ size: "lg", className: "max-sm:px-3.5" })}
+        >
+          <DownloadIcon />
+          Download
+        </a>
+      ) : (
+        <Button
+          size="lg"
+          aria-label={`Download ${subject} (not ready yet)`}
+          disabled
+        >
+          <DownloadIcon />
+          Download
+        </Button>
+      )}
+      {ready ? (
+        <ShareMenu
+          fileUrl={clip.url}
+          filename={filename}
+          title={titleFor(candidate)}
+          channel={vod.broadcaster_display_name}
+          videoId={vod.video_id}
+          startS={clip.export.start_s}
+          subject={subject}
+          variant="secondary"
+          size="lg"
+          side="top"
+          align="start"
+        />
+      ) : (
+        <Button
+          variant="secondary"
+          size="lg"
+          aria-label={`Share ${subject} (not ready yet)`}
+          disabled
+        >
+          <ShareIcon />
+          Share
+        </Button>
+      )}
+      <ButtonLink
+        variant="secondary"
+        size="lg"
+        href={editHref(jobId, candidate)}
+        aria-label={`Edit ${subject}`}
+        // Snug on a phone, where the three share 343px, evenly spaced; at the end from 640px.
+        className="max-sm:px-3.5 sm:ml-auto"
+      >
+        <EditIcon />
+        Edit<span className="max-sm:hidden"> clip</span>
+      </ButtonLink>
+    </>
+  );
 }
 
 /** Round download, share and edit buttons, each named for screen readers ("Edit clip 3"). */

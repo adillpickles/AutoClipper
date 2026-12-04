@@ -32,7 +32,7 @@ from autoclipper.export.facecam import (
     motion_grid,
     vod_of,
 )
-from autoclipper.export.facecam_memory import FacecamMemory
+from autoclipper.export.facecam_memory import FacecamMemory, RememberedFacecam
 
 WIDTH, HEIGHT = 640, 360
 CAM: Region = (0.74, 0.0, 0.26, 0.45)
@@ -716,3 +716,89 @@ def test_the_two_looks_are_told_apart_by_the_appearance_limit() -> None:
 
     assert appearance_distance(streamer, face_appearance(two, _px(FACE))) < APPEARANCE_MATCH / 2
     assert appearance_distance(streamer, face_appearance(other, _px(FACE))) > APPEARANCE_MATCH
+
+
+# --- A face past the remembered box's corner (#301) --------------------------------------------
+
+# A bottom-left webcam as a real VOD's memory has it, and its usual face.
+_LEFT_CAM: Region = (0.0, 0.4875, 0.3234, 0.5125)
+_LEFT_FACE: Region = (0.0969, 0.6, 0.1047, 0.225)
+# The streamer's face in the frames of the demo's clip 1, where the camera fills the frame
+# (YuNet's boxes, on the real VOD): above and right of that box, never inside the webcam.
+_CAMERA_FACES: tuple[Region, ...] = (
+    (0.3516, 0.2333, 0.1141, 0.2889),
+    (0.3625, 0.2139, 0.125, 0.2889),
+    (0.3516, 0.3472, 0.1156, 0.225),
+    (0.3297, 0.2167, 0.1141, 0.25),
+    (0.3109, 0.2667, 0.1062, 0.2278),
+    (0.3031, 0.2778, 0.1141, 0.2333),
+    (0.3047, 0.2944, 0.1109, 0.2333),
+)
+
+
+def _remembered_left_cam() -> RememberedFacecam:
+    return RememberedFacecam(_LEFT_CAM, _LEFT_FACE, "found", (), 9.0, "vod")
+
+
+def _resolved(scenes: Scenes, frames: Sequence[GrayFrame]) -> FacecamDetection:
+    from autoclipper.export.facecam import (
+        _Clip,  # pyright: ignore[reportPrivateUsage]
+        _resolve,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    clip = _Clip(
+        [2.5 * i for i in range(len(frames))], frames, [scenes.detector(f) for f in frames]
+    )
+    whole = locate_facecam(frames, face_detector=scenes.detector)
+    detection, _ = _resolve(clip, whole, _remembered_left_cam())
+    return detection
+
+
+def test_a_face_past_the_remembered_facecams_corner_is_the_camera_not_the_facecam() -> None:
+    """Regression (demo clip 1): a bottom-left webcam is remembered, then the streamer's camera
+    fills the frame with their face above and right of that box. A webcam shows only what's in
+    it, and a box holding both would be larger than any overlay: the camera, so no facecam pane
+    with a shoulder in it."""
+    scenes = Scenes()
+    frames = [scenes.full_camera(face) for face in _CAMERA_FACES]
+
+    found = _resolved(scenes, frames)
+
+    assert found.status == "full_camera"
+    assert _states(found) == "CCCCCCC"
+    assert found.region is None
+
+
+def test_a_lean_past_the_remembered_boxs_corner_keeps_the_facecam() -> None:
+    """The remembered box covers only part of a larger webcam overlay, and the streamer leans so
+    the face's center is just past the box's top-right corner while most of the face still
+    overlaps it (the audit's repro). Still the facecam, through the whole clip."""
+    scenes = Scenes()
+    overlay: Region = (0.0, 0.30, 0.40, 0.70)
+    lean: Region = (0.28, 0.388, 0.12, 0.17)
+    frames = [
+        scenes._frame([lean], base=scenes._with_box(scenes._gameplay(), overlay)) for _ in range(7)
+    ]
+
+    found = _resolved(scenes, frames)
+
+    assert (found.status, found.origin) == ("found", "vod")
+    assert _states(found) == "FFFFFFF"
+
+
+def test_where_a_face_past_the_corner_still_counts() -> None:
+    from autoclipper.export.facecam import (
+        _Candidate,  # pyright: ignore[reportPrivateUsage]
+        _fits,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    webcam = _Candidate(_LEFT_CAM, _LEFT_FACE, "found", "vod")
+
+    # Inside the box, and leaning past its right side: the facecam.
+    assert _fits((0.1, 0.62, 0.1, 0.2), webcam)
+    assert _fits((0.29, 0.62, 0.1, 0.2), webcam)
+    # Just past the corner, most of the face over the box: a lean.
+    assert _fits((0.28, 0.388, 0.12, 0.17), webcam)
+    # Well past it, almost none of the face over the box: the camera filling the frame.
+    for face in _CAMERA_FACES:
+        assert not _fits(face, webcam)

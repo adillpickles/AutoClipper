@@ -62,6 +62,7 @@ Model names used below: `CreateJobRequest`, `VideoUpload`, `Job`, `JobRenderSumm
 | `GET` | `/api/v1/jobs/{job_id}/candidates/{candidate_id}/media` | Preview and export availability for one candidate | `200` `CandidateMedia` |
 | `GET` | `/api/v1/jobs/{job_id}/candidates/{candidate_id}/framing` | Where the facecam is in the candidate's source frame (§ 6.7) | `200` `Framing` |
 | `GET` | `/api/v1/jobs/{job_id}/candidates/{candidate_id}/timeline` | The clip editor's waveform, chat and filmstrip over a span (§ 6.8) | `200` `ClipTimeline` |
+| `GET` | `/api/v1/jobs/{job_id}/candidates/{candidate_id}/captions` | The words burned into the candidate's newest captioned clip (§ 6.9) | `200` `ClipCaptions` |
 | `GET` | `/api/v1/media/{media_id}` | Preview video or filmstrip sprite, reached only through `PreviewMedia.url` or `Filmstrip.url` (§ 5.1) | `200`/`206` `video/mp4` or `image/jpeg` |
 | `POST` | `/api/v1/exports` | Start exporting a trimmed candidate | `201` new `Export`; `200` if an identical export is queued/running or finished with its file on disk |
 | `GET` | `/api/v1/exports/{export_id}` | Export status (poll this) | `200` `Export` |
@@ -1062,7 +1063,7 @@ Further layouts (e.g. automatic smart crop, optional polish) would be added as n
 
 **Responses.** `201 Created` with the new `Export` (`queued`) and `Location: /api/v1/exports/{export_id}`. If an export with the same request fields (the six above plus, from 1.2, `crop`, `facecam_crop` and `caption_style`, the style counting only when `captions` is true and `null` counting as `classic`, § 6.6, and from #302 `caption_options`, counting only when `captions` is true, § 6.6a) is `queued` or `running`, or `done` with its file still on disk, it comes back with `200 OK` instead, so opening a results page again never renders its clips twice (#186). The region its layout resolves from must also be unchanged: for `stacked` and `screenshare` the `AUTOCLIPPER_EXPORT_FACECAM_REGION`, the channel preset (for `screenshare` only its facecam region, the part it shows) and the facecam detector version unless a `facecam_crop` replaces all three (#260), for `configured_region` the `AUTOCLIPPER_EXPORT_REGION` unless a `crop` replaces it (#191), and the planner versions of `stacked` (#229), `fit`, `screenshare` and crop overrides (#260); otherwise a new export is rendered. With `captions` and `caption_options`, the version of the clip renderer's caption options counts too (#313), so an export saved with options before exports rendered them (they were stored, not applied) is rendered again. Only what a layout reads counts, so a new channel preset doesn't re-render a `center_crop` export or a `stacked` one with a `facecam_crop`. This fingerprint is saved with the render, so reuse survives a server restart; renders saved before #191 have none and are reused only for `center_crop`. A `stacked` or `screenshare` export whose facecam detection raised an error (rather than finding no facecam) is never reused.
 
-**Reuse and the facecam memory (#313).** A `done` `stacked` or `screenshare` export whose facecam comes from detection (no `facecam_crop`, no `AUTOCLIPPER_EXPORT_FACECAM_REGION`) is reused only while the layout the request would get now is close to the one it was rendered with: every region (the face, the gameplay area, a crop's centre) within a hundredth of the frame, every edge of the facecam box within 8 % of the box's own size (it fills the facecam pane, so that's what a viewer sees; #299: the 1-2 % of the frame a remembered box settles by doesn't render a clip again, a box grown to show the whole webcam does), and every part boundary within half a second, so only a change a viewer could see renders again. A clip already framed on its own facecam keeps it against a facecam found in another place, unless its box was only a guess (estimated around a face, or the channel preset; saved with the render from #299): a facecam detected in the clip or remembered for the VOD then replaces it. The remembered facecam moves as renders learn it, so a clip rendered before the VOD's facecam was known can differ by more; a job's own clips are settled once in the background (§ 6.1a), so its results page finds nothing to change. The server saves the layout each render encoded (with the render, so this survives a restart) and, for a new request, works out the layout from the video a render would cut, with detection's cache: instant unless the memory has learned since, then a second or two. That question only reads the memory: it never adds a sighting, so asking can't move the box. When the video isn't at hand without a download (a segment not fetched since the server started) or detection fails, the finished export is reused. A `queued` or `running` export is always reused: it renders with what the memory knows when it starts. A render saved before #313 has no saved layout and renders once more.
+**Reuse and the facecam memory (#313).** A `done` `stacked` or `screenshare` export whose facecam comes from detection (no `facecam_crop`, no `AUTOCLIPPER_EXPORT_FACECAM_REGION`) is reused only while the layout the request would get now is close to the one it was rendered with: every region (the face, the gameplay area, a crop's centre) within a hundredth of the frame, every edge of the facecam box within 8 % of the box's own size (it fills the facecam pane, so that's what a viewer sees; #299: the 1-2 % of the frame a remembered box settles by doesn't render a clip again, a box grown to show the whole webcam does), and every part boundary within half a second, so only a change a viewer could see renders again. A clip already framed on its own facecam keeps it against a facecam found in another place, unless its box was only a guess (estimated around a face, or the channel preset; saved with the render from #299): a facecam detected in the clip or remembered for the VOD then replaces it. A clip also keeps its facecam against a framing that finds none (no face, a gameplay crop), unless that framing sees the streamer's camera filling the frame for at least half the time the clip showed its facecam: that facecam pane was the camera misread, and the clip renders again as the camera. The remembered facecam moves as renders learn it, so a clip rendered before the VOD's facecam was known can differ by more; a job's own clips are settled once in the background (§ 6.1a), so its results page finds nothing to change. The server saves the layout each render encoded (with the render, so this survives a restart) and, for a new request, works out the layout from the video a render would cut, with detection's cache: instant unless the memory has learned since, then a second or two. That question only reads the memory: it never adds a sighting, so asking can't move the box. When the video isn't at hand without a download (a segment not fetched since the server started) or detection fails, the finished export is reused. A `queued` or `running` export is always reused: it renders with what the memory knows when it starts. A render saved before #313 has no saved layout and renders once more.
 
 **A clip rendered again replaces its render (#313).** When the framing moved, the new export **replaces** the finished one: once it's `done`, the replaced export's ID answers with it (`GET /exports/{id}` and its file route return the new export, with its own `export_id`), the replaced file is removed, the clip keeps its download `filename`, and the replaced export leaves `JobSummary.exports`, the counts, `automatic_renders`, the ZIP and reuse. If the new export fails, its own ID answers with the export it was replacing, which stays. Both are saved, so this holds after a restart. A replacement of one of the job's automatic clips counts as one of them. A `failed` export, or a `done` one whose file was removed, is never reused: posting again renders a new one. Errors: `404 job_not_found` or `candidate_not_found`, `409 job_not_done`, `409 media_unavailable` (export isn't available now; `details.reason` holds the `MediaUnavailableReason`), `422 invalid_request` (including a layout not in `export.layouts`) or `invalid_export_bounds`. Checks run in this order and the first failure is returned: the body's shape and types (`422 invalid_request`, including a `Rect` outside the frame and a bad `caption_options` value), the job (`404 job_not_found`, then `409 job_not_done`), the candidate (`404 candidate_not_found`), export availability (`409 media_unavailable`), the layout, then `crop` and `facecam_crop` against the layout, then `caption_style` (each `422 invalid_request`), then the bounds (`422 invalid_export_bounds`). So when export is unavailable, an empty `export.layouts` and null bounds never produce a `422`.
 
@@ -1411,6 +1412,43 @@ Like the style, the options matter only when captions are on: reuse (§ 6.1, § 
 ```
 
 (The `"…"` strings stand for the rest of each list; real bodies have numbers only.)
+
+### 6.9 Clip captions
+
+`GET /api/v1/jobs/{job_id}/candidates/{candidate_id}/captions` returns `200` `ClipCaptions` with `Cache-Control: no-store`: the caption lines burned into the candidate's newest finished export that has captions, so the clip editor can draw the clip's own words over its preview, in sync with playback and in the chosen style, instead of a sample. Read-only; errors as for § 6.7.
+
+The server picks the candidate's done, captioned, current (not superseded) export with its file on disk that finished last. A render doesn't keep its transcript, so the first request for that export transcribes the finished file's audio with the server's caption transcriber (faster-whisper, the clip's own audio, so the words its captions were made from) and groups the words into lines exactly as the renderer does; that takes a few seconds. The lines are then cached under `<artifacts dir>/cache/captions/<export_id>.json`, keyed on the file's size and modification time, and later requests read the cache. Two requests for one export at once transcribe it once. Without such an export, or when its audio can't be read or transcribed, the answer is `none` (never an error), and the editor shows a sample caption labelled as one.
+
+| Field | Type | Notes |
+|---|---|---|
+| `status` | `ready` \| `none` | `none`: no finished captioned export of this candidate yet, or its words couldn't be read; every field below is null or empty |
+| `export_id` | str \| null | The export the words come from |
+| `start_s`, `end_s` | float \| null | The export's interval, VOD time |
+| `lines` | list<`CaptionLine`> | Each line on screen, in order: `text`, `start_s`, `end_s` (VOD time) and `words` (`text`, `start_s`, `end_s`, VOD time), the timed words the line was grouped from. An export without speech has none. |
+
+The editor asks once it has the result, and again when an export it started finishes. The browser mock answers `none` for every candidate.
+
+```json
+{
+  "status": "ready",
+  "export_id": "exp_69baac90588babd0",
+  "start_s": 180.0,
+  "end_s": 225.0,
+  "lines": [
+    {
+      "text": "no way that happened",
+      "start_s": 192.78,
+      "end_s": 194.06,
+      "words": [
+        { "text": "no", "start_s": 192.78, "end_s": 192.9 },
+        { "text": "way", "start_s": 192.9, "end_s": 193.2 },
+        { "text": "that", "start_s": 193.2, "end_s": 193.42 },
+        { "text": "happened", "start_s": 193.42, "end_s": 194.06 }
+      ]
+    }
+  ]
+}
+```
 
 ## 7. Highlights video
 

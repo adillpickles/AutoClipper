@@ -15,6 +15,7 @@ import { ClipEditor, facecamNote } from "@/components/editor/clip-editor";
 import type {
   AnalysisResult,
   CandidateMedia,
+  ClipCaptions,
   ClipTimeline,
   ClipTimelineParams,
   Export,
@@ -46,6 +47,7 @@ const api = vi.hoisted(() => ({
   getCandidateMedia: vi.fn(),
   getFraming: vi.fn(),
   getClipTimeline: vi.fn(),
+  getClipCaptions: vi.fn(),
   createExport: vi.fn(),
   getExport: vi.fn(),
   resolveUrl: vi.fn((url: string) => url),
@@ -136,6 +138,14 @@ const RESULT: AnalysisResult = {
 };
 
 const ALL_LAYOUTS = ["center_crop", "stacked", "fit", "screenshare"];
+
+const NO_CAPTIONS: ClipCaptions = {
+  status: "none",
+  export_id: null,
+  start_s: null,
+  end_s: null,
+  lines: [],
+};
 
 const AVAILABLE_MEDIA: CandidateMedia = {
   job_id: "job_1",
@@ -401,6 +411,7 @@ describe("ClipEditor", () => {
     api.getHealth.mockResolvedValue(HEALTH);
     api.getJob.mockResolvedValue(makeJob(undefined));
     api.getFraming.mockResolvedValue(FRAMING_UNAVAILABLE);
+    api.getClipCaptions.mockResolvedValue(NO_CAPTIONS);
     api.getClipTimeline.mockImplementation(
       async (
         _jobId: string,
@@ -475,6 +486,59 @@ describe("ClipEditor", () => {
 
     const back = await screen.findByRole("link", { name: "Back to results" });
     expect(back.getAttribute("href")).toBe("/jobs/job_1/results?clip=c001");
+  });
+
+  it("labels the caption as a sample until the clip has a captioned render (§ 6.9)", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+
+    render(<ClipEditor />);
+    await readyCanvas();
+
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("caption-sample-label").textContent).toBe(
+        "Sample captions",
+      ),
+    );
+    const sample = screen.getByTestId("caption-sample");
+    expect(sample.getAttribute("data-caption-source")).toBe("sample");
+    expect(sample.textContent).toBe("Your words here");
+    expect(api.getClipCaptions).toHaveBeenCalledWith("job_1", "c001");
+  });
+
+  it("draws the clip's own words at the playhead once its render's captions are in (§ 6.9)", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    api.getClipCaptions.mockResolvedValue({
+      status: "ready",
+      export_id: "exp_1",
+      start_s: 118,
+      end_s: 148,
+      lines: [
+        {
+          text: "no way that happened",
+          start_s: 117.5,
+          end_s: 119.5,
+          words: [
+            { text: "no", start_s: 117.5, end_s: 117.8 },
+            { text: "way", start_s: 117.8, end_s: 118.2 },
+            { text: "that", start_s: 118.2, end_s: 118.6 },
+            { text: "happened", start_s: 118.6, end_s: 119.5 },
+          ],
+        },
+      ],
+    } satisfies ClipCaptions);
+
+    render(<ClipEditor />);
+    await readyCanvas();
+
+    const sample = screen.getByTestId("caption-sample");
+    await vi.waitFor(() =>
+      expect(sample.getAttribute("data-caption-source")).toBe("clip"),
+    );
+    // The playhead rests on the clip's start, 118 s: "way" is the word being spoken.
+    expect(sample.textContent).toBe("no way that happened");
+    expect(screen.queryByTestId("caption-sample-label")).toBeNull();
   });
 
   it("starts on Fill for a job without a layout, even with a facecam, so an untouched export is the automatic one (#268)", async () => {
@@ -738,7 +802,7 @@ describe("ClipEditor", () => {
     });
     api.getJob.mockResolvedValue(makeJob(options));
     const note =
-      "On Split facecam, Top puts the captions on the facecam, across the streamer; Default keeps them on the gameplay.";
+      "On Split facecam, Top puts the captions on the facecam, across the streamer; Default keeps them on the content.";
 
     // The framing found a facecam: the note.
     api.getFraming.mockResolvedValue(FRAMING_READY);
@@ -993,6 +1057,48 @@ describe("ClipEditor", () => {
     });
     expect(movedRequest.crop.x).toBeCloseTo(FILL_CROP.x - 0.01, 4);
     expect(movedRequest.facecam_crop).toBeUndefined();
+  });
+
+  it("leaves crop mode with Done, Escape or a click away from the crop tools, keeping the boxes", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    api.getFraming.mockResolvedValue(FRAMING_READY);
+
+    render(<ClipEditor />);
+    await readyCanvas();
+    await waitForMediaLimits();
+    await pickLayout("Split facecam");
+    const crop = () => screen.getByRole("button", { name: "Crop" });
+
+    // Done, under the frame.
+    fireEvent.click(crop());
+    const box = screen.getByRole("group", { name: "Content box" });
+    const before = box.style.left;
+    fireEvent.keyDown(box, { key: "ArrowLeft", shiftKey: true });
+    const moved = screen.getByRole("group", { name: "Content box" }).style.left;
+    expect(moved).not.toBe(before);
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(crop().getAttribute("aria-pressed")).toBe("false");
+    expect(screen.queryByTestId("crop-frame")).toBeNull();
+
+    // The move stuck: crop mode opens on it again.
+    fireEvent.click(crop());
+    expect(screen.getByRole("group", { name: "Content box" }).style.left).toBe(
+      moved,
+    );
+
+    // Escape.
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(crop().getAttribute("aria-pressed")).toBe("false");
+
+    // A press on the boxes or the timeline keeps it open; one away from the tools closes it.
+    fireEvent.click(crop());
+    fireEvent.pointerDown(screen.getByRole("group", { name: "Content box" }));
+    fireEvent.pointerDown(screen.getByTestId("editor-timeline"));
+    expect(crop().getAttribute("aria-pressed")).toBe("true");
+    fireEvent.pointerDown(document.body);
+    expect(crop().getAttribute("aria-pressed")).toBe("false");
+    expect(screen.queryByTestId("crop-frame")).toBeNull();
   });
 
   it("closes a tool panel with Escape or its ✕ and returns focus to its strip button", async () => {
@@ -1251,7 +1357,7 @@ describe("ClipEditor", () => {
         right: 1000,
         bottom: 562.5,
       }) as DOMRect;
-    const gameplay = screen.getByRole("group", { name: "Gameplay box" });
+    const gameplay = screen.getByRole("group", { name: "Content box" });
     const facecam = screen.getByRole("group", { name: "Facecam box" });
     expect(gameplay.style.left).toBe("27.5%");
     expect(facecam.style.left).toBe("2%");
@@ -1392,7 +1498,7 @@ describe("ClipEditor", () => {
     // the canvas shows that box.
     const shown = stackedGameplayCrop(source, 0.35, moved);
     expect(Math.round(shown.x * 1920)).toBe(54);
-    const gameplay = screen.getByRole("group", { name: "Gameplay box" });
+    const gameplay = screen.getByRole("group", { name: "Content box" });
     expect(parseFloat(gameplay.style.left) / 100).toBeCloseTo(shown.x, 6);
     const lead = within(canvas).getByLabelText("Preview of clip 1");
     const placement = paneVideoPlacement(
@@ -1559,16 +1665,19 @@ describe("ClipEditor", () => {
 
     await vi.waitFor(() => expect(polls).toHaveLength(1));
     polls[0](makeExport("done"));
-    await screen.findByRole("link", { name: "Download clip" });
-    // On a wide screen Export stays, focused, and the status line says the clip is ready.
-    expect(document.activeElement).toBe(button);
-    expect(button.textContent).toBe("Export");
+    const download = await screen.findByRole("link", {
+      name: "Download clip",
+    });
+    // Export hides (the same clip would only give the same render back), so focus moves on
+    // to the download, now the main action, and the status line says the clip is ready.
+    await vi.waitFor(() => expect(document.activeElement).toBe(download));
+    expect(button.className).toContain("hidden");
     expect(
       screen.getByText("Clip ready.").closest('[role="status"]'),
     ).not.toBeNull();
   });
 
-  it("moves focus to the download on a phone, where Export hides once the clip is ready", async () => {
+  it("moves focus to the download on a phone too, where Export hides once the clip is ready", async () => {
     await onPhone(async () => {
       api.getResult.mockResolvedValue(RESULT);
       api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
@@ -1589,7 +1698,7 @@ describe("ClipEditor", () => {
         name: "Download clip",
       });
       await vi.waitFor(() => expect(document.activeElement).toBe(download));
-      expect(button.className).toContain("max-sm:hidden");
+      expect(button.className).toContain("hidden");
     });
   });
 
@@ -2150,6 +2259,33 @@ describe("ClipEditor", () => {
     expect(localLink.getAttribute("href")).toBe("/");
   });
 
+  it("offers the Library, not the gone job's results, when the analysis no longer exists", async () => {
+    const { ApiRequestError } = await import("@/lib/api/client");
+    api.getResult.mockRejectedValue(
+      new ApiRequestError(404, {
+        code: "job_not_found",
+        message: "This analysis no longer exists.",
+        details: null,
+      }),
+    );
+
+    render(<ClipEditor />);
+
+    expect(
+      await screen.findByRole("heading", { name: "Can't open this clip" }),
+    ).toBeTruthy();
+    expect(
+      screen
+        .getByRole("link", { name: "Open the Library" })
+        .getAttribute("href"),
+    ).toBe("/library");
+    expect(
+      screen.getByRole("link", { name: "Analyze a VOD" }).getAttribute("href"),
+    ).toBe("/");
+    // The top bar's back arrow still goes back; the problem's own actions don't repeat it.
+    expect(screen.queryByText("Back to results")).toBeNull();
+  });
+
   it("recovers from media request errors and video playback errors via Try again", async () => {
     const { ApiRequestError } = await import("@/lib/api/client");
     api.getResult.mockResolvedValue(RESULT);
@@ -2175,9 +2311,13 @@ describe("ClipEditor", () => {
     const video = await screen.findByLabelText("Preview of clip 1");
     expect(video).toBeTruthy();
 
-    // If the browser fails to play the video element, Try again re-fetches and recovers.
+    // If the browser fails to play the video element, Try again re-fetches and recovers. The
+    // video goes away with the error, so the transport stops showing Pause too.
+    fireEvent.play(video);
+    expect(screen.getByRole("button", { name: "Pause" })).toBeTruthy();
     fireEvent.error(video);
     expect(await screen.findByText("Preview playback failed")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByLabelText("Preview of clip 1")).toBeTruthy();
     expect(api.getCandidateMedia).toHaveBeenCalledTimes(3);

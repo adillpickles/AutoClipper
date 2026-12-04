@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ApiClient } from "@/lib/api/client";
 import { createMockClient, resetMockStore } from "@/lib/api/mock";
 import type { VodInfo } from "@/lib/api/types";
+import { requestLinkFocus, takeLinkFocus } from "@/lib/link-focus";
 import { noteAnalysisStarted } from "@/lib/start-session";
 import { removeUpload, resetUploadStore } from "@/lib/upload-store";
 import { clearVodLookups } from "@/lib/vod-lookup";
@@ -84,6 +85,20 @@ async function renderReady() {
 }
 
 describe("StartComposer", () => {
+  it("focuses the link box when New asked for it, on opening or while showing", async () => {
+    requestLinkFocus();
+    await renderReady();
+    expect(document.activeElement).toBe(linkInput());
+
+    // Already on the start page: New focuses it again.
+    linkInput().blur();
+    expect(document.activeElement).not.toBe(linkInput());
+    act(() => requestLinkFocus());
+    expect(document.activeElement).toBe(linkInput());
+    // Taken: opening the page again without New leaves focus alone.
+    expect(takeLinkFocus()).toBe(false);
+  });
+
   it("keeps Continue off until there's a link and explains a wrong one in one line", async () => {
     await renderReady();
     expect(continueButton().disabled).toBe(true);

@@ -160,7 +160,7 @@ describe("HighlightsDialog", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Make highlights video" }),
     );
-    await screen.findByText(/Waiting in render queue/);
+    await screen.findByText(/It starts on its own/);
 
     // Every finished clip re-renders the results screen with a fresh onClose: the polling
     // must survive these rerenders (#72's review round).
@@ -231,7 +231,7 @@ describe("HighlightsDialog", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Make highlights video" }),
     );
-    await screen.findByText(/Waiting in render queue/);
+    await screen.findByText(/It starts on its own/);
     rerender(dialog(() => undefined));
     await answerPoll(
       video("running", {
@@ -314,7 +314,7 @@ describe("HighlightsDialog", () => {
 
     // Queued state is distinct from active rendering.
     expect(await screen.findByText("Queued")).toBeTruthy();
-    expect(screen.getByText("Waiting in render queue…")).toBeTruthy();
+    expect(screen.getByText(/It starts on its own/)).toBeTruthy();
     expect(screen.queryByRole("progressbar")).toBeNull();
 
     // Wait for first poll to start, then advance to running (rendering with fraction).
@@ -490,7 +490,7 @@ describe("HighlightsDialog focus", () => {
     fireEvent.click(make);
 
     // The button is gone; focus moved into the dialog instead of falling to <body>.
-    await screen.findByText(/Waiting in render queue/);
+    await screen.findByText(/It starts on its own/);
     expect(panel.contains(document.activeElement)).toBe(true);
     fireEvent.keyDown(document.activeElement ?? document.body, { key: "Tab" });
     expect(panel.contains(document.activeElement)).toBe(true);
@@ -545,9 +545,10 @@ describe("HighlightsDialog focus", () => {
     );
     expect(screen.getByRole("link", { name: "Download" })).toBeTruthy();
     expect(screen.getByRole("button", { name: /share/i })).toBeTruthy();
+    // The dialog's close button goes back; the finished state doesn't repeat it.
     expect(
-      screen.getByRole("button", { name: "Back to the results" }),
-    ).toBeTruthy();
+      screen.queryByRole("button", { name: "Back to the results" }),
+    ).toBeNull();
 
     // Download keeps the initial focus, and the player is in the trap's Tab order, before it
     // (browsers make `video[controls]` a Tab stop; jsdom doesn't move focus, so check the order).
@@ -694,6 +695,36 @@ describe("HighlightsDialog with the job's automatic video (#268)", () => {
     expect(screen.queryByText(/Looking for/)).toBeNull();
   });
 
+  it("reopens on the newest video made here when asked to find it (the results page)", async () => {
+    api.getHighlights.mockResolvedValue({
+      ...automaticVideo,
+      highlights_id: "hl_made_here",
+      segments: automaticVideo.segments.slice(0, 1),
+    });
+    render(
+      <HighlightsDialog
+        jobId="job_1"
+        videoId="9000000001"
+        vodDurationS={360}
+        candidates={candidates}
+        automatic={{ ...automatic, highlights: false }}
+        findLatest
+        onClose={() => undefined}
+      />,
+    );
+
+    expect(
+      await screen.findByText(/The highlights video is ready/),
+    ).toBeTruthy();
+    expect(api.createHighlights).not.toHaveBeenCalled();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Make a different one" }),
+    );
+    expect(
+      screen.getByRole("button", { name: "Make highlights video" }),
+    ).toBeTruthy();
+  });
+
   it("goes straight to the picker when the job didn't ask for a video", () => {
     render(
       <HighlightsDialog
@@ -743,6 +774,239 @@ describe("HighlightsDialog with the job's automatic video (#268)", () => {
       screen.getByRole("button", { name: "Make highlights video" }),
     ).toBeTruthy();
     expect(api.getJobStatuses).not.toHaveBeenCalled();
+  });
+
+  // A video the user made after the job's own: one moment, best first, captioned.
+  const mine = video("queued", {
+    highlights_id: "hl_mine",
+    segments: [{ candidate_id: "c001", start_s: 120, end_s: 142 }],
+    order: "rank",
+    captions: true,
+    created_at: "2026-11-04T12:05:00Z",
+  });
+  const listing = (
+    ...entries: { id: string; state: string; automatic: boolean; at: string }[]
+  ) => [
+    {
+      job_id: "job_1",
+      highlights: entries.map((entry) => ({
+        render_id: entry.id,
+        kind: "highlights",
+        candidate_id: null,
+        state: entry.state,
+        file_available: entry.state === "done",
+        download_url: null,
+        duration_s: null,
+        created_at: entry.at,
+        finished_at: null,
+        automatic: entry.automatic,
+      })),
+    },
+  ];
+  const byId = (videos: Record<string, unknown>) => (id: string) =>
+    Promise.resolve(videos[id]);
+
+  it("reopens on a video the user made after the job's own, not the older automatic one", async () => {
+    api.getJobStatuses.mockResolvedValue(
+      listing(
+        {
+          id: "hl_auto",
+          state: "done",
+          automatic: true,
+          at: "2026-11-04T12:00:00Z",
+        },
+        {
+          id: "hl_mine",
+          state: "done",
+          automatic: false,
+          at: "2026-11-04T12:05:00Z",
+        },
+      ),
+    );
+    api.getHighlights.mockImplementation(
+      byId({
+        hl_auto: automaticVideo,
+        hl_mine: {
+          ...mine,
+          state: "done",
+          download_url: "/m.mp4",
+          duration_s: 22,
+        },
+      }),
+    );
+    render(
+      <HighlightsDialog
+        jobId="job_1"
+        videoId="9000000001"
+        vodDurationS={360}
+        candidates={candidates}
+        automatic={automatic}
+        findLatest
+        onClose={() => undefined}
+      />,
+    );
+
+    expect(
+      await screen.findByText(/The highlights video is ready \(0:22/),
+    ).toBeTruthy();
+    expect(api.createHighlights).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the job's own video, still moving a waiting one up the queue", async () => {
+    api.getJobStatuses.mockResolvedValue(
+      listing({
+        id: "hl_auto",
+        state: "queued",
+        automatic: true,
+        at: "2026-11-04T12:00:00Z",
+      }),
+    );
+    api.getHighlights.mockResolvedValue({ ...automaticVideo, state: "queued" });
+    api.createHighlights.mockResolvedValue({ highlights: automaticVideo });
+    render(
+      <HighlightsDialog
+        jobId="job_1"
+        videoId="9000000001"
+        vodDurationS={360}
+        candidates={candidates}
+        automatic={automatic}
+        findLatest
+        onClose={() => undefined}
+      />,
+    );
+
+    expect(
+      await screen.findByText(/The highlights video is ready \(0:55\)/),
+    ).toBeTruthy();
+    expect(api.createHighlights).toHaveBeenCalledTimes(1);
+    expect(api.createHighlights.mock.calls[0][0].segments).toHaveLength(2);
+  });
+
+  it("retries and adjusts a reopened video as it was asked for, not the picker's defaults", async () => {
+    api.getJobStatuses.mockResolvedValue(
+      listing({
+        id: "hl_mine",
+        state: "queued",
+        automatic: false,
+        at: "2026-11-04T12:05:00Z",
+      }),
+    );
+    // Found waiting, then gone before its next poll.
+    api.getHighlights.mockResolvedValueOnce(mine).mockResolvedValue({
+      ...mine,
+      state: "failed",
+      error: { code: "highlights_not_found", message: "It went away." },
+    });
+    api.createHighlights.mockResolvedValue({
+      highlights: {
+        ...mine,
+        state: "done",
+        download_url: "/m.mp4",
+        duration_s: 22,
+      },
+    });
+    render(
+      <HighlightsDialog
+        jobId="job_1"
+        videoId="9000000001"
+        vodDurationS={360}
+        candidates={candidates}
+        automatic={{ ...automatic, highlights: false }}
+        findLatest
+        onClose={() => undefined}
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    await screen.findByText(/The highlights video is ready/);
+    expect(api.createHighlights).toHaveBeenCalledWith({
+      job_id: "job_1",
+      segments: [{ candidate_id: "c001", start_s: 120, end_s: 142 }],
+      order: "rank",
+      captions: true,
+    });
+  });
+
+  it("opens the picker on the failed video's own moments, order and captions", async () => {
+    api.getJobStatuses.mockResolvedValue(
+      listing({
+        id: "hl_mine",
+        state: "queued",
+        automatic: false,
+        at: "2026-11-04T12:05:00Z",
+      }),
+    );
+    api.getHighlights
+      .mockResolvedValueOnce(mine)
+      .mockResolvedValue({ ...mine, state: "failed", error: null });
+    render(
+      <HighlightsDialog
+        jobId="job_1"
+        videoId="9000000001"
+        vodDurationS={360}
+        candidates={candidates}
+        automatic={{ ...automatic, highlights: false }}
+        findLatest
+        onClose={() => undefined}
+      />,
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Adjust the moments" }),
+    );
+    const boxes = screen.getAllByRole("checkbox") as HTMLInputElement[];
+    expect(boxes.map((box) => box.checked)).toEqual([true, false]);
+    expect(
+      (screen.getByLabelText("Start of moment #1") as HTMLInputElement).value,
+    ).toBe("2:00");
+    expect(
+      screen
+        .getByRole("radio", { name: "Best first" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(
+      screen
+        .getByRole("switch", { name: "Burn in captions" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+  });
+
+  it("still shows a finished video once the stream's video is gone, and makes no new one", async () => {
+    api.getJobStatuses.mockResolvedValue(
+      listing({
+        id: "hl_auto",
+        state: "done",
+        automatic: true,
+        at: "2026-11-04T12:00:00Z",
+      }),
+    );
+    render(
+      <HighlightsDialog
+        jobId="job_1"
+        videoId="9000000001"
+        vodDurationS={360}
+        candidates={candidates}
+        exportBounds={noExports}
+        automatic={automatic}
+        findLatest
+        onClose={() => undefined}
+      />,
+    );
+
+    expect(
+      await screen.findByText(/The highlights video is ready \(0:55\)/),
+    ).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Make a different one" }),
+    );
+    expect(screen.getByText(/stream's video isn't available/)).toBeTruthy();
+    expect(
+      (
+        screen.getByRole("button", {
+          name: "Make highlights video",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
   });
 
   it("stops looking when the exports turn out to be unavailable", async () => {

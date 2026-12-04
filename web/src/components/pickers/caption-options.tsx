@@ -96,7 +96,7 @@ export function captionOptionNotes(
     // Top hangs the captions 300 px down the 1920 px frame: inside the facecam pane (its top
     // 35 % by default), across the streamer at about chest height.
     notes.push(
-      "On Split facecam, Top puts the captions on the facecam, across the streamer; Default keeps them on the gameplay.",
+      "On Split facecam, Top puts the captions on the facecam, across the streamer; Default keeps them on the content.",
     );
   }
   if (
@@ -110,7 +110,11 @@ export function captionOptionNotes(
   return notes;
 }
 
-/** A round colour chip: a fill, or the "none" slash for a style that has no such colour. */
+/**
+ * A round colour chip: a fill, or the "none" slash for a style that has no such colour. The
+ * "Style default" chip (`dashed`) is a dashed ring around a small dot of the style's colour, so
+ * it never reads as a second White or Yellow beside the real one.
+ */
 function Chip({
   color,
   selected,
@@ -120,6 +124,25 @@ function Chip({
   selected: boolean;
   dashed?: boolean;
 }) {
+  if (dashed) {
+    return (
+      <span
+        aria-hidden="true"
+        className={`relative flex size-5 items-center justify-center overflow-hidden rounded-full border border-dashed border-ink-secondary bg-surface-control @lg:size-7 ${
+          selected ? "outline-2 outline-offset-2 outline-primary" : ""
+        }`}
+      >
+        {color === null ? (
+          <span className="absolute h-px w-[140%] rotate-45 bg-ink-secondary" />
+        ) : (
+          <span
+            className="size-2 rounded-full border border-white/40 @lg:size-2.5"
+            style={{ backgroundColor: color }}
+          />
+        )}
+      </span>
+    );
+  }
   return (
     <span
       aria-hidden="true"
@@ -538,9 +561,10 @@ export function CaptionOptionsControl({
           <button
             type="button"
             onClick={() => onChange(null)}
-            className={`shrink-0 rounded-control text-sm text-ink-secondary underline-offset-2 hover:text-ink-primary hover:underline ${FOCUS_RING}`}
+            // Right-aligned on its own line too, when a long note above pushes it down.
+            className={`ml-auto shrink-0 rounded-control text-sm text-ink-secondary underline-offset-2 hover:text-ink-primary hover:underline ${FOCUS_RING}`}
           >
-            Use the style&apos;s own look
+            Reset colours and placement
           </button>
         )}
       </div>

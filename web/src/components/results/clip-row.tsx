@@ -28,7 +28,7 @@ import { reasonFor, signalDetailsFor, titleFor } from "@/lib/reason";
 import { gradesFor, type ClipContext } from "@/lib/score";
 import { vodTimestampUrl } from "@/lib/share";
 
-import { ClipIconActions } from "./clip-actions";
+import { ClipIconActions, ClipLabeledActions } from "./clip-actions";
 import { ClipPlayer } from "./clip-frames";
 import { detailsBeyondGrades } from "./results-notes";
 import { GradeList, ScoreRing } from "./score-panel";
@@ -183,7 +183,17 @@ export const ClipRow = memo(function ClipRow({
       }
     />
   );
-  const actions = (
+  // In the pop-up with words (Download first, the main action); in a list row as round icons.
+  const actions = inDialog ? (
+    <ClipLabeledActions
+      key={candidate.candidate_id}
+      jobId={jobId}
+      candidate={candidate}
+      clip={clip}
+      vod={vod}
+      onRender={onRender}
+    />
+  ) : (
     <ClipIconActions
       key={candidate.candidate_id}
       jobId={jobId}
@@ -192,7 +202,7 @@ export const ClipRow = memo(function ClipRow({
       vod={vod}
       onRender={onRender}
       variant="control"
-      size={inDialog ? "xl" : "lg"}
+      size="lg"
     />
   );
 
@@ -212,6 +222,12 @@ export const ClipRow = memo(function ClipRow({
             id={titleId}
             className="text-[0.9375rem] leading-6 font-semibold text-pretty break-words text-ink-primary"
           >
+            <span
+              aria-hidden="true"
+              className="mr-1.5 text-ink-tertiary tabular-nums"
+            >
+              #{candidate.rank}
+            </span>
             <span className="sr-only">Clip {candidate.rank}: </span>
             <ClipTitle
               candidate={candidate}
@@ -277,7 +293,7 @@ export const ClipRow = memo(function ClipRow({
         role="group"
         aria-label="Clip actions"
         data-testid="clip-actions"
-        className="sticky bottom-0 z-10 mt-auto flex items-center gap-2 border-t border-border-subtle bg-surface-canvas/90 px-4 py-3 backdrop-blur-md lg:static lg:col-start-2 lg:row-start-3 lg:mt-0 lg:bg-transparent lg:px-6 lg:py-4 lg:backdrop-blur-none"
+        className="sticky bottom-0 z-10 mt-auto flex items-center gap-2 border-t border-border-subtle bg-surface-canvas px-4 py-3 lg:static lg:col-start-2 lg:row-start-3 lg:mt-0 lg:bg-transparent lg:px-6 lg:py-4"
       >
         {actions}
       </div>

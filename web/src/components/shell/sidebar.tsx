@@ -12,6 +12,7 @@ import {
   SidebarExpandIcon,
 } from "@/components/ui/icons";
 import { Tooltip } from "@/components/ui/tooltip";
+import { requestLinkFocus } from "@/lib/link-focus";
 
 import {
   MAIN_NAV,
@@ -165,6 +166,11 @@ export function SidebarContent({
   onNavigate?: () => void;
 }) {
   const expandedState = useSidebarExpanded();
+  // "New" opens the start page with its link box focused (Home and the logo just open it).
+  const startNew = () => {
+    requestLinkFocus();
+    onNavigate?.();
+  };
   // The drawer always shows labels; the rail follows the remembered choice.
   const expanded = mode === "drawer" || expandedState;
   const rail = mode === "rail";
@@ -205,7 +211,7 @@ export function SidebarContent({
               <Link
                 href="/"
                 aria-label="New analysis"
-                onClick={onNavigate}
+                onClick={startNew}
                 className={buttonClasses({
                   variant: "primary",
                   size: "sm",
@@ -220,7 +226,7 @@ export function SidebarContent({
             <Link
               href="/"
               aria-label="New analysis"
-              onClick={onNavigate}
+              onClick={startNew}
               className={NEW_PILL}
             >
               <PlusIcon className="size-4" strokeWidth={2.25} />
@@ -232,7 +238,7 @@ export function SidebarContent({
         <Link
           href="/"
           aria-label="New analysis"
-          onClick={onNavigate}
+          onClick={startNew}
           className={NEW_PILL}
         >
           <PlusIcon className="size-4" strokeWidth={2.25} />

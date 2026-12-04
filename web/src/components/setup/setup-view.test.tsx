@@ -208,7 +208,7 @@ describe("SetupView", () => {
     expect(before.textContent).toContain("Analyzed before");
     expect(
       within(before)
-        .getByRole("link", { name: "Open results" })
+        .getByRole("link", { name: "Open previous results" })
         .getAttribute("href"),
     ).toBe(`/jobs/${job.job_id}/results`);
     // The earlier analysis's chat activity is drawn on the range strip.

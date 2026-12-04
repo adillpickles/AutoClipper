@@ -36,6 +36,7 @@ from autoclipper.schemas import (
     ArchiveKind,
     ArchiveStatus,
     CandidateMedia,
+    ClipCaptions,
     ClipTimeline,
     CreateExportRequest,
     CreateHighlightsRequest,
@@ -423,6 +424,13 @@ def create_app(
             job_id, candidate_id, start_s=query.start_s, end_s=query.end_s
         )
         return _json(timeline, headers=_NO_STORE)
+
+    @app.get(
+        f"{API_PREFIX}/jobs/{{job_id}}/candidates/{{candidate_id}}/captions",
+        response_model=ClipCaptions,
+    )
+    def get_captions(job_id: str, candidate_id: str) -> Response:
+        return _json(service.candidate_captions(job_id, candidate_id), headers=_NO_STORE)
 
     @app.get(f"{API_PREFIX}/media/{{media_id}}")
     def media_file(media_id: str) -> FileResponse:

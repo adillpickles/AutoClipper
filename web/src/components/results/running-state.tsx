@@ -29,6 +29,7 @@ import {
 } from "@/components/progress/steps";
 import { VodHero, type HeroSummary } from "@/components/progress/vod-hero";
 import type { Job } from "@/lib/api/types";
+import { analysisRange } from "@/lib/format";
 import { usePrefersReducedMotion } from "@/lib/use-reduced-motion";
 
 type Summary = HeroSummary;
@@ -47,6 +48,7 @@ export function RunningState({ job, summary }: { job: Job; summary: Summary }) {
     <VodHero
       videoId={job.video_id}
       summary={summary}
+      range={analysisRange(job.options, summary?.duration_s)}
       muted={queued}
       scene={
         sceneStep && (

@@ -30,47 +30,52 @@ function ghostVisibility(index: number, rows: number): string {
 
 /**
  * The preview under the field: a grid of empty VOD tiles in the states the page will show (new,
- * processed, processing), fading out downwards. Decorative.
+ * processed, processing), fading out downwards, under a line that says it's a preview, and
+ * still (no sheen), so it never reads as something loading. Decorative.
  */
 function GhostGrid({ rows }: { rows: 1 | 2 }) {
   return (
-    <div
-      aria-hidden="true"
-      className="pointer-events-none mt-14 grid w-full grid-cols-2 gap-x-4 gap-y-6 [mask-image:linear-gradient(to_bottom,black_10%,transparent)] sm:grid-cols-3 lg:grid-cols-5"
-    >
-      {GHOSTS.map((kind, index) => (
-        <div
-          key={index}
-          className={`flex-col gap-2 motion-safe:animate-rise-in ${ghostVisibility(index, rows)}`}
-          style={{ animationDelay: `${120 + index * 45}ms` }}
-        >
-          <div className="relative aspect-video overflow-hidden rounded-card bg-surface-panel">
-            {kind === "new" && (
-              <span className="absolute top-2 right-2 h-5 w-9 rounded-pill bg-accent/80" />
-            )}
-            {kind === "done" && (
-              <span className="absolute top-2 right-2 size-6 rounded-full bg-status-done/80" />
-            )}
-            {kind === "running" && (
-              <span className="absolute inset-0 flex items-center justify-center">
-                <span className="relative h-7 w-28 overflow-hidden rounded-pill border border-status-running/40 bg-status-running-soft">
-                  <span className="absolute inset-y-0 left-0 w-1/2 bg-status-running/25" />
-                  <span className="absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-white/10 to-transparent motion-safe:animate-sheen" />
+    <>
+      <p aria-hidden="true" className="mt-14 text-sm text-ink-tertiary">
+        A tracked channel&apos;s broadcasts show up here, like this
+      </p>
+      <div
+        aria-hidden="true"
+        className="pointer-events-none mt-4 grid w-full grid-cols-2 gap-x-4 gap-y-6 [mask-image:linear-gradient(to_bottom,black_10%,transparent)] opacity-60 sm:grid-cols-3 lg:grid-cols-5"
+      >
+        {GHOSTS.map((kind, index) => (
+          <div
+            key={index}
+            className={`flex-col gap-2 motion-safe:animate-rise-in ${ghostVisibility(index, rows)}`}
+            style={{ animationDelay: `${120 + index * 45}ms` }}
+          >
+            <div className="relative aspect-video overflow-hidden rounded-card bg-surface-panel">
+              {kind === "new" && (
+                <span className="absolute top-2 right-2 h-5 w-9 rounded-pill bg-accent/80" />
+              )}
+              {kind === "done" && (
+                <span className="absolute top-2 right-2 size-6 rounded-full bg-status-done/80" />
+              )}
+              {kind === "running" && (
+                <span className="absolute inset-0 flex items-center justify-center">
+                  <span className="relative h-7 w-28 overflow-hidden rounded-pill border border-status-running/40 bg-status-running-soft">
+                    <span className="absolute inset-y-0 left-0 w-1/2 bg-status-running/25" />
+                  </span>
                 </span>
-              </span>
-            )}
-            {kind === "plain" && (
-              <span className="absolute inset-0 flex items-center justify-center text-ink-tertiary/50">
-                <WandIcon className="size-6" />
-              </span>
-            )}
-            <span className="absolute right-2 bottom-2 h-4 w-10 rounded-[0.3125rem] bg-black/40" />
+              )}
+              {kind === "plain" && (
+                <span className="absolute inset-0 flex items-center justify-center text-ink-tertiary/50">
+                  <WandIcon className="size-6" />
+                </span>
+              )}
+              <span className="absolute right-2 bottom-2 h-4 w-10 rounded-[0.3125rem] bg-black/40" />
+            </div>
+            <span className="h-3 w-4/5 rounded-pill bg-surface-panel" />
+            <span className="h-2.5 w-1/3 rounded-pill bg-surface-panel" />
           </div>
-          <span className="h-3 w-4/5 rounded-pill bg-surface-panel" />
-          <span className="h-2.5 w-1/3 rounded-pill bg-surface-panel" />
-        </div>
-      ))}
-    </div>
+        ))}
+      </div>
+    </>
   );
 }
 

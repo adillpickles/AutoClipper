@@ -10,7 +10,7 @@ export function setupPage(page: Page) {
     /** The range's times as fields under the strip (Enter on a handle focuses its field). */
     rangeStartField: page.getByLabel(/^start time$/i),
     rangeEndField: page.getByLabel(/^end time$/i),
-    /** "Analyzed before", with Open results and Re-analyze. */
+    /** "Analyzed before", with Open previous results and Re-analyze. */
     analyzedBefore: page.getByTestId("analyzed-before"),
     reanalyze: page.getByRole("button", { name: /^re-analyze$/i }),
     /** The folded options: its toggle (named "Customise" and their summary) and its region. */

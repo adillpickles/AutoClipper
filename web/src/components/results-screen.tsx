@@ -36,6 +36,7 @@ import {
   useClipExports,
   type ClipExports,
 } from "@/components/results/use-clip-exports";
+import { useFinishedHighlights } from "@/components/results/use-finished-highlights";
 import { useJobResult } from "@/components/results/use-job-result";
 import { TopBarTitle } from "@/components/shell/top-bar-title";
 import { Button, ButtonLink } from "@/components/ui/button";
@@ -51,7 +52,13 @@ import type {
   JobOptions,
   JobSummary,
 } from "@/lib/api/types";
-import { clipLayoutNote, isClipReady, PENDING_CLIP } from "@/lib/clip-export";
+import {
+  clipLayoutNote,
+  isClipReady,
+  isClipWorking,
+  PENDING_CLIP,
+} from "@/lib/clip-export";
+import { analysisRange, rankedRange } from "@/lib/format";
 import { isTrimReset, rememberedTrims, type SavedTrim } from "@/lib/job-state";
 import { clipContextOf, displayScores } from "@/lib/score";
 import { TOP_CLIPS } from "@/lib/top-clips";
@@ -208,7 +215,7 @@ function JobResults({ jobId }: { jobId: string }) {
           heading="h1"
           tone="signal"
           title="Analysis not found"
-          message={`The server has no analysis with the ID ${jobId}.`}
+          message={`There's no analysis ${jobId} in your Library: it may have been deleted, or the link is wrong.`}
           primaryAction={
             <ButtonLink href="/library" variant="primary">
               Open the Library
@@ -316,6 +323,15 @@ function ResultsView({
     [candidates, clipContext],
   );
   const ready = top.filter((c) => isClipReady(clips[c.candidate_id])).length;
+  // Clips on their way (asked for, queued or rendering): idle, failed or unavailable ones aren't.
+  // Asked again when the dialog closes and as clips finish (the job's own video comes after).
+  const highlightsReadyS = useFinishedHighlights(
+    jobId,
+    `${highlightsOpen}:${ready}`,
+  );
+  const rendering = top.filter((c) =>
+    isClipWorking(clips[c.candidate_id]),
+  ).length;
 
   const notes: ResultsNote[] = result.warnings.map((warning) => ({
     key: warning.code,
@@ -427,6 +443,7 @@ function ResultsView({
         channelLogin={summary?.broadcaster_login}
         avatarUrl={summary?.profile_image_url}
         reused={reused}
+        range={analysisRange(rankedRange(result, options), vod.duration_s)}
         onReanalyze={() => setReanalyzeOpen(true)}
         onDismissReused={() => replaceParam("reused", null)}
       />
@@ -438,7 +455,9 @@ function ResultsView({
           onViewChange={changeView}
           shown={top.length}
           ready={ready}
+          rendering={rendering}
           notes={notes}
+          highlightsReadyS={highlightsReadyS}
           onOpenHighlights={() => setHighlightsOpen(true)}
         />
 
@@ -666,6 +685,7 @@ function Highlights({
           exportBounds={exports.exportBounds}
           captionsStatus={exports.captionsStatus}
           automatic={exports.automatic}
+          findLatest
           onClose={onClose}
         />
       )}

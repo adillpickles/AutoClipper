@@ -31,6 +31,7 @@ import {
   looksAbsolute,
   VIDEO_FILE_ACCEPT,
 } from "@/lib/api/vod";
+import { LINK_FOCUS_EVENT, takeLinkFocus } from "@/lib/link-focus";
 import { loadProfiles, pickProfile } from "@/lib/profiles";
 import { useAnalysesStarted } from "@/lib/start-session";
 import { trackChannelHref } from "@/lib/tracked-channels";
@@ -150,6 +151,20 @@ function ComposerForm() {
   useEffect(() => {
     if (pathMode) pathInputRef.current?.focus();
   }, [pathMode]);
+
+  // "New" in the sidebar: focus the link box, whether this page was already showing or
+  // opens (or shows again) because of it.
+  useEffect(() => {
+    function focusLink() {
+      if (!takeLinkFocus()) return;
+      const input = linkInputRef.current;
+      input?.focus();
+      input?.select();
+    }
+    focusLink();
+    window.addEventListener(LINK_FOCUS_EVENT, focusLink);
+    return () => window.removeEventListener(LINK_FOCUS_EVENT, focusLink);
+  }, []);
 
   function attach(file: File) {
     setFileError(null);
@@ -297,12 +312,13 @@ function ComposerForm() {
       style={toneStyle(tone)}
       className="flex w-full flex-col items-center gap-7 sm:gap-8"
     >
-      {/* The backdrop: a glow in the chosen option's color, behind the whole top of the page. */}
+      {/* The backdrop: a glow in the chosen option's color, behind the whole top of the page,
+          reaching up behind the clear top bar to the window's edge. */}
       <div
         aria-hidden="true"
         data-testid="start-backdrop"
         data-tone={tone}
-        className="option-backdrop pointer-events-none absolute inset-x-0 top-0 -z-10 h-[38rem]"
+        className="option-backdrop pointer-events-none absolute inset-x-0 top-[calc(var(--app-topbar-h,3rem)*-1)] -z-10 h-[calc(38rem+var(--app-topbar-h,3rem))]"
       />
 
       <h1
@@ -433,7 +449,7 @@ function ComposerForm() {
                 spellCheck={false}
                 aria-invalid={pathError !== null}
                 aria-describedby={pathError ? `${pathId}-error` : undefined}
-                placeholder="C:\Videos\vod.mp4 or /Users/you/vod.mp4"
+                placeholder="e.g. C:\Videos\vod.mp4 or /Users/you/vod.mp4"
                 value={path}
                 onChange={(event) => {
                   setPath(event.target.value);

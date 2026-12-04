@@ -217,10 +217,10 @@ test("the clip editor fits a phone screen with a playable preview", async ({
   );
   await expectNoSidewaysScroll(page);
 
-  // The boxes meet at the facecam's right edge. Touching the gameplay box puts its corner
+  // The boxes meet at the facecam's right edge. Touching the content box puts its corner
   // handles on top, so its bottom-left one can be grabbed there, and the facecam box itself
   // can still be touched.
-  const gameplay = editor.cropBox(/^gameplay box$/i);
+  const gameplay = editor.cropBox(/^content box$/i);
   const facecam = editor.cropBox(/^facecam box$/i);
   await gameplay.click();
   await expect(gameplay).toBeFocused();
