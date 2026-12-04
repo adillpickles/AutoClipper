@@ -776,6 +776,239 @@ describe("HighlightsDialog with the job's automatic video (#268)", () => {
     expect(api.getJobStatuses).not.toHaveBeenCalled();
   });
 
+  // A video the user made after the job's own: one moment, best first, captioned.
+  const mine = video("queued", {
+    highlights_id: "hl_mine",
+    segments: [{ candidate_id: "c001", start_s: 120, end_s: 142 }],
+    order: "rank",
+    captions: true,
+    created_at: "2026-11-04T12:05:00Z",
+  });
+  const listing = (
+    ...entries: { id: string; state: string; automatic: boolean; at: string }[]
+  ) => [
+    {
+      job_id: "job_1",
+      highlights: entries.map((entry) => ({
+        render_id: entry.id,
+        kind: "highlights",
+        candidate_id: null,
+        state: entry.state,
+        file_available: entry.state === "done",
+        download_url: null,
+        duration_s: null,
+        created_at: entry.at,
+        finished_at: null,
+        automatic: entry.automatic,
+      })),
+    },
+  ];
+  const byId = (videos: Record<string, unknown>) => (id: string) =>
+    Promise.resolve(videos[id]);
+
+  it("reopens on a video the user made after the job's own, not the older automatic one", async () => {
+    api.getJobStatuses.mockResolvedValue(
+      listing(
+        {
+          id: "hl_auto",
+          state: "done",
+          automatic: true,
+          at: "2026-11-04T12:00:00Z",
+        },
+        {
+          id: "hl_mine",
+          state: "done",
+          automatic: false,
+          at: "2026-11-04T12:05:00Z",
+        },
+      ),
+    );
+    api.getHighlights.mockImplementation(
+      byId({
+        hl_auto: automaticVideo,
+        hl_mine: {
+          ...mine,
+          state: "done",
+          download_url: "/m.mp4",
+          duration_s: 22,
+        },
+      }),
+    );
+    render(
+      <HighlightsDialog
+        jobId="job_1"
+        videoId="9000000001"
+        vodDurationS={360}
+        candidates={candidates}
+        automatic={automatic}
+        findLatest
+        onClose={() => undefined}
+      />,
+    );
+
+    expect(
+      await screen.findByText(/The highlights video is ready \(0:22/),
+    ).toBeTruthy();
+    expect(api.createHighlights).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the job's own video, still moving a waiting one up the queue", async () => {
+    api.getJobStatuses.mockResolvedValue(
+      listing({
+        id: "hl_auto",
+        state: "queued",
+        automatic: true,
+        at: "2026-11-04T12:00:00Z",
+      }),
+    );
+    api.getHighlights.mockResolvedValue({ ...automaticVideo, state: "queued" });
+    api.createHighlights.mockResolvedValue({ highlights: automaticVideo });
+    render(
+      <HighlightsDialog
+        jobId="job_1"
+        videoId="9000000001"
+        vodDurationS={360}
+        candidates={candidates}
+        automatic={automatic}
+        findLatest
+        onClose={() => undefined}
+      />,
+    );
+
+    expect(
+      await screen.findByText(/The highlights video is ready \(0:55\)/),
+    ).toBeTruthy();
+    expect(api.createHighlights).toHaveBeenCalledTimes(1);
+    expect(api.createHighlights.mock.calls[0][0].segments).toHaveLength(2);
+  });
+
+  it("retries and adjusts a reopened video as it was asked for, not the picker's defaults", async () => {
+    api.getJobStatuses.mockResolvedValue(
+      listing({
+        id: "hl_mine",
+        state: "queued",
+        automatic: false,
+        at: "2026-11-04T12:05:00Z",
+      }),
+    );
+    // Found waiting, then gone before its next poll.
+    api.getHighlights.mockResolvedValueOnce(mine).mockResolvedValue({
+      ...mine,
+      state: "failed",
+      error: { code: "highlights_not_found", message: "It went away." },
+    });
+    api.createHighlights.mockResolvedValue({
+      highlights: {
+        ...mine,
+        state: "done",
+        download_url: "/m.mp4",
+        duration_s: 22,
+      },
+    });
+    render(
+      <HighlightsDialog
+        jobId="job_1"
+        videoId="9000000001"
+        vodDurationS={360}
+        candidates={candidates}
+        automatic={{ ...automatic, highlights: false }}
+        findLatest
+        onClose={() => undefined}
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    await screen.findByText(/The highlights video is ready/);
+    expect(api.createHighlights).toHaveBeenCalledWith({
+      job_id: "job_1",
+      segments: [{ candidate_id: "c001", start_s: 120, end_s: 142 }],
+      order: "rank",
+      captions: true,
+    });
+  });
+
+  it("opens the picker on the failed video's own moments, order and captions", async () => {
+    api.getJobStatuses.mockResolvedValue(
+      listing({
+        id: "hl_mine",
+        state: "queued",
+        automatic: false,
+        at: "2026-11-04T12:05:00Z",
+      }),
+    );
+    api.getHighlights
+      .mockResolvedValueOnce(mine)
+      .mockResolvedValue({ ...mine, state: "failed", error: null });
+    render(
+      <HighlightsDialog
+        jobId="job_1"
+        videoId="9000000001"
+        vodDurationS={360}
+        candidates={candidates}
+        automatic={{ ...automatic, highlights: false }}
+        findLatest
+        onClose={() => undefined}
+      />,
+    );
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Adjust the moments" }),
+    );
+    const boxes = screen.getAllByRole("checkbox") as HTMLInputElement[];
+    expect(boxes.map((box) => box.checked)).toEqual([true, false]);
+    expect(
+      (screen.getByLabelText("Start of moment #1") as HTMLInputElement).value,
+    ).toBe("2:00");
+    expect(
+      screen
+        .getByRole("radio", { name: "Best first" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(
+      screen
+        .getByRole("switch", { name: "Burn in captions" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+  });
+
+  it("still shows a finished video once the stream's video is gone, and makes no new one", async () => {
+    api.getJobStatuses.mockResolvedValue(
+      listing({
+        id: "hl_auto",
+        state: "done",
+        automatic: true,
+        at: "2026-11-04T12:00:00Z",
+      }),
+    );
+    render(
+      <HighlightsDialog
+        jobId="job_1"
+        videoId="9000000001"
+        vodDurationS={360}
+        candidates={candidates}
+        exportBounds={noExports}
+        automatic={automatic}
+        findLatest
+        onClose={() => undefined}
+      />,
+    );
+
+    expect(
+      await screen.findByText(/The highlights video is ready \(0:55\)/),
+    ).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Make a different one" }),
+    );
+    expect(screen.getByText(/stream's video isn't available/)).toBeTruthy();
+    expect(
+      (
+        screen.getByRole("button", {
+          name: "Make highlights video",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+  });
+
   it("stops looking when the exports turn out to be unavailable", async () => {
     // The lookup never answers: only the bounds arriving can end the looking state.
     api.getJobStatuses.mockImplementation(() => new Promise(() => undefined));

@@ -39,12 +39,14 @@ import {
 } from "@/lib/api/client";
 import { createPollWaiter } from "@/lib/poll";
 import { HIGHLIGHTS_STAGES } from "@/lib/api/stages";
-import type {
-  Candidate,
-  CaptionOptions,
-  CreateHighlightsRequest,
-  ExportAvailability,
-  HighlightsVideo,
+import {
+  CAPTION_STYLES,
+  type Candidate,
+  type CaptionOptions,
+  type CaptionStyle,
+  type CreateHighlightsRequest,
+  type ExportAvailability,
+  type HighlightsVideo,
 } from "@/lib/api/types";
 import {
   automaticHighlightsRequest,
@@ -90,7 +92,12 @@ type Stage =
       filename: string;
       captioned: boolean;
     }
-  | { kind: "failed"; message: string };
+  /** `request`: what the failed render was asked for, so Try again asks for it once more. */
+  | {
+      kind: "failed";
+      message: string;
+      request: CreateHighlightsRequest | null;
+    };
 
 function segmentBoundsFor(
   availability: ExportAvailability | undefined,
@@ -116,6 +123,33 @@ function isWithinSegmentBounds(
     startS < endS &&
     endS - startS <= bounds.maxDurationS
   );
+}
+
+/** What `video` was asked for, to ask for it again (Try again) or adjust it. */
+function requestOf(video: HighlightsVideo): CreateHighlightsRequest {
+  return {
+    job_id: video.job_id,
+    segments: video.segments.map(({ candidate_id, start_s, end_s }) => ({
+      candidate_id,
+      start_s,
+      end_s,
+    })),
+    order: video.order,
+    captions: video.captions,
+    // A style this client doesn't know is left to the server's default.
+    ...(video.captions && isCaptionStyle(video.caption_style)
+      ? { caption_style: video.caption_style }
+      : {}),
+    ...(video.captions && video.caption_options
+      ? { caption_options: video.caption_options }
+      : {}),
+  };
+}
+
+function isCaptionStyle(
+  style: string | null | undefined,
+): style is CaptionStyle {
+  return CAPTION_STYLES.some((known) => known === style);
 }
 
 function initialTrimFor(
@@ -234,15 +268,10 @@ export function HighlightsDialog({
     ? JSON.stringify(automaticRequest)
     : null;
   // A video made here earlier is looked for too, so reopening the dialog shows it (or its
-  // render's progress) instead of an empty picker: whenever a moment can be exported (bounds
-  // not loaded yet count, as for the automatic request).
-  const exportable = candidates.some((candidate) => {
-    const availability = exportBounds?.[candidate.candidate_id];
-    return availability === undefined || availability.status === "available";
-  });
-  const lookKey = automaticKey ?? (findLatest && exportable ? "latest" : null);
-  // Looking only while there's something to look for: with no exportable moment (every export
-  // unavailable, say) no video could be made, and the picker shows at once.
+  // render's progress) instead of an empty picker, even once the VOD's video is gone: a
+  // finished file plays and downloads without it.
+  const lookKey = automaticKey ?? (findLatest ? "latest" : null);
+  // Looking only while there's something to look for; otherwise the picker shows at once.
   const [stage, setStage] = useState<Stage>(() =>
     lookKey !== null ? { kind: "looking" } : { kind: "picking" },
   );
@@ -290,6 +319,11 @@ export function HighlightsDialog({
       start_s: trims[candidate.candidate_id].start_s,
       end_s: trims[candidate.candidate_id].end_s,
     }));
+  // A new video needs each ticked moment's video (a finished one doesn't, above).
+  const goneCount = segments.filter(
+    (segment) => exportBounds?.[segment.candidate_id]?.status === "unavailable",
+  ).length;
+  const sourceGone = goneCount > 0;
   const invalidSegment = segments.find((segment) => {
     const bounds = segmentBoundsFor(
       exportBounds?.[segment.candidate_id],
@@ -302,8 +336,14 @@ export function HighlightsDialog({
     0,
   );
 
-  /** Start or pick up a render with `first`, then poll it until it's done or failed. */
-  async function follow(first: () => Promise<HighlightsVideo>) {
+  /**
+   * Start or pick up a render with `first`, then poll it until it's done or failed. `request` is
+   * what it was asked for, kept for Try again and Adjust the moments.
+   */
+  async function follow(
+    first: () => Promise<HighlightsVideo>,
+    request: CreateHighlightsRequest | null,
+  ) {
     if (running.current) return;
     running.current = true;
     setStage({ kind: "making", highlights: null });
@@ -326,6 +366,7 @@ export function HighlightsDialog({
           kind: "failed",
           message:
             current.error?.message ?? "Rendering the highlights video failed.",
+          request: request ?? requestOf(current),
         });
         return;
       }
@@ -348,45 +389,86 @@ export function HighlightsDialog({
         error instanceof ApiRequestError
           ? error.error.message
           : SERVER_UNREACHABLE_MESSAGE;
-      setStage({ kind: "failed", message });
+      setStage({ kind: "failed", message, request });
     } finally {
       running.current = false;
     }
   }
 
-  function make() {
+  /** Ask for `request`, by default the picker's moments, order and captions. */
+  function make(request: CreateHighlightsRequest = pickedRequest()) {
+    void follow(
+      async () => (await getApiClient().createHighlights(request)).highlights,
+      request,
+    );
+  }
+
+  function pickedRequest(): CreateHighlightsRequest {
     const captioned = captionsAllowed ? captions : false;
-    void follow(async () => {
-      const request: CreateHighlightsRequest = {
-        job_id: jobId,
-        segments,
-        order,
-        captions: captioned,
-        ...(captioned && captionStyle ? { caption_style: captionStyle } : {}),
-        // Left out when they're the style's own look, as the automatic video asks (§ 6.1a).
-        ...(captioned && captionOptions
-          ? { caption_options: captionOptions }
-          : {}),
-      };
-      return (await getApiClient().createHighlights(request)).highlights;
-    });
+    return {
+      job_id: jobId,
+      segments,
+      order,
+      captions: captioned,
+      ...(captioned && captionStyle ? { caption_style: captionStyle } : {}),
+      // Left out when they're the style's own look, as the automatic video asks (§ 6.1a).
+      ...(captioned && captionOptions
+        ? { caption_options: captionOptions }
+        : {}),
+    };
+  }
+
+  /** Back to the picker, set to `request`'s moments, trims, order and captions. */
+  function adjust(request: CreateHighlightsRequest | null) {
+    if (request?.segments) {
+      const picked = new Map(
+        request.segments.map((segment) => [segment.candidate_id, segment]),
+      );
+      setOverrides(
+        Object.fromEntries(
+          candidates.map((candidate) => {
+            const segment = picked.get(candidate.candidate_id);
+            return [
+              candidate.candidate_id,
+              segment
+                ? {
+                    checked: true,
+                    start_s: segment.start_s,
+                    end_s: segment.end_s,
+                  }
+                : { checked: false },
+            ];
+          }),
+        ),
+      );
+      setOrder(request.order ?? "chronological");
+      setCaptions(request.captions ?? false);
+      if (request.captions)
+        setOptionsChoice(normalizedCaptionOptions(request.caption_options));
+    }
+    setStage({ kind: "picking" });
   }
 
   // Picks up the found video with the latest `follow`, without making the search an effect of
-  // every render.
+  // every render. A waiting automatic video is asked for again (`promote`), which moves it up
+  // the render queue (§ 6.1a).
   const showFound = useEffectEvent(
-    (video: HighlightsVideo, request: CreateHighlightsRequest | null) => {
-      void follow(async () =>
-        video.state === "queued" && request !== null
-          ? (await getApiClient().createHighlights(request)).highlights
-          : video,
+    (video: HighlightsVideo, promote: CreateHighlightsRequest | null) => {
+      void follow(
+        async () =>
+          video.state === "queued" && promote !== null
+            ? (await getApiClient().createHighlights(promote)).highlights
+            : video,
+        promote ?? requestOf(video),
       );
     },
   );
 
   useEffect(() => {
     if (lookKey === null || lookedFor.current) return;
-    // The job's automatic video first; else the newest one made here (`latest`).
+    // With `findLatest`, the newest video made here wins: one the user made, else the job's
+    // automatic one (`request`), else (an older server that doesn't mark automatic renders)
+    // the newest of all. Without it, only the automatic one.
     const request =
       lookKey === "latest"
         ? null
@@ -407,19 +489,30 @@ export function HighlightsDialog({
           .sort((a, b) => b.created_at.localeCompare(a.created_at))
           .slice(0, FIND_AT_MOST);
         let newest: HighlightsVideo | null = null;
+        let automaticVideo: HighlightsVideo | null = null;
         for (const entry of listed) {
           const video = await client.getHighlights(entry.render_id);
           if (cancelled) return;
           newest ??= video;
-          if (request === null) break;
-          if (!isHighlightsFor(video, request)) continue;
-          lookedFor.current = true;
-          if (!running.current) showFound(video, request);
-          return;
+          const isAutomatic =
+            request !== null && isHighlightsFor(video, request);
+          if (isAutomatic) {
+            automaticVideo ??= video;
+            if (!findLatest) break;
+          } else if (findLatest && entry.automatic !== true) {
+            // The newest one the user made (or, from an older server, one that isn't the
+            // automatic request's).
+            lookedFor.current = true;
+            if (!running.current) showFound(video, null);
+            return;
+          }
         }
-        if (newest !== null && findLatest) {
+        const found =
+          automaticVideo ?? (findLatest && request === null ? newest : null);
+        if (found !== null) {
           lookedFor.current = true;
-          if (!running.current) showFound(newest, null);
+          if (!running.current)
+            showFound(found, found === automaticVideo ? request : null);
           return;
         }
       } catch {
@@ -441,7 +534,8 @@ export function HighlightsDialog({
   const canMake =
     segments.length > 0 &&
     totalS <= MAX_TOTAL_S &&
-    invalidSegment === undefined;
+    invalidSegment === undefined &&
+    !sourceGone;
 
   // One status line under the title while the video is made. Picking explains itself behind
   // (i) tips, and a finished video says so once, beside its player.
@@ -700,7 +794,11 @@ export function HighlightsDialog({
               title="Couldn't make the highlights video"
               message={stage.message}
               primaryAction={
-                <Button ref={retryRef} size="sm" onClick={make}>
+                <Button
+                  ref={retryRef}
+                  size="sm"
+                  onClick={() => make(stage.request ?? undefined)}
+                >
                   Try again
                 </Button>
               }
@@ -708,7 +806,7 @@ export function HighlightsDialog({
                 <Button
                   variant="ghost"
                   size="sm"
-                  onClick={() => setStage({ kind: "picking" })}
+                  onClick={() => adjust(stage.request)}
                 >
                   Adjust the moments
                 </Button>
@@ -772,7 +870,7 @@ export function HighlightsDialog({
         <div className="flex flex-col gap-3 border-t border-border-subtle px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
           <p
             className={`text-sm ${
-              invalidSegment || overBudget
+              sourceGone || invalidSegment || overBudget
                 ? "font-medium text-status-warning"
                 : "text-ink-secondary"
             }`}
@@ -780,15 +878,19 @@ export function HighlightsDialog({
           >
             {segments.length === 0
               ? "Tick at least one moment."
-              : invalidSegment
-                ? "Check that each ticked moment stays within its allowed range and max length."
-                : `${segments.length} ${
-                    segments.length === 1 ? "moment" : "moments"
-                  } · ${formatTime(totalS)} together`}
-            {overBudget && " · over 15 minutes, untick some"}
+              : sourceGone
+                ? goneCount === segments.length
+                  ? "This stream's video isn't available, so a new video can't be made."
+                  : "Some ticked moments' video isn't available. Untick them to make the video."
+                : invalidSegment
+                  ? "Check that each ticked moment stays within its allowed range and max length."
+                  : `${segments.length} ${
+                      segments.length === 1 ? "moment" : "moments"
+                    } · ${formatTime(totalS)} together`}
+            {overBudget && !sourceGone && " · over 15 minutes, untick some"}
           </p>
           <Button
-            onClick={make}
+            onClick={() => make()}
             disabled={!canMake}
             className="w-full sm:w-auto"
           >
