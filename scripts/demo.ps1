@@ -161,6 +161,23 @@ function Request-TwitchCredentials {
 if ($ApiPort -lt 1 -or $ApiPort -gt 65535 -or $WebPort -lt 1 -or $WebPort -gt 65535 -or $ApiPort -eq $WebPort) {
     Fail "Choose different -ApiPort and -WebPort values between 1 and 65535."
 }
+$LauncherDir = Join-Path $Root ".launcher"
+$ServersFile = Join-Path $LauncherDir "servers.pid"
+if ($Packaged -and (Test-Path $ServersFile)) {
+    # Servers a previous launch started but never stopped (its window was closed instead of
+    # pressing Enter). Only the IDs this launcher wrote are stopped, and only uv/node/python ones.
+    foreach ($line in Get-Content $ServersFile) {
+        $id = 0
+        if (-not [int]::TryParse($line.Trim(), [ref]$id)) { continue }
+        $old = Get-Process -Id $id -ErrorAction SilentlyContinue
+        if ($old -and $old.ProcessName -in @("uv", "node", "python")) {
+            Write-Host "Stopping AutoClipper left running by an earlier window (process $id)."
+            try { taskkill.exe /PID $id /T /F 2>$null | Out-Null } catch { }
+        }
+    }
+    Remove-Item -Force $ServersFile -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 1
+}
 if ($Packaged -and ((Test-Port $ApiPort) -or (Test-Port $WebPort))) {
     Fail "Port $ApiPort or $WebPort is busy. Stop the other app or choose different ports with -ApiPort N and -WebPort N."
 }
@@ -172,7 +189,8 @@ if ($Packaged) {
         Install-Prerequisite "uv" "astral-sh.uv"
     }
     $NodeMajor = (Get-Content -Raw (Join-Path $Root "web\.nvmrc")).Trim()
-    if (-not (Test-NodeLts $NodeMajor)) { Install-Prerequisite "Node.js $NodeMajor LTS" "OpenJS.NodeJS.LTS" }
+    # web/package.json pins Node $NodeMajor.x; winget's "LTS" package can be a newer major.
+    if (-not (Test-NodeLts $NodeMajor)) { Install-Prerequisite "Node.js $NodeMajor LTS" "OpenJS.NodeJS.$NodeMajor" }
     if (-not (Test-NodeLts $NodeMajor)) {
         Fail "Node.js $NodeMajor LTS with npm is required. Reopen AutoClipper or install this version from https://nodejs.org/."
     }
@@ -312,7 +330,7 @@ if ($Packaged) {
         Fail "Port $ApiPort or $WebPort is busy. Stop the other app or choose different ports with -ApiPort N and -WebPort N."
     }
     if ($Cors) { $env:AUTOCLIPPER_CORS_ORIGINS = $Cors }
-    $Logs = Join-Path $Root ".launcher"
+    $Logs = $LauncherDir
     New-Item -ItemType Directory -Force -Path $Logs | Out-Null
     $Servers = @()
     try {
@@ -325,6 +343,8 @@ if ($Packaged) {
             "node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", $WebPort
         ) -WorkingDirectory (Join-Path $Root "web") -WindowStyle Hidden -PassThru `
             -RedirectStandardOutput (Join-Path $Logs "web.log") -RedirectStandardError (Join-Path $Logs "web-errors.log")
+        # Remember the servers, so a launch after this window was closed can stop them.
+        Set-Content -Path $ServersFile -Value ($Servers | ForEach-Object { $_.Id }) -Encoding ascii
         if (-not (Wait-ForApp $Servers)) { Fail "AutoClipper could not start. See the logs in $Logs." }
         Write-Host "`nAutoClipper is running ($Jobs mode) at $WebUrl." -ForegroundColor Green
         if ($Mock) { Write-Host "To try a sample, paste https://www.twitch.tv/videos/9000000001 on the start page." }
@@ -339,6 +359,7 @@ if ($Packaged) {
             }
             $server.Dispose()
         }
+        Remove-Item -Force $ServersFile -ErrorAction SilentlyContinue
     }
     exit 0
 }
