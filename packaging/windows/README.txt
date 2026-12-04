@@ -1,26 +1,60 @@
 AutoClipper for Windows
+=======================
 
-AutoClipper finds highlights in Twitch recordings and turns them into clips.
+AutoClipper finds the best moments in long Twitch VODs and turns them into
+ready-to-post vertical clips or a 16:9 highlights video.
 
-1. Extract the entire ZIP into a folder you can write to, such as Documents.
-2. Double-click AutoClipper.cmd. Windows 10 or 11 and internet access are required.
-3. If uv or Node.js 24 LTS is missing, the launcher offers to install it through
-   winget. It shows each command before asking you to approve it.
-4. For real Twitch recordings, enter your Twitch app's Client ID and Client
-   Secret from https://dev.twitch.tv/console. Press Enter to try sample mode.
-5. Wait for setup to finish and the app to open in your browser. The first run
-   can take several minutes to download dependencies and build the web app.
-   Later launches reuse the installs and build. In sample mode, try this link:
-   https://www.twitch.tv/videos/9000000001
+Installing (Windows SmartScreen)
+--------------------------------
+AutoClipper-Setup.exe is not code-signed yet, so Windows SmartScreen may show
+"Windows protected your PC" when you run it. Click "More info", then "Run
+anyway". The installer installs for your Windows account only under
+%LOCALAPPDATA%\Programs\AutoClipper — no administrator privileges are required.
 
-Press Enter in the AutoClipper window to stop the app. Open AutoClipper.cmd
-again to restart. To add credentials later, edit .env in the extracted folder
-and restart. Treat .env as private.
+First launch
+------------
+Open AutoClipper from the Start Menu (or the optional Desktop shortcut).
+On first launch, a small "Setting up AutoClipper..." window downloads Python
+3.12 and the locked Python packages once (typically 1-2 minutes, internet
+access required). After setup completes, AutoClipper opens in its own app
+window. Later launches skip setup and open in a few seconds.
 
-By default, downloaded VOD data goes in data, and jobs and exports go in
-artifacts, both inside the extracted folder. The pinned video tools are stored
-under %LOCALAPPDATA%\AutoClipper\tools for your Windows account.
+Closing the AutoClipper window stops the local backend and web servers
+automatically. Launching AutoClipper again while it is already open focuses
+the running window instead of starting a second copy.
 
-To uninstall, stop AutoClipper, save any clips or data you want to keep, and
-delete the extracted folder. Remove the managed tools folder if you don't
-use it with another copy. uv and Node.js can be removed separately.
+Tools and Twitch credentials
+----------------------------
+If FFmpeg, TwitchDownloaderCLI, or Twitch API keys are missing, AutoClipper
+still opens and shows what is needed in the top bar's setup menu (where you
+can download FFmpeg and TwitchDownloaderCLI in one click).
+
+To analyze real Twitch VODs, create an app at https://dev.twitch.tv/console
+and add your TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET to:
+
+  %LOCALAPPDATA%\AutoClipper\.env
+
+Then close and reopen AutoClipper. Treat .env as private.
+
+Where your data lives
+---------------------
+All user data is stored outside the install folder under:
+
+  %LOCALAPPDATA%\AutoClipper\
+
+  - .env           Your settings and Twitch API keys
+  - data\          Downloaded VOD chat, audio and video segments
+  - artifacts\     Analysis library, exports, highlights and caches
+  - tools\         Managed FFmpeg, FFprobe and TwitchDownloaderCLI
+  - logs\          Launcher, setup and server logs
+  - edge-profile\  Isolated app window profile
+
+Updating or reinstalling AutoClipper keeps everything in this folder intact.
+
+Uninstalling
+------------
+Uninstall AutoClipper from Windows Settings -> Apps -> Installed apps.
+Uninstalling removes the program files, Start Menu/Desktop shortcuts and
+Python runtime, while preserving your user data in %LOCALAPPDATA%\AutoClipper.
+Delete that folder manually if you also want to remove your clips, data and
+settings.

@@ -261,6 +261,34 @@ describe("HTTP API client", () => {
     );
   });
 
+  it("prefers window.__AUTOCLIPPER_RUNTIME_CONFIG__ when no explicit config is passed", () => {
+    vi.stubGlobal("window", {
+      __AUTOCLIPPER_RUNTIME_CONFIG__: {
+        apiOrigin: "http://127.0.0.1:3811",
+      },
+    });
+    try {
+      expect(resolveApiOrigin()).toBe("http://127.0.0.1:3811");
+      expect(isMockMode()).toBe(false);
+
+      vi.stubGlobal("window", {
+        __AUTOCLIPPER_RUNTIME_CONFIG__: {
+          apiOrigin: "http://127.0.0.1:3811",
+          apiMode: "mock",
+        },
+      });
+      expect(resolveApiOrigin()).toBeNull();
+      expect(isMockMode()).toBe(true);
+
+      // Explicit config overrides the runtime window config.
+      expect(
+        resolveApiOrigin({ origin: "http://127.0.0.1:8000", mode: "http" }),
+      ).toBe("http://127.0.0.1:8000");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("fetches and starts managed tool setup via /tools/setup", async () => {
     const setupBody = {
       state: "running",
