@@ -430,16 +430,24 @@ export function CaptionsPanelContent({
           onCheckedChange={(checked) => onChange(checked, style)}
         />
       </div>
-      <CaptionStylePicker
-        styles={styles}
-        layout="grid"
-        columns={2}
-        aspect="16/9"
-        value={style}
-        captionOptions={captionOptions}
-        disabled={!usable}
-        onChange={(next) => onChange(true, next)}
-      />
+      {/* Faded while captions are off, like the colours below; picking a style turns them on. */}
+      <div
+        data-testid="caption-styles"
+        className={`transition-opacity duration-150 ${
+          captions && usable ? "" : "opacity-50 hover:opacity-80"
+        }`}
+      >
+        <CaptionStylePicker
+          styles={styles}
+          layout="grid"
+          columns={2}
+          aspect="16/9"
+          value={style}
+          captionOptions={captionOptions}
+          disabled={!usable}
+          onChange={(next) => onChange(true, next)}
+        />
+      </div>
       {onCaptionOptionsChange && (
         // The canvas beside it shows the colours and the placement over the video; without a
         // video the control shows its own preview.
