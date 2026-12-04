@@ -31,6 +31,7 @@ import {
   looksAbsolute,
   VIDEO_FILE_ACCEPT,
 } from "@/lib/api/vod";
+import { LINK_FOCUS_EVENT, takeLinkFocus } from "@/lib/link-focus";
 import { loadProfiles, pickProfile } from "@/lib/profiles";
 import { useAnalysesStarted } from "@/lib/start-session";
 import { trackChannelHref } from "@/lib/tracked-channels";
@@ -150,6 +151,20 @@ function ComposerForm() {
   useEffect(() => {
     if (pathMode) pathInputRef.current?.focus();
   }, [pathMode]);
+
+  // "New" in the sidebar: focus the link box, whether this page was already showing or
+  // opens (or shows again) because of it.
+  useEffect(() => {
+    function focusLink() {
+      if (!takeLinkFocus()) return;
+      const input = linkInputRef.current;
+      input?.focus();
+      input?.select();
+    }
+    focusLink();
+    window.addEventListener(LINK_FOCUS_EVENT, focusLink);
+    return () => window.removeEventListener(LINK_FOCUS_EVENT, focusLink);
+  }, []);
 
   function attach(file: File) {
     setFileError(null);

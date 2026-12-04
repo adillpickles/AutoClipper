@@ -25,6 +25,7 @@ import {
 } from "@/components/shell/sidebar-state";
 import { Breadcrumbs, TopBarTitle } from "@/components/shell/top-bar-title";
 import { JOBS_CHANGED_EVENT } from "@/lib/api/events";
+import { LINK_FOCUS_EVENT, takeLinkFocus } from "@/lib/link-focus";
 import type { ListJobsParams } from "@/lib/api/types";
 
 const state = vi.hoisted(() => ({
@@ -123,12 +124,15 @@ describe("sidebar", () => {
     expect(link("Settings").getAttribute("href")).toBe("/settings");
     expect(link("Library").getAttribute("aria-current")).toBe("page");
     expect(link("Home").getAttribute("aria-current")).toBeNull();
-    // The New button starts an analysis on the start page.
-    expect(
-      within(nav)
-        .getAllByRole("link", { name: "New analysis" })
-        .every((a) => a.getAttribute("href") === "/"),
-    ).toBe(true);
+    // The New button starts an analysis on the start page, with its link box focused.
+    const news = within(nav).getAllByRole("link", { name: "New analysis" });
+    expect(news.every((a) => a.getAttribute("href") === "/")).toBe(true);
+    const focusAsked = vi.fn();
+    window.addEventListener(LINK_FOCUS_EVENT, focusAsked);
+    fireEvent.click(news[0]);
+    window.removeEventListener(LINK_FOCUS_EVENT, focusAsked);
+    expect(focusAsked).toHaveBeenCalledTimes(1);
+    expect(takeLinkFocus()).toBe(true);
     await flush();
   });
 
