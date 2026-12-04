@@ -1,0 +1,24 @@
+# exp-005: logistic regression on dataset v1, fold 0, next to the exp-004 baselines (#42).
+# Run: see README.md. Every value here is recorded in metrics.json.
+experiment_id: exp-005-logreg
+dataset_version: v1
+fold: 0
+split: val
+seed: 0                  # bootstrap resampling of VODs
+model: logreg
+params:                  # the scorer's defaults, written out
+  c: 1.0
+  max_iter: 1000
+training_seeds: [0, 1, 2]  # logistic regression is deterministic; three runs show it
+feature_families: [chat, audio]
+exclude_features: []
+random_seed_range: [0, 99]  # Inclusive.
+candidate_params:        # exp-004's, unchanged
+  smooth_windows: 3
+  min_gap_s: 60
+  pre_s: 20
+  post_s: 10
+  min_len_s: 20
+  max_len_s: 45
+  shortlist_k: 50
+  half_peak: 0.5
