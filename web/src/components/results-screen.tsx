@@ -36,6 +36,7 @@ import {
   useClipExports,
   type ClipExports,
 } from "@/components/results/use-clip-exports";
+import { useFinishedHighlights } from "@/components/results/use-finished-highlights";
 import { useJobResult } from "@/components/results/use-job-result";
 import { TopBarTitle } from "@/components/shell/top-bar-title";
 import { Button, ButtonLink } from "@/components/ui/button";
@@ -323,6 +324,11 @@ function ResultsView({
   );
   const ready = top.filter((c) => isClipReady(clips[c.candidate_id])).length;
   // Clips on their way (asked for, queued or rendering): idle, failed or unavailable ones aren't.
+  // Asked again when the dialog closes and as clips finish (the job's own video comes after).
+  const highlightsReadyS = useFinishedHighlights(
+    jobId,
+    `${highlightsOpen}:${ready}`,
+  );
   const rendering = top.filter((c) =>
     isClipWorking(clips[c.candidate_id]),
   ).length;
@@ -451,6 +457,7 @@ function ResultsView({
           ready={ready}
           rendering={rendering}
           notes={notes}
+          highlightsReadyS={highlightsReadyS}
           onOpenHighlights={() => setHighlightsOpen(true)}
         />
 

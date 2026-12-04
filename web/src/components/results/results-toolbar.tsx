@@ -22,6 +22,7 @@ import { Popover } from "@/components/ui/popover";
 import { Spinner } from "@/components/ui/progress";
 import { SegmentedToggle } from "@/components/ui/segmented-toggle";
 import { Tooltip } from "@/components/ui/tooltip";
+import { formatTime } from "@/lib/format";
 import { PHONE_QUERY, useMediaQuery } from "@/lib/use-media-query";
 
 export type ResultsView = "grid" | "list" | "timeline";
@@ -91,6 +92,7 @@ export function ResultsToolbar({
   ready,
   rendering,
   notes,
+  highlightsReadyS = null,
   onOpenHighlights,
 }: {
   jobId: string;
@@ -102,6 +104,8 @@ export function ResultsToolbar({
   /** Clips still on their way (queued or rendering): "Rendering" shows while there are any. */
   rendering: number;
   notes: readonly ResultsNote[];
+  /** The length of the job's finished highlights video, or null when it has none yet. */
+  highlightsReadyS?: number | null;
   onOpenHighlights: () => void;
 }) {
   const archives = useArchiveDownloads(jobId);
@@ -176,15 +180,36 @@ export function ResultsToolbar({
           {shown > 0 && (
             <>
               {/* Icon-only with a tooltip on a phone, so the toolbar fits on two rows. */}
-              <Tooltip content="Highlights video" disabled={!phone}>
+              <Tooltip
+                content={
+                  highlightsReadyS === null
+                    ? "Highlights video"
+                    : "Highlights video · ready"
+                }
+                disabled={!phone}
+              >
                 <Button
                   variant="ghost"
                   size="sm"
                   onClick={onOpenHighlights}
-                  className="max-sm:w-8 max-sm:px-0"
+                  className="relative max-sm:w-8 max-sm:px-0"
                 >
                   <FilmIcon />
                   <span className="max-sm:sr-only">Highlights video</span>
+                  {highlightsReadyS !== null && (
+                    // A finished video: a green dot and its length (a dot alone on a phone).
+                    // Drawn only, so the button keeps its name.
+                    <span
+                      aria-hidden="true"
+                      data-testid="highlights-ready"
+                      className="inline-flex items-center gap-1 text-xs text-ink-tertiary tabular-nums max-sm:absolute max-sm:top-1 max-sm:right-1"
+                    >
+                      <span className="size-1.5 rounded-full bg-status-done" />
+                      <span className="max-sm:hidden">
+                        {formatTime(highlightsReadyS)}
+                      </span>
+                    </span>
+                  )}
                 </Button>
               </Tooltip>
               <ArchiveDownloadMenu
