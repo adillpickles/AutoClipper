@@ -17,6 +17,7 @@ import { AttachedFile, uploadPercent } from "@/components/start/attached-file";
 import { toneStyle } from "@/components/start/output-tone";
 import { Avatar } from "@/components/ui/avatar";
 import { Button, ButtonLink, FOCUS_RING } from "@/components/ui/button";
+import { Tooltip } from "@/components/ui/tooltip";
 import { ErrorState } from "@/components/ui/error-state";
 import { IconButton } from "@/components/ui/icon-button";
 import {
@@ -256,20 +257,26 @@ function AnalyzedBefore({
           variant="secondary"
           size="sm"
         >
-          Open results
+          Open previous results
         </ButtonLink>
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={disabled}
-          aria-busy={busy || undefined}
-          onClick={onReanalyze}
+        {/* Find moments reuses a finished analysis with the same settings; this one doesn't. */}
+        <Tooltip
+          content="Analyze it again from scratch, even with the same settings"
+          describe
         >
-          <RefreshIcon
-            className={`size-4 ${busy ? "motion-safe:animate-spin" : ""}`}
-          />
-          {busy ? "Starting…" : "Re-analyze"}
-        </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={disabled}
+            aria-busy={busy || undefined}
+            onClick={onReanalyze}
+          >
+            <RefreshIcon
+              className={`size-4 ${busy ? "motion-safe:animate-spin" : ""}`}
+            />
+            {busy ? "Starting…" : "Re-analyze"}
+          </Button>
+        </Tooltip>
       </div>
     </div>
   );

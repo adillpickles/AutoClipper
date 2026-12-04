@@ -151,7 +151,7 @@ test("demo path: set up, analyze, review clips, open highlights, edit a clip, st
   const setup = setupPage(page);
   await expect(setup.analyzedBefore).toBeVisible();
   await expect(
-    setup.analyzedBefore.getByRole("link", { name: /open results/i }),
+    setup.analyzedBefore.getByRole("link", { name: /open previous results/i }),
   ).toHaveAttribute("href", new URL(resultsUrl).pathname);
   await setup.findMoments.click();
   await page.waitForURL((url) => url.searchParams.get("reused") === "1");
