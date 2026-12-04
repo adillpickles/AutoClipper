@@ -521,7 +521,7 @@ describe("ClipIconActions", () => {
     fireEvent.click(screen.getByRole("button", { name: "Share clip 2" }));
     await act(async () => {
       fireEvent.click(
-        screen.getByRole("menuitem", { name: /Copy VOD timestamp link/ }),
+        screen.getByRole("menuitem", { name: /Copy VOD link at this moment/ }),
       );
     });
     expect(writeText).toHaveBeenCalledWith(
