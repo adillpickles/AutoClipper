@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { existsSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { cleanup, render } from "@testing-library/react";
@@ -28,7 +28,7 @@ describe("LayoutThumb", () => {
     for (const layout of SETUP_LAYOUTS) {
       const { container } = render(<LayoutThumb layout={layout} />);
       const image = container.querySelector("img") as HTMLImageElement;
-      expect(image.getAttribute("src")).toBe(`/layouts/${layout}.webp`);
+      expect(image.getAttribute("src")).toBe(`/layouts/previews.svg#${layout}`);
       // The picker names the option; the picture adds nothing for a screen reader.
       expect(image.getAttribute("alt")).toBe("");
       expect(image.className).toContain("object-contain");
@@ -36,15 +36,21 @@ describe("LayoutThumb", () => {
     }
   });
 
-  it("has a small committed picture for every layout and the example frame", () => {
-    const sources = [
-      ...SETUP_LAYOUTS.map(layoutPreviewSrc),
-      LAYOUT_EXAMPLE_FRAME_SRC,
-    ];
-    for (const src of sources) {
-      const path = publicFile(src);
-      expect(existsSync(path), src).toBe(true);
-      expect(statSync(path).size, src).toBeLessThan(40 * 1024);
+  it("defines the 16:9 source and all four 9:16 views in one small SVG", () => {
+    const origin = "http://localhost";
+    const source = new URL(LAYOUT_EXAMPLE_FRAME_SRC, origin);
+    const svg = readFileSync(publicFile(source.pathname), "utf8");
+    const doc = new DOMParser().parseFromString(svg, "image/svg+xml");
+    expect(doc.documentElement.localName).toBe("svg");
+    expect(doc.documentElement.getAttribute("viewBox")).toBe("0 0 320 180");
+    expect(Buffer.byteLength(svg)).toBeLessThan(40 * 1024);
+
+    for (const layout of SETUP_LAYOUTS) {
+      const view = new URL(layoutPreviewSrc(layout), origin);
+      expect(view.pathname).toBe(source.pathname);
+      const box = doc.getElementById(view.hash.slice(1));
+      expect(box?.localName).toBe("view");
+      expect(box?.getAttribute("viewBox")).toMatch(/ 180 320$/);
     }
   });
 });

@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { settingsPage, startPage } from "./selectors";
 
@@ -6,6 +6,12 @@ import { settingsPage, startPage } from "./selectors";
 const BACKEND = Boolean(process.env.E2E_API_ORIGIN?.trim());
 const DESKTOP = { width: 1440, height: 900 };
 const PHONE = { width: 375, height: 812 };
+
+async function imageRatio(picture: Locator) {
+  return picture.evaluate((element: HTMLImageElement) =>
+    element.naturalHeight ? element.naturalWidth / element.naturalHeight : 0,
+  );
+}
 
 // Settings (#270): profiles saved there are the start page's presets. Tests run in parallel
 // against one backend in the E2E_API_ORIGIN variant, so this only adds and removes its own
@@ -138,15 +144,10 @@ test("the layouts show their example pictures and say what each one does", async
     await expect(settings.layouts).toBeVisible();
     const options = settings.layouts.getByRole("radio");
     await expect(options).toHaveCount(4);
-    // Every picture loaded (a missing file would leave it 0 wide).
-    for (const image of await settings.layouts.locator("img").all()) {
-      await expect
-        .poll(() =>
-          image.evaluate(
-            (element) => (element as HTMLImageElement).naturalWidth,
-          ),
-        )
-        .toBeGreaterThan(0);
+    const pictures = settings.layouts.locator("img");
+    await expect(pictures).toHaveCount(4);
+    for (const picture of await pictures.all()) {
+      await expect.poll(() => imageRatio(picture)).toBeCloseTo(9 / 16, 2);
     }
     const fill = settings.layouts.getByRole("radio", { name: /^fill$/i });
     await expect(fill).toHaveAccessibleDescription(
@@ -163,6 +164,10 @@ test("the layouts show their example pictures and say what each one does", async
       );
       expect(overflow).toBeLessThanOrEqual(0);
     } else {
+      const source = settings.editor.getByAltText(
+        /^a drawn example of a game stream/i,
+      );
+      await expect.poll(() => imageRatio(source)).toBeCloseTo(16 / 9, 2);
       await expect(
         settings.layouts.getByText("The whole stream on a blurred backdrop"),
       ).toBeVisible();

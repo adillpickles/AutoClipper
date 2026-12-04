@@ -199,7 +199,7 @@ describe("CaptionOptionsControl", () => {
     );
     const preview = screen.getByTestId("caption-options-preview");
     expect(preview.querySelector("img")?.getAttribute("src")).toBe(
-      "/layouts/stacked.webp",
+      "/layouts/previews.svg#stacked",
     );
     expect(
       preview

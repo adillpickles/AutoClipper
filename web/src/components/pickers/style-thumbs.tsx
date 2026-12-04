@@ -7,17 +7,18 @@ import type { SetupLayout } from "@/lib/profiles";
 
 import { CaptionSampleText } from "./style-samples";
 
+const LAYOUT_ART_SRC = "/layouts/previews.svg";
+
 /**
- * The example picture of `layout`: one drawn 16:9 frame (a made-up game with a facecam inset)
- * put through the layout with the renderer's geometry, so the four pictures differ the way the
- * exported clips do. `public/layouts/`, drawn by `scripts/make-layout-previews.mjs`.
+ * Each named SVG view shows a 9:16 composition of the same source frame, following the
+ * renderer's framing.
  */
 export function layoutPreviewSrc(layout: SetupLayout): string {
-  return `/layouts/${layout}.webp`;
+  return `${LAYOUT_ART_SRC}#${layout}`;
 }
 
-/** The 16:9 example frame the layout pictures are made from. */
-export const LAYOUT_EXAMPLE_FRAME_SRC = "/layouts/frame.webp";
+/** The 16:9 source has a separate URL so its intrinsic size is cached separately. */
+export const LAYOUT_EXAMPLE_FRAME_SRC = `${LAYOUT_ART_SRC}?view=frame`;
 
 /**
  * The example picture of `layout`, filling its frame. A frame of another shape shows the whole
