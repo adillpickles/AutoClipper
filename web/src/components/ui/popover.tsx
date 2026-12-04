@@ -167,6 +167,7 @@ export function Popover({
             id={id}
             role="dialog"
             aria-label={label}
+            data-floating-panel=""
             tabIndex={-1}
             onKeyDown={handlePanelKeyDown}
             className={`${FLOATING_PANEL} p-3 ${className}`}

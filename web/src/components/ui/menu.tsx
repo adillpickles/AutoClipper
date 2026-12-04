@@ -178,6 +178,7 @@ export function Menu({
               id={id}
               role="menu"
               aria-label={label}
+              data-floating-panel=""
               tabIndex={-1}
               onKeyDown={handleMenuKeyDown}
               className={`${FLOATING_PANEL} flex min-w-44 flex-col p-1 ${className}`}

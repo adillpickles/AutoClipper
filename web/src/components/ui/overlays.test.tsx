@@ -485,6 +485,38 @@ describe("nested overlays", () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
+  it("opens an (i) tip and a menu inside a dialog, with focus staying in them", () => {
+    // Both are portaled to <body>: the dialog's focus trap must not pull focus back and shut them.
+    const onClose = vi.fn();
+    render(
+      <Dialog labelledBy="hl-title" onClose={onClose}>
+        <h2 id="hl-title">Highlights video</h2>
+        <InfoTip label="About the moments">Untick a moment.</InfoTip>
+        <Menu
+          label="Share"
+          trigger={(props) => (
+            <button type="button" {...props}>
+              Share
+            </button>
+          )}
+        >
+          <MenuItem onSelect={() => undefined}>Copy link</MenuItem>
+        </Menu>
+      </Dialog>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "About the moments" }));
+    const tip = screen.getByRole("dialog", { name: "About the moments" });
+    expect(tip.textContent).toContain("Untick a moment.");
+    expect(tip.contains(document.activeElement)).toBe(true);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Share" }));
+    const menu = screen.getByRole("menu", { name: "Share" });
+    expect(menu.contains(document.activeElement)).toBe(true);
+  });
+
   it("closes only the topmost one on Escape or an outside press", () => {
     render(
       <div>
