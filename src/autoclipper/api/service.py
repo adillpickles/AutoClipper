@@ -4219,7 +4219,8 @@ class MockService:
         persisted_fraction_at = [0.0]
 
         def stage_fraction(name: str, fraction: float) -> None:
-            # A measured share of the current stage (#287): the audio download's, as it goes.
+            # A measured share of the current stage: the audio download's (#287) or the chat
+            # download's (#333), as it goes.
             now = self.monotonic()
             with self._lock:
                 rec = self._jobs.get(job_id)

@@ -8,7 +8,7 @@ top candidate -> 16:9 highlights video of the top 3 candidates.
 
 import json
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -264,7 +264,13 @@ def test_synthetic_vod_end_to_end_pipeline(tmp_path: Path) -> None:
     chat_binary.write_bytes(b"")
     chat_binary.chmod(0o755)
 
-    def chat_runner(args: Sequence[str], /, *, timeout_s: float | None) -> CommandResult:
+    def chat_runner(
+        args: Sequence[str],
+        /,
+        *,
+        timeout_s: float | None,
+        on_progress: Callable[[float], None] | None,
+    ) -> CommandResult:
         out_path = Path(args[list(args).index("--output") + 1])
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(json.dumps(chat_payload), encoding="utf-8")

@@ -16,16 +16,18 @@ expected to take no time.
 While the job runs, `JobEstimate` refines that plan (#262, #287):
 
 - A stage that has begun means every earlier stage is done, however long it was expected to take.
-- A stage that measures its progress (the audio download reports its ``stage_fraction``,
-  `stage_progress`) projects its own time left from the speed measured since its first report,
-  with the plan counted as if `PRIOR_WEIGHT` of the stage had already been measured going at
-  the planned speed: seconds per unit of fraction = (seconds measured + `PRIOR_WEIGHT` x planned
-  seconds) / (fraction moved + `PRIOR_WEIGHT`). So the estimate starts at the plan and moves to
-  the measurement as the download goes (halfway at 10 % done) instead of jumping when it starts,
-  and a noisy first few seconds can't swing it far. The speed is measured from the first
-  report, so the time spent opening the download and the part a resumed download already had
-  don't skew it. Only the stage's measured part goes at that speed (`MEASURED_SHARES`: the
-  audio stage's download, not the check and WAV conversion after it, which run at their
+- A stage that measures its progress (the audio download and, from #333, the chat download
+  report their ``stage_fraction``, `stage_progress`) projects its own time left from the speed
+  measured since its first report, with the plan counted as if `PRIOR_WEIGHT` of the stage
+  had already been measured going at the planned speed: seconds per unit of fraction =
+  (seconds measured + `PRIOR_WEIGHT` x planned seconds) / (fraction moved + `PRIOR_WEIGHT`).
+  So the estimate starts at the plan and moves to the measurement as the download goes
+  (halfway at 10 % done) instead of jumping when it starts, and a noisy first few seconds
+  can't swing it far. The speed is measured from the first report, so the time spent opening
+  the download and the part a resumed download already had don't skew it. Only the stage's
+  measured part goes at that speed (`MEASURED_SHARES`: the
+  audio stage's download, not the check and WAV conversion after it, and the chat stage's
+  comment download, not the commenter lookup and writing after it; those run at their
   planned speed).
 - One stage's speed says nothing about another's: the clips are a few API pages, the chat is
   bound by its message count and the audio by the connection. So the stages ahead keep their
@@ -53,6 +55,7 @@ from autoclipper.analyze import (
     AUDIO_CHECK_PER_HOUR_S,
     AUDIO_DOWNLOAD_PER_HOUR_S,
     AUDIO_DOWNLOAD_SHARE,
+    CHAT_DOWNLOAD_SHARE,
 )
 from autoclipper.api.mock import JOB_STAGES
 from autoclipper.ingest.catalog import CatalogEntry
@@ -96,10 +99,14 @@ LOCAL_AUDIO_COST: Final = StageCost(1.0, 5.2)
 PRIOR_WEIGHT: Final = 0.1
 """The share of a measured stage the plan counts as, as if measured at the planned speed."""
 
-MEASURED_SHARES: Final[Mapping[str, float]] = {"downloading_audio": AUDIO_DOWNLOAD_SHARE}
+MEASURED_SHARES: Final[Mapping[str, float]] = {
+    "downloading_chat": CHAT_DOWNLOAD_SHARE,
+    "downloading_audio": AUDIO_DOWNLOAD_SHARE,
+}
 """The part of a stage its reported fraction measures (1 when a stage isn't listed): the audio
 stage reports its download, which ends at this fraction; checking and converting the file is
-the rest."""
+the rest. The chat stage reports its comment download (#333); looking up the commenters and
+writing the file is the rest."""
 
 MIN_LEFT_SHARE: Final = 0.1
 """Work still running is assumed to need at least this share of its expected length more.

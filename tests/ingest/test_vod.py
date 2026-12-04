@@ -155,7 +155,13 @@ class FakeChatTool:
         self.returncode = returncode
         self.calls = 0
 
-    def __call__(self, args: Sequence[str], *, timeout_s: float | None = None) -> CommandResult:
+    def __call__(
+        self,
+        args: Sequence[str],
+        *,
+        timeout_s: float | None = None,
+        on_progress: Callable[[float], None] | None = None,
+    ) -> CommandResult:
         self.calls += 1
         Path(args[list(args).index("--output") + 1]).write_bytes(self.payload)
         return CommandResult(self.returncode, BANNER, "")
@@ -324,7 +330,13 @@ class SequenceChatTool(FakeChatTool):
         self.payloads = payloads
         self.timeout_s: float | None = None
 
-    def __call__(self, args: Sequence[str], *, timeout_s: float | None = None) -> CommandResult:
+    def __call__(
+        self,
+        args: Sequence[str],
+        *,
+        timeout_s: float | None = None,
+        on_progress: Callable[[float], None] | None = None,
+    ) -> CommandResult:
         self.timeout_s = timeout_s
         self.payload = self.payloads[min(self.calls, len(self.payloads) - 1)]
         return super().__call__(args, timeout_s=timeout_s)
@@ -709,7 +721,13 @@ def test_an_interrupted_chat_download_leaves_no_raw_file(tmp_path: Path, chat_bi
     data = tmp_path / "data"
 
     class Interrupted(FakeChatTool):
-        def __call__(self, args: Sequence[str], *, timeout_s: float | None = None) -> CommandResult:
+        def __call__(
+            self,
+            args: Sequence[str],
+            *,
+            timeout_s: float | None = None,
+            on_progress: Callable[[float], None] | None = None,
+        ) -> CommandResult:
             super().__call__(args)  # the raw file, with usernames, is on disk now
             raise KeyboardInterrupt
 
@@ -731,7 +749,13 @@ def test_a_timed_out_chat_download_fails_the_step_and_the_audio_still_runs(
             super().__init__()
             self.timeout_s: float | None = None
 
-        def __call__(self, args: Sequence[str], *, timeout_s: float | None = None) -> CommandResult:
+        def __call__(
+            self,
+            args: Sequence[str],
+            *,
+            timeout_s: float | None = None,
+            on_progress: Callable[[float], None] | None = None,
+        ) -> CommandResult:
             self.timeout_s = timeout_s
             super().__call__(args)  # a partial raw file is on disk now
             raise subprocess.TimeoutExpired(list(args), 2.0)
@@ -1432,7 +1456,13 @@ def test_two_vods_ingested_at_once_are_both_in_the_shared_tables(
     both_downloading = threading.Barrier(2)
 
     class OverlappingChatTool(FakeChatTool):
-        def __call__(self, args: Sequence[str], *, timeout_s: float | None = None) -> CommandResult:
+        def __call__(
+            self,
+            args: Sequence[str],
+            *,
+            timeout_s: float | None = None,
+            on_progress: Callable[[float], None] | None = None,
+        ) -> CommandResult:
             both_downloading.wait(timeout=10.0)  # both runs are past their metadata step
             return super().__call__(args, timeout_s=timeout_s)
 
@@ -1547,3 +1577,47 @@ def test_chat_message_fields_match_the_chat_table_columns() -> None:
     from autoclipper.ingest.chat import ChatMessage
 
     assert [f.name for f in dataclasses.fields(ChatMessage)] == tables.CHAT_MESSAGES.names
+
+
+class ProgressChatTool(FakeChatTool):
+    """A `FakeChatTool` that records the progress callback it gets and reports through it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.on_progress: list[Callable[[float], None] | None] = []
+
+    def __call__(
+        self,
+        args: Sequence[str],
+        *,
+        timeout_s: float | None = None,
+        on_progress: Callable[[float], None] | None = None,
+    ) -> CommandResult:
+        self.on_progress.append(on_progress)
+        if on_progress is not None:
+            on_progress(0.5)
+        return super().__call__(args, timeout_s=timeout_s)
+
+
+@pytest.mark.parametrize(("chat_progress", "reported"), [(True, [0.5]), (False, [])])
+def test_the_chat_download_reports_progress_unless_switched_off(
+    tmp_path: Path, chat_binary: Path, chat_progress: bool, reported: list[float]
+) -> None:
+    """#333: `on_chat_progress` gets the tool's fraction; `IngestTools.chat_progress` off (the
+    kill switch) passes the tool no callback, so it runs as before."""
+    chat = ProgressChatTool()
+    fractions: list[float] = []
+    offline = FakeDownloader(None, error=RuntimeError("no audio in this test"))
+
+    report = ingest_vod(
+        VIDEO_ID,
+        data_dir=tmp_path / "data",
+        tools=replace(
+            tools(chat_binary, chat=chat, downloader=offline), chat_progress=chat_progress
+        ),
+        on_chat_progress=fractions.append,
+    )
+
+    assert outcomes(report)["chat"] == "ok"
+    assert fractions == reported
+    assert (chat.on_progress[0] is None) is (not chat_progress)
