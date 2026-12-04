@@ -802,7 +802,7 @@ describe("ClipEditor", () => {
     });
     api.getJob.mockResolvedValue(makeJob(options));
     const note =
-      "On Split facecam, Top puts the captions on the facecam, across the streamer; Default keeps them on the gameplay.";
+      "On Split facecam, Top puts the captions on the facecam, across the streamer; Default keeps them on the content.";
 
     // The framing found a facecam: the note.
     api.getFraming.mockResolvedValue(FRAMING_READY);
@@ -1057,6 +1057,48 @@ describe("ClipEditor", () => {
     });
     expect(movedRequest.crop.x).toBeCloseTo(FILL_CROP.x - 0.01, 4);
     expect(movedRequest.facecam_crop).toBeUndefined();
+  });
+
+  it("leaves crop mode with Done, Escape or a click away from the crop tools, keeping the boxes", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    api.getFraming.mockResolvedValue(FRAMING_READY);
+
+    render(<ClipEditor />);
+    await readyCanvas();
+    await waitForMediaLimits();
+    await pickLayout("Split facecam");
+    const crop = () => screen.getByRole("button", { name: "Crop" });
+
+    // Done, under the frame.
+    fireEvent.click(crop());
+    const box = screen.getByRole("group", { name: "Content box" });
+    const before = box.style.left;
+    fireEvent.keyDown(box, { key: "ArrowLeft", shiftKey: true });
+    const moved = screen.getByRole("group", { name: "Content box" }).style.left;
+    expect(moved).not.toBe(before);
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(crop().getAttribute("aria-pressed")).toBe("false");
+    expect(screen.queryByTestId("crop-frame")).toBeNull();
+
+    // The move stuck: crop mode opens on it again.
+    fireEvent.click(crop());
+    expect(screen.getByRole("group", { name: "Content box" }).style.left).toBe(
+      moved,
+    );
+
+    // Escape.
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(crop().getAttribute("aria-pressed")).toBe("false");
+
+    // A press on the boxes or the timeline keeps it open; one away from the tools closes it.
+    fireEvent.click(crop());
+    fireEvent.pointerDown(screen.getByRole("group", { name: "Content box" }));
+    fireEvent.pointerDown(screen.getByTestId("editor-timeline"));
+    expect(crop().getAttribute("aria-pressed")).toBe("true");
+    fireEvent.pointerDown(document.body);
+    expect(crop().getAttribute("aria-pressed")).toBe("false");
+    expect(screen.queryByTestId("crop-frame")).toBeNull();
   });
 
   it("closes a tool panel with Escape or its ✕ and returns focus to its strip button", async () => {
@@ -1315,7 +1357,7 @@ describe("ClipEditor", () => {
         right: 1000,
         bottom: 562.5,
       }) as DOMRect;
-    const gameplay = screen.getByRole("group", { name: "Gameplay box" });
+    const gameplay = screen.getByRole("group", { name: "Content box" });
     const facecam = screen.getByRole("group", { name: "Facecam box" });
     expect(gameplay.style.left).toBe("27.5%");
     expect(facecam.style.left).toBe("2%");
@@ -1456,7 +1498,7 @@ describe("ClipEditor", () => {
     // the canvas shows that box.
     const shown = stackedGameplayCrop(source, 0.35, moved);
     expect(Math.round(shown.x * 1920)).toBe(54);
-    const gameplay = screen.getByRole("group", { name: "Gameplay box" });
+    const gameplay = screen.getByRole("group", { name: "Content box" });
     expect(parseFloat(gameplay.style.left) / 100).toBeCloseTo(shown.x, 6);
     const lead = within(canvas).getByLabelText("Preview of clip 1");
     const placement = paneVideoPlacement(

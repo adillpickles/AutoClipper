@@ -27,7 +27,7 @@ import { FollowerVideo } from "./follower-video";
 
 export interface CropBoxSpec {
   id: "main" | "facecam";
-  /** What the box picks: "Gameplay", "Facecam", "Frame", "Screen". */
+  /** What the box picks: "Content", "Facecam", "Frame", "Screen". */
   label: string;
   rect: Rect;
   shape: BoxShape;
@@ -51,7 +51,7 @@ function percent(value: number): string {
   return `${Math.round(value * 100)}%`;
 }
 
-/** "Gameplay box: 27% from the left, 0% from the top, 49% wide, 100% tall." */
+/** "Content box: 27% from the left, 0% from the top, 49% wide, 100% tall." */
 export function describeBox(label: string, rect: Rect): string {
   return `${label} box: ${percent(rect.x)} from the left, ${percent(rect.y)} from the top, ${percent(rect.w)} wide, ${percent(rect.h)} tall.`;
 }

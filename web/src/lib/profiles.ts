@@ -140,7 +140,7 @@ export const LAYOUT_LABELS: Readonly<Record<Layout, string>> = {
 
 /** One short line on what each layout makes, shown with its preview in the layout pickers. */
 export const LAYOUT_DESCRIPTIONS: Readonly<Record<SetupLayout, string>> = {
-  stacked: "Facecam on top, gameplay below",
+  stacked: "Facecam on top, content below",
   center_crop: "Zooms into the middle to fill the screen",
   fit: "The whole stream on a blurred backdrop",
   screenshare: "The whole stream on top, a big facecam below",

@@ -164,10 +164,26 @@ export type FramingState =
 const OVERLAY_PANEL =
   "flex max-w-full flex-col items-center gap-3 rounded-card bg-black/80 px-4 py-4 backdrop-blur-sm";
 
+/** Where a pointer press keeps crop mode open: the crop tools, menus, panels and timeline. */
+const CROP_KEEP = [
+  "[data-crop-keep]",
+  '[data-testid="crop-frame"]',
+  '[data-testid="editor-canvas"]',
+  '[data-testid="editor-timeline"]',
+  '[role="menu"]',
+  '[role="dialog"]',
+  '[role="tooltip"]',
+  '[aria-label="Editor tools"]',
+].join(", ");
+
+/** Where Escape belongs to something else (a menu or dialog), not to crop mode. */
+const CROP_ESCAPE_IGNORED = '[role="menu"], [role="dialog"]';
+
 /** The main box's name in each layout. */
 const MAIN_BOX_LABEL: Record<SetupLayout, string> = {
   center_crop: "Frame",
-  stacked: "Gameplay",
+  // Often a video or the stream itself, not a game.
+  stacked: "Content",
   screenshare: "Screen",
   fit: "Frame",
 };
@@ -484,11 +500,35 @@ export function ClipEditor() {
     };
   }, [readyData, jobId, candidateId]);
 
+  // Crop mode ends with Done, Escape or a click away from the crop tools; the boxes stay as
+  // they were moved either way (they apply as they move). Escape a menu or a tool panel has
+  // already handled, and clicks on the tools, menus, the timeline or the boxes keep it open.
+  useEffect(() => {
+    if (!cropMode) return;
+    function onKeyDown(event: globalThis.KeyboardEvent) {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      const target = event.target;
+      if (target instanceof Element && target.closest(CROP_ESCAPE_IGNORED))
+        return;
+      setCropMode(false);
+    }
+    function onPointerDown(event: globalThis.PointerEvent) {
+      const target = event.target;
+      if (!(target instanceof Element) || target.closest(CROP_KEEP)) return;
+      setCropMode(false);
+    }
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("pointerdown", onPointerDown);
+    };
+  }, [cropMode]);
+
   // The clip's own captions (§ 6.9): the newest finished captioned render's words, fetched
   // again when this editor's export finishes. The first ask may take a few seconds (the server
   // transcribes the render once); until then, and if it fails, the canvas shows a sample.
-  const doneExportId =
-    render.kind === "done" ? render.export.export_id : null;
+  const doneExportId = render.kind === "done" ? render.export.export_id : null;
   useEffect(() => {
     if (!readyData) return;
     let cancelled = false;
@@ -1363,6 +1403,9 @@ export function ClipEditor() {
         >
           Reset framing
         </Button>
+        <Button size="sm" onClick={() => setCropMode(false)}>
+          Done
+        </Button>
       </p>
     );
   }
@@ -1386,7 +1429,10 @@ export function ClipEditor() {
             // container units (a column flex item's `cqh` resolves to 0 there).
             className="flex min-h-0 min-w-0 flex-1 flex-col items-center gap-3 px-3 py-3 max-sm:grid max-sm:grid-rows-[auto_minmax(12rem,1fr)_auto] max-sm:justify-items-center sm:order-1 sm:px-6"
           >
-            <div className="flex flex-wrap items-center justify-center gap-1">
+            <div
+              data-crop-keep=""
+              className="flex flex-wrap items-center justify-center gap-1"
+            >
               <LayoutMenu
                 layouts={layouts}
                 value={layout}
@@ -1475,7 +1521,10 @@ export function ClipEditor() {
                 />
               </div>
             </div>
-            <div className="flex min-h-8 max-w-xl flex-col items-center justify-center text-center text-sm text-ink-tertiary">
+            <div
+              data-crop-keep=""
+              className="flex min-h-8 max-w-xl flex-col items-center justify-center text-center text-sm text-ink-tertiary"
+            >
               {render.kind === "failed" && (
                 <p
                   role="alert"
@@ -1523,7 +1572,10 @@ export function ClipEditor() {
             // Beside the canvas the panel takes the height the canvas row has and scrolls inside
             // it: sized without its content (`contain: size`), so a tall panel (the captions with
             // their colours) never makes the row taller and pushes the timeline off the screen.
-            <div className="contents sm:order-2 sm:flex sm:w-[272px] sm:shrink-0 sm:pr-3 sm:[contain:size]">
+            <div
+              data-crop-keep=""
+              className="contents sm:order-2 sm:flex sm:w-[272px] sm:shrink-0 sm:pr-3 sm:[contain:size]"
+            >
               <ToolPanel
                 // A new element per tool, so switching tools on a phone moves focus too.
                 key={panel}

@@ -89,9 +89,9 @@ const NO_FILMSTRIP: Filmstrip = {
 
 /** What a framing part shows, for the mark where the export switches to it. */
 const PART_SHOWS: Readonly<Record<string, string>> = {
-  facecam: "the facecam over the gameplay",
+  facecam: "the facecam over the content",
   full_camera: "the streamer's camera",
-  gameplay: "the gameplay",
+  gameplay: "the content",
 };
 
 /**

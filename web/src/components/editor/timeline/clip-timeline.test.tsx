@@ -849,7 +849,7 @@ describe("ClipTimeline", () => {
     // Over the frames, under the trim handles (z-20) and the playhead (z-30).
     expect(marks[0].className).toContain("z-10");
     expect(screen.getByTestId("timeline-framing-switches").textContent).toBe(
-      "At 2:07.0 the clip switches to the streamer's camera. At 2:19.5 the clip switches to the gameplay.",
+      "At 2:07.0 the clip switches to the streamer's camera. At 2:19.5 the clip switches to the content.",
     );
   });
 

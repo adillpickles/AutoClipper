@@ -287,7 +287,7 @@ describe("captionOptionNotes", () => {
     expect(
       captionOptionNotes("classic", { ...NONE, placement: "top" }, "stacked"),
     ).toEqual([
-      "On Split facecam, Top puts the captions on the facecam, across the streamer; Default keeps them on the gameplay.",
+      "On Split facecam, Top puts the captions on the facecam, across the streamer; Default keeps them on the content.",
     ]);
     expect(
       captionOptionNotes(
