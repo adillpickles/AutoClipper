@@ -387,7 +387,10 @@ describe("top bar", () => {
     // From 768px it's only as tall as what it shows (no empty band over a page).
     expect(banner.className).toContain("md:h-auto");
 
-    Object.defineProperty(window, "scrollY", { value: 120, configurable: true });
+    Object.defineProperty(window, "scrollY", {
+      value: 120,
+      configurable: true,
+    });
     act(() => {
       window.dispatchEvent(new Event("scroll"));
     });

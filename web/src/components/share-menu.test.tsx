@@ -203,7 +203,11 @@ describe("ShareMenu", () => {
     const root = trigger().parentElement as HTMLElement;
     fireEvent.click(trigger());
     await act(async () => {
-      fireEvent.click(screen.getByRole("menuitem", { name: /Copy title, channel and VOD link/ }));
+      fireEvent.click(
+        screen.getByRole("menuitem", {
+          name: /Copy title, channel and VOD link/,
+        }),
+      );
     });
     expect(writeText).toHaveBeenLastCalledWith(
       `Chat lost it · Streamer on Twitch\nWatch it on the VOD: ${LINK}`,
@@ -236,7 +240,11 @@ describe("ShareMenu", () => {
     renderMenu({ writeText });
     fireEvent.click(trigger());
     await act(async () => {
-      fireEvent.click(screen.getByRole("menuitem", { name: /Copy title, channel and VOD link/ }));
+      fireEvent.click(
+        screen.getByRole("menuitem", {
+          name: /Copy title, channel and VOD link/,
+        }),
+      );
     });
     expect(execCommand).toHaveBeenCalledWith("copy");
     expect(toasts()).toContain("Caption copied.");
@@ -390,7 +398,11 @@ describe("ShareMenu review fixes", () => {
       renderMenu({ writeText: vi.fn(async () => {}) });
       fireEvent.click(trigger());
       await act(async () => {
-        fireEvent.click(screen.getByRole("menuitem", { name: /Copy title, channel and VOD link/ }));
+        fireEvent.click(
+          screen.getByRole("menuitem", {
+            name: /Copy title, channel and VOD link/,
+          }),
+        );
       });
       expect(toasts()).toBe("Caption copied.");
       act(() => {

@@ -498,7 +498,9 @@ describe("SettingsView: profiles", () => {
     window.history.pushState({}, "", "/settings?new=1");
     try {
       render(<SettingsView />);
-      const field = await screen.findByRole("textbox", { name: "Profile name" });
+      const field = await screen.findByRole("textbox", {
+        name: "Profile name",
+      });
       expect(field).toBeTruthy();
       // The parameter is gone, so a reload doesn't add another.
       expect(window.location.search).toBe("");
