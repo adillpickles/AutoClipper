@@ -1161,6 +1161,7 @@ export function ClipEditor() {
             align="end"
             trigger={phone ? "icon" : "button"}
             iconVariant="control"
+            iconTooltip={false}
           />
         </>
       )}

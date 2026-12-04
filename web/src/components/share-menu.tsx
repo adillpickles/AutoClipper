@@ -106,6 +106,7 @@ export function ShareMenu({
   variant = "secondary",
   iconVariant = "ghost",
   iconSize,
+  iconTooltip = true,
   className = "",
   environment,
 }: {
@@ -133,6 +134,11 @@ export function ShareMenu({
    * "lg", the pill's height).
    */
   iconSize?: IconButtonSize;
+  /**
+   * Show "Share" as a tooltip on the round button (the default). Off where it appears under the
+   * pointer as it mounts (the editor's phone top bar, in Export's place once a clip is ready).
+   */
+  iconTooltip?: boolean;
   className?: string;
   /** Test seam; defaults to the browser's `navigator`. */
   environment?: ShareEnvironment;
@@ -413,7 +419,7 @@ export function ShareMenu({
   return (
     <div ref={rootRef} className={`relative ${className}`}>
       {trigger === "icon" ? (
-        <Tooltip content="Share" disabled={open}>
+        <Tooltip content="Share" disabled={open || !iconTooltip}>
           <button
             ref={triggerRef}
             id={triggerId}
