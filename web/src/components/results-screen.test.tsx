@@ -1339,13 +1339,14 @@ describe("ResultsScreen views and the clip pop-up", () => {
     });
   });
 
-  it("shows a grid with each score in its cover's corner and no rank badge", async () => {
+  it("shows a grid with each score in its cover's corner and the rank before the title", async () => {
     render(<ResultsScreen />);
     await findReady(3);
 
     const tiles = screen.getAllByTestId("clip-tile");
     expect(tiles).toHaveLength(3);
-    expect(tiles[0].textContent).not.toContain("#1");
+    // The rank, before the title: the ring's score can disagree with the order.
+    expect(tiles[0].textContent).toContain("#1Clip 1:");
     expect(tiles[0].textContent).not.toContain("Top pick");
     // The score is a ring over the cover, ahead of the title. It lets clicks through to the
     // tile, so a click on it opens the clip like the rest of the cover.
@@ -1363,7 +1364,7 @@ describe("ResultsScreen views and the clip pop-up", () => {
     expect(tiles[0].textContent).toContain("Score 75");
     expect(tiles[1].textContent).toContain("Score 58");
     expect(tiles[2].textContent).toContain("Score 41");
-    expect(tiles[1].textContent).not.toContain("#1");
+    expect(tiles[1].textContent).toContain("#2Clip 2:");
     expect(
       screen.getAllByRole("link", { name: /^edit clip \d$/i }),
     ).toHaveLength(3);

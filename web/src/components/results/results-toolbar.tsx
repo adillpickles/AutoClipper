@@ -10,6 +10,7 @@ import {
   useArchiveDownloads,
 } from "@/components/archive-downloads";
 import { Button, FOCUS_RING } from "@/components/ui/button";
+import { InfoTip } from "@/components/ui/info-tip";
 import {
   FilmIcon,
   GridIcon,
@@ -126,6 +127,25 @@ export function ResultsToolbar({
               </>
             )}
           </p>
+          {shown > 0 && (
+            // The rank and the ring's score can disagree (docs/ml/scores-and-grades.md § 3).
+            <InfoTip label="How clips are ranked" className="-ml-2">
+              <span className="flex flex-col gap-2">
+                <span className="font-medium text-ink-primary">
+                  Best first, from #1.
+                </span>
+                <span>
+                  The rank comes from how much chat and audio spiked, with
+                  greetings, goodbyes and silent stretches weighed down.
+                </span>
+                <span>
+                  The ring is the moment&apos;s score (0–100): how strongly
+                  chat, audio and viewer clips stood out. The rank doesn&apos;t
+                  count viewer clips yet, so a lower clip can score higher.
+                </span>
+              </span>
+            </InfoTip>
+          )}
         </div>
         <div className="ml-auto flex items-center gap-1">
           {notes.length > 0 && <WarningsButton notes={notes} />}

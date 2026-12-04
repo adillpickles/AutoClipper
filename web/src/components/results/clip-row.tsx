@@ -212,6 +212,12 @@ export const ClipRow = memo(function ClipRow({
             id={titleId}
             className="text-[0.9375rem] leading-6 font-semibold text-pretty break-words text-ink-primary"
           >
+            <span
+              aria-hidden="true"
+              className="mr-1.5 text-ink-tertiary tabular-nums"
+            >
+              #{candidate.rank}
+            </span>
             <span className="sr-only">Clip {candidate.rank}: </span>
             <ClipTitle
               candidate={candidate}

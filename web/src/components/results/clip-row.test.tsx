@@ -130,8 +130,9 @@ describe("ClipRow", () => {
   it("shows the score on the player, then the title, grades, summary and signals", () => {
     renderRow(DONE);
 
+    // The rank shows ("#1", hidden from screen readers, which hear "Clip 1:").
     expect(screen.getByRole("heading", { level: 3 }).textContent).toBe(
-      "Clip 1: Loud audio & laughing chat",
+      "#1Clip 1: Loud audio & laughing chat",
     );
     expect(screen.getByTestId("score-ring").textContent).toContain("Score 99");
     // No timestamp row: the title links to the moment on Twitch.
@@ -226,7 +227,7 @@ describe("ClipRow", () => {
       top_signals: ["chat_msg_rate_z"],
     });
     expect(screen.getByRole("heading", { level: 3 }).textContent).toBe(
-      "Clip 9: Chat surge",
+      "#9Clip 9: Chat surge",
     );
     // The reason and the signal line both fall back to the feature's phrase.
     expect(screen.getAllByText("Chat exploded")).toHaveLength(2);
