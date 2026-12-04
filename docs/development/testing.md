@@ -146,14 +146,16 @@ Playwright specs in `web/e2e/` walk the demo path in headless Chromium: start pa
 - **Against the backend.** With `E2E_API_ORIGIN=http://127.0.0.1:8000`, the app is built with `NEXT_PUBLIC_API_ORIGIN` set to it, and Playwright also starts `uv run autoclipper serve --jobs mock` from the repo root (it needs `uv sync` and FFmpeg for the sample videos, and allows the test origin through `AUTOCLIPPER_CORS_ORIGINS`). The specs are the same.
 - **Mock counts, not demo counts.** Mock results have 3 moments, the real demo VOD gives 10. The specs read "Top N" in the results toolbar and expect N tiles, so they hold for either.
 - **Selectors** go by role and accessible name and live in `web/e2e/selectors/`, one module per page (`web/e2e/selectors.ts` re-exports them); multi-step flows the specs share (paste a link, continue, find moments) live in `web/e2e/flows.ts`. When a screen's copy or structure changes, update the page's module in `web/e2e/selectors/` (or `flows.ts` for a shared flow) rather than the specs. Prefer adding a proper accessible name in the app over a CSS selector.
+- **Sample mode** (#347) has its own config, `web/playwright.sample.config.ts`, and specs in `web/e2e/sample/`: the guided tour on desktop and at 375 px, the "do this in the app" note for what needs a server, and no console errors or requests to other origins. It builds the app with `NEXT_PUBLIC_API_MODE=sample` over a synthetic sample set (`web/scripts/make-test-sample.mjs`: two made-up streams and FFmpeg test patterns in `web/public/sample-test/`, served with `NEXT_PUBLIC_SAMPLE_BASE=/sample-test`), so it needs FFmpeg but no real clips. It serves on port 3820 (`E2E_SAMPLE_PORT`).
 - **Outside CI** a server already running on the port is reused as is, so stop a stale one (or change `E2E_PORT`) after changing app code or the API mode.
-- **CI** (`.github/workflows/e2e.yml`) runs both variants on PRs touching `web/` or the backend API, caches the Chromium download per Playwright version and uploads `playwright-report/` and `test-results/` (traces, screenshots) when a test fails. Open a trace with `npx playwright show-trace <trace.zip>`.
+- **CI** (`.github/workflows/e2e.yml`) runs all three variants (browser mock, backend mock, sample mode) on PRs touching `web/` or the backend API, caches the Chromium download per Playwright version and uploads `playwright-report/` and `test-results/` (traces, screenshots) when a test fails. Open a trace with `npx playwright show-trace <trace.zip>`.
 
 ```bash
 cd web
 npx playwright install chromium   # once per Playwright version
 npm run test:e2e                  # browser mock mode
 E2E_API_ORIGIN=http://127.0.0.1:8000 npm run test:e2e   # against autoclipper serve --jobs mock
+npm run test:e2e:sample           # sample mode and its tour, over the synthetic sample set (FFmpeg)
 npx playwright show-report        # the last run's HTML report
 ```
 
