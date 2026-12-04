@@ -83,6 +83,7 @@ import {
   type SetupLayout,
 } from "@/lib/profiles";
 import { reasonFor, signalDetailsFor, titleFor } from "@/lib/reason";
+import { isSampleBlocked } from "@/lib/sample-mode";
 import {
   clipContextOf,
   displayScores,
@@ -1083,6 +1084,9 @@ export function ClipEditor() {
       }
     } catch (error) {
       if (pollRunRef.current !== runId) return;
+      // Sample mode (#347): the note explaining that exports render on your PC is open; the
+      // clip stays as it was, with no failure under the canvas.
+      if (isSampleBlocked(error)) return;
       if (error instanceof ApiRequestError) {
         setRender({ kind: "failed", message: error.error.message });
       } else {
@@ -1197,52 +1201,57 @@ export function ClipEditor() {
       </Tooltip>
       {/* A finished export's download (the main action now) and Share take Export's place:
           exporting the same clip again would only return the same render. Any change drops
-          the render and brings Export back. */}
-      <ExportButton
-        ref={exportButtonRef}
-        rendering={render.kind === "active" ? render.export : null}
-        disabled={!canExport}
-        onExport={() => void exportClip()}
-        describedBy={
-          exportInfo?.status === "unavailable" ? exportHintId : undefined
-        }
-        // `hidden!`: the button's own `inline-flex` would win over a plain `hidden`.
-        className={render.kind === "done" ? "hidden!" : undefined}
-      />
-      {render.kind === "done" && (
-        <>
-          <a
-            ref={downloadRef}
-            href={render.url}
-            download={downloadFilename}
-            aria-label="Download clip"
-            // The white main action, where Export was; a round button on a phone, where the
-            // title needs the room.
-            className={buttonClasses({
-              size: "lg",
-              className:
-                "motion-safe:animate-pop-in max-sm:w-10 max-sm:px-0 sm:min-w-32",
-            })}
-          >
-            <DownloadIcon className="size-4" />
-            <span className="max-sm:sr-only">Download</span>
-          </a>
-          <ShareMenu
-            fileUrl={render.url}
-            filename={downloadFilename}
-            title={clipTitle}
-            channel={result.vod.broadcaster_display_name}
-            videoId={result.vod.video_id}
-            startS={render.export.start_s}
-            subject="this clip"
-            size="lg"
-            align="end"
-            trigger={phone ? "icon" : "button"}
-            iconVariant="control"
-            iconTooltip={false}
-          />
-        </>
-      )}
+          the render and brings Export back. `data-tour`: the sample tour points here. */}
+      <div
+        data-tour="editor-export"
+        className="flex items-center gap-2 sm:gap-3"
+      >
+        <ExportButton
+          ref={exportButtonRef}
+          rendering={render.kind === "active" ? render.export : null}
+          disabled={!canExport}
+          onExport={() => void exportClip()}
+          describedBy={
+            exportInfo?.status === "unavailable" ? exportHintId : undefined
+          }
+          // `hidden!`: the button's own `inline-flex` would win over a plain `hidden`.
+          className={render.kind === "done" ? "hidden!" : undefined}
+        />
+        {render.kind === "done" && (
+          <>
+            <a
+              ref={downloadRef}
+              href={render.url}
+              download={downloadFilename}
+              aria-label="Download clip"
+              // The white main action, where Export was; a round button on a phone, where the
+              // title needs the room.
+              className={buttonClasses({
+                size: "lg",
+                className:
+                  "motion-safe:animate-pop-in max-sm:w-10 max-sm:px-0 sm:min-w-32",
+              })}
+            >
+              <DownloadIcon className="size-4" />
+              <span className="max-sm:sr-only">Download</span>
+            </a>
+            <ShareMenu
+              fileUrl={render.url}
+              filename={downloadFilename}
+              title={clipTitle}
+              channel={result.vod.broadcaster_display_name}
+              videoId={result.vod.video_id}
+              startS={render.export.start_s}
+              subject="this clip"
+              size="lg"
+              align="end"
+              trigger={phone ? "icon" : "button"}
+              iconVariant="control"
+              iconTooltip={false}
+            />
+          </>
+        )}
+      </div>
     </>
   );
 
@@ -1419,8 +1428,9 @@ export function ClipEditor() {
       />
       <MainContent
         // A phone and a desktop fit the screen: the canvas takes what the tools, the notes and
-        // the timeline leave, so nothing hides under the phone's bottom bar.
-        className="flex min-h-0 flex-1 flex-col max-sm:h-[calc(100dvh-3.5rem)] max-sm:pb-14 lg:h-[calc(100dvh-4rem)]"
+        // the timeline leave, so nothing hides under the phone's bottom bar. The sample mode's
+        // banner (#347), when there is one, comes off the height too.
+        className="flex min-h-0 flex-1 flex-col max-sm:h-[calc(100dvh-3.5rem-var(--sample-banner-h,0px))] max-sm:pb-14 lg:h-[calc(100dvh-4rem-var(--sample-banner-h,0px))]"
       >
         <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
           <section

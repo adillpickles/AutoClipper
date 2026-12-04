@@ -243,6 +243,7 @@ export function ToolStrip({
             key={tool.id}
             ref={(button) => buttonRef?.(tool.id, button)}
             type="button"
+            data-tour={`editor-${tool.id}`}
             aria-pressed={pressed}
             aria-controls={pressed ? panelId : undefined}
             onClick={() => onToggle(tool.id)}

@@ -63,6 +63,7 @@ import {
   useUpload,
   waitForUpload,
 } from "@/lib/upload-store";
+import { blockInSample } from "@/lib/sample-mode";
 import { lookupVod } from "@/lib/vod-lookup";
 
 import { CredentialsHelp } from "./credentials-help";
@@ -464,6 +465,8 @@ export function SetupView() {
 
     async function submit(kind: SubmitAction) {
       if (!canSubmit || phase.kind !== "idle") return;
+      // Sample mode (#347): analyses run in the app; the note says so.
+      if (blockInSample(kind === "reanalyze" ? "reanalyze" : "analyze")) return;
       const seq = ++submitSeq.current;
       setAction(kind);
       setSubmitError(null);

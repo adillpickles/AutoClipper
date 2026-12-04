@@ -5,6 +5,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { StatusChip, StatusDot } from "@/components/ui/status";
 import { Tooltip } from "@/components/ui/tooltip";
 import { getApiClient, isMockMode } from "@/lib/api/client";
+import { isSampleMode } from "@/lib/api/mode";
 
 import { PreflightStatus } from "./preflight-status";
 
@@ -23,6 +24,8 @@ export function useMockData(): "browser" | "server" | null {
     isMockMode,
     () => false,
   );
+  // Sample mode (#347) has its own banner; its analyses are real, so no "Mock data" chip.
+  const sample = isSampleMode();
   const [serverMock, setServerMock] = useState(false);
 
   useEffect(() => {
@@ -41,6 +44,7 @@ export function useMockData(): "browser" | "server" | null {
     };
   }, [browserMock]);
 
+  if (sample) return null;
   if (browserMock) return "browser";
   return serverMock ? "server" : null;
 }

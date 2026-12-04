@@ -22,6 +22,7 @@ import {
 import type { JobSummary, Progress } from "@/lib/api/types";
 import { formatTime, localFileName } from "@/lib/format";
 import { schedulePoll } from "@/lib/poll";
+import { blockInSample } from "@/lib/sample-mode";
 
 import { outputTone, toneStyle } from "./output-tone";
 import {
@@ -443,7 +444,9 @@ export function RecentRow() {
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => setClearing(true)}
+            onClick={() => {
+              if (!blockInSample("delete")) setClearing(true);
+            }}
             className="text-ink-tertiary"
           >
             <TrashIcon className="size-4" />
@@ -500,9 +503,11 @@ export function RecentRow() {
                       label={`Remove ${title}`}
                       size="sm"
                       tooltip={false}
-                      onClick={() =>
-                        setRemoval({ job, pending: false, error: null })
-                      }
+                      onClick={() => {
+                        // Sample mode (#347): read-only; the note says so.
+                        if (blockInSample("delete")) return;
+                        setRemoval({ job, pending: false, error: null });
+                      }}
                       className="text-ink-tertiary [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-focus-within/tile:opacity-100 [@media(hover:hover)]:group-hover/tile:opacity-100"
                     >
                       <TrashIcon />

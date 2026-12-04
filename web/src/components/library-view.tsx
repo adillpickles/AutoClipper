@@ -77,6 +77,7 @@ import {
   MAX_BACKOFF_MS,
   schedulePoll as pollAfter,
 } from "@/lib/poll";
+import { blockInSample } from "@/lib/sample-mode";
 import { usePrefersReducedMotion } from "@/lib/use-reduced-motion";
 
 // Progress polls back off on network errors (2, 4, 8 s, then every 10 s) and say so after about
@@ -1085,6 +1086,7 @@ export function LibraryView() {
   }
 
   async function clearAll() {
+    if (blockInSample("delete")) return;
     const pool = await wholeView();
     if (!pool) return;
     const deletable = pool.filter(isDeletable);
@@ -1105,6 +1107,7 @@ export function LibraryView() {
   }
 
   function deleteSelected() {
+    if (blockInSample("delete")) return;
     const chosen = [...selected.values()].map(live);
     const jobs = chosen.filter(isDeletable);
     if (jobs.length === 0) {
@@ -1117,10 +1120,15 @@ export function LibraryView() {
     setDeletion(deletionOf(jobs, { skipped: chosen.length - jobs.length }));
   }
 
+  // Sample mode (#347): re-analyzing and deleting need a server; the note says so instead.
   const actions: JobActions = {
     onDetails: setDetails,
-    onReanalyze: setReanalyzing,
-    onDelete: (job) => setDeletion(deletionOf([job])),
+    onReanalyze: (job) => {
+      if (!blockInSample("reanalyze")) setReanalyzing(job);
+    },
+    onDelete: (job) => {
+      if (!blockInSample("delete")) setDeletion(deletionOf([job]));
+    },
   };
   const selectionFor = (job: JobSummary): JobSelection | undefined =>
     selectMode
