@@ -51,7 +51,12 @@ import type {
   JobOptions,
   JobSummary,
 } from "@/lib/api/types";
-import { clipLayoutNote, isClipReady, PENDING_CLIP } from "@/lib/clip-export";
+import {
+  clipLayoutNote,
+  isClipReady,
+  isClipWorking,
+  PENDING_CLIP,
+} from "@/lib/clip-export";
 import { analysisRange } from "@/lib/format";
 import { isTrimReset, rememberedTrims, type SavedTrim } from "@/lib/job-state";
 import { clipContextOf, displayScores } from "@/lib/score";
@@ -317,6 +322,10 @@ function ResultsView({
     [candidates, clipContext],
   );
   const ready = top.filter((c) => isClipReady(clips[c.candidate_id])).length;
+  // Clips on their way (asked for, queued or rendering): idle, failed or unavailable ones aren't.
+  const rendering = top.filter((c) =>
+    isClipWorking(clips[c.candidate_id]),
+  ).length;
 
   const notes: ResultsNote[] = result.warnings.map((warning) => ({
     key: warning.code,
@@ -440,6 +449,7 @@ function ResultsView({
           onViewChange={changeView}
           shown={top.length}
           ready={ready}
+          rendering={rendering}
           notes={notes}
           onOpenHighlights={() => setHighlightsOpen(true)}
         />

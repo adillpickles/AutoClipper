@@ -89,6 +89,7 @@ export function ResultsToolbar({
   onViewChange,
   shown,
   ready,
+  rendering,
   notes,
   onOpenHighlights,
 }: {
@@ -98,6 +99,8 @@ export function ResultsToolbar({
   /** Clips on screen (the top 10, or fewer). 0 hides the view toggle. */
   shown: number;
   ready: number;
+  /** Clips still on their way (queued or rendering): "Rendering" shows while there are any. */
+  rendering: number;
   notes: readonly ResultsNote[];
   onOpenHighlights: () => void;
 }) {
@@ -131,7 +134,7 @@ export function ResultsToolbar({
                   ·{" "}
                 </span>
                 <span className="sr-only">,</span> {ready} ready
-                {ready < shown && (
+                {rendering > 0 && (
                   // Just after the analysis the clips still render: say so beside "0 ready".
                   <>
                     <span aria-hidden="true" className="text-ink-tertiary">
