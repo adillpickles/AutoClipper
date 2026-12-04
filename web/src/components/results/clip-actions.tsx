@@ -136,8 +136,8 @@ export function ClipLabeledActions({
         size="lg"
         href={editHref(jobId, candidate)}
         aria-label={`Edit ${subject}`}
-        // Snug on a phone, where the three share 343px.
-        className="ml-auto max-sm:px-3.5"
+        // Snug on a phone, where the three share 343px, evenly spaced; at the end from 640px.
+        className="max-sm:px-3.5 sm:ml-auto"
       >
         <EditIcon />
         Edit<span className="max-sm:hidden"> clip</span>

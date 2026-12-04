@@ -293,7 +293,7 @@ export const ClipRow = memo(function ClipRow({
         role="group"
         aria-label="Clip actions"
         data-testid="clip-actions"
-        className="sticky bottom-0 z-10 mt-auto flex items-center gap-2 border-t border-border-subtle bg-surface-canvas/90 px-4 py-3 backdrop-blur-md lg:static lg:col-start-2 lg:row-start-3 lg:mt-0 lg:bg-transparent lg:px-6 lg:py-4 lg:backdrop-blur-none"
+        className="sticky bottom-0 z-10 mt-auto flex items-center gap-2 border-t border-border-subtle bg-surface-canvas px-4 py-3 lg:static lg:col-start-2 lg:row-start-3 lg:mt-0 lg:bg-transparent lg:px-6 lg:py-4"
       >
         {actions}
       </div>
