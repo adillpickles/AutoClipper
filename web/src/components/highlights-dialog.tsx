@@ -1031,21 +1031,24 @@ function SequencePreview({
       <p aria-hidden="true" className="text-xs text-ink-tertiary">
         Play order
       </p>
+      {/* On a phone the lengths are left out, so the blocks are shorter and the ranks drop
+          their "#", which keeps ten of them ("10" included) inside the strip. */}
       <ol
         aria-label="Play order"
-        className="flex h-12 gap-[3px] overflow-hidden rounded-card bg-surface-canvas p-[3px]"
+        className="flex h-12 gap-[3px] overflow-hidden rounded-card bg-surface-canvas p-[3px] max-sm:h-9"
       >
         {sequence.map((item, index) => (
           <li
             key={item.candidate_id}
             aria-label={`${ordinal(index + 1)}: moment #${item.rank}, ${formatTime(item.duration_s)}`}
             style={{ flexGrow: Math.max(item.duration_s, 1) }}
-            className={`flex min-w-7 basis-0 flex-col justify-between overflow-hidden rounded-[0.4375rem] border border-accent/60 px-1.5 py-1 text-ink-primary ${
+            className={`flex min-w-7 basis-0 flex-col justify-between overflow-hidden rounded-[0.4375rem] border border-accent/60 px-1.5 py-1 text-ink-primary max-sm:items-center max-sm:justify-center max-sm:px-0.5 ${
               index % 2 === 0 ? "bg-accent/30" : "bg-accent/20"
             }`}
           >
             <span className="text-2xs leading-4 font-bold tabular-nums">
-              #{item.rank}
+              <span className="max-sm:hidden">#</span>
+              {item.rank}
             </span>
             <span className="truncate text-2xs leading-3 text-ink-secondary tabular-nums max-sm:hidden">
               {formatTime(item.duration_s)}
