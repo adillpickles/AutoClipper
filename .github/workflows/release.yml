@@ -10,7 +10,7 @@ permissions:
 jobs:
   package:
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - name: Check out the tagged source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -19,6 +19,16 @@ jobs:
 
       - name: Install uv
         uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+
+      # The tag should point at a commit that passed CI on main; this is a quick last check of
+      # the parts the package depends on.
+      - name: Check the launcher and packaging
+        run: |
+          uv sync --locked
+          uv run pytest -q -n 0 tests/scripts tests/tools
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$PWD\scripts\demo.ps1", [ref]$null, [ref]$errors) | Out-Null
+          if ($errors) { $errors; exit 1 }
 
       - name: Build Windows ZIP
         env:
