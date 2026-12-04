@@ -180,6 +180,11 @@ namespace AutoClipper.Launcher
             };
             Controls.Add(_cancelButton);
 
+            HandleCreated += delegate
+            {
+                NativeMethods.TryEnableDarkTitleBar(Handle);
+            };
+
             FormClosing += delegate(object sender, FormClosingEventArgs e)
             {
                 if (!_inErrorState && e.CloseReason == CloseReason.UserClosing && _onCancel != null)
@@ -351,6 +356,11 @@ namespace AutoClipper.Launcher
             quitBtn.Location = new Point(252, 92);
             quitBtn.Click += delegate { Close(); };
             Controls.Add(quitBtn);
+
+            HandleCreated += delegate
+            {
+                NativeMethods.TryEnableDarkTitleBar(Handle);
+            };
         }
 
         public void BringToFrontSafe()

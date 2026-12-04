@@ -16,6 +16,34 @@ namespace AutoClipper.Launcher
 
         public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(
+            IntPtr hwnd,
+            int attr,
+            ref int attrValue,
+            int attrSize);
+
+        public static void TryEnableDarkTitleBar(IntPtr hWnd)
+        {
+            if (hWnd == IntPtr.Zero)
+            {
+                return;
+            }
+            try
+            {
+                int enabled = 1;
+                // 20 = DWMWA_USE_IMMERSIVE_DARK_MODE (Windows 10 20H1+ / Windows 11); 19 on older Win10.
+                if (DwmSetWindowAttribute(hWnd, 20, ref enabled, sizeof(int)) != 0)
+                {
+                    DwmSetWindowAttribute(hWnd, 19, ref enabled, sizeof(int));
+                }
+            }
+            catch
+            {
+                // Harmless on systems without DWM dark-mode support.
+            }
+        }
+
         [DllImport("user32.dll")]
         public static extern bool SetProcessDPIAware();
 

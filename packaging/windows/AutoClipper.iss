@@ -57,8 +57,10 @@ Name: "{autodesktop}\AutoClipper"; Filename: "{app}\AutoClipper.exe"; IconFilena
 Filename: "{app}\AutoClipper.exe"; Description: "{cm:LaunchProgram,AutoClipper}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
-; Remove Python and virtualenv files created inside the install folder on first launch.
+; Remove runtime caches, bytecode (__pycache__), Next.js route caches, and the Python
+; environment created inside the install folder after installation.
 ; User data in %LOCALAPPDATA%\AutoClipper is intentionally left untouched.
 Type: filesandordirs; Name: "{app}\.venv"
-Type: filesandordirs; Name: "{app}\runtime\python"
-Type: filesandordirs; Name: "{app}\runtime\uv-cache"
+Type: filesandordirs; Name: "{app}\runtime"
+Type: filesandordirs; Name: "{app}\app"
+Type: dirifempty; Name: "{app}"
