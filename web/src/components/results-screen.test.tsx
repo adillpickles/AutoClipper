@@ -1962,7 +1962,9 @@ describe("ResultsScreen while the analysis runs", () => {
       await screen.findByRole("heading", { name: "Analysis not found" }),
     ).toBeTruthy();
     const main = document.body.textContent ?? "";
-    expect(main).toContain("The server has no analysis with the ID job_1.");
+    expect(main).toContain(
+      "There's no analysis job_1 in your Library: it may have been deleted, or the link is wrong.",
+    );
     expect(main).not.toContain("restarted");
     // The same quiet style as a failed analysis: no card.
     expect(document.querySelector(".rounded-large")).toBeNull();

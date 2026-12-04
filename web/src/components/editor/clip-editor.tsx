@@ -121,7 +121,14 @@ const HEALTH_TIMEOUT_MS = 3000;
 type LoadState =
   | { kind: "loading" }
   | { kind: "ready"; result: AnalysisResult; candidate: Candidate }
-  | { kind: "problem"; title: string; message: string; retry?: boolean };
+  | {
+      kind: "problem";
+      title: string;
+      message: string;
+      retry?: boolean;
+      /** The job itself is gone, so "Back to results" would lead to another dead end. */
+      jobMissing?: boolean;
+    };
 
 type RenderState =
   | { kind: "idle" }
@@ -365,6 +372,7 @@ export function ClipEditor() {
             kind: "problem",
             title: "Can't open this clip",
             message: error.error.message,
+            jobMissing: error.error.code === "job_not_found",
           });
         } else {
           setLoaded({
@@ -523,12 +531,22 @@ export function ClipEditor() {
                 >
                   Try again
                 </Button>
+              ) : loaded.jobMissing ? (
+                <ButtonLink href="/library" size="sm">
+                  Open the Library
+                </ButtonLink>
               ) : undefined
             }
             secondaryAction={
-              <ButtonLink href={backHref} variant="secondary" size="sm">
-                Back to results
-              </ButtonLink>
+              loaded.jobMissing ? (
+                <ButtonLink href="/" variant="secondary" size="sm">
+                  Analyze a VOD
+                </ButtonLink>
+              ) : (
+                <ButtonLink href={backHref} variant="secondary" size="sm">
+                  Back to results
+                </ButtonLink>
+              )
             }
           />
         </MainContent>

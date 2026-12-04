@@ -2153,6 +2153,33 @@ describe("ClipEditor", () => {
     expect(localLink.getAttribute("href")).toBe("/");
   });
 
+  it("offers the Library, not the gone job's results, when the analysis no longer exists", async () => {
+    const { ApiRequestError } = await import("@/lib/api/client");
+    api.getResult.mockRejectedValue(
+      new ApiRequestError(404, {
+        code: "job_not_found",
+        message: "This analysis no longer exists.",
+        details: null,
+      }),
+    );
+
+    render(<ClipEditor />);
+
+    expect(
+      await screen.findByRole("heading", { name: "Can't open this clip" }),
+    ).toBeTruthy();
+    expect(
+      screen
+        .getByRole("link", { name: "Open the Library" })
+        .getAttribute("href"),
+    ).toBe("/library");
+    expect(
+      screen.getByRole("link", { name: "Analyze a VOD" }).getAttribute("href"),
+    ).toBe("/");
+    // The top bar's back arrow still goes back; the problem's own actions don't repeat it.
+    expect(screen.queryByText("Back to results")).toBeNull();
+  });
+
   it("recovers from media request errors and video playback errors via Try again", async () => {
     const { ApiRequestError } = await import("@/lib/api/client");
     api.getResult.mockResolvedValue(RESULT);

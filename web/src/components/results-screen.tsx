@@ -208,7 +208,7 @@ function JobResults({ jobId }: { jobId: string }) {
           heading="h1"
           tone="signal"
           title="Analysis not found"
-          message={`The server has no analysis with the ID ${jobId}.`}
+          message={`There's no analysis ${jobId} in your Library: it may have been deleted, or the link is wrong.`}
           primaryAction={
             <ButtonLink href="/library" variant="primary">
               Open the Library

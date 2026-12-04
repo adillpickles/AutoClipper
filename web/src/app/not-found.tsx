@@ -21,7 +21,7 @@ export default function NotFound() {
           action={<ButtonLink href="/">Analyze a VOD</ButtonLink>}
           secondaryAction={
             <ButtonLink href="/library" variant="secondary">
-              Open the library
+              Open the Library
             </ButtonLink>
           }
         />
