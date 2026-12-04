@@ -44,6 +44,12 @@ export interface ResultsNote {
   message: string;
 }
 
+/** A note as a sentence: the server's messages don't all end with a full stop. */
+function sentence(message: string): string {
+  const text = message.trim();
+  return /[.!?…]$/.test(text) ? text : `${text}.`;
+}
+
 function WarningsButton({ notes }: { notes: readonly ResultsNote[] }) {
   const label = `${notes.length} ${notes.length === 1 ? "warning" : "warnings"}`;
   return (
@@ -69,7 +75,7 @@ function WarningsButton({ notes }: { notes: readonly ResultsNote[] }) {
         {notes.map((note) => (
           <li key={note.key} className="flex items-start gap-2">
             <WarningIcon className="mt-0.5 size-3.5 shrink-0 text-status-warning" />
-            <span className="text-pretty">{note.message}</span>
+            <span className="text-pretty">{sentence(note.message)}</span>
           </li>
         ))}
       </ul>
