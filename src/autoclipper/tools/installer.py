@@ -202,7 +202,7 @@ def _save_manifest(tools_dir: Path, tools_map: Mapping[str, Mapping[str, object]
             json.dump(payload, tmp, indent=2, sort_keys=True)
             tmp.write("\n")
             tmp_path = Path(tmp.name)
-        tmp_path.replace(target)
+        replace_with_retry(tmp_path, target)
         tmp_path = None
     finally:
         if tmp_path is not None:

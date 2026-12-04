@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Final
 
 from autoclipper.export.captions import Word
+from autoclipper.fsutil import replace_with_retry
 from autoclipper.ingest.media import normalized_audio_path, validate_video_id
 from autoclipper.ingest.vod import audio_source_path
 
@@ -440,7 +441,7 @@ class TranscriptCache:
             ) as tmp:
                 tmp_path = Path(tmp.name)
                 tmp.write(json.dumps(payload, indent=2) + "\n")
-            tmp_path.replace(self.path)
+            replace_with_retry(tmp_path, self.path)
             tmp_path = None
             stat = self.path.stat()
             self._loaded_stat = (stat.st_mtime_ns, stat.st_size)

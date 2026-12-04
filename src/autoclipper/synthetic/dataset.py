@@ -191,7 +191,7 @@ def _publish(staging: Path, out_dir: Path) -> None:
         return
     backup = out_dir.with_name(f".{out_dir.name}-{uuid.uuid4().hex}.old")
     try:
-        out_dir.rename(backup)
+        retry_windows_lock(lambda: out_dir.rename(backup))
     except OSError as exc:
         raise OutputDirError(
             f"can't replace the dataset in {out_dir}: moving it aside failed ({exc}); close "

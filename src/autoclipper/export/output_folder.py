@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Final, Literal
 
 from autoclipper.export.filenames import collision_key, deduplicate_filename
-from autoclipper.fsutil import retry_windows_lock
+from autoclipper.fsutil import replace_with_retry, retry_windows_lock
 
 log = logging.getLogger(__name__)
 
@@ -124,7 +124,7 @@ def copy_into_folder(
                     partial.write(chunk)
             if replacing is not None and replacing.parent == folder:
                 try:
-                    partial_path.replace(replacing)
+                    replace_with_retry(partial_path, replacing)
                     return replacing
                 except OSError as exc:
                     log.warning("couldn't replace %s with its new copy: %s", replacing, exc)
@@ -171,7 +171,7 @@ def _rename_unique(partial: Path, folder: Path, filename: str) -> Path:
         except OSError:
             if target.exists():
                 continue
-            partial.rename(target)
+            retry_windows_lock(lambda target=target: partial.rename(target))
             return target
         partial.unlink()
         return target

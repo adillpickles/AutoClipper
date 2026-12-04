@@ -79,7 +79,7 @@ These rules prevent the most common silent bugs in this project:
 - **Never silently drop rows.** If you filter, log how many rows were dropped and why.
 - Validate inputs at stage boundaries: required columns present, dtypes correct, IDs unique where expected. Fail with a clear message.
 - Paths come from `pathlib.Path` and the config's data/artifact roots. They must work on Windows.
-- On Windows a file can't be replaced while anything (often antivirus) has it open. Move a finished temporary file into place with `autoclipper.fsutil.replace_with_retry`, which retries that for up to 0.75 s (#246).
+- On Windows a file can't be replaced while anything (often antivirus) has it open. Move a finished temporary file into place with `autoclipper.fsutil.replace_with_retry`, which retries that for up to 0.75 s (#246). Wrap any other rename (a folder, or a move that must not replace) in `retry_windows_lock`. A direct `Path.replace`, `Path.rename` or `os.replace` is only for a call site that handles the refusal itself, and it says so in a comment.
 
 ## 6. Errors and logging
 

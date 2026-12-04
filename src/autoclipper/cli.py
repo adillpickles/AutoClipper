@@ -33,6 +33,7 @@ from autoclipper.eval.harness import (
     evaluate_files,
 )
 from autoclipper.ffmpeg import FFmpegError
+from autoclipper.fsutil import replace_with_retry
 from autoclipper.labels.annotations import LABEL_RULES_VERSION
 from autoclipper.labels.dataset import build_dataset as build_labeled_dataset
 from autoclipper.logging import configure_logging
@@ -1725,7 +1726,7 @@ def audio_events(
         ) as tmp:
             tmp_path = Path(tmp.name)
         extraction.features.write_parquet(tmp_path)
-        tmp_path.replace(target)
+        replace_with_retry(tmp_path, target)
         tmp_path = None
     except OSError as exc:
         typer.echo(f"Error: can't write {target}: {exc}", err=True)
@@ -1904,7 +1905,7 @@ def speech_features(
         ) as tmp:
             tmp_path = Path(tmp.name)
         extraction.features.write_parquet(tmp_path)
-        tmp_path.replace(target)
+        replace_with_retry(tmp_path, target)
         tmp_path = None
     except OSError as exc:
         typer.echo(f"Error: can't write {target}: {exc}", err=True)
@@ -1920,7 +1921,7 @@ def speech_features(
             part.write_text(
                 enriched.model_dump_json(indent=2) + "\n", encoding="utf-8", newline="\n"
             )
-            part.replace(result)
+            replace_with_retry(part, result)
         except OSError as exc:
             part.unlink(missing_ok=True)
             typer.echo(f"Error: can't update {result}: {exc}", err=True)

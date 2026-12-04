@@ -156,6 +156,7 @@ from autoclipper.ffmpeg import (
     probe,
     run_command,
 )
+from autoclipper.fsutil import replace_with_retry
 from autoclipper.ingest.catalog import read_catalog
 from autoclipper.ingest.chat import (
     PINNED_TOOL_VERSION as TWITCHDOWNLOADER_VERSION,
@@ -523,7 +524,7 @@ def ensure_sample_media(
     )
     try:
         run_command(command, timeout_s=_SAMPLE_TIMEOUT_S)
-        partial.replace(path)
+        replace_with_retry(partial, path)
     finally:
         partial.unlink(missing_ok=True)
     log.info("generated mock sample media path=%s", path)
@@ -1392,7 +1393,7 @@ class MockService:
         }
         try:
             partial.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8", newline="\n")
-            partial.replace(meta_path)
+            replace_with_retry(partial, meta_path)
         finally:
             partial.unlink(missing_ok=True)
         with self._lock:
@@ -4922,6 +4923,8 @@ class MockService:
                         f"{path.stem}.pinned-{secrets.token_hex(4)}{path.suffix}"
                     )
                     try:
+                        # Not retried (fsutil, #246): it runs under the service lock, and a
+                        # refused detach is logged and leaves the segment where it is.
                         path.replace(detached)
                     except OSError as exc:
                         log.warning(
@@ -6107,7 +6110,7 @@ def _write_caption_cache(
         path.parent.mkdir(parents=True, exist_ok=True)
         partial = path.with_suffix(".json.partial")
         partial.write_text(json.dumps(data), encoding="utf-8")
-        partial.replace(path)
+        replace_with_retry(partial, path)
     except OSError as exc:
         log.warning("couldn't cache clip captions at %s: %s", path, exc)
 
@@ -6808,7 +6811,7 @@ def _playable_copy(source: Path, target: Path) -> Path:
             ),
             timeout_s=encode_timeout_s(info.duration_s),
         )
-        partial.replace(target)
+        replace_with_retry(partial, target)
     except BaseException:
         partial.unlink(missing_ok=True)
         raise
