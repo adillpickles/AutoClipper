@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { CaptionOptionsControl } from "@/components/pickers/caption-options";
 import {
@@ -75,6 +75,24 @@ export function Customise({
   onChange: (next: SetupDraft) => void;
 }) {
   const [open, setOpen] = useState(false);
+  // Opened low on the screen (a phone, under the sticky Find moments bar), the options would
+  // start out of sight: bring the heading up so the first ones show.
+  const toggleRef = useRef<HTMLButtonElement | null>(null);
+  const opened = useRef(false);
+  useEffect(() => {
+    const toggle = toggleRef.current;
+    if (!open || !opened.current || !toggle) return;
+    opened.current = false;
+    if (typeof toggle.scrollIntoView !== "function") return;
+    if (toggle.getBoundingClientRect().top < window.innerHeight * 0.45) return;
+    const reduced = window.matchMedia?.(
+      "(prefers-reduced-motion: reduce)",
+    ).matches;
+    toggle.scrollIntoView({
+      block: "start",
+      behavior: reduced ? "auto" : "smooth",
+    });
+  }, [open]);
   // The clip lengths scroll sideways on a narrow phone, fading at the edge that has more.
   const [lengthsRef, lengthsFade] = useEdgeFade<HTMLDivElement>();
   const regionId = useId();
@@ -84,18 +102,23 @@ export function Customise({
   return (
     <div className="flex flex-col">
       <button
+        ref={toggleRef}
         type="button"
         aria-expanded={open}
         aria-controls={regionId}
-        onClick={() => setOpen((value) => !value)}
-        className={`group -mx-2 flex min-w-0 items-center gap-3 rounded-card px-2 py-2 text-left transition-colors hover:bg-surface-panel ${FOCUS_RING}`}
+        onClick={() => {
+          opened.current = !open;
+          setOpen((value) => !value);
+        }}
+        className={`group -mx-2 flex min-w-0 scroll-mt-16 items-center gap-3 rounded-card px-2 py-2 text-left transition-colors hover:bg-surface-panel ${FOCUS_RING}`}
       >
         <span className="text-label font-medium text-ink-primary">
           Customise
         </span>
         <span
           data-testid="customise-summary"
-          className="min-w-0 flex-1 truncate text-sm text-ink-tertiary"
+          // Two lines on a phone, so the length at its end isn't cut off.
+          className="min-w-0 flex-1 truncate text-sm text-ink-tertiary max-sm:line-clamp-2 max-sm:whitespace-normal"
         >
           {customiseSummary(draft)}
         </span>
