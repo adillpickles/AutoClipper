@@ -1066,6 +1066,82 @@ def test_a_guessed_box_gives_way_to_a_facecam_found_in_another_place(
     assert (again_status, again["export_id"]) == (200, found["export_id"])
 
 
+def test_a_split_that_showed_the_full_camera_renders_again_but_not_on_a_guess(
+    make: Callable[..., TestClient],
+    make_test_media: Callable[..., Path],
+    short_preview_scenario: None,
+    fake_encode: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression (demo clip 1): a render split the clip with a facecam pane, and detection now
+    sees the streamer's camera filling the frame there, so that pane was the camera misread (a
+    shoulder in the top pane): it renders again, as the camera. Detection that finds nothing
+    (no face, a gameplay crop) isn't evidence: the split stands. Through the production path
+    (`frame_clip`), with detection itself faked."""
+    del short_preview_scenario, fake_encode
+    import autoclipper.export.clip as clip_module
+
+    media = make_test_media("vod.mp4", duration_s=2.0, video_size=(320, 180))
+    answer = {"detection": _detection("found", TOP_RIGHT, FACE)}
+    monkeypatch.setattr(clip_module, "detect_facecam", lambda *_, **__: answer["detection"])
+    client = make(render=render_clip)
+    job_id = _job(client, media)
+    _, split = _post(client, _export(job_id))
+    assert [part["kind"] for part in split["parts"]] == ["facecam"]
+
+    answer["detection"] = _detection("not_found")
+    unsure_status, unsure = _post(client, _export(job_id))
+    answer["detection"] = _detection("full_camera", None, (0.35, 0.2, 0.2, 0.4))
+    camera_status, camera = _post(client, _export(job_id))
+    again_status, again = _post(client, _export(job_id))
+
+    assert (unsure_status, unsure["export_id"]) == (200, split["export_id"])
+    assert camera_status == 201
+    assert camera["export_id"] != split["export_id"]
+    assert [part["kind"] for part in camera["parts"]] == ["full_camera"]
+    assert (again_status, again["export_id"]) == (200, camera["export_id"])
+
+
+def test_a_facecam_gives_way_only_to_the_camera_over_most_of_its_time() -> None:
+    """`_framing_matches` on a saved part-by-part split: the camera seen over most of the time
+    the render showed its facecam replaces it; a camera seen only beside it doesn't."""
+    from autoclipper.api.service import (
+        _framing_matches,  # pyright: ignore[reportPrivateUsage]
+        _FramingCheck,  # pyright: ignore[reportPrivateUsage]
+    )
+    from autoclipper.api.store import RenderFraming
+
+    box = {"x": 0.0, "y": 0.49, "width": 0.32, "height": 0.51}
+    stacked = {"type": "StackedLayout", "facecam": box}
+    crop = {"type": "CenterCrop", "focus": 0.5}
+    saved = RenderFraming(
+        fingerprint="old",
+        layout={
+            "type": "TimedLayout",
+            "parts": [
+                {"type": "LayoutPart", "start_s": 0.0, "end_s": 32.5, "layout": stacked},
+                {"type": "LayoutPart", "start_s": 32.5, "end_s": 45.0, "layout": crop},
+            ],
+        },
+        facecam_source="detected",
+    )
+    camera_now = {
+        "type": "TimedLayout",
+        "parts": [
+            {"type": "LayoutPart", "start_s": 0.0, "end_s": 27.5, "layout": crop},
+            {"type": "LayoutPart", "start_s": 27.5, "end_s": 45.0, "layout": crop},
+        ],
+    }
+
+    def check(*camera: tuple[float, float]) -> _FramingCheck:
+        return _FramingCheck("new", camera_now, camera_spans=camera, duration_s=45.0)
+
+    assert not _framing_matches(saved, check((0.0, 5.0), (5.0, 27.5)))
+    assert _framing_matches(saved, check((32.5, 45.0)))  # only after the facecam part
+    assert _framing_matches(saved, check())  # no camera seen: inconclusive
+    assert _framing_matches(saved, _FramingCheck("new", camera_now))  # saved before the spans
+
+
 def test_the_guard_reads_where_a_render_s_box_came_from() -> None:
     """`_framing_matches` on saved framings: a guess (estimated, a preset) gives way to a
     detected or remembered box elsewhere; a detected or remembered box, and a render saved

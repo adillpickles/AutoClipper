@@ -2997,6 +2997,12 @@ class MockService:
             layout_signature(layout),
             facecam_source=None if framing is None else framing.facecam_source,
             remembered=None if framing is None else framing.remembered,
+            camera_spans=() if framing is None else _camera_spans(framing),
+            duration_s=(
+                framing.parts[-1].end_s - framing.parts[0].start_s
+                if framing is not None and framing.parts
+                else None
+            ),
         )
 
     def _source_at_hand(
@@ -6000,13 +6006,17 @@ class _FramingCheck(NamedTuple):
 
     `fingerprint` is the layout fingerprint a render would encode now, or None when it couldn't
     tell; `layout` is that layout's `layout_signature`; `facecam_source` and `remembered` say
-    where its facecam would come from (`ClipFraming`).
+    where its facecam would come from (`ClipFraming`); `camera_spans` are its parts that show
+    the streamer's camera filling the frame (``full_camera``), in seconds from the clip's start,
+    and `duration_s` the clip's length, when the framing was planned part by part.
     """
 
     fingerprint: str | None
     layout: object = None
     facecam_source: str | None = None
     remembered: str | None = None
+    camera_spans: tuple[tuple[float, float], ...] = ()
+    duration_s: float | None = None
 
 
 class _Replace(NamedTuple):
@@ -6030,7 +6040,11 @@ def _framing_matches(framing: RenderFraming | None, check: _FramingCheck) -> boo
     other scenes, which another face in this clip can confirm), isn't: the render's own framing
     of its clip stands, unless its box was only a guess (estimated around a face, or the channel
     preset): a facecam detected in the clip or remembered for the VOD replaces that even in
-    another place. A render saved without a layout renders again.
+    another place. A render saved without a layout renders again. The one exception to keeping
+    a dropped facecam: the new framing sees the streamer's camera filling the frame for most of
+    the time the render showed a facecam (`_SHOWN_AS_CAMERA`), so that split was the camera
+    misread as a facecam (a shoulder in the top pane); without that evidence (no face found, a
+    gameplay crop) the render stands.
     """
     if framing is None or check.fingerprint is None:
         return False
@@ -6042,7 +6056,17 @@ def _framing_matches(framing: RenderFraming | None, check: _FramingCheck) -> boo
         return True
     rendered, now = _facecam_boxes(framing.layout), _facecam_boxes(check.layout)
     if rendered and not now:
-        return True  # never drop a facecam the clip showed
+        # Never drop a facecam the clip showed, unless it was the camera filling the frame.
+        if not check.camera_spans or check.duration_s is None:
+            return True
+        shown = _facecam_spans(framing.layout, check.duration_s)
+        total = sum(end - start for start, end in shown)
+        camera = sum(
+            max(0.0, min(end, c_end) - max(start, c_start))
+            for start, end in shown
+            for c_start, c_end in check.camera_spans
+        )
+        return not (total > 0 and camera >= _SHOWN_AS_CAMERA * total)
     elsewhere = bool(rendered) and not any(
         same_place(box, other) for box in now for other in rendered
     )
@@ -6052,6 +6076,45 @@ def _framing_matches(framing: RenderFraming | None, check: _FramingCheck) -> boo
         # is. Renders saved before the source was kept (None) stand, as before.
         return False
     return elsewhere
+
+
+# A finished render's facecam gives way to a framing without one when the new framing sees the
+# streamer's camera filling the frame for at least this share of the time it showed the facecam.
+_SHOWN_AS_CAMERA: Final = 0.5
+
+
+def _camera_spans(framing: ClipFraming) -> tuple[tuple[float, float], ...]:
+    """The parts of `framing` that show the camera filling the frame, from the clip's start."""
+    if not framing.parts:
+        return ()
+    start = framing.parts[0].start_s
+    return tuple(
+        (part.start_s - start, part.end_s - start)
+        for part in framing.parts
+        if part.kind == "full_camera"
+    )
+
+
+def _facecam_spans(signature: object, duration_s: float) -> list[tuple[float, float]]:
+    """When a `layout_signature` shows a facecam, in seconds from the clip's start.
+
+    A `TimedLayout`'s parts with a facecam box (its last part runs to the clip's end), or the
+    whole clip for a single layout that has one.
+    """
+    if isinstance(signature, dict):
+        parts = signature.get("parts")
+        if isinstance(parts, list):
+            spans: list[tuple[float, float]] = []
+            for index, part in enumerate(parts):
+                if not isinstance(part, dict) or not _facecam_boxes(part.get("layout")):
+                    continue
+                start, end = part.get("start_s"), part.get("end_s")
+                if not isinstance(start, int | float) or not isinstance(end, int | float):
+                    continue
+                last = index == len(parts) - 1
+                spans.append((float(start), duration_s if last else min(float(end), duration_s)))
+            return spans
+    return [(0.0, duration_s)] if _facecam_boxes(signature) else []
 
 
 def _guessed(framing: RenderFraming) -> bool:
