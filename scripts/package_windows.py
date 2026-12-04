@@ -33,9 +33,16 @@ RUNTIME_TREES = {
 ROOT_FILES = {
     "packaging/windows/AutoClipper.cmd": "AutoClipper.cmd",
     "packaging/windows/README.txt": "README.txt",
+    "packaging/windows/start-windows.ps1": "scripts/start-windows.ps1",
 }
 EXCLUDED_DIRS = {"artifacts", "data", "node_modules", "notes", "tests", "__pycache__"}
 VERSION = re.compile(r"v?([0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?)")
+PRIVATE_SETTINGS = {
+    "TWITCH_CLIENT_ID",
+    "TWITCH_CLIENT_SECRET",
+    "AUTOCLIPPER_CHAT_HASH_SALT",
+    "AUTOCLIPPER_TITLE_LLM_API_KEY",
+}
 
 
 def _runtime_file(name: str) -> bool:
@@ -78,6 +85,13 @@ def build_windows_zip(repo: Path, version: str, output_dir: Path) -> Path:
                 continue
             target = ZipInfo(ROOT_FILES.get(name, name), entry.date_time)
             contents = source.read(entry)
+            if name == ".env.example":
+                for line in contents.decode("utf-8-sig").splitlines():
+                    key, _, value = line.strip().removeprefix("export ").partition("=")
+                    if key.strip().upper() in PRIVATE_SETTINGS and value.strip():
+                        raise ValueError(
+                            f"Leave {key.strip()} empty in the committed .env.example."
+                        )
             if name.endswith((".cmd", ".ps1")):
                 # Git stores Windows scripts with LF. Restore the checkout's CRLF endings.
                 contents = contents.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
