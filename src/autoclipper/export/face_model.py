@@ -28,6 +28,8 @@ import httpx
 import numpy as np
 import numpy.typing as npt
 
+from autoclipper.fsutil import replace_with_retry
+
 log = logging.getLogger(__name__)
 
 YUNET_REVISION: Final = "3cc26e7f1014a5ee5d74a42acee58bafc9d0a310"
@@ -134,7 +136,7 @@ def ensure_yunet_model(
                 f"the downloaded face model failed its SHA-256 check (expected "
                 f"{expected_sha256}, got {actual})"
             )
-        tmp.replace(target)
+        replace_with_retry(tmp, target)
         tmp = None
         return target
     except (httpx.HTTPError, OSError) as exc:

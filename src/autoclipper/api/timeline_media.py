@@ -68,6 +68,7 @@ from autoclipper.ffmpeg import (
     ffprobe_command,
     run_command,
 )
+from autoclipper.fsutil import replace_with_retry
 from autoclipper.ingest.chat_coverage import chat_coverage
 from autoclipper.ingest.media import normalized_audio_path
 from autoclipper.ingest.vod import chat_path
@@ -552,7 +553,7 @@ class FilmstripCache:
             }
             try:
                 partial.write_text(json.dumps(meta), encoding="utf-8")
-                partial.replace(sidecar)
+                replace_with_retry(partial, sidecar)
             except BaseException:
                 partial.unlink(missing_ok=True)
                 raise
@@ -856,7 +857,7 @@ def _render_filmstrip(
         run_command(command, timeout_s=timeout_s, runner=runner)
         if not partial.is_file() or partial.stat().st_size == 0:
             raise FFmpegOutputError(f"FFmpeg wrote no filmstrip image for {source}")
-        partial.replace(sprite)
+        replace_with_retry(partial, sprite)
     except BaseException:
         partial.unlink(missing_ok=True)
         raise

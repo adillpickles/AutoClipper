@@ -89,6 +89,7 @@ from autoclipper.features.speech import (
     extract_speech_features,
 )
 from autoclipper.ffmpeg import FFmpegError, MediaInfo, Runner, probe
+from autoclipper.fsutil import replace_with_retry
 from autoclipper.ingest.catalog import CatalogEntry, read_catalog
 from autoclipper.ingest.chat_coverage import binned_chat_coverage, lost_chat_message
 from autoclipper.ingest.media import normalized_audio_path, validate_video_id
@@ -1329,7 +1330,7 @@ def _write_result(path: Path, result: AnalysisResult) -> None:
     temp = path.with_name(f".{path.name}.part")
     try:
         temp.write_text(result.model_dump_json(indent=2) + "\n", encoding="utf-8", newline="\n")
-        temp.replace(path)
+        replace_with_retry(temp, path)
     except BaseException:
         temp.unlink(missing_ok=True)
         raise

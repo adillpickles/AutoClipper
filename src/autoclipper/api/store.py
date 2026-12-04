@@ -26,6 +26,7 @@ from pydantic import ValidationError
 from autoclipper.analysis import AnalysisResult, AnalysisWarning
 from autoclipper.analyze import plain_warnings
 from autoclipper.features.activity import mark_missing_chat
+from autoclipper.fsutil import replace_with_retry
 from autoclipper.schemas import (
     CAPTION_STYLES,
     ApiError,
@@ -416,7 +417,7 @@ def write_result_json(path: Path, result: AnalysisResult) -> None:
     partial = path.with_name(f"{path.stem}.{secrets.token_hex(4)}.part")
     try:
         partial.write_text(result.model_dump_json(indent=2) + "\n", encoding="utf-8", newline="\n")
-        partial.replace(path)
+        replace_with_retry(partial, path)
     finally:
         partial.unlink(missing_ok=True)
 
@@ -585,7 +586,8 @@ class JobStore:
         stamp = datetime.now(tz=UTC).strftime("%Y%m%dT%H%M%SZ")
         suffix = f"corrupt-{stamp}-{secrets.token_hex(4)}"
         if self.path.exists():
-            # Never unlink the primary DB if quarantine fails: surface the error instead.
+            # Never unlink the primary DB if quarantine fails: surface the error instead. Not
+            # retried (fsutil, #246): moving a corrupt DB aside isn't a fresh atomic write.
             target = self.path.with_name(f"{self.path.name}.{suffix}")
             self.path.replace(target)
         for sidecar in (Path(f"{self.path}-wal"), Path(f"{self.path}-shm")):

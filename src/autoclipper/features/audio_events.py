@@ -38,6 +38,7 @@ import numpy.typing as npt
 import polars as pl
 
 from autoclipper.features.audio import SAMPLE_RATE_HZ, AudioFormatError, _checked_windows
+from autoclipper.fsutil import replace_with_retry
 
 log = logging.getLogger(__name__)
 
@@ -204,7 +205,7 @@ def ensure_yamnet_model(
                 f"downloaded YAMNet weights failed SHA-256 check "
                 f"(expected {expected_sha256}, got {actual})"
             )
-        tmp_path.replace(target)
+        replace_with_retry(tmp_path, target)
         tmp_path = None
         return target
     except AudioEventsError:

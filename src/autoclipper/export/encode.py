@@ -91,6 +91,7 @@ from autoclipper.ffmpeg import (
     ffmpeg_command,
     run_command,
 )
+from autoclipper.fsutil import replace_with_retry, retry_windows_lock
 
 log = logging.getLogger(__name__)
 
@@ -602,7 +603,7 @@ def publish_output(temp: Path, output: Path, *, overwrite: bool) -> None:
     export.
     """
     if overwrite:
-        temp.replace(output)
+        replace_with_retry(temp, output)
         return
     try:
         _move_without_replacing(temp, output)
@@ -628,7 +629,7 @@ def _move_without_replacing(temp: Path, output: Path) -> None:
             ) from exc
         # FAT and exFAT drives have no hard links. On Windows a rename never replaces an
         # existing file either: it raises FileExistsError.
-        temp.rename(output)
+        retry_windows_lock(lambda: temp.rename(output))
         return
     try:
         temp.unlink()

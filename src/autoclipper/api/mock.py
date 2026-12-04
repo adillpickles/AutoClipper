@@ -27,6 +27,7 @@ from autoclipper.analysis import (
 )
 from autoclipper.export.reframe import DEFAULT_FACECAM_FRACTION
 from autoclipper.ffmpeg import ffmpeg_command, run_command
+from autoclipper.fsutil import replace_with_retry
 from autoclipper.schemas import (
     ApiError,
     ChannelInfo,
@@ -911,6 +912,6 @@ def build_filmstrip(
     )
     try:
         run_command(command, timeout_s=60.0)
-        partial.replace(output)
+        replace_with_retry(partial, output)
     finally:
         partial.unlink(missing_ok=True)

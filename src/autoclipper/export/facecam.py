@@ -92,6 +92,7 @@ from autoclipper.ffmpeg import (
     probe,
     run_command,
 )
+from autoclipper.fsutil import replace_with_retry
 
 log = logging.getLogger(__name__)
 
@@ -1613,7 +1614,7 @@ class FacecamCache:
             # A unique temporary name, so two processes writing one entry don't collide.
             tmp = path.with_name(f"{path.stem}.{uuid.uuid4().hex}.tmp")
             tmp.write_text(json.dumps(detection.to_json()), encoding="utf-8")
-            tmp.replace(path)
+            replace_with_retry(tmp, path)
         except OSError as exc:
             log.warning("couldn't write facecam cache entry in %s: %s", self.directory, exc)
 
