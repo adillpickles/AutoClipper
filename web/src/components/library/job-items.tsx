@@ -8,6 +8,7 @@ import { Avatar } from "@/components/ui/avatar";
 import { FOCUS_RING } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import {
+  CheckIcon,
   FileVideoIcon,
   FilmIcon,
   InfoIcon,
@@ -313,6 +314,23 @@ function outputChip(job: JobSummary): ReactNode {
 }
 
 /**
+ * A finished analysis's mark on its cover: a green ✓ "Done", so it reads at a glance (a dot alone
+ * didn't). Drawn only: the tile's link description already says the status.
+ */
+function DoneMark() {
+  return (
+    <span
+      aria-hidden="true"
+      data-testid="job-done-mark"
+      className="inline-flex h-6 items-center gap-1 rounded-pill bg-status-done pr-2 pl-1.5 text-2xs font-semibold text-primary-ink"
+    >
+      <CheckIcon className="size-3.5" strokeWidth={2.75} />
+      Done
+    </span>
+  );
+}
+
+/**
  * A gallery tile: a big cover with the job's status drawn on it, the title, and the channel
  * (a link to its page) with the date, or a failed job's reason. The whole tile opens the job's
  * page: its results, or its progress while it runs. In select mode the whole tile toggles its
@@ -397,6 +415,10 @@ export function JobTile({
         overlays={{
           // The link's description says the status; the pills only draw it.
           center: center && <span aria-hidden="true">{center}</span>,
+          topLeft:
+            job.state === "done" && job.result_available ? (
+              <DoneMark />
+            ) : undefined,
           bottomLeft: outputChip(job),
           bottomRight:
             job.duration_s !== null ? (

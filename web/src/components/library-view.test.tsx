@@ -392,6 +392,17 @@ describe("LibraryView", () => {
     expect(within(doneTile).queryByRole("img")).toBeNull();
     expect(within(doneTile).getByText("user_001")).toBeTruthy();
     expect(within(doneTile).getByText("6:00")).toBeTruthy();
+    // A finished analysis says so on its cover: a check and "Done", not a dot alone.
+    expect(within(doneTile).getByTestId("job-done-mark").textContent).toBe(
+      "Done",
+    );
+    for (const other of [running, queued]) {
+      expect(
+        within(other.closest("li") as HTMLLIElement).queryByTestId(
+          "job-done-mark",
+        ),
+      ).toBeNull();
+    }
     // Warnings are in Details, not on the tile.
     expect(within(doneTile).queryByText(/warning/i)).toBeNull();
 
