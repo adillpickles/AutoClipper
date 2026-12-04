@@ -1485,18 +1485,27 @@ def serve(
     import uvicorn  # Deferred: only this command needs the web server.
 
     from autoclipper.api.app import create_app
-    from autoclipper.api.service import MockService, ensure_sample_media
+    from autoclipper.api.service import MockService, SampleMedia, ensure_sample_media
     from autoclipper.preflight import format_preflight_summary, run_preflight
 
     settings = get_settings()
     report = run_preflight(settings, job_runner=jobs.value)
     typer.echo(format_preflight_summary(report))
+    mock_media_dir = settings.artifacts_dir / "mock-media"
     typer.echo("Preparing the mock sample videos (first run takes a few seconds)...")
     try:
-        samples = ensure_sample_media(settings.artifacts_dir / "mock-media")
+        samples = ensure_sample_media(mock_media_dir)
     except FFmpegError as exc:
-        typer.echo(f"Error: can't generate the sample videos: {exc}", err=True)
-        raise typer.Exit(ExitCode.EXTERNAL_FAILURE) from None
+        if jobs == JobRunner.PIPELINE:
+            # Let the app still open so the preflight UI can report missing FFmpeg and install it.
+            typer.echo(
+                f"Warning: couldn't prepare sample videos ({exc}); continuing without them.",
+                err=True,
+            )
+            samples = SampleMedia(mock_media_dir / "preview.mp4")
+        else:
+            typer.echo(f"Error: can't generate the sample videos: {exc}", err=True)
+            raise typer.Exit(ExitCode.EXTERNAL_FAILURE) from None
     from autoclipper.api.service import default_render_workers
 
     options: dict[str, Any] = {

@@ -89,4 +89,4 @@ Preserve another contributor's intended changes when resolving conflicts. For se
 
 ## Releases and tags
 
-Tag milestones (`m3-model-export`) so results can be reproduced from a tag. The Windows download (#70) uses SemVer tags (`v0.1.0`). See [build and release](windows-download.md#build-and-release) for the ZIP and draft release workflow.
+Tag milestones (`m3-model-export`) so results can be reproduced from a tag. The Windows installer (#70) uses SemVer tags (`v0.1.0`). See [build and release](windows-download.md#build-and-release) for `AutoClipper-Setup.exe` and the draft release workflow.

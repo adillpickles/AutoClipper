@@ -624,6 +624,45 @@ def test_serve_exits_with_external_failure_when_sample_media_fails(
     assert "can't generate the sample videos" in _plain(result.output)
 
 
+def test_serve_pipeline_starts_when_sample_media_fails_without_ffmpeg(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _fail_samples(_dir: Path) -> api_service_mod.SampleMedia:
+        raise FFmpegError("ffmpeg missing")
+
+    lexicon_path = Path(__file__).resolve().parents[1] / "configs" / "lexicon.yaml"
+    channels_path = Path(__file__).resolve().parents[1] / "configs" / "channels.yaml"
+    uvicorn_calls: list[tuple[str, int]] = []
+
+    monkeypatch.setattr(api_service_mod, "ensure_sample_media", _fail_samples)
+    monkeypatch.setattr(api_service_mod, "MockService", lambda **_kwargs: object())
+    monkeypatch.setattr(api_app_mod, "create_app", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(
+        uvicorn,
+        "run",
+        lambda _app, *, host, port, **_kwargs: uvicorn_calls.append((host, port)),
+    )
+
+    result = runner.invoke(
+        app,
+        [
+            "serve",
+            "--jobs",
+            "pipeline",
+            "--port",
+            "8124",
+            "--lexicon",
+            str(lexicon_path),
+            "--channels",
+            str(channels_path),
+        ],
+    )
+
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    assert "couldn't prepare sample videos" in _plain(result.output)
+    assert uvicorn_calls == [("127.0.0.1", 8124)]
+
+
 def test_serve_pipeline_exits_with_user_error_for_bad_lexicon(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

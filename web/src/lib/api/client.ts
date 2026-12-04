@@ -132,14 +132,37 @@ export interface ApiClientConfig {
   mode?: string;
 }
 
+export interface RuntimeApiConfig {
+  apiOrigin?: string;
+  apiMode?: string;
+}
+
+declare global {
+  interface Window {
+    __AUTOCLIPPER_RUNTIME_CONFIG__?: RuntimeApiConfig;
+  }
+}
+
+function runtimeConfig(): RuntimeApiConfig | undefined {
+  if (typeof window === "undefined") return undefined;
+  return window.__AUTOCLIPPER_RUNTIME_CONFIG__;
+}
+
 /** Resolve the configured API origin, or `null` when browser mock mode is active. */
 export function resolveApiOrigin(config?: ApiClientConfig): string | null {
-  const mode = (config?.mode ?? process.env.NEXT_PUBLIC_API_MODE ?? "")
+  const runtime = runtimeConfig();
+  const mode = (
+    config?.mode ??
+    runtime?.apiMode ??
+    process.env.NEXT_PUBLIC_API_MODE ??
+    ""
+  )
     .trim()
     .toLowerCase();
   if (mode === "mock") return null;
   const origin = (
     config?.origin ??
+    runtime?.apiOrigin ??
     process.env.NEXT_PUBLIC_API_ORIGIN ??
     ""
   ).trim();
