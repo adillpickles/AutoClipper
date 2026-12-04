@@ -494,6 +494,29 @@ describe("SettingsView: profiles", () => {
     expect(state.updateProfiles).toHaveBeenCalledTimes(1);
   });
 
+  it("opens on a new profile, being named, from the start page's + (?new=1)", async () => {
+    window.history.pushState({}, "", "/settings?new=1");
+    try {
+      render(<SettingsView />);
+      const field = await screen.findByRole("textbox", { name: "Profile name" });
+      expect(field).toBeTruthy();
+      // The parameter is gone, so a reload doesn't add another.
+      expect(window.location.search).toBe("");
+      fireEvent.change(field, { target: { value: "Shorts" } });
+      fireEvent.keyDown(field, { key: "Enter" });
+      await waitFor(() =>
+        expect(lastSaved().profiles.map((p) => p.name)).toEqual([
+          "Clips",
+          "Clips + highlights",
+          "Highlights",
+          "Shorts",
+        ]),
+      );
+    } finally {
+      window.history.pushState({}, "", "/");
+    }
+  });
+
   it("creates a profile, makes it the default and deletes it", async () => {
     render(<SettingsView />);
     await profileList();

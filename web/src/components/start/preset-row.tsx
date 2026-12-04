@@ -1,16 +1,18 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { IconLink } from "@/components/ui/icon-button";
 import {
   FilmIcon,
+  PlusIcon,
   ScissorsIcon,
-  SettingsIcon,
   SparkIcon,
 } from "@/components/ui/icons";
 import { Skeleton } from "@/components/ui/skeleton";
-import type { JobOutputs, Profile } from "@/lib/api/types";
+import { getApiClient } from "@/lib/api/client";
+import type { Health, JobOutputs, Profile } from "@/lib/api/types";
+import { profileSummary, serverCapabilities } from "@/lib/profiles";
 
 import { outputTone } from "./output-tone";
 import { ToneSelector } from "./tone-selector";
@@ -31,10 +33,32 @@ export function profileIcon(profile: Profile, className = "size-4"): ReactNode {
   return outputsIcon(profile.outputs, className);
 }
 
+/** The server's capabilities for the summary line; `undefined` until it answers (or fails). */
+function useHealth(): Health | null | undefined {
+  const [health, setHealth] = useState<Health | null | undefined>(undefined);
+  useEffect(() => {
+    let cancelled = false;
+    Promise.resolve()
+      .then(() => getApiClient().getHealth())
+      .then((next) => {
+        if (!cancelled) setHealth(next ?? null);
+      })
+      .catch(() => {
+        if (!cancelled) setHealth(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  return health;
+}
+
 /**
  * What to make, under the link box: one option per profile (`GET /profiles`; the built-ins are
  * Clips, Clips + highlights and Highlights), each in the color of what it makes, with a thumb
- * that slides to the chosen one. A cog opens Settings, where the profiles are edited.
+ * that slides to the chosen one, and a line under them saying what the chosen one makes
+ * (layout, captions, clip length), so picking a preset visibly changes what "Find moments"
+ * makes. A + opens Settings on a new profile.
  */
 export function PresetRow({
   profiles,
@@ -48,6 +72,7 @@ export function PresetRow({
   onChange: (profileId: string) => void;
   disabled?: boolean;
 }) {
+  const health = useHealth();
   if (profiles === null) {
     return (
       <div aria-hidden="true" className="flex h-[3.25rem] items-center">
@@ -56,24 +81,38 @@ export function PresetRow({
     );
   }
   const current = value ?? profiles[0]?.profile_id ?? "";
+  const chosen = profiles.find((profile) => profile.profile_id === current);
+  const summary =
+    chosen && health !== undefined
+      ? profileSummary(chosen, serverCapabilities(health))
+      : null;
   return (
-    <div className="flex max-w-full min-w-0 items-center gap-1.5">
-      <ToneSelector
-        label="Preset"
-        hideIconsOnPhone
-        options={profiles.map((profile) => ({
-          value: profile.profile_id,
-          label: profile.name,
-          icon: profileIcon(profile),
-          tone: outputTone(profile.outputs),
-        }))}
-        value={current}
-        onChange={onChange}
-        disabled={disabled}
-      />
-      <IconLink href="/settings" label="Edit presets" size="md">
-        <SettingsIcon />
-      </IconLink>
+    <div className="flex max-w-full min-w-0 flex-col items-center gap-2.5">
+      <div className="flex max-w-full min-w-0 items-center gap-1.5">
+        <ToneSelector
+          label="Preset"
+          hideIconsOnPhone
+          options={profiles.map((profile) => ({
+            value: profile.profile_id,
+            label: profile.name,
+            icon: profileIcon(profile),
+            tone: outputTone(profile.outputs),
+          }))}
+          value={current}
+          onChange={onChange}
+          disabled={disabled}
+        />
+        <IconLink href="/settings?new=1" label="New preset" size="md">
+          <PlusIcon />
+        </IconLink>
+      </div>
+      <p
+        data-testid="preset-summary"
+        aria-live="polite"
+        className="min-h-5 text-center text-sm text-ink-tertiary"
+      >
+        {summary}
+      </p>
     </div>
   );
 }
