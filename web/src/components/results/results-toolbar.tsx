@@ -19,6 +19,7 @@ import {
   WarningIcon,
 } from "@/components/ui/icons";
 import { Popover } from "@/components/ui/popover";
+import { Spinner } from "@/components/ui/progress";
 import { SegmentedToggle } from "@/components/ui/segmented-toggle";
 import { Tooltip } from "@/components/ui/tooltip";
 import { PHONE_QUERY, useMediaQuery } from "@/lib/use-media-query";
@@ -124,6 +125,20 @@ export function ResultsToolbar({
                   ·{" "}
                 </span>
                 <span className="sr-only">,</span> {ready} ready
+                {ready < shown && (
+                  // Just after the analysis the clips still render: say so beside "0 ready".
+                  <>
+                    <span aria-hidden="true" className="text-ink-tertiary">
+                      {" "}
+                      ·{" "}
+                    </span>
+                    <span className="sr-only">,</span>
+                    <span className="inline-flex items-center gap-1.5 align-bottom">
+                      <Spinner className="size-3.5" />
+                      Rendering
+                    </span>
+                  </>
+                )}
               </>
             )}
           </p>
