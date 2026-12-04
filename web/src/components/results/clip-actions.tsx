@@ -91,7 +91,7 @@ export function ClipLabeledActions({
           href={clip.url}
           download={filename}
           aria-label={`Download ${subject}`}
-          className={buttonClasses({ size: "lg" })}
+          className={buttonClasses({ size: "lg", className: "max-sm:px-3.5" })}
         >
           <DownloadIcon />
           Download
@@ -136,10 +136,11 @@ export function ClipLabeledActions({
         size="lg"
         href={editHref(jobId, candidate)}
         aria-label={`Edit ${subject}`}
-        className="ml-auto"
+        // Snug on a phone, where the three share 343px.
+        className="ml-auto max-sm:px-3.5"
       >
         <EditIcon />
-        Edit clip
+        Edit<span className="max-sm:hidden"> clip</span>
       </ButtonLink>
     </>
   );
