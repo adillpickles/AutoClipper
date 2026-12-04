@@ -68,7 +68,8 @@ export function StageScene({
           {Array.from({ length: 6 }, (_, i) => (
             <span
               key={i}
-              className={`flex aspect-video w-[13%] items-center justify-center rounded-[4px] border-2 border-accent bg-accent/30 text-white ${anim(MOTION.clipTile)}`}
+              // Soft, like the other scenes' bars: viewer clips arriving, not outlined boxes.
+              className={`flex aspect-video w-[13%] items-center justify-center rounded-[4px] border border-white/25 bg-white/15 text-white/85 ${anim(MOTION.clipTile)}`}
               style={animated ? delay(i * 0.28) : undefined}
             >
               <svg viewBox="0 0 10 10" className="h-[38%]" fill="currentColor">
