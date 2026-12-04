@@ -160,7 +160,7 @@ describe("HighlightsDialog", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Make highlights video" }),
     );
-    await screen.findByText(/Waiting in render queue/);
+    await screen.findByText(/It starts on its own/);
 
     // Every finished clip re-renders the results screen with a fresh onClose: the polling
     // must survive these rerenders (#72's review round).
@@ -231,7 +231,7 @@ describe("HighlightsDialog", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Make highlights video" }),
     );
-    await screen.findByText(/Waiting in render queue/);
+    await screen.findByText(/It starts on its own/);
     rerender(dialog(() => undefined));
     await answerPoll(
       video("running", {
@@ -314,7 +314,7 @@ describe("HighlightsDialog", () => {
 
     // Queued state is distinct from active rendering.
     expect(await screen.findByText("Queued")).toBeTruthy();
-    expect(screen.getByText("Waiting in render queue…")).toBeTruthy();
+    expect(screen.getByText(/It starts on its own/)).toBeTruthy();
     expect(screen.queryByRole("progressbar")).toBeNull();
 
     // Wait for first poll to start, then advance to running (rendering with fraction).
@@ -490,7 +490,7 @@ describe("HighlightsDialog focus", () => {
     fireEvent.click(make);
 
     // The button is gone; focus moved into the dialog instead of falling to <body>.
-    await screen.findByText(/Waiting in render queue/);
+    await screen.findByText(/It starts on its own/);
     expect(panel.contains(document.activeElement)).toBe(true);
     fireEvent.keyDown(document.activeElement ?? document.body, { key: "Tab" });
     expect(panel.contains(document.activeElement)).toBe(true);
@@ -545,9 +545,10 @@ describe("HighlightsDialog focus", () => {
     );
     expect(screen.getByRole("link", { name: "Download" })).toBeTruthy();
     expect(screen.getByRole("button", { name: /share/i })).toBeTruthy();
+    // The dialog's close button goes back; the finished state doesn't repeat it.
     expect(
-      screen.getByRole("button", { name: "Back to the results" }),
-    ).toBeTruthy();
+      screen.queryByRole("button", { name: "Back to the results" }),
+    ).toBeNull();
 
     // Download keeps the initial focus, and the player is in the trap's Tab order, before it
     // (browsers make `video[controls]` a Tab stop; jsdom doesn't move focus, so check the order).
@@ -692,6 +693,36 @@ describe("HighlightsDialog with the job's automatic video (#268)", () => {
       await screen.findByRole("button", { name: "Make highlights video" }),
     ).toBeTruthy();
     expect(screen.queryByText(/Looking for/)).toBeNull();
+  });
+
+  it("reopens on the newest video made here when asked to find it (the results page)", async () => {
+    api.getHighlights.mockResolvedValue({
+      ...automaticVideo,
+      highlights_id: "hl_made_here",
+      segments: automaticVideo.segments.slice(0, 1),
+    });
+    render(
+      <HighlightsDialog
+        jobId="job_1"
+        videoId="9000000001"
+        vodDurationS={360}
+        candidates={candidates}
+        automatic={{ ...automatic, highlights: false }}
+        findLatest
+        onClose={() => undefined}
+      />,
+    );
+
+    expect(
+      await screen.findByText(/The highlights video is ready/),
+    ).toBeTruthy();
+    expect(api.createHighlights).not.toHaveBeenCalled();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Make a different one" }),
+    );
+    expect(
+      screen.getByRole("button", { name: "Make highlights video" }),
+    ).toBeTruthy();
   });
 
   it("goes straight to the picker when the job didn't ask for a video", () => {

@@ -666,6 +666,7 @@ function Highlights({
           exportBounds={exports.exportBounds}
           captionsStatus={exports.captionsStatus}
           automatic={exports.automatic}
+          findLatest
           onClose={onClose}
         />
       )}

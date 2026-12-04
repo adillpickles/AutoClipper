@@ -140,6 +140,7 @@ export function HighlightsDialog({
   exportBounds,
   captionsStatus = "available",
   automatic = null,
+  findLatest = false,
   onClose,
 }: {
   jobId: string;
@@ -153,6 +154,11 @@ export function HighlightsDialog({
   captionsStatus?: "checking" | "available" | "unavailable" | "unknown";
   /** The job's automatic renders (§ 6.1a): their captions, style and highlights video. */
   automatic?: AutomaticOutputs | null;
+  /**
+   * Also look for the newest video made here earlier, so reopening the dialog shows it (or its
+   * render's progress) instead of an empty picker. The results page sets it.
+   */
+  findLatest?: boolean;
   onClose: () => void;
 }) {
   const captionsAllowed =
@@ -227,12 +233,20 @@ export function HighlightsDialog({
   const automaticKey = automaticRequest
     ? JSON.stringify(automaticRequest)
     : null;
+  // A video made here earlier is looked for too, so reopening the dialog shows it (or its
+  // render's progress) instead of an empty picker: whenever a moment can be exported (bounds
+  // not loaded yet count, as for the automatic request).
+  const exportable = candidates.some((candidate) => {
+    const availability = exportBounds?.[candidate.candidate_id];
+    return availability === undefined || availability.status === "available";
+  });
+  const lookKey = automaticKey ?? (findLatest && exportable ? "latest" : null);
   // Looking only while there's something to look for: with no exportable moment (every export
-  // unavailable, say) the job made no video, and the picker shows at once.
+  // unavailable, say) no video could be made, and the picker shows at once.
   const [stage, setStage] = useState<Stage>(() =>
-    automaticKey !== null ? { kind: "looking" } : { kind: "picking" },
+    lookKey !== null ? { kind: "looking" } : { kind: "picking" },
   );
-  if (stage.kind === "looking" && automaticKey === null) {
+  if (stage.kind === "looking" && lookKey === null) {
     setStage({ kind: "picking" });
   }
   const running = useRef(false);
@@ -361,9 +375,9 @@ export function HighlightsDialog({
   // Picks up the found video with the latest `follow`, without making the search an effect of
   // every render.
   const showFound = useEffectEvent(
-    (video: HighlightsVideo, request: CreateHighlightsRequest) => {
+    (video: HighlightsVideo, request: CreateHighlightsRequest | null) => {
       void follow(async () =>
-        video.state === "queued"
+        video.state === "queued" && request !== null
           ? (await getApiClient().createHighlights(request)).highlights
           : video,
       );
@@ -371,8 +385,12 @@ export function HighlightsDialog({
   );
 
   useEffect(() => {
-    if (automaticKey === null || lookedFor.current) return;
-    const request = JSON.parse(automaticKey) as CreateHighlightsRequest;
+    if (lookKey === null || lookedFor.current) return;
+    // The job's automatic video first; else the newest one made here (`latest`).
+    const request =
+      lookKey === "latest"
+        ? null
+        : (JSON.parse(lookKey) as CreateHighlightsRequest);
     const client = getApiClient();
     let cancelled = false;
     void (async () => {
@@ -388,12 +406,20 @@ export function HighlightsDialog({
           )
           .sort((a, b) => b.created_at.localeCompare(a.created_at))
           .slice(0, FIND_AT_MOST);
+        let newest: HighlightsVideo | null = null;
         for (const entry of listed) {
           const video = await client.getHighlights(entry.render_id);
           if (cancelled) return;
+          newest ??= video;
+          if (request === null) break;
           if (!isHighlightsFor(video, request)) continue;
           lookedFor.current = true;
           if (!running.current) showFound(video, request);
+          return;
+        }
+        if (newest !== null && findLatest) {
+          lookedFor.current = true;
+          if (!running.current) showFound(newest, null);
           return;
         }
       } catch {
@@ -408,7 +434,7 @@ export function HighlightsDialog({
     return () => {
       cancelled = true;
     };
-  }, [automaticKey, jobId]);
+  }, [lookKey, jobId, findLatest]);
 
   const sequence = sequenceFor(candidates, trims, order);
   const overBudget = !invalidSegment && totalS > MAX_TOTAL_S;
@@ -421,7 +447,7 @@ export function HighlightsDialog({
   // (i) tips, and a finished video says so once, beside its player.
   const status =
     stage.kind === "making" && stage.highlights?.state === "queued"
-      ? "Queued to render. It will start automatically."
+      ? "Queued. It starts on its own when the renders ahead of it finish."
       : stage.kind === "making" && stage.highlights?.state === "running"
         ? // The stage itself is shown in the progress panel below.
           "Rendering your highlights video."
@@ -477,12 +503,16 @@ export function HighlightsDialog({
                     order, up to {formatTime(MAX_TOTAL_S)} long.
                   </InfoTip>
                 </div>
-                <p className="text-sm text-ink-secondary tabular-nums">
-                  {formatTime(totalS)} / {formatTime(MAX_TOTAL_S)} max
-                </p>
+                {/* The length against the 15-minute limit, as a small meter beside the total. */}
+                <div className="flex items-center gap-2.5">
+                  <LengthMeter totalS={totalS} />
+                  <p className="text-sm text-ink-secondary tabular-nums">
+                    {formatTime(totalS)} / {formatTime(MAX_TOTAL_S)} max
+                  </p>
+                </div>
               </div>
 
-              <SequencePreview sequence={sequence} totalS={totalS} />
+              <SequencePreview sequence={sequence} />
             </section>
 
             {/* Named by "Moments" alone, not the (i) button's label too. */}
@@ -732,9 +762,6 @@ export function HighlightsDialog({
                 >
                   Make a different one
                 </Button>
-                <Button variant="ghost" onClick={onClose}>
-                  Back to the results
-                </Button>
               </div>
             </div>
           </section>
@@ -887,10 +914,8 @@ export function sequenceFor(
 /** The finished video as a strip: one block per moment, as wide as it is long. */
 function SequencePreview({
   sequence,
-  totalS,
 }: {
   sequence: { candidate_id: string; rank: number; duration_s: number }[];
-  totalS: number;
 }) {
   if (sequence.length === 0) {
     return (
@@ -899,9 +924,11 @@ function SequencePreview({
       </div>
     );
   }
-  const fill = Math.min(1, totalS / MAX_TOTAL_S);
   return (
     <div className="flex flex-col gap-1.5">
+      <p aria-hidden="true" className="text-xs text-ink-tertiary">
+        Play order
+      </p>
       <ol
         aria-label="Play order"
         className="flex h-12 gap-[3px] overflow-hidden rounded-card bg-surface-canvas p-[3px]"
@@ -924,15 +951,22 @@ function SequencePreview({
           </li>
         ))}
       </ol>
+    </div>
+  );
+}
+
+/** How much of the 15-minute limit the ticked moments fill; amber once it's full. */
+function LengthMeter({ totalS }: { totalS: number }) {
+  const fill = Math.min(1, totalS / MAX_TOTAL_S);
+  return (
+    <div
+      aria-hidden="true"
+      className="h-1.5 w-16 overflow-hidden rounded-pill bg-surface-control"
+    >
       <div
-        aria-hidden="true"
-        className="h-1 overflow-hidden rounded-pill bg-surface-control"
-      >
-        <div
-          className={`h-full rounded-pill ${fill >= 1 ? "bg-status-warning" : "bg-ink-tertiary/60"}`}
-          style={{ width: `${Math.round(fill * 100)}%` }}
-        />
-      </div>
+        className={`h-full rounded-pill transition-[width] duration-300 ease-out motion-reduce:transition-none ${fill >= 1 ? "bg-status-warning" : "bg-accent"}`}
+        style={{ width: `${Math.round(fill * 100)}%` }}
+      />
     </div>
   );
 }
@@ -970,15 +1004,10 @@ function HighlightsProgressPanel({
             <StatusChip status={isQueued ? "queued" : "running"}>
               {isQueued ? "Queued" : (step ?? "Rendering")}
             </StatusChip>
-            <p className="text-sm font-medium text-ink-primary">
-              {isQueued ? "Waiting in render queue…" : label}
-            </p>
+            {!isQueued && (
+              <p className="text-sm font-medium text-ink-primary">{label}</p>
+            )}
           </div>
-          {isQueued && (
-            <p className="mt-1 text-sm text-ink-secondary">
-              Waiting for the render worker to start this job.
-            </p>
-          )}
         </div>
       </div>
 
