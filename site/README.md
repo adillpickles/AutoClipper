@@ -18,13 +18,21 @@ Opening `index.html` directly also works, but some browsers block the font over 
 | --- | --- |
 | `index.html` | The page, including the Open Graph tags and the inline "ranked moments" chart |
 | `styles.css` | Styles; tokens copied from `web/src/app/globals.css` |
-| `main.js` | Copy buttons for the setup commands, and the demo video's play-when-visible (the page works without it) |
+| `main.js` | The hero's rotating phrase, the scroll motion, copy buttons for the setup commands, and the demo video's play-when-visible (the page works without it) |
 | `assets/shot-*.webp` | App screenshots from a 1440×900 window at 2× (`shot-results-crop.webp` is the phone crop of the hero) |
 | `assets/clip-*.webp`, `assets/step-clip.webp` | Frames from rendered 9:16 clips |
 | `assets/step-*.webp` | Crops of the app for the "How it works" steps |
 | `assets/demo.mp4`, `assets/demo.webm`, `assets/demo-poster.webp` | The silent 30-second walkthrough (H.264 and VP9) and its poster; `.gitignore` allows exactly these two video files |
 | `assets/og.png` | 1200×630 social preview image |
 | `assets/fonts/` | The Latin subset of Inter (SIL Open Font License 1.1, from `@fontsource-variable/inter`, the font the app uses) |
+
+## Motion
+
+Subtle and opt-in. The inline script in `<head>` adds `motion` to `<html>` only when JavaScript runs, `IntersectionObserver` exists and the visitor hasn't asked for reduced motion; every animated style in `styles.css` is keyed on it, so without JavaScript or with reduced motion the page is static and fully visible.
+
+- **Hero phrase:** the headline's last words cycle every 2.5 s ("clips worth posting.", "a week of posts.", "your best moments.", "a highlights reel."). All phrases sit in one grid cell, so the headline keeps the size of the largest and never shifts; on screens up to 420px the headline scales so the longest phrase stays on one line. Only the first phrase is in the accessible name (the others are `aria-hidden`). It pauses while it's off screen, while the tab is in the background and while the mouse is over the headline. To change a phrase, edit the `.rotator-word` spans in `index.html` and check the longest one still fits on one line at 320px.
+- **Scroll reveals:** section headings, the clips, the steps, the demo, the screens and the download cards fade and rise in (480 ms, 40 ms stagger when several arrive together, 600 ms at most). Blocks already on screen when the page loads are never hidden. The list of selectors is `REVEAL` in `main.js`.
+- **Hero shot:** starts slightly smaller and tilted back, and settles flat over the first half-screen of scrolling; it then stays flat.
 
 ## Updating
 
