@@ -1,6 +1,7 @@
 import json
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import evaluate_baselines
 import evaluate_models
@@ -33,6 +34,11 @@ def config(**changes: object) -> evaluate_models.ModelExperimentConfig:
     raw = yaml.safe_load(CONFIG.read_bytes())
     raw.update(changes)
     return evaluate_models.ModelExperimentConfig.model_validate(raw)
+
+
+def as_json(report: dict[str, object]) -> dict[str, Any]:
+    """The report as the JSON it is written as, so tests can index into it."""
+    return json.loads(json.dumps(report))
 
 
 def test_report_is_reproducible_and_scores_only_validation_vods(
@@ -91,20 +97,22 @@ def test_report_is_reproducible_and_scores_only_validation_vods(
 
 
 def test_baselines_match_the_baseline_runner(dataset: Path, tmp_path: Path) -> None:
-    report = evaluate_models.run_experiment(config(), dataset, tmp_path)
+    report = as_json(evaluate_models.run_experiment(config(), dataset, tmp_path))
     baseline_config = evaluate_baselines.BaselineConfig.model_validate(
         yaml.safe_load(BASELINE_CONFIG.read_bytes())
     )
-    baselines = evaluate_baselines.run_baselines(baseline_config, dataset)
+    baselines = as_json(evaluate_baselines.run_baselines(baseline_config, dataset))
     assert baselines["scorers"] == {name: report["scorers"][name] for name in baselines["scorers"]}
     assert baselines["population"]["windows"] == report["population"]["windows"]
 
 
 def test_lightgbm_seeds_are_separate_runs(dataset: Path, tmp_path: Path) -> None:
-    report = evaluate_models.run_experiment(
-        config(experiment_id="exp-lgbm", model="lightgbm", params={"n_estimators": 20}),
-        dataset,
-        tmp_path,
+    report = as_json(
+        evaluate_models.run_experiment(
+            config(experiment_id="exp-lgbm", model="lightgbm", params={"n_estimators": 20}),
+            dataset,
+            tmp_path,
+        )
     )
     assert {"lightgbm", "lightgbm_seed0", "lightgbm_seed1", "lightgbm_seed2"} <= set(
         report["scorers"]
