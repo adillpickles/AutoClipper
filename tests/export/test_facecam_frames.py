@@ -716,3 +716,22 @@ def test_the_two_looks_are_told_apart_by_the_appearance_limit() -> None:
 
     assert appearance_distance(streamer, face_appearance(two, _px(FACE))) < APPEARANCE_MATCH / 2
     assert appearance_distance(streamer, face_appearance(other, _px(FACE))) > APPEARANCE_MATCH
+
+
+def test_a_face_past_the_remembered_facecams_corner_is_the_camera_not_the_facecam() -> None:
+    """Regression (demo clip 1): a bottom-left webcam is remembered, then the streamer's camera
+    fills the frame with their face just above and right of that box. The slack for a lean holds
+    past one side of the box, not past its corner."""
+    from autoclipper.export.facecam import (
+        _Candidate,  # pyright: ignore[reportPrivateUsage]
+        _fits,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    webcam = _Candidate((0.0, 0.4875, 0.3234, 0.5125), (0.0969, 0.6, 0.1047, 0.225), "found", "vod")
+
+    # Inside the box, and leaning past its right side: still the facecam.
+    assert _fits((0.1, 0.62, 0.1, 0.2), webcam)
+    assert _fits((0.29, 0.62, 0.1, 0.2), webcam)
+    # Above and right of the box at once (the full camera's face): not the facecam.
+    assert not _fits((0.3203, 0.2722, 0.1125, 0.2306), webcam)
+    assert not _fits((0.3516, 0.2333, 0.1141, 0.2889), webcam)

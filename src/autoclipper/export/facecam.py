@@ -100,6 +100,11 @@ log = logging.getLogger(__name__)
 # 3: the stacked pane is trimmed around the detected face.
 # 4: YuNet, the facecam memory, per-frame states and per-part framing (#301).
 DETECTOR_VERSION: Final = 4
+# Bump when only the per-frame states change: cached detections are made again, but the API's
+# render reuse isn't reset, since it already compares the layout a render would encode now
+# (#313), so only the clips whose framing moved render again.
+# 1: a face past two sides of the facecam's region is the camera filling the frame.
+_STATES_VERSION: Final = 1
 
 # Detections a `FacecamCache` keeps in memory (the most recently used).
 MAX_CACHED_DETECTIONS: Final = 128
@@ -1076,14 +1081,22 @@ def _fits(face: Region, candidate: _Candidate) -> bool:
     """Whether `face` is the facecam's: centered in its region and the right size.
 
     With the facecam's usual face known, the face's center may be up to `_REGION_FACE_SLACK`
-    face sizes outside the region: the region found can be tighter than the overlay (a door
-    frame behind the streamer stays put too), and streamers lean.
+    face sizes outside the region past one side (not past a corner): the region found can be
+    tighter than the overlay (a door frame behind the streamer stays put too), and streamers
+    lean.
     """
     slack_x = 0.01 if candidate.face is None else _REGION_FACE_SLACK * candidate.face[2]
     slack_y = 0.01 if candidate.face is None else _REGION_FACE_SLACK * candidate.face[3]
     cx, cy = face[0] + face[2] / 2, face[1] + face[3] / 2
     x, y, w, h = candidate.region
     if not (x - slack_x <= cx <= x + w + slack_x and y - slack_y <= cy <= y + h + slack_y):
+        return False
+    # The slack is for one side: a region narrower than the webcam, or a lean. A face past two
+    # sides is beyond the facecam's corner, out in the frame: the streamer's camera filling the
+    # frame with the face near where the facecam would be, not the facecam (#301).
+    outside_x = not x - 0.01 <= cx <= x + w + 0.01
+    outside_y = not y - 0.01 <= cy <= y + h + 0.01
+    if outside_x and outside_y and candidate.face is not None:
         return False
     if face[2] > _MAX_REGION_FACE_SHARE * candidate.region[2]:
         return False
@@ -1537,6 +1550,7 @@ class FacecamCache:
                 round(interval.end_s * 1000),
                 samples,
                 DETECTOR_VERSION,
+                _STATES_VERSION,
                 context,
             ]
         )
