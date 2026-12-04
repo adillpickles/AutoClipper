@@ -24,7 +24,7 @@ import {
 } from "@/components/ui/progress-pill";
 import { STATUS_TEXT, StatusDot, type Status } from "@/components/ui/status";
 import type { JobSummary } from "@/lib/api/types";
-import { formatBroadcastDate, formatTime } from "@/lib/format";
+import { formatLocalDate, formatTime } from "@/lib/format";
 import {
   channelKey,
   channelName,
@@ -341,8 +341,9 @@ export function JobTile({
         }`}
       >
         {channel && <ChannelLink job={job} linked={!selecting} />}
+        {/* When it was analyzed, in local time (the results page shows the stream's date). */}
         <span className="shrink-0 text-2xs text-ink-tertiary tabular-nums">
-          {formatBroadcastDate(job.created_at)}
+          Analyzed {formatLocalDate(job.created_at)}
         </span>
       </span>
     );
@@ -514,8 +515,12 @@ export function JobRow({
         </p>
       </div>
       {/* The date only from 1024px, so titles keep their room on tablets. */}
-      <span className="hidden w-24 shrink-0 text-sm text-ink-tertiary tabular-nums lg:block">
-        {formatBroadcastDate(job.created_at)}
+      <span
+        title="Analyzed"
+        className="hidden w-24 shrink-0 text-sm text-ink-tertiary tabular-nums lg:block"
+      >
+        <span className="sr-only">Analyzed </span>
+        {formatLocalDate(job.created_at)}
       </span>
       <span className="hidden w-16 shrink-0 text-sm text-ink-tertiary tabular-nums sm:block">
         {job.duration_s !== null ? formatTime(job.duration_s) : ""}

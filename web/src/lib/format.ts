@@ -42,6 +42,23 @@ export function formatBroadcastDate(iso: string): string {
   return UTC_DATE_FORMATTER.format(date);
 }
 
+const LOCAL_DATE_FORMATTER = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+});
+
+/**
+ * Format a UTC ISO-8601 timestamp as a short date in the viewer's own time zone, like
+ * `Oct 13, 2026`: for when something happened here (an analysis), so an evening analysis isn't
+ * dated tomorrow. A stream's date stays in UTC (`formatBroadcastDate`), as the VOD names it.
+ */
+export function formatLocalDate(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return LOCAL_DATE_FORMATTER.format(date);
+}
+
 /** Format a UTC ISO-8601 timestamp with date and time, e.g. `Oct 13, 2026 · 15:00 UTC`. */
 export function formatDateTime(iso: string): string {
   const date = new Date(iso);

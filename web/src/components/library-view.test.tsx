@@ -1606,7 +1606,10 @@ describe("LibraryView", () => {
         .getAttribute("href"),
     ).toBe("/channels?channel=user_001");
     expect(within(rows[1]).getByText("10 clips")).toBeTruthy();
-    expect(within(rows[1]).getByText("Nov 26, 2026")).toBeTruthy();
+    // The analysis's own date, in local time and named as such (the results show the stream's).
+    expect(within(rows[1]).getByTitle("Analyzed").textContent).toBe(
+      "Analyzed Nov 26, 2026",
+    );
     expect(
       within(rows[1])
         .getByRole("link", { name: "Synthetic stream 1" })
