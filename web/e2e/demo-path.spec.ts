@@ -107,7 +107,7 @@ test("demo path: set up, analyze, review clips, open highlights, edit a clip, st
     .toBe(true);
   await page.setViewportSize({ width: 1280, height: 720 });
   // The canvas previews the layout picked in the toolbar, and crop mode shows the whole source
-  // frame with the layout's boxes (Split facecam: gameplay and facecam).
+  // frame with the layout's boxes (Split facecam: content and facecam).
   await expect(editor.canvas).toBeVisible();
   await editor.layout.click();
   await editor.layoutOption(/^fill$/i).click();
