@@ -182,11 +182,11 @@ describe("CaptionOptionsControl", () => {
       />,
     );
     fireEvent.click(
-      screen.getByRole("button", { name: "Use the style's own look" }),
+      screen.getByRole("button", { name: "Reset colours and placement" }),
     );
     expect(onChange).toHaveBeenLastCalledWith(null);
     expect(
-      screen.queryByRole("button", { name: "Use the style's own look" }),
+      screen.queryByRole("button", { name: "Reset colours and placement" }),
     ).toBeNull();
   });
 
