@@ -87,6 +87,10 @@ Start with the task guide and current state, then read what's relevant:
 5. [`CONTRIBUTING.md`](CONTRIBUTING.md): how to pick up an issue, open a PR and get it merged.
 6. The issue you're working on ([GitHub issues](https://github.com/adillpickles/AutoClipper/issues), ordered by week in the [roadmap](docs/product/roadmap.md)), plus the docs [`AGENTS.md` § 3](AGENTS.md#3-what-to-read-for-which-task) lists for that kind of task.
 
+## Get it
+
+On Windows 10 or 11, download `AutoClipper-<version>-windows.zip` from [the latest release](https://github.com/adillpickles/AutoClipper/releases/latest), extract it and double-click `AutoClipper.cmd`. Press Enter at the Twitch credential prompt to try it with sample data. The first launch downloads dependencies and opens the app in your browser. [Windows download guide](docs/development/windows-download.md)
+
 ## First local run
 
 **One command:** with uv and Node.js installed (step 1), this does steps 2–5 and opens the app in your browser:
