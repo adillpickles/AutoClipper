@@ -20,7 +20,7 @@ import {
   type IconButtonSize,
   type IconButtonVariant,
 } from "@/components/ui/icon-button";
-import { ShareIcon } from "@/components/ui/icons";
+import { CopyIcon, LinkIcon, ShareIcon } from "@/components/ui/icons";
 import { useToast } from "@/components/ui/toast";
 import { Tooltip } from "@/components/ui/tooltip";
 import {
@@ -69,9 +69,9 @@ const STATUS_FOR: Partial<Record<ShareOutcome["kind"] | "blocked", Status>> = {
   },
 };
 
+/** One menu row: an icon and one line saying exactly what it does. */
 const ITEM =
-  "flex min-h-11 w-full flex-col items-start justify-center gap-0.5 rounded-control px-2.5 py-2 text-left text-sm font-medium text-ink-primary outline-none transition-colors hover:bg-white/[0.07] focus:bg-white/[0.07] disabled:cursor-wait disabled:opacity-60";
-const HINT = "text-sm font-normal text-ink-secondary";
+  "flex min-h-11 w-full items-center gap-2.5 rounded-control px-2.5 py-2 text-left text-sm font-medium text-ink-primary outline-none transition-colors hover:bg-white/[0.07] focus:bg-white/[0.07] disabled:cursor-wait disabled:opacity-60 [&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:text-ink-secondary";
 
 /** Whether this browser has the Popover API (the menu renders only on the client). */
 function supportsPopover(): boolean {
@@ -83,8 +83,10 @@ function supportsPopover(): boolean {
 
 /**
  * Share a finished clip or highlights video (#196): the MP4 itself through the Web Share API
- * where the browser accepts files, otherwise the caption and VOD link, plus Download, "Copy
- * caption" and "Copy VOD link" everywhere. Render it only once the file is finished.
+ * where the browser accepts files, otherwise the caption and VOD link, plus "Copy title,
+ * channel and VOD link" and the VOD link everywhere. Each row is an icon and one line. Download
+ * isn't repeated here: every place that offers Share has a Download button beside it. Render it
+ * only once the file is finished.
  *
  * Confirmations ("Caption copied.") and failures after the menu closes are toasts, so nothing
  * is added next to the trigger: a tile's action row never changes size. A note that needs the
@@ -398,10 +400,6 @@ export function ShareMenu({
 
   const shareLabel =
     capability === "files" ? "Share video" : "Share caption and link";
-  const shareHint =
-    capability === "files"
-      ? "Send the MP4 to an app"
-      : "This browser can't attach the video";
 
   const triggerProps = {
     "aria-haspopup": "menu" as const,
@@ -510,21 +508,10 @@ export function ShareMenu({
                   disabled={busy}
                   onClick={() => void share()}
                 >
+                  <ShareIcon />
                   {busy ? "Preparing the video…" : shareLabel}
-                  <span className={HINT}>{shareHint}</span>
                 </button>
               )}
-              <a
-                role="menuitem"
-                tabIndex={-1}
-                href={fileUrl}
-                download={filename}
-                className={ITEM}
-                onClick={() => closeMenu(true)}
-              >
-                Download
-                <span className={HINT}>Save the MP4 to post it yourself</span>
-              </a>
               <button
                 type="button"
                 role="menuitem"
@@ -532,8 +519,8 @@ export function ShareMenu({
                 className={ITEM}
                 onClick={() => void copy(caption, "Caption")}
               >
-                Copy caption
-                <span className={HINT}>Title, channel and VOD link</span>
+                <CopyIcon />
+                Copy title, channel and VOD link
               </button>
               {link && (
                 <button
@@ -543,12 +530,8 @@ export function ShareMenu({
                   className={ITEM}
                   onClick={() => void copy(link, "Link")}
                 >
-                  {hasStart ? "Copy VOD timestamp link" : "Copy VOD link"}
-                  <span className={HINT}>
-                    {hasStart
-                      ? "Opens the stream at this moment"
-                      : "Opens the full stream on Twitch"}
-                  </span>
+                  <LinkIcon />
+                  {hasStart ? "Copy VOD link at this moment" : "Copy VOD link"}
                 </button>
               )}
             </>

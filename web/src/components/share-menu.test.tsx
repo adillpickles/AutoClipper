@@ -77,22 +77,23 @@ describe("ShareMenu", () => {
     fireEvent.click(trigger());
     expect(trigger().getAttribute("aria-expanded")).toBe("true");
     const items = screen.getAllByRole("menuitem");
+    // An icon and one line each; Download is the button beside Share, not repeated here.
     expect(items.map((item) => item.textContent)).toEqual([
-      expect.stringContaining("Share video"),
-      expect.stringContaining("Download"),
-      expect.stringContaining("Copy caption"),
-      expect.stringContaining("Copy VOD timestamp link"),
+      "Share video",
+      "Copy title, channel and VOD link",
+      "Copy VOD link at this moment",
     ]);
+    for (const item of items) expect(item.querySelector("svg")).toBeTruthy();
     expect(document.activeElement).toBe(items[0]);
 
     fireEvent.keyDown(items[0], { key: "ArrowDown" });
     expect(document.activeElement).toBe(items[1]);
     fireEvent.keyDown(items[1], { key: "End" });
-    expect(document.activeElement).toBe(items[3]);
-    fireEvent.keyDown(items[3], { key: "ArrowDown" });
+    expect(document.activeElement).toBe(items[2]);
+    fireEvent.keyDown(items[2], { key: "ArrowDown" });
     expect(document.activeElement).toBe(items[0]);
     fireEvent.keyDown(items[0], { key: "ArrowUp" });
-    expect(document.activeElement).toBe(items[3]);
+    expect(document.activeElement).toBe(items[2]);
   });
 
   it("closes on Escape without letting an enclosing dialog see it", () => {
@@ -114,19 +115,16 @@ describe("ShareMenu", () => {
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
-  it("offers only download and copy actions without the Web Share API", () => {
+  it("offers only the copy actions without the Web Share API", () => {
     renderMenu({});
     fireEvent.click(trigger());
     const labels = screen
       .getAllByRole("menuitem")
       .map((item) => item.textContent);
-    expect(labels).toHaveLength(3);
-    expect(labels.join(" ")).not.toContain("Share");
-    const download = screen.getByRole("menuitem", { name: /Download/ });
-    expect(download.getAttribute("href")).toBe("/api/v1/exports/exp_1/file");
-    expect(download.getAttribute("download")).toBe(
-      "streamer_2026-10-13_chat-lost-it_00-02-05.mp4",
-    );
+    expect(labels).toEqual([
+      "Copy title, channel and VOD link",
+      "Copy VOD link at this moment",
+    ]);
   });
 
   it("shares the MP4 file loaded when the menu opened", async () => {
@@ -205,7 +203,7 @@ describe("ShareMenu", () => {
     const root = trigger().parentElement as HTMLElement;
     fireEvent.click(trigger());
     await act(async () => {
-      fireEvent.click(screen.getByRole("menuitem", { name: /Copy caption/ }));
+      fireEvent.click(screen.getByRole("menuitem", { name: /Copy title, channel and VOD link/ }));
     });
     expect(writeText).toHaveBeenLastCalledWith(
       `Chat lost it · Streamer on Twitch\nWatch it on the VOD: ${LINK}`,
@@ -219,7 +217,7 @@ describe("ShareMenu", () => {
     fireEvent.click(trigger());
     await act(async () => {
       fireEvent.click(
-        screen.getByRole("menuitem", { name: /Copy VOD timestamp link/ }),
+        screen.getByRole("menuitem", { name: /Copy VOD link at this moment/ }),
       );
     });
     expect(writeText).toHaveBeenLastCalledWith(LINK);
@@ -238,7 +236,7 @@ describe("ShareMenu", () => {
     renderMenu({ writeText });
     fireEvent.click(trigger());
     await act(async () => {
-      fireEvent.click(screen.getByRole("menuitem", { name: /Copy caption/ }));
+      fireEvent.click(screen.getByRole("menuitem", { name: /Copy title, channel and VOD link/ }));
     });
     expect(execCommand).toHaveBeenCalledWith("copy");
     expect(toasts()).toContain("Caption copied.");
@@ -256,7 +254,7 @@ describe("ShareMenu", () => {
     fireEvent.click(trigger());
     await act(async () => {
       fireEvent.click(
-        screen.getByRole("menuitem", { name: /Copy VOD timestamp link/ }),
+        screen.getByRole("menuitem", { name: /Copy VOD link at this moment/ }),
       );
     });
     expect(menuStatus()).toContain("Couldn't copy");
@@ -292,7 +290,7 @@ describe("ShareMenu", () => {
     );
     expect(
       screen.getAllByRole("menuitem").map((item) => item.textContent),
-    ).toContain("Copy VOD linkOpens the full stream on Twitch");
+    ).toContain("Copy VOD link");
   });
 });
 
@@ -378,7 +376,7 @@ describe("ShareMenu review fixes", () => {
       .getAllByRole("menuitem")
       .map((item) => item.textContent ?? "");
     expect(labels.some((label) => label.startsWith("Share"))).toBe(false);
-    expect(labels[0]).toContain("Download");
+    expect(labels[0]).toBe("Copy title, channel and VOD link");
 
     // Reopening doesn't bring the refused share back.
     fireEvent.keyDown(screen.getAllByRole("menuitem")[0], { key: "Escape" });
@@ -392,7 +390,7 @@ describe("ShareMenu review fixes", () => {
       renderMenu({ writeText: vi.fn(async () => {}) });
       fireEvent.click(trigger());
       await act(async () => {
-        fireEvent.click(screen.getByRole("menuitem", { name: /Copy caption/ }));
+        fireEvent.click(screen.getByRole("menuitem", { name: /Copy title, channel and VOD link/ }));
       });
       expect(toasts()).toBe("Caption copied.");
       act(() => {
@@ -438,9 +436,8 @@ describe("ShareMenu icon trigger", () => {
     expect(
       screen.getAllByRole("menuitem").map((item) => item.textContent),
     ).toEqual([
-      expect.stringContaining("Download"),
-      expect.stringContaining("Copy caption"),
-      expect.stringContaining("Copy VOD timestamp link"),
+      "Copy title, channel and VOD link",
+      "Copy VOD link at this moment",
     ]);
   });
 
