@@ -104,7 +104,8 @@ DETECTOR_VERSION: Final = 4
 # render reuse isn't reset, since it already compares the layout a render would encode now
 # (#313), so only the clips whose framing moved render again.
 # 1: a face past two sides of the facecam's region is the camera filling the frame.
-_STATES_VERSION: Final = 1
+# 2: ...only when it couldn't be inside the webcam (`_beyond_corner`).
+_STATES_VERSION: Final = 2
 
 # Detections a `FacecamCache` keeps in memory (the most recently used).
 MAX_CACHED_DETECTIONS: Final = 128
@@ -184,6 +185,11 @@ MIN_REGION_FRAMES: Final = 2
 _REGION_FACE_SCALE: Final = (0.5, 1.8)
 _MAX_REGION_FACE_SHARE: Final = 0.75
 _REGION_FACE_SLACK: Final = 1.0
+# A face whose center is past two sides of the region (beyond its corner) is still the facecam's
+# when at least this share of its box is inside the region, or when a box holding both the region
+# and the face could still be an overlay (`MAX_OVERLAY_AREA`): a lean in a webcam wider than the
+# region. Otherwise it's out in the frame: the streamer's camera filling it (#301).
+_CORNER_FACE_OVERLAP: Final = 0.1
 # A face at least this wide (share of the frame width) outside the facecam is the streamer's
 # camera filling the frame; with the streamer's colours known, it must match them too.
 FULL_CAMERA_FACE_WIDTH: Final = 0.1
@@ -1081,9 +1087,10 @@ def _fits(face: Region, candidate: _Candidate) -> bool:
     """Whether `face` is the facecam's: centered in its region and the right size.
 
     With the facecam's usual face known, the face's center may be up to `_REGION_FACE_SLACK`
-    face sizes outside the region past one side (not past a corner): the region found can be
-    tighter than the overlay (a door frame behind the streamer stays put too), and streamers
-    lean.
+    face sizes outside the region: the region found can be tighter than the overlay (a door
+    frame behind the streamer stays put too), and streamers lean. Past two sides at once (beyond
+    the region's corner) only while the face could still be inside the webcam
+    (`_beyond_corner`).
     """
     slack_x = 0.01 if candidate.face is None else _REGION_FACE_SLACK * candidate.face[2]
     slack_y = 0.01 if candidate.face is None else _REGION_FACE_SLACK * candidate.face[3]
@@ -1091,12 +1098,7 @@ def _fits(face: Region, candidate: _Candidate) -> bool:
     x, y, w, h = candidate.region
     if not (x - slack_x <= cx <= x + w + slack_x and y - slack_y <= cy <= y + h + slack_y):
         return False
-    # The slack is for one side: a region narrower than the webcam, or a lean. A face past two
-    # sides is beyond the facecam's corner, out in the frame: the streamer's camera filling the
-    # frame with the face near where the facecam would be, not the facecam (#301).
-    outside_x = not x - 0.01 <= cx <= x + w + 0.01
-    outside_y = not y - 0.01 <= cy <= y + h + 0.01
-    if outside_x and outside_y and candidate.face is not None:
+    if candidate.face is not None and _beyond_corner(face, candidate.region):
         return False
     if face[2] > _MAX_REGION_FACE_SHARE * candidate.region[2]:
         return False
@@ -1104,6 +1106,29 @@ def _fits(face: Region, candidate: _Candidate) -> bool:
         return True
     low, high = _REGION_FACE_SCALE
     return low * candidate.face[2] <= face[2] <= high * candidate.face[2]
+
+
+def _beyond_corner(face: Region, region: Region) -> bool:
+    """Whether `face` is out in the frame past `region`'s corner, not a lean inside its webcam.
+
+    Its center is past two sides of the region at once, under `_CORNER_FACE_OVERLAP` of its box
+    is inside the region, and a box holding both would be larger than any overlay
+    (`MAX_OVERLAY_AREA`). A webcam shows only what's inside it, so a face there is the streamer's
+    camera filling the frame near where the facecam sits (#301). A face past one side is a lean,
+    or a region narrower than the webcam.
+    """
+    fx, fy, fw, fh = face
+    x, y, w, h = region
+    cx, cy = fx + fw / 2, fy + fh / 2
+    if x - 0.01 <= cx <= x + w + 0.01 or y - 0.01 <= cy <= y + h + 0.01:
+        return False
+    inside_x = max(0.0, min(fx + fw, x + w) - max(fx, x))
+    inside_y = max(0.0, min(fy + fh, y + h) - max(fy, y))
+    if inside_x * inside_y >= _CORNER_FACE_OVERLAP * fw * fh:
+        return False
+    holding_w = max(fx + fw, x + w) - min(fx, x)
+    holding_h = max(fy + fh, y + h) - min(fy, y)
+    return holding_w * holding_h > MAX_OVERLAY_AREA
 
 
 def _region_faces(clip: _Clip, candidate: _Candidate) -> list[tuple[int, FaceBox]]:
