@@ -1128,7 +1128,8 @@ export function ClipEditor() {
         describedBy={
           exportInfo?.status === "unavailable" ? exportHintId : undefined
         }
-        className={render.kind === "done" ? "hidden" : undefined}
+        // `hidden!`: the button's own `inline-flex` would win over a plain `hidden`.
+        className={render.kind === "done" ? "hidden!" : undefined}
       />
       {render.kind === "done" && (
         <>
