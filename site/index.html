@@ -69,6 +69,7 @@
         <nav aria-label="Sections">
           <ul class="nav-list">
             <li class="nav-hide"><a href="#how">How it works</a></li>
+            <li class="nav-hide"><a href="#try">Try it</a></li>
             <li class="nav-hide"><a href="#screens">Screens</a></li>
             <li class="nav-hide">
               <a href="https://github.com/adillpickles/AutoClipper">GitHub</a>
@@ -119,9 +120,7 @@
               </svg>
               Download for Windows
             </a>
-            <a class="btn btn-secondary" href="https://github.com/adillpickles/AutoClipper">
-              View on GitHub
-            </a>
+            <a class="btn btn-secondary" href="#try">Try the sample</a>
           </div>
           <p class="cta-note">
             Free and open source, and it runs on your computer. On macOS or Linux,
@@ -319,6 +318,64 @@
               </p>
             </li>
           </ol>
+        </div>
+      </section>
+
+      <!--
+        Try it yourself: the web app in sample mode (#347), real finished analyses with a guided
+        tour. The links point at the sample app's Vercel URL; change the origin here if the
+        project is named differently (docs/development/deploy.md).
+      -->
+      <section class="section" id="try" aria-labelledby="try-title">
+        <div class="wrap try">
+          <div class="try-copy">
+            <div class="section-head">
+              <h2 id="try-title">Try it yourself</h2>
+              <p>
+                Click through two real streams AutoClipper already analyzed: the top clips, why
+                each one was picked, the clip editor. A short guided tour shows the way. Nothing to
+                type or install.
+              </p>
+            </div>
+            <div class="cta-row try-cta">
+              <a
+                class="btn btn-primary"
+                href="https://autoclipper-sample.vercel.app/jobs/job_74ce1af90c5fb90c/results?tour=1"
+              >
+                Open the sample
+                <svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true">
+                  <path
+                    d="M3.5 8h9m0 0L9 4.5M12.5 8 9 11.5"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.6"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </a>
+            </div>
+            <p class="cta-note">
+              Kai Cenat's GTA&nbsp;6 finale, or
+              <a href="https://autoclipper-sample.vercel.app/jobs/job_670ab22c6591e841/results?tour=1">caseoh_'s stream</a>.
+              It runs in your browser; analyzing your own streams needs the app.
+            </p>
+          </div>
+          <a
+            class="frame try-shot"
+            href="https://autoclipper-sample.vercel.app/jobs/job_74ce1af90c5fb90c/results?tour=1"
+            tabindex="-1"
+            aria-hidden="true"
+          >
+            <img
+              src="assets/shot-try.webp"
+              width="2880"
+              height="1800"
+              loading="lazy"
+              decoding="async"
+              alt=""
+            />
+          </a>
         </div>
       </section>
 
