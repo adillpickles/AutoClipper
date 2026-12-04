@@ -72,7 +72,7 @@ export function VodHero({
         // the finished header.
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute -inset-x-4 -top-6 -bottom-10 -z-10 overflow-hidden sm:-inset-x-8"
+          className="pointer-events-none absolute -inset-x-4 top-[calc(-3rem-var(--app-topbar-h,3rem))] -bottom-10 -z-10 overflow-hidden sm:-inset-x-8"
         >
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img

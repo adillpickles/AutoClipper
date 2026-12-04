@@ -297,12 +297,13 @@ function ComposerForm() {
       style={toneStyle(tone)}
       className="flex w-full flex-col items-center gap-7 sm:gap-8"
     >
-      {/* The backdrop: a glow in the chosen option's color, behind the whole top of the page. */}
+      {/* The backdrop: a glow in the chosen option's color, behind the whole top of the page,
+          reaching up behind the clear top bar to the window's edge. */}
       <div
         aria-hidden="true"
         data-testid="start-backdrop"
         data-tone={tone}
-        className="option-backdrop pointer-events-none absolute inset-x-0 top-0 -z-10 h-[38rem]"
+        className="option-backdrop pointer-events-none absolute inset-x-0 top-[calc(var(--app-topbar-h,3rem)*-1)] -z-10 h-[calc(38rem+var(--app-topbar-h,3rem))]"
       />
 
       <h1

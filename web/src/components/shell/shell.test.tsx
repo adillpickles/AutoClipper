@@ -374,6 +374,24 @@ describe("active jobs indicator", () => {
 });
 
 describe("top bar", () => {
+  it("is clear at the top of the page, so backdrops reach the window's edge, and fills once scrolled", async () => {
+    render(<AppShell>page</AppShell>);
+    await flush();
+    const banner = screen.getByRole("banner");
+    expect(banner.dataset.scrolled).toBe("false");
+    expect(banner.className).toContain("bg-transparent");
+    // From 768px it's only as tall as what it shows (no empty band over a page).
+    expect(banner.className).toContain("md:h-auto");
+
+    Object.defineProperty(window, "scrollY", { value: 120, configurable: true });
+    act(() => {
+      window.dispatchEvent(new Event("scroll"));
+    });
+    expect(banner.dataset.scrolled).toBe("true");
+    expect(banner.className).toContain("bg-surface-canvas/90");
+    Object.defineProperty(window, "scrollY", { value: 0, configurable: true });
+  });
+
   it("shows the mock-data chip in mock mode and page breadcrumbs", async () => {
     render(
       <AppShell>
