@@ -143,6 +143,23 @@ function errorMessage(error: unknown, fallback: string): string {
 }
 
 /** Put the filter and channel in the URL (dropping `?highlight=`). */
+/** Why nothing shows, in plain words: the search, else the status filter or the channel. */
+function noMatchDescription(query: string, filter: StateFilter): string {
+  if (query !== "") return `Nothing matches “${query}”.`;
+  switch (filter) {
+    case "failed":
+      return "No analysis has failed.";
+    case "queued":
+      return "Nothing is waiting in line.";
+    case "running":
+      return "Nothing is running right now.";
+    case "done":
+      return "No analysis has finished yet.";
+    default:
+      return "Nothing from this channel yet.";
+  }
+}
+
 function writeUrl(filter: StateFilter, channel: string | null) {
   // Next.js keeps useSearchParams in step with history.replaceState, without a navigation.
   window.history.replaceState(null, "", libraryUrl({ state: filter, channel }));
@@ -1250,6 +1267,7 @@ export function LibraryView() {
         <EmptyState
           icon={<SearchIcon />}
           title="No matching analyses"
+          description={noMatchDescription(request.query, request.filter)}
           action={
             <Button variant="secondary" size="md" onClick={clearFilters}>
               Clear filters
