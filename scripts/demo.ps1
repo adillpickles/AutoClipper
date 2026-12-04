@@ -281,6 +281,7 @@ if ($Packaged) {
     if (-not $buildId -or ($webDeps -and $webDeps.LastWriteTimeUtc -gt $buildId.LastWriteTimeUtc) -or
         -not (Test-Path $buildOrigin) -or (Get-Content -Raw $buildOrigin).Trim() -ne $ApiOrigin) {
         Write-Step "Building the web app (first launch or setup change)"
+        if (Test-Path -LiteralPath $buildOrigin) { Remove-Item -LiteralPath $buildOrigin }
         Push-Location (Join-Path $Root "web")
         try {
             npm.cmd run build
@@ -329,7 +330,8 @@ if ($Packaged) {
         if ($Mock) { Write-Host "To try a sample, paste https://www.twitch.tv/videos/9000000001 on the start page." }
         try { Start-Process $WebUrl }
         catch { Write-Host "Open $WebUrl in your browser." }
-        Read-Host "Press Enter in this window to stop AutoClipper" | Out-Null
+        Write-Host "Press Enter in this window to stop AutoClipper."
+        Read-Host | Out-Null
     } finally {
         foreach ($server in $Servers) {
             if (-not $server.HasExited) {
@@ -338,7 +340,7 @@ if ($Packaged) {
             $server.Dispose()
         }
     }
-    return
+    exit 0
 }
 
 $ChildPs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-NoExit", "-Command")
