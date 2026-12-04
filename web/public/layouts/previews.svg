@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" overflow="hidden">
+  <!-- The default view is the 16:9 source. The layout URLs select one 9:16 view. -->
+  <view id="center_crop" viewBox="0 180 180 320"/>
+  <view id="stacked" viewBox="180 180 180 320"/>
+  <view id="fit" viewBox="360 180 180 320"/>
+  <view id="screenshare" viewBox="540 180 180 320"/>
+
+  <defs>
+    <!-- Static image documents cannot inherit the page's CSS variables. The palette uses
+         AutoClipper's canvas, control, ink, violet and pink, with tints for the scene. -->
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#262338"/>
+      <stop offset="1" stop-color="#705c9a"/>
+    </linearGradient>
+    <linearGradient id="studio" x2="0" y2="1">
+      <stop stop-color="#735a76"/>
+      <stop offset="1" stop-color="#312639"/>
+    </linearGradient>
+    <filter id="blur" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur stdDeviation="10"/>
+    </filter>
+
+    <!-- Facecam region, 80 × 60, placed at (6, 114) in the source. -->
+    <g id="facecam">
+      <rect width="80" height="60" fill="url(#studio)"/>
+      <path d="M5 0h15v60H5z" fill="#f472b6" opacity=".13"/>
+      <path d="M0 41h80v19H0z" fill="#221c2c" opacity=".35"/>
+      <path d="M62 21h13m-13 3h9" stroke="#ddd6fe" stroke-width="1.5" opacity=".3"/>
+      <circle cx="8" cy="8" r="2" fill="#f472b6"/>
+
+      <!-- Headset, face and shoulders. -->
+      <path d="M13 60c1-12 8-17 20-19h14c12 2 19 7 20 19z" fill="#1a1a1d"/>
+      <path d="M19 60c2-10 8-15 16-17l5 5 5-5c8 2 14 7 16 17z" fill="#9b7ca6"/>
+      <path d="M34 35h12v8l-6 5-6-5z" fill="#c99282"/>
+      <path d="M29 24c0-7 5-12 11-12s11 5 11 12v7c0 7-6 12-11 12s-11-5-11-12z" fill="#edbaa5"/>
+      <path d="M29 28v-6c0-7 4-12 11-12s11 5 11 12v5l-3-6-5-4c-4 4-7 5-12 5z" fill="#292332"/>
+      <path d="M26 27v-4a14 14 0 0 1 28 0v4" fill="none" stroke="#232327" stroke-width="3"/>
+      <rect x="24" y="25" width="6" height="10" rx="2.5" fill="#232327"/>
+      <rect x="50" y="25" width="6" height="10" rx="2.5" fill="#232327"/>
+      <path d="M53 34c0 3-3 4-7 4" fill="none" stroke="#232327" stroke-width="2" stroke-linecap="round"/>
+      <path d="M34 28h1m10 0h1m-9 6q3 2 6 0" fill="none" stroke="#603d44" stroke-width="1.35" stroke-linecap="round"/>
+    </g>
+
+    <!-- One source frame supplies every crop, including the inset and gameplay HUD. -->
+    <g id="source">
+      <rect width="320" height="180" fill="url(#sky)"/>
+      <circle cx="204" cy="62" r="29" fill="#a78bfa" opacity=".22"/>
+      <circle cx="204" cy="62" r="21" fill="#ddd6fe"/>
+      <path d="M33 41h6m41 15h3m42-16h4m19 29h4m98-26h6m20 17h3m21-12h4" stroke="#ddd6fe" stroke-width="1.5" stroke-linecap="round" opacity=".55"/>
+      <path d="M0 104 48 65l32 19 43-21 40 34 54-25 26 17 39-26 38 34v31H0z" fill="#514469"/>
+      <path d="m0 104 48-39 32 19 43-21 40 34 54-25 26 17 39-26 38 34" fill="none" stroke="#c4b5fd" stroke-width="1.5" opacity=".55"/>
+      <path d="m0 113 51-18 45 17 30-12 58 16 66-21 70 15v35H0z" fill="#3a334f"/>
+      <path d="m0 151 42-13 33 8 33-13 37 9 36-6 30 10 52-14 57 11v37H0z" fill="#232327"/>
+      <path d="m0 163 66-7 30 9 47-9 84 6 46-10 47 4v24H0z" fill="#1a1a1d"/>
+      <path d="m0 163 66-7 30 9 47-9 84 6 46-10 47 4" fill="none" stroke="#8b8b94" opacity=".28"/>
+
+      <!-- Player and a targeting bracket. -->
+      <path d="M136 106v-8h8m32 0h8v8m0 12v8h-8m-32 0h-8v-8" fill="none" stroke="#ddd6fe" stroke-width="1.5" stroke-linecap="round" opacity=".67"/>
+      <path d="M153 117v10m14-10v10m-7-24v-7" fill="none" stroke="#c4b5fd" stroke-width="3" stroke-linecap="round"/>
+      <circle cx="160" cy="95" r="2" fill="#fafafa"/>
+      <rect x="149" y="103" width="22" height="16" rx="4" fill="#a78bfa"/>
+      <rect x="152" y="106" width="16" height="8" rx="2" fill="#232327"/>
+      <path d="M156 110h2m4 0h2" stroke="#fafafa" stroke-width="2" stroke-linecap="round"/>
+      <path d="M145 128h30l-5 5h-20z" fill="#514469"/>
+      <path d="M145 128h30" stroke="#a78bfa" stroke-width="2" stroke-linecap="round"/>
+
+      <!-- Source HUD and a small schematic caption bar. -->
+      <rect x="11" y="11" width="53" height="12" rx="3" fill="#0e0e10" opacity=".75"/>
+      <path d="M17 17h12m5 0h12" stroke="#a78bfa" stroke-width="3" stroke-linecap="round"/>
+      <path d="M51 17h7" stroke="#8b8b94" stroke-width="3" stroke-linecap="round"/>
+      <rect x="274" y="11" width="35" height="12" rx="3" fill="#0e0e10" opacity=".75"/>
+      <circle cx="281" cy="17" r="2" fill="#f472b6"/>
+      <path d="M287 17h15" stroke="#a1a1aa" stroke-width="2" stroke-linecap="round"/>
+      <rect x="134" y="142" width="52" height="12" rx="4" fill="#0e0e10" opacity=".92"/>
+      <path d="M141 148h20m5 0h13" stroke="#a1a1aa" stroke-width="2" stroke-linecap="round"/>
+
+      <g transform="translate(6 114)">
+        <use href="#facecam"/>
+        <rect x=".75" y=".75" width="78.5" height="58.5" fill="none" stroke="#c4b5fd" stroke-width="1.5"/>
+      </g>
+    </g>
+
+    <g id="center">
+      <svg width="180" height="320" viewBox="109.375 0 101.25 180" overflow="hidden">
+        <use href="#source"/>
+      </svg>
+    </g>
+  </defs>
+
+  <use href="#source"/>
+
+  <!-- Fill: a centered 9:16 crop of the 16:9 frame. -->
+  <use href="#center" y="180"/>
+
+  <!-- Split facecam: a 35% top pane, then gameplay shifted clear of the inset. -->
+  <svg x="180" y="180" width="180" height="320" overflow="hidden">
+    <svg width="180" height="112" viewBox="0 0 80 60" preserveAspectRatio="xMidYMid slice" overflow="hidden">
+      <use href="#facecam"/>
+    </svg>
+    <svg y="112" width="180" height="208" viewBox="88 0 155.76923 180" overflow="hidden">
+      <use href="#source"/>
+    </svg>
+    <path d="M0 112h180" stroke="#0e0e10" stroke-width="2"/>
+  </svg>
+
+  <!-- Full frame: the 16:9 source fits at full width, centered over its blurred center crop. -->
+  <svg x="360" y="180" width="180" height="320" overflow="hidden">
+    <rect width="180" height="320" fill="#232327"/>
+    <use href="#center" filter="url(#blur)" opacity=".6"/>
+    <rect width="180" height="320" fill="#0e0e10" opacity=".24"/>
+    <use href="#source" transform="translate(0 109.375) scale(.5625)"/>
+  </svg>
+
+  <!-- Screen share: the full 16:9 source across the top, with a facecam crop below. -->
+  <svg x="540" y="180" width="180" height="320" overflow="hidden">
+    <use href="#source" transform="scale(.5625)"/>
+    <svg y="101.25" width="180" height="218.75" viewBox="0 0 80 60" preserveAspectRatio="xMidYMid slice" overflow="hidden">
+      <use href="#facecam"/>
+    </svg>
+    <path d="M0 101.25h180" stroke="#0e0e10" stroke-width="2"/>
+  </svg>
+</svg>

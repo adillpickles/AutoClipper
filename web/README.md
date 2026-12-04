@@ -41,7 +41,7 @@ Clip downloads include the channel, UTC VOD date, moment title or rank, and star
 | `npm run test:e2e`     | Playwright browser tests of the demo path (`e2e/`, builds the app)      |
 | `npm run mock-media`   | Generate the sample videos mock mode plays (needs FFmpeg)               |
 
-`node scripts/make-layout-previews.mjs` redraws the layout pictures in `public/layouts/` (#312): one made-up 16:9 frame, a platformer with a facecam inset holding a cartoon figure (nothing from a stream), put through each layout with the renderer's geometry (`plan_reframe` in `src/autoclipper/export/reframe.py`, mirrored in the script). It needs Playwright's Chromium, draws no text with fonts and gives the same files on every run; commit what it writes.
+The layout pictures are hand-drawn in `public/layouts/previews.svg`. The default view shows the 16:9 source frame, and the four named 9:16 views reuse its gameplay and facecam artwork with the renderer's framing (`plan_reframe` in `src/autoclipper/export/reframe.py`). Edit the SVG to update the artwork.
 
 Before you push, run what CI runs ([`.github/workflows/web.yml`](../.github/workflows/web.yml)):
 

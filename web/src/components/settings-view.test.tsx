@@ -263,7 +263,7 @@ describe("SettingsView: profiles", () => {
     });
     const fill = within(layouts).getByRole("radio", { name: "Fill" });
     expect(fill.querySelector("img")?.getAttribute("src")).toBe(
-      "/layouts/center_crop.webp",
+      "/layouts/previews.svg#center_crop",
     );
     // Under each layout's name on a wide screen (and read with it by a screen reader).
     const description = document.getElementById(
