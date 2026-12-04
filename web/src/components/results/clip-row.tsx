@@ -28,7 +28,7 @@ import { reasonFor, signalDetailsFor, titleFor } from "@/lib/reason";
 import { gradesFor, type ClipContext } from "@/lib/score";
 import { vodTimestampUrl } from "@/lib/share";
 
-import { ClipIconActions } from "./clip-actions";
+import { ClipIconActions, ClipLabeledActions } from "./clip-actions";
 import { ClipPlayer } from "./clip-frames";
 import { detailsBeyondGrades } from "./results-notes";
 import { GradeList, ScoreRing } from "./score-panel";
@@ -183,7 +183,17 @@ export const ClipRow = memo(function ClipRow({
       }
     />
   );
-  const actions = (
+  // In the pop-up with words (Download first, the main action); in a list row as round icons.
+  const actions = inDialog ? (
+    <ClipLabeledActions
+      key={candidate.candidate_id}
+      jobId={jobId}
+      candidate={candidate}
+      clip={clip}
+      vod={vod}
+      onRender={onRender}
+    />
+  ) : (
     <ClipIconActions
       key={candidate.candidate_id}
       jobId={jobId}
@@ -192,7 +202,7 @@ export const ClipRow = memo(function ClipRow({
       vod={vod}
       onRender={onRender}
       variant="control"
-      size={inDialog ? "xl" : "lg"}
+      size="lg"
     />
   );
 

@@ -1417,7 +1417,7 @@ describe("ResultsScreen views and the clip pop-up", () => {
     expect(window.location.search).toBe("");
   });
 
-  it("shows a clip in one card: title linking to the moment, all three grades, round actions", async () => {
+  it("shows a clip in one card: title linking to the moment, all three grades, labeled actions", async () => {
     render(<ResultsScreen />);
     await findReady(3);
 
@@ -1450,9 +1450,9 @@ describe("ResultsScreen views and the clip pop-up", () => {
     expect(grades.textContent).toContain(
       "Viewers clipped other moments of this stream, but not this one",
     );
-    // Download, Share and Edit are round icon buttons with names and no words.
+    // Download, Share and "Edit clip" say what they do (names as on the icon buttons).
     const actions = within(dialog).getByRole("group", { name: "Clip actions" });
-    expect(actions.textContent?.trim()).toBe("");
+    expect(actions.textContent).toContain("Edit clip");
     // Tab from Details goes on to Download: the focus trap lets it through instead of
     // jumping back to the first control.
     const details = within(dialog).getByText("Details");

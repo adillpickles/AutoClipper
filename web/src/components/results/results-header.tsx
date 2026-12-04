@@ -112,7 +112,7 @@ export function ResultsHeader({
           durationS={vod.duration_s}
         />
         <div className="flex min-w-0 flex-col items-center gap-3 text-center md:items-start md:text-left">
-          <h1 className="line-clamp-3 text-[1.375rem] leading-[1.2] font-semibold tracking-[-0.015em] text-balance break-words text-ink-primary md:text-[1.75rem]">
+          <h1 className="line-clamp-3 text-[1.375rem] leading-[1.2] font-semibold tracking-[-0.015em] text-balance break-words text-ink-primary max-md:px-2 md:text-[1.75rem]">
             {vod.title || `VOD ${vod.video_id}`}
           </h1>
           <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-sm text-ink-secondary md:justify-start">

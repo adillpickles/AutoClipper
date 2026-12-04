@@ -26,7 +26,7 @@ function TopBar({
   slotRef: (node: HTMLDivElement | null) => void;
 }) {
   return (
-    <header className="sticky top-0 z-30 flex h-12 shrink-0 items-center gap-2 bg-surface-canvas/90 px-3 backdrop-blur-md sm:px-5">
+    <header className="sticky top-0 z-30 flex h-12 shrink-0 items-center gap-2 bg-surface-canvas px-3 sm:px-5 md:bg-surface-canvas/90 md:backdrop-blur-md">
       <div className="flex items-center gap-1 md:hidden">
         <IconButton
           label="Open navigation"
