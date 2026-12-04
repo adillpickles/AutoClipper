@@ -258,20 +258,24 @@ describe("profileForServer and profileSummary", () => {
   it("sums a profile up in one line", () => {
     expect(
       profileSummary({ ...BUILTIN_PROFILES[1], caption_style: "bold" }, ALL),
-    ).toBe("Clips + highlights · Split facecam · Bold captions · Auto");
+    ).toBe("Split facecam · Bold captions · Auto");
     expect(
       profileSummary(
         { ...BUILTIN_PROFILES[2], captions: false, clip_length: "long" },
         ALL,
       ),
-    ).toBe("Highlights · No captions · Long");
+    ).toBe("No captions · Long");
+    // A profile not named after its outputs says what they are.
+    expect(
+      profileSummary({ ...BUILTIN_PROFILES[1], name: "Streams" }, ALL),
+    ).toBe("Clips + highlights · Split facecam · Classic captions · Auto");
     // As this server would make it.
     expect(
       profileSummary(
         { ...BUILTIN_PROFILES[0], layout: "fit", caption_style: "bold" },
         { ...OLD, captionsAvailable: false },
       ),
-    ).toBe("Clips · Split facecam · No captions · Auto");
+    ).toBe("Split facecam · No captions · Auto");
   });
 });
 

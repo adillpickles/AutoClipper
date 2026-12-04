@@ -274,13 +274,15 @@ export function profileForServer(
 /**
  * One line about what the profile makes, as this server would make it: "Clips + highlights ·
  * Split facecam · Bold captions · Auto", ending with the clip length. The layout is left out
- * when it makes no clips. Kept short so a settings row fits it on one line.
+ * when it makes no clips, and the outputs when the profile is named after them (the built-in
+ * "Clips" would read "Clips · Clips · …"). Kept short so a settings row fits it on one line.
  */
 export function profileSummary(
   profile: Profile,
   capabilities: ServerCapabilities,
 ): string {
-  const parts = [outputsLabel(profile.outputs)];
+  const outputs = outputsLabel(profile.outputs);
+  const parts = profile.name.trim() === outputs ? [] : [outputs];
   if (profile.outputs.clips) {
     parts.push(LAYOUT_LABELS[supportedLayout(profile.layout, capabilities)]);
   }

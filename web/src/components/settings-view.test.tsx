@@ -211,9 +211,7 @@ describe("SettingsView: profiles", () => {
     expect(within(row("Recap")).getByText("Default")).toBeTruthy();
     expect(within(row("Clips")).queryByText("Default")).toBeNull();
     expect(
-      within(row("Highlights")).getByText(
-        "Highlights · Classic captions · Auto",
-      ),
+      within(row("Highlights")).getByText("Classic captions · Auto"),
     ).toBeTruthy();
 
     // The default is selected and open in the editor.
@@ -382,9 +380,7 @@ describe("SettingsView: profiles", () => {
       captions: false,
     });
     expect(
-      within(row("Clips")).getByText(
-        "Clips · Split facecam · No captions · Long",
-      ),
+      within(row("Clips")).getByText("Split facecam · No captions · Long"),
     ).toBeTruthy();
   });
 
