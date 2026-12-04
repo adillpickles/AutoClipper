@@ -13,7 +13,7 @@ import { Button } from "@/components/ui/button";
 import { MediaChip } from "@/components/ui/media-tile";
 import type { Candidate } from "@/lib/api/types";
 import { clipPoster } from "@/lib/clip-poster";
-import { isClipReady, type ClipExport } from "@/lib/clip-export";
+import { isClipReady, isClipWorking, type ClipExport } from "@/lib/clip-export";
 import { formatTime } from "@/lib/format";
 
 import { ClipStatus } from "./clip-status";
@@ -140,6 +140,14 @@ export function ClipCover({
             className={`${CENTRE_FRAME} blur-[3px] brightness-50`}
           />
         )
+      )}
+      {isClipWorking(clip) && (
+        // A slow light passing over the cover while the clip renders (none with reduced
+        // motion); the poster fades in over it once the file is ready.
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-white/[0.07] to-transparent motion-safe:animate-[sheen_2.6s_ease-in-out_infinite] motion-reduce:hidden"
+        />
       )}
       {!ready && (
         // Above the tile's open area so "Try again" stays clickable.
