@@ -1,6 +1,6 @@
 # AutoClipper web app
 
-The Next.js frontend for AutoClipper ([app stack](../docs/decisions/0007-web-application-stack.md)). Every page sits in the [app shell](#app-shell). It has the start page (`/`), the setup page (`/new`), the channels page (`/channels`), the library (`/library`), settings (`/settings`), the results screen (`/jobs/<job_id>/results`, which also shows a running analysis's progress; `/jobs/<job_id>` redirects there), and the clip editor (`/jobs/<job_id>/results/<candidate_id>`). By default it runs in **mock mode** inside the browser so no backend is needed; set `NEXT_PUBLIC_API_ORIGIN` (e.g. `http://127.0.0.1:8000` in `web/.env.local`, see `web/.env.example`) to talk to a running `autoclipper serve` backend (#33).
+The Next.js frontend for AutoClipper ([app stack](../docs/decisions/0007-web-application-stack.md)). Every page sits in the [app shell](#app-shell). It has the start page (`/`), the setup page (`/new`), the channels page (`/channels`), the library (`/library`), settings (`/settings`), the results screen (`/jobs/<job_id>/results`, which also shows a running analysis's progress; `/jobs/<job_id>` redirects there), and the clip editor (`/jobs/<job_id>/results/<candidate_id>`). By default it runs in **mock mode** inside the browser so no backend is needed; set `NEXT_PUBLIC_API_ORIGIN` (e.g. `http://127.0.0.1:8000` in `web/.env.local`, see `web/.env.example`) to talk to a running `autoclipper serve` backend (#33). `NEXT_PUBLIC_API_MODE=sample` serves real, finished analyses read-only with a guided tour ([sample mode](#sample-mode), the public demo).
 
 The Library (`components/library-view.tsx`, its pieces in `components/library/`, its logic in `lib/library.ts`, #311) uses the page's whole width and shows analyses as a gallery of big covers (the default), rows, or one section per channel. Every tile and row opens its job's page (`/jobs/<id>/results`: the results, or the progress while it runs), a channel's name opens its Channels page (`/channels?channel=<login>`), and a channel section's "Show all" narrows the library to that channel. A finished analysis has a green ✓ "Done" on its cover's corner. A failed analysis shows why, with Re-analyze beside it; a cover without a thumbnail, or whose thumbnail doesn't load, takes its channel's colour and avatar (only the colour under a status pill, so nothing peeks out around it). The chosen view is kept in `localStorage` (`autoclipper.library-view`); the status filter and channel are in the URL (`/library?state=running&channel=<login>`: the channel's login, else its broadcaster ID, or `none` for analyses without a channel), and `/library?highlight=<job_id>` outlines a job and scrolls to it, and drops out of the URL when the outline ends. The gallery and rows load 20 analyses at a time with a cursor, and more as you scroll. By channel, and the gallery narrowed to one channel, load the whole library once (100 per request), since the API filters only by text and state; filters, search and the chips' counts then work on it in the browser, and the jobs still show 20 at a time (a server-side channel filter is #283). Otherwise the status chips' counts are one `limit=1` request per state. A tile's or row's status is drawn on the cover or in the row and given to screen readers as its link's description. While loaded analyses or renders are active, it checks those jobs together in one request per poll, and it refreshes when the app creates, re-analyzes or deletes a job, and whenever the page shows again (Next keeps it mounted but hidden between visits, so it would miss those changes). A `?highlight=` that arrives later gets one reload before it's given up.
 
@@ -28,18 +28,20 @@ Clip downloads include the channel, UTC VOD date, moment title or rank, and star
 
 ## Scripts
 
-| Script                 | What it does                                                            |
-| ---------------------- | ----------------------------------------------------------------------- |
-| `npm run dev`          | Dev server with hot reload (Turbopack)                                  |
-| `npm run build`        | Production build                                                        |
-| `npm run start`        | Serve the production build (run `build` first)                          |
-| `npm run lint`         | ESLint (Next.js core-web-vitals + TypeScript rules). Any warning fails. |
-| `npm run typecheck`    | `next typegen` (route types, `next-env.d.ts`), then `tsc --noEmit`      |
-| `npm run format`       | Prettier: format every file, sorting Tailwind classes                   |
-| `npm run format:check` | Prettier: report unformatted files without changing them (what CI runs) |
-| `npm test`             | Vitest unit tests (`src/**/*.test.ts`)                                  |
-| `npm run test:e2e`     | Playwright browser tests of the demo path (`e2e/`, builds the app)      |
-| `npm run mock-media`   | Generate the sample videos mock mode plays (needs FFmpeg)               |
+| Script                    | What it does                                                            |
+| ------------------------- | ----------------------------------------------------------------------- |
+| `npm run dev`             | Dev server with hot reload (Turbopack)                                  |
+| `npm run build`           | Production build (`prebuild` fetches the sample set in sample mode)     |
+| `npm run start`           | Serve the production build (run `build` first)                          |
+| `npm run lint`            | ESLint (Next.js core-web-vitals + TypeScript rules). Any warning fails. |
+| `npm run typecheck`       | `next typegen` (route types, `next-env.d.ts`), then `tsc --noEmit`      |
+| `npm run format`          | Prettier: format every file, sorting Tailwind classes                   |
+| `npm run format:check`    | Prettier: report unformatted files without changing them (what CI runs) |
+| `npm test`                | Vitest unit tests (`src/**/*.test.ts`)                                  |
+| `npm run test:e2e`        | Playwright browser tests of the demo path (`e2e/`, builds the app)      |
+| `npm run test:e2e:sample` | Playwright tests of sample mode and its tour (`e2e/sample/`)            |
+| `npm run mock-media`      | Generate the sample videos mock mode plays (needs FFmpeg)               |
+| `npm run sample:test-set` | Write the synthetic sample set the sample e2e tests use (needs FFmpeg)  |
 
 The layout pictures are hand-drawn in `public/layouts/previews.svg`. The default view shows the 16:9 source frame, and the four named 9:16 views reuse its gameplay and facecam artwork with the renderer's framing (`plan_reframe` in `src/autoclipper/export/reframe.py`). Edit the SVG to update the artwork.
 
@@ -51,7 +53,7 @@ npm run lint && npm run typecheck && npm run format:check && npm test && npm run
 
 ## End-to-end tests
 
-`npm run test:e2e` walks the demo path in headless Chromium with [Playwright](https://playwright.dev): start page → a VOD link → setup page → the job's page (progress, then the clips) → clip pop-up → highlights dialog → clip editor → back to a working start page (#184) → the setup page's "Analyzed before", the reused results and Re-analyze, plus the setup page's options and phone layout, a channel link in the start page's box, the start page on a phone, the library (its views, Details and filters), the channels page (track a channel, select mode, bulk analyze), settings (a profile made there persists and becomes a start-page preset), the results page (the VOD named once, Re-analyze, the pop-up centred as one card or full screen on a phone with Tab reaching its actions, and opening on the grid rather than the timeline) and the app shell (sidebar state, mobile drawer). Playwright builds the app and serves it on port 3197 in mock mode, so no backend is needed. Install the browser once per Playwright version first:
+`npm run test:e2e` walks the demo path in headless Chromium with [Playwright](https://playwright.dev): start page → a VOD link → setup page → the job's page (progress, then the clips) → clip pop-up → highlights dialog → clip editor → back to a working start page (#184) → the setup page's "Analyzed before", the reused results and Re-analyze, plus the setup page's options and phone layout, a channel link in the start page's box, the start page on a phone, the library (its views, Details and filters), the channels page (track a channel, select mode, bulk analyze), settings (a profile made there persists and becomes a start-page preset), the results page (the VOD named once, Re-analyze, the pop-up centred as one card or full screen on a phone with Tab reaching its actions, and opening on the grid rather than the timeline) and the app shell (sidebar state, mobile drawer). Playwright builds the app and serves it on port 3197 in mock mode, so no backend is needed. Sample mode has its own specs and config (`e2e/sample/`, `playwright.sample.config.ts`, port 3820): the guided tour on desktop and at 375 px and the "do this in the app" note, over a synthetic sample set (`scripts/make-test-sample.mjs`, FFmpeg test patterns), run with `npm run test:e2e:sample`. Install the browser once per Playwright version first:
 
 ```bash
 npx playwright install chromium
@@ -241,6 +243,44 @@ Names from the previous system (`surface-subtle`, `border-control`, `signal-soft
 `Dialog` has three variants: `panel` (the default: a panel, a bottom sheet on a phone), `bare` (no surface, the content floats on a darker scrim) and `media` (#308: one card for big media, as wide as its content and centred from 1024px, the whole screen below; the clip pop-up). Its focus trap counts a `<details>` element's summary as a Tab stop.
 
 The chat-signal strip (`SignalStrip`) is no longer on any screen since the channels page's redesign (#267); it stays in `ui/` until a screen needs it again.
+
+## Sample mode
+
+`NEXT_PUBLIC_API_MODE=sample` (#347) is the public demo: real, finished analyses anyone can click through in a browser, with nothing to type or install. `src/lib/api/sample.ts` is its client: it reads a static **sample set** served under `NEXT_PUBLIC_SAMPLE_BASE` (`/sample`): `index.json` (the jobs' summaries), `jobs/<job_id>.json` (the job, its result, and per clip its media, framing, editor timeline, captions and finished render, in the contract's shapes) and `media/` (the 9:16 clips, the 16:9 video around each moment, filmstrips, thumbnails). `scripts/export_sample.py` writes the set from a running `autoclipper serve`, and the build downloads it as a zip when `public/sample/` is empty (`scripts/fetch-sample.mjs`, `prebuild`); both are in [deploy](../docs/development/deploy.md). The media stay out of git.
+
+- **Reads** work as on a server: the Library, results, the clip pop-up, the Timeline (it plays the video around each top moment and never loads Twitch's player: `player-source.ts`'s `sample` runner), the clip editor, and the clips' downloads and Share. Asking for a clip's automatic render returns the one in the set (`matchesSampleExport`); captions with no spoken words come back as `none`, so the editor shows its sample line.
+- **What needs a server** (a new analysis from the start or setup page, Re-analyze, an edited Export, a highlights video, the clips ZIP, deleting, Channels, the output folder) opens one note instead of failing: what it does in the app and a "Download AutoClipper" button (`NEXT_PUBLIC_DOWNLOAD_URL`, else the latest release). The buttons call `blockInSample(action)` from `src/lib/sample-mode.ts` before asking; the client also refuses with `code: "sample_mode"` and opens the note, and screens that catch it (`isSampleBlocked`) stay quiet. The Channels page shows the note in place of its content. Profiles can be edited; they stay in the browser (`autoclipper.sample.profiles`).
+- **The banner** "Sample mode · download AutoClipper to analyze your own streams" sits over every page with "Take the tour" (`components/sample/sample-mode.tsx`). Pages that fit the screen (the editor) take its height, `--sample-banner-h` on `<html>`, off theirs. The "Mock data" chip doesn't show.
+- **The tour** (`components/sample/sample-tour.tsx`) walks a stream's top clips → open #1 → why it was picked → play it → the editor → Captions → a caption colour → Export (the note explains that it renders on your PC) → done. It starts on the first visit to a results page (remembered in `autoclipper.sample-tour.seen`) or with `?tour=1` (dropped from the URL once read); the banner starts it over on the current stream's results. Its steps are data for the [guided walkthrough](#guided-walkthrough). Anchors in the app: `data-tour="clips"`, `data-tour-rank="<rank>"`, `clip-why`, `clip-player`, `clip-edit`, `editor-captions` / `editor-layout` and `editor-export`.
+
+## Guided walkthrough
+
+`components/walkthrough/` (#347, reused by in-app onboarding, #355) draws coach marks over the app: a violet ring around the step's target and a small card beside it (title, text, "Step 2 of 8", Back, Next, ✕ to skip). It never blocks the page: no scrim, the ring lets clicks through. Each step is data (`WalkthroughStep` in `model.ts`):
+
+```ts
+const steps: WalkthroughStep[] = [
+  {
+    id: "open-first", // unique; also data-walkthrough-step on the card
+    target: '[data-tour-rank="1"]', // CSS selector; the first match on screen. Omit for a centred step.
+    placement: "right", // preferred side; flips when there's no room
+    title: "Open the #1 clip",
+    body: "Click it (or press Next) to see it up close.",
+    nextClicks: "[data-tile-open]", // Next clicks this inside the target (true: the target itself)
+    advanceOn: { kind: "page", matches: (l) => l.search.includes("clip=") }, // moves on by itself
+  },
+  { id: "done", title: "That's it", body: "…" },
+];
+```
+
+`advanceOn` takes one trigger or a list: `dom` (an event such as `click` or `play` on the target or a selector), `appears` (an element shows up), `window` (a `CustomEvent` the app fires) or `page` (the location matches). A step whose target isn't on screen after `waitMs` (2.5 s) shows its card in the middle, or skips with `ifMissing: "skip"`. The host keeps the state and says where the app is:
+
+```tsx
+const [state, dispatch] = useWalkthrough(steps, { storageKey: "my.tour" }); // sessionStorage: survives a reload
+dispatch({ type: "start" }); // also next, back, skip, restart, goTo, advanceFrom
+<Walkthrough steps={steps} state={state} dispatch={dispatch} location={{ pathname, search }} label="Tour" />;
+```
+
+`walkthroughReducer` is the whole state machine (`idle` → `running` → `finished` or `skipped`); `paused` hides the card while another dialog is up. Each step takes keyboard focus to its card (without scrolling to it), Escape there skips the tour (and doesn't also close a dialog behind it), ←/→ step it, and the card counts as part of an open modal (`data-floating-panel`), so the clip pop-up's focus trap leaves it be. From 640 px the card sits beside the target (`placeFloating`); on a phone it runs along the top or bottom edge, away from the target. Targets in a page Next keeps hidden don't count (`visibleElement`).
 
 ## Mock mode
 

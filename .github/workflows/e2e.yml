@@ -1,5 +1,6 @@
 # Browser smoke tests of the demo path (web/e2e/, Playwright + Chromium). Two variants of the
 # same specs: the app in in-browser mock mode, and the app against `autoclipper serve --jobs mock`.
+# A third runs sample mode and its guided tour (web/e2e/sample/, #347) over a synthetic sample set.
 # See docs/development/testing.md § End-to-end tests.
 name: E2E
 
@@ -39,8 +40,17 @@ jobs:
         include:
           - name: browser mock
             api_origin: ""
+            script: test:e2e
+            ffmpeg: false
           - name: backend mock
             api_origin: http://127.0.0.1:8000
+            script: test:e2e
+            ffmpeg: true
+          # The synthetic sample set's media are FFmpeg test patterns (scripts/make-test-sample.mjs).
+          - name: sample mode
+            api_origin: ""
+            script: test:e2e:sample
+            ffmpeg: true
     defaults:
       run:
         working-directory: web
@@ -77,7 +87,8 @@ jobs:
       - name: Install Chromium
         run: npx playwright install --with-deps --only-shell chromium
 
-      # Backend variant only: Python and FFmpeg (the mock server generates its sample videos).
+      # Backend variant only: Python. FFmpeg for the backend (the mock server generates its sample
+      # videos) and for sample mode's synthetic set.
       - name: Install uv
         if: matrix.api_origin != ''
         uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
@@ -88,14 +99,17 @@ jobs:
         run: uv sync --locked
 
       - name: Install FFmpeg
-        if: matrix.api_origin != ''
+        if: matrix.ffmpeg
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends ffmpeg
 
-      # Playwright builds and starts the app (and the backend) itself; see web/playwright.config.ts.
+      # Playwright builds and starts the app (and the backend) itself; see web/playwright.config.ts
+      # and web/playwright.sample.config.ts.
       - name: Run the e2e tests
-        run: npm run test:e2e
+        env:
+          E2E_SCRIPT: ${{ matrix.script }}
+        run: npm run "$E2E_SCRIPT"
 
       - name: Upload the Playwright report
         if: failure()

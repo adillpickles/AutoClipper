@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
 import { getApiClient, isMockMode } from "@/lib/api/client";
+import { isSampleMode } from "@/lib/api/mode";
 
 import type { Runner } from "./player-source";
 
@@ -71,7 +72,7 @@ export function useVodSource(jobId: string): VodSource {
     if (isMockMode()) {
       // Set after mount, not while rendering: the mode never changes while the page is open.
       queueMicrotask(() => {
-        if (!cancelled) setRunner("browser-mock");
+        if (!cancelled) setRunner(isSampleMode() ? "sample" : "browser-mock");
       });
       return () => {
         cancelled = true;

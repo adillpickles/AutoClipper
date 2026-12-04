@@ -1,11 +1,17 @@
 // The one typed client for the backend API (docs/architecture/api-contract.md). Components call
 // it, never `fetch`; failures are `ApiRequestError`s (`@/lib/api/errors`). Set
 // `NEXT_PUBLIC_API_ORIGIN` (e.g. `http://127.0.0.1:8000`) to talk to `autoclipper serve`; leave
-// it unset (or set `NEXT_PUBLIC_API_MODE=mock`) to stay in browser mock mode (#33).
+// it unset (or set `NEXT_PUBLIC_API_MODE=mock`) to stay in browser mock mode (#33), or set
+// `NEXT_PUBLIC_API_MODE=sample` to serve the read-only sample analyses (#347).
 
 import { ApiRequestError } from "@/lib/api/errors";
 import { withJobEvents } from "@/lib/api/events";
 import { createHttpClient } from "@/lib/api/http";
+import {
+  apiMode,
+  isSampleMode,
+  type ApiMode,
+} from "@/lib/api/mode";
 import { TOP_CLIPS } from "@/lib/top-clips";
 import type {
   AnalysisResult,
@@ -128,6 +134,8 @@ export interface ApiClient {
 /** How often to poll status endpoints while work is queued or running (§ 9.1). */
 export const POLL_INTERVAL_MS = 2000;
 
+export { apiMode, isSampleMode, type ApiMode };
+
 export interface ApiClientConfig {
   origin?: string;
   mode?: string;
@@ -155,7 +163,7 @@ function runtimeConfig(): RuntimeApiConfig | undefined {
 
 type ResolvedTarget =
   | { mode: "http"; origin: string }
-  | { mode: "mock" }
+  | { mode: "mock" | "sample" }
   | { mode: "desktop-error" };
 
 function resolveClientTarget(config?: ApiClientConfig): ResolvedTarget {
@@ -168,7 +176,7 @@ function resolveClientTarget(config?: ApiClientConfig): ResolvedTarget {
   )
     .trim()
     .toLowerCase();
-  if (mode === "mock") return { mode: "mock" };
+  if (mode === "mock" || mode === "sample") return { mode };
   const origin = (
     config?.origin ??
     runtime?.apiOrigin ??
@@ -193,9 +201,13 @@ export function isDesktopConfigMissing(config?: ApiClientConfig): boolean {
   return resolveClientTarget(config).mode === "desktop-error";
 }
 
-/** Whether the app is using the in-browser mock client rather than an HTTP backend. */
+/**
+ * Whether the browser answers the app's requests itself, with no server behind it: the mock
+ * (`mock`) or the read-only sample analyses (`sample`, #347; `isSampleMode` tells them apart).
+ */
 export function isMockMode(config?: ApiClientConfig): boolean {
-  return resolveClientTarget(config).mode === "mock";
+  const { mode } = resolveClientTarget(config);
+  return mode === "mock" || mode === "sample";
 }
 
 /** Build either the HTTP client, the desktop config error client, or the in-browser mock client. */
@@ -206,7 +218,11 @@ export function createApiClient(
   const target = resolveClientTarget(config);
   if (target.mode === "http") return createHttpClient(target.origin, fetchImpl);
   if (target.mode === "desktop-error") return createDesktopConfigErrorClient();
-  return createLazyMockClient();
+  return target.mode === "sample"
+    ? createLazyClient(() =>
+        import("@/lib/api/sample").then((m) => m.createSampleClient()),
+      )
+    : createLazyMockClient();
 }
 
 function createDesktopConfigErrorClient(): ApiClient {
@@ -228,14 +244,23 @@ function createDesktopConfigErrorClient(): ApiClient {
 
 /**
  * The in-browser mock client, loaded in its own chunk on first use (#241): it and its fixtures
- * would otherwise ship on every page of a build that talks to a real backend. Every method
- * except `resolveUrl` returns a promise, so each one waits for the module and then calls it.
+ * would otherwise ship on every page of a build that talks to a real backend.
  */
 function createLazyMockClient(): ApiClient {
   // Finished jobs render their top clips (and highlights video) by themselves, as on a server.
-  const loaded = import("@/lib/api/mock").then((m) =>
-    m.createMockClient(undefined, undefined, { autoExportTop: TOP_CLIPS }),
+  return createLazyClient(() =>
+    import("@/lib/api/mock").then((m) =>
+      m.createMockClient(undefined, undefined, { autoExportTop: TOP_CLIPS }),
+    ),
   );
+}
+
+/**
+ * A client loaded in its own chunk on first use. Every method except `resolveUrl` returns a
+ * promise, so each one waits for the module and then calls it.
+ */
+function createLazyClient(load: () => Promise<ApiClient>): ApiClient {
+  const loaded = load();
   // Don't let a failed chunk load surface as an unhandled rejection; calls still reject.
   loaded.catch(() => {});
   return new Proxy({} as ApiClient, {
