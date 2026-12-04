@@ -164,12 +164,13 @@ export function ResultsToolbar({
                 </span>
                 <span>
                   The rank comes from how much chat and audio spiked, with
-                  greetings, goodbyes and silent stretches weighed down.
+                  greetings, goodbyes and silent stretches weighed down, so it
+                  works on a stream nobody has clipped yet.
                 </span>
                 <span>
                   The ring is the moment&apos;s score (0–100): how strongly
-                  chat, audio and viewer clips stood out. The rank doesn&apos;t
-                  count viewer clips yet, so a lower clip can score higher.
+                  chat, audio and viewer clips stood out. Viewer clips count in
+                  the score but not the rank, so a lower clip can score higher.
                 </span>
               </span>
             </InfoTip>
@@ -214,6 +215,7 @@ export function ResultsToolbar({
               </Tooltip>
               <ArchiveDownloadMenu
                 busy={archives.busy}
+                highlightsReady={highlightsReadyS !== null}
                 onDownload={(kind) => void archives.download(kind)}
               />
             </>
