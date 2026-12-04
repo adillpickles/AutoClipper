@@ -5,6 +5,7 @@ seam), unset options writing exactly the style's own document, invalid values, a
 FFmpeg renders of a styled clip and a styled highlights video on synthetic media.
 """
 
+import itertools
 import re
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -19,7 +20,6 @@ import autoclipper.ffmpeg as ffmpeg_mod
 from autoclipper.export.captions import (
     CAPTION_PLACEMENTS,
     CAPTION_STYLES,
-    PLACEMENT_BOTTOM_PX,
     PLACEMENT_TOP_PX,
     SEAM_CLEARANCE_PX,
     CaptionLine,
@@ -79,7 +79,7 @@ def test_unset_options_are_every_style_s_own_look() -> None:
 
     assert (options.text_color, options.stroke_color, options.highlight_color) == (None,) * 3
     assert options.placement is None
-    assert CAPTION_PLACEMENTS == ("top", "center", "bottom")
+    assert CAPTION_PLACEMENTS == ("top", "center")
 
 
 def test_colours_are_case_insensitive_and_kept_in_upper_case() -> None:
@@ -120,7 +120,8 @@ def test_a_colour_that_is_not_a_string_is_rejected(value: object) -> None:
     assert raised.value.field == "text_color"
 
 
-@pytest.mark.parametrize("value", ["middle", "Top", "centre", "", "left"])
+# `bottom` was dropped in #353; the API and the CLI read it as unset before it gets here.
+@pytest.mark.parametrize("value", ["middle", "Top", "centre", "", "left", "bottom"])
 def test_an_unknown_placement_is_rejected_naming_the_field(value: str) -> None:
     with pytest.raises(InvalidCaptionOptionError, match="placement") as raised:
         CaptionOptions(placement=value)  # type: ignore[arg-type]
@@ -150,26 +151,6 @@ def test_no_options_write_exactly_the_style_s_own_document(
                 options=options,
                 seam=seam,
             )
-
-
-@pytest.mark.parametrize("style", [s for s in CAPTION_STYLES if s != "minimal"])
-@pytest.mark.parametrize("play_res", [(1080, 1920), (1920, 1080), (540, 960)])
-def test_bottom_is_where_four_styles_already_sit(
-    style: CaptionStyle, play_res: tuple[int, int]
-) -> None:
-    bottom = CaptionOptions(placement="bottom")
-
-    assert ass_subtitles(LINES, style=style, play_res=play_res, options=bottom) == ass_subtitles(
-        LINES, style=style, play_res=play_res
-    )
-
-
-def test_bottom_lifts_minimal_to_the_other_styles_height() -> None:
-    # Minimal sits lower on its own (370 px); an explicit bottom is the same for every style.
-    document = ass_subtitles(LINES, style="minimal", options=CaptionOptions(placement="bottom"))
-
-    assert style_line(document) == style_line(ass_subtitles(LINES, style="minimal"))
-    assert texts(document) == [r"{\an2\pos(540,1460)\blur3}no way that"]
 
 
 # --- Colours -----------------------------------------------------------------------------------
@@ -359,6 +340,38 @@ def block(style: CaptionStyle, document: str) -> tuple[float, float]:
     return top - reach, top + height + reach
 
 
+# Where each style's caption stands on its own: its text's bottom this far above the frame's.
+OWN_BOTTOM_PX: dict[CaptionStyle, int] = {
+    "classic": 460,
+    "bold": 460,
+    "karaoke": 460,
+    "boxed": 460,
+    "minimal": 370,
+}
+
+
+@pytest.mark.parametrize("style", CAPTION_STYLES)
+def test_every_offered_placement_is_a_different_height(style: CaptionStyle) -> None:
+    # The pickers offer Default (the style's own place), Top and Middle (#353): each must look
+    # different, so no two are within a caption's height of each other.
+    height, _ = BLOCKS[style]
+    own = ass_subtitles(LINES, style=style)
+    # Default: the style's bottom margin (MarginV) places it; boxed places its box by hand.
+    assert style_line(own)[-2] == str(OWN_BOTTOM_PX[style])
+    own_middle = (
+        sum(block(style, own)) / 2 if anchors(own) else 1920 - OWN_BOTTOM_PX[style] - height / 2
+    )
+    assert own_middle == 1920 - OWN_BOTTOM_PX[style] - height / 2
+    middles: dict[str, float] = {"default": own_middle}
+    for placement in CAPTION_PLACEMENTS:
+        options = CaptionOptions(placement=placement)
+        top, bottom = block(style, ass_subtitles(LINES, style=style, options=options))
+        middles[placement] = (top + bottom) / 2
+    assert list(middles) == ["default", "top", "center"]
+    rows = sorted(middles.values())
+    assert all(lower - upper >= height for upper, lower in itertools.pairwise(rows)), middles
+
+
 def box_height(document: str) -> int:
     """The height of a ``boxed`` document's (first) box drawing."""
     drawing = texts(document)[0].split("}", 1)[1]
@@ -401,7 +414,7 @@ def test_top_and_center_on_a_one_pane_frame(
 
 
 def test_placement_heights_scale_with_the_frame() -> None:
-    assert (PLACEMENT_TOP_PX, PLACEMENT_BOTTOM_PX, SEAM_CLEARANCE_PX) == (300, 460, 24)
+    assert (PLACEMENT_TOP_PX, SEAM_CLEARANCE_PX) == (300, 24)
     for height in (960, 1080, 1920, 3840):
         width = round(height * 9 / 16)
         top = ass_subtitles(
@@ -429,11 +442,6 @@ def test_an_explicit_placement_replaces_the_screenshare_seam() -> None:
             seam=seam,
         )
         assert anchors(document) == {expected}
-    # Bottom on screenshare is the style's own bottom, where every other layout has it.
-    bottom = ass_subtitles(
-        LINES, style="classic", center_y=608, options=CaptionOptions(placement="bottom"), seam=seam
-    )
-    assert bottom == ass_subtitles(LINES, style="classic")
 
 
 LAYOUTS: dict[str, tuple[Layout, tuple[int, int]]] = {
@@ -499,9 +507,6 @@ def test_the_seam_is_between_a_split_layout_s_panes() -> None:
         pytest.param("split-half", "center", (5, 540, 960 + 33 + 42), id="center-below"),
         # ...and below in ScreenShare.
         pytest.param("screenshare-tall", "center", (5, 540, 960 - 33 - 42), id="center-above"),
-        # A big facecam pane (seam at 1344): bottom would touch the seam, so it stands just
-        # above it.
-        pytest.param("split-big-cam", "bottom", (2, 540, 1344 - 33), id="bottom-above-a-low-seam"),
     ],
 )  # fmt: skip
 def test_a_placement_moves_just_clear_of_the_seam(
@@ -533,11 +538,7 @@ def test_every_placement_stays_in_the_frame_and_off_any_seam(
         for facecam_below in (False, True):
             seam = CaptionSeam(seam_y, facecam_below)
             document = ass_subtitles(LINES, style=style, options=options, seam=seam)
-            if anchors(document):
-                top, bottom = block(style, document)
-            else:  # the style's own bottom
-                assert placement == "bottom"
-                top, bottom = 1460 - height - reach, 1460 + reach
+            top, bottom = block(style, document)
             assert 0 <= top < bottom <= 1920
             # Clear of the seam (to within the rounding of the anchor to a whole row).
             clear = SEAM_CLEARANCE_PX - 1
@@ -546,8 +547,6 @@ def test_every_placement_stays_in_the_frame_and_off_any_seam(
             text_top, text_bottom = top + reach, bottom - reach
             if placement == "top":
                 assert 0 <= text_top - PLACEMENT_TOP_PX <= most
-            elif placement == "bottom":
-                assert 0 <= 1920 - PLACEMENT_BOTTOM_PX - text_bottom <= most
             else:
                 assert abs((text_top + text_bottom) / 2 - 960) <= most / 2 + 1
 

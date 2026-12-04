@@ -78,14 +78,19 @@ export const CAPTION_STYLES: readonly CaptionStyle[] = [
 ];
 
 /** Where burned-in captions sit (§ 6.6a); null keeps the caption style's own height. */
-export type CaptionPlacement = "top" | "center" | "bottom";
+export type CaptionPlacement = "top" | "center";
 
 /** Every caption placement, top to bottom (§ 6.6a). */
 export const CAPTION_PLACEMENTS: readonly CaptionPlacement[] = [
   "top",
   "center",
-  "bottom",
 ];
+
+/**
+ * The placement offered before #353, where four of the five styles already sit. Settings saved
+ * then may still have it; it reads as null, the style's own height (§ 6.6a).
+ */
+export const LEGACY_BOTTOM_PLACEMENT = "bottom";
 
 /**
  * Changes to a caption style's look (§ 6.6a, #302). A null field keeps the style's own value.

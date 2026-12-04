@@ -166,8 +166,6 @@ export function CaptionSampleText({
 export const PLACEMENT_SHARE = {
   /** `top` hangs the text 300 px below the top of 1920 (169 of 1080 on the highlights video). */
   top: 300 / 1920,
-  /** `bottom` stands it 460 px above the bottom of 1920 (259 of 1080). */
-  bottom: 460 / 1920,
 } as const;
 
 /** Where the sample's box goes in its frame: its top, middle or bottom edge, in percent. */
@@ -178,7 +176,7 @@ export type SamplePosition =
 
 /**
  * Where the renderer puts a caption in a frame. A `placement` puts every style in the same place
- * (top, middle or bottom, § 6.6a). Without one each style keeps its own height: centred on
+ * (top or middle, § 6.6a). Without one each style keeps its own height: centred on
  * `centerY` (a percentage from the top), and `minimal` with its bottom `minimalBottom` percent
  * up, or on `centerY` too when that's null (Screen share's seam).
  */
@@ -196,8 +194,6 @@ export function captionSamplePosition({
   if (placement === "top")
     return { edge: "top", percent: PLACEMENT_SHARE.top * 100 };
   if (placement === "center") return { edge: "center", percent: 50 };
-  if (placement === "bottom")
-    return { edge: "bottom", percent: PLACEMENT_SHARE.bottom * 100 };
   if (style === "minimal" && minimalBottom !== null)
     return { edge: "bottom", percent: minimalBottom };
   return { edge: "center", percent: centerY };

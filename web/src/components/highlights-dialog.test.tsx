@@ -1231,7 +1231,7 @@ describe("HighlightsDialog caption colours", () => {
         within(colours).getByRole("radiogroup", { name: "Text" }),
       ).getByRole("radio", { name: "Pink" }),
     );
-    fireEvent.click(within(colours).getByRole("radio", { name: "Bottom" }));
+    fireEvent.click(within(colours).getByRole("radio", { name: "Middle" }));
     fireEvent.click(
       screen.getByRole("button", { name: "Make highlights video" }),
     );
@@ -1239,7 +1239,7 @@ describe("HighlightsDialog caption colours", () => {
     expect(api.createHighlights.mock.calls[0][0].caption_options).toEqual({
       ...options,
       text_color: "#F472B6",
-      placement: "bottom",
+      placement: "center",
     });
     cleanup();
     vi.clearAllMocks();

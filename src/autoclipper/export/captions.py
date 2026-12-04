@@ -44,10 +44,10 @@ in captions of what is said in it:
      ``karaoke``'s spoken words (green on its own). ``classic``, ``boxed`` and ``minimal``
      light no word on their own; with a highlight colour they light the word being spoken in
      it, as ``bold`` does.
-   - ``placement``: ``top``, ``center`` or ``bottom`` of the frame, the same height for every
-     style (`PLACEMENT_TOP_PX`, the middle, `PLACEMENT_BOTTOM_PX`), and on the split layouts
-     moved just clear of the seam between the panes (`caption_seam`). Unset keeps each
-     style's own place.
+   - ``placement``: ``top`` or ``center`` of the frame, the same height for every style
+     (`PLACEMENT_TOP_PX`, the middle), and on the split layouts moved just clear of the seam
+     between the panes (`caption_seam`). Unset keeps each style's own place. (A ``bottom``
+     placement, the height four of the five styles already sit at, was dropped in #353.)
 
 Times are seconds from the clip's start. A clip without speech is exported without captions.
 """
@@ -139,18 +139,15 @@ class InvalidCaptionOptionError(ExportError, ValueError):
         self.field = field
 
 
-type CaptionPlacement = Literal["top", "center", "bottom"]
-CAPTION_PLACEMENTS: Final[tuple[CaptionPlacement, ...]] = ("top", "center", "bottom")
+type CaptionPlacement = Literal["top", "center"]
+CAPTION_PLACEMENTS: Final[tuple[CaptionPlacement, ...]] = ("top", "center")
 """Where `CaptionOptions.placement` can put captions, in the order a picker shows them."""
 
-# Explicit placements, in frame pixels at the vertical clip's 1920 px height; like the styles'
-# sizes they scale with the frame height. ``top`` keeps the captions' top edge below the
-# platforms' top bar (about the top 150-250 px); ``bottom`` is the height four of the five
-# styles already sit at, above the platforms' bottom overlays.
+# The ``top`` placement, in frame pixels at the vertical clip's 1920 px height; like the styles'
+# sizes it scales with the frame height. It keeps the captions' top edge below the platforms'
+# top bar (about the top 150-250 px).
 PLACEMENT_TOP_PX: Final = 300
 """``top``: the captions' top edge this far below the frame's top."""
-PLACEMENT_BOTTOM_PX: Final = 460
-"""``bottom``: the captions' bottom edge this far above the frame's bottom."""
 SEAM_CLEARANCE_PX: Final = 24
 """The least room between a placed caption (its outline included) and a split layout's seam."""
 
@@ -173,8 +170,8 @@ class CaptionOptions:
             (`BOXED_STROKE_PX`) around its text, on the same dark box.
         highlight_color: ``bold``'s word being spoken and ``karaoke``'s spoken words.
             ``classic``, ``boxed`` and ``minimal`` light the word being spoken in it.
-        placement: ``top``, ``center`` or ``bottom`` of the frame, the same for every style
-            and clear of a split layout's seam; None keeps the style's own place.
+        placement: ``top`` or ``center`` of the frame, the same for every style and clear of
+            a split layout's seam; None keeps the style's own place.
 
     Raises:
         InvalidCaptionOptionError: A colour isn't ``#RRGGBB``, or the placement isn't one of
@@ -700,19 +697,16 @@ def _box(line: CaptionLine, font_size: int, margin_h: int, frame_width: int) -> 
 class _Anchor:
     r"""Where every event of a document is placed: ``\an<alignment>\pos(<middle>,<y>)``.
 
-    `alignment` is the numpad one: 8 puts the caption's top on row `y`, 5 its middle, 2 its
-    bottom.
+    `alignment` is the numpad one: 8 puts the caption's top on row `y`, 5 its middle.
     """
 
-    alignment: Literal[2, 5, 8]
+    alignment: Literal[5, 8]
     y: int
 
     def box_center_y(self, box_height: float) -> int:
         """The row the middle of a ``boxed`` box this high sits on."""
         if self.alignment == 8:
             return round(self.y + box_height / 2)
-        if self.alignment == 2:
-            return round(self.y - box_height / 2)
         return self.y
 
 
@@ -788,7 +782,6 @@ def _placement_anchor(
     block_height: float,
     border: float,
     frame_height: int,
-    bottom_margin: int,
     top_margin: int,
     clearance: float,
     seam: CaptionSeam | None,
@@ -796,30 +789,24 @@ def _placement_anchor(
     """Where a `placement` puts captions up to `block_height` high, clear of `seam`.
 
     `block_height` is the tallest caption's text (or box); `border` how far its outline,
-    shadow and blur reach past that. ``top`` hangs the captions from `top_margin`, ``bottom``
-    stands them on `bottom_margin` and ``center`` centers them on the frame. On a split layout
-    a caption that would come within `clearance` of the seam moves just clear of it: ``top``
-    below it, ``bottom`` above it, ``center`` to the nearer side (the side away from the
-    facecam when both are as near). Every caption of the document shares the anchor, so the
-    captions don't jump between the panes from line to line.
+    shadow and blur reach past that. ``top`` hangs the captions from `top_margin` and
+    ``center`` centers them on the frame. On a split layout a caption that would come within
+    `clearance` of the seam moves just clear of it: ``top`` below it, ``center`` to the nearer
+    side (the side away from the facecam when both are as near). Every caption of the document
+    shares the anchor, so the captions don't jump between the panes from line to line.
     """
     if placement == "top":
-        alignment: Literal[2, 5, 8] = 8
+        alignment: Literal[5, 8] = 8
         top = float(top_margin)
-    elif placement == "center":
+    else:
         alignment = 5
         top = (frame_height - block_height) / 2
-    else:
-        alignment = 2
-        top = frame_height - bottom_margin - block_height
     if seam is not None:
         reach = clearance + border
         if top < seam.y + reach and top + block_height > seam.y - reach:
             above, below = seam.y - reach - block_height, seam.y + reach
             if placement == "top":
                 top = below
-            elif placement == "bottom":
-                top = above
             else:
                 up, down = top - above, below - top
                 top = above if up < down or (up == down and seam.facecam_below) else below
@@ -827,8 +814,6 @@ def _placement_anchor(
     top = min(max(top, border), max(frame_height - border - block_height, border))
     if alignment == 8:
         return _Anchor(8, round(top))
-    if alignment == 2:
-        return _Anchor(2, round(top + block_height))
     return _Anchor(5, round(top + block_height / 2))
 
 
@@ -855,8 +840,7 @@ def ass_subtitles(
     `options` recolour the style and place its captions (`CaptionOptions`); None, like
     ``CaptionOptions()``, writes exactly the style's own document. An explicit placement
     replaces `center_y` and keeps the captions clear of `seam`, the row between a split
-    layout's panes (`caption_seam`). A ``bottom`` placement that lands where the style already
-    sits writes the style's own document.
+    layout's panes (`caption_seam`).
 
     Raises:
         UnknownCaptionStyleError: `style` isn't one of `CAPTION_STYLES`.
@@ -904,13 +888,10 @@ def ass_subtitles(
             block_height=max(text_height(line) for line in drawn),
             border=0.0 if name == "boxed" else outline + shadow + border(look.blur),
             frame_height=height,
-            bottom_margin=max(10, round(scaled(PLACEMENT_BOTTOM_PX))),
             top_margin=round(scaled(PLACEMENT_TOP_PX)),
             clearance=scaled(SEAM_CLEARANCE_PX),
             seam=seam,
         )
-        if anchor == _Anchor(2, height - margin_v):
-            anchor = None  # where the style already sits: write its own document
     elif center_y is not None:
         anchor = _Anchor(5, center_y)
     # libass still wraps a positioned line between the side margins.

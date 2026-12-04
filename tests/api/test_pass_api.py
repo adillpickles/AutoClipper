@@ -6,6 +6,7 @@ Library row; and the audio download's measured stage fraction.
 """
 
 import json
+import re
 import sqlite3
 from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
@@ -21,6 +22,7 @@ from autoclipper.analysis import AnalysisResult, AnalysisWarning
 from autoclipper.api import mock
 from autoclipper.api.app import create_app
 from autoclipper.api.service import MockService, SampleMedia
+from autoclipper.api.store import LEGACY_PLACEMENT_MARK, JobStore
 from autoclipper.config import TwitchCredentials
 from autoclipper.export.captions import CaptionOptions as RenderCaptionOptions
 from autoclipper.export.clip import ClipSpec
@@ -275,7 +277,7 @@ def test_export_caption_options_are_echoed_kept_and_part_of_reuse(make: Make) ->
 
     created = client.post(f"{API}/exports", json=body)
     same = client.post(f"{API}/exports", json=body)
-    other = client.post(f"{API}/exports", json={**body, "caption_options": {"placement": "bottom"}})
+    other = client.post(f"{API}/exports", json={**body, "caption_options": {"placement": "center"}})
     plain = client.post(f"{API}/exports", json={**body, "caption_options": None})
 
     assert created.status_code == 201
@@ -423,7 +425,7 @@ def test_null_caption_options_are_left_out_of_saved_rows(make: Make, tmp_path: P
     """So a build from before #302 can still read the rows it knows (its models are strict)."""
     client, _ = make()
     plain = _job(client)["job_id"]
-    styled = _job(client, "9000000002", caption_options={"placement": "bottom"})["job_id"]
+    styled = _job(client, "9000000002", caption_options={"placement": "center"})["job_id"]
     export = client.post(
         f"{API}/exports", json={"job_id": plain, **CLIP, "captions": False}
     ).json()["export_id"]
@@ -434,8 +436,135 @@ def test_null_caption_options_are_left_out_of_saved_rows(make: Make, tmp_path: P
             "SELECT request_json FROM renders WHERE render_id = ?", (export,)
         ).fetchone()
     assert "caption_options" not in json.loads(options[plain])
-    assert json.loads(options[styled])["caption_options"]["placement"] == "bottom"
+    assert json.loads(options[styled])["caption_options"]["placement"] == "center"
     assert "caption_options" not in json.loads(request)
+
+
+# --- The `bottom` placement, dropped in #353 -------------------------------------------------
+
+
+def _saved_before_353(db: Path) -> None:
+    """Make every saved ``center`` placement ``bottom``, as a build before #353 could save it."""
+    columns = (
+        ("jobs", "job_id", "options_json"),
+        ("renders", "render_id", "request_json"),
+        ("renders", "render_id", "caption_options_json"),
+        ("settings", "key", "value"),
+    )
+    with sqlite3.connect(db) as conn:
+        for table, key, column in columns:
+            rows = conn.execute(f"SELECT {key}, {column} FROM {table}").fetchall()
+            for row_key, value in rows:
+                if value is None:
+                    continue
+                legacy = re.sub(r'"placement":\s*"center"', '"placement": "bottom"', value)
+                conn.execute(
+                    f"UPDATE {table} SET {column} = ? WHERE {key} = ?",
+                    (legacy, row_key),
+                )
+
+
+def test_a_bottom_placement_is_the_style_s_own_place(make: Make) -> None:
+    client, _ = make()
+    job = _job(client, caption_options={"placement": "bottom"})
+    body = {"job_id": job["job_id"], **CLIP, "captions": True}
+
+    styled = client.post(
+        f"{API}/exports", json={**body, "caption_options": {**OPTIONS, "placement": "bottom"}}
+    )
+    plain = client.post(f"{API}/exports", json=body)
+    bottom = client.post(
+        f"{API}/exports", json={**body, "caption_options": {"placement": "bottom"}}
+    )
+
+    assert job["options"]["caption_options"] is None
+    assert (styled.status_code, styled.json()["caption_options"]) == (201, STORED_OPTIONS)
+    # The same request as the style's own look, so it gets that render.
+    assert (bottom.status_code, bottom.json()["export_id"]) == (200, plain.json()["export_id"])
+    assert bottom.json()["caption_options"] is None
+
+
+def test_settings_saved_with_bottom_still_load(make: Make, tmp_path: Path) -> None:
+    client, _ = make()
+    builtins = client.get(f"{API}/profiles").json()["profiles"]
+    custom = {
+        "profile_id": "low",
+        "name": "Low captions",
+        "caption_style": "minimal",
+        "caption_options": {**OPTIONS, "placement": "center"},
+    }
+    saved = client.put(
+        f"{API}/profiles", json={"profiles": [*builtins, custom], "default_profile_id": "low"}
+    )
+    job_id = _job(client, caption_options={"placement": "center"})["job_id"]
+    assert saved.status_code == 200
+    _restart(client)
+    _saved_before_353(tmp_path / "artifacts" / "library-mock.db")
+
+    again, _ = make()
+    profiles = again.get(f"{API}/profiles").json()
+
+    # Kept, not swapped for the built-ins as unreadable, with Default's placement.
+    assert profiles["default_profile_id"] == "low"
+    assert profiles["profiles"][3]["caption_options"] == STORED_OPTIONS
+    assert again.get(f"{API}/jobs/{job_id}").json()["options"]["caption_options"] is None
+
+
+def test_a_render_made_with_bottom_is_not_reused_for_the_style_s_own_place(
+    make: Make, tmp_path: Path
+) -> None:
+    """It doesn't look like Default on every style and layout, so the download would differ."""
+    db = tmp_path / "artifacts" / "library-mock.db"
+    client, _ = make()
+    job_id = _job(client)["job_id"]
+    # The same colours, so only the placement tells the renders apart.
+    clip = {"job_id": job_id, **CLIP, "captions": True, "caption_options": OPTIONS}
+    video = {"job_id": job_id, "captions": True, "caption_options": OPTIONS}
+    center = {"caption_options": {**OPTIONS, "placement": "center"}}
+    old_clip = client.post(f"{API}/exports", json={**clip, **center}).json()["export_id"]
+    old_video = client.post(f"{API}/highlights", json={**video, **center}).json()["highlights_id"]
+    # Without captions the options never counted, so this one stays reusable.
+    off = {**clip, "captions": False}
+    old_off = client.post(f"{API}/exports", json={**off, **center}).json()["export_id"]
+    _restart(client)
+    _saved_before_353(db)
+
+    again, _ = make()
+    # Still listed, its placement read as the style's own...
+    assert again.get(f"{API}/exports/{old_clip}").json()["caption_options"] == STORED_OPTIONS
+    assert again.get(f"{API}/highlights/{old_video}").json()["caption_options"] == STORED_OPTIONS
+    # ...but a request for that look renders anew, and then reuses the new render.
+    new_clip = again.post(f"{API}/exports", json=clip)
+    new_video = again.post(f"{API}/highlights", json=video)
+    assert new_clip.status_code == 201
+    assert new_video.status_code == 201
+    assert again.post(f"{API}/exports", json=off).json()["export_id"] == old_off
+    assert (
+        again.post(f"{API}/exports", json=clip).json()["export_id"] == new_clip.json()["export_id"]
+    )
+    assert (
+        again.post(f"{API}/highlights", json=video).json()["highlights_id"]
+        == new_video.json()["highlights_id"]
+    )
+    _restart(again)
+
+    # Saved again (its options now without `bottom`), it keeps its mark.
+    store = JobStore(db)
+    try:
+        _, renders = store.load_all()
+        old = {r.render_id: r for r in renders if r.render_id in (old_clip, old_video)}
+        assert all((r.layout_key or "").endswith(LEGACY_PLACEMENT_MARK) for r in old.values())
+        for record in old.values():
+            store.upsert_render(record)
+        _, renders = store.load_all()
+    finally:
+        store.close()
+    reloaded = [r for r in renders if r.render_id in old]
+    assert [r.layout_key == old[r.render_id].layout_key for r in reloaded] == [True, True]
+    third, _ = make()
+    assert (
+        third.post(f"{API}/exports", json=clip).json()["export_id"] == new_clip.json()["export_id"]
+    )
 
 
 def test_health_says_whether_renders_apply_caption_options(make: Make, tmp_path: Path) -> None:

@@ -181,7 +181,7 @@ describe("runAutoCheck", () => {
             text_color: "#ffffff",
             stroke_color: "#000000",
             highlight_color: null,
-            placement: "bottom",
+            placement: "center",
           },
         },
       ],
@@ -200,7 +200,7 @@ describe("runAutoCheck", () => {
         text_color: "#FFFFFF",
         stroke_color: "#000000",
         highlight_color: null,
-        placement: "bottom",
+        placement: "center",
       },
     });
     // Recorded like any other job.

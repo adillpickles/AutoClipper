@@ -29,6 +29,7 @@ from autoclipper.features.activity import mark_missing_chat
 from autoclipper.fsutil import replace_with_retry
 from autoclipper.schemas import (
     CAPTION_STYLES,
+    LEGACY_BOTTOM_PLACEMENT,
     ApiError,
     CaptionOptions,
     CaptionStyle,
@@ -964,6 +965,45 @@ def _parse_caption_options(raw: object) -> CaptionOptions | None:
     return None if options.is_default() else options
 
 
+LEGACY_PLACEMENT_MARK: Final = ":placement-bottom"
+"""Ends the `layout_key` of a render made with the ``bottom`` placement dropped in #353.
+
+Its options now read as the style's own look, which it doesn't show on ``minimal`` or a split
+layout, so the service never reuses it for a new request. The mark is saved with the render, so
+it stays after the render is saved again without ``bottom``.
+"""
+
+
+def _says_bottom(raw: object, *path: str) -> bool:
+    """Whether the saved JSON `raw` has the ``bottom`` placement at `path` (#353)."""
+    if not isinstance(raw, str):
+        return False
+    try:
+        value: object = json.loads(raw)
+    except ValueError:
+        return False
+    for key in path:
+        if not isinstance(value, dict):
+            return False
+        value = cast(dict[str, object], value).get(key)
+    return value == LEGACY_BOTTOM_PLACEMENT
+
+
+def _marked_layout_key(row: sqlite3.Row) -> str | None:
+    """A render's saved `layout_key`, with `LEGACY_PLACEMENT_MARK` if it rendered ``bottom``.
+
+    Only a captioned render: without captions the options don't count for reuse (§ 6.6a).
+    """
+    layout_key = _parse_opt_str(row["layout_key"], "layout_key")
+    if layout_key is not None and layout_key.endswith(LEGACY_PLACEMENT_MARK):
+        return layout_key
+    legacy = bool(row["captions"]) and (
+        _says_bottom(row["request_json"], "caption_options", "placement")
+        or _says_bottom(_optional_column(row, "caption_options_json"), "placement")
+    )
+    return f"{layout_key or ''}{LEGACY_PLACEMENT_MARK}" if legacy else layout_key
+
+
 def _optional_flag(raw: object) -> bool | None:
     """A nullable 0/1 column: NULL stays None."""
     return None if raw is None else bool(raw)
@@ -1042,7 +1082,7 @@ def _row_to_render(row: sqlite3.Row, base_dir: Path) -> StoredRenderRecord:
         updated_at=_parse_dt(row["updated_at"]),
         finished_at=_parse_opt_dt(row["finished_at"]),
         filename=_parse_opt_str(row["filename"], "filename"),
-        layout_key=_parse_opt_str(row["layout_key"], "layout_key"),
+        layout_key=_marked_layout_key(row),
         effective_layout=_parse_opt_str(row["effective_layout"], "effective_layout"),
         layout_note=_parse_opt_str(row["layout_note"], "layout_note"),
         caption_style=_parse_caption_style(_optional_column(row, "caption_style")),

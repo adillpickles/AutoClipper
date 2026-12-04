@@ -1317,9 +1317,11 @@ Each style has its own height above the frame's bottom on every layout but `scre
 | `text_color` | `#RRGGBB` \| null | The text (in `karaoke`, the words not spoken yet) |
 | `stroke_color` | `#RRGGBB` \| null | The outline around the text (`minimal`'s soft halo; `boxed`, which has no outline of its own, gets a thin one around its text) |
 | `highlight_color` | `#RRGGBB` \| null | The lit word, in every style: `bold`'s word being spoken and `karaoke`'s words already spoken; `classic`, `boxed` and `minimal` light the word being spoken in it when it's set |
-| `placement` | `top` \| `center` \| `bottom` \| null | Where captions sit on the frame, the same for every style; `null` keeps the style's own height (and `screenshare`'s seam, § 6.6) |
+| `placement` | `top` \| `center` \| null | Where captions sit on the frame, the same for every style; `null` keeps the style's own height (and `screenshare`'s seam, § 6.6). `bottom` is still accepted and read as `null` (#353, below) |
 
 What each option does in each style (the renderer's sizes, transparency and how a placed caption keeps clear of a split layout's seam) is in [overview § 4.6](overview.md#46-export) and `autoclipper.export.captions` (#305). On a clip framed part by part (§ 6.2 `parts`), a placed caption stays in one place for the whole clip, clear of the seam of its facecam parts (#313). Colours are `#` and six hex digits, any case; the server stores and echoes them upper-case. A value that isn't one, a `placement` not listed, or an unknown field is `422 invalid_request` with `details.fields` naming it, e.g. `["caption_options.text_color"]` (`["profiles.3.caption_options.placement"]` in a profile). An object whose fields are all `null` (`{}` included) changes nothing: it is the same request as `null` and is stored and echoed as `null`. `placement` is a closed enum.
+
+**`bottom` was dropped (#353).** It stood captions 460 px above the frame's bottom, where four of the five styles already sit, so it looked like `null`. A request, a saved profile or a saved job with `"placement": "bottom"` is still accepted and read as `null` (the style's own height): it's echoed as `null`, or as `"placement": null` beside colours. That's a different place only for `minimal` (90 px lower) and on `screenshare` (the seam). So a download never looks unlike its preview, an export or highlights video rendered with `bottom` before #353 is never reused (§ 6.1, § 7.1): a request for the same look renders again. It's still listed and downloadable.
 
 Like the style, the options matter only when captions are on: reuse (§ 6.1, § 7.1) compares them, after normalizing, only when `captions` is true, so a captioned render made with other colours renders again and an uncaptioned one is reused whatever options are sent. A reused render returns the options it was made with. Job options and profiles store them like the style (§ 3.1, § 9.10), and a job's automatic renders take them (§ 6.1a).
 
@@ -2031,6 +2033,10 @@ Minor changes: new optional response fields that older clients ignore, and plain
 | `AnalysisWarning.reason` (§ 3.5) | `no_replay` on the `chat_missing` warnings of `9000000003` and `9000000005` | `download_failed` or `no_replay` by cause |
 | `Job.video_source`, `JobSummary.video_source` (§ 3.2, § 3.7) | Real | Real |
 | A failed segment download is `fetch_failed` unless Twitch really refused the VOD (§ 5) | — | Real |
+
+### 10.4 Placement `bottom` dropped (#353)
+
+`CaptionOptions.placement` lost `bottom` (§ 6.6a). Nothing a client sends is refused: `bottom` reads as `null`, also in saved profiles and jobs, so older clients keep working. A client that compares a reused render's echoed options with what it asked for gets `null` where it sent `bottom`. Both runners do this; the browser mock reads `bottom` as `null` too but doesn't keep older renders.
 
 ## 11. Mock scenarios (#28)
 
