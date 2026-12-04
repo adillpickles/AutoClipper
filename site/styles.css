@@ -278,6 +278,49 @@ p {
   line-height: 1.04;
   letter-spacing: -0.04em;
 }
+
+/*
+ * The rotating phrase. All phrases share one grid cell, so the cell is always as wide and as
+ * tall as the largest one and the page never shifts. The active phrase rises in while the old
+ * one rises out; a soft violet marker sweeps in behind the words.
+ */
+.rotator {
+  display: grid;
+  justify-items: center;
+}
+.rotator-word {
+  grid-area: 1 / 1;
+  transition:
+    opacity 450ms var(--ease-out),
+    transform 450ms var(--ease-out);
+}
+.rotator-word:not(.is-active) {
+  opacity: 0;
+  transform: translateY(0.4em);
+  pointer-events: none;
+  user-select: none;
+}
+.rotator-word.is-leaving {
+  transform: translateY(-0.4em);
+}
+.rotator-word > span {
+  padding-inline: 0.06em;
+  background: linear-gradient(
+      transparent 56%,
+      rgb(167 139 250 / 0.3) 56%,
+      rgb(167 139 250 / 0.3) 90%,
+      transparent 90%
+    )
+    no-repeat 0 0 / 0% 100%;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  transition: background-size 500ms var(--ease-out) 120ms;
+}
+.rotator-word.is-active > span,
+.rotator-word.is-leaving > span {
+  background-size: 100% 100%;
+}
+
 .lede {
   max-width: 36rem;
   margin: 1.5rem auto 2.25rem;
@@ -723,6 +766,10 @@ p {
   }
   .cta-row .btn {
     flex: 1 1 100%;
+  }
+  /* Small enough that the longest rotating phrase (about 9.1em) stays on one line. */
+  .hero h1 {
+    font-size: min(2.4rem, calc((100vw - 2rem) / 9.4));
   }
 }
 

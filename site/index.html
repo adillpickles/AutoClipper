@@ -71,7 +71,21 @@
       <!-- Hero -->
       <section class="hero" id="top" aria-labelledby="hero-title">
         <div class="wrap hero-copy">
-          <h1 id="hero-title">Turn a long Twitch&nbsp;VOD into clips worth&nbsp;posting.</h1>
+          <!--
+            The last words rotate (main.js). Every phrase sits in the same grid cell, so the
+            headline keeps the size of the largest one and never jumps. Only the first phrase is
+            in the accessible name; the others are hidden from assistive tech and, without
+            JavaScript or with reduced motion, from view.
+          -->
+          <h1 id="hero-title">
+            Turn a long Twitch&nbsp;VOD into
+            <span class="rotator" aria-live="off" data-rotator>
+              <span class="rotator-word is-active"><span>clips worth&nbsp;posting.</span></span>
+              <span class="rotator-word" aria-hidden="true"><span>a week of&nbsp;posts.</span></span>
+              <span class="rotator-word" aria-hidden="true"><span>your best&nbsp;moments.</span></span>
+              <span class="rotator-word" aria-hidden="true"><span>a highlights&nbsp;reel.</span></span>
+            </span>
+          </h1>
           <p class="lede">
             Paste a VOD link. AutoClipper reads the chat and the audio, finds the moments that
             popped, and hands back the top&nbsp;10 as captioned vertical clips.

@@ -23,13 +23,76 @@
   }
 })();
 
+const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+
+// Hero headline: cycle the last words every 2.5 s while the headline is on screen and the tab is
+// visible. It holds still while a mouse is over it, and never moves with reduced motion. The
+// markup already shows the first phrase, so without JavaScript it's a plain headline.
+(() => {
+  const rotator = document.querySelector("[data-rotator]");
+  if (!rotator) return;
+  const words = [...rotator.querySelectorAll(".rotator-word")];
+  if (words.length < 2) return;
+  const heading = rotator.closest("h1") ?? rotator;
+  const INTERVAL = 2500;
+  let index = 0;
+  let timer = 0;
+  let onScreen = true;
+  let hovered = false;
+
+  const show = (next) => {
+    if (next === index) return;
+    const current = words[index];
+    current.classList.remove("is-active");
+    current.classList.add("is-leaving");
+    // Once it has faded out, drop it back below the line, ready to rise in again.
+    setTimeout(() => current.classList.remove("is-leaving"), 500);
+    words[next].classList.add("is-active");
+    index = next;
+  };
+  const running = () =>
+    !reduceMotion.matches && onScreen && !hovered && document.visibilityState === "visible";
+  const schedule = () => {
+    clearTimeout(timer);
+    timer = 0;
+    if (!running()) return;
+    timer = setTimeout(() => {
+      show((index + 1) % words.length);
+      schedule();
+    }, INTERVAL);
+  };
+
+  heading.addEventListener("pointerenter", (event) => {
+    if (event.pointerType !== "mouse") return;
+    hovered = true;
+    schedule();
+  });
+  heading.addEventListener("pointerleave", () => {
+    hovered = false;
+    schedule();
+  });
+  document.addEventListener("visibilitychange", schedule);
+  reduceMotion.addEventListener("change", () => {
+    if (reduceMotion.matches) show(0);
+    schedule();
+  });
+  if ("IntersectionObserver" in window) {
+    new IntersectionObserver((entries) => {
+      onScreen = entries.some((entry) => entry.isIntersecting);
+      schedule();
+    }).observe(heading);
+  } else {
+    schedule();
+  }
+})();
+
 // Demo video: play it while it's on screen, and only when the visitor hasn't asked for reduced
 // motion. The markup has no autoplay attribute and preload="none", so nothing downloads until
 // the clip is about to scroll into view; without JavaScript it's a poster with controls.
 (() => {
   const video = document.querySelector("video[data-autoplay]");
   if (!video || !("IntersectionObserver" in window)) return;
-  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const reduce = reduceMotion;
   let visible = false;
   let pausedByUser = false;
   const sync = () => {
