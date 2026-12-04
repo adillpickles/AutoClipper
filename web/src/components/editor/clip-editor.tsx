@@ -19,9 +19,12 @@ import {
 import { MainContent } from "@/components/shell/main-content";
 import { ShareMenu } from "@/components/share-menu";
 import { Button, ButtonLink, buttonClasses } from "@/components/ui/button";
-import { iconButtonClasses } from "@/components/ui/icon-button";
 import { ErrorState } from "@/components/ui/error-state";
-import { DownloadIcon, RefreshIcon } from "@/components/ui/icons";
+import {
+  CheckCircleIcon,
+  DownloadIcon,
+  RefreshIcon,
+} from "@/components/ui/icons";
 import { InfoTip } from "@/components/ui/info-tip";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -262,8 +265,8 @@ export function ClipEditor() {
   const toolButtonsRef = useRef<
     Partial<Record<ToolPanelId, HTMLButtonElement | null>>
   >({});
-  // Export keeps focus while the clip renders. On a phone it hides once the render is done, so
-  // focus moves on to the download if Export had it then.
+  // Export keeps focus while the clip renders. It hides once the render is done, so focus moves
+  // on to the download if Export had it then.
   const exportButtonRef = useRef<HTMLButtonElement | null>(null);
   const downloadRef = useRef<HTMLAnchorElement | null>(null);
   const focusDownloadRef = useRef(false);
@@ -465,8 +468,8 @@ export function ClipEditor() {
   useEffect(() => {
     if (render.kind !== "done" || !focusDownloadRef.current) return;
     focusDownloadRef.current = false;
-    if (phone) downloadRef.current?.focus();
-  }, [render.kind, phone]);
+    downloadRef.current?.focus();
+  }, [render.kind]);
 
   // Cancel any in-flight export polling on unmount.
   useEffect(() => {
@@ -1096,9 +1099,9 @@ export function ClipEditor() {
           <span className="max-sm:sr-only">Reset</span>
         </Button>
       </Tooltip>
-      {/* On a phone a finished export's download and Share take Export's place: exporting the
-          same clip again would only return the same render, and the rank and title need the
-          room. Any change drops the render and brings Export back. */}
+      {/* A finished export's download (the main action now) and Share take Export's place:
+          exporting the same clip again would only return the same render. Any change drops
+          the render and brings Export back. */}
       <ExportButton
         ref={exportButtonRef}
         rendering={render.kind === "active" ? render.export : null}
@@ -1107,26 +1110,26 @@ export function ClipEditor() {
         describedBy={
           exportInfo?.status === "unavailable" ? exportHintId : undefined
         }
-        className={render.kind === "done" ? "max-sm:hidden" : undefined}
+        className={render.kind === "done" ? "hidden" : undefined}
       />
       {render.kind === "done" && (
         <>
-          <Tooltip content="Download clip" side="bottom">
-            <a
-              ref={downloadRef}
-              href={render.url}
-              download={downloadFilename}
-              aria-label="Download clip"
-              // 40px, the height of Reset, Export and Share beside it.
-              className={iconButtonClasses({
-                variant: "control",
-                size: "lg",
-                className: "size-10!",
-              })}
-            >
-              <DownloadIcon />
-            </a>
-          </Tooltip>
+          <a
+            ref={downloadRef}
+            href={render.url}
+            download={downloadFilename}
+            aria-label="Download clip"
+            // The white main action, where Export was; a round button on a phone, where the
+            // title needs the room.
+            className={buttonClasses({
+              size: "lg",
+              className:
+                "motion-safe:animate-pop-in max-sm:w-10 max-sm:px-0 sm:min-w-32",
+            })}
+          >
+            <DownloadIcon className="size-4" />
+            <span className="max-sm:sr-only">Download</span>
+          </a>
           <ShareMenu
             fileUrl={render.url}
             filename={downloadFilename}
@@ -1387,7 +1390,12 @@ export function ClipEditor() {
                   onLoadedMetadata={handleLoadedMetadata}
                   onTimeUpdate={handleTimeUpdate}
                   onPlayingChange={handlePlayingChange}
-                  onError={() => setVideoFailed(true)}
+                  onError={() => {
+                    // The video goes away with the error, so no `pause` follows: the transport
+                    // shows Play again here.
+                    setVideoFailed(true);
+                    setPlaying(false);
+                  }}
                   overlay={overlay}
                   className={
                     cropActive
@@ -1426,7 +1434,10 @@ export function ClipEditor() {
                   when they appear. */}
               <div role="status" aria-live="polite">
                 {render.kind === "done" && (
-                  <p className="sr-only">Clip ready.</p>
+                  <p className="inline-flex items-center gap-1.5 font-medium text-status-done motion-safe:animate-rise-in">
+                    <CheckCircleIcon className="size-4" />
+                    Clip ready.
+                  </p>
                 )}
                 {note}
               </div>

@@ -1559,16 +1559,19 @@ describe("ClipEditor", () => {
 
     await vi.waitFor(() => expect(polls).toHaveLength(1));
     polls[0](makeExport("done"));
-    await screen.findByRole("link", { name: "Download clip" });
-    // On a wide screen Export stays, focused, and the status line says the clip is ready.
-    expect(document.activeElement).toBe(button);
-    expect(button.textContent).toBe("Export");
+    const download = await screen.findByRole("link", {
+      name: "Download clip",
+    });
+    // Export hides (the same clip would only give the same render back), so focus moves on
+    // to the download, now the main action, and the status line says the clip is ready.
+    await vi.waitFor(() => expect(document.activeElement).toBe(download));
+    expect(button.className).toContain("hidden");
     expect(
       screen.getByText("Clip ready.").closest('[role="status"]'),
     ).not.toBeNull();
   });
 
-  it("moves focus to the download on a phone, where Export hides once the clip is ready", async () => {
+  it("moves focus to the download on a phone too, where Export hides once the clip is ready", async () => {
     await onPhone(async () => {
       api.getResult.mockResolvedValue(RESULT);
       api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
@@ -1589,7 +1592,7 @@ describe("ClipEditor", () => {
         name: "Download clip",
       });
       await vi.waitFor(() => expect(document.activeElement).toBe(download));
-      expect(button.className).toContain("max-sm:hidden");
+      expect(button.className).toContain("hidden");
     });
   });
 
@@ -2175,9 +2178,13 @@ describe("ClipEditor", () => {
     const video = await screen.findByLabelText("Preview of clip 1");
     expect(video).toBeTruthy();
 
-    // If the browser fails to play the video element, Try again re-fetches and recovers.
+    // If the browser fails to play the video element, Try again re-fetches and recovers. The
+    // video goes away with the error, so the transport stops showing Pause too.
+    fireEvent.play(video);
+    expect(screen.getByRole("button", { name: "Pause" })).toBeTruthy();
     fireEvent.error(video);
     expect(await screen.findByText("Preview playback failed")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByLabelText("Preview of clip 1")).toBeTruthy();
     expect(api.getCandidateMedia).toHaveBeenCalledTimes(3);
