@@ -9,6 +9,7 @@ import type {
   AnalysisResult,
   CandidateMedia,
   ChannelVodsResponse,
+  ClipCaptions,
   ClipTimeline,
   ClipTimelineParams,
   CreateExportRequest,
@@ -386,6 +387,16 @@ export function createHttpClient(
       const qs = query.toString();
       const { data } = await request<ClipTimeline>(
         `/jobs/${encodeURIComponent(jobId)}/candidates/${encodeURIComponent(candidateId)}/timeline${qs ? `?${qs}` : ""}`,
+      );
+      return data;
+    },
+
+    async getClipCaptions(
+      jobId: string,
+      candidateId: string,
+    ): Promise<ClipCaptions> {
+      const { data } = await request<ClipCaptions>(
+        `/jobs/${encodeURIComponent(jobId)}/candidates/${encodeURIComponent(candidateId)}/captions`,
       );
       return data;
     },

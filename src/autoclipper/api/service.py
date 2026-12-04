@@ -33,6 +33,7 @@ import queue
 import re
 import secrets
 import sqlite3
+import tempfile
 import threading
 import time
 from collections import Counter, deque
@@ -62,13 +63,18 @@ from autoclipper.api.store import (
 from autoclipper.api.timeline_media import FilmstripCache, TimelineFilmstrips
 from autoclipper.api.uploads import UPLOAD_ID_PATTERN, validate_video_file
 from autoclipper.config import MAX_ANALYSIS_WORKERS, MAX_RENDER_WORKERS
+from autoclipper.config import get_settings as app_settings
 from autoclipper.export.archive import ArchiveMember, ArchivePlan
 from autoclipper.export.captions import (
     CaptioningError,
+    CaptionLine,
     Stage,
     Transcriber,
+    Word,
+    caption_lines_for,
     caption_style_named,
     captions_available,
+    transcriber_for,
 )
 from autoclipper.export.captions import CaptionOptions as RenderCaptionOptions
 from autoclipper.export.clip import (
@@ -187,8 +193,11 @@ from autoclipper.schemas import (
     ArchiveKind,
     ArchiveOmission,
     CandidateMedia,
+    CaptionLineModel,
     CaptionOptions,
     CaptionStyle,
+    CaptionWord,
+    ClipCaptions,
     ClipLength,
     ClipTimeline,
     CreateExportRequest,
@@ -1030,6 +1039,8 @@ class MockService:
     _filmstrips: dict[_FilmstripKey, _FilmstripState] = field(default_factory=dict, init=False)
     # Per (job ID, candidate ID): where the facecam is (§ 6.7, #260).
     _framings: dict[tuple[str, str], _FramingState] = field(default_factory=dict, init=False)
+    # Per render ID: held while its captions are read or transcribed (§ 6.9).
+    _caption_locks: dict[str, threading.Lock] = field(default_factory=dict, init=False)
     # Pipeline timelines' sprites (#269), cached under `output_dir/media/filmstrips`.
     _timeline_filmstrips: TimelineFilmstrips = field(init=False)
     # Recent VOD lookups (#259), newest last, so a job created right after one knows its VOD.
@@ -3112,6 +3123,94 @@ class MockService:
             record = self._render(export_id, "export")
             path = self._finished_file(record)
             return path, self._render_filename(record)
+
+    # --- Clip captions (§ 6.9) -----------------------------------------------------------------
+
+    def candidate_captions(self, job_id: str, candidate_id: str) -> ClipCaptions:
+        """The words burned into a candidate's newest finished captioned export (§ 6.9).
+
+        A render doesn't keep its transcript, so the first request for one transcribes its
+        finished file's audio (the clip's own audio, so the same words its captions were made
+        from) and caches the lines under ``output_dir/cache/captions``, keyed on the file's size
+        and modification time; later requests read the cache. ``none`` when the candidate has
+        no finished captioned export, or its words can't be read.
+        """
+        with self._lock:
+            job = self._done_job(job_id)
+            self._candidate(job, candidate_id)
+            record = self._captioned_export_locked(job_id, candidate_id)
+            if record is None or record.request is None or record.file is None:
+                return ClipCaptions(status="none")
+            render_id, file = record.render_id, record.file
+            start_s, end_s = record.request.start_s, record.request.end_s
+            lock = self._caption_locks.setdefault(render_id, threading.Lock())
+        with lock:  # two requests for one render transcribe it once
+            lines = self._clip_caption_lines(render_id, file, end_s - start_s)
+        if lines is None:
+            return ClipCaptions(status="none")
+        return ClipCaptions(
+            status="ready",
+            export_id=render_id,
+            start_s=start_s,
+            end_s=end_s,
+            lines=tuple(_caption_line_model(line, start_s) for line in lines),
+        )
+
+    def _captioned_export_locked(self, job_id: str, candidate_id: str) -> _RenderRecord | None:
+        """The candidate's newest finished, captioned, current export with its file on disk."""
+        best: _RenderRecord | None = None
+        for record in self._renders.values():
+            if (
+                record.kind != "export"
+                or record.job_id != job_id
+                or record.request is None
+                or record.request.candidate_id != candidate_id
+                or not record.captions
+                or record.state != "done"
+                or record.superseded_by is not None
+                or record.file is None
+            ):
+                continue
+            finished = record.times.finished_at or record.times.updated_at
+            if best is not None and finished <= (best.times.finished_at or best.times.updated_at):
+                continue
+            if record.file.is_file():
+                best = record
+        return best
+
+    def _clip_caption_lines(
+        self, render_id: str, file: Path, duration_s: float
+    ) -> list[CaptionLine] | None:
+        """`file`'s caption lines in clip time, from the cache or transcribed; None on failure."""
+        cache = self.output_dir / "cache" / "captions" / f"{render_id}.json"
+        try:
+            stat = file.stat()
+        except OSError:
+            return None
+        stamp = {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+        cached = _read_caption_cache(cache, stamp)
+        if cached is not None:
+            return cached
+        transcriber = (
+            self.transcriber
+            if self.transcriber is not None
+            else transcriber_for(app_settings().whisper_model)
+        )
+        try:
+            with tempfile.TemporaryDirectory(prefix="autoclipper-clip-captions-") as temp:
+                lines = caption_lines_for(
+                    file,
+                    Interval(0.0, max(duration_s, MIN_CLIP_DURATION_S)),
+                    transcriber,
+                    Path(temp),
+                    transcript_cache=_NO_TRANSCRIPT_CACHE,
+                )
+        except (ExportError, FFmpegError, OSError) as exc:  # CaptioningError is an ExportError
+            log.warning("clip captions failed id=%s: %s", render_id, exc)
+            return None
+        _write_caption_cache(cache, stamp, lines)
+        log.info("clip captions transcribed id=%s lines=%d", render_id, len(lines))
+        return lines
 
     # --- Highlights ----------------------------------------------------------------------------
 
@@ -5933,6 +6032,84 @@ _HIGHLIGHTS_INTERRUPTED: Final = ApiError(
     code="interrupted",
     message="The server stopped while this highlights video was rendering. Make it again.",
 )
+
+
+class _NoTranscriptCache:
+    """A transcript cache that never has the words, so a finished clip is always transcribed.
+
+    `caption_lines_for` otherwise looks for a VOD's transcript cache under the data folder,
+    which a finished clip's file never matches.
+    """
+
+    def get_clip_words(self, start_s: float, end_s: float) -> Sequence[Word] | None:
+        del start_s, end_s
+        return None
+
+
+_NO_TRANSCRIPT_CACHE: Final = _NoTranscriptCache()
+_CAPTION_CACHE_VERSION: Final = 1
+
+
+def _caption_line_model(line: CaptionLine, offset_s: float) -> CaptionLineModel:
+    """A clip-time caption line as the API's, in VOD seconds (`offset_s` is the clip's start)."""
+    return CaptionLineModel(
+        text=line.text,
+        start_s=round(offset_s + line.start_s, 3),
+        end_s=round(offset_s + line.end_s, 3),
+        words=tuple(
+            CaptionWord(
+                text=word.text,
+                start_s=round(offset_s + word.start_s, 3),
+                end_s=round(offset_s + word.end_s, 3),
+            )
+            for word in line.words
+        ),
+    )
+
+
+def _read_caption_cache(path: Path, stamp: Mapping[str, int]) -> list[CaptionLine] | None:
+    """The lines cached at `path` for a file with this size and mtime, or None."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data.get("version") != _CAPTION_CACHE_VERSION or data.get("file") != dict(stamp):
+            return None
+        return [
+            CaptionLine(
+                str(line["text"]),
+                float(line["start_s"]),
+                float(line["end_s"]),
+                tuple(Word(str(w[0]), float(w[1]), float(w[2])) for w in line["words"]),
+            )
+            for line in data["lines"]
+        ]
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
+        return None
+
+
+def _write_caption_cache(
+    path: Path, stamp: Mapping[str, int], lines: Sequence[CaptionLine]
+) -> None:
+    """Cache `lines` at `path` (best effort: a failure only means transcribing again)."""
+    data = {
+        "version": _CAPTION_CACHE_VERSION,
+        "file": dict(stamp),
+        "lines": [
+            {
+                "text": line.text,
+                "start_s": line.start_s,
+                "end_s": line.end_s,
+                "words": [[w.text, w.start_s, w.end_s] for w in line.words],
+            }
+            for line in lines
+        ],
+    }
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        partial = path.with_suffix(".json.partial")
+        partial.write_text(json.dumps(data), encoding="utf-8")
+        partial.replace(path)
+    except OSError as exc:
+        log.warning("couldn't cache clip captions at %s: %s", path, exc)
 
 
 type _JobKey = tuple[str, str | None, str | None, float | None, float | None, str]

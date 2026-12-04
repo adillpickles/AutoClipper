@@ -38,6 +38,7 @@ import type {
   AnalysisResult,
   Candidate,
   CandidateMedia,
+  CaptionLine,
   CaptionOptions,
   CaptionStyle,
   CreateExportRequest,
@@ -142,6 +143,12 @@ type RenderState =
     };
 
 type CaptionsStatus = "checking" | "available" | "unavailable" | "unknown";
+
+/** The clip's own caption lines (§ 6.9), as far as the editor knows them. */
+type ClipCaptionsState =
+  | { status: "loading" }
+  | { status: "none" }
+  | { status: "ready"; lines: CaptionLine[] };
 
 /** Where the facecam and the source frame come from (§ 6.7). */
 export type FramingState =
@@ -261,6 +268,10 @@ export function ClipEditor() {
   const [lead, setLead] = useState<HTMLVideoElement | null>(null);
   const [playing, setPlaying] = useState(false);
   const [playheadS, setPlayheadS] = useState(0);
+  // The words the clip's render burned in (§ 6.9); `none` keeps the labelled sample.
+  const [clipCaptions, setClipCaptions] = useState<ClipCaptionsState>({
+    status: "loading",
+  });
 
   const phone = useMediaQuery(PHONE_QUERY);
   const trimStatusId = useId();
@@ -472,6 +483,33 @@ export function ClipEditor() {
       timer?.();
     };
   }, [readyData, jobId, candidateId]);
+
+  // The clip's own captions (§ 6.9): the newest finished captioned render's words, fetched
+  // again when this editor's export finishes. The first ask may take a few seconds (the server
+  // transcribes the render once); until then, and if it fails, the canvas shows a sample.
+  const doneExportId =
+    render.kind === "done" ? render.export.export_id : null;
+  useEffect(() => {
+    if (!readyData) return;
+    let cancelled = false;
+    const client = getApiClient();
+    Promise.resolve()
+      .then(() => client.getClipCaptions(jobId, candidateId))
+      .then((next) => {
+        if (cancelled) return;
+        setClipCaptions(
+          next?.status === "ready"
+            ? { status: "ready", lines: next.lines }
+            : { status: "none" },
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setClipCaptions({ status: "none" });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [readyData, jobId, candidateId, doneExportId]);
 
   useEffect(() => {
     if (render.kind !== "done" || !focusDownloadRef.current) return;
@@ -1406,6 +1444,13 @@ export function ClipEditor() {
                   facecamFraction={facecamFraction}
                   captionStyle={captions ? captionStyle : null}
                   captionOptions={captionOptions}
+                  captionLines={
+                    clipCaptions.status === "ready" ? clipCaptions.lines : null
+                  }
+                  captionsLoading={clipCaptions.status === "loading"}
+                  mediaStartS={mediaStartS}
+                  playing={playing}
+                  playheadS={playheadS}
                   onVideo={handleVideo}
                   onLoadedMetadata={handleLoadedMetadata}
                   onTimeUpdate={handleTimeUpdate}

@@ -8,7 +8,12 @@ import {
 } from "react";
 
 import { CaptionSample } from "@/components/pickers/style-samples";
-import type { CaptionOptions, CaptionStyle, Rect } from "@/lib/api/types";
+import type {
+  CaptionLine,
+  CaptionOptions,
+  CaptionStyle,
+  Rect,
+} from "@/lib/api/types";
 import {
   facecamPaneAspect,
   fitToWidthFraction,
@@ -21,6 +26,7 @@ import {
 import type { SetupLayout } from "@/lib/profiles";
 
 import { FollowerVideo } from "./follower-video";
+import { LiveCaption, SAMPLE_CAPTION_WORDS } from "./live-caption";
 
 const FULL_FRAME: Rect = { x: 0, y: 0, w: 1, h: 1 };
 
@@ -89,6 +95,11 @@ export function EditorCanvas({
   facecamFraction,
   captionStyle,
   captionOptions = null,
+  captionLines = null,
+  captionsLoading = false,
+  mediaStartS = 0,
+  playing = false,
+  playheadS = 0,
   onVideo,
   onLoadedMetadata,
   onTimeUpdate,
@@ -118,6 +129,17 @@ export function EditorCanvas({
   captionStyle: CaptionStyle | null;
   /** The caption sample's colours and placement (§ 6.6a); null is the style's own look. */
   captionOptions?: CaptionOptions | null;
+  /**
+   * The clip's own caption lines (§ 6.9), in VOD time, drawn at the playhead; null shows a
+   * labelled sample instead (no captioned render yet, or still loading).
+   */
+  captionLines?: readonly CaptionLine[] | null;
+  /** The clip's captions are still being fetched: the sample's label says so. */
+  captionsLoading?: boolean;
+  /** VOD time of the preview video's first frame, and the playhead, for the clip's captions. */
+  mediaStartS?: number;
+  playing?: boolean;
+  playheadS?: number;
   onVideo: (video: HTMLVideoElement | null) => void;
   onLoadedMetadata?: (video: HTMLVideoElement) => void;
   onTimeUpdate?: (video: HTMLVideoElement) => void;
@@ -138,6 +160,9 @@ export function EditorCanvas({
   );
 
   const panes = panesFor(layout, source, facecamFraction);
+  const captionCenterY =
+    layout === "screenshare" ? screenshareTopFraction(source) * 100 : 74;
+  const captionMinimalBottom = layout === "screenshare" ? null : 19.3;
   const mainAspect = mainPaneAspect(layout, source, facecamFraction);
   const mainPlacement =
     layout === "fit" || mainAspect === null
@@ -210,28 +235,49 @@ export function EditorCanvas({
         </>
       )}
       {captionStyle && (
-        // The chosen caption look, with or without a playable preview (it shows the style,
-        // colours and placement, not the video). Where the renderer puts captions
-        // (export/captions.py): centred about 74 % down, and `minimal` 370 px above the bottom
-        // of the 1920 px frame (19.3 %). Screen share centres every style on the seam above
-        // the enlarged facecam (`caption_center_y`). A placement (§ 6.6a) puts every style at
-        // the top, middle or bottom instead. An overlay (loading, unavailable) covers it.
+        // The chosen caption look, with or without a playable preview. With the clip's own
+        // lines (§ 6.9) it's the words its render burned in at the playhead; without them a
+        // labelled sample shows the style, colours and placement. Where the renderer puts
+        // captions (export/captions.py): centred about 74 % down, and `minimal` 370 px above
+        // the bottom of the 1920 px frame (19.3 %). Screen share centres every style on the
+        // seam above the enlarged facecam (`caption_center_y`). A placement (§ 6.6a) puts every
+        // style at the top, middle or bottom instead. An overlay (loading, unavailable) covers it.
         <span
           data-testid="caption-sample"
+          data-caption-source={captionLines ? "clip" : "sample"}
           className="pointer-events-none absolute inset-0 text-[7.8cqw]"
         >
-          <CaptionSample
-            style={captionStyle}
-            options={captionOptions}
-            centerY={
-              layout === "screenshare"
-                ? screenshareTopFraction(source) * 100
-                : 74
-            }
-            minimalBottom={layout === "screenshare" ? null : 19.3}
-          />
+          {captionLines ? (
+            <LiveCaption
+              lines={captionLines}
+              lead={lead}
+              mediaStartS={mediaStartS}
+              playing={playing}
+              playheadS={playheadS}
+              style={captionStyle}
+              options={captionOptions}
+              centerY={captionCenterY}
+              minimalBottom={captionMinimalBottom}
+            />
+          ) : (
+            <CaptionSample
+              style={captionStyle}
+              options={captionOptions}
+              centerY={captionCenterY}
+              minimalBottom={captionMinimalBottom}
+              words={SAMPLE_CAPTION_WORDS}
+            />
+          )}
         </span>
       )}
+      {captionStyle && !captionLines ? (
+        <span
+          data-testid="caption-sample-label"
+          className="pointer-events-none absolute top-2 left-2 rounded-full bg-black/65 px-2 py-0.5 text-[11px] font-medium text-white/85"
+        >
+          {captionsLoading ? "Loading captions…" : "Sample captions"}
+        </span>
+      ) : null}
       {overlay}
     </div>
   );

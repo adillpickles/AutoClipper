@@ -752,6 +752,33 @@ export interface ClipTimelineParams {
   end_s?: number;
 }
 
+/** One spoken word of a rendered clip's captions, in VOD seconds (§ 6.9). */
+export interface CaptionWord {
+  text: string;
+  start_s: number;
+  end_s: number;
+}
+
+/** One caption line as the render burned it in, in VOD seconds (§ 6.9). */
+export interface CaptionLine {
+  text: string;
+  start_s: number;
+  end_s: number;
+  words: CaptionWord[];
+}
+
+/**
+ * `GET /jobs/{job_id}/candidates/{candidate_id}/captions` (§ 6.9): the words burned into the
+ * candidate's newest finished captioned export. `none` until there is one.
+ */
+export interface ClipCaptions {
+  status: "ready" | "none";
+  export_id: string | null;
+  start_s: number | null;
+  end_s: number | null;
+  lines: CaptionLine[];
+}
+
 /** A saved set of job options (§ 9.10). */
 export interface Profile {
   profile_id: string;

@@ -21,6 +21,7 @@ import type {
   CaptionStyle,
   ChannelVod,
   ChannelVodsResponse,
+  ClipCaptions,
   ClipTimeline,
   ClipTimelineParams,
   CreateExportRequest,
@@ -2718,6 +2719,22 @@ export function createMockClient(
       const { stored, result } = doneJob(jobId, now());
       const candidate = findCandidate(result, candidateId);
       return mockFraming(hasVideo(stored), candidate);
+    },
+
+    async getClipCaptions(
+      jobId: string,
+      candidateId: string,
+    ): Promise<ClipCaptions> {
+      // The mock's renders have no speech to show (§ 11): the editor keeps its labelled sample.
+      const { result } = doneJob(jobId, now());
+      findCandidate(result, candidateId);
+      return {
+        status: "none",
+        export_id: null,
+        start_s: null,
+        end_s: null,
+        lines: [],
+      };
     },
 
     async getClipTimeline(

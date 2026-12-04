@@ -1010,6 +1010,38 @@ class ClipTimeline(_Response):
     filmstrip: Filmstrip
 
 
+class CaptionWord(_Response):
+    """One spoken word of a clip's captions, in VOD seconds (§ 6.9)."""
+
+    text: str
+    start_s: FiniteFloat
+    end_s: FiniteFloat
+
+
+class CaptionLineModel(_Response):
+    """One caption line on screen, in VOD seconds, with its timed words (§ 6.9)."""
+
+    text: str
+    start_s: FiniteFloat
+    end_s: FiniteFloat
+    words: tuple[CaptionWord, ...] = ()
+
+
+class ClipCaptions(_Response):
+    """``GET /jobs/{job_id}/candidates/{candidate_id}/captions``: a rendered clip's words (§ 6.9).
+
+    ``ready``: the lines burned into `export_id`, which covers `start_s` to `end_s`. ``none``:
+    no finished captioned render of the candidate yet (or its words couldn't be read), so every
+    other field is null or empty and the editor shows a labelled sample.
+    """
+
+    status: Literal["ready", "none"]
+    export_id: str | None = None
+    start_s: FiniteFloat | None = None
+    end_s: FiniteFloat | None = None
+    lines: tuple[CaptionLineModel, ...] = ()
+
+
 PROFILE_ID_PATTERN: Final = _ID_PATTERN
 MAX_PROFILES: Final = 8
 MAX_PROFILE_NAME_LENGTH: Final = 40

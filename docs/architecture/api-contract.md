@@ -62,6 +62,7 @@ Model names used below: `CreateJobRequest`, `VideoUpload`, `Job`, `JobRenderSumm
 | `GET` | `/api/v1/jobs/{job_id}/candidates/{candidate_id}/media` | Preview and export availability for one candidate | `200` `CandidateMedia` |
 | `GET` | `/api/v1/jobs/{job_id}/candidates/{candidate_id}/framing` | Where the facecam is in the candidate's source frame (§ 6.7) | `200` `Framing` |
 | `GET` | `/api/v1/jobs/{job_id}/candidates/{candidate_id}/timeline` | The clip editor's waveform, chat and filmstrip over a span (§ 6.8) | `200` `ClipTimeline` |
+| `GET` | `/api/v1/jobs/{job_id}/candidates/{candidate_id}/captions` | The words burned into the candidate's newest captioned clip (§ 6.9) | `200` `ClipCaptions` |
 | `GET` | `/api/v1/media/{media_id}` | Preview video or filmstrip sprite, reached only through `PreviewMedia.url` or `Filmstrip.url` (§ 5.1) | `200`/`206` `video/mp4` or `image/jpeg` |
 | `POST` | `/api/v1/exports` | Start exporting a trimmed candidate | `201` new `Export`; `200` if an identical export is queued/running or finished with its file on disk |
 | `GET` | `/api/v1/exports/{export_id}` | Export status (poll this) | `200` `Export` |
@@ -1411,6 +1412,43 @@ Like the style, the options matter only when captions are on: reuse (§ 6.1, § 
 ```
 
 (The `"…"` strings stand for the rest of each list; real bodies have numbers only.)
+
+### 6.9 Clip captions
+
+`GET /api/v1/jobs/{job_id}/candidates/{candidate_id}/captions` returns `200` `ClipCaptions` with `Cache-Control: no-store`: the caption lines burned into the candidate's newest finished export that has captions, so the clip editor can draw the clip's own words over its preview, in sync with playback and in the chosen style, instead of a sample. Read-only; errors as for § 6.7.
+
+The server picks the candidate's done, captioned, current (not superseded) export with its file on disk that finished last. A render doesn't keep its transcript, so the first request for that export transcribes the finished file's audio with the server's caption transcriber (faster-whisper, the clip's own audio, so the words its captions were made from) and groups the words into lines exactly as the renderer does; that takes a few seconds. The lines are then cached under `<artifacts dir>/cache/captions/<export_id>.json`, keyed on the file's size and modification time, and later requests read the cache. Two requests for one export at once transcribe it once. Without such an export, or when its audio can't be read or transcribed, the answer is `none` (never an error), and the editor shows a sample caption labelled as one.
+
+| Field | Type | Notes |
+|---|---|---|
+| `status` | `ready` \| `none` | `none`: no finished captioned export of this candidate yet, or its words couldn't be read; every field below is null or empty |
+| `export_id` | str \| null | The export the words come from |
+| `start_s`, `end_s` | float \| null | The export's interval, VOD time |
+| `lines` | list<`CaptionLine`> | Each line on screen, in order: `text`, `start_s`, `end_s` (VOD time) and `words` (`text`, `start_s`, `end_s`, VOD time), the timed words the line was grouped from. An export without speech has none. |
+
+The editor asks once it has the result, and again when an export it started finishes. The browser mock answers `none` for every candidate.
+
+```json
+{
+  "status": "ready",
+  "export_id": "exp_69baac90588babd0",
+  "start_s": 180.0,
+  "end_s": 225.0,
+  "lines": [
+    {
+      "text": "no way that happened",
+      "start_s": 192.78,
+      "end_s": 194.06,
+      "words": [
+        { "text": "no", "start_s": 192.78, "end_s": 192.9 },
+        { "text": "way", "start_s": 192.9, "end_s": 193.2 },
+        { "text": "that", "start_s": 193.2, "end_s": 193.42 },
+        { "text": "happened", "start_s": 193.42, "end_s": 194.06 }
+      ]
+    }
+  ]
+}
+```
 
 ## 7. Highlights video
 

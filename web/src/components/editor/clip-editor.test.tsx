@@ -15,6 +15,7 @@ import { ClipEditor, facecamNote } from "@/components/editor/clip-editor";
 import type {
   AnalysisResult,
   CandidateMedia,
+  ClipCaptions,
   ClipTimeline,
   ClipTimelineParams,
   Export,
@@ -46,6 +47,7 @@ const api = vi.hoisted(() => ({
   getCandidateMedia: vi.fn(),
   getFraming: vi.fn(),
   getClipTimeline: vi.fn(),
+  getClipCaptions: vi.fn(),
   createExport: vi.fn(),
   getExport: vi.fn(),
   resolveUrl: vi.fn((url: string) => url),
@@ -136,6 +138,14 @@ const RESULT: AnalysisResult = {
 };
 
 const ALL_LAYOUTS = ["center_crop", "stacked", "fit", "screenshare"];
+
+const NO_CAPTIONS: ClipCaptions = {
+  status: "none",
+  export_id: null,
+  start_s: null,
+  end_s: null,
+  lines: [],
+};
 
 const AVAILABLE_MEDIA: CandidateMedia = {
   job_id: "job_1",
@@ -401,6 +411,7 @@ describe("ClipEditor", () => {
     api.getHealth.mockResolvedValue(HEALTH);
     api.getJob.mockResolvedValue(makeJob(undefined));
     api.getFraming.mockResolvedValue(FRAMING_UNAVAILABLE);
+    api.getClipCaptions.mockResolvedValue(NO_CAPTIONS);
     api.getClipTimeline.mockImplementation(
       async (
         _jobId: string,
@@ -475,6 +486,59 @@ describe("ClipEditor", () => {
 
     const back = await screen.findByRole("link", { name: "Back to results" });
     expect(back.getAttribute("href")).toBe("/jobs/job_1/results?clip=c001");
+  });
+
+  it("labels the caption as a sample until the clip has a captioned render (§ 6.9)", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+
+    render(<ClipEditor />);
+    await readyCanvas();
+
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("caption-sample-label").textContent).toBe(
+        "Sample captions",
+      ),
+    );
+    const sample = screen.getByTestId("caption-sample");
+    expect(sample.getAttribute("data-caption-source")).toBe("sample");
+    expect(sample.textContent).toBe("Your words here");
+    expect(api.getClipCaptions).toHaveBeenCalledWith("job_1", "c001");
+  });
+
+  it("draws the clip's own words at the playhead once its render's captions are in (§ 6.9)", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    api.getClipCaptions.mockResolvedValue({
+      status: "ready",
+      export_id: "exp_1",
+      start_s: 118,
+      end_s: 148,
+      lines: [
+        {
+          text: "no way that happened",
+          start_s: 117.5,
+          end_s: 119.5,
+          words: [
+            { text: "no", start_s: 117.5, end_s: 117.8 },
+            { text: "way", start_s: 117.8, end_s: 118.2 },
+            { text: "that", start_s: 118.2, end_s: 118.6 },
+            { text: "happened", start_s: 118.6, end_s: 119.5 },
+          ],
+        },
+      ],
+    } satisfies ClipCaptions);
+
+    render(<ClipEditor />);
+    await readyCanvas();
+
+    const sample = screen.getByTestId("caption-sample");
+    await vi.waitFor(() =>
+      expect(sample.getAttribute("data-caption-source")).toBe("clip"),
+    );
+    // The playhead rests on the clip's start, 118 s: "way" is the word being spoken.
+    expect(sample.textContent).toBe("no way that happened");
+    expect(screen.queryByTestId("caption-sample-label")).toBeNull();
   });
 
   it("starts on Fill for a job without a layout, even with a facecam, so an untouched export is the automatic one (#268)", async () => {

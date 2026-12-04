@@ -2714,6 +2714,91 @@ def _real_render() -> object:
     return render_clip
 
 
+class CountingWords:
+    """Two words, counting how often it's asked."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def __call__(self, wav: Path, /) -> list[Word]:
+        self.calls += 1
+        return [Word("HELLO", 0.2, 0.5), Word("there", 0.5, 0.8)]
+
+
+def test_a_clip_without_a_finished_captioned_render_has_no_captions(
+    make_client: Callable[..., tuple[TestClient, MockService]],
+) -> None:
+    """§ 6.9: nothing rendered yet, or rendered without captions, is ``none``."""
+    client, _ = make_client()
+    job = done_job(client)
+    url = f"{API}/jobs/{job['job_id']}/candidates/c001/captions"
+    none = {"status": "none", "export_id": None, "start_s": None, "end_s": None, "lines": []}
+
+    assert client.get(url).json() == none
+    client.post(f"{API}/exports", json=export_body(job["job_id"], captions=False))
+    assert client.get(url).json() == none
+    missing = client.get(f"{API}/jobs/{job['job_id']}/candidates/nope/captions")
+    assert missing.status_code == 404
+    assert error_code(missing) == "candidate_not_found"
+
+
+def test_a_clip_whose_words_cant_be_read_has_no_captions(
+    make_client: Callable[..., tuple[TestClient, MockService]],
+) -> None:
+    """The fake renderer's file isn't a video, so its audio can't be read: ``none``, not 500."""
+    client, _ = make_client(transcriber=CountingWords())
+    job = done_job(client)
+    created = client.post(f"{API}/exports", json=export_body(job["job_id"])).json()
+    assert client.get(f"{API}/exports/{created['export_id']}").json()["state"] == "done"
+
+    response = client.get(f"{API}/jobs/{job['job_id']}/candidates/c001/captions")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "none"
+
+
+@pytest.mark.ffmpeg
+def test_a_clips_captions_are_its_finished_renders_words_in_vod_time(
+    make_client: Callable[..., tuple[TestClient, MockService]], tmp_path: Path
+) -> None:
+    """§ 6.9: the words of the newest captioned render, transcribed once and then cached."""
+    samples = ensure_sample_media(tmp_path / "media", preview_duration_s=6.0)
+    words = CountingWords()
+    client, _ = make_client(samples=samples, render=_real_render(), transcriber=words)
+    job = done_job(client)
+    created = client.post(
+        f"{API}/exports", json=export_body(job["job_id"], start_s=1.25, end_s=4.0)
+    ).json()
+    assert client.get(f"{API}/exports/{created['export_id']}").json()["state"] == "done"
+    rendered = words.calls
+    url = f"{API}/jobs/{job['job_id']}/candidates/c001/captions"
+
+    first = client.get(url)
+    second = client.get(url).json()
+
+    assert first.status_code == 200
+    assert first.headers["cache-control"] == "no-store"
+    assert first.json() == {
+        "status": "ready",
+        "export_id": created["export_id"],
+        "start_s": 1.25,
+        "end_s": 4.0,
+        "lines": [
+            {
+                "text": "HELLO there",
+                "start_s": 1.45,
+                "end_s": 2.05,
+                "words": [
+                    {"text": "HELLO", "start_s": 1.45, "end_s": 1.75},
+                    {"text": "there", "start_s": 1.75, "end_s": 2.05},
+                ],
+            }
+        ],
+    }
+    assert second == first.json()
+    assert words.calls == rendered + 1  # the second answer came from the cache
+
+
 @pytest.mark.ffmpeg
 def test_a_real_highlights_video_of_the_sample_video(
     make_client: Callable[..., tuple[TestClient, MockService]], tmp_path: Path
