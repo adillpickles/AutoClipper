@@ -6,9 +6,9 @@
     <title>AutoClipper: Twitch VODs to ranked, ready-to-post clips</title>
     <meta
       name="description"
-      content="AutoClipper reads a Twitch VOD's chat and audio, ranks the moments that popped, and hands back captioned 9:16 clips and a 16:9 highlights video."
+      content="Paste a Twitch VOD link. AutoClipper reads the chat and the audio, finds the moments that popped, and hands back the top 10 as captioned vertical clips."
     />
-    <meta name="theme-color" content="#0b0d12" />
+    <meta name="theme-color" content="#0e0e10" />
     <meta name="color-scheme" content="dark" />
     <link rel="canonical" href="https://adillpickles.github.io/AutoClipper/" />
     <link rel="icon" href="assets/icon.svg" type="image/svg+xml" />
@@ -19,7 +19,7 @@
     <meta property="og:title" content="AutoClipper: Twitch VODs to ranked, ready-to-post clips" />
     <meta
       property="og:description"
-      content="Turn a long Twitch VOD into ranked, captioned, ready-to-post vertical clips, or one highlights video. A CUNY Tech Prep project."
+      content="Turn a long Twitch VOD into ranked, captioned vertical clips, or one highlights video. Free, open source, runs on your computer."
     />
     <meta property="og:url" content="https://adillpickles.github.io/AutoClipper/" />
     <meta property="og:image" content="https://adillpickles.github.io/AutoClipper/assets/og.png" />
@@ -27,25 +27,30 @@
     <meta property="og:image:height" content="630" />
     <meta
       property="og:image:alt"
-      content="AutoClipper: a stream's chat activity with its three biggest peaks marked as ranked clips."
+      content="AutoClipper next to three of its vertical clips from real Twitch streams, each with burned-in captions."
     />
     <meta name="twitter:card" content="summary_large_image" />
 
     <link
       rel="preload"
-      href="assets/fonts/space-grotesk-latin-wght-normal.woff2"
-      as="font"
-      type="font/woff2"
-      crossorigin
-    />
-    <link
-      rel="preload"
-      href="assets/fonts/plus-jakarta-sans-latin-wght-normal.woff2"
+      href="assets/fonts/inter-latin-wght-normal.woff2"
       as="font"
       type="font/woff2"
       crossorigin
     />
     <link rel="stylesheet" href="styles.css" />
+    <!--
+      Motion is opt-in: this flag is set before the first paint so the hero shot doesn't jump
+      when main.js loads. Without JavaScript, or with reduced motion, the page is static.
+    -->
+    <script>
+      if (
+        "IntersectionObserver" in window &&
+        !matchMedia("(prefers-reduced-motion: reduce)").matches
+      ) {
+        document.documentElement.classList.add("motion");
+      }
+    </script>
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to content</a>
@@ -54,21 +59,21 @@
       <div class="wrap header-row">
         <a class="brand" href="#top" aria-label="AutoClipper, back to top">
           <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
-            <rect width="32" height="32" rx="8" fill="var(--accent)" />
-            <rect x="7" y="15" width="4" height="10" rx="2" fill="var(--canvas)" opacity=".55" />
-            <rect x="14" y="7" width="4" height="18" rx="2" fill="var(--canvas)" />
-            <rect x="21" y="12" width="4" height="13" rx="2" fill="var(--canvas)" opacity=".55" />
+            <rect width="32" height="32" rx="8" fill="#a78bfa" />
+            <rect x="7" y="15" width="4" height="10" rx="2" fill="#0e0e10" opacity=".55" />
+            <rect x="14" y="7" width="4" height="18" rx="2" fill="#0e0e10" />
+            <rect x="21" y="12" width="4" height="13" rx="2" fill="#0e0e10" opacity=".55" />
           </svg>
           <span>AutoClipper</span>
         </a>
         <nav aria-label="Sections">
           <ul class="nav-list">
-            <li><a href="#how">How it works</a></li>
-            <li><a href="#screens">Screens</a></li>
-            <li><a href="#get">Get it</a></li>
-            <li>
-              <a class="nav-gh" href="https://github.com/adillpickles/AutoClipper">GitHub</a>
+            <li class="nav-hide"><a href="#how">How it works</a></li>
+            <li class="nav-hide"><a href="#screens">Screens</a></li>
+            <li class="nav-hide">
+              <a href="https://github.com/adillpickles/AutoClipper">GitHub</a>
             </li>
+            <li><a class="btn btn-primary btn-small" href="#get">Download</a></li>
           </ul>
         </nav>
       </div>
@@ -76,429 +81,448 @@
 
     <main id="main">
       <!-- Hero -->
-      <section class="hero" id="top">
-        <div class="wrap hero-grid">
-          <div class="hero-copy">
-            <p class="eyebrow">
-              <span class="live-dot" aria-hidden="true"></span>
-              Twitch VOD → clips &nbsp;·&nbsp; CUNY Tech Prep
-            </p>
-            <h1>Turn a long Twitch&nbsp;VOD into clips worth&nbsp;posting.</h1>
-            <p class="lede">
-              AutoClipper reads the chat and the audio, ranks the moments that popped, and hands
-              back the top&nbsp;10 as <strong>captioned 9:16 clips</strong>, or one
-              <strong>16:9 highlights video</strong> for anyone who missed the stream.
-            </p>
-            <div class="cta-row">
-              <a class="btn btn-primary" href="#get">Get it</a>
-              <a class="btn btn-ghost" href="https://github.com/adillpickles/AutoClipper">
-                View on GitHub
-                <span aria-hidden="true">↗</span>
-              </a>
-            </div>
-            <p class="for-who">
-              For <span>clippers</span>, <span>small streamers</span> and
-              <span>viewers who missed it</span>.
+      <section class="hero" id="top" aria-labelledby="hero-title">
+        <div class="wrap hero-copy">
+          <!--
+            The last words rotate (main.js). Every phrase sits in the same grid cell, so the
+            headline keeps the size of the largest one and never jumps. Only the first phrase is
+            in the accessible name; the others are hidden from assistive tech and, without
+            JavaScript or with reduced motion, from view.
+          -->
+          <h1 id="hero-title">
+            Turn a long Twitch&nbsp;VOD into
+            <span class="rotator" aria-live="off" data-rotator>
+              <span class="rotator-word is-active"><span>clips worth&nbsp;posting.</span></span>
+              <span class="rotator-word" aria-hidden="true"><span>a week of&nbsp;posts.</span></span>
+              <span class="rotator-word" aria-hidden="true"><span>your best&nbsp;moments.</span></span>
+              <span class="rotator-word" aria-hidden="true"><span>a highlights&nbsp;reel.</span></span>
+            </span>
+          </h1>
+          <p class="lede">
+            Paste a VOD link. AutoClipper reads the chat and the audio, finds the moments that
+            popped, and hands back the top&nbsp;10 as captioned vertical clips.
+          </p>
+          <div class="cta-row">
+            <a
+              class="btn btn-primary"
+              href="https://github.com/adillpickles/AutoClipper/releases/latest"
+            >
+              <svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true">
+                <path
+                  d="M8 2v8m0 0 3.2-3.2M8 10 4.8 6.8M3 13.5h10"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+              Download for Windows
+            </a>
+            <a class="btn btn-secondary" href="https://github.com/adillpickles/AutoClipper">
+              View on GitHub
+            </a>
+          </div>
+          <p class="cta-note">
+            Free and open source, and it runs on your computer. On macOS or Linux,
+            <a href="#source">run it from source</a>.
+          </p>
+        </div>
+
+        <figure class="wrap-wide hero-shot">
+          <div class="frame">
+            <picture>
+              <source
+                media="(max-width: 560px)"
+                srcset="assets/shot-results-crop.webp"
+                width="900"
+                height="785"
+              />
+              <img
+                src="assets/shot-results.webp"
+                width="2400"
+                height="1500"
+                fetchpriority="high"
+                decoding="async"
+                alt="AutoClipper's results for a real three-hour Jynxzi stream: the top 10 moments as a grid of vertical clips, each with a score, a length and a title such as 'Loud audio & chat spike' or 'Loud audio & laughing chat'."
+              />
+            </picture>
+          </div>
+        </figure>
+      </section>
+
+      <!-- What you get -->
+      <section class="section" id="clips" aria-labelledby="clips-title">
+        <div class="wrap">
+          <div class="section-head">
+            <h2 id="clips-title">Ten clips, ready to post.</h2>
+            <p>
+              Each moment comes back cut to 9:16, with the streamer's facecam over the gameplay and
+              the captions burned in. Post it as is, or trim it first.
             </p>
           </div>
-
-          <figure class="signal-card" aria-labelledby="signal-caption">
-            <div class="signal-head">
-              <span class="mono">chat msgs / 10s</span>
-              <span class="mono muted">4:12:07 VOD</span>
-            </div>
-            <div class="signal-plot">
-              <svg
-                viewBox="0 0 600 140"
-                preserveAspectRatio="none"
-                role="img"
-                aria-label="Illustration: chat activity across a stream, with three spikes marked as the top three moments."
-              >
-                <rect class="b" x="1.0" y="114.4" width="4.2" height="25.6" rx="1.5"/>
-                <rect class="b" x="7.2" y="113.3" width="4.2" height="26.7" rx="1.5"/>
-                <rect class="b" x="13.5" y="105.8" width="4.2" height="34.2" rx="1.5"/>
-                <rect class="b" x="19.8" y="109.0" width="4.2" height="31.0" rx="1.5"/>
-                <rect class="b" x="26.0" y="102.3" width="4.2" height="37.7" rx="1.5"/>
-                <rect class="b" x="32.2" y="102.2" width="4.2" height="37.8" rx="1.5"/>
-                <rect class="b" x="38.5" y="104.0" width="4.2" height="36.0" rx="1.5"/>
-                <rect class="b" x="44.8" y="98.8" width="4.2" height="41.2" rx="1.5"/>
-                <rect class="b" x="51.0" y="103.2" width="4.2" height="36.8" rx="1.5"/>
-                <rect class="b" x="57.2" y="99.7" width="4.2" height="40.3" rx="1.5"/>
-                <rect class="b" x="63.5" y="104.2" width="4.2" height="35.8" rx="1.5"/>
-                <rect class="b" x="69.8" y="105.4" width="4.2" height="34.6" rx="1.5"/>
-                <rect class="b" x="76.0" y="104.0" width="4.2" height="36.0" rx="1.5"/>
-                <rect class="b" x="82.2" y="102.3" width="4.2" height="37.7" rx="1.5"/>
-                <rect class="b" x="88.5" y="111.7" width="4.2" height="28.3" rx="1.5"/>
-                <rect class="b" x="94.8" y="113.4" width="4.2" height="26.6" rx="1.5"/>
-                <rect class="b" x="101.0" y="112.2" width="4.2" height="27.8" rx="1.5"/>
-                <rect class="b" x="107.2" y="111.2" width="4.2" height="28.8" rx="1.5"/>
-                <rect class="b" x="113.5" y="113.8" width="4.2" height="26.2" rx="1.5"/>
-                <rect class="b hot" x="119.8" y="103.7" width="4.2" height="36.3" rx="1.5"/>
-                <rect class="b hot" x="126.0" y="66.6" width="4.2" height="73.4" rx="1.5"/>
-                <rect class="b hot" x="132.2" y="32.6" width="4.2" height="107.4" rx="1.5"/>
-                <rect class="b hot" x="138.5" y="3.5" width="4.2" height="136.5" rx="1.5"/>
-                <rect class="b hot" x="144.8" y="31.9" width="4.2" height="108.1" rx="1.5"/>
-                <rect class="b hot" x="151.0" y="78.1" width="4.2" height="61.9" rx="1.5"/>
-                <rect class="b hot" x="157.2" y="111.3" width="4.2" height="28.7" rx="1.5"/>
-                <rect class="b" x="163.5" y="122.6" width="4.2" height="17.4" rx="1.5"/>
-                <rect class="b" x="169.8" y="119.7" width="4.2" height="20.3" rx="1.5"/>
-                <rect class="b" x="176.0" y="124.6" width="4.2" height="15.4" rx="1.5"/>
-                <rect class="b" x="182.2" y="118.4" width="4.2" height="21.6" rx="1.5"/>
-                <rect class="b" x="188.5" y="115.3" width="4.2" height="24.7" rx="1.5"/>
-                <rect class="b" x="194.8" y="115.1" width="4.2" height="24.9" rx="1.5"/>
-                <rect class="b" x="201.0" y="110.6" width="4.2" height="29.4" rx="1.5"/>
-                <rect class="b" x="207.2" y="112.6" width="4.2" height="27.4" rx="1.5"/>
-                <rect class="b" x="213.5" y="110.1" width="4.2" height="29.9" rx="1.5"/>
-                <rect class="b" x="219.8" y="106.4" width="4.2" height="33.6" rx="1.5"/>
-                <rect class="b" x="226.0" y="99.8" width="4.2" height="40.2" rx="1.5"/>
-                <rect class="b" x="232.2" y="100.8" width="4.2" height="39.2" rx="1.5"/>
-                <rect class="b" x="238.5" y="101.0" width="4.2" height="39.0" rx="1.5"/>
-                <rect class="b" x="244.8" y="97.9" width="4.2" height="42.1" rx="1.5"/>
-                <rect class="b" x="251.0" y="99.3" width="4.2" height="40.7" rx="1.5"/>
-                <rect class="b" x="257.2" y="101.5" width="4.2" height="38.5" rx="1.5"/>
-                <rect class="b" x="263.5" y="97.9" width="4.2" height="42.1" rx="1.5"/>
-                <rect class="b" x="269.8" y="100.5" width="4.2" height="39.5" rx="1.5"/>
-                <rect class="b" x="276.0" y="107.0" width="4.2" height="33.0" rx="1.5"/>
-                <rect class="b" x="282.2" y="106.2" width="4.2" height="33.8" rx="1.5"/>
-                <rect class="b" x="288.5" y="109.3" width="4.2" height="30.7" rx="1.5"/>
-                <rect class="b" x="294.8" y="108.7" width="4.2" height="31.3" rx="1.5"/>
-                <rect class="b" x="301.0" y="112.9" width="4.2" height="27.1" rx="1.5"/>
-                <rect class="b" x="307.2" y="119.9" width="4.2" height="20.1" rx="1.5"/>
-                <rect class="b" x="313.5" y="115.6" width="4.2" height="24.4" rx="1.5"/>
-                <rect class="b" x="319.8" y="126.2" width="4.2" height="13.8" rx="1.5"/>
-                <rect class="b" x="326.0" y="125.0" width="4.2" height="15.0" rx="1.5"/>
-                <rect class="b" x="332.2" y="122.5" width="4.2" height="17.5" rx="1.5"/>
-                <rect class="b" x="338.5" y="125.8" width="4.2" height="14.2" rx="1.5"/>
-                <rect class="b hot" x="344.8" y="109.8" width="4.2" height="30.2" rx="1.5"/>
-                <rect class="b hot" x="351.0" y="83.0" width="4.2" height="57.0" rx="1.5"/>
-                <rect class="b hot" x="357.2" y="34.9" width="4.2" height="105.1" rx="1.5"/>
-                <rect class="b hot" x="363.5" y="12.1" width="4.2" height="127.9" rx="1.5"/>
-                <rect class="b hot" x="369.8" y="32.6" width="4.2" height="107.4" rx="1.5"/>
-                <rect class="b hot" x="376.0" y="68.6" width="4.2" height="71.4" rx="1.5"/>
-                <rect class="b hot" x="382.2" y="102.5" width="4.2" height="37.5" rx="1.5"/>
-                <rect class="b" x="388.5" y="109.1" width="4.2" height="30.9" rx="1.5"/>
-                <rect class="b" x="394.8" y="110.7" width="4.2" height="29.3" rx="1.5"/>
-                <rect class="b" x="401.0" y="108.6" width="4.2" height="31.4" rx="1.5"/>
-                <rect class="b" x="407.2" y="107.2" width="4.2" height="32.8" rx="1.5"/>
-                <rect class="b" x="413.5" y="101.1" width="4.2" height="38.9" rx="1.5"/>
-                <rect class="b" x="419.8" y="98.0" width="4.2" height="42.0" rx="1.5"/>
-                <rect class="b" x="426.0" y="100.9" width="4.2" height="39.1" rx="1.5"/>
-                <rect class="b" x="432.2" y="97.9" width="4.2" height="42.1" rx="1.5"/>
-                <rect class="b" x="438.5" y="103.1" width="4.2" height="36.9" rx="1.5"/>
-                <rect class="b" x="444.8" y="96.8" width="4.2" height="43.2" rx="1.5"/>
-                <rect class="b" x="451.0" y="97.7" width="4.2" height="42.3" rx="1.5"/>
-                <rect class="b" x="457.2" y="95.3" width="4.2" height="44.7" rx="1.5"/>
-                <rect class="b" x="463.5" y="98.5" width="4.2" height="41.5" rx="1.5"/>
-                <rect class="b" x="469.8" y="105.2" width="4.2" height="34.8" rx="1.5"/>
-                <rect class="b" x="476.0" y="103.6" width="4.2" height="36.4" rx="1.5"/>
-                <rect class="b hot" x="482.2" y="92.3" width="4.2" height="47.7" rx="1.5"/>
-                <rect class="b hot" x="488.5" y="75.3" width="4.2" height="64.7" rx="1.5"/>
-                <rect class="b hot" x="494.8" y="38.9" width="4.2" height="101.1" rx="1.5"/>
-                <rect class="b hot" x="501.0" y="27.2" width="4.2" height="112.8" rx="1.5"/>
-                <rect class="b hot" x="507.2" y="47.6" width="4.2" height="92.4" rx="1.5"/>
-                <rect class="b hot" x="513.5" y="85.3" width="4.2" height="54.7" rx="1.5"/>
-                <rect class="b hot" x="519.8" y="106.5" width="4.2" height="33.5" rx="1.5"/>
-                <rect class="b" x="526.0" y="125.4" width="4.2" height="14.6" rx="1.5"/>
-                <rect class="b" x="532.2" y="128.1" width="4.2" height="11.9" rx="1.5"/>
-                <rect class="b" x="538.5" y="127.7" width="4.2" height="12.3" rx="1.5"/>
-                <rect class="b" x="544.8" y="123.0" width="4.2" height="17.0" rx="1.5"/>
-                <rect class="b" x="551.0" y="130.1" width="4.2" height="9.9" rx="1.5"/>
-                <rect class="b" x="557.2" y="125.3" width="4.2" height="14.7" rx="1.5"/>
-                <rect class="b" x="563.5" y="122.7" width="4.2" height="17.3" rx="1.5"/>
-                <rect class="b" x="569.8" y="117.4" width="4.2" height="22.6" rx="1.5"/>
-                <rect class="b" x="576.0" y="115.7" width="4.2" height="24.3" rx="1.5"/>
-                <rect class="b" x="582.2" y="112.6" width="4.2" height="27.4" rx="1.5"/>
-                <rect class="b" x="588.5" y="115.6" width="4.2" height="24.4" rx="1.5"/>
-                <rect class="b" x="594.8" y="111.4" width="4.2" height="28.6" rx="1.5"/>
-              </svg>
-              <span class="pin pin-1" style="left: 61%">#1</span>
-              <span class="pin pin-2" style="left: 83.9%">#2</span>
-              <span class="pin pin-3" style="left: 23.4%">#3</span>
-            </div>
-            <ol class="signal-list">
-              <li>
-                <span class="rank">1</span>
-                <span class="what">Loud audio &amp; laughing chat</span>
-                <span class="mono muted">2:33:48</span>
-              </li>
-              <li>
-                <span class="rank">2</span>
-                <span class="what">Chat spike after the clutch</span>
-                <span class="mono muted">3:31:32</span>
-              </li>
-              <li>
-                <span class="rank">3</span>
-                <span class="what">Viewer-clipped moment</span>
-                <span class="mono muted">0:59:00</span>
-              </li>
-            </ol>
-            <figcaption id="signal-caption" class="sr-only">
-              An illustration of how AutoClipper sees a stream: chat activity over time, with the
-              three biggest spikes ranked as clips.
-            </figcaption>
-          </figure>
+          <ul class="clips" aria-label="Three clips AutoClipper made from real streams">
+            <li>
+              <figure>
+                <img
+                  src="assets/clip-chat.webp"
+                  width="600"
+                  height="1067"
+                  loading="lazy"
+                  decoding="async"
+                  alt="A vertical clip of Jynxzi laughing on camera in cat-ear headphones, with the caption 'Mojang never sent me a'."
+                />
+                <figcaption><strong>Big chat spike</strong><span>Just chatting</span></figcaption>
+              </figure>
+            </li>
+            <li>
+              <figure>
+                <img
+                  src="assets/clip-siege.webp"
+                  width="600"
+                  height="1067"
+                  loading="lazy"
+                  decoding="async"
+                  alt="A vertical clip with Jynxzi's facecam on top, mouth wide open, over a Rainbow Six Siege scoreboard, with the caption 'what? Oh my god. Yo.'"
+                />
+                <figcaption>
+                  <strong>Loud audio &amp; laughing chat</strong><span>Rainbow Six Siege</span>
+                </figcaption>
+              </figure>
+            </li>
+            <li>
+              <figure>
+                <img
+                  src="assets/clip-trivia.webp"
+                  width="600"
+                  height="1067"
+                  loading="lazy"
+                  decoding="async"
+                  alt="A vertical clip with Jynxzi yelling into the camera on top and a word game below, with the caption 'Indonesia, name'."
+                />
+                <figcaption><strong>Popular viewer clip</strong><span>A word game</span></figcaption>
+              </figure>
+            </li>
+          </ul>
         </div>
       </section>
 
       <!-- How it works -->
       <section class="section" id="how" aria-labelledby="how-title">
         <div class="wrap">
-          <p class="kicker">How it works</p>
-          <h2 id="how-title">Chat explodes right after something happens. We listen for it.</h2>
+          <div class="section-head">
+            <h2 id="how-title">How it works</h2>
+            <p>
+              Chat explodes right after something happens, and the streamer gets loud. AutoClipper
+              listens for both.
+            </p>
+          </div>
           <ol class="steps">
             <li class="step">
-              <span class="step-num mono">01</span>
-              <h3>Read the signals</h3>
-              <p>
-                Give it a VOD link. It pulls the chat replay, the audio and the clips viewers
-                already made, then measures chat rate, laugh reactions and loudness for every few
-                seconds of stream.
-              </p>
-              <div class="chips" aria-hidden="true">
-                <span>chat rate</span><span>LUL / KEKW</span><span>loudness</span>
+              <div class="step-visual">
+                <img
+                  src="assets/step-link.webp"
+                  width="640"
+                  height="400"
+                  loading="lazy"
+                  decoding="async"
+                  alt="The start page with a Twitch VOD link pasted into its link box."
+                />
               </div>
+              <h3><span class="step-num">1</span>Paste a link</h3>
+              <p>A Twitch VOD or channel link, or a video file you already have.</p>
             </li>
             <li class="step">
-              <span class="step-num mono">02</span>
-              <h3>Score every moment</h3>
-              <p>
-                Each window gets a score from chat and loudness signals, and every pick comes with a
-                one-line reason. A model trained on viewer clips (logistic regression, then
-                LightGBM) is built; training it on real Twitch data is in progress, and it has to
-                beat those simple baselines to earn its keep.
-              </p>
-              <div class="chips" aria-hidden="true">
-                <span>ranked top 10</span><span>why this moment</span>
+              <div class="step-visual">
+                <img
+                  src="assets/step-signals.webp"
+                  width="640"
+                  height="400"
+                  loading="lazy"
+                  decoding="async"
+                  alt="A moment's score of 76 with its grades: Chat B, clearly more laughing in chat than usual; Audio A, much louder than usual; Viewer clips B, clipped more than a typical moment."
+                />
               </div>
+              <h3><span class="step-num">2</span>Chat, audio and viewer clips</h3>
+              <p>
+                It pulls the chat replay, the audio and the clips viewers already made, then grades
+                every moment against the rest of the stream.
+              </p>
             </li>
             <li class="step">
-              <span class="step-num mono">03</span>
-              <h3>Cut, caption, post</h3>
-              <p>
-                The top moments come back as vertical 9:16 clips with burned-in captions, in one of
-                four layouts, such as the streamer's facecam over the gameplay, found automatically.
-                Trim the start or end, download or share, or join them into one 16:9 highlights video.
-              </p>
-              <div class="chips" aria-hidden="true">
-                <span>9:16 clips</span><span>captions</span><span>facecam</span
-                ><span>16:9 highlights</span>
+              <div class="step-visual step-visual-chart">
+                <svg class="moments-chart" viewBox="0 0 320 200" role="img" aria-label="Chat activity and loudness across a real 3-hour stream, with its top 10 moments marked by rank.">
+                <g class="mc-legend">
+                <rect x="14" y="17" width="8" height="8" rx="2" class="mc-chat-key"/>
+                <text x="27" y="24.5">Chat</text>
+                <rect x="62" y="20" width="10" height="2" rx="1" class="mc-loud-key"/>
+                <text x="77" y="24.5">Loudness</text>
+                </g>
+                <line x1="19.1" x2="19.1" y1="58" y2="166" class="mc-rule"/>
+                <line x1="24.9" x2="24.9" y1="78" y2="166" class="mc-rule"/>
+                <line x1="59.0" x2="59.0" y1="58" y2="166" class="mc-rule"/>
+                <line x1="112.1" x2="112.1" y1="58" y2="166" class="mc-rule"/>
+                <line x1="113.9" x2="113.9" y1="78" y2="166" class="mc-rule"/>
+                <line x1="140.0" x2="140.0" y1="58" y2="166" class="mc-rule"/>
+                <line x1="199.0" x2="199.0" y1="58" y2="166" class="mc-rule"/>
+                <line x1="234.0" x2="234.0" y1="58" y2="166" class="mc-rule"/>
+                <line x1="242.3" x2="242.3" y1="78" y2="166" class="mc-rule"/>
+                <line x1="267.1" x2="267.1" y1="58" y2="166" class="mc-rule"/>
+                <path d="M14,166 L14.5,107.5 L15.5,103.6 L16.5,91.1 L17.5,91.0 L18.5,87.5 L19.5,85.6 L20.5,87.8 L21.5,93.9 L22.5,100.9 L23.5,100.6 L24.6,95.4 L25.6,93.8 L26.6,91.4 L27.6,97.9 L28.6,94.9 L29.6,103.5 L30.6,104.6 L31.6,114.0 L32.6,119.5 L33.6,122.6 L34.6,120.6 L35.6,121.5 L36.6,110.8 L37.6,105.9 L38.6,101.5 L39.6,108.8 L40.6,119.8 L41.6,126.5 L42.6,132.3 L43.7,129.3 L44.7,125.3 L45.7,123.3 L46.7,120.9 L47.7,122.8 L48.7,116.2 L49.7,123.8 L50.7,126.0 L51.7,139.2 L52.7,143.7 L53.7,148.3 L54.7,144.7 L55.7,142.5 L56.7,139.8 L57.7,133.1 L58.7,125.5 L59.7,116.1 L60.7,119.9 L61.7,116.5 L62.8,115.4 L63.8,110.7 L64.8,116.0 L65.8,116.4 L66.8,119.1 L67.8,113.8 L68.8,120.4 L69.8,129.4 L70.8,131.2 L71.8,130.1 L72.8,121.2 L73.8,128.7 L74.8,126.5 L75.8,137.2 L76.8,129.1 L77.8,129.2 L78.8,128.3 L79.8,139.6 L80.8,146.7 L81.8,146.2 L82.9,143.8 L83.9,134.0 L84.9,129.6 L85.9,129.2 L86.9,139.8 L87.9,143.2 L88.9,141.7 L89.9,140.2 L90.9,139.7 L91.9,140.9 L92.9,136.3 L93.9,131.0 L94.9,126.2 L95.9,124.7 L96.9,128.8 L97.9,126.7 L98.9,130.7 L99.9,132.6 L100.9,140.1 L102.0,136.9 L103.0,127.3 L104.0,115.2 L105.0,120.9 L106.0,122.0 L107.0,122.0 L108.0,113.2 L109.0,119.3 L110.0,134.1 L111.0,139.3 L112.0,139.7 L113.0,134.5 L114.0,124.5 L115.0,121.1 L116.0,125.9 L117.0,140.1 L118.0,148.2 L119.0,139.8 L120.0,139.6 L121.0,139.7 L122.1,148.3 L123.1,150.6 L124.1,149.0 L125.1,149.4 L126.1,148.8 L127.1,151.5 L128.1,150.2 L129.1,148.5 L130.1,149.3 L131.1,152.8 L132.1,156.1 L133.1,152.7 L134.1,152.0 L135.1,151.1 L136.1,153.0 L137.1,146.9 L138.1,144.5 L139.1,134.9 L140.1,135.4 L141.2,135.9 L142.2,138.8 L143.2,142.0 L144.2,134.9 L145.2,138.2 L146.2,139.0 L147.2,145.4 L148.2,150.4 L149.2,153.1 L150.2,157.3 L151.2,157.9 L152.2,158.4 L153.2,158.8 L154.2,159.8 L155.2,160.3 L156.2,159.2 L157.2,157.8 L158.2,156.0 L159.2,156.8 L160.3,159.4 L161.3,161.4 L162.3,161.5 L163.3,157.5 L164.3,155.9 L165.3,156.1 L166.3,159.2 L167.3,159.7 L168.3,158.9 L169.3,157.4 L170.3,157.1 L171.3,156.6 L172.3,154.7 L173.3,142.5 L174.3,143.0 L175.3,146.9 L176.3,160.8 L177.3,162.1 L178.3,162.4 L179.3,162.6 L180.4,161.7 L181.4,160.6 L182.4,160.4 L183.4,159.2 L184.4,157.8 L185.4,157.7 L186.4,159.1 L187.4,158.7 L188.4,159.0 L189.4,159.3 L190.4,161.6 L191.4,160.4 L192.4,160.3 L193.4,159.7 L194.4,160.6 L195.4,160.1 L196.4,156.4 L197.4,153.5 L198.4,135.0 L199.5,135.7 L200.5,127.5 L201.5,143.5 L202.5,140.6 L203.5,152.0 L204.5,155.2 L205.5,162.1 L206.5,161.3 L207.5,160.5 L208.5,160.3 L209.5,160.8 L210.5,161.8 L211.5,161.1 L212.5,160.4 L213.5,159.4 L214.5,159.0 L215.5,158.7 L216.5,157.5 L217.5,158.1 L218.6,150.5 L219.6,142.2 L220.6,140.1 L221.6,145.4 L222.6,151.2 L223.6,149.6 L224.6,146.0 L225.6,142.4 L226.6,145.6 L227.6,151.9 L228.6,159.5 L229.6,158.6 L230.6,147.7 L231.6,138.2 L232.6,135.3 L233.6,143.2 L234.6,150.3 L235.6,152.4 L236.6,152.3 L237.6,152.2 L238.7,151.8 L239.7,154.3 L240.7,155.8 L241.7,149.3 L242.7,141.7 L243.7,140.8 L244.7,149.1 L245.7,156.0 L246.7,156.3 L247.7,156.6 L248.7,150.2 L249.7,150.7 L250.7,150.9 L251.7,156.8 L252.7,153.7 L253.7,152.1 L254.7,149.8 L255.7,149.3 L256.7,147.2 L257.8,150.7 L258.8,154.2 L259.8,153.2 L260.8,148.9 L261.8,144.9 L262.8,143.8 L263.8,145.3 L264.8,150.0 L265.8,149.8 L266.8,139.2 L267.8,123.3 L268.8,125.3 L269.8,131.3 L270.8,142.1 L271.8,145.9 L272.8,153.2 L273.8,157.3 L274.8,152.0 L275.8,145.4 L276.9,142.0 L277.9,145.1 L278.9,152.1 L279.9,156.5 L280.9,155.3 L281.9,153.1 L282.9,150.7 L283.9,152.4 L284.9,153.0 L285.9,151.0 L286.9,151.4 L287.9,150.2 L288.9,153.6 L289.9,155.5 L290.9,154.6 L291.9,151.7 L292.9,141.1 L293.9,138.0 L294.9,138.9 L295.9,148.1 L297.0,153.9 L298.0,154.0 L299.0,147.8 L300.0,146.3 L301.0,143.3 L302.0,131.8 L303.0,122.4 L304.0,112.9 L305.0,110.0 L306.0,103.2 L306,166 Z" class="mc-chat"/>
+                <path d="M14.5,166.0 L15.5,166.0 L16.5,166.0 L17.5,154.7 L18.5,129.8 L19.5,110.1 L20.5,104.8 L21.5,113.7 L22.5,116.5 L23.5,116.0 L24.6,117.8 L25.6,118.3 L26.6,122.6 L27.6,121.2 L28.6,121.8 L29.6,121.4 L30.6,119.8 L31.6,120.2 L32.6,116.9 L33.6,116.9 L34.6,114.9 L35.6,114.2 L36.6,114.7 L37.6,114.9 L38.6,114.5 L39.6,113.8 L40.6,113.6 L41.6,115.4 L42.6,117.0 L43.7,117.6 L44.7,117.5 L45.7,118.0 L46.7,117.2 L47.7,115.6 L48.7,114.7 L49.7,115.4 L50.7,116.3 L51.7,114.9 L52.7,116.2 L53.7,117.6 L54.7,118.4 L55.7,116.8 L56.7,116.0 L57.7,113.4 L58.7,111.6 L59.7,111.1 L60.7,113.4 L61.7,118.5 L62.8,121.7 L63.8,123.5 L64.8,117.6 L65.8,110.0 L66.8,105.6 L67.8,107.2 L68.8,108.8 L69.8,111.6 L70.8,111.9 L71.8,112.1 L72.8,120.8 L73.8,125.9 L74.8,131.4 L75.8,129.6 L76.8,142.5 L77.8,147.6 L78.8,142.3 L79.8,127.3 L80.8,120.1 L81.8,121.5 L82.9,119.9 L83.9,121.3 L84.9,120.1 L85.9,127.5 L86.9,141.6 L87.9,152.5 L88.9,152.3 L89.9,138.9 L90.9,128.0 L91.9,119.7 L92.9,118.5 L93.9,119.0 L94.9,123.3 L95.9,122.0 L96.9,122.1 L97.9,119.9 L98.9,122.4 L99.9,124.8 L100.9,124.4 L102.0,121.4 L103.0,120.2 L104.0,122.2 L105.0,127.9 L106.0,124.6 L107.0,125.5 L108.0,124.4 L109.0,124.7 L110.0,122.2 L111.0,115.2 L112.0,114.1 L113.0,110.6 L114.0,112.2 L115.0,112.9 L116.0,112.9 L117.0,111.4 L118.0,109.3 L119.0,111.3 L120.0,111.2 L121.0,113.0 L122.1,111.3 L123.1,112.0 L124.1,111.5 L125.1,111.9 L126.1,111.5 L127.1,111.2 L128.1,111.0 L129.1,111.4 L130.1,110.5 L131.1,110.5 L132.1,109.8 L133.1,113.6 L134.1,113.4 L135.1,113.8 L136.1,110.3 L137.1,111.8 L138.1,111.9 L139.1,112.2 L140.1,113.6 L141.2,115.3 L142.2,115.3 L143.2,113.0 L144.2,114.7 L145.2,133.0 L146.2,149.8 L147.2,151.7 L148.2,138.3 L149.2,126.7 L150.2,126.1 L151.2,127.1 L152.2,126.7 L153.2,127.0 L154.2,127.7 L155.2,126.5 L156.2,125.4 L157.2,123.5 L158.2,125.5 L159.2,126.1 L160.3,125.4 L161.3,122.3 L162.3,123.3 L163.3,125.0 L164.3,127.7 L165.3,125.5 L166.3,122.9 L167.3,123.6 L168.3,124.8 L169.3,127.7 L170.3,126.6 L171.3,126.9 L172.3,125.6 L173.3,127.2 L174.3,128.6 L175.3,132.2 L176.3,131.8 L177.3,131.6 L178.3,130.6 L179.3,130.9 L180.4,131.9 L181.4,129.7 L182.4,130.0 L183.4,127.6 L184.4,130.4 L185.4,128.0 L186.4,130.5 L187.4,127.4 L188.4,130.7 L189.4,133.0 L190.4,131.1 L191.4,129.0 L192.4,125.2 L193.4,124.2 L194.4,126.0 L195.4,135.0 L196.4,144.1 L197.4,140.5 L198.4,144.1 L199.5,151.3 L200.5,151.8 L201.5,136.3 L202.5,127.5 L203.5,134.3 L204.5,144.2 L205.5,140.2 L206.5,136.8 L207.5,129.4 L208.5,129.0 L209.5,126.6 L210.5,129.2 L211.5,129.2 L212.5,136.7 L213.5,136.6 L214.5,138.4 L215.5,140.5 L216.5,144.8 L217.5,145.9 L218.6,133.4 L219.6,128.9 L220.6,139.1 L221.6,155.2 L222.6,166.0 L223.6,166.0 L224.6,160.7 L225.6,148.0 L226.6,137.7 L227.6,131.9 L228.6,131.6 L229.6,129.2 L230.6,131.8 L231.6,133.7 L232.6,128.1 L233.6,119.5 L234.6,114.1 L235.6,116.1 L236.6,119.3 L237.6,121.6 L238.7,120.3 L239.7,118.6 L240.7,118.8 L241.7,121.6 L242.7,126.5 L243.7,125.5 L244.7,127.7 L245.7,121.8 L246.7,121.0 L247.7,123.7 L248.7,125.3 L249.7,129.6 L250.7,128.0 L251.7,131.5 L252.7,129.8 L253.7,124.8 L254.7,121.4 L255.7,122.1 L256.7,122.8 L257.8,123.3 L258.8,123.4 L259.8,123.0 L260.8,126.8 L261.8,139.1 L262.8,145.0 L263.8,144.4 L264.8,135.1 L265.8,130.8 L266.8,128.5 L267.8,121.8 L268.8,121.3 L269.8,126.8 L270.8,132.7 L271.8,134.0 L272.8,130.1 L273.8,128.4 L274.8,130.6 L275.8,130.1 L276.9,129.4 L277.9,123.9 L278.9,124.5 L279.9,126.0 L280.9,130.0 L281.9,130.9 L282.9,131.7 L283.9,134.4 L284.9,132.3 L285.9,127.8 L286.9,123.8 L287.9,122.8 L288.9,126.2 L289.9,123.6 L290.9,122.3 L291.9,121.5 L292.9,121.9 L293.9,121.2 L294.9,122.9 L295.9,126.2 L297.0,129.8 L298.0,126.0 L299.0,126.9 L300.0,128.7 L301.0,135.3 L302.0,132.7 L303.0,127.9 L304.0,119.0 L305.0,122.6 L306.0,124.1" class="mc-loud"/>
+                <line x1="14" x2="306" y1="166" y2="166" class="mc-axis"/>
+                <circle cx="19.1" cy="50" r="8.5" class="mc-dot"/>
+                <text x="19.1" y="53.4" class="mc-rank">1</text>
+                <circle cx="24.9" cy="70" r="8.5" class="mc-dot"/>
+                <text x="24.9" y="73.4" class="mc-rank">7</text>
+                <circle cx="59.0" cy="50" r="8.5" class="mc-dot"/>
+                <text x="59.0" y="53.4" class="mc-rank">9</text>
+                <circle cx="112.1" cy="50" r="8.5" class="mc-dot"/>
+                <text x="112.1" y="53.4" class="mc-rank">5</text>
+                <circle cx="113.9" cy="70" r="8.5" class="mc-dot"/>
+                <text x="113.9" y="73.4" class="mc-rank">6</text>
+                <circle cx="140.0" cy="50" r="8.5" class="mc-dot"/>
+                <text x="140.0" y="53.4" class="mc-rank">8</text>
+                <circle cx="199.0" cy="50" r="8.5" class="mc-dot"/>
+                <text x="199.0" y="53.4" class="mc-rank">10</text>
+                <circle cx="234.0" cy="50" r="8.5" class="mc-dot"/>
+                <text x="234.0" y="53.4" class="mc-rank">3</text>
+                <circle cx="242.3" cy="70" r="8.5" class="mc-dot"/>
+                <text x="242.3" y="73.4" class="mc-rank">2</text>
+                <circle cx="267.1" cy="50" r="8.5" class="mc-dot"/>
+                <text x="267.1" y="53.4" class="mc-rank">4</text>
+                <text x="14" y="184" class="mc-time">0:00</text>
+                <text x="306" y="184" class="mc-time" text-anchor="end">3:13:40</text>
+                </svg>
               </div>
+              <h3><span class="step-num">3</span>Ranked moments</h3>
+              <p>
+                The top 10 come back ranked, each with a one-line reason. Today the ranking uses chat
+                and loudness; a model trained on viewer clips is on the way.
+              </p>
+            </li>
+            <li class="step">
+              <div class="step-visual step-visual-clip">
+                <img
+                  src="assets/step-clip.webp"
+                  width="360"
+                  height="640"
+                  loading="lazy"
+                  decoding="async"
+                  alt="A vertical clip with a streamer's facecam on top, Valorant gameplay below and the caption 'What?'."
+                />
+              </div>
+              <h3><span class="step-num">4</span>Vertical clips</h3>
+              <p>
+                Cut to 9:16 with the facecam over the gameplay and captions burned in. Trim, export,
+                or join the best into one 16:9 highlights video.
+              </p>
             </li>
           </ol>
         </div>
       </section>
 
-      <!-- Screens -->
-      <section class="section" id="screens" aria-labelledby="screens-title">
+      <!-- Demo -->
+      <section class="section" id="demo" aria-labelledby="demo-title">
         <div class="wrap">
-          <p class="kicker">The app</p>
-          <h2 id="screens-title">Paste a link. Get a shortlist. Trim and export.</h2>
-          <p class="section-sub">
-            Screens from the web app, shown with its built-in sample data and test-pattern video.
-          </p>
-
-          <div class="gallery">
-            <figure class="shot shot-tall">
-              <img
-                src="assets/screen-start.webp"
-                width="760"
-                height="1140"
-                loading="lazy"
-                decoding="async"
-                alt="AutoClipper start screen: the headline 'Find the best moments in a stream' over one box for a Twitch VOD or channel link, with a plus button for a video file you already have; under it the profiles Clips, Clips + highlights, Highlights and a saved Gameplay shorts; then Recent, four analyses as large covers with their lengths, one still running at 33% with about 4 minutes left."
-              />
-              <figcaption><span class="mono">01</span> Start: paste a VOD link, pick a profile</figcaption>
-            </figure>
-            <figure class="shot">
-              <img
-                src="assets/screen-results.webp"
-                width="1368"
-                height="700"
-                loading="lazy"
-                decoding="async"
-                alt="Results screen in list view: Grid, List and Timeline views, Highlights video and Download above the ranked clips, each a 9:16 player with a score ring, its title, letter grades for chat, audio and viewer clips, a one-line reason, Details, and Download, Share and Edit buttons."
-              />
-              <figcaption><span class="mono">02</span> Results: ranked clips with scores and reasons</figcaption>
-            </figure>
-            <figure class="shot">
-              <img
-                src="assets/screen-editor.webp"
-                width="1440"
-                height="900"
-                loading="lazy"
-                decoding="async"
-                alt="Clip editor: a 9:16 Split facecam preview with a caption sample, Layout, Crop and Captions controls above it, the Layout panel open with a picture of each layout (Split facecam, Fill, Full frame, Screen share), Reset and Export in the top bar, and a timeline underneath with a filmstrip, a waveform, a chat lane and the clip's trim handles."
-              />
-              <figcaption><span class="mono">03</span> Clip editor: layout, captions and trim</figcaption>
-            </figure>
+          <div class="section-head">
+            <h2 id="demo-title">See it run</h2>
+            <p>
+              Thirty seconds in the app with a real stream: paste a link, open the results, play a
+              clip, then export it.
+            </p>
           </div>
-
-          <ul class="features" aria-label="What's in the app">
-            <li>
-              <h3>Top 10, ready to post</h3>
-              <p>Ranked 9:16 clips with burned-in captions, each with a one-line reason.</p>
-            </li>
-            <li>
-              <h3>Facecam, found for you</h3>
-              <p>The Split facecam layout puts the streamer's webcam over the gameplay, found in each clip.</p>
-            </li>
-            <li>
-              <h3>See the whole stream</h3>
-              <p>A timeline draws chat rate and loudness behind every ranked moment.</p>
-            </li>
-            <li>
-              <h3>Highlights video</h3>
-              <p>Join the moments you pick into one 16:9 video, in stream order or best first.</p>
-            </li>
-            <li>
-              <h3>Share or download</h3>
-              <p>Share a finished clip, copy a caption with a timestamped VOD link, or grab a ZIP.</p>
-            </li>
-            <li>
-              <h3>Library and re-analyze</h3>
-              <p>Past analyses stay on your machine; run any VOD again with one click.</p>
-            </li>
-          </ul>
-
-          <figure class="demo" aria-labelledby="demo-caption">
-            <div class="demo-frame">
+          <figure class="demo">
+            <div class="frame">
               <!--
-                No autoplay attribute: main.js starts the clip when it scrolls into view, unless
+                No autoplay attribute: main.js starts the video when it scrolls into view, unless
                 the visitor prefers reduced motion. preload="none" keeps it off the first load.
               -->
               <video
                 class="demo-video"
-                width="1280"
-                height="720"
+                width="1440"
+                height="900"
                 muted
                 loop
                 playsinline
                 controls
                 preload="none"
                 poster="assets/demo-poster.webp"
-                aria-label="Demo: a Twitch VOD link is pasted, the analysis runs through its six steps, the ranked clip cards fill in, and the top clip opens in the editor."
+                aria-label="Demo: a Twitch VOD link is pasted on the start page, the stream's setup page opens, then its ranked results; clip 2 opens in a pop-up and plays, then opens in the editor and is exported."
                 data-autoplay
               >
                 <source src="assets/demo.webm" type="video/webm" />
                 <source src="assets/demo.mp4" type="video/mp4" />
               </video>
             </div>
-            <figcaption id="demo-caption" class="muted">
-              14 seconds, sped up and silent: VOD link in, ranked clips out, top clip opened in the
-              editor. Recorded with the app's built-in sample data.
-            </figcaption>
           </figure>
+        </div>
+      </section>
+
+      <!-- Screens -->
+      <section class="section" id="screens" aria-labelledby="screens-title">
+        <div class="wrap">
+          <div class="section-head">
+            <h2 id="screens-title">Inside the app</h2>
+          </div>
+          <div class="screens">
+            <figure class="screen">
+              <div class="frame">
+                <img
+                  src="assets/shot-start.webp"
+                  width="1920"
+                  height="1200"
+                  loading="lazy"
+                  decoding="async"
+                  alt="The start page: 'Find the best moments in a stream' over a link box with a Twitch VOD link pasted in, the choices Clips, Clips + highlights and Highlights under it, and three recent analyses as covers."
+                />
+              </div>
+              <figcaption>
+                <strong>Start.</strong> Paste a VOD or channel link and choose clips, a highlights
+                video or both.
+              </figcaption>
+            </figure>
+            <figure class="screen">
+              <div class="frame">
+                <img
+                  src="assets/shot-popup.webp"
+                  width="1920"
+                  height="1200"
+                  loading="lazy"
+                  decoding="async"
+                  alt="A clip open in a pop-up over the results: the vertical clip on the left, and on the right its title 'Loud audio & laughing chat', a score of 76, grades for chat, audio and viewer clips, a one-line reason, and Download, Share and Edit clip buttons."
+                />
+              </div>
+              <figcaption>
+                <strong>Clip.</strong> Every pick shows its score, its grades and why it made the
+                list.
+              </figcaption>
+            </figure>
+            <figure class="screen">
+              <div class="frame">
+                <img
+                  src="assets/shot-editor.webp"
+                  width="1920"
+                  height="1200"
+                  loading="lazy"
+                  decoding="async"
+                  alt="The clip editor: Layout, Crop and Captions controls over a 9:16 split-facecam preview, and a timeline below with a filmstrip, the audio waveform, the chat activity lane and the clip's trim handles."
+                />
+              </div>
+              <figcaption>
+                <strong>Editor.</strong> Change the layout, crop and captions, and trim against the
+                chat and the audio.
+              </figcaption>
+            </figure>
+            <figure class="screen">
+              <div class="frame">
+                <img
+                  src="assets/shot-highlights.webp"
+                  width="1920"
+                  height="1200"
+                  loading="lazy"
+                  decoding="async"
+                  alt="The Highlights video dialog over the results: a 16:9 player and the line 'The highlights video is ready (7:17, captioned)', with Download, Share and Make a different one."
+                />
+              </div>
+              <figcaption>
+                <strong>Highlights.</strong> Join the top moments into one 16:9 video for anyone who
+                missed the stream.
+              </figcaption>
+            </figure>
+          </div>
         </div>
       </section>
 
       <!-- Get it -->
       <section class="section" id="get" aria-labelledby="get-title">
-        <div class="wrap get-grid">
-          <div>
-            <p class="kicker">Get it</p>
-            <h2 id="get-title">Runs on your machine. One command to start.</h2>
-            <p class="section-sub">
-              AutoClipper runs locally: the app opens in your browser and your VODs stay on your
-              computer. You need <a href="https://docs.astral.sh/uv/getting-started/installation/">uv</a>,
-              <a href="https://nodejs.org/">Node.js 24</a> and
-              <a href="https://git-scm.com/">git</a>. The script fetches FFmpeg and the other
-              tools for you, and the
-              <a href="https://github.com/adillpickles/AutoClipper#first-local-run">setup guide</a>
-              shows where your Twitch API keys go.
+        <div class="wrap">
+          <div class="section-head">
+            <h2 id="get-title">Get AutoClipper</h2>
+            <p>
+              An early release: it ranks with chat and loudness today. Your VODs and clips stay on
+              your computer.
             </p>
-            <p class="note">
-              <strong>Pre-alpha.</strong> The full pipeline has been run end to end on a real
-              two-hour stream; today's ranking uses chat and loudness, and models trained on
-              real Twitch data are still in progress.
-            </p>
-            <div class="cta-row">
-              <a class="btn btn-primary" href="https://github.com/adillpickles/AutoClipper">
-                Open the repo <span aria-hidden="true">↗</span>
-              </a>
-              <a
-                class="btn btn-ghost"
-                href="https://github.com/adillpickles/AutoClipper#first-local-run"
-                >Full setup guide</a
-              >
-            </div>
           </div>
+          <div class="get-grid">
+            <div class="get-card get-download">
+              <h3>Windows</h3>
+              <p>
+                Unzip it and double-click <strong>AutoClipper</strong>. The first run sets up what
+                it needs, then the app opens in your browser.
+              </p>
+              <a
+                class="btn btn-primary"
+                href="https://github.com/adillpickles/AutoClipper/releases/latest"
+              >
+                <svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true">
+                  <path
+                    d="M8 2v8m0 0 3.2-3.2M8 10 4.8 6.8M3 13.5h10"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.6"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+                Download for Windows
+              </a>
+              <p class="fine">Windows 10 or 11, from GitHub Releases.</p>
+            </div>
 
-          <ol class="terminal-steps">
-            <li>
-              <p class="term-label"><span class="mono">1</span> Clone the repo</p>
+            <div class="get-card" id="source">
+              <h3>Run from source</h3>
+              <p>
+                On any system with <a href="https://docs.astral.sh/uv/getting-started/installation/">uv</a>,
+                <a href="https://nodejs.org/">Node.js 24</a> and git. The
+                <a href="https://github.com/adillpickles/AutoClipper#first-local-run">setup guide</a>
+                shows where your Twitch API keys go.
+              </p>
               <div class="term">
                 <pre><code>git clone https://github.com/adillpickles/AutoClipper.git
 cd AutoClipper</code></pre>
                 <button class="copy" type="button" data-copy hidden>Copy</button>
               </div>
-            </li>
-            <li>
-              <p class="term-label"><span class="mono">2</span> Start it, on Windows (PowerShell)</p>
+              <p class="term-label">Then on Windows (PowerShell)</p>
               <div class="term">
                 <pre><code>powershell -ExecutionPolicy Bypass -File scripts/demo.ps1</code></pre>
                 <button class="copy" type="button" data-copy hidden>Copy</button>
               </div>
-            </li>
-            <li>
-              <p class="term-label"><span class="mono">2</span> or on macOS / Linux</p>
+              <p class="term-label">or on macOS and Linux</p>
               <div class="term">
                 <pre><code>bash scripts/demo.sh</code></pre>
                 <button class="copy" type="button" data-copy hidden>Copy</button>
               </div>
-            </li>
-          </ol>
-        </div>
-      </section>
-
-      <!-- Stack + team -->
-      <section class="section" aria-label="Tech stack and team">
-        <div class="wrap duo">
-          <div class="panel">
-            <h2 class="h-small" id="stack-title">Built with</h2>
-            <dl class="stack">
-              <div>
-                <dt>Data &amp; ML</dt>
-                <dd>Python 3.12 · Polars · scikit-learn · LightGBM</dd>
-              </div>
-              <div>
-                <dt>Media</dt>
-                <dd>FFmpeg · faster-whisper captions · TwitchDownloaderCLI</dd>
-              </div>
-              <div>
-                <dt>App</dt>
-                <dd>FastAPI · Next.js · React · TypeScript · Tailwind CSS</dd>
-              </div>
-              <div>
-                <dt>Data source</dt>
-                <dd>Twitch API: VODs, chat replays and viewer clips</dd>
-              </div>
-            </dl>
-          </div>
-          <div class="panel">
-            <h2 class="h-small" id="team-title">The team</h2>
-            <ul class="team">
-              <li><span class="avatar" aria-hidden="true">A</span>Adil</li>
-              <li><span class="avatar" aria-hidden="true">H</span>Harrison</li>
-              <li><span class="avatar" aria-hidden="true">R</span>Rashen</li>
-              <li><span class="avatar" aria-hidden="true">S</span>Shahad</li>
-            </ul>
-            <p class="muted team-note">
-              Built for the <a href="https://www.cunytechprep.org/">CUNY Tech Prep</a> data science
-              fellowship.
-            </p>
+            </div>
           </div>
         </div>
       </section>
     </main>
 
     <footer class="site-footer">
-      <div class="wrap footer-row">
-        <p>AutoClipper · MIT License</p>
-        <p>
-          <a href="https://github.com/adillpickles/AutoClipper">Source on GitHub</a>
-          ·
-          <a href="https://github.com/adillpickles/AutoClipper/issues">Issues</a>
-        </p>
+      <div class="wrap footer-grid">
+        <div class="footer-brand">
+          <a class="brand" href="#top" aria-label="AutoClipper, back to top">
+            <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+              <rect width="32" height="32" rx="8" fill="#a78bfa" />
+              <rect x="7" y="15" width="4" height="10" rx="2" fill="#0e0e10" opacity=".55" />
+              <rect x="14" y="7" width="4" height="18" rx="2" fill="#0e0e10" />
+              <rect x="21" y="12" width="4" height="13" rx="2" fill="#0e0e10" opacity=".55" />
+            </svg>
+            <span>AutoClipper</span>
+          </a>
+          <p>
+            Built by Adil, Harrison, Rashen and Shahad for the
+            <a href="https://www.cunytechprep.org/">CUNY Tech Prep</a> data science fellowship.
+          </p>
+          <p class="footer-stack">Python, Polars, LightGBM, FFmpeg, FastAPI and Next.js.</p>
+        </div>
+        <ul class="footer-links">
+          <li><a href="https://github.com/adillpickles/AutoClipper">Source on GitHub</a></li>
+          <li><a href="https://github.com/adillpickles/AutoClipper/releases">Releases</a></li>
+          <li><a href="https://github.com/adillpickles/AutoClipper/issues">Issues</a></li>
+          <li><a href="https://github.com/adillpickles/AutoClipper/blob/main/LICENSE">MIT License</a></li>
+        </ul>
       </div>
     </footer>
 
