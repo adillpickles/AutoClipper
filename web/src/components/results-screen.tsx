@@ -57,7 +57,7 @@ import {
   isClipWorking,
   PENDING_CLIP,
 } from "@/lib/clip-export";
-import { analysisRange } from "@/lib/format";
+import { analysisRange, rankedRange } from "@/lib/format";
 import { isTrimReset, rememberedTrims, type SavedTrim } from "@/lib/job-state";
 import { clipContextOf, displayScores } from "@/lib/score";
 import { TOP_CLIPS } from "@/lib/top-clips";
@@ -437,7 +437,7 @@ function ResultsView({
         channelLogin={summary?.broadcaster_login}
         avatarUrl={summary?.profile_image_url}
         reused={reused}
-        range={analysisRange(options, vod.duration_s)}
+        range={analysisRange(rankedRange(result, options), vod.duration_s)}
         onReanalyze={() => setReanalyzeOpen(true)}
         onDismissReused={() => replaceParam("reused", null)}
       />

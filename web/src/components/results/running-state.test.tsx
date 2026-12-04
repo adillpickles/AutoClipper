@@ -117,11 +117,24 @@ describe("RunningState", () => {
             range_end_s: 3000,
           },
         }}
-        summary={SUMMARY}
+        summary={{ ...SUMMARY, duration_s: 18202 }}
       />,
     );
     expect(screen.getByTestId("analysis-range").textContent).toBe(
       "Analyzing 30:00–50:00 (20 min)",
+    );
+    // A range asked to end past the VOD ends with it, as the worker ranks it.
+    rerender(
+      <RunningState
+        job={{
+          ...job,
+          options: { ...job.options!, range_start_s: 120, range_end_s: 10000 },
+        }}
+        summary={{ ...SUMMARY, duration_s: 360 }}
+      />,
+    );
+    expect(screen.getByTestId("analysis-range").textContent).toBe(
+      "Analyzing 2:00–6:00 (4 min)",
     );
     rerender(<RunningState job={job} summary={SUMMARY} />);
     expect(screen.queryByTestId("analysis-range")).toBeNull();

@@ -6,6 +6,7 @@ import {
   formatSpan,
   formatTime,
   parseTime,
+  rankedRange,
 } from "./format";
 
 describe("parseTime", () => {
@@ -75,6 +76,28 @@ describe("analysisRange", () => {
       analysisRange({ range_start_s: null, range_end_s: null }, 4200),
     ).toBeNull();
     expect(analysisRange(undefined, 4200)).toBeNull();
+  });
+
+  it("keeps a requested range inside the VOD, and drops one that covers all of it", () => {
+    // Asked for 2:00–2:46:40 of a 6-minute VOD: the worker ranks 2:00–6:00.
+    expect(analysisRange({ range_start_s: 120, range_end_s: 10000 }, 360)).toBe(
+      "2:00–6:00 (4 min)",
+    );
+    expect(
+      analysisRange({ range_start_s: null, range_end_s: 10000 }, 360),
+    ).toBeNull();
+    expect(
+      analysisRange({ range_start_s: 0, range_end_s: 360 }, 360),
+    ).toBeNull();
+  });
+
+  it("prefers the result's own ranked range to the job's request", () => {
+    const options = { range_start_s: 120, range_end_s: 10000 };
+    expect(
+      rankedRange({ analysis_range: { start_s: 120, end_s: 300 } }, options),
+    ).toEqual({ range_start_s: 120, range_end_s: 300 });
+    expect(rankedRange({}, options)).toEqual(options);
+    expect(rankedRange({ analysis_range: null }, undefined)).toBeNull();
   });
 
   it("says a span in words", () => {
