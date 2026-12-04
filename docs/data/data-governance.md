@@ -11,7 +11,7 @@ AutoClipper uses TwitchDownloader and yt-dlp for VOD media and chat. These stora
 
 - **Default layout:** git-ignored `data/` and `artifacts/` folders ([storage layout](../architecture/overview.md#5-storage-layout)). `AUTOCLIPPER_DATA_DIR` and `AUTOCLIPPER_ARTIFACTS_DIR` can point to local or shared directories; hosted storage can be integrated with deployment work.
 - Collect a VOD once and reuse its media, pseudonymized chat and processed tables through the team's chosen storage. Collection can run on a team machine or worker; each teammate does not need to run the downloaders.
-- **Nothing heavy in git, issues or PRs:** no video, audio, chat dumps, processed data or model weights. Test fixtures are small and synthetic. Screenshots of the app are fine.
+- **Nothing heavy in git, issues or PRs:** no video, audio, chat dumps, processed data or model weights. Test fixtures are small and synthetic. Screenshots of the app are fine, and so is the landing page's short silent walkthrough video (`site/assets/demo.*`).
 - Secrets (`.env`, Twitch credentials, API keys) are never committed. Share them with teammates privately.
 
 The private pilot collection README prohibits public posting of statistics derived
