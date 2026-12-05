@@ -353,44 +353,52 @@ namespace AutoClipper.Launcher
                     {
                         using (item)
                         {
-                            string exePath = item["ExecutablePath"] as string;
-                            if (string.IsNullOrEmpty(exePath))
+                            try
                             {
-                                continue;
+                                string exePath = item["ExecutablePath"] as string;
+                                if (string.IsNullOrEmpty(exePath))
+                                {
+                                    continue;
+                                }
+                                string normExe = LauncherLogic.NormalizePathSafe(exePath);
+                                if (!allowedExes.Contains(normExe))
+                                {
+                                    continue;
+                                }
+                                string commandLine = item["CommandLine"] as string;
+                                if (!LauncherLogic.CommandLineUsesProfile(commandLine, profileDir))
+                                {
+                                    continue;
+                                }
+                                int pid = Convert.ToInt32(item["ProcessId"], CultureInfo.InvariantCulture);
+                                if (pid == selfPid || pid <= 0)
+                                {
+                                    continue;
+                                }
+                                string creationRaw = item["CreationDate"] as string;
+                                long creationTicks;
+                                if (!LauncherLogic.TryParseWmiCreationDateToFileTimeUtc(creationRaw, out creationTicks))
+                                {
+                                    continue;
+                                }
+                                CandidateProcess proc = new CandidateProcess();
+                                proc.Pid = pid;
+                                proc.ExePath = exePath;
+                                proc.CreationFileTimeUtc = creationTicks;
+                                proc.IsHelper = LauncherLogic.CommandLineIsBrowserHelper(commandLine);
+                                if (proc.IsHelper)
+                                {
+                                    helperProcs.Add(proc);
+                                }
+                                else
+                                {
+                                    mainProcs.Add(proc);
+                                }
                             }
-                            string normExe = LauncherLogic.NormalizePathSafe(exePath);
-                            if (!allowedExes.Contains(normExe))
+                            catch
                             {
-                                continue;
-                            }
-                            string commandLine = item["CommandLine"] as string;
-                            if (!LauncherLogic.CommandLineUsesProfile(commandLine, profileDir))
-                            {
-                                continue;
-                            }
-                            int pid = Convert.ToInt32(item["ProcessId"], CultureInfo.InvariantCulture);
-                            if (pid == selfPid || pid <= 0)
-                            {
-                                continue;
-                            }
-                            string creationRaw = item["CreationDate"] as string;
-                            long creationTicks;
-                            if (!LauncherLogic.TryParseWmiCreationDateToFileTimeUtc(creationRaw, out creationTicks))
-                            {
-                                continue;
-                            }
-                            CandidateProcess proc = new CandidateProcess();
-                            proc.Pid = pid;
-                            proc.ExePath = exePath;
-                            proc.CreationFileTimeUtc = creationTicks;
-                            proc.IsHelper = LauncherLogic.CommandLineIsBrowserHelper(commandLine);
-                            if (proc.IsHelper)
-                            {
-                                helperProcs.Add(proc);
-                            }
-                            else
-                            {
-                                mainProcs.Add(proc);
+                                // Skip any single process whose metadata or arguments are malformed
+                                // so valid stale browser processes in the same scan are still found.
                             }
                         }
                     }

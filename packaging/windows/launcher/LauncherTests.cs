@@ -457,12 +457,70 @@ namespace AutoClipper.Launcher
                     "chrome.exe --user-data-dir=\"" + profile + "\" -- https://example.com",
                     profile),
                 "switch before -- still matches");
-            // Relative profile path cannot be established safely.
+            // Non-canonical switch spellings (-user-data-dir, /user-data-dir, uppercase) are rejected
+            // alone and make the effective profile ambiguous when paired with --user-data-dir=.
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    "chrome.exe -user-data-dir=\"" + profile + "\"",
+                    profile),
+                "single-dash -user-data-dir= must not match");
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    "chrome.exe /user-data-dir=\"" + profile + "\"",
+                    profile),
+                "slash /user-data-dir= must not match");
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    "chrome.exe --USER-DATA-DIR=\"" + profile + "\"",
+                    profile),
+                "uppercase --USER-DATA-DIR= must not match");
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    "chrome.exe --user-data-dir=\"" + profile + "\" -user-data-dir=\"" + other + "\"",
+                    profile),
+                "single-dash alias alongside --user-data-dir= makes profile ambiguous");
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    "chrome.exe --user-data-dir=\"" + profile + "\" /user-data-dir=\"" + other + "\"",
+                    profile),
+                "slash alias alongside --user-data-dir= makes profile ambiguous");
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    "chrome.exe --user-data-dir=\"" + profile + "\" -user-data-dir=\"" + profile + "\"",
+                    profile),
+                "single-dash alias with same value still treated as ambiguous");
+            // Only fully qualified drive (C:\...) or UNC (\\server\share) paths are accepted;
+            // drive-relative, root-relative, relative, and malformed values must return false without throwing.
+            Assert(LauncherLogic.IsFullyQualifiedWindowsPath(@"C:\Users\Alice\edge-profile"), "drive path qualified");
+            Assert(LauncherLogic.IsFullyQualifiedWindowsPath(@"\\server\share\edge-profile"), "UNC path qualified");
+            Assert(!LauncherLogic.IsFullyQualifiedWindowsPath(@"C:edge-profile"), "drive-relative path rejected");
+            Assert(!LauncherLogic.IsFullyQualifiedWindowsPath(@"\edge-profile"), "current-drive-relative path rejected");
+            Assert(!LauncherLogic.IsFullyQualifiedWindowsPath(@"\\?\C:\edge-profile"), "device path rejected");
+            Assert(
+                LauncherLogic.CommandLineUsesProfile(
+                    @"chrome.exe --user-data-dir=\\server\share\edge-profile",
+                    @"\\server\share\edge-profile"),
+                "UNC profile path matches");
             Assert(
                 !LauncherLogic.CommandLineUsesProfile(
                     "chrome.exe --user-data-dir=edge-profile",
                     profile),
                 "relative profile path must not match");
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    "chrome.exe --user-data-dir=C:edge-profile",
+                    profile),
+                "drive-relative profile path must not match");
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    @"chrome.exe --user-data-dir=\edge-profile",
+                    profile),
+                "current-drive-relative profile path must not match");
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    @"chrome.exe --user-data-dir=C:\bad<>|path",
+                    profile),
+                "malformed profile path must return false without throwing");
             // Decoys with the flag embedded inside another argument must NEVER match.
             Assert(
                 !LauncherLogic.CommandLineUsesProfile(

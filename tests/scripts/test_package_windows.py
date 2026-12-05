@@ -1367,7 +1367,7 @@ def test_windows_launcher_clears_stale_browser_without_record_and_spares_other_e
 
     proc1 = subprocess.Popen(cmd, env=env)
     browser_pid1 = 0
-    decoy_browser: subprocess.Popen[bytes] | None = None
+    decoys: list[subprocess.Popen[bytes]] = []
     try:
         _, browser_pid1 = _wait_tracked()
         # Confirm the browser record lives in the user-private state folder, not inside data_dir.
@@ -1380,37 +1380,43 @@ def test_windows_launcher_clears_stale_browser_without_record_and_spares_other_e
         assert _win_pid_alive(browser_pid1)
         record_path.unlink()
 
-        # Also start a decoy of the SAME browser binary whose earlier switch names our profile
-        # but whose EFFECTIVE (last) --user-data-dir is a different profile folder.
+        # Start decoys of the SAME browser binary covering:
+        # - malformed path (must skip only that process without aborting the scan!),
+        # - conflicting duplicate switches,
+        # - single-dash and slash aliases,
+        # - drive-relative and current-drive-relative paths.
         decoy_env = dict(os.environ)
         decoy_env.pop("STUB_BROWSER_STATE", None)
-        decoy_browser = subprocess.Popen(
-            [
-                str(browser_exe),
-                f"--user-data-dir={profile_dir}",
-                f"--user-data-dir={other_profile}",
-            ],
-            env=decoy_env,
-        )
-        time.sleep(0.5)
-        assert decoy_browser.poll() is None
+        decoy_arg_lists = [
+            [r"--user-data-dir=C:\bad<>|path"],
+            [f"--user-data-dir={profile_dir}", f"--user-data-dir={other_profile}"],
+            [f"-user-data-dir={profile_dir}"],
+            [f"/user-data-dir={profile_dir}"],
+            ["--user-data-dir=C:edge-profile"],
+            [r"--user-data-dir=\edge-profile"],
+        ]
+        for decoy_args in decoy_arg_lists:
+            decoys.append(subprocess.Popen([str(browser_exe), *decoy_args], env=decoy_env))
+        time.sleep(0.6)
+        assert all(d.poll() is None for d in decoys)
 
-        # Relaunch: must kill stale browser_pid1 via UTC-converted WMI time while sparing decoy!
+        # Relaunch: kill stale browser_pid1 via UTC-converted WMI time while sparing all decoys.
         state_file.unlink(missing_ok=True)
         proc2 = subprocess.Popen(cmd, env=env)
         try:
             hwnd2, browser_pid2 = _wait_tracked(prev_pid=browser_pid1)
             assert not _win_pid_alive(browser_pid1), (
-                "Stale browser must be cleared via WMI scan even when browser record is missing"
+                "Stale browser must be cleared via WMI scan even when record is missing "
+                "and a malformed-path process is present in the same scan"
             )
-            assert decoy_browser.poll() is None, (
-                "Separate browser whose effective --user-data-dir is another folder must survive"
-            )
+            for idx, d in enumerate(decoys):
+                assert d.poll() is None, f"Decoy {idx} ({decoy_arg_lists[idx]}) must survive"
             assert browser_pid2 != browser_pid1
 
             user32.PostMessageW(ctypes.c_void_p(hwnd2), wm_close, 0, 0)
             assert proc2.wait(timeout=15) == 0
-            assert decoy_browser.poll() is None
+            for idx, d in enumerate(decoys):
+                assert d.poll() is None, f"Decoy {idx} ({decoy_arg_lists[idx]}) died on shutdown"
         finally:
             if proc2.poll() is None:
                 proc2.kill()
@@ -1421,7 +1427,8 @@ def test_windows_launcher_clears_stale_browser_without_record_and_spares_other_e
             proc1.wait(timeout=5)
         if browser_pid1 and _win_pid_alive(browser_pid1):
             subprocess.run(["taskkill", "/F", "/PID", str(browser_pid1)], check=False)
-        if decoy_browser is not None and decoy_browser.poll() is None:
-            decoy_browser.kill()
-            decoy_browser.wait(timeout=5)
+        for d in decoys:
+            if d.poll() is None:
+                d.kill()
+                d.wait(timeout=5)
         record_path.unlink(missing_ok=True)
