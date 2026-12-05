@@ -24,6 +24,7 @@ export. Highlights videos are real too (#72): the worker joins the job's resolve
 
 import contextlib
 import functools
+import hashlib
 import itertools
 import json
 import logging
@@ -1024,6 +1025,7 @@ class MockService:
     # `mock.build_filmstrip`.
     filmstrip_builder: FilmstripBuilder | None = field(default=None, kw_only=True)
     facecam_detector: FacecamDetector | None = field(default=None, kw_only=True)
+    record_rendered_captions: bool = field(default=False, kw_only=True)
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False)
     _store: JobStore = field(init=False)
     _next_seq: int = field(default=0, init=False)
@@ -5918,14 +5920,17 @@ class MockService:
             warnings: list[LayoutWarning] = []
             framings: list[ClipFraming] = []
             burned_captions: list[list[CaptionLine]] = []
+            record_cues = self.record_rendered_captions
             render = self.render
-            if render is render_clip:
-                # Pass the framing detector too so renders and framing agree, and record the
-                # exact burned-in caption lines for downstream review/preview caching.
+            if render is render_clip and (self.facecam_detector is not None or record_cues):
+                # Pass the framing detector so renders and framing agree; record burned-in cues
+                # only when opted in (`AUTOCLIPPER_RECORD_RENDERED_CAPTIONS=1`, sample builds).
                 render = functools.partial(
                     render_clip,
                     facecam_detector=self.facecam_detector,
-                    on_captions=lambda lines: burned_captions.append(list(lines)),
+                    on_captions=(
+                        (lambda lines: burned_captions.append(list(lines))) if record_cues else None
+                    ),
                 )
             try:
                 result = render(
@@ -5962,18 +5967,8 @@ class MockService:
             self._release_segment_path(leased_path)
         if not target.is_file():  # a renderer that returned without writing is a bug
             raise RuntimeError(f"the renderer wrote no file for {record.render_id}")
-        if spec.captions and burned_captions:
-            try:
-                stat = target.stat()
-            except OSError:
-                stat = None
-            if stat is not None:
-                _write_caption_cache(
-                    self.output_dir / "cache" / "rendered_captions" / f"{record.render_id}.json",
-                    {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns},
-                    burned_captions[-1],
-                    source="rendered",
-                )
+        if record_cues and spec.captions and burned_captions:
+            _write_rendered_captions_sidecar(target, record.render_id, burned_captions[-1])
         framing = framings[-1] if framings else None
         with self._lock:
             if any(warning.detection_failed for warning in warnings):
@@ -6107,17 +6102,50 @@ def _read_caption_cache(path: Path, stamp: Mapping[str, int]) -> list[CaptionLin
         return None
 
 
+def _write_rendered_captions_sidecar(
+    target: Path, render_id: str, lines: Sequence[CaptionLine]
+) -> None:
+    """Write the renderer's burned-in cue sidecar next to `target` (best effort, opt-in only)."""
+    sidecar = target.with_suffix(".captions.json")
+    partial: Path | None = None
+    try:
+        digest = hashlib.sha256()
+        with target.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(chunk)
+        payload = {
+            "version": _CAPTION_CACHE_VERSION,
+            "source": "rendered",
+            "render_id": render_id,
+            "mp4_sha256": digest.hexdigest(),
+            "lines": [
+                {
+                    "text": line.text,
+                    "start_s": line.start_s,
+                    "end_s": line.end_s,
+                    "words": [[w.text, w.start_s, w.end_s] for w in line.words],
+                }
+                for line in lines
+            ],
+        }
+        partial = target.parent / f".{sidecar.name}.{os.getpid()}-{secrets.token_hex(6)}.part"
+        partial.write_text(json.dumps(payload), encoding="utf-8")
+        replace_with_retry(partial, sidecar)
+        partial = None
+    except OSError as exc:
+        log.warning("couldn't write rendered caption sidecar at %s: %s", sidecar, exc)
+    finally:
+        if partial is not None:
+            with contextlib.suppress(OSError):
+                partial.unlink(missing_ok=True)
+
+
 def _write_caption_cache(
-    path: Path,
-    stamp: Mapping[str, int],
-    lines: Sequence[CaptionLine],
-    *,
-    source: str = "retranscribed",
+    path: Path, stamp: Mapping[str, int], lines: Sequence[CaptionLine]
 ) -> None:
     """Cache `lines` at `path` (best effort: a failure only means transcribing again)."""
     data = {
         "version": _CAPTION_CACHE_VERSION,
-        "source": source,
         "file": dict(stamp),
         "lines": [
             {
