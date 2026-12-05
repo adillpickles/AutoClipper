@@ -1142,13 +1142,28 @@ def test_a_sample_video_that_cant_be_made_is_not_found(
 def test_allowed_hosts_reject_other_host_headers(
     make_client: Callable[..., tuple[TestClient, MockService]],
 ) -> None:
-    # The desktop launcher pins the API to its loopback address (#70, § 9.4).
+    # The desktop launcher pins the API to its loopback address (#70, § 9.4), including preflights.
     _, service = make_client()
-    app = create_app(service, allowed_hosts=["127.0.0.1:47301"], instance_id="launch-7")
+    app = create_app(
+        service,
+        cors_origins=("http://127.0.0.1:47300",),
+        allowed_hosts=["127.0.0.1:47301"],
+        instance_id="launch-7",
+    )
+    preflight_headers = {
+        "Origin": "http://127.0.0.1:47300",
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "Content-Type",
+    }
     with TestClient(app, base_url="http://127.0.0.1:47301") as http:
         ok = http.get(f"{API}/health")
         rebound = http.get(f"{API}/health", headers={"Host": "evil.example:47301"})
         other_port = http.get(f"{API}/jobs", headers={"Host": "127.0.0.1:8000"})
+        ok_preflight = http.options(f"{API}/jobs", headers=preflight_headers)
+        rebound_preflight = http.options(
+            f"{API}/jobs",
+            headers={**preflight_headers, "Host": "evil.example:47301"},
+        )
 
     assert ok.status_code == 200
     assert ok.headers["x-autoclipper-instance"] == "launch-7"
@@ -1156,6 +1171,13 @@ def test_allowed_hosts_reject_other_host_headers(
     assert error_code(rebound) == "host_not_allowed"
     assert rebound.headers["x-autoclipper-instance"] == "launch-7"
     assert other_port.status_code == 421
+    assert ok_preflight.status_code == 200
+    assert ok_preflight.headers["access-control-allow-origin"] == "http://127.0.0.1:47300"
+    assert ok_preflight.headers["x-autoclipper-instance"] == "launch-7"
+    assert rebound_preflight.status_code == 421
+    assert error_code(rebound_preflight) == "host_not_allowed"
+    assert rebound_preflight.headers["x-autoclipper-instance"] == "launch-7"
+    assert "access-control-allow-origin" not in rebound_preflight.headers
 
 
 def test_without_allowed_hosts_any_host_is_answered(client: TestClient) -> None:
