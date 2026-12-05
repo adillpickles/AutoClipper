@@ -16,6 +16,7 @@ import { IconButton } from "@/components/ui/icon-button";
 import { BrandMark, MenuIcon } from "@/components/ui/icons";
 
 import { AutoProcessor } from "./auto-processor";
+import { DesktopConfigGuard } from "./desktop-config-guard";
 import { MOBILE_DRAWER_ID, MobileDrawer } from "./mobile-drawer";
 import { ActiveJobsContext, useActiveJobs } from "./running-jobs";
 import { ShellStatus } from "./shell-status";
@@ -152,6 +153,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               slotRef={setSlot}
               barRef={setBar}
             />
+            <DesktopConfigGuard />
             <div className="flex flex-1 flex-col">{children}</div>
           </div>
         </div>

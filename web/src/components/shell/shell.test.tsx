@@ -69,6 +69,7 @@ vi.mock("next/link", () => ({
 }));
 
 vi.mock("@/lib/api/client", () => ({
+  isDesktopConfigMissing: () => false,
   isMockMode: () => state.mockMode,
   getApiClient: () => ({
     listJobs: state.listJobs,
