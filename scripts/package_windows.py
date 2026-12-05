@@ -49,8 +49,17 @@ ROOT_FILES = {
 LAUNCHER_SOURCES = (
     "packaging/windows/launcher/LauncherLogic.cs",
     "packaging/windows/launcher/NativeMethods.cs",
+    "packaging/windows/launcher/ChildProcess.cs",
+    "packaging/windows/launcher/BrowserSession.cs",
+    "packaging/windows/launcher/InstancePipe.cs",
     "packaging/windows/launcher/SetupForm.cs",
     "packaging/windows/launcher/Program.cs",
+)
+LAUNCHER_REFERENCES = (
+    "System.Windows.Forms.dll",
+    "System.Drawing.dll",
+    "System.Core.dll",
+    "System.Management.dll",
 )
 INNO_SCRIPT = "packaging/windows/AutoClipper.iss"
 
@@ -87,8 +96,12 @@ PRIVATE_SETTINGS = {
 STRIPPED_WEB_ENV = (
     "NEXT_PUBLIC_API_ORIGIN",
     "NEXT_PUBLIC_API_MODE",
+    "NEXT_PUBLIC_DESKTOP_APP",
     "AUTOCLIPPER_RUNTIME_API_ORIGIN",
     "AUTOCLIPPER_RUNTIME_API_MODE",
+    "AUTOCLIPPER_RUNTIME_INSTANCE_ID",
+    "AUTOCLIPPER_SAMPLE_URL",
+    "AUTOCLIPPER_SAMPLE_DIR",
 )
 
 
@@ -414,7 +427,7 @@ def compile_launcher(
         "/platform:x64",
         "/warnaserror+",
         f"/out:{out_exe}",
-        "/reference:System.Windows.Forms.dll,System.Drawing.dll,System.Core.dll",
+        f"/reference:{','.join(LAUNCHER_REFERENCES)}",
     ]
     if icon_path.is_file():
         cmd.append(f"/win32icon:{icon_path}")

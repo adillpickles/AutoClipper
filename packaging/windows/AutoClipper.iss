@@ -46,11 +46,20 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
+[InstallDelete]
+; Clear managed application files from an earlier version before unpacking the new payload so
+; removed Python modules or web assets don't linger across upgrades. Keep .venv, Python/uv
+; caches, and user data in %LOCALAPPDATA%\AutoClipper intact.
+Type: filesandordirs; Name: "{app}\app"
+Type: filesandordirs; Name: "{app}\runtime\uv"
+Type: filesandordirs; Name: "{app}\runtime\node"
+
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\AutoClipper"; Filename: "{app}\AutoClipper.exe"; IconFilename: "{app}\AutoClipper.ico"; Comment: "Find and export highlights from Twitch VODs"
+Name: "{autoprograms}\Repair AutoClipper"; Filename: "{app}\AutoClipper.exe"; Parameters: "--repair"; IconFilename: "{app}\AutoClipper.ico"; Comment: "Reinstall AutoClipper's Python environment and captions"
 Name: "{autodesktop}\AutoClipper"; Filename: "{app}\AutoClipper.exe"; IconFilename: "{app}\AutoClipper.ico"; Comment: "Find and export highlights from Twitch VODs"; Tasks: desktopicon
 
 [Run]
