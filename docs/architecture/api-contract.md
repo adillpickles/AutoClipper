@@ -594,6 +594,23 @@ Errors: `422 invalid_vod_link` (not a VOD link or ID), `404 vod_unavailable` (Tw
 | `n_windows` | int, optional | 10 s windows scored ([labeling](../data/labeling.md)). Omitted when nothing was scored (no chat or audio, so viewer clips ranked alone). |
 | `activity` | `Activity`, optional | Chat rate and loudness over the whole stream, downsampled for the results timeline (#213). Omitted when neither chat nor audio arrived, and in results saved before it existed; the timeline then draws no curve. |
 | `analysis_range` | `AnalysisRange`, optional | The part of the VOD that was ranked, when the job (or `autoclipper analyze --range`) asked for one (#265): `start_s` and `end_s` (floats, `0 ≤ start_s < end_s ≤ vod.duration_s`), the end already clamped to the VOD's. Omitted for the whole VOD, including a range that covers all of it, and in results saved before it existed. Every candidate lies inside it; `activity`, `n_chat_messages` and `n_viewer_clips_total` still describe the whole VOD, while `n_windows` counts the windows inside the range. |
+| `window_scores` | `WindowScores`, optional | Exact per-window rank scores and peak-selection trace inside the ranked span (#354): one score per 10 s window in `ranked_windows` (after the #192 ranking rules when `rules_applied` is true), the smoothed score series used for peak picking, every snapped local maximum (`peak_indices`), the subset surviving `min_gap_s` non-max suppression (`kept_peak_indices`), and each returned candidate's peak window (`candidate_peaks`). Omitted when no windows were scored (`no_signals`), and in results saved before it existed. |
+
+`WindowScores`:
+
+| Field | Type | Notes |
+|---|---|---|
+| `start_s` | float | Start time in VOD seconds of window `0` (`≥ 0`, inside `analysis_range` when set) |
+| `window_s` | float | Window length in seconds (default `10.0`) |
+| `stride_s` | float | Stride between window starts in seconds (default `10.0`). Window `i` covers `[start_s + i * stride_s, min(start_s + i * stride_s + window_s, vod.duration_s))`. |
+| `scores` | list<float> | Rank score per window entering candidate generation (rounded to 4 decimals; length equals `n_windows` when set) |
+| `smoothed` | list<float> | Centred rolling mean of `scores` over `smooth_windows` windows (same length as `scores`, rounded to 4 decimals) |
+| `smooth_windows` | int | Window count of the smoothing span (default `3`) |
+| `min_gap_s` | float | Non-max suppression spacing between kept peak window starts in seconds (default `60.0`) |
+| `rules_applied` | bool | Whether the #192 ranking rules adjusted `scores` before candidate generation |
+| `peak_indices` | list<int> | Strictly increasing 0-based indices into `scores` of every snapped local maximum before non-max suppression |
+| `kept_peak_indices` | list<int> | Subset of `peak_indices` surviving `min_gap_s` non-max suppression |
+| `candidate_peaks` | list<`CandidatePeak`> | `{ "candidate_id": str, "window_index": int }` mapping each returned candidate to its peak window index |
 
 `Activity` (built by `autoclipper.features.activity` from the per-window `chat_msg_rate` and `audio_rms_mean` the pipeline already computed; no new signal):
 
@@ -690,6 +707,7 @@ The server checks every result against these before returning it, and the CLI be
 7. `n_viewer_clips_total` is `null` exactly when `warnings` contains `viewer_clips_missing`, and then every candidate is `discovered`. Otherwise `n_viewer_clips ≤ n_viewer_clips_total` for every candidate.
 8. When `activity` is present, its `n` points start inside the VOD and cover it except a tail shorter than half a window (5 s), which has no window: `(n - 1) * step_s < vod.duration_s ≤ n * step_s + 5`.
 9. When `analysis_range` is present, `0 ≤ start_s < end_s ≤ vod.duration_s` and every candidate lies inside it: `analysis_range.start_s ≤ start_s` and `end_s ≤ analysis_range.end_s`.
+10. When `window_scores` is present, `smoothed` matches `scores` in length (and matches `n_windows` when set), every window starts before `vod.duration_s` (and lies inside `analysis_range` when set), `kept_peak_indices` is a sorted unique subset of `peak_indices` within `0..len(scores)-1`, and every `candidate_peaks` entry references a valid candidate ID and window index.
 
 Candidates may overlap each other; the timeline has to cope with overlapping markers.
 

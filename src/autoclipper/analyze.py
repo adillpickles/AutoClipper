@@ -73,6 +73,7 @@ from autoclipper.analysis import (
     Candidate,
     ScorerInfo,
     VodSummary,
+    WindowScores,
 )
 from autoclipper.export.captions import DEFAULT_MODEL as DEFAULT_WHISPER_MODEL
 from autoclipper.export.captions import Transcriber
@@ -111,7 +112,7 @@ from autoclipper.models.baselines import ChatLoudness, ChatSpike, Loudness
 from autoclipper.models.candidates import (
     MomentInput,
     candidate_params_for,
-    generate_candidates,
+    generate_candidates_with_trace,
 )
 from autoclipper.models.explain import candidate_stats, explain_candidates
 from autoclipper.models.ranking_rules import (
@@ -621,6 +622,7 @@ def analyze_vod(
     audio_wav: Path | None = None
     ruled: RuledScores | None = None
     flags: dict[str, tuple[str, ...]] = {}
+    window_scores: WindowScores | None = None
     if scored is None:  # neither signal family arrived, and moments exist
         # Viewer-clip moments alone rank, in stream order; the scorer field records that
         # no signal scored anything (a zero score everywhere would invent a peak at 0 s).
@@ -639,9 +641,9 @@ def analyze_vod(
             scores = ruled.scores
         audio_wav = normalized_audio_path(data_dir, video_id) if audio_ok else None
         ranked_scores = scores
-        candidates = _timed(
+        candidates, window_scores = _timed(
             "candidates",
-            lambda: generate_candidates(
+            lambda: generate_candidates_with_trace(
                 ranked_scores,
                 duration_s=vod.duration_s,
                 features=features,
@@ -649,6 +651,7 @@ def analyze_vod(
                 audio_path=audio_wav,
                 params=candidate_params,
                 bounds_s=span,
+                rules_applied=ruled is not None,
             ),
         )
         if ruled is not None:
@@ -743,6 +746,7 @@ def analyze_vod(
             ),
         ),
         analysis_range=None if span is None else AnalysisRange(start_s=span[0], end_s=span[1]),
+        window_scores=window_scores,
     )
     path = result_path(artifacts_dir, video_id, out_path)
     _write_result(path, result)

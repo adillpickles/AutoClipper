@@ -1608,6 +1608,78 @@ def test_analyze_explanations_preserve_candidate_order_and_scores(
         assert raw.reason is None
 
 
+def test_analyze_writes_window_scores_for_whole_and_ranged_runs(
+    tmp_path: Path, lexicon: Lexicon
+) -> None:
+    """`analyze_vod` records the exact rule-adjusted 10 s rank scores, smoothed curve, raw/kept
+    peaks and candidate peak indices inside the ranked span (#354)."""
+    root = tmp_path / "synthetic"
+    generate_dataset(root, seed=1)
+    vods = pl.read_parquet(root / "processed" / "vods.parquet")
+    video_id = str(vods["video_id"][0])
+    _adapt_clip_snapshot(root, video_id)
+
+    whole = analyze_vod(
+        video_id,
+        data_dir=root,
+        artifacts_dir=tmp_path / "artifacts-whole",
+        tools=IngestTools(),
+        lexicon=lexicon,
+        clock=lambda: NOW,
+    )
+    assert whole.window_scores is not None
+    ws = whole.window_scores
+    assert ws.start_s == 0.0
+    assert ws.window_s == 10.0
+    assert ws.stride_s == 10.0
+    assert len(ws.scores) == whole.n_windows
+    assert len(ws.smoothed) == len(ws.scores)
+    assert ws.rules_applied is True
+    assert set(ws.kept_peak_indices) <= set(ws.peak_indices)
+    by_id = {cp.candidate_id: cp.window_index for cp in ws.candidate_peaks}
+    assert set(by_id) == {c.candidate_id for c in whole.candidates}
+    for cand in whole.candidates:
+        assert ws.scores[by_id[cand.candidate_id]] == pytest.approx(cand.score, abs=1e-4)
+
+    # Non-grid range [13, 78): only the 5 wholly contained VOD-aligned windows [20, 70) are scored.
+    ranged = analyze_vod(
+        video_id,
+        data_dir=root,
+        artifacts_dir=tmp_path / "artifacts-ranged",
+        tools=IngestTools(),
+        lexicon=lexicon,
+        range_start_s=13.0,
+        range_end_s=78.0,
+        clock=lambda: NOW,
+    )
+    assert ranged.n_windows == 5
+    assert ranged.window_scores is not None
+    assert ranged.window_scores.start_s == 20.0
+    assert len(ranged.window_scores.scores) == 5
+
+
+def test_analyze_omits_window_scores_for_no_signals_viewer_clip_fallback(
+    tmp_path: Path, chat_binary: Path, lexicon: Lexicon
+) -> None:
+    """When neither chat nor audio arrives, viewer clips rank alone and window_scores is omitted."""
+    result = analyze_vod(
+        VIDEO_ID,
+        data_dir=tmp_path / "data",
+        artifacts_dir=tmp_path / "artifacts",
+        tools=tools(
+            chat_binary,
+            chat=FakeChatTool(returncode=1),
+            downloader=FakeDownloader(None, RuntimeError("no audio")),
+        ),
+        lexicon=lexicon,
+        clock=lambda: NOW,
+    )
+    assert result.scorer.name == "no_signals"
+    assert result.n_windows is None
+    assert result.window_scores is None
+    assert result.candidates
+
+
 def _silence_wav_start(path: Path, seconds: float) -> None:
     """Overwrite the first `seconds` of a 16-bit PCM WAV with digital silence."""
     import wave
