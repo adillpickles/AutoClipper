@@ -560,3 +560,34 @@ def test_trace_rejects_variable_end_times_but_keeps_short_vod_tail() -> None:
     assert trace_tail is not None
     assert (trace_tail.start_s, trace_tail.window_s, trace_tail.stride_s) == (0.0, 10.0, 10.0)
     assert len(trace_tail.scores) == 3
+
+    # Late in a long VOD (~5.5 h), default relative tolerance would hide a 0.1 s short middle
+    # window (20019.9 vs 20020.0); rtol=0 with absolute tolerance rejects it while keeping a tail.
+    late_short_middle = pl.DataFrame(
+        {
+            "window_id": ["w0", "w1", "w2"],
+            "start_s": [20000.0, 20010.0, 20020.0],
+            "end_s": [20010.0, 20019.9, 20030.0],
+            "score": [0.5, 3.0, 0.2],
+        }
+    )
+    candidates_late_var, trace_late_var = generate_candidates_with_trace(
+        late_short_middle, duration_s=20030.0
+    )
+    assert candidates_late_var
+    assert trace_late_var is None
+
+    late_valid_tail = pl.DataFrame(
+        {
+            "window_id": ["w0", "w1", "w2"],
+            "start_s": [20000.0, 20010.0, 20020.0],
+            "end_s": [20010.0, 20020.0, 20026.0],
+            "score": [0.5, 3.0, 0.2],
+        }
+    )
+    candidates_late_tail, trace_late_tail = generate_candidates_with_trace(
+        late_valid_tail, duration_s=20026.0
+    )
+    assert candidates_late_tail
+    assert trace_late_tail is not None
+    assert trace_late_tail.start_s == 20000.0

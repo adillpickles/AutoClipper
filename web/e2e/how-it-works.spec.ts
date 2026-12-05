@@ -36,16 +36,28 @@ test("first tap, keyboard controls, role=img separation and ?job= work at 375 px
     page.getByTestId("score-curve-image").locator("button, select"),
   ).toHaveCount(0);
 
-  // First click on a viewer-moment diamond selects it and KEEPS the readout selected.
+  // First tap on the displayed center of a viewer-moment diamond selects it and KEEPS the readout.
   const firstMoment = page.getByTestId("viewer-moment-marker").first();
-  await firstMoment.click();
+  await firstMoment.scrollIntoViewIfNeeded();
+  const momentBox = await firstMoment.boundingBox();
+  expect(momentBox).not.toBeNull();
+  await page.mouse.click(
+    momentBox!.x + momentBox!.width / 2,
+    momentBox!.y + momentBox!.height / 2,
+  );
   const signalsReadout = page.getByTestId("signals-marker-readout");
   await expect(signalsReadout).toContainText("Viewer-clip moment #");
   await expect(page.getByTestId("signals-marker-clear")).toBeVisible();
 
-  // First click on a suppressed snapped peak dot selects it and KEEPS the readout selected.
+  // First tap on the displayed center of the suppressed snapped peak dot selects that exact dot.
   const suppressedPeak = page.getByTestId("suppressed-peak").first();
-  await suppressedPeak.click();
+  await suppressedPeak.scrollIntoViewIfNeeded();
+  const peakBox = await suppressedPeak.boundingBox();
+  expect(peakBox).not.toBeNull();
+  await page.mouse.click(
+    peakBox!.x + peakBox!.width / 2,
+    peakBox!.y + peakBox!.height / 2,
+  );
   const scoreReadout = page.getByTestId("score-peak-readout");
   await expect(scoreReadout).toContainText("Suppressed snapped peak");
 

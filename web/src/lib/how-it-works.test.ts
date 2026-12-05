@@ -11,6 +11,7 @@ import {
   expectedWindowCount,
   findSmoothedLocalMaxima,
   formatRankScore,
+  hitTestDisplayedDots,
   resolveRankedRange,
   scorerDisplayInfo,
   summarizeSignals,
@@ -304,6 +305,41 @@ describe("buildSavedScoreCurve & windowedActivityPaths", () => {
   it("returns null for legacy results without window_scores", () => {
     expect(buildSavedScoreCurve(null, 360)).toBeNull();
     expect(buildSavedScoreCurve(undefined, 360)).toBeNull();
+  });
+
+  it("handles projected window_scores missing candidate_peaks without throwing", () => {
+    const partial = {
+      ...EXAMPLE.window_scores!,
+      candidate_peaks: undefined as unknown as [],
+    };
+    const curve = buildSavedScoreCurve(partial, EXAMPLE.vod.duration_s);
+    expect(curve).not.toBeNull();
+    expect(curve!.snappedPeakCount).toBe(4);
+  });
+
+  it("hitTestDisplayedDots selects the nearest distinct dot, flags overlapping dots as ambiguous, and ignores distant taps", () => {
+    // Distinct suppressed dot at (24, 92) and nearby kept dot at (32, 62): tapping suppressed hits suppressed.
+    const dots = [
+      { id: "suppressed_61", x: 24, y: 92 },
+      { id: "kept_81", x: 32, y: 62 },
+    ];
+    expect(hitTestDisplayedDots(dots, 24, 92)).toEqual({
+      kind: "hit",
+      id: "suppressed_61",
+    });
+    expect(hitTestDisplayedDots(dots, 32, 62)).toEqual({
+      kind: "hit",
+      id: "kept_81",
+    });
+    // Blank space beyond 20 px radius misses cleanly.
+    expect(hitTestDisplayedDots(dots, 120, 40)).toEqual({ kind: "miss" });
+
+    // Visually overlapping dots (< 6 px apart) report ambiguous so the UI directs users to the selector.
+    const overlapping = [
+      { id: "a", x: 50, y: 50 },
+      { id: "b", x: 53, y: 51 },
+    ];
+    expect(hitTestDisplayedDots(overlapping, 50, 50).kind).toBe("ambiguous");
   });
 
   it("clips activity paths cleanly to non-grid ranges without leaking out-of-viewport bin values, and preserves gaps", () => {
