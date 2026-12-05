@@ -3,26 +3,28 @@ import { describe, expect, it } from "vitest";
 import exampleResult from "@/lib/api/fixtures/result-example.json";
 import type { AnalysisResult, Candidate } from "@/lib/api/types";
 import {
+  buildSavedScoreCurve,
   buildTopTenWalkthrough,
   buildWindowStrip,
   candidateResultsHref,
-  computeActivityScores,
-  detectScorePeaks,
+  clipLengthLabel,
   expectedWindowCount,
-  rollingMean,
+  resolveRankedRange,
   scorerDisplayInfo,
   summarizeSignals,
+  vodAlignedRankedWindows,
   walkthroughSpan,
   windowedActivityPaths,
-  type ScorePoint,
 } from "@/lib/how-it-works";
 import {
   EXPERIMENT_RESULTS,
   LOGREG_COLLINEAR_PAIR,
   LOGREG_TOP_FEATURES,
 } from "@/lib/how-it-works-data";
+import backendSyntheticResult from "@/test/how-it-works-synthetic-result.json";
 
 const EXAMPLE = exampleResult as unknown as AnalysisResult;
+const BACKEND_SYNTHETIC = backendSyntheticResult as unknown as AnalysisResult;
 
 function makeCandidate(
   overrides: Partial<Candidate> & { candidate_id: string; rank: number },
@@ -38,238 +40,170 @@ function makeCandidate(
   };
 }
 
-describe("walkthroughSpan and expectedWindowCount", () => {
-  it("defaults to analysis_range when present and switches to whole VOD", () => {
-    const ranged: AnalysisResult = {
-      ...EXAMPLE,
-      vod: { ...EXAMPLE.vod, duration_s: 7873 },
-      analysis_range: { start_s: 1702, end_s: 2590 },
-    };
-    expect(walkthroughSpan(ranged, "range").span).toEqual({
-      startS: 1702,
-      endS: 2590,
-    });
-    expect(walkthroughSpan(ranged, "whole").span).toEqual({
-      startS: 0,
-      endS: 7873,
-    });
+describe("resolveRankedRange and VOD-aligned windows (Medium 1)", () => {
+  it("counts exact wholly contained VOD-aligned windows for non-grid range [13, 78)", () => {
+    const windows = vodAlignedRankedWindows(120, { startS: 13, endS: 78 });
+    expect(windows.map((w) => [w.startS, w.endS])).toEqual([
+      [20, 30],
+      [30, 40],
+      [40, 50],
+      [50, 60],
+      [60, 70],
+    ]);
+    expect(
+      expectedWindowCount({
+        vod: { duration_s: 120 },
+        n_windows: null,
+        analysis_range: { start_s: 13, end_s: 78 },
+        window_scores: null,
+        scorer: { kind: "heuristic", name: "chat_loudness", run_id: null },
+      }),
+    ).toBe(5);
   });
 
-  it("drops a final partial window shorter than 5 s when n_windows is omitted", () => {
+  it("applies the final < 5 s VOD tail rule before range filtering", () => {
+    expect(vodAlignedRankedWindows(104, null)).toHaveLength(10);
+    expect(vodAlignedRankedWindows(105, null)).toHaveLength(11);
+    expect(
+      vodAlignedRankedWindows(104, { startS: 80, endS: 104 }),
+    ).toHaveLength(2);
+  });
+
+  it("preserves explicit ranges covering >= 98% of the VOD and falls back to legacy job options", () => {
+    const nearlyWhole: AnalysisResult = {
+      ...EXAMPLE,
+      vod: { ...EXAMPLE.vod, duration_s: 360 },
+      analysis_range: { start_s: 0, end_s: 355 },
+    };
+    expect(resolveRankedRange(nearlyWhole)).toEqual({ startS: 0, endS: 355 });
+
+    const legacy: AnalysisResult = {
+      ...EXAMPLE,
+      analysis_range: null,
+    };
+    expect(
+      resolveRankedRange(legacy, { range_start_s: 60, range_end_s: 240 }),
+    ).toEqual({ startS: 60, endS: 240 });
+    expect(
+      walkthroughSpan(legacy, "range", { range_start_s: 60, range_end_s: 240 })
+        .span,
+    ).toEqual({ startS: 60, endS: 240 });
+    expect(
+      walkthroughSpan(legacy, "whole", { range_start_s: 60, range_end_s: 240 })
+        .span,
+    ).toEqual({ startS: 0, endS: 360 });
+  });
+
+  it("returns null window count for no_signals runs when n_windows is absent", () => {
     expect(
       expectedWindowCount({
-        vod: { duration_s: 104 },
+        vod: { duration_s: 360 },
         n_windows: null,
         analysis_range: null,
+        window_scores: null,
+        scorer: { kind: "heuristic", name: "no_signals", run_id: null },
       }),
-    ).toBe(10);
-    expect(
-      expectedWindowCount({
-        vod: { duration_s: 105 },
-        n_windows: null,
-        analysis_range: null,
-      }),
-    ).toBe(11);
-    expect(
-      expectedWindowCount({
-        vod: { duration_s: 7873 },
-        n_windows: 88,
-        analysis_range: { start_s: 1702, end_s: 2590 },
-      }),
-    ).toBe(88);
+    ).toBeNull();
   });
 });
 
-describe("buildWindowStrip (Step 1)", () => {
-  it("builds 12 ten-second windows centered around the #1 candidate and flags overlap & clips", () => {
-    const strip = buildWindowStrip(EXAMPLE);
+describe("buildWindowStrip with true-resolution saved activity bins (High 2)", () => {
+  it("exposes exact per-window rank scores from a backend-produced result", () => {
+    const strip = buildWindowStrip(BACKEND_SYNTHETIC);
+    expect(strip.hasWindowScores).toBe(true);
+    expect(strip.totalWindows).toBe(26);
     expect(strip.windows).toHaveLength(12);
-    expect(strip.totalWindows).toBe(36);
+    expect(strip.windows.every((w) => w.rankScore !== null)).toBe(true);
+    // Activity on a 256 s stream uses 10 s bins (1 bin per window).
     expect(strip.activityStepS).toBe(10);
-    expect(strip.windowsPerActivityBin).toBe(1);
-
-    // c001 is [118, 148): windows overlapping it should be marked inFocusCandidate and topRank = 1.
-    const focused = strip.windows.filter((w) => w.inFocusCandidate);
-    expect(focused.length).toBeGreaterThanOrEqual(3);
-    expect(focused.every((w) => w.topRank === 1)).toBe(true);
-    expect(focused.every((w) => w.hasViewerClips)).toBe(true);
-    // Consecutive 10 s windows.
-    for (let i = 1; i < strip.windows.length; i += 1) {
-      expect(strip.windows[i].startS).toBe(strip.windows[i - 1].startS + 10);
-    }
+    expect(strip.activityBins).toHaveLength(12);
   });
 
-  it("reports windowsPerActivityBin for coarser downsampled activity and marks chat gaps", () => {
-    const gappy: AnalysisResult = {
+  it("never repeats coarse 30 s activity bins across three 10 s cells and flags null gaps", () => {
+    const coarse: AnalysisResult = {
       ...EXAMPLE,
       vod: { ...EXAMPLE.vod, duration_s: 600 },
       n_windows: 60,
+      window_scores: null,
       activity: {
         step_s: 30,
         chat: [1.0, 2.0, null, null, 8.0, 4.0, 2.0, 1.0, 1.5, 1.2],
         loudness: [-30, -28, -26, -24, -14, -20, -28, -30, -29, -31],
       },
     };
-    const strip = buildWindowStrip(gappy, EXAMPLE.candidates[0]);
-    expect(strip.activityStepS).toBe(30);
-    expect(strip.windowsPerActivityBin).toBe(3);
-    // Bins 2 and 3 cover 60..120 s and have null chat.
-    const gapWindows = strip.windows.filter(
-      (w) => w.startS >= 60 && w.startS < 120,
-    );
-    expect(gapWindows.length).toBeGreaterThan(0);
-    expect(gapWindows.every((w) => w.chatMissing)).toBe(true);
+    const strip = buildWindowStrip(coarse, EXAMPLE.candidates[0]);
+    expect(strip.hasWindowScores).toBe(false);
+    expect(strip.windows).toHaveLength(12);
+    expect(strip.windows.every((w) => w.rankScore === null)).toBe(true);
+    // 120 s strip at 30 s per bin = at most 4–5 distinct saved bins (never 12 repeated values).
+    expect(strip.activityBins.length).toBeLessThanOrEqual(5);
+    const gapBins = strip.activityBins.filter((b) => b.chatMissing);
+    expect(gapBins.length).toBeGreaterThan(0);
+    expect(gapBins[0].binEndS - gapBins[0].binStartS).toBe(30);
   });
 });
 
-describe("summarizeSignals (Step 2)", () => {
-  it("finds chat peak, loudness peak and viewer-clipped moments on the example stream", () => {
-    const span = { startS: 0, endS: EXAMPLE.vod.duration_s };
-    const stats = summarizeSignals(EXAMPLE, span);
-    expect(stats.hasChat).toBe(true);
-    expect(stats.hasLoudness).toBe(true);
-    expect(stats.chatPeak?.value).toBeCloseTo(8.058, 3);
-    expect(stats.chatPeak?.timeS).toBe(125);
-    expect(stats.loudnessPeak?.value).toBeCloseTo(-14.1, 1);
-    expect(stats.loudnessPeak?.timeS).toBe(255);
-    expect(stats.nViewerClipsTotal).toBe(4);
-    // c001 (both, 3 clips) and c003 (viewer_clips, 1 clip); c002 is discovered with 0 clips.
-    expect(stats.viewerClipMarkers.map((m) => m.candidateId)).toEqual([
-      "c003",
+describe("summarizeSignals (High 3 & Medium 4)", () => {
+  it("scopes bin peaks, missing-chat gaps and clip-backed candidates strictly to the active span", () => {
+    const zoomed = { startS: 100, endS: 200 };
+    const stats = summarizeSignals(EXAMPLE, zoomed);
+    expect(stats.activityStepS).toBe(10);
+    expect(stats.chatPeakBin).toEqual({
+      value: 8.058,
+      binStartS: 120,
+      binEndS: 130,
+    });
+    // Loudness peak inside [100, 200) is -16.2 dBFS at 130–140 (NOT the whole-VOD -14.1 at 250–260!).
+    expect(stats.loudnessPeakBin).toEqual({
+      value: -16.2,
+      binStartS: 130,
+      binEndS: 140,
+    });
+    // Only c001 overlaps [100, 200); c003 is at [40, 62).
+    expect(stats.clipBackedCandidates.map((m) => m.candidateId)).toEqual([
       "c001",
     ]);
+    expect(stats.spanSummary).toContain("1:40–3:20");
+    expect(stats.spanSummary).toContain("1 clip-backed candidate");
   });
 });
 
-describe("computeActivityScores and detectScorePeaks (Step 3)", () => {
-  it("computes centred 3-window rolling mean ignoring nulls", () => {
-    expect(rollingMean([1, 4, 7, null, 10], 3)).toEqual([
-      2.5,
-      4,
-      5.5,
-      null,
-      10,
-    ]);
-  });
-
-  it("suppresses lower peaks within 60 s of a taller peak and handles plateaus", () => {
-    const points: ScorePoint[] = [
-      {
-        index: 0,
-        startS: 0,
-        endS: 10,
-        midS: 5,
-        chatZ: 0,
-        loudnessZ: 0,
-        rawScore: 0,
-        smoothedScore: 0,
-      },
-      {
-        index: 1,
-        startS: 10,
-        endS: 20,
-        midS: 15,
-        chatZ: 1,
-        loudnessZ: 1,
-        rawScore: 2.0,
-        smoothedScore: 1.5,
-      },
-      {
-        index: 2,
-        startS: 20,
-        endS: 30,
-        midS: 25,
-        chatZ: 0,
-        loudnessZ: 0,
-        rawScore: 0.5,
-        smoothedScore: 0.8,
-      },
-      // Taller peak 30 s away (45 - 15 = 30 < 60): should keep this one and suppress index 1.
-      {
-        index: 3,
-        startS: 40,
-        endS: 50,
-        midS: 45,
-        chatZ: 3,
-        loudnessZ: 2,
-        rawScore: 5.0,
-        smoothedScore: 3.5,
-      },
-      {
-        index: 4,
-        startS: 50,
-        endS: 60,
-        midS: 55,
-        chatZ: 0,
-        loudnessZ: 0,
-        rawScore: 0.1,
-        smoothedScore: 0.2,
-      },
-      // Far plateau peak 100 s away (145 - 45 = 100 >= 60): should be kept, snapping to higher raw score.
-      {
-        index: 5,
-        startS: 130,
-        endS: 140,
-        midS: 135,
-        chatZ: 2,
-        loudnessZ: 1,
-        rawScore: 2.5,
-        smoothedScore: 2.2,
-      },
-      {
-        index: 6,
-        startS: 140,
-        endS: 150,
-        midS: 145,
-        chatZ: 2,
-        loudnessZ: 1,
-        rawScore: 3.2,
-        smoothedScore: 2.2,
-      },
-      {
-        index: 7,
-        startS: 150,
-        endS: 160,
-        midS: 155,
-        chatZ: 0,
-        loudnessZ: 0,
-        rawScore: 0,
-        smoothedScore: 0.1,
-      },
-    ];
-    const peaks = detectScorePeaks(points, 60);
-    expect(peaks).toHaveLength(3);
-    expect(peaks.find((p) => p.index === 3)?.kept).toBe(true);
-    expect(peaks.find((p) => p.index === 1)?.kept).toBe(false);
-    expect(peaks.find((p) => p.index === 6)?.kept).toBe(true);
-  });
-
-  it("produces z-scored combined series and peaks for the example analysis", () => {
-    const curve = computeActivityScores(
-      EXAMPLE.activity,
+describe("buildSavedScoreCurve (Blocker 1)", () => {
+  it("reads exact saved window scores, smoothed series and kept/suppressed peaks without recomputation", () => {
+    const mockCurve = buildSavedScoreCurve(
+      EXAMPLE.window_scores,
       EXAMPLE.vod.duration_s,
-      { startS: 0, endS: EXAMPLE.vod.duration_s },
     );
-    expect(curve).not.toBeNull();
-    expect(curve!.points).toHaveLength(36);
-    expect(curve!.keptPeakCount).toBeGreaterThanOrEqual(2);
-    // Top kept peak should sit near c001 (around 120–140 s) where both chat and loudness spike.
-    const best = [...curve!.peaks].sort((a, b) => b.rawScore - a.rawScore)[0];
-    expect(best.kept).toBe(true);
-    expect(best.timeS).toBeGreaterThanOrEqual(115);
-    expect(best.timeS).toBeLessThanOrEqual(155);
+    expect(mockCurve).not.toBeNull();
+    expect(mockCurve!.points).toHaveLength(36);
+    expect(mockCurve!.rawPeakCount).toBe(4);
+    expect(mockCurve!.keptPeakCount).toBe(3);
+    expect(mockCurve!.suppressedPeakCount).toBe(1);
+    expect(mockCurve!.peaks.find((p) => p.windowIndex === 17)?.kept).toBe(
+      false,
+    );
+
+    const backendCurve = buildSavedScoreCurve(
+      BACKEND_SYNTHETIC.window_scores,
+      BACKEND_SYNTHETIC.vod.duration_s,
+    );
+    expect(backendCurve).not.toBeNull();
+    expect(backendCurve!.points).toHaveLength(26);
+    expect(backendCurve!.rulesApplied).toBe(true);
+    expect(backendCurve!.keptPeakCount).toBe(4);
+    // Every candidate peak aligns with its exact saved candidate score.
+    for (const cand of BACKEND_SYNTHETIC.candidates) {
+      const point = backendCurve!.points.find((p) =>
+        p.candidateIds.includes(cand.candidate_id),
+      );
+      expect(point).toBeDefined();
+      expect(point!.score).toBeCloseTo(cand.score, 3);
+    }
   });
 
-  it("degrades cleanly when only one signal family arrived", () => {
-    const chatOnly = computeActivityScores(
-      { step_s: 10, chat: [1, 2, 10, 2, 1], loudness: null },
-      50,
-      { startS: 0, endS: 50 },
-    );
-    expect(chatOnly).not.toBeNull();
-    expect(chatOnly!.hasChat).toBe(true);
-    expect(chatOnly!.hasLoudness).toBe(false);
-    expect(chatOnly!.points[2].rawScore).toBeGreaterThan(1.5);
+  it("returns null for legacy results without window_scores", () => {
+    expect(buildSavedScoreCurve(null, 360)).toBeNull();
+    expect(buildSavedScoreCurve(undefined, 360)).toBeNull();
   });
 
   it("builds windowed SVG paths clipped to a zoomed analysis_range", () => {
@@ -285,8 +219,8 @@ describe("computeActivityScores and detectScorePeaks (Step 3)", () => {
   });
 });
 
-describe("buildTopTenWalkthrough (Step 4)", () => {
-  it("separates Top 10 from extra candidates and computes length and spacing stats", () => {
+describe("buildTopTenWalkthrough, clipLengthLabel & scorerDisplayInfo (High 5 & Medium 2)", () => {
+  it("partitions Top 10 from extra candidates and computes length and source counts", () => {
     const candidates: Candidate[] = Array.from({ length: 14 }, (_, idx) =>
       makeCandidate({
         candidate_id: `c${String(idx + 1).padStart(3, "0")}`,
@@ -303,7 +237,6 @@ describe("buildTopTenWalkthrough (Step 4)", () => {
     expect(walkthrough.totalCandidates).toBe(14);
     expect(walkthrough.minLenS).toBe(25);
     expect(walkthrough.maxLenS).toBe(45);
-    expect(walkthrough.minStartGapS).toBe(75);
     expect(walkthrough.sourceCounts).toEqual({
       both: 6,
       discovered: 3,
@@ -311,20 +244,40 @@ describe("buildTopTenWalkthrough (Step 4)", () => {
     });
   });
 
-  it("formats results clip deep links and scorer display labels", () => {
+  it("identifies mock, single-family, no_signals, composite and trained scorers honestly", () => {
+    expect(
+      scorerDisplayInfo({ kind: "mock", name: "mock", run_id: null }).isMock,
+    ).toBe(true);
+    expect(
+      scorerDisplayInfo({ kind: "heuristic", name: "no_signals", run_id: null })
+        .isNoSignals,
+    ).toBe(true);
+    expect(
+      scorerDisplayInfo({ kind: "heuristic", name: "chat_spike", run_id: null })
+        .badgeText,
+    ).toBe("Single-family scorer");
+    expect(
+      scorerDisplayInfo({ kind: "heuristic", name: "loudness", run_id: null })
+        .badgeText,
+    ).toBe("Single-family scorer");
+    expect(
+      scorerDisplayInfo(
+        { kind: "heuristic", name: "chat_loudness", run_id: null },
+        true,
+      ).isDefaultComposite,
+    ).toBe(true);
+    expect(
+      scorerDisplayInfo({
+        kind: "trained_model",
+        name: "logreg",
+        run_id: "exp-005-seed0",
+      }).label,
+    ).toContain("exp-005-seed0");
+    expect(clipLengthLabel("short").label).toBe("Short (15–30 s)");
+    expect(clipLengthLabel(undefined).label).toBe("Auto default (20–45 s)");
     expect(candidateResultsHref("job_abc", "c001")).toBe(
       "/jobs/job_abc/results?clip=c001",
     );
-    expect(
-      scorerDisplayInfo({
-        kind: "heuristic",
-        name: "chat_loudness",
-        run_id: null,
-      }).label,
-    ).toBe("Chat + loudness");
-    expect(
-      scorerDisplayInfo({ kind: "mock", name: "mock", run_id: null }).label,
-    ).toBe("Mock scorer");
   });
 });
 
@@ -358,10 +311,6 @@ describe("experiment data invariants (exp-004 & exp-005)", () => {
     const lgbm = EXPERIMENT_RESULTS.find((r) => r.id === "lightgbm");
     expect(lgbm?.kind).toBe("pending");
     expect(lgbm?.pendingIssue).toBe("#43");
-    expect(lgbm?.hitRateAt10).toBeNull();
-    expect(lgbm?.topClipRecallAt10).toBeNull();
-
-    // Check top exp-005 laugh coefficient and collinear pair documentation.
     expect(LOGREG_TOP_FEATURES[0].feature).toBe("chat_laugh_rate");
     expect(LOGREG_TOP_FEATURES[0].coefficient).toBe(1.437);
     expect(LOGREG_COLLINEAR_PAIR.pearsonR).toBe(0.99);

@@ -319,7 +319,7 @@
               </p>
             </li>
           </ol>
-          <!-- #347: point this CTA to <sample-app-origin>/how-it-works once the sample walkthrough is deployed. -->
+          <!-- #347: point this CTA to <sample-app-origin>/how-it-works once the sample walkthrough is deployed (it targets the #how-it-works-sample placeholder in "Get AutoClipper" until then). -->
           <div class="how-more">
             <p>
               Want to see the math on a real stream? Open <strong>How it works</strong> inside the
@@ -328,9 +328,10 @@
             </p>
             <a
               class="btn btn-secondary btn-small"
-              href="https://github.com/adillpickles/AutoClipper/blob/main/docs/ml/modeling-plan.md"
+              href="#how-it-works-sample"
+              data-how-it-works-cta
             >
-              Read the math &amp; experiments
+              Open How it works in the app
             </a>
           </div>
         </div>
@@ -509,6 +510,11 @@ cd AutoClipper</code></pre>
               </div>
             </div>
           </div>
+          <!-- #347 placeholder: replace with a link to the hosted sample walkthrough. -->
+          <p class="get-how" id="how-it-works-sample">
+            Once the app is open, choose <strong>How it works</strong> in the sidebar
+            (<code>/how-it-works</code>) to walk one of your analyses step by step.
+          </p>
         </div>
       </section>
     </main>

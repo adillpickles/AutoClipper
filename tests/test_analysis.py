@@ -483,3 +483,17 @@ def test_window_scores_roundtrip_and_invariants() -> None:
             analysis_range=AnalysisRange(start_s=105.0, end_s=160.0),
             window_scores=ws,
         )
+
+
+def test_how_it_works_backend_fixture_matches_the_contract() -> None:
+    """The `/how-it-works` web tests use a result `analyze_vod` wrote on synthetic data (#354);
+    it must stay a valid result with saved window scores for every candidate."""
+    path = WEB_FIXTURES.parents[2] / "test" / "how-it-works-synthetic-result.json"
+    loaded = AnalysisResult.model_validate_json(path.read_text(encoding="utf-8"))
+    ws = loaded.window_scores
+    assert ws is not None
+    assert len(ws.scores) == loaded.n_windows
+    by_id = {cp.candidate_id: cp.window_index for cp in ws.candidate_peaks}
+    assert set(by_id) == {c.candidate_id for c in loaded.candidates}
+    for cand in loaded.candidates:
+        assert ws.scores[by_id[cand.candidate_id]] == pytest.approx(cand.score, abs=1e-4)

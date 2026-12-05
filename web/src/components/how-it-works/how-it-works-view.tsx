@@ -20,17 +20,13 @@ import { SegmentedToggle } from "@/components/ui/segmented-toggle";
 import { Skeleton } from "@/components/ui/skeleton";
 import { getApiClient, requestErrorMessage } from "@/lib/api/client";
 import type { AnalysisResult, Candidate, JobSummary } from "@/lib/api/types";
+import { formatSpan, formatTime } from "@/lib/format";
 import {
-  analysisRange,
-  formatSpan,
-  formatTime,
-  rankedRange,
-} from "@/lib/format";
-import {
+  buildSavedScoreCurve,
   buildTopTenWalkthrough,
   buildWindowStrip,
   candidateResultsHref,
-  computeActivityScores,
+  clipLengthLabel,
   scorerDisplayInfo,
   summarizeSignals,
   walkthroughSpan,
@@ -54,16 +50,25 @@ import {
 } from "./math-and-results";
 import {
   CandidateSourceBadge,
+  ConceptScoreIllustration,
   ScoreCurveChart,
   SignalsCurveChart,
   TopTenCurveChart,
   ZoomedWindowStrip,
 } from "./stream-charts";
 
+const JOBS_PAGE_SIZE = 25;
+
 type JobsLoad =
   | { kind: "loading" }
   | { kind: "error"; message: string }
-  | { kind: "ready"; jobs: JobSummary[] };
+  | {
+      kind: "ready";
+      jobs: JobSummary[];
+      total: number;
+      hasMore: boolean;
+      nextCursor: string | null;
+    };
 
 type ResultLoad =
   | { kind: "ready"; jobId: string; result: AnalysisResult }
@@ -74,9 +79,17 @@ function jobOptionLabel(job: JobSummary): string {
   const channel = job.broadcaster_display_name ?? "Stream";
   const rawTitle = (job.title ?? `VOD ${job.video_id}`).trim();
   const title = rawTitle.length > 42 ? `${rawTitle.slice(0, 41)}…` : rawTitle;
-  const range = analysisRange(job.options, job.duration_s);
-  const tail = range ? range : job.duration_s ? formatSpan(job.duration_s) : "";
-  return tail ? `${channel} · ${title} (${tail})` : `${channel} · ${title}`;
+  const start = job.options?.range_start_s ?? null;
+  const end = job.options?.range_end_s ?? null;
+  const hasRange = start !== null || end !== null;
+  const rangeText = hasRange
+    ? `${formatTime(start ?? 0)}–${end !== null ? formatTime(end) : job.duration_s ? formatTime(job.duration_s) : "end"}`
+    : job.duration_s
+      ? formatSpan(job.duration_s)
+      : "";
+  return rangeText
+    ? `${channel} · ${title} (${rangeText})`
+    : `${channel} · ${title}`;
 }
 
 export function HowItWorksSkeleton() {
@@ -106,17 +119,22 @@ function StepLabel({ step, title }: { step: number; title: string }) {
   );
 }
 
-/** Exact pipeline readout for one chosen candidate inside Step 3. */
+/** Exact pipeline readout (or explicitly labelled estimate for older results) for one candidate. */
 function FocusCandidateScoreCard({
   jobId,
   result,
   candidate,
+  isMock,
 }: {
   jobId: string;
   result: AnalysisResult;
   candidate: Candidate;
+  isMock: boolean;
 }) {
   const context = useMemo(() => clipContextOf(result), [result]);
+  const hasServerScore = typeof candidate.display_score === "number";
+  const hasServerGrades = candidate.grades !== undefined;
+  const hasStrength = candidate.signal_strength != null;
   const displayScore = useMemo(
     () =>
       displayScores([candidate], context).get(candidate.candidate_id) ?? null,
@@ -126,6 +144,8 @@ function FocusCandidateScoreCard({
     () => gradesFor(candidate, context),
     [candidate, context],
   );
+  const scoreIsEstimated = !hasServerScore && displayScore !== null;
+  const gradesAreEstimated = !hasServerGrades && hasStrength;
   const title = titleFor(candidate);
   const reason = reasonFor(candidate, context);
 
@@ -144,6 +164,7 @@ function FocusCandidateScoreCard({
               {formatTime(candidate.start_s)}–{formatTime(candidate.end_s)} (
               {Math.round(candidate.end_s - candidate.start_s)} s)
             </span>
+            {isMock && <Badge tone="neutral">Fixture data</Badge>}
           </div>
           <p className="mt-1 text-xs text-ink-secondary">{reason}</p>
         </div>
@@ -159,7 +180,7 @@ function FocusCandidateScoreCard({
 
       <dl className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
         <div className="rounded-control bg-surface-panel px-2.5 py-2">
-          <dt className="text-2xs text-ink-tertiary">Pipeline rank score</dt>
+          <dt className="text-2xs text-ink-tertiary">Rank score</dt>
           <dd className="mt-0.5 text-sm font-semibold text-ink-primary tabular-nums">
             {candidate.score.toFixed(2)}
           </dd>
@@ -169,7 +190,7 @@ function FocusCandidateScoreCard({
           <dd className="mt-0.5 text-sm font-semibold text-signal tabular-nums">
             {candidate.signal_strength?.chat_z != null
               ? `z = ${candidate.signal_strength.chat_z.toFixed(2)}`
-              : "—"}
+              : "Unavailable"}
           </dd>
         </div>
         <div className="rounded-control bg-surface-panel px-2.5 py-2">
@@ -177,11 +198,15 @@ function FocusCandidateScoreCard({
           <dd className="mt-0.5 text-sm font-semibold text-ink-primary tabular-nums">
             {candidate.signal_strength?.audio_z != null
               ? `z = ${candidate.signal_strength.audio_z.toFixed(2)}`
-              : "—"}
+              : "Unavailable"}
           </dd>
         </div>
         <div className="rounded-control bg-surface-panel px-2.5 py-2">
-          <dt className="text-2xs text-ink-tertiary">Display score (0–100)</dt>
+          <dt className="text-2xs text-ink-tertiary">
+            {scoreIsEstimated
+              ? "Estimated display score"
+              : "Display score (0–100)"}
+          </dt>
           <dd
             className={`mt-0.5 text-sm font-semibold tabular-nums ${
               displayScore !== null
@@ -189,29 +214,38 @@ function FocusCandidateScoreCard({
                 : "text-ink-tertiary"
             }`}
           >
-            {displayScore !== null ? displayScore : "—"}
+            {displayScore !== null ? displayScore : "Unavailable"}
           </dd>
         </div>
       </dl>
 
       <div className="mt-2.5 flex flex-wrap items-center gap-2">
-        {grades.map((g) => (
-          <span
-            key={g.family}
-            title={g.reason}
-            className="inline-flex items-center gap-1.5 rounded-pill bg-surface-panel px-2.5 py-1 text-2xs text-ink-secondary"
-          >
-            <span>{g.label}</span>
-            <strong
-              className={`font-semibold ${SCORE_TEXT[gradeTone(g.grade)]}`}
+        {hasServerGrades || hasStrength ? (
+          grades.map((g) => (
+            <span
+              key={g.family}
+              title={g.reason}
+              className="inline-flex items-center gap-1.5 rounded-pill bg-surface-panel px-2.5 py-1 text-2xs text-ink-secondary"
             >
-              {g.grade}
-            </strong>
+              <span>{g.label}</span>
+              <strong
+                className={`font-semibold ${SCORE_TEXT[gradeTone(g.grade)]}`}
+              >
+                {g.grade}
+              </strong>
+            </span>
+          ))
+        ) : (
+          <span className="text-2xs text-ink-tertiary">
+            Grades unavailable on this legacy result.
           </span>
-        ))}
+        )}
         <span className="text-2xs text-ink-tertiary">
-          Rank comes from the window scorer; grades &amp; 0–100 display score
-          summarize signals on a fixed scale.
+          {gradesAreEstimated
+            ? "Estimated from saved signal_strength (re-analyze for pipeline grades). "
+            : ""}
+          Rank comes from the window scorer&apos;s rank score; display score and
+          grades summarize signal strengths on a fixed scale.
         </span>
       </div>
     </div>
@@ -237,7 +271,6 @@ function StreamWalkthrough({
     topWalkthrough.top10[0]?.candidate_id ?? null,
   );
 
-  // Keep focus aligned when switching to another analysis.
   const activeFocus = useMemo(() => {
     if (topWalkthrough.top10.length === 0) return null;
     return (
@@ -247,38 +280,37 @@ function StreamWalkthrough({
   }, [topWalkthrough.top10, focusId]);
 
   const { span, rangeWindow, durationS } = useMemo(
-    () => walkthroughSpan(result, scope),
-    [result, scope],
+    () => walkthroughSpan(result, scope, jobSummary?.options),
+    [result, scope, jobSummary?.options],
   );
   const strip = useMemo(
-    () => buildWindowStrip(result, activeFocus),
-    [result, activeFocus],
+    () => buildWindowStrip(result, activeFocus, 12, jobSummary?.options),
+    [result, activeFocus, jobSummary?.options],
   );
   const signalStats = useMemo(
     () => summarizeSignals(result, span),
     [result, span],
   );
-  const scoreCurve = useMemo(
-    () => computeActivityScores(result.activity, durationS, span),
-    [result.activity, durationS, span],
+  const savedScoreCurve = useMemo(
+    () => buildSavedScoreCurve(result.window_scores, durationS),
+    [result.window_scores, durationS],
   );
   const scorerInfo = useMemo(
-    () => scorerDisplayInfo(result.scorer),
-    [result.scorer],
+    () => scorerDisplayInfo(result.scorer, result.window_scores?.rules_applied),
+    [result.scorer, result.window_scores?.rules_applied],
+  );
+  const clipLength = useMemo(
+    () => clipLengthLabel(jobSummary?.options?.clip_length),
+    [jobSummary?.options?.clip_length],
   );
   const context = useMemo(() => clipContextOf(result), [result]);
   const clipDisplayScores = useMemo(
     () => displayScores(topWalkthrough.top10, context),
     [topWalkthrough.top10, context],
   );
-  const analyzedRangeLabel = useMemo(
-    () =>
-      analysisRange(
-        rankedRange(result, jobSummary?.options),
-        result.vod.duration_s,
-      ),
-    [result, jobSummary?.options],
-  );
+  const analyzedRangeLabel = rangeWindow
+    ? `${formatTime(rangeWindow.startS)}–${formatTime(rangeWindow.endS)} (${formatSpan(rangeWindow.endS - rangeWindow.startS)})`
+    : null;
 
   return (
     <div id="walkthrough" className="flex scroll-mt-16 flex-col gap-5">
@@ -296,10 +328,10 @@ function StreamWalkthrough({
           </span>
           {analyzedRangeLabel && (
             <Badge tone="accent" mono>
-              Analyzed {analyzedRangeLabel}
+              Ranked {analyzedRangeLabel}
             </Badge>
           )}
-          <Badge tone="neutral">Scorer: {scorerInfo.label}</Badge>
+          <Badge tone={scorerInfo.badgeTone}>Scorer: {scorerInfo.label}</Badge>
           {typeof result.n_chat_messages === "number" && (
             <span className="text-2xs text-ink-tertiary tabular-nums">
               {result.n_chat_messages.toLocaleString("en-US")} chat messages
@@ -330,6 +362,17 @@ function StreamWalkthrough({
         </div>
       </div>
 
+      {scorerInfo.isMock && (
+        <Notice tone="info" title="Viewing browser mock fixture data">
+          <p className="mt-0.5 text-xs text-ink-secondary">
+            This stream is a synthetic mock fixture (
+            <code className="text-ink-primary">scorer.kind: mock</code>) used to
+            demonstrate the interface without a live backend. Numbers shown for
+            this stream are fixture values, not real Twitch measurements.
+          </p>
+        </Notice>
+      )}
+
       {result.warnings.length > 0 && (
         <Notice tone="signal" title="Notes on this stream's inputs">
           <ul className="mt-1 flex flex-col gap-0.5 text-xs text-ink-secondary">
@@ -352,15 +395,29 @@ function StreamWalkthrough({
           title={
             <StepLabel step={1} title="Cut the stream into 10-second windows" />
           }
-          description={`AutoClipper divides the stream into non-overlapping ${PIPELINE_CONSTANTS.windowS}-second windows (dropping a final sliver under ${PIPELINE_CONSTANTS.minTailWindowS} s). That turns this ${analyzedRangeLabel ? "analyzed stretch" : "stream"} into ${strip.totalWindows.toLocaleString("en-US")} uniform rows to measure and score.`}
+          description={
+            scorerInfo.isNoSignals
+              ? "Normally AutoClipper divides the stream into non-overlapping 10-second windows (dropping a final sliver under 5 s). Neither chat nor audio was available for this run, so no windows were scored and Twitch viewer clips ranked alone."
+              : `AutoClipper divides the VOD into non-overlapping ${PIPELINE_CONSTANTS.windowS}-second windows (dropping a final VOD tail under ${PIPELINE_CONSTANTS.minTailWindowS} s before filtering wholly inside any chosen range). ${strip.totalWindows !== null ? `This run scored ${strip.totalWindows.toLocaleString("en-US")} windows.` : ""}`
+          }
         />
         <div className="mt-4">
-          <ZoomedWindowStrip
-            strip={strip}
-            top10={topWalkthrough.top10}
-            focusCandidate={activeFocus}
-            onSelectCandidate={setFocusId}
-          />
+          {scorerInfo.isNoSignals ? (
+            <Notice tone="info" title="No windows scored (no_signals)">
+              <p className="mt-0.5 text-xs text-ink-secondary">
+                With both chat and audio missing, the pipeline skips window
+                scoring and returns the VOD&apos;s merged viewer-clip moments in
+                stream order.
+              </p>
+            </Notice>
+          ) : (
+            <ZoomedWindowStrip
+              strip={strip}
+              top10={topWalkthrough.top10}
+              focusCandidate={activeFocus}
+              onSelectCandidate={setFocusId}
+            />
+          )}
         </div>
       </Card>
 
@@ -379,7 +436,7 @@ function StreamWalkthrough({
               title="Measure chat speed, loudness and viewer clips"
             />
           }
-          description="For every window we compute chat features (message rate, unique chatters, laugh/hype/shock reactions) and audio energy (peak RMS loudness, dynamics, silence). Viewer clips from Twitch are marked with violet diamonds — they train and evaluate models, and merge in product mode, but never leak into discovery."
+          description="For every 10-second window we compute chat features (message rate, unique chatters, laugh/hype/shock reactions) and audio features (peak linear RMS loudness, dynamics, silence). The chart draws the saved downsampled timeline activity; violet diamonds mark ranked clip-backed candidates at their candidate spans."
         />
         <div className="mt-4">
           <SignalsCurveChart
@@ -407,16 +464,23 @@ function StreamWalkthrough({
             />
           }
           description={scorerInfo.detail}
+          actions={
+            <Badge tone={scorerInfo.badgeTone}>{scorerInfo.badgeText}</Badge>
+          }
         />
 
         <div className="mt-4 grid grid-cols-1 gap-5 lg:grid-cols-2">
-          {/* Today: chat_loudness + #192 ranking rules */}
+          {/* Left: selected run's curve + named explanation of the app default */}
           <div className="flex min-w-0 flex-col gap-3.5">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-ink-primary">
-                Today in the app: chat + loudness z-scores
+                App default ranking: chat + loudness z-scores
               </h3>
-              <Badge tone="signal">Active scorer</Badge>
+              <Badge tone="neutral">
+                {scorerInfo.isDefaultComposite
+                  ? "Used by this run"
+                  : `This run: ${result.scorer.name}`}
+              </Badge>
             </div>
 
             <div className="rounded-control border border-border-subtle bg-surface-canvas px-3.5 py-3">
@@ -424,58 +488,90 @@ function StreamWalkthrough({
                 score(t) = z(chat_msg_rate) + z(audio_rms_max)
               </p>
               <p className="mt-1 text-2xs leading-relaxed text-ink-secondary">
-                Each signal is z-scored against the stream&apos;s own mean and
-                standard deviation, so a huge channel and a quiet channel sit on
-                the same scale. If one signal is missing or Twitch-muted, its
-                term counts as 0.
+                Each signal is z-scored against the stream&apos;s own
+                distribution. When one signal family is absent, the default
+                degrades to <code className="text-ink-primary">chat_spike</code>{" "}
+                (chat only) or{" "}
+                <code className="text-ink-primary">loudness</code> (audio only);
+                Twitch-muted windows count as 0 for audio. When neither signal
+                arrives (<code className="text-ink-primary">no_signals</code>
+                ), viewer clips return in stream order with rank score 0.
               </p>
             </div>
 
             <div className="rounded-control bg-surface-canvas px-3.5 py-3">
               <p className="text-xs font-semibold text-ink-primary">
-                Ranking rules applied before peak picking (#192)
+                Configurable ranking rules before peak picking (#192)
               </p>
-              <p className="mt-0.5 text-2xs text-ink-secondary">
-                Each matching rule halves (×
-                {PIPELINE_CONSTANTS.downweightFactor}) a window&apos;s height
-                above the stream median — compounding, never dropping a real
-                moment:
+              <p className="mt-0.5 text-2xs leading-relaxed text-ink-secondary">
+                Shipped defaults in{" "}
+                <code className="text-ink-primary">configs/ranking.yaml</code>{" "}
+                apply to the default heuristic ranking only: each matching rule
+                multiplies only a window&apos;s{" "}
+                <strong className="text-ink-primary">
+                  positive distance above the median of the ranked windows
+                </strong>{" "}
+                by its factor (default ×{PIPELINE_CONSTANTS.downweightFactor},
+                compounding). Windows at or below that median stay unchanged; no
+                window is directly dropped, though a lowered window can lose its
+                peak or Top 10 spot:
               </p>
               <ul className="mt-2 flex flex-col gap-1 text-2xs text-ink-secondary">
                 <li>
-                  • <strong className="text-ink-primary">Stream edges:</strong>{" "}
+                  • <strong className="text-ink-primary">Edge windows:</strong>{" "}
                   first and last {PIPELINE_CONSTANTS.edgeIntroOutroS / 60}{" "}
-                  minutes ({PIPELINE_CONSTANTS.edgeIntroOutroS} s) of the stream
-                  or analyzed range.
+                  minutes ({PIPELINE_CONSTANTS.edgeIntroOutroS} s each) of the
+                  VOD or ranked range — skipped if the ranked span is{" "}
+                  {PIPELINE_CONSTANTS.edgeMinDurationS / 60} minutes or shorter.
                 </li>
                 <li>
-                  • <strong className="text-ink-primary">Silent audio:</strong>{" "}
+                  •{" "}
+                  <strong className="text-ink-primary">Digital silence:</strong>{" "}
                   ≥ {Math.round(PIPELINE_CONSTANTS.silenceFracMin * 100)}%
-                  silent frames (often muted music).
+                  silent frames (often muted music),{" "}
+                  <strong className="text-ink-primary">
+                    excluding Twitch-reported muted segments
+                  </strong>{" "}
+                  (which already count audio as missing).
                 </li>
                 <li>
                   •{" "}
                   <strong className="text-ink-primary">
-                    Intro/outro greetings:
+                    Edge greetings/farewells:
                   </strong>{" "}
                   ≥{" "}
                   {Math.round(
                     PIPELINE_CONSTANTS.greetingParticipationMin * 100,
                   )}
-                  % &ldquo;hi&rdquo;/&ldquo;bye&rdquo; messages during the first
-                  or last 3 minutes.
+                  % whole-message greetings or farewells in edge windows. An{" "}
+                  <code className="text-ink-primary">answer_spam</code> rule is
+                  also configurable and ships{" "}
+                  <strong className="text-ink-primary">off by default</strong>{" "}
+                  (factor 1.0).
                 </li>
               </ul>
             </div>
 
-            <ScoreCurveChart
-              curve={scoreCurve}
-              span={span}
-              focusCandidate={activeFocus}
-            />
+            {scorerInfo.isNoSignals ? (
+              <Notice tone="info" title="No window score curve for no_signals">
+                <p className="mt-0.5 text-xs text-ink-secondary">
+                  Because neither chat nor audio arrived for this run, no
+                  per-window scores or smoothed peaks were computed.
+                </p>
+              </Notice>
+            ) : savedScoreCurve ? (
+              <ScoreCurveChart
+                curve={savedScoreCurve}
+                span={span}
+                rangeWindow={rangeWindow}
+                focusCandidate={activeFocus}
+              />
+            ) : (
+              <ConceptScoreIllustration />
+            )}
           </div>
 
-          {/* What's next: trained models (logreg, LightGBM) */}
+          {/* Right: trained models (logreg, LightGBM) */}
           <div className="flex min-w-0 flex-col gap-3.5">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-ink-primary">
@@ -484,18 +580,17 @@ function StreamWalkthrough({
               <Badge tone="accent">exp-005 &amp; #43</Badge>
             </div>
             <p className="text-xs leading-relaxed text-ink-secondary">
-              Instead of weighting raw chat speed and loudness 1:1, trained
-              models learn weights across all{" "}
+              Instead of weighting chat speed and loudness 1:1, trained models
+              learn weights across all{" "}
               <strong className="font-medium text-ink-primary">
                 39 chat and audio features
               </strong>{" "}
-              from viewer clips weighted by relative views. Logistic regression
-              (<code className="text-ink-primary">exp-005</code>) already shows
-              what chat <em>says</em> — especially laugh and hype waves — pulls
-              strongly positive;{" "}
-              <strong className="text-ink-primary">LightGBM (#43)</strong> can
-              also learn interactions like &ldquo;loud <em>and</em> chat
-              laughing&rdquo;.
+              from viewer clips weighted by relative views. In{" "}
+              <code className="text-ink-primary">exp-005</code>, logistic
+              regression assigned its largest non-collinear positive weights to
+              laugh and hype reaction rates alongside audio dynamics;{" "}
+              <strong className="text-ink-primary">LightGBM (#43)</strong> will
+              test non-linear combinations on the same split.
             </p>
             <LogregFeaturesChart />
           </div>
@@ -507,6 +602,7 @@ function StreamWalkthrough({
               jobId={jobId}
               result={result}
               candidate={activeFocus}
+              isMock={scorerInfo.isMock}
             />
           </div>
         )}
@@ -522,23 +618,44 @@ function StreamWalkthrough({
         <CardHeader
           id="step-4-heading"
           title={
-            <StepLabel step={4} title="Peaks → candidates → Top 10 clips" />
+            <StepLabel
+              step={4}
+              title={
+                scorerInfo.isNoSignals
+                  ? "Viewer-clip moments in stream order"
+                  : "Peaks → candidates → Top 10 clips"
+              }
+            />
           }
-          description={`Smooth window scores over ${PIPELINE_CONSTANTS.smoothWindows} windows, pick local peaks at least ${PIPELINE_CONSTANTS.minGapS} s apart, expand each into a ${PIPELINE_CONSTANTS.defaultMinLenS}–${PIPELINE_CONSTANTS.defaultMaxLenS} s clip (starting ${PIPELINE_CONSTANTS.preS} s before the peak, snapped to speech pauses), and rank the Top ${PIPELINE_CONSTANTS.topK}. Click any clip to open it in Results.`}
+          description={
+            scorerInfo.isNoSignals
+              ? "With no chat or audio signals, merged Twitch viewer-clip moments become candidates directly in stream order (rank score 0). Click any clip to open it in Results."
+              : `Smooth window rank scores over ${savedScoreCurve?.smoothWindows ?? PIPELINE_CONSTANTS.smoothWindows} windows, snap each local peak to the highest raw score in its smoothing span, and space discovered peak window starts at least ${savedScoreCurve?.minGapS ?? PIPELINE_CONSTANTS.minGapS} s apart. Each peak expands ${PIPELINE_CONSTANTS.preS} s before the peak window and ${PIPELINE_CONSTANTS.postS} s past the last consecutive window staying at or above half the peak's height above the ranked median, clamped to ${clipLength.label} (with optional WAV speech-pause snapping up to 3 s). Standalone viewer-clip moments that do not overlap a discovered candidate enter separately, scored by their highest-scoring overlapping window.`
+          }
         />
 
-        {/* Pipeline reduction summary pills */}
+        {/* Real pipeline counts ONLY — never mix browser-estimated peak counts with API counts */}
         <div className="mt-4 flex flex-wrap items-center gap-2 text-2xs">
-          <Badge tone="neutral" mono>
-            {strip.totalWindows.toLocaleString("en-US")} windows
-          </Badge>
-          <span aria-hidden="true" className="text-ink-tertiary">
-            →
-          </span>
-          {scoreCurve && (
+          {strip.totalWindows !== null && (
             <>
               <Badge tone="neutral" mono>
-                {scoreCurve.keptPeakCount} spaced peaks
+                {strip.totalWindows.toLocaleString("en-US")} ranked windows
+              </Badge>
+              <span aria-hidden="true" className="text-ink-tertiary">
+                →
+              </span>
+            </>
+          )}
+          {savedScoreCurve !== null && (
+            <>
+              <Badge tone="neutral" mono>
+                {savedScoreCurve.rawPeakCount} raw peaks
+              </Badge>
+              <span aria-hidden="true" className="text-ink-tertiary">
+                →
+              </span>
+              <Badge tone="neutral" mono>
+                {savedScoreCurve.keptPeakCount} spaced peaks
               </Badge>
               <span aria-hidden="true" className="text-ink-tertiary">
                 →
@@ -554,13 +671,12 @@ function StreamWalkthrough({
           <Badge tone="accent" mono>
             Top {topWalkthrough.top10.length} clips
           </Badge>
-          {topWalkthrough.minLenS !== null &&
-            topWalkthrough.maxLenS !== null && (
-              <span className="ml-1 text-ink-tertiary tabular-nums">
-                Clip lengths: {Math.round(topWalkthrough.minLenS)}–
-                {Math.round(topWalkthrough.maxLenS)} s
-              </span>
-            )}
+          <span className="ml-1 text-ink-tertiary tabular-nums">
+            Target length: {clipLength.label}
+            {topWalkthrough.minLenS !== null && topWalkthrough.maxLenS !== null
+              ? ` · returned ${Math.round(topWalkthrough.minLenS)}–${Math.round(topWalkthrough.maxLenS)} s`
+              : ""}
+          </span>
         </div>
 
         <div className="mt-4">
@@ -616,7 +732,7 @@ function StreamWalkthrough({
                             {Math.round(candidate.end_s - candidate.start_s)} s)
                           </span>
                           <span>·</span>
-                          <span>z-sum {candidate.score.toFixed(2)}</span>
+                          <span>Rank score {candidate.score.toFixed(2)}</span>
                         </div>
                       </div>
                     </div>
@@ -627,7 +743,9 @@ function StreamWalkthrough({
                         <span
                           className={`text-2xs font-semibold tabular-nums ${SCORE_TEXT[scoreTone(score)]}`}
                         >
-                          Score {score}
+                          {typeof candidate.display_score === "number"
+                            ? `Display ${score}`
+                            : `Est. ${score}`}
                         </span>
                       )}
                     </div>
@@ -650,14 +768,23 @@ function StreamWalkthrough({
 
 export function HowItWorksView() {
   const searchParams = useSearchParams();
-  const requestedJobId = searchParams.get("job");
+  const requestedJobId = searchParams.get("job")?.trim() || null;
 
   const [jobsLoad, setJobsLoad] = useState<JobsLoad>({ kind: "loading" });
-  const [selectedJobId, setSelectedJobId] = useState<string | null>(
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [userPickedJobId, setUserPickedJobId] = useState<string | null>(null);
+  const [lastRequestedJobId, setLastRequestedJobId] = useState<string | null>(
     requestedJobId,
   );
+  const [extraSummary, setExtraSummary] = useState<JobSummary | null>(null);
   const [resultLoad, setResultLoad] = useState<ResultLoad>(null);
   const [attempt, setAttempt] = useState(0);
+
+  // Honor query-only navigation (?job=...) immediately during render (React recommended pattern).
+  if (requestedJobId !== lastRequestedJobId) {
+    setLastRequestedJobId(requestedJobId);
+    setUserPickedJobId(requestedJobId);
+  }
 
   function retry() {
     setJobsLoad({ kind: "loading" });
@@ -669,22 +796,16 @@ export function HowItWorksView() {
   useEffect(() => {
     let cancelled = false;
     getApiClient()
-      .listJobs({ state: "done", limit: 25 })
+      .listJobs({ state: "done", limit: JOBS_PAGE_SIZE })
       .then((response) => {
         if (cancelled) return;
         const available = response.items.filter((j) => j.result_available);
-        setJobsLoad({ kind: "ready", jobs: available });
-        setSelectedJobId((current) => {
-          if (current && available.some((j) => j.job_id === current)) {
-            return current;
-          }
-          if (
-            requestedJobId &&
-            available.some((j) => j.job_id === requestedJobId)
-          ) {
-            return requestedJobId;
-          }
-          return available[0]?.job_id ?? null;
+        setJobsLoad({
+          kind: "ready",
+          jobs: available,
+          total: response.total,
+          hasMore: response.has_more && response.next_cursor !== null,
+          nextCursor: response.next_cursor,
         });
       })
       .catch((error: unknown) => {
@@ -697,7 +818,40 @@ export function HowItWorksView() {
     return () => {
       cancelled = true;
     };
-  }, [attempt, requestedJobId]);
+  }, [attempt]);
+
+  const finishedJobs = useMemo(
+    () => (jobsLoad.kind === "ready" ? jobsLoad.jobs : []),
+    [jobsLoad],
+  );
+
+  // Resolve the active job ID: user/query selection wins (even if outside the first page of 25),
+  // otherwise default to the newest finished job.
+  const selectedJobId =
+    userPickedJobId ?? requestedJobId ?? finishedJobs[0]?.job_id ?? null;
+
+  // If a deep-linked ?job= is not in the loaded page, fetch its summary via POST /jobs/status so
+  // options (like clip_length or legacy range) and the picker label are still available.
+  const inLoadedPage =
+    selectedJobId !== null &&
+    finishedJobs.some((j) => j.job_id === selectedJobId);
+  useEffect(() => {
+    if (!selectedJobId || inLoadedPage) return;
+    let cancelled = false;
+    getApiClient()
+      .getJobStatuses([selectedJobId])
+      .then((items) => {
+        if (cancelled) return;
+        const found = items.find((j) => j.job_id === selectedJobId) ?? null;
+        setExtraSummary(found);
+      })
+      .catch(() => {
+        // Optional metadata enrichment; getResult below still loads the full analysis.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedJobId, inLoadedPage, attempt]);
 
   // Fetch the selected analysis result whenever selection changes.
   useEffect(() => {
@@ -722,13 +876,64 @@ export function HowItWorksView() {
     };
   }, [selectedJobId, attempt]);
 
-  const finishedJobs = jobsLoad.kind === "ready" ? jobsLoad.jobs : [];
-  const selectedSummary =
-    finishedJobs.find((j) => j.job_id === selectedJobId) ?? null;
+  async function loadMoreJobs() {
+    if (
+      jobsLoad.kind !== "ready" ||
+      !jobsLoad.hasMore ||
+      !jobsLoad.nextCursor ||
+      loadingMore
+    ) {
+      return;
+    }
+    setLoadingMore(true);
+    try {
+      const next = await getApiClient().listJobs({
+        state: "done",
+        limit: JOBS_PAGE_SIZE,
+        before: jobsLoad.nextCursor,
+      });
+      setJobsLoad((current) => {
+        if (current.kind !== "ready") return current;
+        const seen = new Set(current.jobs.map((j) => j.job_id));
+        const added = next.items.filter(
+          (j) => j.result_available && !seen.has(j.job_id),
+        );
+        return {
+          kind: "ready",
+          jobs: [...current.jobs, ...added],
+          total: next.total,
+          hasMore: next.has_more && next.next_cursor !== null,
+          nextCursor: next.next_cursor,
+        };
+      });
+    } catch {
+      // Keep already-loaded jobs intact; user can retry Load more.
+    } finally {
+      setLoadingMore(false);
+    }
+  }
+
   const activeResult =
     selectedJobId && resultLoad && resultLoad.jobId === selectedJobId
       ? resultLoad
       : null;
+
+  const pickerJobs = useMemo(() => {
+    if (!selectedJobId || inLoadedPage) return finishedJobs;
+    if (extraSummary && extraSummary.job_id === selectedJobId) {
+      return [extraSummary, ...finishedJobs];
+    }
+    return finishedJobs;
+  }, [finishedJobs, selectedJobId, inLoadedPage, extraSummary]);
+
+  const selectedSummary =
+    pickerJobs.find((j) => j.job_id === selectedJobId) ?? null;
+
+  const hasAnyStream = pickerJobs.length > 0 || selectedJobId !== null;
+  const totalCount =
+    jobsLoad.kind === "ready"
+      ? Math.max(jobsLoad.total, pickerJobs.length)
+      : pickerJobs.length;
 
   return (
     <div className="flex flex-col gap-8">
@@ -763,9 +968,9 @@ export function HowItWorksView() {
       />
 
       {/* Stream picker + live walkthrough */}
-      {jobsLoad.kind === "loading" && <HowItWorksSkeleton />}
+      {jobsLoad.kind === "loading" && !requestedJobId && <HowItWorksSkeleton />}
 
-      {jobsLoad.kind === "error" && (
+      {jobsLoad.kind === "error" && !requestedJobId && (
         <Card tone="panel" padding="md">
           <ErrorState
             title="Could not load analyses"
@@ -779,7 +984,7 @@ export function HowItWorksView() {
         </Card>
       )}
 
-      {jobsLoad.kind === "ready" && finishedJobs.length === 0 && (
+      {jobsLoad.kind === "ready" && !hasAnyStream && (
         <Card
           id="walkthrough"
           tone="panel"
@@ -804,29 +1009,50 @@ export function HowItWorksView() {
         </Card>
       )}
 
-      {jobsLoad.kind === "ready" && finishedJobs.length > 0 && (
+      {hasAnyStream && (
         <div className="flex flex-col gap-5">
-          {/* Analysis picker */}
-          <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between">
-            <label
-              htmlFor="hiw-analysis-select"
-              className="text-xs font-medium text-ink-secondary"
-            >
-              Finished analysis to explain ({finishedJobs.length} available)
-            </label>
-            <select
-              id="hiw-analysis-select"
-              value={selectedJobId ?? ""}
-              onChange={(event) => setSelectedJobId(event.target.value)}
-              className={`h-9 w-full max-w-full rounded-control border border-border-subtle bg-surface-control py-0 pr-8 pl-3 text-sm text-ink-primary sm:max-w-xl ${FOCUS_RING}`}
-            >
-              {finishedJobs.map((job) => (
-                <option key={job.job_id} value={job.job_id}>
-                  {jobOptionLabel(job)}
-                </option>
-              ))}
-            </select>
-          </div>
+          {/* Analysis picker + cursor pagination */}
+          {pickerJobs.length > 0 && (
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <label
+                htmlFor="hiw-analysis-select"
+                className="text-xs font-medium text-ink-secondary"
+              >
+                Finished analysis to explain (showing {pickerJobs.length} of{" "}
+                {totalCount})
+              </label>
+              <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:justify-end">
+                <select
+                  id="hiw-analysis-select"
+                  value={selectedJobId ?? ""}
+                  onChange={(event) => setUserPickedJobId(event.target.value)}
+                  className={`h-9 w-full max-w-full rounded-control border border-border-subtle bg-surface-control py-0 pr-8 pl-3 text-sm text-ink-primary sm:w-auto sm:max-w-xl ${FOCUS_RING}`}
+                >
+                  {pickerJobs.map((job) => (
+                    <option key={job.job_id} value={job.job_id}>
+                      {jobOptionLabel(job)}
+                    </option>
+                  ))}
+                  {selectedJobId &&
+                    !pickerJobs.some((j) => j.job_id === selectedJobId) && (
+                      <option value={selectedJobId}>
+                        Selected analysis ({selectedJobId})
+                      </option>
+                    )}
+                </select>
+                {jobsLoad.kind === "ready" && jobsLoad.hasMore && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={loadingMore}
+                    onClick={() => void loadMoreJobs()}
+                  >
+                    {loadingMore ? "Loading…" : "Load more"}
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
 
           {activeResult === null && (
             <div aria-busy="true" className="flex flex-col gap-4">
@@ -853,6 +1079,7 @@ export function HowItWorksView() {
 
           {activeResult?.kind === "ready" && (
             <StreamWalkthrough
+              key={activeResult.jobId}
               jobId={activeResult.jobId}
               jobSummary={selectedSummary}
               result={activeResult.result}

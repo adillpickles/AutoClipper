@@ -10,8 +10,10 @@ export const PIPELINE_CONSTANTS = {
   windowS: 10,
   strideS: 10,
   minTailWindowS: 5,
-  /** `docs/ml/features.md` § Normalization: rolling z-score window count (5 min). */
+  /** `docs/ml/features.md` § Normalization: rolling z-score window count (5 min) and RMS floor. */
   rollingZWindows: 30,
+  /** `src/autoclipper/features/audio.py`: 10^(-60/20) linear RMS floor corresponding to -60 dBFS. */
+  audioStdFloorRms: 0.001,
   /** `docs/data/labeling.md` § 2, § 4: clip merging gap and confident-negative buffer. */
   clipMergeGapS: 5,
   negBufferS: 60,
@@ -31,12 +33,13 @@ export const PIPELINE_CONSTANTS = {
   exportMaxLenS: 90,
   shortlistK: 50,
   topK: 10,
-  /** `docs/ml/modeling-plan.md` § 3: `#192` default app ranking rules. */
+  /** `configs/ranking.yaml` / `src/autoclipper/models/ranking_rules.py`: `#192` configurable defaults. */
   edgeIntroOutroS: 180,
+  edgeMinDurationS: 360,
   silenceFracMin: 0.95,
   greetingParticipationMin: 0.25,
   downweightFactor: 0.5,
-  /** `docs/ml/evaluation.md` § 3: matching tolerance and top-viewed clip count. */
+  /** `docs/ml/evaluation.md` § 3, `src/autoclipper/eval/metrics.py`. */
   matchToleranceS: 15,
   topViewedClips: 5,
   /** `docs/data/labeling.md` § 8, `docs/project/status.md`: pilot dataset v1. */
@@ -179,67 +182,67 @@ export interface ModelFeatureWeight {
 }
 
 /**
- * Interpretable strongest features from `experiments/exp-005-logreg/README.md` (standardized
- * coefficients over the training streamers' windows). The collinear pair (`chat_msg_rate_z` and
- * `chat_unique_rate_z`, r = 0.99) is documented separately in `LOGREG_COLLINEAR_PAIR` so it
- * doesn't distort the chart scale or mislead readers about their individual signs.
+ * Strongest non-collinear standardized coefficients from `experiments/exp-005-logreg/README.md`
+ * (fitted on fold 0 training streamers). Descriptions stick strictly to each acoustic/chat
+ * quantity and its fitted sign in this one model without causal claims. The collinear pair
+ * (`chat_msg_rate_z` and `chat_unique_rate_z`, r = 0.99) is documented in `LOGREG_COLLINEAR_PAIR`.
  */
 export const LOGREG_TOP_FEATURES: readonly ModelFeatureWeight[] = [
   {
     feature: "chat_laugh_rate",
-    plainLabel: "Laugh reactions in chat",
+    plainLabel: "Laugh-category chat rate",
     family: "chat",
     coefficient: 1.437,
-    note: "KEKW, OMEGALUL, LUL, LMAO and laugh emoji per second",
+    note: "Messages/sec matching laugh emotes or words in configs/lexicon.yaml (positive coefficient)",
   },
   {
     feature: "audio_zcr_mean",
-    plainLabel: "Audio noisiness / texture",
+    plainLabel: "Mean zero-crossing rate",
     family: "audio",
     coefficient: 0.499,
-    note: "Higher zero-crossing rate during excited shouts and laughs",
+    note: "Mean frame zero-crossing rate per window (positive coefficient in this fitted model)",
   },
   {
     feature: "chat_hype_rate",
-    plainLabel: "Hype reactions in chat",
+    plainLabel: "Hype-category chat rate",
     family: "chat",
     coefficient: 0.445,
-    note: "POG, W, LETS GO and hype emotes per second",
+    note: "Messages/sec matching hype emotes or words in configs/lexicon.yaml (positive coefficient)",
   },
   {
     feature: "audio_rms_std",
-    plainLabel: "Sudden loudness swings",
+    plainLabel: "RMS loudness spread (std)",
     family: "audio",
     coefficient: 0.438,
-    note: "Dynamic spikes beat steady background noise",
+    note: "Standard deviation of frame RMS energy within the 10 s window (positive coefficient)",
   },
   {
     feature: "chat_msg_rate",
-    plainLabel: "Raw chat speed",
+    plainLabel: "Raw chat message rate",
     family: "chat",
     coefficient: 0.347,
-    note: "Messages per second in the window",
+    note: "Unstandardized messages per second in the window (positive coefficient)",
   },
   {
     feature: "audio_spectral_centroid_mean",
-    plainLabel: "Average audio brightness",
+    plainLabel: "Mean spectral centroid",
     family: "audio",
     coefficient: -0.602,
-    note: "Lower weight on sustained high-frequency sound",
+    note: "Mean spectral centroid in Hz over Hann-windowed frames (negative coefficient)",
   },
   {
     feature: "audio_rms_mean",
-    plainLabel: "Steady average loudness",
+    plainLabel: "Mean RMS energy",
     family: "audio",
     coefficient: -0.378,
-    note: "Constant loud audio matters less than sharp bursts",
+    note: "Mean frame RMS energy across the window (negative coefficient once other audio features are included)",
   },
   {
     feature: "chat_keyword_rate",
-    plainLabel: "Broad keyword matches",
+    plainLabel: "Combined reaction keyword rate",
     family: "chat",
     coefficient: -0.344,
-    note: "Specific laugh and hype categories carry the positive signal",
+    note: "Messages/sec matching the general reaction keyword list (negative coefficient alongside laugh/hype rates)",
   },
 ] as const;
 
@@ -251,6 +254,21 @@ export const LOGREG_COLLINEAR_PAIR = {
   second: { feature: "chat_unique_rate_z", coefficient: 1.733 },
   pearsonR: 0.99,
   summedApprox: -0.8,
+} as const;
+
+/**
+ * Fixed conceptual series for illustrating 3-window smoothing and 60 s non-max suppression on
+ * older saved results that lack `window_scores`. Clearly marked as an illustration, never as a
+ * run's measured scores.
+ */
+export const CONCEPT_ILLUSTRATION = {
+  windowS: 10,
+  raw: [-0.2, 0.4, 3.1, 1.1, 0.3, 2.2, 0.4, -0.3, -0.1, 0.6, 2.5, 1.2, 0.1],
+  smoothed: [
+    0.1, 1.1, 1.53, 1.5, 1.2, 0.97, 0.77, 0.0, 0.07, 1.0, 1.43, 1.27, 0.65,
+  ],
+  keptIndices: [2, 10],
+  suppressedIndices: [5],
 } as const;
 
 export interface RoadmapSlot {
@@ -265,7 +283,7 @@ export const COMING_NEXT_SLOTS: readonly RoadmapSlot[] = [
     issue: "#43",
     title: "LightGBM on dataset v1",
     detail:
-      "Train and evaluate gradient-boosted trees on the same fold 0 split to learn combinations like loud audio + laughing chat.",
+      "Train and evaluate gradient-boosted trees on the same fold 0 split to model non-linear feature combinations.",
   },
   {
     issue: "#346",

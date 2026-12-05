@@ -1,6 +1,7 @@
 // Pure data transforms for `/how-it-works` (#354): turn a real `AnalysisResult` into the
-// 10-second window strip, signal summaries, smoothed z-score curve, peak-picking comparison,
-// viewer-clip markers and Top 10 walkthrough view models.
+// exact VOD-aligned 10-second window strip, true-resolution activity bins, span-scoped signal
+// statistics, saved pipeline score curve (`window_scores`), clip-backed candidate markers, and
+// Top 10 walkthrough view models.
 
 import {
   CURVE_FLOOR,
@@ -14,7 +15,6 @@ import {
   type Stretch,
 } from "@/components/timeline/activity";
 import {
-  analyzedWindow,
   clamp,
   isInWindow,
   safeDuration,
@@ -25,61 +25,16 @@ import type {
   AnalysisResult,
   Candidate,
   CandidateSource,
+  ClipLength,
+  JobOptions,
   ScorerInfo,
+  WindowScores,
 } from "@/lib/api/types";
+import { CLIP_LENGTHS_S } from "@/lib/api/types";
+import { formatTime } from "@/lib/format";
 import { PIPELINE_CONSTANTS } from "@/lib/how-it-works-data";
 
 export type WalkthroughScope = "range" | "whole";
-
-/** The active time window shown by the walkthrough charts. */
-export function walkthroughSpan(
-  result: Pick<AnalysisResult, "analysis_range"> & {
-    vod: Pick<AnalysisResult["vod"], "duration_s">;
-  },
-  scope: WalkthroughScope,
-): { span: TimeWindow; rangeWindow: TimeWindow | null; durationS: number } {
-  const durationS = safeDuration(result.vod.duration_s);
-  const rangeWindow = analyzedWindow(result.analysis_range, durationS);
-  const span =
-    scope === "range" && rangeWindow !== null
-      ? rangeWindow
-      : { startS: 0, endS: durationS };
-  return { span, rangeWindow, durationS };
-}
-
-// --- Step 1: 10-second windows ------------------------------------------------------------------
-
-export interface WindowCell {
-  /** 1-based index of this 10-second window from the start of the VOD. */
-  windowNumber: number;
-  startS: number;
-  endS: number;
-  chatRate: number | null;
-  loudnessDbfs: number | null;
-  /** Normalized heights in [0, 1] for compact bar rendering; null when missing. */
-  chatNorm: number | null;
-  loudnessNorm: number | null;
-  /** True when `activity.chat` exists on the VOD but this window falls in a `null` gap. */
-  chatMissing: boolean;
-  /** True when this window overlaps the currently focused candidate. */
-  inFocusCandidate: boolean;
-  /** Best rank (1..10) of any top-10 candidate overlapping this window, or null. */
-  topRank: number | null;
-  /** True when any viewer-clipped candidate overlaps this window. */
-  hasViewerClips: boolean;
-}
-
-export interface WindowStrip {
-  stripStartS: number;
-  stripEndS: number;
-  /** Total 10-second windows scored by the pipeline for this analysis. */
-  totalWindows: number;
-  /** Activity bin width in seconds, or null when the result has no activity. */
-  activityStepS: number | null;
-  /** How many 10-second windows each activity bin averages, or null without activity. */
-  windowsPerActivityBin: number | null;
-  windows: WindowCell[];
-}
 
 function overlaps(
   aStart: number,
@@ -90,15 +45,107 @@ function overlaps(
   return aStart < bEnd && aEnd > bStart;
 }
 
+// --- Exact ranked range & VOD-aligned windows (matching analyze.py & windows.py) ----------------
+
 /**
- * Total 10-second windows for the analyzed span (dropping a final partial window shorter than
- * 5 s, matching `docs/data/labeling.md` § 3). Prefers `result.n_windows` when recorded.
+ * Resolve one exact ranking range from `result.analysis_range` or legacy `jobOptions`, clamped to
+ * `[0, durationS]`. Returns `null` only when the whole VOD was ranked (from 0 through `durationS`),
+ * never silently dropping an explicit range that covers >= 98% of the VOD.
  */
-export function expectedWindowCount(
-  result: Pick<AnalysisResult, "n_windows" | "analysis_range"> & {
+export function resolveRankedRange(
+  result: Pick<AnalysisResult, "analysis_range"> & {
     vod: Pick<AnalysisResult["vod"], "duration_s">;
   },
-): number {
+  jobOptions?: Pick<JobOptions, "range_start_s" | "range_end_s"> | null,
+): TimeWindow | null {
+  const durationS = safeDuration(result.vod.duration_s);
+  if (result.analysis_range) {
+    const startS = clamp(result.analysis_range.start_s, 0, durationS);
+    const endS = clamp(result.analysis_range.end_s, startS, durationS);
+    if (endS > startS && (startS > 0 || endS < durationS)) {
+      return { startS, endS };
+    }
+    return null;
+  }
+  const optStart = jobOptions?.range_start_s ?? null;
+  const optEnd = jobOptions?.range_end_s ?? null;
+  if (optStart === null && optEnd === null) return null;
+  const startS = clamp(optStart ?? 0, 0, durationS);
+  const endS = clamp(optEnd ?? durationS, startS, durationS);
+  if (endS > startS && (startS > 0 || endS < durationS)) {
+    return { startS, endS };
+  }
+  return null;
+}
+
+/** The active chart viewport (`span`) plus the exact ranked range (`rangeWindow`), if ranged. */
+export function walkthroughSpan(
+  result: Pick<AnalysisResult, "analysis_range"> & {
+    vod: Pick<AnalysisResult["vod"], "duration_s">;
+  },
+  scope: WalkthroughScope,
+  jobOptions?: Pick<JobOptions, "range_start_s" | "range_end_s"> | null,
+): { span: TimeWindow; rangeWindow: TimeWindow | null; durationS: number } {
+  const durationS = safeDuration(result.vod.duration_s);
+  const rangeWindow = resolveRankedRange(result, jobOptions);
+  const span =
+    scope === "range" && rangeWindow !== null
+      ? rangeWindow
+      : { startS: 0, endS: durationS };
+  return { span, rangeWindow, durationS };
+}
+
+export interface VodWindow {
+  /** 0-based index in the whole VOD's window grid. */
+  vodIndex: number;
+  startS: number;
+  endS: number;
+}
+
+/**
+ * Exact VOD-aligned 10 s windows matching `make_windows` (`src/autoclipper/labels/windows.py`)
+ * filtered wholly inside `rankedRange` (`_windows_in` in `src/autoclipper/analyze.py:862`):
+ * the final tail rule (< 5 s dropped) runs on the whole VOD before range filtering, and only
+ * windows with `start_s >= lo` and `end_s <= hi` enter scoring.
+ */
+export function vodAlignedRankedWindows(
+  durationS: number,
+  rankedRange: TimeWindow | null,
+  windowS = PIPELINE_CONSTANTS.windowS,
+  strideS = PIPELINE_CONSTANTS.strideS,
+): VodWindow[] {
+  const safeDur = safeDuration(durationS);
+  const nStarts = Math.ceil(safeDur / strideS);
+  const lo = rankedRange ? rankedRange.startS : 0;
+  const hi = rankedRange ? rankedRange.endS : safeDur;
+  const minTail = windowS / 2;
+  const out: VodWindow[] = [];
+  for (let i = 0; i < nStarts; i += 1) {
+    const startS = i * strideS;
+    const endS = Math.min(startS + windowS, safeDur);
+    if (endS - startS < minTail) continue;
+    if (startS >= lo - 1e-6 && endS <= hi + 1e-6) {
+      out.push({ vodIndex: i, startS, endS });
+    }
+  }
+  return out;
+}
+
+/**
+ * Total 10 s windows scored by the pipeline, or `null` when no windows were scored
+ * (`no_signals` viewer-clips-only fallback). Prefers saved `window_scores.scores.length` or
+ * `result.n_windows`, else computes exact wholly-contained VOD-aligned windows.
+ */
+export function expectedWindowCount(
+  result: Pick<
+    AnalysisResult,
+    "n_windows" | "analysis_range" | "window_scores" | "scorer"
+  > & {
+    vod: Pick<AnalysisResult["vod"], "duration_s">;
+  },
+  jobOptions?: Pick<JobOptions, "range_start_s" | "range_end_s"> | null,
+): number | null {
+  if (result.window_scores) return result.window_scores.scores.length;
   if (
     typeof result.n_windows === "number" &&
     Number.isFinite(result.n_windows) &&
@@ -106,51 +153,180 @@ export function expectedWindowCount(
   ) {
     return Math.round(result.n_windows);
   }
-  const durationS = safeDuration(result.vod.duration_s);
-  const range = analyzedWindow(result.analysis_range, durationS);
-  const length = range ? range.endS - range.startS : durationS;
-  const full = Math.floor(length / PIPELINE_CONSTANTS.windowS);
-  const remainder = length - full * PIPELINE_CONSTANTS.windowS;
-  return remainder >= PIPELINE_CONSTANTS.minTailWindowS ? full + 1 : full;
+  if (result.scorer.name === "no_signals") return null;
+  const range = resolveRankedRange(result, jobOptions);
+  return vodAlignedRankedWindows(result.vod.duration_s, range).length;
+}
+
+// --- Step 1: 10-second window strip + true-resolution saved activity bins -----------------------
+
+export interface WindowCell {
+  /** 1-based VOD window number (`vodIndex + 1`). */
+  windowNumber: number;
+  /** 0-based index into `window_scores.scores` when saved, else null. */
+  rankedIndex: number | null;
+  startS: number;
+  endS: number;
+  /** Saved per-window rank score (from `window_scores`), or null on legacy / no_signals runs. */
+  rankScore: number | null;
+  /** Normalized rank score height in [0, 1] across the saved score range, or null. */
+  rankScoreNorm: number | null;
+  isPeak: boolean;
+  isKeptPeak: boolean;
+  /** True when this 10 s window overlaps the currently focused candidate. */
+  inFocusCandidate: boolean;
+  /** Best rank (1..10) of any top-10 candidate overlapping this window, or null. */
+  topRank: number | null;
+  /** True when this window overlaps a clip-backed candidate (`source !== "discovered"`). */
+  overlapsClipBackedCandidate: boolean;
+}
+
+export interface ActivityBinCell {
+  binIndex: number;
+  /** True saved bin interval `[binStartS, binEndS)` in VOD time. */
+  binStartS: number;
+  binEndS: number;
+  /** Visible portion clamped to `[stripStartS, stripEndS)`. */
+  visibleStartS: number;
+  visibleEndS: number;
+  leftPct: number;
+  widthPct: number;
+  /** True when the saved bin extends past either edge of the zoomed strip. */
+  clippedAtEdge: boolean;
+  chatRate: number | null;
+  loudnessDbfs: number | null;
+  chatNorm: number | null;
+  loudnessNorm: number | null;
+  chatMissing: boolean;
+  loudnessMissing: boolean;
+}
+
+export interface WindowStrip {
+  stripStartS: number;
+  stripEndS: number;
+  totalWindows: number | null;
+  hasWindowScores: boolean;
+  activityStepS: number | null;
+  windowsPerActivityBin: number | null;
+  windows: WindowCell[];
+  /** One entry per saved activity bin overlapping `[stripStartS, stripEndS)` — never repeated. */
+  activityBins: ActivityBinCell[];
 }
 
 /**
- * Build a zoomed strip of `windowCount` consecutive 10-second windows (default 12 = 2 minutes),
- * centered on `focusCandidate` (or the #1 candidate, or the midpoint of the analyzed span).
+ * Build a zoomed strip of up to `windowCount` (default 12 = 2 minutes) consecutive VOD-aligned
+ * 10 s windows wholly inside the ranked range, plus a separate aligned array of the saved
+ * `activity` bins at their true `step_s` resolution.
  */
 export function buildWindowStrip(
   result: AnalysisResult,
   focusCandidate?: Candidate | null,
   windowCount = 12,
+  jobOptions?: Pick<JobOptions, "range_start_s" | "range_end_s"> | null,
 ): WindowStrip {
   const durationS = safeDuration(result.vod.duration_s);
-  const range = analyzedWindow(result.analysis_range, durationS);
-  const boundsStartS = range ? range.startS : 0;
-  const boundsEndS = range ? range.endS : durationS;
-  const windowS = PIPELINE_CONSTANTS.windowS;
+  const rankedRange = resolveRankedRange(result, jobOptions);
+  const ws = result.window_scores ?? null;
+
+  // Build the exact ranked window list: directly from `window_scores` when saved, else
+  // VOD-aligned windows wholly inside the ranked range.
+  const allWindows: Array<{
+    vodIndex: number;
+    rankedIndex: number | null;
+    startS: number;
+    endS: number;
+  }> = ws
+    ? ws.scores.map((_, idx) => {
+        const startS = ws.start_s + idx * ws.stride_s;
+        const endS = Math.min(startS + ws.window_s, durationS);
+        return {
+          vodIndex: Math.round(startS / ws.stride_s),
+          rankedIndex: idx,
+          startS,
+          endS,
+        };
+      })
+    : vodAlignedRankedWindows(durationS, rankedRange).map((w) => ({
+        ...w,
+        rankedIndex: null,
+      }));
 
   const top10 = topTenCandidates(result.candidates);
   const focus = focusCandidate ?? top10[0] ?? null;
-  const focusMidS = focus
-    ? (focus.start_s + focus.end_s) / 2
-    : (boundsStartS + boundsEndS) / 2;
 
-  const spanLen = Math.max(windowS, boundsEndS - boundsStartS);
-  const count = Math.max(
-    1,
-    Math.min(windowCount, Math.ceil(spanLen / windowS)),
+  const count = Math.min(windowCount, allWindows.length);
+  let sliceStart = 0;
+  if (count > 0 && allWindows.length > count) {
+    const focusMidS = focus
+      ? (focus.start_s + focus.end_s) / 2
+      : (allWindows[0].startS + allWindows[allWindows.length - 1].endS) / 2;
+    let nearest = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < allWindows.length; i += 1) {
+      const mid = (allWindows[i].startS + allWindows[i].endS) / 2;
+      const dist = Math.abs(mid - focusMidS);
+      if (dist < bestDist) {
+        bestDist = dist;
+        nearest = i;
+      }
+    }
+    sliceStart = clamp(
+      nearest - Math.floor(count / 2),
+      0,
+      allWindows.length - count,
+    );
+  }
+  const visible = allWindows.slice(sliceStart, sliceStart + count);
+
+  const scoreMin = ws ? Math.min(...ws.scores) : 0;
+  const scoreMax = ws ? Math.max(...ws.scores) : 1;
+  const scoreSpan = Math.max(1e-6, scoreMax - scoreMin);
+  const peakSet = new Set(ws?.peak_indices ?? []);
+  const keptSet = new Set(ws?.kept_peak_indices ?? []);
+
+  const clipBacked = result.candidates.filter(
+    (c) => c.n_viewer_clips > 0 || c.source !== "discovered",
   );
-  const stripSpanS = count * windowS;
 
-  const gridOrigin = Math.floor(boundsStartS / windowS) * windowS;
-  const maxStart = Math.max(
-    gridOrigin,
-    Math.floor(Math.max(boundsStartS, boundsEndS - stripSpanS) / windowS) *
-      windowS,
-  );
-  const rawStart = Math.round((focusMidS - stripSpanS / 2) / windowS) * windowS;
-  const stripStartS = clamp(rawStart, gridOrigin, maxStart);
+  const windows: WindowCell[] = visible.map((w) => {
+    const rankScore =
+      ws && w.rankedIndex !== null ? ws.scores[w.rankedIndex] : null;
+    const rankScoreNorm =
+      rankScore !== null
+        ? clamp((rankScore - scoreMin) / scoreSpan, 0, 1)
+        : null;
 
+    let topRank: number | null = null;
+    for (const c of top10) {
+      if (overlaps(w.startS, w.endS, c.start_s, c.end_s)) {
+        if (topRank === null || c.rank < topRank) topRank = c.rank;
+      }
+    }
+
+    return {
+      windowNumber: w.vodIndex + 1,
+      rankedIndex: w.rankedIndex,
+      startS: w.startS,
+      endS: w.endS,
+      rankScore,
+      rankScoreNorm,
+      isPeak: w.rankedIndex !== null && peakSet.has(w.rankedIndex),
+      isKeptPeak: w.rankedIndex !== null && keptSet.has(w.rankedIndex),
+      inFocusCandidate: focus
+        ? overlaps(w.startS, w.endS, focus.start_s, focus.end_s)
+        : false,
+      topRank,
+      overlapsClipBackedCandidate: clipBacked.some((c) =>
+        overlaps(w.startS, w.endS, c.start_s, c.end_s),
+      ),
+    };
+  });
+
+  const stripStartS = windows.length > 0 ? windows[0].startS : 0;
+  const stripEndS = windows.length > 0 ? windows[windows.length - 1].endS : 0;
+  const stripSpanS = Math.max(1, stripEndS - stripStartS);
+
+  // Build saved activity bins at their true `step_s` resolution, never duplicating coarse bins.
   const series = drawableActivity(result.activity, durationS);
   const stepS =
     result.activity && result.activity.step_s > 0
@@ -163,88 +339,73 @@ export function buildWindowStrip(
     ? normalizeSeries(series.loudness, "loudness")
     : null;
 
-  const viewerClipped = result.candidates.filter(
-    (c) => c.n_viewer_clips > 0 || c.source !== "discovered",
-  );
-
-  const windows: WindowCell[] = [];
-  for (let i = 0; i < count; i += 1) {
-    const startS = stripStartS + i * windowS;
-    if (startS >= durationS) break;
-    const endS = Math.min(startS + windowS, durationS);
-    if (
-      endS - startS < PIPELINE_CONSTANTS.minTailWindowS &&
-      windows.length > 0
-    ) {
-      break;
-    }
-    const midS = (startS + endS) / 2;
-    const bin = stepS !== null ? Math.floor(midS / stepS) : -1;
-
-    const chatRate =
-      series.chat && bin >= 0 && bin < series.chat.length
-        ? series.chat[bin]
-        : null;
-    const loudnessDbfs =
-      series.loudness && bin >= 0 && bin < series.loudness.length
-        ? series.loudness[bin]
-        : null;
-    const chatNorm =
-      chatNormSeries && bin >= 0 && bin < chatNormSeries.length
-        ? chatNormSeries[bin]
-        : null;
-    const loudnessNorm =
-      loudNormSeries && bin >= 0 && bin < loudNormSeries.length
-        ? loudNormSeries[bin]
-        : null;
-    const chatMissing = Boolean(series.chat && chatRate === null);
-
-    let topRank: number | null = null;
-    for (const c of top10) {
-      if (overlaps(startS, endS, c.start_s, c.end_s)) {
-        if (topRank === null || c.rank < topRank) topRank = c.rank;
-      }
-    }
-
-    const inFocusCandidate = focus
-      ? overlaps(startS, endS, focus.start_s, focus.end_s)
-      : false;
-    const hasViewerClips = viewerClipped.some((c) =>
-      overlaps(startS, endS, c.start_s, c.end_s),
+  const activityBins: ActivityBinCell[] = [];
+  if (
+    stepS !== null &&
+    (series.chat || series.loudness) &&
+    stripEndS > stripStartS
+  ) {
+    const nPoints = Math.max(
+      series.chat?.length ?? 0,
+      series.loudness?.length ?? 0,
     );
-
-    windows.push({
-      windowNumber: Math.floor(startS / windowS) + 1,
-      startS,
-      endS,
-      chatRate,
-      loudnessDbfs,
-      chatNorm,
-      loudnessNorm,
-      chatMissing,
-      inFocusCandidate,
-      topRank,
-      hasViewerClips,
-    });
+    const firstBin = Math.max(0, Math.floor(stripStartS / stepS));
+    const lastBin = Math.min(nPoints - 1, Math.ceil(stripEndS / stepS) - 1);
+    for (let bin = firstBin; bin <= lastBin; bin += 1) {
+      const binStartS = bin * stepS;
+      const binEndS = Math.min((bin + 1) * stepS, durationS);
+      if (!overlaps(binStartS, binEndS, stripStartS, stripEndS)) continue;
+      const visibleStartS = Math.max(binStartS, stripStartS);
+      const visibleEndS = Math.min(binEndS, stripEndS);
+      const chatRate =
+        series.chat && bin < series.chat.length ? series.chat[bin] : null;
+      const loudnessDbfs =
+        series.loudness && bin < series.loudness.length
+          ? series.loudness[bin]
+          : null;
+      activityBins.push({
+        binIndex: bin,
+        binStartS,
+        binEndS,
+        visibleStartS,
+        visibleEndS,
+        leftPct: ((visibleStartS - stripStartS) / stripSpanS) * 100,
+        widthPct: ((visibleEndS - visibleStartS) / stripSpanS) * 100,
+        clippedAtEdge: binStartS < stripStartS || binEndS > stripEndS,
+        chatRate,
+        loudnessDbfs,
+        chatNorm:
+          chatNormSeries && bin < chatNormSeries.length
+            ? chatNormSeries[bin]
+            : null,
+        loudnessNorm:
+          loudNormSeries && bin < loudNormSeries.length
+            ? loudNormSeries[bin]
+            : null,
+        chatMissing: Boolean(series.chat && chatRate === null),
+        loudnessMissing: Boolean(series.loudness && loudnessDbfs === null),
+      });
+    }
   }
-
-  const stripEndS =
-    windows.length > 0 ? windows[windows.length - 1].endS : stripStartS;
 
   return {
     stripStartS,
     stripEndS,
-    totalWindows: expectedWindowCount(result),
+    totalWindows: expectedWindowCount(result, jobOptions),
+    hasWindowScores: ws !== null,
     activityStepS: stepS,
     windowsPerActivityBin:
-      stepS !== null ? Math.max(1, Math.round(stepS / windowS)) : null,
+      stepS !== null
+        ? Math.max(1, Math.round(stepS / PIPELINE_CONSTANTS.windowS))
+        : null,
     windows,
+    activityBins,
   };
 }
 
-// --- Step 2: Signal summary & viewer-clip markers -----------------------------------------------
+// --- Step 2: Span-scoped signal summary & clip-backed candidate markers -------------------------
 
-export interface ViewerClipMarker {
+export interface ClipBackedCandidateMarker {
   candidateId: string;
   rank: number;
   startS: number;
@@ -254,90 +415,99 @@ export interface ViewerClipMarker {
   source: CandidateSource;
 }
 
+export interface ActivityBinExtreme {
+  value: number;
+  binStartS: number;
+  binEndS: number;
+}
+
 export interface SignalStats {
+  activityStepS: number | null;
   hasChat: boolean;
   hasLoudness: boolean;
-  chatPeak: { value: number; timeS: number } | null;
-  chatMean: number | null;
-  loudnessPeak: { value: number; timeS: number } | null;
-  loudnessMean: number | null;
+  /** Busiest saved chat bin overlapping `span`, with its true `[binStartS, binEndS)`. */
+  chatPeakBin: ActivityBinExtreme | null;
+  /** Mean of measured chat bins overlapping `span`. */
+  chatSpanMean: number | null;
+  /** Loudest saved mean-RMS dBFS bin overlapping `span`. */
+  loudnessPeakBin: ActivityBinExtreme | null;
+  /** Quietest saved mean-RMS dBFS bin overlapping `span`. */
+  loudnessMinBin: ActivityBinExtreme | null;
+  /** Stretches with missing (`null`) chat data clipped strictly to `span`. */
   chatMissingStretches: Stretch[];
   chatMissingTotalS: number;
-  viewerClipMarkers: ViewerClipMarker[];
+  /** Ranked candidates overlapping `span` that have viewer-clip associations (candidate spans). */
+  clipBackedCandidates: ClipBackedCandidateMarker[];
   nViewerClipsTotal: number | null;
+  /** Screen-reader summary strictly scoped to `span`. */
+  spanSummary: string;
 }
 
-function meanOf(values: readonly number[]): number | null {
-  if (values.length === 0) return null;
-  let sum = 0;
-  for (const v of values) sum += v;
-  return sum / values.length;
-}
-
-function stdOf(values: readonly number[], mean: number): number {
-  if (values.length < 2) return 0;
-  let sumSq = 0;
-  for (const v of values) {
-    const diff = v - mean;
-    sumSq += diff * diff;
-  }
-  return Math.sqrt(sumSq / values.length);
-}
-
-function medianOf(values: readonly number[]): number {
-  if (values.length === 0) return 0;
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 1
-    ? sorted[mid]
-    : (sorted[mid - 1] + sorted[mid]) / 2;
-}
-
-function findPeakInSpan(
+function findBinExtremesInSpan(
   values: readonly (number | null)[],
   stepS: number,
   durationS: number,
   span: TimeWindow,
-): { value: number; timeS: number } | null {
-  let best: { value: number; timeS: number } | null = null;
+): {
+  max: ActivityBinExtreme | null;
+  min: ActivityBinExtreme | null;
+  mean: number | null;
+} {
+  let max: ActivityBinExtreme | null = null;
+  let min: ActivityBinExtreme | null = null;
+  let sum = 0;
+  let count = 0;
   for (let i = 0; i < values.length; i += 1) {
     const v = values[i];
     if (v === null) continue;
-    const startS = i * stepS;
-    const endS = Math.min(startS + stepS, durationS);
-    if (!overlaps(startS, endS, span.startS, span.endS)) continue;
-    if (best === null || v > best.value) {
-      best = { value: v, timeS: (startS + endS) / 2 };
-    }
+    const binStartS = i * stepS;
+    const binEndS = Math.min(binStartS + stepS, durationS);
+    if (!overlaps(binStartS, binEndS, span.startS, span.endS)) continue;
+    sum += v;
+    count += 1;
+    if (max === null || v > max.value) max = { value: v, binStartS, binEndS };
+    if (min === null || v < min.value) min = { value: v, binStartS, binEndS };
   }
-  return best;
+  return { max, min, mean: count > 0 ? sum / count : null };
 }
 
-/** Summarize chat, loudness and viewer-clip markers inside `span`. */
+/** Summarize saved activity bins and clip-backed candidates strictly inside `span`. */
 export function summarizeSignals(
   result: AnalysisResult,
   span: TimeWindow,
 ): SignalStats {
   const durationS = safeDuration(result.vod.duration_s);
   const series = drawableActivity(result.activity, durationS);
-  const stepS = result.activity?.step_s ?? 0;
+  const stepS =
+    result.activity && result.activity.step_s > 0
+      ? result.activity.step_s
+      : null;
 
-  const chatFinite = (series.chat ?? []).filter((v): v is number => v !== null);
-  const loudFinite = (series.loudness ?? []).filter(
-    (v): v is number => v !== null,
-  );
-  const audibleFinite = loudFinite.filter((v) => v > -59.5);
+  const chatStats =
+    series.chat && stepS !== null
+      ? findBinExtremesInSpan(series.chat, stepS, durationS, span)
+      : { max: null, min: null, mean: null };
+  const loudStats =
+    series.loudness && stepS !== null
+      ? findBinExtremesInSpan(series.loudness, stepS, durationS, span)
+      : { max: null, min: null, mean: null };
 
-  const chatMissingStretches =
-    series.chat && stepS > 0
+  const rawMissing =
+    series.chat && stepS !== null
       ? missingStretches(series.chat, stepS, durationS)
       : [];
+  const chatMissingStretches = rawMissing
+    .map((s) => ({
+      startS: Math.max(s.startS, span.startS),
+      endS: Math.min(s.endS, span.endS),
+    }))
+    .filter((s) => s.endS > s.startS);
   const chatMissingTotalS = chatMissingStretches.reduce(
     (sum, s) => sum + (s.endS - s.startS),
     0,
   );
 
-  const viewerClipMarkers: ViewerClipMarker[] = result.candidates
+  const clipBackedCandidates: ClipBackedCandidateMarker[] = result.candidates
     .filter(
       (c) =>
         (c.n_viewer_clips > 0 || c.source !== "discovered") &&
@@ -354,256 +524,158 @@ export function summarizeSignals(
     }))
     .sort((a, b) => a.startS - b.startS);
 
+  // Build span-scoped screen-reader summary so assistive tech matches the zoomed plot.
+  const parts: string[] = [];
+  if (chatStats.max && stepS !== null) {
+    parts.push(
+      `busiest ${stepS} s chat bin is ${chatStats.max.value.toFixed(1)} messages per second (${formatTime(chatStats.max.binStartS)}–${formatTime(chatStats.max.binEndS)})`,
+    );
+  }
+  if (loudStats.max && stepS !== null) {
+    parts.push(
+      `loudest ${stepS} s binned mean-RMS loudness is ${loudStats.max.value.toFixed(1)} dBFS (${formatTime(loudStats.max.binStartS)}–${formatTime(loudStats.max.binEndS)})`,
+    );
+  }
+  let spanSummary =
+    parts.length > 0
+      ? `Saved activity over ${formatTime(span.startS)}–${formatTime(span.endS)}: ${parts.join("; ")}.`
+      : `No saved activity curve covers ${formatTime(span.startS)}–${formatTime(span.endS)}.`;
+  if (chatMissingTotalS > 0) {
+    spanSummary += ` Chat data is missing for ${formatTime(chatMissingTotalS)} inside this span.`;
+  }
+  spanSummary +=
+    clipBackedCandidates.length > 0
+      ? ` ${clipBackedCandidates.length} clip-backed candidate${clipBackedCandidates.length === 1 ? "" : "s"} appear in this span.`
+      : " No clip-backed candidates appear in this span.";
+
   return {
+    activityStepS: stepS,
     hasChat: Boolean(series.chat),
     hasLoudness: Boolean(series.loudness),
-    chatPeak:
-      series.chat && stepS > 0
-        ? findPeakInSpan(series.chat, stepS, durationS, span)
-        : null,
-    chatMean: meanOf(chatFinite),
-    loudnessPeak:
-      series.loudness && stepS > 0
-        ? findPeakInSpan(series.loudness, stepS, durationS, span)
-        : null,
-    loudnessMean: meanOf(audibleFinite.length > 0 ? audibleFinite : loudFinite),
+    chatPeakBin: chatStats.max,
+    chatSpanMean: chatStats.mean,
+    loudnessPeakBin: loudStats.max,
+    loudnessMinBin: loudStats.min,
     chatMissingStretches,
     chatMissingTotalS,
-    viewerClipMarkers,
+    clipBackedCandidates,
     nViewerClipsTotal: result.n_viewer_clips_total,
+    spanSummary,
   };
 }
 
-// --- Step 3: Z-scores, smoothed score curve & peak picking --------------------------------------
+// --- Step 3: Exact saved per-window score curve (from `result.window_scores`) -------------------
 
-export interface ScorePoint {
-  index: number;
+export interface SavedScorePoint {
+  windowIndex: number;
   startS: number;
   endS: number;
   midS: number;
-  chatZ: number | null;
-  loudnessZ: number | null;
-  /** Combined z-score (`chatZ + loudnessZ`, missing family = 0 when the other exists). */
-  rawScore: number | null;
-  /** Centred 3-point rolling mean of `rawScore`. */
-  smoothedScore: number | null;
+  score: number;
+  smoothed: number;
+  isPeak: boolean;
+  isKeptPeak: boolean;
+  candidateIds: string[];
 }
 
-export interface ScorePeak {
-  index: number;
-  timeS: number;
-  smoothedScore: number;
-  rawScore: number;
-  /** True when the peak survives 60 s non-max suppression; false when suppressed by a taller neighbor. */
+export interface SavedScorePeak {
+  windowIndex: number;
+  startS: number;
+  endS: number;
+  midS: number;
+  score: number;
+  smoothed: number;
   kept: boolean;
+  candidateIds: string[];
 }
 
-export interface ActivityScoreCurve {
-  stepS: number;
-  hasChat: boolean;
-  hasLoudness: boolean;
-  points: ScorePoint[];
+export interface SavedScoreCurve {
+  windowS: number;
+  strideS: number;
+  smoothWindows: number;
+  minGapS: number;
+  rulesApplied: boolean;
+  rankedStartS: number;
+  rankedEndS: number;
+  points: SavedScorePoint[];
   minScore: number;
   maxScore: number;
-  medianScore: number;
-  peaks: ScorePeak[];
+  peaks: SavedScorePeak[];
+  rawPeakCount: number;
   keptPeakCount: number;
   suppressedPeakCount: number;
 }
 
-const ZERO_STD_EPS = 1e-6;
-
-function zScoreSeries(values: readonly (number | null)[]): (number | null)[] {
-  const finite = values.filter((v): v is number => v !== null);
-  const mean = meanOf(finite);
-  if (mean === null) return values.map(() => null);
-  const std = stdOf(finite, mean);
-  return values.map((v) => {
-    if (v === null) return null;
-    return std < ZERO_STD_EPS ? 0 : (v - mean) / std;
-  });
-}
-
 /**
- * Centred rolling mean over `windowSize` (default 3) bins, matching the smoothing step in
- * `src/autoclipper/models/candidates.py`. Ignores null neighbors; returns null if the bin itself
- * has no score.
+ * Transform exact saved `result.window_scores` into chart points and peak markers without
+ * recomputing or inventing any scores. Returns `null` when the result predates `window_scores`
+ * or when no windows were scored (`no_signals`). Always keeps the exact ranked windows & peaks
+ * even when `span` zooms out to the whole stream.
  */
-export function rollingMean(
-  values: readonly (number | null)[],
-  windowSize = PIPELINE_CONSTANTS.smoothWindows,
-): (number | null)[] {
-  const radius = Math.floor(Math.max(1, windowSize) / 2);
-  return values.map((center, i) => {
-    if (center === null) return null;
-    let sum = 0;
-    let count = 0;
-    const from = Math.max(0, i - radius);
-    const to = Math.min(values.length - 1, i + radius);
-    for (let j = from; j <= to; j += 1) {
-      const val = values[j];
-      if (val !== null) {
-        sum += val;
-        count += 1;
-      }
-    }
-    return count > 0 ? sum / count : null;
-  });
-}
-
-/**
- * Local maxima of `smoothedScore` above the span median, with greedy non-max suppression dropping
- * peaks within `minGapS` (60 s) of a higher-scoring peak — mirroring `candidates.py`.
- */
-export function detectScorePeaks(
-  points: readonly ScorePoint[],
-  minGapS = PIPELINE_CONSTANTS.minGapS,
-): ScorePeak[] {
-  const finiteSmoothed = points
-    .map((p) => p.smoothedScore)
-    .filter((v): v is number => v !== null);
-  if (finiteSmoothed.length === 0) return [];
-  const median = medianOf(finiteSmoothed);
-
-  // Local maxima (plateaus count only if strictly higher than both neighboring runs).
-  const rawPeaks: Omit<ScorePeak, "kept">[] = [];
-  let i = 0;
-  while (i < points.length) {
-    const val = points[i].smoothedScore;
-    if (val === null || val <= median) {
-      i += 1;
-      continue;
-    }
-    let end = i;
-    while (end + 1 < points.length && points[end + 1].smoothedScore === val) {
-      end += 1;
-    }
-    const leftVal = i > 0 ? points[i - 1].smoothedScore : null;
-    const rightVal =
-      end + 1 < points.length ? points[end + 1].smoothedScore : null;
-    const higherThanLeft = leftVal === null || val > leftVal;
-    const higherThanRight = rightVal === null || val > rightVal;
-    if (higherThanLeft && higherThanRight) {
-      // Snap to the highest raw score in the plateau (mirrors candidates.py peak snap).
-      let bestIdx = i;
-      for (let k = i; k <= end; k += 1) {
-        const bestRaw = points[bestIdx].rawScore ?? -Infinity;
-        const candRaw = points[k].rawScore ?? -Infinity;
-        if (candRaw > bestRaw) bestIdx = k;
-      }
-      const peakPoint = points[bestIdx];
-      rawPeaks.push({
-        index: peakPoint.index,
-        timeS: peakPoint.midS,
-        smoothedScore: val,
-        rawScore: peakPoint.rawScore ?? val,
-      });
-    }
-    i = end + 1;
-  }
-
-  // Greedy non-max suppression: strongest raw score wins; neighbors within minGapS are suppressed.
-  const order = [...rawPeaks].sort(
-    (a, b) => b.rawScore - a.rawScore || a.timeS - b.timeS,
-  );
-  const keptTimes: number[] = [];
-  const keptIndices = new Set<number>();
-  for (const peak of order) {
-    const tooClose = keptTimes.some((t) => Math.abs(peak.timeS - t) < minGapS);
-    if (!tooClose) {
-      keptTimes.push(peak.timeS);
-      keptIndices.add(peak.index);
-    }
-  }
-
-  return rawPeaks.map((peak) => ({
-    ...peak,
-    kept: keptIndices.has(peak.index),
-  }));
-}
-
-/**
- * Compute per-step z-scores, combined `chat_loudness` score, 3-point smoothed score and detected
- * peaks from `result.activity`, sliced to `span`.
- */
-export function computeActivityScores(
-  activity: Activity | null | undefined,
+export function buildSavedScoreCurve(
+  windowScores: WindowScores | null | undefined,
   durationS: number,
-  span: TimeWindow,
-): ActivityScoreCurve | null {
+): SavedScoreCurve | null {
+  if (!windowScores || windowScores.scores.length === 0) return null;
   const safeDur = safeDuration(durationS);
-  const series = drawableActivity(activity, safeDur);
-  if (
-    !activity ||
-    !(activity.step_s > 0) ||
-    (!series.chat && !series.loudness)
-  ) {
-    return null;
+  const peakSet = new Set(windowScores.peak_indices);
+  const keptSet = new Set(windowScores.kept_peak_indices);
+  const byWindow = new Map<number, string[]>();
+  for (const cp of windowScores.candidate_peaks) {
+    const list = byWindow.get(cp.window_index) ?? [];
+    list.push(cp.candidate_id);
+    byWindow.set(cp.window_index, list);
   }
 
-  const stepS = activity.step_s;
-  const chatZAll = series.chat ? zScoreSeries(series.chat) : null;
-  const loudZAll = series.loudness ? zScoreSeries(series.loudness) : null;
-  const len = Math.max(chatZAll?.length ?? 0, loudZAll?.length ?? 0);
-
-  // Build whole-stream combined scores first so smoothing works cleanly across span edges.
-  const rawAll: (number | null)[] = [];
-  for (let i = 0; i < len; i += 1) {
-    const startS = i * stepS;
-    if (startS >= safeDur) {
-      rawAll.push(null);
-      continue;
-    }
-    const c = chatZAll && i < chatZAll.length ? chatZAll[i] : null;
-    const l = loudZAll && i < loudZAll.length ? loudZAll[i] : null;
-    if (c === null && l === null) {
-      rawAll.push(null);
-    } else {
-      rawAll.push((c ?? 0) + (l ?? 0));
-    }
-  }
-  const smoothedAll = rollingMean(rawAll, PIPELINE_CONSTANTS.smoothWindows);
-
-  const points: ScorePoint[] = [];
-  for (let i = 0; i < len; i += 1) {
-    const startS = i * stepS;
-    if (startS >= safeDur) break;
-    const endS = Math.min(startS + stepS, safeDur);
-    if (!overlaps(startS, endS, span.startS, span.endS)) continue;
-    points.push({
-      index: i,
+  const points: SavedScorePoint[] = windowScores.scores.map((score, i) => {
+    const startS = windowScores.start_s + i * windowScores.stride_s;
+    const endS = Math.min(startS + windowScores.window_s, safeDur);
+    return {
+      windowIndex: i,
       startS,
       endS,
       midS: (startS + endS) / 2,
-      chatZ: chatZAll && i < chatZAll.length ? chatZAll[i] : null,
-      loudnessZ: loudZAll && i < loudZAll.length ? loudZAll[i] : null,
-      rawScore: rawAll[i],
-      smoothedScore: smoothedAll[i],
+      score,
+      smoothed: windowScores.smoothed[i] ?? score,
+      isPeak: peakSet.has(i),
+      isKeptPeak: keptSet.has(i),
+      candidateIds: byWindow.get(i) ?? [],
+    };
+  });
+
+  const peaks: SavedScorePeak[] = windowScores.peak_indices
+    .filter((idx) => idx >= 0 && idx < points.length)
+    .map((idx) => {
+      const p = points[idx];
+      return {
+        windowIndex: idx,
+        startS: p.startS,
+        endS: p.endS,
+        midS: p.midS,
+        score: p.score,
+        smoothed: p.smoothed,
+        kept: keptSet.has(idx),
+        candidateIds: p.candidateIds,
+      };
     });
-  }
 
-  const finiteScores = points
-    .flatMap((p) => [p.rawScore, p.smoothedScore])
-    .filter((v): v is number => v !== null);
-  if (finiteScores.length === 0) return null;
-
-  const minScore = Math.min(0, ...finiteScores);
-  const maxScore = Math.max(1, ...finiteScores);
-  const finiteSmoothed = points
-    .map((p) => p.smoothedScore)
-    .filter((v): v is number => v !== null);
-  const medianScore = medianOf(finiteSmoothed);
-  const peaks = detectScorePeaks(points, PIPELINE_CONSTANTS.minGapS);
+  const allVals = points.flatMap((p) => [p.score, p.smoothed]);
+  const minScore = Math.min(0, ...allVals);
+  const maxScore = Math.max(0.5, ...allVals);
 
   return {
-    stepS,
-    hasChat: Boolean(series.chat),
-    hasLoudness: Boolean(series.loudness),
+    windowS: windowScores.window_s,
+    strideS: windowScores.stride_s,
+    smoothWindows: windowScores.smooth_windows,
+    minGapS: windowScores.min_gap_s,
+    rulesApplied: windowScores.rules_applied,
+    rankedStartS: points[0].startS,
+    rankedEndS: points[points.length - 1].endS,
     points,
     minScore,
     maxScore,
-    medianScore,
     peaks,
+    rawPeakCount: peaks.length,
     keptPeakCount: peaks.filter((p) => p.kept).length,
     suppressedPeakCount: peaks.filter((p) => !p.kept).length,
   };
@@ -617,8 +689,6 @@ export interface TopTenWalkthrough {
   totalCandidates: number;
   minLenS: number | null;
   maxLenS: number | null;
-  /** Shortest start-to-start spacing between chronologically adjacent top-10 clips. */
-  minStartGapS: number | null;
   sourceCounts: Record<CandidateSource, number>;
 }
 
@@ -632,7 +702,7 @@ export function topTenCandidates(
     .slice(0, PIPELINE_CONSTANTS.topK);
 }
 
-/** Partition candidates into Top 10 + remainder with real length and spacing stats. */
+/** Partition candidates into Top 10 + remainder with real length and source stats. */
 export function buildTopTenWalkthrough(
   result: Pick<AnalysisResult, "candidates">,
 ): TopTenWalkthrough {
@@ -646,13 +716,6 @@ export function buildTopTenWalkthrough(
   const lengths = top10.map((c) => Math.max(0, c.end_s - c.start_s));
   const minLenS = lengths.length > 0 ? Math.min(...lengths) : null;
   const maxLenS = lengths.length > 0 ? Math.max(...lengths) : null;
-
-  const chrono = [...top10].sort((a, b) => a.start_s - b.start_s);
-  let minStartGapS: number | null = null;
-  for (let i = 1; i < chrono.length; i += 1) {
-    const gap = chrono[i].start_s - chrono[i - 1].start_s;
-    if (minStartGapS === null || gap < minStartGapS) minStartGapS = gap;
-  }
 
   const sourceCounts: Record<CandidateSource, number> = {
     both: 0,
@@ -669,7 +732,6 @@ export function buildTopTenWalkthrough(
     totalCandidates: ordered.length,
     minLenS,
     maxLenS,
-    minStartGapS,
     sourceCounts,
   };
 }
@@ -682,48 +744,133 @@ export function candidateResultsHref(
   return `/jobs/${encodeURIComponent(jobId)}/results?clip=${encodeURIComponent(candidateId)}`;
 }
 
-/** Human-readable description of an `AnalysisResult.scorer`. */
-export function scorerDisplayInfo(scorer: ScorerInfo): {
+/** Human-readable clip-length label from a job's saved `clip_length` option. */
+export function clipLengthLabel(clipLength: ClipLength | null | undefined): {
   label: string;
-  detail: string;
+  boundsS: [number, number];
+  isKnown: boolean;
 } {
+  if (clipLength && clipLength in CLIP_LENGTHS_S) {
+    const boundsS = CLIP_LENGTHS_S[clipLength];
+    const names: Record<ClipLength, string> = {
+      auto: "Auto",
+      short: "Short",
+      medium: "Medium",
+      long: "Long",
+    };
+    return {
+      label: `${names[clipLength]} (${boundsS[0]}–${boundsS[1]} s)`,
+      boundsS,
+      isKnown: true,
+    };
+  }
+  return {
+    label: "Auto default (20–45 s)",
+    boundsS: CLIP_LENGTHS_S.auto,
+    isKnown: false,
+  };
+}
+
+export interface ScorerDisplayInfo {
+  label: string;
+  badgeText: string;
+  badgeTone: "neutral" | "accent" | "signal";
+  detail: string;
+  isMock: boolean;
+  isNoSignals: boolean;
+  isDefaultComposite: boolean;
+}
+
+/** Honest description of an `AnalysisResult.scorer`, covering mock, single-family and no-signals paths. */
+export function scorerDisplayInfo(
+  scorer: ScorerInfo,
+  rulesApplied?: boolean | null,
+): ScorerDisplayInfo {
   if (scorer.kind === "mock" || scorer.name === "mock") {
     return {
-      label: "Mock scorer",
+      label: "Mock fixture",
+      badgeText: "Fixture data",
+      badgeTone: "neutral",
       detail:
-        "Browser mock fixture demonstrating the same pipeline shape; real runs use chat_loudness + #192 ranking rules.",
+        "Synthetic fixture data from browser mock mode (not a live VOD analysis). Real analyses use the app default scorer below.",
+      isMock: true,
+      isNoSignals: false,
+      isDefaultComposite: false,
+    };
+  }
+  if (scorer.name === "no_signals") {
+    return {
+      label: "Viewer clips only (no_signals)",
+      badgeText: "No signals",
+      badgeTone: "signal",
+      detail:
+        "Neither chat nor audio was available for this run, so no 10-second windows were scored and no peak picking ran. Twitch viewer-clip moments are returned in stream order with rank score 0.",
+      isMock: false,
+      isNoSignals: true,
+      isDefaultComposite: false,
     };
   }
   if (scorer.name === "chat_loudness") {
+    const rulesNote =
+      rulesApplied === false
+        ? " (plain baseline, #192 ranking rules off)"
+        : " plus configurable #192 ranking rules";
     return {
-      label: "Chat + loudness",
-      detail:
-        "Current app default: chat_msg_rate_z + audio_rms_max_z plus #192 ranking rules.",
+      label: "Chat + loudness (chat_loudness)",
+      badgeText: "Run scorer",
+      badgeTone: "signal",
+      detail: `This run used the app's default composite scorer: chat_msg_rate_z + audio_rms_max_z${rulesNote}.`,
+      isMock: false,
+      isNoSignals: false,
+      isDefaultComposite: true,
     };
   }
   if (scorer.name === "chat_spike") {
     return {
-      label: "Chat spike",
-      detail: "Chat-only baseline: chat_msg_rate_z.",
+      label: "Chat spike (chat_spike)",
+      badgeText: "Single-family scorer",
+      badgeTone: "signal",
+      detail:
+        "This run scored windows from chat_msg_rate_z only (either selected explicitly or degraded from chat_loudness because audio was unavailable).",
+      isMock: false,
+      isNoSignals: false,
+      isDefaultComposite: false,
     };
   }
   if (scorer.name === "loudness") {
     return {
-      label: "Loudness",
-      detail: "Audio-only baseline: audio_rms_max_z.",
+      label: "Loudness (loudness)",
+      badgeText: "Single-family scorer",
+      badgeTone: "signal",
+      detail:
+        "This run scored windows from audio_rms_max_z only (either selected explicitly or degraded from chat_loudness because chat was unavailable).",
+      isMock: false,
+      isNoSignals: false,
+      isDefaultComposite: false,
     };
   }
   if (scorer.kind === "trained_model") {
     return {
-      label: scorer.name,
-      detail: scorer.run_id
-        ? `Trained model (run ${scorer.run_id}).`
-        : "Trained model scorer.",
+      label: scorer.run_id
+        ? `Trained model: ${scorer.name} (${scorer.run_id})`
+        : `Trained model: ${scorer.name}`,
+      badgeText: "Trained model",
+      badgeTone: "accent",
+      detail:
+        "This run scored every 10-second window with raw log-odds from a trained model artifact (without #192 heuristic ranking rules).",
+      isMock: false,
+      isNoSignals: false,
+      isDefaultComposite: false,
     };
   }
   return {
     label: scorer.name,
-    detail: "Window scorer.",
+    badgeText: "Run scorer",
+    badgeTone: "neutral",
+    detail: `Window scorer: ${scorer.name}.`,
+    isMock: false,
+    isNoSignals: false,
+    isDefaultComposite: false,
   };
 }
 
@@ -761,8 +908,6 @@ function buildSpanPaths(
   const base = VIEW_H - floor;
   const toY = (h: number) => base - h * (base - top);
 
-  // Include bins overlapping `span` (plus one adjacent bin on each side if non-null so the
-  // stroke cleanly meets the left/right edges when zoomed into an analysis range).
   const firstBin = Math.max(0, Math.floor(span.startS / stepS) - 1);
   const lastBin = Math.min(heights.length - 1, Math.ceil(span.endS / stepS));
   if (lastBin < firstBin) return [];

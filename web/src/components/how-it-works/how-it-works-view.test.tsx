@@ -12,28 +12,67 @@ import type { MouseEvent, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { HowItWorksView } from "@/components/how-it-works/how-it-works-view";
-import exampleResult from "@/lib/api/fixtures/result-example.json";
 import type { AnalysisResult, JobSummary } from "@/lib/api/types";
+import backendSyntheticResult from "@/test/how-it-works-synthetic-result.json";
 
-const EXAMPLE = exampleResult as unknown as AnalysisResult;
+const BACKEND_SYNTHETIC = backendSyntheticResult as unknown as AnalysisResult;
 
-const SECOND_RESULT: AnalysisResult = {
-  ...EXAMPLE,
+const LEGACY_RESULT: AnalysisResult = {
+  ...BACKEND_SYNTHETIC,
   vod: {
-    ...EXAMPLE.vod,
+    ...BACKEND_SYNTHETIC.vod,
     video_id: "2941757172",
-    title: "HAPPY THANKSGIVING STREAM",
+    title: "Legacy analysis without window_scores",
     broadcaster_display_name: "Jynxzi",
     duration_s: 7873,
   },
-  scorer: { kind: "heuristic", name: "chat_loudness", run_id: null },
   n_windows: 88,
   analysis_range: { start_s: 1702, end_s: 2590 },
-  candidates: EXAMPLE.candidates.map((c) => ({
+  window_scores: null,
+  candidates: BACKEND_SYNTHETIC.candidates.map((c, idx) => ({
     ...c,
-    start_s: c.start_s + 1800,
-    end_s: c.end_s + 1800,
+    start_s: 1800 + idx * 120,
+    end_s: 1835 + idx * 120,
+    display_score: undefined,
+    grades: undefined,
+    signal_strength: idx === 0 ? { chat_z: 2.4, audio_z: 1.5 } : null,
   })),
+};
+
+const NO_SIGNALS_RESULT: AnalysisResult = {
+  schema_version: "1.1",
+  generated_at: "2026-10-19T15:02:41Z",
+  vod: {
+    video_id: "9000000099",
+    title: "Viewer clips only VOD",
+    broadcaster_id: "9100000099",
+    broadcaster_display_name: "clip_channel",
+    duration_s: 600,
+    created_at: "2026-10-12T18:00:00Z",
+  },
+  scorer: { kind: "heuristic", name: "no_signals", run_id: null },
+  n_viewer_clips_total: 2,
+  warnings: [
+    { code: "chat_missing", message: "No chat replay." },
+    { code: "audio_missing", message: "No audio." },
+  ],
+  n_windows: null,
+  activity: null,
+  window_scores: null,
+  candidates: [
+    {
+      candidate_id: "c001",
+      rank: 1,
+      score: 0,
+      start_s: 120,
+      end_s: 150,
+      source: "viewer_clips",
+      n_viewer_clips: 2,
+      top_signals: [],
+      title: "Viewer-clipped moment",
+      reason: "A few viewers clipped it",
+    },
+  ],
 };
 
 function makeJobSummary(
@@ -42,18 +81,18 @@ function makeJobSummary(
 ): JobSummary {
   return {
     job_id: jobId,
-    video_id: "9000000001",
+    video_id: "9100000001",
     video_path: null,
     state: "done",
     progress: null,
-    title: "Synthetic stream 1",
-    broadcaster_id: "9100000001",
-    broadcaster_display_name: "user_001",
-    duration_s: 360,
+    title: "synthetic stream: ranked grind",
+    broadcaster_id: "9000000001",
+    broadcaster_display_name: "User_001",
+    duration_s: 256,
     thumbnail_url: null,
-    candidate_count: 3,
+    candidate_count: 4,
     result_available: true,
-    export_count: 3,
+    export_count: 4,
     missing_export_count: 0,
     highlights_count: 0,
     missing_highlights_count: 0,
@@ -65,6 +104,15 @@ function makeJobSummary(
     started_at: "2026-12-04T12:00:01Z",
     updated_at: "2026-12-04T12:00:10Z",
     finished_at: "2026-12-04T12:00:10Z",
+    options: {
+      range_start_s: null,
+      range_end_s: null,
+      clip_length: "short",
+      outputs: { clips: true, highlights: false },
+      layout: "stacked",
+      caption_style: "classic",
+      captions: true,
+    },
     ...overrides,
   };
 }
@@ -72,6 +120,7 @@ function makeJobSummary(
 const mockState = vi.hoisted(() => ({
   search: new URLSearchParams(),
   listJobs: vi.fn(),
+  getJobStatuses: vi.fn(),
   getResult: vi.fn(),
 }));
 
@@ -112,6 +161,7 @@ vi.mock("@/lib/api/client", async () => {
     ...actual,
     getApiClient: () => ({
       listJobs: mockState.listJobs,
+      getJobStatuses: mockState.getJobStatuses,
       getResult: mockState.getResult,
     }),
   };
@@ -122,7 +172,9 @@ const flush = () => act(async () => undefined);
 beforeEach(() => {
   mockState.search = new URLSearchParams();
   mockState.listJobs.mockReset();
+  mockState.getJobStatuses.mockReset();
   mockState.getResult.mockReset();
+  mockState.getJobStatuses.mockResolvedValue([]);
 });
 
 afterEach(() => {
@@ -131,7 +183,7 @@ afterEach(() => {
 });
 
 describe("HowItWorksView", () => {
-  it("handles 'no finished analysis yet' cleanly while still showing math and results", async () => {
+  it("handles 'no finished analysis yet' cleanly while keeping math and validation results visible", async () => {
     mockState.listJobs.mockResolvedValue({
       items: [],
       total: 0,
@@ -145,10 +197,9 @@ describe("HowItWorksView", () => {
     await flush();
 
     expect(screen.getByText("No finished analysis yet")).toBeTruthy();
-    const analyzeLink = screen.getByRole("link", { name: "Analyze a VOD" });
-    expect(analyzeLink.getAttribute("href")).toBe("/");
-
-    // The math section and frozen dataset v1 results remain visible even with no analyses.
+    expect(
+      screen.getByRole("link", { name: "Analyze a VOD" }).getAttribute("href"),
+    ).toBe("/");
     expect(
       screen.getByRole("heading", { name: "The math, in plain words" }),
     ).toBeTruthy();
@@ -158,15 +209,52 @@ describe("HowItWorksView", () => {
       }),
     ).toBeTruthy();
     expect(screen.getByTestId("results-interval-chart")).toBeTruthy();
-    expect(screen.getByTestId("coming-next-slots")).toBeTruthy();
+    expect(screen.getByText("Validation average precision*")).toBeTruthy();
   });
 
-  it("walks a finished analysis through all 4 steps, highlights top clips, and links to results", async () => {
-    const job1 = makeJobSummary("job_1");
-    const job2 = makeJobSummary("job_2", {
-      video_id: "2941757172",
-      broadcaster_display_name: "Jynxzi",
-      title: "HAPPY THANKSGIVING STREAM",
+  it("renders real backend-produced window_scores, focusable markers, clip length, and Top 10 links", async () => {
+    const job1 = makeJobSummary("job_syn");
+    mockState.listJobs.mockResolvedValue({
+      items: [job1],
+      total: 1,
+      limit: 25,
+      offset: 0,
+      has_more: false,
+      next_cursor: null,
+    });
+    mockState.getResult.mockResolvedValue(BACKEND_SYNTHETIC);
+
+    render(<HowItWorksView />);
+    await flush();
+
+    expect(mockState.getResult).toHaveBeenCalledWith("job_syn");
+    // Step 1 shows 12 ten-second cells + separate true-resolution saved activity bins.
+    expect(screen.getAllByTestId("window-cell")).toHaveLength(12);
+    expect(screen.getByTestId("activity-bins-track")).toBeTruthy();
+    // Step 2 markers are focusable buttons labelled as clip-backed candidates.
+    const markers = screen.getAllByTestId("clip-backed-marker");
+    expect(markers.length).toBeGreaterThan(0);
+    fireEvent.click(markers[0]);
+    expect(screen.getByText(/Original Twitch clip offsets/i)).toBeTruthy();
+    // Step 3 uses the real saved score curve (not the conceptual illustration).
+    expect(screen.getByTestId("score-curve-chart")).toBeTruthy();
+    expect(screen.queryByTestId("score-illustration")).toBeNull();
+    // Step 4 shows exact pipeline counts, job's Short (15–30 s) clip length, and Rank score label.
+    expect(screen.getByText("26 ranked windows")).toBeTruthy();
+    expect(screen.getByText("4 raw peaks")).toBeTruthy();
+    expect(screen.getByText("4 spaced peaks")).toBeTruthy();
+    expect(screen.getByText(/Target length: Short \(15–30 s\)/)).toBeTruthy();
+    expect(screen.getByTestId("top10-card-1").getAttribute("href")).toBe(
+      "/jobs/job_syn/results?clip=c001",
+    );
+    expect(screen.getByTestId("top10-card-1").textContent).toContain(
+      "Rank score",
+    );
+  });
+
+  it("shows a clearly labelled illustration, omits synthetic peak counts, and labels estimated grades for legacy results", async () => {
+    const legacyJob = makeJobSummary("job_legacy", {
+      title: "Legacy analysis without window_scores",
       duration_s: 7873,
       options: {
         range_start_s: 1702,
@@ -179,45 +267,28 @@ describe("HowItWorksView", () => {
       },
     });
     mockState.listJobs.mockResolvedValue({
-      items: [job1, job2],
-      total: 2,
+      items: [legacyJob],
+      total: 1,
       limit: 25,
       offset: 0,
       has_more: false,
       next_cursor: null,
     });
-    mockState.getResult.mockImplementation(async (id: string) =>
-      id === "job_2" ? SECOND_RESULT : EXAMPLE,
-    );
+    mockState.getResult.mockResolvedValue(LEGACY_RESULT);
 
     render(<HowItWorksView />);
     await flush();
 
-    // Defaults to the newest finished analysis (job_1).
-    expect(mockState.getResult).toHaveBeenCalledWith("job_1");
-
-    // Step 1: 12 zoomed 10-second windows.
-    expect(screen.getAllByTestId("window-cell")).toHaveLength(12);
-    // Step 2: real signals curve + viewer clip markers (c001 and c003).
-    expect(screen.getByTestId("signals-curve-chart")).toBeTruthy();
-    expect(screen.getAllByTestId("viewer-clip-marker")).toHaveLength(2);
-    // Step 3: combined z-score curve with kept peaks.
-    expect(screen.getByTestId("score-curve-chart")).toBeTruthy();
-    expect(screen.getAllByTestId("kept-peak").length).toBeGreaterThan(0);
-    // Step 4: top-10 markers & cards deep-linking into Results (?clip=).
-    const marker1 = screen.getByTestId("top10-marker-1");
-    expect(marker1.getAttribute("href")).toBe("/jobs/job_1/results?clip=c001");
-    const card2 = screen.getByTestId("top10-card-2");
-    expect(card2.getAttribute("href")).toBe("/jobs/job_1/results?clip=c002");
-
-    // Switching to another finished analysis via the picker reloads the walkthrough.
-    const select = screen.getByLabelText(/Finished analysis to explain/i);
-    fireEvent.change(select, { target: { value: "job_2" } });
-    await flush();
-
-    expect(mockState.getResult).toHaveBeenCalledWith("job_2");
-    expect(screen.getByText(/Analyzed 28:22–43:10/)).toBeTruthy();
-    // Ranged analysis exposes the Analyzed range / Whole stream toggle.
+    // Clearly labelled conceptual illustration instead of recomputed scores.
+    expect(screen.getByTestId("score-illustration")).toBeTruthy();
+    expect(screen.queryByTestId("score-curve-chart")).toBeNull();
+    expect(screen.queryByText(/spaced peaks/i)).toBeNull();
+    // Fallback display score & grades explicitly labelled as estimates.
+    expect(screen.getByText("Estimated display score")).toBeTruthy();
+    expect(
+      screen.getByText(/Estimated from saved signal_strength/),
+    ).toBeTruthy();
+    // Ranged analysis shows Analyzed range / Whole stream toggle.
     const chartSpan = screen.getByRole("radiogroup", { name: "Chart span" });
     expect(
       within(chartSpan).getByRole("radio", { name: "Analyzed range" }),
@@ -227,13 +298,89 @@ describe("HowItWorksView", () => {
     ).toBeTruthy();
   });
 
+  it("explains the no_signals viewer-clips-only path honestly without claiming window scoring", async () => {
+    const jobNoSig = makeJobSummary("job_nosig", {
+      title: "Viewer clips only VOD",
+    });
+    mockState.listJobs.mockResolvedValue({
+      items: [jobNoSig],
+      total: 1,
+      limit: 25,
+      offset: 0,
+      has_more: false,
+      next_cursor: null,
+    });
+    mockState.getResult.mockResolvedValue(NO_SIGNALS_RESULT);
+
+    render(<HowItWorksView />);
+    await flush();
+
+    expect(screen.getByText("No windows scored (no_signals)")).toBeTruthy();
+    expect(
+      screen.getByText("No window score curve for no_signals"),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("window-cell")).toBeNull();
+  });
+
+  it("honors ?job= outside the first page, responds to query-only navigation, and paginates with Load more", async () => {
+    const page1Job = makeJobSummary("job_page1", { title: "Newest job" });
+    const page2Job = makeJobSummary("job_page2", { title: "Older page 2 job" });
+    const deepJob = makeJobSummary("job_old_deep", {
+      title: "Deep linked older job",
+    });
+
+    mockState.search = new URLSearchParams("job=job_old_deep");
+    mockState.listJobs
+      .mockResolvedValueOnce({
+        items: [page1Job],
+        total: 3,
+        limit: 25,
+        offset: 0,
+        has_more: true,
+        next_cursor: "cursor_2",
+      })
+      .mockResolvedValueOnce({
+        items: [page2Job],
+        total: 3,
+        limit: 25,
+        offset: 0,
+        has_more: false,
+        next_cursor: null,
+      });
+    mockState.getJobStatuses.mockResolvedValue([deepJob]);
+    mockState.getResult.mockImplementation(async () => BACKEND_SYNTHETIC);
+
+    const { rerender } = render(<HowItWorksView />);
+    await flush();
+
+    // Requested ?job= outside page 1 is loaded directly and never overwritten by page1Job.
+    expect(mockState.getResult).toHaveBeenCalledWith("job_old_deep");
+    expect(mockState.getJobStatuses).toHaveBeenCalledWith(["job_old_deep"]);
+    expect(screen.getByText(/showing 2 of 3/i)).toBeTruthy();
+
+    // Load more follows next_cursor.
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await flush();
+    expect(mockState.listJobs).toHaveBeenLastCalledWith({
+      state: "done",
+      limit: 25,
+      before: "cursor_2",
+    });
+    expect(screen.getByText(/showing 3 of 3/i)).toBeTruthy();
+
+    // Query-only navigation (?job=job_page2) switches immediately to the new job.
+    mockState.search = new URLSearchParams("job=job_page2");
+    rerender(<HowItWorksView />);
+    await flush();
+    expect(mockState.getResult).toHaveBeenCalledWith("job_page2");
+  });
+
   it("shows an error state and retries when loading analyses fails", async () => {
     mockState.listJobs.mockRejectedValueOnce(new Error("Network down"));
     render(<HowItWorksView />);
     await flush();
 
     expect(screen.getByText("Could not load analyses")).toBeTruthy();
-
     mockState.listJobs.mockResolvedValueOnce({
       items: [],
       total: 0,
@@ -244,7 +391,6 @@ describe("HowItWorksView", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     await flush();
-
     expect(screen.getByText("No finished analysis yet")).toBeTruthy();
   });
 });
