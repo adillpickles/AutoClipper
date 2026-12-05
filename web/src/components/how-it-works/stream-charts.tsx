@@ -32,6 +32,7 @@ import { formatTime } from "@/lib/format";
 import {
   candidateResultsHref,
   formatRankScore,
+  hitTestDisplayedDots,
   windowedActivityPaths,
   type SavedScoreCurve,
   type SignalStats,
@@ -67,53 +68,7 @@ function useElementWidth(): [(node: HTMLDivElement | null) => void, number] {
 }
 
 /**
- * Pick non-overlapping direct-tap hit targets on a chart plot so crowded VODs never stack
- * dozens of 20 px targets on top of one another. Always retains `selectedId` first, then
- * higher-priority markers (e.g. kept/higher-scoring peaks). Every marker stays visible in the
- * chart graphic and reachable via `MarkerInspectorBar`.
- */
-function selectNonOverlappingPlotTargets<T>({
-  items,
-  getId,
-  getPct,
-  priority,
-  selectedId,
-  trackPx,
-  minGapPx = 24,
-}: {
-  items: readonly T[];
-  getId: (item: T) => string;
-  getPct: (item: T) => number;
-  priority: (item: T) => number;
-  selectedId: string | null;
-  trackPx: number;
-  minGapPx?: number;
-}): { targets: T[]; hiddenCount: number } {
-  if (items.length === 0) return { targets: [], hiddenCount: 0 };
-  const minGapPct = trackPx > 0 ? (minGapPx / trackPx) * 100 : 6.5;
-  const ordered = [...items].sort((a, b) => {
-    const aSel = getId(a) === selectedId ? 1 : 0;
-    const bSel = getId(b) === selectedId ? 1 : 0;
-    if (aSel !== bSel) return bSel - aSel;
-    return priority(b) - priority(a);
-  });
-  const chosen: Array<{ item: T; pct: number }> = [];
-  for (const item of ordered) {
-    const pct = getPct(item);
-    const collides = chosen.some((c) => Math.abs(c.pct - pct) < minGapPct);
-    if (!collides || getId(item) === selectedId) {
-      chosen.push({ item, pct });
-    }
-  }
-  chosen.sort((a, b) => a.pct - b.pct);
-  return {
-    targets: chosen.map((c) => c.item),
-    hiddenCount: items.length - chosen.length,
-  };
-}
-
-/**
- * Compact keyboard- and touch-friendly marker inspector (`Prev` · `<select>` · `Next` · `Clear`),
+ * Compact keyboard- and touch-friendly marker inspector (`Prev` · `Next` · `Clear` · `<select>`),
  * placed OUTSIDE `role="img"` so a long VOD uses 3–4 tab stops instead of hundreds.
  */
 function MarkerInspectorBar({
@@ -650,12 +605,12 @@ export function SignalsCurveChart({
   stats: SignalStats;
 }) {
   const durationS = result.vod.duration_s;
-  const [trackRef, trackPx] = useElementWidth();
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [ambiguousTap, setAmbiguousTap] = useState(false);
 
   const useSourceMoments = stats.hasSourceViewerMoments;
 
-  // Unified marker list for visual rendering, plot tap targeting, and compact Prev/Select/Next bar.
+  // Unified marker list for visual rendering, single-overlay hit testing, and compact Prev/Next/Select bar.
   const markers = useMemo(() => {
     if (useSourceMoments) {
       return stats.viewerMoments.map((vm, pos) => ({
@@ -663,13 +618,11 @@ export function SignalsCurveChart({
         midS: vm.midS,
         startS: vm.startS,
         endS: vm.endS,
-        priority: vm.nClips * 100 + vm.overlappingCandidates.length,
         selectLabel: `${pos + 1}. ${formatTime(vm.startS)}–${formatTime(vm.endS)} · ${vm.nClips} clip${vm.nClips === 1 ? "" : "s"}${
           vm.overlappingCandidates.length > 0
             ? ` · ${vm.overlappingCandidates.map((c) => `#${c.rank}`).join(", ")}`
             : " · unmerged"
         }`,
-        ariaLabel: `Viewer-clip moment ${pos + 1}, ${formatTime(vm.startS)} to ${formatTime(vm.endS)}, ${vm.nClips} viewer clip${vm.nClips === 1 ? "" : "s"}`,
       }));
     }
     return stats.clipBackedCandidates.map((m) => ({
@@ -677,9 +630,7 @@ export function SignalsCurveChart({
       midS: m.midS,
       startS: m.startS,
       endS: m.endS,
-      priority: 1000 - m.rank,
       selectLabel: `#${m.rank} · ${formatTime(m.startS)}–${formatTime(m.endS)} · ${m.nViewerClips} clip${m.nViewerClips === 1 ? "" : "s"}`,
-      ariaLabel: `Clip-backed candidate #${m.rank}, candidate span ${formatTime(m.startS)} to ${formatTime(m.endS)}, ${m.nViewerClips} overlapping viewer clip${m.nViewerClips === 1 ? "" : "s"}`,
     }));
   }, [useSourceMoments, stats.viewerMoments, stats.clipBackedCandidates]);
 
@@ -712,40 +663,34 @@ export function SignalsCurveChart({
   const activeMarkerId =
     selectedViewerMoment?.id ?? selectedClipBacked?.candidateId ?? null;
 
-  const { targets: plotTargets } = useMemo(
-    () =>
-      selectNonOverlappingPlotTargets({
-        items: markers,
-        getId: (m) => m.id,
-        getPct: (m) => clamp(pctOf(m.midS, span), 2, 98),
-        priority: (m) => m.priority,
-        selectedId: activeMarkerId,
-        trackPx,
-      }),
-    [markers, span, activeMarkerId, trackPx],
-  );
-
   const inspectorItems = useMemo(
     () => markers.map((m) => ({ id: m.id, label: m.selectLabel })),
     [markers],
   );
 
+  const selectFromInspector = (id: string | null) => {
+    setAmbiguousTap(false);
+    setSelectedId(id);
+  };
+
   const handlePlotClick = (event: MouseEvent<HTMLDivElement>) => {
     if (markers.length === 0) return;
     const rect = event.currentTarget.getBoundingClientRect();
     if (rect.width <= 0) return;
-    const frac = clamp((event.clientX - rect.left) / rect.width, 0, 1);
-    const clickS = span.startS + frac * (span.endS - span.startS);
-    let nearest = markers[0];
-    let bestDist = Math.abs(nearest.midS - clickS);
-    for (const marker of markers) {
-      const dist = Math.abs(marker.midS - clickS);
-      if (dist < bestDist) {
-        bestDist = dist;
-        nearest = marker;
-      }
+    const tapX = event.clientX - rect.left;
+    const displayed = markers.map((marker) => ({
+      id: marker.id,
+      x: (clamp(pctOf(marker.midS, span), 2, 98) / 100) * rect.width,
+      y: 0,
+    }));
+    const hit = hitTestDisplayedDots(displayed, tapX, 0);
+    if (hit.kind === "hit") {
+      setAmbiguousTap(false);
+      setSelectedId(hit.id);
+    } else if (hit.kind === "ambiguous") {
+      setSelectedId(null);
+      setAmbiguousTap(true);
     }
-    setSelectedId(nearest.id);
   };
 
   const selectedSpanGeom = useMemo(() => {
@@ -803,7 +748,6 @@ export function SignalsCurveChart({
 
       {/* Outer chart wrapper: visual layer has role="img" with NO interactive controls inside it. */}
       <div
-        ref={trackRef}
         data-testid="signals-curve-chart"
         className="relative h-40 w-full overflow-hidden rounded-card border border-border-subtle bg-surface-canvas sm:h-44"
       >
@@ -839,6 +783,11 @@ export function SignalsCurveChart({
             return (
               <span
                 key={`vis-${marker.id}`}
+                data-testid={
+                  useSourceMoments
+                    ? "viewer-moment-marker"
+                    : "clip-backed-marker"
+                }
                 aria-hidden="true"
                 style={{ left: `${leftPct}%` }}
                 className="absolute top-0 bottom-0 -translate-x-1/2"
@@ -867,37 +816,13 @@ export function SignalsCurveChart({
           )}
         </div>
 
-        {/* Direct pointer/tap overlay OUTSIDE role="img"; tabIndex=-1 avoids hundreds of tab stops. */}
+        {/* Single hit-test overlay OUTSIDE role="img"; matches displayed marker positions. */}
         {markers.length > 0 && (
           <div
+            data-testid="signals-plot-hit-area"
             onClick={handlePlotClick}
             className="absolute inset-0 cursor-pointer"
-          >
-            {plotTargets.map((marker) => {
-              const leftPct = clamp(pctOf(marker.midS, span), 2, 98);
-              const active = activeMarkerId === marker.id;
-              return (
-                <button
-                  key={marker.id}
-                  type="button"
-                  tabIndex={-1}
-                  data-testid={
-                    useSourceMoments
-                      ? "viewer-moment-marker"
-                      : "clip-backed-marker"
-                  }
-                  aria-pressed={active}
-                  aria-label={marker.ariaLabel}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    setSelectedId(marker.id);
-                  }}
-                  style={{ left: `${leftPct}%` }}
-                  className="absolute top-0 bottom-0 w-6 -translate-x-1/2 cursor-pointer bg-transparent"
-                />
-              );
-            })}
-          </div>
+          />
         )}
       </div>
       <TimeRuler span={span} />
@@ -906,7 +831,7 @@ export function SignalsCurveChart({
       <MarkerInspectorBar
         items={inspectorItems}
         selectedId={activeMarkerId}
-        onSelect={setSelectedId}
+        onSelect={selectFromInspector}
         kindPlural={
           useSourceMoments ? "viewer moments" : "clip-backed candidates"
         }
@@ -975,6 +900,13 @@ export function SignalsCurveChart({
             {selectedClipBacked.nViewerClips === 1 ? "" : "s"}; source:{" "}
             {selectedClipBacked.source}). Original Twitch clip offsets were not
             saved separately on this older result.
+          </span>
+        ) : ambiguousTap ? (
+          <span>
+            Multiple{" "}
+            {useSourceMoments ? "viewer moments" : "clip-backed candidates"}{" "}
+            overlap here — use Prev / Next or the selector above to inspect each
+            one.
           </span>
         ) : useSourceMoments ? (
           stats.viewerMoments.length > 0 ? (
@@ -1072,8 +1004,8 @@ export function ScoreCurveChart({
   rangeWindow: TimeWindow | null;
   focusCandidate: Candidate | null;
 }) {
-  const [trackRef, trackPx] = useElementWidth();
   const [selectedPeakIdx, setSelectedPeakIdx] = useState<number | null>(null);
+  const [ambiguousTap, setAmbiguousTap] = useState(false);
   const spanLen = Math.max(1, span.endS - span.startS);
   const padTop = 16;
   const padBottom = 14;
@@ -1114,19 +1046,6 @@ export function ScoreCurveChart({
   const selectedId =
     selectedPeak !== null ? String(selectedPeak.windowIndex) : null;
 
-  const { targets: plotTargets, hiddenCount: hiddenPlotTargets } = useMemo(
-    () =>
-      selectNonOverlappingPlotTargets({
-        items: visiblePeaks,
-        getId: (p) => String(p.windowIndex),
-        getPct: (p) => clamp(pctOf(p.midS, span), 2, 98),
-        priority: (p) => (p.kept ? 1e6 : 0) + p.score,
-        selectedId,
-        trackPx,
-      }),
-    [visiblePeaks, span, selectedId, trackPx],
-  );
-
   const inspectorItems = useMemo(
     () =>
       visiblePeaks.map((peak) => ({
@@ -1136,22 +1055,34 @@ export function ScoreCurveChart({
     [visiblePeaks],
   );
 
+  const selectFromInspector = (id: string | null) => {
+    setAmbiguousTap(false);
+    setSelectedPeakIdx(id !== null ? Number(id) : null);
+  };
+
   const handlePlotClick = (event: MouseEvent<HTMLDivElement>) => {
     if (visiblePeaks.length === 0) return;
     const rect = event.currentTarget.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    const frac = clamp((event.clientX - rect.left) / rect.width, 0, 1);
-    const clickS = span.startS + frac * (span.endS - span.startS);
-    let nearest = visiblePeaks[0];
-    let bestDist = Math.abs(nearest.midS - clickS);
-    for (const peak of visiblePeaks) {
-      const dist = Math.abs(peak.midS - clickS);
-      if (dist < bestDist) {
-        bestDist = dist;
-        nearest = peak;
-      }
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const tapX = event.clientX - rect.left;
+    const tapY = event.clientY - rect.top;
+    const displayed = visiblePeaks.map((peak) => {
+      const leftPct = clamp(pctOf(peak.midS, span), 2, 98);
+      const topPct = clamp((toY(peak.score) / height) * 100, 8, 92);
+      return {
+        id: String(peak.windowIndex),
+        x: (leftPct / 100) * rect.width,
+        y: (topPct / 100) * rect.height,
+      };
+    });
+    const hit = hitTestDisplayedDots(displayed, tapX, tapY);
+    if (hit.kind === "hit") {
+      setAmbiguousTap(false);
+      setSelectedPeakIdx(Number(hit.id));
+    } else if (hit.kind === "ambiguous") {
+      setSelectedPeakIdx(null);
+      setAmbiguousTap(true);
     }
-    setSelectedPeakIdx(nearest.windowIndex);
   };
 
   const rawPath = visiblePoints
@@ -1232,7 +1163,6 @@ export function ScoreCurveChart({
 
       {/* Outer chart wrapper: visual layer has role="img" with NO interactive controls inside it. */}
       <div
-        ref={trackRef}
         data-testid="score-curve-chart"
         className="relative h-40 w-full overflow-hidden rounded-card border border-border-subtle bg-surface-canvas"
       >
@@ -1372,6 +1302,8 @@ export function ScoreCurveChart({
             return (
               <span
                 key={`vis-peak-${peak.windowIndex}`}
+                data-testid={peak.kept ? "kept-peak" : "suppressed-peak"}
+                data-window-index={peak.windowIndex}
                 aria-hidden="true"
                 style={{ left: `${leftPct}%`, top: `${topPct}%` }}
                 className={`absolute -translate-x-1/2 -translate-y-1/2 rounded-full transition-transform ${
@@ -1394,34 +1326,13 @@ export function ScoreCurveChart({
           })}
         </div>
 
-        {/* Direct pointer/tap overlay OUTSIDE role="img"; de-crowded + tabIndex=-1. */}
+        {/* Single hit-test overlay OUTSIDE role="img"; matches displayed dot positions. */}
         {visiblePeaks.length > 0 && (
           <div
+            data-testid="score-plot-hit-area"
             onClick={handlePlotClick}
             className="absolute inset-0 cursor-pointer"
-          >
-            {plotTargets.map((peak) => {
-              const leftPct = clamp(pctOf(peak.midS, span), 2, 98);
-              const topPct = clamp((toY(peak.score) / height) * 100, 8, 92);
-              const active = selectedPeak?.windowIndex === peak.windowIndex;
-              return (
-                <button
-                  key={peak.windowIndex}
-                  type="button"
-                  tabIndex={-1}
-                  data-testid={peak.kept ? "kept-peak" : "suppressed-peak"}
-                  aria-pressed={active}
-                  aria-label={`${peak.kept ? "Kept snapped peak" : `Suppressed snapped peak within ${curve.minGapS} s`} at window ${formatTime(peak.startS)} to ${formatTime(peak.endS)}, rank score ${formatRankScore(peak.score)}, smoothed ${formatRankScore(peak.smoothed)}`}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    setSelectedPeakIdx(peak.windowIndex);
-                  }}
-                  style={{ left: `${leftPct}%`, top: `${topPct}%` }}
-                  className="absolute size-6 -translate-x-1/2 -translate-y-1/2 cursor-pointer rounded-full bg-transparent"
-                />
-              );
-            })}
-          </div>
+          />
         )}
       </div>
       <TimeRuler span={span} />
@@ -1430,7 +1341,7 @@ export function ScoreCurveChart({
       <MarkerInspectorBar
         items={inspectorItems}
         selectedId={selectedId}
-        onSelect={(id) => setSelectedPeakIdx(id !== null ? Number(id) : null)}
+        onSelect={selectFromInspector}
         kindPlural="snapped peaks"
         placeholderVerb="Inspect"
         selectAriaLabel="Inspect a snapped peak window"
@@ -1472,6 +1383,11 @@ export function ScoreCurveChart({
               ? ` · candidate ${selectedPeak.candidateIds.join(", ")}`
               : ""}
           </span>
+        ) : ambiguousTap ? (
+          <span>
+            Multiple snapped peaks overlap here — use Prev / Next or the
+            selector above to choose between them.
+          </span>
         ) : (
           <span>
             Saved full-precision 10 s rank scores from this run (
@@ -1480,9 +1396,9 @@ export function ScoreCurveChart({
             snapped peak windows → {curve.keptPeakCount} kept). Dots sit at each
             snapped window&apos;s raw rank score; diamonds mark original
             smoothed maxima.
-            {hiddenPlotTargets > 0
-              ? ` Use Prev / Next or the selector above to step through all ${visiblePeaks.length} peaks.`
-              : " Use Prev / Next, the selector, or tap the chart to inspect any peak."}
+            {visiblePeaks.length > 20
+              ? ` Tap any distinct dot, or use Prev / Next and the selector above to step through all ${visiblePeaks.length} peaks.`
+              : " Use Prev / Next, the selector, or tap any dot on the chart to inspect a peak."}
           </span>
         )}
       </div>

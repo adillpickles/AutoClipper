@@ -236,11 +236,25 @@ describe("HowItWorksView", () => {
     // Step 1 shows 12 ten-second cells + separate true-resolution saved activity bins.
     expect(screen.getAllByTestId("window-cell")).toHaveLength(12);
     expect(screen.getByTestId("activity-bins-track")).toBeTruthy();
-    // Step 2 markers show source merged viewer moments and keep selection on first focus+click.
+    // Step 2 markers show source merged viewer moments and hit-test exact displayed positions.
     const markers = screen.getAllByTestId("viewer-moment-marker");
     expect(markers.length).toBeGreaterThan(0);
-    fireEvent.focus(markers[0]);
-    fireEvent.click(markers[0]);
+    const sigHitArea = screen.getByTestId("signals-plot-hit-area");
+    vi.spyOn(sigHitArea, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 311,
+      height: 160,
+      right: 311,
+      bottom: 160,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    fireEvent.click(sigHitArea, {
+      clientX: (parseFloat(markers[0].style.left) / 100) * 311,
+      clientY: 40,
+    });
     expect(screen.getByTestId("signals-marker-readout").textContent).toContain(
       "Viewer-clip moment #",
     );

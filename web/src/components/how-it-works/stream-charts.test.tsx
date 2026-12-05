@@ -104,12 +104,26 @@ describe("SignalsCurveChart (first tap, role=img separation, viewer moments, com
     expect(within(image).queryAllByRole("button")).toHaveLength(0);
     expect(within(image).queryAllByRole("combobox")).toHaveLength(0);
 
-    // Simulate Chromium focus-before-click on the first tap: readout MUST stay selected!
+    // Single hit-test overlay OUTSIDE role="img" hits exact displayed diamond position at 375 px.
+    const hitArea = screen.getByTestId("signals-plot-hit-area");
+    vi.spyOn(hitArea, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 311,
+      height: 160,
+      right: 311,
+      bottom: 160,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
     const markers = screen.getAllByTestId("viewer-moment-marker");
     expect(markers.length).toBeGreaterThan(0);
-    expect(markers.every((btn) => btn.tabIndex === -1)).toBe(true);
-    fireEvent.focus(markers[0]);
-    fireEvent.click(markers[0]);
+    const firstLeftPct = parseFloat(markers[0].style.left);
+    fireEvent.click(hitArea, {
+      clientX: (firstLeftPct / 100) * 311,
+      clientY: 40,
+    });
     const readout = screen.getByTestId("signals-marker-readout");
     expect(readout.textContent).toContain("Viewer-clip moment #");
     expect(readout.textContent).toContain(
@@ -132,8 +146,8 @@ describe("SignalsCurveChart (first tap, role=img separation, viewer moments, com
   });
 });
 
-describe("ScoreCurveChart (first tap, role=img separation, crowded peaks, snapped vs smoothed maxima)", () => {
-  it("selects on first focus+click, distinguishes smoothed maxima from snapped peaks, and explains tie suppression", () => {
+describe("ScoreCurveChart (single hit test, role=img separation, crowded peaks, snapped vs smoothed maxima)", () => {
+  it("hits exact suppressed dot coordinates, distinguishes smoothed maxima from snapped peaks, and explains tie suppression", () => {
     const curve = buildSavedScoreCurve(
       {
         start_s: 0,
@@ -164,21 +178,52 @@ describe("ScoreCurveChart (first tap, role=img separation, crowded peaks, snappe
     expect(image.getAttribute("role")).toBe("img");
     expect(within(image).queryAllByRole("button")).toHaveLength(0);
 
-    // First focus+click on the suppressed equal-scoring peak selects and keeps readout visible.
-    const suppressedBtn = screen.getByTestId("suppressed-peak");
-    expect(suppressedBtn.tabIndex).toBe(-1);
-    fireEvent.focus(suppressedBtn);
-    fireEvent.click(suppressedBtn);
+    const hitArea = screen.getByTestId("score-plot-hit-area");
+    vi.spyOn(hitArea, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 311,
+      height: 160,
+      right: 311,
+      bottom: 160,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    // Tap the exact displayed center of the suppressed equal-scoring peak dot.
+    const suppressedDot = screen.getByTestId("suppressed-peak");
+    fireEvent.click(hitArea, {
+      clientX: (parseFloat(suppressedDot.style.left) / 100) * 311,
+      clientY: (parseFloat(suppressedDot.style.top) / 100) * 160,
+    });
     const readout = screen.getByTestId("score-peak-readout");
     expect(readout.textContent).toContain("earlier start wins ties");
     expect(readout.textContent).toContain("snapped from smoothed max");
   });
 
-  it("uses compact Prev/Select/Next tab stops instead of hundreds of 20 px tab stops on crowded VODs", () => {
-    const n = 240; // 40-minute VOD with 120 alternating peaks!
-    const scores = Array.from({ length: n }, (_, i) =>
-      i % 2 === 1 ? 2.0 + (i % 7) * 0.1 : 0.0,
-    );
+  it("taps a distinct suppressed dot near a kept peak at 375 px without a kept overlay hijacking it, and falls back to the selector for overlapping dots", () => {
+    // 800-window (8000 s) dense VOD with 200 peaks: suppressed dot at 10:10 (window 61, lower score)
+    // sits near kept peak at 13:30 (window 81, higher score), plus two overlapping dots at windows 400 & 402.
+    const n = 800;
+    const scores = Array.from({ length: n }, () => 0.0);
+    const peakIndices: number[] = [];
+    const keptIndices: number[] = [];
+    for (let k = 0; k < 200; k += 1) {
+      const idx = k * 4 + 1;
+      peakIndices.push(idx);
+      const isKept = (k + 1) % 5 === 0;
+      scores[idx] = isKept ? 4.5 : 1.5 + (k % 3) * 0.2;
+      if (isKept) keptIndices.push(idx);
+    }
+    // Window 61 = 10:10–10:20 (suppressed, low score, distinct vertically from neighbors);
+    // window 77/81 = ~13:00–13:30 (kept, high score).
+    scores[61] = 0.5;
+    if (!keptIndices.includes(81)) keptIndices.push(81);
+    scores[81] = 4.8;
+    // Windows 401 and 405 have the same score and sit < 3 px apart at 375 px -> truly overlapping.
+    scores[401] = 2.0;
+    scores[405] = 2.0;
     const smoothed = scores.map((_, i) => {
       const lo = Math.max(0, i - 1);
       const hi = Math.min(n - 1, i + 1);
@@ -186,8 +231,6 @@ describe("ScoreCurveChart (first tap, role=img separation, crowded peaks, snappe
       for (let k = lo; k <= hi; k += 1) s += scores[k];
       return s / (hi - lo + 1);
     });
-    const peakIndices = Array.from({ length: 120 }, (_, k) => k * 2 + 1);
-    const keptIndices = peakIndices.filter((_, k) => k % 3 === 0);
     const curve = buildSavedScoreCurve(
       {
         start_s: 0,
@@ -214,28 +257,55 @@ describe("ScoreCurveChart (first tap, role=img separation, crowded peaks, snappe
       />,
     );
 
-    // Every single one of the 120 peaks is reachable via the compact selector.
-    const select = screen.getByTestId("score-peak-select") as HTMLSelectElement;
-    expect(select.options.length).toBe(121); // placeholder + 120 peaks
+    const hitArea = screen.getByTestId("score-plot-hit-area");
+    vi.spyOn(hitArea, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 311,
+      height: 160,
+      right: 311,
+      bottom: 160,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
 
-    // Tab stops inside the entire chart figure: only Prev, Select, Next (3 total, NOT 120!).
+    // Only 3 tabbable controls (Prev, Next, Select) — NOT 200 tab stops, and zero overlapping buttons.
     const tabbable = Array.from(
       container.querySelectorAll<HTMLElement>("button, select, a, input"),
     ).filter((el) => el.tabIndex >= 0);
     expect(tabbable).toHaveLength(3);
+    expect(within(hitArea).queryAllByRole("button")).toHaveLength(0);
 
-    // Direct-tap buttons on the plot are de-crowded (far fewer than 120 overlapping buttons).
-    const plotButtons = [
-      ...screen.queryAllByTestId("kept-peak"),
-      ...screen.queryAllByTestId("suppressed-peak"),
-    ];
-    expect(plotButtons.length).toBeLessThan(30);
-    expect(plotButtons.every((b) => b.tabIndex === -1)).toBe(true);
+    // Tapping the exact displayed center of the suppressed dot at window 61 (10:10) selects 10:10,
+    // NOT the nearby kept peak at window 81 (13:30)!
+    const dot61 = container.querySelector<HTMLElement>(
+      '[data-window-index="61"]',
+    )!;
+    fireEvent.click(hitArea, {
+      clientX: (parseFloat(dot61.style.left) / 100) * 311,
+      clientY: (parseFloat(dot61.style.top) / 100) * 160,
+    });
+    const readout = screen.getByTestId("score-peak-readout");
+    expect(readout.textContent).toContain("Suppressed snapped peak");
+    expect(readout.textContent).toContain("10:10–10:20");
 
-    // Selecting any crowded peak via the selector updates the readout cleanly.
-    fireEvent.change(select, { target: { value: String(peakIndices[75]) } });
-    expect(screen.getByTestId("score-peak-readout").textContent).toContain(
-      "window",
+    // Tapping an overlapping cluster (< 6 px apart) prompts the user to use the selector instead of guessing.
+    const dot401 = container.querySelector<HTMLElement>(
+      '[data-window-index="401"]',
+    )!;
+    fireEvent.click(hitArea, {
+      clientX: (parseFloat(dot401.style.left) / 100) * 311,
+      clientY: (parseFloat(dot401.style.top) / 100) * 160,
+    });
+    expect(readout.textContent).toContain(
+      "Multiple snapped peaks overlap here",
     );
+
+    // Every one of the 200 peaks remains selectable via the compact selector.
+    const select = screen.getByTestId("score-peak-select") as HTMLSelectElement;
+    expect(select.options.length).toBe(201);
+    fireEvent.change(select, { target: { value: "405" } });
+    expect(readout.textContent).toContain("1:07:30–1:07:40");
   });
 });

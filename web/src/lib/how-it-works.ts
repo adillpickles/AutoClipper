@@ -754,21 +754,37 @@ export function buildSavedScoreCurve(
   durationS: number,
   knownCandidateIds?: ReadonlySet<string>,
 ): SavedScoreCurve | null {
-  if (!windowScores || windowScores.scores.length === 0) return null;
+  if (
+    !windowScores ||
+    !Array.isArray(windowScores.scores) ||
+    windowScores.scores.length === 0
+  ) {
+    return null;
+  }
   const safeDur = safeDuration(durationS);
-  const peakSet = new Set(windowScores.peak_indices);
-  const keptSet = new Set(windowScores.kept_peak_indices);
+  const rawPeakIndices = Array.isArray(windowScores.peak_indices)
+    ? windowScores.peak_indices
+    : [];
+  const rawKeptIndices = Array.isArray(windowScores.kept_peak_indices)
+    ? windowScores.kept_peak_indices
+    : [];
+  const rawCandidatePeaks = Array.isArray(windowScores.candidate_peaks)
+    ? windowScores.candidate_peaks
+    : [];
+  const rawSmoothed = Array.isArray(windowScores.smoothed)
+    ? windowScores.smoothed
+    : [];
+  const peakSet = new Set(rawPeakIndices);
+  const keptSet = new Set(rawKeptIndices);
   const byWindow = new Map<number, string[]>();
-  for (const cp of windowScores.candidate_peaks) {
+  for (const cp of rawCandidatePeaks) {
     if (knownCandidateIds && !knownCandidateIds.has(cp.candidate_id)) continue;
     const list = byWindow.get(cp.window_index) ?? [];
     list.push(cp.candidate_id);
     byWindow.set(cp.window_index, list);
   }
 
-  const smoothedValues = windowScores.scores.map(
-    (s, i) => windowScores.smoothed[i] ?? s,
-  );
+  const smoothedValues = windowScores.scores.map((s, i) => rawSmoothed[i] ?? s);
   const smoothedPeakIndices = findSmoothedLocalMaxima(smoothedValues);
   const smoothedPeakSet = new Set(smoothedPeakIndices);
 
@@ -806,12 +822,12 @@ export function buildSavedScoreCurve(
     };
   });
 
-  const keptPeaksOrdered = windowScores.kept_peak_indices
+  const keptPeaksOrdered = rawKeptIndices
     .filter((idx) => idx >= 0 && idx < points.length)
     .map((idx) => points[idx])
     .sort((a, b) => b.score - a.score || a.startS - b.startS);
 
-  const peaks: SavedScorePeak[] = windowScores.peak_indices
+  const peaks: SavedScorePeak[] = rawPeakIndices
     .filter((idx) => idx >= 0 && idx < points.length)
     .map((idx) => {
       const p = points[idx];
@@ -1321,4 +1337,67 @@ export function windowedActivityPaths(
       : [],
     chatGaps,
   };
+}
+
+// --- Single-overlay hit test against displayed chart markers ------------------------------------
+
+export interface DisplayedPlotDot {
+  id: string;
+  x: number;
+  y: number;
+}
+
+export type PlotHitResult =
+  | { kind: "hit"; id: string }
+  | { kind: "ambiguous"; nearbyIds: string[] }
+  | { kind: "miss" };
+
+export const PLOT_HIT_RADIUS_PX = 20;
+export const PLOT_AMBIGUOUS_GAP_PX = 6;
+export const PLOT_TIE_MARGIN_PX = 1.5;
+
+/**
+ * Hit test one pointer tap `(tapX, tapY)` against every displayed marker's layout coordinates
+ * inside a chart plot. Returns the nearest marker within `radiusPx`, or `ambiguous` when markers
+ * visually overlap (`< minGapPx` apart) or the tap lands equidistantly between two markers so the
+ * caller can direct the user to the compact selector instead of picking the wrong marker.
+ */
+export function hitTestDisplayedDots(
+  dots: readonly DisplayedPlotDot[],
+  tapX: number,
+  tapY: number,
+  {
+    radiusPx = PLOT_HIT_RADIUS_PX,
+    minGapPx = PLOT_AMBIGUOUS_GAP_PX,
+    tieMarginPx = PLOT_TIE_MARGIN_PX,
+  }: { radiusPx?: number; minGapPx?: number; tieMarginPx?: number } = {},
+): PlotHitResult {
+  const within: Array<{ dot: DisplayedPlotDot; dist: number }> = [];
+  for (const dot of dots) {
+    const dist = Math.hypot(tapX - dot.x, tapY - dot.y);
+    if (dist <= radiusPx) {
+      within.push({ dot, dist });
+    }
+  }
+  if (within.length === 0) return { kind: "miss" };
+  within.sort((a, b) => a.dist - b.dist);
+  const best = within[0];
+  const overlapping = dots.filter(
+    (other) =>
+      other.id !== best.dot.id &&
+      Math.hypot(other.x - best.dot.x, other.y - best.dot.y) < minGapPx,
+  );
+  if (overlapping.length > 0) {
+    return {
+      kind: "ambiguous",
+      nearbyIds: [best.dot.id, ...overlapping.map((o) => o.id)],
+    };
+  }
+  if (within.length > 1 && within[1].dist - best.dist < tieMarginPx) {
+    return {
+      kind: "ambiguous",
+      nearbyIds: [best.dot.id, within[1].dot.id],
+    };
+  }
+  return { kind: "hit", id: best.dot.id };
 }
