@@ -51,15 +51,18 @@ test("first tap, keyboard controls, role=img separation and ?job= work at 375 px
 
   // Compact keyboard controls step through peaks cleanly without per-dot tab stops.
   const prevBtn = page.getByTestId("score-peak-prev");
-  const select = page.getByTestId("score-peak-select");
   const nextBtn = page.getByTestId("score-peak-next");
+  const clearBtn = page.getByTestId("score-peak-clear");
+  const select = page.getByTestId("score-peak-select");
   await prevBtn.focus();
-  await page.keyboard.press("Tab");
-  await expect(select).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(nextBtn).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(scoreReadout).toContainText("Kept snapped peak window");
+  await page.keyboard.press("Tab");
+  await expect(clearBtn).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(select).toBeFocused();
 
   // Exact pipeline counts + honest split badge.
   await expect(page.getByText("4 smoothed maxima")).toBeVisible();
