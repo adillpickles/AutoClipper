@@ -568,7 +568,8 @@ export function SampleTour() {
       }
       onNext={handleNext}
       onBack={handleBack}
-      paused={note !== null || !supported || pausedForClipExplore}
+      paused={note !== null || pausedForClipExplore}
+      suspended={!supported}
     />
   );
 }

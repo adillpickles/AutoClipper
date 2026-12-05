@@ -1,3 +1,5 @@
+import { statSync } from "node:fs";
+
 import { expect, test, type Page } from "@playwright/test";
 
 import { libraryPage } from "../selectors/library";
@@ -6,63 +8,109 @@ import { samplePage } from "../selectors/sample";
 import { startPage } from "../selectors/start";
 
 // Sample mode (#347) over the synthetic sample set (playwright.sample.config.ts): real-looking
-// finished analyses, read-only, with a guided tour. Nothing may leave the app's origin and
-// nothing may log an error; what needs a server opens the "do this in the app" note.
+// finished analyses, read-only, with a guided tour. Nothing may leave the app's origin, nothing
+// may call `/api/v1/`, and nothing may log an error; what needs a server opens the "do this in
+// the app" note.
 
-const JOB = "job_sample_a";
+const JOB_A = "job_sample_a";
+const JOB_B = "job_sample_b";
 
-/** Console errors and requests to other origins while `page` is used. */
+/** Console errors, `/api/v1/` requests, and requests to other origins while `page` is used. */
 function watch(page: Page, baseURL: string) {
   const errors: string[] = [];
   const outside: string[] = [];
+  const apiCalls: string[] = [];
   page.on("console", (message) => {
     if (message.type() === "error") errors.push(message.text());
   });
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("request", (request) => {
     const url = request.url();
-    if (!url.startsWith(baseURL) && !/^(data|blob):/.test(url)) {
+    if (/^(data|blob):/.test(url)) return;
+    if (!url.startsWith(baseURL)) {
       outside.push(url);
+      return;
+    }
+    const pathname = new URL(url).pathname;
+    if (pathname.startsWith("/api/v1/")) {
+      apiCalls.push(url);
     }
   });
-  return { errors, outside };
+  return { errors, outside, apiCalls };
 }
 
-test("the tour walks a stream's top clips, the clip, the editor and Export", async ({
+test("the tour walks job A (opening c004 with captions), editor, colour preview and Export", async ({
   page,
   baseURL,
-}) => {
+}, testInfo) => {
   const seen = watch(page, baseURL!);
   const sample = samplePage(page);
-  await page.goto(`/jobs/${JOB}/results?tour=1`);
+  await page.goto(`/jobs/${JOB_A}/results?tour=1`);
 
   await expect(sample.banner).toContainText(
     /sample mode.*download autoclipper/i,
   );
   await expect(sample.tourStep("top-clips")).toBeVisible();
   // `?tour=1` is dropped once read, so a reload doesn't start it over.
-  await expect(page).toHaveURL(new RegExp(`/jobs/${JOB}/results$`));
+  await expect(page).toHaveURL(new RegExp(`/jobs/${JOB_A}/results$`));
   await expect(sample.tour).toBeFocused();
+  // Original ranks and curation label are shown honestly.
+  await expect(page.getByTestId("sample-curation")).toHaveText(
+    /curated sample: 2 clips hidden for language/i,
+  );
+  await expect(resultsPage(page).count).toContainText(/6 of top 8/i);
+  await expect(page.getByTestId("clip-tile").first()).toContainText("#2");
+
+  // On 375 px phone, step 1 must not cover the first row of clips.
+  if (testInfo.project.name === "phone") {
+    const firstTile = await page.getByTestId("clip-tile").first().boundingBox();
+    const cardBox = await sample.tour.boundingBox();
+    expect(firstTile).not.toBeNull();
+    expect(cardBox).not.toBeNull();
+    const cardAboveTile = cardBox!.y + cardBox!.height <= firstTile!.y;
+    const cardBelowTile = cardBox!.y >= firstTile!.y + firstTile!.height;
+    expect(cardAboveTile || cardBelowTile).toBe(true);
+  }
 
   await sample.tourNext.click();
   await expect(sample.tourStep("open-first")).toBeVisible();
-  // Next opens the #1 clip.
+  await expect(sample.tour).toContainText(/open clip #4/i);
+  // Next opens c004 (the curated clip with speech captions, not silent c002).
   await sample.tourNext.click();
-  await expect(page).toHaveURL(/[?&]clip=c001/);
+  await expect(page).toHaveURL(/[?&]clip=c004/);
   await expect(sample.tourStep("why")).toBeVisible();
   await expect(resultsPage(page).clipDialog.first()).toContainText(/chat/i);
+
+  // Keyboard path inside the active clip dialog: Tab wraps within dialog + coach, never body.
+  await sample.tourNext.focus();
+  await page.keyboard.press("Tab");
+  const activeInDialog = await page.evaluate(() => {
+    const active = document.activeElement;
+    const modal = document.querySelector('[role="dialog"][aria-modal="true"]');
+    return (
+      active !== null &&
+      active !== document.body &&
+      Boolean(modal?.contains(active))
+    );
+  });
+  expect(activeInDialog).toBe(true);
 
   await sample.tourNext.click();
   await expect(sample.tourStep("play")).toBeVisible();
   await sample.tourNext.click();
   await expect(sample.tourStep("open-editor")).toBeVisible();
 
-  // Next opens the editor.
+  // Next opens the editor on c004.
   await sample.tourNext.click();
-  await expect(page).toHaveURL(new RegExp(`/jobs/${JOB}/results/c001$`));
+  await expect(page).toHaveURL(new RegExp(`/jobs/${JOB_A}/results/c004$`));
   await expect(sample.tourStep("captions")).toBeVisible();
   await sample.tourNext.click();
   await expect(sample.tourStep("caption-colour")).toBeVisible();
+
+  // On phone, a faithful live caption preview is visible beside/above the swatches.
+  if (testInfo.project.name === "phone") {
+    await expect(page.getByTestId("mobile-caption-preview")).toBeVisible();
+  }
 
   // Picking a colour is the step: the tour moves on by itself.
   await page
@@ -83,59 +131,129 @@ test("the tour walks a stream's top clips, the clip, the editor and Export", asy
   await expect(sample.tourStep("done")).toBeVisible();
   await sample.tourDone.click();
   await expect(sample.tour).toBeHidden();
-  // No failure under the canvas: the clip is as it was.
   await expect(page.getByText(/couldn't be rendered|try again/i)).toHaveCount(
     0,
   );
 
   expect(seen.errors).toEqual([]);
   expect(seen.outside).toEqual([]);
+  expect(seen.apiCalls).toEqual([]);
 });
 
-test("the tour can be skipped with Escape and started again from the banner", async ({
+test("List view restart, Back from Why, and reload suspension on Library work cleanly", async ({
   page,
+  baseURL,
 }) => {
+  const seen = watch(page, baseURL!);
   const sample = samplePage(page);
-  await page.goto(`/jobs/${JOB}/results?tour=1`);
+
+  // Remember List view before starting the tour.
+  await page.goto("/library");
+  await page.evaluate(() => {
+    window.localStorage.setItem("autoclipper.results-view", "list");
+    window.localStorage.setItem("autoclipper.sample-tour.seen", "1");
+  });
+  await expect(page.getByTestId("sample-curation")).toHaveText(
+    /curated sample: 3 clips hidden for language/i,
+  );
+
+  await page.goto(`/jobs/${JOB_A}/results`);
+  await expect(resultsPage(page).view(/list/i)).toHaveAttribute(
+    "aria-checked",
+    "true",
+  );
+  await sample.takeTour.click();
   await expect(sample.tourStep("top-clips")).toBeVisible();
+  await sample.tourNext.click();
+  await expect(sample.tourStep("open-first")).toBeVisible();
+
+  // Next in List view opens the clip pop-up and shows Why with the dialog visible.
+  await sample.tourNext.click();
+  await expect(page).toHaveURL(/[?&]clip=c004/);
+  await expect(sample.tourStep("why")).toBeVisible();
+  await expect(resultsPage(page).clipDialog.first()).toBeVisible();
+
+  // Back from Why closes the pop-up and lands on open-first without looping back to Why.
+  await sample.tour.getByRole("button", { name: /^back$/i }).click();
+  await expect(page).toHaveURL(new RegExp(`/jobs/${JOB_A}/results$`));
+  await expect(sample.tourStep("open-first")).toBeVisible();
+
+  // Leaving for Library and reloading suspends the tour there; returning resumes cleanly.
+  await page.goto("/library");
+  await page.reload();
+  await expect(sample.tour).toBeHidden();
+
+  await page.goto(`/jobs/${JOB_A}/results`);
+  await expect(sample.tourStep("open-first")).toBeVisible();
+
+  // Opening clip and pressing Escape on the focused coach skips the tour without closing the clip.
+  await sample.tourNext.click();
+  await expect(sample.tourStep("why")).toBeVisible();
   await sample.tour.press("Escape");
   await expect(sample.tour).toBeHidden();
+  await expect(resultsPage(page).clipDialog.first()).toBeVisible();
+  const focusNotBody = await page.evaluate(
+    () => document.activeElement !== document.body,
+  );
+  expect(focusNotBody).toBe(true);
 
-  // Exploring freely, then the banner's tour starts over on a results page.
-  await page.goto("/library");
-  await sample.takeTour.click();
-  await expect(page).toHaveURL(/\/jobs\/job_sample_[ab]\/results$/);
-  await expect(sample.tourStep("top-clips")).toBeVisible();
-  await sample.tourSkip.click();
-  await expect(sample.tour).toBeHidden();
+  expect(seen.errors).toEqual([]);
+  expect(seen.outside).toEqual([]);
+  expect(seen.apiCalls).toEqual([]);
 });
 
-test("a first visit starts the tour once; it doesn't block the page", async ({
+test("both jobs work, direct-link reloads stay healthy, and unsupported setup/settings pages show sample guidance", async ({
   page,
+  baseURL,
 }) => {
+  const seen = watch(page, baseURL!);
   const sample = samplePage(page);
-  await page.goto(`/jobs/${JOB}/results`);
-  await expect(sample.tourStep("top-clips")).toBeVisible();
-  // The page under the card still works: open clip 2 directly.
-  await resultsPage(page).openClip(2).click();
-  await expect(page).toHaveURL(/[?&]clip=c002/);
-  await page.keyboard.press("Escape");
-  await sample.tourSkip.click();
 
-  await page.goto(`/jobs/job_sample_b/results`);
-  await expect(resultsPage(page).vodTitle).toHaveText(/synthetic stream b/i);
-  await expect(sample.tour).toBeHidden();
-});
-
-test("what needs the app opens the note, never an error", async ({ page }) => {
-  const sample = samplePage(page);
-  // Mark the tour seen, so it stays out of the way.
   await page.goto("/library");
   await page.evaluate(() =>
     window.localStorage.setItem("autoclipper.sample-tour.seen", "1"),
   );
 
-  // A new analysis from the start page.
+  // Job B opens with its own curation note and c001 tour target.
+  await page.goto(`/jobs/${JOB_B}/results?tour=1`);
+  await expect(resultsPage(page).vodTitle).toHaveText(/synthetic stream b/i);
+  await expect(page.getByTestId("sample-curation")).toHaveText(
+    /curated sample: 1 clip hidden for language/i,
+  );
+  await sample.tourNext.click();
+  await expect(sample.tour).toContainText(/open clip #1/i);
+  await sample.tourSkip.click();
+
+  // Direct link to a clip on Job A survives reload cleanly.
+  await page.goto(`/jobs/${JOB_A}/results?clip=c004`);
+  await page.reload();
+  await expect(resultsPage(page).clipDialog.first()).toBeVisible();
+
+  // Direct link to an unsupported VOD on /new shows the sample message directly with a Library link.
+  await page.goto("/new?vod=123456789");
+  await expect(
+    page.getByRole("heading", { name: /analyze your own streams in the app/i }),
+  ).toBeVisible();
+  await expect(page.getByText(/couldn't look up the vod/i)).toHaveCount(0);
+  await expect(sample.note).toBeHidden();
+  await expect(
+    page.getByRole("link", { name: /open the sample library/i }),
+  ).toHaveAttribute("href", "/library");
+
+  // Settings shows the download message for output folder and browser-local label on profiles.
+  await page.goto("/settings");
+  await expect(page.getByText(/connect to the local backend/i)).toHaveCount(0);
+  await expect(
+    page.getByText(/your output folder and tools are set up on your own pc/i),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("main").getByRole("link", { name: /download autoclipper/i }),
+  ).toBeVisible();
+  await expect(page.getByTestId("sample-profiles-note")).toHaveText(
+    /saved in this browser only/i,
+  );
+
+  // What needs the app opens the note, never an error.
   await page.goto("/");
   const start = startPage(page);
   await start.vodInput.fill("https://www.twitch.tv/videos/123456789");
@@ -143,9 +261,7 @@ test("what needs the app opens the note, never an error", async ({ page }) => {
   await expect(sample.noteTitle).toHaveText(/analyze your own streams/i);
   await expect(sample.noteDownload).toHaveAttribute("href", /releases/);
   await sample.keepExploring.click();
-  await expect(sample.note).toBeHidden();
 
-  // Deleting from the library.
   await page.goto("/library");
   const library = libraryPage(page);
   const job = library.job("9100000001");
@@ -154,30 +270,73 @@ test("what needs the app opens the note, never an error", async ({ page }) => {
   await expect(sample.noteTitle).toHaveText(/read-only/i);
   await sample.keepExploring.click();
 
-  // A highlights video, on a results page.
-  await page.goto(`/jobs/${JOB}/results`);
+  await page.goto(`/jobs/${JOB_A}/results`);
   await resultsPage(page).openHighlights.click();
   await expect(sample.noteTitle).toHaveText(/highlights videos render/i);
   await sample.keepExploring.click();
 
-  // Channels: the whole page says it's in the app.
   await page.goto("/channels");
   await expect(
     page.getByRole("heading", { name: /track channels in the app/i }),
   ).toBeVisible();
+
+  expect(seen.errors).toEqual([]);
+  expect(seen.outside).toEqual([]);
+  expect(seen.apiCalls).toEqual([]);
 });
 
-test("the clips play from the sample and download as files", async ({
+test("clips advance playback in Chromium and complete file downloads", async ({
   page,
+  baseURL,
 }) => {
+  const seen = watch(page, baseURL!);
   await page.goto("/library");
   await page.evaluate(() =>
     window.localStorage.setItem("autoclipper.sample-tour.seen", "1"),
   );
-  await page.goto(`/jobs/${JOB}/results`);
-  await expect(resultsPage(page).count).toContainText(/6/);
-  const download = page
-    .getByRole("main")
-    .getByRole("link", { name: /^download clip 1$/i });
-  await expect(download).toHaveAttribute("href", "/sample-test/media/clip.mp4");
+  await page.goto(`/jobs/${JOB_A}/results?clip=c004`);
+
+  const dialog = resultsPage(page).clipDialog.first();
+  await expect(dialog).toBeVisible();
+
+  // Start playback and assert real advancing playback in Chromium.
+  const playBtn = dialog.locator('button[aria-label^="Play"]');
+  await playBtn.click();
+  const video = dialog.locator("video");
+  await expect
+    .poll(
+      async () =>
+        video.evaluate((el: HTMLVideoElement) => ({
+          ready: el.readyState,
+          time: el.currentTime,
+          err: el.error?.code ?? null,
+        })),
+      { timeout: 10_000 },
+    )
+    .toEqual(
+      expect.objectContaining({
+        err: null,
+      }),
+    );
+  await expect
+    .poll(() => video.evaluate((el: HTMLVideoElement) => el.currentTime), {
+      timeout: 10_000,
+    })
+    .toBeGreaterThan(0.1);
+
+  // Trigger a real clip download and assert it finishes with non-empty bytes.
+  const downloadLink = dialog.getByRole("link", { name: /^download clip 4$/i });
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    downloadLink.click(),
+  ]);
+  expect(await download.failure()).toBeNull();
+  expect(download.suggestedFilename()).toMatch(/\.mp4$/i);
+  const downloadedPath = await download.path();
+  expect(downloadedPath).toBeTruthy();
+  expect(statSync(downloadedPath!).size).toBeGreaterThan(1000);
+
+  expect(seen.errors).toEqual([]);
+  expect(seen.outside).toEqual([]);
+  expect(seen.apiCalls).toEqual([]);
 });

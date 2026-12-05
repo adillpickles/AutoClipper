@@ -79,18 +79,19 @@ const TITLES = [
   "Quiet stream moment",
 ];
 
-function candidate(rank, startS) {
-  const [chat, chatNote, audio, audioNote, clips, clipsNote] = GRADES[rank - 1];
+function candidate(rank, startS, index) {
+  const [chat, chatNote, audio, audioNote, clips, clipsNote] =
+    GRADES[index % GRADES.length];
   return {
-    candidate_id: `c00${rank}`,
+    candidate_id: `c${String(rank).padStart(3, "0")}`,
     rank,
-    score: 3.5 - rank * 0.4,
+    score: Number((3.5 - index * 0.4).toFixed(2)),
     start_s: startS,
     end_s: startS + CLIP_S,
     source: rank % 2 ? "both" : "discovered",
-    n_viewer_clips: 10 - rank,
+    n_viewer_clips: Math.max(0, 10 - rank),
     top_signals: ["chat_rate", "loudness"],
-    title: TITLES[rank - 1],
+    title: TITLES[index % TITLES.length],
     reason: `${chatNote}, and ${audioNote.toLowerCase()}`,
     signal_details: [
       {
@@ -100,8 +101,11 @@ function candidate(rank, startS) {
       },
       { kind: "loudness", label: "Loudness", detail: "6 dB above usual" },
     ],
-    signal_strength: { chat_z: 2.5 - rank * 0.3, audio_z: 2 - rank * 0.2 },
-    display_score: 90 - rank * 9,
+    signal_strength: {
+      chat_z: Number((2.5 - index * 0.3).toFixed(2)),
+      audio_z: Number((2 - index * 0.2).toFixed(2)),
+    },
+    display_score: 90 - index * 9,
     grades: {
       chat: { grade: chat, note: chatNote },
       audio: { grade: audio, note: audioNote },
@@ -110,10 +114,16 @@ function candidate(rank, startS) {
   };
 }
 
-function stream(jobId, videoId, title, channel) {
+function stream(
+  jobId,
+  videoId,
+  title,
+  channel,
+  { ranks, hiddenForLanguage, silentIds = new Set(), tourCandidateId },
+) {
   const durationS = 3600;
-  const candidates = [1, 2, 3, 4, 5, 6].map((rank) =>
-    candidate(rank, 300 + rank * 400),
+  const candidates = ranks.map((rank, index) =>
+    candidate(rank, 300 + (index + 1) * 400, index),
   );
   const options = {
     range_start_s: null,
@@ -125,13 +135,30 @@ function stream(jobId, videoId, title, channel) {
     captions: true,
     caption_options: null,
   };
-  const renders = { total: 6, done: 6, failed: 0, queuing: false };
+  const renders = {
+    total: candidates.length,
+    done: candidates.length,
+    failed: 0,
+    queuing: false,
+  };
   const entries = {};
   for (const c of candidates) {
     const start = c.start_s - PAD_S;
     const end = c.end_s + PAD_S;
     const exportId = `exp_${jobId}_${c.candidate_id}`;
     const steps = Math.round((end - start) / 0.1);
+    const lines = silentIds.has(c.candidate_id)
+      ? []
+      : [0, 1, 2, 3, 4].map((lineIdx) => ({
+          text: `What a play ${lineIdx + 1}`,
+          start_s: c.start_s + 1 + lineIdx * 2,
+          end_s: c.start_s + 2.8 + lineIdx * 2,
+          words: ["What", "a", "play"].map((word, i) => ({
+            text: word,
+            start_s: c.start_s + 1 + lineIdx * 2 + i * 0.5,
+            end_s: c.start_s + 1.5 + lineIdx * 2 + i * 0.5,
+          })),
+        }));
     entries[c.candidate_id] = {
       media: {
         job_id: jobId,
@@ -198,18 +225,7 @@ function stream(jobId, videoId, title, channel) {
         export_id: exportId,
         start_s: c.start_s,
         end_s: c.end_s,
-        lines: [
-          {
-            text: "What a play",
-            start_s: c.start_s + 1,
-            end_s: c.start_s + 3,
-            words: ["What", "a", "play"].map((word, i) => ({
-              text: word,
-              start_s: c.start_s + 1 + i * 0.6,
-              end_s: c.start_s + 1.6 + i * 0.6,
-            })),
-          },
-        ],
+        lines,
       },
       export: {
         export_id: exportId,
@@ -329,17 +345,52 @@ function stream(jobId, videoId, title, channel) {
     automatic_renders: renders,
     video_source: "download",
   };
-  return { summary, doc: { job, result, candidates: entries } };
+  const curation = {
+    top: candidates.length + hiddenForLanguage,
+    hidden: hiddenForLanguage,
+    hidden_for_language: hiddenForLanguage,
+    tour_candidate_id: tourCandidateId,
+  };
+  return {
+    summary,
+    curation,
+    doc: { job, result, curation, candidates: entries },
+  };
 }
 
 rmSync(out, { recursive: true, force: true });
 mkdirSync(join(out, "jobs"), { recursive: true });
 media();
 const streams = [
-  stream("job_sample_a", "9100000001", "Synthetic stream A", "SampleStreamerA"),
-  stream("job_sample_b", "9100000002", "Synthetic stream B", "SampleStreamerB"),
+  stream(
+    "job_sample_a",
+    "9100000001",
+    "Synthetic stream A",
+    "SampleStreamerA",
+    {
+      // Mirrors Kai's curated set: #1 and #3 hidden for language, #2 has no speech, tour opens c004.
+      ranks: [2, 4, 5, 6, 7, 8],
+      hiddenForLanguage: 2,
+      silentIds: new Set(["c002"]),
+      tourCandidateId: "c004",
+    },
+  ),
+  stream(
+    "job_sample_b",
+    "9100000002",
+    "Synthetic stream B",
+    "SampleStreamerB",
+    {
+      // Mirrors caseoh_'s curated set: 1 clip hidden for language, tour opens c001.
+      ranks: [1, 2, 3, 4, 5, 6],
+      hiddenForLanguage: 1,
+      tourCandidateId: "c001",
+    },
+  ),
 ];
-for (const { summary, doc } of streams) {
+const curation = {};
+for (const { summary, curation: jobCuration, doc } of streams) {
+  curation[summary.job_id] = jobCuration;
   writeFileSync(
     join(out, "jobs", `${summary.job_id}.json`),
     JSON.stringify(doc),
@@ -349,10 +400,15 @@ writeFileSync(
   join(out, "index.json"),
   JSON.stringify(
     {
-      format: 1,
+      format: 2,
       generated_at: T,
       jobs: streams.map((s) => s.summary),
-      dropped: [],
+      curation,
+      dropped: [
+        { job_id: "job_sample_a", candidate_id: "c001", reason: "captions" },
+        { job_id: "job_sample_a", candidate_id: "c003", reason: "captions" },
+        { job_id: "job_sample_b", candidate_id: "c007", reason: "captions" },
+      ],
     },
     null,
     1,

@@ -39,7 +39,7 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: `node scripts/make-test-sample.mjs && npm run build && npm run start -- --hostname 127.0.0.1 --port ${PORT}`,
+    command: `node scripts/make-test-sample.mjs && npm run build:sample && npm run start -- --hostname 127.0.0.1 --port ${PORT}`,
     url: BASE_URL,
     reuseExistingServer: !CI,
     timeout: 240_000,
@@ -47,6 +47,7 @@ export default defineConfig({
       NEXT_TELEMETRY_DISABLED: "1",
       NEXT_PUBLIC_API_MODE: "sample",
       NEXT_PUBLIC_SAMPLE_BASE: "/sample-test",
+      SAMPLE_DATA_DIR: "public/sample-test",
     },
   },
 });

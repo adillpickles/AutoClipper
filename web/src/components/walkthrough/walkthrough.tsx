@@ -261,8 +261,10 @@ export interface WalkthroughProps {
   finishLabel?: string;
   /** Shown beside the last step's buttons (a download link, say). */
   finishExtra?: ReactNode;
-  /** Hide the card and the ring for now (another dialog is up or off-route), without leaving the step. */
+  /** Hide the card and the ring for now (another dialog is up), keeping window triggers listening. */
   paused?: boolean;
+  /** Suspend the walkthrough completely (visitor left its supported routes): disables triggers too. */
+  suspended?: boolean;
   /** Called right before advancing on Next, so the host can run cross-view navigation. */
   onNext?: (step: WalkthroughStep) => void;
   /** Called right before stepping Back, so the host can reconcile routes or open UI. */
@@ -285,6 +287,7 @@ export function Walkthrough({
   finishLabel = "Done",
   finishExtra,
   paused = false,
+  suspended = false,
   onNext,
   onBack,
 }: WalkthroughProps) {
@@ -296,7 +299,7 @@ export function Walkthrough({
     activeDialogOverlayHost,
     () => null,
   );
-  const running = state.status === "running" && steps.length > 0;
+  const running = state.status === "running" && steps.length > 0 && !suspended;
   const active = running && !paused;
   const index = state.index;
   const step = running ? (steps[index] ?? null) : null;
@@ -316,12 +319,14 @@ export function Walkthrough({
   );
   const target = useStepTarget(step, index, active, waitClearForRef, advance);
 
-  // `dom` and `window` triggers (inactive while paused/suspended).
+  // `dom` and `window` triggers: `window` triggers stay live while `paused` (e.g. a modal note
+  // closing advances the step behind it), while `suspended` disables everything off-route.
   useEffect(() => {
-    if (!active || step === null) return;
+    if (!running || step === null) return;
     const cleanups: (() => void)[] = [];
     for (const trigger of triggersOf(step)) {
       if (trigger.kind === "dom") {
+        if (paused) continue;
         const selector = trigger.selector ?? step.target;
         if (!selector) continue;
         const listener = (event: Event) => {
@@ -342,7 +347,7 @@ export function Walkthrough({
       }
     }
     return () => cleanups.forEach((cleanup) => cleanup());
-  }, [active, step, advance]);
+  }, [running, paused, step, advance]);
 
   // `page` triggers: the visitor got where the step leads (never loops right after Back).
   useEffect(() => {
