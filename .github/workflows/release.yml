@@ -7,8 +7,22 @@ on:
     paths:
       - "packaging/**"
       - "scripts/package_windows.py"
+      - "scripts/smoke_windows_installer.py"
       - "tests/scripts/test_package_windows.py"
       - ".github/workflows/release.yml"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".env.example"
+      - "web/package.json"
+      - "web/package-lock.json"
+      - "web/next.config.ts"
+      - "web/tsconfig.json"
+      - "web/src/app/layout.tsx"
+      - "web/src/app/runtime-config.js/**"
+      - "web/src/lib/api/client.ts"
+      - "web/src/components/shell/desktop-config-guard.tsx"
+      - "web/src/components/shell/app-shell.tsx"
+      - "web/src/components/shell/focus-shell.tsx"
   workflow_dispatch:
     inputs:
       version:
@@ -76,7 +90,7 @@ jobs:
         env:
           RELEASE_TAG: >-
             ${{ github.event_name == 'workflow_dispatch' && inputs.version ||
-                (startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v0.0.0-dryrun') }}
+                (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v0.0.0-dryrun') }}
         run: |
           $ErrorActionPreference = 'Stop'
           $tag = $env:RELEASE_TAG.Trim()
@@ -88,6 +102,12 @@ jobs:
             throw "Installer size ($sizeMb MB) exceeded the 150 MB target."
           }
 
+      - name: Smoke-test installed Windows launcher
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          uv run --no-project --python 3.12 python scripts/smoke_windows_installer.py --installer dist/AutoClipper-Setup.exe
+
       - name: Upload installer artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -98,7 +118,7 @@ jobs:
   draft-release:
     name: Attach installer to draft release
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -115,4 +135,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$RELEASE_TAG" dist/AutoClipper-Setup.exe --verify-tag --draft --generate-notes
+          extra_args=()
+          if [[ "$RELEASE_TAG" == *-* ]]; then
+            extra_args+=(--prerelease)
+          fi
+          gh release create "$RELEASE_TAG" dist/AutoClipper-Setup.exe --verify-tag --draft --generate-notes "${extra_args[@]}"

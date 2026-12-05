@@ -1,6 +1,14 @@
+import ctypes
 import hashlib
+import http.server
+import json
+import os
+import re
+import socket
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -9,11 +17,14 @@ from package_windows import (
     APP_FILES,
     INNO_SCRIPT,
     INSTALLER_FILENAME,
+    LAUNCHER_REFERENCES,
     LAUNCHER_SOURCES,
     ROOT_FILES,
+    STRIPPED_WEB_ENV,
     WEB_FILES,
     PinnedDownload,
     assemble_standalone_web,
+    build_standalone_web,
     build_windows_installer,
     ensure_pinned_download,
     export_web_sources,
@@ -273,6 +284,76 @@ def test_build_windows_installer_wires_all_stages(
     assert "/DAppVersion=0.2.0" in observed_cmds[1]
 
 
+def test_inno_script_clears_stale_payload_on_upgrade_and_adds_repair_shortcut() -> None:
+    repo = Path(__file__).resolve().parents[2]
+    iss = (repo / INNO_SCRIPT).read_text(encoding="utf-8")
+    assert "[InstallDelete]" in iss
+    assert r'Name: "{app}\app"' in iss
+    assert r'Name: "{app}\runtime\uv"' in iss
+    assert r'Name: "{app}\runtime\node"' in iss
+    assert r"{localappdata}\AutoClipper" not in iss
+    assert "Repair AutoClipper" in iss
+    assert 'Parameters: "--repair"' in iss
+
+
+def test_release_workflow_guards_draft_release_marks_prereleases_and_watches_web_inputs() -> None:
+    repo = Path(__file__).resolve().parents[2]
+    workflow = (repo / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    assert "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')" in workflow
+    assert "--prerelease" in workflow
+    assert "scripts/smoke_windows_installer.py" in workflow
+    for path in (
+        "web/package.json",
+        "web/next.config.ts",
+        "web/src/app/runtime-config.js/**",
+        "web/src/lib/api/client.ts",
+    ):
+        assert path in workflow
+
+
+def test_web_build_uses_plain_next_build_without_sample_env(
+    package_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = Path(__file__).resolve().parents[2]
+    pkg = json.loads((repo / "web/package.json").read_text(encoding="utf-8"))
+    assert pkg["scripts"]["build"] == "next build"
+    assert "prebuild" not in pkg["scripts"]
+
+    seen_calls: list[tuple[list[str], dict[str, str]]] = []
+    real_run = subprocess.run
+
+    def _fake_run(
+        cmd: list[str], *args: object, **kwargs: object
+    ) -> subprocess.CompletedProcess[bytes]:
+        if cmd[0] == "git":
+            return real_run(cmd, *args, **kwargs)  # type: ignore[call-overload]
+        env = kwargs.get("env")
+        assert isinstance(env, dict)
+        seen_calls.append((cmd, dict(env)))
+        cwd = Path(str(kwargs["cwd"]))
+        if cmd[-2:] == ["run", "build"]:
+            (cwd / ".next" / "standalone").mkdir(parents=True, exist_ok=True)
+            (cwd / ".next" / "standalone" / "server.js").write_text("// ok\n")
+            (cwd / ".next" / "static").mkdir(parents=True, exist_ok=True)
+            (cwd / "public").mkdir(parents=True, exist_ok=True)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    for key in STRIPPED_WEB_ENV:
+        monkeypatch.setenv(key, "should-be-stripped")
+    monkeypatch.setattr("package_windows.shutil.which", lambda name: "npm.cmd")
+    monkeypatch.setattr("package_windows.subprocess.run", _fake_run)
+
+    target = tmp_path / "web-out"
+    build_standalone_web(package_repo, tmp_path / "work", target)
+
+    assert (target / "server.js").is_file()
+    assert [cmd[1:] for cmd, _ in seen_calls] == [["ci"], ["run", "build"]]
+    for _, env in seen_calls:
+        assert env["AUTOCLIPPER_STANDALONE"] == "1"
+        for stripped in STRIPPED_WEB_ENV:
+            assert stripped not in env
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="C# launcher compilation runs on Windows")
 def test_windows_launcher_compiles_and_passes_csharp_unit_tests(tmp_path: Path) -> None:
     repo = Path(__file__).resolve().parents[2]
@@ -290,14 +371,14 @@ def test_windows_launcher_compiles_and_passes_csharp_unit_tests(tmp_path: Path) 
             "/warnaserror+",
             f"/win32icon:{repo / 'packaging/windows/AutoClipper.ico'}",
             f"/out:{launcher_exe}",
-            "/reference:System.Windows.Forms.dll,System.Drawing.dll,System.Core.dll",
+            f"/reference:{','.join(LAUNCHER_REFERENCES)}",
             *(str(repo / src) for src in LAUNCHER_SOURCES),
         ],
         check=True,
     )
     assert launcher_exe.is_file()
 
-    # Compile and execute the C# unit test suite for LauncherLogic.
+    # Compile and execute the C# unit and Win32 integration test suite.
     test_exe = tmp_path / "LauncherTests.exe"
     subprocess.run(
         [
@@ -308,11 +389,469 @@ def test_windows_launcher_compiles_and_passes_csharp_unit_tests(tmp_path: Path) 
             "/platform:x64",
             "/warnaserror+",
             f"/out:{test_exe}",
-            "/reference:System.Core.dll",
+            f"/reference:{','.join(LAUNCHER_REFERENCES)}",
             str(repo / "packaging/windows/launcher/LauncherLogic.cs"),
+            str(repo / "packaging/windows/launcher/NativeMethods.cs"),
+            str(repo / "packaging/windows/launcher/ChildProcess.cs"),
+            str(repo / "packaging/windows/launcher/BrowserSession.cs"),
+            str(repo / "packaging/windows/launcher/InstancePipe.cs"),
             str(repo / "packaging/windows/launcher/LauncherTests.cs"),
         ],
         check=True,
     )
     result = subprocess.run([str(test_exe)], capture_output=True, text=True, check=True)
     assert "0 failed" in result.stdout
+
+
+_STUB_SERVER_CS = r"""
+using System;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Threading;
+
+public static class StubServer {
+    public static int Main(string[] args) {
+        string mode = Environment.GetEnvironmentVariable("STUB_MODE") ?? "ok";
+        if (mode == "exit") {
+            Console.Error.WriteLine("stub forced exit");
+            return 42;
+        }
+        if (mode == "bind_conflict") {
+            Console.Error.WriteLine("ERROR: [Errno 10048] error while attempting to bind");
+            return 1;
+        }
+        if (mode == "hang") {
+            Thread.Sleep(60000);
+            return 0;
+        }
+
+        int port = 0;
+        string instanceId =
+            Environment.GetEnvironmentVariable("AUTOCLIPPER_RUNTIME_INSTANCE_ID") ?? "";
+        string portEnv = Environment.GetEnvironmentVariable("PORT");
+        if (!string.IsNullOrEmpty(portEnv)) {
+            port = int.Parse(portEnv);
+        }
+        for (int i = 0; i < args.Length - 1; i++) {
+            if (args[i] == "--port") port = int.Parse(args[i + 1]);
+            if (args[i] == "--instance-id") instanceId = args[i + 1];
+        }
+
+        TcpListener listener = new TcpListener(IPAddress.Loopback, port);
+        listener.Start();
+        Console.WriteLine("Listening on " + port);
+        Console.Out.Flush();
+        while (true) {
+            using (TcpClient client = listener.AcceptTcpClient())
+            using (NetworkStream stream = client.GetStream()) {
+                byte[] buf = new byte[4096];
+                try { stream.Read(buf, 0, buf.Length); } catch { }
+                string body = "{\"status\":\"ok\"}\n";
+                string resp = "HTTP/1.1 200 OK\r\n"
+                    + "Content-Type: application/json\r\n"
+                    + "X-AutoClipper-Instance: " + instanceId + "\r\n"
+                    + "Content-Length: " + body.Length + "\r\n"
+                    + "Connection: close\r\n\r\n"
+                    + body;
+                byte[] bytes = Encoding.ASCII.GetBytes(resp);
+                stream.Write(bytes, 0, bytes.Length);
+            }
+        }
+    }
+}
+"""
+
+_STUB_PYTHON_CS = r"""
+public static class StubPython {
+    public static int Main() { return 0; }
+}
+"""
+
+_STUB_BROWSER_CS = r"""
+using System;
+using System.Drawing;
+using System.IO;
+using System.Windows.Forms;
+
+public static class StubBrowser {
+    [STAThread]
+    public static int Main(string[] args) {
+        Application.EnableVisualStyles();
+        Form f = new Form();
+        f.Text = "AutoClipper Stub Browser";
+        f.StartPosition = FormStartPosition.Manual;
+        f.Location = new Point(-2000, -2000);
+        f.Size = new Size(340, 240);
+        f.Shown += delegate {
+            string marker = Environment.GetEnvironmentVariable("STUB_BROWSER_STATE");
+            if (!string.IsNullOrEmpty(marker)) {
+                int pid = System.Diagnostics.Process.GetCurrentProcess().Id;
+                File.WriteAllText(marker, f.Handle.ToInt64() + "," + pid);
+            }
+        };
+        Application.Run(f);
+        return 0;
+    }
+}
+"""
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _win_pid_alive(pid: int) -> bool:
+    kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    handle = kernel32.OpenProcess(0x1000 | 0x00100000, False, pid)
+    if not handle:
+        return False
+    try:
+        code = ctypes.c_ulong(0)
+        return bool(kernel32.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _prepare_stub_install(tmp_path: Path) -> tuple[Path, Path, Path]:
+    repo = Path(__file__).resolve().parents[2]
+    csc = find_csc()
+    install_dir = tmp_path / "install"
+    app_dir = install_dir / "app"
+    venv_scripts = install_dir / ".venv" / "Scripts"
+    base_py_dir = install_dir / "runtime" / "python"
+    node_dir = install_dir / "runtime" / "node"
+    web_dir = app_dir / "web"
+    for directory in (app_dir / "configs", venv_scripts, base_py_dir, node_dir, web_dir):
+        directory.mkdir(parents=True, exist_ok=True)
+
+    for cfg in ("lexicon.yaml", "ranking.yaml", "channels.yaml"):
+        (app_dir / "configs" / cfg).write_text("{}\n", encoding="utf-8")
+    (app_dir / ".env.example").write_text(
+        "TWITCH_CLIENT_ID=\nTWITCH_CLIENT_SECRET=\nAUTOCLIPPER_CHAT_HASH_SALT=\n",
+        encoding="utf-8",
+    )
+    (app_dir / "version.txt").write_text("0.1.0\n", encoding="utf-8")
+    (app_dir / "pyproject.toml").write_text("name='autoclipper'\n", encoding="utf-8")
+    (app_dir / "uv.lock").write_text("version=1\n", encoding="utf-8")
+    (app_dir / ".python-version").write_text("3.12\n", encoding="utf-8")
+    (web_dir / "server.js").write_text("// stub\n", encoding="utf-8")
+    (install_dir / ".venv" / "pyvenv.cfg").write_text(f"home = {base_py_dir}\n", encoding="utf-8")
+
+    # Compute the exact LauncherVersion="2" environment stamp so startup skips uv sync.
+    digest = hashlib.sha256()
+    digest.update(b"v1|2|")
+    for name in ("version.txt", "pyproject.toml", "uv.lock", ".python-version"):
+        digest.update(f"{name}:".encode())
+        digest.update((app_dir / name).read_bytes())
+    (install_dir / ".venv" / ".autoclipper-stamp").write_text(
+        f"stamp={digest.hexdigest()}\nextras=captions\n",
+        encoding="utf-8",
+    )
+
+    launcher_exe = install_dir / "AutoClipper.exe"
+    subprocess.run(
+        [
+            str(csc),
+            "/nologo",
+            "/target:winexe",
+            "/optimize+",
+            "/platform:x64",
+            "/warnaserror+",
+            f"/out:{launcher_exe}",
+            f"/reference:{','.join(LAUNCHER_REFERENCES)}",
+            *(str(repo / src) for src in LAUNCHER_SOURCES),
+        ],
+        check=True,
+    )
+
+    server_cs = tmp_path / "StubServer.cs"
+    server_cs.write_text(_STUB_SERVER_CS, encoding="utf-8")
+    python_cs = tmp_path / "StubPython.cs"
+    python_cs.write_text(_STUB_PYTHON_CS, encoding="utf-8")
+    browser_cs = tmp_path / "StubBrowser.cs"
+    browser_cs.write_text(_STUB_BROWSER_CS, encoding="utf-8")
+
+    for target_exe in (venv_scripts / "autoclipper.exe", node_dir / "node.exe"):
+        subprocess.run(
+            [str(csc), "/nologo", "/target:exe", f"/out:{target_exe}", str(server_cs)],
+            check=True,
+        )
+    for target_exe in (venv_scripts / "python.exe", base_py_dir / "python.exe"):
+        subprocess.run(
+            [str(csc), "/nologo", "/target:exe", f"/out:{target_exe}", str(python_cs)],
+            check=True,
+        )
+    browser_exe = tmp_path / "stub-browser.exe"
+    subprocess.run(
+        [
+            str(csc),
+            "/nologo",
+            "/target:winexe",
+            f"/out:{browser_exe}",
+            "/reference:System.Windows.Forms.dll,System.Drawing.dll",
+            str(browser_cs),
+        ],
+        check=True,
+    )
+    return install_dir, launcher_exe, browser_exe
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
+def test_windows_launcher_reports_failing_server_log_and_handles_port_collisions(
+    tmp_path: Path,
+) -> None:
+    install_dir, launcher_exe, _ = _prepare_stub_install(tmp_path)
+
+    def _run_failure(name: str, extra_env: dict[str, str], *, strict: bool = False) -> str:
+        data_dir = tmp_path / f"data-{name}"
+        env = dict(os.environ)
+        env["AUTOCLIPPER_LAUNCHER_READINESS_TIMEOUT_S"] = "2"
+        env.update(extra_env)
+        cmd = [
+            str(launcher_exe),
+            "--no-browser",
+            "--data-dir",
+            str(data_dir),
+            "--web-port",
+            str(_free_port()),
+            "--api-port",
+            str(_free_port()),
+        ]
+        if strict:
+            cmd.append("--strict-ports")
+        res = subprocess.run(cmd, env=env, timeout=20, check=False)
+        assert res.returncode == 1
+        return (data_dir / "logs" / "launcher.log").read_text(encoding="utf-8")
+
+    # 1. Early backend exit points to stage=backend and backend.log.
+    orig_node = (install_dir / "runtime" / "node" / "node.exe").read_bytes()
+    orig_api = (install_dir / ".venv" / "Scripts" / "autoclipper.exe").read_bytes()
+    exit_cs = tmp_path / "ExitStub.cs"
+    exit_cs.write_text(
+        "public static class E { public static int Main() { return 42; } }", encoding="utf-8"
+    )
+    hang_cs = tmp_path / "HangStub.cs"
+    hang_cs.write_text(
+        "public static class H {\n"
+        "  public static int Main() {\n"
+        "    System.Threading.Thread.Sleep(60000); return 0;\n"
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    exit_exe = tmp_path / "exit.exe"
+    hang_exe = tmp_path / "hang.exe"
+    csc = find_csc()
+    subprocess.run(
+        [str(csc), "/nologo", "/target:exe", f"/out:{exit_exe}", str(exit_cs)], check=True
+    )
+    subprocess.run(
+        [str(csc), "/nologo", "/target:exe", f"/out:{hang_exe}", str(hang_cs)], check=True
+    )
+
+    # Early backend exit
+    (install_dir / ".venv" / "Scripts" / "autoclipper.exe").write_bytes(exit_exe.read_bytes())
+    log_backend_exit = _run_failure("backend-exit", {})
+    assert "stage=backend" in log_backend_exit
+    assert "backend.log" in log_backend_exit
+
+    # Early web exit (backend healthy, web crashes immediately)
+    (install_dir / ".venv" / "Scripts" / "autoclipper.exe").write_bytes(orig_api)
+    (install_dir / "runtime" / "node" / "node.exe").write_bytes(exit_exe.read_bytes())
+    log_web_exit = _run_failure("web-exit", {})
+    assert "stage=web" in log_web_exit
+    assert "web.log" in log_web_exit
+
+    # Readiness timeout on web (backend answers, web never binds)
+    (install_dir / "runtime" / "node" / "node.exe").write_bytes(hang_exe.read_bytes())
+    log_web_timeout = _run_failure("web-timeout", {})
+    assert "stage=web" in log_web_timeout
+    assert "web.log" in log_web_timeout
+    assert "did not respond" in log_web_timeout
+
+    # Readiness timeout on backend (backend never binds)
+    (install_dir / ".venv" / "Scripts" / "autoclipper.exe").write_bytes(hang_exe.read_bytes())
+    (install_dir / "runtime" / "node" / "node.exe").write_bytes(orig_node)
+    log_api_timeout = _run_failure("api-timeout", {})
+    assert "stage=backend" in log_api_timeout
+    assert "backend.log" in log_api_timeout
+    assert "did not respond" in log_api_timeout
+
+    # Restore healthy stubs and verify an unrelated HTTP responder on the preferred port is skipped.
+    (install_dir / ".venv" / "Scripts" / "autoclipper.exe").write_bytes(orig_api)
+    (install_dir / "runtime" / "node" / "node.exe").write_bytes(orig_node)
+
+    class _StrangerHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"not autoclipper")
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    stranger = http.server.HTTPServer(("127.0.0.1", 0), _StrangerHandler)
+    stranger_port = stranger.server_address[1]
+    thread = threading.Thread(target=stranger.serve_forever, daemon=True)
+    thread.start()
+    try:
+        # Strict mode fails explicitly on the occupied port.
+        strict_data = tmp_path / "data-strict"
+        strict_res = subprocess.run(
+            [
+                str(launcher_exe),
+                "--no-browser",
+                "--strict-ports",
+                "--web-port",
+                str(stranger_port),
+                "--api-port",
+                str(_free_port()),
+                "--data-dir",
+                str(strict_data),
+            ],
+            timeout=15,
+            check=False,
+        )
+        assert strict_res.returncode == 1
+        assert f"Port {stranger_port} is already in use" in (
+            strict_data / "logs" / "launcher.log"
+        ).read_text(encoding="utf-8")
+
+        # Non-strict mode moves off the occupied port, comes up cleanly, and kills children on exit.
+        fallback_data = tmp_path / "data-fallback"
+        fallback_log = fallback_data / "logs" / "launcher.log"
+        proc = subprocess.Popen(
+            [
+                str(launcher_exe),
+                "--no-browser",
+                "--web-port",
+                str(stranger_port),
+                "--api-port",
+                str(_free_port()),
+                "--data-dir",
+                str(fallback_data),
+            ]
+        )
+        try:
+            deadline = time.monotonic() + 15.0
+            while time.monotonic() < deadline:
+                if fallback_log.is_file() and "Servers ready" in fallback_log.read_text(
+                    encoding="utf-8"
+                ):
+                    break
+                assert proc.poll() is None
+                time.sleep(0.1)
+            log_text = fallback_log.read_text(encoding="utf-8")
+            assert "Servers ready" in log_text
+            assert f"Web port {stranger_port} is in use" in log_text
+            pids = [int(m) for m in re.findall(r"(?:Backend|Web server) pid=(\d+)", log_text)]
+            assert len(pids) == 2
+        finally:
+            proc.kill()
+            proc.wait(timeout=5)
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and any(_win_pid_alive(p) for p in pids):
+            time.sleep(0.05)
+        assert not any(_win_pid_alive(p) for p in pids)
+    finally:
+        stranger.shutdown()
+        stranger.server_close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows browser lifecycle runs on Windows")
+def test_windows_launcher_survives_minimize_and_recovers_from_forced_restart(
+    tmp_path: Path,
+) -> None:
+    _, launcher_exe, browser_exe = _prepare_stub_install(tmp_path)
+    data_dir = tmp_path / "data-lifecycle"
+    state_file = tmp_path / "browser-state.txt"
+    web_port = _free_port()
+    api_port = _free_port()
+
+    env = dict(os.environ)
+    env["STUB_BROWSER_STATE"] = str(state_file)
+    cmd = [
+        str(launcher_exe),
+        "--browser",
+        str(browser_exe),
+        "--web-port",
+        str(web_port),
+        "--api-port",
+        str(api_port),
+        "--data-dir",
+        str(data_dir),
+    ]
+
+    user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+    sw_minimize = 6
+    sw_restore = 9
+    wm_close = 0x0010
+
+    def _wait_browser_state(prev_pid: int | None = None) -> tuple[int, int]:
+        deadline = time.monotonic() + 20.0
+        while time.monotonic() < deadline:
+            if state_file.is_file():
+                raw = state_file.read_text(encoding="utf-8").strip()
+                if "," in raw:
+                    h_str, p_str = raw.split(",", 1)
+                    hwnd_val, pid_val = int(h_str), int(p_str)
+                    if pid_val != prev_pid and _win_pid_alive(pid_val):
+                        return hwnd_val, pid_val
+            time.sleep(0.1)
+        raise TimeoutError("Stub browser window did not appear.")
+
+    proc1 = subprocess.Popen(cmd, env=env)
+    browser_pid1 = 0
+    try:
+        hwnd1, browser_pid1 = _wait_browser_state()
+        # Minimize and wait well beyond the old 5-poll shutdown window: launcher must stay up.
+        user32.ShowWindow(ctypes.c_void_p(hwnd1), sw_minimize)
+        time.sleep(2.0)
+        assert proc1.poll() is None, "Minimizing the app window must not stop the launcher."
+        assert _win_pid_alive(browser_pid1)
+
+        # Restore and confirm still alive.
+        user32.ShowWindow(ctypes.c_void_p(hwnd1), sw_restore)
+        time.sleep(0.5)
+        assert proc1.poll() is None
+
+        # Forced kill of launcher: servers die via Job Object while stub browser remains alive.
+        log1 = (data_dir / "logs" / "launcher.log").read_text(encoding="utf-8")
+        pids1 = [int(m) for m in re.findall(r"(?:Backend|Web server) pid=(\d+)", log1)]
+        assert len(pids1) >= 2
+        proc1.kill()
+        proc1.wait(timeout=5)
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and any(_win_pid_alive(p) for p in pids1):
+            time.sleep(0.05)
+        assert not any(_win_pid_alive(p) for p in pids1)
+        assert _win_pid_alive(browser_pid1), (
+            "Forced launcher exit leaves browser open until restart"
+        )
+
+        # Restart launcher: must end stale profile browser, open a fresh one, and exit 0 on close.
+        state_file.unlink(missing_ok=True)
+        proc2 = subprocess.Popen(cmd, env=env)
+        try:
+            hwnd2, browser_pid2 = _wait_browser_state(prev_pid=browser_pid1)
+            assert not _win_pid_alive(browser_pid1), "Restart must clear stale profile browser"
+            assert browser_pid2 != browser_pid1
+            assert proc2.poll() is None
+
+            # Real window close stops launcher cleanly (exit 0) and terminates servers.
+            user32.PostMessageW(ctypes.c_void_p(hwnd2), wm_close, 0, 0)
+            assert proc2.wait(timeout=15) == 0
+        finally:
+            if proc2.poll() is None:
+                proc2.kill()
+                proc2.wait(timeout=5)
+    finally:
+        if proc1.poll() is None:
+            proc1.kill()
+            proc1.wait(timeout=5)
+        if browser_pid1 and _win_pid_alive(browser_pid1):
+            subprocess.run(["taskkill", "/F", "/PID", str(browser_pid1)], check=False)
