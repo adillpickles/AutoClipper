@@ -19,6 +19,7 @@ DEFAULT_API_PORT = 47301
 SYNCHRONIZE = 0x00100000
 STILL_ACTIVE = 259
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+DIAGNOSTIC_LOG_NAMES = ("launcher.log", "backend.log", "web.log", "setup.log")
 
 
 def _pid_alive(pid: int) -> bool:
@@ -60,24 +61,35 @@ def _http_get(
         conn.close()
 
 
+def _format_logs(logs_dir: Path, *, max_lines: int = 80) -> str:
+    """Format the tail of launcher, backend, web, and setup logs for CI failure diagnostics."""
+    sections: list[str] = []
+    for name in DIAGNOSTIC_LOG_NAMES:
+        path = logs_dir / name
+        if not path.is_file():
+            continue
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        tail = lines[-max_lines:]
+        sections.append(
+            f"--- {name} (last {len(tail)} of {len(lines)} lines) ---\n" + "\n".join(tail)
+        )
+    return "\n\n".join(sections)
+
+
 def _wait_ready(
     launcher: subprocess.Popen[bytes],
     *,
     web_port: int,
     api_port: int,
     timeout_s: float,
-    launcher_log: Path,
-) -> str:
+    logs_dir: Path,
+) -> tuple[str, dict[str, object]]:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         if launcher.poll() is not None:
-            log_tail = (
-                launcher_log.read_text(encoding="utf-8", errors="replace")
-                if launcher_log.is_file()
-                else ""
-            )
             raise RuntimeError(
-                f"AutoClipper.exe exited early with code {launcher.returncode}.\n{log_tail}"
+                f"AutoClipper.exe exited early with code {launcher.returncode}.\n"
+                f"{_format_logs(logs_dir)}"
             )
         try:
             api_status, api_headers, api_body = _http_get(api_port, "/api/v1/health")
@@ -92,16 +104,14 @@ def _wait_ready(
                     and marker == web_marker
                     and f"http://127.0.0.1:{api_port}" in web_body.decode("utf-8")
                 ):
-                    return marker
+                    return marker, payload
         except OSError:
             pass
         time.sleep(0.5)
 
-    log_tail = (
-        launcher_log.read_text(encoding="utf-8", errors="replace") if launcher_log.is_file() else ""
-    )
     raise TimeoutError(
-        f"Timed out after {timeout_s:.0f}s waiting for AutoClipper servers.\n{log_tail}"
+        f"Timed out after {timeout_s:.0f}s waiting for AutoClipper servers.\n"
+        f"{_format_logs(logs_dir)}"
     )
 
 
@@ -125,11 +135,14 @@ def run_smoke_test(
     if not installer.is_file():
         raise FileNotFoundError(f"Installer not found: {installer}")
 
-    with tempfile.TemporaryDirectory(prefix="autoclipper-smoke-") as root_str:
+    with tempfile.TemporaryDirectory(
+        prefix="autoclipper-smoke-", ignore_cleanup_errors=True
+    ) as root_str:
         root = Path(root_str)
         install_dir = root / "install"
         data_dir = root / "data"
-        launcher_log = data_dir / "logs" / "launcher.log"
+        logs_dir = data_dir / "logs"
+        launcher_log = logs_dir / "launcher.log"
 
         # 1. Silent per-user install into a private directory.
         print(f"Installing {installer.name} into {install_dir}...")
@@ -149,12 +162,11 @@ def run_smoke_test(
         if not launcher_exe.is_file():
             raise RuntimeError(f"AutoClipper.exe missing after install at {launcher_exe}")
 
-        # 2. Launch headless in mock mode on private ports/data dir and wait for readiness.
+        # 2. Launch headless in default pipeline mode (no FFmpeg required) and wait for readiness.
         print(f"Starting headless launcher on {web_port}/{api_port}...")
         launcher_cmd = [
             str(launcher_exe),
             "--no-browser",
-            "--mock",
             "--strict-ports",
             "--web-port",
             str(web_port),
@@ -166,16 +178,26 @@ def run_smoke_test(
         proc = subprocess.Popen(launcher_cmd)
         server_pids: list[int] = []
         try:
-            marker = _wait_ready(
+            marker, health = _wait_ready(
                 proc,
                 web_port=web_port,
                 api_port=api_port,
                 timeout_s=timeout_s,
-                launcher_log=launcher_log,
+                logs_dir=logs_dir,
             )
-            print(f"Servers ready (instance={marker}).")
+            if health.get("job_runner") != "pipeline":
+                raise RuntimeError(f"Expected pipeline job_runner, got {health!r}")
+            print(f"Servers ready (instance={marker}, runner={health.get('job_runner')}).")
 
-            # 3. Verify Host header enforcement (421 on rebound Host).
+            # 3. Verify preflight endpoint answers even when external tools aren't installed yet.
+            preflight_status, _, preflight_body = _http_get(api_port, "/api/v1/preflight")
+            preflight_json = json.loads(preflight_body.decode("utf-8"))
+            if preflight_status != 200 or not isinstance(preflight_json.get("checks"), list):
+                raise RuntimeError(
+                    f"Unexpected /api/v1/preflight ({preflight_status}): {preflight_body!r}"
+                )
+
+            # 4. Verify Host header enforcement (421 on rebound Host).
             rebound_status, _, rebound_body = _http_get(
                 api_port, "/api/v1/health", host_header=f"evil.example:{api_port}"
             )
@@ -184,12 +206,12 @@ def run_smoke_test(
                     f"Expected 421 host_not_allowed, got {rebound_status}: {rebound_body!r}"
                 )
 
-            # 4. Verify web HTML includes runtime-config.js.
+            # 5. Verify web HTML includes runtime-config.js.
             page_status, _, page_body = _http_get(web_port, "/")
             if page_status != 200 or b"/runtime-config.js" not in page_body:
                 raise RuntimeError(f"Unexpected web root response: {page_status}")
 
-            # 5. Verify stamp + .env creation.
+            # 6. Verify stamp + .env creation.
             stamp_file = install_dir / ".venv" / ".autoclipper-stamp"
             stamp_text = stamp_file.read_text(encoding="utf-8")
             if "stamp=" not in stamp_text or "extras=" not in stamp_text:
@@ -205,7 +227,7 @@ def run_smoke_test(
             if len(server_pids) < 2:
                 raise RuntimeError(f"Expected backend and web PIDs in launcher.log: {server_pids}")
 
-            # 6. Second launch signals the running instance via the pipe and exits 0.
+            # 7. Second launch signals the running instance via the pipe and exits 0.
             second = subprocess.run(launcher_cmd, timeout=15, check=False)
             if second.returncode != 0:
                 raise RuntimeError(f"Second launch exited with {second.returncode}")
@@ -220,7 +242,7 @@ def run_smoke_test(
                     proc.kill()
                     proc.wait(timeout=5)
 
-        # 7. Confirm Job Object tore down every child process and freed both ports.
+        # 8. Confirm Job Object tore down every child process and freed both ports.
         cleanup_deadline = time.monotonic() + 10.0
         while time.monotonic() < cleanup_deadline:
             alive = [pid for pid in server_pids if _pid_alive(pid)]
@@ -234,7 +256,7 @@ def run_smoke_test(
             raise RuntimeError(f"Ports {web_port}/{api_port} stayed bound after launcher exit.")
         print("Process tree cleanup verified.")
 
-        # 8. Upgrade cleans stale payload files under app/ while preserving .venv and user data.
+        # 9. Upgrade cleans stale payload files under app/ while preserving .venv and user data.
         stale_file = install_dir / "app" / "stale-from-older-version.txt"
         stale_file.write_text("stale\n", encoding="utf-8")
         sentinel_line = "\n# smoke-preserve-marker\n"
@@ -261,7 +283,7 @@ def run_smoke_test(
         if "smoke-preserve-marker" not in env_file.read_text(encoding="utf-8"):
             raise RuntimeError("Upgrade modified user .env.")
 
-        # 9. Uninstall removes install_dir while leaving user data intact.
+        # 10. Uninstall removes install_dir while leaving user data intact.
         uninstaller = install_dir / "unins000.exe"
         if not uninstaller.is_file():
             raise RuntimeError(f"Uninstaller not found at {uninstaller}")
