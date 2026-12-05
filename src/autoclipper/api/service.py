@@ -5917,10 +5917,16 @@ class MockService:
                 spec = replace(spec, remember_facecam=False)
             warnings: list[LayoutWarning] = []
             framings: list[ClipFraming] = []
+            burned_captions: list[list[CaptionLine]] = []
             render = self.render
-            if self.facecam_detector is not None and render is render_clip:
-                # The framing's detector finds the facecam for renders too, so both agree.
-                render = functools.partial(render_clip, facecam_detector=self.facecam_detector)
+            if render is render_clip:
+                # Pass the framing detector too so renders and framing agree, and record the
+                # exact burned-in caption lines for downstream review/preview caching.
+                render = functools.partial(
+                    render_clip,
+                    facecam_detector=self.facecam_detector,
+                    on_captions=lambda lines: burned_captions.append(list(lines)),
+                )
             try:
                 result = render(
                     spec,
@@ -5956,6 +5962,18 @@ class MockService:
             self._release_segment_path(leased_path)
         if not target.is_file():  # a renderer that returned without writing is a bug
             raise RuntimeError(f"the renderer wrote no file for {record.render_id}")
+        if spec.captions and burned_captions:
+            try:
+                stat = target.stat()
+            except OSError:
+                stat = None
+            if stat is not None:
+                _write_caption_cache(
+                    self.output_dir / "cache" / "captions" / f"{record.render_id}.json",
+                    {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns},
+                    burned_captions[-1],
+                    source="rendered",
+                )
         framing = framings[-1] if framings else None
         with self._lock:
             if any(warning.detection_failed for warning in warnings):
@@ -6090,11 +6108,16 @@ def _read_caption_cache(path: Path, stamp: Mapping[str, int]) -> list[CaptionLin
 
 
 def _write_caption_cache(
-    path: Path, stamp: Mapping[str, int], lines: Sequence[CaptionLine]
+    path: Path,
+    stamp: Mapping[str, int],
+    lines: Sequence[CaptionLine],
+    *,
+    source: str = "retranscribed",
 ) -> None:
     """Cache `lines` at `path` (best effort: a failure only means transcribing again)."""
     data = {
         "version": _CAPTION_CACHE_VERSION,
+        "source": source,
         "file": dict(stamp),
         "lines": [
             {

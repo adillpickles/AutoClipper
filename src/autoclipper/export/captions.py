@@ -1164,6 +1164,7 @@ def export_clip_with_captions(
     has_audio: Callable[[Path], bool] | None = None,
     check_cut: Callable[[Interval], None] | None = None,
     on_stage: Callable[[Stage], None] | None = None,
+    on_captions: Callable[[Sequence[CaptionLine]], None] | None = None,
     transcript_cache: TranscriptWordCache | None = None,
     caption_style: CaptionStyle = DEFAULT_CAPTION_STYLE,
     caption_options: CaptionOptions | None = None,
@@ -1181,6 +1182,7 @@ def export_clip_with_captions(
         check_cut: Called with the planned (actual) interval before anything is transcribed;
             it may raise to stop the export.
         on_stage: Called with ``transcribing`` before transcription and ``rendering`` after it.
+        on_captions: Called with the exact `CaptionLine` sequence burned into the output clip.
         transcript_cache: Optional transcript cache checked before extracting audio or running
             `transcriber` (#64).
         caption_style: How the captions look (`CAPTION_STYLES`).
@@ -1221,6 +1223,8 @@ def export_clip_with_captions(
                 runner=runner,
                 transcript_cache=transcript_cache,
             )
+            if on_captions is not None:
+                on_captions(lines)
             if on_stage is not None:
                 on_stage("rendering")
             log.info(

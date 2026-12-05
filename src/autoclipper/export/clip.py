@@ -65,6 +65,7 @@ from typing import Final, Literal, TypeGuard, cast
 
 from autoclipper.export.captions import (
     DEFAULT_CAPTION_STYLE,
+    CaptionLine,
     CaptionOptions,
     CaptionStyle,
     Stage,
@@ -1045,6 +1046,7 @@ def render_clip(
     facecam_detector: FacecamDetector | None = None,
     on_warning: Callable[[LayoutWarning], None] | None = None,
     on_framing: Callable[[ClipFraming], None] | None = None,
+    on_captions: Callable[[Sequence[CaptionLine]], None] | None = None,
     facecam_cache: FacecamCache | None = None,
 ) -> ExportResult:
     """Render `spec` as a 1080x1920 H.264/AAC MP4 covering exactly its interval.
@@ -1071,6 +1073,7 @@ def render_clip(
             or when detection failed; the warning is also logged.
         on_framing: Called with the `ClipFraming` a ``stacked`` render framed with `frame_clip`
             uses (#301): its parts, the facecam and whether it was remembered.
+        on_captions: Called with the exact `CaptionLine` sequence burned into the clip.
         facecam_cache: Where `detect_facecam` keeps detections; defaults to the process-wide
             cache.
 
@@ -1151,6 +1154,7 @@ def render_clip(
         runner=runner,
         check_cut=check_exact,
         on_stage=report,
+        on_captions=on_captions,
         caption_style=caption_style,
         caption_options=spec.caption_options,
     )
