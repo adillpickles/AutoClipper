@@ -93,6 +93,7 @@ export function ResultsToolbar({
   rendering,
   notes,
   highlightsReadyS = null,
+  curation = null,
   onOpenHighlights,
 }: {
   jobId: string;
@@ -106,14 +107,19 @@ export function ResultsToolbar({
   notes: readonly ResultsNote[];
   /** The length of the job's finished highlights video, or null when it has none yet. */
   highlightsReadyS?: number | null;
+  /** Sample mode curation note when some top clips were hidden for language (#347). */
+  curation?: { top: number; label: string } | null;
   onOpenHighlights: () => void;
 }) {
   const archives = useArchiveDownloads(jobId);
   const phone = useMediaQuery(PHONE_QUERY);
   return (
     <div className="flex flex-col gap-2">
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-        <div className="flex min-w-0 items-center gap-3">
+      <div
+        data-tour="results-toolbar"
+        className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2"
+      >
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
           {shown > 0 && (
             <SegmentedToggle
               label="View"
@@ -132,7 +138,9 @@ export function ResultsToolbar({
               "No moments"
             ) : (
               <>
-                Top {shown}
+                {curation && curation.top > shown
+                  ? `${shown} of top ${curation.top}`
+                  : `Top ${shown}`}
                 <span aria-hidden="true" className="text-ink-tertiary">
                   {" "}
                   ·{" "}
@@ -174,6 +182,14 @@ export function ResultsToolbar({
                 </span>
               </span>
             </InfoTip>
+          )}
+          {curation && (
+            <p
+              data-testid="sample-curation"
+              className="rounded-pill bg-surface-control px-2.5 py-0.5 text-2xs font-medium text-ink-secondary"
+            >
+              {curation.label}
+            </p>
           )}
         </div>
         <div className="ml-auto flex items-center gap-1">

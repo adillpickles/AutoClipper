@@ -20,6 +20,7 @@ import {
   ApiRequestError,
   getApiClient,
   isMockMode,
+  isSampleMode,
   requestErrorMessage,
 } from "@/lib/api/client";
 import type { AppSettings, ProfileSettings } from "@/lib/api/types";
@@ -200,6 +201,7 @@ export function SettingsView() {
                   initial={load.profiles}
                   unsaved={load.unsaved}
                   capabilities={load.capabilities}
+                  sample={isSampleMode()}
                 />
               </div>
             )}
@@ -208,7 +210,11 @@ export function SettingsView() {
               tabIndex={-1}
               className={`${GROUP_CLASS} ${load.profiles ? "border-t border-border-subtle pt-8" : ""}`}
             >
-              <OutputFolder initial={load.settings} mock={isMockMode()} />
+              <OutputFolder
+                initial={load.settings}
+                mock={isMockMode()}
+                sample={isSampleMode()}
+              />
             </div>
             <div
               id={HELP.id}

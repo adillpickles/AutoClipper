@@ -6,10 +6,10 @@
 // app is (`location`), so the same component runs the sample tour and in-app onboarding (#355).
 //
 // It never blocks the page: no scrim, the ring lets clicks through, and the card is the only
-// thing it puts in the way. Esc on the card (or its ✕) skips the tour, ←/→ step it. Each new
-// step takes keyboard focus to its card; the card counts as part of an open dialog
-// (`data-floating-panel`), so a modal's focus trap leaves it be. On a phone the card sits along
-// the top or bottom edge, away from what it points at.
+// thing it puts in the way. Esc on the card (or its ✕) skips the tour and restores focus, ←/→
+// step it. When a modal `<Dialog>` is open, the card portals into that dialog's overlay host so
+// it stays inside `aria-modal="true"` and shares the dialog's Tab trap. On a phone the card
+// docks along the top or bottom edge, away from what it points at.
 
 import {
   useCallback,
@@ -18,6 +18,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
@@ -25,6 +26,12 @@ import {
 import { createPortal } from "react-dom";
 
 import { Button } from "@/components/ui/button";
+import {
+  activeDialogOverlayHost,
+  activeDialogPanel,
+  focusableWithin,
+  subscribeActiveDialog,
+} from "@/components/ui/dialog";
 import { placeFloating, useMounted } from "@/components/ui/floating";
 import { IconButton } from "@/components/ui/icon-button";
 import { CloseIcon } from "@/components/ui/icons";
@@ -92,6 +99,35 @@ const nextFrame = (callback: () => void): (() => void) => {
   return () => clearTimeout(id);
 };
 
+/** Subscribe to viewport width & height so cards reposition on resize (even without a target). */
+function useViewport(): { width: number; height: number } {
+  const [size, setSize] = useState(() =>
+    typeof window === "undefined"
+      ? { width: 1280, height: 800 }
+      : { width: window.innerWidth, height: window.innerHeight },
+  );
+  useEffect(() => {
+    const update = () => {
+      const width = window.innerWidth;
+      const height = window.innerHeight;
+      setSize((current) =>
+        current.width === width && current.height === height
+          ? current
+          : { width, height },
+      );
+    };
+    update();
+    window.addEventListener("resize", update);
+    const vv = window.visualViewport;
+    vv?.addEventListener("resize", update);
+    return () => {
+      window.removeEventListener("resize", update);
+      vv?.removeEventListener("resize", update);
+    };
+  }, []);
+  return size;
+}
+
 /**
  * Follows the step's target every frame (it moves with scrolling, layout and animations), and
  * reports `appears` triggers. Measures nothing while `active` is false.
@@ -100,6 +136,7 @@ function useStepTarget(
   step: WalkthroughStep | null,
   index: number,
   active: boolean,
+  waitClearRef: { current: number | null },
   onAppear: () => void,
 ): TargetState {
   const [state, setState] = useState<TargetState>({
@@ -120,6 +157,7 @@ function useStepTarget(
     const appears = triggersOf(step).flatMap((trigger) =>
       trigger.kind === "appears" ? [trigger.selector] : [],
     );
+    let armed = waitClearRef.current !== index;
     let last: TargetState | null = null;
     let cancel = () => {};
     const tick = () => {
@@ -144,14 +182,24 @@ function useStepTarget(
         last = { step: index, element, box, missing };
         setState(last);
       }
-      if (appears.some((selector) => visibleElement(selector) !== null)) {
-        appearRef.current();
+      if (appears.length > 0) {
+        const visible = appears.some(
+          (selector) => visibleElement(selector) !== null,
+        );
+        if (!armed) {
+          if (!visible) {
+            armed = true;
+            if (waitClearRef.current === index) waitClearRef.current = null;
+          }
+        } else if (visible) {
+          appearRef.current();
+        }
       }
       cancel = nextFrame(tick);
     };
     tick();
     return () => cancel();
-  }, [active, step, index]);
+  }, [active, step, index, waitClearRef]);
 
   return state.step === index
     ? state
@@ -213,8 +261,12 @@ export interface WalkthroughProps {
   finishLabel?: string;
   /** Shown beside the last step's buttons (a download link, say). */
   finishExtra?: ReactNode;
-  /** Hide the card and the ring for now (another dialog is up), without leaving the step. */
+  /** Hide the card and the ring for now (another dialog is up or off-route), without leaving the step. */
   paused?: boolean;
+  /** Called right before advancing on Next, so the host can run cross-view navigation. */
+  onNext?: (step: WalkthroughStep) => void;
+  /** Called right before stepping Back, so the host can reconcile routes or open UI. */
+  onBack?: (fromStep: WalkthroughStep, toStep: WalkthroughStep) => void;
 }
 
 /** Room around the target that the ring leaves, in px. */
@@ -233,10 +285,19 @@ export function Walkthrough({
   finishLabel = "Done",
   finishExtra,
   paused = false,
+  onNext,
+  onBack,
 }: WalkthroughProps) {
   const mounted = useMounted();
   const reducedMotion = usePrefersReducedMotion();
+  const viewport = useViewport();
+  const dialogOverlayHost = useSyncExternalStore(
+    subscribeActiveDialog,
+    activeDialogOverlayHost,
+    () => null,
+  );
   const running = state.status === "running" && steps.length > 0;
+  const active = running && !paused;
   const index = state.index;
   const step = running ? (steps[index] ?? null) : null;
   const last = index === steps.length - 1;
@@ -244,16 +305,20 @@ export function Walkthrough({
   const bodyId = useId();
   const cardRef = useRef<HTMLDivElement | null>(null);
   const [cardSize, setCardSize] = useState({ width: 352, height: 176 });
+  // When Back moves to an earlier step whose `page`/`appears` trigger is still momentarily true
+  // (e.g., while closing a clip pop-up or panel), wait for it to clear before arming again.
+  const waitClearForRef = useRef<number | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
 
   const advance = useCallback(
     () => dispatch({ type: "advanceFrom", index }),
     [dispatch, index],
   );
-  const target = useStepTarget(step, index, running && !paused, advance);
+  const target = useStepTarget(step, index, active, waitClearForRef, advance);
 
-  // `dom` and `window` triggers.
+  // `dom` and `window` triggers (inactive while paused/suspended).
   useEffect(() => {
-    if (!running || step === null) return;
+    if (!active || step === null) return;
     const cleanups: (() => void)[] = [];
     for (const trigger of triggersOf(step)) {
       if (trigger.kind === "dom") {
@@ -277,33 +342,37 @@ export function Walkthrough({
       }
     }
     return () => cleanups.forEach((cleanup) => cleanup());
-  }, [running, step, advance]);
+  }, [active, step, advance]);
 
-  // `page` triggers: the visitor got where the step leads.
+  // `page` triggers: the visitor got where the step leads (never loops right after Back).
   useEffect(() => {
-    if (!running || step === null) return;
-    const reached = triggersOf(step).some(
-      (trigger) => trigger.kind === "page" && trigger.matches(location),
+    if (!active || step === null) return;
+    const pageTriggers = triggersOf(step).filter(
+      (trigger) => trigger.kind === "page",
     );
+    if (pageTriggers.length === 0) return;
+    const reached = pageTriggers.some((trigger) => trigger.matches(location));
+    if (waitClearForRef.current === index) {
+      if (!reached) waitClearForRef.current = null;
+      return;
+    }
     if (reached) advance();
-  }, [running, step, location, advance]);
+  }, [active, step, location, index, advance]);
 
   // A step whose target never came: skip it when it says so.
   useEffect(() => {
-    if (target.missing && step?.ifMissing === "skip") advance();
-  }, [target.missing, step, advance]);
+    if (active && target.missing && step?.ifMissing === "skip") advance();
+  }, [active, target.missing, step, advance]);
 
   // Bring the target into view once per step.
   const scrolledFor = useRef<string | null>(null);
   const stepKey = `${state.status}:${index}`;
   useEffect(() => {
     const element = target.element;
-    if (!running || paused || !element || scrolledFor.current === stepKey) {
+    if (!active || !element || scrolledFor.current === stepKey) {
       return;
     }
     scrolledFor.current = stepKey;
-    // Enough of it shows when its top is on screen with some of it under: a target taller than
-    // the screen (a whole grid) needn't fit.
     const rect = element.getBoundingClientRect();
     const height = window.innerHeight;
     const shows =
@@ -315,11 +384,10 @@ export function Walkthrough({
         behavior: reducedMotion ? "auto" : "smooth",
       });
     }
-  }, [running, paused, target.element, stepKey, reducedMotion]);
+  }, [active, target.element, stepKey, reducedMotion]);
 
   const shown =
-    running &&
-    !paused &&
+    active &&
     step !== null &&
     (!step.target || target.box !== null || target.missing) &&
     !(target.missing && step.ifMissing === "skip");
@@ -339,28 +407,81 @@ export function Walkthrough({
     const observer = new ResizeObserver(measure);
     observer.observe(card);
     return () => observer.disconnect();
-  }, [shown, index]);
+  }, [shown, index, viewport.width]);
 
-  // Each new step takes focus to its card (not scrolling the page to it).
+  // Each new step takes focus to its card (remembering what was focused before, for dismissal).
   const focusedFor = useRef<string | null>(null);
   useEffect(() => {
     if (!shown || focusedFor.current === stepKey) return;
+    if (focusedFor.current === null) {
+      const current = document.activeElement;
+      if (
+        current instanceof HTMLElement &&
+        current !== document.body &&
+        current !== document.documentElement &&
+        !cardRef.current?.contains(current)
+      ) {
+        previousFocusRef.current = current;
+      }
+    }
     focusedFor.current = stepKey;
     cardRef.current?.focus({ preventScroll: true });
   }, [shown, stepKey]);
   useEffect(() => {
-    if (!running) focusedFor.current = null;
+    if (!running) {
+      focusedFor.current = null;
+      previousFocusRef.current = null;
+    }
   }, [running]);
+
+  const restoreFocus = useCallback(() => {
+    const panel = activeDialogPanel();
+    if (panel?.isConnected) {
+      (focusableWithin(panel)[0] ?? panel).focus({ preventScroll: true });
+      return;
+    }
+    const prev = previousFocusRef.current;
+    if (
+      prev &&
+      prev.isConnected &&
+      prev !== document.body &&
+      prev !== document.documentElement &&
+      !cardRef.current?.contains(prev)
+    ) {
+      prev.focus({ preventScroll: true });
+      return;
+    }
+    const el = target.element;
+    if (el?.isConnected) {
+      const control = focusableWithin(el)[0];
+      if (control) {
+        control.focus({ preventScroll: true });
+        return;
+      }
+    }
+    const fallback =
+      document.querySelector<HTMLElement>("[data-tour-trigger]") ??
+      document.querySelector<HTMLElement>("main");
+    if (fallback) {
+      if (!fallback.hasAttribute("tabindex") && fallback.tagName === "MAIN") {
+        fallback.tabIndex = -1;
+      }
+      fallback.focus({ preventScroll: true });
+    }
+  }, [target.element]);
 
   if (!mounted || !shown || step === null) return null;
 
   const box = target.box;
-  const viewport = { width: window.innerWidth, height: window.innerHeight };
   let cardStyle: CSSProperties;
   if (viewport.width < DOCK_BELOW_PX) {
-    // A phone: along the edge the target isn't near.
-    const targetLow =
-      box !== null && box.top + box.height / 2 > viewport.height / 2;
+    // A phone: along the edge the visible part of the target isn't near.
+    let targetLow = false;
+    if (box !== null) {
+      const visTop = Math.max(0, box.top);
+      const visBottom = Math.min(viewport.height, box.top + box.height);
+      targetLow = (visTop + visBottom) / 2 > viewport.height / 2;
+    }
     cardStyle = {
       left: EDGE_PX,
       right: EDGE_PX,
@@ -388,8 +509,26 @@ export function Walkthrough({
     };
   }
 
+  function skip() {
+    restoreFocus();
+    waitClearForRef.current = null;
+    dispatch({ type: "skip" });
+  }
+
+  function back() {
+    if (index <= 0) return;
+    const prevStep = steps[index - 1];
+    waitClearForRef.current = index - 1;
+    if (step && prevStep) onBack?.(step, prevStep);
+    dispatch({ type: "back" });
+  }
+
   function next() {
-    if (step?.nextClicks) {
+    waitClearForRef.current = null;
+    if (step) onNext?.(step);
+    if (step?.onNext) {
+      step.onNext();
+    } else if (step?.nextClicks) {
       const anchor = target.element;
       const clickable =
         step.nextClicks === true
@@ -399,7 +538,9 @@ export function Walkthrough({
             : visibleElement(step.nextClicks);
       clickable?.click();
     }
-    dispatch({ type: "next" });
+    if (last) restoreFocus();
+    // Single index-guarded transition shared with synchronous triggers (no double-advance).
+    dispatch({ type: "advanceFrom", index });
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
@@ -407,7 +548,8 @@ export function Walkthrough({
       // The tour's Escape only: not also the dialog or panel behind it.
       event.preventDefault();
       event.stopPropagation();
-      dispatch({ type: "skip" });
+      event.nativeEvent.stopImmediatePropagation();
+      skip();
     } else if (
       event.key === "ArrowRight" &&
       event.target === event.currentTarget
@@ -422,9 +564,11 @@ export function Walkthrough({
     ) {
       event.preventDefault();
       event.stopPropagation();
-      dispatch({ type: "back" });
+      back();
     }
   }
+
+  const portalTarget = dialogOverlayHost ?? document.body;
 
   return createPortal(
     <>
@@ -448,8 +592,8 @@ export function Walkthrough({
         aria-label={label}
         aria-describedby={`${titleId} ${bodyId}`}
         tabIndex={-1}
-        // Part of whatever dialog is open (its focus trap leaves the card be), and its keys
-        // are its own (the editor's shortcuts stay out).
+        // Part of whatever dialog is open, and its keys are its own (the editor's shortcuts
+        // stay out).
         data-floating-panel=""
         data-owns-keys=""
         data-walkthrough-card=""
@@ -469,7 +613,7 @@ export function Walkthrough({
             size="sm"
             tooltip={false}
             className="-my-1 -mr-1.5"
-            onClick={() => dispatch({ type: "skip" })}
+            onClick={skip}
           >
             <CloseIcon />
           </IconButton>
@@ -496,11 +640,7 @@ export function Walkthrough({
           </span>
           {last && finishExtra}
           {index > 0 && (
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => dispatch({ type: "back" })}
-            >
+            <Button variant="secondary" size="sm" onClick={back}>
               Back
             </Button>
           )}
@@ -510,6 +650,6 @@ export function Walkthrough({
         </div>
       </div>
     </>,
-    document.body,
+    portalTarget,
   );
 }

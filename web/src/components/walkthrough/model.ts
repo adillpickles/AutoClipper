@@ -51,6 +51,8 @@ export interface WalkthroughStep {
    * target on screen).
    */
   nextClicks?: true | string;
+  /** Explicit action Next runs before advancing (for cross-view actions like opening a clip). */
+  onNext?: () => void;
   /** Next's label; the last step's is the walkthrough's `finishLabel`. */
   nextLabel?: string;
   /**

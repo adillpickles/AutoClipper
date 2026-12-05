@@ -43,6 +43,7 @@ export function SampleBanner() {
       </p>
       <button
         type="button"
+        data-tour-trigger=""
         onClick={startSampleTour}
         className={`shrink-0 rounded-pill px-2.5 py-1 text-2xs font-medium text-ink-primary ring-1 ring-border-strong transition-colors hover:bg-surface-control ${FOCUS_RING}`}
       >

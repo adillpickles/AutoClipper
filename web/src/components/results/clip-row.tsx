@@ -210,6 +210,7 @@ export const ClipRow = memo(function ClipRow({
     return (
       <article
         data-testid="clip-row"
+        data-tour-candidate={candidate.candidate_id}
         data-tour-rank={candidate.rank}
         className="flex min-w-0 gap-4 sm:gap-5"
       >
