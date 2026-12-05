@@ -865,6 +865,24 @@ namespace AutoClipper.Launcher
             return paths.ToArray();
         }
 
+        public static string BuildBackendServeArguments(
+            int apiPort,
+            bool mock,
+            string configsDir,
+            string instanceId)
+        {
+            return string.Format(
+                CultureInfo.InvariantCulture,
+                "serve --host 127.0.0.1 --port {0} --jobs {1} --lexicon {2} --ranking-rules {3} --channels {4} "
+                    + "--allowed-hosts 127.0.0.1:{0},localhost:{0} --instance-id {5}",
+                apiPort,
+                mock ? "mock" : "pipeline",
+                QuoteArg(Path.Combine(configsDir, "lexicon.yaml")),
+                QuoteArg(Path.Combine(configsDir, "ranking.yaml")),
+                QuoteArg(Path.Combine(configsDir, "channels.yaml")),
+                instanceId);
+        }
+
         public static string BuildAppModeArguments(string webUrl, string profileDir)
         {
             return string.Format(

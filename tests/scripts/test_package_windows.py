@@ -4,6 +4,7 @@ import http.server
 import json
 import os
 import re
+import shlex
 import socket
 import subprocess
 import sys
@@ -13,6 +14,8 @@ from pathlib import Path
 from zipfile import ZipFile
 
 import pytest
+import smoke_windows_installer
+import uvicorn
 from package_windows import (
     APP_FILES,
     INNO_SCRIPT,
@@ -33,6 +36,13 @@ from package_windows import (
     parse_version,
     stage_app_sources,
 )
+from typer.testing import CliRunner
+
+import autoclipper.api.app as api_app_mod
+import autoclipper.api.service as api_service_mod
+from autoclipper.cli import ExitCode
+from autoclipper.cli import app as cli_app
+from autoclipper.ffmpeg import FFmpegError
 
 PYTHON_RUNTIME_FILES = {
     "src/autoclipper/__init__.py",
@@ -858,3 +868,119 @@ def test_windows_launcher_survives_minimize_and_recovers_from_forced_restart(
             proc1.wait(timeout=5)
         if browser_pid1 and _win_pid_alive(browser_pid1):
             subprocess.run(["taskkill", "/F", "/PID", str(browser_pid1)], check=False)
+
+
+def test_smoke_format_logs_includes_launcher_backend_and_web_tails(tmp_path: Path) -> None:
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir()
+    (logs_dir / "launcher.log").write_text("line1\nlauncher boom\n", encoding="utf-8")
+    (logs_dir / "backend.log").write_text(
+        "\n".join(f"backend-{i}" for i in range(100)) + "\n", encoding="utf-8"
+    )
+    (logs_dir / "web.log").write_text("web ready\n", encoding="utf-8")
+
+    formatted = smoke_windows_installer._format_logs(logs_dir, max_lines=5)
+    assert "--- launcher.log" in formatted
+    assert "launcher boom" in formatted
+    assert "--- backend.log (last 5 of 100 lines) ---" in formatted
+    assert "backend-99" in formatted
+    assert "backend-0" not in formatted
+    assert "--- web.log" in formatted
+    assert "web ready" in formatted
+
+
+def test_launcher_serve_arguments_accepted_by_cli_and_pipeline_starts_without_ffmpeg(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = Path(__file__).resolve().parents[2]
+    configs_dir = repo / "configs"
+
+    if sys.platform == "win32":
+        # Ask the compiled LauncherLogic.BuildBackendServeArguments for the exact CLI string.
+        csc = find_csc()
+        probe_cs = tmp_path / "ServeArgsProbe.cs"
+        probe_cs.write_text(
+            "using System;\n"
+            "using AutoClipper.Launcher;\n"
+            "public static class ServeArgsProbe {\n"
+            "  public static void Main(string[] args) {\n"
+            '    bool mock = args[0] == "mock";\n'
+            "    Console.WriteLine(LauncherLogic.BuildBackendServeArguments("
+            '47301, mock, args[1], "launch-smoke"));\n'
+            "  }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        probe_exe = tmp_path / "ServeArgsProbe.exe"
+        subprocess.run(
+            [
+                str(csc),
+                "/nologo",
+                "/target:exe",
+                f"/out:{probe_exe}",
+                "/reference:System.Core.dll",
+                str(repo / "packaging/windows/launcher/LauncherLogic.cs"),
+                str(probe_cs),
+            ],
+            check=True,
+        )
+        pipeline_cmd = subprocess.run(
+            [str(probe_exe), "pipeline", str(configs_dir)],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        mock_cmd = subprocess.run(
+            [str(probe_exe), "mock", str(configs_dir)],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+    else:
+        # Non-Windows CI: verify the exact argument format from LauncherLogic.cs stays valid.
+        logic_src = (repo / "packaging/windows/launcher/LauncherLogic.cs").read_text(
+            encoding="utf-8"
+        )
+        assert "--allowed-hosts 127.0.0.1:{0},localhost:{0} --instance-id {5}" in logic_src
+        pipeline_cmd = (
+            f"serve --host 127.0.0.1 --port 47301 --jobs pipeline "
+            f'--lexicon "{configs_dir / "lexicon.yaml"}" '
+            f'--ranking-rules "{configs_dir / "ranking.yaml"}" '
+            f'--channels "{configs_dir / "channels.yaml"}" '
+            f"--allowed-hosts 127.0.0.1:47301,localhost:47301 --instance-id launch-smoke"
+        )
+        mock_cmd = pipeline_cmd.replace("--jobs pipeline", "--jobs mock", 1)
+
+    def _no_ffmpeg(_dir: Path) -> api_service_mod.SampleMedia:
+        raise FFmpegError("ffmpeg missing")
+
+    uvicorn_calls: list[tuple[str, int]] = []
+    app_kwargs: list[dict[str, object]] = []
+    monkeypatch.setattr(api_service_mod, "ensure_sample_media", _no_ffmpeg)
+    monkeypatch.setattr(api_service_mod, "MockService", lambda **_kw: object())
+    monkeypatch.setattr(
+        api_app_mod,
+        "create_app",
+        lambda *_a, **kw: app_kwargs.append(kw) or object(),
+    )
+    monkeypatch.setattr(
+        uvicorn,
+        "run",
+        lambda _app, *, host, port, **_kw: uvicorn_calls.append((host, port)),
+    )
+
+    runner = CliRunner()
+    pipeline_argv = [
+        part.strip('"') for part in shlex.split(pipeline_cmd, posix=(sys.platform != "win32"))
+    ]
+    pipeline_res = runner.invoke(cli_app, pipeline_argv)
+    assert pipeline_res.exit_code == ExitCode.SUCCESS, pipeline_res.output
+    assert uvicorn_calls == [("127.0.0.1", 47301)]
+    assert app_kwargs[0]["allowed_hosts"] == ["127.0.0.1:47301", "localhost:47301"]
+    assert app_kwargs[0]["instance_id"] == "launch-smoke"
+
+    # Explicit --jobs mock without FFmpeg fails with ExitCode.EXTERNAL_FAILURE (2), matching CI.
+    mock_argv = [part.strip('"') for part in shlex.split(mock_cmd, posix=(sys.platform != "win32"))]
+    mock_res = runner.invoke(cli_app, mock_argv)
+    assert mock_res.exit_code == ExitCode.EXTERNAL_FAILURE
+    assert "can't generate the sample videos" in mock_res.output

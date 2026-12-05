@@ -96,6 +96,7 @@ namespace AutoClipper.Launcher
         private static volatile bool _cancelRequested = false;
         private static volatile bool _shuttingDown = false;
         private static volatile bool _repairRequested = false;
+        private static volatile bool _noBrowserMode = false;
         private static ChildProcess _activeSetupProcess = null;
         private static BrowserSession _browser = null;
         private static SetupForm _setupForm = null;
@@ -284,7 +285,7 @@ namespace AutoClipper.Launcher
                 return;
             }
 
-            if (!string.IsNullOrEmpty(_activeWebUrl))
+            if (!_noBrowserMode && !string.IsNullOrEmpty(_activeWebUrl))
             {
                 try { System.Diagnostics.Process.Start(new ProcessStartInfo(_activeWebUrl) { UseShellExecute = true }); }
                 catch { }
@@ -298,6 +299,7 @@ namespace AutoClipper.Launcher
             LaunchOptions options,
             string pipeName)
         {
+            _noBrowserMode = options.NoBrowser;
             Log("Starting AutoClipper launcher " + LauncherVersion + ". installDir=" + installDir + " dataDir=" + dataDir);
             InstancePipe.StartServer(pipeName, delegate { return _shuttingDown; }, FocusActiveWindow, Log);
 
@@ -973,16 +975,7 @@ namespace AutoClipper.Launcher
             }
 
             string configsDir = Path.Combine(appDir, "configs");
-            string args = string.Format(
-                CultureInfo.InvariantCulture,
-                "serve --host 127.0.0.1 --port {0} --jobs {1} --lexicon {2} --ranking-rules {3} --channels {4} "
-                    + "--allowed-hosts 127.0.0.1:{0},localhost:{0} --instance-id {5}",
-                apiPort,
-                options.Mock ? "mock" : "pipeline",
-                LauncherLogic.QuoteArg(Path.Combine(configsDir, "lexicon.yaml")),
-                LauncherLogic.QuoteArg(Path.Combine(configsDir, "ranking.yaml")),
-                LauncherLogic.QuoteArg(Path.Combine(configsDir, "channels.yaml")),
-                instanceId);
+            string args = LauncherLogic.BuildBackendServeArguments(apiPort, options.Mock, configsDir, instanceId);
 
             Dictionary<string, string> env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             env["AUTOCLIPPER_CORS_ORIGINS"] = string.Format(

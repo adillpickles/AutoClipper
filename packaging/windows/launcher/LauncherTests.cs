@@ -35,6 +35,7 @@ namespace AutoClipper.Launcher
             Run("FindAppModeBrowsers checks registry Program Files and per-user installs", TestFindAppModeBrowsers);
             Run("CommandLineUsesProfile matches quoted and unquoted profile args", TestCommandLineUsesProfile);
             Run("QuoteArg handles spaces and quotes", TestQuoteArg);
+            Run("BuildBackendServeArguments emits serve flags", TestBuildBackendServeArguments);
             Run("TranslateFriendlyError covers every stage and hides traces", TestTranslateFriendlyError);
             Run("InstancePipe restricts ACL scopes name and bounds reads", TestInstancePipe);
             Run("ChildProcessJob kills child and real grandchild on close", TestJobKillsGrandchild);
@@ -403,6 +404,22 @@ namespace AutoClipper.Launcher
             Assert(LauncherLogic.QuoteArg("simple") == "simple", "plain arg unquoted");
             Assert(LauncherLogic.QuoteArg(@"C:\Program Files\AutoClipper") == "\"C:\\Program Files\\AutoClipper\"", "spaces quoted");
             Assert(LauncherLogic.QuoteArg("") == "\"\"", "empty arg quoted");
+        }
+
+        private static void TestBuildBackendServeArguments()
+        {
+            string args = LauncherLogic.BuildBackendServeArguments(
+                47301,
+                false,
+                @"C:\Users\Test User\AutoClipper\app\configs",
+                "launch-abc");
+            Assert(args.StartsWith("serve --host 127.0.0.1 --port 47301 --jobs pipeline ", StringComparison.Ordinal), "pipeline serve prefix");
+            Assert(args.Contains("--allowed-hosts 127.0.0.1:47301,localhost:47301"), "allowed-hosts flag");
+            Assert(args.Contains("--instance-id launch-abc"), "instance-id flag");
+            Assert(args.Contains("\"C:\\Users\\Test User\\AutoClipper\\app\\configs\\lexicon.yaml\""), "quoted config path");
+
+            string mockArgs = LauncherLogic.BuildBackendServeArguments(47301, true, @"C:\cfg", "launch-xyz");
+            Assert(mockArgs.Contains("--jobs mock "), "mock runner flag");
         }
 
         private static void TestTranslateFriendlyError()
