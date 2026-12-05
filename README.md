@@ -89,7 +89,7 @@ Start with the task guide and current state, then read what's relevant:
 
 ## Get it
 
-On Windows 10 or 11 (x64), download [`AutoClipper-Setup.exe`](https://github.com/adillpickles/AutoClipper/releases/latest/download/AutoClipper-Setup.exe) from [the latest release](https://github.com/adillpickles/AutoClipper/releases/latest) and run it (per-user install, no admin rights required). Because the installer is not code-signed yet, if Windows SmartScreen shows **"Windows protected your PC"**, click **More info** → **Run anyway**. On first launch, a setup window installs Python and the locked dependencies once, then AutoClipper opens in its own window; user data stays in `%LOCALAPPDATA%\AutoClipper`. See the [Windows installer guide](docs/development/windows-download.md).
+On Windows 10 or 11 (x64), once the first public release is published on [GitHub Releases](https://github.com/adillpickles/AutoClipper/releases), download `AutoClipper-Setup.exe` and run it (per-user install, no admin rights required). Because the installer is not code-signed yet, if Windows SmartScreen shows **"Windows protected your PC"**, click **More info** → **Run anyway**. On first launch, a setup window installs Python and the locked dependencies once, then AutoClipper opens in its own window; user data stays in `%LOCALAPPDATA%\AutoClipper`. See the [Windows installer guide](docs/development/windows-download.md).
 
 ## First local run
 
