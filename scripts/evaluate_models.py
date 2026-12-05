@@ -14,7 +14,11 @@ The report adds what a model comparison needs:
 - paired differences per VOD, model minus each baseline, bootstrapped over VODs;
 - average precision over the validation streamer's confident (``train_eligible``) windows, a
   window-level check next to each baseline's;
-- the model's feature weights per seed (rounded, so the report is the same across platforms).
+- the model's feature weights per seed (rounded, so the report is the same across platforms):
+  standardized coefficients for logistic regression, each feature's share of the total split gain
+  for LightGBM;
+- optionally, reference models (``references``, e.g. logistic regression next to LightGBM),
+  trained with the same seeds and features and compared with the model like the baselines.
 
 The test split is never read. The output holds no timestamps or paths, so a rerun on the same
 inputs writes the same bytes.
@@ -27,13 +31,13 @@ import logging
 from collections.abc import Sequence
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Literal
+from typing import Literal, Self
 
 import numpy as np
 import polars as pl
 import yaml
 from evaluate_baselines import _metric_summary, _signal_coverage  # pyright: ignore[reportPrivateUsage]
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sklearn.metrics import average_precision_score
 
 from autoclipper.eval.bootstrap import CONFIDENCE, N_RESAMPLES, bootstrap_mean
@@ -59,6 +63,15 @@ log = logging.getLogger(__name__)
 WEIGHT_DECIMALS = 6
 
 
+class ReferenceModel(BaseModel):
+    """Another trained model to compare the experiment's model with, on the same seeds."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    model: Literal["logreg", "lightgbm"]
+    params: dict[str, object] = Field(default_factory=dict)
+
+
 class ModelExperimentConfig(BaseModel):
     """One model, trained on a saved fold and compared with the baselines on its validation VODs."""
 
@@ -78,6 +91,18 @@ class ModelExperimentConfig(BaseModel):
     exclude_features: list[str] = Field(default_factory=list)
     random_seed_range: tuple[int, int]
     candidate_params: CandidateParams
+    references: dict[str, ReferenceModel] = Field(
+        default_factory=dict,
+        description="Trained models compared with the model like the baselines, keyed by name.",
+    )
+
+    @model_validator(mode="after")
+    def _check_reference_names(self) -> Self:
+        taken = {self.model, *BASELINES}
+        for name in self.references:
+            if name in taken or name.startswith(f"{self.model}_seed"):
+                raise ValueError(f"reference name {name!r} is taken by a scorer in the report")
+        return self
 
 
 def _candidates(
@@ -168,25 +193,33 @@ def run_experiment(
         return pl.scan_parquet(path)
 
     # Train first: training reads only the fold's training and validation streamers.
-    runs: dict[int, Path] = {}
-    for training_seed in config.training_seeds:
-        run_id = f"{config.experiment_id}-seed{training_seed}"
-        runs[training_seed] = train(
-            TrainConfig(
-                dataset_version=config.dataset_version,
-                model=config.model,
-                params=dict(config.params),
-                fold=config.fold,
-                seed=training_seed,
-                feature_families=config.feature_families,
-                exclude_features=config.exclude_features,
-            ),
-            data_dir=data_dir,
-            artifacts_dir=artifacts_dir,
-            run_id=run_id,
-            force=True,
-        )
-        log.info("trained run_id=%s", run_id)
+    def train_seeds(prefix: str, model: str, params: dict[str, object]) -> dict[int, Path]:
+        runs: dict[int, Path] = {}
+        for training_seed in config.training_seeds:
+            run_id = f"{prefix}-seed{training_seed}"
+            runs[training_seed] = train(
+                TrainConfig(
+                    dataset_version=config.dataset_version,
+                    model=model,  # pyright: ignore[reportArgumentType]
+                    params=dict(params),
+                    fold=config.fold,
+                    seed=training_seed,
+                    feature_families=config.feature_families,
+                    exclude_features=config.exclude_features,
+                ),
+                data_dir=data_dir,
+                artifacts_dir=artifacts_dir,
+                run_id=run_id,
+                force=True,
+            )
+            log.info("trained run_id=%s", run_id)
+        return runs
+
+    runs = train_seeds(config.experiment_id, config.model, config.params)
+    reference_runs = {
+        name: train_seeds(f"{config.experiment_id}-{name}", reference.model, reference.params)
+        for name, reference in sorted(config.references.items())
+    }
 
     vods = (
         scan("vods")
@@ -225,6 +258,10 @@ def run_experiment(
 
     models = {seed: load_scorer(path) for seed, path in runs.items()}
     model_scores = {seed: candidates(scorer) for seed, scorer in models.items()}
+    reference_scores = {
+        name: {seed: candidates(load_scorer(path)) for seed, path in seeds.items()}
+        for name, seeds in reference_runs.items()
+    }
     baseline_scores = {name: candidates(make_scorer(name)) for name in BASELINES[1:]}
     random_runs = [candidates(scorer)[1] for scorer in random_scorers()]
 
@@ -264,6 +301,10 @@ def run_experiment(
             name: evaluate(found, moments, clips, **common)
             for name, (_, found) in baseline_scores.items()
         },
+        **{
+            name: evaluate_mean([found for _, found in by_seed.values()], moments, clips, **common)
+            for name, by_seed in reference_scores.items()
+        },
     }
 
     training: dict[str, object] = {}
@@ -274,15 +315,21 @@ def run_experiment(
             "windows": run["windows"],
             "train_average_precision": round(run["metrics"]["train"]["average_precision"], 12),
         }
+        importance: dict[str, float] = run["feature_importance"]
+        if config.model == "lightgbm":
+            # Split gain's scale depends on the data and the tree count; its share doesn't.
+            total = sum(importance.values()) or 1.0
+            importance = {name: value / total for name, value in importance.items()}
         weights[f"seed{seed}"] = {
-            name: round(value, WEIGHT_DECIMALS)
-            for name, value in sorted(run["feature_importance"].items())
+            name: round(value, WEIGHT_DECIMALS) for name, value in sorted(importance.items())
         }
     columns = json.loads((runs[config.training_seeds[0]] / "features.json").read_text("utf-8"))
 
+    # A config without references reports exactly as before they existed (exp-005 reproduces).
+    dumped = config.model_dump(mode="json", exclude=set() if config.references else {"references"})
     return {
         "schema_version": 1,
-        "config": config.model_dump(mode="json"),
+        "config": dumped,
         "split_file": split_path.as_posix(),
         "dataset_manifest_sha256": hashlib.sha256(split_bytes).hexdigest(),
         "label_rules_version": manifest["label_rules_version"],
@@ -321,6 +368,11 @@ def run_experiment(
             **{
                 name: _average_precision(scores, labels)
                 for name, (scores, _) in baseline_scores.items()
+            },
+            **{
+                f"{name}_seed{seed}": _average_precision(scores, labels)
+                for name, by_seed in reference_scores.items()
+                for seed, (scores, _) in by_seed.items()
             },
             "chance": round(float(np.mean(labels["label_pos"].cast(pl.Int64).to_numpy())), 12),
         },
