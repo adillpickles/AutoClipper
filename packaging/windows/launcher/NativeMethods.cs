@@ -37,8 +37,13 @@ namespace AutoClipper.Launcher
         public const uint PIPE_WAIT = 0x00000000;
         public const uint PIPE_REJECT_REMOTE_CLIENTS = 0x00000008;
 
+        private const int JobObjectBasicAccountingInformation = 1;
         private const int JobObjectExtendedLimitInformation = 9;
         private const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
+
+        public const uint PROCESS_TERMINATE = 0x0001;
+        public const uint SYNCHRONIZE = 0x00100000;
+        public const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
 
         public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
@@ -176,7 +181,36 @@ namespace AutoClipper.Launcher
         private static extern bool IsProcessInJob(IntPtr hProcess, IntPtr hJob, out bool result);
 
         [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool QueryInformationJobObject(
+            IntPtr hJob,
+            int infoType,
+            IntPtr lpJobObjectInfo,
+            uint cbJobObjectInfoLength,
+            IntPtr lpReturnLength);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool TerminateJobObject(IntPtr hJob, uint uExitCode);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, int dwProcessId);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool GetProcessTimes(
+            IntPtr hProcess,
+            out long lpCreationTime,
+            out long lpExitTime,
+            out long lpKernelTime,
+            out long lpUserTime);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern bool QueryFullProcessImageNameW(
+            IntPtr hProcess,
+            uint dwFlags,
+            StringBuilder lpExeName,
+            ref uint lpdwSize);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool ProcessIdToSessionId(uint dwProcessId, out uint pSessionId);
 
         [DllImport("kernel32.dll", SetLastError = true)]
         public static extern bool CloseHandle(IntPtr hObject);
@@ -274,6 +308,19 @@ namespace AutoClipper.Launcher
             public int Top;
             public int Right;
             public int Bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct JOBOBJECT_BASIC_ACCOUNTING_INFORMATION
+        {
+            public long TotalUserTime;
+            public long TotalKernelTime;
+            public long ThisPeriodUserTime;
+            public long ThisPeriodKernelTime;
+            public uint TotalPageFaultCount;
+            public uint TotalProcesses;
+            public uint ActiveProcesses;
+            public uint TotalTerminatedProcesses;
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -396,6 +443,116 @@ namespace AutoClipper.Launcher
             return SetForegroundWindow(hWnd);
         }
 
+        public static bool TryGetProcessIdentity(
+            IntPtr hProcess,
+            out long creationFileTimeUtc,
+            out string imagePath)
+        {
+            creationFileTimeUtc = 0;
+            imagePath = null;
+            if (hProcess == IntPtr.Zero)
+            {
+                return false;
+            }
+            long exitTime;
+            long kernelTime;
+            long userTime;
+            if (!GetProcessTimes(hProcess, out creationFileTimeUtc, out exitTime, out kernelTime, out userTime))
+            {
+                return false;
+            }
+            StringBuilder sb = new StringBuilder(1024);
+            uint size = (uint)sb.Capacity;
+            if (!QueryFullProcessImageNameW(hProcess, 0, sb, ref size) || size == 0)
+            {
+                return false;
+            }
+            imagePath = sb.ToString(0, (int)size);
+            return true;
+        }
+
+        public static bool TryGetProcessSessionId(int pid, out int sessionId)
+        {
+            sessionId = -1;
+            uint raw;
+            if (pid <= 0 || !ProcessIdToSessionId((uint)pid, out raw))
+            {
+                return false;
+            }
+            sessionId = unchecked((int)raw);
+            return true;
+        }
+
+        /// <summary>
+        /// Open a handle to <paramref name="pid"/> and terminate it ONLY if its open-handle
+        /// session ID, full executable path, and UTC creation FILETIME match expectations.
+        /// Prevents killing an unrelated process if Windows reused the PID.
+        /// </summary>
+        public static bool TryTerminateVerifiedProcess(
+            int pid,
+            long expectedCreationFileTimeUtc,
+            long maxCreationSkewTicks,
+            string expectedExePath,
+            int expectedSessionId,
+            int waitMs,
+            Action<string> log)
+        {
+            if (pid <= 0 || string.IsNullOrEmpty(expectedExePath))
+            {
+                return false;
+            }
+            IntPtr hProcess = OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE,
+                false,
+                pid);
+            if (hProcess == IntPtr.Zero)
+            {
+                return false;
+            }
+            try
+            {
+                if (WaitForSingleObject(hProcess, 0) == WAIT_OBJECT_0)
+                {
+                    return false;
+                }
+                int actualSession;
+                if (!TryGetProcessSessionId(pid, out actualSession) || actualSession != expectedSessionId)
+                {
+                    if (log != null) log("Skipping pid=" + pid + ": session mismatch.");
+                    return false;
+                }
+                long actualCreation;
+                string actualExe;
+                if (!TryGetProcessIdentity(hProcess, out actualCreation, out actualExe))
+                {
+                    return false;
+                }
+                string normActual = LauncherLogic.NormalizePathSafe(actualExe);
+                string normExpected = LauncherLogic.NormalizePathSafe(expectedExePath);
+                if (!string.Equals(normActual, normExpected, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (log != null) log("Skipping pid=" + pid + ": executable mismatch.");
+                    return false;
+                }
+                if (Math.Abs(actualCreation - expectedCreationFileTimeUtc) > maxCreationSkewTicks)
+                {
+                    if (log != null) log("Skipping pid=" + pid + ": start time mismatch (PID reused).");
+                    return false;
+                }
+                if (log != null) log("Ending verified browser process pid=" + pid + " exe=" + actualExe);
+                if (!TerminateProcess(hProcess, 1))
+                {
+                    return WaitForSingleObject(hProcess, (uint)Math.Max(0, waitMs)) == WAIT_OBJECT_0;
+                }
+                WaitForSingleObject(hProcess, (uint)Math.Max(0, waitMs));
+                return true;
+            }
+            finally
+            {
+                CloseHandle(hProcess);
+            }
+        }
+
         /// <summary>
         /// A Windows Job Object with KILL_ON_JOB_CLOSE that owns every server and setup process
         /// (and their children), so closing or killing the launcher never leaves them running.
@@ -461,11 +618,70 @@ namespace AutoClipper.Launcher
                 }
             }
 
+            public uint QueryActiveProcessCount()
+            {
+                IntPtr h = _handle;
+                if (h == IntPtr.Zero)
+                {
+                    return 0;
+                }
+                int size = Marshal.SizeOf(typeof(JOBOBJECT_BASIC_ACCOUNTING_INFORMATION));
+                IntPtr ptr = Marshal.AllocHGlobal(size);
+                try
+                {
+                    if (!QueryInformationJobObject(h, JobObjectBasicAccountingInformation, ptr, (uint)size, IntPtr.Zero))
+                    {
+                        throw new Win32Exception(Marshal.GetLastWin32Error(), "QueryInformationJobObject failed");
+                    }
+                    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info =
+                        (JOBOBJECT_BASIC_ACCOUNTING_INFORMATION)Marshal.PtrToStructure(ptr, typeof(JOBOBJECT_BASIC_ACCOUNTING_INFORMATION));
+                    return info.ActiveProcesses;
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(ptr);
+                }
+            }
+
             public void TerminateAll()
             {
                 if (_handle != IntPtr.Zero)
                 {
                     try { TerminateJobObject(_handle, 0); } catch { }
+                }
+            }
+
+            /// <summary>
+            /// Terminate every process in this job (roots and all descendants) and wait until the
+            /// kernel reports zero active processes remain in the job.
+            /// </summary>
+            public bool TerminateAndWait(int timeoutMs)
+            {
+                IntPtr h = _handle;
+                if (h == IntPtr.Zero)
+                {
+                    return true;
+                }
+                try { TerminateJobObject(h, 0); } catch { }
+                DateTime deadline = DateTime.UtcNow.AddMilliseconds(Math.Max(0, timeoutMs));
+                while (true)
+                {
+                    try
+                    {
+                        if (QueryActiveProcessCount() == 0)
+                        {
+                            return true;
+                        }
+                    }
+                    catch
+                    {
+                        return false;
+                    }
+                    if (DateTime.UtcNow >= deadline)
+                    {
+                        return false;
+                    }
+                    System.Threading.Thread.Sleep(25);
                 }
             }
 
@@ -478,7 +694,7 @@ namespace AutoClipper.Launcher
                 _disposed = true;
                 if (_handle != IntPtr.Zero)
                 {
-                    try { TerminateJobObject(_handle, 0); } catch { }
+                    try { TerminateAndWait(5000); } catch { }
                     try { CloseHandle(_handle); } catch { }
                     _handle = IntPtr.Zero;
                 }

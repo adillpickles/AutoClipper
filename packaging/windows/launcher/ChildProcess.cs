@@ -261,6 +261,20 @@ namespace AutoClipper.Launcher
             return Marshal.StringToHGlobalUni(block.ToString());
         }
 
+        public bool TryGetIdentity(out long creationFileTimeUtc, out string imagePath, out int sessionId)
+        {
+            creationFileTimeUtc = 0;
+            imagePath = null;
+            sessionId = -1;
+            IntPtr h = _hProcess;
+            if (h == IntPtr.Zero)
+            {
+                return false;
+            }
+            return NativeMethods.TryGetProcessIdentity(h, out creationFileTimeUtc, out imagePath)
+                && NativeMethods.TryGetProcessSessionId(_id, out sessionId);
+        }
+
         public bool HasExited
         {
             get

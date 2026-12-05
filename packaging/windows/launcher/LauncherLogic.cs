@@ -55,6 +55,16 @@ namespace AutoClipper.Launcher
         public string Extras;
     }
 
+    /// <summary>Recorded identity of the browser process AutoClipper launched for a profile.</summary>
+    public sealed class BrowserProcessRecord
+    {
+        public int Pid;
+        public long StartTicks;
+        public string ExePath;
+        public int SessionId;
+        public string ProfileDir;
+    }
+
     public enum EnvironmentState
     {
         Missing,
@@ -527,6 +537,10 @@ namespace AutoClipper.Launcher
                     {
                         if (File.Exists(path))
                         {
+                            // ReplaceFile preserves the destination's DACL, so tighten the existing
+                            // file BEFORE replacing it; an interruption can never leave the new
+                            // contents broadly readable.
+                            ProtectUserFile(path);
                             File.Replace(temp, path, null, true);
                         }
                         else
@@ -554,7 +568,6 @@ namespace AutoClipper.Launcher
                     try { File.Delete(temp); } catch { }
                 }
             }
-            // ReplaceFile keeps the old file's DACL; tighten it again.
             ProtectUserFile(path);
         }
 
@@ -892,47 +905,249 @@ namespace AutoClipper.Launcher
                 QuoteArg(profileDir));
         }
 
-        /// <summary>Whether a process command line runs a browser on AutoClipper's own profile folder.</summary>
+        public static string NormalizePathSafe(string path)
+        {
+            if (string.IsNullOrEmpty(path))
+            {
+                return string.Empty;
+            }
+            try
+            {
+                return Path.GetFullPath(path.Trim().Trim('"')).TrimEnd('\\', '/');
+            }
+            catch
+            {
+                return path.Trim().Trim('"').TrimEnd('\\', '/');
+            }
+        }
+
+        public static string FormatBrowserRecord(BrowserProcessRecord record)
+        {
+            return string.Format(
+                CultureInfo.InvariantCulture,
+                "pid={0}\nstartTicks={1}\nexe={2}\nsession={3}\nprofile={4}\n",
+                record.Pid,
+                record.StartTicks,
+                record.ExePath ?? string.Empty,
+                record.SessionId,
+                record.ProfileDir ?? string.Empty);
+        }
+
+        public static BrowserProcessRecord ParseBrowserRecord(string text)
+        {
+            if (string.IsNullOrEmpty(text))
+            {
+                return null;
+            }
+            BrowserProcessRecord record = new BrowserProcessRecord();
+            record.SessionId = -1;
+            string[] lines = text.Replace("\r", string.Empty).Split('\n');
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i].Trim();
+                int eq = line.IndexOf('=');
+                if (eq <= 0)
+                {
+                    continue;
+                }
+                string key = line.Substring(0, eq).Trim();
+                string val = line.Substring(eq + 1).Trim();
+                if (key == "pid")
+                {
+                    int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out record.Pid);
+                }
+                else if (key == "startTicks")
+                {
+                    long.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out record.StartTicks);
+                }
+                else if (key == "exe")
+                {
+                    record.ExePath = val;
+                }
+                else if (key == "session")
+                {
+                    int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out record.SessionId);
+                }
+                else if (key == "profile")
+                {
+                    record.ProfileDir = val;
+                }
+            }
+            if (record.Pid <= 0 || record.StartTicks <= 0 || string.IsNullOrEmpty(record.ExePath) || record.SessionId < 0)
+            {
+                return null;
+            }
+            return record;
+        }
+
+        /// <summary>Split a Windows process command line into argv tokens using CommandLineToArgvW rules.</summary>
+        public static List<string> SplitWindowsCommandLine(string commandLine)
+        {
+            List<string> args = new List<string>();
+            if (string.IsNullOrEmpty(commandLine))
+            {
+                return args;
+            }
+            int i = 0;
+            int n = commandLine.Length;
+            while (i < n)
+            {
+                while (i < n && (commandLine[i] == ' ' || commandLine[i] == '\t'))
+                {
+                    i++;
+                }
+                if (i >= n)
+                {
+                    break;
+                }
+                StringBuilder current = new StringBuilder();
+                bool inQuotes = false;
+                bool isProgramName = args.Count == 0;
+                while (i < n)
+                {
+                    char c = commandLine[i];
+                    if (isProgramName)
+                    {
+                        if (c == '"')
+                        {
+                            inQuotes = !inQuotes;
+                            i++;
+                        }
+                        else if (!inQuotes && (c == ' ' || c == '\t'))
+                        {
+                            break;
+                        }
+                        else
+                        {
+                            current.Append(c);
+                            i++;
+                        }
+                    }
+                    else
+                    {
+                        if (c == '\\')
+                        {
+                            int slashes = 0;
+                            while (i < n && commandLine[i] == '\\')
+                            {
+                                slashes++;
+                                i++;
+                            }
+                            if (i < n && commandLine[i] == '"')
+                            {
+                                current.Append('\\', slashes / 2);
+                                if ((slashes % 2) == 1)
+                                {
+                                    current.Append('"');
+                                }
+                                else
+                                {
+                                    inQuotes = !inQuotes;
+                                }
+                                i++;
+                            }
+                            else
+                            {
+                                current.Append('\\', slashes);
+                            }
+                        }
+                        else if (c == '"')
+                        {
+                            if (inQuotes && i + 1 < n && commandLine[i + 1] == '"')
+                            {
+                                current.Append('"');
+                                i += 2;
+                            }
+                            else
+                            {
+                                inQuotes = !inQuotes;
+                                i++;
+                            }
+                        }
+                        else if (!inQuotes && (c == ' ' || c == '\t'))
+                        {
+                            break;
+                        }
+                        else
+                        {
+                            current.Append(c);
+                            i++;
+                        }
+                    }
+                }
+                args.Add(current.ToString());
+            }
+            return args;
+        }
+
+        /// <summary>
+        /// Whether a parsed process command line passes AutoClipper's profile folder via a real
+        /// <c>--user-data-dir=&lt;dir&gt;</c> or <c>--user-data-dir &lt;dir&gt;</c> argument.
+        /// Substrings inside other arguments (such as a script body or another flag) never match.
+        /// </summary>
         public static bool CommandLineUsesProfile(string commandLine, string profileDir)
         {
             if (string.IsNullOrEmpty(commandLine) || string.IsNullOrEmpty(profileDir))
             {
                 return false;
             }
-            const string flag = "--user-data-dir=";
-            int idx = commandLine.IndexOf(flag, StringComparison.OrdinalIgnoreCase);
-            if (idx < 0)
-            {
-                return false;
-            }
-            int start = idx + flag.Length;
-            bool wholeQuoted = idx > 0 && commandLine[idx - 1] == '"';
-            string value;
-            if (wholeQuoted)
-            {
-                int close = commandLine.IndexOf('"', start);
-                value = close < 0 ? commandLine.Substring(start) : commandLine.Substring(start, close - start);
-            }
-            else if (start < commandLine.Length && commandLine[start] == '"')
-            {
-                int close = commandLine.IndexOf('"', start + 1);
-                value = close < 0 ? commandLine.Substring(start + 1) : commandLine.Substring(start + 1, close - start - 1);
-            }
-            else
-            {
-                int space = commandLine.IndexOf(' ', start);
-                value = space < 0 ? commandLine.Substring(start) : commandLine.Substring(start, space - start);
-            }
+            string expected;
             try
             {
-                string a = Path.GetFullPath(value.Trim().Trim('"')).TrimEnd('\\', '/');
-                string b = Path.GetFullPath(profileDir).TrimEnd('\\', '/');
-                return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+                expected = Path.GetFullPath(profileDir).TrimEnd('\\', '/');
             }
             catch
             {
                 return false;
             }
+
+            List<string> argv = SplitWindowsCommandLine(commandLine);
+            const string prefix = "--user-data-dir=";
+            for (int i = 1; i < argv.Count; i++)
+            {
+                string arg = argv[i];
+                string value = null;
+                if (arg.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    value = arg.Substring(prefix.Length);
+                }
+                else if (string.Equals(arg, "--user-data-dir", StringComparison.OrdinalIgnoreCase) && i + 1 < argv.Count)
+                {
+                    value = argv[++i];
+                }
+                if (string.IsNullOrEmpty(value))
+                {
+                    continue;
+                }
+                try
+                {
+                    string actual = Path.GetFullPath(value.Trim()).TrimEnd('\\', '/');
+                    if (string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+                catch
+                {
+                    // Ignore malformed path argument values.
+                }
+            }
+            return false;
+        }
+
+        /// <summary>Whether a parsed Chromium command line carries a <c>--type=...</c> child process flag.</summary>
+        public static bool CommandLineIsBrowserHelper(string commandLine)
+        {
+            List<string> argv = SplitWindowsCommandLine(commandLine);
+            for (int i = 1; i < argv.Count; i++)
+            {
+                if (argv[i].StartsWith("--type=", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(argv[i], "--type", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         public static string QuoteArg(string arg)

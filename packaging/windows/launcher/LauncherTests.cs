@@ -33,7 +33,8 @@ namespace AutoClipper.Launcher
             Run("CheckEnvironment validates stamp extras lock and base interpreter", TestEnvironmentStamp);
             Run("ParseUvOutputLine advances progress", TestParseUvOutputLine);
             Run("FindAppModeBrowsers checks registry Program Files and per-user installs", TestFindAppModeBrowsers);
-            Run("CommandLineUsesProfile matches quoted and unquoted profile args", TestCommandLineUsesProfile);
+            Run("CommandLineUsesProfile parses argv and rejects decoys", TestCommandLineUsesProfile);
+            Run("Browser cleanup verifies handle identity and spares decoys", TestBrowserCleanupIdentityAndDecoys);
             Run("QuoteArg handles spaces and quotes", TestQuoteArg);
             Run("BuildBackendServeArguments emits serve flags", TestBuildBackendServeArguments);
             Run("TranslateFriendlyError covers every stage and hides traces", TestTranslateFriendlyError);
@@ -221,6 +222,20 @@ namespace AutoClipper.Launcher
 
                 byte[] raw = File.ReadAllBytes(envFile);
                 Assert(!(raw.Length >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF), "no UTF-8 BOM");
+
+                // Starting from a pre-existing .env with inherited access: replacing it tightens
+                // the destination ACL before File.Replace so inherited ACEs never carry over.
+                string inheritedEnv = Path.Combine(dir, "inherited.env");
+                File.WriteAllText(
+                    inheritedEnv,
+                    "TWITCH_CLIENT_ID=keep-me\nAUTOCLIPPER_CHAT_HASH_SALT=\n",
+                    new UTF8Encoding(false));
+                FileSecurity before = File.GetAccessControl(inheritedEnv);
+                Assert(!before.AreAccessRulesProtected, "pre-existing file starts with inherited ACL");
+                LauncherLogic.EnsureUserEnvFile(inheritedEnv, template);
+                AssertOnlyCurrentUserAcl(inheritedEnv);
+                Assert(LauncherLogic.GetEnvValue(inheritedEnv, "TWITCH_CLIENT_ID") == "keep-me", "preserved key from inherited .env");
+                Assert(LauncherLogic.GetEnvValue(inheritedEnv, "AUTOCLIPPER_CHAT_HASH_SALT").Length == 64, "added salt to inherited .env");
             }
             finally
             {
@@ -384,19 +399,118 @@ namespace AutoClipper.Launcher
                 "quoted value matches");
             Assert(
                 LauncherLogic.CommandLineUsesProfile(
-                    "chrome.exe \"--user-data-dir=" + profile + "\\\" --type=renderer",
+                    "chrome.exe \"--user-data-dir=" + profile + "\" --type=renderer",
                     profile),
-                "whole-quoted arg with trailing slash matches");
+                "whole-quoted arg matches");
             Assert(
                 LauncherLogic.CommandLineUsesProfile(
-                    "msedge.exe --user-data-dir=C:\\Temp\\ac-profile --no-first-run",
+                    "chrome.exe --user-data-dir \"" + profile + "\" --no-first-run",
+                    profile),
+                "separate flag and value arg matches");
+            Assert(
+                LauncherLogic.CommandLineUsesProfile(
+                    "msedge.exe --user-data-dir=C:\\Temp\\ac-profile\\ --no-first-run",
                     @"c:\temp\ac-profile"),
-                "unquoted case-insensitive path matches");
+                "unquoted case-insensitive path with trailing slash matches");
             Assert(
                 !LauncherLogic.CommandLineUsesProfile(
                     "chrome.exe --user-data-dir=C:\\Temp\\other-profile",
                     profile),
                 "different profile does not match");
+            // Decoys with the flag embedded inside another argument must NEVER match.
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    "powershell.exe -NoProfile -Command \"Write-Output '--user-data-dir=" + profile + "'\"",
+                    profile),
+                "flag inside script argument must not match");
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    "chrome.exe --app=\"http://127.0.0.1:47300/?q=--user-data-dir=" + profile + "\"",
+                    profile),
+                "flag inside --app URL must not match");
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    "other.exe --note=--user-data-dir=" + profile,
+                    profile),
+                "flag as value of another option must not match");
+        }
+
+        private static void TestBrowserCleanupIdentityAndDecoys()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "ac-browser-cleanup-" + Guid.NewGuid().ToString("N"));
+            string profileDir = Path.Combine(dir, "edge-profile");
+            string statePath = Path.Combine(dir, "browser-session.txt");
+            Directory.CreateDirectory(profileDir);
+
+            // Round-trip BrowserProcessRecord formatting and parsing.
+            BrowserProcessRecord sample = new BrowserProcessRecord();
+            sample.Pid = 4242;
+            sample.StartTicks = 133800000000000000L;
+            sample.ExePath = @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe";
+            sample.SessionId = 1;
+            sample.ProfileDir = profileDir;
+            BrowserProcessRecord parsed = LauncherLogic.ParseBrowserRecord(LauncherLogic.FormatBrowserRecord(sample));
+            Assert(parsed != null && parsed.Pid == 4242 && parsed.StartTicks == sample.StartTicks
+                && parsed.ExePath == sample.ExePath && parsed.SessionId == 1, "browser record round-trip");
+
+            string powershell = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.System),
+                @"WindowsPowerShell\v1.0\powershell.exe");
+            Assert(File.Exists(powershell), "powershell available for decoy test");
+
+            ChildProcess decoy = ChildProcess.Start(
+                "decoy",
+                powershell,
+                "-NoProfile -NonInteractive -Command " + LauncherLogic.QuoteArg(
+                    "Write-Output '--user-data-dir=" + profileDir + "'; Start-Sleep -Seconds 30"),
+                null,
+                null,
+                null,
+                null);
+            try
+            {
+                long decoyStart;
+                string decoyExe;
+                int decoySession;
+                Assert(decoy.TryGetIdentity(out decoyStart, out decoyExe, out decoySession), "read decoy identity");
+
+                // Write a stale record with the decoy's PID but wrong exe/start time (simulates PID reuse).
+                BrowserProcessRecord wrongExe = new BrowserProcessRecord();
+                wrongExe.Pid = decoy.Id;
+                wrongExe.StartTicks = decoyStart;
+                wrongExe.ExePath = @"C:\Fake\msedge.exe";
+                wrongExe.SessionId = decoySession;
+                wrongExe.ProfileDir = profileDir;
+                LauncherLogic.WriteProtectedFileAtomic(statePath, LauncherLogic.FormatBrowserRecord(wrongExe));
+
+                List<string> logs = new List<string>();
+                BrowserSession.EndStaleProfileBrowsers(profileDir, statePath, @"C:\Fake\msedge.exe", delegate(string m) { logs.Add(m); });
+                Assert(!decoy.HasExited, "decoy with profile inside another arg and mismatched exe must survive");
+
+                // Wrong start time must also spare the process.
+                Assert(!NativeMethods.TryTerminateVerifiedProcess(
+                    decoy.Id, decoyStart + 100000, 0, decoyExe, decoySession, 1000, delegate(string m) { logs.Add(m); }),
+                    "mismatched start time must not terminate");
+                Assert(!decoy.HasExited, "decoy survived mismatched start time");
+
+                // Wrong session ID must also spare the process.
+                Assert(!NativeMethods.TryTerminateVerifiedProcess(
+                    decoy.Id, decoyStart, 0, decoyExe, decoySession + 99, 1000, delegate(string m) { logs.Add(m); }),
+                    "mismatched session must not terminate");
+                Assert(!decoy.HasExited, "decoy survived mismatched session");
+
+                // Exact verified identity terminates cleanly.
+                Assert(NativeMethods.TryTerminateVerifiedProcess(
+                    decoy.Id, decoyStart, 0, decoyExe, decoySession, 5000, delegate(string m) { logs.Add(m); }),
+                    "exact verified identity terminates");
+                Assert(decoy.WaitForExit(3000), "verified process exited");
+            }
+            finally
+            {
+                try { decoy.Kill(); } catch { }
+                decoy.Dispose();
+                try { Directory.Delete(dir, true); } catch { }
+            }
         }
 
         private static void TestQuoteArg()
@@ -563,8 +677,13 @@ namespace AutoClipper.Launcher
                     childPid = child.Id;
                     Assert(gotGrandchild.WaitOne(15000), "timed out waiting for grandchild PID");
                     Assert(grandchildPid > 0, "valid grandchild PID");
-                    Assert(IsProcessAlive(childPid), "child alive before job close");
-                    Assert(IsProcessAlive(grandchildPid), "grandchild alive before job close");
+                    Assert(IsProcessAlive(childPid), "child alive before job terminate");
+                    Assert(IsProcessAlive(grandchildPid), "grandchild alive before job terminate");
+                    Assert(job.QueryActiveProcessCount() >= 2, "job tracks both child and grandchild");
+                    Assert(job.TerminateAndWait(5000), "TerminateAndWait waits for whole tree to exit");
+                    Assert(job.QueryActiveProcessCount() == 0, "zero active processes after TerminateAndWait");
+                    Assert(!IsProcessAlive(childPid), "child dead immediately after TerminateAndWait");
+                    Assert(!IsProcessAlive(grandchildPid), "grandchild dead immediately after TerminateAndWait");
                 }
             }
 
