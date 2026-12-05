@@ -406,10 +406,10 @@ namespace AutoClipper.Launcher
                     profile),
                 "whole-quoted arg matches");
             Assert(
-                LauncherLogic.CommandLineUsesProfile(
+                !LauncherLogic.CommandLineUsesProfile(
                     "chrome.exe --user-data-dir \"" + profile + "\" --no-first-run",
                     profile),
-                "separate flag and value arg matches");
+                "space-separated flag without '=' is not a Chromium profile switch");
             Assert(
                 LauncherLogic.CommandLineUsesProfile(
                     "msedge.exe --user-data-dir=C:\\Temp\\ac-profile\\ --no-first-run",
@@ -420,22 +420,27 @@ namespace AutoClipper.Launcher
                     "chrome.exe --user-data-dir=C:\\Temp\\other-profile",
                     profile),
                 "different profile does not match");
-            // Duplicate switches: Chromium's last occurrence wins.
+            // Conflicting duplicate switches: effective profile cannot be established -> never match.
             Assert(
                 !LauncherLogic.CommandLineUsesProfile(
                     "chrome.exe --user-data-dir=\"" + profile + "\" --user-data-dir=\"" + other + "\"",
                     profile),
-                "duplicate switch overridden by other profile must not match");
+                "conflicting duplicate switches (app then other) must not match");
             Assert(
-                LauncherLogic.CommandLineUsesProfile(
+                !LauncherLogic.CommandLineUsesProfile(
                     "chrome.exe --user-data-dir=\"" + other + "\" --user-data-dir=\"" + profile + "\"",
                     profile),
-                "duplicate switch ending on app profile matches");
+                "conflicting duplicate switches (other then app) must not match");
+            Assert(
+                LauncherLogic.CommandLineUsesProfile(
+                    "chrome.exe --user-data-dir=\"" + profile + "\" --user-data-dir=\"" + profile.ToUpperInvariant() + "\"",
+                    profile),
+                "identical duplicate switches match unambiguously");
             Assert(
                 !LauncherLogic.CommandLineUsesProfile(
                     "chrome.exe --user-data-dir=\"" + profile + "\" --user-data-dir=",
                     profile),
-                "empty later switch clears effective profile");
+                "empty later switch makes profile unresolvable");
             // Positional arguments after -- must never count as switches.
             Assert(
                 !LauncherLogic.CommandLineUsesProfile(

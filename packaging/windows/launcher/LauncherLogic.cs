@@ -1202,9 +1202,12 @@ namespace AutoClipper.Launcher
         }
 
         /// <summary>
-        /// Extract Chromium's effective <c>--user-data-dir</c> value from a parsed command line:
-        /// stops switch parsing at <c>--</c>, ignores positional arguments, and lets the last
-        /// occurrence win. Returns null when absent, relative, empty, or malformed.
+        /// Extract Chromium's effective <c>--user-data-dir=&lt;dir&gt;</c> value from a parsed
+        /// command line: stops switch parsing at <c>--</c>, ignores positional arguments (Chromium
+        /// requires <c>=</c> for switch values), and returns null whenever the effective profile
+        /// cannot be established unambiguously (absent, empty, relative, malformed, or conflicting
+        /// duplicate switches, since <c>chrome_elf</c> and <c>base::CommandLine</c> disagree on
+        /// duplicate <c>--user-data-dir</c> flags).
         /// </summary>
         public static string ExtractEffectiveUserDataDir(string commandLine)
         {
@@ -1213,7 +1216,7 @@ namespace AutoClipper.Launcher
                 return null;
             }
             List<string> argv = SplitWindowsCommandLine(commandLine);
-            string effective = null;
+            string resolved = null;
             for (int i = 1; i < argv.Count; i++)
             {
                 string arg = argv[i];
@@ -1227,40 +1230,32 @@ namespace AutoClipper.Launcher
                 {
                     continue;
                 }
-                if (hasEquals)
+                if (!hasEquals || string.IsNullOrEmpty(inlineValue))
                 {
-                    effective = inlineValue;
+                    return null;
                 }
-                else if (i + 1 < argv.Count
-                    && !string.Equals(argv[i + 1], "--", StringComparison.Ordinal)
-                    && !argv[i + 1].StartsWith("-", StringComparison.Ordinal)
-                    && !argv[i + 1].StartsWith("/", StringComparison.Ordinal))
+                string trimmed = inlineValue.Trim();
+                if (trimmed.Length == 0 || !Path.IsPathRooted(trimmed))
                 {
-                    effective = argv[++i];
+                    return null;
                 }
-                else
+                string normalized;
+                try
                 {
-                    // Bare switch with no value overrides any earlier profile switch.
-                    effective = string.Empty;
+                    normalized = Path.GetFullPath(trimmed).TrimEnd('\\', '/');
                 }
+                catch
+                {
+                    return null;
+                }
+                if (resolved != null && !string.Equals(resolved, normalized, StringComparison.OrdinalIgnoreCase))
+                {
+                    // Conflicting duplicate switches: effective profile cannot be established.
+                    return null;
+                }
+                resolved = normalized;
             }
-            if (string.IsNullOrEmpty(effective))
-            {
-                return null;
-            }
-            string trimmed = effective.Trim();
-            if (trimmed.Length == 0 || !Path.IsPathRooted(trimmed))
-            {
-                return null;
-            }
-            try
-            {
-                return Path.GetFullPath(trimmed).TrimEnd('\\', '/');
-            }
-            catch
-            {
-                return null;
-            }
+            return resolved;
         }
 
         /// <summary>
