@@ -4,7 +4,7 @@ import hashlib
 import json
 import shutil
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -854,21 +854,37 @@ def test_review_log_review_dir_and_zip_rejected_inside_out_and_excluded_from_zip
     assert invoke("--review-log", str(out / "review.txt")) != 0
     assert invoke("--review-dir", str(out / "review")) != 0
     assert invoke("--zip", str(out / "sample.zip")) != 0
-    # Even if review-log lives outside, a zip inside out is rejected in write_zip too.
-    (out / "index.json").write_text('{"format": 2}', encoding="utf-8")
+    # Valid sample tree with one job and one referenced clip.
+    (out / "jobs").mkdir()
     (out / "media").mkdir()
     (out / "media" / "a.mp4").write_bytes(b"mp4")
-    # Stray transcript file dropped in out must NEVER be packed into the ZIP.
-    (out / "transcripts.txt").write_text(PROFANE, encoding="utf-8")
+    (out / "index.json").write_text(
+        json.dumps({"format": 2, "jobs": [{"job_id": JOB_ID}]}), encoding="utf-8"
+    )
+    (out / "jobs" / f"{JOB_ID}.json").write_text(
+        json.dumps({"job": {"job_id": JOB_ID}, "media_ref": "media/a.mp4"}), encoding="utf-8"
+    )
     with pytest.raises(typer.BadParameter, match="overlaps the sample output folder"):
         es.write_zip(out, out / "nested.zip")
+
+    # Stray transcript or stray MP4 under --out MUST be rejected (never archived).
+    stray_transcript = out / "media" / "transcripts.txt"
+    stray_transcript.write_text(PROFANE, encoding="utf-8")
+    with pytest.raises(RuntimeError, match="unexpected file"):
+        es.write_zip(out, tmp_path / "clean.zip")
+    stray_transcript.unlink()
+
+    stray_mp4 = out / "media" / "unreferenced.mp4"
+    stray_mp4.write_bytes(b"stray-mp4")
+    with pytest.raises(RuntimeError, match="unexpected file"):
+        es.write_zip(out, tmp_path / "clean.zip")
+    stray_mp4.unlink()
 
     clean_zip = tmp_path / "clean.zip"
     es.write_zip(out, clean_zip)
     with zipfile.ZipFile(clean_zip) as archive:
         names = set(archive.namelist())
-        assert "transcripts.txt" not in names
-        assert names == {"index.json", "media/a.mp4"}
+        assert names == {"index.json", f"jobs/{JOB_ID}.json", "media/a.mp4"}
 
 
 def test_public_result_projects_pr_360_window_scores_and_viewer_moments() -> None:
@@ -903,24 +919,37 @@ def test_public_result_projects_pr_360_window_scores_and_viewer_moments() -> Non
     es.assert_public(projected, "pr360")
 
 
-def test_visual_caption_contact_sheets_and_approval_gate(
-    tmp_path: Path, make_test_media: Callable[..., Path]
-) -> None:
-    """High: generate real cue contact sheets and block ZIP packing until all exports approved."""
-    sample_dir = tmp_path / "sample"
-    review_dir = tmp_path / "review"
-    zip_path = tmp_path / "sample-data-v2.zip"
-    (sample_dir / "jobs").mkdir(parents=True)
-    clip_path = make_test_media(
-        name="sample/media/job_x/c004.mp4",
-        duration_s=4.0,
-        video_size=(180, 320),
-        frame_rate=10,
-        tone_hz=None,
-    )
+def _write_minimal_sample_tree(
+    sample_dir: Path,
+    clip_path: Path,
+    *,
+    include_walkthrough: bool = True,
+) -> Path:
+    """Create a valid sample folder referencing `clip_path` under `sample_dir`."""
+    (sample_dir / "jobs").mkdir(parents=True, exist_ok=True)
+    rel_clip = clip_path.relative_to(sample_dir).as_posix()
+    result_doc: dict[str, Any] = {
+        "candidates": [{"candidate_id": "c004", "rank": 4}],
+        "n_viewer_clips_total": 1,
+    }
+    if include_walkthrough:
+        result_doc["window_scores"] = {
+            "start_s": 0.0,
+            "window_s": 10.0,
+            "stride_s": 10.0,
+            "scores": [1.0, 2.0],
+            "smoothed": [1.2, 1.8],
+            "smooth_windows": 3,
+            "min_gap_s": 60.0,
+            "rules_applied": False,
+            "peak_indices": [1],
+            "kept_peak_indices": [1],
+            "candidate_peaks": [{"candidate_id": "c004", "window_index": 1}],
+        }
+        result_doc["viewer_moments"] = [{"start_s": 100.0, "end_s": 104.0, "n_clips": 1}]
     job_doc = {
         "job": {"job_id": JOB_ID},
-        "result": {"candidates": [{"candidate_id": "c004", "rank": 4}]},
+        "result": result_doc,
         "candidates": {
             "c004": {
                 "captions": {
@@ -935,9 +964,10 @@ def test_visual_caption_contact_sheets_and_approval_gate(
                 },
                 "export": {
                     "export_id": "exp_c004",
+                    "captions": True,
                     "start_s": 100.0,
                     "end_s": 104.0,
-                    "download_url": "media/job_x/c004.mp4",
+                    "download_url": rel_clip,
                 },
             }
         },
@@ -946,41 +976,74 @@ def test_visual_caption_contact_sheets_and_approval_gate(
     (sample_dir / "index.json").write_text(
         json.dumps({"format": 2, "jobs": [{"job_id": JOB_ID}]}), encoding="utf-8"
     )
+    return sample_dir
 
-    record_path = es.write_caption_review(sample_dir, review_dir)
+
+def test_visual_caption_contact_sheets_multi_page_38_cues_and_legacy_full_playback(
+    tmp_path: Path, make_test_media: Callable[..., Path]
+) -> None:
+    """Split 37+ renderer cues across pages with no skips; legacy requires full_playback."""
+    sample_dir = tmp_path / "sample"
+    review_dir = tmp_path / "review"
+    zip_path = tmp_path / "sample-data-v2.zip"
+    clip_path = make_test_media(
+        name="sample/media/job_x/c004.mp4",
+        duration_s=4.0,
+        video_size=(180, 320),
+        frame_rate=10,
+        tone_hz=None,
+    )
+    _write_minimal_sample_tree(sample_dir, clip_path)
+
+    # Part 1: Recorded renderer cues with 38 cues (including cues only 0.1 s apart!).
+    cues_38 = [
+        {"text": f"Cue {i}", "start_s": round(i * 0.1, 2), "end_s": round(i * 0.1 + 0.08, 2)}
+        for i in range(38)
+    ]
+    rendered_pages: list[int] = []
+
+    def count_page(video: Path, times: Sequence[float], target: Path) -> int:
+        assert video == clip_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"jpg-page")
+        rendered_pages.append(len(times))
+        return len(times)
+
+    record_path = es.write_caption_review(
+        sample_dir,
+        review_dir,
+        rendered_cues={"exp_c004": cues_38},
+        build_page=count_page,
+    )
     record = json.loads(record_path.read_text(encoding="utf-8"))
     entry = record["exports"]["exp_c004"]
-    assert entry["approved"] is False
-    assert entry["cue_count"] == 2
-    assert entry["frame_count"] == 2
-    sheet = review_dir / entry["contact_sheet"]
-    assert sheet.is_file()
-    assert sheet.stat().st_size > 1000
+    assert entry["cue_source"] == "rendered"
+    assert entry["needs_full_playback"] is False
+    assert entry["cue_count"] == 38
+    assert entry["frame_count"] == 38
+    assert rendered_pages == [24, 14]
+    assert len(entry["contact_sheets"]) == 2
+    for sheet_rel in entry["contact_sheets"]:
+        assert (review_dir / sheet_rel).is_file()
 
-    # Unapproved record refuses ZIP packing (both direct helper and CLI --pack-only).
-    with pytest.raises(RuntimeError, match="not approved"):
-        es.verify_caption_approval(sample_dir, record_path)
-    runner = CliRunner()
-    blocked = runner.invoke(
-        es.app,
-        [
-            "--pack-only",
-            "--out",
-            str(sample_dir),
-            "--zip",
-            str(zip_path),
-            "--approve-captions",
-            str(record_path),
-        ],
+    # Also test real FFmpeg multi-page contact sheet rendering on the clip.
+    ffmpeg_review = tmp_path / "ffmpeg_review"
+    real_record_path = es.write_caption_review(
+        sample_dir,
+        ffmpeg_review,
+        rendered_cues={"exp_c004": cues_38[:2]},
     )
-    assert blocked.exit_code == 1
-    assert not zip_path.exists()
+    real_entry = json.loads(real_record_path.read_text(encoding="utf-8"))["exports"]["exp_c004"]
+    real_sheet = ffmpeg_review / real_entry["contact_sheets"][0]
+    assert real_sheet.is_file()
+    assert real_sheet.stat().st_size > 1000
 
-    # Approving unlocks --pack-only ZIP creation, and no review files enter the ZIP.
+    # Approve rendered export -> --pack-only succeeds.
     record["exports"]["exp_c004"]["approved"] = True
     record["exports"]["exp_c004"]["reviewed_by"] = "owner"
     record_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
 
+    runner = CliRunner()
     ok = runner.invoke(
         es.app,
         [
@@ -995,14 +1058,452 @@ def test_visual_caption_contact_sheets_and_approval_gate(
     )
     assert ok.exit_code == 0, ok.output
     assert zip_path.is_file()
-    with zipfile.ZipFile(zip_path) as archive:
-        names = set(archive.namelist())
-        assert names == {"index.json", f"jobs/{JOB_ID}.json", "media/job_x/c004.mp4"}
 
-    # Mutating the shipped MP4 invalidates the previous approval (clip_sha256 mismatch).
+    # Part 2: Legacy render (no recorded renderer cue timings) -> needs_full_playback=True.
+    legacy_review = tmp_path / "legacy_review"
+    legacy_record_path = es.write_caption_review(
+        sample_dir,
+        legacy_review,
+        rendered_cues={},  # exp_c004 missing -> legacy render
+        build_page=count_page,
+    )
+    legacy_record = json.loads(legacy_record_path.read_text(encoding="utf-8"))
+    legacy_entry = legacy_record["exports"]["exp_c004"]
+    assert legacy_entry["cue_source"] == "legacy"
+    assert legacy_entry["needs_full_playback"] is True
+    assert legacy_entry["full_playback"] is False
+
+    # approved=True WITHOUT full_playback=True MUST be refused!
+    legacy_record["exports"]["exp_c004"]["approved"] = True
+    legacy_record_path.write_text(json.dumps(legacy_record, indent=2), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="full_playback=true"):
+        es.verify_caption_approval(sample_dir, legacy_record_path)
+
+    blocked = runner.invoke(
+        es.app,
+        [
+            "--pack-only",
+            "--out",
+            str(sample_dir),
+            "--zip",
+            str(tmp_path / "legacy.zip"),
+            "--approve-captions",
+            str(legacy_record_path),
+        ],
+    )
+    assert blocked.exit_code == 1
+    assert not (tmp_path / "legacy.zip").exists()
+
+    # Setting full_playback=True unlocks packing.
+    legacy_record["exports"]["exp_c004"]["full_playback"] = True
+    legacy_record_path.write_text(json.dumps(legacy_record, indent=2), encoding="utf-8")
+    es.verify_caption_approval(sample_dir, legacy_record_path)
+    legacy_ok = runner.invoke(
+        es.app,
+        [
+            "--pack-only",
+            "--out",
+            str(sample_dir),
+            "--zip",
+            str(tmp_path / "legacy.zip"),
+            "--approve-captions",
+            str(legacy_record_path),
+        ],
+    )
+    assert legacy_ok.exit_code == 0, legacy_ok.output
+
+    # Mutating the shipped MP4 invalidates approval (clip_sha256 mismatch).
     clip_path.write_bytes(clip_path.read_bytes() + b"tampered")
     with pytest.raises(RuntimeError, match="hash changed"):
         es.verify_caption_approval(sample_dir, record_path)
+
+
+def test_pack_only_guards_source_roots_non_zip_targets_stray_files_and_walkthrough_fields(
+    tmp_path: Path,
+) -> None:
+    """Enforce source guards, .zip target, stray rejection and #360 check in --pack-only."""
+    src_artifacts = tmp_path / "src_artifacts"
+    src_data = tmp_path / "src_data"
+    src_artifacts.mkdir()
+    src_data.mkdir()
+    db_sentinel = src_artifacts / "library.db"
+    db_sentinel.write_bytes(b"SQLITE-SENTINEL-DO-NOT-TOUCH")
+
+    sample_dir = tmp_path / "sample"
+    clip_path = sample_dir / "media" / JOB_ID / "c004.mp4"
+    clip_path.parent.mkdir(parents=True)
+    clip_path.write_bytes(b"real-clip-bytes")
+    _write_minimal_sample_tree(sample_dir, clip_path, include_walkthrough=True)
+
+    review_dir = tmp_path / "review"
+    record_path = es.write_caption_review(
+        sample_dir,
+        review_dir,
+        rendered_cues={"exp_c004": [{"text": "Hi", "start_s": 0.5, "end_s": 1.0}]},
+        build_page=lambda _v, t, p: (
+            p.parent.mkdir(parents=True, exist_ok=True),
+            p.write_bytes(b"j"),
+            len(t),
+        )[2],
+    )
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    record["exports"]["exp_c004"]["approved"] = True
+    record_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
+
+    runner = CliRunner()
+
+    # 1. --zip pointing at <source-artifacts>/library.db MUST be refused & file untouched!
+    res_db = runner.invoke(
+        es.app,
+        [
+            "--pack-only",
+            "--source-artifacts",
+            str(src_artifacts),
+            "--source-data",
+            str(src_data),
+            "--out",
+            str(sample_dir),
+            "--zip",
+            str(db_sentinel),
+            "--approve-captions",
+            str(record_path),
+        ],
+    )
+    assert res_db.exit_code != 0
+    assert db_sentinel.read_bytes() == b"SQLITE-SENTINEL-DO-NOT-TOUCH"
+
+    # 2. --zip with .zip extension inside source-artifacts MUST also be refused.
+    res_inside_src = runner.invoke(
+        es.app,
+        [
+            "--pack-only",
+            "--source-artifacts",
+            str(src_artifacts),
+            "--source-data",
+            str(src_data),
+            "--out",
+            str(sample_dir),
+            "--zip",
+            str(src_artifacts / "sample.zip"),
+            "--approve-captions",
+            str(record_path),
+        ],
+    )
+    assert res_inside_src.exit_code != 0
+    assert not (src_artifacts / "sample.zip").exists()
+
+    # 3. Existing non-archive file with .zip extension MUST NOT be overwritten.
+    fake_zip = tmp_path / "not_really_a_zip.zip"
+    fake_zip.write_bytes(b"NOT-A-ZIP-SENTINEL")
+    res_non_archive = runner.invoke(
+        es.app,
+        [
+            "--pack-only",
+            "--out",
+            str(sample_dir),
+            "--zip",
+            str(fake_zip),
+            "--approve-captions",
+            str(record_path),
+        ],
+    )
+    assert res_non_archive.exit_code != 0
+    assert fake_zip.read_bytes() == b"NOT-A-ZIP-SENTINEL"
+
+    # 4. Stray MP4 and stray transcript under --out MUST be rejected by --pack-only.
+    out_zip = tmp_path / "good.zip"
+    stray_mp4 = sample_dir / "media" / JOB_ID / "stray.mp4"
+    stray_mp4.write_bytes(b"unreferenced-video")
+    res_stray_mp4 = runner.invoke(
+        es.app,
+        [
+            "--pack-only",
+            "--out",
+            str(sample_dir),
+            "--zip",
+            str(out_zip),
+            "--approve-captions",
+            str(record_path),
+        ],
+    )
+    assert res_stray_mp4.exit_code == 1
+    assert not out_zip.exists()
+    stray_mp4.unlink()
+
+    stray_txt = sample_dir / "media" / "transcripts.txt"
+    stray_txt.write_text("dropped profanity", encoding="utf-8")
+    res_stray_txt = runner.invoke(
+        es.app,
+        [
+            "--pack-only",
+            "--out",
+            str(sample_dir),
+            "--zip",
+            str(out_zip),
+            "--approve-captions",
+            str(record_path),
+        ],
+    )
+    assert res_stray_txt.exit_code == 1
+    assert not out_zip.exists()
+    stray_txt.unlink()
+
+    # 5. Missing #360 walkthrough fields fail by default, succeed with --allow-legacy-results.
+    legacy_sample = tmp_path / "legacy_sample"
+    legacy_clip = legacy_sample / "media" / JOB_ID / "c004.mp4"
+    legacy_clip.parent.mkdir(parents=True)
+    legacy_clip.write_bytes(b"real-clip-bytes")
+    _write_minimal_sample_tree(legacy_sample, legacy_clip, include_walkthrough=False)
+    res_missing_360 = runner.invoke(
+        es.app,
+        [
+            "--pack-only",
+            "--out",
+            str(legacy_sample),
+            "--zip",
+            str(tmp_path / "legacy_out.zip"),
+            "--approve-captions",
+            str(record_path),
+        ],
+    )
+    assert res_missing_360.exit_code == 1
+    assert not (tmp_path / "legacy_out.zip").exists()
+
+    res_allowed_legacy = runner.invoke(
+        es.app,
+        [
+            "--pack-only",
+            "--allow-legacy-results",
+            "--out",
+            str(legacy_sample),
+            "--zip",
+            str(tmp_path / "legacy_out.zip"),
+            "--approve-captions",
+            str(record_path),
+        ],
+    )
+    assert res_allowed_legacy.exit_code == 0, res_allowed_legacy.output
+    assert (tmp_path / "legacy_out.zip").is_file()
+
+
+def test_forced_sheet_write_error_keeps_previous_set_and_review_dir_intact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review sheets stage first so a sheet-write error preserves previous --out and review dir."""
+    src_artifacts = tmp_path / "src_artifacts"
+    src_data = tmp_path / "src_data"
+    src_artifacts.mkdir()
+    src_data.mkdir()
+    JobStore(src_artifacts / "library.db").close()
+
+    out = tmp_path / "sample_out"
+    out.mkdir()
+    (out / "index.json").write_text('{"format": 2, "jobs": [], "v": "old"}', encoding="utf-8")
+    (out / "marker.txt").write_text("previous-good-set", encoding="utf-8")
+    review_dir = tmp_path / "review_out"
+    review_dir.mkdir()
+    (review_dir / "caption-review.json").write_text('{"old": true}', encoding="utf-8")
+
+    # Stub sandbox & export_job to succeed into staging, then fail during contact-sheet creation!
+    monkeypatch.setattr(
+        es,
+        "build_sandbox",
+        lambda _s, _j, root, *, top: es.Sandbox(
+            root=root,
+            renders={JOB_ID: {"c004": "exp_c004"}},
+            unrendered={JOB_ID: []},
+            rendered_cues={"exp_c004": [{"text": "Hi", "start_s": 0.5, "end_s": 1.0}]},
+        ),
+    )
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _dummy_api(*_args: object, **_kwargs: object) -> Iterator[httpx.Client]:
+        yield httpx.Client(transport=httpx.MockTransport(lambda _r: httpx.Response(200)))
+
+    def _fake_export(
+        _api: object,
+        job_id: str,
+        staged: Path,
+        *_args: object,
+        **_kwargs: object,
+    ) -> tuple[dict[str, Any], list[dict[str, str]], dict[str, Any]]:
+        clip = staged / "media" / job_id / "c004.mp4"
+        clip.parent.mkdir(parents=True, exist_ok=True)
+        clip.write_bytes(b"new-clip-bytes")
+        _write_minimal_sample_tree(staged, clip, include_walkthrough=True)
+        return (
+            {"job_id": job_id, "candidate_count": 1, "created_at": T, "finished_at": T},
+            [],
+            {"top": 1, "hidden": 0, "hidden_for_language": 0, "tour_candidate_id": "c004"},
+        )
+
+    def _fail_sheets(*_args: object, **_kwargs: object) -> Path:
+        raise OSError("simulated disk full while writing contact sheets")
+
+    monkeypatch.setattr(es, "sandbox_api", _dummy_api)
+    monkeypatch.setattr(es, "export_job", _fake_export)
+    monkeypatch.setattr(es, "write_caption_review", _fail_sheets)
+
+    runner = CliRunner()
+    result = runner.invoke(
+        es.app,
+        [
+            "--job",
+            JOB_ID,
+            "--source-artifacts",
+            str(src_artifacts),
+            "--source-data",
+            str(src_data),
+            "--out",
+            str(out),
+            "--review-dir",
+            str(review_dir),
+            "--min-clips",
+            "1",
+            "--no-screen-final",
+        ],
+    )
+    assert result.exit_code == 1
+    # Both previous --out and previous --review-dir stay completely intact; staging cleaned up.
+    assert (out / "marker.txt").read_text(encoding="utf-8") == "previous-good-set"
+    assert json.loads((out / "index.json").read_text(encoding="utf-8"))["v"] == "old"
+    assert json.loads((review_dir / "caption-review.json").read_text(encoding="utf-8")) == {
+        "old": True
+    }
+    assert not list(tmp_path.glob(".sample_out.staging-*"))
+    assert not list(tmp_path.glob(".review_out.staging-*"))
+
+
+def test_read_rendered_cues_reads_rendered_cache_and_ass_sidecar_and_ignores_legacy_cache(
+    tmp_path: Path,
+) -> None:
+    """High: recognize rendered caption caches and .ass sidecars while flagging legacy caches."""
+    src_artifacts = tmp_path / "artifacts"
+    src_data = tmp_path / "data"
+    exports_dir = src_artifacts / "exports"
+    cache_dir = src_artifacts / "cache" / "captions"
+    exports_dir.mkdir(parents=True)
+    cache_dir.mkdir(parents=True)
+    clip_file = exports_dir / "exp_1.mp4"
+    clip_file.write_bytes(b"mp4-content")
+    stat = clip_file.stat()
+    render = StoredRenderRecord(
+        render_id="exp_1",
+        job_id=JOB_ID,
+        kind="export",
+        video_id=VIDEO_ID,
+        captions=True,
+        request=CreateExportRequest(
+            job_id=JOB_ID,
+            candidate_id="c001",
+            start_s=10.0,
+            end_s=20.0,
+            layout="center_crop",
+            captions=True,
+        ),
+        segments=(HighlightsSegment(candidate_id="c001", start_s=10.0, end_s=20.0),),
+        order="chronological",
+        state="done",
+        progress=None,
+        error=None,
+        file=clip_file,
+        filename="clip.mp4",
+        duration_s=10.0,
+        created_at=T_DT,
+        started_at=T_DT,
+        updated_at=T_DT,
+        finished_at=T_DT,
+        automatic=True,
+    )
+    source = es.Source(src_artifacts, src_data)
+
+    # 1. Legacy cache (no `source == "rendered"`) returns None.
+    cache_file = cache_dir / "exp_1.json"
+    cache_file.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "file": {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns},
+                "lines": [{"text": "retranscribed", "start_s": 0.5, "end_s": 1.0, "words": []}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert es._read_rendered_cues(source, render) is None
+
+    # 2. Renderer-written cache (`source == "rendered"`) returns exact cues.
+    cache_file.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "source": "rendered",
+                "file": {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns},
+                "lines": [{"text": "burned in", "start_s": 0.4, "end_s": 1.2, "words": []}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert es._read_rendered_cues(source, render) == [
+        {"text": "burned in", "start_s": 0.4, "end_s": 1.2}
+    ]
+
+    # 3. Adjacent .ass sidecar also provides exact cue timings when cache is absent.
+    cache_file.unlink()
+    (exports_dir / "exp_1.ass").write_text(
+        "[Events]\nDialogue: 0,0:00:01.50,0:00:02.25,Default,,0,0,0,,{\\b1}Hello\\Nworld\n",
+        encoding="utf-8",
+    )
+    assert es._read_rendered_cues(source, render) == [
+        {"text": "Hello world", "start_s": 1.5, "end_s": 2.25}
+    ]
+
+
+def test_render_clip_records_burned_in_captions_for_export_review(
+    tmp_path: Path, make_test_media: Callable[..., Path]
+) -> None:
+    """`render_clip` emits its exact burned-in cues via `on_captions` for downstream review."""
+    from autoclipper.export.captions import CaptionLine, ffmpeg_supports_subtitles
+    from autoclipper.export.clip import ClipSpec, render_clip
+    from autoclipper.export.cut import Interval
+
+    if not ffmpeg_supports_subtitles():
+        pytest.skip("FFmpeg built without libass subtitles filter")
+
+    source_video = make_test_media(
+        name="source.mp4",
+        duration_s=3.0,
+        video_size=(320, 180),
+        frame_rate=10,
+        tone_hz=440.0,
+    )
+    output_mp4 = tmp_path / "rendered.mp4"
+    recorded: list[list[CaptionLine]] = []
+
+    def fake_transcriber(wav: Path, /) -> list[Word]:
+        assert wav.is_file()
+        return [
+            Word(text="Burned", start_s=0.3, end_s=0.8),
+            Word(text="caption", start_s=0.9, end_s=1.5),
+        ]
+
+    render_clip(
+        ClipSpec(
+            source=source_video,
+            interval=Interval(0.0, 2.5),
+            output=output_mp4,
+            layout="center_crop",
+            captions=True,
+        ),
+        transcriber=fake_transcriber,
+        on_captions=lambda lines: recorded.append(list(lines)),
+    )
+    assert output_mp4.is_file()
+    assert len(recorded) == 1
+    assert [line.text for line in recorded[0]] == ["Burned caption"]
+    assert recorded[0][0].start_s == pytest.approx(0.3)
+    assert recorded[0][0].end_s == pytest.approx(1.5)
 
 
 @pytest.mark.parametrize(
@@ -1039,14 +1540,20 @@ def test_source_span_stays_inside_the_preview() -> None:
 
 def test_write_zip_stores_media_and_deflates_json(tmp_path: Path) -> None:
     folder = tmp_path / "sample"
+    (folder / "jobs").mkdir(parents=True)
     (folder / "media").mkdir(parents=True)
-    (folder / "index.json").write_text('{"format": 2}', encoding="utf-8")
+    (folder / "index.json").write_text(
+        json.dumps({"format": 2, "jobs": [{"job_id": JOB_ID}]}), encoding="utf-8"
+    )
+    (folder / "jobs" / f"{JOB_ID}.json").write_text(
+        json.dumps({"job": {"job_id": JOB_ID}, "clip": "media/a.mp4"}), encoding="utf-8"
+    )
     (folder / "media" / "a.mp4").write_bytes(b"x" * 100)
     target = tmp_path / "out" / "sample.zip"
     size = es.write_zip(folder, target)
     assert size == target.stat().st_size
     with zipfile.ZipFile(target) as archive:
         infos = {info.filename: info for info in archive.infolist()}
-        assert set(infos) == {"index.json", "media/a.mp4"}
+        assert set(infos) == {"index.json", f"jobs/{JOB_ID}.json", "media/a.mp4"}
         assert infos["media/a.mp4"].compress_type == zipfile.ZIP_STORED
         assert infos["index.json"].compress_type == zipfile.ZIP_DEFLATED

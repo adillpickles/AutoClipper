@@ -197,33 +197,49 @@ def kept_candidates(result: Mapping[str, Any], keep: Sequence[str]) -> dict[str,
     }
 
 
-def _is_sample_asset(rel: str) -> bool:
-    """Whether a POSIX relative path belongs to the public sample set (never transcripts/logs)."""
-    return (
-        rel == "index.json"
-        or (rel.startswith("jobs/") and rel.endswith(".json") and rel.count("/") == 1)
-        or rel.startswith("media/")
-    )
+def validate_zip_target(zip_path: Path, *, out: Path, source_roots: Sequence[Path] = ()) -> None:
+    """Validate `--zip` and its `.part` sibling before packing.
+
+    Refuses non-`.zip` extensions, directories, existing non-archive files, and overlaps with
+    `out` or any supplied source library roots.
+    """
+    if zip_path.suffix.lower() != ".zip":
+        raise typer.BadParameter(f"--zip ({zip_path}) must end with .zip")
+    if zip_path.is_dir():
+        raise typer.BadParameter(f"--zip ({zip_path}) is a folder, not a .zip file")
+    if zip_path.exists() and not zipfile.is_zipfile(zip_path):
+        raise typer.BadParameter(
+            f"--zip ({zip_path}) already exists and isn't a zip archive; refusing to overwrite it"
+        )
+    partial = zip_path.with_name(zip_path.name + ".part")
+    for what, path in (("--zip", zip_path), ("partial zip", partial)):
+        refuse_overlap(path, (out,), what, label="the sample output folder")
+        if source_roots:
+            refuse_overlap(path, source_roots, what)
+    if source_roots:
+        refuse_overlap(out, source_roots, "--out")
 
 
-def write_zip(folder: Path, target: Path) -> int:
-    """Pack `folder`'s public sample files into `target` (paths relative to it); return zip size."""
+def write_zip(folder: Path, target: Path, *, source_roots: Sequence[Path] = ()) -> int:
+    """Pack ONLY the validated, index-listed sample files in `folder` into `target`."""
+    validate_zip_target(target, out=folder, source_roots=source_roots)
+    files = expected_sample_files(folder)
     partial = target.with_name(target.name + ".part")
-    refuse_overlap(target, (folder,), "--zip", label="the sample output folder")
-    refuse_overlap(partial, (folder,), "partial zip", label="the sample output folder")
     target.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(partial, "w") as archive:
-        for path in sorted(p for p in folder.rglob("*") if p.is_file()):
-            name = path.relative_to(folder).as_posix()
-            if not _is_sample_asset(name):
-                continue
-            method = zipfile.ZIP_DEFLATED if path.suffix == ".json" else zipfile.ZIP_STORED
-            # A fixed timestamp, so the same set packs into the same bytes.
-            info = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
-            info.compress_type = method
-            info.external_attr = 0o644 << 16
-            archive.writestr(info, path.read_bytes())
-    partial.replace(target)
+    try:
+        with zipfile.ZipFile(partial, "w") as archive:
+            for name in files:
+                path = folder / name
+                method = zipfile.ZIP_DEFLATED if path.suffix == ".json" else zipfile.ZIP_STORED
+                # A fixed timestamp, so the same set packs into the same bytes.
+                info = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
+                info.compress_type = method
+                info.external_attr = 0o644 << 16
+                archive.writestr(info, path.read_bytes())
+        partial.replace(target)
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
     return target.stat().st_size
 
 
@@ -521,6 +537,8 @@ class Sandbox:
     renders: dict[str, dict[str, str]] = field(default_factory=dict)
     # Per job: candidates left out before the export (no finished, current render).
     unrendered: dict[str, list[str]] = field(default_factory=dict)
+    # Per render_id: exact clip-relative cues recorded by the renderer (absent for legacy renders).
+    rendered_cues: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
     @property
     def artifacts(self) -> Path:
@@ -629,6 +647,80 @@ def _packaged_render(
     return max(usable, key=lambda r: (r.automatic, r.finished_at or r.updated_at))
 
 
+_ASS_TIME_RE: Final = re.compile(r"^(\d+):(\d{2}):(\d{2})\.(\d{2})$")
+
+
+def _parse_ass_time(raw: str) -> float | None:
+    match = _ASS_TIME_RE.match(raw.strip())
+    if match is None:
+        return None
+    hours, minutes, seconds, centis = (int(group) for group in match.groups())
+    return hours * 3600.0 + minutes * 60.0 + seconds + centis / 100.0
+
+
+def _parse_ass_cues(path: Path) -> list[dict[str, Any]] | None:
+    """Parse Dialogue cue timings from an ASS subtitle file, or None if unreadable."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    cues: list[dict[str, Any]] = []
+    for raw_line in text.splitlines():
+        if not raw_line.startswith("Dialogue:"):
+            continue
+        parts = raw_line[len("Dialogue:") :].split(",", 9)
+        if len(parts) < 10:
+            continue
+        start_s = _parse_ass_time(parts[1])
+        end_s = _parse_ass_time(parts[2])
+        if start_s is None or end_s is None:
+            continue
+        cue_text = re.sub(r"\{[^}]*\}", "", parts[9]).replace("\\N", " ").strip()
+        cues.append({"text": cue_text, "start_s": start_s, "end_s": end_s})
+    return cues
+
+
+def _read_rendered_cues(source: Source, render: StoredRenderRecord) -> list[dict[str, Any]] | None:
+    """Read the renderer's own recorded cue timings for `render`, or None for a legacy render.
+
+    Checks `artifacts/cache/captions/<render_id>.json` (must carry `source == "rendered"` and
+    match the render file's size/mtime) and then an adjacent `.ass` subtitle file if present.
+    """
+    if render.file is None or not render.file.is_file():
+        return None
+    cache = source.artifacts / "cache" / "captions" / f"{render.render_id}.json"
+    if cache.is_file():
+        try:
+            stat = render.file.stat()
+            data = json.loads(cache.read_text(encoding="utf-8"))
+            if (
+                isinstance(data, Mapping)
+                and data.get("source") == "rendered"
+                and data.get("file") == {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+                and isinstance(data.get("lines"), list)
+            ):
+                return [
+                    {
+                        "text": str(line.get("text", "")),
+                        "start_s": float(line["start_s"]),
+                        "end_s": float(line["end_s"]),
+                    }
+                    for line in data["lines"]
+                    if isinstance(line, Mapping)
+                ]
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    for ass_path in (
+        render.file.with_suffix(".ass"),
+        source.artifacts / "exports" / f"{render.render_id}.ass",
+    ):
+        if ass_path.is_file():
+            cues = _parse_ass_cues(ass_path)
+            if cues is not None:
+                return cues
+    return None
+
+
 def build_sandbox(source: Source, job_ids: Sequence[str], root: Path, *, top: int) -> Sandbox:
     """Copy what `job_ids` need from `source` into `root` (see the module docstring).
 
@@ -684,6 +776,8 @@ def build_sandbox(source: Source, job_ids: Sequence[str], root: Path, *, top: in
                 cache = source.artifacts / "cache" / "captions" / f"{render.render_id}.json"
                 if cache.is_file():
                     _copy(cache, sandbox.artifacts / "cache" / "captions" / cache.name)
+                if (rendered := _read_rendered_cues(source, render)) is not None:
+                    sandbox.rendered_cues[render.render_id] = rendered
                 target.upsert_render(
                     replace(render, file=file_copy, copied_to=None, copy_held=False)
                 )
@@ -1172,13 +1266,41 @@ def tour_clip(keep: Sequence[str], lines: Mapping[str, int], wanted: str | None)
     return (spoken or list(keep) or [None])[0]
 
 
-def check_set(folder: Path) -> None:
-    """Raise RuntimeError unless every file the set's JSON names is in `folder`."""
-    names: list[str] = []
+def _index_job_ids(folder: Path) -> tuple[dict[str, Any], list[str]]:
+    """Load `folder/index.json` and return `(index, listed_job_ids)`."""
+    index_path = folder / "index.json"
+    if not index_path.is_file():
+        raise RuntimeError(f"{folder} has no index.json")
+    try:
+        index = json.loads(index_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"index.json isn't valid JSON: {exc}") from None
+    jobs = index.get("jobs") if isinstance(index, Mapping) else None
+    if not isinstance(jobs, list) or not jobs:
+        raise RuntimeError("index.json lists no sample jobs")
+    job_ids: list[str] = []
+    for item in jobs:
+        jid = item.get("job_id") if isinstance(item, Mapping) else None
+        if not isinstance(jid, str) or not jid or "/" in jid or "\\" in jid or ".." in jid:
+            raise RuntimeError(f"invalid job_id in index.json: {jid!r}")
+        job_ids.append(jid)
+    return dict(index), job_ids
+
+
+def expected_sample_files(folder: Path) -> list[str]:
+    """Validate and return the exact allowlisted set of files belonging to `folder`.
+
+    Includes only `index.json`, the `jobs/<job_id>.json` files listed in `index.json`, and
+    the `media/...` paths referenced inside those JSON files. Rejects missing/empty referenced
+    assets AND any unexpected/stray file anywhere under `folder`.
+    """
+    index, job_ids = _index_job_ids(folder)
+    expected: set[str] = {"index.json"}
+    media_refs: set[str] = set()
 
     def collect(value: object) -> None:
         if isinstance(value, str) and value.startswith("media/"):
-            names.append(value)
+            media_refs.add(value)
         elif isinstance(value, Mapping):
             for item in value.values():
                 collect(item)
@@ -1186,18 +1308,85 @@ def check_set(folder: Path) -> None:
             for item in value:
                 collect(item)
 
-    for path in [folder / "index.json", *sorted((folder / "jobs").glob("*.json"))]:
-        collect(json.loads(path.read_text(encoding="utf-8")))
-    missing = sorted({name for name in names if not (folder / name).is_file()})
-    if missing:
-        raise RuntimeError(f"the set names files it doesn't have: {', '.join(missing[:5])}")
+    collect(index)
+    for jid in job_ids:
+        job_rel = f"jobs/{jid}.json"
+        job_path = folder / job_rel
+        if not job_path.is_file():
+            raise RuntimeError(f"missing {job_rel}")
+        expected.add(job_rel)
+        try:
+            doc = json.loads(job_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(f"{job_rel} isn't valid JSON: {exc}") from None
+        collect(doc)
+
+    root_resolved = folder.resolve()
+    for rel in sorted(media_refs):
+        target = (folder / rel).resolve()
+        if not target.is_relative_to(root_resolved):
+            raise RuntimeError(f"unsafe media path in sample JSON: {rel!r}")
+        if not target.is_file():
+            raise RuntimeError(f"the set names files it doesn't have: {rel}")
+        if target.stat().st_size <= 0:
+            raise RuntimeError(f"sample media file is empty: {rel}")
+        expected.add(rel)
+
+    actual = {p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file()}
+    unexpected = sorted(actual - expected)
+    if unexpected:
+        raise RuntimeError(
+            f"unexpected file(s) in {folder} (refusing to package stray files): "
+            + ", ".join(unexpected[:5])
+        )
+    return sorted(expected)
 
 
-# --- Visual caption review (contact sheets + per-export approval gate) -------------------------
+def missing_walkthrough_fields(folder: Path) -> list[str]:
+    """Return descriptions of any index-listed jobs lacking #360 walkthrough fields."""
+    _, job_ids = _index_job_ids(folder)
+    missing: list[str] = []
+    for jid in job_ids:
+        doc = json.loads((folder / "jobs" / f"{jid}.json").read_text(encoding="utf-8"))
+        result = doc.get("result") or {}
+        absent: list[str] = []
+        ws = result.get("window_scores")
+        if not (
+            isinstance(ws, Mapping)
+            and isinstance(ws.get("scores"), list)
+            and len(ws["scores"]) > 0
+            and isinstance(ws.get("smoothed"), list)
+            and isinstance(ws.get("candidate_peaks"), list)
+        ):
+            absent.append("window_scores")
+        if result.get("n_viewer_clips_total") is not None and not isinstance(
+            result.get("viewer_moments"), list
+        ):
+            absent.append("viewer_moments")
+        if absent:
+            missing.append(f"{jid}: {', '.join(absent)}")
+    return missing
 
-CAPTION_REVIEW_FORMAT: Final = 1
+
+def check_set(folder: Path, *, require_walkthrough: bool = False) -> list[str]:
+    """Validate `folder` (no missing/empty media, no stray files; optional #360 fields)."""
+    files = expected_sample_files(folder)
+    if require_walkthrough:
+        absent = missing_walkthrough_fields(folder)
+        if absent:
+            raise RuntimeError(
+                "missing #360 walkthrough fields ("
+                + "; ".join(absent)
+                + "); re-analyze with the #360 backend or pass --allow-legacy-results"
+            )
+    return files
+
+
+# --- Visual caption review (multi-page cue contact sheets + per-export approval gate) ----------
+
+CAPTION_REVIEW_FORMAT: Final = 2
 CAPTION_REVIEW_FILENAME: Final = "caption-review.json"
-MAX_SHEET_FRAMES: Final = 24
+SHEET_PAGE_FRAMES: Final = 24
 SHEET_COLUMNS: Final = 4
 
 
@@ -1210,44 +1399,36 @@ def _file_sha256(path: Path) -> str:
 
 
 def caption_cue_times(
-    captions: Mapping[str, Any],
-    export_start_s: float,
+    cues: Sequence[Mapping[str, Any]],
     clip_s: float,
     *,
-    max_frames: int = MAX_SHEET_FRAMES,
+    offset_s: float = 0.0,
 ) -> list[float]:
-    """Clip-relative timestamps (in seconds) for frames covering each burned-in caption cue.
+    """Clip-relative frame timestamps for every caption cue: no frame cap and no close-cue skips.
 
-    Uses the midpoint of each cue line, deduplicated within 0.35 s and evenly thinned if above
-    `max_frames`. Silent clips (0 cues) sample up to 6 evenly spaced frames so a reviewer can
-    still confirm no unexpected text appears on screen.
+    Produces one midpoint frame per cue in `cues` (shifted by `-offset_s` when `cues` are in
+    VOD time). Only silent clips with zero cues sample evenly spaced confirmation frames.
     """
-    end_bound = max(0.1, clip_s - 0.1)
-    lines = [line for line in (captions.get("lines") or ()) if isinstance(line, Mapping)]
+    end_bound = max(0.05, clip_s - 0.05)
     times: list[float] = []
-    for line in lines:
+    for line in cues:
         try:
-            mid = ((float(line["start_s"]) + float(line["end_s"])) / 2.0) - export_start_s
+            mid = ((float(line["start_s"]) + float(line["end_s"])) / 2.0) - offset_s
         except (KeyError, TypeError, ValueError):
             continue
-        clamped = round(min(end_bound, max(0.1, mid)), 3)
-        if not times or abs(clamped - times[-1]) >= 0.35:
-            times.append(clamped)
+        times.append(round(min(end_bound, max(0.05, mid)), 3))
     if not times:
         count = min(6, max(1, math.ceil(clip_s / 6.0)))
         if count == 1:
             return [round(min(end_bound, clip_s / 2.0), 3)]
-        step = (end_bound - 0.1) / (count - 1) if end_bound > 0.1 else 0.0
-        return [round(0.1 + i * step, 3) for i in range(count)]
-    if len(times) > max_frames:
-        step = (len(times) - 1) / (max_frames - 1)
-        times = [times[round(i * step)] for i in range(max_frames)]
+        step = (end_bound - 0.05) / (count - 1) if end_bound > 0.05 else 0.0
+        return [round(0.05 + i * step, 3) for i in range(count)]
     return times
 
 
 def _build_contact_sheet(video: Path, times_s: Sequence[float], target: Path) -> int:
-    """Render a tiled contact sheet of `video` frames at `times_s` into `target`."""
-    stamps = list(times_s) or [0.1]
+    """Render one tiled contact-sheet page of `video` frames at `times_s` into `target`."""
+    stamps = list(times_s) or [0.05]
     target.parent.mkdir(parents=True, exist_ok=True)
     cols = min(SHEET_COLUMNS, len(stamps))
     rows = math.ceil(len(stamps) / cols)
@@ -1275,12 +1456,32 @@ def _build_contact_sheet(video: Path, times_s: Sequence[float], target: Path) ->
     return len(stamps)
 
 
+def _build_contact_sheets(
+    video: Path,
+    times_s: Sequence[float],
+    sheet_base: Path,
+    *,
+    page_size: int = SHEET_PAGE_FRAMES,
+    build_page: Callable[[Path, Sequence[float], Path], int] = _build_contact_sheet,
+) -> tuple[list[Path], int]:
+    """Split `times_s` across as many pages of `page_size` frames as needed; never drop a cue."""
+    stamps = list(times_s) or [0.05]
+    pages: list[Path] = []
+    total_frames = 0
+    for page_index, start in enumerate(range(0, len(stamps), page_size), start=1):
+        chunk = stamps[start : start + page_size]
+        page_path = sheet_base.with_name(f"{sheet_base.stem}-p{page_index:02d}{sheet_base.suffix}")
+        total_frames += build_page(video, chunk, page_path)
+        pages.append(page_path)
+    return pages, total_frames
+
+
 def _packaged_exports(folder: Path) -> list[dict[str, Any]]:
-    """Every packaged clip across `folder/jobs/*.json`, sorted deterministically."""
+    """Every packaged clip across `index.json`-listed jobs, sorted deterministically."""
+    _, job_ids = _index_job_ids(folder)
     items: list[dict[str, Any]] = []
-    for job_file in sorted((folder / "jobs").glob("*.json")):
-        doc = json.loads(job_file.read_text(encoding="utf-8"))
-        job_id = str(doc["job"]["job_id"])
+    for job_id in job_ids:
+        doc = json.loads((folder / "jobs" / f"{job_id}.json").read_text(encoding="utf-8"))
         ranks = {
             c["candidate_id"]: int(c["rank"])
             for c in (doc.get("result") or {}).get("candidates") or ()
@@ -1293,6 +1494,7 @@ def _packaged_exports(folder: Path) -> list[dict[str, Any]]:
                     "candidate_id": cid,
                     "rank": ranks.get(cid, 0),
                     "export_id": str(export["export_id"]),
+                    "captions_burned": bool(export.get("captions", True)),
                     "start_s": float(export["start_s"]),
                     "end_s": float(export["end_s"]),
                     "clip_rel": str(export["download_url"]),
@@ -1306,13 +1508,16 @@ def write_caption_review(
     folder: Path,
     review_dir: Path,
     *,
+    rendered_cues: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
     previous: Path | None = None,
-    build_sheet: Callable[[Path, Sequence[float], Path], int] = _build_contact_sheet,
+    build_page: Callable[[Path, Sequence[float], Path], int] = _build_contact_sheet,
 ) -> Path:
-    """Build contact sheets for every shipped MP4 in `folder` and write `caption-review.json`.
+    """Build multi-page cue contact sheets for every shipped MP4 and write `caption-review.json`.
 
-    Carries forward existing `approved: true` records from `previous` only when both `export_id`
-    and the shipped MP4's SHA-256 match.
+    Exports with recorded renderer cue timings (`rendered_cues`) get one frame per cue split
+    across as many pages as needed (no frame cap, no skipping close cues). Legacy renders
+    without recorded renderer cue timings are flagged `needs_full_playback: true` and require
+    explicit `full_playback: true` approval before packing.
     """
     refuse_overlap(review_dir, (folder,), "--review-dir", label="the sample output folder")
     prior: dict[str, Any] = {}
@@ -1327,31 +1532,67 @@ def write_caption_review(
     review_dir.mkdir(parents=True, exist_ok=True)
     exports_record: dict[str, Any] = {}
     for item in _packaged_exports(folder):
+        eid = item["export_id"]
         clip_path = folder / item["clip_rel"]
         clip_sha = _file_sha256(clip_path)
         clip_s = max(0.5, item["end_s"] - item["start_s"])
-        times = caption_cue_times(item["captions"], item["start_s"], clip_s)
-        sheet_rel = f"sheets/{item['job_id']}/{item['candidate_id']}-{item['export_id']}.jpg"
-        frame_count = build_sheet(clip_path, times, review_dir / sheet_rel)
-        old = prior.get(item["export_id"])
-        carry = (
-            isinstance(old, Mapping)
-            and old.get("approved") is True
-            and old.get("clip_sha256") == clip_sha
+
+        has_rendered_cues = rendered_cues is not None and eid in rendered_cues
+        if has_rendered_cues:
+            assert rendered_cues is not None
+            cues = [dict(c) for c in rendered_cues[eid]]
+            times = caption_cue_times(cues, clip_s, offset_s=0.0)
+            cue_source = "rendered"
+            needs_full_playback = False
+        else:
+            cues = [
+                dict(line)
+                for line in (item["captions"].get("lines") or ())
+                if isinstance(line, Mapping)
+            ]
+            times = caption_cue_times(cues, clip_s, offset_s=item["start_s"])
+            cue_source = "legacy"
+            needs_full_playback = True
+
+        sheet_base = review_dir / "sheets" / item["job_id"] / f"{item['candidate_id']}-{eid}.jpg"
+        sheet_paths, frame_count = _build_contact_sheets(
+            clip_path, times, sheet_base, build_page=build_page
         )
-        exports_record[item["export_id"]] = {
+        sheet_rels = [p.relative_to(review_dir).as_posix() for p in sheet_paths]
+
+        old = prior.get(eid)
+        same_clip = (
+            isinstance(old, Mapping)
+            and old.get("clip_sha256") == clip_sha
+            and old.get("cue_source") == cue_source
+        )
+        carry_approved = same_clip and isinstance(old, Mapping) and old.get("approved") is True
+        carry_full_playback = (
+            same_clip and isinstance(old, Mapping) and old.get("full_playback") is True
+        )
+        entry_record: dict[str, Any] = {
             "job_id": item["job_id"],
             "candidate_id": item["candidate_id"],
             "rank": item["rank"],
             "clip_file": item["clip_rel"],
             "clip_sha256": clip_sha,
-            "contact_sheet": sheet_rel,
-            "cue_count": len(item["captions"].get("lines") or ()),
+            "cue_source": cue_source,
+            "needs_full_playback": needs_full_playback,
+            "contact_sheet": sheet_rels[0],
+            "contact_sheets": sheet_rels,
+            "cue_count": len(cues),
             "frame_count": frame_count,
-            "approved": bool(carry),
-            "reviewed_by": old.get("reviewed_by") if carry and isinstance(old, Mapping) else None,
-            "notes": str(old.get("notes", "")) if carry and isinstance(old, Mapping) else "",
+            "approved": bool(carry_approved),
+            "reviewed_by": (
+                old.get("reviewed_by") if carry_approved and isinstance(old, Mapping) else None
+            ),
+            "notes": (
+                str(old.get("notes", "")) if carry_approved and isinstance(old, Mapping) else ""
+            ),
         }
+        if needs_full_playback:
+            entry_record["full_playback"] = bool(carry_full_playback)
+        exports_record[eid] = entry_record
 
     record = {
         "format": CAPTION_REVIEW_FORMAT,
@@ -1366,7 +1607,8 @@ def write_caption_review(
 
 
 def verify_caption_approval(folder: Path, approval_path: Path) -> None:
-    """Raise RuntimeError unless every packaged MP4 in `folder` is approved in `approval_path`."""
+    """Raise RuntimeError unless every packaged clip in `folder` is approved in `approval_path`."""
+    expected_sample_files(folder)
     if not approval_path.is_file():
         raise RuntimeError(f"caption approval record not found: {approval_path}")
     try:
@@ -1379,6 +1621,8 @@ def verify_caption_approval(folder: Path, approval_path: Path) -> None:
 
     problems: list[str] = []
     for item in _packaged_exports(folder):
+        if not item["captions_burned"]:
+            continue
         eid = item["export_id"]
         entry = exports.get(eid)
         if not isinstance(entry, Mapping):
@@ -1392,11 +1636,28 @@ def verify_caption_approval(folder: Path, approval_path: Path) -> None:
             problems.append(
                 f"{eid} ({item['job_id']}:{item['candidate_id']}): shipped MP4 hash changed"
             )
+            continue
+        needs_playback = entry.get("needs_full_playback") is True or (
+            entry.get("cue_source") != "rendered"
+        )
+        if needs_playback and entry.get("full_playback") is not True:
+            problems.append(
+                f"{eid} ({item['job_id']}:{item['candidate_id']}): legacy render requires "
+                "full_playback=true confirmation"
+            )
+            continue
+        if entry.get("cue_source") == "rendered":
+            cue_count = int(entry.get("cue_count") or 0)
+            frame_count = int(entry.get("frame_count") or 0)
+            if frame_count < cue_count:
+                problems.append(
+                    f"{eid} ({item['job_id']}:{item['candidate_id']}): contact sheets cover "
+                    f"{frame_count}/{cue_count} cues"
+                )
     if problems:
         raise RuntimeError(
             "visual caption approval required before building the ZIP "
-            f"(inspect contact sheets and set approved=true in {approval_path}): "
-            + "; ".join(problems)
+            f"(inspect contact sheets and update {approval_path}): " + "; ".join(problems)
         )
 
 
@@ -1466,6 +1727,12 @@ def main(
         bool,
         typer.Option(help="Skip exporting; verify --out and --approve-captions, then write --zip."),
     ] = False,
+    allow_legacy_results: Annotated[
+        bool,
+        typer.Option(
+            help="Allow results without #360 window_scores/viewer_moments (warns instead)."
+        ),
+    ] = False,
     work_dir: Annotated[
         Path | None, typer.Option(help="Keep the sandbox here (default: a temporary folder).")
     ] = None,
@@ -1486,20 +1753,20 @@ def main(
             )
         if not (out / "index.json").is_file():
             raise typer.BadParameter(f"--out ({out}) has no index.json to pack")
-        refuse_overlap(zip_path, (out,), "--zip", label="the sample output folder")
-        refuse_overlap(
-            zip_path.with_name(zip_path.name + ".part"),
-            (out,),
-            "partial zip",
-            label="the sample output folder",
-        )
+        source_roots = tuple(p.resolve() for p in (source_artifacts, source_data) if p is not None)
+        validate_zip_target(zip_path, out=out, source_roots=source_roots)
         refuse_overlap(
             approve_captions, (out,), "--approve-captions", label="the sample output folder"
         )
         try:
-            check_set(out)
+            check_set(out, require_walkthrough=not allow_legacy_results)
+            if allow_legacy_results and (missing := missing_walkthrough_fields(out)):
+                typer.echo(
+                    f"Warning: missing #360 walkthrough fields ({'; '.join(missing)})",
+                    err=True,
+                )
             verify_caption_approval(out, approve_captions)
-            size = write_zip(out, zip_path)
+            size = write_zip(out, zip_path, source_roots=source_roots)
         except (RuntimeError, ValueError, OSError) as exc:
             typer.echo(f"Error: {exc}", err=True)
             raise typer.Exit(1) from None
@@ -1520,17 +1787,24 @@ def main(
         else Path(tempfile.gettempdir()) / f"autoclipper-sample-review-{os.getpid()}"
     )
     log_path = review_log or (resolved_review_dir / "transcripts.txt")
+    separate_log = not paths_overlap(log_path, resolved_review_dir)
 
-    # Never allow non-public artifacts (review dir, review log, zip, partial zip, sandbox)
-    # to overlap either the source library or the public `--out` tree.
-    checked_paths: list[tuple[str, Path | None]] = [
-        ("--zip", zip_path),
-        ("partial zip", zip_path.with_name(zip_path.name + ".part") if zip_path else None),
+    if zip_path is not None:
+        validate_zip_target(zip_path, out=out, source_roots=roots)
+        if approve_captions is None:
+            raise typer.BadParameter(
+                "--zip requires --approve-captions <caption-review.json> after inspecting the "
+                "contact sheets (omit --zip first to build the set and review sheets, or use "
+                "--pack-only)"
+            )
+
+    # Never allow non-public artifacts (review dir, review log, sandbox) to overlap either the
+    # source library or the public `--out` tree.
+    for what, path in (
         ("--review-dir", resolved_review_dir),
         ("--review-log", log_path),
         ("--work-dir", work_dir),
-    ]
-    for what, path in checked_paths:
+    ):
         if path is not None:
             refuse_overlap(path, roots, what)
             refuse_overlap(path, (out,), what, label="the sample output folder")
@@ -1539,16 +1813,17 @@ def main(
             approve_captions, (out,), "--approve-captions", label="the sample output folder"
         )
 
-    if zip_path is not None and approve_captions is None:
-        raise typer.BadParameter(
-            "--zip requires --approve-captions <caption-review.json> after inspecting the contact "
-            "sheets (omit --zip first to build the set and review sheets, or use --pack-only)"
-        )
-
     drops = parse_drops(drop or [])
     tours = dict(parse_pairs(tour or [], "--tour"))
     out.parent.mkdir(parents=True, exist_ok=True)
+    resolved_review_dir.parent.mkdir(parents=True, exist_ok=True)
     staged = Path(tempfile.mkdtemp(prefix=f".{out.name}.staging-", dir=out.parent))
+    staged_review_dir = Path(
+        tempfile.mkdtemp(
+            prefix=f".{resolved_review_dir.name}.staging-", dir=resolved_review_dir.parent
+        )
+    )
+    staged_log: Path | None = None
     review = Review()
     summaries: list[dict[str, Any]] = []
     curation: dict[str, Any] = {}
@@ -1612,34 +1887,57 @@ def main(
         (staged / "index.json").write_text(
             json.dumps(index, ensure_ascii=False, indent=1), encoding="utf-8"
         )
-        check_set(staged)
+        check_set(staged, require_walkthrough=not allow_legacy_results)
+        if allow_legacy_results and (missing := missing_walkthrough_fields(staged)):
+            typer.echo(
+                f"Warning: missing #360 walkthrough fields ({'; '.join(missing)})",
+                err=True,
+            )
+        # Build contact sheets and review record against STAGING so any write error keeps the
+        # previous set at `out` (and previous review dir) completely untouched.
+        write_caption_review(
+            staged,
+            staged_review_dir,
+            rendered_cues=sandbox.rendered_cues,
+            previous=approve_captions or (resolved_review_dir / CAPTION_REVIEW_FILENAME),
+        )
+        if separate_log:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            staged_log = log_path.with_name(
+                f".{log_path.name}.part-{os.getpid()}-{secrets.token_hex(4)}"
+            )
+            review.write(staged_log)
+        else:
+            rel_log = log_path.resolve().relative_to(resolved_review_dir.resolve())
+            review.write(staged_review_dir / rel_log)
+        if zip_path is not None:
+            assert approve_captions is not None
+            verify_caption_approval(staged, approve_captions)
     except (RuntimeError, ValueError, OSError, httpx.HTTPError) as exc:
         shutil.rmtree(staged, ignore_errors=True)
-        review.write(log_path)
+        shutil.rmtree(staged_review_dir, ignore_errors=True)
+        if staged_log is not None:
+            staged_log.unlink(missing_ok=True)
         typer.echo(f"Error: {exc} (the previous set at {out} is unchanged)", err=True)
         raise typer.Exit(1) from None
     except BaseException:
         shutil.rmtree(staged, ignore_errors=True)
+        shutil.rmtree(staged_review_dir, ignore_errors=True)
+        if staged_log is not None:
+            staged_log.unlink(missing_ok=True)
         raise
+
     replace_folder(staged, out)
-    review.write(log_path)
-    review_record = write_caption_review(
-        out,
-        resolved_review_dir,
-        previous=approve_captions or (resolved_review_dir / CAPTION_REVIEW_FILENAME),
-    )
+    replace_folder(staged_review_dir, resolved_review_dir)
+    if staged_log is not None:
+        staged_log.replace(log_path)
+    review_record = resolved_review_dir / CAPTION_REVIEW_FILENAME
     total = sum(p.stat().st_size for p in out.rglob("*") if p.is_file())
     typer.echo(f"wrote {out} ({total / 1e6:.1f} MB, {len(all_dropped)} clip(s) dropped)")
     typer.echo(f"review transcripts (do not publish): {log_path}")
     typer.echo(f"visual caption review sheets + record: {review_record}")
     if zip_path is not None:
-        assert approve_captions is not None
-        try:
-            verify_caption_approval(out, approve_captions)
-        except RuntimeError as exc:
-            typer.echo(f"Error: {exc}", err=True)
-            raise typer.Exit(1) from None
-        size = write_zip(out, zip_path)
+        size = write_zip(out, zip_path, source_roots=roots)
         typer.echo(f"wrote {zip_path} ({size / 1e6:.1f} MB)")
 
 

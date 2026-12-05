@@ -1046,6 +1046,7 @@ def render_clip(
     facecam_detector: FacecamDetector | None = None,
     on_warning: Callable[[LayoutWarning], None] | None = None,
     on_framing: Callable[[ClipFraming], None] | None = None,
+    on_captions: Callable[[Sequence[CaptionLine]], None] | None = None,
     facecam_cache: FacecamCache | None = None,
     on_caption_lines: Callable[[Sequence[CaptionLine]], None] | None = None,
 ) -> ExportResult:
@@ -1073,6 +1074,7 @@ def render_clip(
             or when detection failed; the warning is also logged.
         on_framing: Called with the `ClipFraming` a ``stacked`` render framed with `frame_clip`
             uses (#301): its parts, the facecam and whether it was remembered.
+        on_captions: Called with the exact `CaptionLine` sequence burned into the clip.
         facecam_cache: Where `detect_facecam` keeps detections; defaults to the process-wide
             cache.
         on_caption_lines: With captions, called with the lines burned in (clip time), as
@@ -1155,6 +1157,7 @@ def render_clip(
         runner=runner,
         check_cut=check_exact,
         on_stage=report,
+        on_captions=on_captions,
         caption_style=caption_style,
         caption_options=spec.caption_options,
         on_caption_lines=on_caption_lines,
