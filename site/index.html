@@ -319,6 +319,26 @@
               </p>
             </li>
           </ol>
+          <!--
+            Links to the hosted sample app's /how-it-works walkthrough (#354, #347). Uses the same
+            sample-app host (autoclipper-sample.vercel.app) and primary sample job ID as the
+            Try it yourself links (docs/development/deploy.md); update the job ID if the sample
+            set is re-exported after #360 merges.
+          -->
+          <div class="how-more">
+            <p>
+              Want to see the math on a real stream? Walk through 10-second windows, z-scores, peak
+              picking and our dataset&nbsp;v1 validation numbers on a real analyzed stream — or open
+              <strong>How it works</strong> inside the app.
+            </p>
+            <a
+              class="btn btn-secondary btn-small"
+              href="https://autoclipper-sample.vercel.app/how-it-works?job=job_74ce1af90c5fb90c"
+              data-how-it-works-cta
+            >
+              See the math on a real stream
+            </a>
+          </div>
         </div>
       </section>
 
@@ -495,6 +515,13 @@ cd AutoClipper</code></pre>
               </div>
             </div>
           </div>
+          <!-- Links to the hosted sample walkthrough (#347, #354; same origin as docs/development/deploy.md). -->
+          <p class="get-how">
+            Prefer to inspect the ranking math in your browser first? Open the
+            <a href="https://autoclipper-sample.vercel.app/how-it-works?job=job_74ce1af90c5fb90c">
+              live How it works walkthrough</a>, or choose <strong>How it works</strong> in the
+            sidebar once the app is open to walk through your own analyses.
+          </p>
         </div>
       </section>
     </main>

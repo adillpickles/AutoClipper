@@ -1,0 +1,377 @@
+{
+  "schema_version": "1.1",
+  "generated_at": "2026-10-10T12:00:00Z",
+  "vod": {
+    "video_id": "9100000001",
+    "title": "synthetic stream: ranked grind",
+    "broadcaster_id": "9000000001",
+    "broadcaster_display_name": "User_001",
+    "duration_s": 256.0,
+    "created_at": "2026-09-07T19:24:00Z"
+  },
+  "scorer": {
+    "kind": "heuristic",
+    "name": "chat_loudness",
+    "run_id": null
+  },
+  "n_viewer_clips_total": 6,
+  "warnings": [],
+  "candidates": [
+    {
+      "candidate_id": "c001",
+      "rank": 1,
+      "score": 3.281284613384091,
+      "start_s": 47.39,
+      "end_s": 90.0,
+      "source": "both",
+      "n_viewer_clips": 3,
+      "top_signals": [
+        "audio_rms_rz",
+        "chat_msg_rate_rz",
+        "chat_msg_rate_lead1"
+      ],
+      "title": "Loud audio & laughing chat",
+      "reason": "Chat erupted in laughter while the stream hit its loudest point, and a few viewers clipped it",
+      "signal_details": [
+        {
+          "kind": "chat_rate",
+          "label": "Chat rate",
+          "detail": "7× usual stream rate (z=3.7)"
+        },
+        {
+          "kind": "chat_laugh",
+          "label": "Chat reaction",
+          "detail": "Laughs made up 41% of messages (reactions z=3.8)"
+        },
+        {
+          "kind": "chat_events",
+          "label": "Stream events",
+          "detail": "2 stream events in chat"
+        },
+        {
+          "kind": "chat_emotes",
+          "label": "Emote density",
+          "detail": "64% emotes in peak window"
+        },
+        {
+          "kind": "chat_caps",
+          "label": "All-caps chat",
+          "detail": "55% uppercase letters in peak window"
+        },
+        {
+          "kind": "audio_loudness",
+          "label": "Audio loudness",
+          "detail": "Loudest moment of the stream (z=3.0)"
+        },
+        {
+          "kind": "viewer_clips",
+          "label": "Viewer clips",
+          "detail": "3 viewer clips overlap this moment (3× this stream's usual clip rate)"
+        },
+        {
+          "kind": "pause_snap",
+          "label": "Speech boundaries",
+          "detail": "Start aligned to a speech pause"
+        }
+      ],
+      "signal_strength": {
+        "chat_z": 3.71,
+        "audio_z": 3.02
+      },
+      "display_score": 77,
+      "grades": {
+        "chat": {
+          "grade": "A",
+          "note": "Far more laughing in chat than usual"
+        },
+        "audio": {
+          "grade": "A",
+          "note": "The loudest moment of the stream"
+        },
+        "viewer_clips": {
+          "grade": "B",
+          "note": "Clipped more than a typical moment of this stream, which gets clipped a lot"
+        }
+      }
+    },
+    {
+      "candidate_id": "c002",
+      "rank": 2,
+      "score": 3.0997533102094827,
+      "start_s": 130.0,
+      "end_s": 175.0,
+      "source": "both",
+      "n_viewer_clips": 2,
+      "top_signals": ["audio_rms_rz", "audio_rms_max_z", "chat_unique_rate_z"],
+      "title": "Loud audio spike",
+      "reason": "The audio got loud",
+      "signal_details": [
+        {
+          "kind": "chat_rate",
+          "label": "Chat rate",
+          "detail": "3× usual stream rate (z=1.5)"
+        },
+        {
+          "kind": "chat_unique",
+          "label": "Unique chatters",
+          "detail": "Different people chatting (z=1.8)"
+        },
+        {
+          "kind": "chat_laugh",
+          "label": "Chat reaction",
+          "detail": "Laughs made up 53% of messages (reactions z=1.5)"
+        },
+        {
+          "kind": "chat_events",
+          "label": "Stream events",
+          "detail": "3 stream events in chat"
+        },
+        {
+          "kind": "chat_emotes",
+          "label": "Emote density",
+          "detail": "73% emotes in peak window"
+        },
+        {
+          "kind": "chat_caps",
+          "label": "All-caps chat",
+          "detail": "66% uppercase letters in peak window"
+        },
+        {
+          "kind": "audio_loudness",
+          "label": "Audio loudness",
+          "detail": "Peak loudness (z=2.5)"
+        },
+        {
+          "kind": "viewer_clips",
+          "label": "Viewer clips",
+          "detail": "2 viewer clips overlap this moment (1.9× this stream's usual clip rate)"
+        }
+      ],
+      "signal_strength": {
+        "chat_z": 1.51,
+        "audio_z": 2.47
+      },
+      "display_score": 58,
+      "grades": {
+        "chat": {
+          "grade": "C",
+          "note": "A few more people chatting than usual"
+        },
+        "audio": {
+          "grade": "B",
+          "note": "Clearly louder than usual for this stream"
+        },
+        "viewer_clips": {
+          "grade": "C",
+          "note": "Clipped about as much as a typical moment of this stream, which gets clipped a lot"
+        }
+      }
+    },
+    {
+      "candidate_id": "c003",
+      "rank": 3,
+      "score": 1.6424193211124156,
+      "start_s": 200.0,
+      "end_s": 245.0,
+      "source": "both",
+      "n_viewer_clips": 1,
+      "top_signals": [
+        "chat_unique_rate_z",
+        "chat_msg_rate_rz",
+        "chat_msg_rate_lead1"
+      ],
+      "title": "Laughing chat",
+      "reason": "Chat laughed",
+      "signal_details": [
+        {
+          "kind": "chat_rate",
+          "label": "Chat rate",
+          "detail": "4× usual stream rate (z=1.8)"
+        },
+        {
+          "kind": "chat_unique",
+          "label": "Unique chatters",
+          "detail": "Different people chatting (z=2.1)"
+        },
+        {
+          "kind": "chat_laugh",
+          "label": "Chat reaction",
+          "detail": "Laughs made up 36% of messages (reactions z=1.6)"
+        },
+        {
+          "kind": "chat_events",
+          "label": "Stream events",
+          "detail": "2 stream events in chat"
+        },
+        {
+          "kind": "chat_emotes",
+          "label": "Emote density",
+          "detail": "66% emotes in peak window"
+        },
+        {
+          "kind": "chat_caps",
+          "label": "All-caps chat",
+          "detail": "52% uppercase letters in peak window"
+        },
+        {
+          "kind": "audio_loudness",
+          "label": "Audio loudness",
+          "detail": "Peak loudness (z=1.8)"
+        },
+        {
+          "kind": "viewer_clips",
+          "label": "Viewer clips",
+          "detail": "1 viewer clip overlaps this moment (0.9× this stream's usual clip rate)"
+        }
+      ],
+      "signal_strength": {
+        "chat_z": 1.81,
+        "audio_z": 1.79
+      },
+      "display_score": 54,
+      "grades": {
+        "chat": {
+          "grade": "B",
+          "note": "Clearly more people chatting than usual"
+        },
+        "audio": {
+          "grade": "C",
+          "note": "A little louder than usual"
+        },
+        "viewer_clips": {
+          "grade": "D",
+          "note": "Clipped less than a typical moment of this stream, which gets clipped a lot"
+        }
+      }
+    },
+    {
+      "candidate_id": "c004",
+      "rank": 4,
+      "score": -0.7491460789429254,
+      "start_s": 0.0,
+      "end_s": 40.0,
+      "source": "discovered",
+      "n_viewer_clips": 0,
+      "top_signals": [],
+      "title": "Quiet stream moment",
+      "reason": "Nothing stood out much here",
+      "signal_details": [
+        {
+          "kind": "chat_rate",
+          "label": "Chat rate",
+          "detail": "0.5× usual stream rate (z=-0.3)"
+        },
+        {
+          "kind": "chat_unique",
+          "label": "Unique chatters",
+          "detail": "Different people chatting (z=-0.2)"
+        },
+        {
+          "kind": "audio_loudness",
+          "label": "Audio loudness",
+          "detail": "Peak loudness (z=-0.4)"
+        }
+      ],
+      "signal_strength": {
+        "chat_z": -0.32,
+        "audio_z": -0.43
+      },
+      "display_score": 6,
+      "grades": {
+        "chat": {
+          "grade": "D",
+          "note": "Chat was quieter than usual"
+        },
+        "audio": {
+          "grade": "D",
+          "note": "Quieter than usual for this stream"
+        },
+        "viewer_clips": {
+          "grade": "D",
+          "note": "Viewers clipped other moments of this stream, but not this one"
+        }
+      }
+    }
+  ],
+  "n_chat_messages": 434,
+  "n_windows": 26,
+  "activity": {
+    "step_s": 10.0,
+    "chat": [
+      0.8, 0.3, 0.3, 0.6, 0.5, 0.5, 0.6, 11.8, 0.5, 0.3, 0.0, 0.0, 0.5, 0.4,
+      0.7, 4.9, 5.8, 0.6, 0.4, 0.3, 0.6, 0.6, 6.6, 4.5, 0.8, 0.667
+    ],
+    "loudness": [
+      -30.5, -30.3, -31.4, -33.3, -30.5, -30.2, -17.5, -32.1, -30.4, -31.5,
+      -31.5, -30.7, -31.1, -30.8, -26.0, -21.1, -32.9, -31.5, -29.9, -31.1,
+      -30.0, -22.6, -30.6, -31.1, -31.5, -31.8
+    ]
+  },
+  "window_scores": {
+    "start_s": 0.0,
+    "window_s": 10.0,
+    "stride_s": 10.0,
+    "scores": [
+      -0.7491460789429254, -0.9340926360463884, -0.9358797108151818,
+      -0.8255277957225455, -0.8608393836493186, -0.860515642886923,
+      2.622629201138952, 3.281284613384091, -0.862121450264677,
+      -0.9337365962650928, -1.0435186161969812, -1.0443418778811853,
+      -0.8596746678532663, -0.8995112995158614, 2.1145257578996337,
+      3.0997533102094827, 1.0816967992003848, -0.8255338069947136,
+      -0.8966742168360582, -0.9362707128174895, -0.8249391085216855,
+      1.3937825357839126, 1.6424193211124156, 0.6059201287929634,
+      -0.7498284412924121, -0.8126952131888775
+    ],
+    "smoothed": [
+      -0.8416193574946569, -0.8730394752681652, -0.8985000475280386,
+      -0.8740822967290153, -0.8489609407529292, 0.30042472486757027,
+      1.6811327238787068, 1.6805974547527887, 0.4951421889514405,
+      -0.9464588875755835, -1.0071990301144196, -0.9825117206438106,
+      -0.9345092817501041, 0.11844659684350207, 1.4382559228644185,
+      2.0986586224365005, 1.118638767471718, -0.2135037415434622,
+      -0.8861595788827535, -0.8859613460584109, -0.12247576185175402,
+      0.7370875827915477, 1.2140406618964308, 0.4995036695376558,
+      -0.31886784189610856, -0.7812618272406446
+    ],
+    "smooth_windows": 3,
+    "min_gap_s": 60.0,
+    "rules_applied": true,
+    "peak_indices": [0, 7, 15, 22],
+    "kept_peak_indices": [0, 7, 15, 22],
+    "candidate_peaks": [
+      {
+        "candidate_id": "c001",
+        "window_index": 7
+      },
+      {
+        "candidate_id": "c002",
+        "window_index": 15
+      },
+      {
+        "candidate_id": "c003",
+        "window_index": 22
+      },
+      {
+        "candidate_id": "c004",
+        "window_index": 0
+      }
+    ]
+  },
+  "viewer_moments": [
+    {
+      "start_s": 41.0,
+      "end_s": 80.5,
+      "n_clips": 3
+    },
+    {
+      "start_s": 126.0,
+      "end_s": 174.0,
+      "n_clips": 2
+    },
+    {
+      "start_s": 198.0,
+      "end_s": 228.0,
+      "n_clips": 1
+    }
+  ]
+}

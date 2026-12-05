@@ -41,7 +41,7 @@ from typing import Final
 import numpy as np
 import polars as pl
 
-from autoclipper.analysis import MAX_CANDIDATES, Candidate, Source
+from autoclipper.analysis import MAX_CANDIDATES, Candidate, CandidatePeak, Source, WindowScores
 from autoclipper.models.pauses import PauseSnapParams, snap_interval_to_wav
 from autoclipper.schemas import CLIP_LENGTHS_S, ClipLength
 
@@ -162,6 +162,32 @@ def generate_candidates(
         ValueError: A column is missing or null, a score or bound isn't finite, windows overlap,
             `duration_s` isn't positive, or `bounds_s` isn't a span inside the VOD.
     """
+    candidates, _ = generate_candidates_with_trace(
+        scores,
+        duration_s=duration_s,
+        features=features,
+        moments=moments,
+        params=params,
+        audio_path=audio_path,
+        pause_snap=pause_snap,
+        bounds_s=bounds_s,
+    )
+    return candidates
+
+
+def generate_candidates_with_trace(
+    scores: pl.DataFrame,
+    *,
+    duration_s: float,
+    features: pl.DataFrame | None = None,
+    moments: Sequence[MomentInput] = (),
+    params: CandidateParams | None = None,
+    audio_path: Path | None = None,
+    pause_snap: PauseSnapParams | None = None,
+    bounds_s: tuple[float, float] | None = None,
+    rules_applied: bool = False,
+) -> tuple[list[Candidate], WindowScores | None]:
+    """Like `generate_candidates`, also returning the per-window score and peak trace (#354)."""
     params = params or CandidateParams()
     if not (math.isfinite(duration_s) and duration_s > 0):
         raise ValueError(f"duration_s must be positive, got {duration_s!r}")
@@ -170,7 +196,7 @@ def generate_candidates(
         raise ValueError(f"bounds_s must be a span inside [0, {duration_s}], got {bounds_s!r}")
     windows = _checked_scores(scores)
     if windows.height == 0:
-        return []
+        return [], None
     starts = windows["start_s"].to_numpy()
     ends = windows["end_s"].to_numpy()
     raw = windows["score"].to_numpy()
@@ -186,9 +212,9 @@ def generate_candidates(
     half = params.smooth_windows // 2
     peaks = sorted(
         {
-            lo + int(np.argmax(raw[lo : hi + 1]))
+            lo_i + int(np.argmax(raw[lo_i : hi_i + 1]))
             for i in _peaks(smoothed)
-            for lo, hi in [(max(0, i - half), min(len(raw) - 1, i + half))]
+            for lo_i, hi_i in [(max(0, i - half), min(len(raw) - 1, i + half))]
         }
     )
     # Suppression and ranking use the same score: the peak window's raw score.
@@ -213,7 +239,7 @@ def generate_candidates(
             (lo, hi),
             params,
         )
-        discovered.append(_Draft(float(raw[index]), start, end, peak, "discovered", set()))
+        discovered.append(_Draft(float(raw[index]), start, end, peak, index, "discovered", set()))
 
     # The shortlist orders discovered peaks by score, then start. Snap discovered bounds before
     # attributing viewer-clip moments so `source` (`both` vs `discovered` / `viewer_clips`) and
@@ -281,7 +307,7 @@ def generate_candidates(
                 bounds=(lo, hi),
             )
         clipped.append(
-            _Draft(float(raw[best]), start, end, peak, "viewer_clips", set(moment.clip_ids))
+            _Draft(float(raw[best]), start, end, peak, best, "viewer_clips", set(moment.clip_ids))
         )
 
     # The shortlist: the best `shortlist_k` discovered peaks (merged or not), then every
@@ -292,10 +318,12 @@ def generate_candidates(
     drafts.sort(key=lambda d: (-d.score, d.start))
     drafts = drafts[:MAX_CANDIDATES]
     candidates: list[Candidate] = []
+    candidate_peaks: list[CandidatePeak] = []
     for rank, draft in enumerate(drafts, start=1):
+        cid = f"c{rank:03d}"
         candidates.append(
             Candidate(
-                candidate_id=f"c{rank:03d}",
+                candidate_id=cid,
                 rank=rank,
                 score=draft.score,
                 start_s=draft.start,
@@ -305,7 +333,33 @@ def generate_candidates(
                 top_signals=_top_signals(signals, starts, ends, draft, params),
             )
         )
-    return candidates
+        candidate_peaks.append(CandidatePeak(candidate_id=cid, window_index=draft.peak_index))
+
+    stride_s = float(starts[1] - starts[0]) if len(starts) > 1 else float(ends[0] - starts[0])
+    window_s = float(ends[0] - starts[0])
+    expected_starts = float(starts[0]) + np.arange(len(starts), dtype=np.float64) * stride_s
+    expected_ends = np.minimum(expected_starts + window_s, duration_s)
+    uniform = bool(np.allclose(starts, expected_starts, rtol=0.0, atol=1e-6)) and bool(
+        np.allclose(ends, expected_ends, rtol=0.0, atol=1e-6)
+    )
+    trace = (
+        WindowScores(
+            start_s=float(starts[0]),
+            window_s=window_s,
+            stride_s=stride_s,
+            scores=tuple(float(v) for v in raw),
+            smoothed=tuple(float(v) for v in smoothed),
+            smooth_windows=params.smooth_windows,
+            min_gap_s=params.min_gap_s,
+            rules_applied=rules_applied,
+            peak_indices=tuple(int(i) for i in peaks),
+            kept_peak_indices=tuple(sorted(int(i) for i in kept)),
+            candidate_peaks=tuple(candidate_peaks),
+        )
+        if uniform
+        else None
+    )
+    return candidates, trace
 
 
 @dataclass(slots=True)
@@ -314,6 +368,7 @@ class _Draft:
     start: float
     end: float
     peak: tuple[float, float]
+    peak_index: int
     source: Source
     clip_ids: set[str]
 
