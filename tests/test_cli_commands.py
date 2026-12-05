@@ -624,19 +624,30 @@ def test_serve_exits_with_external_failure_when_sample_media_fails(
     assert "can't generate the sample videos" in _plain(result.output)
 
 
-def test_serve_pipeline_starts_when_sample_media_fails_without_ffmpeg(
+def test_serve_pipeline_starts_without_generating_sample_media(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # Pipeline mode makes the sample video on first use, so startup never waits on FFmpeg (#70).
     def _fail_samples(_dir: Path) -> api_service_mod.SampleMedia:
-        raise FFmpegError("ffmpeg missing")
+        raise AssertionError("pipeline serve must not generate the sample video at startup")
 
     lexicon_path = Path(__file__).resolve().parents[1] / "configs" / "lexicon.yaml"
     channels_path = Path(__file__).resolve().parents[1] / "configs" / "channels.yaml"
     uvicorn_calls: list[tuple[str, int]] = []
+    app_kwargs: list[dict[str, object]] = []
+    service_kwargs: list[dict[str, Any]] = []
+
+    def _service(**kwargs: object) -> object:
+        service_kwargs.append(kwargs)
+        return object()
+
+    def _create_app(*_args: object, **kwargs: object) -> object:
+        app_kwargs.append(kwargs)
+        return object()
 
     monkeypatch.setattr(api_service_mod, "ensure_sample_media", _fail_samples)
-    monkeypatch.setattr(api_service_mod, "MockService", lambda **_kwargs: object())
-    monkeypatch.setattr(api_app_mod, "create_app", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(api_service_mod, "MockService", _service)
+    monkeypatch.setattr(api_app_mod, "create_app", _create_app)
     monkeypatch.setattr(
         uvicorn,
         "run",
@@ -655,12 +666,18 @@ def test_serve_pipeline_starts_when_sample_media_fails_without_ffmpeg(
             str(lexicon_path),
             "--channels",
             str(channels_path),
+            "--allowed-hosts",
+            "127.0.0.1:8124, localhost:8124",
+            "--instance-id",
+            "launch-1",
         ],
     )
 
     assert result.exit_code == ExitCode.SUCCESS, result.output
-    assert "couldn't prepare sample videos" in _plain(result.output)
     assert uvicorn_calls == [("127.0.0.1", 8124)]
+    assert service_kwargs[0]["samples"].preview.name == "preview.mp4"
+    assert app_kwargs[0]["allowed_hosts"] == ["127.0.0.1:8124", " localhost:8124"]
+    assert app_kwargs[0]["instance_id"] == "launch-1"
 
 
 def test_serve_pipeline_exits_with_user_error_for_bad_lexicon(

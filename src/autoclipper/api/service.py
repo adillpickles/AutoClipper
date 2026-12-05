@@ -950,7 +950,8 @@ class MockService:
     """The backend's state and background work.
 
     Args:
-        samples: The sample MP4s (`ensure_sample_media`).
+        samples: The sample MP4s (`ensure_sample_media`). A file that isn't there yet is
+            generated on first use (`autoclipper serve` in pipeline mode starts without it, #70).
         output_dir: Where export and highlights files go (``exports/`` and ``highlights/``, one
             file per ID).
         step_s: Seconds each stage takes, so ``queued`` and ``running`` are visible; 0 in tests.
@@ -1035,6 +1036,7 @@ class MockService:
     _uploads: dict[str, Path] = field(default_factory=dict, init=False)
     _media: dict[str, Path] = field(default_factory=dict, init=False)
     _preview_media_id: str = field(default="", init=False)
+    _sample_lock: threading.Lock = field(default_factory=threading.Lock, init=False)
     _file_media: dict[str, _FileMediaState] = field(default_factory=dict, init=False)
     _segments: dict[tuple[str, str], _SegmentState] = field(default_factory=dict, init=False)
     _filmstrips: dict[_FilmstripKey, _FilmstripState] = field(default_factory=dict, init=False)
@@ -2376,12 +2378,28 @@ class MockService:
         """The file behind a media ID (`404 media_not_found`)."""
         with self._lock:
             path = self._media.get(media_id)
+        if path is not None and media_id == self._preview_media_id:
+            with contextlib.suppress(FFmpegError):
+                path = self._sample_preview()
         if path is None or not path.is_file():
             raise ApiException(
                 404,
                 "media_not_found",
                 "This video is no longer available. Reload the moment to get a new link.",
             )
+        return path
+
+    def _sample_preview(self) -> Path:
+        """The sample video, generated now if the server started without it (#70).
+
+        Raises:
+            FFmpegError: FFmpeg is missing or failed.
+        """
+        path = self.samples.preview
+        if not path.is_file():
+            with self._sample_lock:
+                if not path.is_file():
+                    ensure_sample_media(path.parent)
         return path
 
     # --- Framing and clip timeline (#259) ------------------------------------------------------
@@ -3031,7 +3049,8 @@ class MockService:
                 source = self._source_video_path_locked(job)
                 return None if source is None or not source.is_file() else (source, 0.0, None)
             if not self._needs_segment(job):
-                return self.samples.preview, 0.0, None
+                sample = self.samples.preview
+                return (sample, 0.0, None) if sample.is_file() else None
             state = self._segments.get((job.job_id, candidate.candidate_id))
             if (
                 state is None
@@ -5264,7 +5283,11 @@ class MockService:
                 raise _MediaUnavailable("local_file_missing", _LOCAL_FILE_MISSING)
             return source, 0.0, None
         if not self._needs_segment(job):
-            return self.samples.preview, 0.0, None
+            try:
+                return self._sample_preview(), 0.0, None
+            except FFmpegError as exc:
+                log.warning("sample video unavailable job_id=%s: %s", job.job_id, exc)
+                raise _MediaUnavailable("source_unavailable", _SOURCE_EXPORT_UNAVAILABLE) from exc
         segment = self._segment_for_render(
             job, candidate, begin_needed_s, end_needed_s, lease_path=True
         )
