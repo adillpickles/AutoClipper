@@ -62,10 +62,12 @@ namespace AutoClipper.Launcher
         private readonly AccentProgressBar _progressBar;
         private readonly Button _cancelButton;
         private readonly Button _openLogsButton;
+        private readonly Button _repairButton;
         private readonly TextBox _errorBox;
         private readonly Action _onCancel;
         private string _logFolder;
         private bool _inErrorState;
+        private Action _onRepair;
 
         public SetupForm(string heading, string initialStatus, Icon appIcon, Action onCancel)
         {
@@ -154,6 +156,26 @@ namespace AutoClipper.Launcher
             };
             Controls.Add(_openLogsButton);
 
+            _repairButton = new Button();
+            _repairButton.Text = "Repair";
+            _repairButton.FlatStyle = FlatStyle.Flat;
+            _repairButton.BackColor = Color.FromArgb(39, 39, 42);
+            _repairButton.ForeColor = Color.FromArgb(244, 244, 245);
+            _repairButton.FlatAppearance.BorderColor = Color.FromArgb(63, 63, 70);
+            _repairButton.Size = new Size(92, 32);
+            _repairButton.Location = new Point(244, 192);
+            _repairButton.Visible = false;
+            _repairButton.Click += delegate
+            {
+                Action repair = _onRepair;
+                if (repair != null)
+                {
+                    repair();
+                }
+                Close();
+            };
+            Controls.Add(_repairButton);
+
             _cancelButton = new Button();
             _cancelButton.Text = "Cancel";
             _cancelButton.FlatStyle = FlatStyle.Flat;
@@ -225,17 +247,25 @@ namespace AutoClipper.Launcher
 
         public void ShowErrorSafe(string heading, string readableMessage, string logPath)
         {
+            ShowErrorSafe(heading, readableMessage, logPath, null);
+        }
+
+        /// <summary>Show a readable error; with <paramref name="onRepair"/> a Repair button reruns setup.</summary>
+        public void ShowErrorSafe(string heading, string readableMessage, string logPath, Action onRepair)
+        {
             if (IsDisposed)
             {
                 return;
             }
             if (InvokeRequired)
             {
-                try { Invoke(new Action(delegate { ShowErrorSafe(heading, readableMessage, logPath); })); }
+                try { Invoke(new Action(delegate { ShowErrorSafe(heading, readableMessage, logPath, onRepair); })); }
                 catch { }
                 return;
             }
             _inErrorState = true;
+            _onRepair = onRepair;
+            _repairButton.Visible = onRepair != null;
             _logFolder = !string.IsNullOrEmpty(logPath) ? Path.GetDirectoryName(logPath) : null;
 
             ClientSize = new Size(460, 242);
@@ -278,6 +308,24 @@ namespace AutoClipper.Launcher
             NativeMethods.FocusWindow(Handle);
         }
 
+        /// <summary>Ask a yes/no question over this window from any thread.</summary>
+        public bool AskYesNoSafe(string question)
+        {
+            if (IsDisposed)
+            {
+                return false;
+            }
+            if (InvokeRequired)
+            {
+                bool answer = false;
+                try { Invoke(new Action(delegate { answer = AskYesNoSafe(question); })); }
+                catch { }
+                return answer;
+            }
+            return MessageBox.Show(this, question, "AutoClipper", MessageBoxButtons.YesNo, MessageBoxIcon.Warning)
+                == DialogResult.Yes;
+        }
+
         public void CloseSafe()
         {
             if (IsDisposed)
@@ -301,13 +349,19 @@ namespace AutoClipper.Launcher
     /// </summary>
     internal sealed class FallbackControlForm : Form
     {
-        public FallbackControlForm(string webUrl, Icon appIcon)
+        private readonly Timer _healthTimer;
+        private string _failedServer;
+
+        /// <summary>The server ("backend" or "web") that stopped while this window was open, if any.</summary>
+        public string FailedServer { get { return _failedServer; } }
+
+        public FallbackControlForm(string webUrl, Icon appIcon, Func<string> failedServer)
         {
             Text = "AutoClipper";
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(400, 148);
+            ClientSize = new Size(420, 172);
             BackColor = Color.FromArgb(14, 14, 16);
             ForeColor = Color.FromArgb(244, 244, 245);
             Font = new Font("Segoe UI", 9.5f, FontStyle.Regular);
@@ -324,10 +378,11 @@ namespace AutoClipper.Launcher
             Controls.Add(heading);
 
             Label sub = new Label();
-            sub.Text = "Close this window to stop AutoClipper's local servers.";
+            sub.Text = "AutoClipper opened in your browser. Closing the browser tab doesn't stop it: "
+                + "use Quit AutoClipper (or close this window) when you're done.";
             sub.ForeColor = Color.FromArgb(161, 161, 170);
             sub.Location = new Point(22, 52);
-            sub.Size = new Size(356, 22);
+            sub.Size = new Size(376, 54);
             Controls.Add(sub);
 
             Button openBtn = new Button();
@@ -338,7 +393,7 @@ namespace AutoClipper.Launcher
             openBtn.Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
             openBtn.FlatAppearance.BorderSize = 0;
             openBtn.Size = new Size(146, 34);
-            openBtn.Location = new Point(22, 92);
+            openBtn.Location = new Point(22, 116);
             openBtn.Click += delegate
             {
                 try { Process.Start(new ProcessStartInfo(webUrl) { UseShellExecute = true }); }
@@ -353,9 +408,25 @@ namespace AutoClipper.Launcher
             quitBtn.ForeColor = Color.FromArgb(244, 244, 245);
             quitBtn.FlatAppearance.BorderColor = Color.FromArgb(63, 63, 70);
             quitBtn.Size = new Size(126, 34);
-            quitBtn.Location = new Point(252, 92);
+            quitBtn.Location = new Point(272, 116);
             quitBtn.Click += delegate { Close(); };
             Controls.Add(quitBtn);
+
+            // A server that stops ends this window, so it never claims AutoClipper is running.
+            _healthTimer = new Timer();
+            _healthTimer.Interval = 500;
+            _healthTimer.Tick += delegate
+            {
+                string failed = failedServer();
+                if (failed != null)
+                {
+                    _healthTimer.Stop();
+                    _failedServer = failed;
+                    Close();
+                }
+            };
+            _healthTimer.Start();
+            FormClosed += delegate { _healthTimer.Stop(); _healthTimer.Dispose(); };
 
             HandleCreated += delegate
             {

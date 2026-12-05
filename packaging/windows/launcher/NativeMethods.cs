@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
+using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -11,10 +11,83 @@ namespace AutoClipper.Launcher
         public const uint ASFW_ANY = 0xFFFFFFFF;
         public const int SW_SHOW = 5;
         public const int SW_RESTORE = 9;
+
+        public const uint CREATE_SUSPENDED = 0x00000004;
+        public const uint CREATE_NEW_PROCESS_GROUP = 0x00000200;
+        public const uint CREATE_UNICODE_ENVIRONMENT = 0x00000400;
+        public const uint CREATE_NO_WINDOW = 0x08000000;
+        public const uint EXTENDED_STARTUPINFO_PRESENT = 0x00080000;
+        public const int STARTF_USESTDHANDLES = 0x00000100;
+        public const uint HANDLE_FLAG_INHERIT = 0x00000001;
+        public const uint WAIT_OBJECT_0 = 0;
+        public const uint INFINITE = 0xFFFFFFFF;
+        public static readonly IntPtr PROC_THREAD_ATTRIBUTE_HANDLE_LIST = new IntPtr(0x00020002);
+
+        public const uint GENERIC_READ = 0x80000000;
+        public const uint FILE_SHARE_READ = 0x00000001;
+        public const uint FILE_SHARE_WRITE = 0x00000002;
+        public const uint OPEN_EXISTING = 3;
+        public static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
+
+        public const uint PIPE_ACCESS_DUPLEX = 0x00000003;
+        public const uint FILE_FLAG_FIRST_PIPE_INSTANCE = 0x00080000;
+        public const uint FILE_FLAG_OVERLAPPED = 0x40000000;
+        public const uint PIPE_TYPE_BYTE = 0x00000000;
+        public const uint PIPE_READMODE_BYTE = 0x00000000;
+        public const uint PIPE_WAIT = 0x00000000;
+        public const uint PIPE_REJECT_REMOTE_CLIENTS = 0x00000008;
+
         private const int JobObjectExtendedLimitInformation = 9;
         private const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
 
         public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct SECURITY_ATTRIBUTES
+        {
+            public int nLength;
+            public IntPtr lpSecurityDescriptor;
+            public int bInheritHandle;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        public struct STARTUPINFO
+        {
+            public int cb;
+            public string lpReserved;
+            public string lpDesktop;
+            public string lpTitle;
+            public int dwX;
+            public int dwY;
+            public int dwXSize;
+            public int dwYSize;
+            public int dwXCountChars;
+            public int dwYCountChars;
+            public int dwFillAttribute;
+            public int dwFlags;
+            public short wShowWindow;
+            public short cbReserved2;
+            public IntPtr lpReserved2;
+            public IntPtr hStdInput;
+            public IntPtr hStdOutput;
+            public IntPtr hStdError;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        public struct STARTUPINFOEX
+        {
+            public STARTUPINFO StartupInfo;
+            public IntPtr lpAttributeList;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct PROCESS_INFORMATION
+        {
+            public IntPtr hProcess;
+            public IntPtr hThread;
+            public int dwProcessId;
+            public int dwThreadId;
+        }
 
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(
@@ -80,6 +153,12 @@ namespace AutoClipper.Launcher
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
 
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern IntPtr CreateJobObject(IntPtr lpJobAttributes, string lpName);
 
@@ -94,10 +173,99 @@ namespace AutoClipper.Launcher
         private static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
 
         [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool IsProcessInJob(IntPtr hProcess, IntPtr hJob, out bool result);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool TerminateJobObject(IntPtr hJob, uint uExitCode);
 
         [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern bool CloseHandle(IntPtr hObject);
+        public static extern bool CloseHandle(IntPtr hObject);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern bool CreateProcessW(
+            string lpApplicationName,
+            StringBuilder lpCommandLine,
+            IntPtr lpProcessAttributes,
+            IntPtr lpThreadAttributes,
+            bool bInheritHandles,
+            uint dwCreationFlags,
+            IntPtr lpEnvironment,
+            string lpCurrentDirectory,
+            ref STARTUPINFOEX lpStartupInfo,
+            out PROCESS_INFORMATION lpProcessInformation);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool InitializeProcThreadAttributeList(
+            IntPtr lpAttributeList,
+            int dwAttributeCount,
+            int dwFlags,
+            ref IntPtr lpSize);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool UpdateProcThreadAttribute(
+            IntPtr lpAttributeList,
+            uint dwFlags,
+            IntPtr attribute,
+            IntPtr lpValue,
+            IntPtr cbSize,
+            IntPtr lpPreviousValue,
+            IntPtr lpReturnSize);
+
+        [DllImport("kernel32.dll")]
+        public static extern void DeleteProcThreadAttributeList(IntPtr lpAttributeList);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern uint ResumeThread(IntPtr hThread);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool TerminateProcess(IntPtr hProcess, uint uExitCode);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool GetExitCodeProcess(IntPtr hProcess, out uint lpExitCode);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool CreatePipe(
+            out IntPtr hReadPipe,
+            out IntPtr hWritePipe,
+            ref SECURITY_ATTRIBUTES lpPipeAttributes,
+            int nSize);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool SetHandleInformation(IntPtr hObject, uint dwMask, uint dwFlags);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern IntPtr CreateFileW(
+            string lpFileName,
+            uint dwDesiredAccess,
+            uint dwShareMode,
+            ref SECURITY_ATTRIBUTES lpSecurityAttributes,
+            uint dwCreationDisposition,
+            uint dwFlagsAndAttributes,
+            IntPtr hTemplateFile);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern IntPtr CreateNamedPipeW(
+            string lpName,
+            uint dwOpenMode,
+            uint dwPipeMode,
+            uint nMaxInstances,
+            uint nOutBufferSize,
+            uint nInBufferSize,
+            uint nDefaultTimeOut,
+            ref SECURITY_ATTRIBUTES lpSecurityAttributes);
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            string StringSecurityDescriptor,
+            uint StringSDRevision,
+            out IntPtr SecurityDescriptor,
+            IntPtr SecurityDescriptorSize);
+
+        [DllImport("kernel32.dll")]
+        public static extern IntPtr LocalFree(IntPtr hMem);
 
         [StructLayout(LayoutKind.Sequential)]
         private struct RECT
@@ -144,48 +312,70 @@ namespace AutoClipper.Launcher
             public UIntPtr PeakJobMemoryUsed;
         }
 
-        public static IntPtr FindVisibleWindowForProcess(int processId)
+        private const uint GW_OWNER = 4;
+
+        /// <summary>
+        /// The browser's top-level app window for <paramref name="processId"/>: a visible,
+        /// unowned frame window with a title. When <paramref name="requireChromiumClass"/> is
+        /// true (Edge/Chrome), only Chromium's <c>Chrome_WidgetWin_1</c> frame matches. Minimized
+        /// windows count, so a minimized app is never mistaken for a closed one.
+        /// </summary>
+        public static IntPtr FindAppWindowForProcess(int processId)
+        {
+            return FindAppWindowForProcess(processId, true);
+        }
+
+        public static IntPtr FindAppWindowForProcess(int processId, bool requireChromiumClass)
         {
             IntPtr found = IntPtr.Zero;
-            IntPtr titledFallback = IntPtr.Zero;
             EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
             {
-                if (!IsWindowVisible(hWnd))
-                {
-                    return true;
-                }
                 uint pid;
                 GetWindowThreadProcessId(hWnd, out pid);
-                if ((int)pid != processId)
+                if ((int)pid != processId || !IsWindowVisible(hWnd))
                 {
                     return true;
                 }
-                RECT rect;
-                if (!GetWindowRect(hWnd, out rect))
+                if (GetWindow(hWnd, GW_OWNER) != IntPtr.Zero)
                 {
                     return true;
                 }
-                int width = rect.Right - rect.Left;
-                int height = rect.Bottom - rect.Top;
-                if (width < 100 || height < 100)
+                StringBuilder cls = new StringBuilder(64);
+                GetClassName(hWnd, cls, cls.Capacity);
+                string className = cls.ToString();
+                if (requireChromiumClass)
+                {
+                    if (!string.Equals(className, "Chrome_WidgetWin_1", StringComparison.Ordinal))
+                    {
+                        return true;
+                    }
+                }
+                else if (string.Equals(className, "IME", StringComparison.Ordinal)
+                    || string.Equals(className, "MSCTFIME UI", StringComparison.Ordinal)
+                    || string.Equals(className, "tooltips_class32", StringComparison.Ordinal))
                 {
                     return true;
                 }
                 StringBuilder title = new StringBuilder(256);
                 GetWindowText(hWnd, title, title.Capacity);
-                if (title.Length > 0)
+                if (title.Length == 0)
                 {
-                    found = hWnd;
-                    return false;
+                    return true;
                 }
-                if (titledFallback == IntPtr.Zero)
+                if (!IsIconic(hWnd))
                 {
-                    titledFallback = hWnd;
+                    RECT rect;
+                    if (!GetWindowRect(hWnd, out rect)
+                        || rect.Right - rect.Left < 200
+                        || rect.Bottom - rect.Top < 150)
+                    {
+                        return true;
+                    }
                 }
-                return true;
+                found = hWnd;
+                return false;
             }, IntPtr.Zero);
-
-            return found != IntPtr.Zero ? found : titledFallback;
+            return found;
         }
 
         public static bool FocusWindow(IntPtr hWnd)
@@ -207,8 +397,9 @@ namespace AutoClipper.Launcher
         }
 
         /// <summary>
-        /// Owns child server processes in a Windows Job Object with KILL_ON_JOB_CLOSE so closing
-        /// or killing the launcher never leaves backend or web processes running in the background.
+        /// A Windows Job Object with KILL_ON_JOB_CLOSE that owns every server and setup process
+        /// (and their children), so closing or killing the launcher never leaves them running.
+        /// Creation fails loudly: without the job, cleanup can't be guaranteed.
         /// </summary>
         public sealed class ChildProcessJob : IDisposable
         {
@@ -220,7 +411,7 @@ namespace AutoClipper.Launcher
                 _handle = CreateJobObject(IntPtr.Zero, null);
                 if (_handle == IntPtr.Zero)
                 {
-                    return;
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateJobObject failed");
                 }
 
                 JOBOBJECT_EXTENDED_LIMIT_INFORMATION info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
@@ -233,8 +424,10 @@ namespace AutoClipper.Launcher
                     Marshal.StructureToPtr(info, ptr, false);
                     if (!SetInformationJobObject(_handle, JobObjectExtendedLimitInformation, ptr, (uint)size))
                     {
+                        int error = Marshal.GetLastWin32Error();
                         CloseHandle(_handle);
                         _handle = IntPtr.Zero;
+                        throw new Win32Exception(error, "SetInformationJobObject failed");
                     }
                 }
                 finally
@@ -243,22 +436,28 @@ namespace AutoClipper.Launcher
                 }
             }
 
-            public void Assign(Process process)
+            /// <summary>
+            /// Assign a still-suspended process and confirm it's in the job. Throws on failure,
+            /// leaving the caller to terminate the process before it ever runs.
+            /// </summary>
+            public void AssignSuspended(IntPtr hProcess)
             {
-                if (_handle == IntPtr.Zero || process == null)
+                if (_disposed || _handle == IntPtr.Zero)
                 {
-                    return;
+                    throw new ObjectDisposedException("ChildProcessJob");
                 }
-                try
+                if (!AssignProcessToJobObject(_handle, hProcess))
                 {
-                    if (!process.HasExited)
-                    {
-                        AssignProcessToJobObject(_handle, process.Handle);
-                    }
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "AssignProcessToJobObject failed");
                 }
-                catch
+                bool inJob;
+                if (!IsProcessInJob(hProcess, _handle, out inJob))
                 {
-                    // Process may have exited already or belong to a nested job on older hosts.
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "IsProcessInJob failed");
+                }
+                if (!inJob)
+                {
+                    throw new InvalidOperationException("The process is not in the AutoClipper job after assignment.");
                 }
             }
 

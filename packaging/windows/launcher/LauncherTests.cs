@@ -1,8 +1,17 @@
 using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Drawing;
 using System.IO;
+using System.IO.Pipes;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
+using System.Threading;
+using System.Windows.Forms;
 
 namespace AutoClipper.Launcher
 {
@@ -11,19 +20,26 @@ namespace AutoClipper.Launcher
         private static int _passed = 0;
         private static int _failed = 0;
 
+        [STAThread]
         public static int Main()
         {
             Run("ParseArguments defaults", TestParseArgumentsDefaults);
             Run("ParseArguments overrides", TestParseArgumentsOverrides);
             Run("ParseArguments rejects invalid", TestParseArgumentsInvalid);
             Run("ComputeInstanceKey normalization", TestComputeInstanceKey);
-            Run("PickAvailablePort skips busy port", TestPickAvailablePort);
-            Run("EnsureUserEnvFile creates and preserves salt", TestEnsureUserEnvFile);
-            Run("ComputeEnvironmentStamp detects lock changes", TestEnvironmentStamp);
+            Run("PickAvailablePort skips busy and avoided ports", TestPickAvailablePort);
+            Run("IsBindConflict recognizes server bind failures", TestIsBindConflict);
+            Run("EnsureUserEnvFile protects ACL and replaces atomically", TestEnsureUserEnvFile);
+            Run("CheckEnvironment validates stamp extras lock and base interpreter", TestEnvironmentStamp);
             Run("ParseUvOutputLine advances progress", TestParseUvOutputLine);
-            Run("BuildBrowserLaunch app mode and fallback", TestBuildBrowserLaunch);
+            Run("FindAppModeBrowsers checks registry Program Files and per-user installs", TestFindAppModeBrowsers);
+            Run("CommandLineUsesProfile matches quoted and unquoted profile args", TestCommandLineUsesProfile);
             Run("QuoteArg handles spaces and quotes", TestQuoteArg);
-            Run("TranslateFriendlyError avoids stack traces", TestTranslateFriendlyError);
+            Run("TranslateFriendlyError covers every stage and hides traces", TestTranslateFriendlyError);
+            Run("InstancePipe restricts ACL scopes name and bounds reads", TestInstancePipe);
+            Run("ChildProcessJob kills child and real grandchild on close", TestJobKillsGrandchild);
+            Run("ChildProcessJob aborts suspended child on assignment failure", TestJobAssignmentFailure);
+            Run("Window tracking survives minimize and restore until destroyed", TestWindowTrackingMinimizeAndClose);
 
             Console.WriteLine(string.Format("LauncherTests: {0} passed, {1} failed", _passed, _failed));
             return _failed == 0 ? 0 : 1;
@@ -68,9 +84,10 @@ namespace AutoClipper.Launcher
         private static void TestParseArgumentsDefaults()
         {
             LaunchOptions opts = LauncherLogic.ParseArguments(new string[0], @"C:\Users\Test\AppData\Local", null);
-            Assert(opts.WebPort == 3000, "default web port");
-            Assert(opts.ApiPort == 8000, "default api port");
+            Assert(opts.WebPort == 47300, "default web port 47300");
+            Assert(opts.ApiPort == 47301, "default api port 47301");
             Assert(!opts.Mock, "default pipeline mode");
+            Assert(!opts.Repair, "default repair false");
             Assert(!opts.CustomDataDir, "default data dir is not custom");
             Assert(opts.DataDir.EndsWith(@"AutoClipper", StringComparison.OrdinalIgnoreCase), "default data dir path");
         }
@@ -82,9 +99,11 @@ namespace AutoClipper.Launcher
                 "--web-port", "3810",
                 "--api-port=3811",
                 "--data-dir", @"C:\Temp\CustomData",
+                "--browser", @"C:\Browsers\edge.exe",
                 "--mock",
                 "--strict-ports",
-                "--no-browser"
+                "--no-browser",
+                "--repair"
             };
             LaunchOptions opts = LauncherLogic.ParseArguments(args, @"C:\Users\Test\AppData\Local", null);
             Assert(opts.WebPort == 3810, "web port override");
@@ -92,8 +111,10 @@ namespace AutoClipper.Launcher
             Assert(opts.Mock, "mock flag");
             Assert(opts.StrictPorts, "strict ports flag");
             Assert(opts.NoBrowser, "no-browser flag");
+            Assert(opts.Repair, "repair flag");
             Assert(opts.CustomDataDir, "custom data dir");
             Assert(string.Equals(opts.DataDir, @"C:\Temp\CustomData", StringComparison.OrdinalIgnoreCase), "data dir value");
+            Assert(string.Equals(opts.BrowserPath, @"C:\Browsers\edge.exe", StringComparison.OrdinalIgnoreCase), "browser value");
         }
 
         private static void TestParseArgumentsInvalid()
@@ -130,17 +151,32 @@ namespace AutoClipper.Launcher
             {
                 int busyPort = ((IPEndPoint)blocker.LocalEndpoint).Port;
                 Assert(!LauncherLogic.IsPortAvailable(busyPort), "busy port reported unavailable");
-                int fallback = LauncherLogic.PickAvailablePort(busyPort, -1, false);
+                HashSet<int> avoid = new HashSet<int>();
+                int fallback = LauncherLogic.PickAvailablePort(busyPort, avoid, false);
                 Assert(fallback != busyPort && fallback > 0, "picked free fallback port");
+
+                avoid.Add(fallback);
+                int secondFallback = LauncherLogic.PickAvailablePort(busyPort, avoid, false);
+                Assert(secondFallback != busyPort && secondFallback != fallback, "avoid set skips previously tried port");
+
                 AssertThrows<InvalidOperationException>(delegate
                 {
-                    LauncherLogic.PickAvailablePort(busyPort, -1, true);
+                    LauncherLogic.PickAvailablePort(busyPort, new HashSet<int>(), true);
                 }, "strict mode throws when port is busy");
             }
             finally
             {
                 blocker.Stop();
             }
+        }
+
+        private static void TestIsBindConflict()
+        {
+            Assert(LauncherLogic.IsBindConflict("ERROR: [Errno 10048] error while attempting to bind on address ('127.0.0.1', 47301)"), "uvicorn bind error");
+            Assert(LauncherLogic.IsBindConflict("Error: listen EADDRINUSE: address already in use 127.0.0.1:47300"), "node EADDRINUSE");
+            Assert(LauncherLogic.IsBindConflict("Only one usage of each socket address is normally permitted"), "winsock message");
+            Assert(!LauncherLogic.IsBindConflict("ImportError: No module named fastapi"), "non-bind error is false");
+            Assert(!LauncherLogic.IsBindConflict(string.Empty), "empty log is false");
         }
 
         private static void TestEnsureUserEnvFile()
@@ -158,15 +194,29 @@ namespace AutoClipper.Launcher
 
                 LauncherLogic.EnsureUserEnvFile(envFile, template);
                 string salt1 = LauncherLogic.GetEnvValue(envFile, "AUTOCLIPPER_CHAT_HASH_SALT");
-                Assert(salt1.Length == 64, "generated 64-char hex salt");
+                Assert(salt1.Length == 64, "created 64-char hex salt");
+                AssertOnlyCurrentUserAcl(envFile);
 
-                // Add a user key and re-run: both user key and salt must be preserved.
+                // Loosen ACL manually, then verify EnsureUserEnvFile tightens it back and preserves values.
+                FileSecurity loose = File.GetAccessControl(envFile);
+                loose.SetAccessRuleProtection(false, true);
+                loose.AddAccessRule(new FileSystemAccessRule(
+                    new SecurityIdentifier(WellKnownSidType.WorldSid, null),
+                    FileSystemRights.Read,
+                    AccessControlType.Allow));
+                File.SetAccessControl(envFile, loose);
+
                 LauncherLogic.SetEnvValue(envFile, "TWITCH_CLIENT_ID", "my-client-id");
                 LauncherLogic.EnsureUserEnvFile(envFile, template);
                 string salt2 = LauncherLogic.GetEnvValue(envFile, "AUTOCLIPPER_CHAT_HASH_SALT");
                 string clientId = LauncherLogic.GetEnvValue(envFile, "TWITCH_CLIENT_ID");
                 Assert(salt1 == salt2, "existing salt preserved");
                 Assert(clientId == "my-client-id", "existing client id preserved");
+                AssertOnlyCurrentUserAcl(envFile);
+
+                // No leftover temp files in the directory.
+                string[] leftovers = Directory.GetFiles(dir, "*.tmp");
+                Assert(leftovers.Length == 0, "no temp files left behind");
 
                 byte[] raw = File.ReadAllBytes(envFile);
                 Assert(!(raw.Length >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF), "no UTF-8 BOM");
@@ -177,29 +227,83 @@ namespace AutoClipper.Launcher
             }
         }
 
+        private static void AssertOnlyCurrentUserAcl(string filePath)
+        {
+            FileSecurity sec = File.GetAccessControl(filePath);
+            Assert(sec.AreAccessRulesProtected, "inheritance disabled on .env");
+            AuthorizationRuleCollection rules = sec.GetAccessRules(true, true, typeof(SecurityIdentifier));
+            SecurityIdentifier currentUser;
+            using (WindowsIdentity id = WindowsIdentity.GetCurrent())
+            {
+                currentUser = id.User;
+            }
+            Assert(rules.Count == 1, "exactly one ACE on .env, got " + rules.Count);
+            FileSystemAccessRule rule = (FileSystemAccessRule)rules[0];
+            Assert(rule.IdentityReference.Equals(currentUser), "ACE belongs to current user");
+            Assert(rule.AccessControlType == AccessControlType.Allow, "ACE is Allow");
+        }
+
         private static void TestEnvironmentStamp()
         {
             string dir = Path.Combine(Path.GetTempPath(), "ac-stamp-test-" + Guid.NewGuid().ToString("N"));
             string appDir = Path.Combine(dir, "app");
-            string venvScripts = Path.Combine(dir, ".venv", "Scripts");
+            string venvDir = Path.Combine(dir, ".venv");
+            string venvScripts = Path.Combine(venvDir, "Scripts");
+            string basePythonDir = Path.Combine(dir, "runtime", "python");
             Directory.CreateDirectory(appDir);
             Directory.CreateDirectory(venvScripts);
+            Directory.CreateDirectory(basePythonDir);
             try
             {
+                File.WriteAllText(Path.Combine(appDir, "version.txt"), "0.1.0\n");
                 File.WriteAllText(Path.Combine(appDir, "pyproject.toml"), "name='autoclipper'\n");
                 File.WriteAllText(Path.Combine(appDir, "uv.lock"), "version=1\n");
                 File.WriteAllText(Path.Combine(appDir, ".python-version"), "3.12\n");
 
-                Assert(!LauncherLogic.IsEnvironmentReady(dir, appDir, "1"), "not ready without exe and stamp");
+                EnvironmentStamp parsed;
+                Assert(LauncherLogic.CheckEnvironment(dir, appDir, "2", out parsed) == EnvironmentState.Missing,
+                    "missing without stamp");
 
                 File.WriteAllText(Path.Combine(venvScripts, "autoclipper.exe"), "stub");
-                string stamp1 = LauncherLogic.ComputeEnvironmentStamp(appDir, "1");
-                File.WriteAllText(Path.Combine(dir, ".venv", ".autoclipper-stamp"), stamp1 + "\n");
-                Assert(LauncherLogic.IsEnvironmentReady(dir, appDir, "1"), "ready when exe and stamp match");
+                File.WriteAllText(Path.Combine(venvScripts, "python.exe"), "stub");
+                File.WriteAllText(Path.Combine(basePythonDir, "python.exe"), "stub");
+                File.WriteAllText(Path.Combine(venvDir, "pyvenv.cfg"), "home = " + basePythonDir + "\n");
+
+                string hash1 = LauncherLogic.ComputeEnvironmentStamp(appDir, "2");
+                File.WriteAllText(
+                    LauncherLogic.StampPath(dir),
+                    LauncherLogic.FormatStamp(hash1, LauncherLogic.ExtrasCaptions));
+
+                Assert(LauncherLogic.CheckEnvironment(dir, appDir, "2", out parsed) == EnvironmentState.Ready,
+                    "ready with matching stamp, extras, and base interpreter");
+                Assert(parsed != null && parsed.Extras == LauncherLogic.ExtrasCaptions, "records captions extras");
+
+                // Degraded stamp (without captions) is parsed and distinct from full setup.
+                File.WriteAllText(
+                    LauncherLogic.StampPath(dir),
+                    LauncherLogic.FormatStamp(hash1, LauncherLogic.ExtrasNone));
+                Assert(LauncherLogic.CheckEnvironment(dir, appDir, "2", out parsed) == EnvironmentState.Ready,
+                    "ready with extras=none");
+                Assert(parsed != null && parsed.Extras == LauncherLogic.ExtrasNone, "records none extras");
+
+                // Legacy single-line stamp (unknown extras) triggers stale re-check.
+                File.WriteAllText(LauncherLogic.StampPath(dir), hash1 + "\n");
+                Assert(LauncherLogic.CheckEnvironment(dir, appDir, "2", out parsed) == EnvironmentState.Stale,
+                    "legacy stamp without extras is stale");
+
+                // Restoring valid stamp, then removing base python invalidates venv.
+                File.WriteAllText(
+                    LauncherLogic.StampPath(dir),
+                    LauncherLogic.FormatStamp(hash1, LauncherLogic.ExtrasCaptions));
+                File.Delete(Path.Combine(basePythonDir, "python.exe"));
+                Assert(LauncherLogic.CheckEnvironment(dir, appDir, "2", out parsed) == EnvironmentState.Stale,
+                    "missing base python makes venv stale");
+                File.WriteAllText(Path.Combine(basePythonDir, "python.exe"), "stub");
 
                 // Changing uv.lock invalidates the stamp so upgrades re-sync automatically.
                 File.WriteAllText(Path.Combine(appDir, "uv.lock"), "version=2\n");
-                Assert(!LauncherLogic.IsEnvironmentReady(dir, appDir, "1"), "lock change invalidates stamp");
+                Assert(LauncherLogic.CheckEnvironment(dir, appDir, "2", out parsed) == EnvironmentState.Stale,
+                    "lock change invalidates stamp");
             }
             finally
             {
@@ -222,31 +326,76 @@ namespace AutoClipper.Launcher
             Assert(u4 != null && u4.Percent >= 85 && u4.StatusText.Contains("67"), "installed count");
         }
 
-        private static void TestBuildBrowserLaunch()
+        private static void TestFindAppModeBrowsers()
         {
-            string tempExe = Path.Combine(Path.GetTempPath(), "ac-fake-browser-" + Guid.NewGuid().ToString("N") + ".exe");
-            File.WriteAllText(tempExe, "stub");
-            try
-            {
-                BrowserLaunch appMode = LauncherLogic.BuildBrowserLaunch(
-                    "http://127.0.0.1:3810",
-                    @"C:\Users\Test User\AppData\Local\AutoClipper\edge-profile",
-                    tempExe);
-                Assert(appMode.IsAppMode, "explicit browser uses app mode");
-                Assert(appMode.Arguments.Contains("--app=http://127.0.0.1:3810"), "app flag");
-                Assert(appMode.Arguments.Contains("--user-data-dir=\"C:\\Users\\Test User\\AppData\\Local\\AutoClipper\\edge-profile\""), "quoted profile dir");
+            string stockEdge = @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe";
+            string userEdge = @"C:\Users\Alice\AppData\Local\Microsoft\Edge\Application\msedge.exe";
+            string regChrome = @"D:\Custom\chrome.exe";
+            string stockChrome = @"C:\Program Files\Google\Chrome\Application\chrome.exe";
 
-                BrowserLaunch fallback = LauncherLogic.BuildBrowserLaunch(
-                    "http://127.0.0.1:3810",
-                    @"C:\Profile",
-                    @"C:\DoesNotExist\nope.exe");
-                Assert(!fallback.IsAppMode, "missing explicit browser falls back");
-                Assert(fallback.ExecutablePath == "http://127.0.0.1:3810", "fallback launches URL");
-            }
-            finally
+            HashSet<string> existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
             {
-                try { File.Delete(tempExe); } catch { }
-            }
+                stockEdge,
+                userEdge,
+                regChrome,
+                stockChrome
+            };
+
+            BrowserEnvironment env = new BrowserEnvironment();
+            env.ProgramFilesX86 = @"C:\Program Files (x86)";
+            env.ProgramFiles = @"C:\Program Files";
+            env.LocalAppData = @"C:\Users\Alice\AppData\Local";
+            env.RegistryAppPaths = delegate(string exeName)
+            {
+                if (exeName == "msedge.exe") return new string[] { stockEdge };
+                if (exeName == "chrome.exe") return new string[] { regChrome };
+                return new string[0];
+            };
+            env.FileExists = delegate(string path) { return existing.Contains(path); };
+
+            List<string> found = LauncherLogic.FindAppModeBrowsers(null, env);
+            Assert(found.Count == 4, "expected 4 deduplicated browsers, got " + found.Count);
+            Assert(found[0] == stockEdge, "stock Edge (x86) first");
+            Assert(found[1] == userEdge, "per-user Edge second");
+            Assert(found[2] == regChrome, "registry Chrome third");
+            Assert(found[3] == stockChrome, "Program Files Chrome fourth");
+
+            // Explicit existing path returns only that path; missing explicit returns empty list.
+            List<string> explicitFound = LauncherLogic.FindAppModeBrowsers(regChrome, env);
+            Assert(explicitFound.Count == 1 && explicitFound[0] == regChrome, "explicit browser");
+            List<string> explicitMissing = LauncherLogic.FindAppModeBrowsers(@"C:\NoSuch\browser.exe", env);
+            Assert(explicitMissing.Count == 0, "missing explicit browser yields empty list");
+
+            string args = LauncherLogic.BuildAppModeArguments(
+                "http://127.0.0.1:47300",
+                @"C:\Users\Test User\AppData\Local\AutoClipper\edge-profile");
+            Assert(args.Contains("--app=http://127.0.0.1:47300"), "app flag");
+            Assert(args.Contains("--user-data-dir=\"C:\\Users\\Test User\\AppData\\Local\\AutoClipper\\edge-profile\""), "quoted profile dir");
+        }
+
+        private static void TestCommandLineUsesProfile()
+        {
+            string profile = @"C:\Users\Test User\AppData\Local\AutoClipper\edge-profile";
+            Assert(
+                LauncherLogic.CommandLineUsesProfile(
+                    "\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" --app=http://127.0.0.1:47300 --user-data-dir=\"" + profile + "\" --no-first-run",
+                    profile),
+                "quoted value matches");
+            Assert(
+                LauncherLogic.CommandLineUsesProfile(
+                    "chrome.exe \"--user-data-dir=" + profile + "\\\" --type=renderer",
+                    profile),
+                "whole-quoted arg with trailing slash matches");
+            Assert(
+                LauncherLogic.CommandLineUsesProfile(
+                    "msedge.exe --user-data-dir=C:\\Temp\\ac-profile --no-first-run",
+                    @"c:\temp\ac-profile"),
+                "unquoted case-insensitive path matches");
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    "chrome.exe --user-data-dir=C:\\Temp\\other-profile",
+                    profile),
+                "different profile does not match");
         }
 
         private static void TestQuoteArg()
@@ -263,8 +412,249 @@ namespace AutoClipper.Launcher
                 "error: Failed to download `numpy`: dns error: no such host",
                 @"C:\Users\Test\AppData\Local\AutoClipper\logs\setup.log");
             Assert(netErr.Contains("internet connection"), "friendly network message");
-            Assert(netErr.Contains("setup.log"), "includes log path");
+            Assert(netErr.Contains("setup.log"), "includes setup log path");
             Assert(!netErr.Contains("dns error"), "hides raw technical trace");
+
+            string backendExit = LauncherLogic.TranslateFriendlyError("backend", "exited with code 1", @"C:\logs\backend.log");
+            Assert(backendExit.Contains("backend server") && backendExit.Contains("backend.log"), "backend exit message");
+
+            string webTimeout = LauncherLogic.TranslateFriendlyError("web", "The web server did not respond within 120 seconds.", @"C:\logs\web.log");
+            Assert(webTimeout.Contains("web server") && webTimeout.Contains("didn't respond") && webTimeout.Contains("web.log"), "web timeout message");
+
+            string jobErr = LauncherLogic.TranslateFriendlyError("job", "CreateJobObject failed", @"C:\logs\launcher.log");
+            Assert(jobErr.Contains("background servers") && jobErr.Contains("launcher.log"), "job error message");
+        }
+
+        private static void TestInstancePipe()
+        {
+            string pipeName = InstancePipe.PipeName(
+                Process.GetCurrentProcess().SessionId,
+                "test" + Guid.NewGuid().ToString("N").Substring(0, 12));
+            Assert(pipeName.Contains("-" + Process.GetCurrentProcess().SessionId + "-"), "pipe name includes session id");
+
+            // Check SDDL and actual kernel DACL on the created pipe.
+            string logonSid = InstancePipe.CurrentLogonSid();
+            string sddl = InstancePipe.PipeSddl(logonSid);
+            Assert(sddl.Contains("(D;;GA;;;NU)") && sddl.Contains(logonSid), "SDDL denies network and allows logon SID");
+
+            using (NamedPipeServerStream probeServer = InstancePipe.CreateServer(pipeName + "-acl"))
+            {
+                PipeSecurity sec = probeServer.GetAccessControl();
+                Assert(sec.AreAccessRulesProtected, "pipe DACL is protected");
+                AuthorizationRuleCollection rules = sec.GetAccessRules(true, true, typeof(SecurityIdentifier));
+                SecurityIdentifier world = new SecurityIdentifier(WellKnownSidType.WorldSid, null);
+                SecurityIdentifier anon = new SecurityIdentifier(WellKnownSidType.AnonymousSid, null);
+                SecurityIdentifier expected = new SecurityIdentifier(logonSid);
+                bool foundAllowedSid = false;
+                foreach (PipeAccessRule rule in rules)
+                {
+                    Assert(!rule.IdentityReference.Equals(world), "pipe must not grant Everyone");
+                    Assert(!rule.IdentityReference.Equals(anon), "pipe must not grant Anonymous");
+                    if (rule.IdentityReference.Equals(expected) && rule.AccessControlType == AccessControlType.Allow)
+                    {
+                        foundAllowedSid = true;
+                    }
+                }
+                Assert(foundAllowedSid, "pipe grants current logon SID");
+            }
+
+            // Test repeated FOCUS round-trips, over-long message rejection, and stalled client timeout.
+            bool stopping = false;
+            int focusCount = 0;
+            List<string> pipeLogs = new List<string>();
+            Thread thread = InstancePipe.StartServer(
+                pipeName,
+                delegate { return stopping; },
+                delegate { Interlocked.Increment(ref focusCount); },
+                delegate(string msg) { lock (pipeLogs) { pipeLogs.Add(msg); } });
+            try
+            {
+                // Give the server thread a moment to create the pipe.
+                Thread.Sleep(100);
+                for (int i = 0; i < 3; i++)
+                {
+                    Assert(InstancePipe.SignalFocus(pipeName, 2000), "focus round-trip " + (i + 1));
+                }
+                Assert(focusCount == 3, "expected 3 focus callbacks, got " + focusCount);
+
+                // Over-long message (> MaxMessageBytes) is ignored without triggering focus.
+                using (NamedPipeClientStream bad = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous))
+                {
+                    bad.Connect(2000);
+                    byte[] junk = Encoding.ASCII.GetBytes(new string('A', InstancePipe.MaxMessageBytes + 20) + "\n");
+                    bad.Write(junk, 0, junk.Length);
+                    bad.Flush();
+                    string reply = InstancePipe.ReadLineBounded(bad, InstancePipe.MaxMessageBytes, 500);
+                    Assert(reply == null, "over-long command rejected");
+                }
+                Assert(focusCount == 3, "over-long command did not invoke focus");
+
+                // Stalled client that sends nothing times out and frees the pipe for the next real launch.
+                using (NamedPipeClientStream stalled = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous))
+                {
+                    stalled.Connect(2000);
+                    Thread.Sleep(InstancePipe.ReadTimeoutMs + 400);
+                }
+                Assert(InstancePipe.SignalFocus(pipeName, 3000), "focus succeeds after stalled client");
+                Assert(focusCount == 4, "expected 4th focus callback after stalled client");
+            }
+            finally
+            {
+                stopping = true;
+                thread.Join(2000);
+            }
+        }
+
+        private static void TestJobKillsGrandchild()
+        {
+            string powershell = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.System),
+                @"WindowsPowerShell\v1.0\powershell.exe");
+            Assert(File.Exists(powershell), "powershell.exe available for grandchild test");
+
+            int childPid = 0;
+            int grandchildPid = 0;
+            ManualResetEvent gotGrandchild = new ManualResetEvent(false);
+
+            using (NativeMethods.ChildProcessJob job = new NativeMethods.ChildProcessJob())
+            {
+                string script = "$p = Start-Process -FilePath 'powershell.exe' "
+                    + "-ArgumentList '-NoProfile','-Command','Start-Sleep -Seconds 60' "
+                    + "-WindowStyle Hidden -PassThru; "
+                    + "Write-Output ('GC_PID=' + $p.Id); "
+                    + "Start-Sleep -Seconds 60";
+                using (ChildProcess child = ChildProcess.Start(
+                    "grandchild-test",
+                    powershell,
+                    "-NoProfile -NonInteractive -Command " + LauncherLogic.QuoteArg(script),
+                    null,
+                    null,
+                    job,
+                    delegate(string line)
+                    {
+                        if (line != null && line.StartsWith("GC_PID=", StringComparison.Ordinal))
+                        {
+                            int parsed;
+                            if (int.TryParse(line.Substring(7).Trim(), out parsed))
+                            {
+                                grandchildPid = parsed;
+                                gotGrandchild.Set();
+                            }
+                        }
+                    }))
+                {
+                    childPid = child.Id;
+                    Assert(gotGrandchild.WaitOne(15000), "timed out waiting for grandchild PID");
+                    Assert(grandchildPid > 0, "valid grandchild PID");
+                    Assert(IsProcessAlive(childPid), "child alive before job close");
+                    Assert(IsProcessAlive(grandchildPid), "grandchild alive before job close");
+                }
+            }
+
+            // Both child and grandchild must be gone once the job closes.
+            DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+            while (DateTime.UtcNow < deadline && (IsProcessAlive(childPid) || IsProcessAlive(grandchildPid)))
+            {
+                Thread.Sleep(50);
+            }
+            Assert(!IsProcessAlive(childPid), "child survived job close");
+            Assert(!IsProcessAlive(grandchildPid), "grandchild survived job close");
+        }
+
+        private static void TestJobAssignmentFailure()
+        {
+            // Real Win32 AssignProcessToJobObject failure with an invalid handle throws Win32Exception.
+            using (NativeMethods.ChildProcessJob job = new NativeMethods.ChildProcessJob())
+            {
+                AssertThrows<Win32Exception>(delegate
+                {
+                    job.AssignSuspended(IntPtr.Zero);
+                }, "invalid process handle throws Win32Exception");
+            }
+
+            // Passing a disposed job to ChildProcess.Start aborts the suspended child before it runs.
+            NativeMethods.ChildProcessJob disposedJob = new NativeMethods.ChildProcessJob();
+            disposedJob.Dispose();
+
+            string sentinel = Path.Combine(Path.GetTempPath(), "ac-never-runs-" + Guid.NewGuid().ToString("N") + ".txt");
+            string cmdExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
+            try
+            {
+                AssertThrows<InvalidOperationException>(delegate
+                {
+                    ChildProcess.Start(
+                        "aborted-child",
+                        cmdExe,
+                        "/c echo ran > " + LauncherLogic.QuoteArg(sentinel),
+                        null,
+                        null,
+                        disposedJob,
+                        null);
+                }, "disposed job aborts suspended child");
+                Thread.Sleep(250);
+                Assert(!File.Exists(sentinel), "suspended child must never run when job assignment fails");
+            }
+            finally
+            {
+                if (File.Exists(sentinel))
+                {
+                    try { File.Delete(sentinel); } catch { }
+                }
+            }
+        }
+
+        private static void TestWindowTrackingMinimizeAndClose()
+        {
+            int pid = Process.GetCurrentProcess().Id;
+            using (Form testWindow = new Form())
+            {
+                testWindow.Text = "AutoClipper Window Tracking Test";
+                testWindow.StartPosition = FormStartPosition.Manual;
+                testWindow.Location = new Point(-2000, -2000);
+                testWindow.Size = new Size(320, 240);
+                testWindow.Show();
+                Application.DoEvents();
+
+                IntPtr expected = testWindow.Handle;
+                IntPtr found = NativeMethods.FindAppWindowForProcess(pid, false);
+                Assert(found == expected, "found visible top-level window");
+
+                // Minimize: HWND remains valid and still matched by FindAppWindowForProcess.
+                testWindow.WindowState = FormWindowState.Minimized;
+                Application.DoEvents();
+                Assert(NativeMethods.IsIconic(expected), "window is minimized");
+                Assert(NativeMethods.IsWindow(expected), "minimized window still exists");
+                Assert(NativeMethods.FindAppWindowForProcess(pid, false) == expected,
+                    "minimized window still tracked");
+
+                // Restore: still the same HWND.
+                testWindow.WindowState = FormWindowState.Normal;
+                Application.DoEvents();
+                Assert(NativeMethods.IsWindow(expected), "restored window exists");
+                Assert(!NativeMethods.IsIconic(expected), "restored window not iconic");
+
+                // Close: HWND destroyed and no longer found.
+                testWindow.Close();
+                Application.DoEvents();
+                Assert(!NativeMethods.IsWindow(expected), "closed window destroyed");
+                Assert(NativeMethods.FindAppWindowForProcess(pid, false) == IntPtr.Zero,
+                    "closed window no longer found");
+            }
+        }
+
+        private static bool IsProcessAlive(int pid)
+        {
+            try
+            {
+                using (Process p = Process.GetProcessById(pid))
+                {
+                    return !p.HasExited;
+                }
+            }
+            catch
+            {
+                return false;
+            }
         }
     }
 }
