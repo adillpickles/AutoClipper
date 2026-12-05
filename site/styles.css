@@ -486,6 +486,14 @@ p {
 .get-how code {
   color: var(--ink-primary);
 }
+.get-how a {
+  color: var(--ink-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.get-how a:hover {
+  color: var(--accent);
+}
 .get-how code,
 .how-more code {
   font-family: inherit;

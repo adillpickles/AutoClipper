@@ -247,7 +247,7 @@ export function MathSection() {
             <h3 className="text-label font-semibold text-ink-primary">
               3. Split by streamer, never by random window
             </h3>
-            <Badge tone="accent">Zero leakage</Badge>
+            <Badge tone="accent">Held out by streamer</Badge>
           </div>
           <p className="text-sm leading-relaxed text-ink-secondary">
             Neighboring 10-second windows are strongly correlated and every
@@ -256,11 +256,10 @@ export function MathSection() {
           </p>
           <FormulaBlock
             formula={`${PIPELINE_CONSTANTS.pilotStreamers} pilot streamers → ${PIPELINE_CONSTANTS.trainStreamersPerFold} train / ${PIPELINE_CONSTANTS.valStreamersPerFold} validation / ${PIPELINE_CONSTANTS.testStreamersPerFold} test`}
-            caption={`Dataset v1 (${PIPELINE_CONSTANTS.pilotVods} VODs, ${PIPELINE_CONSTANTS.pilotVodHours} hours) freezes 5 leave-one-streamer-out folds in splits/v1.json (fold 0 primary). Cross-dataset scalers fit on training streamers only; clip URLs and clip-bot messages are stripped before counting chat.`}
+            caption={`Leakage controls on dataset v1 (${PIPELINE_CONSTANTS.pilotVods} VODs, ${PIPELINE_CONSTANTS.pilotVodHours} hours): streamer-grouped folds frozen in splits/v1.json (fold 0 primary; test streamer held untouched until final reporting), cross-dataset scalers fitted on training streamers only, known Twitch clip URLs and clip-bot announcements stripped before counting chat, and viewer clips hidden during discovery evaluation.`}
           />
           <p className="text-2xs text-ink-tertiary">
-            The test streamer stays untouched until final reporting. Source:{" "}
-            <code>docs/data/labeling.md § 8</code>,{" "}
+            Source: <code>docs/data/labeling.md § 8</code>,{" "}
             <code>docs/ml/modeling-plan.md § 4</code>.
           </p>
         </Card>

@@ -5,7 +5,7 @@
 // plain-English math and frozen dataset v1 validation results.
 
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
@@ -19,7 +19,12 @@ import { PageHeader } from "@/components/ui/page-header";
 import { SegmentedToggle } from "@/components/ui/segmented-toggle";
 import { Skeleton } from "@/components/ui/skeleton";
 import { getApiClient, requestErrorMessage } from "@/lib/api/client";
-import type { AnalysisResult, Candidate, JobSummary } from "@/lib/api/types";
+import type {
+  AnalysisResult,
+  Candidate,
+  JobListResponse,
+  JobSummary,
+} from "@/lib/api/types";
 import { formatSpan, formatTime } from "@/lib/format";
 import {
   buildSavedScoreCurve,
@@ -27,6 +32,7 @@ import {
   buildWindowStrip,
   candidateResultsHref,
   clipLengthLabel,
+  formatRankScore,
   scorerDisplayInfo,
   summarizeSignals,
   walkthroughSpan,
@@ -58,6 +64,7 @@ import {
 } from "./stream-charts";
 
 const JOBS_PAGE_SIZE = 25;
+const MAX_AUTO_SKIP_PAGES = 5;
 
 type JobsLoad =
   | { kind: "loading" }
@@ -65,10 +72,90 @@ type JobsLoad =
   | {
       kind: "ready";
       jobs: JobSummary[];
-      total: number;
+      unavailableSkipped: number;
       hasMore: boolean;
       nextCursor: string | null;
     };
+
+async function fetchAvailableJobsPages(
+  startCursor: string | null,
+  existingIds: ReadonlySet<string>,
+): Promise<{
+  added: JobSummary[];
+  unavailableSkipped: number;
+  hasMore: boolean;
+  nextCursor: string | null;
+  pageError: string | null;
+  firstPageError: string | null;
+}> {
+  const api = getApiClient();
+  const seen = new Set(existingIds);
+  const added: JobSummary[] = [];
+  let unavailableSkipped = 0;
+  let cursor = startCursor;
+  let hasMore = false;
+  let pagesFetched = 0;
+
+  while (pagesFetched < MAX_AUTO_SKIP_PAGES) {
+    let response: JobListResponse;
+    try {
+      response = await api.listJobs(
+        cursor
+          ? { state: "done", limit: JOBS_PAGE_SIZE, before: cursor }
+          : { state: "done", limit: JOBS_PAGE_SIZE },
+      );
+    } catch (error: unknown) {
+      const message = requestErrorMessage(error);
+      if (pagesFetched === 0 && startCursor === null) {
+        return {
+          added,
+          unavailableSkipped,
+          hasMore: false,
+          nextCursor: null,
+          pageError: null,
+          firstPageError: message,
+        };
+      }
+      return {
+        added,
+        unavailableSkipped,
+        hasMore: cursor !== null,
+        nextCursor: cursor,
+        pageError: message,
+        firstPageError: null,
+      };
+    }
+    pagesFetched += 1;
+    for (const item of response.items) {
+      if (!item.result_available) {
+        unavailableSkipped += 1;
+        continue;
+      }
+      if (!seen.has(item.job_id)) {
+        seen.add(item.job_id);
+        added.push(item);
+      }
+    }
+    const nextCursor =
+      response.has_more &&
+      response.next_cursor !== null &&
+      response.next_cursor !== cursor
+        ? response.next_cursor
+        : null;
+    hasMore = nextCursor !== null;
+    cursor = nextCursor;
+    if (added.length > 0 || !hasMore) break;
+  }
+
+  return {
+    added,
+    unavailableSkipped,
+    hasMore,
+    nextCursor: cursor,
+    pageError: null,
+    firstPageError: null,
+  };
+}
 
 type ResultLoad =
   | { kind: "ready"; jobId: string; result: AnalysisResult }
@@ -182,7 +269,7 @@ function FocusCandidateScoreCard({
         <div className="rounded-control bg-surface-panel px-2.5 py-2">
           <dt className="text-2xs text-ink-tertiary">Rank score</dt>
           <dd className="mt-0.5 text-sm font-semibold text-ink-primary tabular-nums">
-            {candidate.score.toFixed(2)}
+            {formatRankScore(candidate.score)}
           </dd>
         </div>
         <div className="rounded-control bg-surface-panel px-2.5 py-2">
@@ -291,18 +378,30 @@ function StreamWalkthrough({
     () => summarizeSignals(result, span),
     [result, span],
   );
+  const knownCandidateIds = useMemo(
+    () => new Set(result.candidates.map((c) => c.candidate_id)),
+    [result.candidates],
+  );
   const savedScoreCurve = useMemo(
-    () => buildSavedScoreCurve(result.window_scores, durationS),
-    [result.window_scores, durationS],
+    () =>
+      buildSavedScoreCurve(result.window_scores, durationS, knownCandidateIds),
+    [result.window_scores, durationS, knownCandidateIds],
   );
   const scorerInfo = useMemo(
     () => scorerDisplayInfo(result.scorer, result.window_scores?.rules_applied),
     [result.scorer, result.window_scores?.rules_applied],
   );
   const clipLength = useMemo(
-    () => clipLengthLabel(jobSummary?.options?.clip_length),
-    [jobSummary?.options?.clip_length],
+    () =>
+      clipLengthLabel(jobSummary?.options?.clip_length, {
+        isMock: scorerInfo.isMock,
+      }),
+    [jobSummary?.options?.clip_length, scorerInfo.isMock],
   );
+  const mockRequestedRange =
+    scorerInfo.isMock &&
+    (jobSummary?.options?.range_start_s != null ||
+      jobSummary?.options?.range_end_s != null);
   const context = useMemo(() => clipContextOf(result), [result]);
   const clipDisplayScores = useMemo(
     () => displayScores(topWalkthrough.top10, context),
@@ -332,6 +431,11 @@ function StreamWalkthrough({
             </Badge>
           )}
           <Badge tone={scorerInfo.badgeTone}>Scorer: {scorerInfo.label}</Badge>
+          <Badge
+            tone={scorerInfo.rulesState === "applied" ? "accent" : "neutral"}
+          >
+            {scorerInfo.rulesBadgeText}
+          </Badge>
           {typeof result.n_chat_messages === "number" && (
             <span className="text-2xs text-ink-tertiary tabular-nums">
               {result.n_chat_messages.toLocaleString("en-US")} chat messages
@@ -369,6 +473,9 @@ function StreamWalkthrough({
             <code className="text-ink-primary">scorer.kind: mock</code>) used to
             demonstrate the interface without a live backend. Numbers shown for
             this stream are fixture values, not real Twitch measurements.
+            {mockRequestedRange
+              ? " Mock jobs always return the full 36-window fixture and ignore requested time ranges and clip lengths."
+              : ""}
           </p>
         </Notice>
       )}
@@ -436,7 +543,11 @@ function StreamWalkthrough({
               title="Measure chat speed, loudness and viewer clips"
             />
           }
-          description="For every 10-second window we compute chat features (message rate, unique chatters, laugh/hype/shock reactions) and audio features (peak linear RMS loudness, dynamics, silence). The chart draws the saved downsampled timeline activity; violet diamonds mark ranked clip-backed candidates at their candidate spans."
+          description={
+            signalStats.hasSourceViewerMoments
+              ? "For every 10-second window we compute chat features (message rate, unique chatters, laugh/hype/shock reactions) and audio features (peak linear RMS loudness, dynamics, silence). The chart draws the saved downsampled timeline activity; violet diamonds mark merged Twitch viewer-clip moments across the stream, independent of which candidates were returned."
+              : "For every 10-second window we compute chat features (message rate, unique chatters, laugh/hype/shock reactions) and audio features (peak linear RMS loudness, dynamics, silence). The chart draws the saved downsampled timeline activity; on this older result without saved viewer moments, violet diamonds fall back to ranked clip-backed candidates at their candidate spans."
+          }
         />
         <div className="mt-4">
           <SignalsCurveChart
@@ -465,7 +576,16 @@ function StreamWalkthrough({
           }
           description={scorerInfo.detail}
           actions={
-            <Badge tone={scorerInfo.badgeTone}>{scorerInfo.badgeText}</Badge>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Badge tone={scorerInfo.badgeTone}>{scorerInfo.badgeText}</Badge>
+              <Badge
+                tone={
+                  scorerInfo.rulesState === "applied" ? "accent" : "neutral"
+                }
+              >
+                {scorerInfo.rulesBadgeText}
+              </Badge>
+            </div>
           }
         />
 
@@ -506,10 +626,12 @@ function StreamWalkthrough({
               <p className="mt-0.5 text-2xs leading-relaxed text-ink-secondary">
                 Shipped defaults in{" "}
                 <code className="text-ink-primary">configs/ranking.yaml</code>{" "}
-                apply to the default heuristic ranking only: each matching rule
-                multiplies only a window&apos;s{" "}
+                apply to the default heuristic ranking only (including when it
+                degrades to a single family): each matching rule multiplies only
+                a window&apos;s{" "}
                 <strong className="text-ink-primary">
-                  positive distance above the median of the ranked windows
+                  positive distance above the median of the ranked windows&apos;
+                  raw scores
                 </strong>{" "}
                 by its factor (default ×{PIPELINE_CONSTANTS.downweightFactor},
                 compounding). Windows at or below that median stay unchanged; no
@@ -630,7 +752,7 @@ function StreamWalkthrough({
           description={
             scorerInfo.isNoSignals
               ? "With no chat or audio signals, merged Twitch viewer-clip moments become candidates directly in stream order (rank score 0). Click any clip to open it in Results."
-              : `Smooth window rank scores over ${savedScoreCurve?.smoothWindows ?? PIPELINE_CONSTANTS.smoothWindows} windows, snap each local peak to the highest raw score in its smoothing span, and space discovered peak window starts at least ${savedScoreCurve?.minGapS ?? PIPELINE_CONSTANTS.minGapS} s apart. Each peak expands ${PIPELINE_CONSTANTS.preS} s before the peak window and ${PIPELINE_CONSTANTS.postS} s past the last consecutive window staying at or above half the peak's height above the ranked median, clamped to ${clipLength.label} (with optional WAV speech-pause snapping up to 3 s). Standalone viewer-clip moments that do not overlap a discovered candidate enter separately, scored by their highest-scoring overlapping window.`
+              : `Smooth window rank scores with a centred ${savedScoreCurve?.smoothWindows ?? PIPELINE_CONSTANTS.smoothWindows}-window rolling mean (partial edge windows), find local maxima of the smoothed series (first window of any plateau), and snap each maximum to the highest raw rank score within its smoothing span (deduplicating into unique snapped peak windows). Non-max suppression orders snapped peak windows by raw rank score descending (ties go to the earlier window start) and drops any peak whose window starts within ${savedScoreCurve?.minGapS ?? PIPELINE_CONSTANTS.minGapS} s of an already-kept peak. Each kept peak expands ${PIPELINE_CONSTANTS.preS} s before the peak window and ${PIPELINE_CONSTANTS.postS} s past the last consecutive window staying at or above halfway from the median of the smoothed series to that peak window's smoothed score, clamped to ${clipLength.label} (with optional WAV speech-pause snapping up to 3 s). Standalone viewer-clip moments that do not overlap a discovered candidate enter separately, scored by their highest-scoring overlapping window.`
           }
         />
 
@@ -649,13 +771,19 @@ function StreamWalkthrough({
           {savedScoreCurve !== null && (
             <>
               <Badge tone="neutral" mono>
-                {savedScoreCurve.rawPeakCount} raw peaks
+                {savedScoreCurve.smoothedPeakCount} smoothed maxima
               </Badge>
               <span aria-hidden="true" className="text-ink-tertiary">
                 →
               </span>
               <Badge tone="neutral" mono>
-                {savedScoreCurve.keptPeakCount} spaced peaks
+                {savedScoreCurve.snappedPeakCount} snapped peak windows
+              </Badge>
+              <span aria-hidden="true" className="text-ink-tertiary">
+                →
+              </span>
+              <Badge tone="neutral" mono>
+                {savedScoreCurve.keptPeakCount} kept peaks
               </Badge>
               <span aria-hidden="true" className="text-ink-tertiary">
                 →
@@ -732,7 +860,9 @@ function StreamWalkthrough({
                             {Math.round(candidate.end_s - candidate.start_s)} s)
                           </span>
                           <span>·</span>
-                          <span>Rank score {candidate.score.toFixed(2)}</span>
+                          <span>
+                            Rank score {formatRankScore(candidate.score)}
+                          </span>
                         </div>
                       </div>
                     </div>
@@ -767,11 +897,13 @@ function StreamWalkthrough({
 // --- Main page view -----------------------------------------------------------------------------
 
 export function HowItWorksView() {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const requestedJobId = searchParams.get("job")?.trim() || null;
 
   const [jobsLoad, setJobsLoad] = useState<JobsLoad>({ kind: "loading" });
   const [loadingMore, setLoadingMore] = useState(false);
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   const [userPickedJobId, setUserPickedJobId] = useState<string | null>(null);
   const [lastRequestedJobId, setLastRequestedJobId] = useState<string | null>(
     requestedJobId,
@@ -788,33 +920,37 @@ export function HowItWorksView() {
 
   function retry() {
     setJobsLoad({ kind: "loading" });
+    setLoadMoreError(null);
     setResultLoad(null);
     setAttempt((n) => n + 1);
   }
 
-  // Load finished analyses through the standard API client (live backend, mock, or sample mode).
+  function selectJob(jobId: string) {
+    setUserPickedJobId(jobId);
+    router.replace(`/how-it-works?job=${encodeURIComponent(jobId)}`, {
+      scroll: false,
+    });
+  }
+
+  // Load finished analyses through the standard API client (live backend, mock, or sample mode),
+  // automatically skipping pages that hold only done jobs without saved result files.
   useEffect(() => {
     let cancelled = false;
-    getApiClient()
-      .listJobs({ state: "done", limit: JOBS_PAGE_SIZE })
-      .then((response) => {
-        if (cancelled) return;
-        const available = response.items.filter((j) => j.result_available);
-        setJobsLoad({
-          kind: "ready",
-          jobs: available,
-          total: response.total,
-          hasMore: response.has_more && response.next_cursor !== null,
-          nextCursor: response.next_cursor,
-        });
-      })
-      .catch((error: unknown) => {
-        if (cancelled) return;
-        setJobsLoad({
-          kind: "error",
-          message: requestErrorMessage(error),
-        });
+    fetchAvailableJobsPages(null, new Set()).then((page) => {
+      if (cancelled) return;
+      if (page.firstPageError !== null) {
+        setJobsLoad({ kind: "error", message: page.firstPageError });
+        return;
+      }
+      setJobsLoad({
+        kind: "ready",
+        jobs: page.added,
+        unavailableSkipped: page.unavailableSkipped,
+        hasMore: page.hasMore,
+        nextCursor: page.nextCursor,
       });
+      setLoadMoreError(page.pageError);
+    });
     return () => {
       cancelled = true;
     };
@@ -886,28 +1022,27 @@ export function HowItWorksView() {
       return;
     }
     setLoadingMore(true);
+    setLoadMoreError(null);
     try {
-      const next = await getApiClient().listJobs({
-        state: "done",
-        limit: JOBS_PAGE_SIZE,
-        before: jobsLoad.nextCursor,
-      });
+      const existingIds = new Set(jobsLoad.jobs.map((j) => j.job_id));
+      const page = await fetchAvailableJobsPages(
+        jobsLoad.nextCursor,
+        existingIds,
+      );
       setJobsLoad((current) => {
         if (current.kind !== "ready") return current;
         const seen = new Set(current.jobs.map((j) => j.job_id));
-        const added = next.items.filter(
-          (j) => j.result_available && !seen.has(j.job_id),
-        );
+        const newlyAdded = page.added.filter((j) => !seen.has(j.job_id));
         return {
           kind: "ready",
-          jobs: [...current.jobs, ...added],
-          total: next.total,
-          hasMore: next.has_more && next.next_cursor !== null,
-          nextCursor: next.next_cursor,
+          jobs: [...current.jobs, ...newlyAdded],
+          unavailableSkipped:
+            current.unavailableSkipped + page.unavailableSkipped,
+          hasMore: page.hasMore,
+          nextCursor: page.nextCursor,
         };
       });
-    } catch {
-      // Keep already-loaded jobs intact; user can retry Load more.
+      setLoadMoreError(page.pageError);
     } finally {
       setLoadingMore(false);
     }
@@ -929,11 +1064,30 @@ export function HowItWorksView() {
   const selectedSummary =
     pickerJobs.find((j) => j.job_id === selectedJobId) ?? null;
 
+  const hasMorePages = jobsLoad.kind === "ready" && jobsLoad.hasMore;
+  const unavailableSkipped =
+    jobsLoad.kind === "ready" ? jobsLoad.unavailableSkipped : 0;
   const hasAnyStream = pickerJobs.length > 0 || selectedJobId !== null;
-  const totalCount =
-    jobsLoad.kind === "ready"
-      ? Math.max(jobsLoad.total, pickerJobs.length)
-      : pickerJobs.length;
+  const showEmptyState =
+    jobsLoad.kind === "ready" &&
+    !hasAnyStream &&
+    !hasMorePages &&
+    loadMoreError === null;
+  const showPendingPagesState =
+    jobsLoad.kind === "ready" &&
+    !hasAnyStream &&
+    (hasMorePages || loadMoreError !== null);
+
+  const pickerSummaryLabel = (() => {
+    const parts = [
+      `${pickerJobs.length} available loaded`,
+      ...(unavailableSkipped > 0
+        ? [`${unavailableSkipped} without saved results skipped`]
+        : []),
+      ...(hasMorePages ? ["more pages exist"] : []),
+    ];
+    return `Finished analysis to explain (${parts.join(" · ")})`;
+  })();
 
   return (
     <div className="flex flex-col gap-8">
@@ -984,7 +1138,7 @@ export function HowItWorksView() {
         </Card>
       )}
 
-      {jobsLoad.kind === "ready" && !hasAnyStream && (
+      {showEmptyState && (
         <Card
           id="walkthrough"
           tone="panel"
@@ -1009,48 +1163,112 @@ export function HowItWorksView() {
         </Card>
       )}
 
+      {showPendingPagesState && (
+        <Card
+          id="walkthrough"
+          tone="panel"
+          padding="md"
+          className="flex scroll-mt-16 flex-col gap-3"
+        >
+          <p className="text-sm text-ink-secondary">
+            None of the loaded finished jobs have saved result files yet
+            {unavailableSkipped > 0
+              ? ` (${unavailableSkipped} without saved results skipped)`
+              : ""}
+            . More finished analyses exist on older pages.
+          </p>
+          {loadMoreError && (
+            <div
+              role="alert"
+              className="border-status-error/40 text-status-error flex flex-wrap items-center justify-between gap-2 rounded-control border bg-surface-canvas px-3 py-2 text-xs"
+            >
+              <span>Could not load more analyses: {loadMoreError}</span>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={loadingMore}
+                onClick={() => void loadMoreJobs()}
+              >
+                Retry
+              </Button>
+            </div>
+          )}
+          {hasMorePages && (
+            <div>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={loadingMore}
+                onClick={() => void loadMoreJobs()}
+              >
+                {loadingMore ? "Loading…" : "Load more"}
+              </Button>
+            </div>
+          )}
+        </Card>
+      )}
+
       {hasAnyStream && (
         <div className="flex flex-col gap-5">
           {/* Analysis picker + cursor pagination */}
-          {pickerJobs.length > 0 && (
-            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-              <label
-                htmlFor="hiw-analysis-select"
-                className="text-xs font-medium text-ink-secondary"
-              >
-                Finished analysis to explain (showing {pickerJobs.length} of{" "}
-                {totalCount})
-              </label>
-              <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:justify-end">
-                <select
-                  id="hiw-analysis-select"
-                  value={selectedJobId ?? ""}
-                  onChange={(event) => setUserPickedJobId(event.target.value)}
-                  className={`h-9 w-full max-w-full rounded-control border border-border-subtle bg-surface-control py-0 pr-8 pl-3 text-sm text-ink-primary sm:w-auto sm:max-w-xl ${FOCUS_RING}`}
+          {(pickerJobs.length > 0 || hasMorePages || loadMoreError) && (
+            <div className="flex flex-col gap-2">
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <label
+                  htmlFor="hiw-analysis-select"
+                  className="text-xs font-medium text-ink-secondary"
                 >
-                  {pickerJobs.map((job) => (
-                    <option key={job.job_id} value={job.job_id}>
-                      {jobOptionLabel(job)}
-                    </option>
-                  ))}
-                  {selectedJobId &&
-                    !pickerJobs.some((j) => j.job_id === selectedJobId) && (
-                      <option value={selectedJobId}>
-                        Selected analysis ({selectedJobId})
-                      </option>
-                    )}
-                </select>
-                {jobsLoad.kind === "ready" && jobsLoad.hasMore && (
+                  {pickerSummaryLabel}
+                </label>
+                <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:justify-end">
+                  {pickerJobs.length > 0 && (
+                    <select
+                      id="hiw-analysis-select"
+                      value={selectedJobId ?? ""}
+                      onChange={(event) => selectJob(event.target.value)}
+                      className={`h-9 w-full max-w-full rounded-control border border-border-subtle bg-surface-control py-0 pr-8 pl-3 text-sm text-ink-primary sm:w-auto sm:max-w-xl ${FOCUS_RING}`}
+                    >
+                      {pickerJobs.map((job) => (
+                        <option key={job.job_id} value={job.job_id}>
+                          {jobOptionLabel(job)}
+                        </option>
+                      ))}
+                      {selectedJobId &&
+                        !pickerJobs.some((j) => j.job_id === selectedJobId) && (
+                          <option value={selectedJobId}>
+                            Selected analysis ({selectedJobId})
+                          </option>
+                        )}
+                    </select>
+                  )}
+                  {hasMorePages && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={loadingMore}
+                      onClick={() => void loadMoreJobs()}
+                    >
+                      {loadingMore ? "Loading…" : "Load more"}
+                    </Button>
+                  )}
+                </div>
+              </div>
+              {loadMoreError && (
+                <div
+                  role="alert"
+                  className="border-status-error/40 text-status-error flex flex-wrap items-center justify-between gap-2 rounded-control border bg-surface-canvas px-3 py-2 text-xs"
+                >
+                  <span>Could not load more analyses: {loadMoreError}</span>
                   <Button
                     variant="secondary"
                     size="sm"
                     disabled={loadingMore}
                     onClick={() => void loadMoreJobs()}
                   >
-                    {loadingMore ? "Loading…" : "Load more"}
+                    Retry
                   </Button>
-                )}
-              </div>
+                </div>
+              )}
             </div>
           )}
 

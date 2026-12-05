@@ -119,6 +119,7 @@ function makeJobSummary(
 
 const mockState = vi.hoisted(() => ({
   search: new URLSearchParams(),
+  replace: vi.fn(),
   listJobs: vi.fn(),
   getJobStatuses: vi.fn(),
   getResult: vi.fn(),
@@ -126,6 +127,7 @@ const mockState = vi.hoisted(() => ({
 
 vi.mock("next/navigation", () => ({
   useSearchParams: () => mockState.search,
+  useRouter: () => ({ replace: mockState.replace }),
 }));
 
 vi.mock("next/link", () => ({
@@ -171,6 +173,7 @@ const flush = () => act(async () => undefined);
 
 beforeEach(() => {
   mockState.search = new URLSearchParams();
+  mockState.replace.mockReset();
   mockState.listJobs.mockReset();
   mockState.getJobStatuses.mockReset();
   mockState.getResult.mockReset();
@@ -210,9 +213,11 @@ describe("HowItWorksView", () => {
     ).toBeTruthy();
     expect(screen.getByTestId("results-interval-chart")).toBeTruthy();
     expect(screen.getByText("Validation average precision*")).toBeTruthy();
+    expect(screen.getByText("Held out by streamer")).toBeTruthy();
+    expect(screen.queryByText("Zero leakage")).toBeNull();
   });
 
-  it("renders real backend-produced window_scores, focusable markers, clip length, and Top 10 links", async () => {
+  it("renders real backend-produced window_scores, viewer moments, three-state rule badge, clip length, and Top 10 links", async () => {
     const job1 = makeJobSummary("job_syn");
     mockState.listJobs.mockResolvedValue({
       items: [job1],
@@ -231,18 +236,25 @@ describe("HowItWorksView", () => {
     // Step 1 shows 12 ten-second cells + separate true-resolution saved activity bins.
     expect(screen.getAllByTestId("window-cell")).toHaveLength(12);
     expect(screen.getByTestId("activity-bins-track")).toBeTruthy();
-    // Step 2 markers are focusable buttons labelled as clip-backed candidates.
-    const markers = screen.getAllByTestId("clip-backed-marker");
+    // Step 2 markers show source merged viewer moments and keep selection on first focus+click.
+    const markers = screen.getAllByTestId("viewer-moment-marker");
     expect(markers.length).toBeGreaterThan(0);
+    fireEvent.focus(markers[0]);
     fireEvent.click(markers[0]);
-    expect(screen.getByText(/Original Twitch clip offsets/i)).toBeTruthy();
-    // Step 3 uses the real saved score curve (not the conceptual illustration).
+    expect(screen.getByTestId("signals-marker-readout").textContent).toContain(
+      "Viewer-clip moment #",
+    );
+    // Step 3 uses the real saved score curve (not the conceptual illustration) + explicit rule badge.
     expect(screen.getByTestId("score-curve-chart")).toBeTruthy();
     expect(screen.queryByTestId("score-illustration")).toBeNull();
+    expect(screen.getAllByText("#192 rules: applied").length).toBeGreaterThan(
+      0,
+    );
     // Step 4 shows exact pipeline counts, job's Short (15–30 s) clip length, and Rank score label.
     expect(screen.getByText("26 ranked windows")).toBeTruthy();
-    expect(screen.getByText("4 raw peaks")).toBeTruthy();
-    expect(screen.getByText("4 spaced peaks")).toBeTruthy();
+    expect(screen.getByText("4 smoothed maxima")).toBeTruthy();
+    expect(screen.getByText("4 snapped peak windows")).toBeTruthy();
+    expect(screen.getByText("4 kept peaks")).toBeTruthy();
     expect(screen.getByText(/Target length: Short \(15–30 s\)/)).toBeTruthy();
     expect(screen.getByTestId("top10-card-1").getAttribute("href")).toBe(
       "/jobs/job_syn/results?clip=c001",
@@ -252,7 +264,7 @@ describe("HowItWorksView", () => {
     );
   });
 
-  it("shows a clearly labelled illustration, omits synthetic peak counts, and labels estimated grades for legacy results", async () => {
+  it("shows a clearly labelled illustration, omits synthetic peak counts, and reports unknown rule provenance for legacy results", async () => {
     const legacyJob = makeJobSummary("job_legacy", {
       title: "Legacy analysis without window_scores",
       duration_s: 7873,
@@ -274,7 +286,10 @@ describe("HowItWorksView", () => {
       has_more: false,
       next_cursor: null,
     });
-    mockState.getResult.mockResolvedValue(LEGACY_RESULT);
+    mockState.getResult.mockResolvedValue({
+      ...LEGACY_RESULT,
+      viewer_moments: null,
+    });
 
     render(<HowItWorksView />);
     await flush();
@@ -282,7 +297,12 @@ describe("HowItWorksView", () => {
     // Clearly labelled conceptual illustration instead of recomputed scores.
     expect(screen.getByTestId("score-illustration")).toBeTruthy();
     expect(screen.queryByTestId("score-curve-chart")).toBeNull();
-    expect(screen.queryByText(/spaced peaks/i)).toBeNull();
+    expect(screen.queryByText(/\d+ snapped peak windows/i)).toBeNull();
+    expect(screen.queryByText(/\d+ kept peaks/i)).toBeNull();
+    // Legacy composite result must NOT assume #192 rules ran.
+    expect(screen.getAllByText("#192 rules: unknown").length).toBeGreaterThan(
+      0,
+    );
     // Fallback display score & grades explicitly labelled as estimates.
     expect(screen.getByText("Estimated display score")).toBeTruthy();
     expect(
@@ -356,7 +376,9 @@ describe("HowItWorksView", () => {
     // Requested ?job= outside page 1 is loaded directly and never overwritten by page1Job.
     expect(mockState.getResult).toHaveBeenCalledWith("job_old_deep");
     expect(mockState.getJobStatuses).toHaveBeenCalledWith(["job_old_deep"]);
-    expect(screen.getByText(/showing 2 of 3/i)).toBeTruthy();
+    expect(
+      screen.getByText(/2 available loaded · more pages exist/i),
+    ).toBeTruthy();
 
     // Load more follows next_cursor.
     fireEvent.click(screen.getByRole("button", { name: "Load more" }));
@@ -366,13 +388,126 @@ describe("HowItWorksView", () => {
       limit: 25,
       before: "cursor_2",
     });
-    expect(screen.getByText(/showing 3 of 3/i)).toBeTruthy();
+    expect(screen.getByText(/3 available loaded/i)).toBeTruthy();
+
+    // Selecting a job in the picker syncs ?job= in the URL.
+    fireEvent.change(screen.getByLabelText(/Finished analysis to explain/i), {
+      target: { value: "job_page1" },
+    });
+    expect(mockState.replace).toHaveBeenCalledWith(
+      "/how-it-works?job=job_page1",
+      { scroll: false },
+    );
 
     // Query-only navigation (?job=job_page2) switches immediately to the new job.
     mockState.search = new URLSearchParams("job=job_page2");
     rerender(<HowItWorksView />);
     await flush();
     expect(mockState.getResult).toHaveBeenCalledWith("job_page2");
+  });
+
+  it("auto-skips empty unavailable pages, keeps Load more reachable when pages remain, and shows a retryable error on later-page failures", async () => {
+    const unavailable1 = makeJobSummary("job_missing_1", {
+      result_available: false,
+    });
+    const page2Job = makeJobSummary("job_page2_ok", {
+      title: "Available on page 2",
+    });
+    const page3Job = makeJobSummary("job_page3_ok", {
+      title: "Available on page 3",
+    });
+
+    // Page 1 has ONLY unavailable results, with a cursor to page 2.
+    mockState.listJobs
+      .mockResolvedValueOnce({
+        items: [unavailable1],
+        total: 10,
+        limit: 25,
+        offset: 0,
+        has_more: true,
+        next_cursor: "cursor_2",
+      })
+      .mockResolvedValueOnce({
+        items: [page2Job],
+        total: 10,
+        limit: 25,
+        offset: 25,
+        has_more: true,
+        next_cursor: "cursor_3",
+      })
+      .mockRejectedValueOnce(new Error("Page 3 timed out"))
+      .mockResolvedValueOnce({
+        items: [page3Job],
+        total: 10,
+        limit: 25,
+        offset: 50,
+        has_more: false,
+        next_cursor: null,
+      });
+    mockState.getResult.mockResolvedValue(BACKEND_SYNTHETIC);
+
+    render(<HowItWorksView />);
+    await flush();
+
+    // Auto-skipped page 1 and loaded page 2 directly, reporting skipped count without using pre-filter total.
+    expect(mockState.getResult).toHaveBeenCalledWith("job_page2_ok");
+    expect(
+      screen.getByText(
+        /1 available loaded · 1 without saved results skipped · more pages exist/i,
+      ),
+    ).toBeTruthy();
+
+    // Failed Load more gives visible retryable feedback while preserving loaded jobs.
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await flush();
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Could not load more analyses:",
+    );
+
+    // Clicking Retry recovers and loads page 3.
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await flush();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(
+      screen.getByText(/2 available loaded · 1 without saved results skipped/i),
+    ).toBeTruthy();
+  });
+
+  it("keeps Load more reachable instead of showing EmptyState when consecutive pages only contain unavailable results", async () => {
+    const unavailable = (i: number) =>
+      makeJobSummary(`job_unavail_${i}`, { result_available: false });
+    for (let p = 1; p <= 5; p += 1) {
+      mockState.listJobs.mockResolvedValueOnce({
+        items: [unavailable(p)],
+        total: 20,
+        limit: 25,
+        offset: (p - 1) * 25,
+        has_more: true,
+        next_cursor: `cursor_${p + 1}`,
+      });
+    }
+    const found = makeJobSummary("job_page6_ok", { title: "Page 6 available" });
+    mockState.listJobs.mockResolvedValueOnce({
+      items: [found],
+      total: 20,
+      limit: 25,
+      offset: 125,
+      has_more: false,
+      next_cursor: null,
+    });
+    mockState.getResult.mockResolvedValue(BACKEND_SYNTHETIC);
+
+    render(<HowItWorksView />);
+    await flush();
+
+    // Must NOT show "No finished analysis yet" while a cursor still exists.
+    expect(screen.queryByText("No finished analysis yet")).toBeNull();
+    const loadMoreBtn = screen.getByRole("button", { name: "Load more" });
+    expect(loadMoreBtn).toBeTruthy();
+
+    fireEvent.click(loadMoreBtn);
+    await flush();
+    expect(mockState.getResult).toHaveBeenCalledWith("job_page6_ok");
   });
 
   it("shows an error state and retries when loading analyses fails", async () => {

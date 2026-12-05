@@ -257,16 +257,24 @@ export const LOGREG_COLLINEAR_PAIR = {
 } as const;
 
 /**
- * Fixed conceptual series for illustrating 3-window smoothing and 60 s non-max suppression on
- * older saved results that lack `window_scores`. Clearly marked as an illustration, never as a
- * run's measured scores.
+ * Fixed conceptual series for illustrating 3-window smoothing (with partial edge windows) and
+ * 60 s non-max suppression on older saved results that lack `window_scores`. Clearly marked as
+ * an illustration, never as a run's measured scores.
+ *
+ * `smoothed` is the exact centred 3-window rolling mean (min_samples=1) of `raw`, with smoothed
+ * local maxima at indices 2, 5 and 10 (each snapping to itself on `raw`), where index 5 (0:50)
+ * sits 30 s from the taller peak at index 2 (0:20) and is suppressed, while index 10 (1:40) sits
+ * 80 s away and survives.
  */
 export const CONCEPT_ILLUSTRATION = {
   windowS: 10,
-  raw: [-0.2, 0.4, 3.1, 1.1, 0.3, 2.2, 0.4, -0.3, -0.1, 0.6, 2.5, 1.2, 0.1],
+  raw: [-0.2, 0.3, 3.1, 0.2, 0.1, 2.4, 0.5, -0.3, -0.1, 0.4, 2.5, 0.8, 0.1],
   smoothed: [
-    0.1, 1.1, 1.53, 1.5, 1.2, 0.97, 0.77, 0.0, 0.07, 1.0, 1.43, 1.27, 0.65,
+    0.05, 1.0666666666666667, 1.2, 1.1333333333333333, 0.9, 1.0,
+    0.8666666666666667, 0.03333333333333333, 0.0, 0.9333333333333333,
+    1.2333333333333334, 1.1333333333333333, 0.45,
   ],
+  smoothedPeakIndices: [2, 5, 10],
   keptIndices: [2, 10],
   suppressedIndices: [5],
 } as const;
