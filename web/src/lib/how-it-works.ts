@@ -49,12 +49,18 @@ function overlaps(
 
 /**
  * Resolve one exact ranking range from `result.analysis_range` or legacy `jobOptions`, clamped to
- * `[0, durationS]`. Returns `null` only when the whole VOD was ranked (from 0 through `durationS`),
- * never silently dropping an explicit range that covers >= 98% of the VOD.
+ * `[0, durationS]`. Returns `null` when the whole VOD was ranked.
+ *
+ * Mock jobs ignore requested time ranges per api-contract.md § 11, so mock results always resolve
+ * to `null` (the full synthetic fixture) unless `analysis_range` is explicitly set on the result.
+ * Results carrying `window_scores` without `analysis_range` also ranked the whole VOD (#265
+ * predates #354). Only pre-#265 non-mock results fall back to `jobOptions`.
  */
 export function resolveRankedRange(
   result: Pick<AnalysisResult, "analysis_range"> & {
     vod: Pick<AnalysisResult["vod"], "duration_s">;
+    scorer?: Pick<ScorerInfo, "kind" | "name">;
+    window_scores?: WindowScores | null;
   },
   jobOptions?: Pick<JobOptions, "range_start_s" | "range_end_s"> | null,
 ): TimeWindow | null {
@@ -65,6 +71,12 @@ export function resolveRankedRange(
     if (endS > startS && (startS > 0 || endS < durationS)) {
       return { startS, endS };
     }
+    return null;
+  }
+  if (result.scorer?.kind === "mock" || result.scorer?.name === "mock") {
+    return null;
+  }
+  if (result.window_scores) {
     return null;
   }
   const optStart = jobOptions?.range_start_s ?? null;
@@ -82,6 +94,8 @@ export function resolveRankedRange(
 export function walkthroughSpan(
   result: Pick<AnalysisResult, "analysis_range"> & {
     vod: Pick<AnalysisResult["vod"], "duration_s">;
+    scorer?: Pick<ScorerInfo, "kind" | "name">;
+    window_scores?: WindowScores | null;
   },
   scope: WalkthroughScope,
   jobOptions?: Pick<JobOptions, "range_start_s" | "range_end_s"> | null,
@@ -177,6 +191,8 @@ export interface WindowCell {
   inFocusCandidate: boolean;
   /** Best rank (1..10) of any top-10 candidate overlapping this window, or null. */
   topRank: number | null;
+  /** True when this window overlaps a saved viewer-clip moment (or legacy clip-backed candidate). */
+  overlapsViewerMoment: boolean;
   /** True when this window overlaps a clip-backed candidate (`source !== "discovered"`). */
   overlapsClipBackedCandidate: boolean;
 }
@@ -206,6 +222,7 @@ export interface WindowStrip {
   stripEndS: number;
   totalWindows: number | null;
   hasWindowScores: boolean;
+  hasSourceViewerMoments: boolean;
   activityStepS: number | null;
   windowsPerActivityBin: number | null;
   windows: WindowCell[];
@@ -284,6 +301,10 @@ export function buildWindowStrip(
   const peakSet = new Set(ws?.peak_indices ?? []);
   const keptSet = new Set(ws?.kept_peak_indices ?? []);
 
+  const hasSourceViewerMoments = Array.isArray(result.viewer_moments);
+  const sourceMoments = hasSourceViewerMoments
+    ? (result.viewer_moments ?? [])
+    : [];
   const clipBacked = result.candidates.filter(
     (c) => c.n_viewer_clips > 0 || c.source !== "discovered",
   );
@@ -303,6 +324,15 @@ export function buildWindowStrip(
       }
     }
 
+    const overlapsClipBacked = clipBacked.some((c) =>
+      overlaps(w.startS, w.endS, c.start_s, c.end_s),
+    );
+    const overlapsMoment = hasSourceViewerMoments
+      ? sourceMoments.some((m) =>
+          overlaps(w.startS, w.endS, m.start_s, m.end_s),
+        )
+      : overlapsClipBacked;
+
     return {
       windowNumber: w.vodIndex + 1,
       rankedIndex: w.rankedIndex,
@@ -316,9 +346,8 @@ export function buildWindowStrip(
         ? overlaps(w.startS, w.endS, focus.start_s, focus.end_s)
         : false,
       topRank,
-      overlapsClipBackedCandidate: clipBacked.some((c) =>
-        overlaps(w.startS, w.endS, c.start_s, c.end_s),
-      ),
+      overlapsViewerMoment: overlapsMoment,
+      overlapsClipBackedCandidate: overlapsClipBacked,
     };
   });
 
@@ -393,6 +422,7 @@ export function buildWindowStrip(
     stripEndS,
     totalWindows: expectedWindowCount(result, jobOptions),
     hasWindowScores: ws !== null,
+    hasSourceViewerMoments,
     activityStepS: stepS,
     windowsPerActivityBin:
       stepS !== null
@@ -403,7 +433,25 @@ export function buildWindowStrip(
   };
 }
 
-// --- Step 2: Span-scoped signal summary & clip-backed candidate markers -------------------------
+// --- Step 2: Span-scoped signal summary, viewer-clip moments & legacy clip-backed markers -------
+
+export interface ViewerMomentOverlapCandidate {
+  candidateId: string;
+  rank: number;
+  startS: number;
+  endS: number;
+  source: CandidateSource;
+}
+
+export interface ViewerMomentMarker {
+  id: string;
+  index: number;
+  startS: number;
+  endS: number;
+  midS: number;
+  nClips: number;
+  overlappingCandidates: ViewerMomentOverlapCandidate[];
+}
 
 export interface ClipBackedCandidateMarker {
   candidateId: string;
@@ -425,6 +473,10 @@ export interface SignalStats {
   activityStepS: number | null;
   hasChat: boolean;
   hasLoudness: boolean;
+  /** True when the result includes source `viewer_moments` from `merge_clips_into_moments`. */
+  hasSourceViewerMoments: boolean;
+  /** Source merged viewer-clip moments overlapping `span`, including moments outside any candidate. */
+  viewerMoments: ViewerMomentMarker[];
   /** Busiest saved chat bin overlapping `span`, with its true `[binStartS, binEndS)`. */
   chatPeakBin: ActivityBinExtreme | null;
   /** Mean of measured chat bins overlapping `span`. */
@@ -436,7 +488,7 @@ export interface SignalStats {
   /** Stretches with missing (`null`) chat data clipped strictly to `span`. */
   chatMissingStretches: Stretch[];
   chatMissingTotalS: number;
-  /** Ranked candidates overlapping `span` that have viewer-clip associations (candidate spans). */
+  /** Ranked candidates overlapping `span` that have viewer-clip associations (legacy fallback). */
   clipBackedCandidates: ClipBackedCandidateMarker[];
   nViewerClipsTotal: number | null;
   /** Screen-reader summary strictly scoped to `span`. */
@@ -471,7 +523,7 @@ function findBinExtremesInSpan(
   return { max, min, mean: count > 0 ? sum / count : null };
 }
 
-/** Summarize saved activity bins and clip-backed candidates strictly inside `span`. */
+/** Summarize saved activity bins, source viewer moments, and clip-backed candidates inside `span`. */
 export function summarizeSignals(
   result: AnalysisResult,
   span: TimeWindow,
@@ -506,6 +558,31 @@ export function summarizeSignals(
     (sum, s) => sum + (s.endS - s.startS),
     0,
   );
+
+  const hasSourceViewerMoments = Array.isArray(result.viewer_moments);
+  const viewerMoments: ViewerMomentMarker[] = hasSourceViewerMoments
+    ? (result.viewer_moments ?? [])
+        .map((vm, index) => ({
+          id: `vm-${index}`,
+          index,
+          startS: vm.start_s,
+          endS: vm.end_s,
+          midS: (vm.start_s + vm.end_s) / 2,
+          nClips: vm.n_clips,
+          overlappingCandidates: result.candidates
+            .filter((c) => overlaps(c.start_s, c.end_s, vm.start_s, vm.end_s))
+            .map((c) => ({
+              candidateId: c.candidate_id,
+              rank: c.rank,
+              startS: c.start_s,
+              endS: c.end_s,
+              source: c.source,
+            }))
+            .sort((a, b) => a.rank - b.rank),
+        }))
+        .filter((vm) => overlaps(vm.startS, vm.endS, span.startS, span.endS))
+        .sort((a, b) => a.startS - b.startS || a.endS - b.endS)
+    : [];
 
   const clipBackedCandidates: ClipBackedCandidateMarker[] = result.candidates
     .filter(
@@ -543,15 +620,24 @@ export function summarizeSignals(
   if (chatMissingTotalS > 0) {
     spanSummary += ` Chat data is missing for ${formatTime(chatMissingTotalS)} inside this span.`;
   }
-  spanSummary +=
-    clipBackedCandidates.length > 0
-      ? ` ${clipBackedCandidates.length} clip-backed candidate${clipBackedCandidates.length === 1 ? "" : "s"} appear in this span.`
-      : " No clip-backed candidates appear in this span.";
+  if (hasSourceViewerMoments) {
+    spanSummary +=
+      viewerMoments.length > 0
+        ? ` ${viewerMoments.length} merged viewer-clip moment${viewerMoments.length === 1 ? "" : "s"} appear in this span.`
+        : " No merged viewer-clip moments appear in this span.";
+  } else {
+    spanSummary +=
+      clipBackedCandidates.length > 0
+        ? ` ${clipBackedCandidates.length} clip-backed candidate${clipBackedCandidates.length === 1 ? "" : "s"} appear in this span.`
+        : " No clip-backed candidates appear in this span.";
+  }
 
   return {
     activityStepS: stepS,
     hasChat: Boolean(series.chat),
     hasLoudness: Boolean(series.loudness),
+    hasSourceViewerMoments,
+    viewerMoments,
     chatPeakBin: chatStats.max,
     chatSpanMean: chatStats.mean,
     loudnessPeakBin: loudStats.max,
@@ -566,6 +652,48 @@ export function summarizeSignals(
 
 // --- Step 3: Exact saved per-window score curve (from `result.window_scores`) -------------------
 
+/** Round full-precision rank scores for display only, keeping small non-zero values readable. */
+export function formatRankScore(value: number): string {
+  if (!Number.isFinite(value)) return "—";
+  const abs = Math.abs(value);
+  if (abs === 0) return "0.00";
+  if (abs >= 0.01) return value.toFixed(2);
+  if (abs >= 0.00001) return value.toFixed(6).replace(/\.?0+$/, "");
+  return value.toExponential(2);
+}
+
+/**
+ * Plateau-start local maxima of `smoothed`, matching `_peaks` in
+ * `src/autoclipper/models/candidates.py` (edges count as lower).
+ */
+export function findSmoothedLocalMaxima(smoothed: readonly number[]): number[] {
+  const n = smoothed.length;
+  const peaks: number[] = [];
+  let i = 0;
+  while (i < n) {
+    let j = i;
+    while (j + 1 < n && smoothed[j + 1] === smoothed[i]) {
+      j += 1;
+    }
+    const higherBefore = i === 0 || smoothed[i - 1] < smoothed[i];
+    const higherAfter = j === n - 1 || smoothed[j + 1] < smoothed[i];
+    if (higherBefore && higherAfter) {
+      peaks.push(i);
+    }
+    i = j + 1;
+  }
+  return peaks;
+}
+
+function medianOf(values: readonly number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1
+    ? sorted[mid]
+    : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
 export interface SavedScorePoint {
   windowIndex: number;
   startS: number;
@@ -573,6 +701,7 @@ export interface SavedScorePoint {
   midS: number;
   score: number;
   smoothed: number;
+  isSmoothedMaximum: boolean;
   isPeak: boolean;
   isKeptPeak: boolean;
   candidateIds: string[];
@@ -586,6 +715,12 @@ export interface SavedScorePeak {
   score: number;
   smoothed: number;
   kept: boolean;
+  /** Original smoothed local-maximum window indices that snapped to this peak window. */
+  snappedFromSmoothedIndices: number[];
+  /** Kept peak window that suppressed this peak (when `kept` is false), if identified. */
+  suppressedByWindowIndex: number | null;
+  /** True when the suppressing kept peak tied this peak's score and won via earlier `start_s`. */
+  suppressedByTie: boolean;
   candidateIds: string[];
 }
 
@@ -600,21 +735,24 @@ export interface SavedScoreCurve {
   points: SavedScorePoint[];
   minScore: number;
   maxScore: number;
+  smoothedMedian: number;
+  smoothedPeakIndices: number[];
+  smoothedPeakCount: number;
   peaks: SavedScorePeak[];
-  rawPeakCount: number;
+  snappedPeakCount: number;
   keptPeakCount: number;
   suppressedPeakCount: number;
 }
 
 /**
- * Transform exact saved `result.window_scores` into chart points and peak markers without
- * recomputing or inventing any scores. Returns `null` when the result predates `window_scores`
- * or when no windows were scored (`no_signals`). Always keeps the exact ranked windows & peaks
- * even when `span` zooms out to the whole stream.
+ * Transform full-precision saved `result.window_scores` into chart points, smoothed local maxima,
+ * and snapped peak markers without rounding away fidelity. Returns `null` when the result predates
+ * `window_scores` or when no windows were scored (`no_signals`).
  */
 export function buildSavedScoreCurve(
   windowScores: WindowScores | null | undefined,
   durationS: number,
+  knownCandidateIds?: ReadonlySet<string>,
 ): SavedScoreCurve | null {
   if (!windowScores || windowScores.scores.length === 0) return null;
   const safeDur = safeDuration(durationS);
@@ -622,9 +760,33 @@ export function buildSavedScoreCurve(
   const keptSet = new Set(windowScores.kept_peak_indices);
   const byWindow = new Map<number, string[]>();
   for (const cp of windowScores.candidate_peaks) {
+    if (knownCandidateIds && !knownCandidateIds.has(cp.candidate_id)) continue;
     const list = byWindow.get(cp.window_index) ?? [];
     list.push(cp.candidate_id);
     byWindow.set(cp.window_index, list);
+  }
+
+  const smoothedValues = windowScores.scores.map(
+    (s, i) => windowScores.smoothed[i] ?? s,
+  );
+  const smoothedPeakIndices = findSmoothedLocalMaxima(smoothedValues);
+  const smoothedPeakSet = new Set(smoothedPeakIndices);
+
+  // Map each smoothed local maximum to the raw window it snaps to (matching candidates.py).
+  const half = Math.floor(windowScores.smooth_windows / 2);
+  const snappedFromByPeak = new Map<number, number[]>();
+  for (const sIdx of smoothedPeakIndices) {
+    const lo = Math.max(0, sIdx - half);
+    const hi = Math.min(windowScores.scores.length - 1, sIdx + half);
+    let best = lo;
+    for (let k = lo + 1; k <= hi; k += 1) {
+      if (windowScores.scores[k] > windowScores.scores[best]) {
+        best = k;
+      }
+    }
+    const sources = snappedFromByPeak.get(best) ?? [];
+    sources.push(sIdx);
+    snappedFromByPeak.set(best, sources);
   }
 
   const points: SavedScorePoint[] = windowScores.scores.map((score, i) => {
@@ -636,17 +798,37 @@ export function buildSavedScoreCurve(
       endS,
       midS: (startS + endS) / 2,
       score,
-      smoothed: windowScores.smoothed[i] ?? score,
+      smoothed: smoothedValues[i],
+      isSmoothedMaximum: smoothedPeakSet.has(i),
       isPeak: peakSet.has(i),
       isKeptPeak: keptSet.has(i),
       candidateIds: byWindow.get(i) ?? [],
     };
   });
 
+  const keptPeaksOrdered = windowScores.kept_peak_indices
+    .filter((idx) => idx >= 0 && idx < points.length)
+    .map((idx) => points[idx])
+    .sort((a, b) => b.score - a.score || a.startS - b.startS);
+
   const peaks: SavedScorePeak[] = windowScores.peak_indices
     .filter((idx) => idx >= 0 && idx < points.length)
     .map((idx) => {
       const p = points[idx];
+      const kept = keptSet.has(idx);
+      let suppressedByWindowIndex: number | null = null;
+      let suppressedByTie = false;
+      if (!kept) {
+        const blocker = keptPeaksOrdered.find(
+          (k) =>
+            Math.abs(p.startS - k.startS) < windowScores.min_gap_s &&
+            (k.score > p.score || (k.score === p.score && k.startS < p.startS)),
+        );
+        if (blocker) {
+          suppressedByWindowIndex = blocker.windowIndex;
+          suppressedByTie = blocker.score === p.score;
+        }
+      }
       return {
         windowIndex: idx,
         startS: p.startS,
@@ -654,14 +836,19 @@ export function buildSavedScoreCurve(
         midS: p.midS,
         score: p.score,
         smoothed: p.smoothed,
-        kept: keptSet.has(idx),
+        kept,
+        snappedFromSmoothedIndices: snappedFromByPeak.get(idx) ?? [],
+        suppressedByWindowIndex,
+        suppressedByTie,
         candidateIds: p.candidateIds,
       };
     });
 
   const allVals = points.flatMap((p) => [p.score, p.smoothed]);
-  const minScore = Math.min(0, ...allVals);
-  const maxScore = Math.max(0.5, ...allVals);
+  const rawMin = Math.min(...allVals);
+  const rawMax = Math.max(...allVals);
+  const minScore = Math.min(0, rawMin);
+  const maxScore = rawMax > minScore ? rawMax : minScore + 0.5;
 
   return {
     windowS: windowScores.window_s,
@@ -674,8 +861,11 @@ export function buildSavedScoreCurve(
     points,
     minScore,
     maxScore,
+    smoothedMedian: medianOf(smoothedValues),
+    smoothedPeakIndices,
+    smoothedPeakCount: smoothedPeakIndices.length,
     peaks,
-    rawPeakCount: peaks.length,
+    snappedPeakCount: peaks.length,
     keptPeakCount: peaks.filter((p) => p.kept).length,
     suppressedPeakCount: peaks.filter((p) => !p.kept).length,
   };
@@ -745,11 +935,21 @@ export function candidateResultsHref(
 }
 
 /** Human-readable clip-length label from a job's saved `clip_length` option. */
-export function clipLengthLabel(clipLength: ClipLength | null | undefined): {
+export function clipLengthLabel(
+  clipLength: ClipLength | null | undefined,
+  options?: { isMock?: boolean },
+): {
   label: string;
   boundsS: [number, number];
   isKnown: boolean;
 } {
+  if (options?.isMock) {
+    return {
+      label: "Fixture intervals (mock ignores clip length)",
+      boundsS: CLIP_LENGTHS_S.auto,
+      isKnown: false,
+    };
+  }
   if (clipLength && clipLength in CLIP_LENGTHS_S) {
     const boundsS = CLIP_LENGTHS_S[clipLength];
     const names: Record<ClipLength, string> = {
@@ -771,28 +971,77 @@ export function clipLengthLabel(clipLength: ClipLength | null | undefined): {
   };
 }
 
+export type RankingRulesState = "applied" | "off" | "unknown";
+
 export interface ScorerDisplayInfo {
   label: string;
   badgeText: string;
   badgeTone: "neutral" | "accent" | "signal";
   detail: string;
+  rulesState: RankingRulesState;
+  rulesBadgeText: string;
+  rulesNote: string;
   isMock: boolean;
   isNoSignals: boolean;
   isDefaultComposite: boolean;
 }
 
-/** Honest description of an `AnalysisResult.scorer`, covering mock, single-family and no-signals paths. */
+function rulesProvenance(
+  scorer: ScorerInfo,
+  rulesApplied?: boolean | null,
+): {
+  rulesState: RankingRulesState;
+  rulesBadgeText: string;
+  rulesNote: string;
+} {
+  if (scorer.name === "no_signals") {
+    return {
+      rulesState: "off",
+      rulesBadgeText: "#192 rules: off",
+      rulesNote: "No windows were scored, so #192 ranking rules did not run.",
+    };
+  }
+  if (rulesApplied === true) {
+    return {
+      rulesState: "applied",
+      rulesBadgeText: "#192 rules: applied",
+      rulesNote:
+        "#192 ranking rules adjusted window scores before peak picking.",
+    };
+  }
+  if (rulesApplied === false) {
+    return {
+      rulesState: "off",
+      rulesBadgeText: "#192 rules: off",
+      rulesNote: "#192 ranking rules were off for this run.",
+    };
+  }
+  return {
+    rulesState: "unknown",
+    rulesBadgeText: "#192 rules: unknown",
+    rulesNote:
+      "Whether #192 ranking rules ran was not recorded on this older result.",
+  };
+}
+
+/**
+ * Honest description of an `AnalysisResult.scorer`, covering mock, single-family, no-signals,
+ * composite and trained runs with an explicit three-state `#192` rule label (`applied`, `off`,
+ * or `unknown`) for every scorer.
+ */
 export function scorerDisplayInfo(
   scorer: ScorerInfo,
   rulesApplied?: boolean | null,
 ): ScorerDisplayInfo {
+  const rules = rulesProvenance(scorer, rulesApplied);
+
   if (scorer.kind === "mock" || scorer.name === "mock") {
     return {
       label: "Mock fixture",
       badgeText: "Fixture data",
       badgeTone: "neutral",
-      detail:
-        "Synthetic fixture data from browser mock mode (not a live VOD analysis). Real analyses use the app default scorer below.",
+      detail: `Synthetic fixture data from browser mock mode (not a live VOD analysis). ${rules.rulesNote}`,
+      ...rules,
       isMock: true,
       isNoSignals: false,
       isDefaultComposite: false,
@@ -804,46 +1053,62 @@ export function scorerDisplayInfo(
       badgeText: "No signals",
       badgeTone: "signal",
       detail:
-        "Neither chat nor audio was available for this run, so no 10-second windows were scored and no peak picking ran. Twitch viewer-clip moments are returned in stream order with rank score 0.",
+        "Neither chat nor audio was available for this run, so no 10-second windows were scored, #192 ranking rules were off, and Twitch viewer-clip moments are returned in stream order with rank score 0.",
+      ...rules,
       isMock: false,
       isNoSignals: true,
       isDefaultComposite: false,
     };
   }
   if (scorer.name === "chat_loudness") {
-    const rulesNote =
-      rulesApplied === false
-        ? " (plain baseline, #192 ranking rules off)"
-        : " plus configurable #192 ranking rules";
+    const suffix =
+      rules.rulesState === "applied"
+        ? " with #192 ranking rules applied before peak picking."
+        : rules.rulesState === "off"
+          ? " with #192 ranking rules off."
+          : " (whether #192 ranking rules ran was not recorded on this older result).";
     return {
       label: "Chat + loudness (chat_loudness)",
       badgeText: "Run scorer",
       badgeTone: "signal",
-      detail: `This run used the app's default composite scorer: chat_msg_rate_z + audio_rms_max_z${rulesNote}.`,
+      detail: `This run used the app's default composite scorer: chat_msg_rate_z + audio_rms_max_z${suffix}`,
+      ...rules,
       isMock: false,
       isNoSignals: false,
       isDefaultComposite: true,
     };
   }
   if (scorer.name === "chat_spike") {
+    const suffix =
+      rules.rulesState === "applied"
+        ? " (degraded from the default composite scorer because audio was unavailable, with #192 ranking rules applied)."
+        : rules.rulesState === "off"
+          ? " with #192 ranking rules off (explicit single-family baseline or rules disabled)."
+          : " (either selected explicitly or degraded from the default when audio was unavailable; whether #192 ranking rules ran was not recorded on this older result).";
     return {
       label: "Chat spike (chat_spike)",
       badgeText: "Single-family scorer",
       badgeTone: "signal",
-      detail:
-        "This run scored windows from chat_msg_rate_z only (either selected explicitly or degraded from chat_loudness because audio was unavailable).",
+      detail: `This run scored windows from chat_msg_rate_z only${suffix}`,
+      ...rules,
       isMock: false,
       isNoSignals: false,
       isDefaultComposite: false,
     };
   }
   if (scorer.name === "loudness") {
+    const suffix =
+      rules.rulesState === "applied"
+        ? " (degraded from the default composite scorer because chat was unavailable, with #192 ranking rules applied)."
+        : rules.rulesState === "off"
+          ? " with #192 ranking rules off (explicit single-family baseline or rules disabled)."
+          : " (either selected explicitly or degraded from the default when chat was unavailable; whether #192 ranking rules ran was not recorded on this older result).";
     return {
       label: "Loudness (loudness)",
       badgeText: "Single-family scorer",
       badgeTone: "signal",
-      detail:
-        "This run scored windows from audio_rms_max_z only (either selected explicitly or degraded from chat_loudness because chat was unavailable).",
+      detail: `This run scored windows from audio_rms_max_z only${suffix}`,
+      ...rules,
       isMock: false,
       isNoSignals: false,
       isDefaultComposite: false,
@@ -856,8 +1121,8 @@ export function scorerDisplayInfo(
         : `Trained model: ${scorer.name}`,
       badgeText: "Trained model",
       badgeTone: "accent",
-      detail:
-        "This run scored every 10-second window with raw log-odds from a trained model artifact (without #192 heuristic ranking rules).",
+      detail: `This run scored every 10-second window with raw log-odds from a trained model artifact. ${rules.rulesNote}`,
+      ...rules,
       isMock: false,
       isNoSignals: false,
       isDefaultComposite: false,
@@ -867,7 +1132,8 @@ export function scorerDisplayInfo(
     label: scorer.name,
     badgeText: "Run scorer",
     badgeTone: "neutral",
-    detail: `Window scorer: ${scorer.name}.`,
+    detail: `Window scorer: ${scorer.name}. ${rules.rulesNote}`,
+    ...rules,
     isMock: false,
     isNoSignals: false,
     isDefaultComposite: false,
@@ -891,6 +1157,52 @@ function fmtCoord(n: number): string {
   return Number(n.toFixed(2)).toString();
 }
 
+/**
+ * Clip a time-domain polyline `[(t, h), ...]` strictly to `[lo, hi]` with linear interpolation
+ * at viewport crossings. Drops degenerate edge-only touches (zero horizontal span).
+ */
+function clipPolylineToSpan(
+  pts: readonly [number, number][],
+  lo: number,
+  hi: number,
+): [number, number][] {
+  if (pts.length < 2 || hi <= lo) return [];
+  const clipped: [number, number][] = [];
+  const push = (t: number, h: number) => {
+    const prev = clipped[clipped.length - 1];
+    if (prev && Math.abs(prev[0] - t) < 1e-9 && Math.abs(prev[1] - h) < 1e-9) {
+      return;
+    }
+    clipped.push([t, h]);
+  };
+  for (let i = 0; i + 1 < pts.length; i += 1) {
+    const [t0, h0] = pts[i];
+    const [t1, h1] = pts[i + 1];
+    if (t1 < lo || t0 > hi) continue;
+    if (t1 === t0) {
+      if (t0 >= lo && t0 <= hi) {
+        push(t0, h0);
+        push(t1, h1);
+      }
+      continue;
+    }
+    const c0 = Math.max(lo, t0);
+    const c1 = Math.min(hi, t1);
+    if (c1 < c0) continue;
+    const y0 = h0 + ((c0 - t0) / (t1 - t0)) * (h1 - h0);
+    const y1 = h0 + ((c1 - t0) / (t1 - t0)) * (h1 - h0);
+    push(c0, y0);
+    push(c1, y1);
+  }
+  if (
+    clipped.length < 2 ||
+    clipped[clipped.length - 1][0] - clipped[0][0] <= 1e-9
+  ) {
+    return [];
+  }
+  return clipped;
+}
+
 function buildSpanPaths(
   heights: readonly (number | null)[],
   stepS: number,
@@ -902,48 +1214,52 @@ function buildSpanPaths(
     floor = CURVE_FLOOR,
   }: { area: boolean; top?: number; floor?: number },
 ): string[] {
-  const spanLen = Math.max(1, span.endS - span.startS);
+  const spanLen = Math.max(1e-6, span.endS - span.startS);
   const toX = (s: number) =>
     clamp(((s - span.startS) / spanLen) * VIEW_W, 0, VIEW_W);
   const base = VIEW_H - floor;
   const toY = (h: number) => base - h * (base - top);
 
-  const firstBin = Math.max(0, Math.floor(span.startS / stepS) - 1);
-  const lastBin = Math.min(heights.length - 1, Math.ceil(span.endS / stepS));
-  if (lastBin < firstBin) return [];
+  const bounded = heights.map((h, i) => (i * stepS < durationS ? h : null));
+  const out: string[] = [];
 
-  const sliced = heights
-    .slice(firstBin, lastBin + 1)
-    .map((h, offset) => ((firstBin + offset) * stepS < durationS ? h : null));
+  for (const [runStart, runEnd] of seriesRuns(bounded)) {
+    const runStartS = runStart * stepS;
+    const runEndS = Math.min((runEnd + 1) * stepS, durationS);
+    if (runEndS <= span.startS || runStartS >= span.endS) continue;
 
-  return seriesRuns(sliced).map(([runStart, runEnd]) => {
-    const absStart = firstBin + runStart;
-    const absEnd = firstBin + runEnd;
-    const vertices: [number, number][] = [];
-    const startEdgeS = clamp(absStart * stepS, span.startS, span.endS);
-    vertices.push([toX(startEdgeS), toY(sliced[runStart] ?? 0)]);
-    for (let offset = runStart; offset <= runEnd; offset += 1) {
-      const bin = firstBin + offset;
+    // Exact whole-VOD polyline for this contiguous run (matches `activity.ts`):
+    // flat outer edges + bin centers.
+    const pts: [number, number][] = [];
+    pts.push([runStartS, bounded[runStart] ?? 0]);
+    for (let bin = runStart; bin <= runEnd; bin += 1) {
       const binStart = bin * stepS;
       const binEnd = Math.min((bin + 1) * stepS, durationS);
-      const centre = (binStart + binEnd) / 2;
-      if (centre > span.startS && centre < span.endS) {
-        vertices.push([toX(centre), toY(sliced[offset] ?? 0)]);
-      }
+      pts.push([(binStart + binEnd) / 2, bounded[bin] ?? 0]);
     }
-    const endEdgeS = clamp((absEnd + 1) * stepS, span.startS, span.endS);
-    const endX = toX(endEdgeS);
-    vertices.push([endX, toY(sliced[runEnd] ?? 0)]);
+    pts.push([runEndS, bounded[runEnd] ?? 0]);
 
+    const clipped = clipPolylineToSpan(pts, span.startS, span.endS);
+    if (clipped.length < 2) continue;
+
+    const vertices = clipped.map(([t, h]) => [toX(t), toY(h)] as const);
     const line = vertices
       .map(
         ([vx, vy], i) =>
           `${i === 0 ? "M" : "L"}${fmtCoord(vx)} ${fmtCoord(vy)}`,
       )
       .join(" ");
-    if (!area) return line;
-    return `${line} L${fmtCoord(endX)} ${VIEW_H} L${fmtCoord(vertices[0][0])} ${VIEW_H} Z`;
-  });
+    if (!area) {
+      out.push(line);
+    } else {
+      const startX = vertices[0][0];
+      const endX = vertices[vertices.length - 1][0];
+      out.push(
+        `${line} L${fmtCoord(endX)} ${VIEW_H} L${fmtCoord(startX)} ${VIEW_H} Z`,
+      );
+    }
+  }
+  return out;
 }
 
 /**
