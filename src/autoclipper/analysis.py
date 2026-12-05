@@ -279,6 +279,66 @@ class AnalysisRange(_Model):
         return self
 
 
+class CandidatePeak(_Model):
+    """Which ranked window produced a candidate's peak score (§ 4.1, #354)."""
+
+    candidate_id: str = Field(min_length=1)
+    window_index: int = Field(ge=0)
+
+
+class WindowScores(_Model):
+    """Per-window rank scores and peak-selection trace inside the ranked span (§ 4.1, #354).
+
+    Window ``i`` covers ``[start_s + i * stride_s, min(start_s + i * stride_s + window_s,
+    vod.duration_s))``, matching the rows scored by `autoclipper.analyze`. ``scores`` holds the
+    rank scores that entered candidate generation (after the #192 ranking rules when
+    ``rules_applied`` is true); ``smoothed`` is the centred rolling mean over ``smooth_windows``
+    windows used for peak picking. ``peak_indices`` lists every snapped local maximum before
+    ``min_gap_s`` non-max suppression; ``kept_peak_indices`` is the subset that survived;
+    ``candidate_peaks`` maps each returned candidate to its peak window index.
+    """
+
+    start_s: FiniteFloat = Field(ge=0)
+    window_s: FiniteFloat = Field(gt=0)
+    stride_s: FiniteFloat = Field(gt=0)
+    scores: tuple[FiniteFloat, ...] = Field(min_length=1)
+    smoothed: tuple[FiniteFloat, ...] = Field(min_length=1)
+    smooth_windows: int = Field(ge=1)
+    min_gap_s: FiniteFloat = Field(ge=0)
+    rules_applied: bool = False
+    peak_indices: tuple[int, ...] = ()
+    kept_peak_indices: tuple[int, ...] = ()
+    candidate_peaks: tuple[CandidatePeak, ...] = ()
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        n = len(self.scores)
+        if len(self.smoothed) != n:
+            raise ValueError("window_scores.smoothed must have the same length as scores")
+        for name, indices in (
+            ("peak_indices", self.peak_indices),
+            ("kept_peak_indices", self.kept_peak_indices),
+        ):
+            if any(i < 0 or i >= n for i in indices):
+                raise ValueError(f"window_scores.{name} out of range for {n} windows")
+            if tuple(sorted(set(indices))) != indices:
+                raise ValueError(f"window_scores.{name} must be strictly increasing and unique")
+        if not set(self.kept_peak_indices) <= set(self.peak_indices):
+            raise ValueError("window_scores.kept_peak_indices must be a subset of peak_indices")
+        seen_ids: set[str] = set()
+        for cp in self.candidate_peaks:
+            if cp.window_index >= n:
+                raise ValueError(
+                    f"window_scores.candidate_peaks[{cp.candidate_id}] out of range for {n} windows"
+                )
+            if cp.candidate_id in seen_ids:
+                raise ValueError(
+                    f"window_scores.candidate_peaks lists {cp.candidate_id} more than once"
+                )
+            seen_ids.add(cp.candidate_id)
+        return self
+
+
 # Candidate bounds are compared with the analysis range this loosely (float rounding).
 _RANGE_TOLERANCE_S: Final = 1e-6
 
@@ -303,6 +363,9 @@ class AnalysisResult(_Model):
     # The part of the VOD that was ranked when the user picked one (#265). Omitted for the
     # whole VOD, and in files saved before it existed. `activity` always covers the whole VOD.
     analysis_range: AnalysisRange | None = Field(default=None, exclude_if=lambda v: v is None)
+    # Exact per-window rank scores and peak/candidate selection trace inside the ranked span
+    # (#354). Omitted when no windows were scored (`no_signals`), and in files saved before it.
+    window_scores: WindowScores | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @model_validator(mode="after")
     def _check(self) -> Self:
@@ -328,6 +391,28 @@ class AnalysisResult(_Model):
         ids = [c.candidate_id for c in self.candidates]
         if len(set(ids)) != len(ids):
             raise ValueError("candidate_id values must be unique")
+        if self.window_scores is not None:
+            ws = self.window_scores
+            n_ws = len(ws.scores)
+            if self.n_windows is not None and n_ws != self.n_windows:
+                raise ValueError("window_scores length must match n_windows when both are set")
+            last_start = ws.start_s + (n_ws - 1) * ws.stride_s
+            if last_start >= self.vod.duration_s:
+                raise ValueError("window_scores extends past vod.duration_s")
+            if self.analysis_range is not None:
+                last_end = min(last_start + ws.window_s, self.vod.duration_s)
+                if ws.start_s < self.analysis_range.start_s - _RANGE_TOLERANCE_S:
+                    raise ValueError("window_scores starts before analysis_range")
+                if last_end > self.analysis_range.end_s + _RANGE_TOLERANCE_S:
+                    raise ValueError("window_scores ends after analysis_range")
+            known_ids = set(ids)
+            missing_ids = [
+                cp.candidate_id for cp in ws.candidate_peaks if cp.candidate_id not in known_ids
+            ]
+            if missing_ids:
+                raise ValueError(
+                    f"window_scores.candidate_peaks references unknown candidate {missing_ids[0]}"
+                )
         for position, candidate in enumerate(self.candidates, start=1):
             if candidate.rank != position:
                 raise ValueError("rank must be 1..N in array order")

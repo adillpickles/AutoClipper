@@ -14,12 +14,14 @@ from autoclipper.analysis import (
     AnalysisWarning,
     Candidate,
     CandidateGrades,
+    CandidatePeak,
     ScorerInfo,
     SignalDetail,
     SignalGrade,
     SignalStrength,
     SpeechFeatures,
     VodSummary,
+    WindowScores,
 )
 
 VOD = VodSummary(
@@ -341,10 +343,11 @@ def test_candidates_must_lie_inside_the_analysis_range(
 
 @pytest.mark.parametrize("name", sorted(p.name for p in WEB_FIXTURES.glob("result-*.json")))
 def test_saved_results_without_the_new_fields_still_load(name: str) -> None:
-    """Results saved before #265 and #303 load unchanged, and serialize back without the new
+    """Results saved before #265, #303 and #354 load unchanged, and serialize back without the new
     fields."""
     raw = json.loads((WEB_FIXTURES / name).read_text(encoding="utf-8"))
     raw.pop("analysis_range", None)  # as a file saved before #265
+    raw.pop("window_scores", None)  # and before #354
     for item in raw["candidates"]:
         item.pop("signal_strength", None)
         item.pop("display_score", None)  # and before #303
@@ -353,6 +356,7 @@ def test_saved_results_without_the_new_fields_still_load(name: str) -> None:
     loaded = AnalysisResult.model_validate(raw)
 
     assert loaded.analysis_range is None
+    assert loaded.window_scores is None
     assert all(c.signal_strength is None for c in loaded.candidates)
     assert all(c.display_score is None and c.grades is None for c in loaded.candidates)
     assert loaded.model_dump(mode="json") == raw
@@ -404,3 +408,78 @@ def test_invalid_display_scores_and_grades_are_rejected(
 ) -> None:
     with pytest.raises(ValidationError, match=message):
         candidate(1, **changes)  # type: ignore[arg-type]
+
+
+def test_window_scores_roundtrip_and_invariants() -> None:
+    plain = result(candidate(1, 2.5, start=100.0))
+    assert "window_scores" not in plain.model_dump(mode="json")
+
+    ws = WindowScores(
+        start_s=100.0,
+        window_s=10.0,
+        stride_s=10.0,
+        scores=(0.2, 2.5, 0.4, 1.8, 0.1),
+        smoothed=(1.35, 1.0333, 1.5667, 0.7667, 0.95),
+        smooth_windows=3,
+        min_gap_s=60.0,
+        rules_applied=True,
+        peak_indices=(1, 3),
+        kept_peak_indices=(1,),
+        candidate_peaks=(CandidatePeak(candidate_id="c001", window_index=1),),
+    )
+    ranged = result(
+        candidate(1, 2.5, start=100.0),
+        n_windows=5,
+        analysis_range=AnalysisRange(start_s=100.0, end_s=160.0),
+        window_scores=ws,
+    )
+    assert AnalysisResult.model_validate_json(ranged.model_dump_json()) == ranged
+
+    # Invalid smoothed length
+    with pytest.raises(ValidationError, match="same length"):
+        WindowScores(
+            start_s=0.0,
+            window_s=10.0,
+            stride_s=10.0,
+            scores=(1.0, 2.0),
+            smoothed=(1.0,),
+            smooth_windows=3,
+            min_gap_s=60.0,
+        )
+
+    # kept_peak_indices must be a subset of peak_indices
+    with pytest.raises(ValidationError, match="subset of peak_indices"):
+        WindowScores(
+            start_s=0.0,
+            window_s=10.0,
+            stride_s=10.0,
+            scores=(1.0, 2.0, 1.0),
+            smoothed=(1.5, 1.3, 1.5),
+            smooth_windows=3,
+            min_gap_s=60.0,
+            peak_indices=(1,),
+            kept_peak_indices=(0,),
+        )
+
+    # Unknown candidate reference rejected on AnalysisResult
+    with pytest.raises(ValidationError, match="unknown candidate"):
+        result(
+            candidate(1, 2.5, start=100.0),
+            n_windows=5,
+            window_scores=ws.model_copy(
+                update={"candidate_peaks": (CandidatePeak(candidate_id="c999", window_index=1),)}
+            ),
+        )
+
+    # Length mismatch against n_windows rejected
+    with pytest.raises(ValidationError, match="must match n_windows"):
+        result(candidate(1, 2.5, start=100.0), n_windows=6, window_scores=ws)
+
+    # Window scores outside analysis_range rejected
+    with pytest.raises(ValidationError, match="starts before analysis_range"):
+        result(
+            candidate(1, 2.5, start=110.0),
+            n_windows=5,
+            analysis_range=AnalysisRange(start_s=105.0, end_s=160.0),
+            window_scores=ws,
+        )
