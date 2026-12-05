@@ -1629,6 +1629,7 @@ FastAPI's default `{"detail": …}` bodies for validation errors, unknown routes
 |---|---|---|---|
 | `403` | `origin_not_allowed` | `POST /tools/setup`, `POST /uploads` (browser `Origin` outside `AUTOCLIPPER_CORS_ORIGINS`) | `null` |
 | 404 | `not_found` | Unknown path | `null` |
+| 421 | `host_not_allowed` | Any request whose `Host` header isn't one of `serve --allowed-hosts` (desktop app, § 9.4) | `null` |
 | 404 | `job_not_found` | `/jobs/{job_id}…` (including ZIP downloads), `POST /exports`, `POST /highlights` | `null` |
 | 404 | `result_file_missing` | `/jobs/{job_id}/result`, media, `POST /exports`, `POST /highlights` (saved result JSON removed from disk) | `null` |
 | 404 | `candidate_not_found` | Media, framing and timeline endpoints, `POST /exports`, `POST /highlights` | `null` |
@@ -1734,6 +1735,7 @@ Job failure codes (§ 3.5, including `video_mismatch`), export failure codes (§
 
 - The API allows cross-origin requests from a configured list of origins, by default the local Next.js dev server (`http://localhost:3000` and `http://127.0.0.1:3000`): methods `GET`, `POST`, `PUT` and `DELETE`, request header `Content-Type`, no credentials. It exposes the `Location` and `Content-Disposition` headers. Ports in this doc are examples; #28 and #33 set the real ones.
 - The frontend reads the API origin (scheme, host and port, no path) from an environment variable (#33) and resolves every returned URL against it (§ 1). A Next.js rewrite of `/api/v1/*` to the API is an acceptable alternative: the API origin is then the app's own origin, and returned URLs still work because they're root-relative.
+- **Host check (desktop app, #70).** `autoclipper serve --allowed-hosts 127.0.0.1:47301,localhost:47301` answers only requests whose `Host` header is one of those values; any other gets `421 host_not_allowed` before a route runs, so a web page that rebinds its own domain name to `127.0.0.1` can't read the local API. Without the option the server answers any `Host`. `--instance-id <marker>` adds an `X-AutoClipper-Instance: <marker>` header to every response, so the Windows launcher can tell its own server from another program on the same port. Neither is authentication: Windows loopback is shared by every account signed in to the PC, so another local user can still reach a running desktop backend (a per-launch session credential is a follow-up).
 - The initial unauthenticated server binds to `127.0.0.1` by default. Hosted deployment can add authentication, configured origins and an upload or media-reference route for remote inputs ([delivery defaults](../decisions/0011-data-sources-and-local-delivery.md)); a browser's local path is not a path on a remote server.
 
 ### 9.5 Health

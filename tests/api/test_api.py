@@ -57,7 +57,7 @@ from autoclipper.export.highlights import (
     Stage as HighlightsStage,
 )
 from autoclipper.features.chat import Lexicon, load_lexicon
-from autoclipper.ffmpeg import FFmpegExitError, ffmpeg_command, probe, run_command
+from autoclipper.ffmpeg import FFmpegError, FFmpegExitError, ffmpeg_command, probe, run_command
 from autoclipper.ingest.chat import PINNED_TOOL_VERSION, CommandResult
 from autoclipper.ingest.media import (
     DownloadedMedia,
@@ -1089,6 +1089,80 @@ def test_candidate_media_is_the_sample_video_with_full_bounds(client: TestClient
     partial = client.get(preview["url"], headers={"Range": "bytes=0-9"})
     assert partial.status_code == 206
     assert partial.content == file.content[:10]
+
+
+def test_a_missing_sample_video_is_made_on_first_use(
+    make_client: Callable[..., tuple[TestClient, MockService]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # `serve` in pipeline mode starts without the sample video; a mock record's preview makes it
+    # once, when it's first asked for (#70).
+    calls: list[Path] = []
+
+    def make_sample(directory: Path) -> SampleMedia:
+        calls.append(directory)
+        (directory / "preview.mp4").write_bytes(b"made on demand")
+        return SampleMedia(directory / "preview.mp4")
+
+    monkeypatch.setattr(service_mod, "ensure_sample_media", make_sample)
+    directory = tmp_path / "lazy-samples"
+    directory.mkdir()
+    client, _ = make_client(samples=SampleMedia(directory / "preview.mp4"))
+    job = done_job(client)
+    media = client.get(f"{API}/jobs/{job['job_id']}/candidates/c001/media").json()
+
+    first = client.get(media["preview"]["url"])
+    second = client.get(media["preview"]["url"])
+
+    assert (first.status_code, second.status_code) == (200, 200)
+    assert first.content == b"made on demand"
+    assert calls == [directory]
+
+
+def test_a_sample_video_that_cant_be_made_is_not_found(
+    make_client: Callable[..., tuple[TestClient, MockService]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail(_directory: Path) -> SampleMedia:
+        raise FFmpegError("ffmpeg missing")
+
+    monkeypatch.setattr(service_mod, "ensure_sample_media", fail)
+    client, _ = make_client(samples=SampleMedia(tmp_path / "missing" / "preview.mp4"))
+    job = done_job(client)
+    media = client.get(f"{API}/jobs/{job['job_id']}/candidates/c001/media").json()
+
+    response = client.get(media["preview"]["url"])
+
+    assert response.status_code == 404
+    assert error_code(response) == "media_not_found"
+
+
+def test_allowed_hosts_reject_other_host_headers(
+    make_client: Callable[..., tuple[TestClient, MockService]],
+) -> None:
+    # The desktop launcher pins the API to its loopback address (#70, § 9.4).
+    _, service = make_client()
+    app = create_app(service, allowed_hosts=["127.0.0.1:47301"], instance_id="launch-7")
+    with TestClient(app, base_url="http://127.0.0.1:47301") as http:
+        ok = http.get(f"{API}/health")
+        rebound = http.get(f"{API}/health", headers={"Host": "evil.example:47301"})
+        other_port = http.get(f"{API}/jobs", headers={"Host": "127.0.0.1:8000"})
+
+    assert ok.status_code == 200
+    assert ok.headers["x-autoclipper-instance"] == "launch-7"
+    assert rebound.status_code == 421
+    assert error_code(rebound) == "host_not_allowed"
+    assert rebound.headers["x-autoclipper-instance"] == "launch-7"
+    assert other_port.status_code == 421
+
+
+def test_without_allowed_hosts_any_host_is_answered(client: TestClient) -> None:
+    response = client.get(f"{API}/health", headers={"Host": "anything.example"})
+
+    assert response.status_code == 200
+    assert "x-autoclipper-instance" not in response.headers
 
 
 def test_media_of_9000000007_is_unavailable(client: TestClient) -> None:

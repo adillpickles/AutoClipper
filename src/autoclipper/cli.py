@@ -1480,6 +1480,20 @@ def serve(
         Path,
         typer.Option(help="Channels YAML file with per-channel stacked_layout presets."),
     ] = Path("configs/channels.yaml"),
+    allowed_hosts: Annotated[
+        str,
+        typer.Option(
+            help="Comma-separated host:port values the server answers (others get 421). "
+            "Empty answers any Host header.",
+        ),
+    ] = "",
+    instance_id: Annotated[
+        str,
+        typer.Option(
+            help="Marker echoed in an X-AutoClipper-Instance header, so a launcher can tell "
+            "its own server from another program on the port.",
+        ),
+    ] = "",
 ) -> None:
     """Run the backend API (open /docs for the endpoints)."""
     import uvicorn  # Deferred: only this command needs the web server.
@@ -1492,18 +1506,15 @@ def serve(
     report = run_preflight(settings, job_runner=jobs.value)
     typer.echo(format_preflight_summary(report))
     mock_media_dir = settings.artifacts_dir / "mock-media"
-    typer.echo("Preparing the mock sample videos (first run takes a few seconds)...")
-    try:
-        samples = ensure_sample_media(mock_media_dir)
-    except FFmpegError as exc:
-        if jobs == JobRunner.PIPELINE:
-            # Let the app still open so the preflight UI can report missing FFmpeg and install it.
-            typer.echo(
-                f"Warning: couldn't prepare sample videos ({exc}); continuing without them.",
-                err=True,
-            )
-            samples = SampleMedia(mock_media_dir / "preview.mp4")
-        else:
+    if jobs == JobRunner.PIPELINE:
+        # Real jobs don't need the sample video: it's made on first use (an old mock record), so
+        # startup never waits on FFmpeg and the preflight UI can report a missing one (#70).
+        samples = SampleMedia(mock_media_dir / "preview.mp4")
+    else:
+        typer.echo("Preparing the mock sample videos (first run takes a few seconds)...")
+        try:
+            samples = ensure_sample_media(mock_media_dir)
+        except FFmpegError as exc:
             typer.echo(f"Error: can't generate the sample videos: {exc}", err=True)
             raise typer.Exit(ExitCode.EXTERNAL_FAILURE) from None
     from autoclipper.api.service import default_render_workers
@@ -1598,6 +1609,8 @@ def serve(
         service,
         cors_origins=settings.cors_origins,
         preflight=lambda: run_preflight(settings, job_runner=jobs.value),
+        allowed_hosts=[part for part in allowed_hosts.split(",") if part.strip()],
+        instance_id=instance_id.strip() or None,
     )
     from autoclipper.api.server_logging import quiet_connection_resets
 
