@@ -44,17 +44,24 @@ check); a failed run leaves the old set as it was.
 Usage::
 
     uv run python scripts/export_sample.py \
-        --source-artifacts D:/projects/AutoClipper/artifacts \
-        --source-data D:/projects/AutoClipper/data \
-        --job job_74ce1af90c5fb90c --job job_670ab22c6591e841 \
-        --tour job_74ce1af90c5fb90c:c004 \
-        --out web/public/sample --zip artifacts/sample/sample-data-v2.zip
+        --source-artifacts /path/to/temp-v2/artifacts \
+        --source-data /path/to/temp-v2/data \
+        --job <KAI_JOB_ID> --job <CASEOH_JOB_ID> \
+        --tour <KAI_JOB_ID>:c004 \
+        --out web/public/sample --review-dir artifacts/sample/review
+
+    # After inspecting every contact-sheet page and approving in caption-review.json:
+    uv run python scripts/export_sample.py --pack-only \
+        --out web/public/sample --zip artifacts/sample/sample-data-v2.zip \
+        --approve-captions artifacts/sample/review/caption-review.json
 
 (``--drop job_id:candidate_id`` leaves out a clip the screen didn't catch.)
 """
 
 from __future__ import annotations
 
+import bisect
+import contextlib
 import hashlib
 import json
 import math
@@ -76,7 +83,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Final, Never
 import httpx
 import typer
 
-from autoclipper.ffmpeg import ffmpeg_command, run_command
+from autoclipper.ffmpeg import ffmpeg_command, ffprobe_command, run_command
 
 if TYPE_CHECKING:
     from fastapi.testclient import TestClient
@@ -90,6 +97,8 @@ app = typer.Typer(add_completion=False, help="Export analyses into the web app's
 REPO_ROOT: Final = Path(__file__).resolve().parents[1]
 SAMPLE_FORMAT: Final = 2
 API_PREFIX: Final = "/api/v1"
+OUT_MARKER: Final = ".autoclipper-sample-out"
+REVIEW_MARKER: Final = ".autoclipper-sample-review"
 # Seconds of video kept around a moment for the editor and the timeline: enough to trim a
 # little either way, small enough to keep the download light.
 SOURCE_PAD_S: Final = 4.0
@@ -197,38 +206,53 @@ def kept_candidates(result: Mapping[str, Any], keep: Sequence[str]) -> dict[str,
     }
 
 
-def validate_zip_target(zip_path: Path, *, out: Path, source_roots: Sequence[Path] = ()) -> None:
-    """Validate `--zip` and its `.part` sibling before packing.
-
-    Refuses non-`.zip` extensions, directories, existing non-archive files, and overlaps with
-    `out` or any supplied source library roots.
-    """
+def validate_zip_target(
+    zip_path: Path,
+    *,
+    out: Path,
+    source_roots: Sequence[Path] = (),
+    extra_forbidden: Sequence[tuple[Path, str]] = (),
+) -> None:
+    """Validate `--zip` before packing: must end with `.zip`, not exist, and not overlap roots."""
     if zip_path.suffix.lower() != ".zip":
         raise typer.BadParameter(f"--zip ({zip_path}) must end with .zip")
-    if zip_path.is_dir():
-        raise typer.BadParameter(f"--zip ({zip_path}) is a folder, not a .zip file")
-    if zip_path.exists() and not zipfile.is_zipfile(zip_path):
+    if zip_path.exists() or zip_path.is_symlink():
         raise typer.BadParameter(
-            f"--zip ({zip_path}) already exists and isn't a zip archive; refusing to overwrite it"
+            f"--zip ({zip_path}) already exists; pass a new .zip path or remove it first"
         )
-    partial = zip_path.with_name(zip_path.name + ".part")
-    for what, path in (("--zip", zip_path), ("partial zip", partial)):
-        refuse_overlap(path, (out,), what, label="the sample output folder")
-        if source_roots:
-            refuse_overlap(path, source_roots, what)
+    refuse_overlap(zip_path, (out,), "--zip", label="the sample output folder")
     if source_roots:
+        refuse_overlap(zip_path, source_roots, "--zip")
         refuse_overlap(out, source_roots, "--out")
+    for root, label in extra_forbidden:
+        refuse_overlap(zip_path, (root,), "--zip", label=label)
+
+
+def _create_unique_partial(zip_path: Path, *, out: Path, source_roots: Sequence[Path]) -> Path:
+    """Exclusively create a unique partial file beside `zip_path` (never overwrites any file)."""
+    zip_path.parent.mkdir(parents=True, exist_ok=True)
+    for _ in range(32):
+        candidate = zip_path.parent / f".{zip_path.name}.part-{os.getpid()}-{secrets.token_hex(6)}"
+        refuse_overlap(candidate, (out,), "partial zip", label="the sample output folder")
+        if source_roots:
+            refuse_overlap(candidate, source_roots, "partial zip")
+        try:
+            fd = os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            continue
+        os.close(fd)
+        return candidate
+    raise RuntimeError(f"couldn't create a unique partial zip beside {zip_path}")
 
 
 def write_zip(folder: Path, target: Path, *, source_roots: Sequence[Path] = ()) -> int:
-    """Pack ONLY the validated, index-listed sample files in `folder` into `target`."""
+    """Pack ONLY the structured manifest files in `folder` into a new `target` ZIP."""
     validate_zip_target(target, out=folder, source_roots=source_roots)
-    files = expected_sample_files(folder)
-    partial = target.with_name(target.name + ".part")
-    target.parent.mkdir(parents=True, exist_ok=True)
+    manifest = build_sample_manifest(folder)
+    partial = _create_unique_partial(target, out=folder, source_roots=source_roots)
     try:
         with zipfile.ZipFile(partial, "w") as archive:
-            for name in files:
+            for name in manifest.files:
                 path = folder / name
                 method = zipfile.ZIP_DEFLATED if path.suffix == ".json" else zipfile.ZIP_STORED
                 # A fixed timestamp, so the same set packs into the same bytes.
@@ -236,7 +260,21 @@ def write_zip(folder: Path, target: Path, *, source_roots: Sequence[Path] = ()) 
                 info.compress_type = method
                 info.external_attr = 0o644 << 16
                 archive.writestr(info, path.read_bytes())
-        partial.replace(target)
+        if target.exists() or target.is_symlink():
+            raise RuntimeError(f"{target} appeared while writing the zip; refusing to overwrite")
+        try:
+            os.link(partial, target)
+            partial.unlink()
+        except FileExistsError:
+            raise RuntimeError(
+                f"{target} appeared while writing the zip; refusing to overwrite"
+            ) from None
+        except OSError:
+            if target.exists() or target.is_symlink():
+                raise RuntimeError(
+                    f"{target} appeared while writing the zip; refusing to overwrite"
+                ) from None
+            partial.replace(target)
     except BaseException:
         partial.unlink(missing_ok=True)
         raise
@@ -566,24 +604,71 @@ def refuse_overlap(
             raise typer.BadParameter(f"{what} ({path}) overlaps {label} ({root})")
 
 
-def validate_out(out: Path, roots: Iterable[Path]) -> None:
-    """Validate the destination `--out` folder before doing any work or replacing anything."""
-    refuse_overlap(out, roots, "--out")
-    if out.exists() and not out.is_dir():
-        raise typer.BadParameter(f"--out ({out}) exists and isn't a folder")
-    resolved = out.resolve()
-    forbidden = {
+def _write_marker(folder: Path, marker: str) -> None:
+    """Write the exporter ownership marker file inside `folder`."""
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / marker).write_text(marker + "\n", encoding="utf-8")
+
+
+def _has_marker(folder: Path, marker: str) -> bool:
+    """True when `folder` holds a verified exporter ownership marker."""
+    marker_path = folder / marker
+    if not marker_path.is_file():
+        return False
+    try:
+        return marker_path.read_text(encoding="utf-8").strip() == marker
+    except OSError:
+        return False
+
+
+def validate_owned_dir(
+    path: Path,
+    *,
+    what: str,
+    marker: str,
+    forbidden_overlaps: Sequence[tuple[Path, str]] = (),
+) -> None:
+    """Require `path` to either not exist, be empty, or hold `marker` written by a prior run."""
+    for root, label in forbidden_overlaps:
+        refuse_overlap(path, (root,), what, label=label)
+    if path.exists() and not path.is_dir():
+        raise typer.BadParameter(f"{what} ({path}) exists and isn't a folder")
+    resolved = path.resolve()
+    protected = {
         resolved.parent if resolved == resolved.parent else Path(resolved.anchor),
         REPO_ROOT.resolve(),
         (REPO_ROOT / "web").resolve(),
         (REPO_ROOT / "web" / "public").resolve(),
     }
-    if resolved in forbidden:
-        raise typer.BadParameter(f"--out ({out}) can't be a root or project folder")
-    if out.is_dir() and any(out.iterdir()) and not (out / "index.json").is_file():
+    if resolved in protected:
+        raise typer.BadParameter(f"{what} ({path}) can't be a root or project folder")
+    if path.is_dir() and any(path.iterdir()) and not _has_marker(path, marker):
         raise typer.BadParameter(
-            f"--out ({out}) isn't empty and has no index.json (refusing to overwrite it)"
+            f"{what} ({path}) isn't empty and has no {marker} marker (refusing to replace it)"
         )
+
+
+def validate_out(out: Path, roots: Iterable[Path]) -> None:
+    """Validate `--out` before doing any work or replacing anything."""
+    validate_owned_dir(
+        out,
+        what="--out",
+        marker=OUT_MARKER,
+        forbidden_overlaps=[(root, "the source library") for root in roots],
+    )
+
+
+def validate_review_dir(review_dir: Path, roots: Iterable[Path], out: Path) -> None:
+    """Validate `--review-dir` before doing any work or replacing anything."""
+    validate_owned_dir(
+        review_dir,
+        what="--review-dir",
+        marker=REVIEW_MARKER,
+        forbidden_overlaps=[
+            *((root, "the source library") for root in roots),
+            (out, "the sample output folder"),
+        ],
+    )
 
 
 def snapshot_library(source: Path, target: Path) -> None:
@@ -647,82 +732,38 @@ def _packaged_render(
     return max(usable, key=lambda r: (r.automatic, r.finished_at or r.updated_at))
 
 
-_ASS_TIME_RE: Final = re.compile(r"^(\d+):(\d{2}):(\d{2})\.(\d{2})$")
+def _read_rendered_cues(render: StoredRenderRecord) -> list[dict[str, Any]] | None:
+    """Read the renderer-tied cue sidecar next to `render.file`, or None for a legacy render.
 
-
-def _parse_ass_time(raw: str) -> float | None:
-    match = _ASS_TIME_RE.match(raw.strip())
-    if match is None:
-        return None
-    hours, minutes, seconds, centis = (int(group) for group in match.groups())
-    return hours * 3600.0 + minutes * 60.0 + seconds + centis / 100.0
-
-
-def _parse_ass_cues(path: Path) -> list[dict[str, Any]] | None:
-    """Parse Dialogue cue timings from an ASS subtitle file, or None if unreadable."""
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
-        return None
-    cues: list[dict[str, Any]] = []
-    for raw_line in text.splitlines():
-        if not raw_line.startswith("Dialogue:"):
-            continue
-        parts = raw_line[len("Dialogue:") :].split(",", 9)
-        if len(parts) < 10:
-            continue
-        start_s = _parse_ass_time(parts[1])
-        end_s = _parse_ass_time(parts[2])
-        if start_s is None or end_s is None:
-            continue
-        cue_text = re.sub(r"\{[^}]*\}", "", parts[9]).replace("\\N", " ").strip()
-        cues.append({"text": cue_text, "start_s": start_s, "end_s": end_s})
-    return cues
-
-
-def _read_rendered_cues(source: Source, render: StoredRenderRecord) -> list[dict[str, Any]] | None:
-    """Read the renderer's own recorded cue timings for `render`, or None for a legacy render.
-
-    Checks `artifacts/cache/rendered_captions/<render_id>.json` (and `cache/captions/` if
-    tagged `source == "rendered"`), requiring a matching file size/mtime, then any adjacent
-    `.ass` subtitle file.
+    Requires `<render_file>.captions.json` with `source == "rendered"`, matching `render_id`,
+    and `mp4_sha256` equal to the exact bytes of `render.file`.
     """
     if render.file is None or not render.file.is_file():
         return None
-    for cache in (
-        source.artifacts / "cache" / "rendered_captions" / f"{render.render_id}.json",
-        source.artifacts / "cache" / "captions" / f"{render.render_id}.json",
-    ):
-        if not cache.is_file():
-            continue
-        try:
-            stat = render.file.stat()
-            data = json.loads(cache.read_text(encoding="utf-8"))
-            if (
-                isinstance(data, Mapping)
-                and data.get("source") == "rendered"
-                and data.get("file") == {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
-                and isinstance(data.get("lines"), list)
-            ):
-                return [
-                    {
-                        "text": str(line.get("text", "")),
-                        "start_s": float(line["start_s"]),
-                        "end_s": float(line["end_s"]),
-                    }
-                    for line in data["lines"]
-                    if isinstance(line, Mapping)
-                ]
-        except (OSError, ValueError, KeyError, TypeError):
-            pass
-    for ass_path in (
-        render.file.with_suffix(".ass"),
-        source.artifacts / "exports" / f"{render.render_id}.ass",
-    ):
-        if ass_path.is_file():
-            cues = _parse_ass_cues(ass_path)
-            if cues is not None:
-                return cues
+    sidecar = render.file.with_suffix(".captions.json")
+    if not sidecar.is_file():
+        return None
+    try:
+        data = json.loads(sidecar.read_text(encoding="utf-8"))
+        if (
+            isinstance(data, Mapping)
+            and data.get("version") == 1
+            and data.get("source") == "rendered"
+            and data.get("render_id") == render.render_id
+            and data.get("mp4_sha256") == _file_sha256(render.file)
+            and isinstance(data.get("lines"), list)
+        ):
+            return [
+                {
+                    "text": str(line.get("text", "")),
+                    "start_s": float(line["start_s"]),
+                    "end_s": float(line["end_s"]),
+                }
+                for line in data["lines"]
+                if isinstance(line, Mapping)
+            ]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
     return None
 
 
@@ -781,7 +822,7 @@ def build_sandbox(source: Source, job_ids: Sequence[str], root: Path, *, top: in
                 cache = source.artifacts / "cache" / "captions" / f"{render.render_id}.json"
                 if cache.is_file():
                     _copy(cache, sandbox.artifacts / "cache" / "captions" / cache.name)
-                if (rendered := _read_rendered_cues(source, render)) is not None:
+                if (rendered := _read_rendered_cues(render)) is not None:
                     sandbox.rendered_cues[render.render_id] = rendered
                 target.upsert_render(
                     replace(render, file=file_copy, copied_to=None, copy_held=False)
@@ -876,9 +917,13 @@ def sandbox_settings(sandbox: Sandbox) -> Iterator[None]:
     """
     from autoclipper.config import get_settings
 
-    names = {"AUTOCLIPPER_DATA_DIR": sandbox.data, "AUTOCLIPPER_ARTIFACTS_DIR": sandbox.artifacts}
+    names = {
+        "AUTOCLIPPER_DATA_DIR": str(sandbox.data),
+        "AUTOCLIPPER_ARTIFACTS_DIR": str(sandbox.artifacts),
+        "AUTOCLIPPER_RECORD_RENDERED_CAPTIONS": "1",
+    }
     saved = {name: os.environ.get(name) for name in names}
-    os.environ.update({name: str(path) for name, path in names.items()})
+    os.environ.update(names)
     get_settings.cache_clear()
     try:
         yield
@@ -927,6 +972,7 @@ def sandbox_api(
             export_region=settings.export_region,
             export_facecam_region=settings.export_facecam_region,
             channel_layouts=load_channel_stacked_layouts(REPO_ROOT / "configs" / "channels.yaml"),
+            record_rendered_captions=settings.record_rendered_captions,
             auto_export_top=0,
         )
         with TestClient(create_app(service, cors_origins=())) as client:
@@ -1207,7 +1253,8 @@ def export_job(
     avatar_url = summary.get("profile_image_url")
     avatar: str | None = None
     if avatar_url:
-        suffix = Path(httpx.URL(avatar_url).path).suffix or ".png"
+        raw_suffix = Path(httpx.URL(avatar_url).path).suffix.lower()
+        suffix = raw_suffix if raw_suffix in _IMAGE_SUFFIXES else ".png"
         avatar_path = media_dir / f"avatar{suffix}"
         if _fetch_image(images, [avatar_url], avatar_path):
             avatar = _relative(avatar_path, out)
@@ -1271,8 +1318,35 @@ def tour_clip(keep: Sequence[str], lines: Mapping[str, int], wanted: str | None)
     return (spoken or list(keep) or [None])[0]
 
 
-def _index_job_ids(folder: Path) -> tuple[dict[str, Any], list[str]]:
-    """Load `folder/index.json` and return `(index, listed_job_ids)`."""
+_IMAGE_SUFFIXES: Final = frozenset({".jpg", ".jpeg", ".png", ".webp"})
+_VIDEO_SUFFIXES: Final = frozenset({".mp4"})
+
+
+@dataclass(frozen=True)
+class PackagedExport:
+    """One validated candidate export present in a sample set."""
+
+    job_id: str
+    candidate_id: str
+    rank: int
+    export_id: str
+    captions_burned: bool
+    start_s: float
+    end_s: float
+    clip_rel: str
+    captions: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class SampleManifest:
+    """The explicit allowlisted files and validated exports in a sample folder."""
+
+    files: tuple[str, ...]
+    exports: tuple[PackagedExport, ...]
+
+
+def _index_jobs(folder: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Load `folder/index.json` and return `(index, job_summaries)` with unique safe `job_id`s."""
     index_path = folder / "index.json"
     if not index_path.is_file():
         raise RuntimeError(f"{folder} has no index.json")
@@ -1283,75 +1357,197 @@ def _index_job_ids(folder: Path) -> tuple[dict[str, Any], list[str]]:
     jobs = index.get("jobs") if isinstance(index, Mapping) else None
     if not isinstance(jobs, list) or not jobs:
         raise RuntimeError("index.json lists no sample jobs")
-    job_ids: list[str] = []
+    summaries: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
     for item in jobs:
         jid = item.get("job_id") if isinstance(item, Mapping) else None
         if not isinstance(jid, str) or not jid or "/" in jid or "\\" in jid or ".." in jid:
             raise RuntimeError(f"invalid job_id in index.json: {jid!r}")
-        job_ids.append(jid)
-    return dict(index), job_ids
+        if jid in seen_ids:
+            raise RuntimeError(f"duplicate job_id in index.json: {jid!r}")
+        seen_ids.add(jid)
+        summaries.append(dict(item))
+    return dict(index), summaries
 
 
-def expected_sample_files(folder: Path) -> list[str]:
-    """Validate and return the exact allowlisted set of files belonging to `folder`.
+def _validate_media_ref(
+    folder: Path,
+    root_resolved: Path,
+    value: object,
+    *,
+    where: str,
+    allowed_suffixes: frozenset[str],
+) -> str:
+    """Validate one structured `media/...` reference and confirm its non-empty file on disk."""
+    if not isinstance(value, str) or not value.startswith("media/") or "\\" in value:
+        raise RuntimeError(f"invalid media reference at {where}: {value!r}")
+    parts = value.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise RuntimeError(f"unsafe media path at {where}: {value!r}")
+    target = (folder / value).resolve()
+    if not target.is_relative_to(root_resolved):
+        raise RuntimeError(f"unsafe media path at {where}: {value!r}")
+    if target.suffix.lower() not in allowed_suffixes:
+        raise RuntimeError(f"unexpected media file type at {where}: {value!r}")
+    if not target.is_file():
+        raise RuntimeError(f"the set names files it doesn't have: {value}")
+    if target.stat().st_size <= 0:
+        raise RuntimeError(f"sample media file is empty: {value}")
+    return value
 
-    Includes only `index.json`, the `jobs/<job_id>.json` files listed in `index.json`, and
-    the `media/...` paths referenced inside those JSON files. Rejects missing/empty referenced
-    assets AND any unexpected/stray file anywhere under `folder`.
+
+def build_sample_manifest(folder: Path) -> SampleManifest:
+    """Build the explicit allowlisted manifest from known structured sample fields only.
+
+    Never scans arbitrary string fields for `media/` prefixes. Validates every `index.json`
+    export entry against its job's candidate exports and rejects any stray file under `folder`.
     """
-    index, job_ids = _index_job_ids(folder)
-    expected: set[str] = {"index.json"}
-    media_refs: set[str] = set()
+    _index, summaries = _index_jobs(folder)
+    root_resolved = folder.resolve()
+    files: set[str] = {"index.json"}
+    exports: list[PackagedExport] = []
+    seen_export_ids: set[str] = set()
 
-    def collect(value: object) -> None:
-        if isinstance(value, str) and value.startswith("media/"):
-            media_refs.add(value)
-        elif isinstance(value, Mapping):
-            for item in value.values():
-                collect(item)
-        elif isinstance(value, list):
-            for item in value:
-                collect(item)
-
-    collect(index)
-    for jid in job_ids:
+    for summary in summaries:
+        jid = str(summary["job_id"])
         job_rel = f"jobs/{jid}.json"
         job_path = folder / job_rel
         if not job_path.is_file():
             raise RuntimeError(f"missing {job_rel}")
-        expected.add(job_rel)
+        files.add(job_rel)
         try:
             doc = json.loads(job_path.read_text(encoding="utf-8"))
         except json.JSONDecodeError as exc:
             raise RuntimeError(f"{job_rel} isn't valid JSON: {exc}") from None
-        collect(doc)
+        if not isinstance(doc, Mapping):
+            raise RuntimeError(f"{job_rel} must contain a JSON object")
 
-    root_resolved = folder.resolve()
-    for rel in sorted(media_refs):
-        target = (folder / rel).resolve()
-        if not target.is_relative_to(root_resolved):
-            raise RuntimeError(f"unsafe media path in sample JSON: {rel!r}")
-        if not target.is_file():
-            raise RuntimeError(f"the set names files it doesn't have: {rel}")
-        if target.stat().st_size <= 0:
-            raise RuntimeError(f"sample media file is empty: {rel}")
-        expected.add(rel)
+        for artwork_field in ("thumbnail_url", "profile_image_url"):
+            art = summary.get(artwork_field)
+            if art is not None:
+                files.add(
+                    _validate_media_ref(
+                        folder,
+                        root_resolved,
+                        art,
+                        where=f"index.jobs[{jid}].{artwork_field}",
+                        allowed_suffixes=_IMAGE_SUFFIXES,
+                    )
+                )
+
+        raw_highlights = summary.get("highlights")
+        if raw_highlights not in (None, []):
+            raise RuntimeError(f"index.json highlights aren't supported in sample sets ({jid})")
+
+        ranks = {
+            str(c["candidate_id"]): int(c["rank"])
+            for c in (doc.get("result") or {}).get("candidates") or ()
+            if isinstance(c, Mapping) and "candidate_id" in c and "rank" in c
+        }
+        raw_candidates = doc.get("candidates")
+        if not isinstance(raw_candidates, Mapping):
+            raise RuntimeError(f"{job_rel} has no 'candidates' mapping")
+
+        by_cid: dict[str, PackagedExport] = {}
+        for cid, entry in sorted(raw_candidates.items()):
+            if not isinstance(cid, str) or not isinstance(entry, Mapping):
+                raise RuntimeError(f"invalid candidate entry {cid!r} in {job_rel}")
+            export = entry.get("export")
+            if not isinstance(export, Mapping):
+                raise RuntimeError(f"{job_rel}.candidates[{cid}] has no 'export' object")
+            eid = export.get("export_id")
+            if not isinstance(eid, str) or not eid:
+                raise RuntimeError(f"{job_rel}.candidates[{cid}].export has no export_id")
+            if eid in seen_export_ids:
+                raise RuntimeError(f"duplicate export_id in sample set: {eid!r}")
+            seen_export_ids.add(eid)
+            clip_rel = _validate_media_ref(
+                folder,
+                root_resolved,
+                export.get("download_url"),
+                where=f"{job_rel}.candidates[{cid}].export.download_url",
+                allowed_suffixes=_VIDEO_SUFFIXES,
+            )
+            files.add(clip_rel)
+
+            media_obj = entry.get("media")
+            if isinstance(media_obj, Mapping):
+                preview = media_obj.get("preview")
+                if isinstance(preview, Mapping) and preview.get("url") is not None:
+                    files.add(
+                        _validate_media_ref(
+                            folder,
+                            root_resolved,
+                            preview.get("url"),
+                            where=f"{job_rel}.candidates[{cid}].media.preview.url",
+                            allowed_suffixes=_VIDEO_SUFFIXES,
+                        )
+                    )
+            timeline_obj = entry.get("timeline")
+            if isinstance(timeline_obj, Mapping):
+                filmstrip = timeline_obj.get("filmstrip")
+                if isinstance(filmstrip, Mapping) and filmstrip.get("url") is not None:
+                    files.add(
+                        _validate_media_ref(
+                            folder,
+                            root_resolved,
+                            filmstrip.get("url"),
+                            where=f"{job_rel}.candidates[{cid}].timeline.filmstrip.url",
+                            allowed_suffixes=_IMAGE_SUFFIXES,
+                        )
+                    )
+
+            captions_obj = entry.get("captions")
+            packaged = PackagedExport(
+                job_id=jid,
+                candidate_id=cid,
+                rank=ranks.get(cid, 0),
+                export_id=eid,
+                captions_burned=export.get("captions") is not False,
+                start_s=float(export.get("start_s", 0.0)),
+                end_s=float(export.get("end_s", 0.0)),
+                clip_rel=clip_rel,
+                captions=captions_obj if isinstance(captions_obj, Mapping) else {},
+            )
+            by_cid[cid] = packaged
+            exports.append(packaged)
+
+        index_exports = summary.get("exports")
+        if index_exports is not None:
+            if not isinstance(index_exports, list):
+                raise RuntimeError(f"index.jobs[{jid}].exports must be a list")
+            for idx_item in index_exports:
+                if not isinstance(idx_item, Mapping):
+                    raise RuntimeError(f"invalid export entry in index.jobs[{jid}].exports")
+                idx_cid = idx_item.get("candidate_id")
+                idx_rid = idx_item.get("render_id")
+                idx_dl = idx_item.get("download_url")
+                matched = by_cid.get(idx_cid) if isinstance(idx_cid, str) else None
+                if matched is None or idx_rid != matched.export_id or idx_dl != matched.clip_rel:
+                    raise RuntimeError(
+                        f"index.json export entry for {jid}:{idx_cid!r} ({idx_rid!r}, {idx_dl!r}) "
+                        "doesn't match a validated candidate export"
+                    )
 
     actual = {p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file()}
-    unexpected = sorted(actual - expected)
+    unexpected = sorted(actual - (files | {OUT_MARKER}))
     if unexpected:
         raise RuntimeError(
             f"unexpected file(s) in {folder} (refusing to package stray files): "
             + ", ".join(unexpected[:5])
         )
-    return sorted(expected)
+    return SampleManifest(files=tuple(sorted(files)), exports=tuple(exports))
 
 
 def missing_walkthrough_fields(folder: Path) -> list[str]:
-    """Return descriptions of any index-listed jobs lacking #360 walkthrough fields."""
-    _, job_ids = _index_job_ids(folder)
+    """Return descriptions of any index-listed jobs lacking #360 walkthrough fields.
+
+    Requires BOTH `window_scores` AND `viewer_moments` (with `n_viewer_clips_total` present).
+    """
+    _, summaries = _index_jobs(folder)
     missing: list[str] = []
-    for jid in job_ids:
+    for summary in summaries:
+        jid = str(summary["job_id"])
         doc = json.loads((folder / "jobs" / f"{jid}.json").read_text(encoding="utf-8"))
         result = doc.get("result") or {}
         absent: list[str] = []
@@ -1364,35 +1560,37 @@ def missing_walkthrough_fields(folder: Path) -> list[str]:
             and isinstance(ws.get("candidate_peaks"), list)
         ):
             absent.append("window_scores")
-        if result.get("n_viewer_clips_total") is not None and not isinstance(
+        if result.get("n_viewer_clips_total") is None or not isinstance(
             result.get("viewer_moments"), list
         ):
-            absent.append("viewer_moments")
+            absent.append("viewer_moments (viewer clips were unavailable; retry collection)")
         if absent:
             missing.append(f"{jid}: {', '.join(absent)}")
     return missing
 
 
 def check_set(folder: Path, *, require_walkthrough: bool = False) -> list[str]:
-    """Validate `folder` (no missing/empty media, no stray files; optional #360 fields)."""
-    files = expected_sample_files(folder)
+    """Validate `folder` (structured manifest, no stray files; optional #360 fields)."""
+    manifest = build_sample_manifest(folder)
     if require_walkthrough:
         absent = missing_walkthrough_fields(folder)
         if absent:
             raise RuntimeError(
                 "missing #360 walkthrough fields ("
                 + "; ".join(absent)
-                + "); re-analyze with the #360 backend or pass --allow-legacy-results"
+                + "); re-analyze with the #360 backend (and retry collection if viewer clips "
+                "were unavailable) or pass --allow-legacy-results"
             )
-    return files
+    return list(manifest.files)
 
 
-# --- Visual caption review (multi-page cue contact sheets + per-export approval gate) ----------
+# --- Visual caption review (real-frame multi-page contact sheets + per-export approval gate) ---
 
-CAPTION_REVIEW_FORMAT: Final = 2
+CAPTION_REVIEW_FORMAT: Final = 3
 CAPTION_REVIEW_FILENAME: Final = "caption-review.json"
 SHEET_PAGE_FRAMES: Final = 24
 SHEET_COLUMNS: Final = 4
+_CUE_END_MARGIN_S: Final = 0.001
 
 
 def _file_sha256(path: Path) -> str:
@@ -1403,110 +1601,172 @@ def _file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def caption_cue_times(
+def video_frame_timestamps(video: Path) -> list[float]:
+    """Return decoded video frame presentation timestamps (seconds) via `ffprobe`."""
+    command = ffprobe_command(
+        "-v", "error", "-select_streams", "v:0",
+        "-show_entries", "frame=best_effort_timestamp_time",
+        "-of", "csv=p=0", video,
+    )  # fmt: skip
+    try:
+        result = run_command(command, timeout_s=60.0)
+    except Exception:
+        return []
+    timestamps: list[float] = []
+    for raw in result.stdout.decode("utf-8", errors="replace").splitlines():
+        token = raw.strip().rstrip(",")
+        if not token or token == "N/A":
+            continue
+        try:
+            timestamps.append(float(token))
+        except ValueError:
+            continue
+    return timestamps
+
+
+def _even_frame_indices(frame_times: Sequence[float]) -> list[int]:
+    """Up to 6 evenly spaced real frame indices across `frame_times` (for silent/fallback clips)."""
+    n = len(frame_times)
+    if n == 0:
+        return []
+    duration_s = max(frame_times[-1] - frame_times[0], 0.0)
+    count = min(6, n, max(1, math.ceil(duration_s / 6.0)))
+    if count == 1:
+        return [n // 2]
+    return sorted({round(i * (n - 1) / (count - 1)) for i in range(count)})
+
+
+@dataclass(frozen=True)
+class CueFramePlan:
+    """Real video frames selected to visually cover every caption cue."""
+
+    frame_indices: tuple[int, ...]
+    frame_times_s: tuple[float, ...]
+    cue_count: int
+    covered_cue_count: int
+    uncovered_cue_count: int
+
+    @property
+    def fully_covered(self) -> bool:
+        """True when every cue has a real video frame strictly inside its rendered interval."""
+        return self.uncovered_cue_count == 0 and (
+            self.cue_count == 0 or len(self.frame_indices) > 0
+        )
+
+
+def select_cue_frames(
     cues: Sequence[Mapping[str, Any]],
-    clip_s: float,
+    frame_times: Sequence[float],
     *,
     offset_s: float = 0.0,
-) -> list[float]:
-    """Clip-relative frame timestamps for every caption cue: no frame cap and no close-cue skips.
+) -> CueFramePlan:
+    """Pick a real decoded frame strictly inside each cue's rendered ASS interval.
 
-    Produces one midpoint frame per cue in `cues` (shifted by `-offset_s` when `cues` are in
-    VOD time). Only silent clips with zero cues sample evenly spaced confirmation frames.
+    Matches `captions.py`'s centisecond ASS rounding (`round(s * 100) / 100`). Any cue with
+    no frame inside `[ass_start, ass_end - 1 ms)` is counted as uncovered so the caller marks
+    the export `needs_full_playback`.
     """
-    end_bound = max(0.05, clip_s - 0.05)
-    times: list[float] = []
+    if not frame_times:
+        return CueFramePlan(
+            frame_indices=(),
+            frame_times_s=(),
+            cue_count=len(cues),
+            covered_cue_count=0,
+            uncovered_cue_count=max(len(cues), 1),
+        )
+    if not cues:
+        chosen = _even_frame_indices(frame_times)
+        return CueFramePlan(
+            frame_indices=tuple(chosen),
+            frame_times_s=tuple(round(frame_times[i], 6) for i in chosen),
+            cue_count=0,
+            covered_cue_count=0,
+            uncovered_cue_count=0,
+        )
+
+    monotonic = all(frame_times[i] <= frame_times[i + 1] for i in range(len(frame_times) - 1))
+    selected: list[int] = []
+    seen: set[int] = set()
+    covered = 0
+    uncovered = 0
     for line in cues:
         try:
-            mid = ((float(line["start_s"]) + float(line["end_s"])) / 2.0) - offset_s
+            raw_start = float(line["start_s"]) - offset_s
+            raw_end = float(line["end_s"]) - offset_s
         except (KeyError, TypeError, ValueError):
+            uncovered += 1
             continue
-        times.append(round(min(end_bound, max(0.05, mid)), 3))
-    if not times:
-        count = min(6, max(1, math.ceil(clip_s / 6.0)))
-        if count == 1:
-            return [round(min(end_bound, clip_s / 2.0), 3)]
-        step = (end_bound - 0.05) / (count - 1) if end_bound > 0.05 else 0.0
-        return [round(0.05 + i * step, 3) for i in range(count)]
-    return times
+        ass_start = max(0, round(raw_start * 100)) / 100.0
+        ass_end = max(0, round(raw_end * 100)) / 100.0
+        upper = ass_end - _CUE_END_MARGIN_S
+        if upper < ass_start:
+            uncovered += 1
+            continue
+        if monotonic:
+            lo = bisect.bisect_left(frame_times, ass_start)
+            hi = bisect.bisect_left(frame_times, upper)
+            candidates = range(lo, hi)
+        else:
+            candidates = [i for i, t in enumerate(frame_times) if ass_start <= t < upper]
+        if not candidates:
+            uncovered += 1
+            continue
+        mid = (ass_start + ass_end) / 2.0
+        best = min(candidates, key=lambda idx: abs(frame_times[idx] - mid))
+        covered += 1
+        if best not in seen:
+            seen.add(best)
+            selected.append(best)
+
+    return CueFramePlan(
+        frame_indices=tuple(selected),
+        frame_times_s=tuple(round(frame_times[i], 6) for i in selected),
+        cue_count=len(cues),
+        covered_cue_count=covered,
+        uncovered_cue_count=uncovered,
+    )
 
 
-def _build_contact_sheet(video: Path, times_s: Sequence[float], target: Path) -> int:
-    """Render one tiled contact-sheet page of `video` frames at `times_s` into `target`."""
-    stamps = list(times_s) or [0.05]
+def _build_contact_sheet(video: Path, frame_indices: Sequence[int], target: Path) -> int:
+    """Render one tiled contact-sheet page of `video` at exact decoded `frame_indices`."""
+    indices = sorted(set(frame_indices)) or [0]
     target.parent.mkdir(parents=True, exist_ok=True)
-    cols = min(SHEET_COLUMNS, len(stamps))
-    rows = math.ceil(len(stamps) / cols)
-    inputs: list[str | Path] = []
-    filters: list[str] = []
-    labels: list[str] = []
-    for idx, t in enumerate(stamps):
-        inputs.extend(["-ss", f"{t:.3f}", "-i", video])
-        filters.append(
-            f"[{idx}:v]trim=end_frame=1,setpts=PTS-STARTPTS,scale=270:480:flags=lanczos[v{idx}]"
-        )
-        labels.append(f"[v{idx}]")
-    if len(stamps) == 1:
-        filter_graph = f"{filters[0]};[v0]copy[out]"
+    cols = min(SHEET_COLUMNS, len(indices))
+    rows = math.ceil(len(indices) / cols)
+    select_expr = "+".join(f"eq(n\\,{idx})" for idx in indices)
+    if len(indices) == 1:
+        vf = f"select={select_expr},scale=270:480:flags=lanczos"
     else:
-        filter_graph = (
-            ";".join(filters) + f";{''.join(labels)}concat=n={len(stamps)}:v=1:a=0,"
-            f"tile={cols}x{rows}:margin=4:padding=4[out]"
+        vf = (
+            f"select={select_expr},scale=270:480:flags=lanczos,"
+            f"tile={cols}x{rows}:margin=4:padding=4"
         )
     command = ffmpeg_command(
-        "-y", *inputs, "-filter_complex", filter_graph, "-map", "[out]", "-frames:v", "1",
+        "-y", "-i", video, "-vf", vf, "-fps_mode", "passthrough", "-frames:v", "1",
         "-q:v", "3", target,
     )  # fmt: skip
-    run_command(command, timeout_s=max(60.0, len(stamps) * 5.0))
-    return len(stamps)
+    run_command(command, timeout_s=max(60.0, len(indices) * 3.0))
+    return len(indices)
 
 
 def _build_contact_sheets(
     video: Path,
-    times_s: Sequence[float],
+    frame_indices: Sequence[int],
     sheet_base: Path,
     *,
     page_size: int = SHEET_PAGE_FRAMES,
-    build_page: Callable[[Path, Sequence[float], Path], int] = _build_contact_sheet,
+    build_page: Callable[[Path, Sequence[int], Path], int] = _build_contact_sheet,
 ) -> tuple[list[Path], int]:
-    """Split `times_s` across as many pages of `page_size` frames as needed; never drop a cue."""
-    stamps = list(times_s) or [0.05]
+    """Split `frame_indices` across pages of `page_size` frames; never drop a cue."""
+    indices = list(frame_indices) or [0]
     pages: list[Path] = []
     total_frames = 0
-    for page_index, start in enumerate(range(0, len(stamps), page_size), start=1):
-        chunk = stamps[start : start + page_size]
+    for page_index, start in enumerate(range(0, len(indices), page_size), start=1):
+        chunk = indices[start : start + page_size]
         page_path = sheet_base.with_name(f"{sheet_base.stem}-p{page_index:02d}{sheet_base.suffix}")
         total_frames += build_page(video, chunk, page_path)
         pages.append(page_path)
     return pages, total_frames
-
-
-def _packaged_exports(folder: Path) -> list[dict[str, Any]]:
-    """Every packaged clip across `index.json`-listed jobs, sorted deterministically."""
-    _, job_ids = _index_job_ids(folder)
-    items: list[dict[str, Any]] = []
-    for job_id in job_ids:
-        doc = json.loads((folder / "jobs" / f"{job_id}.json").read_text(encoding="utf-8"))
-        ranks = {
-            c["candidate_id"]: int(c["rank"])
-            for c in (doc.get("result") or {}).get("candidates") or ()
-        }
-        for cid, entry in sorted((doc.get("candidates") or {}).items()):
-            export = entry["export"]
-            items.append(
-                {
-                    "job_id": job_id,
-                    "candidate_id": cid,
-                    "rank": ranks.get(cid, 0),
-                    "export_id": str(export["export_id"]),
-                    "captions_burned": bool(export.get("captions", True)),
-                    "start_s": float(export["start_s"]),
-                    "end_s": float(export["end_s"]),
-                    "clip_rel": str(export["download_url"]),
-                    "captions": entry["captions"],
-                }
-            )
-    return items
 
 
 def write_caption_review(
@@ -1515,16 +1775,18 @@ def write_caption_review(
     *,
     rendered_cues: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
     previous: Path | None = None,
-    build_page: Callable[[Path, Sequence[float], Path], int] = _build_contact_sheet,
+    probe_frames: Callable[[Path], Sequence[float]] = video_frame_timestamps,
+    build_page: Callable[[Path, Sequence[int], Path], int] = _build_contact_sheet,
 ) -> Path:
-    """Build multi-page cue contact sheets for every shipped MP4 and write `caption-review.json`.
+    """Build multi-page real-frame cue contact sheets for every shipped MP4 + review record.
 
-    Exports with recorded renderer cue timings (`rendered_cues`) get one frame per cue split
-    across as many pages as needed (no frame cap, no skipping close cues). Legacy renders
-    without recorded renderer cue timings are flagged `needs_full_playback: true` and require
-    explicit `full_playback: true` approval before packing.
+    Exports with render-tied cue sidecars (`rendered_cues`) select a real decoded frame strictly
+    inside every cue's rendered interval (no frame cap, no skipping close cues). If any cue has
+    no frame inside its interval, or the export lacks a verified render-tied sidecar, the export
+    is marked `needs_full_playback: true` and requires `full_playback: true` before packing.
     """
     refuse_overlap(review_dir, (folder,), "--review-dir", label="the sample output folder")
+    manifest = build_sample_manifest(folder)
     prior: dict[str, Any] = {}
     if previous is not None and previous.is_file():
         try:
@@ -1536,32 +1798,33 @@ def write_caption_review(
 
     review_dir.mkdir(parents=True, exist_ok=True)
     exports_record: dict[str, Any] = {}
-    for item in _packaged_exports(folder):
-        eid = item["export_id"]
-        clip_path = folder / item["clip_rel"]
+    for item in manifest.exports:
+        eid = item.export_id
+        clip_path = folder / item.clip_rel
         clip_sha = _file_sha256(clip_path)
-        clip_s = max(0.5, item["end_s"] - item["start_s"])
+        frame_times = list(probe_frames(clip_path))
 
         has_rendered_cues = rendered_cues is not None and eid in rendered_cues
         if has_rendered_cues:
             assert rendered_cues is not None
             cues = [dict(c) for c in rendered_cues[eid]]
-            times = caption_cue_times(cues, clip_s, offset_s=0.0)
+            plan = select_cue_frames(cues, frame_times, offset_s=0.0)
             cue_source = "rendered"
-            needs_full_playback = False
+            needs_full_playback = not plan.fully_covered
         else:
             cues = [
                 dict(line)
-                for line in (item["captions"].get("lines") or ())
+                for line in (item.captions.get("lines") or ())
                 if isinstance(line, Mapping)
             ]
-            times = caption_cue_times(cues, clip_s, offset_s=item["start_s"])
+            plan = select_cue_frames(cues, frame_times, offset_s=item.start_s)
             cue_source = "legacy"
             needs_full_playback = True
 
-        sheet_base = review_dir / "sheets" / item["job_id"] / f"{item['candidate_id']}-{eid}.jpg"
+        sheet_indices = list(plan.frame_indices) or _even_frame_indices(frame_times) or [0]
+        sheet_base = review_dir / "sheets" / item.job_id / f"{item.candidate_id}-{eid}.jpg"
         sheet_paths, frame_count = _build_contact_sheets(
-            clip_path, times, sheet_base, build_page=build_page
+            clip_path, sheet_indices, sheet_base, build_page=build_page
         )
         sheet_rels = [p.relative_to(review_dir).as_posix() for p in sheet_paths]
 
@@ -1570,23 +1833,27 @@ def write_caption_review(
             isinstance(old, Mapping)
             and old.get("clip_sha256") == clip_sha
             and old.get("cue_source") == cue_source
+            and old.get("needs_full_playback") == needs_full_playback
         )
         carry_approved = same_clip and isinstance(old, Mapping) and old.get("approved") is True
         carry_full_playback = (
             same_clip and isinstance(old, Mapping) and old.get("full_playback") is True
         )
         entry_record: dict[str, Any] = {
-            "job_id": item["job_id"],
-            "candidate_id": item["candidate_id"],
-            "rank": item["rank"],
-            "clip_file": item["clip_rel"],
+            "job_id": item.job_id,
+            "candidate_id": item.candidate_id,
+            "rank": item.rank,
+            "clip_file": item.clip_rel,
             "clip_sha256": clip_sha,
             "cue_source": cue_source,
             "needs_full_playback": needs_full_playback,
             "contact_sheet": sheet_rels[0],
             "contact_sheets": sheet_rels,
-            "cue_count": len(cues),
+            "cue_count": plan.cue_count,
+            "covered_cue_count": plan.covered_cue_count,
+            "uncovered_cue_count": plan.uncovered_cue_count,
             "frame_count": frame_count,
+            "frame_times_s": list(plan.frame_times_s),
             "approved": bool(carry_approved),
             "reviewed_by": (
                 old.get("reviewed_by") if carry_approved and isinstance(old, Mapping) else None
@@ -1608,12 +1875,13 @@ def write_caption_review(
     record_path.write_text(
         json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
+    _write_marker(review_dir, REVIEW_MARKER)
     return record_path
 
 
 def verify_caption_approval(folder: Path, approval_path: Path) -> None:
-    """Raise RuntimeError unless every packaged clip in `folder` is approved in `approval_path`."""
-    expected_sample_files(folder)
+    """Raise RuntimeError unless every packaged captioned clip in `folder` is approved."""
+    manifest = build_sample_manifest(folder)
     if not approval_path.is_file():
         raise RuntimeError(f"caption approval record not found: {approval_path}")
     try:
@@ -1625,40 +1893,40 @@ def verify_caption_approval(folder: Path, approval_path: Path) -> None:
         raise RuntimeError(f"caption approval record {approval_path} has no 'exports' map")
 
     problems: list[str] = []
-    for item in _packaged_exports(folder):
-        if not item["captions_burned"]:
+    for item in manifest.exports:
+        if not item.captions_burned:
             continue
-        eid = item["export_id"]
+        eid = item.export_id
         entry = exports.get(eid)
         if not isinstance(entry, Mapping):
-            problems.append(f"{eid} ({item['job_id']}:{item['candidate_id']}): missing")
+            problems.append(f"{eid} ({item.job_id}:{item.candidate_id}): missing")
             continue
         if entry.get("approved") is not True:
-            problems.append(f"{eid} ({item['job_id']}:{item['candidate_id']}): not approved")
+            problems.append(f"{eid} ({item.job_id}:{item.candidate_id}): not approved")
             continue
-        actual_sha = _file_sha256(folder / item["clip_rel"])
+        actual_sha = _file_sha256(folder / item.clip_rel)
         if entry.get("clip_sha256") != actual_sha:
-            problems.append(
-                f"{eid} ({item['job_id']}:{item['candidate_id']}): shipped MP4 hash changed"
-            )
+            problems.append(f"{eid} ({item.job_id}:{item.candidate_id}): shipped MP4 hash changed")
             continue
         needs_playback = entry.get("needs_full_playback") is True or (
             entry.get("cue_source") != "rendered"
         )
-        if needs_playback and entry.get("full_playback") is not True:
-            problems.append(
-                f"{eid} ({item['job_id']}:{item['candidate_id']}): legacy render requires "
-                "full_playback=true confirmation"
-            )
-            continue
-        if entry.get("cue_source") == "rendered":
-            cue_count = int(entry.get("cue_count") or 0)
-            frame_count = int(entry.get("frame_count") or 0)
-            if frame_count < cue_count:
+        if needs_playback:
+            if entry.get("full_playback") is not True:
                 problems.append(
-                    f"{eid} ({item['job_id']}:{item['candidate_id']}): contact sheets cover "
-                    f"{frame_count}/{cue_count} cues"
+                    f"{eid} ({item.job_id}:{item.candidate_id}): requires "
+                    "full_playback=true confirmation"
                 )
+            continue
+        cue_count = int(entry.get("cue_count") or 0)
+        covered_cues = int(entry.get("covered_cue_count", entry.get("frame_count") or 0))
+        uncovered_cues = int(entry.get("uncovered_cue_count") or 0)
+        frame_count = int(entry.get("frame_count") or 0)
+        if uncovered_cues > 0 or covered_cues < cue_count or (cue_count > 0 and frame_count <= 0):
+            problems.append(
+                f"{eid} ({item.job_id}:{item.candidate_id}): contact sheets cover "
+                f"{covered_cues}/{cue_count} cues"
+            )
     if problems:
         raise RuntimeError(
             "visual caption approval required before building the ZIP "
@@ -1666,22 +1934,52 @@ def verify_caption_approval(folder: Path, approval_path: Path) -> None:
         )
 
 
-def replace_folder(staged: Path, out: Path) -> None:
-    """Put `staged` where `out` is, moving any previous `out` into a unique run-owned backup."""
-    backup: Path | None = None
-    if out.exists():
-        backup = out.parent / f".{out.name}.backup-{os.getpid()}-{secrets.token_hex(6)}"
-        while backup.exists():
-            backup = out.parent / f".{out.name}.backup-{os.getpid()}-{secrets.token_hex(6)}"
-        out.replace(backup)
+def _unique_backup_path(target: Path) -> Path:
+    """Return a non-existing sibling path beside `target` for transactional backups."""
+    for _ in range(32):
+        candidate = target.parent / f".{target.name}.backup-{os.getpid()}-{secrets.token_hex(6)}"
+        if not candidate.exists():
+            return candidate
+    raise RuntimeError(f"couldn't pick a unique backup path beside {target}")
+
+
+def commit_staged_paths(swaps: Sequence[tuple[Path, Path]]) -> None:
+    """Atomically swap every `(staged, target)` pair; restore ALL prior targets on any failure.
+
+    Keeps every backup until every swap finishes, so a failed later move (such as a locked
+    `--review-dir` or `--review-log`) rolls back earlier swaps and restores the prior state.
+    """
+    backups: list[tuple[Path, Path]] = []
+    placed: list[tuple[Path, Path]] = []
     try:
-        staged.replace(out)
-    except OSError:
-        if backup is not None and backup.exists() and not out.exists():
-            backup.replace(out)
+        for _staged, target in swaps:
+            if target.exists():
+                backup = _unique_backup_path(target)
+                target.replace(backup)
+                backups.append((backup, target))
+        for staged, target in swaps:
+            staged.replace(target)
+            placed.append((staged, target))
+    except BaseException:
+        for staged, target in reversed(placed):
+            if target.exists() and not staged.exists():
+                with contextlib.suppress(OSError):
+                    target.replace(staged)
+        for backup, target in reversed(backups):
+            if backup.exists() and not target.exists():
+                with contextlib.suppress(OSError):
+                    backup.replace(target)
         raise
-    if backup is not None:
-        shutil.rmtree(backup, ignore_errors=True)
+    for backup, _target in backups:
+        if backup.is_dir():
+            shutil.rmtree(backup, ignore_errors=True)
+        else:
+            backup.unlink(missing_ok=True)
+
+
+def replace_folder(staged: Path, out: Path) -> None:
+    """Move `staged` into `out` transactionally, restoring any previous `out` on error."""
+    commit_staged_paths([(staged, out)])
 
 
 @app.command()
@@ -1791,11 +2089,25 @@ def main(
         if zip_path is not None
         else Path(tempfile.gettempdir()) / f"autoclipper-sample-review-{os.getpid()}"
     )
+    validate_review_dir(resolved_review_dir, roots, out)
     log_path = review_log or (resolved_review_dir / "transcripts.txt")
-    separate_log = not paths_overlap(log_path, resolved_review_dir)
+    if log_path.exists() and log_path.is_dir():
+        raise typer.BadParameter(f"--review-log ({log_path}) is a folder, not a file")
+    log_inside_review = (
+        log_path.resolve().is_relative_to(resolved_review_dir.resolve())
+        and log_path.resolve() != resolved_review_dir.resolve()
+    )
+    separate_log = not log_inside_review
+    if separate_log:
+        refuse_overlap(log_path, (resolved_review_dir,), "--review-log", label="--review-dir")
 
     if zip_path is not None:
-        validate_zip_target(zip_path, out=out, source_roots=roots)
+        validate_zip_target(
+            zip_path,
+            out=out,
+            source_roots=roots,
+            extra_forbidden=[(resolved_review_dir, "--review-dir")],
+        )
         if approve_captions is None:
             raise typer.BadParameter(
                 "--zip requires --approve-captions <caption-review.json> after inspecting the "
@@ -1803,10 +2115,9 @@ def main(
                 "--pack-only)"
             )
 
-    # Never allow non-public artifacts (review dir, review log, sandbox) to overlap either the
-    # source library or the public `--out` tree.
+    # Never allow non-public artifacts (review log, sandbox) to overlap either the source library
+    # or the public `--out` tree (`--review-dir` was already checked by `validate_review_dir`).
     for what, path in (
-        ("--review-dir", resolved_review_dir),
         ("--review-log", log_path),
         ("--work-dir", work_dir),
     ):
@@ -1892,14 +2203,15 @@ def main(
         (staged / "index.json").write_text(
             json.dumps(index, ensure_ascii=False, indent=1), encoding="utf-8"
         )
+        _write_marker(staged, OUT_MARKER)
         check_set(staged, require_walkthrough=not allow_legacy_results)
         if allow_legacy_results and (missing := missing_walkthrough_fields(staged)):
             typer.echo(
                 f"Warning: missing #360 walkthrough fields ({'; '.join(missing)})",
                 err=True,
             )
-        # Build contact sheets and review record against STAGING so any write error keeps the
-        # previous set at `out` (and previous review dir) completely untouched.
+        # Build contact sheets and review record against STAGING so any write or swap error keeps
+        # the previous set at `out` and previous review dir completely intact.
         write_caption_review(
             staged,
             staged_review_dir,
@@ -1909,7 +2221,7 @@ def main(
         if separate_log:
             log_path.parent.mkdir(parents=True, exist_ok=True)
             staged_log = log_path.with_name(
-                f".{log_path.name}.part-{os.getpid()}-{secrets.token_hex(4)}"
+                f".{log_path.name}.part-{os.getpid()}-{secrets.token_hex(6)}"
             )
             review.write(staged_log)
         else:
@@ -1918,6 +2230,14 @@ def main(
         if zip_path is not None:
             assert approve_captions is not None
             verify_caption_approval(staged, approve_captions)
+
+        swaps: list[tuple[Path, Path]] = [
+            (staged, out),
+            (staged_review_dir, resolved_review_dir),
+        ]
+        if staged_log is not None:
+            swaps.append((staged_log, log_path))
+        commit_staged_paths(swaps)
     except (RuntimeError, ValueError, OSError, httpx.HTTPError) as exc:
         shutil.rmtree(staged, ignore_errors=True)
         shutil.rmtree(staged_review_dir, ignore_errors=True)
@@ -1932,10 +2252,6 @@ def main(
             staged_log.unlink(missing_ok=True)
         raise
 
-    replace_folder(staged, out)
-    replace_folder(staged_review_dir, resolved_review_dir)
-    if staged_log is not None:
-        staged_log.replace(log_path)
     review_record = resolved_review_dir / CAPTION_REVIEW_FILENAME
     total = sum(p.stat().st_size for p in out.rglob("*") if p.is_file())
     typer.echo(f"wrote {out} ({total / 1e6:.1f} MB, {len(all_dropped)} clip(s) dropped)")
