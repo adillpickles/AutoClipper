@@ -397,14 +397,20 @@ export function Walkthrough({
     (!step.target || target.box !== null || target.missing) &&
     !(target.missing && step.ifMissing === "skip");
 
-  // Measure the card for placing it.
+  // Measure the card for placing it (re-measure whenever the portal host changes, and ignore
+  // zero sizes emitted when an old portal host tears down).
   useLayoutEffect(() => {
     const card = cardRef.current;
     if (!shown || !card) return;
     const measure = () => {
-      const next = { width: card.offsetWidth, height: card.offsetHeight };
+      if (!card.isConnected) return;
+      const width = card.offsetWidth;
+      const height = card.offsetHeight;
+      if (width <= 0 || height <= 0) return;
       setCardSize((size) =>
-        size.width === next.width && size.height === next.height ? size : next,
+        size.width === width && size.height === height
+          ? size
+          : { width, height },
       );
     };
     measure();
@@ -412,12 +418,14 @@ export function Walkthrough({
     const observer = new ResizeObserver(measure);
     observer.observe(card);
     return () => observer.disconnect();
-  }, [shown, index, viewport.width]);
+  }, [shown, index, viewport.width, dialogOverlayHost]);
 
-  // Each new step takes focus to its card (remembering what was focused before, for dismissal).
+  // Each new step (and every portal-host transition, e.g. returning to the page after a modal
+  // dialog closes) takes focus to the mounted card so focus never falls to <body>.
   const focusedFor = useRef<string | null>(null);
+  const focusKey = `${stepKey}:${dialogOverlayHost ? "dialog" : "body"}`;
   useEffect(() => {
-    if (!shown || focusedFor.current === stepKey) return;
+    if (!shown || focusedFor.current === focusKey) return;
     if (focusedFor.current === null) {
       const current = document.activeElement;
       if (
@@ -429,9 +437,9 @@ export function Walkthrough({
         previousFocusRef.current = current;
       }
     }
-    focusedFor.current = stepKey;
+    focusedFor.current = focusKey;
     cardRef.current?.focus({ preventScroll: true });
-  }, [shown, stepKey]);
+  }, [shown, focusKey, dialogOverlayHost]);
   useEffect(() => {
     if (!running) {
       focusedFor.current = null;

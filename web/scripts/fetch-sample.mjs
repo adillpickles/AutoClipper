@@ -6,9 +6,9 @@
 //   1. Local fixture (`SAMPLE_DATA_DIR=<path>`): validates an already-built local sample folder
 //      (e.g. `public/sample-test` in e2e or a local `scripts/export_sample.py` output) and stages
 //      it into `public/<NEXT_PUBLIC_SAMPLE_BASE>` if different.
-//   2. Remote download (`SAMPLE_DATA_URL`, default the `sample-data-v1` release asset): REQUIRES
-//      a pinned 64-hex `SAMPLE_DATA_SHA256`. Cached assets are reused only when `.sample-meta.json`
-//      matches both the requested URL and SHA-256 and `index.json` validates.
+//   2. Remote download: REQUIRES BOTH `SAMPLE_DATA_URL` and a pinned 64-hex `SAMPLE_DATA_SHA256`
+//      together. Cached assets are reused only when `.sample-meta.json` matches the URL and
+//      archive digest AND every unpacked file matches its recorded size and SHA-256 manifest.
 
 import { createHash } from "node:crypto";
 import {
@@ -18,6 +18,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
@@ -27,9 +28,6 @@ import { crc32, inflateRawSync } from "node:zlib";
 import nextEnv from "@next/env";
 
 const DEFAULT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-
-export const DEFAULT_SAMPLE_DATA_URL =
-  "https://github.com/adillpickles/AutoClipper/releases/download/sample-data-v1/sample-data-v1.zip";
 
 const META_FILENAME = ".sample-meta.json";
 const SHA256_RE = /^[0-9a-f]{64}$/;
@@ -114,7 +112,7 @@ function collectMediaPaths(value, out) {
 
 /**
  * Validate a sample set folder on disk: `index.json` parses, uses a supported format, every
- * listed job has its JSON file, and every referenced `media/...` asset exists.
+ * listed job has its JSON file, and every referenced `media/...` asset exists and is non-empty.
  */
 export function validateSampleFolder(folder) {
   const indexPath = join(folder, "index.json");
@@ -155,8 +153,49 @@ export function validateSampleFolder(folder) {
     if (!target.startsWith(resolve(folder) + sep) || !existsSync(target)) {
       throw new Error(`missing sample media: ${rel}`);
     }
+    if (statSync(target).size <= 0) {
+      throw new Error(`empty sample media: ${rel}`);
+    }
   }
   return index;
+}
+
+/** Build a per-file `{ size, sha256 }` manifest for every entry unpacked from a verified ZIP. */
+function buildFileManifest(files) {
+  const manifest = {};
+  for (const { name, data } of files) {
+    manifest[name] = {
+      size: data.length,
+      sha256: createHash("sha256").update(data).digest("hex"),
+    };
+  }
+  return manifest;
+}
+
+/** Verify every file recorded in `manifest` exists inside `folder` with exact size and SHA-256. */
+function verifyCachedManifest(folder, manifest) {
+  if (!manifest || typeof manifest !== "object") return false;
+  const entries = Object.entries(manifest);
+  if (entries.length === 0) return false;
+  const rootPrefix = resolve(folder) + sep;
+  for (const [name, expected] of entries) {
+    if (
+      !expected ||
+      typeof expected.size !== "number" ||
+      typeof expected.sha256 !== "string"
+    ) {
+      return false;
+    }
+    const target = resolve(folder, name);
+    if (!target.startsWith(rootPrefix) || !existsSync(target)) return false;
+    const stat = statSync(target);
+    if (!stat.isFile() || stat.size !== expected.size) return false;
+    const actual = createHash("sha256")
+      .update(readFileSync(target))
+      .digest("hex");
+    if (actual !== expected.sha256) return false;
+  }
+  return true;
 }
 
 /** Swap `staged` into `folder`, restoring the previous `folder` if replacement fails. */
@@ -195,7 +234,11 @@ export function writeFolder(files, folder, meta = null) {
     if (meta !== null) {
       writeFileSync(
         join(partial, META_FILENAME),
-        JSON.stringify({ ...meta, format: index.format }, null, 2) + "\n",
+        JSON.stringify(
+          { ...meta, format: index.format, files: buildFileManifest(files) },
+          null,
+          2,
+        ) + "\n",
       );
     }
     swapFolder(partial, folder);
@@ -272,8 +315,13 @@ export async function fetchSample({
     return { status: "local", folder };
   }
 
-  // Remote download: pinned SHA-256 is mandatory.
-  const url = env.SAMPLE_DATA_URL?.trim() || DEFAULT_SAMPLE_DATA_URL;
+  // Remote download: BOTH `SAMPLE_DATA_URL` and pinned 64-hex `SAMPLE_DATA_SHA256` are required.
+  const url = env.SAMPLE_DATA_URL?.trim() ?? "";
+  if (!url) {
+    throw new Error(
+      "SAMPLE_DATA_URL and SAMPLE_DATA_SHA256 are both required for remote sample builds (set SAMPLE_DATA_DIR for a local fixture)",
+    );
+  }
   const expected = env.SAMPLE_DATA_SHA256?.trim().toLowerCase() ?? "";
   if (!SHA256_RE.test(expected)) {
     throw new Error(
@@ -281,9 +329,15 @@ export async function fetchSample({
     );
   }
 
-  // Reuse cached assets only when URL, digest and folder contents all match.
+  // Reuse cached assets only when URL, archive digest, folder validation AND every file's
+  // recorded size + SHA-256 manifest match.
   const meta = readMeta(folder);
-  if (meta && meta.url === url && meta.sha256 === expected) {
+  if (
+    meta &&
+    meta.url === url &&
+    meta.sha256 === expected &&
+    verifyCachedManifest(folder, meta.files)
+  ) {
     try {
       validateSampleFolder(folder);
       log(
@@ -331,7 +385,7 @@ if (
   fetchSample().catch((error) => {
     console.error(`sample set: ${error.message}`);
     console.error(
-      "A sample-mode build needs a verified sample set: set SAMPLE_DATA_SHA256 (and SAMPLE_DATA_URL if custom), or set SAMPLE_DATA_DIR for a local set (docs/development/deploy.md).",
+      "A sample-mode build needs a verified sample set: set both SAMPLE_DATA_URL and SAMPLE_DATA_SHA256, or set SAMPLE_DATA_DIR for a local set (docs/development/deploy.md).",
     );
     process.exit(1);
   });

@@ -567,4 +567,34 @@ describe("sample curation and original ranks", () => {
     expect(info.job?.hidden_for_language).toBe(2);
     expect(info.totalHiddenForLanguage).toBe(3);
   });
+
+  it("excludes unverifiable captions from the hidden-for-language count", async () => {
+    const v2Index: SampleIndex = {
+      format: 2,
+      generated_at: T,
+      jobs: [summary("job_a", "Stream A")],
+      dropped: [
+        { job_id: "job_a", candidate_id: "c001", reason: "language" },
+        {
+          job_id: "job_a",
+          candidate_id: "c002",
+          reason: "captions_unverified",
+        },
+      ],
+    };
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/sample/index.json") return Response.json(v2Index);
+      if (url === "/sample/jobs/job_a.json") return Response.json(JOB_A);
+      return new Response("Not found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const info = await loadSampleCuration("job_a", { fetchImpl });
+    expect(info.job?.hidden).toBe(2);
+    expect(info.job?.hidden_for_language).toBe(1);
+    expect(info.job?.hidden_unverified_captions).toBe(1);
+    expect(
+      formatCurationLabel(info.job!.hidden_for_language, info.job!.hidden),
+    ).toBe("Curated sample: 1 clip hidden for language");
+  });
 });
