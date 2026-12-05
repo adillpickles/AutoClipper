@@ -1,0 +1,628 @@
+{
+  "bootstrap": {
+    "confidence": 0.95,
+    "resamples": 1000,
+    "unit": "vod"
+  },
+  "clip_position": "end",
+  "config": {
+    "candidate_params": {
+      "half_peak": 0.5,
+      "max_len_s": 45.0,
+      "max_signals": 3,
+      "min_gap_s": 60.0,
+      "min_len_s": 20.0,
+      "post_s": 10.0,
+      "pre_s": 20.0,
+      "shortlist_k": 50,
+      "signal_columns": [
+        "chat_msg_rate_z",
+        "chat_unique_rate_z",
+        "chat_msg_rate_rz",
+        "chat_msg_rate_lead1",
+        "chat_msg_rate_lead2",
+        "audio_rms_max_z",
+        "audio_rms_rz"
+      ],
+      "signal_min": 1.0,
+      "smooth_windows": 3
+    },
+    "dataset_version": "v1",
+    "exclude_features": [],
+    "experiment_id": "exp-006-lightgbm",
+    "feature_families": [
+      "chat",
+      "audio"
+    ],
+    "fold": 0,
+    "model": "lightgbm",
+    "params": {
+      "colsample_bytree": 0.8108,
+      "learning_rate": 0.01693,
+      "min_child_samples": 241,
+      "n_estimators": 224,
+      "num_leaves": 9,
+      "reg_lambda": 0.07806,
+      "subsample": 0.5142
+    },
+    "random_seed_range": [
+      0,
+      99
+    ],
+    "references": {
+      "lightgbm_defaults": {
+        "model": "lightgbm",
+        "params": {
+          "colsample_bytree": 0.8,
+          "learning_rate": 0.05,
+          "min_child_samples": 20,
+          "n_estimators": 200,
+          "num_leaves": 15,
+          "reg_lambda": 1.0,
+          "subsample": 0.8
+        }
+      },
+      "logreg": {
+        "model": "logreg",
+        "params": {
+          "c": 1.0,
+          "max_iter": 1000
+        }
+      }
+    },
+    "seed": 0,
+    "split": "val",
+    "training_seeds": [
+      0,
+      1,
+      2
+    ]
+  },
+  "dataset_manifest_sha256": "780857d889c9ce48a88d6f1ce17d048b023843d89e645af2228ec47a8ad0e0ec",
+  "feature_versions": {
+    "features_audio": [
+      "audio-v1"
+    ],
+    "features_chat": [
+      "chat-v2+lexicon-v2"
+    ]
+  },
+  "feature_weights": {
+    "seed0": {
+      "audio_is_muted": 0.0,
+      "audio_onset_rate": 0.013894,
+      "audio_rms_max": 0.065882,
+      "audio_rms_max_lag1": 0.015979,
+      "audio_rms_max_lag2": 0.0359,
+      "audio_rms_max_lead1": 0.013378,
+      "audio_rms_max_lead2": 0.014017,
+      "audio_rms_max_z": 0.016087,
+      "audio_rms_mean": 0.02042,
+      "audio_rms_rz": 0.018723,
+      "audio_rms_std": 0.073749,
+      "audio_silence_frac": 0.010675,
+      "audio_spectral_centroid_mean": 0.021291,
+      "audio_zcr_mean": 0.015283,
+      "chat_answer_frac": 0.002198,
+      "chat_caps_frac": 0.005417,
+      "chat_distinct_frac": 0.002607,
+      "chat_emote_frac": 0.021125,
+      "chat_emote_rate": 0.022367,
+      "chat_event_count": 0.00081,
+      "chat_farewell_rate": 0.0,
+      "chat_greeting_rate": 0.00407,
+      "chat_hype_rate": 0.018562,
+      "chat_keyword_rate": 0.043652,
+      "chat_laugh_rate": 0.29467,
+      "chat_mean_len": 0.052935,
+      "chat_msg_rate": 0.016347,
+      "chat_msg_rate_lag1": 0.011132,
+      "chat_msg_rate_lag2": 0.018517,
+      "chat_msg_rate_lag3": 0.011595,
+      "chat_msg_rate_lead1": 0.010808,
+      "chat_msg_rate_lead2": 0.030103,
+      "chat_msg_rate_lead3": 0.048072,
+      "chat_msg_rate_rz": 0.017138,
+      "chat_msg_rate_z": 0.008889,
+      "chat_repeat_frac": 0.000787,
+      "chat_shock_rate": 0.004331,
+      "chat_unique_rate": 0.015221,
+      "chat_unique_rate_z": 0.00337
+    },
+    "seed1": {
+      "audio_is_muted": 0.0,
+      "audio_onset_rate": 0.013391,
+      "audio_rms_max": 0.051606,
+      "audio_rms_max_lag1": 0.011219,
+      "audio_rms_max_lag2": 0.036551,
+      "audio_rms_max_lead1": 0.009654,
+      "audio_rms_max_lead2": 0.016595,
+      "audio_rms_max_z": 0.013624,
+      "audio_rms_mean": 0.017555,
+      "audio_rms_rz": 0.019468,
+      "audio_rms_std": 0.093589,
+      "audio_silence_frac": 0.011834,
+      "audio_spectral_centroid_mean": 0.02038,
+      "audio_zcr_mean": 0.017804,
+      "chat_answer_frac": 0.003128,
+      "chat_caps_frac": 0.004489,
+      "chat_distinct_frac": 0.001858,
+      "chat_emote_frac": 0.025325,
+      "chat_emote_rate": 0.019877,
+      "chat_event_count": 0.000683,
+      "chat_farewell_rate": 0.0,
+      "chat_greeting_rate": 0.004439,
+      "chat_hype_rate": 0.018722,
+      "chat_keyword_rate": 0.028872,
+      "chat_laugh_rate": 0.305626,
+      "chat_mean_len": 0.052843,
+      "chat_msg_rate": 0.020311,
+      "chat_msg_rate_lag1": 0.008037,
+      "chat_msg_rate_lag2": 0.01655,
+      "chat_msg_rate_lag3": 0.010243,
+      "chat_msg_rate_lead1": 0.013829,
+      "chat_msg_rate_lead2": 0.027463,
+      "chat_msg_rate_lead3": 0.047743,
+      "chat_msg_rate_rz": 0.018111,
+      "chat_msg_rate_z": 0.009791,
+      "chat_repeat_frac": 0.002493,
+      "chat_shock_rate": 0.003754,
+      "chat_unique_rate": 0.018103,
+      "chat_unique_rate_z": 0.00444
+    },
+    "seed2": {
+      "audio_is_muted": 0.0,
+      "audio_onset_rate": 0.009867,
+      "audio_rms_max": 0.058454,
+      "audio_rms_max_lag1": 0.01199,
+      "audio_rms_max_lag2": 0.037119,
+      "audio_rms_max_lead1": 0.011334,
+      "audio_rms_max_lead2": 0.018861,
+      "audio_rms_max_z": 0.016677,
+      "audio_rms_mean": 0.015292,
+      "audio_rms_rz": 0.021733,
+      "audio_rms_std": 0.088489,
+      "audio_silence_frac": 0.007753,
+      "audio_spectral_centroid_mean": 0.025026,
+      "audio_zcr_mean": 0.016058,
+      "chat_answer_frac": 0.001312,
+      "chat_caps_frac": 0.002332,
+      "chat_distinct_frac": 0.001488,
+      "chat_emote_frac": 0.023172,
+      "chat_emote_rate": 0.021983,
+      "chat_event_count": 0.00042,
+      "chat_farewell_rate": 0.0,
+      "chat_greeting_rate": 0.003861,
+      "chat_hype_rate": 0.018817,
+      "chat_keyword_rate": 0.044643,
+      "chat_laugh_rate": 0.290308,
+      "chat_mean_len": 0.052184,
+      "chat_msg_rate": 0.019551,
+      "chat_msg_rate_lag1": 0.009913,
+      "chat_msg_rate_lag2": 0.017344,
+      "chat_msg_rate_lag3": 0.00902,
+      "chat_msg_rate_lead1": 0.013609,
+      "chat_msg_rate_lead2": 0.03362,
+      "chat_msg_rate_lead3": 0.043416,
+      "chat_msg_rate_rz": 0.016603,
+      "chat_msg_rate_z": 0.009046,
+      "chat_repeat_frac": 0.002784,
+      "chat_shock_rate": 0.003913,
+      "chat_unique_rate": 0.016646,
+      "chat_unique_rate_z": 0.005361
+    }
+  },
+  "features": [
+    "chat_msg_rate",
+    "chat_msg_rate_z",
+    "chat_msg_rate_rz",
+    "chat_unique_rate",
+    "chat_unique_rate_z",
+    "chat_emote_rate",
+    "chat_emote_frac",
+    "chat_caps_frac",
+    "chat_repeat_frac",
+    "chat_mean_len",
+    "chat_keyword_rate",
+    "chat_laugh_rate",
+    "chat_hype_rate",
+    "chat_shock_rate",
+    "chat_event_count",
+    "chat_msg_rate_lead1",
+    "chat_msg_rate_lead2",
+    "chat_msg_rate_lead3",
+    "chat_msg_rate_lag1",
+    "chat_msg_rate_lag2",
+    "chat_msg_rate_lag3",
+    "chat_greeting_rate",
+    "chat_farewell_rate",
+    "chat_distinct_frac",
+    "chat_answer_frac",
+    "audio_rms_mean",
+    "audio_rms_max",
+    "audio_rms_max_z",
+    "audio_rms_std",
+    "audio_onset_rate",
+    "audio_spectral_centroid_mean",
+    "audio_zcr_mean",
+    "audio_silence_frac",
+    "audio_rms_rz",
+    "audio_is_muted",
+    "audio_rms_max_lead1",
+    "audio_rms_max_lead2",
+    "audio_rms_max_lag1",
+    "audio_rms_max_lag2"
+  ],
+  "k": 10,
+  "label_rules_version": "v1",
+  "missing_signals": {
+    "audio": {
+      "vods": 0,
+      "windows": 0
+    },
+    "chat": {
+      "vods": 0,
+      "windows": 0
+    },
+    "muted": {
+      "vods": 0,
+      "windows": 0
+    }
+  },
+  "paired_vs_baselines": {
+    "chat_loudness": {
+      "hit_rate_at_10": {
+        "ci_high": 0.1,
+        "ci_low": -0.02,
+        "mean": 0.046666666667,
+        "n_vods": 5,
+        "vods_better": 3,
+        "vods_worse": 1
+      },
+      "top_clip_recall_at_10": {
+        "ci_high": 0.2,
+        "ci_low": -0.066666666667,
+        "mean": 0.066666666667,
+        "n_vods": 5,
+        "vods_better": 2,
+        "vods_worse": 1
+      }
+    },
+    "chat_spike": {
+      "hit_rate_at_10": {
+        "ci_high": 0.226833333333,
+        "ci_low": 0.026666666667,
+        "mean": 0.126666666667,
+        "n_vods": 5,
+        "vods_better": 3,
+        "vods_worse": 0
+      },
+      "top_clip_recall_at_10": {
+        "ci_high": 0.216916666667,
+        "ci_low": -0.080166666667,
+        "mean": 0.076666666667,
+        "n_vods": 5,
+        "vods_better": 3,
+        "vods_worse": 1
+      }
+    },
+    "lightgbm_defaults": {
+      "hit_rate_at_10": {
+        "ci_high": 0.006666666667,
+        "ci_low": -0.066666666667,
+        "mean": -0.033333333333,
+        "n_vods": 5,
+        "vods_better": 1,
+        "vods_worse": 3
+      },
+      "top_clip_recall_at_10": {
+        "ci_high": 0.100416666667,
+        "ci_low": -0.16,
+        "mean": -0.03,
+        "n_vods": 5,
+        "vods_better": 2,
+        "vods_worse": 2
+      }
+    },
+    "logreg": {
+      "hit_rate_at_10": {
+        "ci_high": 0.18,
+        "ci_low": -0.066666666667,
+        "mean": 0.026666666667,
+        "n_vods": 5,
+        "vods_better": 1,
+        "vods_worse": 2
+      },
+      "top_clip_recall_at_10": {
+        "ci_high": 0.016666666667,
+        "ci_low": -0.2,
+        "mean": -0.093333333333,
+        "n_vods": 5,
+        "vods_better": 1,
+        "vods_worse": 3
+      }
+    },
+    "loudness": {
+      "hit_rate_at_10": {
+        "ci_high": 0.066666666667,
+        "ci_low": 0.0,
+        "mean": 0.026666666667,
+        "n_vods": 5,
+        "vods_better": 2,
+        "vods_worse": 0
+      },
+      "top_clip_recall_at_10": {
+        "ci_high": 0.366666666667,
+        "ci_low": -0.116833333333,
+        "mean": 0.126666666667,
+        "n_vods": 5,
+        "vods_better": 3,
+        "vods_worse": 2
+      }
+    },
+    "random": {
+      "hit_rate_at_10": {
+        "ci_high": 0.1,
+        "ci_low": 0.058066666667,
+        "mean": 0.080266666667,
+        "n_vods": 5,
+        "vods_better": 5,
+        "vods_worse": 0
+      },
+      "top_clip_recall_at_10": {
+        "ci_high": 0.304333333333,
+        "ci_low": -0.033633333333,
+        "mean": 0.132866666667,
+        "n_vods": 5,
+        "vods_better": 3,
+        "vods_worse": 2
+      }
+    }
+  },
+  "population": {
+    "confident_positive_rate": 0.847895070869,
+    "confident_windows": 4727,
+    "moments": 554,
+    "streamers": 1,
+    "vods": 5,
+    "windows": 7297
+  },
+  "schema_version": 1,
+  "scorers": {
+    "chat_loudness": {
+      "excluded_vods": {},
+      "metrics": {
+        "hit_rate_at_10": {
+          "ci_high": 0.88,
+          "ci_low": 0.8,
+          "mean": 0.84,
+          "n_vods": 5
+        },
+        "top_clip_recall_at_10": {
+          "ci_high": 0.5,
+          "ci_low": 0.0,
+          "mean": 0.2,
+          "n_vods": 5
+        }
+      }
+    },
+    "chat_spike": {
+      "excluded_vods": {},
+      "metrics": {
+        "hit_rate_at_10": {
+          "ci_high": 0.86,
+          "ci_low": 0.66,
+          "mean": 0.76,
+          "n_vods": 5
+        },
+        "top_clip_recall_at_10": {
+          "ci_high": 0.38025,
+          "ci_low": 0.04,
+          "mean": 0.19,
+          "n_vods": 5
+        }
+      }
+    },
+    "lightgbm": {
+      "excluded_vods": {},
+      "metrics": {
+        "hit_rate_at_10": {
+          "ci_high": 0.9,
+          "ci_low": 0.86,
+          "mean": 0.886666666667,
+          "n_vods": 5
+        },
+        "top_clip_recall_at_10": {
+          "ci_high": 0.483333333333,
+          "ci_low": 0.066666666667,
+          "mean": 0.266666666667,
+          "n_vods": 5
+        }
+      }
+    },
+    "lightgbm_defaults": {
+      "excluded_vods": {},
+      "metrics": {
+        "hit_rate_at_10": {
+          "ci_high": 0.953333333333,
+          "ci_low": 0.886666666667,
+          "mean": 0.92,
+          "n_vods": 5
+        },
+        "top_clip_recall_at_10": {
+          "ci_high": 0.446666666667,
+          "ci_low": 0.146333333333,
+          "mean": 0.296666666667,
+          "n_vods": 5
+        }
+      }
+    },
+    "lightgbm_seed0": {
+      "excluded_vods": {},
+      "metrics": {
+        "hit_rate_at_10": {
+          "ci_high": 0.9,
+          "ci_low": 0.84,
+          "mean": 0.88,
+          "n_vods": 5
+        },
+        "top_clip_recall_at_10": {
+          "ci_high": 0.59,
+          "ci_low": 0.04,
+          "mean": 0.29,
+          "n_vods": 5
+        }
+      }
+    },
+    "lightgbm_seed1": {
+      "excluded_vods": {},
+      "metrics": {
+        "hit_rate_at_10": {
+          "ci_high": 0.9,
+          "ci_low": 0.84,
+          "mean": 0.88,
+          "n_vods": 5
+        },
+        "top_clip_recall_at_10": {
+          "ci_high": 0.40025,
+          "ci_low": 0.05,
+          "mean": 0.23,
+          "n_vods": 5
+        }
+      }
+    },
+    "lightgbm_seed2": {
+      "excluded_vods": {},
+      "metrics": {
+        "hit_rate_at_10": {
+          "ci_high": 0.9,
+          "ci_low": 0.9,
+          "mean": 0.9,
+          "n_vods": 5
+        },
+        "top_clip_recall_at_10": {
+          "ci_high": 0.48,
+          "ci_low": 0.08,
+          "mean": 0.28,
+          "n_vods": 5
+        }
+      }
+    },
+    "logreg": {
+      "excluded_vods": {},
+      "metrics": {
+        "hit_rate_at_10": {
+          "ci_high": 0.96,
+          "ci_low": 0.72,
+          "mean": 0.86,
+          "n_vods": 5
+        },
+        "top_clip_recall_at_10": {
+          "ci_high": 0.54,
+          "ci_low": 0.16,
+          "mean": 0.36,
+          "n_vods": 5
+        }
+      }
+    },
+    "loudness": {
+      "excluded_vods": {},
+      "metrics": {
+        "hit_rate_at_10": {
+          "ci_high": 0.9,
+          "ci_low": 0.82,
+          "mean": 0.86,
+          "n_vods": 5
+        },
+        "top_clip_recall_at_10": {
+          "ci_high": 0.23025,
+          "ci_low": 0.04,
+          "mean": 0.14,
+          "n_vods": 5
+        }
+      }
+    },
+    "random": {
+      "excluded_vods": {},
+      "metrics": {
+        "hit_rate_at_10": {
+          "ci_high": 0.8364,
+          "ci_low": 0.775,
+          "mean": 0.8064,
+          "n_vods": 5
+        },
+        "top_clip_recall_at_10": {
+          "ci_high": 0.168,
+          "ci_low": 0.1014,
+          "mean": 0.1338,
+          "n_vods": 5
+        }
+      }
+    }
+  },
+  "split_file": "splits/v1.json",
+  "tolerance_s": 15.0,
+  "top_viewed_clips": 5,
+  "training": {
+    "seed0": {
+      "train_average_precision": 0.973412931717,
+      "windows": {
+        "train": {
+          "negatives": 1673,
+          "positives": 14700,
+          "windows": 16373
+        },
+        "validation": {
+          "negatives": 719,
+          "positives": 4008,
+          "windows": 4727
+        }
+      }
+    },
+    "seed1": {
+      "train_average_precision": 0.9734947245,
+      "windows": {
+        "train": {
+          "negatives": 1673,
+          "positives": 14700,
+          "windows": 16373
+        },
+        "validation": {
+          "negatives": 719,
+          "positives": 4008,
+          "windows": 4727
+        }
+      }
+    },
+    "seed2": {
+      "train_average_precision": 0.973300420053,
+      "windows": {
+        "train": {
+          "negatives": 1673,
+          "positives": 14700,
+          "windows": 16373
+        },
+        "validation": {
+          "negatives": 719,
+          "positives": 4008,
+          "windows": 4727
+        }
+      }
+    }
+  },
+  "window_average_precision": {
+    "chance": 0.847895070869,
+    "chat_loudness": 0.914225135323,
+    "chat_spike": 0.873698886473,
+    "lightgbm_defaults_seed0": 0.936895213772,
+    "lightgbm_defaults_seed1": 0.937117593704,
+    "lightgbm_defaults_seed2": 0.935863230422,
+    "lightgbm_seed0": 0.938927414113,
+    "lightgbm_seed1": 0.937993731521,
+    "lightgbm_seed2": 0.938537846992,
+    "logreg_seed0": 0.929809990953,
+    "logreg_seed1": 0.929809990953,
+    "logreg_seed2": 0.929809990953,
+    "loudness": 0.910775321025
+  }
+}

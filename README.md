@@ -9,7 +9,7 @@
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 
 > [!IMPORTANT]
-> **Project status: pre-alpha.** The local CLI pipeline (`ingest`, `analyze`, `export`, `highlights`, `doctor`, `serve`) and the Next.js web app run end to end on a real two-hour Twitch VOD. Ranking uses chat activity and loudness; a logistic regression trained on the real dataset has not yet clearly beaten that baseline ([exp-005](experiments/exp-005-logreg/README.md)). See [`docs/project/status.md`](docs/project/status.md) for what exists today.
+> **Project status: pre-alpha.** The local CLI pipeline (`ingest`, `analyze`, `export`, `highlights`, `doctor`, `serve`) and the Next.js web app run end to end on a real two-hour Twitch VOD. Ranking uses chat activity and loudness; logistic regression and LightGBM trained on the real dataset have not yet clearly beaten that baseline ([exp-005](experiments/exp-005-logreg/README.md), [exp-006](experiments/exp-006-lightgbm/README.md)). See [`docs/project/status.md`](docs/project/status.md) for what exists today.
 
 ---
 
@@ -74,7 +74,7 @@ Paste a Twitch VOD link; AutoClipper reads the chat and audio and comes back wit
 - **Channels:** track several channels, see which of their VODs are processed, open or process any of them, process them all, or switch on auto-process to queue new VODs while the app is open.
 - **Share, download and library:** share a finished clip, copy a caption with a timestamped VOD link, download one clip or a ZIP of all of them, and find every analysis in the library, which opens its results and lets you re-analyze or delete VODs.
 
-Ranking today uses chat activity and loudness. The trained scorers (logistic regression and LightGBM) are built. Logistic regression trained on the real dataset is inconclusive against the baselines so far ([exp-005](experiments/exp-005-logreg/README.md)); LightGBM is next.
+Ranking today uses chat activity and loudness. The trained scorers (logistic regression and LightGBM) are built. Trained on the real dataset, both are inconclusive against the baselines so far ([exp-005](experiments/exp-005-logreg/README.md), [exp-006](experiments/exp-006-lightgbm/README.md)).
 
 ## Start here (humans and AI agents)
 

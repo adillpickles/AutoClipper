@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Current. One window scorer; model progression: baselines → logistic regression → LightGBM. Training target: independent discovery/scoring ([data sources and delivery defaults](../decisions/0011-data-sources-and-local-delivery.md)). Metrics and matching: [evaluation](evaluation.md). |
-| **Last updated** | 2026-11-30 |
+| **Last updated** | 2026-12-05 |
 | **Related** | [Features](features.md) · [Evaluation](evaluation.md) · [Experiments](experiments.md) · [Scores and grades](scores-and-grades.md) · [Labeling](../data/labeling.md) |
 
 ## 0. The plan in plain English
@@ -68,7 +68,8 @@ The app ships whichever of these scores best on validation hit rate@10 ([evaluat
 - **Features:** every `features_chat` and `features_audio` column, or the families in `feature_families` minus `exclude_features` (the chat ablation, or dropping `chat_msg_rate_lead*` for a live experiment). The list is saved with the model and scoring requires exactly those columns.
 - **Logistic regression:** L2, scikit-learn `LogisticRegression`; each feature is standardized with the training windows' mean and standard deviation (saved with the model), and a missing value counts as the mean. The standardized coefficients are in `run.json` (`feature_importance`).
 - **LightGBM:** `LGBMClassifier`, defaults 200 trees, learning rate 0.05, 15 leaves, 80% row and column sampling, one thread and deterministic histograms, so a seed gives the same model. Missing values are handled natively; importances are total split gain.
-- **Scores** are raw log-odds, so candidate generation treats them like the baselines' z-score sums. No hyperparameter search yet; the config's `params` records what was used.
+- **Scores** are raw log-odds, so candidate generation treats them like the baselines' z-score sums. The config's `params` records what was used.
+- **Hyperparameter search:** `scripts/tune_model.py` runs a seeded random search of at most 30 trials on one fold's validation streamer: trial 0 is the base parameters, the others draw from a recorded search space (integer or float, uniform or log scale), and the objective is validation average precision over confident windows. `scripts/evaluate_models.py` then evaluates the chosen parameters over three seeds, with `references` (other trained models, such as logistic regression or the untuned defaults) trained in the same run and compared like the baselines. [exp-006](../../experiments/exp-006-lightgbm/README.md) found that this objective did not track the top-10 metrics on dataset v1.
 - **Datasets with dense highlights:** an eligible negative needs a window 60 s from any moment, so a fold with no such window can't be trained (the command says so). The synthetic pilot has one such VOD; `configs/train-synthetic.yaml` picks a fold that trains on it.
 
 ## 3. Candidate generation

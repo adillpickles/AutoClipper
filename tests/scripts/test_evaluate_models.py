@@ -124,6 +124,37 @@ def test_lightgbm_seeds_are_separate_runs(dataset: Path, tmp_path: Path) -> None
     assert [run["seed"] for run in runs] == [0, 1, 2]
 
 
+def test_reference_models_are_compared_like_baselines(dataset: Path, tmp_path: Path) -> None:
+    report = as_json(
+        evaluate_models.run_experiment(
+            config(
+                experiment_id="exp-ref",
+                model="lightgbm",
+                params={"n_estimators": 20},
+                references={"logreg": {"model": "logreg"}},
+            ),
+            dataset,
+            tmp_path,
+        )
+    )
+    assert "logreg" in report["scorers"]
+    assert "logreg" in report["paired_vs_baselines"]
+    assert {"logreg_seed0", "lightgbm_seed0"} <= set(report["window_average_precision"])
+    assert report["config"]["references"] == {"logreg": {"model": "logreg", "params": {}}}
+    assert (tmp_path / "models/exp-ref-logreg-seed2/run.json").is_file()
+    # LightGBM's weights are shares of the total split gain.
+    assert sum(report["feature_weights"]["seed0"].values()) == pytest.approx(1.0, abs=1e-4)
+
+
+def test_report_without_references_keeps_its_format(dataset: Path, tmp_path: Path) -> None:
+    report = evaluate_models.run_experiment(config(), dataset, tmp_path)
+    assert "references" not in as_json(report)["config"]
+    with pytest.raises(ValidationError, match="taken"):
+        config(references={"loudness": {"model": "logreg"}})
+    with pytest.raises(ValidationError, match="taken"):
+        config(references={"logreg_seed0": {"model": "logreg"}})
+
+
 def test_config_needs_three_seeds_and_the_validation_split() -> None:
     with pytest.raises(ValidationError, match="at least 3"):
         config(training_seeds=[0, 1])

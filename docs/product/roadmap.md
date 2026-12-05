@@ -68,7 +68,7 @@ The app was built against fake data from day one, so it never waited for the mod
 |---|---|---|
 | **M1 Data** | Pilot VODs collected and reusable through the team's chosen storage; chat, audio and viewer clips parsed for each | ✅ 25 VODs (#35) |
 | **M2 Baselines** | Baseline hit rate@10 on a held-out streamer, reproducible from one command | [Validation reference recorded in exp-004](../../experiments/exp-004-baselines/README.md) (#41) |
-| **M3 Model + export** | A trained model compared with the baselines; any interval exports as a captioned 9:16 MP4, and a list of moments as a 16:9 highlights video | 🟡 Export and highlights done; real-data models #42, #43 |
+| **M3 Model + export** | A trained model compared with the baselines; any interval exports as a captioned 9:16 MP4, and a list of moments as a 16:9 highlights video | 🟡 Export and highlights done; real-data models evaluated (#42, #43), inconclusive against the baselines |
 | **M4 App end to end** | A real VOD goes in, 10 ranked clips and a highlights video come out in the app | ✅ Demo VOD 2941757172 |
 | **M5 Demo** | A classmate uses the app without help; results written up honestly | Not started (#49, #50, #69) |
 

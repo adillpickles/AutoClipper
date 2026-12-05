@@ -1,0 +1,29 @@
+# exp-006: random search for LightGBM on dataset v1, fold 0, validation streamer only (#43).
+# Run: see README.md. Every value here is recorded in tuning.json.
+experiment_id: exp-006-lightgbm
+dataset_version: v1
+fold: 0
+split: val
+model: lightgbm
+base_params:             # trial 0: the scorer's defaults, written out
+  n_estimators: 200
+  learning_rate: 0.05
+  num_leaves: 15
+  min_child_samples: 20
+  subsample: 0.8
+  colsample_bytree: 0.8
+  reg_lambda: 1.0
+search_space:            # every trial after 0 draws all seven
+  n_estimators: {type: int, low: 50, high: 800, log: true}
+  learning_rate: {type: float, low: 0.01, high: 0.2, log: true}
+  num_leaves: {type: int, low: 4, high: 63, log: true}
+  min_child_samples: {type: int, low: 10, high: 400, log: true}
+  subsample: {type: float, low: 0.5, high: 1.0}
+  colsample_bytree: {type: float, low: 0.3, high: 1.0}
+  reg_lambda: {type: float, low: 0.001, high: 30.0, log: true}
+n_trials: 30             # the issue's budget, trial 0 included
+search_seed: 0
+training_seed: 0
+objective: validation_average_precision  # over the validation streamer's confident windows
+feature_families: [chat, audio]
+exclude_features: []
