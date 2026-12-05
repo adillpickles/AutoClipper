@@ -17,72 +17,111 @@ Sample mode serves a static set of real analyses: one JSON per job in the API co
 the 9:16 clips, the 16:9 video around each moment (the editor and the timeline play it), the
 editor timeline's frames, the thumbnails and the activity data. `scripts/export_sample.py` copies
 the chosen jobs' records and media into a disposable sandbox (never writing to the source
-library), runs the backend in-process over that copy, renders cue-frame contact sheets for visual
-caption review, and packs the approved set into a zip.
+library), runs the backend in-process over that copy, renders multi-page cue contact sheets for
+visual caption review, and packs the approved set into a zip.
 
-### Step 1: export and build visual review artifacts
+### Step 1: re-analyze and render the two sample VODs after #360 merges
+
+The pre-#360 jobs (`job_74ce1af90c5fb90c`, `job_670ab22c6591e841`) predate #360 and lack
+`window_scores`, `viewer_moments` and renderer-recorded caption cue caches. To build
+`sample-data-v2` with full walkthrough data without touching the owner's main library:
+
+1. Copy the two VODs' cached ingest tables and segments (VOD `2935613960` Kai Cenat and VOD
+   `2947692748` caseoh_) from the read-only source `data/` into a disposable temp folder (for
+   example `temp-v2/data` and `temp-v2/artifacts`). Never point a temporary server at the owner's
+   `data/` or `artifacts/`.
+2. Start the merged backend against that disposable folder on an unused port (not 3000/8000):
+
+   ```bash
+   AUTOCLIPPER_DATA_DIR=/path/to/temp-v2/data \
+   AUTOCLIPPER_ARTIFACTS_DIR=/path/to/temp-v2/artifacts \
+   uv run autoclipper serve --port 3821
+   ```
+
+3. Submit both VODs (`2935613960` and `2947692748`, range `3600–7200`, stacked layout, classic
+   captions) to that temporary server and let analysis + automatic top-10 captioned clip renders
+   finish. Each rendered clip records its exact burned-in cue timings (`"source": "rendered"`) in
+   `temp-v2/artifacts/cache/captions/<render_id>.json`. Record the **new** finished job IDs
+   (`<KAI_JOB_ID>` and `<CASEOH_JOB_ID>`), then stop the temporary server.
+
+### Step 2: export and build visual caption contact sheets
 
 ```bash
 uv run python scripts/export_sample.py \
-    --source-artifacts D:/projects/AutoClipper/artifacts \
-    --source-data D:/projects/AutoClipper/data \
-    --job job_74ce1af90c5fb90c --job job_670ab22c6591e841 \
-    --tour job_74ce1af90c5fb90c:c004 \
+    --source-artifacts /path/to/temp-v2/artifacts \
+    --source-data /path/to/temp-v2/data \
+    --job <KAI_JOB_ID> --job <CASEOH_JOB_ID> \
+    --tour <KAI_JOB_ID>:c004 \
     --out web/public/sample \
     --review-dir artifacts/sample/review
 ```
 
 - It packages only finished, current, captioned renders that already exist in the source library
-  (never calling `POST /exports`). It screens both the packaged render's captions (matching its
-  `export_id`) and a fresh transcript of each final web-encoded MP4 against `BLOCKED_WORDS`
-  (`--drop job_id:candidate_id` drops more by hand). Confirmed language drops (`reason: "language"`)
-  and unverifiable captions (`reason: "captions_unverified"`) are tracked separately so only
-  confirmed language drops appear in the `"hidden for language"` label.
-- Kept clips keep their original ranks, scores, grades, `window_scores` (filtering `candidate_peaks`
-  to kept candidates) and `viewer_moments`; `curation` records how many top clips are hidden and
-  which clip the guided tour opens (`--tour`, or the first clip with enough caption lines).
+  (never calling `POST /exports`). Confirmed language drops (`reason: "language"`) and unverifiable
+  captions (`reason: "captions_unverified"`) are tracked separately so only confirmed language
+  drops appear in the `"hidden for language"` label.
+- Kept clips preserve their original ranks, scores, grades, `window_scores` (filtering
+  `candidate_peaks` to kept candidates) and `viewer_moments`. By default the exporter **fails** if
+  any exported job is missing `window_scores` or `viewer_moments` (pass `--allow-legacy-results`
+  only when intentionally exporting pre-#360 legacy results).
 - Reruns validate that `--out` never overlaps the source library in either direction, keep all
-  review logs, contact sheets and zip paths outside `--out`, stage the new set beside `--out`, and
-  swap using a unique run-owned backup only after every check passes.
+  review logs, contact sheets and zip paths outside `--out`, build both the sample set and the
+  review sheets/record in staging directories first, and swap using unique run-owned backups only
+  after every export, check and contact sheet succeeds.
 - Clips are re-encoded for the web (720×1280 H.264, capped near 0.9 Mbit/s; the source video
   640×360, the moment plus 4 s each side), so a 45 s clip is about 3–5 MB. Media never go into
   git: `web/public/sample/` and `artifacts/` are git-ignored.
 
-### Step 2: visually review burned-in captions and approve
+### Step 3: visually review burned-in captions and approve
 
-For every shipped MP4, Step 1 writes:
+For every shipped MP4, Step 2 writes outside `--out`:
 
 - `artifacts/sample/review/transcripts.txt`: full untruncated render and final-MP4 transcripts.
-- `artifacts/sample/review/sheets/<job_id>/<candidate_id>-<export_id>.jpg`: a tiled contact sheet
-  of frames taken from the final shipped MP4 at each caption cue.
+- `artifacts/sample/review/sheets/<job_id>/<candidate_id>-<export_id>-p01.jpg` (and `-p02.jpg`, …):
+  multi-page contact sheets with **one frame for every renderer-recorded caption cue** (no frame
+  cap and no skipping close cues; split at 24 frames per page).
 - `artifacts/sample/review/caption-review.json`: per-export review record keyed by `export_id`
   and the shipped MP4's `clip_sha256` (every export starts `"approved": false`).
 
-Inspect every contact sheet in `artifacts/sample/review/sheets/` to verify the on-screen burned-in
-text on every shipped MP4. If any clip has unwanted burned-in text, re-run Step 1 with
-`--drop <job_id>:<candidate_id>`. Once every shipped clip is clean, mark `"approved": true` (and
-optionally `"reviewed_by"`) for every entry in `artifacts/sample/review/caption-review.json`.
+Inspect every contact-sheet page to verify the on-screen burned-in text on every shipped MP4. If
+an export came from a legacy render without recorded renderer cue timings, it is marked
+`"needs_full_playback": true` and must be watched in full and confirmed with
+`"full_playback": true` alongside `"approved": true`. If any clip has unwanted burned-in text,
+re-run Step 2 with `--drop <job_id>:<candidate_id>`. Once every shipped clip is clean, mark
+`"approved": true` (and `"full_playback": true` for any legacy render) in
+`artifacts/sample/review/caption-review.json`.
 
-### Step 3: pack the approved ZIP
+### Step 4: pack the approved ZIP and verify walkthrough fields
 
 ```bash
 uv run python scripts/export_sample.py \
     --pack-only \
+    --source-artifacts /path/to/temp-v2/artifacts \
+    --source-data /path/to/temp-v2/data \
     --out web/public/sample \
     --zip artifacts/sample/sample-data-v2.zip \
     --approve-captions artifacts/sample/review/caption-review.json
 ```
 
-`--pack-only` refuses to build the ZIP unless every packaged `export_id` is marked
-`"approved": true` in `caption-review.json` with a matching `clip_sha256` on disk, and packs only
-the public sample files (`index.json`, `jobs/*.json`, `media/**`).
+`--pack-only` refuses to build the ZIP unless:
+
+- `--zip` ends with `.zip`, does not overwrite an existing non-archive file, and does not overlap
+  `--out` or any supplied source roots;
+- `--out` contains **only** `index.json`, the index-listed `jobs/<job_id>.json` files, and their
+  validated non-empty `media/...` references (any stray MP4, unlisted job or transcript fails);
+- every listed job carries `#360`'s `window_scores` and `viewer_moments` (unless
+  `--allow-legacy-results` is passed); and
+- every packaged captioned `export_id` is marked `"approved": true` with a matching `clip_sha256`
+  (and `"full_playback": true` for any legacy render without original cue timings).
+
+Update the two job IDs in `site/index.html` (§ Try it yourself) to `<KAI_JOB_ID>` and
+`<CASEOH_JOB_ID>` when publishing `sample-data-v2`.
 
 **`sample-data-v1`** (Dec 4 2026): Kai Cenat "BEATING GTA 6 RIGHT NOW \*FINALE\*" (VOD 2935613960,
 8 clips) and caseoh_ "LOSING MY MIND" (VOD 2947692748, 9 clips), 87.2 MB, SHA-256
 `6fa9a83c4b28649e0b6f869b5f1c6c2ddd7c4f2b94a6af81e3b0f27c87e07b2e`. Three clips were dropped for
-their captions (Kai #1 and #3, caseoh_ #8). The next export (`sample-data-v2`, format 2) adds
-explicit `curation` metadata, original ranks, `window_scores`, `viewer_moments` and visual caption
-approval once #360 merges.
+their captions (Kai #1 and #3, caseoh_ #8). `sample-data-v2` (format 2) replaces it after #360
+merges using the steps above.
 
 ### Publishing it
 
