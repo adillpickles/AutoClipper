@@ -41,7 +41,7 @@ The pre-#360 jobs (`job_74ce1af90c5fb90c`, `job_670ab22c6591e841`) predate #360 
 3. Submit both VODs (`2935613960` and `2947692748`, range `3600–7200`, stacked layout, classic
    captions) to that temporary server and let analysis + automatic top-10 captioned clip renders
    finish. Each rendered clip records its exact burned-in cue timings (`"source": "rendered"`) in
-   `temp-v2/artifacts/cache/captions/<render_id>.json`. Record the **new** finished job IDs
+   `temp-v2/artifacts/cache/rendered_captions/<render_id>.json`. Record the **new** finished job IDs
    (`<KAI_JOB_ID>` and `<CASEOH_JOB_ID>`), then stop the temporary server.
 
 ### Step 2: export and build visual caption contact sheets

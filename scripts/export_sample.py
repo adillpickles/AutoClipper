@@ -683,13 +683,18 @@ def _parse_ass_cues(path: Path) -> list[dict[str, Any]] | None:
 def _read_rendered_cues(source: Source, render: StoredRenderRecord) -> list[dict[str, Any]] | None:
     """Read the renderer's own recorded cue timings for `render`, or None for a legacy render.
 
-    Checks `artifacts/cache/captions/<render_id>.json` (must carry `source == "rendered"` and
-    match the render file's size/mtime) and then an adjacent `.ass` subtitle file if present.
+    Checks `artifacts/cache/rendered_captions/<render_id>.json` (and `cache/captions/` if
+    tagged `source == "rendered"`), requiring a matching file size/mtime, then any adjacent
+    `.ass` subtitle file.
     """
     if render.file is None or not render.file.is_file():
         return None
-    cache = source.artifacts / "cache" / "captions" / f"{render.render_id}.json"
-    if cache.is_file():
+    for cache in (
+        source.artifacts / "cache" / "rendered_captions" / f"{render.render_id}.json",
+        source.artifacts / "cache" / "captions" / f"{render.render_id}.json",
+    ):
+        if not cache.is_file():
+            continue
         try:
             stat = render.file.stat()
             data = json.loads(cache.read_text(encoding="utf-8"))

@@ -5969,7 +5969,7 @@ class MockService:
                 stat = None
             if stat is not None:
                 _write_caption_cache(
-                    self.output_dir / "cache" / "captions" / f"{record.render_id}.json",
+                    self.output_dir / "cache" / "rendered_captions" / f"{record.render_id}.json",
                     {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns},
                     burned_captions[-1],
                     source="rendered",
