@@ -72,6 +72,7 @@ from autoclipper.analysis import (
     AnalysisWarning,
     Candidate,
     ScorerInfo,
+    ViewerMoment,
     VodSummary,
     WindowScores,
 )
@@ -505,6 +506,7 @@ def analyze_vod(
     clips_entry = catalog.get(("clips", video_id))
     clips_ok = clips_entry is not None and clips_entry.status == "ok" and snapshot is not None
     moments: list[MomentInput] = []
+    viewer_moments: tuple[ViewerMoment, ...] | None = None
     n_viewer_clips_total: int | None = None
     if clips_ok and snapshot is not None:
         n_viewer_clips_total = int(
@@ -512,7 +514,9 @@ def analyze_vod(
                 (pl.col("video_id") == video_id) & pl.col("vod_offset_s").is_not_null()
             )["clip_id"].n_unique()
         )
-        moments = _moments_of(snapshot.clips, video_id, span)
+        all_moments = _moments_of(snapshot.clips, video_id, None)
+        viewer_moments = _viewer_moments_of(all_moments, vod.duration_s)
+        moments = _moments_in(all_moments, video_id, span)
         incomplete = snapshot.manifest.get("complete") is False or bool(
             snapshot.manifest.get("saturated_ranges")
         )
@@ -747,6 +751,7 @@ def analyze_vod(
         ),
         analysis_range=None if span is None else AnalysisRange(start_s=span[0], end_s=span[1]),
         window_scores=window_scores,
+        viewer_moments=viewer_moments,
     )
     path = result_path(artifacts_dir, video_id, out_path)
     _write_result(path, result)
@@ -1102,6 +1107,12 @@ def _moments_of(
         )
         for row in merged.moments.iter_rows(named=True)
     ]
+    return _moments_in(moments, video_id, span)
+
+
+def _moments_in(
+    moments: list[MomentInput], video_id: str, span: tuple[float, float] | None
+) -> list[MomentInput]:
     if span is None:
         return moments
     inside = [m for m in moments if m.start_s < span[1] and m.end_s > span[0]]
@@ -1112,6 +1123,23 @@ def _moments_of(
             len(moments) - len(inside),
         )
     return inside
+
+
+def _viewer_moments_of(
+    moments: Sequence[MomentInput], duration_s: float
+) -> tuple[ViewerMoment, ...]:
+    """Merged viewer-clip moments across the VOD, clamped to ``[0, duration_s]`` (#354)."""
+    out: list[ViewerMoment] = []
+    for m in moments:
+        if not m.clip_ids:
+            continue
+        start_s = max(0.0, min(float(m.start_s), duration_s))
+        end_s = min(float(m.end_s), duration_s)
+        if end_s <= start_s:
+            continue
+        out.append(ViewerMoment(start_s=start_s, end_s=end_s, n_clips=len(m.clip_ids)))
+    out.sort(key=lambda vm: (vm.start_s, vm.end_s))
+    return tuple(out)
 
 
 def _feature_frame(

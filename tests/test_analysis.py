@@ -20,6 +20,7 @@ from autoclipper.analysis import (
     SignalGrade,
     SignalStrength,
     SpeechFeatures,
+    ViewerMoment,
     VodSummary,
     WindowScores,
 )
@@ -348,6 +349,7 @@ def test_saved_results_without_the_new_fields_still_load(name: str) -> None:
     raw = json.loads((WEB_FIXTURES / name).read_text(encoding="utf-8"))
     raw.pop("analysis_range", None)  # as a file saved before #265
     raw.pop("window_scores", None)  # and before #354
+    raw.pop("viewer_moments", None)  # and before #354
     for item in raw["candidates"]:
         item.pop("signal_strength", None)
         item.pop("display_score", None)  # and before #303
@@ -357,6 +359,7 @@ def test_saved_results_without_the_new_fields_still_load(name: str) -> None:
 
     assert loaded.analysis_range is None
     assert loaded.window_scores is None
+    assert loaded.viewer_moments is None
     assert all(c.signal_strength is None for c in loaded.candidates)
     assert all(c.display_score is None and c.grades is None for c in loaded.candidates)
     assert loaded.model_dump(mode="json") == raw
@@ -487,7 +490,7 @@ def test_window_scores_roundtrip_and_invariants() -> None:
 
 def test_how_it_works_backend_fixture_matches_the_contract() -> None:
     """The `/how-it-works` web tests use a result `analyze_vod` wrote on synthetic data (#354);
-    it must stay a valid result with saved window scores for every candidate."""
+    it must stay a valid result with exact full-precision window scores and viewer moments."""
     path = WEB_FIXTURES.parents[2] / "test" / "how-it-works-synthetic-result.json"
     loaded = AnalysisResult.model_validate_json(path.read_text(encoding="utf-8"))
     ws = loaded.window_scores
@@ -496,4 +499,111 @@ def test_how_it_works_backend_fixture_matches_the_contract() -> None:
     by_id = {cp.candidate_id: cp.window_index for cp in ws.candidate_peaks}
     assert set(by_id) == {c.candidate_id for c in loaded.candidates}
     for cand in loaded.candidates:
-        assert ws.scores[by_id[cand.candidate_id]] == pytest.approx(cand.score, abs=1e-4)
+        assert ws.scores[by_id[cand.candidate_id]] == cand.score
+    assert loaded.viewer_moments is not None
+    assert len(loaded.viewer_moments) > 0
+    assert sum(vm.n_clips for vm in loaded.viewer_moments) <= (loaded.n_viewer_clips_total or 0)
+
+
+def test_viewer_moments_invariants_and_downgrade_helper() -> None:
+    moments = (
+        ViewerMoment(start_s=20.0, end_s=50.0, n_clips=2),
+        ViewerMoment(start_s=120.0, end_s=145.0, n_clips=1),
+    )
+    ws = WindowScores(
+        start_s=0.0,
+        window_s=10.0,
+        stride_s=10.0,
+        scores=(0.2, 2.5, 0.4),
+        smoothed=(1.35, 1.0333333333333334, 1.45),
+        smooth_windows=3,
+        min_gap_s=60.0,
+        rules_applied=True,
+        peak_indices=(1,),
+        kept_peak_indices=(1,),
+        candidate_peaks=(CandidatePeak(candidate_id="c001", window_index=1),),
+    )
+    full = result(
+        candidate(1, 2.5, start=10.0, source="both", n_viewer_clips=2),
+        n_viewer_clips_total=3,
+        n_windows=3,
+        window_scores=ws,
+        viewer_moments=moments,
+    )
+    assert AnalysisResult.model_validate_json(full.model_dump_json()) == full
+
+    # Downgrade helper strips #354 fields so pre-#354 Python readers (`extra="forbid"`) accept it.
+    downgraded = full.without_walkthrough_fields()
+    dumped = downgraded.model_dump(mode="json")
+    assert "window_scores" not in dumped
+    assert "viewer_moments" not in dumped
+    assert downgraded.candidates == full.candidates
+    assert downgraded.n_viewer_clips_total == 3
+
+    # Invariants: missing viewer clips forbids viewer_moments, unsorted or exceeding total fails.
+    with pytest.raises(ValidationError, match="must be null when viewer clips are missing"):
+        result(
+            candidate(1, 2.5, start=10.0),
+            n_viewer_clips_total=None,
+            warnings=(AnalysisWarning(code="viewer_clips_missing", message="missing"),),
+            viewer_moments=moments,
+        )
+    with pytest.raises(ValidationError, match="sorted by start_s"):
+        result(
+            candidate(1, 2.5, start=10.0),
+            n_viewer_clips_total=3,
+            viewer_moments=(moments[1], moments[0]),
+        )
+    with pytest.raises(ValidationError, match="exceeds n_viewer_clips_total"):
+        result(
+            candidate(1, 2.5, start=10.0),
+            n_viewer_clips_total=2,
+            viewer_moments=moments,
+        )
+    with pytest.raises(ValidationError, match=r"extends past vod\.duration_s"):
+        result(
+            candidate(1, 2.5, start=10.0),
+            n_viewer_clips_total=2,
+            viewer_moments=(ViewerMoment(start_s=100.0, end_s=VOD.duration_s + 10.0, n_clips=1),),
+        )
+
+
+def test_mock_example_window_scores_match_production_peak_finder_and_web_fixture() -> None:
+    """`mock.py` and `web/src/lib/api/fixtures/result-example.json` share the exact trace produced
+    by `generate_candidates_with_trace` (no hand-rolled peak finder mismatch)."""
+    import polars as pl
+
+    from autoclipper.api.mock import _example_result
+    from autoclipper.models.candidates import CandidateParams, generate_candidates_with_trace
+
+    py_example = _example_result("9000000001")
+    web_fixture = AnalysisResult.model_validate_json(
+        (WEB_FIXTURES / "result-example.json").read_text(encoding="utf-8")
+    )
+    assert web_fixture.window_scores == py_example.window_scores
+    assert web_fixture.viewer_moments == py_example.viewer_moments
+    ws = py_example.window_scores
+    assert ws is not None
+
+    n = len(ws.scores)
+    df = pl.DataFrame(
+        {
+            "window_id": [f"w{i}" for i in range(n)],
+            "start_s": [ws.start_s + i * ws.stride_s for i in range(n)],
+            "end_s": [
+                min(ws.start_s + i * ws.stride_s + ws.window_s, py_example.vod.duration_s)
+                for i in range(n)
+            ],
+            "score": list(ws.scores),
+        }
+    )
+    _, rerun = generate_candidates_with_trace(
+        df,
+        duration_s=py_example.vod.duration_s,
+        params=CandidateParams(smooth_windows=ws.smooth_windows, min_gap_s=ws.min_gap_s),
+        rules_applied=ws.rules_applied,
+    )
+    assert rerun is not None
+    assert ws.smoothed == rerun.smoothed
+    assert ws.peak_indices == rerun.peak_indices
+    assert ws.kept_peak_indices == rerun.kept_peak_indices

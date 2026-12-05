@@ -337,14 +337,17 @@ def generate_candidates_with_trace(
 
     stride_s = float(starts[1] - starts[0]) if len(starts) > 1 else float(ends[0] - starts[0])
     window_s = float(ends[0] - starts[0])
-    uniform = len(starts) <= 1 or bool(np.allclose(np.diff(starts), stride_s, atol=1e-6))
+    expected_ends = np.minimum(starts + window_s, duration_s)
+    uniform = (
+        len(starts) <= 1 or bool(np.allclose(np.diff(starts), stride_s, atol=1e-6))
+    ) and bool(np.allclose(ends, expected_ends, atol=1e-6))
     trace = (
         WindowScores(
             start_s=float(starts[0]),
             window_s=window_s,
             stride_s=stride_s,
-            scores=tuple(round(float(v), 4) for v in raw),
-            smoothed=tuple(round(float(v), 4) for v in smoothed),
+            scores=tuple(float(v) for v in raw),
+            smoothed=tuple(float(v) for v in smoothed),
             smooth_windows=params.smooth_windows,
             min_gap_s=params.min_gap_s,
             rules_applied=rules_applied,

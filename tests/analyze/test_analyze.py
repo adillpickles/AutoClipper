@@ -1639,9 +1639,12 @@ def test_analyze_writes_window_scores_for_whole_and_ranged_runs(
     by_id = {cp.candidate_id: cp.window_index for cp in ws.candidate_peaks}
     assert set(by_id) == {c.candidate_id for c in whole.candidates}
     for cand in whole.candidates:
-        assert ws.scores[by_id[cand.candidate_id]] == pytest.approx(cand.score, abs=1e-4)
+        assert ws.scores[by_id[cand.candidate_id]] == cand.score
+    assert whole.viewer_moments is not None
+    assert len(whole.viewer_moments) > 0
 
-    # Non-grid range [13, 78): only the 5 wholly contained VOD-aligned windows [20, 70) are scored.
+    # Non-grid range [13, 78): only the 5 wholly contained VOD-aligned windows [20, 70) are scored,
+    # while `viewer_moments` stays whole-VOD (matching `activity` and `n_viewer_clips_total`).
     ranged = analyze_vod(
         video_id,
         data_dir=root,
@@ -1656,6 +1659,7 @@ def test_analyze_writes_window_scores_for_whole_and_ranged_runs(
     assert ranged.window_scores is not None
     assert ranged.window_scores.start_s == 20.0
     assert len(ranged.window_scores.scores) == 5
+    assert ranged.viewer_moments == whole.viewer_moments
 
 
 def test_analyze_omits_window_scores_for_no_signals_viewer_clip_fallback(

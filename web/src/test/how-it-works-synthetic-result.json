@@ -36,7 +36,7 @@
         {
           "kind": "chat_rate",
           "label": "Chat rate",
-          "detail": "7\u00d7 usual stream rate (z=3.7)"
+          "detail": "7× usual stream rate (z=3.7)"
         },
         {
           "kind": "chat_laugh",
@@ -66,7 +66,7 @@
         {
           "kind": "viewer_clips",
           "label": "Viewer clips",
-          "detail": "3 viewer clips overlap this moment (3\u00d7 this stream's usual clip rate)"
+          "detail": "3 viewer clips overlap this moment (3× this stream's usual clip rate)"
         },
         {
           "kind": "pause_snap",
@@ -109,7 +109,7 @@
         {
           "kind": "chat_rate",
           "label": "Chat rate",
-          "detail": "3\u00d7 usual stream rate (z=1.5)"
+          "detail": "3× usual stream rate (z=1.5)"
         },
         {
           "kind": "chat_unique",
@@ -144,7 +144,7 @@
         {
           "kind": "viewer_clips",
           "label": "Viewer clips",
-          "detail": "2 viewer clips overlap this moment (1.9\u00d7 this stream's usual clip rate)"
+          "detail": "2 viewer clips overlap this moment (1.9× this stream's usual clip rate)"
         }
       ],
       "signal_strength": {
@@ -186,7 +186,7 @@
         {
           "kind": "chat_rate",
           "label": "Chat rate",
-          "detail": "4\u00d7 usual stream rate (z=1.8)"
+          "detail": "4× usual stream rate (z=1.8)"
         },
         {
           "kind": "chat_unique",
@@ -221,7 +221,7 @@
         {
           "kind": "viewer_clips",
           "label": "Viewer clips",
-          "detail": "1 viewer clip overlaps this moment (0.9\u00d7 this stream's usual clip rate)"
+          "detail": "1 viewer clip overlaps this moment (0.9× this stream's usual clip rate)"
         }
       ],
       "signal_strength": {
@@ -259,7 +259,7 @@
         {
           "kind": "chat_rate",
           "label": "Chat rate",
-          "detail": "0.5\u00d7 usual stream rate (z=-0.3)"
+          "detail": "0.5× usual stream rate (z=-0.3)"
         },
         {
           "kind": "chat_unique",
@@ -312,15 +312,26 @@
     "window_s": 10.0,
     "stride_s": 10.0,
     "scores": [
-      -0.7491, -0.9341, -0.9359, -0.8255, -0.8608, -0.8605, 2.6226, 3.2813,
-      -0.8621, -0.9337, -1.0435, -1.0443, -0.8597, -0.8995, 2.1145, 3.0998,
-      1.0817, -0.8255, -0.8967, -0.9363, -0.8249, 1.3938, 1.6424, 0.6059,
-      -0.7498, -0.8127
+      -0.7491460789429254, -0.9340926360463884, -0.9358797108151818,
+      -0.8255277957225455, -0.8608393836493186, -0.860515642886923,
+      2.622629201138952, 3.281284613384091, -0.862121450264677,
+      -0.9337365962650928, -1.0435186161969812, -1.0443418778811853,
+      -0.8596746678532663, -0.8995112995158614, 2.1145257578996337,
+      3.0997533102094827, 1.0816967992003848, -0.8255338069947136,
+      -0.8966742168360582, -0.9362707128174895, -0.8249391085216855,
+      1.3937825357839126, 1.6424193211124156, 0.6059201287929634,
+      -0.7498284412924121, -0.8126952131888775
     ],
     "smoothed": [
-      -0.8416, -0.873, -0.8985, -0.8741, -0.849, 0.3004, 1.6811, 1.6806, 0.4951,
-      -0.9465, -1.0072, -0.9825, -0.9345, 0.1184, 1.4383, 2.0987, 1.1186,
-      -0.2135, -0.8862, -0.886, -0.1225, 0.7371, 1.214, 0.4995, -0.3189, -0.7813
+      -0.8416193574946569, -0.8730394752681652, -0.8985000475280386,
+      -0.8740822967290153, -0.8489609407529292, 0.30042472486757027,
+      1.6811327238787068, 1.6805974547527887, 0.4951421889514405,
+      -0.9464588875755835, -1.0071990301144196, -0.9825117206438106,
+      -0.9345092817501041, 0.11844659684350207, 1.4382559228644185,
+      2.0986586224365005, 1.118638767471718, -0.2135037415434622,
+      -0.8861595788827535, -0.8859613460584109, -0.12247576185175402,
+      0.7370875827915477, 1.2140406618964308, 0.4995036695376558,
+      -0.31886784189610856, -0.7812618272406446
     ],
     "smooth_windows": 3,
     "min_gap_s": 60.0,
@@ -345,5 +356,22 @@
         "window_index": 0
       }
     ]
-  }
+  },
+  "viewer_moments": [
+    {
+      "start_s": 41.0,
+      "end_s": 80.5,
+      "n_clips": 3
+    },
+    {
+      "start_s": 126.0,
+      "end_s": 174.0,
+      "n_clips": 2
+    },
+    {
+      "start_s": 198.0,
+      "end_s": 228.0,
+      "n_clips": 1
+    }
+  ]
 }
