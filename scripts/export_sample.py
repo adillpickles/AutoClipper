@@ -1,62 +1,99 @@
-"""Export finished analyses into the static sample set the web app's sample mode serves (#347).
+r"""Export finished analyses into the static sample set the web app's sample mode serves (#347).
 
-It reads everything through a running ``autoclipper serve`` (the API contract's own shapes, so the
-web app reads the sample like a server's answers) and writes one folder:
+It never writes to the library it reads. It copies what the chosen jobs need (their library
+records, result JSON, finished renders, caption caches, chat and audio tables, and the VOD
+segments their previews cut from) into a disposable sandbox, runs the backend in this process
+against that copy, and reads the API contract's own shapes from it, so the web app reads the
+sample like a server's answers. The source library database is copied with plain file reads (never
+opened in place by SQLite); the source folders are only read and copied from. Only renders that
+already exist are packaged: a clip without a finished, current, captioned render is left out,
+never rendered.
 
-    index.json                  {"format": 1, "generated_at": ..., "jobs": [JobSummary, ...]}
-    jobs/<job_id>.json          {"job": Job, "result": AnalysisResult, "candidates": {
-                                     "<candidate_id>": {"media", "framing", "timeline",
-                                                        "captions", "export"}}}
+The set it writes:
+
+    index.json                  {"format": 2, "generated_at", "jobs": [JobSummary, ...],
+                                 "curation": {"<job_id>": SampleCuration}}
+    jobs/<job_id>.json          {"job": Job, "result": AnalysisResult, "curation": ...,
+                                 "candidates": {"<candidate_id>": {"media", "framing",
+                                                "timeline", "captions", "export"}}}
     media/<job_id>/<id>.mp4     the 9:16 clip, re-encoded for the web
     media/<job_id>/<id>-source.mp4      the 16:9 video around the moment (editor, timeline)
     media/<job_id>/<id>-filmstrip.jpg   the editor timeline's frames
     media/<job_id>/thumbnail.jpg, avatar.<ext>
 
 Media URLs in the JSON are relative to the folder (``media/...``); the web app resolves them
-against where it serves the set (``/sample`` by default). Only each job's top clips that have a
-finished automatic render are kept, minus the ones dropped (``--drop``, or captions the screen
-below flags), and they are ranked again 1..N in their original order. The set holds no chat text,
-usernames or local paths: the result's activity is counts, the captions are the streamer's words.
+against where it serves the set (``/sample`` by default). Every clip keeps its original rank,
+score and grades; ``curation`` says how many of the job's top clips the sample hides and why
+("language" for the captions screen), and which clip the guided tour opens.
 
-``--zip`` packs the folder for upload (a GitHub release asset; see docs/development/deploy.md).
-MP4s and JPEGs are stored, JSON is deflated. Re-running overwrites the folder.
+What is published is an explicit allowlist projection (`public_job`, `public_summary`,
+`public_result`, `public_entry`): no local paths, no free-form error or warning text beyond the
+reviewed warning summaries, no chat text or usernames (the result's activity is counts; the
+captions are the streamer's own words), and `assert_public` refuses a set that still has a path
+or a server URL in it.
+
+Captions are screened twice: the transcript of the exact render packaged (the caption
+response must name that render's ID) and a fresh transcription of the final web-encoded MP4.
+A blocked word in either drops the clip. Every clip's full transcripts go to the review log
+(``--review-log``, never inside the set), for a person to read before publishing.
+
+A rerun builds the new set in a staging folder beside ``--out`` and replaces the old set only
+after every job passed (enough clips kept, every file the JSON names present, the public
+check); a failed run leaves the old set as it was.
 
 Usage::
 
-    uv run autoclipper serve --port 8000   # the library with the finished analyses
-    uv run python scripts/export_sample.py --api http://127.0.0.1:8000
-        --job job_74ce1af90c5fb90c --job job_670ab22c6591e841
-        --out web/public/sample --zip artifacts/sample/sample-data-v1.zip
+    uv run python scripts/export_sample.py \
+        --source-artifacts D:/projects/AutoClipper/artifacts \
+        --source-data D:/projects/AutoClipper/data \
+        --job job_74ce1af90c5fb90c --job job_670ab22c6591e841 \
+        --tour job_74ce1af90c5fb90c:c004 \
+        --out web/public/sample --zip artifacts/sample/sample-data-v2.zip
 
-(one command; ``--drop job_id:candidate_id`` leaves out a clip the screen didn't catch).
+(``--drop job_id:candidate_id`` leaves out a clip the screen didn't catch.)
 """
 
+from __future__ import annotations
+
 import json
+import os
 import re
 import shutil
+import sqlite3
 import tempfile
 import time
 import zipfile
-from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any, Final
+from typing import TYPE_CHECKING, Annotated, Any, Final, Never
 
 import httpx
 import typer
 
 from autoclipper.ffmpeg import ffmpeg_command, run_command
 
+if TYPE_CHECKING:
+    from fastapi.testclient import TestClient
+
+    from autoclipper.api.store import StoredRenderRecord
+    from autoclipper.export.captions import Transcriber
+    from autoclipper.ingest.media import VideoSegment
+
 app = typer.Typer(add_completion=False, help="Export analyses into the web app's sample set.")
 
-SAMPLE_FORMAT: Final = 1
+REPO_ROOT: Final = Path(__file__).resolve().parents[1]
+SAMPLE_FORMAT: Final = 2
 API_PREFIX: Final = "/api/v1"
 # Seconds of video kept around a moment for the editor and the timeline: enough to trim a
 # little either way, small enough to keep the download light.
 SOURCE_PAD_S: Final = 4.0
 POLL_S: Final = 1.0
 POLL_TIMEOUT_S: Final = 900.0
+# The tour opens a clip with at least this many caption lines, unless `--tour` names one.
+TOUR_MIN_LINES: Final = 4
 
 # Web encodes (H.264 + AAC, faststart). The clip keeps 720x1280; the source preview is drawn
 # small in the editor, so 640x360 is enough. Bitrates are capped so a 45 s clip stays near 4 MB.
@@ -77,7 +114,7 @@ SOURCE_ENCODE: Final = (
 
 # Captions screen: slurs and heavy profanity a public sample shouldn't burn in, as whole words
 # (`\w*` where every form of the word counts), matched case-insensitively. A match drops the
-# clip; review the rest by hand (the report prints every kept clip's captions).
+# clip; review the rest by hand (the review log has every clip's full transcripts).
 BLOCKED_WORDS: Final = (
     r"f+u+c+k\w*", r"motherf\w*", r"sh[i1]t\w*", r"bitch\w*", r"cunt\w*", r"cocks?",
     r"dicks?", r"puss(?:y|ies)", r"whores?", r"sluts?", r"cucks?", r"nigg\w*", r"f[a@]gs?",
@@ -85,6 +122,25 @@ BLOCKED_WORDS: Final = (
     r"wetbacks?",
 )  # fmt: skip
 _BLOCKED: Final = re.compile(r"\b(?:" + "|".join(BLOCKED_WORDS) + r")\b", re.IGNORECASE)
+
+# The analysis warnings the sample may show (§ 3.5), by code, always emitted with these reviewed
+# summaries (never free-form server text). Other codes are dropped.
+PUBLIC_WARNINGS: Final[Mapping[str, str]] = {
+    "audio_missing": "The stream's audio wasn't available, so moments were ranked on chat.",
+    "audio_partly_muted": "Twitch muted part of the stream's audio, so audio signals are "
+    "unavailable there.",
+    "audio_partly_silent": "Part of the stream's audio is silent, so audio signals are "
+    "unreliable there.",
+    "chat_missing": "The stream's chat replay wasn't available, so moments were ranked on audio.",
+    "chat_partly_missing": "Part of the stream's chat replay was missing.",
+    "viewer_clips_missing": "Viewer clips weren't available when this stream was analyzed.",
+    "viewer_clips_incomplete": "Only part of this stream's viewer clips could be fetched.",
+}
+PUBLIC_WARNING_REASONS: Final = frozenset({"download_failed", "no_replay"})
+# A string anywhere in the published JSON that looks like a local path or a server address.
+_LOCAL_PATH: Final = re.compile(
+    r"^(?:[A-Za-z]:[\\/]|\\\\|/(?!/)|~[\\/])|\\|(?:127\.0\.0\.1|localhost)(?::\d+)?|/api/v1/"
+)
 
 
 def flagged_words(text: str) -> list[str]:
@@ -97,15 +153,20 @@ def caption_text(captions: Mapping[str, Any]) -> str:
     return " ".join(str(line.get("text", "")) for line in captions.get("lines") or [])
 
 
-def parse_drops(values: Iterable[str]) -> set[tuple[str, str]]:
-    """``job_id:candidate_id`` pairs from ``--drop``."""
-    drops: set[tuple[str, str]] = set()
+def parse_pairs(values: Iterable[str], option: str) -> set[tuple[str, str]]:
+    """``job_id:candidate_id`` pairs from a repeated option."""
+    pairs: set[tuple[str, str]] = set()
     for value in values:
         job_id, sep, candidate_id = value.partition(":")
         if not sep or not job_id or not candidate_id:
-            raise typer.BadParameter(f"--drop takes job_id:candidate_id, got {value!r}")
-        drops.add((job_id, candidate_id))
-    return drops
+            raise typer.BadParameter(f"{option} takes job_id:candidate_id, got {value!r}")
+        pairs.add((job_id, candidate_id))
+    return pairs
+
+
+def parse_drops(values: Iterable[str]) -> set[tuple[str, str]]:
+    """``job_id:candidate_id`` pairs from ``--drop``."""
+    return parse_pairs(values, "--drop")
 
 
 def source_span(
@@ -121,36 +182,16 @@ def source_span(
     return round(start, 3), round(end, 3)
 
 
-def reranked(result: Mapping[str, Any], keep: Sequence[str]) -> dict[str, Any]:
-    """`result` with only the `keep` candidates, ranked again 1..N in their original order."""
+def kept_candidates(result: Mapping[str, Any], keep: Sequence[str]) -> dict[str, Any]:
+    """`result` with only the `keep` candidates, each with its original rank, score and grades."""
     wanted = set(keep)
-    kept = sorted(
-        (c for c in result["candidates"] if c["candidate_id"] in wanted),
-        key=lambda c: c["rank"],
-    )
     return {
         **result,
-        "candidates": [{**c, "rank": rank} for rank, c in enumerate(kept, start=1)],
+        "candidates": sorted(
+            (c for c in result["candidates"] if c["candidate_id"] in wanted),
+            key=lambda c: c["rank"],
+        ),
     }
-
-
-def automatic_export_request(
-    job: Mapping[str, Any], candidate: Mapping[str, Any]
-) -> dict[str, Any]:
-    """The `POST /exports` body of a candidate's automatic render (contract § 6.1a)."""
-    options = job.get("options") or {}
-    request: dict[str, Any] = {
-        "job_id": job["job_id"],
-        "candidate_id": candidate["candidate_id"],
-        "start_s": candidate["start_s"],
-        "end_s": candidate["end_s"],
-        "layout": options.get("layout") or "center_crop",
-        "captions": bool(options.get("captions", True)),
-        "caption_style": options.get("caption_style"),
-    }
-    if options.get("caption_options"):
-        request["caption_options"] = options["caption_options"]
-    return request
 
 
 def write_zip(folder: Path, target: Path) -> int:
@@ -161,16 +202,603 @@ def write_zip(folder: Path, target: Path) -> int:
         for path in sorted(p for p in folder.rglob("*") if p.is_file()):
             name = path.relative_to(folder).as_posix()
             method = zipfile.ZIP_DEFLATED if path.suffix == ".json" else zipfile.ZIP_STORED
-            archive.write(path, name, compress_type=method)
+            # A fixed timestamp, so the same set packs into the same bytes.
+            info = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
+            info.compress_type = method
+            info.external_attr = 0o644 << 16
+            archive.writestr(info, path.read_bytes())
     partial.replace(target)
     return target.stat().st_size
 
 
+# --- The public projection ----------------------------------------------------------------------
+
+_JOB_FIELDS: Final = (
+    "job_id", "video_id", "state", "created_at", "started_at", "updated_at", "finished_at",
+    "automatic_renders",
+)  # fmt: skip
+_SUMMARY_FIELDS: Final = (
+    "job_id", "video_id", "state", "title", "broadcaster_id", "broadcaster_display_name",
+    "broadcaster_login", "duration_s", "created_at", "started_at", "updated_at", "finished_at",
+    "result_available",
+)  # fmt: skip
+_OPTIONS_FIELDS: Final = (
+    "range_start_s", "range_end_s", "clip_length", "outputs", "layout", "caption_style",
+    "captions", "caption_options",
+)  # fmt: skip
+_VOD_FIELDS: Final = (
+    "video_id", "title", "broadcaster_id", "broadcaster_display_name", "duration_s", "created_at",
+)  # fmt: skip
+_SCORER_FIELDS: Final = ("kind", "name", "run_id")
+_CANDIDATE_FIELDS: Final = (
+    "candidate_id", "rank", "score", "start_s", "end_s", "source", "n_viewer_clips",
+    "top_signals", "title", "reason", "signal_details", "speech_features", "title_source",
+    "signal_strength", "display_score", "grades",
+)  # fmt: skip
+_PREVIEW_FIELDS: Final = ("status", "kind", "url", "media_start_s", "media_end_s")
+_EXPORT_AVAIL_FIELDS: Final = ("status", "min_start_s", "max_end_s", "max_duration_s", "layouts")
+_FRAMING_FIELDS: Final = (
+    "status", "source_width", "source_height", "facecam", "facecam_source", "face",
+    "default_layout", "stacked_facecam_fraction", "parts", "facecam_remembered",
+)  # fmt: skip
+_TIMELINE_FIELDS: Final = ("status", "start_s", "end_s", "step_s", "waveform", "chat")
+_FILMSTRIP_FIELDS: Final = (
+    "status", "url", "frame_count", "frame_times_s", "tile_width", "tile_height",
+)  # fmt: skip
+_EXPORT_FIELDS: Final = (
+    "export_id", "job_id", "candidate_id", "video_id", "start_s", "end_s", "layout", "captions",
+    "state", "download_url", "filename", "effective_layout", "layout_note", "layout_note_kind",
+    "crop", "facecam_crop", "caption_style", "caption_options", "parts", "facecam_remembered",
+    "created_at", "started_at", "updated_at", "finished_at",
+)  # fmt: skip
+_KNOWN_LAYOUT_NOTE_KINDS: Final = frozenset(
+    {"no_facecam", "full_camera", "facecam_part", "detection_failed"}
+)
+
+
+def _pick(mapping: Mapping[str, Any], keys: Sequence[str]) -> dict[str, Any]:
+    return {key: mapping[key] for key in keys if key in mapping}
+
+
+def public_options(options: object) -> dict[str, Any] | None:
+    """Allowlisted `JobOptions` (or None)."""
+    if not isinstance(options, Mapping):
+        return None
+    out = _pick(options, _OPTIONS_FIELDS)
+    outputs = out.get("outputs")
+    if isinstance(outputs, Mapping):
+        out["outputs"] = {
+            "clips": bool(outputs.get("clips", True)),
+            "highlights": bool(outputs.get("highlights", False)),
+        }
+    return out
+
+
+def public_warnings(warnings: Iterable[Mapping[str, Any]]) -> list[dict[str, str]]:
+    """The warnings the sample may show: known § 3.5 codes only, always with reviewed summaries."""
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for warning in warnings:
+        code = warning.get("code")
+        if not isinstance(code, str) or code not in PUBLIC_WARNINGS or code in seen:
+            continue
+        seen.add(code)
+        item = {"code": code, "message": PUBLIC_WARNINGS[code]}
+        reason = warning.get("reason")
+        if isinstance(reason, str) and reason in PUBLIC_WARNING_REASONS:
+            item["reason"] = reason
+        out.append(item)
+    return out
+
+
+def public_job(job: Mapping[str, Any], warnings: list[dict[str, str]]) -> dict[str, Any]:
+    """A finished `Job` allowlisted for public shipping (no path, error or private text)."""
+    return {
+        **{key: job.get(key) for key in _JOB_FIELDS},
+        "options": public_options(job.get("options")),
+        "video_path": None,
+        "video_source": "download",
+        "progress": None,
+        "error": None,
+        "queue_position": None,
+        "warnings": warnings,
+    }
+
+
+def public_summary(
+    summary: Mapping[str, Any],
+    *,
+    warning_count: int,
+    renders: list[dict[str, Any]],
+    thumbnail_url: str | None,
+    profile_image_url: str | None,
+) -> dict[str, Any]:
+    """A `JobSummary` allowlisted for public shipping, over the packaged renders."""
+    done = len(renders)
+    return {
+        **{key: summary.get(key) for key in _SUMMARY_FIELDS},
+        "options": public_options(summary.get("options")),
+        "video_path": None,
+        "video_source": "download",
+        "progress": None,
+        "error": None,
+        "queue_position": None,
+        "thumbnail_url": thumbnail_url,
+        "profile_image_url": profile_image_url,
+        "candidate_count": done,
+        "export_count": done,
+        "missing_export_count": 0,
+        "highlights_count": 0,
+        "missing_highlights_count": 0,
+        "exports": renders,
+        "highlights": [],
+        "warning_count": warning_count,
+        "automatic_renders": {"total": done, "done": done, "failed": 0, "queuing": False},
+    }
+
+
+def public_result(
+    result: Mapping[str, Any],
+    keep: Sequence[str],
+    warnings: list[dict[str, str]],
+) -> dict[str, Any]:
+    """An `AnalysisResult` allowlisted for public shipping, preserving original ranks and scores."""
+    wanted = set(keep)
+    candidates = [
+        _pick(c, _CANDIDATE_FIELDS)
+        for c in sorted(result.get("candidates") or (), key=lambda item: item["rank"])
+        if c["candidate_id"] in wanted
+    ]
+    out: dict[str, Any] = {
+        "schema_version": result.get("schema_version"),
+        "generated_at": result.get("generated_at"),
+        "vod": _pick(result["vod"], _VOD_FIELDS) if isinstance(result.get("vod"), Mapping) else {},
+        "scorer": (
+            _pick(result["scorer"], _SCORER_FIELDS)
+            if isinstance(result.get("scorer"), Mapping)
+            else {}
+        ),
+        "n_viewer_clips_total": result.get("n_viewer_clips_total"),
+        "warnings": warnings,
+        "candidates": candidates,
+    }
+    for optional in ("n_chat_messages", "n_windows"):
+        if optional in result and result[optional] is not None:
+            out[optional] = result[optional]
+    activity = result.get("activity")
+    if isinstance(activity, Mapping):
+        out["activity"] = _pick(activity, ("step_s", "chat", "loudness"))
+    analysis_range = result.get("analysis_range")
+    if isinstance(analysis_range, Mapping):
+        out["analysis_range"] = _pick(analysis_range, ("start_s", "end_s"))
+    # Forward-compatible with PR #360's per-window scores on the timeline.
+    window_scores = result.get("window_scores")
+    if isinstance(window_scores, Mapping):
+        out["window_scores"] = _pick(
+            window_scores, ("step_s", "scores", "window_s", "stride_s", "values")
+        )
+    elif isinstance(window_scores, list):
+        out["window_scores"] = window_scores
+    return out
+
+
+def _public_captions(captions: Mapping[str, Any]) -> dict[str, Any]:
+    lines = [
+        {
+            "text": str(line.get("text", "")),
+            "start_s": line.get("start_s"),
+            "end_s": line.get("end_s"),
+            "words": [
+                {
+                    "text": str(word.get("text", "")),
+                    "start_s": word.get("start_s"),
+                    "end_s": word.get("end_s"),
+                }
+                for word in (line.get("words") or ())
+                if isinstance(word, Mapping)
+            ],
+        }
+        for line in (captions.get("lines") or ())
+        if isinstance(line, Mapping)
+    ]
+    return {
+        "status": captions.get("status"),
+        "export_id": captions.get("export_id"),
+        "start_s": captions.get("start_s"),
+        "end_s": captions.get("end_s"),
+        "lines": lines,
+    }
+
+
+def public_entry(entry: Mapping[str, Any]) -> dict[str, Any]:
+    """A clip's media, framing, timeline, captions and export allowlisted for public shipping."""
+    media = entry["media"]
+    timeline = entry["timeline"]
+    export = _pick(entry["export"], _EXPORT_FIELDS)
+    # Keep only known, safe layout notes (clear free-form fallback messages).
+    note_kind = export.get("layout_note_kind")
+    if note_kind not in _KNOWN_LAYOUT_NOTE_KINDS:
+        export["layout_note_kind"] = None
+        export["layout_note"] = None
+    return {
+        "media": {
+            "job_id": media.get("job_id"),
+            "candidate_id": media.get("candidate_id"),
+            "video_id": media.get("video_id"),
+            "preview": {
+                **_pick(media["preview"], _PREVIEW_FIELDS),
+                "reason": None,
+                "message": None,
+            },
+            "export": {
+                **_pick(media["export"], _EXPORT_AVAIL_FIELDS),
+                "reason": None,
+                "message": None,
+            },
+        },
+        "framing": {**_pick(entry["framing"], _FRAMING_FIELDS), "message": None},
+        "timeline": {
+            **_pick(timeline, _TIMELINE_FIELDS),
+            "message": None,
+            "filmstrip": _pick(timeline["filmstrip"], _FILMSTRIP_FIELDS),
+        },
+        "captions": _public_captions(entry["captions"]),
+        "export": {**export, "error": None, "progress": None},
+    }
+
+
+def assert_public(value: object, where: str = "$") -> None:
+    """Raise ValueError when `value` holds a local path or a server address anywhere."""
+    if isinstance(value, str):
+        if _LOCAL_PATH.search(value):
+            raise ValueError(f"{where} isn't public: {value!r}")
+    elif isinstance(value, Mapping):
+        for key, item in value.items():
+            assert_public(item, f"{where}.{key}")
+    elif isinstance(value, list | tuple):
+        for n, item in enumerate(value):
+            assert_public(item, f"{where}[{n}]")
+
+
+# --- The sandbox: a disposable copy of what the jobs need --------------------------------------
+
+
+@dataclass(frozen=True)
+class Source:
+    """The library to read: its artifacts and data folders (only ever read)."""
+
+    artifacts: Path
+    data: Path
+
+    @property
+    def library(self) -> Path:
+        """The library database."""
+        return self.artifacts / "library.db"
+
+
+@dataclass
+class Sandbox:
+    """The copy the backend runs on: its own database, data and artifacts folders."""
+
+    root: Path
+    # Per job: the render packaged for each candidate.
+    renders: dict[str, dict[str, str]] = field(default_factory=dict)
+    # Per job: candidates left out before the export (no finished, current render).
+    unrendered: dict[str, list[str]] = field(default_factory=dict)
+
+    @property
+    def artifacts(self) -> Path:
+        """The sandbox's artifacts folder (its library, results, renders and caches)."""
+        return self.root / "artifacts"
+
+    @property
+    def data(self) -> Path:
+        """The sandbox's data folder (chat and audio tables, VOD segments)."""
+        return self.root / "data"
+
+
+def refuse_inside(path: Path, roots: Iterable[Path], what: str) -> None:
+    """Raise typer.BadParameter when `path` is inside one of `roots` (the source folders)."""
+    resolved = path.resolve()
+    for root in roots:
+        if resolved == root.resolve() or resolved.is_relative_to(root.resolve()):
+            raise typer.BadParameter(f"{what} ({path}) is inside the source library ({root})")
+
+
+def validate_out(out: Path, roots: Iterable[Path]) -> None:
+    """Validate the destination `--out` folder before doing any work or replacing anything."""
+    refuse_inside(out, roots, "--out")
+    if out.exists() and not out.is_dir():
+        raise typer.BadParameter(f"--out ({out}) exists and isn't a folder")
+    resolved = out.resolve()
+    forbidden = {
+        resolved.parent if resolved == resolved.parent else Path(resolved.anchor),
+        REPO_ROOT.resolve(),
+        (REPO_ROOT / "web").resolve(),
+        (REPO_ROOT / "web" / "public").resolve(),
+    }
+    if resolved in forbidden:
+        raise typer.BadParameter(f"--out ({out}) can't be a root or project folder")
+    if out.is_dir() and any(out.iterdir()) and not (out / "index.json").is_file():
+        raise typer.BadParameter(
+            f"--out ({out}) isn't empty and has no index.json (refusing to overwrite it)"
+        )
+
+
+def snapshot_library(source: Path, target: Path) -> None:
+    """Copy the SQLite database `source` into `target` without ever opening `source` via SQLite.
+
+    Copying `library.db` (and its `-wal` if present) with plain file reads avoids SQLite creating
+    a `-shm` file or changing mtimes inside the source artifacts directory.
+    """
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="autoclipper-db-copy-", dir=target.parent) as temp:
+        copied = Path(temp) / source.name
+        shutil.copy2(source, copied)
+        wal = source.with_name(source.name + "-wal")
+        if wal.is_file():
+            shutil.copy2(wal, copied.with_name(copied.name + "-wal"))
+        with (
+            contextlib_closing(sqlite3.connect(copied)) as src,
+            contextlib_closing(sqlite3.connect(target)) as dst,
+        ):
+            src.backup(dst)
+
+
+@contextmanager
+def contextlib_closing(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+    """`conn`, closed afterwards (sqlite3's own context manager only commits)."""
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+def _copy(source: Path, target: Path) -> Path:
+    """Copy one file, keeping its modification time (caches are keyed on it)."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source, target)
+    return target
+
+
+def _packaged_render(
+    renders: Sequence[StoredRenderRecord], candidate_id: str
+) -> StoredRenderRecord | None:
+    """Choose the packaged render for `candidate_id`.
+
+    Picks the newest current, finished, captioned export with a file on disk, preferring
+    automatic renders (what the results page shows).
+    """
+    usable = [
+        r
+        for r in renders
+        if r.kind == "export"
+        and r.request is not None
+        and r.request.candidate_id == candidate_id
+        and r.state == "done"
+        and r.captions
+        and r.superseded_by is None
+        and r.file is not None
+        and r.file.is_file()
+    ]
+    if not usable:
+        return None
+    return max(usable, key=lambda r: (r.automatic, r.finished_at or r.updated_at))
+
+
+def build_sandbox(source: Source, job_ids: Sequence[str], root: Path, *, top: int) -> Sandbox:
+    """Copy what `job_ids` need from `source` into `root` (see the module docstring).
+
+    Only the jobs' records and each top candidate's packaged render go into the sandbox's
+    library, with their files copied; the source database is opened read-only.
+    """
+    from autoclipper.analysis import AnalysisResult
+    from autoclipper.api.store import JobStore
+    from autoclipper.ingest.media import normalized_audio_path
+    from autoclipper.ingest.vod import chat_path
+
+    sandbox = Sandbox(root)
+    snapshot = root / "snapshot.db"
+    snapshot_library(source.library, snapshot)
+    store = JobStore(snapshot)
+    try:
+        jobs, renders = store.load_all()
+    finally:
+        store.close()
+    by_id = {job.job_id: job for job in jobs}
+    target = JobStore(sandbox.artifacts / "library.db")
+    try:
+        for job_id in job_ids:
+            job = by_id.get(job_id)
+            if job is None:
+                raise typer.BadParameter(f"{job_id} isn't in {source.library}")
+            if job.state != "done" or job.result_path is None or not job.result_path.is_file():
+                raise typer.BadParameter(f"{job_id} isn't a finished analysis with a result")
+            result_copy = _copy(
+                job.result_path, sandbox.artifacts / "analysis" / job.result_path.name
+            )
+            result = AnalysisResult.model_validate_json(result_copy.read_text(encoding="utf-8"))
+            if job.upload_id:
+                uploads_src = source.artifacts / "uploads"
+                if uploads_src.is_dir():
+                    for upload_file in sorted(uploads_src.glob(f"{job.upload_id}*")):
+                        if upload_file.is_file():
+                            _copy(upload_file, sandbox.artifacts / "uploads" / upload_file.name)
+            # Settled and tracked, so the sandbox's backend queues no render of its own.
+            target.upsert_job(
+                replace(job, result_path=result_copy, renders_settled=True, renders_tracked=True)
+            )
+            own = [r for r in renders if r.job_id == job_id]
+            chosen: dict[str, str] = {}
+            missing: list[str] = []
+            for candidate in sorted(result.candidates, key=lambda c: c.rank)[:top]:
+                render = _packaged_render(own, candidate.candidate_id)
+                if render is None:
+                    missing.append(candidate.candidate_id)
+                    continue
+                assert render.file is not None
+                file_copy = _copy(render.file, sandbox.artifacts / "exports" / render.file.name)
+                cache = source.artifacts / "cache" / "captions" / f"{render.render_id}.json"
+                if cache.is_file():
+                    _copy(cache, sandbox.artifacts / "cache" / "captions" / cache.name)
+                target.upsert_render(
+                    replace(render, file=file_copy, copied_to=None, copy_held=False)
+                )
+                chosen[candidate.candidate_id] = render.render_id
+            sandbox.renders[job_id] = chosen
+            sandbox.unrendered[job_id] = missing
+            video_id = job.video_id
+            for path in (
+                normalized_audio_path(source.data, video_id),
+                chat_path(source.data, video_id),
+            ):
+                if path.is_file():
+                    _copy(path, sandbox.data / path.relative_to(source.data))
+    finally:
+        target.close()
+    for name in ("vods.parquet", "broadcasters.parquet"):
+        table = source.data / "processed" / name
+        if table.is_file():
+            _copy(table, sandbox.data / "processed" / name)
+    # Facecam memory (framing reads it) and the face detector's weights (so none downloads).
+    for folder in (source.artifacts / "facecam", source.artifacts / "cache" / "models"):
+        if folder.is_dir():
+            shutil.copytree(
+                folder, sandbox.artifacts / folder.relative_to(source.artifacts), dirs_exist_ok=True
+            )
+    snapshot.unlink(missing_ok=True)
+    return sandbox
+
+
+_SEGMENT_RE: Final = re.compile(r"^segment-(\d+)-(\d+)\.[^.]+$")
+
+
+def segment_fetcher(
+    source: Source, sandbox: Sandbox, *, allow_download: bool
+) -> Callable[[str, float, float], VideoSegment]:
+    """Build the sandbox backend's VOD segment fetcher.
+
+    A segment the source already downloaded is copied into the sandbox and checked there; any
+    other is downloaded into the sandbox only with `allow_download`, else the preview reports
+    it unavailable.
+    """
+    from autoclipper.ffmpeg import probe
+    from autoclipper.ingest.media import (
+        DownloadNetworkError,
+        VideoSegment,
+        download_video_segment,
+        raw_video_dir,
+    )
+
+    def fetch(video_id: str, begin_s: float, end_s: float, /) -> VideoSegment:
+        begin, end = round(begin_s), round(end_s)
+        name = f"segment-{begin:g}-{end:g}"
+        here = raw_video_dir(sandbox.data) / video_id
+        there = raw_video_dir(source.data) / video_id
+        if there.is_dir():
+            for path in sorted(there.glob(f"{name}.*")):
+                if path.name.count(".") == 1 and not (here / path.name).is_file():
+                    _copy(path, here / path.name)
+        if any(p.name.count(".") == 1 for p in here.glob(f"{name}.*")):
+            return download_video_segment(video_id, begin_s=begin_s, end_s=end_s, output_dir=here)
+        # Check if the source already holds a wider segment covering [begin, end].
+        if there.is_dir():
+            for path in sorted(there.iterdir()):
+                if not path.is_file():
+                    continue
+                match = _SEGMENT_RE.match(path.name)
+                if match is None:
+                    continue
+                seg_begin, seg_end = int(match.group(1)), int(match.group(2))
+                if seg_begin <= begin and seg_end >= end:
+                    copied = _copy(path, here / path.name)
+                    info = probe(copied)
+                    return VideoSegment(copied, float(seg_begin), seg_begin + info.duration_s)
+        if not allow_download:
+            raise DownloadNetworkError(
+                video_id,
+                f"{name} isn't downloaded in the source library "
+                "(pass --allow-download to fetch it into the sandbox)",
+            )
+        return download_video_segment(video_id, begin_s=begin_s, end_s=end_s, output_dir=here)
+
+    return fetch
+
+
+@contextmanager
+def sandbox_settings(sandbox: Sandbox) -> Iterator[None]:
+    """Point AutoClipper's settings at the sandbox while it runs.
+
+    Ensures no code path reading settings (facecam memory, caption caches, model weights)
+    touches the source.
+    """
+    from autoclipper.config import get_settings
+
+    names = {"AUTOCLIPPER_DATA_DIR": sandbox.data, "AUTOCLIPPER_ARTIFACTS_DIR": sandbox.artifacts}
+    saved = {name: os.environ.get(name) for name in names}
+    os.environ.update({name: str(path) for name, path in names.items()})
+    get_settings.cache_clear()
+    try:
+        yield
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+        get_settings.cache_clear()
+
+
+@contextmanager
+def sandbox_api(
+    source: Source,
+    sandbox: Sandbox,
+    *,
+    allow_download: bool,
+    transcriber: Transcriber | None = None,
+) -> Iterator[TestClient]:
+    """The backend over the sandbox, in this process: an in-process API client."""
+    from fastapi.testclient import TestClient
+
+    from autoclipper.api.app import create_app
+    from autoclipper.api.service import MockService, ensure_sample_media
+    from autoclipper.config import get_settings
+    from autoclipper.export.reframe import load_channel_stacked_layouts
+    from autoclipper.features.chat import load_lexicon
+
+    def no_ingest() -> Never:
+        raise RuntimeError("the sample export never analyzes")
+
+    with sandbox_settings(sandbox):
+        settings = get_settings()
+        service = MockService(
+            samples=ensure_sample_media(sandbox.artifacts / "mock-media"),
+            output_dir=sandbox.artifacts,
+            job_runner="pipeline",
+            synchronous=True,
+            data_dir=sandbox.data,
+            artifacts_dir=sandbox.artifacts,
+            lexicon=load_lexicon(REPO_ROOT / "configs" / "lexicon.yaml"),
+            tools_for=no_ingest,
+            segment_fetcher=segment_fetcher(source, sandbox, allow_download=allow_download),
+            transcriber=transcriber,
+            export_region=settings.export_region,
+            export_facecam_region=settings.export_facecam_region,
+            channel_layouts=load_channel_stacked_layouts(REPO_ROOT / "configs" / "channels.yaml"),
+            auto_export_top=0,
+        )
+        with TestClient(create_app(service, cors_origins=())) as client:
+            yield client
+
+
+# --- Reading the sandbox's API and writing the set ---------------------------------------------
+
+
 @dataclass
 class Api:
-    """The few `autoclipper serve` calls the export needs."""
+    """The few API calls the export needs (all reads)."""
 
-    client: httpx.Client
+    client: httpx.Client | TestClient
     sleep: Callable[[float], None] = time.sleep
 
     def get(self, path: str, params: Mapping[str, float] | None = None) -> dict[str, Any]:
@@ -179,14 +807,8 @@ class Api:
         response.raise_for_status()
         return response.json()
 
-    def post(self, path: str, body: Mapping[str, object]) -> dict[str, Any]:
-        """`POST` JSON to an API path; its JSON object back."""
-        response = self.client.post(API_PREFIX + path, json=body)
-        response.raise_for_status()
-        return response.json()
-
     def summary(self, job_id: str) -> dict[str, Any]:
-        """A job's `JobSummary` (`POST /jobs/status`)."""
+        """A job's `JobSummary` (`POST /jobs/status`, a read)."""
         response = self.client.post(API_PREFIX + "/jobs/status", json={"job_ids": [job_id]})
         response.raise_for_status()
         (summary,) = response.json()
@@ -251,18 +873,72 @@ def _relative(path: Path, root: Path) -> str:
     return path.relative_to(root).as_posix()
 
 
+# Transcribes a finished MP4's audio: its text, for the second captions screen.
+type Transcribe = Callable[[Path, float], str]
+
+
+def whisper_transcriber() -> Transcribe:
+    """Transcribe a final MP4 with the configured faster-whisper model (the captions extra)."""
+    from autoclipper.config import get_settings
+    from autoclipper.export.captions import caption_lines_for, transcriber_for
+    from autoclipper.export.cut import Interval
+
+    class _Never:
+        def get_clip_words(self, start_s: float, end_s: float) -> None:
+            del start_s, end_s
+
+    def transcribe(path: Path, duration_s: float) -> str:
+        transcriber = transcriber_for(get_settings().whisper_model)
+        with tempfile.TemporaryDirectory(prefix="autoclipper-sample-asr-") as temp:
+            lines = caption_lines_for(
+                path,
+                Interval(0.0, max(duration_s, 1.0)),
+                transcriber,
+                Path(temp),
+                transcript_cache=_Never(),
+            )
+        return " ".join(line.text for line in lines)
+
+    return transcribe
+
+
+@dataclass
+class Review:
+    """The local review log: every clip's full transcripts and what happened to it."""
+
+    lines: list[str] = field(default_factory=list)
+
+    def add(self, line: str) -> None:
+        """Log one line."""
+        self.lines.append(line)
+
+    def write(self, path: Path) -> None:
+        """Write the log (outside the set; never published)."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(self.lines) + "\n", encoding="utf-8")
+
+
 def export_job(
     api: Api,
     job_id: str,
     out: Path,
     work: Path,
     *,
+    renders: Mapping[str, str],
+    unrendered: Sequence[str] = (),
     top: int,
     drops: set[tuple[str, str]],
     images: httpx.Client,
     report: Callable[[str], None],
-) -> tuple[dict[str, Any], list[dict[str, str]]]:
-    """Write one job's JSON and media into `out`; returns its summary and the clips dropped."""
+    review: Review,
+    transcribe: Transcribe | None,
+    tour: str | None = None,
+) -> tuple[dict[str, Any], list[dict[str, str]], dict[str, Any]]:
+    """Write one job's JSON and media into `out`.
+
+    `renders` names the render packaged for each candidate (`build_sandbox`); only those are
+    read, never rendered. Returns the job's public summary, the clips dropped and its curation.
+    """
     job = api.get(f"/jobs/{job_id}")
     if job["state"] != "done":
         raise RuntimeError(f"{job_id} isn't finished ({job['state']})")
@@ -271,33 +947,48 @@ def export_job(
     media_dir = out / "media" / job_id
     dropped: list[dict[str, str]] = []
     entries: dict[str, dict[str, Any]] = {}
+    lines_per_clip: dict[str, int] = {}
+
+    def drop(cid: str, reason: str, note: str) -> None:
+        dropped.append({"job_id": job_id, "candidate_id": cid, "reason": reason})
+        report(f"  {cid}: dropped ({note})")
+        review.add(f"  {cid}: DROPPED ({note})")
+
+    review.add(f"== {job_id}  {summary.get('broadcaster_display_name')}: {summary.get('title')}")
     for candidate in sorted(result["candidates"], key=lambda c: c["rank"])[:top]:
         cid = candidate["candidate_id"]
         base = f"/jobs/{job_id}/candidates/{cid}"
+        review.add(f"-- #{candidate['rank']} {cid} {candidate.get('title')!r}")
         if (job_id, cid) in drops:
-            dropped.append({"job_id": job_id, "candidate_id": cid, "reason": "dropped by hand"})
-            report(f"  {cid}: dropped (--drop)")
+            drop(cid, "dropped by hand", "--drop")
             continue
-        # The automatic render already exists, so this returns it (200) rather than rendering.
-        export = api.post("/exports", automatic_export_request(job, candidate))
-        export = api.until(
-            f"/exports/{export['export_id']}", lambda e: e["state"] in ("done", "failed")
-        )
+        render_id = renders.get(cid)
+        if render_id is None:
+            note = "no finished render" if cid in unrendered else "not packaged"
+            drop(cid, "no render", note)
+            continue
+        export = api.get(f"/exports/{render_id}")
         if export["state"] != "done" or not export.get("download_url"):
-            dropped.append({"job_id": job_id, "candidate_id": cid, "reason": "render failed"})
-            report(f"  {cid}: skipped (its render failed)")
+            drop(cid, "no render", "its render isn't finished")
             continue
         captions = api.until(f"{base}/captions", lambda c: c["status"] in ("ready", "none"))
+        if captions["status"] != "ready" or captions.get("export_id") != render_id:
+            # The words must be the packaged render's own, or the screen didn't check this clip.
+            drop(
+                cid,
+                "captions",
+                f"unverified captions for {render_id} "
+                f"(status={captions['status']}, export_id={captions.get('export_id')})",
+            )
+            continue
         text = caption_text(captions)
-        flagged = flagged_words(text)
-        if flagged:
-            dropped.append({"job_id": job_id, "candidate_id": cid, "reason": "captions"})
-            report(f"  {cid}: dropped (captions: {len(flagged)} blocked word(s))")
+        review.add(f"   render {render_id} captions: {text or '(no words)'}")
+        if flagged := flagged_words(text):
+            drop(cid, "captions", f"captions: {len(flagged)} blocked word(s)")
             continue
         media = api.until(f"{base}/media", lambda m: m["preview"]["status"] != "preparing")
         if media["preview"]["status"] != "available":
-            dropped.append({"job_id": job_id, "candidate_id": cid, "reason": "no preview"})
-            report(f"  {cid}: skipped (no preview: {media['preview'].get('message')})")
+            drop(cid, "no preview", f"no preview: {media['preview'].get('reason')}")
             continue
         framing = api.until(f"{base}/framing", lambda f: f["status"] != "preparing")
         start_s, end_s = source_span(candidate, media["preview"])
@@ -312,38 +1003,55 @@ def export_job(
         raw_clip, raw_source = work / f"{job_id}-{cid}.mp4", work / f"{job_id}-{cid}-source.mp4"
         api.download(export["download_url"], raw_clip)
         api.download(media["preview"]["url"], raw_source)
-        _encode(raw_clip, clip_path, CLIP_ENCODE, span=None, duration_s=end_s - start_s)
+        clip_s = float(export["end_s"]) - float(export["start_s"])
+        _encode(raw_clip, clip_path, CLIP_ENCODE, span=None, duration_s=clip_s)
         offset = float(media["preview"]["media_start_s"])
         _encode(raw_source, source_path, SOURCE_ENCODE,
                 span=(start_s - offset, end_s - offset), duration_s=end_s - start_s)  # fmt: skip
         raw_clip.unlink(missing_ok=True)
         raw_source.unlink(missing_ok=True)
+        if transcribe is not None:
+            heard = transcribe(clip_path, clip_s)
+            review.add(f"   final MP4 transcript: {heard or '(no words)'}")
+            if flagged := flagged_words(heard):
+                for path in (clip_path, source_path):
+                    path.unlink(missing_ok=True)
+                drop(cid, "captions", f"final MP4: {len(flagged)} blocked word(s)")
+                continue
 
         filmstrip = timeline["filmstrip"]
         if filmstrip["status"] == "ready" and filmstrip.get("url"):
             strip_path = media_dir / f"{cid}-filmstrip.jpg"
             api.download(filmstrip["url"], strip_path)
             filmstrip = {**filmstrip, "url": _relative(strip_path, out)}
-        entries[cid] = {
-            "media": {
-                **media,
-                "preview": {
-                    **media["preview"],
-                    "url": _relative(source_path, out),
-                    "media_start_s": start_s,
-                    "media_end_s": end_s,
+        entries[cid] = public_entry(
+            {
+                "media": {
+                    **media,
+                    "preview": {
+                        **media["preview"],
+                        "url": _relative(source_path, out),
+                        "media_start_s": start_s,
+                        "media_end_s": end_s,
+                    },
+                    "export": {**media["export"], "min_start_s": start_s, "max_end_s": end_s},
                 },
-                "export": {**media["export"], "min_start_s": start_s, "max_end_s": end_s},
-            },
-            "framing": framing,
-            "timeline": {**timeline, "filmstrip": filmstrip},
-            "captions": captions,
-            "export": {**export, "download_url": _relative(clip_path, out)},
-        }
-        report(f"  {cid}: kept  [{text[:110]}]")
+                "framing": framing,
+                "timeline": {**timeline, "filmstrip": filmstrip},
+                "captions": captions,
+                "export": {**export, "download_url": _relative(clip_path, out)},
+            }
+        )
+        lines_per_clip[cid] = len(captions.get("lines") or [])
+        report(
+            f"  {cid}: kept (#{candidate['rank']}, {lines_per_clip[cid]} caption lines): "
+            f"{text or '(no words)'}"
+        )
+        review.add("   KEPT")
 
     keep = list(entries)
-    result = reranked(result, keep)
+    warnings = public_warnings([*(result.get("warnings") or ()), *(job.get("warnings") or ())])
+    result = public_result(result, keep, warnings)
     thumb = media_dir / "thumbnail.jpg"
     thumb_url = summary.get("thumbnail_url")
     thumb_urls = [] if not thumb_url else [thumb_url.replace("-320x180.", "-1280x720."), thumb_url]
@@ -362,52 +1070,113 @@ def export_job(
         if _fetch_image(images, [avatar_url], avatar_path):
             avatar = _relative(avatar_path, out)
 
-    exports = {e["candidate_id"]: e for e in summary.get("exports", [])}
-    renders = [
+    rendered = [
         {
-            **exports.get(cid, {}),
             "render_id": entries[cid]["export"]["export_id"],
             "kind": "export",
             "candidate_id": cid,
             "state": "done",
             "file_available": True,
             "download_url": entries[cid]["export"]["download_url"],
+            "duration_s": round(
+                float(entries[cid]["export"]["end_s"]) - float(entries[cid]["export"]["start_s"]),
+                3,
+            ),
+            "created_at": entries[cid]["export"]["created_at"],
+            "finished_at": entries[cid]["export"]["finished_at"],
             "automatic": True,
         }
         for cid in keep
     ]
-    summary = {
-        **summary,
-        "thumbnail_url": _relative(thumb, out) if thumb.is_file() else None,
-        "profile_image_url": avatar,
-        "candidate_count": len(keep),
-        "export_count": len(keep),
-        "missing_export_count": 0,
-        "highlights_count": 0,
-        "missing_highlights_count": 0,
-        "exports": renders,
-        "highlights": [],
-        "automatic_renders": {"total": len(keep), "done": len(keep), "failed": 0, "queuing": False},
+    public = public_summary(
+        summary,
+        warning_count=len(warnings),
+        renders=rendered,
+        thumbnail_url=_relative(thumb, out) if thumb.is_file() else None,
+        profile_image_url=avatar,
+    )
+    job_public = public_job(job, warnings)
+    job_public["automatic_renders"] = public["automatic_renders"]
+    curation = {
+        "top": top,
+        "hidden": len(dropped),
+        "hidden_for_language": sum(1 for d in dropped if d["reason"] == "captions"),
+        "tour_candidate_id": tour_clip(keep, lines_per_clip, tour),
     }
-    job = {**job, "automatic_renders": summary["automatic_renders"]}
-    doc = {"job": job, "result": result, "candidates": entries}
+    doc = {"job": job_public, "result": result, "curation": curation, "candidates": entries}
+    assert_public(doc, job_id)
+    assert_public(public, f"{job_id} summary")
     path = out / "jobs" / f"{job_id}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(doc, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-    return summary, dropped
+    return public, dropped, curation
+
+
+def tour_clip(keep: Sequence[str], lines: Mapping[str, int], wanted: str | None) -> str | None:
+    """Choose the clip the guided tour opens.
+
+    Uses `wanted` when kept, else the best-ranked clip with at least `TOUR_MIN_LINES` caption
+    lines, else the best-ranked kept clip.
+    """
+    if wanted is not None:
+        if wanted not in keep:
+            raise RuntimeError(f"--tour names {wanted}, which the sample doesn't keep")
+        return wanted
+    spoken = [cid for cid in keep if lines.get(cid, 0) >= TOUR_MIN_LINES]
+    return (spoken or list(keep) or [None])[0]
+
+
+def check_set(folder: Path) -> None:
+    """Raise RuntimeError unless every file the set's JSON names is in `folder`."""
+    names: list[str] = []
+
+    def collect(value: object) -> None:
+        if isinstance(value, str) and value.startswith("media/"):
+            names.append(value)
+        elif isinstance(value, Mapping):
+            for item in value.values():
+                collect(item)
+        elif isinstance(value, list):
+            for item in value:
+                collect(item)
+
+    for path in [folder / "index.json", *sorted((folder / "jobs").glob("*.json"))]:
+        collect(json.loads(path.read_text(encoding="utf-8")))
+    missing = sorted({name for name in names if not (folder / name).is_file()})
+    if missing:
+        raise RuntimeError(f"the set names files it doesn't have: {', '.join(missing[:5])}")
+
+
+def replace_folder(staged: Path, out: Path) -> None:
+    """Put `staged` where `out` is, keeping the old set until the new one is in place."""
+    old = out.with_name(f".{out.name}.old")
+    shutil.rmtree(old, ignore_errors=True)
+    if out.exists():
+        out.replace(old)
+    try:
+        staged.replace(out)
+    except OSError:
+        if old.exists():
+            old.replace(out)
+        raise
+    shutil.rmtree(old, ignore_errors=True)
 
 
 @app.command()
 def main(
     job: Annotated[list[str], typer.Option(help="A finished job to export (repeat for more).")],
+    source_artifacts: Annotated[
+        Path, typer.Option(help="The library's artifacts folder (read only).")
+    ],
+    source_data: Annotated[Path, typer.Option(help="The library's data folder (read only).")],
     out: Annotated[Path, typer.Option(help="The sample folder to write (replaced).")] = Path(
         "web/public/sample"
     ),
-    api_origin: Annotated[
-        str, typer.Option("--api", help="A running `autoclipper serve`.")
-    ] = "http://127.0.0.1:8000",
     drop: Annotated[
         list[str] | None, typer.Option(help="job_id:candidate_id to leave out (repeat).")
+    ] = None,
+    tour: Annotated[
+        list[str] | None, typer.Option(help="job_id:candidate_id the guided tour opens.")
     ] = None,
     top: Annotated[int, typer.Option(min=1, max=50, help="Clips per job, before drops.")] = 10,
     min_clips: Annotated[
@@ -416,47 +1185,115 @@ def main(
     zip_path: Annotated[
         Path | None, typer.Option("--zip", help="Also pack the folder into this zip.")
     ] = None,
+    review_log: Annotated[
+        Path | None,
+        typer.Option(help="Where the full transcripts go (default: beside the zip, or temp)."),
+    ] = None,
+    work_dir: Annotated[
+        Path | None, typer.Option(help="Keep the sandbox here (default: a temporary folder).")
+    ] = None,
+    allow_download: Annotated[
+        bool, typer.Option(help="Download VOD segments the source lacks (into the sandbox).")
+    ] = False,
+    screen_final: Annotated[
+        bool, typer.Option(help="Transcribe each final MP4 and screen it again.")
+    ] = True,
 ) -> None:
-    """Export `job`s from a running server into a static sample set for the web app."""
+    """Export `job`s from a library into a static sample set for the web app."""
+    source = Source(source_artifacts.resolve(), source_data.resolve())
+    if not source.library.is_file():
+        raise typer.BadParameter(f"no library at {source.library}")
+    roots = (source.artifacts, source.data)
+    validate_out(out, roots)
+    for what, path in (("--zip", zip_path), ("--review-log", review_log), ("--work-dir", work_dir)):
+        if path is not None:
+            refuse_inside(path, roots, what)
     drops = parse_drops(drop or [])
-    if out.exists():
-        shutil.rmtree(out)
-    work = Path(tempfile.mkdtemp(prefix="autoclipper-sample-"))  # the downloads before encoding
-    summaries: list[dict[str, Any]] = []
-    all_dropped: list[dict[str, str]] = []
-    with (
-        httpx.Client(base_url=api_origin, timeout=600) as client,
-        httpx.Client(
-            follow_redirects=True, headers={"User-Agent": "autoclipper-sample-export"}
-        ) as images,
-    ):
-        api = Api(client)
-        for job_id in job:
-            typer.echo(f"{job_id}:")
-            summary, dropped = export_job(
-                api, job_id, out, work, top=top, drops=drops, images=images, report=typer.echo
-            )
-            if summary["candidate_count"] < min_clips:
-                typer.echo(
-                    f"Error: {job_id} keeps {summary['candidate_count']} clips (< {min_clips})",
-                    err=True,
-                )
-                raise typer.Exit(1)
-            summaries.append(summary)
-            all_dropped.extend(dropped)
-    shutil.rmtree(work, ignore_errors=True)
-    summaries.sort(key=lambda s: s.get("finished_at") or s["created_at"], reverse=True)
-    index = {
-        "format": SAMPLE_FORMAT,
-        "generated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "jobs": summaries,
-        "dropped": all_dropped,
-    }
-    (out / "index.json").write_text(
-        json.dumps(index, ensure_ascii=False, indent=1), encoding="utf-8"
+    tours = dict(parse_pairs(tour or [], "--tour"))
+    log_path = review_log or (
+        zip_path.with_suffix(".review.txt")
+        if zip_path is not None
+        else Path(tempfile.gettempdir()) / f"autoclipper-sample-review-{os.getpid()}.txt"
     )
+    out.parent.mkdir(parents=True, exist_ok=True)
+    staged = Path(tempfile.mkdtemp(prefix=f".{out.name}.staging-", dir=out.parent))
+    review = Review()
+    summaries: list[dict[str, Any]] = []
+    curation: dict[str, Any] = {}
+    all_dropped: list[dict[str, str]] = []
+    try:
+        with ExitStack() as stack:
+            if work_dir is None:
+                root = Path(
+                    stack.enter_context(tempfile.TemporaryDirectory(prefix="autoclipper-sample-"))
+                )
+            else:
+                root = work_dir
+                root.mkdir(parents=True, exist_ok=True)
+            downloads = Path(
+                stack.enter_context(tempfile.TemporaryDirectory(prefix="autoclipper-sample-dl-"))
+            )
+            typer.echo(f"sandbox: {root}")
+            sandbox = build_sandbox(source, job, root, top=top)
+            client = stack.enter_context(
+                sandbox_api(source, sandbox, allow_download=allow_download)
+            )
+            images = stack.enter_context(
+                httpx.Client(
+                    follow_redirects=True, headers={"User-Agent": "autoclipper-sample-export"}
+                )
+            )
+            transcribe = whisper_transcriber() if screen_final else None
+            for job_id in job:
+                typer.echo(f"{job_id}:")
+                summary, dropped, curated = export_job(
+                    Api(client),
+                    job_id,
+                    staged,
+                    downloads,
+                    renders=sandbox.renders[job_id],
+                    unrendered=sandbox.unrendered[job_id],
+                    top=top,
+                    drops=drops,
+                    images=images,
+                    report=typer.echo,
+                    review=review,
+                    transcribe=transcribe,
+                    tour=tours.get(job_id),
+                )
+                if summary["candidate_count"] < min_clips:
+                    raise RuntimeError(
+                        f"{job_id} keeps {summary['candidate_count']} clips (< {min_clips})"
+                    )
+                summaries.append(summary)
+                curation[job_id] = curated
+                all_dropped.extend(dropped)
+        summaries.sort(key=lambda s: s.get("finished_at") or s["created_at"], reverse=True)
+        index = {
+            "format": SAMPLE_FORMAT,
+            "generated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "jobs": summaries,
+            "curation": curation,
+            "dropped": all_dropped,
+        }
+        assert_public(index, "index")
+        (staged / "index.json").write_text(
+            json.dumps(index, ensure_ascii=False, indent=1), encoding="utf-8"
+        )
+        check_set(staged)
+    except (RuntimeError, ValueError, OSError, httpx.HTTPError) as exc:
+        shutil.rmtree(staged, ignore_errors=True)
+        review.write(log_path)
+        typer.echo(f"Error: {exc} (the previous set at {out} is unchanged)", err=True)
+        raise typer.Exit(1) from None
+    except BaseException:
+        shutil.rmtree(staged, ignore_errors=True)
+        raise
+    replace_folder(staged, out)
+    review.write(log_path)
     total = sum(p.stat().st_size for p in out.rglob("*") if p.is_file())
     typer.echo(f"wrote {out} ({total / 1e6:.1f} MB, {len(all_dropped)} clip(s) dropped)")
+    typer.echo(f"review log (full transcripts; read it, don't publish it): {log_path}")
     if zip_path is not None:
         size = write_zip(out, zip_path)
         typer.echo(f"wrote {zip_path} ({size / 1e6:.1f} MB)")
