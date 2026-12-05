@@ -1,9 +1,16 @@
 import "@fontsource-variable/inter";
 import type { Metadata } from "next";
+import type { CSSProperties } from "react";
 
+import {
+  SAMPLE_BANNER_HEIGHT,
+  SampleBanner,
+  SampleOverlays,
+} from "@/components/sample/sample-mode";
 import { SIDEBAR_INIT_SCRIPT } from "@/components/shell/sidebar-state";
 import { SkipLink } from "@/components/ui/skip-link";
 import { ToastProvider } from "@/components/ui/toast";
+import { isSampleMode } from "@/lib/api/mode";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -18,9 +25,11 @@ export const metadata: Metadata = {
 /**
  * The root layout: document, font, the skip link and the toasts (shared by every page). The
  * shell itself comes from the route groups: `(app)/layout.tsx` (sidebar and top bar) and
- * `(focus)/layout.tsx` (no sidebar).
+ * `(focus)/layout.tsx` (no sidebar). In sample mode (#347) a slim banner sits over every page,
+ * with the "do this in the app" note and the guided tour.
  */
 export default function RootLayout({ children }: LayoutProps<"/">) {
+  const sample = isSampleMode();
   return (
     // Browser extensions (password managers, Grammarly, dark-mode tools) add attributes to <html>
     // and <body> before React hydrates; that's not an app bug, so only these two elements'
@@ -30,6 +39,11 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       lang="en"
       className="h-full antialiased"
       data-sidebar="collapsed"
+      style={
+        sample
+          ? ({ "--sample-banner-h": SAMPLE_BANNER_HEIGHT } as CSSProperties)
+          : undefined
+      }
       suppressHydrationWarning
     >
       <head>
@@ -41,7 +55,11 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         suppressHydrationWarning
       >
         <SkipLink />
-        <ToastProvider>{children}</ToastProvider>
+        <ToastProvider>
+          {sample && <SampleBanner />}
+          {children}
+          {sample && <SampleOverlays />}
+        </ToastProvider>
       </body>
     </html>
   );

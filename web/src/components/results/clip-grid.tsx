@@ -61,7 +61,12 @@ const ClipTile = memo(function ClipTile({
   const render =
     clip.kind === "idle" && onRender ? () => onRender(candidate) : undefined;
   return (
-    <li className="min-w-0" data-testid="clip-tile">
+    <li
+      className="min-w-0"
+      data-testid="clip-tile"
+      data-tour-candidate={candidate.candidate_id}
+      data-tour-rank={candidate.rank}
+    >
       <MediaTile
         aspect="1/1"
         appear
@@ -145,7 +150,7 @@ export function ClipGrid({
   clipContext?: ClipContext;
 }) {
   return (
-    <ol role="list" aria-label="Clips" className={GRID_CLASS}>
+    <ol role="list" aria-label="Clips" data-tour="clips" className={GRID_CLASS}>
       {candidates.map((candidate) => (
         <ClipTile
           key={candidate.candidate_id}

@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { SampleUnavailable } from "@/components/sample/sample-unavailable";
 import { FocusTopBar } from "@/components/shell/focus-shell";
 import { MainContent } from "@/components/shell/main-content";
 import { AttachedFile, uploadPercent } from "@/components/start/attached-file";
@@ -63,6 +64,11 @@ import {
   useUpload,
   waitForUpload,
 } from "@/lib/upload-store";
+import {
+  blockInSample,
+  isSampleMode,
+  SAMPLE_BLOCKED_CODE,
+} from "@/lib/sample-mode";
 import { lookupVod } from "@/lib/vod-lookup";
 
 import { CredentialsHelp } from "./credentials-help";
@@ -104,6 +110,7 @@ const INVALID_LINK = {
 /** The page's data; `videoId` says which VOD it's for (the URL can change under the page). */
 type Load =
   | { kind: "loading" }
+  | { kind: "sample-unsupported"; videoId: string | null }
   | { kind: "failed"; videoId: string | null; error: ApiError | null }
   | {
       kind: "ready";
@@ -323,10 +330,13 @@ export function SetupView() {
   const pathParam = params.get("path")?.trim() || null;
   const videoId = parseVod(vodParam);
 
+  const sample = isSampleMode();
   const [loaded, setLoad] = useState<Load>(LOADING);
   const load: Load =
     videoId === null
-      ? INVALID_LINK
+      ? sample
+        ? { kind: "sample-unsupported", videoId: null }
+        : INVALID_LINK
       : loaded.kind !== "loading" && loaded.videoId !== videoId
         ? LOADING
         : loaded;
@@ -350,38 +360,53 @@ export function SetupView() {
   useEffect(() => {
     if (videoId === null) return;
     let cancelled = false;
-    Promise.all([
-      lookupVod(videoId, { fresh: attempt > 0 }),
-      loadProfiles(),
-      getApiClient()
-        .getHealth()
-        .catch((): Health | null => null),
-    ])
-      .then(([info, settings, health]) => {
+    async function loadSetup(id: string) {
+      if (sample) {
+        const list = await getApiClient().listJobs({ limit: 50 });
         if (cancelled) return;
-        const capabilities = serverCapabilities(health);
-        const key = `${videoId}|${profileParam ?? ""}`;
-        if (draftFor.current !== key) {
-          const profile = pickProfile(settings, profileParam);
-          setDraft(draftFromProfile(profile, capabilities, info.duration_s));
-          draftFor.current = key;
+        if (!list.items.some((job) => job.video_id === id)) {
+          setLoad({ kind: "sample-unsupported", videoId: id });
+          return;
         }
-        setLoad({ kind: "ready", videoId, info, settings, capabilities });
-      })
-      .catch((error: unknown) => {
-        if (cancelled) return;
-        setLoad({
-          kind: "failed",
-          videoId,
-          error: error instanceof ApiRequestError ? error.error : null,
-        });
+      }
+      const [info, settings, health] = await Promise.all([
+        lookupVod(id, { fresh: attempt > 0 }),
+        loadProfiles(),
+        getApiClient()
+          .getHealth()
+          .catch((): Health | null => null),
+      ]);
+      if (cancelled) return;
+      const capabilities = serverCapabilities(health);
+      const key = `${id}|${profileParam ?? ""}`;
+      if (draftFor.current !== key) {
+        const profile = pickProfile(settings, profileParam);
+        setDraft(draftFromProfile(profile, capabilities, info.duration_s));
+        draftFor.current = key;
+      }
+      setLoad({ kind: "ready", videoId: id, info, settings, capabilities });
+    }
+    loadSetup(videoId).catch((error: unknown) => {
+      if (cancelled) return;
+      if (
+        error instanceof ApiRequestError &&
+        error.error.code === SAMPLE_BLOCKED_CODE
+      ) {
+        setLoad({ kind: "sample-unsupported", videoId });
+        return;
+      }
+      setLoad({
+        kind: "failed",
+        videoId,
+        error: error instanceof ApiRequestError ? error.error : null,
       });
+    });
     return () => {
       cancelled = true;
     };
     // The profile only picks the starting options; changing it later doesn't reload.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [videoId, attempt]);
+  }, [videoId, attempt, sample]);
 
   // An earlier analysis of this VOD draws its chat activity on the range strip.
   const existingJobId =
@@ -431,6 +456,19 @@ export function SetupView() {
   let tone = draft ? draftTone(draft) : "clips";
   if (load.kind === "loading" || (load.kind === "ready" && !draft)) {
     content = <SetupSkeleton />;
+  } else if (load.kind === "sample-unsupported") {
+    content = (
+      <div className="mx-auto w-full max-w-[35rem] pt-6">
+        <SampleUnavailable
+          action="analyze"
+          secondaryAction={
+            <ButtonLink href="/library" variant="secondary">
+              Open the sample Library
+            </ButtonLink>
+          }
+        />
+      </div>
+    );
   } else if (load.kind === "failed") {
     content = (
       <div className="mx-auto w-full max-w-[35rem] pt-6">
@@ -464,6 +502,8 @@ export function SetupView() {
 
     async function submit(kind: SubmitAction) {
       if (!canSubmit || phase.kind !== "idle") return;
+      // Sample mode (#347): analyses run in the app; the note says so.
+      if (blockInSample(kind === "reanalyze" ? "reanalyze" : "analyze")) return;
       const seq = ++submitSeq.current;
       setAction(kind);
       setSubmitError(null);

@@ -42,6 +42,7 @@ import {
   startUpload,
   useUpload,
 } from "@/lib/upload-store";
+import { blockInSample } from "@/lib/sample-mode";
 import { LINK_ERROR_CODES, lookupVod } from "@/lib/vod-lookup";
 
 import { AttachedFile } from "./attached-file";
@@ -167,6 +168,7 @@ function ComposerForm() {
   }, []);
 
   function attach(file: File) {
+    if (blockInSample("analyze")) return;
     setFileError(null);
     if (file.size <= 0) {
       setFileError(EMPTY_FILE_MESSAGE);
@@ -240,6 +242,8 @@ function ComposerForm() {
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (looking) return;
+    // Sample mode (#347): new analyses run in the app; the note says so.
+    if (blockInSample("analyze")) return;
     const target = parseTwitchLink(link);
     setLinkError(twitchLinkMessage(link));
     if (target === null) {

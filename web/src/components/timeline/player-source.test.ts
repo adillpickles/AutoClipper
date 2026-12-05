@@ -4,6 +4,8 @@ import {
   MOCK_NO_VIDEO_NOTE,
   MOCK_NOTE,
   playerMode,
+  SAMPLE_NO_VIDEO_NOTE,
+  SAMPLE_NOTE,
   TWITCH_REASONS,
   wantsPreviews,
   type PlayerInputs,
@@ -47,6 +49,23 @@ const wants = (overrides: Partial<PlayerInputs> = {}) =>
 describe("playerMode", () => {
   it("waits until it knows who runs the jobs", () => {
     expect(mode({ runner: "pending" })).toEqual({ kind: "pending" });
+  });
+
+  it("never uses Twitch in sample mode: the video around each moment plays (#347)", () => {
+    const runner = "sample" as const;
+    expect(mode({ runner, sources: [SEGMENT] })).toEqual({
+      kind: "file",
+      note: SAMPLE_NOTE,
+    });
+    expect(mode({ runner })).toEqual({ kind: "pending" });
+    expect(mode({ runner, previewsAnswered: true })).toEqual({
+      kind: "none",
+      note: SAMPLE_NO_VIDEO_NOTE,
+    });
+    expect(mode({ runner, twitch: "ready", sources: [SEGMENT] }).kind).toBe(
+      "file",
+    );
+    expect(wants({ runner })).toBe(true);
   });
 
   it("never uses Twitch for mock data, in the browser or from a mock server", () => {

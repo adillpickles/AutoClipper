@@ -16,6 +16,7 @@ import {
   SERVER_UNREACHABLE_MESSAGE,
 } from "@/lib/api/client";
 import type { ArchiveKind, ArchiveOmission } from "@/lib/api/types";
+import { blockInSample } from "@/lib/sample-mode";
 import { PHONE_QUERY, useMediaQuery } from "@/lib/use-media-query";
 
 const REASONS: Record<ArchiveOmission["reason"], string> = {
@@ -52,6 +53,8 @@ export function useArchiveDownloads(jobId: string) {
   const [status, setStatus] = useState<ArchiveStatusLine | null>(null);
 
   async function download(kind: ArchiveKind) {
+    // Sample mode (#347): no ZIPs without a server; the note points at each clip's download.
+    if (blockInSample("download-all")) return;
     setBusy(true);
     setStatus(null);
     try {

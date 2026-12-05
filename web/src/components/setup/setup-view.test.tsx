@@ -704,4 +704,29 @@ describe("SetupView", () => {
     fireEvent.pointerUp(strip, { pointerId: 1 });
     expect(within(start).getByText("0:01:30").className).toContain("opacity-0");
   });
+
+  it("shows the inline sample message and Library link on unsupported VODs in sample mode", async () => {
+    window.__AUTOCLIPPER_RUNTIME_CONFIG__ = { apiMode: "sample" };
+    const lookupSpy = vi.spyOn(state.client!, "lookupVod");
+    try {
+      await renderSetup("vod=123456789");
+      expect(
+        await screen.findByRole("heading", {
+          name: /analyze your own streams in the app/i,
+        }),
+      ).toBeTruthy();
+      expect(screen.queryByText(/couldn't look up the vod/i)).toBeNull();
+      expect(
+        screen
+          .getByRole("link", { name: /open the sample library/i })
+          .getAttribute("href"),
+      ).toBe("/library");
+      expect(
+        screen.getByRole("link", { name: /download autoclipper/i }),
+      ).toBeTruthy();
+      expect(lookupSpy).not.toHaveBeenCalled();
+    } finally {
+      delete window.__AUTOCLIPPER_RUNTIME_CONFIG__;
+    }
+  });
 });

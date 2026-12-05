@@ -1,0 +1,222 @@
+# Deploying the landing page and the sample app
+
+Two static deployments on Vercel (#347). Neither runs a backend: real analyses run in the app on
+the user's PC (a hosted backend was decided against: a paid server and slow CPU jobs).
+
+| Project | Root directory | What it serves |
+| --- | --- | --- |
+| Landing page | `site/` | The static page (no build step). Its **Try it yourself** section links to the sample app. |
+| Sample app | `web/` | The Next.js app in **sample mode**: two real, finished analyses, read-only, with a guided tour. |
+
+GitHub Pages (`.github/workflows/pages.yml`) keeps publishing `site/` to
+<https://adillpickles.github.io/AutoClipper/> as a mirror until the Vercel URL replaces it.
+
+## The sample set
+
+Sample mode serves a static set of real analyses: one JSON per job in the API contract's shapes,
+the 9:16 clips, the 16:9 video around each moment (the editor and the timeline play it), the
+editor timeline's frames, the thumbnails and the activity data. `scripts/export_sample.py` copies
+the chosen jobs' records and media into a disposable sandbox (never writing to the source
+library), runs the backend in-process over that copy, renders multi-page cue contact sheets for
+visual caption review, and packs the approved set into a zip.
+
+### Step 1: re-analyze and render the two sample VODs after #360 merges
+
+The pre-#360 jobs (`job_74ce1af90c5fb90c`, `job_670ab22c6591e841`) predate #360 and lack
+`window_scores`, `viewer_moments` and renderer-recorded caption cue sidecars. To build
+`sample-data-v2` with full walkthrough data without touching the owner's main library:
+
+1. Copy the two VODs' cached ingest tables and segments (VOD `2935613960` Kai Cenat and VOD
+   `2947692748` caseoh_) from the read-only source `data/` into a disposable temp folder (for
+   example `temp-v2/data` and `temp-v2/artifacts`). Never point a temporary server at the owner's
+   `data/` or `artifacts/`.
+2. Start the merged backend against that disposable folder on an unused port (not 3000/8000) with
+   the opt-in `AUTOCLIPPER_RECORD_RENDERED_CAPTIONS=1` flag (normal app use writes no caption
+   sidecars):
+
+   ```bash
+   AUTOCLIPPER_DATA_DIR=/path/to/temp-v2/data \
+   AUTOCLIPPER_ARTIFACTS_DIR=/path/to/temp-v2/artifacts \
+   AUTOCLIPPER_RECORD_RENDERED_CAPTIONS=1 \
+   uv run autoclipper serve --port 3821
+   ```
+
+3. Submit both VODs (`2935613960` and `2947692748`, range `3600–7200`, stacked layout, classic
+   captions) to that temporary server and let analysis + automatic top-10 captioned clip renders
+   finish. Each rendered clip writes its exact burned-in cue sidecar
+   (`<export>.captions.json`, tied to `render_id` and `mp4_sha256`) next to the MP4 inside
+   `temp-v2/artifacts/exports/`. Record the **new** finished job IDs (`<KAI_JOB_ID>` and
+   `<CASEOH_JOB_ID>`), then stop the temporary server.
+
+### Step 2: export and build visual caption contact sheets
+
+```bash
+uv run python scripts/export_sample.py \
+    --source-artifacts /path/to/temp-v2/artifacts \
+    --source-data /path/to/temp-v2/data \
+    --job <KAI_JOB_ID> --job <CASEOH_JOB_ID> \
+    --tour <KAI_JOB_ID>:c004 \
+    --out web/public/sample \
+    --review-dir artifacts/sample/review
+```
+
+- It packages only finished, current, captioned renders that already exist in the source library
+  (never calling `POST /exports`). Confirmed language drops (`reason: "language"`) and unverifiable
+  captions (`reason: "captions_unverified"`) are tracked separately so only confirmed language
+  drops appear in the `"hidden for language"` label.
+- Kept clips preserve their original ranks, scores, grades, `window_scores` (filtering
+  `candidate_peaks` to kept candidates) and `viewer_moments`. By default the exporter **fails** if
+  any exported job is missing `window_scores` or `viewer_moments` (including when viewer clips were
+  unavailable, telling the operator to retry collection; pass `--allow-legacy-results` only when
+  intentionally exporting pre-#360 legacy results).
+- `--out` and `--review-dir` must each not exist, be empty, or carry the exporter's ownership marker
+  from a previous run (`.autoclipper-sample-out` / `.autoclipper-sample-review`), and neither may
+  overlap the source library or each other. Both folders and any separate transcript log are built
+  in staging first and swapped transactionally, keeping all backups until every swap succeeds and
+  restoring every prior path on failure.
+- Clips are re-encoded for the web (720×1280 H.264, capped near 0.9 Mbit/s; the source video
+  640×360, the moment plus 4 s each side), so a 45 s clip is about 3–5 MB. Media never go into
+  git: `web/public/sample/` and `artifacts/` are git-ignored.
+
+### Step 3: visually review burned-in captions and approve
+
+For every shipped MP4, Step 2 writes outside `--out`:
+
+- `artifacts/sample/review/transcripts.txt`: full untruncated render and final-MP4 transcripts.
+- `artifacts/sample/review/sheets/<job_id>/<candidate_id>-<export_id>-p01.jpg` (and `-p02.jpg`, …):
+  multi-page contact sheets picking a real decoded video frame (`ffprobe`) strictly inside each
+  rendered cue's interval (no frame cap and no skipping close cues; split at 24 frames per page).
+- `artifacts/sample/review/caption-review.json`: per-export review record keyed by `export_id`
+  and the shipped MP4's `clip_sha256` (every export starts `"approved": false`).
+
+Inspect every contact-sheet page to verify the on-screen burned-in text on every shipped MP4. If
+an export lacks a render-tied `.captions.json` sidecar (matching `render_id` and `mp4_sha256`), or
+any rendered cue has no decoded video frame inside its interval, the export is marked
+`"needs_full_playback": true` and must be watched in full and confirmed with
+`"full_playback": true` alongside `"approved": true`. If any clip has unwanted burned-in text,
+re-run Step 2 with `--drop <job_id>:<candidate_id>`. Once every shipped clip is clean, mark
+`"approved": true` (and `"full_playback": true` where required) in
+`artifacts/sample/review/caption-review.json`.
+
+### Step 4: pack the approved ZIP and verify walkthrough fields
+
+```bash
+uv run python scripts/export_sample.py \
+    --pack-only \
+    --source-artifacts /path/to/temp-v2/artifacts \
+    --source-data /path/to/temp-v2/data \
+    --out web/public/sample \
+    --zip artifacts/sample/sample-data-v2.zip \
+    --approve-captions artifacts/sample/review/caption-review.json
+```
+
+`--pack-only` refuses to build the ZIP unless:
+
+- `--zip` is a new `.zip` path that does not already exist and does not overlap `--out` or any
+  supplied source roots (written to an exclusively created unique partial before moving into place);
+- `--out` contains **only** the explicit structured manifest files (`index.json`, the listed
+  `jobs/<job_id>.json` files, validated candidate MP4/preview/filmstrip assets and job artwork;
+  index export entries must match validated candidate exports, and any stray file fails);
+- every listed job carries both `#360`'s `window_scores` and `viewer_moments` (unless
+  `--allow-legacy-results` is passed); and
+- every packaged captioned `export_id` is marked `"approved": true` with a matching `clip_sha256`
+  (and `"full_playback": true` when `needs_full_playback` is true).
+
+Update the two job IDs in `site/index.html` (§ Try it yourself) to `<KAI_JOB_ID>` and
+`<CASEOH_JOB_ID>` when publishing `sample-data-v2`.
+
+**`sample-data-v1`** (Dec 4 2026): Kai Cenat "BEATING GTA 6 RIGHT NOW \*FINALE\*" (VOD 2935613960,
+8 clips) and caseoh_ "LOSING MY MIND" (VOD 2947692748, 9 clips), 87.2 MB, SHA-256
+`6fa9a83c4b28649e0b6f869b5f1c6c2ddd7c4f2b94a6af81e3b0f27c87e07b2e`. Three clips were dropped for
+their captions (Kai #1 and #3, caseoh_ #8). `sample-data-v2` (format 2) replaces it after #360
+merges using the steps above.
+
+### Publishing it
+
+The sample build downloads the zip from a public URL (by default a GitHub release asset):
+
+1. Create a release with the tag `sample-data-v2` (mark it a pre-release, so "latest" keeps
+   pointing at the app download).
+2. Upload `sample-data-v2.zip` as an asset. Its URL is
+   `https://github.com/adillpickles/AutoClipper/releases/download/sample-data-v2/sample-data-v2.zip`.
+
+A new set gets a new tag (`sample-data-v2`, `sample-data-v3`, …) and updated `SAMPLE_DATA_URL` and
+`SAMPLE_DATA_SHA256` together; never replace an asset in place, or deployments built from the old
+one change under it.
+
+## How the build gets it
+
+Plain `npm run build` runs `next build` with no sample download, so CI and the Windows installer
+build (#70) stay independent of sample assets.
+
+`npm run build:sample` runs `web/scripts/fetch-sample.mjs` first, then `next build`:
+
+- **Remote builds** (`NEXT_PUBLIC_API_MODE=sample`): require **both** `SAMPLE_DATA_URL` and a
+  pinned 64-character hex `SAMPLE_DATA_SHA256` together. Cached assets in `web/public/sample/` are
+  reused only when `.sample-meta.json` matches both URL and archive SHA-256 and every unpacked file
+  matches its recorded size and SHA-256 manifest.
+- **Local fixtures**: set `SAMPLE_DATA_DIR=<path>` (for example `SAMPLE_DATA_DIR=public/sample`
+  or `SAMPLE_DATA_DIR=public/sample-test`) to validate and use a local sample folder without
+  downloading.
+
+## Vercel settings
+
+Import the repository twice (**Add New → Project**), once per root directory.
+
+### Sample app (`web/`)
+
+| Setting | Value |
+| --- | --- |
+| Root Directory | `web` |
+| Framework Preset | Next.js (detected) |
+| Build command | `npm run build:sample` (also pinned in `web/vercel.json`) |
+| Install command | `npm install` (default) |
+| Node.js version | 24.x (from `engines` in `web/package.json`) |
+
+Environment variables (Production and Preview):
+
+| Variable | Value | Needed |
+| --- | --- | --- |
+| `NEXT_PUBLIC_API_MODE` | `sample` | yes |
+| `SAMPLE_DATA_URL` | the release asset URL above (e.g. `sample-data-v2.zip`) | yes (required with `SAMPLE_DATA_SHA256`) |
+| `SAMPLE_DATA_SHA256` | the set's 64-character hex SHA-256 | yes (required with `SAMPLE_DATA_URL`) |
+| `NEXT_PUBLIC_DOWNLOAD_URL` | where "Download AutoClipper" goes | no; default the latest GitHub release |
+| `NEXT_TELEMETRY_DISABLED` | `1` | no |
+
+Leave `NEXT_PUBLIC_API_ORIGIN` unset. `web/vercel.json` sets the build command and caches the
+sample's media for a day. The landing page links to `https://autoclipper-sample.vercel.app`; name
+the project `autoclipper-sample` to get that URL, or update the three links in `site/index.html`
+(§ Try it yourself: the "Open the sample" button, the caseoh_ link and the preview image link).
+
+The set is about 87 MB of static files. That is within what a static deployment serves, but check
+the project's usage page after the first deploy: every visit that plays clips downloads a few MB.
+
+### Landing page (`site/`)
+
+| Setting | Value |
+| --- | --- |
+| Root Directory | `site` |
+| Framework Preset | Other |
+| Build command | none (leave empty) |
+| Output directory | `.` |
+
+No environment variables. `site/vercel.json` turns on clean URLs and caches `assets/` for a week.
+
+### After the first deploy
+
+- Update the links that name the Pages URL: `site/index.html` (`canonical`, `og:url`, `og:image`),
+  `README.md`, `site/README.md` and the repository's About link.
+- Decide on `.github/workflows/pages.yml`: keep it as a mirror, or remove it once the Vercel URL is
+  the public one.
+
+## Checking a sample build locally
+
+```bash
+cd web
+NEXT_PUBLIC_API_MODE=sample SAMPLE_DATA_DIR=public/sample npm run build:sample
+npm run start -- --port 3820                   # then open http://127.0.0.1:3820/library
+```
+
+The tour starts on the first visit to a results page (or with `?tour=1`); the banner's
+"Take the tour" starts it over. The e2e tests (`npm run test:e2e:sample`) use a synthetic set
+instead, so they need no real media ([testing](testing.md#end-to-end-tests-web)).

@@ -1,0 +1,731 @@
+// The sample client (#347): real, finished analyses served read-only from static files, with no
+// server behind them. `scripts/export_sample.py` writes the set (index.json, one JSON per job and
+// the media) in the contract's own shapes, and the app serves it under `SAMPLE_BASE`. Reads
+// answer from it; anything that needs a server (a new analysis, a new render, deleting, channels)
+// opens the "do this in the app" note and is refused with `SAMPLE_BLOCKED_CODE`. Asking again
+// for a clip's automatic render returns the one in the set, as a server returns a finished render.
+
+import type { ApiClient } from "@/lib/api/client";
+import { ApiRequestError } from "@/lib/api/errors";
+import type {
+  AnalysisResult,
+  CandidateMedia,
+  ClipCaptions,
+  ClipTimeline,
+  ClipTimelineParams,
+  CreateExportRequest,
+  Export,
+  Framing,
+  Health,
+  Job,
+  JobListResponse,
+  JobSummary,
+  ListJobsParams,
+  ProfileSettings,
+  VodInfo,
+} from "@/lib/api/types";
+import { CAPTION_STYLES } from "@/lib/api/types";
+import { DEFAULT_PROFILE_SETTINGS } from "@/lib/profiles";
+import {
+  openSampleNote,
+  SAMPLE_BASE,
+  SAMPLE_BLOCKED_CODE,
+  SAMPLE_NOTES,
+  type SampleAction,
+} from "@/lib/sample-mode";
+
+/** The sample set's latest format version (`scripts/export_sample.py`'s `SAMPLE_FORMAT`). */
+export const SAMPLE_FORMAT = 2;
+
+/** Curation metadata for one sample job (`scripts/export_sample.py`). */
+export interface SampleCuration {
+  top: number;
+  hidden: number;
+  hidden_for_language: number;
+  hidden_unverified_captions?: number;
+  tour_candidate_id: string | null;
+}
+
+/** One clip omitted when exporting the sample set. */
+export interface SampleDropped {
+  job_id: string;
+  candidate_id: string;
+  reason: string;
+}
+
+/** `index.json`: the jobs, newest first, plus optional curation metadata. */
+export interface SampleIndex {
+  format: number;
+  generated_at: string;
+  jobs: JobSummary[];
+  curation?: Record<string, SampleCuration>;
+  dropped?: SampleDropped[];
+}
+
+/** What the set holds for one clip. */
+export interface SampleCandidate {
+  media: CandidateMedia;
+  framing: Framing;
+  timeline: ClipTimeline;
+  captions: ClipCaptions;
+  export: Export;
+}
+
+/** `jobs/<job_id>.json`. */
+export interface SampleJob {
+  job: Job;
+  result: AnalysisResult;
+  curation?: SampleCuration;
+  candidates: Record<string, SampleCandidate>;
+}
+
+/** Minimum caption lines for a clip the tour opens automatically (matches `export_sample.py`). */
+const TOUR_MIN_LINES = 4;
+
+/** Human label for curated sample sets ("Curated sample: 3 clips hidden for language"). */
+export function formatCurationLabel(
+  hiddenForLanguage: number,
+  hidden = hiddenForLanguage,
+): string | null {
+  if (hiddenForLanguage > 0) {
+    return `Curated sample: ${hiddenForLanguage} ${hiddenForLanguage === 1 ? "clip" : "clips"} hidden for language`;
+  }
+  if (hidden > 0) {
+    return `Curated sample: ${hidden} ${hidden === 1 ? "clip" : "clips"} hidden`;
+  }
+  return null;
+}
+
+/**
+ * Restore original ranks on format-1 sets (which renumbered kept clips 1..N) so both format 1
+ * and format 2 show original ranks (#2, #4, ...) honestly.
+ */
+function normalizeSampleResult(
+  result: AnalysisResult,
+  format: number,
+  jobDropped: readonly SampleDropped[],
+): AnalysisResult {
+  if (format >= 2 || jobDropped.length === 0) return result;
+  const parsed = result.candidates.map((candidate) => {
+    const match = /^c0*(\d+)$/.exec(candidate.candidate_id);
+    return match ? Number(match[1]) : null;
+  });
+  if (parsed.some((rank) => rank === null || rank < 1)) return result;
+  return {
+    ...result,
+    candidates: result.candidates.map((candidate, index) => ({
+      ...candidate,
+      rank: parsed[index]!,
+    })),
+  };
+}
+
+/** Choose the tour clip for `doc`: explicit curation, else first clip with speech, else first. */
+export function resolveTourCandidate(doc: SampleJob): {
+  candidateId: string | null;
+  rank: number | null;
+} {
+  const candidates = doc.result.candidates;
+  const wanted = doc.curation?.tour_candidate_id ?? null;
+  if (wanted) {
+    const found = candidates.find((c) => c.candidate_id === wanted);
+    if (found) return { candidateId: found.candidate_id, rank: found.rank };
+  }
+  const spoken = candidates.find((c) => {
+    const caps = doc.candidates[c.candidate_id]?.captions;
+    return caps?.status === "ready" && caps.lines.length >= TOUR_MIN_LINES;
+  });
+  const picked = spoken ?? candidates[0] ?? null;
+  return {
+    candidateId: picked?.candidate_id ?? null,
+    rank: picked?.rank ?? null,
+  };
+}
+
+/** Derive `SampleCuration` for one job from format-2 metadata or format-1 `dropped`. */
+export function curationForJob(
+  index: SampleIndex,
+  jobId: string,
+  doc?: SampleJob,
+): SampleCuration {
+  const explicit = doc?.curation ?? index.curation?.[jobId];
+  if (explicit) return explicit;
+  const dropped = (index.dropped ?? []).filter((d) => d.job_id === jobId);
+  const kept =
+    doc?.result.candidates.length ??
+    index.jobs.find((j) => j.job_id === jobId)?.candidate_count ??
+    0;
+  const hiddenForLanguage = dropped.filter(
+    (d) =>
+      d.reason === "language" ||
+      (index.format === 1 && d.reason === "captions"),
+  ).length;
+  const hiddenUnverified = dropped.filter(
+    (d) => d.reason === "captions_unverified",
+  ).length;
+  return {
+    top: kept + dropped.length,
+    hidden: dropped.length,
+    hidden_for_language: hiddenForLanguage,
+    hidden_unverified_captions: hiddenUnverified,
+    tour_candidate_id: doc ? resolveTourCandidate(doc).candidateId : null,
+  };
+}
+
+/** Aggregate curation counts across every job in `index`. */
+export function sampleSetCuration(index: SampleIndex): {
+  totalHidden: number;
+  totalHiddenForLanguage: number;
+} {
+  let totalHidden = 0;
+  let totalHiddenForLanguage = 0;
+  for (const summary of index.jobs) {
+    const c = curationForJob(index, summary.job_id);
+    totalHidden += c.hidden;
+    totalHiddenForLanguage += c.hidden_for_language;
+  }
+  return { totalHidden, totalHiddenForLanguage };
+}
+
+/** The layouts the sample's editor offers, as a server that renders them all. */
+const LAYOUTS = ["center_crop", "stacked", "fit", "screenshare"];
+
+/** A URL in the set: relative to its folder, so it's served under `base`. */
+export function sampleUrl(base: string, url: string | null): string | null {
+  if (url === null || /^(?:[a-z]+:)?\/\//i.test(url) || url.startsWith("/")) {
+    return url;
+  }
+  return `${base}/${url}`;
+}
+
+/** `summary` with its media URLs served under `base`. */
+function resolveSummary(summary: JobSummary, base: string): JobSummary {
+  return {
+    ...summary,
+    thumbnail_url: sampleUrl(base, summary.thumbnail_url),
+    profile_image_url: sampleUrl(base, summary.profile_image_url ?? null),
+    exports: summary.exports.map((render) => ({
+      ...render,
+      download_url: sampleUrl(base, render.download_url),
+    })),
+  };
+}
+
+/** `doc` with every media URL served under `base`. */
+function resolveJob(doc: SampleJob, base: string): SampleJob {
+  const candidates: Record<string, SampleCandidate> = {};
+  for (const [id, entry] of Object.entries(doc.candidates)) {
+    candidates[id] = {
+      ...entry,
+      media: {
+        ...entry.media,
+        preview: {
+          ...entry.media.preview,
+          url: sampleUrl(base, entry.media.preview.url),
+        },
+      },
+      timeline: {
+        ...entry.timeline,
+        filmstrip: {
+          ...entry.timeline.filmstrip,
+          url: sampleUrl(base, entry.timeline.filmstrip.url),
+        },
+      },
+      export: {
+        ...entry.export,
+        download_url: sampleUrl(base, entry.export.download_url),
+      },
+    };
+  }
+  return { ...doc, candidates };
+}
+
+function notFound(code: string, message: string): ApiRequestError {
+  return new ApiRequestError(404, { code, message, details: null });
+}
+
+/**
+ * Refuse a request that needs a server: open the note that says to download the app, and fail
+ * with `SAMPLE_BLOCKED_CODE` so the screen can stay quiet about it.
+ */
+function blocked(action: SampleAction): never {
+  openSampleNote(action);
+  throw new ApiRequestError(403, {
+    code: SAMPLE_BLOCKED_CODE,
+    message: SAMPLE_NOTES[action].title,
+    details: { action },
+  });
+}
+
+/** Whether `a` and `b` are the same time to the export's tenth-of-a-second precision. */
+function sameTime(a: number, b: number): boolean {
+  return Math.abs(a - b) < 0.05;
+}
+
+/** A caption options request with nothing set (absent, null or all fields null). */
+function noCaptionOptions(value: CreateExportRequest["caption_options"]) {
+  return (
+    value == null ||
+    Object.values(value).every((field) => field === null || field === undefined)
+  );
+}
+
+/**
+ * Whether `request` asks for exactly the render the set holds: the clip's automatic export, with
+ * no edits. Only that one can be answered without rendering.
+ */
+export function matchesSampleExport(
+  request: CreateExportRequest,
+  saved: Export,
+): boolean {
+  return (
+    request.candidate_id === saved.candidate_id &&
+    request.job_id === saved.job_id &&
+    request.layout === saved.layout &&
+    request.captions === saved.captions &&
+    (!request.captions ||
+      (request.caption_style ?? "classic") ===
+        (saved.caption_style ?? "classic")) &&
+    sameTime(request.start_s, saved.start_s) &&
+    sameTime(request.end_s, saved.end_s) &&
+    request.crop == null &&
+    request.facecam_crop == null &&
+    (!request.captions ||
+      (noCaptionOptions(request.caption_options) &&
+        noCaptionOptions(saved.caption_options)))
+  );
+}
+
+/** `timeline` cut to the span asked for (inside what the set holds). */
+export function sliceTimeline(
+  timeline: ClipTimeline,
+  params?: ClipTimelineParams,
+): ClipTimeline {
+  const start = Math.max(timeline.start_s, params?.start_s ?? timeline.start_s);
+  const end = Math.min(timeline.end_s, params?.end_s ?? timeline.end_s);
+  if (!(end > start) || timeline.step_s <= 0) return timeline;
+  const from = Math.max(
+    0,
+    Math.round((start - timeline.start_s) / timeline.step_s),
+  );
+  const to = Math.max(
+    from,
+    Math.round((end - timeline.start_s) / timeline.step_s),
+  );
+  if (from === 0 && to >= (timeline.waveform?.length ?? 0)) return timeline;
+  return {
+    ...timeline,
+    start_s: timeline.start_s + from * timeline.step_s,
+    end_s: timeline.start_s + to * timeline.step_s,
+    waveform: timeline.waveform?.slice(from, to) ?? null,
+    chat: timeline.chat?.slice(from, to) ?? null,
+  };
+}
+
+const PROFILES_KEY = "autoclipper.sample.profiles";
+
+function storedProfiles(): ProfileSettings {
+  try {
+    const raw = window.localStorage.getItem(PROFILES_KEY);
+    if (raw) return JSON.parse(raw) as ProfileSettings;
+  } catch {
+    // No storage (a private window) or a bad value: the built-ins.
+  }
+  return structuredClone(DEFAULT_PROFILE_SETTINGS);
+}
+
+export interface SampleClientOptions {
+  /** Where the set is served; `SAMPLE_BASE` by default. */
+  base?: string;
+  fetchImpl?: typeof fetch;
+}
+
+/** The read-only client over the sample set (see the module comment). */
+export function createSampleClient(
+  options: SampleClientOptions = {},
+): ApiClient {
+  const base = (options.base ?? SAMPLE_BASE).replace(/\/+$/, "");
+  const fetchJson = async <T>(path: string): Promise<T> => {
+    const doFetch = options.fetchImpl ?? fetch;
+    let response: Response;
+    try {
+      response = await doFetch(`${base}/${path}`);
+    } catch {
+      throw new ApiRequestError(503, {
+        code: "sample_unavailable",
+        message:
+          "Couldn't load the sample. Check your connection and try again.",
+        details: null,
+      });
+    }
+    if (!response.ok) {
+      throw new ApiRequestError(
+        response.status === 404 ? 503 : response.status,
+        {
+          code: "sample_unavailable",
+          message: "The sample analyses aren't available right now.",
+          details: null,
+        },
+      );
+    }
+    return (await response.json()) as T;
+  };
+
+  let indexData: Promise<SampleIndex> | null = null;
+  let index: Promise<JobSummary[]> | null = null;
+  const jobs = new Map<string, Promise<SampleJob>>();
+  let profiles: ProfileSettings | null = null;
+
+  function loadIndex(): Promise<SampleIndex> {
+    indexData ??= fetchJson<SampleIndex>("index.json");
+    indexData.catch(() => {
+      indexData = null;
+    });
+    return indexData;
+  }
+
+  function summaries(): Promise<JobSummary[]> {
+    index ??= loadIndex().then((data) =>
+      data.jobs.map((summary) => resolveSummary(summary, base)),
+    );
+    // A failed load is tried again next time.
+    index.catch(() => {
+      index = null;
+    });
+    return index;
+  }
+
+  async function jobDoc(jobId: string): Promise<SampleJob> {
+    const rawIndex = await loadIndex();
+    const known = rawIndex.jobs.some((s) => s.job_id === jobId);
+    if (!known) {
+      throw notFound(
+        "job_not_found",
+        "This analysis isn't part of the sample.",
+      );
+    }
+    let doc = jobs.get(jobId);
+    if (!doc) {
+      const jobDropped = (rawIndex.dropped ?? []).filter(
+        (d) => d.job_id === jobId,
+      );
+      doc = fetchJson<SampleJob>(`jobs/${encodeURIComponent(jobId)}.json`).then(
+        (data) => {
+          const resolved = resolveJob(data, base);
+          return {
+            ...resolved,
+            result: normalizeSampleResult(
+              resolved.result,
+              rawIndex.format,
+              jobDropped,
+            ),
+          };
+        },
+      );
+      jobs.set(jobId, doc);
+      doc.catch(() => jobs.delete(jobId));
+    }
+    return doc;
+  }
+
+  async function candidate(
+    jobId: string,
+    candidateId: string,
+  ): Promise<SampleCandidate> {
+    const doc = await jobDoc(jobId);
+    const entry = doc.candidates[candidateId];
+    if (!entry) {
+      throw notFound(
+        "candidate_not_found",
+        "This moment isn't part of the sample.",
+      );
+    }
+    return entry;
+  }
+
+  /** A render of the set: looked up in the job its summary names. */
+  async function findExport(exportId: string): Promise<Export | null> {
+    const owner = (await summaries()).find((s) =>
+      s.exports.some((render) => render.render_id === exportId),
+    );
+    if (!owner) return null;
+    const doc = await jobDoc(owner.job_id);
+    return (
+      Object.values(doc.candidates).find(
+        (entry) => entry.export.export_id === exportId,
+      )?.export ?? null
+    );
+  }
+
+  return {
+    async getHealth(): Promise<Health> {
+      return {
+        status: "ok",
+        schema_version: "1.2",
+        job_runner: "pipeline",
+        captions_available: true,
+        caption_styles: [...CAPTION_STYLES],
+        layouts: [...LAYOUTS],
+        caption_options: true,
+      };
+    },
+    async getPreflight() {
+      return { status: "ok", checks: [] };
+    },
+    async getToolSetup() {
+      return {
+        state: "idle",
+        items: [],
+        error: null,
+        started_at: null,
+        updated_at: new Date().toISOString(),
+        finished_at: null,
+      };
+    },
+    async startToolSetup() {
+      return blocked("settings");
+    },
+    async getSettings() {
+      return { output_folder: null, last_copy: null };
+    },
+    async updateSettings() {
+      return blocked("settings");
+    },
+    async getProfiles() {
+      profiles ??= storedProfiles();
+      return structuredClone(profiles);
+    },
+    async updateProfiles(request) {
+      // Profiles stay in this browser, so Settings can be tried; nothing is sent anywhere.
+      profiles = structuredClone(request);
+      try {
+        window.localStorage.setItem(PROFILES_KEY, JSON.stringify(profiles));
+      } catch {
+        // Kept for this visit only.
+      }
+      return structuredClone(profiles);
+    },
+    async getChannelVods() {
+      return blocked("channels");
+    },
+    async lookupVod(vod): Promise<VodInfo> {
+      const summary = (await summaries()).find(
+        (s) => s.video_id === vod.trim(),
+      );
+      if (!summary) return blocked("analyze");
+      return {
+        video_id: summary.video_id,
+        title: summary.title ?? "",
+        broadcaster_id: summary.broadcaster_id ?? "",
+        broadcaster_login: summary.broadcaster_login ?? "",
+        broadcaster_display_name: summary.broadcaster_display_name ?? "",
+        profile_image_url: summary.profile_image_url ?? null,
+        created_at: summary.created_at,
+        duration_s: summary.duration_s ?? 0,
+        thumbnail_url: summary.thumbnail_url,
+        existing_job_id: summary.job_id,
+        existing_job_finished_at: summary.finished_at,
+        active_job_id: null,
+      };
+    },
+    async listJobs(params?: ListJobsParams): Promise<JobListResponse> {
+      const limit = params?.limit ?? 20;
+      const offset = params?.before
+        ? Number(params.before) || 0
+        : (params?.offset ?? 0);
+      const query = params?.q?.trim().toLowerCase() ?? "";
+      const matching = (await summaries()).filter(
+        (s) =>
+          (params?.state === undefined || s.state === params.state) &&
+          (query === "" ||
+            [
+              s.title,
+              s.broadcaster_display_name,
+              s.broadcaster_login,
+              s.video_id,
+              s.job_id,
+            ]
+              .filter((field): field is string => typeof field === "string")
+              .some((field) => field.toLowerCase().includes(query))),
+      );
+      const items = matching.slice(offset, offset + limit);
+      const hasMore = offset + items.length < matching.length;
+      return {
+        items: structuredClone(items),
+        total: matching.length,
+        limit,
+        offset: params?.before ? 0 : offset,
+        has_more: hasMore,
+        next_cursor: hasMore ? String(offset + items.length) : null,
+      };
+    },
+    async getJobStatuses(jobIds) {
+      const all = await summaries();
+      return structuredClone(all.filter((s) => jobIds.includes(s.job_id)));
+    },
+    async uploadVideo() {
+      return blocked("analyze");
+    },
+    async createJob() {
+      return blocked("analyze");
+    },
+    async reanalyzeJob() {
+      return blocked("reanalyze");
+    },
+    async getJob(jobId) {
+      return structuredClone((await jobDoc(jobId)).job);
+    },
+    async deleteJob() {
+      return blocked("delete");
+    },
+    async getResult(jobId) {
+      return structuredClone((await jobDoc(jobId)).result);
+    },
+    async getCandidateMedia(jobId, candidateId) {
+      return structuredClone((await candidate(jobId, candidateId)).media);
+    },
+    async getFraming(jobId, candidateId) {
+      return structuredClone((await candidate(jobId, candidateId)).framing);
+    },
+    async getClipTimeline(jobId, candidateId, params) {
+      const { timeline } = await candidate(jobId, candidateId);
+      return structuredClone(sliceTimeline(timeline, params));
+    },
+    async getClipCaptions(jobId, candidateId): Promise<ClipCaptions> {
+      const { captions } = await candidate(jobId, candidateId);
+      // A clip whose render has no spoken words: the editor shows its sample line instead, so
+      // the caption looks still have something to show on.
+      if (captions.status === "ready" && captions.lines.length === 0) {
+        return {
+          status: "none",
+          export_id: null,
+          start_s: null,
+          end_s: null,
+          lines: [],
+        };
+      }
+      return structuredClone(captions);
+    },
+    async createExport(request) {
+      const doc = await jobDoc(request.job_id);
+      const saved = doc.candidates[request.candidate_id]?.export;
+      if (saved && matchesSampleExport(request, saved)) {
+        return { export: structuredClone(saved), created: false };
+      }
+      return blocked("export");
+    },
+    async getExport(exportId) {
+      const found = await findExport(exportId);
+      if (!found) {
+        throw notFound(
+          "export_not_found",
+          "This clip isn't part of the sample.",
+        );
+      }
+      return structuredClone(found);
+    },
+    async getArchiveStatus() {
+      return blocked("download-all");
+    },
+    async createHighlights() {
+      return blocked("highlights");
+    },
+    async getHighlights() {
+      throw notFound(
+        "highlights_not_found",
+        "The sample has no highlights video.",
+      );
+    },
+    resolveUrl(url) {
+      return url;
+    },
+  };
+}
+
+export interface SampleCurationInfo {
+  job: SampleCuration | null;
+  tourCandidateId: string | null;
+  tourRank: number | null;
+  totalHidden: number;
+  totalHiddenForLanguage: number;
+}
+
+const metaIndexCache = new Map<string, Promise<SampleIndex>>();
+const metaJobCache = new Map<string, Promise<SampleJob>>();
+
+/** Clear cached sample metadata (for tests). */
+export function resetSampleMetaCache(): void {
+  metaIndexCache.clear();
+  metaJobCache.clear();
+}
+
+/**
+ * Load curation counts and the guided tour's clip for the sample set (or one job in it).
+ * Works with both format 1 (`dropped` array) and format 2 (explicit `curation`).
+ */
+export async function loadSampleCuration(
+  jobId?: string,
+  options: SampleClientOptions = {},
+): Promise<SampleCurationInfo> {
+  const base = (options.base ?? SAMPLE_BASE).replace(/\/+$/, "");
+  const doFetch = options.fetchImpl ?? fetch;
+  const useCache = options.fetchImpl === undefined;
+
+  const getIndex = (): Promise<SampleIndex> => {
+    const load = () =>
+      doFetch(`${base}/index.json`).then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json() as Promise<SampleIndex>;
+      });
+    if (!useCache) return load();
+    let cached = metaIndexCache.get(base);
+    if (!cached) {
+      cached = load();
+      metaIndexCache.set(base, cached);
+      cached.catch(() => metaIndexCache.delete(base));
+    }
+    return cached;
+  };
+
+  const getJob = (id: string): Promise<SampleJob> => {
+    const load = () =>
+      doFetch(`${base}/jobs/${encodeURIComponent(id)}.json`).then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json() as Promise<SampleJob>;
+      });
+    if (!useCache) return load();
+    const key = `${base}:${id}`;
+    let cached = metaJobCache.get(key);
+    if (!cached) {
+      cached = load();
+      metaJobCache.set(key, cached);
+      cached.catch(() => metaJobCache.delete(key));
+    }
+    return cached;
+  };
+
+  const index = await getIndex();
+  const totals = sampleSetCuration(index);
+  if (!jobId) {
+    return {
+      job: null,
+      tourCandidateId: null,
+      tourRank: null,
+      ...totals,
+    };
+  }
+  const jobDropped = (index.dropped ?? []).filter((d) => d.job_id === jobId);
+  const rawDoc = await getJob(jobId);
+  const doc: SampleJob = {
+    ...rawDoc,
+    result: normalizeSampleResult(rawDoc.result, index.format, jobDropped),
+  };
+  const job = curationForJob(index, jobId, doc);
+  const tour = resolveTourCandidate({ ...doc, curation: job });
+  return {
+    job: { ...job, tour_candidate_id: tour.candidateId },
+    tourCandidateId: tour.candidateId,
+    tourRank: tour.rank,
+    ...totals,
+  };
+}

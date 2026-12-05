@@ -63,6 +63,7 @@ import { placementScroll } from "./timeline/placement";
 import { PlayerBar } from "./timeline/player-bar";
 import {
   MOCK_NOTE,
+  SAMPLE_NOTE,
   PLAYER_PENDING_TIMEOUT_MS,
   playerMode,
   wantsPreviews,
@@ -386,7 +387,10 @@ export function StreamTimeline({
   ).length;
   const canRetry =
     mode.kind === "none" ||
-    (mode.kind === "file" && mode.note !== null && mode.note !== MOCK_NOTE);
+    (mode.kind === "file" &&
+      mode.note !== null &&
+      mode.note !== MOCK_NOTE &&
+      mode.note !== SAMPLE_NOTE);
 
   const hoverMoment =
     hoverS !== null ? momentAt(hoverS, ranked, duration) : null;

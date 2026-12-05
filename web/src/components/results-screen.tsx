@@ -60,6 +60,11 @@ import {
 } from "@/lib/clip-export";
 import { analysisRange, rankedRange } from "@/lib/format";
 import { isTrimReset, rememberedTrims, type SavedTrim } from "@/lib/job-state";
+import {
+  blockInSample,
+  isSampleMode,
+  SAMPLE_TOUR_EVENT,
+} from "@/lib/sample-mode";
 import { clipContextOf, displayScores } from "@/lib/score";
 import { TOP_CLIPS } from "@/lib/top-clips";
 
@@ -309,8 +314,36 @@ function ResultsView({
   const [view, setView] = useState<ResultsView>(storedView);
   const [highlightsOpen, setHighlightsOpen] = useState(false);
   const [reanalyzeOpen, setReanalyzeOpen] = useState(false);
+  const [curation, setCuration] = useState<{
+    top: number;
+    label: string;
+  } | null>(null);
 
   useEffect(() => preloadWhenIdle(), []);
+
+  useEffect(() => {
+    if (!isSampleMode()) return;
+    let cancelled = false;
+    import("@/lib/api/sample")
+      .then((mod) =>
+        mod.loadSampleCuration(jobId).then((info) => {
+          if (cancelled || !info.job) return;
+          const label = mod.formatCurationLabel(
+            info.job.hidden_for_language,
+            info.job.hidden,
+          );
+          if (label) setCuration({ top: info.job.top, label });
+        }),
+      )
+      .catch(() => {});
+    const onTourRestart = () =>
+      setView((current) => (current === "timeline" ? storedView() : current));
+    window.addEventListener(SAMPLE_TOUR_EVENT, onTourRestart);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(SAMPLE_TOUR_EVENT, onTourRestart);
+    };
+  }, [jobId]);
 
   const { vod } = result;
   const candidates = result.candidates;
@@ -444,7 +477,9 @@ function ResultsView({
         avatarUrl={summary?.profile_image_url}
         reused={reused}
         range={analysisRange(rankedRange(result, options), vod.duration_s)}
-        onReanalyze={() => setReanalyzeOpen(true)}
+        onReanalyze={() => {
+          if (!blockInSample("reanalyze")) setReanalyzeOpen(true);
+        }}
         onDismissReused={() => replaceParam("reused", null)}
       />
       {/* Positioned, so the header's glow fades out under it, not over it. */}
@@ -458,7 +493,11 @@ function ResultsView({
           rendering={rendering}
           notes={notes}
           highlightsReadyS={highlightsReadyS}
-          onOpenHighlights={() => setHighlightsOpen(true)}
+          curation={curation}
+          onOpenHighlights={() => {
+            // Sample mode (#347): a highlights video renders on a PC; the note says so.
+            if (!blockInSample("highlights")) setHighlightsOpen(true);
+          }}
         />
 
         {top.length === 0 ? (
@@ -481,6 +520,7 @@ function ResultsView({
           <ol
             role="list"
             aria-label="Clips"
+            data-tour="clips"
             className="grid grid-cols-1 gap-x-10 gap-y-9 xl:grid-cols-2"
           >
             {top.map((candidate) => (

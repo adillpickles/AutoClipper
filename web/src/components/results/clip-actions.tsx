@@ -136,6 +136,7 @@ export function ClipLabeledActions({
         size="lg"
         href={editHref(jobId, candidate)}
         aria-label={`Edit ${subject}`}
+        data-tour="clip-edit"
         // Snug on a phone, where the three share 343px, evenly spaced; at the end from 640px.
         className="max-sm:px-3.5 sm:ml-auto"
       >
