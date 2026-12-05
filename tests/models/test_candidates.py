@@ -17,6 +17,7 @@ from autoclipper.models.candidates import (
     MomentInput,
     candidate_params_for,
     generate_candidates,
+    generate_candidates_with_trace,
 )
 from autoclipper.schemas import CLIP_LENGTHS_S, ClipLength
 from autoclipper.synthetic import generate_dataset
@@ -475,3 +476,87 @@ def test_the_whole_vod_as_bounds_changes_nothing() -> None:
 def test_bounds_outside_the_vod_are_rejected(bounds: tuple[float, float]) -> None:
     with pytest.raises(ValueError, match="bounds_s"):
         generate_candidates(scores_with_peaks(600.0, {}), duration_s=600.0, bounds_s=bounds)
+
+
+def test_trace_preserves_full_precision_on_near_tie_and_partial_edge_smoothing() -> None:
+    """Four-decimal rounding would flatten `[0, 0.00001, 0.00004, 0.00001, 0]` into zeros even
+    though window 2 wins and carries score `0.00004` (#354)."""
+    raw = [0.0, 0.00001, 0.00004, 0.00001, 0.0]
+    scores = pl.DataFrame(
+        {
+            "window_id": [f"v:w{i}" for i in range(len(raw))],
+            "start_s": [i * 10.0 for i in range(len(raw))],
+            "end_s": [(i + 1) * 10.0 for i in range(len(raw))],
+            "score": raw,
+        }
+    )
+
+    candidates, trace = generate_candidates_with_trace(scores, duration_s=50.0)
+
+    assert trace is not None
+    assert list(trace.scores) == raw
+    expected_smoothed = [
+        (raw[0] + raw[1]) / 2,
+        (raw[0] + raw[1] + raw[2]) / 3,
+        (raw[1] + raw[2] + raw[3]) / 3,
+        (raw[2] + raw[3] + raw[4]) / 3,
+        (raw[3] + raw[4]) / 2,
+    ]
+    assert list(trace.smoothed) == pytest.approx(expected_smoothed, rel=1e-12, abs=0.0)
+    assert trace.peak_indices == (2,)
+    assert trace.kept_peak_indices == (2,)
+    assert len(candidates) == 1
+    assert candidates[0].score == 0.00004
+    assert trace.scores[2] == candidates[0].score
+
+    # JSON roundtrip must keep the winner distinct from its neighbours.
+    doc = AnalysisResult(
+        generated_at=datetime(2026, 10, 19, 15, 0, tzinfo=UTC),
+        vod=VodSummary(
+            video_id="v",
+            title="t",
+            broadcaster_id="b",
+            broadcaster_display_name="B",
+            duration_s=50.0,
+            created_at=datetime(2026, 10, 19, 14, 0, tzinfo=UTC),
+        ),
+        scorer=ScorerInfo(kind="heuristic", name="chat_loudness"),
+        n_viewer_clips_total=0,
+        candidates=tuple(candidates),
+        n_windows=5,
+        window_scores=trace,
+    )
+    reloaded = AnalysisResult.model_validate_json(doc.model_dump_json())
+    assert reloaded.window_scores is not None
+    assert reloaded.window_scores.scores[2] > reloaded.window_scores.scores[1] > 0.0
+    assert reloaded.window_scores.scores[2] == reloaded.candidates[0].score
+
+
+def test_trace_rejects_variable_end_times_but_keeps_short_vod_tail() -> None:
+    """`WindowScores` reconstructs window `i` as `[start_s + i*stride_s, min(...+window_s, dur))`,
+    so variable middle ends must omit the trace while a clamped final VOD tail is kept (#354)."""
+    variable_ends = pl.DataFrame(
+        {
+            "window_id": ["w0", "w1", "w2"],
+            "start_s": [0.0, 10.0, 20.0],
+            "end_s": [10.0, 16.0, 30.0],
+            "score": [0.5, 3.0, 0.2],
+        }
+    )
+    candidates_var, trace_var = generate_candidates_with_trace(variable_ends, duration_s=30.0)
+    assert candidates_var
+    assert trace_var is None
+
+    short_tail = pl.DataFrame(
+        {
+            "window_id": ["w0", "w1", "w2"],
+            "start_s": [0.0, 10.0, 20.0],
+            "end_s": [10.0, 20.0, 26.0],
+            "score": [0.5, 3.0, 0.2],
+        }
+    )
+    candidates_tail, trace_tail = generate_candidates_with_trace(short_tail, duration_s=26.0)
+    assert candidates_tail
+    assert trace_tail is not None
+    assert (trace_tail.start_s, trace_tail.window_s, trace_tail.stride_s) == (0.0, 10.0, 10.0)
+    assert len(trace_tail.scores) == 3

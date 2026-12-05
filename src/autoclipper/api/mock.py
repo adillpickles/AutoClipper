@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import Final
 from urllib.parse import quote
 
+import polars as pl
+
 from autoclipper.analysis import (
     Activity,
     AnalysisResult,
@@ -24,12 +26,14 @@ from autoclipper.analysis import (
     ScorerInfo,
     SignalDetail,
     SignalStrength,
+    ViewerMoment,
     VodSummary,
     WindowScores,
 )
 from autoclipper.export.reframe import DEFAULT_FACECAM_FRACTION
 from autoclipper.ffmpeg import ffmpeg_command, run_command
 from autoclipper.fsutil import replace_with_retry
+from autoclipper.models.candidates import CandidateParams, generate_candidates_with_trace
 from autoclipper.schemas import (
     ApiError,
     ChannelInfo,
@@ -294,11 +298,13 @@ def mock_window_scores(
     *,
     suppressed_peaks: tuple[tuple[float, float], ...] = (),
 ) -> WindowScores:
-    """Made-up per-window scores matching the mock candidates (#354).
+    """Made-up per-window scores run through the production peak finder (#354).
 
     Builds one 10 s window per step across ``duration_s`` with peaks at each candidate's midpoint
     (matching ``candidate.score``) and optional secondary bumps within 60 s so mock mode shows
-    both kept and suppressed peaks. Measures nothing, like the rest of the mock.
+    both kept and suppressed peaks, then runs `generate_candidates_with_trace` so ``smoothed``,
+    ``peak_indices`` and ``kept_peak_indices`` always agree with the real generator. Measures
+    nothing, like the rest of the mock.
     """
     window_s = 10.0
     n = math.ceil(duration_s / window_s)
@@ -310,53 +316,43 @@ def mock_window_scores(
     raw: list[float] = []
     for i in range(n):
         t = (i + 0.5) * window_s
-        val = -0.35 + 0.2 * math.sin(i * 0.85) + 0.12 * math.cos(i * 1.9)
+        val = 0.0
         for c in candidates:
             mid = (c.start_s + c.end_s) / 2
             val = max(val, c.score * math.exp(-(((t - mid) / 16.0) ** 2)))
         for at_s, strength in suppressed_peaks:
             val = max(val, strength * math.exp(-(((t - at_s) / 10.0) ** 2)))
-        raw.append(round(val, 4))
-    # Pin each candidate's peak window to its exact candidate score.
+        raw.append(val)
+    # Pin each candidate's peak window and any synthetic secondary peak to its target score.
     for c in candidates:
-        raw[cand_indices[c.candidate_id]] = round(float(c.score), 4)
-    smoothed = tuple(
-        round(sum(raw[max(0, i - 1) : min(n, i + 2)]) / (min(n, i + 2) - max(0, i - 1)), 4)
-        for i in range(n)
+        raw[cand_indices[c.candidate_id]] = float(c.score)
+    for at_s, strength in suppressed_peaks:
+        idx = min(n - 1, max(0, int(at_s // window_s)))
+        raw[idx] = float(strength)
+    scores_df = pl.DataFrame(
+        {
+            "window_id": [f"mock:w{i:04d}" for i in range(n)],
+            "start_s": [i * window_s for i in range(n)],
+            "end_s": [min((i + 1) * window_s, duration_s) for i in range(n)],
+            "score": raw,
+        }
     )
-    peak_set: set[int] = set()
-    for i in range(n):
-        left = smoothed[i - 1] if i > 0 else -math.inf
-        right = smoothed[i + 1] if i + 1 < n else -math.inf
-        if smoothed[i] > left and smoothed[i] > right:
-            lo_i = max(0, i - 1)
-            hi_i = min(n - 1, i + 1)
-            best = max(range(lo_i, hi_i + 1), key=lambda k: raw[k])
-            peak_set.add(best)
-    # Include discovered/`both` candidate peaks; viewer-clips-only may not be a local peak.
-    for c in candidates:
-        if c.source != "viewer_clips":
-            peak_set.add(cand_indices[c.candidate_id])
-    peaks = sorted(peak_set)
-    kept: list[int] = []
-    for idx in sorted(peaks, key=lambda k: (-raw[k], k)):
-        if all(abs(idx - k) * window_s >= 60.0 for k in kept):
-            kept.append(idx)
-    return WindowScores(
-        start_s=0.0,
-        window_s=window_s,
-        stride_s=window_s,
-        scores=tuple(raw),
-        smoothed=smoothed,
-        smooth_windows=3,
-        min_gap_s=60.0,
+    _, trace = generate_candidates_with_trace(
+        scores_df,
+        duration_s=duration_s,
+        params=CandidateParams(smooth_windows=3, min_gap_s=60.0),
         rules_applied=False,
-        peak_indices=tuple(peaks),
-        kept_peak_indices=tuple(sorted(kept)),
-        candidate_peaks=tuple(
-            CandidatePeak(candidate_id=c.candidate_id, window_index=cand_indices[c.candidate_id])
-            for c in candidates
-        ),
+    )
+    assert trace is not None
+    return trace.model_copy(
+        update={
+            "candidate_peaks": tuple(
+                CandidatePeak(
+                    candidate_id=c.candidate_id, window_index=cand_indices[c.candidate_id]
+                )
+                for c in candidates
+            )
+        }
     )
 
 
@@ -364,6 +360,11 @@ EXAMPLE_WINDOW_SCORES: Final = mock_window_scores(
     360.0,
     _EXAMPLE_CANDIDATES,
     suppressed_peaks=((175.0, 2.05),),
+)
+
+EXAMPLE_VIEWER_MOMENTS: Final = (
+    ViewerMoment(start_s=44.0, end_s=60.0, n_clips=1),
+    ViewerMoment(start_s=124.0, end_s=146.0, n_clips=3),
 )
 
 
@@ -379,6 +380,7 @@ def _example_result(video_id: str) -> AnalysisResult:
         n_windows=36,
         activity=EXAMPLE_ACTIVITY,
         window_scores=EXAMPLE_WINDOW_SCORES,
+        viewer_moments=EXAMPLE_VIEWER_MOMENTS,
     )
 
 

@@ -286,16 +286,38 @@ class CandidatePeak(_Model):
     window_index: int = Field(ge=0)
 
 
+class ViewerMoment(_Model):
+    """One merged Twitch viewer-clip moment on the VOD (§ 4.1, #354).
+
+    Intervals come from `merge_clips_into_moments` across the whole VOD (overlapping clips or
+    clips within 5 s merged), independent of which candidates were returned. Contains no raw
+    clip IDs, URLs or creator names.
+    """
+
+    start_s: FiniteFloat = Field(ge=0)
+    end_s: FiniteFloat
+    n_clips: int = Field(ge=1)
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.end_s <= self.start_s:
+            raise ValueError("viewer_moment end_s must be after start_s")
+        return self
+
+
 class WindowScores(_Model):
     """Per-window rank scores and peak-selection trace inside the ranked span (§ 4.1, #354).
 
     Window ``i`` covers ``[start_s + i * stride_s, min(start_s + i * stride_s + window_s,
-    vod.duration_s))``, matching the rows scored by `autoclipper.analyze`. ``scores`` holds the
-    rank scores that entered candidate generation (after the #192 ranking rules when
-    ``rules_applied`` is true); ``smoothed`` is the centred rolling mean over ``smooth_windows``
-    windows used for peak picking. ``peak_indices`` lists every snapped local maximum before
-    ``min_gap_s`` non-max suppression; ``kept_peak_indices`` is the subset that survived;
-    ``candidate_peaks`` maps each returned candidate to its peak window index.
+    vod.duration_s))``, matching every row scored by `autoclipper.analyze`. ``scores`` holds the
+    full-precision rank scores that entered candidate generation (after the #192 ranking rules
+    when ``rules_applied`` is true); ``smoothed`` is the recorded full-precision centred rolling
+    mean over ``smooth_windows`` windows with partial edge windows (``min_samples=1``).
+    ``peak_indices`` lists every unique snapped peak window (each smoothed local maximum moved
+    to the highest raw score within its smoothing span) before ``min_gap_s`` non-max
+    suppression; ``kept_peak_indices`` is the subset that survived (ordered by raw score
+    descending, ties to earlier window start); ``candidate_peaks`` maps each returned candidate
+    to its peak window index.
     """
 
     start_s: FiniteFloat = Field(ge=0)
@@ -366,6 +388,20 @@ class AnalysisResult(_Model):
     # Exact per-window rank scores and peak/candidate selection trace inside the ranked span
     # (#354). Omitted when no windows were scored (`no_signals`), and in files saved before it.
     window_scores: WindowScores | None = Field(default=None, exclude_if=lambda v: v is None)
+    # Merged Twitch viewer-clip moments across the whole VOD (#354), independent of returned
+    # candidates. Omitted when viewer clips were unavailable or in files saved before it.
+    viewer_moments: tuple[ViewerMoment, ...] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+
+    def without_walkthrough_fields(self) -> Self:
+        """Return a copy omitting the #354 walkthrough fields for pre-#354 Python ``1.1`` readers.
+
+        Python ``AnalysisResult`` uses ``extra="forbid"``, so older servers/CLIs cannot validate
+        files containing ``window_scores`` or ``viewer_moments``. Use this helper when exporting
+        a persisted result for an older Python reader.
+        """
+        return self.model_copy(update={"window_scores": None, "viewer_moments": None})
 
     @model_validator(mode="after")
     def _check(self) -> Self:
@@ -430,8 +466,24 @@ class AnalysisResult(_Model):
         if total is None:
             if any(c.source != "discovered" for c in self.candidates):
                 raise ValueError("without viewer clips every candidate must be 'discovered'")
-        elif any(c.n_viewer_clips > total for c in self.candidates):
-            raise ValueError("a candidate has more viewer clips than n_viewer_clips_total")
+            if self.viewer_moments is not None:
+                raise ValueError("viewer_moments must be null when viewer clips are missing")
+        else:
+            if any(c.n_viewer_clips > total for c in self.candidates):
+                raise ValueError("a candidate has more viewer clips than n_viewer_clips_total")
+            if self.viewer_moments is not None:
+                prev_key: tuple[float, float] | None = None
+                moment_clips = 0
+                for vm in self.viewer_moments:
+                    if vm.end_s > self.vod.duration_s + _RANGE_TOLERANCE_S:
+                        raise ValueError("viewer_moments extends past vod.duration_s")
+                    key = (vm.start_s, vm.end_s)
+                    if prev_key is not None and key < prev_key:
+                        raise ValueError("viewer_moments must be sorted by start_s, then end_s")
+                    prev_key = key
+                    moment_clips += vm.n_clips
+                if moment_clips > total:
+                    raise ValueError("viewer_moments clip count exceeds n_viewer_clips_total")
         return self
 
 
