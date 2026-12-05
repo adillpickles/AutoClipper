@@ -1167,17 +1167,53 @@ namespace AutoClipper.Launcher
             }
         }
 
-        private static bool TryMatchUserDataDirSwitch(string arg, out bool hasEquals, out string inlineValue)
+        private static bool IsAsciiLetter(char c)
         {
-            hasEquals = false;
+            return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+        }
+
+        /// <summary>
+        /// True only for a fully qualified Windows drive path (<c>C:\...</c> / <c>C:/...</c>) or
+        /// standard UNC share path (<c>\\server\share...</c>). Rejects relative, drive-relative
+        /// (<c>C:foo</c>), current-drive-relative (<c>\foo</c>), and malformed paths without throwing.
+        /// </summary>
+        public static bool IsFullyQualifiedWindowsPath(string path)
+        {
+            if (string.IsNullOrEmpty(path))
+            {
+                return false;
+            }
+            // Drive-qualified: e.g. C:\foo or C:/foo
+            if (path.Length >= 3 && IsAsciiLetter(path[0]) && path[1] == ':' && (path[2] == '\\' || path[2] == '/'))
+            {
+                return true;
+            }
+            // Standard UNC: \\server\share (reject \\?\ device paths, \\.\, or missing share)
+            if (path.Length >= 5 && path[0] == '\\' && path[1] == '\\'
+                && path[2] != '\\' && path[2] != '/' && path[2] != '?' && path[2] != '.')
+            {
+                int sep = path.IndexOfAny(new char[] { '\\', '/' }, 3);
+                return sep > 2 && sep + 1 < path.Length && path[sep + 1] != '\\' && path[sep + 1] != '/';
+            }
+            return false;
+        }
+
+        private static bool TryMatchUserDataDirSwitch(
+            string arg,
+            out bool isExactDoubleDashEquals,
+            out string inlineValue)
+        {
+            isExactDoubleDashEquals = false;
             inlineValue = null;
             if (string.IsNullOrEmpty(arg))
             {
                 return false;
             }
             string body = null;
+            bool isDoubleDash = false;
             if (arg.StartsWith("--", StringComparison.Ordinal))
             {
+                isDoubleDash = true;
                 body = arg.Substring(2);
             }
             else if (arg[0] == '-' || arg[0] == '/')
@@ -1190,8 +1226,10 @@ namespace AutoClipper.Launcher
             }
             if (body.StartsWith("user-data-dir=", StringComparison.OrdinalIgnoreCase))
             {
-                hasEquals = true;
                 inlineValue = body.Substring("user-data-dir=".Length);
+                // Chrome's Windows startup parser (install_util.cc) only recognizes exact lowercase
+                // `--user-data-dir=`; any other spelling makes the effective profile ambiguous.
+                isExactDoubleDashEquals = isDoubleDash && body.StartsWith("user-data-dir=", StringComparison.Ordinal);
                 return true;
             }
             if (string.Equals(body, "user-data-dir", StringComparison.OrdinalIgnoreCase))
@@ -1203,11 +1241,11 @@ namespace AutoClipper.Launcher
 
         /// <summary>
         /// Extract Chromium's effective <c>--user-data-dir=&lt;dir&gt;</c> value from a parsed
-        /// command line: stops switch parsing at <c>--</c>, ignores positional arguments (Chromium
-        /// requires <c>=</c> for switch values), and returns null whenever the effective profile
-        /// cannot be established unambiguously (absent, empty, relative, malformed, or conflicting
-        /// duplicate switches, since <c>chrome_elf</c> and <c>base::CommandLine</c> disagree on
-        /// duplicate <c>--user-data-dir</c> flags).
+        /// command line: stops switch parsing at <c>--</c>, accepts only the exact
+        /// <c>--user-data-dir=</c> spelling the launcher emits with a fully qualified drive or UNC
+        /// path, and returns null (never throwing) whenever another spelling (<c>-user-data-dir</c>,
+        /// <c>/user-data-dir</c>, etc.), conflicting duplicates, or a relative/malformed value makes
+        /// the effective profile ambiguous.
         /// </summary>
         public static string ExtractEffectiveUserDataDir(string commandLine)
         {
@@ -1224,24 +1262,24 @@ namespace AutoClipper.Launcher
                 {
                     break;
                 }
-                bool hasEquals;
+                bool isExactDoubleDashEquals;
                 string inlineValue;
-                if (!TryMatchUserDataDirSwitch(arg, out hasEquals, out inlineValue))
+                if (!TryMatchUserDataDirSwitch(arg, out isExactDoubleDashEquals, out inlineValue))
                 {
                     continue;
                 }
-                if (!hasEquals || string.IsNullOrEmpty(inlineValue))
-                {
-                    return null;
-                }
-                string trimmed = inlineValue.Trim();
-                if (trimmed.Length == 0 || !Path.IsPathRooted(trimmed))
+                if (!isExactDoubleDashEquals || string.IsNullOrEmpty(inlineValue))
                 {
                     return null;
                 }
                 string normalized;
                 try
                 {
+                    string trimmed = inlineValue.Trim();
+                    if (!IsFullyQualifiedWindowsPath(trimmed))
+                    {
+                        return null;
+                    }
                     normalized = Path.GetFullPath(trimmed).TrimEnd('\\', '/');
                 }
                 catch
@@ -1259,8 +1297,8 @@ namespace AutoClipper.Launcher
         }
 
         /// <summary>
-        /// Whether a parsed process command line's EFFECTIVE <c>--user-data-dir</c> switch matches
-        /// AutoClipper's profile folder (last switch wins, stops at <c>--</c>, positional args ignored).
+        /// Whether a parsed process command line unambiguously sets AutoClipper's profile folder
+        /// via the exact <c>--user-data-dir=</c> switch before <c>--</c>.
         /// </summary>
         public static bool CommandLineUsesProfile(string commandLine, string profileDir)
         {
@@ -1271,7 +1309,12 @@ namespace AutoClipper.Launcher
             string expected;
             try
             {
-                expected = Path.GetFullPath(profileDir).TrimEnd('\\', '/');
+                string trimmedProfile = profileDir.Trim();
+                if (!IsFullyQualifiedWindowsPath(trimmedProfile))
+                {
+                    return false;
+                }
+                expected = Path.GetFullPath(trimmedProfile).TrimEnd('\\', '/');
             }
             catch
             {
