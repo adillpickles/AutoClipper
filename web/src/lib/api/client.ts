@@ -8,9 +8,12 @@ import { withJobEvents } from "@/lib/api/events";
 import { createHttpClient } from "@/lib/api/http";
 import {
   apiMode,
+  isMockMode,
   isSampleMode,
+  resolveApiOrigin,
   type ApiClientConfig,
   type ApiMode,
+  type RuntimeApiConfig,
 } from "@/lib/api/mode";
 import { TOP_CLIPS } from "@/lib/top-clips";
 import type {
@@ -134,21 +137,15 @@ export interface ApiClient {
 /** How often to poll status endpoints while work is queued or running (§ 9.1). */
 export const POLL_INTERVAL_MS = 2000;
 
-export { apiMode, isSampleMode, type ApiClientConfig, type ApiMode };
-
-/** Resolve the configured API origin, or `null` when the browser answers (mock or sample). */
-export function resolveApiOrigin(config?: ApiClientConfig): string | null {
-  if (apiMode(config) !== "http") return null;
-  return (config?.origin ?? process.env.NEXT_PUBLIC_API_ORIGIN ?? "").trim();
-}
-
-/**
- * Whether the browser answers the app's requests itself, with no server behind it: the mock
- * (`mock`) or the read-only sample analyses (`sample`, #347; `isSampleMode` tells them apart).
- */
-export function isMockMode(config?: ApiClientConfig): boolean {
-  return resolveApiOrigin(config) === null;
-}
+export {
+  apiMode,
+  isMockMode,
+  isSampleMode,
+  resolveApiOrigin,
+  type ApiClientConfig,
+  type ApiMode,
+  type RuntimeApiConfig,
+};
 
 /** Build the HTTP client, the in-browser mock client or the sample client from configuration. */
 export function createApiClient(

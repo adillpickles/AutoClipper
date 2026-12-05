@@ -1,17 +1,21 @@
-// Fetches the sample set a sample-mode build serves (#347), before `next build` (`prebuild`).
+// Fetches and validates the sample set a sample-mode build serves (#347), run explicitly by
+// `npm run build:sample` (never a `prebuild` hook, so plain `npm run build` and the desktop
+// installer build stay untouched).
 //
-// Only for `NEXT_PUBLIC_API_MODE=sample`; any other build returns at once. The set's media can't
-// be in git, so the build downloads it: `SAMPLE_DATA_URL` (a zip made by
-// `scripts/export_sample.py --zip`, by default the `sample-data-v1` release asset) is unpacked
-// into `public/<NEXT_PUBLIC_SAMPLE_BASE>` (`public/sample`). A set already there is kept, so
-// local builds and the e2e tests' synthetic set (`make-test-sample.mjs`) never download. Set
-// `SAMPLE_DATA_SHA256` to check the download. Environment files (.env.local, ...) are read the
-// way Next reads them.
+// Two explicit modes:
+//   1. Local fixture (`SAMPLE_DATA_DIR=<path>`): validates an already-built local sample folder
+//      (e.g. `public/sample-test` in e2e or a local `scripts/export_sample.py` output) and stages
+//      it into `public/<NEXT_PUBLIC_SAMPLE_BASE>` if different.
+//   2. Remote download (`SAMPLE_DATA_URL`, default the `sample-data-v1` release asset): REQUIRES
+//      a pinned 64-hex `SAMPLE_DATA_SHA256`. Cached assets are reused only when `.sample-meta.json`
+//      matches both the requested URL and SHA-256 and `index.json` validates.
 
 import { createHash } from "node:crypto";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
+  readFileSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -22,11 +26,14 @@ import { crc32, inflateRawSync } from "node:zlib";
 
 import nextEnv from "@next/env";
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-nextEnv.loadEnvConfig(root, false, { info: () => {}, error: console.error });
+const DEFAULT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 export const DEFAULT_SAMPLE_DATA_URL =
   "https://github.com/adillpickles/AutoClipper/releases/download/sample-data-v1/sample-data-v1.zip";
+
+const META_FILENAME = ".sample-meta.json";
+const SHA256_RE = /^[0-9a-f]{64}$/;
+const SUPPORTED_FORMATS = new Set([1, 2]);
 
 /**
  * The files in a zip archive (`buffer`), stored or deflated, as `{ name, data }`. Throws on
@@ -94,69 +101,237 @@ export function unzip(buffer) {
   return files;
 }
 
-/** Write `files` into `folder` (replacing it), through a temporary folder beside it. */
-export function writeFolder(files, folder) {
-  const partial = `${folder}.part`;
-  rmSync(partial, { recursive: true, force: true });
-  for (const { name, data } of files) {
-    const target = resolve(partial, name);
-    if (!target.startsWith(resolve(partial) + sep)) {
-      throw new Error(`${name}: unsafe path`);
-    }
-    mkdirSync(dirname(target), { recursive: true });
-    writeFileSync(target, data);
+/** Collect every relative `media/...` string anywhere inside a JSON value. */
+function collectMediaPaths(value, out) {
+  if (typeof value === "string") {
+    if (value.startsWith("media/")) out.add(value);
+  } else if (Array.isArray(value)) {
+    for (const item of value) collectMediaPaths(item, out);
+  } else if (value && typeof value === "object") {
+    for (const item of Object.values(value)) collectMediaPaths(item, out);
   }
-  rmSync(folder, { recursive: true, force: true });
-  renameSync(partial, folder);
 }
 
-async function main() {
-  const mode = (process.env.NEXT_PUBLIC_API_MODE ?? "").trim().toLowerCase();
-  if (mode !== "sample") return;
-  const base = (
-    process.env.NEXT_PUBLIC_SAMPLE_BASE?.trim() || "/sample"
-  ).replace(/^\/+|\/+$/g, "");
-  const folder = join(root, "public", ...base.split("/"));
-  if (existsSync(join(folder, "index.json"))) {
-    console.log(`sample set: using ${folder}`);
-    return;
+/**
+ * Validate a sample set folder on disk: `index.json` parses, uses a supported format, every
+ * listed job has its JSON file, and every referenced `media/...` asset exists.
+ */
+export function validateSampleFolder(folder) {
+  const indexPath = join(folder, "index.json");
+  if (!existsSync(indexPath)) {
+    throw new Error(`${folder} has no index.json`);
   }
-  const url = process.env.SAMPLE_DATA_URL?.trim() || DEFAULT_SAMPLE_DATA_URL;
-  console.log(`sample set: downloading ${url}`);
-  const response = await fetch(url, { redirect: "follow" });
+  let index;
+  try {
+    index = JSON.parse(readFileSync(indexPath, "utf8"));
+  } catch (error) {
+    throw new Error(`index.json isn't valid JSON: ${error.message}`);
+  }
+  if (!SUPPORTED_FORMATS.has(index.format)) {
+    throw new Error(`unsupported sample format: ${String(index.format)}`);
+  }
+  if (!Array.isArray(index.jobs) || index.jobs.length === 0) {
+    throw new Error("index.json lists no sample jobs");
+  }
+  const media = new Set();
+  collectMediaPaths(index, media);
+  for (const job of index.jobs) {
+    const jobFile = join(folder, "jobs", `${job.job_id}.json`);
+    if (!existsSync(jobFile)) {
+      throw new Error(`missing jobs/${job.job_id}.json`);
+    }
+    let doc;
+    try {
+      doc = JSON.parse(readFileSync(jobFile, "utf8"));
+    } catch (error) {
+      throw new Error(
+        `jobs/${job.job_id}.json isn't valid JSON: ${error.message}`,
+      );
+    }
+    collectMediaPaths(doc, media);
+  }
+  for (const rel of media) {
+    const target = resolve(folder, rel);
+    if (!target.startsWith(resolve(folder) + sep) || !existsSync(target)) {
+      throw new Error(`missing sample media: ${rel}`);
+    }
+  }
+  return index;
+}
+
+/** Swap `staged` into `folder`, restoring the previous `folder` if replacement fails. */
+function swapFolder(staged, folder) {
+  const old = `${folder}.old`;
+  rmSync(old, { recursive: true, force: true });
+  if (existsSync(folder)) {
+    renameSync(folder, old);
+  }
+  try {
+    renameSync(staged, folder);
+  } catch (error) {
+    if (existsSync(old) && !existsSync(folder)) {
+      renameSync(old, folder);
+    }
+    throw error;
+  }
+  rmSync(old, { recursive: true, force: true });
+}
+
+/** Write `files` into `folder` (replacing it safely), through a temporary folder beside it. */
+export function writeFolder(files, folder, meta = null) {
+  mkdirSync(dirname(folder), { recursive: true });
+  const partial = `${folder}.part`;
+  rmSync(partial, { recursive: true, force: true });
+  try {
+    for (const { name, data } of files) {
+      const target = resolve(partial, name);
+      if (!target.startsWith(resolve(partial) + sep)) {
+        throw new Error(`${name}: unsafe path`);
+      }
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, data);
+    }
+    const index = validateSampleFolder(partial);
+    if (meta !== null) {
+      writeFileSync(
+        join(partial, META_FILENAME),
+        JSON.stringify({ ...meta, format: index.format }, null, 2) + "\n",
+      );
+    }
+    swapFolder(partial, folder);
+    return index;
+  } catch (error) {
+    rmSync(partial, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+function readMeta(folder) {
+  const path = join(folder, META_FILENAME);
+  if (!existsSync(path)) return null;
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fetch or validate the sample set according to `env` (for `npm run build:sample` and tests).
+ * Returns `{ status, folder, files? }`.
+ *
+ * @param {{
+ *   env?: Record<string, string | undefined>;
+ *   root?: string;
+ *   fetchImpl?: typeof fetch;
+ *   log?: (line: string) => void;
+ * }} [options]
+ */
+export async function fetchSample({
+  env = /** @type {Record<string, string | undefined>} */ (process.env),
+  root = DEFAULT_ROOT,
+  fetchImpl = fetch,
+  log = console.log,
+} = {}) {
+  const mode = (env.NEXT_PUBLIC_API_MODE ?? "").trim().toLowerCase();
+  if (mode !== "sample") {
+    return { status: "skipped", folder: null };
+  }
+  const base = (env.NEXT_PUBLIC_SAMPLE_BASE?.trim() || "/sample").replace(
+    /^\/+|\/+$/g,
+    "",
+  );
+  const folder = join(root, "public", ...base.split("/"));
+
+  // Explicit local fixture path: validate and use (copying if outside `folder`).
+  const localDirRaw = env.SAMPLE_DATA_DIR?.trim();
+  if (localDirRaw) {
+    const localDir = resolve(root, localDirRaw);
+    const index = validateSampleFolder(localDir);
+    if (resolve(localDir) !== resolve(folder)) {
+      mkdirSync(dirname(folder), { recursive: true });
+      const partial = `${folder}.part`;
+      rmSync(partial, { recursive: true, force: true });
+      try {
+        cpSync(localDir, partial, { recursive: true });
+        writeFileSync(
+          join(partial, META_FILENAME),
+          JSON.stringify(
+            { source: "local", dir: localDir, format: index.format },
+            null,
+            2,
+          ) + "\n",
+        );
+        swapFolder(partial, folder);
+      } catch (error) {
+        rmSync(partial, { recursive: true, force: true });
+        throw error;
+      }
+    }
+    log(`sample set: using local fixture ${localDir}`);
+    return { status: "local", folder };
+  }
+
+  // Remote download: pinned SHA-256 is mandatory.
+  const url = env.SAMPLE_DATA_URL?.trim() || DEFAULT_SAMPLE_DATA_URL;
+  const expected = env.SAMPLE_DATA_SHA256?.trim().toLowerCase() ?? "";
+  if (!SHA256_RE.test(expected)) {
+    throw new Error(
+      "SAMPLE_DATA_SHA256 is required for remote sample builds (expected a 64-character hex SHA-256 digest; set SAMPLE_DATA_DIR for a local fixture)",
+    );
+  }
+
+  // Reuse cached assets only when URL, digest and folder contents all match.
+  const meta = readMeta(folder);
+  if (meta && meta.url === url && meta.sha256 === expected) {
+    try {
+      validateSampleFolder(folder);
+      log(
+        `sample set: reusing verified cache in ${folder} (${expected.slice(0, 12)})`,
+      );
+      return { status: "cached", folder };
+    } catch {
+      // Cache is incomplete or damaged: re-download below.
+    }
+  }
+
+  log(`sample set: downloading ${url}`);
+  const response = await fetchImpl(url, { redirect: "follow" });
   if (!response.ok) {
     throw new Error(
       `downloading the sample set failed: HTTP ${response.status}`,
     );
   }
   const buffer = Buffer.from(await response.arrayBuffer());
-  const expected = process.env.SAMPLE_DATA_SHA256?.trim().toLowerCase();
-  if (expected) {
-    const actual = createHash("sha256").update(buffer).digest("hex");
-    if (actual !== expected) {
-      throw new Error(
-        `the sample set's SHA-256 is ${actual}, expected ${expected}`,
-      );
-    }
+  const actual = createHash("sha256").update(buffer).digest("hex");
+  if (actual !== expected) {
+    throw new Error(
+      `the sample set's SHA-256 is ${actual}, expected ${expected}`,
+    );
   }
   const files = unzip(buffer);
   if (!files.some((file) => file.name === "index.json")) {
     throw new Error("the sample zip has no index.json at its top");
   }
-  writeFolder(files, folder);
-  console.log(
+  writeFolder(files, folder, { source: "remote", url, sha256: expected });
+  log(
     `sample set: ${files.length} files (${(buffer.length / 1e6).toFixed(1)} MB) in ${folder}`,
   );
+  return { status: "downloaded", folder, files: files.length };
 }
 
 if (
   process.argv[1] &&
   resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 ) {
-  main().catch((error) => {
+  nextEnv.loadEnvConfig(DEFAULT_ROOT, false, {
+    info: () => {},
+    error: console.error,
+  });
+  fetchSample().catch((error) => {
     console.error(`sample set: ${error.message}`);
     console.error(
-      "A sample-mode build needs the sample set: set SAMPLE_DATA_URL, or put the set in public/sample (docs/development/deploy.md).",
+      "A sample-mode build needs a verified sample set: set SAMPLE_DATA_SHA256 (and SAMPLE_DATA_URL if custom), or set SAMPLE_DATA_DIR for a local set (docs/development/deploy.md).",
     );
     process.exit(1);
   });
