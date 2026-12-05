@@ -346,7 +346,7 @@ def test_export_job_preserves_original_ranks_screens_captions_and_reports_full_t
         transcribe=lambda _path, _dur: LONG_CLEAN,
     )
 
-    assert dropped == [{"job_id": JOB_ID, "candidate_id": "c001", "reason": "captions"}]
+    assert dropped == [{"job_id": JOB_ID, "candidate_id": "c001", "reason": "language"}]
     doc = json.loads((out / "jobs" / f"{JOB_ID}.json").read_text(encoding="utf-8"))
     # Original ranks and scores are preserved (not renumbered to 1..N).
     assert [
@@ -360,6 +360,7 @@ def test_export_job_preserves_original_ranks_screens_captions_and_reports_full_t
         "top": 10,
         "hidden": 1,
         "hidden_for_language": 1,
+        "hidden_unverified_captions": 0,
         # c002 has 0 lines, c003 has 1 line (< TOUR_MIN_LINES), c004 has TOUR_MIN_LINES.
         "tour_candidate_id": "c004",
     }
@@ -407,7 +408,19 @@ def test_export_job_allowlists_public_fields_clears_video_path_and_sanitizes_war
             "message": "Never publish unknown warning codes",
         },
     ]
-    ws = {"step_s": 10.0, "scores": [0.1, 0.9]}
+    ws = {
+        "start_s": 0.0,
+        "window_s": 10.0,
+        "stride_s": 10.0,
+        "scores": [0.1, 0.9],
+        "smoothed": [0.3, 0.7],
+        "smooth_windows": 3,
+        "min_gap_s": 60.0,
+        "rules_applied": False,
+        "peak_indices": [1],
+        "kept_peak_indices": [1],
+        "candidate_peaks": [{"candidate_id": "c002", "window_index": 1}],
+    }
     handler = _make_handler(
         video_path=secret_path,
         warnings=free_form_warnings,
@@ -475,7 +488,7 @@ def test_export_job_drops_mismatched_caption_export_id_and_final_mp4_profanity(
     images = httpx.Client(transport=httpx.MockTransport(_images))
     review = es.Review()
     # Final MP4 transcript catches profanity on c004 that wasn't in the render's JSON captions.
-    summary, dropped, _curation = es.export_job(
+    summary, dropped, curation = es.export_job(
         api,
         JOB_ID,
         out,
@@ -489,8 +502,16 @@ def test_export_job_drops_mismatched_caption_export_id_and_final_mp4_profanity(
         transcribe=lambda path, _dur: PROFANE if path.name == "c004.mp4" else CLEAN,
     )
     assert summary["candidate_count"] == 0
-    assert [d["candidate_id"] for d in dropped] == ["c001", "c002", "c003", "c004"]
-    assert all(d["reason"] == "captions" for d in dropped)
+    assert [(d["candidate_id"], d["reason"]) for d in dropped] == [
+        ("c001", "language"),
+        ("c002", "captions_unverified"),
+        ("c003", "captions_unverified"),
+        ("c004", "language"),
+    ]
+    # Only confirmed language drops count in hidden_for_language; unverifiable captions separate.
+    assert curation["hidden"] == 4
+    assert curation["hidden_for_language"] == 2
+    assert curation["hidden_unverified_captions"] == 2
     assert not (out / "media" / JOB_ID / "c004.mp4").exists()
     assert not (out / "media" / JOB_ID / "c004-source.mp4").exists()
     assert "final MP4 transcript:" in "\n".join(review.lines)
@@ -747,15 +768,31 @@ def test_failed_rerun_preserves_existing_out_and_cleans_staging(
     assert not list(tmp_path.glob(".sample_out.staging-*"))
 
 
-def test_validate_out_and_refuse_inside(tmp_path: Path) -> None:
-    src_artifacts = tmp_path / "artifacts"
-    src_data = tmp_path / "data"
-    src_artifacts.mkdir()
-    src_data.mkdir()
+def test_validate_out_rejects_bidirectional_overlaps_and_replace_keeps_sibling_intact(
+    tmp_path: Path,
+) -> None:
+    """Blocker: reject --out overlapping source in EITHER direction; unique backup on swap."""
+    parent = tmp_path / "workspace"
+    src_artifacts = parent / "artifacts"
+    src_data = parent / "data"
+    src_artifacts.mkdir(parents=True)
+    src_data.mkdir(parents=True)
+    (src_artifacts / "sentinel.txt").write_text("keep-artifacts", encoding="utf-8")
+    (src_data / "sentinel.txt").write_text("keep-data", encoding="utf-8")
     roots = (src_artifacts, src_data)
 
-    with pytest.raises(typer.BadParameter, match="inside the source library"):
+    # Direction 1: --out inside source.
+    with pytest.raises(typer.BadParameter, match="overlaps the source library"):
         es.validate_out(src_artifacts / "sample", roots)
+    with pytest.raises(typer.BadParameter, match="overlaps the source library"):
+        es.validate_out(src_data / "sample", roots)
+
+    # Direction 2: source inside --out (even if --out has an index.json!).
+    (parent / "index.json").write_text('{"format": 2, "jobs": []}', encoding="utf-8")
+    with pytest.raises(typer.BadParameter, match="overlaps the source library"):
+        es.validate_out(parent, roots)
+
+    # Unrelated regular file or non-sample directory.
     file_path = tmp_path / "not_a_dir"
     file_path.write_text("x", encoding="utf-8")
     with pytest.raises(typer.BadParameter, match="isn't a folder"):
@@ -766,8 +803,206 @@ def test_validate_out_and_refuse_inside(tmp_path: Path) -> None:
     with pytest.raises(typer.BadParameter, match=r"no index\.json"):
         es.validate_out(unrelated, roots)
 
-    valid = tmp_path / "fresh_out"
-    es.validate_out(valid, roots)
+    # Predictable `.sample.old` sibling (e.g. an unrelated or source folder) is NEVER deleted.
+    out = tmp_path / "sample"
+    out.mkdir()
+    (out / "index.json").write_text('{"format": 2, "jobs": []}', encoding="utf-8")
+    predictable_sibling = tmp_path / ".sample.old"
+    predictable_sibling.mkdir()
+    (predictable_sibling / "important.txt").write_text("do-not-delete", encoding="utf-8")
+    staged = tmp_path / ".sample.staging-test"
+    staged.mkdir()
+    (staged / "index.json").write_text('{"format": 2, "jobs": [], "v": 2}', encoding="utf-8")
+
+    es.replace_folder(staged, out)
+    assert (predictable_sibling / "important.txt").read_text(encoding="utf-8") == "do-not-delete"
+    assert json.loads((out / "index.json").read_text(encoding="utf-8"))["v"] == 2
+    assert (src_artifacts / "sentinel.txt").read_text(encoding="utf-8") == "keep-artifacts"
+    assert (src_data / "sentinel.txt").read_text(encoding="utf-8") == "keep-data"
+
+
+def test_review_log_review_dir_and_zip_rejected_inside_out_and_excluded_from_zip(
+    tmp_path: Path,
+) -> None:
+    """High: reject non-public outputs inside --out and never pack transcripts into the ZIP."""
+    src_artifacts = tmp_path / "src_artifacts"
+    src_data = tmp_path / "src_data"
+    src_artifacts.mkdir()
+    src_data.mkdir()
+    JobStore(src_artifacts / "library.db").close()
+    out = tmp_path / "sample_out"
+    out.mkdir()
+    runner = CliRunner()
+
+    def invoke(*extra: str) -> int:
+        return runner.invoke(
+            es.app,
+            [
+                "--job",
+                JOB_ID,
+                "--source-artifacts",
+                str(src_artifacts),
+                "--source-data",
+                str(src_data),
+                "--out",
+                str(out),
+                "--no-screen-final",
+                *extra,
+            ],
+        ).exit_code
+
+    assert invoke("--review-log", str(out / "review.txt")) != 0
+    assert invoke("--review-dir", str(out / "review")) != 0
+    assert invoke("--zip", str(out / "sample.zip")) != 0
+    # Even if review-log lives outside, a zip inside out is rejected in write_zip too.
+    (out / "index.json").write_text('{"format": 2}', encoding="utf-8")
+    (out / "media").mkdir()
+    (out / "media" / "a.mp4").write_bytes(b"mp4")
+    # Stray transcript file dropped in out must NEVER be packed into the ZIP.
+    (out / "transcripts.txt").write_text(PROFANE, encoding="utf-8")
+    with pytest.raises(typer.BadParameter, match="overlaps the sample output folder"):
+        es.write_zip(out, out / "nested.zip")
+
+    clean_zip = tmp_path / "clean.zip"
+    es.write_zip(out, clean_zip)
+    with zipfile.ZipFile(clean_zip) as archive:
+        names = set(archive.namelist())
+        assert "transcripts.txt" not in names
+        assert names == {"index.json", "media/a.mp4"}
+
+
+def test_public_result_projects_pr_360_window_scores_and_viewer_moments() -> None:
+    """High: preserve #360's full window_scores and viewer_moments schema, filtering dropped IDs."""
+    fixture_path = es.REPO_ROOT / "tests" / "fixtures" / "result-example-360.json"
+    fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
+
+    # Curate away c002 (keeping c001 and c003).
+    projected = es.public_result(fixture, keep=["c001", "c003"], warnings=[])
+
+    assert [c["candidate_id"] for c in projected["candidates"]] == ["c001", "c003"]
+    ws = projected["window_scores"]
+    orig_ws = fixture["window_scores"]
+    for field_name in (
+        "start_s",
+        "window_s",
+        "stride_s",
+        "scores",
+        "smoothed",
+        "smooth_windows",
+        "min_gap_s",
+        "rules_applied",
+        "peak_indices",
+        "kept_peak_indices",
+    ):
+        assert ws[field_name] == orig_ws[field_name]
+    assert ws["candidate_peaks"] == [
+        {"candidate_id": "c001", "window_index": 13},
+        {"candidate_id": "c003", "window_index": 5},
+    ]
+    assert projected["viewer_moments"] == fixture["viewer_moments"]
+    es.assert_public(projected, "pr360")
+
+
+def test_visual_caption_contact_sheets_and_approval_gate(
+    tmp_path: Path, make_test_media: Callable[..., Path]
+) -> None:
+    """High: generate real cue contact sheets and block ZIP packing until all exports approved."""
+    sample_dir = tmp_path / "sample"
+    review_dir = tmp_path / "review"
+    zip_path = tmp_path / "sample-data-v2.zip"
+    (sample_dir / "jobs").mkdir(parents=True)
+    clip_path = make_test_media(
+        name="sample/media/job_x/c004.mp4",
+        duration_s=4.0,
+        video_size=(180, 320),
+        frame_rate=10,
+        tone_hz=None,
+    )
+    job_doc = {
+        "job": {"job_id": JOB_ID},
+        "result": {"candidates": [{"candidate_id": "c004", "rank": 4}]},
+        "candidates": {
+            "c004": {
+                "captions": {
+                    "status": "ready",
+                    "export_id": "exp_c004",
+                    "start_s": 100.0,
+                    "end_s": 104.0,
+                    "lines": [
+                        {"text": "First cue", "start_s": 100.5, "end_s": 101.5, "words": []},
+                        {"text": "Second cue", "start_s": 102.0, "end_s": 103.5, "words": []},
+                    ],
+                },
+                "export": {
+                    "export_id": "exp_c004",
+                    "start_s": 100.0,
+                    "end_s": 104.0,
+                    "download_url": "media/job_x/c004.mp4",
+                },
+            }
+        },
+    }
+    (sample_dir / "jobs" / f"{JOB_ID}.json").write_text(json.dumps(job_doc), encoding="utf-8")
+    (sample_dir / "index.json").write_text(
+        json.dumps({"format": 2, "jobs": [{"job_id": JOB_ID}]}), encoding="utf-8"
+    )
+
+    record_path = es.write_caption_review(sample_dir, review_dir)
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    entry = record["exports"]["exp_c004"]
+    assert entry["approved"] is False
+    assert entry["cue_count"] == 2
+    assert entry["frame_count"] == 2
+    sheet = review_dir / entry["contact_sheet"]
+    assert sheet.is_file()
+    assert sheet.stat().st_size > 1000
+
+    # Unapproved record refuses ZIP packing (both direct helper and CLI --pack-only).
+    with pytest.raises(RuntimeError, match="not approved"):
+        es.verify_caption_approval(sample_dir, record_path)
+    runner = CliRunner()
+    blocked = runner.invoke(
+        es.app,
+        [
+            "--pack-only",
+            "--out",
+            str(sample_dir),
+            "--zip",
+            str(zip_path),
+            "--approve-captions",
+            str(record_path),
+        ],
+    )
+    assert blocked.exit_code == 1
+    assert not zip_path.exists()
+
+    # Approving unlocks --pack-only ZIP creation, and no review files enter the ZIP.
+    record["exports"]["exp_c004"]["approved"] = True
+    record["exports"]["exp_c004"]["reviewed_by"] = "owner"
+    record_path.write_text(json.dumps(record, indent=2), encoding="utf-8")
+
+    ok = runner.invoke(
+        es.app,
+        [
+            "--pack-only",
+            "--out",
+            str(sample_dir),
+            "--zip",
+            str(zip_path),
+            "--approve-captions",
+            str(record_path),
+        ],
+    )
+    assert ok.exit_code == 0, ok.output
+    assert zip_path.is_file()
+    with zipfile.ZipFile(zip_path) as archive:
+        names = set(archive.namelist())
+        assert names == {"index.json", f"jobs/{JOB_ID}.json", "media/job_x/c004.mp4"}
+
+    # Mutating the shipped MP4 invalidates the previous approval (clip_sha256 mismatch).
+    clip_path.write_bytes(clip_path.read_bytes() + b"tampered")
+    with pytest.raises(RuntimeError, match="hash changed"):
+        es.verify_caption_approval(sample_dir, record_path)
 
 
 @pytest.mark.parametrize(
