@@ -98,6 +98,7 @@ namespace AutoClipper.Launcher
         private static volatile bool _repairRequested = false;
         private static volatile bool _noBrowserMode = false;
         private static ChildProcess _activeSetupProcess = null;
+        private static NativeMethods.ChildProcessJob _activeServerJob = null;
         private static BrowserSession _browser = null;
         private static SetupForm _setupForm = null;
         private static FallbackControlForm _fallbackForm = null;
@@ -306,11 +307,12 @@ namespace AutoClipper.Launcher
             Icon appIcon = options.NoBrowser ? null : LoadAppIcon(installDir);
             string appDir = Path.Combine(installDir, "app");
             string profileDir = Path.Combine(dataDir, "edge-profile");
+            string browserStatePath = Path.Combine(dataDir, "browser-session.txt");
 
-            NativeMethods.ChildProcessJob childJob;
+            NativeMethods.ChildProcessJob setupJob;
             try
             {
-                childJob = new NativeMethods.ChildProcessJob();
+                setupJob = new NativeMethods.ChildProcessJob();
             }
             catch (Exception ex)
             {
@@ -332,7 +334,8 @@ namespace AutoClipper.Launcher
             bool needsSetup = options.Repair || envState != EnvironmentState.Ready;
             Log("Python environment state=" + envState + (options.Repair ? " (repair requested)" : string.Empty));
 
-            using (childJob)
+            NativeMethods.ChildProcessJob serverJob = null;
+            using (setupJob)
             {
                 ServerHandle backend = null;
                 ServerHandle web = null;
@@ -357,7 +360,7 @@ namespace AutoClipper.Launcher
                             if (!needsSetup)
                             {
                                 setProgress(20, "Checking the Python environment...", null);
-                                if (!VerifyInterpreter(installDir, appDir, childJob, setupLogPath, true))
+                                if (!VerifyInterpreter(installDir, appDir, setupJob, setupLogPath, true))
                                 {
                                     Log("The Python environment failed its check; repairing it.");
                                     needsSetup = true;
@@ -373,13 +376,23 @@ namespace AutoClipper.Launcher
                             {
                                 activeStage = "setup";
                                 relevantLog = setupLogPath;
-                                RunSetup(installDir, appDir, setupLogPath, childJob, setProgress, askYesNo);
+                                RunSetup(installDir, appDir, setupLogPath, setupJob, setProgress, askYesNo);
                             }
                             ThrowIfCancelled();
 
                             activeStage = "ports";
                             relevantLog = _launcherLogPath;
-                            StartServers(installDir, appDir, dataDir, logsDir, options, childJob, setProgress, needsSetup, out backend, out web);
+                            StartServers(
+                                installDir,
+                                appDir,
+                                dataDir,
+                                logsDir,
+                                options,
+                                setProgress,
+                                needsSetup,
+                                out serverJob,
+                                out backend,
+                                out web);
                             ThrowIfCancelled();
 
                             activeStage = "browser";
@@ -393,6 +406,7 @@ namespace AutoClipper.Launcher
                                     browsers,
                                     _activeWebUrl,
                                     profileDir,
+                                    browserStatePath,
                                     BrowserWindowTimeoutMs,
                                     delegate { return _cancelRequested; },
                                     Log);
@@ -463,7 +477,12 @@ namespace AutoClipper.Launcher
                         {
                             try { setupProc.Kill(); } catch { }
                         }
-                        childJob.TerminateAll();
+                        setupJob.TerminateAll();
+                        NativeMethods.ChildProcessJob runningServerJob = _activeServerJob;
+                        if (runningServerJob != null)
+                        {
+                            runningServerJob.TerminateAll();
+                        }
                     });
                     _setupForm = form;
 
@@ -501,7 +520,7 @@ namespace AutoClipper.Launcher
 
                 if (!startupSucceeded || userCancelled)
                 {
-                    ShutdownAll(childJob, backend, web, profileDir);
+                    ShutdownAll(setupJob, serverJob, backend, web, profileDir, browserStatePath);
                     return userCancelled ? 0 : 1;
                 }
 
@@ -542,7 +561,7 @@ namespace AutoClipper.Launcher
                 }
                 finally
                 {
-                    ShutdownAll(childJob, backend, web, profileDir);
+                    ShutdownAll(setupJob, serverJob, backend, web, profileDir, browserStatePath);
                 }
                 return exitCode;
             }
@@ -879,9 +898,11 @@ namespace AutoClipper.Launcher
         // --- Servers -----------------------------------------------------------------------------
 
         /// <summary>
-        /// Start both servers on the preferred ports (or free ones when those are taken) and wait
-        /// until each answers with this launch's marker. A port another program grabs first makes
-        /// both stop and start again on new ports, up to MaxStartAttempts times.
+        /// Start both servers in a dedicated per-attempt Job Object on the preferred ports (or
+        /// free ones when those are taken) and wait until each answers with this launch's marker.
+        /// On a port conflict, the entire attempt's Job Object (roots and every descendant, such
+        /// as the real Python API listener) is terminated and waited to zero active processes
+        /// before choosing new ports, up to MaxStartAttempts times.
         /// </summary>
         private static void StartServers(
             string installDir,
@@ -889,13 +910,14 @@ namespace AutoClipper.Launcher
             string dataDir,
             string logsDir,
             LaunchOptions options,
-            NativeMethods.ChildProcessJob childJob,
             Action<int, string, string> setProgress,
             bool afterSetup,
+            out NativeMethods.ChildProcessJob serverJob,
             out ServerHandle backend,
             out ServerHandle web)
         {
             HashSet<int> avoid = new HashSet<int>();
+            serverJob = null;
             backend = null;
             web = null;
             for (int attempt = 1; ; attempt++)
@@ -919,41 +941,86 @@ namespace AutoClipper.Launcher
                 string instanceId = LauncherLogic.GenerateInstanceId();
                 Log("Selected ports web=" + webPort + " api=" + apiPort + " attempt=" + attempt);
 
-                setProgress(afterSetup ? 90 : 55, "Starting AutoClipper's backend...", "Starting AutoClipper...");
-                backend = StartBackend(installDir, appDir, dataDir, logsDir, options, webPort, apiPort, instanceId, childJob);
-                setProgress(afterSetup ? 92 : 70, "Starting AutoClipper's interface...", null);
+                NativeMethods.ChildProcessJob attemptJob;
                 try
                 {
-                    web = StartWeb(installDir, appDir, logsDir, webPort, apiOrigin, instanceId, childJob);
+                    attemptJob = new NativeMethods.ChildProcessJob();
                 }
-                catch
+                catch (Exception ex)
                 {
-                    backend.Dispose();
-                    backend = null;
-                    throw;
+                    throw new ServerStartException("job", ex.Message, _launcherLogPath, false);
                 }
+                _activeServerJob = attemptJob;
 
-                setProgress(afterSetup ? 94 : 82, "Waiting for AutoClipper to respond...", null);
+                bool keepAttempt = false;
                 try
                 {
+                    setProgress(afterSetup ? 90 : 55, "Starting AutoClipper's backend...", "Starting AutoClipper...");
+                    backend = StartBackend(installDir, appDir, dataDir, logsDir, options, webPort, apiPort, instanceId, attemptJob);
+                    setProgress(afterSetup ? 92 : 70, "Starting AutoClipper's interface...", null);
+                    web = StartWeb(installDir, appDir, logsDir, webPort, apiOrigin, instanceId, attemptJob);
+
+                    setProgress(afterSetup ? 94 : 82, "Waiting for AutoClipper to respond...", null);
                     WaitForServersReady(backend, web, apiOrigin, webUrl, instanceId, setProgress, afterSetup ? 94 : 82);
                     _activeWebUrl = webUrl;
+                    serverJob = attemptJob;
+                    keepAttempt = true;
                     Log("Servers ready web=" + webUrl + " api=" + apiOrigin);
                     return;
                 }
                 catch (ServerStartException ex)
                 {
-                    backend.Dispose();
-                    web.Dispose();
-                    backend = null;
-                    web = null;
+                    bool exited = TeardownAttempt(attemptJob, ref backend, ref web);
                     if (!ex.PortConflict || options.StrictPorts || attempt >= MaxStartAttempts)
                     {
                         throw;
                     }
-                    Log("Port conflict while starting (" + ex.Message + "); retrying on new ports.");
+                    if (!exited)
+                    {
+                        throw new ServerStartException(
+                            "job",
+                            "AutoClipper couldn't finish stopping the previous server attempt before retrying.",
+                            _launcherLogPath,
+                            false);
+                    }
+                    Log("Port conflict while starting (" + ex.Message + "); stopped attempt " + attempt + " process tree and retrying on new ports.");
+                }
+                finally
+                {
+                    if (!keepAttempt)
+                    {
+                        TeardownAttempt(attemptJob, ref backend, ref web);
+                    }
                 }
             }
+        }
+
+        private static bool TeardownAttempt(
+            NativeMethods.ChildProcessJob attemptJob,
+            ref ServerHandle backend,
+            ref ServerHandle web)
+        {
+            if (_activeServerJob == attemptJob)
+            {
+                _activeServerJob = null;
+            }
+            bool exited = true;
+            if (attemptJob != null)
+            {
+                exited = attemptJob.TerminateAndWait(5000);
+                attemptJob.Dispose();
+            }
+            if (backend != null)
+            {
+                backend.Dispose();
+                backend = null;
+            }
+            if (web != null)
+            {
+                web.Dispose();
+                web = null;
+            }
+            return exited;
         }
 
         private static ServerHandle StartBackend(
@@ -1318,20 +1385,31 @@ namespace AutoClipper.Launcher
         }
 
         private static void ShutdownAll(
-            NativeMethods.ChildProcessJob childJob,
+            NativeMethods.ChildProcessJob setupJob,
+            NativeMethods.ChildProcessJob serverJob,
             ServerHandle backend,
             ServerHandle web,
-            string profileDir)
+            string profileDir,
+            string browserStatePath)
         {
             _shuttingDown = true;
+            _activeServerJob = null;
             Log("Shutting down AutoClipper.");
             BrowserSession browser = _browser;
             _browser = null;
             if (browser != null)
             {
-                browser.Close(profileDir, Log);
+                browser.Close(profileDir, browserStatePath, Log);
             }
-            try { childJob.TerminateAll(); } catch { }
+            if (serverJob != null)
+            {
+                try { serverJob.TerminateAndWait(5000); } catch { }
+                try { serverJob.Dispose(); } catch { }
+            }
+            if (setupJob != null)
+            {
+                try { setupJob.TerminateAndWait(3000); } catch { }
+            }
             if (backend != null) backend.Dispose();
             if (web != null) web.Dispose();
         }
