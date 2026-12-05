@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import {
   ApiRequestError,
   createApiClient,
+  DESKTOP_CONFIG_MISSING_MESSAGE,
+  isDesktopConfigMissing,
   isMockMode,
   resolveApiOrigin,
 } from "@/lib/api/client";
@@ -264,26 +266,67 @@ describe("HTTP API client", () => {
   it("prefers window.__AUTOCLIPPER_RUNTIME_CONFIG__ when no explicit config is passed", () => {
     vi.stubGlobal("window", {
       __AUTOCLIPPER_RUNTIME_CONFIG__: {
-        apiOrigin: "http://127.0.0.1:3811",
+        apiOrigin: "http://127.0.0.1:47301",
       },
     });
     try {
-      expect(resolveApiOrigin()).toBe("http://127.0.0.1:3811");
+      expect(resolveApiOrigin()).toBe("http://127.0.0.1:47301");
       expect(isMockMode()).toBe(false);
+      expect(isDesktopConfigMissing()).toBe(false);
 
       vi.stubGlobal("window", {
         __AUTOCLIPPER_RUNTIME_CONFIG__: {
-          apiOrigin: "http://127.0.0.1:3811",
+          apiOrigin: "http://127.0.0.1:47301",
           apiMode: "mock",
         },
       });
       expect(resolveApiOrigin()).toBeNull();
       expect(isMockMode()).toBe(true);
+      expect(isDesktopConfigMissing()).toBe(false);
 
       // Explicit config overrides the runtime window config.
       expect(
         resolveApiOrigin({ origin: "http://127.0.0.1:8000", mode: "http" }),
       ).toBe("http://127.0.0.1:8000");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("reports a desktop config error instead of falling back to mock on packaged builds", async () => {
+    expect(isDesktopConfigMissing({ desktop: true })).toBe(true);
+    expect(isMockMode({ desktop: true })).toBe(false);
+    expect(resolveApiOrigin({ desktop: true })).toBeNull();
+
+    // Explicit mode=http without an origin is also an error, not silent mock mode.
+    expect(isDesktopConfigMissing({ mode: "http", origin: "" })).toBe(true);
+    expect(isMockMode({ mode: "http", origin: "" })).toBe(false);
+
+    // Explicit mock mode still opts into browser mock even in a desktop build.
+    expect(isDesktopConfigMissing({ desktop: true, mode: "mock" })).toBe(false);
+    expect(isMockMode({ desktop: true, mode: "mock" })).toBe(true);
+
+    const errorClient = createApiClient({ desktop: true });
+    await expect(errorClient.getHealth()).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof ApiRequestError &&
+        err.error.code === "desktop_config_missing" &&
+        err.error.message === DESKTOP_CONFIG_MISSING_MESSAGE,
+    );
+
+    // Once /runtime-config.js sets the origin, a desktop build uses HTTP normally.
+    vi.stubGlobal("window", {
+      __AUTOCLIPPER_RUNTIME_CONFIG__: {
+        apiOrigin: "http://127.0.0.1:47301",
+        apiMode: "http",
+      },
+    });
+    try {
+      expect(isDesktopConfigMissing({ desktop: true })).toBe(false);
+      expect(isMockMode({ desktop: true })).toBe(false);
+      expect(resolveApiOrigin({ desktop: true })).toBe(
+        "http://127.0.0.1:47301",
+      );
     } finally {
       vi.unstubAllGlobals();
     }

@@ -4,6 +4,7 @@ import { IconLink } from "@/components/ui/icon-button";
 import { ArrowLeftIcon } from "@/components/ui/icons";
 
 import { AutoProcessor } from "./auto-processor";
+import { DesktopConfigGuard } from "./desktop-config-guard";
 import { ShellStatus } from "./shell-status";
 
 /**
@@ -15,6 +16,7 @@ export function FocusShell({ children }: { children: ReactNode }) {
   return (
     <div className="flex min-h-dvh w-full flex-col">
       <AutoProcessor />
+      <DesktopConfigGuard />
       {children}
     </div>
   );
