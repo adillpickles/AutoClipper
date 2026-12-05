@@ -154,23 +154,44 @@ function MarkerInspectorBar({
   return (
     <div
       data-testid={`${testIdPrefix}-controls`}
-      className="flex flex-wrap items-center gap-1.5"
+      className="flex flex-col gap-1.5 sm:flex-row sm:items-center"
     >
-      <button
-        type="button"
-        aria-label={prevAriaLabel}
-        data-testid={`${testIdPrefix}-prev`}
-        onClick={() => step(-1)}
-        className={`inline-flex h-9 shrink-0 items-center justify-center rounded-control border border-border-subtle bg-surface-control px-2.5 text-xs font-medium text-ink-secondary transition-colors hover:bg-surface-elevated hover:text-ink-primary ${FOCUS_RING}`}
-      >
-        ← Prev
-      </button>
+      <div className="flex items-center gap-1.5">
+        <button
+          type="button"
+          aria-label={prevAriaLabel}
+          data-testid={`${testIdPrefix}-prev`}
+          onClick={() => step(-1)}
+          className={`inline-flex h-9 shrink-0 items-center justify-center rounded-control border border-border-subtle bg-surface-control px-2.5 text-xs font-medium text-ink-secondary transition-colors hover:bg-surface-elevated hover:text-ink-primary ${FOCUS_RING}`}
+        >
+          ← Prev
+        </button>
+        <button
+          type="button"
+          aria-label={nextAriaLabel}
+          data-testid={`${testIdPrefix}-next`}
+          onClick={() => step(1)}
+          className={`inline-flex h-9 shrink-0 items-center justify-center rounded-control border border-border-subtle bg-surface-control px-2.5 text-xs font-medium text-ink-secondary transition-colors hover:bg-surface-elevated hover:text-ink-primary ${FOCUS_RING}`}
+        >
+          Next →
+        </button>
+        {currentIdx >= 0 && (
+          <button
+            type="button"
+            data-testid={`${testIdPrefix}-clear`}
+            onClick={() => onSelect(null)}
+            className={`ml-auto inline-flex h-9 shrink-0 items-center justify-center rounded-control border border-border-subtle bg-surface-canvas px-2.5 text-xs text-ink-tertiary transition-colors hover:bg-surface-control hover:text-ink-primary sm:ml-0 ${FOCUS_RING}`}
+          >
+            Clear
+          </button>
+        )}
+      </div>
       <select
         aria-label={selectAriaLabel}
         data-testid={`${testIdPrefix}-select`}
         value={currentIdx >= 0 ? (selectedId ?? "") : ""}
         onChange={(event) => onSelect(event.target.value || null)}
-        className={`h-9 min-w-0 flex-1 rounded-control border border-border-subtle bg-surface-control py-0 pr-7 pl-2.5 text-xs text-ink-primary tabular-nums ${FOCUS_RING}`}
+        className={`h-9 w-full min-w-0 flex-1 rounded-control border border-border-subtle bg-surface-control py-0 pr-7 pl-2.5 text-xs text-ink-primary tabular-nums ${FOCUS_RING}`}
       >
         <option value="">
           {placeholderVerb} ({items.length} {kindPlural} in view)…
@@ -181,25 +202,6 @@ function MarkerInspectorBar({
           </option>
         ))}
       </select>
-      <button
-        type="button"
-        aria-label={nextAriaLabel}
-        data-testid={`${testIdPrefix}-next`}
-        onClick={() => step(1)}
-        className={`inline-flex h-9 shrink-0 items-center justify-center rounded-control border border-border-subtle bg-surface-control px-2.5 text-xs font-medium text-ink-secondary transition-colors hover:bg-surface-elevated hover:text-ink-primary ${FOCUS_RING}`}
-      >
-        Next →
-      </button>
-      {currentIdx >= 0 && (
-        <button
-          type="button"
-          data-testid={`${testIdPrefix}-clear`}
-          onClick={() => onSelect(null)}
-          className={`inline-flex h-9 shrink-0 items-center justify-center rounded-control border border-border-subtle bg-surface-canvas px-2.5 text-xs text-ink-tertiary transition-colors hover:bg-surface-control hover:text-ink-primary ${FOCUS_RING}`}
-        >
-          Clear
-        </button>
-      )}
     </div>
   );
 }
@@ -1344,6 +1346,7 @@ export function ScoreCurveChart({
               selectedPeak?.snappedFromSmoothedIndices.includes(
                 pt.windowIndex,
               ) ?? false;
+            const dense = visibleSmoothedMaxima.length > 40;
             return (
               <span
                 key={`smax-${pt.windowIndex}`}
@@ -1351,8 +1354,10 @@ export function ScoreCurveChart({
                 style={{ left: `${leftPct}%`, top: `${topPct}%` }}
                 className={`absolute -translate-x-1/2 -translate-y-1/2 rotate-45 border border-accent bg-surface-canvas ${
                   isSelectedSource
-                    ? "size-2.5 ring-2 ring-accent/40"
-                    : "size-1.5"
+                    ? "z-10 size-2.5 ring-2 ring-accent/40"
+                    : dense
+                      ? "size-1 opacity-70"
+                      : "size-1.5"
                 }`}
               />
             );
@@ -1363,17 +1368,26 @@ export function ScoreCurveChart({
             const leftPct = clamp(pctOf(peak.midS, span), 2, 98);
             const topPct = clamp((toY(peak.score) / height) * 100, 8, 92);
             const active = selectedPeak?.windowIndex === peak.windowIndex;
+            const dense = visiblePeaks.length > 40;
             return (
               <span
                 key={`vis-peak-${peak.windowIndex}`}
                 aria-hidden="true"
                 style={{ left: `${leftPct}%`, top: `${topPct}%` }}
                 className={`absolute -translate-x-1/2 -translate-y-1/2 rounded-full transition-transform ${
-                  active ? "z-10 scale-125 ring-2 ring-ink-primary" : ""
+                  active
+                    ? "z-20 size-3 ring-2 ring-ink-primary"
+                    : dense
+                      ? "size-1.5"
+                      : "size-2.5"
                 } ${
                   peak.kept
-                    ? "size-2.5 bg-accent ring-2 ring-surface-canvas"
-                    : "size-2.5 border-2 border-ink-secondary bg-surface-canvas"
+                    ? dense && !active
+                      ? "bg-accent"
+                      : "bg-accent ring-2 ring-surface-canvas"
+                    : dense && !active
+                      ? "border border-ink-secondary bg-surface-canvas"
+                      : "border-2 border-ink-secondary bg-surface-canvas"
                 }`}
               />
             );
