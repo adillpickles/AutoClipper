@@ -5,7 +5,9 @@ using System.IO;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
@@ -14,27 +16,65 @@ namespace AutoClipper.Launcher
 {
     public sealed class LaunchOptions
     {
-        public int WebPort = 3000;
-        public int ApiPort = 8000;
+        public int WebPort = LauncherLogic.DefaultWebPort;
+        public int ApiPort = LauncherLogic.DefaultApiPort;
         public bool StrictPorts = false;
         public bool Mock = false;
         public string DataDir = null;
         public bool CustomDataDir = false;
         public string BrowserPath = null;
         public bool NoBrowser = false;
+        public bool Repair = false;
     }
 
-    public sealed class BrowserLaunch
+    /// <summary>Where browsers are looked for; tests pass fake folders and registry values.</summary>
+    public sealed class BrowserEnvironment
     {
-        public readonly string ExecutablePath;
-        public readonly string Arguments;
-        public readonly bool IsAppMode;
+        public string ProgramFilesX86;
+        public string ProgramFiles;
+        public string LocalAppData;
+        public Func<string, string[]> RegistryAppPaths;
+        public Func<string, bool> FileExists;
 
-        public BrowserLaunch(string executablePath, string arguments, bool isAppMode)
+        public static BrowserEnvironment Current()
         {
-            ExecutablePath = executablePath;
-            Arguments = arguments;
-            IsAppMode = isAppMode;
+            BrowserEnvironment env = new BrowserEnvironment();
+            env.ProgramFilesX86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+            env.ProgramFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            env.LocalAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            env.RegistryAppPaths = LauncherLogic.ReadRegistryAppPaths;
+            env.FileExists = File.Exists;
+            return env;
+        }
+    }
+
+    /// <summary>What the stamp in .venv records about the last finished setup.</summary>
+    public sealed class EnvironmentStamp
+    {
+        public string Hash;
+        public string Extras;
+    }
+
+    public enum EnvironmentState
+    {
+        Missing,
+        Stale,
+        Ready
+    }
+
+    /// <summary>A server that failed to start, with the log that explains why.</summary>
+    public sealed class ServerStartException : Exception
+    {
+        public readonly string Stage;
+        public readonly string LogPath;
+        public readonly bool PortConflict;
+
+        public ServerStartException(string stage, string message, string logPath, bool portConflict)
+            : base(message)
+        {
+            Stage = stage;
+            LogPath = logPath;
+            PortConflict = portConflict;
         }
     }
 
@@ -52,8 +92,12 @@ namespace AutoClipper.Launcher
 
     public static class LauncherLogic
     {
-        public const int DefaultWebPort = 3000;
-        public const int DefaultApiPort = 8000;
+        // Fixed, unusual ports so the app's browser origin (and its local storage) stays the same
+        // from launch to launch; they change only when another program already uses them.
+        public const int DefaultWebPort = 47300;
+        public const int DefaultApiPort = 47301;
+        public const string ExtrasCaptions = "captions";
+        public const string ExtrasNone = "none";
 
         private static readonly Regex ResolvedPackagesRegex =
             new Regex(@"Resolved\s+(\d+)\s+packages?", RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -140,6 +184,10 @@ namespace AutoClipper.Launcher
                 else if (lower == "--no-browser")
                 {
                     opts.NoBrowser = true;
+                }
+                else if (lower == "--repair")
+                {
+                    opts.Repair = true;
                 }
                 else
                 {
@@ -235,9 +283,9 @@ namespace AutoClipper.Launcher
             }
         }
 
-        public static int PickAvailablePort(int preferred, int avoidPort, bool strict)
+        public static int PickAvailablePort(int preferred, ICollection<int> avoid, bool strict)
         {
-            if (preferred != avoidPort && IsPortAvailable(preferred))
+            if (!avoid.Contains(preferred) && IsPortAvailable(preferred))
             {
                 return preferred;
             }
@@ -248,10 +296,10 @@ namespace AutoClipper.Launcher
                     "Port {0} is already in use by another program.",
                     preferred));
             }
-            for (int offset = 1; offset <= 30; offset++)
+            for (int offset = 2; offset <= 40; offset++)
             {
                 int candidate = preferred + offset;
-                if (candidate <= 65535 && candidate != avoidPort && IsPortAvailable(candidate))
+                if (candidate <= 65535 && !avoid.Contains(candidate) && IsPortAvailable(candidate))
                 {
                     return candidate;
                 }
@@ -263,7 +311,7 @@ namespace AutoClipper.Launcher
                 {
                     ephemeral.Start();
                     int chosen = ((IPEndPoint)ephemeral.LocalEndpoint).Port;
-                    if (chosen != avoidPort)
+                    if (!avoid.Contains(chosen))
                     {
                         return chosen;
                     }
@@ -274,6 +322,27 @@ namespace AutoClipper.Launcher
                 }
             }
             throw new InvalidOperationException("Could not find a free local port for AutoClipper.");
+        }
+
+        /// <summary>Whether a server's log says it couldn't bind its port.</summary>
+        public static bool IsBindConflict(string logText)
+        {
+            if (string.IsNullOrEmpty(logText))
+            {
+                return false;
+            }
+            string lower = logText.ToLowerInvariant();
+            return lower.Contains("address already in use")
+                || lower.Contains("eaddrinuse")
+                || lower.Contains("errno 10048")
+                || lower.Contains("only one usage of each socket address")
+                || lower.Contains("error while attempting to bind");
+        }
+
+        /// <summary>A random marker for this launch, echoed by both servers so readiness checks can't be fooled.</summary>
+        public static string GenerateInstanceId()
+        {
+            return GenerateHexSalt(12);
         }
 
         public static string GenerateHexSalt(int byteCount)
@@ -339,6 +408,10 @@ namespace AutoClipper.Launcher
             return string.Empty;
         }
 
+        /// <summary>
+        /// Create the user's .env from the template if needed, add a chat salt if it has none, and
+        /// keep it readable by the current user only (it holds Twitch credentials).
+        /// </summary>
         public static void EnsureUserEnvFile(string envFilePath, string templatePath)
         {
             string dir = Path.GetDirectoryName(envFilePath);
@@ -349,15 +422,10 @@ namespace AutoClipper.Launcher
 
             if (!File.Exists(envFilePath))
             {
-                if (!string.IsNullOrEmpty(templatePath) && File.Exists(templatePath))
-                {
-                    string templateText = File.ReadAllText(templatePath, Encoding.UTF8);
-                    WriteUtf8Lf(envFilePath, templateText);
-                }
-                else
-                {
-                    WriteUtf8Lf(envFilePath, "TWITCH_CLIENT_ID=\nTWITCH_CLIENT_SECRET=\nAUTOCLIPPER_CHAT_HASH_SALT=\n");
-                }
+                string initial = !string.IsNullOrEmpty(templatePath) && File.Exists(templatePath)
+                    ? File.ReadAllText(templatePath, Encoding.UTF8)
+                    : "TWITCH_CLIENT_ID=\nTWITCH_CLIENT_SECRET=\nAUTOCLIPPER_CHAT_HASH_SALT=\n";
+                WriteProtectedFileAtomic(envFilePath, initial);
             }
 
             string existingSalt = GetEnvValue(envFilePath, "AUTOCLIPPER_CHAT_HASH_SALT");
@@ -365,6 +433,7 @@ namespace AutoClipper.Launcher
             {
                 SetEnvValue(envFilePath, "AUTOCLIPPER_CHAT_HASH_SALT", GenerateHexSalt(32));
             }
+            ProtectUserFile(envFilePath);
         }
 
         public static void SetEnvValue(string envFilePath, string variableName, string newValue)
@@ -401,17 +470,92 @@ namespace AutoClipper.Launcher
                 lines.Add(entry);
             }
 
-            WriteUtf8Lf(envFilePath, string.Join("\n", lines.ToArray()) + "\n");
+            WriteProtectedFileAtomic(envFilePath, string.Join("\n", lines.ToArray()) + "\n");
         }
 
-        private static void WriteUtf8Lf(string path, string text)
+        private static FileSecurity CurrentUserOnlySecurity()
+        {
+            FileSecurity security = new FileSecurity();
+            security.SetAccessRuleProtection(true, false);
+            using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
+            {
+                security.AddAccessRule(new FileSystemAccessRule(
+                    identity.User,
+                    FileSystemRights.FullControl,
+                    AccessControlType.Allow));
+            }
+            return security;
+        }
+
+        /// <summary>Replace the file's DACL with one that grants only the current user.</summary>
+        public static void ProtectUserFile(string path)
+        {
+            File.SetAccessControl(path, CurrentUserOnlySecurity());
+        }
+
+        /// <summary>
+        /// Write <paramref name="text"/> (UTF-8, LF) to a current-user-only temporary file in the same
+        /// folder, then swap it in, so a crash never leaves a truncated file behind.
+        /// </summary>
+        public static void WriteProtectedFileAtomic(string path, string text)
         {
             string normalized = text.Replace("\r\n", "\n").Replace("\r", "\n");
             if (!normalized.EndsWith("\n", StringComparison.Ordinal))
             {
                 normalized += "\n";
             }
-            File.WriteAllText(path, normalized, new UTF8Encoding(false));
+            byte[] bytes = new UTF8Encoding(false).GetBytes(normalized);
+            string dir = Path.GetDirectoryName(Path.GetFullPath(path));
+            string temp = Path.Combine(dir, "." + Path.GetFileName(path) + "." + Guid.NewGuid().ToString("N") + ".tmp");
+            try
+            {
+                using (FileStream fs = new FileStream(
+                    temp,
+                    FileMode.CreateNew,
+                    FileSystemRights.Write | FileSystemRights.ReadData | FileSystemRights.ReadAttributes,
+                    FileShare.None,
+                    4096,
+                    FileOptions.None,
+                    CurrentUserOnlySecurity()))
+                {
+                    fs.Write(bytes, 0, bytes.Length);
+                    fs.Flush(true);
+                }
+                for (int attempt = 1; ; attempt++)
+                {
+                    try
+                    {
+                        if (File.Exists(path))
+                        {
+                            File.Replace(temp, path, null, true);
+                        }
+                        else
+                        {
+                            File.Move(temp, path);
+                        }
+                        break;
+                    }
+                    catch (IOException)
+                    {
+                        if (attempt >= 4) throw;
+                        System.Threading.Thread.Sleep(40 * attempt);
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        if (attempt >= 4) throw;
+                        System.Threading.Thread.Sleep(40 * attempt);
+                    }
+                }
+            }
+            finally
+            {
+                if (File.Exists(temp))
+                {
+                    try { File.Delete(temp); } catch { }
+                }
+            }
+            // ReplaceFile keeps the old file's DACL; tighten it again.
+            ProtectUserFile(path);
         }
 
         public static string ComputeEnvironmentStamp(string appDir, string launcherVersion)
@@ -449,25 +593,111 @@ namespace AutoClipper.Launcher
             }
         }
 
-        public static bool IsEnvironmentReady(string installDir, string appDir, string launcherVersion)
+        public static string FormatStamp(string hash, string extras)
         {
-            string venvDir = Path.Combine(installDir, ".venv");
-            string cliExe = Path.Combine(venvDir, "Scripts", "autoclipper.exe");
-            string stampPath = Path.Combine(venvDir, ".autoclipper-stamp");
-            if (!File.Exists(cliExe) || !File.Exists(stampPath))
+            return "stamp=" + hash + "\nextras=" + extras + "\n";
+        }
+
+        /// <summary>Parse a stamp file; an older single-line stamp has unknown extras.</summary>
+        public static EnvironmentStamp ParseStamp(string text)
+        {
+            EnvironmentStamp stamp = new EnvironmentStamp();
+            stamp.Hash = string.Empty;
+            stamp.Extras = "unknown";
+            if (string.IsNullOrEmpty(text))
             {
-                return false;
+                return stamp;
+            }
+            string[] lines = text.Replace("\r", string.Empty).Split('\n');
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i].Trim();
+                if (line.StartsWith("stamp=", StringComparison.Ordinal))
+                {
+                    stamp.Hash = line.Substring(6).Trim();
+                }
+                else if (line.StartsWith("extras=", StringComparison.Ordinal))
+                {
+                    stamp.Extras = line.Substring(7).Trim();
+                }
+                else if (i == 0 && line.Length == 64 && line.IndexOf('=') < 0)
+                {
+                    stamp.Hash = line;
+                }
+            }
+            return stamp;
+        }
+
+        public static string StampPath(string installDir)
+        {
+            return Path.Combine(installDir, ".venv", ".autoclipper-stamp");
+        }
+
+        /// <summary>
+        /// Whether setup can be skipped: the stamp matches this payload and the venv still has its
+        /// scripts and the base interpreter it points at. Running that interpreter is the caller's
+        /// last check.
+        /// </summary>
+        public static EnvironmentState CheckEnvironment(
+            string installDir,
+            string appDir,
+            string launcherVersion,
+            out EnvironmentStamp stamp)
+        {
+            stamp = null;
+            string venvDir = Path.Combine(installDir, ".venv");
+            string stampPath = StampPath(installDir);
+            if (!File.Exists(stampPath))
+            {
+                return EnvironmentState.Missing;
             }
             try
             {
-                string saved = File.ReadAllText(stampPath, Encoding.UTF8).Trim();
+                stamp = ParseStamp(File.ReadAllText(stampPath, Encoding.UTF8));
                 string expected = ComputeEnvironmentStamp(appDir, launcherVersion);
-                return string.Equals(saved, expected, StringComparison.Ordinal);
+                if (!string.Equals(stamp.Hash, expected, StringComparison.Ordinal))
+                {
+                    return EnvironmentState.Stale;
+                }
+                if (!string.Equals(stamp.Extras, ExtrasCaptions, StringComparison.Ordinal)
+                    && !string.Equals(stamp.Extras, ExtrasNone, StringComparison.Ordinal))
+                {
+                    return EnvironmentState.Stale;
+                }
             }
             catch
             {
-                return false;
+                return EnvironmentState.Stale;
             }
+            if (!File.Exists(Path.Combine(venvDir, "Scripts", "autoclipper.exe"))
+                || !File.Exists(Path.Combine(venvDir, "Scripts", "python.exe")))
+            {
+                return EnvironmentState.Stale;
+            }
+            string home = ReadVenvHome(Path.Combine(venvDir, "pyvenv.cfg"));
+            if (string.IsNullOrEmpty(home) || !File.Exists(Path.Combine(home, "python.exe")))
+            {
+                return EnvironmentState.Stale;
+            }
+            return EnvironmentState.Ready;
+        }
+
+        /// <summary>The <c>home</c> folder in a venv's pyvenv.cfg (the base interpreter's folder).</summary>
+        public static string ReadVenvHome(string pyvenvCfg)
+        {
+            if (!File.Exists(pyvenvCfg))
+            {
+                return null;
+            }
+            foreach (string line in File.ReadAllLines(pyvenvCfg, Encoding.UTF8))
+            {
+                int eq = line.IndexOf('=');
+                if (eq > 0 && string.Equals(line.Substring(0, eq).Trim(), "home", StringComparison.OrdinalIgnoreCase))
+                {
+                    return line.Substring(eq + 1).Trim();
+                }
+            }
+            return null;
         }
 
         public static SetupProgressUpdate ParseUvOutputLine(string line, int currentPercent)
@@ -547,48 +777,64 @@ namespace AutoClipper.Launcher
             return null;
         }
 
-        public static string FindAppModeBrowser(string explicitBrowserPath)
+        /// <summary>
+        /// App-mode browsers to try, in order: Edge (ships with Windows; per-machine or per-user),
+        /// then Chrome, then Chromium. Only paths that exist are returned, each once.
+        /// </summary>
+        public static List<string> FindAppModeBrowsers(string explicitBrowserPath, BrowserEnvironment env)
         {
+            List<string> found = new List<string>();
             if (!string.IsNullOrEmpty(explicitBrowserPath))
             {
-                return File.Exists(explicitBrowserPath) ? explicitBrowserPath : null;
+                if (env.FileExists(explicitBrowserPath))
+                {
+                    found.Add(explicitBrowserPath);
+                }
+                return found;
             }
 
-            string[] candidates = BuildBrowserCandidates();
-            for (int i = 0; i < candidates.Length; i++)
+            List<string> candidates = new List<string>();
+            AddAll(candidates, env.RegistryAppPaths("msedge.exe"));
+            AddUnder(candidates, env.ProgramFilesX86, @"Microsoft\Edge\Application\msedge.exe");
+            AddUnder(candidates, env.ProgramFiles, @"Microsoft\Edge\Application\msedge.exe");
+            AddUnder(candidates, env.LocalAppData, @"Microsoft\Edge\Application\msedge.exe");
+            AddAll(candidates, env.RegistryAppPaths("chrome.exe"));
+            AddUnder(candidates, env.ProgramFiles, @"Google\Chrome\Application\chrome.exe");
+            AddUnder(candidates, env.ProgramFilesX86, @"Google\Chrome\Application\chrome.exe");
+            AddUnder(candidates, env.LocalAppData, @"Google\Chrome\Application\chrome.exe");
+            AddUnder(candidates, env.LocalAppData, @"Chromium\Application\chrome.exe");
+
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string path in candidates)
             {
-                string path = candidates[i];
-                if (!string.IsNullOrEmpty(path) && File.Exists(path))
+                if (!string.IsNullOrEmpty(path) && seen.Add(path) && env.FileExists(path))
                 {
-                    return path;
+                    found.Add(path);
                 }
             }
-            return null;
+            return found;
         }
 
-        private static string[] BuildBrowserCandidates()
+        private static void AddAll(List<string> target, string[] paths)
+        {
+            if (paths != null)
+            {
+                target.AddRange(paths);
+            }
+        }
+
+        private static void AddUnder(List<string> target, string root, string relative)
+        {
+            if (!string.IsNullOrEmpty(root))
+            {
+                target.Add(Path.Combine(root, relative));
+            }
+        }
+
+        /// <summary>The App Paths registry entries for <paramref name="exeName"/> (current user first).</summary>
+        public static string[] ReadRegistryAppPaths(string exeName)
         {
             List<string> paths = new List<string>();
-            string pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
-            string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-
-            // Prefer Microsoft Edge (ships with Windows), then fall back to Google Chrome app mode.
-            AddRegistryAppPath(paths, "msedge.exe");
-            if (!string.IsNullOrEmpty(pf86)) paths.Add(Path.Combine(pf86, @"Microsoft\Edge\Application\msedge.exe"));
-            if (!string.IsNullOrEmpty(pf)) paths.Add(Path.Combine(pf, @"Microsoft\Edge\Application\msedge.exe"));
-            if (!string.IsNullOrEmpty(local)) paths.Add(Path.Combine(local, @"Microsoft\Edge\Application\msedge.exe"));
-
-            AddRegistryAppPath(paths, "chrome.exe");
-            if (!string.IsNullOrEmpty(pf)) paths.Add(Path.Combine(pf, @"Google\Chrome\Application\chrome.exe"));
-            if (!string.IsNullOrEmpty(pf86)) paths.Add(Path.Combine(pf86, @"Google\Chrome\Application\chrome.exe"));
-            if (!string.IsNullOrEmpty(local)) paths.Add(Path.Combine(local, @"Google\Chrome\Application\chrome.exe"));
-
-            return paths.ToArray();
-        }
-
-        private static void AddRegistryAppPath(List<string> paths, string exeName)
-        {
             string subKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\" + exeName;
             RegistryKey[] hives = new RegistryKey[] { Registry.CurrentUser, Registry.LocalMachine };
             for (int i = 0; i < hives.Length; i++)
@@ -599,10 +845,10 @@ namespace AutoClipper.Launcher
                     {
                         if (key != null)
                         {
-                            object val = key.GetValue(null);
-                            if (val is string)
+                            string val = key.GetValue(null) as string;
+                            if (val != null)
                             {
-                                string path = ((string)val).Trim().Trim('"');
+                                string path = val.Trim().Trim('"');
                                 if (path.Length > 0)
                                 {
                                     paths.Add(path);
@@ -616,21 +862,59 @@ namespace AutoClipper.Launcher
                     // Ignore inaccessible registry hives.
                 }
             }
+            return paths.ToArray();
         }
 
-        public static BrowserLaunch BuildBrowserLaunch(string webUrl, string profileDir, string explicitBrowserPath)
+        public static string BuildAppModeArguments(string webUrl, string profileDir)
         {
-            string browserExe = FindAppModeBrowser(explicitBrowserPath);
-            if (!string.IsNullOrEmpty(browserExe))
+            return string.Format(
+                CultureInfo.InvariantCulture,
+                "--app={0} --user-data-dir={1} --no-first-run --no-default-browser-check --disable-background-mode --disable-extensions --window-size=1360,860",
+                QuoteArg(webUrl),
+                QuoteArg(profileDir));
+        }
+
+        /// <summary>Whether a process command line runs a browser on AutoClipper's own profile folder.</summary>
+        public static bool CommandLineUsesProfile(string commandLine, string profileDir)
+        {
+            if (string.IsNullOrEmpty(commandLine) || string.IsNullOrEmpty(profileDir))
             {
-                string args = string.Format(
-                    CultureInfo.InvariantCulture,
-                    "--app={0} --user-data-dir={1} --no-first-run --no-default-browser-check --disable-background-mode --disable-extensions --window-size=1360,860",
-                    QuoteArg(webUrl),
-                    QuoteArg(profileDir));
-                return new BrowserLaunch(browserExe, args, true);
+                return false;
             }
-            return new BrowserLaunch(webUrl, string.Empty, false);
+            const string flag = "--user-data-dir=";
+            int idx = commandLine.IndexOf(flag, StringComparison.OrdinalIgnoreCase);
+            if (idx < 0)
+            {
+                return false;
+            }
+            int start = idx + flag.Length;
+            bool wholeQuoted = idx > 0 && commandLine[idx - 1] == '"';
+            string value;
+            if (wholeQuoted)
+            {
+                int close = commandLine.IndexOf('"', start);
+                value = close < 0 ? commandLine.Substring(start) : commandLine.Substring(start, close - start);
+            }
+            else if (start < commandLine.Length && commandLine[start] == '"')
+            {
+                int close = commandLine.IndexOf('"', start + 1);
+                value = close < 0 ? commandLine.Substring(start + 1) : commandLine.Substring(start + 1, close - start - 1);
+            }
+            else
+            {
+                int space = commandLine.IndexOf(' ', start);
+                value = space < 0 ? commandLine.Substring(start) : commandLine.Substring(start, space - start);
+            }
+            try
+            {
+                string a = Path.GetFullPath(value.Trim().Trim('"')).TrimEnd('\\', '/');
+                string b = Path.GetFullPath(profileDir).TrimEnd('\\', '/');
+                return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         public static string QuoteArg(string arg)
@@ -692,14 +976,16 @@ namespace AutoClipper.Launcher
             string detail = detailText ?? string.Empty;
             string lower = detail.ToLowerInvariant();
             string reason;
+            bool isSetup = string.Equals(stage, "setup", StringComparison.OrdinalIgnoreCase);
 
-            if (lower.Contains("failed to download")
-                || lower.Contains("dns error")
-                || lower.Contains("name resolution")
-                || lower.Contains("timed out")
-                || lower.Contains("connection refused")
-                || lower.Contains("network is unreachable")
-                || lower.Contains("no such host"))
+            if (isSetup
+                && (lower.Contains("failed to download")
+                    || lower.Contains("dns error")
+                    || lower.Contains("name resolution")
+                    || lower.Contains("timed out")
+                    || lower.Contains("connection refused")
+                    || lower.Contains("network is unreachable")
+                    || lower.Contains("no such host")))
             {
                 reason = "AutoClipper couldn't download its Python components. Check your internet connection and try opening AutoClipper again.";
             }
@@ -711,23 +997,31 @@ namespace AutoClipper.Launcher
             }
             else if (lower.Contains("access is denied") || lower.Contains("permission denied"))
             {
-                reason = "Windows blocked AutoClipper from writing its setup files. Check that antivirus software isn't blocking the folder and try again.";
+                reason = "Windows blocked AutoClipper from writing its files. Check that antivirus software isn't blocking the folder and try again.";
             }
-            else if (string.Equals(stage, "setup", StringComparison.OrdinalIgnoreCase))
+            else if (isSetup)
             {
-                reason = "AutoClipper couldn't finish setting up its Python environment. Check your internet connection and try again.";
+                reason = "AutoClipper couldn't finish setting up its Python environment. Check your internet connection and try again, or choose Repair.";
             }
             else if (string.Equals(stage, "backend", StringComparison.OrdinalIgnoreCase))
             {
-                reason = "AutoClipper's local backend server stopped before the app could open.";
+                reason = lower.Contains("did not respond")
+                    ? "AutoClipper's backend server (the Python API) didn't respond in time."
+                    : "AutoClipper's backend server (the Python API) stopped before the app could open.";
             }
             else if (string.Equals(stage, "web", StringComparison.OrdinalIgnoreCase))
             {
-                reason = "AutoClipper's local web server stopped before the app could open.";
+                reason = lower.Contains("did not respond")
+                    ? "AutoClipper's web server (the app's interface) didn't respond in time."
+                    : "AutoClipper's web server (the app's interface) stopped before the app could open.";
             }
             else if (string.Equals(stage, "ports", StringComparison.OrdinalIgnoreCase))
             {
                 reason = detail.Length > 0 ? detail : "AutoClipper couldn't reserve local network ports.";
+            }
+            else if (string.Equals(stage, "job", StringComparison.OrdinalIgnoreCase))
+            {
+                reason = "Windows wouldn't let AutoClipper manage its background servers, so it didn't start them.";
             }
             else
             {

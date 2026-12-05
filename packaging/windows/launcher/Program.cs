@@ -4,7 +4,6 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
-using System.IO.Pipes;
 using System.Net;
 using System.Text;
 using System.Threading;
@@ -12,27 +11,133 @@ using System.Windows.Forms;
 
 namespace AutoClipper.Launcher
 {
+    /// <summary>One running server: its process, its log file and the end of what it wrote.</summary>
+    internal sealed class ServerHandle : IDisposable
+    {
+        private readonly object _lock = new object();
+        private readonly Queue<string> _tail = new Queue<string>();
+        private StreamWriter _log;
+
+        public readonly string Stage;
+        public readonly string LogPath;
+        public ChildProcess Process;
+
+        public ServerHandle(string stage, string logPath, StreamWriter log)
+        {
+            Stage = stage;
+            LogPath = logPath;
+            _log = log;
+        }
+
+        public void OnLine(string line)
+        {
+            lock (_lock)
+            {
+                _tail.Enqueue(line);
+                while (_tail.Count > 60)
+                {
+                    _tail.Dequeue();
+                }
+                try
+                {
+                    if (_log != null)
+                    {
+                        _log.WriteLine(line);
+                        _log.Flush();
+                    }
+                }
+                catch
+                {
+                    // Ignore log write errors during shutdown.
+                }
+            }
+        }
+
+        public string TailText()
+        {
+            lock (_lock)
+            {
+                return string.Join("\n", _tail.ToArray());
+            }
+        }
+
+        public bool HasExited
+        {
+            get { return Process == null || Process.HasExited; }
+        }
+
+        public void Dispose()
+        {
+            if (Process != null)
+            {
+                try { Process.Kill(); } catch { }
+                Process.Dispose();
+            }
+            lock (_lock)
+            {
+                if (_log != null)
+                {
+                    try { _log.Dispose(); } catch { }
+                    _log = null;
+                }
+            }
+        }
+    }
+
     internal static class Program
     {
-        private const string LauncherVersion = "1";
+        private const string LauncherVersion = "2";
+        private const int DefaultReadinessTimeoutSeconds = 120;
+        private const int BrowserWindowTimeoutMs = 30000;
+        private const int MaxStartAttempts = 3;
         private static readonly object LogLock = new object();
 
         private static string _launcherLogPath;
         private static volatile bool _cancelRequested = false;
         private static volatile bool _shuttingDown = false;
-        private static Process _activeSetupProcess = null;
-        private static Process _browserProcess = null;
-        private static IntPtr _browserHwnd = IntPtr.Zero;
+        private static volatile bool _repairRequested = false;
+        private static ChildProcess _activeSetupProcess = null;
+        private static BrowserSession _browser = null;
         private static SetupForm _setupForm = null;
         private static FallbackControlForm _fallbackForm = null;
         private static string _activeWebUrl = null;
+
+        private static int GetReadinessTimeoutSeconds()
+        {
+            string raw = Environment.GetEnvironmentVariable("AUTOCLIPPER_LAUNCHER_READINESS_TIMEOUT_S");
+            int parsed;
+            if (!string.IsNullOrEmpty(raw)
+                && int.TryParse(raw.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed)
+                && parsed >= 2 && parsed <= 600)
+            {
+                return parsed;
+            }
+            return DefaultReadinessTimeoutSeconds;
+        }
+
+        private static bool HasNoBrowserArg(string[] args)
+        {
+            if (args == null) return false;
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (string.Equals(args[i], "--no-browser", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
 
         [STAThread]
         public static int Main(string[] args)
         {
             try { NativeMethods.SetProcessDPIAware(); } catch { }
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
+            bool headless = HasNoBrowserArg(args);
+            if (!headless)
+            {
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+            }
 
             string installDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/');
             string defaultLocalAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -45,7 +150,10 @@ namespace AutoClipper.Launcher
             }
             catch (Exception ex)
             {
-                MessageBox.Show(ex.Message, "AutoClipper", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                if (!headless)
+                {
+                    MessageBox.Show(ex.Message, "AutoClipper", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
                 return 1;
             }
 
@@ -58,25 +166,36 @@ namespace AutoClipper.Launcher
             }
             catch (Exception ex)
             {
-                MessageBox.Show(
-                    "AutoClipper couldn't create its data folder at:\n" + dataDir + "\n\n" + ex.Message,
-                    "AutoClipper",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Error);
+                if (!options.NoBrowser)
+                {
+                    MessageBox.Show(
+                        "AutoClipper couldn't create its data folder at:\n" + dataDir + "\n\n" + ex.Message,
+                        "AutoClipper",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Error);
+                }
                 return 1;
             }
 
             _launcherLogPath = Path.Combine(logsDir, "launcher.log");
             string instanceKey = LauncherLogic.ComputeInstanceKey(dataDir);
             string mutexName = @"Local\AutoClipper-Instance-" + instanceKey;
-            string pipeName = "AutoClipper-IPC-" + instanceKey;
+            string pipeName = InstancePipe.PipeName(System.Diagnostics.Process.GetCurrentProcess().SessionId, instanceKey);
 
+            int exitCode;
             bool createdNew;
             using (Mutex instanceMutex = new Mutex(true, mutexName, out createdNew))
             {
+                if (!createdNew && options.Repair)
+                {
+                    // A repair started from the error window waits for the old launcher to exit.
+                    createdNew = WaitForMutex(instanceMutex, 20000);
+                }
                 if (!createdNew)
                 {
-                    SignalRunningInstance(pipeName);
+                    try { NativeMethods.AllowSetForegroundWindow(NativeMethods.ASFW_ANY); } catch { }
+                    bool answered = InstancePipe.SignalFocus(pipeName, 3000);
+                    Log("Second launch: focus request " + (answered ? "answered" : "not answered") + ".");
                     return 0;
                 }
 
@@ -85,95 +204,57 @@ namespace AutoClipper.Launcher
                 using (Mutex appRunningMutex = new Mutex(false, @"Local\AutoClipper-Running", out unused))
                 {
                     GC.KeepAlive(appRunningMutex);
-                    return RunPrimaryInstance(installDir, dataDir, logsDir, options, pipeName);
+                    exitCode = RunPrimaryInstance(installDir, dataDir, logsDir, options, pipeName);
                 }
+                try { instanceMutex.ReleaseMutex(); } catch { }
             }
+
+            if (_repairRequested)
+            {
+                RelaunchForRepair(args);
+            }
+            return exitCode;
         }
 
-        private static void SignalRunningInstance(string pipeName)
+        private static bool WaitForMutex(Mutex mutex, int timeoutMs)
         {
-            // Grant foreground activation permission so the running AutoClipper window can come to front.
-            try { NativeMethods.AllowSetForegroundWindow(NativeMethods.ASFW_ANY); } catch { }
             try
             {
-                using (NamedPipeClientStream client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut))
-                {
-                    client.Connect(2500);
-                    using (StreamWriter writer = new StreamWriter(client, Encoding.UTF8, 256, true))
-                    {
-                        writer.WriteLine("FOCUS");
-                        writer.Flush();
-                    }
-                    using (StreamReader reader = new StreamReader(client, Encoding.UTF8, false, 256, true))
-                    {
-                        reader.ReadLine();
-                    }
-                }
+                return mutex.WaitOne(timeoutMs);
             }
-            catch
+            catch (AbandonedMutexException)
             {
-                // First instance may be starting up or shutting down; exit quietly rather than spawning a duplicate.
+                return true;
             }
         }
 
-        private static void StartFocusPipeServer(string pipeName)
+        private static void RelaunchForRepair(string[] args)
         {
-            Thread listener = new Thread(delegate()
+            StringBuilder sb = new StringBuilder();
+            bool hasRepair = false;
+            foreach (string arg in args)
             {
-                while (!_shuttingDown)
+                if (string.Equals(arg, "--repair", StringComparison.OrdinalIgnoreCase))
                 {
-                    NamedPipeServerStream server = null;
-                    try
-                    {
-                        server = new NamedPipeServerStream(
-                            pipeName,
-                            PipeDirection.InOut,
-                            1,
-                            PipeTransmissionMode.Byte,
-                            PipeOptions.Asynchronous);
-
-                        IAsyncResult wait = server.BeginWaitForConnection(null, null);
-                        while (!wait.IsCompleted && !_shuttingDown)
-                        {
-                            wait.AsyncWaitHandle.WaitOne(200);
-                        }
-                        if (_shuttingDown)
-                        {
-                            break;
-                        }
-                        server.EndWaitForConnection(wait);
-                        using (StreamReader reader = new StreamReader(server, Encoding.UTF8, false, 256, true))
-                        {
-                            string cmd = reader.ReadLine();
-                            if (string.Equals(cmd, "FOCUS", StringComparison.OrdinalIgnoreCase))
-                            {
-                                FocusActiveWindow();
-                            }
-                        }
-                        using (StreamWriter writer = new StreamWriter(server, Encoding.UTF8, 256, true))
-                        {
-                            writer.WriteLine("OK");
-                            writer.Flush();
-                        }
-                    }
-                    catch
-                    {
-                        if (!_shuttingDown)
-                        {
-                            Thread.Sleep(150);
-                        }
-                    }
-                    finally
-                    {
-                        if (server != null)
-                        {
-                            try { server.Dispose(); } catch { }
-                        }
-                    }
+                    hasRepair = true;
                 }
-            });
-            listener.IsBackground = true;
-            listener.Start();
+                sb.Append(LauncherLogic.QuoteArg(arg)).Append(' ');
+            }
+            if (!hasRepair)
+            {
+                sb.Append("--repair");
+            }
+            try
+            {
+                Log("Relaunching to repair the Python environment.");
+                ProcessStartInfo psi = new ProcessStartInfo(Application.ExecutablePath, sb.ToString().Trim());
+                psi.UseShellExecute = false;
+                System.Diagnostics.Process.Start(psi);
+            }
+            catch (Exception ex)
+            {
+                Log("Couldn't relaunch for repair: " + ex.Message);
+            }
         }
 
         private static void FocusActiveWindow()
@@ -186,28 +267,13 @@ namespace AutoClipper.Launcher
                 return;
             }
 
-            Process browser = _browserProcess;
+            BrowserSession browser = _browser;
             if (browser != null)
             {
-                try
+                IntPtr hwnd = browser.CurrentWindow();
+                if (hwnd != IntPtr.Zero && NativeMethods.FocusWindow(hwnd))
                 {
-                    if (!browser.HasExited)
-                    {
-                        IntPtr hwnd = _browserHwnd;
-                        if (hwnd == IntPtr.Zero || !NativeMethods.IsWindow(hwnd))
-                        {
-                            hwnd = NativeMethods.FindVisibleWindowForProcess(browser.Id);
-                            _browserHwnd = hwnd;
-                        }
-                        if (hwnd != IntPtr.Zero && NativeMethods.FocusWindow(hwnd))
-                        {
-                            return;
-                        }
-                    }
-                }
-                catch
-                {
-                    // Fall through to fallback window or URL.
+                    return;
                 }
             }
 
@@ -220,7 +286,7 @@ namespace AutoClipper.Launcher
 
             if (!string.IsNullOrEmpty(_activeWebUrl))
             {
-                try { Process.Start(new ProcessStartInfo(_activeWebUrl) { UseShellExecute = true }); }
+                try { System.Diagnostics.Process.Start(new ProcessStartInfo(_activeWebUrl) { UseShellExecute = true }); }
                 catch { }
             }
         }
@@ -232,211 +298,282 @@ namespace AutoClipper.Launcher
             LaunchOptions options,
             string pipeName)
         {
-            Log("Starting AutoClipper. installDir=" + installDir + " dataDir=" + dataDir);
-            StartFocusPipeServer(pipeName);
+            Log("Starting AutoClipper launcher " + LauncherVersion + ". installDir=" + installDir + " dataDir=" + dataDir);
+            InstancePipe.StartServer(pipeName, delegate { return _shuttingDown; }, FocusActiveWindow, Log);
 
-            Icon appIcon = LoadAppIcon(installDir);
+            Icon appIcon = options.NoBrowser ? null : LoadAppIcon(installDir);
             string appDir = Path.Combine(installDir, "app");
-            bool needsSetup = !LauncherLogic.IsEnvironmentReady(installDir, appDir, LauncherVersion);
+            string profileDir = Path.Combine(dataDir, "edge-profile");
 
-            using (NativeMethods.ChildProcessJob childJob = new NativeMethods.ChildProcessJob())
+            NativeMethods.ChildProcessJob childJob;
+            try
             {
-                Process backendProc = null;
-                Process webProc = null;
-                StreamWriter backendLog = null;
-                StreamWriter webLog = null;
+                childJob = new NativeMethods.ChildProcessJob();
+            }
+            catch (Exception ex)
+            {
+                Log("Couldn't create the job object: " + ex);
+                if (!options.NoBrowser)
+                {
+                    ShowRuntimeError(
+                        "Couldn't start AutoClipper",
+                        LauncherLogic.TranslateFriendlyError("job", ex.Message, _launcherLogPath),
+                        _launcherLogPath,
+                        appIcon,
+                        false);
+                }
+                return 1;
+            }
+
+            EnvironmentStamp stamp;
+            EnvironmentState envState = LauncherLogic.CheckEnvironment(installDir, appDir, LauncherVersion, out stamp);
+            bool needsSetup = options.Repair || envState != EnvironmentState.Ready;
+            Log("Python environment state=" + envState + (options.Repair ? " (repair requested)" : string.Empty));
+
+            using (childJob)
+            {
+                ServerHandle backend = null;
+                ServerHandle web = null;
                 bool startupSucceeded = false;
                 bool userCancelled = false;
-                BrowserLaunch browserLaunch = null;
 
-                string heading = needsSetup ? "Setting up AutoClipper..." : "Starting AutoClipper...";
-                string initialStatus = needsSetup ? "Preparing first-time setup..." : "Starting local servers...";
-
-                SetupForm form = new SetupForm(heading, initialStatus, appIcon, delegate
-                {
-                    _cancelRequested = true;
-                    Process setupProc = _activeSetupProcess;
-                    if (setupProc != null)
-                    {
-                        try { if (!setupProc.HasExited) setupProc.Kill(); } catch { }
-                    }
-                    childJob.TerminateAll();
-                });
-                _setupForm = form;
-
-                form.Shown += delegate
-                {
-                    Thread worker = new Thread(delegate()
+                Action<Action<int, string, string>, Func<string, bool>, Action<string, string, string, Action>> runStartup =
+                    delegate(
+                        Action<int, string, string> setProgress,
+                        Func<string, bool> askYesNo,
+                        Action<string, string, string, Action> onError)
                     {
                         string activeStage = "startup";
                         string relevantLog = _launcherLogPath;
                         try
                         {
-                            // Step 1: Prepare user data folder and .env
-                            form.SetProgressSafe(5, "Preparing settings...", null);
+                            setProgress(5, "Preparing settings...", null);
                             string envFile = Path.Combine(dataDir, ".env");
-                            string envTemplate = Path.Combine(appDir, ".env.example");
-                            LauncherLogic.EnsureUserEnvFile(envFile, envTemplate);
+                            LauncherLogic.EnsureUserEnvFile(envFile, Path.Combine(appDir, ".env.example"));
 
-                            // Step 2: First-launch Python environment setup via bundled uv.exe
+                            string setupLogPath = Path.Combine(logsDir, "setup.log");
+                            if (!needsSetup)
+                            {
+                                setProgress(20, "Checking the Python environment...", null);
+                                if (!VerifyInterpreter(installDir, appDir, childJob, setupLogPath, true))
+                                {
+                                    Log("The Python environment failed its check; repairing it.");
+                                    needsSetup = true;
+                                    setProgress(8, "Repairing the Python environment...", "Repairing AutoClipper...");
+                                }
+                                else if (stamp != null && stamp.Extras == LauncherLogic.ExtrasNone)
+                                {
+                                    Log("Captions aren't installed (setup finished without them). Use Repair AutoClipper to try again.");
+                                }
+                            }
+
                             if (needsSetup)
                             {
                                 activeStage = "setup";
-                                relevantLog = Path.Combine(logsDir, "setup.log");
-                                RunFirstLaunchSetup(installDir, appDir, relevantLog, childJob, form);
-                                if (_cancelRequested)
-                                {
-                                    userCancelled = true;
-                                    form.CloseSafe();
-                                    return;
-                                }
+                                relevantLog = setupLogPath;
+                                RunSetup(installDir, appDir, setupLogPath, childJob, setProgress, askYesNo);
                             }
-                            else
-                            {
-                                form.SetProgressSafe(40, "Checking local ports...", null);
-                            }
+                            ThrowIfCancelled();
 
-                            // Step 3: Pick free local ports
                             activeStage = "ports";
-                            int webPort = LauncherLogic.PickAvailablePort(options.WebPort, -1, options.StrictPorts);
-                            int apiPort = LauncherLogic.PickAvailablePort(options.ApiPort, webPort, options.StrictPorts);
-                            string apiOrigin = string.Format(CultureInfo.InvariantCulture, "http://127.0.0.1:{0}", apiPort);
-                            string webUrl = string.Format(CultureInfo.InvariantCulture, "http://127.0.0.1:{0}", webPort);
-                            _activeWebUrl = webUrl;
-                            Log("Selected ports web=" + webPort + " api=" + apiPort);
-
-                            // Step 4: Start backend server (no console window)
-                            activeStage = "backend";
-                            relevantLog = Path.Combine(logsDir, "backend.log");
-                            form.SetProgressSafe(needsSetup ? 88 : 55, "Starting AutoClipper backend...", "Starting AutoClipper...");
-                            backendLog = OpenLogWriter(relevantLog);
-                            backendProc = StartBackendProcess(installDir, appDir, dataDir, options, webPort, apiPort, backendLog);
-                            childJob.Assign(backendProc);
-
-                            // Step 5: Start prebuilt Next.js standalone web server (no console window)
-                            activeStage = "web";
-                            string webLogPath = Path.Combine(logsDir, "web.log");
-                            form.SetProgressSafe(needsSetup ? 91 : 70, "Starting AutoClipper interface...", null);
-                            webLog = OpenLogWriter(webLogPath);
-                            webProc = StartWebProcess(installDir, appDir, webPort, apiOrigin, webLog);
-                            childJob.Assign(webProc);
-
-                            // Step 6: Wait for both servers to become healthy
-                            form.SetProgressSafe(needsSetup ? 94 : 82, "Waiting for AutoClipper to respond...", null);
-                            WaitForServersReady(
-                                apiOrigin + "/api/v1/health",
-                                webUrl,
-                                backendProc,
-                                webProc,
-                                relevantLog,
-                                webLogPath,
-                                form,
-                                needsSetup ? 94 : 82);
-
-                            if (_cancelRequested)
-                            {
-                                userCancelled = true;
-                                form.CloseSafe();
-                                return;
-                            }
-
-                            // Step 7: Open the app in its own Edge/Chrome app window (or default browser fallback)
-                            activeStage = "browser";
                             relevantLog = _launcherLogPath;
-                            form.SetProgressSafe(99, "Opening AutoClipper...", null);
+                            StartServers(installDir, appDir, dataDir, logsDir, options, childJob, setProgress, needsSetup, out backend, out web);
+                            ThrowIfCancelled();
 
+                            activeStage = "browser";
+                            setProgress(99, "Opening AutoClipper...", null);
                             if (!options.NoBrowser)
                             {
-                                string profileDir = Path.Combine(dataDir, "edge-profile");
                                 Directory.CreateDirectory(profileDir);
-                                browserLaunch = LauncherLogic.BuildBrowserLaunch(webUrl, profileDir, options.BrowserPath);
-                                Log("Launching browser appMode=" + browserLaunch.IsAppMode + " exe=" + browserLaunch.ExecutablePath);
-
-                                if (browserLaunch.IsAppMode)
+                                List<string> browsers = LauncherLogic.FindAppModeBrowsers(options.BrowserPath, BrowserEnvironment.Current());
+                                Log("App-mode browsers to try: " + (browsers.Count == 0 ? "(none)" : string.Join(", ", browsers.ToArray())));
+                                _browser = BrowserSession.Open(
+                                    browsers,
+                                    _activeWebUrl,
+                                    profileDir,
+                                    BrowserWindowTimeoutMs,
+                                    delegate { return _cancelRequested; },
+                                    Log);
+                                if (_browser == null && !_cancelRequested)
                                 {
-                                    ProcessStartInfo bsi = new ProcessStartInfo();
-                                    bsi.FileName = browserLaunch.ExecutablePath;
-                                    bsi.Arguments = browserLaunch.Arguments;
-                                    bsi.UseShellExecute = false;
-                                    bsi.CreateNoWindow = true;
-                                    _browserProcess = Process.Start(bsi);
-                                    WaitForBrowserWindow(_browserProcess, 15000);
-                                }
-                                else
-                                {
-                                    Process.Start(new ProcessStartInfo(webUrl) { UseShellExecute = true });
+                                    Log("No app-mode browser opened a window; using the default browser.");
+                                    System.Diagnostics.Process.Start(new ProcessStartInfo(_activeWebUrl) { UseShellExecute = true });
                                 }
                             }
+                            ThrowIfCancelled();
 
                             startupSucceeded = true;
-                            form.SetProgressSafe(100, "Ready.", null);
-                            form.CloseSafe();
+                            setProgress(100, "Ready.", null);
                         }
                         catch (OperationCanceledException)
                         {
                             userCancelled = true;
-                            form.CloseSafe();
                         }
                         catch (Exception ex)
                         {
                             if (_cancelRequested)
                             {
                                 userCancelled = true;
-                                form.CloseSafe();
                                 return;
                             }
-                            Log("Startup failed in stage=" + activeStage + ": " + ex.ToString());
+                            ServerStartException serverError = ex as ServerStartException;
+                            if (serverError != null)
+                            {
+                                activeStage = serverError.Stage;
+                                relevantLog = serverError.LogPath;
+                            }
+                            Log("Startup failed in stage=" + activeStage + " log=" + relevantLog + ": " + ex);
                             string friendly = LauncherLogic.TranslateFriendlyError(activeStage, ex.Message, relevantLog);
-                            form.ShowErrorSafe("Couldn't start AutoClipper", friendly, relevantLog);
+                            Action repair = null;
+                            if (activeStage == "setup" || activeStage == "backend")
+                            {
+                                repair = delegate { _repairRequested = true; };
+                            }
+                            onError("Couldn't start AutoClipper", friendly, relevantLog, repair);
                         }
-                    });
-                    worker.IsBackground = true;
-                    worker.Start();
-                };
+                    };
 
-                Application.Run(form);
-                _setupForm = null;
+                if (options.NoBrowser)
+                {
+                    runStartup(
+                        delegate(int pct, string status, string head)
+                        {
+                            Log("Progress " + pct + "%: " + status);
+                        },
+                        delegate { return false; },
+                        delegate(string head, string friendly, string logPath, Action repair)
+                        {
+                            Log(head + ": " + friendly.Replace("\n", " | "));
+                        });
+                }
+                else
+                {
+                    string heading = needsSetup
+                        ? (options.Repair ? "Repairing AutoClipper..." : "Setting up AutoClipper...")
+                        : "Starting AutoClipper...";
+                    string initialStatus = needsSetup ? "Preparing setup..." : "Checking AutoClipper...";
+
+                    SetupForm form = new SetupForm(heading, initialStatus, appIcon, delegate
+                    {
+                        _cancelRequested = true;
+                        ChildProcess setupProc = _activeSetupProcess;
+                        if (setupProc != null)
+                        {
+                            try { setupProc.Kill(); } catch { }
+                        }
+                        childJob.TerminateAll();
+                    });
+                    _setupForm = form;
+
+                    form.Shown += delegate
+                    {
+                        Thread worker = new Thread(delegate()
+                        {
+                            bool showedError = false;
+                            runStartup(
+                                delegate(int pct, string status, string head)
+                                {
+                                    form.SetProgressSafe(pct, status, head);
+                                },
+                                delegate(string question)
+                                {
+                                    return form.AskYesNoSafe(question);
+                                },
+                                delegate(string head, string friendly, string logPath, Action repair)
+                                {
+                                    showedError = true;
+                                    form.ShowErrorSafe(head, friendly, logPath, repair);
+                                });
+                            if (!showedError)
+                            {
+                                form.CloseSafe();
+                            }
+                        });
+                        worker.IsBackground = true;
+                        worker.Start();
+                    };
+
+                    Application.Run(form);
+                    _setupForm = null;
+                }
 
                 if (!startupSucceeded || userCancelled)
                 {
-                    ShutdownAll(childJob, backendProc, webProc, backendLog, webLog);
+                    ShutdownAll(childJob, backend, web, profileDir);
                     return userCancelled ? 0 : 1;
                 }
 
-                // Keep servers running until the app window closes (or fallback window closes).
                 int exitCode = 0;
                 try
                 {
                     if (options.NoBrowser)
                     {
-                        WaitWhileServersHealthy(backendProc, webProc);
+                        while (!backend.HasExited && !web.HasExited)
+                        {
+                            Thread.Sleep(250);
+                        }
+                        Log("A server stopped (no-browser mode); shutting down.");
+                        exitCode = 1;
                     }
-                    else if (browserLaunch != null && browserLaunch.IsAppMode && _browserProcess != null)
+                    else if (_browser != null)
                     {
-                        exitCode = MonitorAppWindow(_browserProcess, backendProc, webProc, logsDir, appIcon);
+                        exitCode = MonitorAppWindow(_browser, backend, web, appIcon);
                     }
                     else
                     {
-                        FallbackControlForm fallback = new FallbackControlForm(_activeWebUrl, appIcon);
+                        ServerHandle b = backend;
+                        ServerHandle w = web;
+                        FallbackControlForm fallback = new FallbackControlForm(_activeWebUrl, appIcon, delegate
+                        {
+                            if (b.HasExited) return "backend";
+                            if (w.HasExited) return "web";
+                            return null;
+                        });
                         _fallbackForm = fallback;
                         Application.Run(fallback);
                         _fallbackForm = null;
+                        if (fallback.FailedServer != null)
+                        {
+                            exitCode = ReportServerStopped(fallback.FailedServer == "backend" ? backend : web, appIcon);
+                        }
                     }
                 }
                 finally
                 {
-                    ShutdownAll(childJob, backendProc, webProc, backendLog, webLog);
+                    ShutdownAll(childJob, backend, web, profileDir);
                 }
                 return exitCode;
             }
         }
 
-        private static void RunFirstLaunchSetup(
+        // --- Python environment setup ------------------------------------------------------------
+
+        private static Dictionary<string, string> UvEnvironment(string installDir)
+        {
+            Dictionary<string, string> env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            env["UV_PYTHON_INSTALL_DIR"] = Path.Combine(installDir, "runtime", "python");
+            env["UV_PROJECT_ENVIRONMENT"] = Path.Combine(installDir, ".venv");
+            env["UV_CACHE_DIR"] = Path.Combine(installDir, "runtime", "uv-cache");
+            env["UV_PYTHON_PREFERENCE"] = "only-managed";
+            env["UV_PYTHON_DOWNLOADS"] = "automatic";
+            env["UV_NO_CONFIG"] = "1";
+            env["NO_COLOR"] = "1";
+            env["CLICOLOR"] = "0";
+            return env;
+        }
+
+        /// <summary>
+        /// Install Python and the locked dependencies with the bundled uv. The old stamp is removed
+        /// first, and the new one (with the extras that installed) is written only after the
+        /// environment passes its check.
+        /// </summary>
+        private static void RunSetup(
             string installDir,
             string appDir,
             string setupLogPath,
             NativeMethods.ChildProcessJob childJob,
-            SetupForm form)
+            Action<int, string, string> setProgress,
+            Func<string, bool> askYesNo)
         {
             string uvExe = Path.Combine(installDir, "runtime", "uv", "uv.exe");
             if (!File.Exists(uvExe))
@@ -444,115 +581,164 @@ namespace AutoClipper.Launcher
                 throw new FileNotFoundException("Bundled uv.exe was not found at " + uvExe);
             }
 
-            string pythonDir = Path.Combine(installDir, "runtime", "python");
-            string uvCacheDir = Path.Combine(installDir, "runtime", "uv-cache");
-            string venvDir = Path.Combine(installDir, ".venv");
+            string stampPath = LauncherLogic.StampPath(installDir);
+            if (File.Exists(stampPath))
+            {
+                File.Delete(stampPath);
+            }
+
+            Dictionary<string, string> env = UvEnvironment(installDir);
+            string pythonDir = env["UV_PYTHON_INSTALL_DIR"];
+            string uvCacheDir = env["UV_CACHE_DIR"];
+            string venvDir = env["UV_PROJECT_ENVIRONMENT"];
             Directory.CreateDirectory(pythonDir);
             Directory.CreateDirectory(uvCacheDir);
 
             int currentPercent = 8;
-            form.SetProgressSafe(currentPercent, "Installing Python 3.12...", "Setting up AutoClipper...");
+            setProgress(currentPercent, "Installing Python 3.12...", null);
+            string extras = LauncherLogic.ExtrasCaptions;
 
             using (StreamWriter setupLog = OpenLogWriter(setupLogPath))
             {
-                setupLog.WriteLine("=== AutoClipper first-launch setup (" + DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture) + ") ===");
+                setupLog.WriteLine("=== AutoClipper setup (" + DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture) + ") ===");
                 setupLog.Flush();
 
-                Dictionary<string, string> env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                env["UV_PYTHON_INSTALL_DIR"] = pythonDir;
-                env["UV_PROJECT_ENVIRONMENT"] = venvDir;
-                env["UV_CACHE_DIR"] = uvCacheDir;
-                env["UV_PYTHON_PREFERENCE"] = "only-managed";
-                env["UV_PYTHON_DOWNLOADS"] = "automatic";
-                env["UV_NO_CONFIG"] = "1";
-                env["NO_COLOR"] = "1";
-                env["CLICOLOR"] = "0";
-
-                // Step 2a: Ensure CPython 3.12 is installed inside installDir\runtime\python
                 string pyError;
-                int pyExit = RunUvStep(
-                    uvExe,
-                    "python install 3.12",
-                    appDir,
-                    env,
-                    new string[] { pythonDir },
-                    setupLog,
-                    childJob,
-                    form,
-                    ref currentPercent,
-                    22,
-                    "Downloading Python 3.12...",
-                    out pyError);
-                if (_cancelRequested)
-                {
-                    throw new OperationCanceledException();
-                }
+                int pyExit = RunUvStep(uvExe, "python install 3.12", appDir, env, new string[] { pythonDir },
+                    setupLog, childJob, setProgress, ref currentPercent, 22, "Downloading Python 3.12...", out pyError);
+                ThrowIfCancelled();
                 if (pyExit != 0)
                 {
                     throw new InvalidOperationException("uv python install failed: " + pyError);
                 }
 
-                // Step 2b: Sync locked dependencies with captions extra; fall back without captions if needed.
                 currentPercent = Math.Max(currentPercent, 24);
-                form.SetProgressSafe(currentPercent, "Downloading and installing Python packages...", null);
+                setProgress(currentPercent, "Downloading and installing Python packages...", null);
 
                 string syncError;
-                int syncExit = RunUvStep(
-                    uvExe,
-                    "sync --locked --no-dev --extra captions",
-                    appDir,
-                    env,
-                    new string[] { uvCacheDir, venvDir },
-                    setupLog,
-                    childJob,
-                    form,
-                    ref currentPercent,
-                    84,
-                    "Downloading Python packages...",
-                    out syncError);
-                if (_cancelRequested)
-                {
-                    throw new OperationCanceledException();
-                }
+                int syncExit = RunUvStep(uvExe, "sync --locked --no-dev --extra captions", appDir, env,
+                    new string[] { uvCacheDir, venvDir }, setupLog, childJob, setProgress, ref currentPercent, 84,
+                    "Downloading Python packages...", out syncError);
+                ThrowIfCancelled();
                 if (syncExit != 0)
                 {
-                    Log("uv sync --extra captions failed (exit " + syncExit + "); retrying without captions extra.");
-                    setupLog.WriteLine("=== Retrying uv sync without captions extra ===");
+                    Log("uv sync --extra captions failed (exit " + syncExit + "); retrying without captions.");
+                    setupLog.WriteLine("=== Retrying uv sync without the captions extra ===");
                     setupLog.Flush();
-                    form.SetProgressSafe(Math.Max(currentPercent, 35), "Retrying setup without optional captions...", null);
-
-                    syncExit = RunUvStep(
-                        uvExe,
-                        "sync --locked --no-dev",
-                        appDir,
-                        env,
-                        new string[] { uvCacheDir, venvDir },
-                        setupLog,
-                        childJob,
-                        form,
-                        ref currentPercent,
-                        84,
-                        "Installing core Python packages...",
-                        out syncError);
-                    if (_cancelRequested)
-                    {
-                        throw new OperationCanceledException();
-                    }
+                    setProgress(Math.Max(currentPercent, 35), "Retrying setup without optional captions...", null);
+                    extras = LauncherLogic.ExtrasNone;
+                    syncExit = RunUvStep(uvExe, "sync --locked --no-dev", appDir, env,
+                        new string[] { uvCacheDir, venvDir }, setupLog, childJob, setProgress, ref currentPercent, 84,
+                        "Installing core Python packages...", out syncError);
+                    ThrowIfCancelled();
                     if (syncExit != 0)
                     {
                         throw new InvalidOperationException("uv sync failed: " + syncError);
                     }
                 }
 
-                string cliExe = Path.Combine(venvDir, "Scripts", "autoclipper.exe");
-                if (!File.Exists(cliExe))
+                if (extras == LauncherLogic.ExtrasNone)
                 {
-                    throw new FileNotFoundException("Expected autoclipper.exe was not created in " + cliExe);
+                    bool retry = askYesNo(
+                        "AutoClipper installed without speech-to-text captions (details in setup.log).\n\n"
+                        + "Everything else works, and you can retry later with Repair AutoClipper in the Start menu.\n\n"
+                        + "Try installing captions again now?");
+                    if (retry)
+                    {
+                        setProgress(84, "Retrying captions...", null);
+                        string err;
+                        int exit = RunUvStep(uvExe, "sync --locked --no-dev --extra captions", appDir, env,
+                            new string[] { uvCacheDir, venvDir }, setupLog, childJob, setProgress, ref currentPercent, 86,
+                            "Installing captions...", out err);
+                        ThrowIfCancelled();
+                        if (exit == 0)
+                        {
+                            extras = LauncherLogic.ExtrasCaptions;
+                        }
+                    }
                 }
+            }
 
-                string stamp = LauncherLogic.ComputeEnvironmentStamp(appDir, LauncherVersion);
-                File.WriteAllText(Path.Combine(venvDir, ".autoclipper-stamp"), stamp + "\n", new UTF8Encoding(false));
-                form.SetProgressSafe(86, "Python environment ready.", null);
+            setProgress(87, "Checking the Python environment...", null);
+            if (!VerifyInterpreter(installDir, appDir, childJob, setupLogPath, true))
+            {
+                throw new InvalidOperationException("The Python environment didn't pass its check after setup.");
+            }
+
+            WriteFileAtomic(stampPath, LauncherLogic.FormatStamp(LauncherLogic.ComputeEnvironmentStamp(appDir, LauncherVersion), extras));
+            Log("Setup finished extras=" + extras);
+            setProgress(88, "Python environment ready.", null);
+        }
+
+        private static void ThrowIfCancelled()
+        {
+            if (_cancelRequested)
+            {
+                throw new OperationCanceledException();
+            }
+        }
+
+        /// <summary>Run the venv's interpreter once to prove it and the server packages load.</summary>
+        private static bool VerifyInterpreter(
+            string installDir,
+            string appDir,
+            NativeMethods.ChildProcessJob childJob,
+            string setupLogPath,
+            bool append)
+        {
+            string python = Path.Combine(installDir, ".venv", "Scripts", "python.exe");
+            if (!File.Exists(python))
+            {
+                return false;
+            }
+            Dictionary<string, string> env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            env["PYTHONUTF8"] = "1";
+            env["PYTHONPATH"] = null;
+            env["PYTHONHOME"] = null;
+            List<string> output = new List<string>();
+            ChildProcess check;
+            try
+            {
+                check = ChildProcess.Start("the Python check", python, "-c \"import autoclipper, fastapi, uvicorn\"",
+                    appDir, env, childJob, delegate(string line) { lock (output) { output.Add(line); } });
+            }
+            catch (Exception ex)
+            {
+                Log("Python check couldn't start: " + ex.Message);
+                return false;
+            }
+            using (check)
+            {
+                bool finished = check.WaitForExit(120000);
+                if (!finished)
+                {
+                    check.Kill();
+                }
+                check.WaitForOutput(2000);
+                bool ok = finished && check.ExitCode == 0;
+                if (!ok)
+                {
+                    try
+                    {
+                        using (StreamWriter log = OpenLogWriter(setupLogPath, append))
+                        {
+                            log.WriteLine("=== Python environment check failed (exit "
+                                + (finished ? check.ExitCode.ToString(CultureInfo.InvariantCulture) : "timeout") + ") ===");
+                            lock (output)
+                            {
+                                foreach (string line in output)
+                                {
+                                    log.WriteLine(line);
+                                }
+                            }
+                        }
+                    }
+                    catch
+                    {
+                        // The launcher log still says it failed.
+                    }
+                }
+                return ok;
             }
         }
 
@@ -564,7 +750,7 @@ namespace AutoClipper.Launcher
             string[] watchDirs,
             StreamWriter setupLog,
             NativeMethods.ChildProcessJob childJob,
-            SetupForm form,
+            Action<int, string, string> setProgress,
             ref int currentPercent,
             int maxStepPercent,
             string baseStatus,
@@ -575,107 +761,82 @@ namespace AutoClipper.Launcher
             int localPercent = currentPercent;
             long baselineBytes = MeasureDirectoryBytes(watchDirs);
 
-            ProcessStartInfo psi = new ProcessStartInfo();
-            psi.FileName = uvExe;
-            psi.Arguments = arguments;
-            psi.WorkingDirectory = workingDir;
-            psi.UseShellExecute = false;
-            psi.CreateNoWindow = true;
-            psi.WindowStyle = ProcessWindowStyle.Hidden;
-            psi.RedirectStandardOutput = true;
-            psi.RedirectStandardError = true;
-            foreach (KeyValuePair<string, string> kv in extraEnv)
-            {
-                psi.EnvironmentVariables[kv.Key] = kv.Value;
-            }
-
             setupLog.WriteLine("> " + uvExe + " " + arguments);
             setupLog.Flush();
 
-            using (Process proc = new Process())
+            Action<string> onLine = delegate(string line)
             {
-                proc.StartInfo = psi;
-                DataReceivedEventHandler onLine = delegate(object sender, DataReceivedEventArgs e)
-                {
-                    if (e.Data == null)
-                    {
-                        return;
-                    }
-                    lock (stateLock)
-                    {
-                        setupLog.WriteLine(e.Data);
-                        setupLog.Flush();
-                        if (e.Data.Trim().Length > 0)
-                        {
-                            tail.Add(e.Data.Trim());
-                            if (tail.Count > 15)
-                            {
-                                tail.RemoveAt(0);
-                            }
-                        }
-                        SetupProgressUpdate update = LauncherLogic.ParseUvOutputLine(e.Data, localPercent);
-                        if (update != null)
-                        {
-                            localPercent = Math.Min(maxStepPercent, Math.Max(localPercent, update.Percent));
-                            form.SetProgressSafe(localPercent, update.StatusText, null);
-                        }
-                    }
-                };
-                proc.OutputDataReceived += onLine;
-                proc.ErrorDataReceived += onLine;
-
-                proc.Start();
-                _activeSetupProcess = proc;
-                childJob.Assign(proc);
-                proc.BeginOutputReadLine();
-                proc.BeginErrorReadLine();
-
-                try
-                {
-                    while (!proc.WaitForExit(750))
-                    {
-                        if (_cancelRequested)
-                        {
-                            try { proc.Kill(); } catch { }
-                            break;
-                        }
-                        long grownBytes = Math.Max(0, MeasureDirectoryBytes(watchDirs) - baselineBytes);
-                        if (grownBytes > 2 * 1024 * 1024)
-                        {
-                            double mb = grownBytes / (1024.0 * 1024.0);
-                            lock (stateLock)
-                            {
-                                // Smoothly nudge progress based on real bytes downloaded/extracted while uv works.
-                                int byteBump = (int)Math.Min(maxStepPercent - 2, localPercent + 1);
-                                if (mb >= 10 && localPercent < maxStepPercent - 2)
-                                {
-                                    localPercent = Math.Max(localPercent, Math.Min(maxStepPercent - 2, (int)(24 + Math.Min(56, mb / 6.0))));
-                                }
-                                else if (byteBump > localPercent)
-                                {
-                                    localPercent = byteBump;
-                                }
-                                form.SetProgressSafe(
-                                    localPercent,
-                                    string.Format(CultureInfo.InvariantCulture, "{0} ({1:0} MB)", baseStatus, mb),
-                                    null);
-                            }
-                        }
-                    }
-                    proc.WaitForExit();
-                }
-                finally
-                {
-                    _activeSetupProcess = null;
-                }
-
                 lock (stateLock)
                 {
-                    currentPercent = localPercent;
-                    errorTail = string.Join(" | ", tail.ToArray());
+                    setupLog.WriteLine(line);
+                    setupLog.Flush();
+                    if (line.Trim().Length > 0)
+                    {
+                        tail.Add(line.Trim());
+                        if (tail.Count > 15)
+                        {
+                            tail.RemoveAt(0);
+                        }
+                    }
+                    SetupProgressUpdate update = LauncherLogic.ParseUvOutputLine(line, localPercent);
+                    if (update != null)
+                    {
+                        localPercent = Math.Min(maxStepPercent, Math.Max(localPercent, update.Percent));
+                        setProgress(localPercent, update.StatusText, null);
+                    }
                 }
-                return proc.ExitCode;
+            };
+
+            ChildProcess proc = ChildProcess.Start("uv", uvExe, arguments, workingDir, extraEnv, childJob, onLine);
+            _activeSetupProcess = proc;
+            try
+            {
+                while (!proc.WaitForExit(750))
+                {
+                    if (_cancelRequested)
+                    {
+                        proc.Kill();
+                        break;
+                    }
+                    long grownBytes = Math.Max(0, MeasureDirectoryBytes(watchDirs) - baselineBytes);
+                    if (grownBytes > 2 * 1024 * 1024)
+                    {
+                        double mb = grownBytes / (1024.0 * 1024.0);
+                        lock (stateLock)
+                        {
+                            // Nudge progress by the bytes uv has downloaded and extracted so far.
+                            int byteBump = Math.Min(maxStepPercent - 2, localPercent + 1);
+                            if (mb >= 10 && localPercent < maxStepPercent - 2)
+                            {
+                                localPercent = Math.Max(localPercent, Math.Min(maxStepPercent - 2, (int)(24 + Math.Min(56, mb / 6.0))));
+                            }
+                            else if (byteBump > localPercent)
+                            {
+                                localPercent = byteBump;
+                            }
+                            setProgress(
+                                localPercent,
+                                string.Format(CultureInfo.InvariantCulture, "{0} ({1:0} MB)", baseStatus, mb),
+                                null);
+                        }
+                    }
+                }
+                proc.WaitForExit(-1);
+                proc.WaitForOutput(5000);
             }
+            finally
+            {
+                _activeSetupProcess = null;
+            }
+
+            lock (stateLock)
+            {
+                currentPercent = localPercent;
+                errorTail = string.Join(" | ", tail.ToArray());
+            }
+            int exitCode = proc.ExitCode;
+            proc.Dispose();
+            return exitCode;
         }
 
         private static long MeasureDirectoryBytes(string[] dirs)
@@ -697,15 +858,13 @@ namespace AutoClipper.Launcher
             long total = 0;
             try
             {
-                string[] files = Directory.GetFiles(path);
-                for (int i = 0; i < files.Length; i++)
+                foreach (string file in Directory.GetFiles(path))
                 {
-                    try { total += new FileInfo(files[i]).Length; } catch { }
+                    try { total += new FileInfo(file).Length; } catch { }
                 }
-                string[] subdirs = Directory.GetDirectories(path);
-                for (int i = 0; i < subdirs.Length; i++)
+                foreach (string sub in Directory.GetDirectories(path))
                 {
-                    total += SumDirBytes(subdirs[i], depth + 1);
+                    total += SumDirBytes(sub, depth + 1);
                 }
             }
             catch
@@ -715,342 +874,515 @@ namespace AutoClipper.Launcher
             return total;
         }
 
-        private static Process StartBackendProcess(
+        // --- Servers -----------------------------------------------------------------------------
+
+        /// <summary>
+        /// Start both servers on the preferred ports (or free ones when those are taken) and wait
+        /// until each answers with this launch's marker. A port another program grabs first makes
+        /// both stop and start again on new ports, up to MaxStartAttempts times.
+        /// </summary>
+        private static void StartServers(
             string installDir,
             string appDir,
             string dataDir,
+            string logsDir,
+            LaunchOptions options,
+            NativeMethods.ChildProcessJob childJob,
+            Action<int, string, string> setProgress,
+            bool afterSetup,
+            out ServerHandle backend,
+            out ServerHandle web)
+        {
+            HashSet<int> avoid = new HashSet<int>();
+            backend = null;
+            web = null;
+            for (int attempt = 1; ; attempt++)
+            {
+                ThrowIfCancelled();
+                int webPort = LauncherLogic.PickAvailablePort(options.WebPort, avoid, options.StrictPorts);
+                avoid.Add(webPort);
+                int apiPort = LauncherLogic.PickAvailablePort(options.ApiPort, avoid, options.StrictPorts);
+                avoid.Add(apiPort);
+                if (webPort != options.WebPort)
+                {
+                    Log("Web port " + options.WebPort + " is in use; using " + webPort + " for this launch "
+                        + "(browser storage is per port, so the app's browser-side state starts fresh here).");
+                }
+                if (apiPort != options.ApiPort)
+                {
+                    Log("API port " + options.ApiPort + " is in use; using " + apiPort + " for this launch.");
+                }
+                string apiOrigin = string.Format(CultureInfo.InvariantCulture, "http://127.0.0.1:{0}", apiPort);
+                string webUrl = string.Format(CultureInfo.InvariantCulture, "http://127.0.0.1:{0}", webPort);
+                string instanceId = LauncherLogic.GenerateInstanceId();
+                Log("Selected ports web=" + webPort + " api=" + apiPort + " attempt=" + attempt);
+
+                setProgress(afterSetup ? 90 : 55, "Starting AutoClipper's backend...", "Starting AutoClipper...");
+                backend = StartBackend(installDir, appDir, dataDir, logsDir, options, webPort, apiPort, instanceId, childJob);
+                setProgress(afterSetup ? 92 : 70, "Starting AutoClipper's interface...", null);
+                try
+                {
+                    web = StartWeb(installDir, appDir, logsDir, webPort, apiOrigin, instanceId, childJob);
+                }
+                catch
+                {
+                    backend.Dispose();
+                    backend = null;
+                    throw;
+                }
+
+                setProgress(afterSetup ? 94 : 82, "Waiting for AutoClipper to respond...", null);
+                try
+                {
+                    WaitForServersReady(backend, web, apiOrigin, webUrl, instanceId, setProgress, afterSetup ? 94 : 82);
+                    _activeWebUrl = webUrl;
+                    Log("Servers ready web=" + webUrl + " api=" + apiOrigin);
+                    return;
+                }
+                catch (ServerStartException ex)
+                {
+                    backend.Dispose();
+                    web.Dispose();
+                    backend = null;
+                    web = null;
+                    if (!ex.PortConflict || options.StrictPorts || attempt >= MaxStartAttempts)
+                    {
+                        throw;
+                    }
+                    Log("Port conflict while starting (" + ex.Message + "); retrying on new ports.");
+                }
+            }
+        }
+
+        private static ServerHandle StartBackend(
+            string installDir,
+            string appDir,
+            string dataDir,
+            string logsDir,
             LaunchOptions options,
             int webPort,
             int apiPort,
-            StreamWriter logWriter)
+            string instanceId,
+            NativeMethods.ChildProcessJob childJob)
         {
+            string logPath = Path.Combine(logsDir, "backend.log");
             string cliExe = Path.Combine(installDir, ".venv", "Scripts", "autoclipper.exe");
             if (!File.Exists(cliExe))
             {
-                throw new FileNotFoundException("AutoClipper backend executable not found at " + cliExe);
+                throw new ServerStartException("backend", "AutoClipper backend executable not found at " + cliExe, _launcherLogPath, false);
             }
 
             string configsDir = Path.Combine(appDir, "configs");
-            string jobsMode = options.Mock ? "mock" : "pipeline";
             string args = string.Format(
                 CultureInfo.InvariantCulture,
-                "serve --host 127.0.0.1 --port {0} --jobs {1} --lexicon {2} --ranking-rules {3} --channels {4}",
+                "serve --host 127.0.0.1 --port {0} --jobs {1} --lexicon {2} --ranking-rules {3} --channels {4} "
+                    + "--allowed-hosts 127.0.0.1:{0},localhost:{0} --instance-id {5}",
                 apiPort,
-                jobsMode,
+                options.Mock ? "mock" : "pipeline",
                 LauncherLogic.QuoteArg(Path.Combine(configsDir, "lexicon.yaml")),
                 LauncherLogic.QuoteArg(Path.Combine(configsDir, "ranking.yaml")),
-                LauncherLogic.QuoteArg(Path.Combine(configsDir, "channels.yaml")));
+                LauncherLogic.QuoteArg(Path.Combine(configsDir, "channels.yaml")),
+                instanceId);
 
-            ProcessStartInfo psi = new ProcessStartInfo();
-            psi.FileName = cliExe;
-            psi.Arguments = args;
-            psi.WorkingDirectory = dataDir;
-            psi.UseShellExecute = false;
-            psi.CreateNoWindow = true;
-            psi.WindowStyle = ProcessWindowStyle.Hidden;
-            psi.RedirectStandardOutput = true;
-            psi.RedirectStandardError = true;
-            psi.EnvironmentVariables["AUTOCLIPPER_CORS_ORIGINS"] = string.Format(
+            Dictionary<string, string> env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            env["AUTOCLIPPER_CORS_ORIGINS"] = string.Format(
                 CultureInfo.InvariantCulture,
                 "http://127.0.0.1:{0},http://localhost:{0}",
                 webPort);
-            psi.EnvironmentVariables["PYTHONUTF8"] = "1";
-            psi.EnvironmentVariables["PYTHONUNBUFFERED"] = "1";
-
-            // Isolate managed tools inside custom --data-dir test runs while respecting user .env in normal installs.
+            env["PYTHONUTF8"] = "1";
+            env["PYTHONUNBUFFERED"] = "1";
+            // Isolate managed tools inside custom --data-dir runs while respecting the user's .env.
             if (options.CustomDataDir
                 && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("AUTOCLIPPER_TOOLS_DIR"))
                 && string.IsNullOrEmpty(LauncherLogic.GetEnvValue(Path.Combine(dataDir, ".env"), "AUTOCLIPPER_TOOLS_DIR")))
             {
-                psi.EnvironmentVariables["AUTOCLIPPER_TOOLS_DIR"] = Path.Combine(dataDir, "tools");
+                env["AUTOCLIPPER_TOOLS_DIR"] = Path.Combine(dataDir, "tools");
             }
 
-            return StartLoggedProcess(psi, logWriter);
+            ServerHandle handle = new ServerHandle("backend", logPath, OpenLogWriter(logPath));
+            try
+            {
+                handle.Process = ChildProcess.Start("the backend server", cliExe, args, dataDir, env, childJob, handle.OnLine);
+            }
+            catch (InvalidOperationException ex)
+            {
+                handle.Dispose();
+                throw new ServerStartException("job", ex.Message, _launcherLogPath, false);
+            }
+            catch (Exception ex)
+            {
+                handle.Dispose();
+                throw new ServerStartException("backend", ex.Message, logPath, false);
+            }
+            Log("Backend pid=" + handle.Process.Id);
+            return handle;
         }
 
-        private static Process StartWebProcess(
+        private static ServerHandle StartWeb(
             string installDir,
             string appDir,
+            string logsDir,
             int webPort,
             string apiOrigin,
-            StreamWriter logWriter)
+            string instanceId,
+            NativeMethods.ChildProcessJob childJob)
         {
+            string logPath = Path.Combine(logsDir, "web.log");
             string nodeExe = Path.Combine(installDir, "runtime", "node", "node.exe");
             string webDir = Path.Combine(appDir, "web");
-            string serverJs = Path.Combine(webDir, "server.js");
             if (!File.Exists(nodeExe))
             {
-                throw new FileNotFoundException("Bundled Node.js runtime not found at " + nodeExe);
+                throw new ServerStartException("web", "Bundled Node.js runtime not found at " + nodeExe, _launcherLogPath, false);
             }
-            if (!File.Exists(serverJs))
+            if (!File.Exists(Path.Combine(webDir, "server.js")))
             {
-                throw new FileNotFoundException("Prebuilt web server not found at " + serverJs);
+                throw new ServerStartException("web", "Prebuilt web server not found at " + Path.Combine(webDir, "server.js"), _launcherLogPath, false);
             }
 
-            ProcessStartInfo psi = new ProcessStartInfo();
-            psi.FileName = nodeExe;
-            psi.Arguments = "server.js";
-            psi.WorkingDirectory = webDir;
-            psi.UseShellExecute = false;
-            psi.CreateNoWindow = true;
-            psi.WindowStyle = ProcessWindowStyle.Hidden;
-            psi.RedirectStandardOutput = true;
-            psi.RedirectStandardError = true;
-            psi.EnvironmentVariables["HOSTNAME"] = "127.0.0.1";
-            psi.EnvironmentVariables["PORT"] = webPort.ToString(CultureInfo.InvariantCulture);
-            psi.EnvironmentVariables["NODE_ENV"] = "production";
-            psi.EnvironmentVariables["NEXT_TELEMETRY_DISABLED"] = "1";
-            psi.EnvironmentVariables["AUTOCLIPPER_RUNTIME_API_ORIGIN"] = apiOrigin;
-            psi.EnvironmentVariables["AUTOCLIPPER_RUNTIME_API_MODE"] = "http";
+            Dictionary<string, string> env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            env["HOSTNAME"] = "127.0.0.1";
+            env["PORT"] = webPort.ToString(CultureInfo.InvariantCulture);
+            env["NODE_ENV"] = "production";
+            env["NEXT_TELEMETRY_DISABLED"] = "1";
+            env["AUTOCLIPPER_RUNTIME_API_ORIGIN"] = apiOrigin;
+            env["AUTOCLIPPER_RUNTIME_API_MODE"] = "http";
+            env["AUTOCLIPPER_RUNTIME_INSTANCE_ID"] = instanceId;
 
-            return StartLoggedProcess(psi, logWriter);
+            ServerHandle handle = new ServerHandle("web", logPath, OpenLogWriter(logPath));
+            try
+            {
+                handle.Process = ChildProcess.Start("the web server", nodeExe, "server.js", webDir, env, childJob, handle.OnLine);
+            }
+            catch (InvalidOperationException ex)
+            {
+                handle.Dispose();
+                throw new ServerStartException("job", ex.Message, _launcherLogPath, false);
+            }
+            catch (Exception ex)
+            {
+                handle.Dispose();
+                throw new ServerStartException("web", ex.Message, logPath, false);
+            }
+            Log("Web server pid=" + handle.Process.Id);
+            return handle;
         }
 
-        private static Process StartLoggedProcess(ProcessStartInfo psi, StreamWriter logWriter)
+        private enum ProbeResult
         {
-            object writeLock = new object();
-            Process proc = new Process();
-            proc.StartInfo = psi;
-            DataReceivedEventHandler handler = delegate(object sender, DataReceivedEventArgs e)
-            {
-                if (e.Data == null)
-                {
-                    return;
-                }
-                lock (writeLock)
-                {
-                    try
-                    {
-                        logWriter.WriteLine(e.Data);
-                        logWriter.Flush();
-                    }
-                    catch
-                    {
-                        // Ignore log write errors during shutdown.
-                    }
-                }
-            };
-            proc.OutputDataReceived += handler;
-            proc.ErrorDataReceived += handler;
-            proc.Start();
-            proc.BeginOutputReadLine();
-            proc.BeginErrorReadLine();
-            return proc;
+            NoAnswer,
+            Ours,
+            SomeoneElse
         }
 
         private static void WaitForServersReady(
-            string apiHealthUrl,
+            ServerHandle backend,
+            ServerHandle web,
+            string apiOrigin,
             string webUrl,
-            Process backendProc,
-            Process webProc,
-            string backendLogPath,
-            string webLogPath,
-            SetupForm form,
+            string instanceId,
+            Action<int, string, string> setProgress,
             int basePercent)
         {
-            DateTime deadline = DateTime.UtcNow.AddSeconds(90);
+            int timeoutSeconds = GetReadinessTimeoutSeconds();
+            DateTime deadline = DateTime.UtcNow.AddSeconds(timeoutSeconds);
             bool apiReady = false;
             bool webReady = false;
 
             while (DateTime.UtcNow < deadline)
             {
-                if (_cancelRequested)
-                {
-                    throw new OperationCanceledException();
-                }
-                if (backendProc.HasExited)
-                {
-                    throw new InvalidOperationException(
-                        "Backend exited with code " + backendProc.ExitCode + ". See " + backendLogPath);
-                }
-                if (webProc.HasExited)
-                {
-                    throw new InvalidOperationException(
-                        "Web server exited with code " + webProc.ExitCode + ". See " + webLogPath);
-                }
+                ThrowIfCancelled();
+                CheckServerRunning(backend, "The backend server");
+                CheckServerRunning(web, "The web server");
 
-                if (!apiReady && ProbeHttpOk(apiHealthUrl, 2000))
+                if (!apiReady)
                 {
-                    apiReady = true;
-                    form.SetProgressSafe(Math.Max(basePercent + 2, 96), "Backend ready, warming interface...", null);
+                    ProbeResult api = ProbeBackend(apiOrigin + "/api/v1/health", instanceId);
+                    if (api == ProbeResult.SomeoneElse)
+                    {
+                        throw new ServerStartException("backend", "Another program answered on the backend's port.", backend.LogPath, true);
+                    }
+                    if (api == ProbeResult.Ours)
+                    {
+                        apiReady = true;
+                        setProgress(Math.Max(basePercent + 2, 96), "Backend ready, warming up the interface...", null);
+                    }
                 }
-                if (!webReady && ProbeHttpOk(webUrl, 4000))
+                if (!webReady)
                 {
-                    webReady = true;
+                    ProbeResult page = ProbeWeb(webUrl + "/runtime-config.js", instanceId);
+                    if (page == ProbeResult.SomeoneElse)
+                    {
+                        throw new ServerStartException("web", "Another program answered on the web server's port.", web.LogPath, true);
+                    }
+                    webReady = page == ProbeResult.Ours;
                 }
                 if (apiReady && webReady)
                 {
+                    // Load the first page once so the window opens on a warm server.
+                    int ignored;
+                    ProbeBody(webUrl + "/", 15000, out ignored);
                     return;
                 }
                 Thread.Sleep(250);
             }
-            throw new TimeoutException("AutoClipper servers did not respond within 90 seconds.");
+            ServerHandle late = apiReady ? web : backend;
+            throw new ServerStartException(
+                late.Stage,
+                (late == backend ? "The backend server" : "The web server") + " did not respond within "
+                    + timeoutSeconds + " seconds.",
+                late.LogPath,
+                false);
         }
 
-        private static bool ProbeHttpOk(string url, int timeoutMs)
+        private static void CheckServerRunning(ServerHandle server, string label)
         {
-            try
-            {
-                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-                req.Method = "GET";
-                req.Timeout = timeoutMs;
-                req.ReadWriteTimeout = timeoutMs;
-                req.Proxy = null;
-                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
-                {
-                    return (int)resp.StatusCode >= 200 && (int)resp.StatusCode < 400;
-                }
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
-        private static void WaitForBrowserWindow(Process browserProc, int timeoutMs)
-        {
-            if (browserProc == null)
+            if (!server.HasExited)
             {
                 return;
             }
-            DateTime deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-            while (DateTime.UtcNow < deadline)
-            {
-                if (browserProc.HasExited)
-                {
-                    return;
-                }
-                IntPtr hwnd = NativeMethods.FindVisibleWindowForProcess(browserProc.Id);
-                if (hwnd != IntPtr.Zero)
-                {
-                    _browserHwnd = hwnd;
-                    return;
-                }
-                Thread.Sleep(150);
-            }
+            server.Process.WaitForOutput(1500);
+            throw new ServerStartException(
+                server.Stage,
+                label + " exited with code " + server.Process.ExitCode + ".",
+                server.LogPath,
+                LauncherLogic.IsBindConflict(server.TailText()));
         }
 
-        private static int MonitorAppWindow(
-            Process browserProc,
-            Process backendProc,
-            Process webProc,
-            string logsDir,
-            Icon appIcon)
+        private static ProbeResult ProbeBackend(string url, string instanceId)
         {
-            bool sawWindow = _browserHwnd != IntPtr.Zero;
-            int noWindowTicks = 0;
-
-            while (true)
+            try
             {
-                if (browserProc.HasExited)
+                HttpWebRequest req = NewRequest(url, 2000);
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
                 {
-                    Log("App window process exited; stopping servers.");
-                    return 0;
+                    string marker = resp.Headers["X-AutoClipper-Instance"];
+                    return string.Equals(marker, instanceId, StringComparison.Ordinal) ? ProbeResult.Ours : ProbeResult.SomeoneElse;
                 }
-
-                IntPtr hwnd = NativeMethods.FindVisibleWindowForProcess(browserProc.Id);
-                if (hwnd != IntPtr.Zero)
+            }
+            catch (WebException ex)
+            {
+                HttpWebResponse resp = ex.Response as HttpWebResponse;
+                if (resp != null)
                 {
-                    _browserHwnd = hwnd;
-                    sawWindow = true;
-                    noWindowTicks = 0;
-                }
-                else if (sawWindow)
-                {
-                    noWindowTicks++;
-                    if (noWindowTicks >= 5)
+                    using (resp)
                     {
-                        Log("App window closed (no visible windows remain); stopping servers.");
-                        try { if (!browserProc.HasExited) browserProc.Kill(); } catch { }
-                        return 0;
+                        return string.Equals(resp.Headers["X-AutoClipper-Instance"], instanceId, StringComparison.Ordinal)
+                            ? ProbeResult.NoAnswer
+                            : ProbeResult.SomeoneElse;
                     }
                 }
-
-                if (backendProc.HasExited)
-                {
-                    string logPath = Path.Combine(logsDir, "backend.log");
-                    Log("Backend server exited unexpectedly with code " + backendProc.ExitCode);
-                    ShowRuntimeError(
-                        "AutoClipper stopped unexpectedly",
-                        LauncherLogic.TranslateFriendlyError("backend", "Backend exited", logPath),
-                        logPath,
-                        appIcon);
-                    return 1;
-                }
-                if (webProc.HasExited)
-                {
-                    string logPath = Path.Combine(logsDir, "web.log");
-                    Log("Web server exited unexpectedly with code " + webProc.ExitCode);
-                    ShowRuntimeError(
-                        "AutoClipper stopped unexpectedly",
-                        LauncherLogic.TranslateFriendlyError("web", "Web server exited", logPath),
-                        logPath,
-                        appIcon);
-                    return 1;
-                }
-
-                Thread.Sleep(250);
+                return ProbeResult.NoAnswer;
             }
-        }
-
-        private static void WaitWhileServersHealthy(Process backendProc, Process webProc)
-        {
-            while (!backendProc.HasExited && !webProc.HasExited)
+            catch
             {
+                return ProbeResult.NoAnswer;
+            }
+        }
+
+        private static ProbeResult ProbeWeb(string url, string instanceId)
+        {
+            try
+            {
+                HttpWebRequest req = NewRequest(url, 4000);
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                {
+                    string marker = resp.Headers["X-AutoClipper-Instance"];
+                    if (resp.StatusCode == HttpStatusCode.OK
+                        && string.Equals(marker, instanceId, StringComparison.Ordinal))
+                    {
+                        return ProbeResult.Ours;
+                    }
+                    return ProbeResult.SomeoneElse;
+                }
+            }
+            catch (WebException ex)
+            {
+                HttpWebResponse resp = ex.Response as HttpWebResponse;
+                if (resp != null)
+                {
+                    using (resp)
+                    {
+                        int status = (int)resp.StatusCode;
+                        if (string.Equals(resp.Headers["X-AutoClipper-Instance"], instanceId, StringComparison.Ordinal)
+                            || status >= 500)
+                        {
+                            return ProbeResult.NoAnswer;
+                        }
+                        return ProbeResult.SomeoneElse;
+                    }
+                }
+                return ProbeResult.NoAnswer;
+            }
+            catch
+            {
+                return ProbeResult.NoAnswer;
+            }
+        }
+
+        private static string ProbeBody(string url, int timeoutMs, out int status)
+        {
+            status = 0;
+            try
+            {
+                HttpWebRequest req = NewRequest(url, timeoutMs);
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (StreamReader reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                {
+                    status = (int)resp.StatusCode;
+                    char[] buffer = new char[8192];
+                    int read = reader.Read(buffer, 0, buffer.Length);
+                    return new string(buffer, 0, Math.Max(0, read));
+                }
+            }
+            catch (WebException ex)
+            {
+                HttpWebResponse resp = ex.Response as HttpWebResponse;
+                if (resp != null)
+                {
+                    status = (int)resp.StatusCode;
+                    resp.Close();
+                }
+                return null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static HttpWebRequest NewRequest(string url, int timeoutMs)
+        {
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+            req.Method = "GET";
+            req.Timeout = timeoutMs;
+            req.ReadWriteTimeout = timeoutMs;
+            req.Proxy = null;
+            req.AllowAutoRedirect = false;
+            return req;
+        }
+
+        // --- Running app -------------------------------------------------------------------------
+
+        /// <summary>
+        /// Keep the servers running while the app window exists. Minimizing, restoring or hiding it
+        /// changes nothing; the session ends when the browser has destroyed its app window.
+        /// </summary>
+        private static int MonitorAppWindow(BrowserSession browser, ServerHandle backend, ServerHandle web, Icon appIcon)
+        {
+            while (true)
+            {
+                if (backend.HasExited)
+                {
+                    return ReportServerStopped(backend, appIcon);
+                }
+                if (web.HasExited)
+                {
+                    return ReportServerStopped(web, appIcon);
+                }
+                if (browser.CurrentWindow() == IntPtr.Zero)
+                {
+                    Log("App window closed; stopping servers.");
+                    return 0;
+                }
                 Thread.Sleep(250);
             }
         }
 
-        private static void ShowRuntimeError(string heading, string message, string logPath, Icon appIcon)
+        private static int ReportServerStopped(ServerHandle server, Icon appIcon)
+        {
+            Log((server.Stage == "backend" ? "Backend" : "Web") + " server exited unexpectedly with code " + server.Process.ExitCode);
+            string detail = server.Stage == "backend"
+                ? "AutoClipper's backend server (the Python API) stopped unexpectedly."
+                : "AutoClipper's web server (the app's interface) stopped unexpectedly.";
+            BrowserSession browser = _browser;
+            if (browser != null)
+            {
+                IntPtr hwnd = browser.CurrentWindow();
+                if (hwnd != IntPtr.Zero)
+                {
+                    NativeMethods.ShowWindow(hwnd, 6); // SW_MINIMIZE: the error dialog comes first
+                }
+            }
+            ShowRuntimeError(
+                "AutoClipper stopped unexpectedly",
+                detail + "\n\nLog file:\n" + server.LogPath,
+                server.LogPath,
+                appIcon,
+                server.Stage == "backend");
+            return 1;
+        }
+
+        private static void ShowRuntimeError(string heading, string message, string logPath, Icon appIcon, bool offerRepair)
         {
             SetupForm err = new SetupForm(heading, string.Empty, appIcon, null);
-            err.ShowErrorSafe(heading, message, logPath);
+            Action repair = null;
+            if (offerRepair)
+            {
+                repair = delegate { _repairRequested = true; };
+            }
+            err.ShowErrorSafe(heading, message, logPath, repair);
             Application.Run(err);
         }
 
         private static void ShutdownAll(
             NativeMethods.ChildProcessJob childJob,
-            Process backendProc,
-            Process webProc,
-            StreamWriter backendLog,
-            StreamWriter webLog)
+            ServerHandle backend,
+            ServerHandle web,
+            string profileDir)
         {
             _shuttingDown = true;
-            Log("Shutting down AutoClipper servers.");
+            Log("Shutting down AutoClipper.");
+            BrowserSession browser = _browser;
+            _browser = null;
+            if (browser != null)
+            {
+                browser.Close(profileDir, Log);
+            }
             try { childJob.TerminateAll(); } catch { }
-            KillSafe(backendProc);
-            KillSafe(webProc);
-            DisposeSafe(backendProc);
-            DisposeSafe(webProc);
-            DisposeSafe(backendLog);
-            DisposeSafe(webLog);
+            if (backend != null) backend.Dispose();
+            if (web != null) web.Dispose();
         }
 
-        private static void KillSafe(Process proc)
+        // --- Helpers -----------------------------------------------------------------------------
+
+        private static void WriteFileAtomic(string path, string text)
         {
-            if (proc == null)
-            {
-                return;
-            }
+            string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
-                if (!proc.HasExited)
+                File.WriteAllText(temp, text, new UTF8Encoding(false));
+                for (int attempt = 1; ; attempt++)
                 {
-                    proc.Kill();
-                    proc.WaitForExit(3000);
+                    try
+                    {
+                        if (File.Exists(path))
+                        {
+                            File.Replace(temp, path, null, true);
+                        }
+                        else
+                        {
+                            File.Move(temp, path);
+                        }
+                        break;
+                    }
+                    catch (IOException)
+                    {
+                        if (attempt >= 4) throw;
+                        Thread.Sleep(40 * attempt);
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        if (attempt >= 4) throw;
+                        Thread.Sleep(40 * attempt);
+                    }
                 }
             }
-            catch
+            finally
             {
-                // Already exited.
-            }
-        }
-
-        private static void DisposeSafe(IDisposable item)
-        {
-            if (item != null)
-            {
-                try { item.Dispose(); } catch { }
+                if (File.Exists(temp))
+                {
+                    try { File.Delete(temp); } catch { }
+                }
             }
         }
 
@@ -1073,16 +1405,21 @@ namespace AutoClipper.Launcher
 
         private static StreamWriter OpenLogWriter(string path)
         {
+            return OpenLogWriter(path, false);
+        }
+
+        private static StreamWriter OpenLogWriter(string path, bool append)
+        {
             string dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir))
             {
                 Directory.CreateDirectory(dir);
             }
-            FileStream fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.ReadWrite);
+            FileStream fs = new FileStream(path, append ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.ReadWrite);
             return new StreamWriter(fs, new UTF8Encoding(false));
         }
 
-        private static void Log(string message)
+        internal static void Log(string message)
         {
             if (string.IsNullOrEmpty(_launcherLogPath))
             {
