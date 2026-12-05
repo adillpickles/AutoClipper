@@ -9,7 +9,7 @@ export default defineConfig({
   test: {
     // Component tests (.test.tsx) pick jsdom per file via a `@vitest-environment` docblock;
     // logic tests keep running in plain node.
-    include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
+    include: ["src/**/*.test.ts", "src/**/*.test.tsx", "scripts/**/*.test.ts"],
     poolOptions: {
       forks: {
         // Node 26 defines a global `localStorage` (undefined without --localstorage-file), and

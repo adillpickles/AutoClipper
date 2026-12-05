@@ -9,8 +9,13 @@ import { withJobEvents } from "@/lib/api/events";
 import { createHttpClient } from "@/lib/api/http";
 import {
   apiMode,
+  isDesktopConfigMissing,
+  isMockMode,
   isSampleMode,
+  resolveApiOrigin,
+  type ApiClientConfig,
   type ApiMode,
+  type RuntimeApiConfig,
 } from "@/lib/api/mode";
 import { TOP_CLIPS } from "@/lib/top-clips";
 import type {
@@ -134,91 +139,32 @@ export interface ApiClient {
 /** How often to poll status endpoints while work is queued or running (§ 9.1). */
 export const POLL_INTERVAL_MS = 2000;
 
-export { apiMode, isSampleMode, type ApiMode };
-
-export interface ApiClientConfig {
-  origin?: string;
-  mode?: string;
-  desktop?: boolean;
-}
-
-export interface RuntimeApiConfig {
-  apiOrigin?: string;
-  apiMode?: string;
-}
+export {
+  apiMode,
+  isDesktopConfigMissing,
+  isMockMode,
+  isSampleMode,
+  resolveApiOrigin,
+  type ApiClientConfig,
+  type ApiMode,
+  type RuntimeApiConfig,
+};
 
 export const DESKTOP_CONFIG_MISSING_MESSAGE =
   "AutoClipper couldn't load its local server settings. Close AutoClipper and open it again.";
 
-declare global {
-  interface Window {
-    __AUTOCLIPPER_RUNTIME_CONFIG__?: RuntimeApiConfig;
-  }
-}
-
-function runtimeConfig(): RuntimeApiConfig | undefined {
-  if (typeof window === "undefined") return undefined;
-  return window.__AUTOCLIPPER_RUNTIME_CONFIG__;
-}
-
-type ResolvedTarget =
-  | { mode: "http"; origin: string }
-  | { mode: "mock" | "sample" }
-  | { mode: "desktop-error" };
-
-function resolveClientTarget(config?: ApiClientConfig): ResolvedTarget {
-  const runtime = runtimeConfig();
-  const mode = (
-    config?.mode ??
-    runtime?.apiMode ??
-    process.env.NEXT_PUBLIC_API_MODE ??
-    ""
-  )
-    .trim()
-    .toLowerCase();
-  if (mode === "mock" || mode === "sample") return { mode };
-  const origin = (
-    config?.origin ??
-    runtime?.apiOrigin ??
-    process.env.NEXT_PUBLIC_API_ORIGIN ??
-    ""
-  ).trim();
-  if (origin.length > 0) return { mode: "http", origin };
-  const desktop =
-    config?.desktop ?? process.env.NEXT_PUBLIC_DESKTOP_APP === "1";
-  if (desktop || mode === "http") return { mode: "desktop-error" };
-  return { mode: "mock" };
-}
-
-/** Resolve the configured API origin, or `null` when HTTP isn't configured. */
-export function resolveApiOrigin(config?: ApiClientConfig): string | null {
-  const target = resolveClientTarget(config);
-  return target.mode === "http" ? target.origin : null;
-}
-
-/** Whether a packaged desktop build is missing its runtime backend configuration (#70). */
-export function isDesktopConfigMissing(config?: ApiClientConfig): boolean {
-  return resolveClientTarget(config).mode === "desktop-error";
-}
-
 /**
- * Whether the browser answers the app's requests itself, with no server behind it: the mock
- * (`mock`) or the read-only sample analyses (`sample`, #347; `isSampleMode` tells them apart).
+ * Build the HTTP client, the desktop config error client (#70), the in-browser mock client or the
+ * sample client from configuration.
  */
-export function isMockMode(config?: ApiClientConfig): boolean {
-  const { mode } = resolveClientTarget(config);
-  return mode === "mock" || mode === "sample";
-}
-
-/** Build either the HTTP client, the desktop config error client, or the in-browser mock client. */
 export function createApiClient(
   config?: ApiClientConfig,
   fetchImpl?: typeof fetch,
 ): ApiClient {
-  const target = resolveClientTarget(config);
-  if (target.mode === "http") return createHttpClient(target.origin, fetchImpl);
-  if (target.mode === "desktop-error") return createDesktopConfigErrorClient();
-  return target.mode === "sample"
+  const origin = resolveApiOrigin(config);
+  if (origin !== null) return createHttpClient(origin, fetchImpl);
+  if (isDesktopConfigMissing(config)) return createDesktopConfigErrorClient();
+  return apiMode(config) === "sample"
     ? createLazyClient(() =>
         import("@/lib/api/sample").then((m) => m.createSampleClient()),
       )
