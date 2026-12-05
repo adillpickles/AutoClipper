@@ -117,10 +117,10 @@ export function LogregFeaturesChart() {
           <strong className="font-medium text-ink-primary">
             r = {LOGREG_COLLINEAR_PAIR.pearsonR}
           </strong>{" "}
-          on the training windows, so the model trades one against the other
-          (summed ≈ {LOGREG_COLLINEAR_PAIR.summedApprox}). Busy chat is not
-          penalized — laugh reactions, hype and raw chat speed all pull strongly
-          positive.
+          over the training windows, so the model can trade one against the
+          other (summed weight ≈ {LOGREG_COLLINEAR_PAIR.summedApprox}) and their
+          individual signs are hard to interpret on their own. Coefficients
+          describe associations in this one fitted model, not causal effects.
         </p>
       </Notice>
     </div>
@@ -141,7 +141,9 @@ function FormulaBlock({
       <p className="font-mono text-sm font-medium text-ink-primary tabular-nums">
         {formula}
       </p>
-      <p className="mt-1 text-2xs text-ink-tertiary">{caption}</p>
+      <p className="mt-1 text-2xs leading-relaxed text-ink-tertiary">
+        {caption}
+      </p>
     </div>
   );
 }
@@ -190,13 +192,14 @@ export function MathSection() {
             average.
           </p>
           <FormulaBlock
-            formula="z(x) = (x − μ_VOD) / σ_VOD"
-            caption="Set to 0 if σ ≈ 0 (audio RMS floors σ at −60 dBFS so muted stretches don't explode). We also compute a 5-minute rolling z-score (30 windows) for sudden local jumps."
+            formula="Chat: z(x) = (x − μ_VOD) / σ_VOD  ·  Audio RMS: (x − μ_VOD) / max(σ_VOD, 0.001)"
+            caption={`Chat sets z = 0 when σ < ε. Audio RMS divides by max(σ_VOD, σ_floor) in linear RMS, where σ_floor = ${PIPELINE_CONSTANTS.audioStdFloorRms} (the positive linear RMS level corresponding to −60 dBFS) so constant muted stretches don't inflate z-scores. We also compute a 5-minute rolling z-score (${PIPELINE_CONSTANTS.rollingZWindows} windows) for sudden local jumps.`}
           />
           <p className="text-2xs text-ink-tertiary">
-            z = 0 is typical for that stream; z ≥ 2 is a clear spike (B grade);
-            z ≥ 3 is a major eruption (A grade). Source:{" "}
-            <code>docs/ml/features.md</code>,{" "}
+            For the separate Chat and Audio letter grades, signal strength is
+            rounded to one decimal place before applying fixed bands (B ≥ 2.0, A
+            ≥ 3.0). Source: <code>docs/ml/features.md</code>,{" "}
+            <code>src/autoclipper/features/audio.py</code>,{" "}
             <code>docs/ml/scores-and-grades.md</code>.
           </p>
         </Card>
@@ -216,18 +219,19 @@ export function MathSection() {
           </div>
           <p className="text-sm leading-relaxed text-ink-secondary">
             A viewer clip proves someone cared about a stretch of the VOD, but
-            no clip does not mean a moment was boring. Overlapping clips (within{" "}
-            {PIPELINE_CONSTANTS.clipMergeGapS} s) merge into one moment; windows
-            at least {PIPELINE_CONSTANTS.negBufferS} s away from any clip serve
-            as training negatives, while the 60 s buffer around clips is left
-            out of training.
+            no clip does not mean a moment was boring. Clips overlapping or
+            within {PIPELINE_CONSTANTS.clipMergeGapS} s merge into one moment;
+            windows at least {PIPELINE_CONSTANTS.negBufferS} s away from any
+            merged moment serve as confident negatives, while the 60 s buffer
+            around merged moments is excluded from training.
           </p>
           <FormulaBlock
-            formula="w_pos = 1 + ln(1 + max_views / median_channel_views)"
-            caption={`Clip interval = [vod_offset − duration, vod_offset) (exp-002/003 confirmed Helix reports clip ends, +${PIPELINE_CONSTANTS.clipEndResidualS} s). Chat peaks ${PIPELINE_CONSTANTS.chatLagPeakS} s (95% CI ${PIPELINE_CONSTANTS.chatLagCiLowS}–${PIPELINE_CONSTANTS.chatLagCiHighS} s) after loud moments, so offline features include chat lead windows t+1…t+3 (10–30 s ahead).`}
+            formula="w_pos = 1 + ln(1 + max_views / max(median_channel_views, 1))"
+            caption={`Negatives weigh 1. Clip intervals use [max(vod_offset − duration, 0), vod_offset) because exp-002/003 confirmed Helix vod_offset marks clip ends (+${PIPELINE_CONSTANTS.clipEndResidualS} s). Chat peaks ${PIPELINE_CONSTANTS.chatLagPeakS} s (95% CI ${PIPELINE_CONSTANTS.chatLagCiLowS}–${PIPELINE_CONSTANTS.chatLagCiHighS} s) after loud moments, so offline features include chat lead windows t+1…t+3 (10–30 s ahead).`}
           />
           <p className="text-2xs text-ink-tertiary">
             Source: <code>docs/data/labeling.md</code>,{" "}
+            <code>src/autoclipper/labels/annotations.py</code>,{" "}
             <code>experiments/exp-001</code>–<code>exp-003</code>.
           </p>
         </Card>
@@ -252,7 +256,7 @@ export function MathSection() {
           </p>
           <FormulaBlock
             formula={`${PIPELINE_CONSTANTS.pilotStreamers} pilot streamers → ${PIPELINE_CONSTANTS.trainStreamersPerFold} train / ${PIPELINE_CONSTANTS.valStreamersPerFold} validation / ${PIPELINE_CONSTANTS.testStreamersPerFold} test`}
-            caption={`Dataset v1 (${PIPELINE_CONSTANTS.pilotVods} VODs, ${PIPELINE_CONSTANTS.pilotVodHours} hours) freezes 5 leave-one-streamer-out folds in splits/v1.json (fold 0 primary). Scalers fit on training streamers only; clip URLs and clip-bot messages are stripped before counting chat.`}
+            caption={`Dataset v1 (${PIPELINE_CONSTANTS.pilotVods} VODs, ${PIPELINE_CONSTANTS.pilotVodHours} hours) freezes 5 leave-one-streamer-out folds in splits/v1.json (fold 0 primary). Cross-dataset scalers fit on training streamers only; clip URLs and clip-bot messages are stripped before counting chat.`}
           />
           <p className="text-2xs text-ink-tertiary">
             The test streamer stays untouched until final reporting. Source:{" "}
@@ -275,24 +279,29 @@ export function MathSection() {
             <Badge tone="success">Evaluation</Badge>
           </div>
           <p className="text-sm leading-relaxed text-ink-secondary">
-            Each top-10 candidate matches an observed moment one-to-one if they
-            overlap within ±{PIPELINE_CONSTANTS.matchToleranceS} s.{" "}
+            Candidates (processed in descending score) match observed moments{" "}
+            <strong className="font-medium text-ink-primary">one-to-one</strong>{" "}
+            against widened moment intervals{" "}
+            <code className="text-ink-primary">
+              [ms − {PIPELINE_CONSTANTS.matchToleranceS}, me +{" "}
+              {PIPELINE_CONSTANTS.matchToleranceS})
+            </code>{" "}
+            (largest widened overlap wins; each moment claimed at most once).{" "}
             <strong className="font-medium text-ink-primary">
               Hit rate@10
             </strong>{" "}
-            counts matches to <em>any</em> clip — on a heavily clipped channel (
-            {EXPERIMENT_POPULATION.observedMoments} moments across{" "}
-            {EXPERIMENT_POPULATION.vods} VODs,{" "}
-            {EXPERIMENT_POPULATION.confidentValPositiveRatePct}% positive
-            confident windows), even random guessing hits{" "}
-            <strong className="font-medium text-ink-primary">80.6%</strong>.
+            is the fraction of returned top-10 candidates matched (on this
+            channel&apos;s {EXPERIMENT_POPULATION.observedMoments} moments
+            across {EXPERIMENT_POPULATION.vods} VODs, even Random reaches{" "}
+            <strong className="font-medium text-ink-primary">80.6%</strong>).
           </p>
           <FormulaBlock
-            formula="Top-clip recall@10 = matched top-5 viewed moments / 5"
-            caption={`Measures how many of each VOD's ${EXPERIMENT_POPULATION.topViewedClips} most-viewed clips our top 10 recover (Random drops to 13.4%). All error bars are 95% bootstrap CIs resampling VODs (${EXPERIMENT_POPULATION.bootstrapResamples.toLocaleString("en-US")} resamples), not windows.`}
+            formula="Top-clip recall@10 = matched distinct moments containing a top-5 viewer clip ÷ all distinct moments containing a top-5 viewer clip"
+            caption={`Hit rate@10 = matched top-10 candidates ÷ returned top-10 candidates (scored on fewer if a VOD yields < 10; 0 if none; VODs without moments are left out). Top-clip recall picks the VOD's ${EXPERIMENT_POPULATION.topViewedClips} highest-viewed clips, maps them to the distinct moments holding them (at most 5; a clip with no VOD offset is not replaced by the next one), and divides by that set's size — if all 5 belong to one moment, matching it gives 100%. The matching runs against all moments, so a candidate claims at most one. All CIs resample VODs (${EXPERIMENT_POPULATION.bootstrapResamples.toLocaleString("en-US")} bootstrap resamples).`}
           />
           <p className="text-2xs text-ink-tertiary">
-            Source: <code>docs/ml/evaluation.md § 3</code>,{" "}
+            Source: <code>src/autoclipper/eval/metrics.py</code>,{" "}
+            <code>docs/ml/evaluation.md § 3</code>,{" "}
             <code>experiments/exp-005-logreg/README.md</code>.
           </p>
         </Card>
@@ -370,7 +379,6 @@ function MetricIntervalPanel({
               </div>
 
               <div className="relative h-5 w-full rounded-[4px] bg-surface-panel">
-                {/* Random reference vertical line */}
                 <span
                   aria-hidden="true"
                   style={{ left: `${randomLeftPct}%` }}
@@ -379,7 +387,6 @@ function MetricIntervalPanel({
 
                 {metric ? (
                   <>
-                    {/* 95% CI horizontal whisker */}
                     <span
                       aria-hidden="true"
                       style={{
@@ -394,7 +401,6 @@ function MetricIntervalPanel({
                             : "bg-ink-secondary/45"
                       }`}
                     />
-                    {/* Whisker end caps */}
                     <span
                       aria-hidden="true"
                       style={{ left: `${lowPct}%` }}
@@ -405,7 +411,6 @@ function MetricIntervalPanel({
                       style={{ left: `${highPct}%` }}
                       className="absolute top-1 bottom-1 w-px bg-ink-tertiary/70"
                     />
-                    {/* Point estimate marker: diamond for trained, circle for baselines */}
                     <span
                       aria-hidden="true"
                       style={{ left: `${meanPct}%` }}
@@ -429,7 +434,6 @@ function MetricIntervalPanel({
         })}
       </div>
 
-      {/* Axis ticks */}
       <div
         aria-hidden="true"
         className="relative mt-0.5 h-4 border-t border-border-subtle text-[10px] text-ink-tertiary tabular-nums"
@@ -560,7 +564,7 @@ export function ExperimentResultsSection() {
             className="grid grid-cols-1 gap-3 lg:grid-cols-2"
           >
             <MetricIntervalPanel
-              title="Top-clip recall@10 (higher = finds the 5 most-viewed clips)"
+              title="Top-clip recall@10 (matched distinct moments with a top-5 clip)"
               subtitle="Separates scorers sharply on this streamer"
               rows={EXPERIMENT_RESULTS}
               pick={(r) => r.topClipRecallAt10}
@@ -568,8 +572,8 @@ export function ExperimentResultsSection() {
               maxAxisPct={60}
             />
             <MetricIntervalPanel
-              title="Hit rate@10 (overlap with any viewer clip within ±15 s)"
-              subtitle="Near its ceiling: 554 moments across 5 VODs"
+              title="Hit rate@10 (fraction of returned top-10 candidates matched)"
+              subtitle="One-to-one ±15 s match; near ceiling on 554 moments"
               rows={EXPERIMENT_RESULTS}
               pick={(r) => r.hitRateAt10}
               randomBaselinePct={80.6}
@@ -588,7 +592,7 @@ export function ExperimentResultsSection() {
 
         {/* Compact cited table */}
         <div className="overflow-x-auto rounded-card border border-border-subtle bg-surface-canvas">
-          <table className="w-full min-w-[560px] border-collapse text-left text-xs">
+          <table className="w-full min-w-[580px] border-collapse text-left text-xs">
             <thead>
               <tr className="border-b border-border-subtle text-2xs font-medium text-ink-tertiary">
                 <th scope="col" className="px-3 py-2.5">
@@ -601,7 +605,7 @@ export function ExperimentResultsSection() {
                   Top-clip recall@10 (95% CI)
                 </th>
                 <th scope="col" className="px-3 py-2.5 text-right">
-                  Val PR-AUC*
+                  Validation average precision*
                 </th>
                 <th scope="col" className="px-3 py-2.5">
                   Source
@@ -689,11 +693,11 @@ export function ExperimentResultsSection() {
         <p className="text-2xs text-ink-tertiary">
           *Window-level average precision over the validation streamer&apos;s{" "}
           {EXPERIMENT_POPULATION.confidentValWindows.toLocaleString("en-US")}{" "}
-          confident windows ({EXPERIMENT_POPULATION.confidentValPositiveRatePct}
-          % positive = chance;{" "}
-          <code>experiments/exp-005-logreg/metrics.json</code>). Baselines are
-          identical in <code>experiments/exp-004-baselines/metrics.json</code>{" "}
-          and <code>experiments/exp-005-logreg/metrics.json</code>.
+          confident windows (Random&apos;s 0.848 is positive prevalence =
+          chance; <code>experiments/exp-005-logreg/metrics.json</code>).
+          Baselines are identical in{" "}
+          <code>experiments/exp-004-baselines/metrics.json</code> and{" "}
+          <code>experiments/exp-005-logreg/metrics.json</code>.
         </p>
 
         {/* Explicitly marked slots for upcoming issues (#43, #346, #47) */}

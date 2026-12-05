@@ -475,6 +475,18 @@ p {
 .how-more code {
   color: var(--ink-primary);
 }
+.get-how {
+  max-width: 42rem;
+  margin: 1.5rem 0 0;
+  color: var(--ink-secondary);
+  font-size: 0.925rem;
+  scroll-margin-top: 5rem;
+}
+.get-how strong,
+.get-how code {
+  color: var(--ink-primary);
+}
+.get-how code,
 .how-more code {
   font-family: inherit;
   font-size: 0.875em;

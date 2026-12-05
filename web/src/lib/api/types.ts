@@ -378,6 +378,30 @@ export interface AnalysisRange {
   end_s: number;
 }
 
+/** Which ranked window produced a candidate's peak score (§ 4.1, #354). */
+export interface CandidatePeak {
+  candidate_id: string;
+  window_index: number;
+}
+
+/**
+ * Exact per-window rank scores and peak-selection trace inside the ranked span (§ 4.1, #354).
+ * Window `i` covers `[start_s + i * stride_s, min(start_s + i * stride_s + window_s, vod.duration_s))`.
+ */
+export interface WindowScores {
+  start_s: number;
+  window_s: number;
+  stride_s: number;
+  scores: number[];
+  smoothed: number[];
+  smooth_windows: number;
+  min_gap_s: number;
+  rules_applied: boolean;
+  peak_indices: number[];
+  kept_peak_indices: number[];
+  candidate_peaks: CandidatePeak[];
+}
+
 export interface AnalysisResult {
   schema_version: string;
   generated_at: string;
@@ -394,6 +418,9 @@ export interface AnalysisResult {
   // The ranked part of the VOD (#265); omitted for the whole VOD and in older results.
   // `activity` still covers the whole stream.
   analysis_range?: AnalysisRange | null;
+  // Per-window rank scores and peak selection trace (#354); omitted when no windows were
+  // scored (`no_signals`) and in older results.
+  window_scores?: WindowScores | null;
 }
 
 export interface PreviewMedia {
