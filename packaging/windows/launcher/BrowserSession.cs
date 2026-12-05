@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Management;
@@ -11,9 +10,10 @@ namespace AutoClipper.Launcher
 {
     /// <summary>
     /// The browser process that shows AutoClipper in app mode, and the specific app window it
-    /// opened. The launcher records the launched browser's PID, start time, executable path and
-    /// Windows session so crash recovery and shutdown verify process identity on an open kernel
-    /// handle before terminating anything, and shutdown is tied strictly to the tracked app HWND.
+    /// opened. The launcher saves the browser's PID, start time, executable path and Windows
+    /// session in a user-private state folder, verifies both the live process's effective
+    /// <c>--user-data-dir</c> and its open-handle identity before terminating anything, and ties
+    /// shutdown strictly to the tracked app HWND.
     /// </summary>
     internal sealed class BrowserSession
     {
@@ -65,7 +65,7 @@ namespace AutoClipper.Launcher
                 {
                     return null;
                 }
-                EndStaleProfileBrowsers(profileDir, statePath, exe, log);
+                EndStaleProfileBrowsers(profileDir, statePath, browsers, log);
                 bool requireChromium = IsChromiumBinary(exe);
                 ChildProcess proc;
                 try
@@ -110,7 +110,7 @@ namespace AutoClipper.Launcher
                 {
                     log("Browser " + exe + " opened no window within " + (windowTimeoutMs / 1000) + "s; trying the next one.");
                 }
-                TerminateAndClear(proc, record, profileDir, statePath, exe, log);
+                TerminateAndClear(proc, record, profileDir, statePath, browsers, log);
             }
             return null;
         }
@@ -138,7 +138,7 @@ namespace AutoClipper.Launcher
 
         public void Close(string profileDir, string statePath, Action<string> log)
         {
-            TerminateAndClear(_process, _record, profileDir, statePath, _exePath, log);
+            TerminateAndClear(_process, _record, profileDir, statePath, new string[] { _exePath }, log);
         }
 
         private static BrowserProcessRecord CaptureAndSaveRecord(
@@ -165,6 +165,11 @@ namespace AutoClipper.Launcher
             {
                 try
                 {
+                    string stateDir = Path.GetDirectoryName(Path.GetFullPath(statePath));
+                    if (!string.IsNullOrEmpty(stateDir))
+                    {
+                        LauncherLogic.EnsureProtectedDirectory(stateDir);
+                    }
                     LauncherLogic.WriteProtectedFileAtomic(statePath, LauncherLogic.FormatBrowserRecord(record));
                 }
                 catch (Exception ex)
@@ -180,7 +185,7 @@ namespace AutoClipper.Launcher
             BrowserProcessRecord record,
             string profileDir,
             string statePath,
-            string candidateExe,
+            IList<string> allowedBrowsers,
             Action<string> log)
         {
             try
@@ -206,7 +211,7 @@ namespace AutoClipper.Launcher
             {
                 // Already gone.
             }
-            EndStaleProfileBrowsers(profileDir, statePath, record != null ? record.ExePath : candidateExe, log);
+            EndStaleProfileBrowsers(profileDir, statePath, allowedBrowsers, log);
             DeleteStateFile(statePath);
         }
 
@@ -227,26 +232,74 @@ namespace AutoClipper.Launcher
         }
 
         /// <summary>
-        /// End stale browser processes left on AutoClipper's profile: first the recorded browser
-        /// PID (exact start time + exe + session check on an open handle), then any remaining
-        /// processes of the same browser executable in the current Windows session whose parsed
-        /// arguments pass <c>--user-data-dir</c> matching <paramref name="profileDir"/>.
+        /// Query the live command line of a single process in <paramref name="sessionId"/>.
+        /// Returns null when the process is gone or its command line cannot be read.
+        /// </summary>
+        private static string TryReadProcessCommandLine(int pid, int sessionId)
+        {
+            try
+            {
+                string query = string.Format(
+                    CultureInfo.InvariantCulture,
+                    "SELECT CommandLine FROM Win32_Process WHERE ProcessId = {0} AND SessionId = {1}",
+                    pid,
+                    sessionId);
+                using (ManagementObjectSearcher searcher = new ManagementObjectSearcher(query))
+                using (ManagementObjectCollection results = searcher.Get())
+                {
+                    foreach (ManagementBaseObject item in results)
+                    {
+                        using (item)
+                        {
+                            return item["CommandLine"] as string;
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // Treat unreadable command lines as unverified.
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// End stale browser processes left on AutoClipper's profile:
+        /// 1. If a saved state record exists, verify its executable is in <paramref name="allowedBrowsers"/>,
+        ///    confirm the live process's effective <c>--user-data-dir</c> matches <paramref name="profileDir"/>,
+        ///    and terminate only after exact open-handle identity verification.
+        /// 2. Scan <c>Win32_Process</c> in the current Windows session for remaining processes of
+        ///    <paramref name="allowedBrowsers"/> whose effective <c>--user-data-dir</c> matches
+        ///    <paramref name="profileDir"/>, converting WMI's offset-qualified timestamp to UTC
+        ///    before verifying against the open kernel handle.
         /// </summary>
         public static void EndStaleProfileBrowsers(
             string profileDir,
             string statePath,
-            string candidateExe,
+            IList<string> allowedBrowsers,
             Action<string> log)
         {
             int currentSession = System.Diagnostics.Process.GetCurrentProcess().SessionId;
             string normProfile = LauncherLogic.NormalizePathSafe(profileDir);
             HashSet<string> allowedExes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (!string.IsNullOrEmpty(candidateExe))
+            if (allowedBrowsers != null)
             {
-                allowedExes.Add(LauncherLogic.NormalizePathSafe(candidateExe));
+                foreach (string b in allowedBrowsers)
+                {
+                    if (!string.IsNullOrEmpty(b))
+                    {
+                        allowedExes.Add(LauncherLogic.NormalizePathSafe(b));
+                    }
+                }
+            }
+            if (allowedExes.Count == 0)
+            {
+                return;
             }
 
-            // 1. Terminate the previously recorded browser root first using exact open-handle identity.
+            // 1. Terminate the previously recorded browser root first, ONLY if its exe is an allowed
+            // browser, its live command line's effective profile matches profileDir, and its open
+            // handle matches the exact recorded start time, executable, and session.
             if (!string.IsNullOrEmpty(statePath) && File.Exists(statePath))
             {
                 try
@@ -255,32 +308,35 @@ namespace AutoClipper.Launcher
                         File.ReadAllText(statePath, Encoding.UTF8));
                     if (rec != null
                         && rec.SessionId == currentSession
-                        && string.Equals(LauncherLogic.NormalizePathSafe(rec.ProfileDir), normProfile, StringComparison.OrdinalIgnoreCase))
+                        && string.Equals(LauncherLogic.NormalizePathSafe(rec.ProfileDir), normProfile, StringComparison.OrdinalIgnoreCase)
+                        && allowedExes.Contains(LauncherLogic.NormalizePathSafe(rec.ExePath)))
                     {
-                        allowedExes.Add(LauncherLogic.NormalizePathSafe(rec.ExePath));
-                        NativeMethods.TryTerminateVerifiedProcess(
-                            rec.Pid,
-                            rec.StartTicks,
-                            0,
-                            rec.ExePath,
-                            rec.SessionId,
-                            5000,
-                            log);
+                        string liveCmd = TryReadProcessCommandLine(rec.Pid, currentSession);
+                        if (LauncherLogic.CommandLineUsesProfile(liveCmd, profileDir))
+                        {
+                            NativeMethods.TryTerminateVerifiedProcess(
+                                rec.Pid,
+                                rec.StartTicks,
+                                0,
+                                rec.ExePath,
+                                rec.SessionId,
+                                5000,
+                                log);
+                        }
+                        else if (log != null)
+                        {
+                            log("Skipping recorded pid=" + rec.Pid + ": live effective profile does not match.");
+                        }
                     }
                 }
                 catch (Exception ex)
                 {
-                    log("Couldn't read prior browser state record: " + ex.Message);
+                    if (log != null) log("Couldn't read prior browser state record: " + ex.Message);
                 }
             }
 
-            if (allowedExes.Count == 0)
-            {
-                return;
-            }
-
             // 2. Clean up any remaining browser/helper processes of those exact executables in this
-            // session whose parsed command line uses AutoClipper's profile folder.
+            // session whose effective --user-data-dir matches AutoClipper's profile folder.
             List<CandidateProcess> mainProcs = new List<CandidateProcess>();
             List<CandidateProcess> helperProcs = new List<CandidateProcess>();
             int selfPid = System.Diagnostics.Process.GetCurrentProcess().Id;
@@ -318,11 +374,11 @@ namespace AutoClipper.Launcher
                                 continue;
                             }
                             string creationRaw = item["CreationDate"] as string;
-                            if (string.IsNullOrEmpty(creationRaw))
+                            long creationTicks;
+                            if (!LauncherLogic.TryParseWmiCreationDateToFileTimeUtc(creationRaw, out creationTicks))
                             {
                                 continue;
                             }
-                            long creationTicks = ManagementDateTimeConverter.ToDateTime(creationRaw).ToFileTimeUtc();
                             CandidateProcess proc = new CandidateProcess();
                             proc.Pid = pid;
                             proc.ExePath = exePath;
@@ -342,7 +398,7 @@ namespace AutoClipper.Launcher
             }
             catch (Exception ex)
             {
-                log("Couldn't list browser processes: " + ex.Message);
+                if (log != null) log("Couldn't list browser processes: " + ex.Message);
                 return;
             }
 
