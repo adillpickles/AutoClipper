@@ -42,6 +42,7 @@ export interface SampleCuration {
   top: number;
   hidden: number;
   hidden_for_language: number;
+  hidden_unverified_captions?: number;
   tour_candidate_id: string | null;
 }
 
@@ -155,12 +156,18 @@ export function curationForJob(
     index.jobs.find((j) => j.job_id === jobId)?.candidate_count ??
     0;
   const hiddenForLanguage = dropped.filter(
-    (d) => d.reason === "captions",
+    (d) =>
+      d.reason === "language" ||
+      (index.format === 1 && d.reason === "captions"),
+  ).length;
+  const hiddenUnverified = dropped.filter(
+    (d) => d.reason === "captions_unverified",
   ).length;
   return {
     top: kept + dropped.length,
     hidden: dropped.length,
     hidden_for_language: hiddenForLanguage,
+    hidden_unverified_captions: hiddenUnverified,
     tour_candidate_id: doc ? resolveTourCandidate(doc).candidateId : null,
   };
 }

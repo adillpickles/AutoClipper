@@ -475,4 +475,133 @@ describe("Walkthrough", () => {
     );
     expect(await screen.findByRole("heading", { name: "Why" })).toBeTruthy();
   });
+
+  it("remeasures and refocuses the card inside the viewport when moving out of an unmounting modal", async () => {
+    Object.defineProperty(window, "innerWidth", {
+      value: 1440,
+      configurable: true,
+    });
+    Object.defineProperty(window, "innerHeight", {
+      value: 900,
+      configurable: true,
+    });
+    // Simulate a right-column List row at 1440 px (`left: 740, width: 640 -> right: 1380`).
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: HTMLElement) {
+        if (this.id === "right-row") {
+          return {
+            top: 220,
+            left: 740,
+            width: 640,
+            height: 260,
+            bottom: 480,
+            right: 1380,
+            x: 740,
+            y: 220,
+            toJSON: () => ({}),
+          } as DOMRect;
+        }
+        return {
+          top: 100,
+          left: 100,
+          width: 80,
+          height: 40,
+          bottom: 140,
+          right: 180,
+          x: 100,
+          y: 100,
+          toJSON: () => ({}),
+        } as DOMRect;
+      },
+    );
+    // Report realistic card size when connected, and 0 when detached (just like a tearing-down portal).
+    const origWidth = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "offsetWidth",
+    );
+    const origHeight = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "offsetHeight",
+    );
+    Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.isConnected ? 352 : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.isConnected ? 176 : 0;
+      },
+    });
+
+    try {
+      const steps: WalkthroughStep[] = [
+        {
+          id: "open",
+          target: "#right-row",
+          placement: "right",
+          title: "Open clip #4",
+          body: "",
+        },
+        { id: "why", target: "#clip-why", title: "Why", body: "" },
+      ];
+      function ModalBackHarness({ open }: { open: boolean }) {
+        const [state, dispatch] = useWalkthrough(steps);
+        return (
+          <>
+            <button
+              type="button"
+              onClick={() => dispatch({ type: "start", index: 1 })}
+            >
+              Start Why
+            </button>
+            <div id="right-row">Right list row</div>
+            {open && (
+              <Dialog labelledBy="modal-h" onClose={() => undefined}>
+                <h2 id="modal-h">Clip</h2>
+                <div id="clip-why">Score</div>
+              </Dialog>
+            )}
+            <Walkthrough
+              steps={steps}
+              state={state}
+              dispatch={dispatch}
+              location={HOME}
+              label="Tour"
+            />
+          </>
+        );
+      }
+
+      const { rerender } = render(<ModalBackHarness open />);
+      fireEvent.click(screen.getByText("Start Why"));
+      await screen.findByRole("heading", { name: "Why" });
+
+      // Step Back (still inside the modal for one tick), then unmount the modal (portal -> body).
+      fireEvent.click(screen.getByRole("button", { name: "Back" }));
+      await screen.findByRole("heading", { name: "Open clip #4" });
+      rerender(<ModalBackHarness open={false} />);
+
+      await waitFor(() => {
+        const mountedCard = card()!;
+        expect(document.body.contains(mountedCard)).toBe(true);
+        expect(document.activeElement).toBe(mountedCard);
+        expect(document.activeElement).not.toBe(document.body);
+        const left = Number.parseFloat(mountedCard.style.left);
+        expect(left).toBeGreaterThanOrEqual(8);
+        expect(left + 352).toBeLessThanOrEqual(1440 - 8);
+      });
+    } finally {
+      if (origWidth)
+        Object.defineProperty(HTMLElement.prototype, "offsetWidth", origWidth);
+      if (origHeight)
+        Object.defineProperty(
+          HTMLElement.prototype,
+          "offsetHeight",
+          origHeight,
+        );
+    }
+  });
 });

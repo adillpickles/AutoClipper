@@ -161,8 +161,21 @@ describe("fetchSample", () => {
     expect(res.status).toBe("skipped");
   });
 
-  it("rejects remote builds without a pinned SHA-256", async () => {
+  it("requires both SAMPLE_DATA_URL and a pinned SAMPLE_DATA_SHA256 for remote builds", async () => {
     const root = makeTempDir();
+    await expect(
+      fetchSample({
+        env: {
+          NEXT_PUBLIC_API_MODE: "sample",
+          SAMPLE_DATA_SHA256: "a".repeat(64),
+        },
+        root,
+        log: () => {},
+      }),
+    ).rejects.toThrow(
+      /SAMPLE_DATA_URL and SAMPLE_DATA_SHA256 are both required/i,
+    );
+
     await expect(
       fetchSample({
         env: {
@@ -173,6 +186,41 @@ describe("fetchSample", () => {
         log: () => {},
       }),
     ).rejects.toThrow(/SAMPLE_DATA_SHA256 is required/i);
+  });
+
+  it("re-downloads when a cached MP4 is truncated to zero bytes or corrupted", async () => {
+    const root = makeTempDir();
+    const zipA = syntheticSampleZip("vA");
+    const server = await serveZip({ "/a.zip": zipA.buffer });
+    try {
+      const env = {
+        NEXT_PUBLIC_API_MODE: "sample",
+        SAMPLE_DATA_URL: `${server.origin}/a.zip`,
+        SAMPLE_DATA_SHA256: zipA.sha256,
+      };
+      const target = join(root, "public", "sample");
+      const clipPath = join(target, "media", "job_a", "c001.mp4");
+
+      const first = await fetchSample({ env, root, log: () => {} });
+      expect(first.status).toBe("downloaded");
+      expect(server.hits).toHaveLength(1);
+
+      // Truncate cached MP4 to zero bytes: cache check must fail and re-download.
+      writeFileSync(clipPath, Buffer.alloc(0));
+      const afterTruncate = await fetchSample({ env, root, log: () => {} });
+      expect(afterTruncate.status).toBe("downloaded");
+      expect(server.hits).toHaveLength(2);
+      expect(readFileSync(clipPath, "utf8")).toBe("clip-vA");
+
+      // Corrupt cached MP4 while preserving byte length: manifest SHA-256 catches it too.
+      writeFileSync(clipPath, "XXXX-vA");
+      const afterCorrupt = await fetchSample({ env, root, log: () => {} });
+      expect(afterCorrupt.status).toBe("downloaded");
+      expect(server.hits).toHaveLength(3);
+      expect(readFileSync(clipPath, "utf8")).toBe("clip-vA");
+    } finally {
+      await server.close();
+    }
   });
 
   it("downloads a synthetic ZIP with valid checksum, reuses matching cache, and busts on version change", async () => {

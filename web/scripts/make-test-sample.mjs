@@ -349,6 +349,7 @@ function stream(
     top: candidates.length + hiddenForLanguage,
     hidden: hiddenForLanguage,
     hidden_for_language: hiddenForLanguage,
+    hidden_unverified_captions: 0,
     tour_candidate_id: tourCandidateId,
   };
   return {
@@ -405,9 +406,9 @@ writeFileSync(
       jobs: streams.map((s) => s.summary),
       curation,
       dropped: [
-        { job_id: "job_sample_a", candidate_id: "c001", reason: "captions" },
-        { job_id: "job_sample_a", candidate_id: "c003", reason: "captions" },
-        { job_id: "job_sample_b", candidate_id: "c007", reason: "captions" },
+        { job_id: "job_sample_a", candidate_id: "c001", reason: "language" },
+        { job_id: "job_sample_a", candidate_id: "c003", reason: "language" },
+        { job_id: "job_sample_b", candidate_id: "c007", reason: "language" },
       ],
     },
     null,

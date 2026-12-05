@@ -143,7 +143,7 @@ test("the tour walks job A (opening c004 with captions), editor, colour preview 
 test("List view restart, Back from Why, and reload suspension on Library work cleanly", async ({
   page,
   baseURL,
-}) => {
+}, testInfo) => {
   const seen = watch(page, baseURL!);
   const sample = samplePage(page);
 
@@ -157,26 +157,74 @@ test("List view restart, Back from Why, and reload suspension on Library work cl
     /curated sample: 3 clips hidden for language/i,
   );
 
-  await page.goto(`/jobs/${JOB_A}/results`);
-  await expect(resultsPage(page).view(/list/i)).toHaveAttribute(
-    "aria-checked",
-    "true",
-  );
-  await sample.takeTour.click();
-  await expect(sample.tourStep("top-clips")).toBeVisible();
-  await sample.tourNext.click();
-  await expect(sample.tourStep("open-first")).toBeVisible();
+  // Check List-view Back from "Why" across desktop widths (1440 px and 1280 px, where c004 sits
+  // in the right column of the 2-column list) as well as phone.
+  const widths =
+    testInfo.project.name === "desktop"
+      ? [
+          { width: 1440, height: 900 },
+          { width: 1280, height: 800 },
+        ]
+      : [page.viewportSize()!];
 
-  // Next in List view opens the clip pop-up and shows Why with the dialog visible.
-  await sample.tourNext.click();
-  await expect(page).toHaveURL(/[?&]clip=c004/);
-  await expect(sample.tourStep("why")).toBeVisible();
-  await expect(resultsPage(page).clipDialog.first()).toBeVisible();
+  for (const vp of widths) {
+    if (testInfo.project.name === "desktop") {
+      await page.setViewportSize(vp);
+    }
+    await page.goto(`/jobs/${JOB_A}/results`);
+    await expect(resultsPage(page).view(/list/i)).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    await sample.takeTour.click();
+    await expect(sample.tourStep("top-clips")).toBeVisible();
+    await sample.tourNext.click();
+    await expect(sample.tourStep("open-first")).toBeVisible();
 
-  // Back from Why closes the pop-up and lands on open-first without looping back to Why.
-  await sample.tour.getByRole("button", { name: /^back$/i }).click();
-  await expect(page).toHaveURL(new RegExp(`/jobs/${JOB_A}/results$`));
-  await expect(sample.tourStep("open-first")).toBeVisible();
+    // Next in List view opens the clip pop-up and shows Why with the dialog visible.
+    await sample.tourNext.click();
+    await expect(page).toHaveURL(/[?&]clip=c004/);
+    await expect(sample.tourStep("why")).toBeVisible();
+    await expect(resultsPage(page).clipDialog.first()).toBeVisible();
+
+    // Back from Why closes the pop-up, remeasures & refocuses the coach inside the viewport.
+    await sample.tour.getByRole("button", { name: /^back$/i }).click();
+    await expect(page).toHaveURL(new RegExp(`/jobs/${JOB_A}/results$`));
+    await expect(sample.tourStep("open-first")).toBeVisible();
+    await expect(resultsPage(page).clipDialog).toHaveCount(1); // only the tour card remains
+
+    const cardBox = await sample.tour.boundingBox();
+    const nextBox = await sample.tourNext.boundingBox();
+    expect(cardBox).not.toBeNull();
+    expect(nextBox).not.toBeNull();
+    expect(cardBox!.x).toBeGreaterThanOrEqual(0);
+    expect(cardBox!.y).toBeGreaterThanOrEqual(0);
+    expect(cardBox!.x + cardBox!.width).toBeLessThanOrEqual(vp.width);
+    expect(cardBox!.y + cardBox!.height).toBeLessThanOrEqual(vp.height);
+    expect(nextBox!.x).toBeGreaterThanOrEqual(0);
+    expect(nextBox!.x + nextBox!.width).toBeLessThanOrEqual(vp.width);
+
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const active = document.activeElement;
+          const card = document.querySelector("[data-walkthrough-card]");
+          return (
+            active !== null &&
+            active !== document.body &&
+            Boolean(card?.contains(active))
+          );
+        }),
+      )
+      .toBe(true);
+
+    // A second Next after Back still works cleanly and re-opens c004 on Why.
+    await sample.tourNext.click();
+    await expect(page).toHaveURL(/[?&]clip=c004/);
+    await expect(sample.tourStep("why")).toBeVisible();
+    await sample.tour.getByRole("button", { name: /^back$/i }).click();
+    await expect(sample.tourStep("open-first")).toBeVisible();
+  }
 
   // Leaving for Library and reloading suspends the tour there; returning resumes cleanly.
   await page.goto("/library");
