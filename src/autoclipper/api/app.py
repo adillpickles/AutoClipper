@@ -235,10 +235,20 @@ def create_app(
             log.error("unhandled API error: %r", exc, exc_info=exc)
             return _error(500, ApiError(code="internal_error", message=_INTERNAL))
 
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(cors_origins),
+        allow_methods=["GET", "POST", "PUT", "DELETE"],
+        allow_headers=["Content-Type"],
+        allow_credentials=False,
+        expose_headers=["Location", "Content-Disposition"],
+    )
+
     hosts = frozenset(host.strip().lower() for host in allowed_hosts if host.strip())
 
-    # Outside `_catch_all`: a request for another host never reaches a route, so a DNS-rebinding
-    # page can't read the local API through a name it controls (§ 9.4).
+    # Registered after CORSMiddleware, so it runs outside it (first on every incoming request,
+    # including OPTIONS preflights): a request for another Host gets 421 before CORS or any route
+    # runs, and every response carries the instance marker (§ 9.4).
     @app.middleware("http")
     async def _check_host(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
@@ -250,15 +260,6 @@ def create_app(
         if instance_id:
             response.headers["X-AutoClipper-Instance"] = instance_id
         return response
-
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=list(cors_origins),
-        allow_methods=["GET", "POST", "PUT", "DELETE"],
-        allow_headers=["Content-Type"],
-        allow_credentials=False,
-        expose_headers=["Location", "Content-Disposition"],
-    )
 
     @app.exception_handler(ApiException)
     async def _api_error(_: Request, exc: ApiException) -> JSONResponse:
