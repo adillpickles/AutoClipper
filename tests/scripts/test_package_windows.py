@@ -310,13 +310,19 @@ def test_release_workflow_guards_draft_release_marks_prereleases_and_watches_web
     repo = Path(__file__).resolve().parents[2]
     workflow = (repo / ".github/workflows/release.yml").read_text(encoding="utf-8")
     assert "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')" in workflow
+    assert '--repo "$GITHUB_REPOSITORY"' in workflow
     assert "--prerelease" in workflow
     assert "scripts/smoke_windows_installer.py" in workflow
     for path in (
+        ".python-version",
+        "configs/**",
+        "src/autoclipper/**",
+        "web/.nvmrc",
         "web/package.json",
+        "web/package-lock.json",
         "web/next.config.ts",
-        "web/src/app/runtime-config.js/**",
-        "web/src/lib/api/client.ts",
+        "web/public/**",
+        "web/src/**",
     ):
         assert path in workflow
 
@@ -984,3 +990,323 @@ def test_launcher_serve_arguments_accepted_by_cli_and_pipeline_starts_without_ff
     mock_res = runner.invoke(cli_app, mock_argv)
     assert mock_res.exit_code == ExitCode.EXTERNAL_FAILURE
     assert "can't generate the sample videos" in mock_res.output
+
+
+_SPAWNING_API_SHIM_CS = r"""
+using System;
+using System.Diagnostics;
+using System.IO;
+
+public static class SpawningApiShim {
+    public static int Main(string[] args) {
+        string childExe = Environment.GetEnvironmentVariable("STUB_API_CHILD_EXE");
+        string recordFile = Environment.GetEnvironmentVariable("STUB_API_RECORD_FILE");
+        string port = "";
+        for (int i = 0; i < args.Length - 1; i++) {
+            if (args[i] == "--port") port = args[i + 1];
+        }
+        ProcessStartInfo psi = new ProcessStartInfo(childExe, string.Join(" ", args));
+        psi.UseShellExecute = false;
+        Process child = Process.Start(psi);
+        if (!string.IsNullOrEmpty(recordFile)) {
+            File.AppendAllText(recordFile, child.Id + "," + port + "\n");
+        }
+        child.WaitForExit();
+        return child.ExitCode;
+    }
+}
+"""
+
+_FAIL_ONCE_WEB_CS = r"""
+using System;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Threading;
+
+public static class FailOnceWeb {
+    public static int Main(string[] args) {
+        string failMarker = Environment.GetEnvironmentVariable("STUB_WEB_FAIL_ONCE_FILE");
+        string apiOrigin =
+            Environment.GetEnvironmentVariable("AUTOCLIPPER_RUNTIME_API_ORIGIN") ?? "";
+        if (!string.IsNullOrEmpty(failMarker) && !File.Exists(failMarker)) {
+            // Wait until the real API descendant is listening, then simulate a web bind conflict.
+            DateTime deadline = DateTime.UtcNow.AddSeconds(10);
+            while (DateTime.UtcNow < deadline) {
+                try {
+                    HttpWebRequest req =
+                        (HttpWebRequest)WebRequest.Create(apiOrigin + "/api/v1/health");
+                    req.Timeout = 1000;
+                    using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse()) {
+                        if ((int)resp.StatusCode == 200) break;
+                    }
+                } catch {
+                    Thread.Sleep(50);
+                }
+            }
+            File.WriteAllText(failMarker, "failed-once\n");
+            Console.Error.WriteLine("Error: listen EADDRINUSE: address already in use");
+            Console.Error.Flush();
+            return 1;
+        }
+
+        int port = int.Parse(Environment.GetEnvironmentVariable("PORT"));
+        string instanceId =
+            Environment.GetEnvironmentVariable("AUTOCLIPPER_RUNTIME_INSTANCE_ID") ?? "";
+        TcpListener listener = new TcpListener(IPAddress.Loopback, port);
+        listener.Start();
+        while (true) {
+            using (TcpClient client = listener.AcceptTcpClient())
+            using (NetworkStream stream = client.GetStream()) {
+                byte[] buf = new byte[4096];
+                try { stream.Read(buf, 0, buf.Length); } catch { }
+                string body = "/* ok */\n";
+                string resp = "HTTP/1.1 200 OK\r\n"
+                    + "Content-Type: application/javascript\r\n"
+                    + "X-AutoClipper-Instance: " + instanceId + "\r\n"
+                    + "Content-Length: " + body.Length + "\r\n"
+                    + "Connection: close\r\n\r\n"
+                    + body;
+                byte[] bytes = Encoding.ASCII.GetBytes(resp);
+                stream.Write(bytes, 0, bytes.Length);
+            }
+        }
+    }
+}
+"""
+
+_TWO_WINDOW_BROWSER_CS = r"""
+using System;
+using System.Drawing;
+using System.IO;
+using System.Windows.Forms;
+
+public static class TwoWindowBrowser {
+    [STAThread]
+    public static int Main(string[] args) {
+        Application.EnableVisualStyles();
+        int openWindows = 2;
+        Form primary = new Form();
+        primary.Text = "AutoClipper Primary App Window";
+        primary.StartPosition = FormStartPosition.Manual;
+        primary.Location = new Point(-2000, -2000);
+        primary.Size = new Size(340, 240);
+
+        Form secondary = new Form();
+        secondary.Text = "Secondary Browser Window";
+        secondary.StartPosition = FormStartPosition.Manual;
+        secondary.Location = new Point(-1600, -2000);
+        secondary.Size = new Size(340, 240);
+
+        FormClosedEventHandler onClosed = delegate {
+            openWindows--;
+            if (openWindows <= 0) Application.ExitThread();
+        };
+        primary.FormClosed += onClosed;
+        secondary.FormClosed += onClosed;
+
+        // Open primary first so the launcher tracks it, then open secondary in the same process.
+        Timer openSecond = new Timer();
+        openSecond.Interval = 800;
+        openSecond.Tick += delegate {
+            openSecond.Stop();
+            secondary.Show();
+            string marker = Environment.GetEnvironmentVariable("STUB_BROWSER_STATE");
+            if (!string.IsNullOrEmpty(marker)) {
+                int pid = System.Diagnostics.Process.GetCurrentProcess().Id;
+                File.WriteAllText(
+                    marker,
+                    primary.Handle.ToInt64() + "," + secondary.Handle.ToInt64() + "," + pid);
+            }
+        };
+        primary.Shown += delegate { openSecond.Start(); };
+        primary.Show();
+        Application.Run(new ApplicationContext());
+        return 0;
+    }
+}
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows retry cleanup runs on Windows")
+def test_windows_launcher_bind_retry_kills_descendant_api_listener_before_retrying(
+    tmp_path: Path,
+) -> None:
+    install_dir, launcher_exe, _ = _prepare_stub_install(tmp_path)
+    csc = find_csc()
+
+    # Replace backend root with a shim that spawns a separate descendant listener process.
+    api_child_exe = tmp_path / "api-child.exe"
+    api_child_exe.write_bytes((install_dir / ".venv" / "Scripts" / "autoclipper.exe").read_bytes())
+
+    shim_cs = tmp_path / "SpawningApiShim.cs"
+    shim_cs.write_text(_SPAWNING_API_SHIM_CS, encoding="utf-8")
+    subprocess.run(
+        [
+            str(csc),
+            "/nologo",
+            "/target:exe",
+            f"/out:{install_dir / '.venv' / 'Scripts' / 'autoclipper.exe'}",
+            str(shim_cs),
+        ],
+        check=True,
+    )
+
+    web_cs = tmp_path / "FailOnceWeb.cs"
+    web_cs.write_text(_FAIL_ONCE_WEB_CS, encoding="utf-8")
+    subprocess.run(
+        [
+            str(csc),
+            "/nologo",
+            "/target:exe",
+            f"/out:{install_dir / 'runtime' / 'node' / 'node.exe'}",
+            str(web_cs),
+        ],
+        check=True,
+    )
+
+    data_dir = tmp_path / "data-retry"
+    record_file = tmp_path / "api-descendants.txt"
+    fail_marker = tmp_path / "web-failed-once.txt"
+    launcher_log = data_dir / "logs" / "launcher.log"
+
+    env = dict(os.environ)
+    env["STUB_API_CHILD_EXE"] = str(api_child_exe)
+    env["STUB_API_RECORD_FILE"] = str(record_file)
+    env["STUB_WEB_FAIL_ONCE_FILE"] = str(fail_marker)
+
+    proc = subprocess.Popen(
+        [
+            str(launcher_exe),
+            "--no-browser",
+            "--web-port",
+            str(_free_port()),
+            "--api-port",
+            str(_free_port()),
+            "--data-dir",
+            str(data_dir),
+        ],
+        env=env,
+    )
+    descendant_pids: list[int] = []
+    try:
+        deadline = time.monotonic() + 25.0
+        while time.monotonic() < deadline:
+            if launcher_log.is_file() and "Servers ready" in launcher_log.read_text(
+                encoding="utf-8"
+            ):
+                break
+            assert proc.poll() is None, (
+                launcher_log.read_text(encoding="utf-8") if launcher_log.is_file() else ""
+            )
+            time.sleep(0.1)
+        assert "Servers ready" in launcher_log.read_text(encoding="utf-8")
+
+        rows = [
+            line.strip().split(",")
+            for line in record_file.read_text(encoding="utf-8").splitlines()
+            if "," in line
+        ]
+        assert len(rows) == 2, f"Expected 2 API descendant attempts, got {rows}"
+        first_pid, first_port = int(rows[0][0]), int(rows[0][1])
+        second_pid, second_port = int(rows[1][0]), int(rows[1][1])
+        descendant_pids = [first_pid, second_pid]
+
+        # Attempt 1's descendant API listener MUST already be dead and its port free.
+        assert not _win_pid_alive(first_pid), "Attempt 1 API descendant survived retry!"
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            assert sock.connect_ex(("127.0.0.1", first_port)) != 0
+        # Attempt 2's descendant API listener is alive on a fresh port.
+        assert _win_pid_alive(second_pid)
+        assert second_port != first_port
+    finally:
+        proc.kill()
+        proc.wait(timeout=5)
+
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline and any(_win_pid_alive(p) for p in descendant_pids):
+        time.sleep(0.05)
+    assert not any(_win_pid_alive(p) for p in descendant_pids)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows window lifecycle runs on Windows")
+def test_windows_launcher_stops_when_tracked_app_window_closes_despite_second_window(
+    tmp_path: Path,
+) -> None:
+    _, launcher_exe, _ = _prepare_stub_install(tmp_path)
+    csc = find_csc()
+    two_win_cs = tmp_path / "TwoWindowBrowser.cs"
+    two_win_cs.write_text(_TWO_WINDOW_BROWSER_CS, encoding="utf-8")
+    two_win_exe = tmp_path / "two-window-browser.exe"
+    subprocess.run(
+        [
+            str(csc),
+            "/nologo",
+            "/target:winexe",
+            f"/out:{two_win_exe}",
+            "/reference:System.Windows.Forms.dll,System.Drawing.dll",
+            str(two_win_cs),
+        ],
+        check=True,
+    )
+
+    data_dir = tmp_path / "data-two-win"
+    state_file = tmp_path / "two-win-state.txt"
+    launcher_log = data_dir / "logs" / "launcher.log"
+    env = dict(os.environ)
+    env["STUB_BROWSER_STATE"] = str(state_file)
+
+    user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+    wm_close = 0x0010
+
+    proc = subprocess.Popen(
+        [
+            str(launcher_exe),
+            "--browser",
+            str(two_win_exe),
+            "--web-port",
+            str(_free_port()),
+            "--api-port",
+            str(_free_port()),
+            "--data-dir",
+            str(data_dir),
+        ],
+        env=env,
+    )
+    browser_pid = 0
+    try:
+        deadline = time.monotonic() + 25.0
+        primary_hwnd = 0
+        secondary_hwnd = 0
+        while time.monotonic() < deadline:
+            if state_file.is_file() and launcher_log.is_file():
+                parts = state_file.read_text(encoding="utf-8").strip().split(",")
+                if len(parts) == 3:
+                    p_h, s_h, pid_val = int(parts[0]), int(parts[1]), int(parts[2])
+                    if f"App window ready hwnd={p_h} pid={pid_val}" in launcher_log.read_text(
+                        encoding="utf-8"
+                    ):
+                        primary_hwnd, secondary_hwnd, browser_pid = p_h, s_h, pid_val
+                        break
+            assert proc.poll() is None
+            time.sleep(0.1)
+        assert primary_hwnd
+        assert secondary_hwnd
+        assert browser_pid
+
+        # Close ONLY the tracked primary app window while the secondary window stays open.
+        user32.PostMessageW(ctypes.c_void_p(primary_hwnd), wm_close, 0, 0)
+        assert proc.wait(timeout=15) == 0
+
+        # Both the browser process (including secondary window) and servers must be gone.
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and _win_pid_alive(browser_pid):
+            time.sleep(0.05)
+        assert not _win_pid_alive(browser_pid)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+        if browser_pid and _win_pid_alive(browser_pid):
+            subprocess.run(["taskkill", "/F", "/PID", str(browser_pid)], check=False)

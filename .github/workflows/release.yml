@@ -10,19 +10,19 @@ on:
       - "scripts/smoke_windows_installer.py"
       - "tests/scripts/test_package_windows.py"
       - ".github/workflows/release.yml"
+      - ".python-version"
       - "pyproject.toml"
       - "uv.lock"
       - ".env.example"
+      - "configs/**"
+      - "src/autoclipper/**"
+      - "web/.nvmrc"
       - "web/package.json"
       - "web/package-lock.json"
       - "web/next.config.ts"
       - "web/tsconfig.json"
-      - "web/src/app/layout.tsx"
-      - "web/src/app/runtime-config.js/**"
-      - "web/src/lib/api/client.ts"
-      - "web/src/components/shell/desktop-config-guard.tsx"
-      - "web/src/components/shell/app-shell.tsx"
-      - "web/src/components/shell/focus-shell.tsx"
+      - "web/public/**"
+      - "web/src/**"
   workflow_dispatch:
     inputs:
       version:
@@ -133,10 +133,11 @@ jobs:
       - name: Create draft release with AutoClipper-Setup.exe
         env:
           GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           extra_args=()
           if [[ "$RELEASE_TAG" == *-* ]]; then
             extra_args+=(--prerelease)
           fi
-          gh release create "$RELEASE_TAG" dist/AutoClipper-Setup.exe --verify-tag --draft --generate-notes "${extra_args[@]}"
+          gh release create "$RELEASE_TAG" dist/AutoClipper-Setup.exe --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes "${extra_args[@]}"
