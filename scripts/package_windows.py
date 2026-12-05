@@ -1,0 +1,561 @@
+"""Build the Windows AutoClipper-Setup.exe installer from committed files at HEAD."""
+
+import argparse
+import hashlib
+import io
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+from zipfile import ZipFile
+
+UV_VERSION = "0.13.1"
+UV_URL = (
+    f"https://github.com/astral-sh/uv/releases/download/{UV_VERSION}/uv-x86_64-pc-windows-msvc.zip"
+)
+UV_SHA256 = "3b2661a463a5baea7f5076ea2b25ab71d77f36a6c0d809e5350651792f80a672"
+
+NODE_VERSION = "24.23.0"
+NODE_URL = f"https://nodejs.org/dist/v{NODE_VERSION}/node-v{NODE_VERSION}-win-x64.zip"
+NODE_SHA256 = "7f8cb5585b380e593928948c25f94dedea987f5f5a8d51fbbf3b2a1511cc8772"
+
+INSTALLER_FILENAME = "AutoClipper-Setup.exe"
+MAX_RECOMMENDED_MB = 150.0
+
+APP_FILES = (
+    ".env.example",
+    ".python-version",
+    "LICENSE",
+    "README.md",
+    "configs/channels.yaml",
+    "configs/lexicon.yaml",
+    "configs/ranking.yaml",
+    "configs/speech_keywords.yaml",
+    "pyproject.toml",
+    "uv.lock",
+)
+PYTHON_TREES = {
+    "src/autoclipper": {".py", ".html"},
+}
+ROOT_FILES = {
+    "LICENSE": "LICENSE",
+    "packaging/windows/AutoClipper.ico": "AutoClipper.ico",
+    "packaging/windows/README.txt": "README.txt",
+}
+LAUNCHER_SOURCES = (
+    "packaging/windows/launcher/LauncherLogic.cs",
+    "packaging/windows/launcher/NativeMethods.cs",
+    "packaging/windows/launcher/ChildProcess.cs",
+    "packaging/windows/launcher/BrowserSession.cs",
+    "packaging/windows/launcher/InstancePipe.cs",
+    "packaging/windows/launcher/SetupForm.cs",
+    "packaging/windows/launcher/Program.cs",
+)
+LAUNCHER_REFERENCES = (
+    "System.Windows.Forms.dll",
+    "System.Drawing.dll",
+    "System.Core.dll",
+    "System.Management.dll",
+)
+INNO_SCRIPT = "packaging/windows/AutoClipper.iss"
+
+WEB_FILES = (
+    "web/.nvmrc",
+    "web/next.config.ts",
+    "web/package-lock.json",
+    "web/package.json",
+    "web/tsconfig.json",
+)
+WEB_TREES = {
+    "web/public": {".ico", ".jpg", ".jpeg", ".png", ".svg", ".webp", ".woff2"},
+    "web/src": {".css", ".json", ".svg", ".ts", ".tsx"},
+}
+
+EXCLUDED_DIRS = {
+    "artifacts",
+    "data",
+    "dist",
+    "node_modules",
+    "notes",
+    "tests",
+    "__pycache__",
+    ".next",
+    ".venv",
+}
+VERSION = re.compile(r"v?([0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?)")
+PRIVATE_SETTINGS = {
+    "TWITCH_CLIENT_ID",
+    "TWITCH_CLIENT_SECRET",
+    "AUTOCLIPPER_CHAT_HASH_SALT",
+    "AUTOCLIPPER_TITLE_LLM_API_KEY",
+}
+STRIPPED_WEB_ENV = (
+    "NEXT_PUBLIC_API_ORIGIN",
+    "NEXT_PUBLIC_API_MODE",
+    "NEXT_PUBLIC_DESKTOP_APP",
+    "AUTOCLIPPER_RUNTIME_API_ORIGIN",
+    "AUTOCLIPPER_RUNTIME_API_MODE",
+    "AUTOCLIPPER_RUNTIME_INSTANCE_ID",
+    "AUTOCLIPPER_SAMPLE_URL",
+    "AUTOCLIPPER_SAMPLE_DIR",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class PinnedDownload:
+    """A pinned, SHA-256-verified archive fetched during Windows packaging."""
+
+    name: str
+    version: str
+    url: str
+    sha256: str
+
+
+UV_ARCHIVE = PinnedDownload(name="uv", version=UV_VERSION, url=UV_URL, sha256=UV_SHA256)
+NODE_ARCHIVE = PinnedDownload(name="node", version=NODE_VERSION, url=NODE_URL, sha256=NODE_SHA256)
+
+
+def parse_version(version: str) -> str:
+    """Validate a release version such as ``v0.1.0`` and return its normalized SemVer string."""
+    matched = VERSION.fullmatch(version)
+    if not matched:
+        raise ValueError("Expected a version like v0.1.0 or v0.1.0-rc.1.")
+    return matched[1]
+
+
+def _matches_tree(name: str, trees: dict[str, set[str]]) -> bool:
+    path = PurePosixPath(name)
+    for tree, suffixes in trees.items():
+        if path.is_relative_to(tree):
+            relative = path.relative_to(tree)
+            return (
+                all(not part.startswith(".") for part in relative.parts)
+                and EXCLUDED_DIRS.isdisjoint(part.lower() for part in relative.parts)
+                and path.suffix.lower() in suffixes
+                and ".test." not in path.name
+            )
+    return False
+
+
+def validate_env_template(contents: bytes) -> None:
+    """Raise ``ValueError`` if any secret setting in ``.env.example`` has a non-empty value."""
+    for line in contents.decode("utf-8-sig").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        key, sep, value = stripped.removeprefix("export ").partition("=")
+        if sep and key.strip().upper() in PRIVATE_SETTINGS and value.strip():
+            raise ValueError(f"Leave {key.strip()} empty in the committed .env.example.")
+
+
+def _git_archive_bytes(repo: Path, paths: tuple[str, ...]) -> bytes:
+    result = subprocess.run(
+        ["git", "archive", "--format=zip", "HEAD", "--", *paths],
+        cwd=repo,
+        check=True,
+        stdout=subprocess.PIPE,
+    )
+    return result.stdout
+
+
+def stage_app_sources(repo: Path, version: str, staging_dir: Path) -> None:
+    """Export committed Python/config/root packaging files at ``HEAD`` into ``staging_dir``."""
+    normalized = parse_version(version)
+    archive_paths = tuple(dict.fromkeys((*APP_FILES, *ROOT_FILES, *PYTHON_TREES)))
+    raw_zip = _git_archive_bytes(repo, archive_paths)
+
+    app_dir = staging_dir / "app"
+    staging_dir.mkdir(parents=True, exist_ok=True)
+    app_dir.mkdir(parents=True, exist_ok=True)
+
+    with ZipFile(io.BytesIO(raw_zip)) as source:
+        for entry in source.infolist():
+            name = entry.filename
+            if entry.is_dir():
+                continue
+            contents = source.read(entry)
+            if name == ".env.example":
+                validate_env_template(contents)
+
+            if name in APP_FILES or _matches_tree(name, PYTHON_TREES):
+                target = app_dir / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(contents)
+
+            if name in ROOT_FILES:
+                root_rel = ROOT_FILES[name]
+                root_target = staging_dir / root_rel
+                root_target.parent.mkdir(parents=True, exist_ok=True)
+                out_bytes = contents
+                if root_rel.endswith(".txt"):
+                    out_bytes = contents.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+                root_target.write_bytes(out_bytes)
+
+    (app_dir / "version.txt").write_text(f"{normalized}\n", encoding="utf-8", newline="\n")
+
+
+def export_web_sources(repo: Path, dest_dir: Path) -> Path:
+    """Export only committed ``web/`` build files at ``HEAD`` into ``dest_dir/web``."""
+    archive_paths = tuple(dict.fromkeys((*WEB_FILES, *WEB_TREES)))
+    raw_zip = _git_archive_bytes(repo, archive_paths)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+
+    with ZipFile(io.BytesIO(raw_zip)) as source:
+        for entry in source.infolist():
+            name = entry.filename
+            if entry.is_dir():
+                continue
+            if name not in WEB_FILES and not _matches_tree(name, WEB_TREES):
+                continue
+            target = dest_dir / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(source.read(entry))
+
+    return dest_dir / "web"
+
+
+def assemble_standalone_web(web_project_dir: Path, target_web_dir: Path) -> None:
+    """Copy a Next.js standalone build plus ``.next/static`` and ``public`` without symlinks."""
+    standalone_dir = web_project_dir / ".next" / "standalone"
+    server_js = standalone_dir / "server.js"
+    if not server_js.is_file():
+        raise FileNotFoundError(
+            f"Expected Next.js standalone server at {server_js}. "
+            "Build web/ with AUTOCLIPPER_STANDALONE=1."
+        )
+
+    if target_web_dir.exists():
+        shutil.rmtree(target_web_dir)
+
+    # symlinks=False dereferences any Windows junction points so the bundle is fully relocatable.
+    shutil.copytree(standalone_dir, target_web_dir, symlinks=False)
+
+    static_src = web_project_dir / ".next" / "static"
+    if static_src.is_dir():
+        shutil.copytree(
+            static_src, target_web_dir / ".next" / "static", symlinks=False, dirs_exist_ok=True
+        )
+
+    public_src = web_project_dir / "public"
+    if public_src.is_dir():
+        shutil.copytree(public_src, target_web_dir / "public", symlinks=False, dirs_exist_ok=True)
+
+
+def build_standalone_web(repo: Path, work_dir: Path, target_web_dir: Path) -> None:
+    """Export committed ``web/`` source, run ``npm ci`` + standalone build, and stage output."""
+    web_src = export_web_sources(repo, work_dir / "web-export")
+    npm_cmd = shutil.which("npm.cmd") or shutil.which("npm")
+    if npm_cmd is None:
+        raise FileNotFoundError("npm was not found on PATH; install Node.js 24 LTS to build web/.")
+
+    env = os.environ.copy()
+    for key in STRIPPED_WEB_ENV:
+        env.pop(key, None)
+    env["AUTOCLIPPER_STANDALONE"] = "1"
+    env["NEXT_TELEMETRY_DISABLED"] = "1"
+
+    subprocess.run([npm_cmd, "ci"], cwd=web_src, env=env, check=True)
+    subprocess.run([npm_cmd, "run", "build"], cwd=web_src, env=env, check=True)
+    assemble_standalone_web(web_src, target_web_dir)
+
+
+def sha256_file(path: Path) -> str:
+    """Return the lowercase hex SHA-256 digest of ``path``."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def ensure_pinned_download(spec: PinnedDownload, cache_dir: Path) -> Path:
+    """Download ``spec`` into ``cache_dir`` (reusing a valid cached copy) and verify SHA-256."""
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    filename = PurePosixPath(spec.url).name
+    target = cache_dir / f"{spec.name}-{spec.version}-{filename}"
+    if target.is_file():
+        if sha256_file(target) == spec.sha256.lower():
+            return target
+        target.unlink()
+
+    partial = target.with_suffix(target.suffix + ".part")
+    try:
+        with urllib.request.urlopen(spec.url, timeout=120) as response, partial.open("wb") as out:
+            shutil.copyfileobj(response, out)
+        actual = sha256_file(partial)
+        if actual != spec.sha256.lower():
+            raise ValueError(
+                f"{spec.name} {spec.version} SHA-256 mismatch: expected {spec.sha256}, got {actual}"
+            )
+        partial.replace(target)
+    finally:
+        partial.unlink(missing_ok=True)
+    return target
+
+
+def extract_zip_member(archive_path: Path, filename: str, dest_path: Path) -> Path:
+    """Extract the first zip member whose basename matches ``filename`` to ``dest_path``."""
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    lower = filename.lower()
+    with ZipFile(archive_path) as zf:
+        for member in zf.infolist():
+            if member.is_dir():
+                continue
+            if PurePosixPath(member.filename).name.lower() == lower:
+                dest_path.write_bytes(zf.read(member))
+                return dest_path
+    raise FileNotFoundError(f"{filename} was not found inside {archive_path}.")
+
+
+def stage_bundled_runtimes(
+    staging_dir: Path,
+    *,
+    cache_dir: Path,
+    uv_exe: Path | None = None,
+    node_exe: Path | None = None,
+) -> None:
+    """Place bundled ``uv.exe`` and portable ``node.exe`` into ``staging_dir/runtime/``."""
+    uv_target = staging_dir / "runtime" / "uv" / "uv.exe"
+    node_target = staging_dir / "runtime" / "node" / "node.exe"
+    uv_target.parent.mkdir(parents=True, exist_ok=True)
+    node_target.parent.mkdir(parents=True, exist_ok=True)
+
+    if uv_exe is not None:
+        if not uv_exe.is_file():
+            raise FileNotFoundError(f"uv executable not found: {uv_exe}")
+        shutil.copy2(uv_exe, uv_target)
+    else:
+        uv_zip = ensure_pinned_download(UV_ARCHIVE, cache_dir)
+        extract_zip_member(uv_zip, "uv.exe", uv_target)
+
+    if node_exe is not None:
+        if not node_exe.is_file():
+            raise FileNotFoundError(f"node executable not found: {node_exe}")
+        shutil.copy2(node_exe, node_target)
+        license_candidate = node_exe.parent / "LICENSE"
+        if license_candidate.is_file():
+            shutil.copy2(license_candidate, node_target.parent / "LICENSE")
+    else:
+        node_zip = ensure_pinned_download(NODE_ARCHIVE, cache_dir)
+        extract_zip_member(node_zip, "node.exe", node_target)
+        extract_zip_member(node_zip, "LICENSE", node_target.parent / "LICENSE")
+
+
+def find_csc(explicit: Path | None = None) -> Path:
+    """Locate the Windows .NET Framework C# compiler (``csc.exe``)."""
+    if explicit is not None:
+        if not explicit.is_file():
+            raise FileNotFoundError(f"csc.exe not found at {explicit}")
+        return explicit
+
+    windir = Path(os.environ.get("WINDIR", r"C:\Windows"))
+    candidates = [
+        windir / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe",
+        windir / "Microsoft.NET" / "Framework" / "v4.0.30319" / "csc.exe",
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    found = shutil.which("csc.exe")
+    if found:
+        return Path(found)
+    raise FileNotFoundError("Could not find csc.exe (.NET Framework 4.x C# compiler).")
+
+
+def find_iscc(explicit: Path | None = None) -> Path:
+    """Locate the Inno Setup 6 command-line compiler (``ISCC.exe``)."""
+    if explicit is not None:
+        if not explicit.is_file():
+            raise FileNotFoundError(f"ISCC.exe not found at {explicit}")
+        return explicit
+
+    env_iscc = os.environ.get("INNO_SETUP_ISCC", "").strip()
+    if env_iscc:
+        env_path = Path(env_iscc)
+        if env_path.is_file():
+            return env_path
+
+    found = shutil.which("ISCC.exe") or shutil.which("iscc")
+    if found:
+        return Path(found)
+
+    roots = [
+        Path(os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")),
+        Path(os.environ.get("PROGRAMFILES", r"C:\Program Files")),
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs",
+    ]
+    for root in roots:
+        for folder in ("Inno Setup 6", "Inno Setup 7"):
+            candidate = root / folder / "ISCC.exe"
+            if candidate.is_file():
+                return candidate
+    raise FileNotFoundError(
+        "Could not find Inno Setup ISCC.exe. Install Inno Setup 6 or pass --iscc <path>."
+    )
+
+
+def compile_launcher(
+    repo: Path,
+    work_dir: Path,
+    staging_dir: Path,
+    *,
+    csc_path: Path | None = None,
+) -> Path:
+    """Compile the committed C# launcher sources into ``staging_dir/AutoClipper.exe``."""
+    csc = find_csc(csc_path)
+    raw_zip = _git_archive_bytes(repo, LAUNCHER_SOURCES)
+    src_dir = work_dir / "launcher-src"
+    src_dir.mkdir(parents=True, exist_ok=True)
+    cs_files: list[Path] = []
+    with ZipFile(io.BytesIO(raw_zip)) as source:
+        for name in LAUNCHER_SOURCES:
+            target = src_dir / PurePosixPath(name).name
+            target.write_bytes(source.read(name))
+            cs_files.append(target)
+
+    out_exe = staging_dir / "AutoClipper.exe"
+    icon_path = staging_dir / "AutoClipper.ico"
+    cmd = [
+        str(csc),
+        "/nologo",
+        "/target:winexe",
+        "/optimize+",
+        "/platform:x64",
+        "/warnaserror+",
+        f"/out:{out_exe}",
+        f"/reference:{','.join(LAUNCHER_REFERENCES)}",
+    ]
+    if icon_path.is_file():
+        cmd.append(f"/win32icon:{icon_path}")
+    cmd.extend(str(path) for path in cs_files)
+    subprocess.run(cmd, check=True)
+    return out_exe
+
+
+def compile_installer(
+    repo: Path,
+    version: str,
+    work_dir: Path,
+    staging_dir: Path,
+    output_dir: Path,
+    *,
+    iscc_path: Path | None = None,
+) -> Path:
+    """Compile ``AutoClipper-Setup.exe`` with Inno Setup from ``staging_dir``."""
+    normalized = parse_version(version)
+    iscc = find_iscc(iscc_path)
+    raw_zip = _git_archive_bytes(repo, (INNO_SCRIPT,))
+    iss_path = work_dir / "AutoClipper.iss"
+    with ZipFile(io.BytesIO(raw_zip)) as source:
+        iss_path.write_bytes(source.read(INNO_SCRIPT))
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        str(iscc),
+        "/Q",
+        f"/DAppVersion={normalized}",
+        f"/DSourceDir={staging_dir.resolve()}",
+        f"/DOutputDir={output_dir.resolve()}",
+        str(iss_path),
+    ]
+    subprocess.run(cmd, check=True)
+    installer = output_dir / INSTALLER_FILENAME
+    if not installer.is_file():
+        raise FileNotFoundError(f"Inno Setup finished without creating {installer}")
+    return installer
+
+
+def build_windows_installer(
+    repo: Path,
+    version: str,
+    output_dir: Path,
+    *,
+    cache_dir: Path | None = None,
+    uv_exe: Path | None = None,
+    node_exe: Path | None = None,
+    web_build_dir: Path | None = None,
+    csc_path: Path | None = None,
+    iscc_path: Path | None = None,
+) -> Path:
+    """Build ``AutoClipper-Setup.exe`` from committed files at ``HEAD``."""
+    normalized = parse_version(version)
+    effective_cache = (
+        cache_dir
+        if cache_dir is not None
+        else Path(tempfile.gettempdir()) / "autoclipper-packaging-cache"
+    )
+
+    with tempfile.TemporaryDirectory(prefix="autoclipper-pkg-") as temp_root:
+        work_dir = Path(temp_root)
+        staging_dir = work_dir / "stage"
+
+        stage_app_sources(repo, normalized, staging_dir)
+        stage_bundled_runtimes(
+            staging_dir,
+            cache_dir=effective_cache,
+            uv_exe=uv_exe,
+            node_exe=node_exe,
+        )
+
+        target_web_dir = staging_dir / "app" / "web"
+        if web_build_dir is not None:
+            assemble_standalone_web(web_build_dir, target_web_dir)
+        else:
+            build_standalone_web(repo, work_dir, target_web_dir)
+
+        compile_launcher(repo, work_dir, staging_dir, csc_path=csc_path)
+        return compile_installer(
+            repo,
+            normalized,
+            work_dir,
+            staging_dir,
+            output_dir,
+            iscc_path=iscc_path,
+        )
+
+
+def main() -> None:
+    """Build ``AutoClipper-Setup.exe`` from the committed files in this checkout."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--version", required=True, help="Release version, e.g. v0.1.0")
+    parser.add_argument("--output-dir", type=Path, default=Path("dist"))
+    parser.add_argument("--cache-dir", type=Path, default=None)
+    parser.add_argument("--uv-exe", type=Path, default=None, help="Use a local uv.exe")
+    parser.add_argument("--node-exe", type=Path, default=None, help="Use a local portable node.exe")
+    parser.add_argument(
+        "--web-build-dir",
+        type=Path,
+        default=None,
+        help="Reuse an existing web/ directory already built with AUTOCLIPPER_STANDALONE=1",
+    )
+    parser.add_argument("--csc", type=Path, default=None, help="Path to csc.exe")
+    parser.add_argument("--iscc", type=Path, default=None, help="Path to Inno Setup ISCC.exe")
+    args = parser.parse_args()
+
+    repo = Path(__file__).resolve().parents[1]
+    installer = build_windows_installer(
+        repo,
+        args.version,
+        args.output_dir,
+        cache_dir=args.cache_dir,
+        uv_exe=args.uv_exe,
+        node_exe=args.node_exe,
+        web_build_dir=args.web_build_dir,
+        csc_path=args.csc,
+        iscc_path=args.iscc,
+    )
+    size_mb = installer.stat().st_size / (1024 * 1024)
+    print(f"{installer} ({size_mb:.1f} MB)")
+    if size_mb > MAX_RECOMMENDED_MB:
+        print(
+            f"Warning: {installer.name} is {size_mb:.1f} MB "
+            f"(above the {MAX_RECOMMENDED_MB:.0f} MB target)."
+        )
+
+
+if __name__ == "__main__":
+    main()

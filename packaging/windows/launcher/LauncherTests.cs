@@ -1,0 +1,975 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.IO.Pipes;
+using System.Management;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace AutoClipper.Launcher
+{
+    public static class LauncherTests
+    {
+        private static int _passed = 0;
+        private static int _failed = 0;
+
+        [STAThread]
+        public static int Main()
+        {
+            Run("ParseArguments defaults", TestParseArgumentsDefaults);
+            Run("ParseArguments overrides", TestParseArgumentsOverrides);
+            Run("ParseArguments rejects invalid", TestParseArgumentsInvalid);
+            Run("ComputeInstanceKey normalization", TestComputeInstanceKey);
+            Run("PickAvailablePort skips busy and avoided ports", TestPickAvailablePort);
+            Run("IsBindConflict recognizes server bind failures", TestIsBindConflict);
+            Run("EnsureUserEnvFile protects ACL and replaces atomically", TestEnsureUserEnvFile);
+            Run("CheckEnvironment validates stamp extras lock and base interpreter", TestEnvironmentStamp);
+            Run("ParseUvOutputLine advances progress", TestParseUvOutputLine);
+            Run("FindAppModeBrowsers checks registry Program Files and per-user installs", TestFindAppModeBrowsers);
+            Run("CommandLineUsesProfile parses effective profile and stops at --", TestCommandLineUsesProfile);
+            Run("WMI CreationDate converts non-UTC offsets to exact UTC FILETIME", TestWmiCreationDateUtcConversion);
+            Run("Browser cleanup verifies handle identity, private state, and live profile", TestBrowserCleanupIdentityAndDecoys);
+            Run("QuoteArg handles spaces and quotes", TestQuoteArg);
+            Run("BuildBackendServeArguments emits serve flags", TestBuildBackendServeArguments);
+            Run("TranslateFriendlyError covers every stage and hides traces", TestTranslateFriendlyError);
+            Run("InstancePipe restricts ACL scopes name and bounds reads", TestInstancePipe);
+            Run("ChildProcessJob kills child and real grandchild on close", TestJobKillsGrandchild);
+            Run("ChildProcessJob aborts suspended child on assignment failure", TestJobAssignmentFailure);
+            Run("Window tracking survives minimize and restore until destroyed", TestWindowTrackingMinimizeAndClose);
+
+            Console.WriteLine(string.Format("LauncherTests: {0} passed, {1} failed", _passed, _failed));
+            return _failed == 0 ? 0 : 1;
+        }
+
+        private static void Run(string name, Action test)
+        {
+            try
+            {
+                test();
+                _passed++;
+                Console.WriteLine("PASS " + name);
+            }
+            catch (Exception ex)
+            {
+                _failed++;
+                Console.Error.WriteLine("FAIL " + name + ": " + ex.Message);
+            }
+        }
+
+        private static void Assert(bool condition, string message)
+        {
+            if (!condition)
+            {
+                throw new Exception(message);
+            }
+        }
+
+        private static void AssertThrows<TException>(Action action, string message) where TException : Exception
+        {
+            try
+            {
+                action();
+            }
+            catch (TException)
+            {
+                return;
+            }
+            throw new Exception("Expected exception not thrown: " + message);
+        }
+
+        private static void TestParseArgumentsDefaults()
+        {
+            LaunchOptions opts = LauncherLogic.ParseArguments(new string[0], @"C:\Users\Test\AppData\Local", null);
+            Assert(opts.WebPort == 47300, "default web port 47300");
+            Assert(opts.ApiPort == 47301, "default api port 47301");
+            Assert(!opts.Mock, "default pipeline mode");
+            Assert(!opts.Repair, "default repair false");
+            Assert(!opts.CustomDataDir, "default data dir is not custom");
+            Assert(opts.DataDir.EndsWith(@"AutoClipper", StringComparison.OrdinalIgnoreCase), "default data dir path");
+        }
+
+        private static void TestParseArgumentsOverrides()
+        {
+            string[] args = new string[]
+            {
+                "--web-port", "3810",
+                "--api-port=3811",
+                "--data-dir", @"C:\Temp\CustomData",
+                "--browser", @"C:\Browsers\edge.exe",
+                "--mock",
+                "--strict-ports",
+                "--no-browser",
+                "--repair"
+            };
+            LaunchOptions opts = LauncherLogic.ParseArguments(args, @"C:\Users\Test\AppData\Local", null);
+            Assert(opts.WebPort == 3810, "web port override");
+            Assert(opts.ApiPort == 3811, "api port override");
+            Assert(opts.Mock, "mock flag");
+            Assert(opts.StrictPorts, "strict ports flag");
+            Assert(opts.NoBrowser, "no-browser flag");
+            Assert(opts.Repair, "repair flag");
+            Assert(opts.CustomDataDir, "custom data dir");
+            Assert(string.Equals(opts.DataDir, @"C:\Temp\CustomData", StringComparison.OrdinalIgnoreCase), "data dir value");
+            Assert(string.Equals(opts.BrowserPath, @"C:\Browsers\edge.exe", StringComparison.OrdinalIgnoreCase), "browser value");
+        }
+
+        private static void TestParseArgumentsInvalid()
+        {
+            AssertThrows<ArgumentException>(delegate
+            {
+                LauncherLogic.ParseArguments(new string[] { "--web-port", "3810", "--api-port", "3810" }, @"C:\Local", null);
+            }, "same ports");
+            AssertThrows<ArgumentException>(delegate
+            {
+                LauncherLogic.ParseArguments(new string[] { "--web-port", "70000" }, @"C:\Local", null);
+            }, "out of range port");
+            AssertThrows<ArgumentException>(delegate
+            {
+                LauncherLogic.ParseArguments(new string[] { "--unknown-flag" }, @"C:\Local", null);
+            }, "unknown flag");
+        }
+
+        private static void TestComputeInstanceKey()
+        {
+            string a = LauncherLogic.ComputeInstanceKey(@"C:\Users\Alice\AppData\Local\AutoClipper\");
+            string b = LauncherLogic.ComputeInstanceKey(@"c:\users\alice\appdata\local\autoclipper");
+            string c = LauncherLogic.ComputeInstanceKey(@"C:\Users\Bob\AppData\Local\AutoClipper");
+            Assert(a == b, "case and trailing slash normalized");
+            Assert(a != c, "distinct folders get distinct keys");
+            Assert(a.Length == 16, "16 hex chars");
+        }
+
+        private static void TestPickAvailablePort()
+        {
+            TcpListener blocker = new TcpListener(IPAddress.Loopback, 0);
+            blocker.Start();
+            try
+            {
+                int busyPort = ((IPEndPoint)blocker.LocalEndpoint).Port;
+                Assert(!LauncherLogic.IsPortAvailable(busyPort), "busy port reported unavailable");
+                HashSet<int> avoid = new HashSet<int>();
+                int fallback = LauncherLogic.PickAvailablePort(busyPort, avoid, false);
+                Assert(fallback != busyPort && fallback > 0, "picked free fallback port");
+
+                avoid.Add(fallback);
+                int secondFallback = LauncherLogic.PickAvailablePort(busyPort, avoid, false);
+                Assert(secondFallback != busyPort && secondFallback != fallback, "avoid set skips previously tried port");
+
+                AssertThrows<InvalidOperationException>(delegate
+                {
+                    LauncherLogic.PickAvailablePort(busyPort, new HashSet<int>(), true);
+                }, "strict mode throws when port is busy");
+            }
+            finally
+            {
+                blocker.Stop();
+            }
+        }
+
+        private static void TestIsBindConflict()
+        {
+            Assert(LauncherLogic.IsBindConflict("ERROR: [Errno 10048] error while attempting to bind on address ('127.0.0.1', 47301)"), "uvicorn bind error");
+            Assert(LauncherLogic.IsBindConflict("Error: listen EADDRINUSE: address already in use 127.0.0.1:47300"), "node EADDRINUSE");
+            Assert(LauncherLogic.IsBindConflict("Only one usage of each socket address is normally permitted"), "winsock message");
+            Assert(!LauncherLogic.IsBindConflict("ImportError: No module named fastapi"), "non-bind error is false");
+            Assert(!LauncherLogic.IsBindConflict(string.Empty), "empty log is false");
+        }
+
+        private static void TestEnsureUserEnvFile()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "ac-launcher-test-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            try
+            {
+                string template = Path.Combine(dir, ".env.example");
+                string envFile = Path.Combine(dir, ".env");
+                File.WriteAllText(
+                    template,
+                    "TWITCH_CLIENT_ID=\nTWITCH_CLIENT_SECRET=\nAUTOCLIPPER_CHAT_HASH_SALT=\n",
+                    new UTF8Encoding(false));
+
+                LauncherLogic.EnsureUserEnvFile(envFile, template);
+                string salt1 = LauncherLogic.GetEnvValue(envFile, "AUTOCLIPPER_CHAT_HASH_SALT");
+                Assert(salt1.Length == 64, "created 64-char hex salt");
+                AssertOnlyCurrentUserAcl(envFile);
+
+                // Loosen ACL manually, then verify EnsureUserEnvFile tightens it back and preserves values.
+                FileSecurity loose = File.GetAccessControl(envFile);
+                loose.SetAccessRuleProtection(false, true);
+                loose.AddAccessRule(new FileSystemAccessRule(
+                    new SecurityIdentifier(WellKnownSidType.WorldSid, null),
+                    FileSystemRights.Read,
+                    AccessControlType.Allow));
+                File.SetAccessControl(envFile, loose);
+
+                LauncherLogic.SetEnvValue(envFile, "TWITCH_CLIENT_ID", "my-client-id");
+                LauncherLogic.EnsureUserEnvFile(envFile, template);
+                string salt2 = LauncherLogic.GetEnvValue(envFile, "AUTOCLIPPER_CHAT_HASH_SALT");
+                string clientId = LauncherLogic.GetEnvValue(envFile, "TWITCH_CLIENT_ID");
+                Assert(salt1 == salt2, "existing salt preserved");
+                Assert(clientId == "my-client-id", "existing client id preserved");
+                AssertOnlyCurrentUserAcl(envFile);
+
+                // No leftover temp files in the directory.
+                string[] leftovers = Directory.GetFiles(dir, "*.tmp");
+                Assert(leftovers.Length == 0, "no temp files left behind");
+
+                byte[] raw = File.ReadAllBytes(envFile);
+                Assert(!(raw.Length >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF), "no UTF-8 BOM");
+
+                // Starting from a pre-existing .env with inherited access: replacing it tightens
+                // the destination ACL before File.Replace so inherited ACEs never carry over.
+                string inheritedEnv = Path.Combine(dir, "inherited.env");
+                File.WriteAllText(
+                    inheritedEnv,
+                    "TWITCH_CLIENT_ID=keep-me\nAUTOCLIPPER_CHAT_HASH_SALT=\n",
+                    new UTF8Encoding(false));
+                FileSecurity before = File.GetAccessControl(inheritedEnv);
+                Assert(!before.AreAccessRulesProtected, "pre-existing file starts with inherited ACL");
+                LauncherLogic.EnsureUserEnvFile(inheritedEnv, template);
+                AssertOnlyCurrentUserAcl(inheritedEnv);
+                Assert(LauncherLogic.GetEnvValue(inheritedEnv, "TWITCH_CLIENT_ID") == "keep-me", "preserved key from inherited .env");
+                Assert(LauncherLogic.GetEnvValue(inheritedEnv, "AUTOCLIPPER_CHAT_HASH_SALT").Length == 64, "added salt to inherited .env");
+            }
+            finally
+            {
+                try { Directory.Delete(dir, true); } catch { }
+            }
+        }
+
+        private static void AssertOnlyCurrentUserAcl(string filePath)
+        {
+            FileSecurity sec = File.GetAccessControl(filePath);
+            Assert(sec.AreAccessRulesProtected, "inheritance disabled on .env");
+            AuthorizationRuleCollection rules = sec.GetAccessRules(true, true, typeof(SecurityIdentifier));
+            SecurityIdentifier currentUser;
+            using (WindowsIdentity id = WindowsIdentity.GetCurrent())
+            {
+                currentUser = id.User;
+            }
+            Assert(rules.Count == 1, "exactly one ACE on .env, got " + rules.Count);
+            FileSystemAccessRule rule = (FileSystemAccessRule)rules[0];
+            Assert(rule.IdentityReference.Equals(currentUser), "ACE belongs to current user");
+            Assert(rule.AccessControlType == AccessControlType.Allow, "ACE is Allow");
+        }
+
+        private static void TestEnvironmentStamp()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "ac-stamp-test-" + Guid.NewGuid().ToString("N"));
+            string appDir = Path.Combine(dir, "app");
+            string venvDir = Path.Combine(dir, ".venv");
+            string venvScripts = Path.Combine(venvDir, "Scripts");
+            string basePythonDir = Path.Combine(dir, "runtime", "python");
+            Directory.CreateDirectory(appDir);
+            Directory.CreateDirectory(venvScripts);
+            Directory.CreateDirectory(basePythonDir);
+            try
+            {
+                File.WriteAllText(Path.Combine(appDir, "version.txt"), "0.1.0\n");
+                File.WriteAllText(Path.Combine(appDir, "pyproject.toml"), "name='autoclipper'\n");
+                File.WriteAllText(Path.Combine(appDir, "uv.lock"), "version=1\n");
+                File.WriteAllText(Path.Combine(appDir, ".python-version"), "3.12\n");
+
+                EnvironmentStamp parsed;
+                Assert(LauncherLogic.CheckEnvironment(dir, appDir, "2", out parsed) == EnvironmentState.Missing,
+                    "missing without stamp");
+
+                File.WriteAllText(Path.Combine(venvScripts, "autoclipper.exe"), "stub");
+                File.WriteAllText(Path.Combine(venvScripts, "python.exe"), "stub");
+                File.WriteAllText(Path.Combine(basePythonDir, "python.exe"), "stub");
+                File.WriteAllText(Path.Combine(venvDir, "pyvenv.cfg"), "home = " + basePythonDir + "\n");
+
+                string hash1 = LauncherLogic.ComputeEnvironmentStamp(appDir, "2");
+                File.WriteAllText(
+                    LauncherLogic.StampPath(dir),
+                    LauncherLogic.FormatStamp(hash1, LauncherLogic.ExtrasCaptions));
+
+                Assert(LauncherLogic.CheckEnvironment(dir, appDir, "2", out parsed) == EnvironmentState.Ready,
+                    "ready with matching stamp, extras, and base interpreter");
+                Assert(parsed != null && parsed.Extras == LauncherLogic.ExtrasCaptions, "records captions extras");
+
+                // Degraded stamp (without captions) is parsed and distinct from full setup.
+                File.WriteAllText(
+                    LauncherLogic.StampPath(dir),
+                    LauncherLogic.FormatStamp(hash1, LauncherLogic.ExtrasNone));
+                Assert(LauncherLogic.CheckEnvironment(dir, appDir, "2", out parsed) == EnvironmentState.Ready,
+                    "ready with extras=none");
+                Assert(parsed != null && parsed.Extras == LauncherLogic.ExtrasNone, "records none extras");
+
+                // Legacy single-line stamp (unknown extras) triggers stale re-check.
+                File.WriteAllText(LauncherLogic.StampPath(dir), hash1 + "\n");
+                Assert(LauncherLogic.CheckEnvironment(dir, appDir, "2", out parsed) == EnvironmentState.Stale,
+                    "legacy stamp without extras is stale");
+
+                // Restoring valid stamp, then removing base python invalidates venv.
+                File.WriteAllText(
+                    LauncherLogic.StampPath(dir),
+                    LauncherLogic.FormatStamp(hash1, LauncherLogic.ExtrasCaptions));
+                File.Delete(Path.Combine(basePythonDir, "python.exe"));
+                Assert(LauncherLogic.CheckEnvironment(dir, appDir, "2", out parsed) == EnvironmentState.Stale,
+                    "missing base python makes venv stale");
+                File.WriteAllText(Path.Combine(basePythonDir, "python.exe"), "stub");
+
+                // Changing uv.lock invalidates the stamp so upgrades re-sync automatically.
+                File.WriteAllText(Path.Combine(appDir, "uv.lock"), "version=2\n");
+                Assert(LauncherLogic.CheckEnvironment(dir, appDir, "2", out parsed) == EnvironmentState.Stale,
+                    "lock change invalidates stamp");
+            }
+            finally
+            {
+                try { Directory.Delete(dir, true); } catch { }
+            }
+        }
+
+        private static void TestParseUvOutputLine()
+        {
+            SetupProgressUpdate u1 = LauncherLogic.ParseUvOutputLine("Downloading cpython-3.12.10-windows-x86_64", 8);
+            Assert(u1 != null && u1.Percent >= 14, "python download progress");
+
+            SetupProgressUpdate u2 = LauncherLogic.ParseUvOutputLine("Resolved 121 packages in 12ms", u1.Percent);
+            Assert(u2 != null && u2.Percent >= 30 && u2.StatusText.Contains("121"), "resolved count");
+
+            SetupProgressUpdate u3 = LauncherLogic.ParseUvOutputLine("Downloading numpy (12.3 MiB)", u2.Percent);
+            Assert(u3 != null && u3.Percent > u2.Percent && u3.StatusText.Contains("numpy"), "named package download");
+
+            SetupProgressUpdate u4 = LauncherLogic.ParseUvOutputLine("Installed 67 packages in 8.4s", u3.Percent);
+            Assert(u4 != null && u4.Percent >= 85 && u4.StatusText.Contains("67"), "installed count");
+        }
+
+        private static void TestFindAppModeBrowsers()
+        {
+            string stockEdge = @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe";
+            string userEdge = @"C:\Users\Alice\AppData\Local\Microsoft\Edge\Application\msedge.exe";
+            string regChrome = @"D:\Custom\chrome.exe";
+            string stockChrome = @"C:\Program Files\Google\Chrome\Application\chrome.exe";
+
+            HashSet<string> existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                stockEdge,
+                userEdge,
+                regChrome,
+                stockChrome
+            };
+
+            BrowserEnvironment env = new BrowserEnvironment();
+            env.ProgramFilesX86 = @"C:\Program Files (x86)";
+            env.ProgramFiles = @"C:\Program Files";
+            env.LocalAppData = @"C:\Users\Alice\AppData\Local";
+            env.RegistryAppPaths = delegate(string exeName)
+            {
+                if (exeName == "msedge.exe") return new string[] { stockEdge };
+                if (exeName == "chrome.exe") return new string[] { regChrome };
+                return new string[0];
+            };
+            env.FileExists = delegate(string path) { return existing.Contains(path); };
+
+            List<string> found = LauncherLogic.FindAppModeBrowsers(null, env);
+            Assert(found.Count == 4, "expected 4 deduplicated browsers, got " + found.Count);
+            Assert(found[0] == stockEdge, "stock Edge (x86) first");
+            Assert(found[1] == userEdge, "per-user Edge second");
+            Assert(found[2] == regChrome, "registry Chrome third");
+            Assert(found[3] == stockChrome, "Program Files Chrome fourth");
+
+            // Explicit existing path returns only that path; missing explicit returns empty list.
+            List<string> explicitFound = LauncherLogic.FindAppModeBrowsers(regChrome, env);
+            Assert(explicitFound.Count == 1 && explicitFound[0] == regChrome, "explicit browser");
+            List<string> explicitMissing = LauncherLogic.FindAppModeBrowsers(@"C:\NoSuch\browser.exe", env);
+            Assert(explicitMissing.Count == 0, "missing explicit browser yields empty list");
+
+            string args = LauncherLogic.BuildAppModeArguments(
+                "http://127.0.0.1:47300",
+                @"C:\Users\Test User\AppData\Local\AutoClipper\edge-profile");
+            Assert(args.Contains("--app=http://127.0.0.1:47300"), "app flag");
+            Assert(args.Contains("--user-data-dir=\"C:\\Users\\Test User\\AppData\\Local\\AutoClipper\\edge-profile\""), "quoted profile dir");
+        }
+
+        private static void TestCommandLineUsesProfile()
+        {
+            string profile = @"C:\Users\Test User\AppData\Local\AutoClipper\edge-profile";
+            string other = @"C:\Users\Test User\AppData\Local\Other\profile";
+            Assert(
+                LauncherLogic.CommandLineUsesProfile(
+                    "\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" --app=http://127.0.0.1:47300 --user-data-dir=\"" + profile + "\" --no-first-run",
+                    profile),
+                "quoted value matches");
+            Assert(
+                LauncherLogic.CommandLineUsesProfile(
+                    "chrome.exe \"--user-data-dir=" + profile + "\" --type=renderer",
+                    profile),
+                "whole-quoted arg matches");
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    "chrome.exe --user-data-dir \"" + profile + "\" --no-first-run",
+                    profile),
+                "space-separated flag without '=' is not a Chromium profile switch");
+            Assert(
+                LauncherLogic.CommandLineUsesProfile(
+                    "msedge.exe --user-data-dir=C:\\Temp\\ac-profile\\ --no-first-run",
+                    @"c:\temp\ac-profile"),
+                "unquoted case-insensitive path with trailing slash matches");
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    "chrome.exe --user-data-dir=C:\\Temp\\other-profile",
+                    profile),
+                "different profile does not match");
+            // Conflicting duplicate switches: effective profile cannot be established -> never match.
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    "chrome.exe --user-data-dir=\"" + profile + "\" --user-data-dir=\"" + other + "\"",
+                    profile),
+                "conflicting duplicate switches (app then other) must not match");
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    "chrome.exe --user-data-dir=\"" + other + "\" --user-data-dir=\"" + profile + "\"",
+                    profile),
+                "conflicting duplicate switches (other then app) must not match");
+            Assert(
+                LauncherLogic.CommandLineUsesProfile(
+                    "chrome.exe --user-data-dir=\"" + profile + "\" --user-data-dir=\"" + profile.ToUpperInvariant() + "\"",
+                    profile),
+                "identical duplicate switches match unambiguously");
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    "chrome.exe --user-data-dir=\"" + profile + "\" --user-data-dir=",
+                    profile),
+                "empty later switch makes profile unresolvable");
+            // Positional arguments after -- must never count as switches.
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    "chrome.exe --user-data-dir=\"" + other + "\" -- --user-data-dir=\"" + profile + "\"",
+                    profile),
+                "positional arg after -- must not override switch");
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    "chrome.exe -- --user-data-dir=\"" + profile + "\"",
+                    profile),
+                "positional arg after -- with no prior switch must not match");
+            Assert(
+                LauncherLogic.CommandLineUsesProfile(
+                    "chrome.exe --user-data-dir=\"" + profile + "\" -- https://example.com",
+                    profile),
+                "switch before -- still matches");
+            // Non-canonical switch spellings (-user-data-dir, /user-data-dir, uppercase) are rejected
+            // alone and make the effective profile ambiguous when paired with --user-data-dir=.
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    "chrome.exe -user-data-dir=\"" + profile + "\"",
+                    profile),
+                "single-dash -user-data-dir= must not match");
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    "chrome.exe /user-data-dir=\"" + profile + "\"",
+                    profile),
+                "slash /user-data-dir= must not match");
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    "chrome.exe --USER-DATA-DIR=\"" + profile + "\"",
+                    profile),
+                "uppercase --USER-DATA-DIR= must not match");
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    "chrome.exe --user-data-dir=\"" + profile + "\" -user-data-dir=\"" + other + "\"",
+                    profile),
+                "single-dash alias alongside --user-data-dir= makes profile ambiguous");
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    "chrome.exe --user-data-dir=\"" + profile + "\" /user-data-dir=\"" + other + "\"",
+                    profile),
+                "slash alias alongside --user-data-dir= makes profile ambiguous");
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    "chrome.exe --user-data-dir=\"" + profile + "\" -user-data-dir=\"" + profile + "\"",
+                    profile),
+                "single-dash alias with same value still treated as ambiguous");
+            // Only fully qualified drive (C:\...) or UNC (\\server\share) paths are accepted;
+            // drive-relative, root-relative, relative, and malformed values must return false without throwing.
+            Assert(LauncherLogic.IsFullyQualifiedWindowsPath(@"C:\Users\Alice\edge-profile"), "drive path qualified");
+            Assert(LauncherLogic.IsFullyQualifiedWindowsPath(@"\\server\share\edge-profile"), "UNC path qualified");
+            Assert(!LauncherLogic.IsFullyQualifiedWindowsPath(@"C:edge-profile"), "drive-relative path rejected");
+            Assert(!LauncherLogic.IsFullyQualifiedWindowsPath(@"\edge-profile"), "current-drive-relative path rejected");
+            Assert(!LauncherLogic.IsFullyQualifiedWindowsPath(@"\\?\C:\edge-profile"), "device path rejected");
+            Assert(
+                LauncherLogic.CommandLineUsesProfile(
+                    @"chrome.exe --user-data-dir=\\server\share\edge-profile",
+                    @"\\server\share\edge-profile"),
+                "UNC profile path matches");
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    "chrome.exe --user-data-dir=edge-profile",
+                    profile),
+                "relative profile path must not match");
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    "chrome.exe --user-data-dir=C:edge-profile",
+                    profile),
+                "drive-relative profile path must not match");
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    @"chrome.exe --user-data-dir=\edge-profile",
+                    profile),
+                "current-drive-relative profile path must not match");
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    @"chrome.exe --user-data-dir=C:\bad<>|path",
+                    profile),
+                "malformed profile path must return false without throwing");
+            // Decoys with the flag embedded inside another argument must NEVER match.
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    "powershell.exe -NoProfile -Command \"Write-Output '--user-data-dir=" + profile + "'\"",
+                    profile),
+                "flag inside script argument must not match");
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    "chrome.exe --app=\"http://127.0.0.1:47300/?q=--user-data-dir=" + profile + "\"",
+                    profile),
+                "flag inside --app URL must not match");
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    "other.exe --note=--user-data-dir=" + profile,
+                    profile),
+                "flag as value of another option must not match");
+        }
+
+        private static void TestWmiCreationDateUtcConversion()
+        {
+            long estTicks;
+            Assert(LauncherLogic.TryParseWmiCreationDateToFileTimeUtc("20261205143012.345678-300", out estTicks), "parse EST offset");
+            long expectedEstUtc = new DateTimeOffset(2026, 12, 5, 19, 30, 12, TimeSpan.Zero).AddTicks(3456780L).ToFileTime();
+            Assert(estTicks == expectedEstUtc, "EST (-300 min) converts to exact UTC FILETIME");
+
+            long istTicks;
+            Assert(LauncherLogic.TryParseWmiCreationDateToFileTimeUtc("20261205143012.000000+330", out istTicks), "parse IST offset");
+            long expectedIstUtc = new DateTimeOffset(2026, 12, 5, 9, 0, 12, TimeSpan.Zero).ToFileTime();
+            Assert(istTicks == expectedIstUtc, "IST (+330 min) converts to exact UTC FILETIME");
+
+            long utcTicks;
+            Assert(LauncherLogic.TryParseWmiCreationDateToFileTimeUtc("20261205193012.000000+000", out utcTicks), "parse UTC offset");
+            Assert(utcTicks == new DateTimeOffset(2026, 12, 5, 19, 30, 12, TimeSpan.Zero).ToFileTime(), "UTC (+000) exact match");
+
+            long bad;
+            Assert(!LauncherLogic.TryParseWmiCreationDateToFileTimeUtc("not-a-timestamp", out bad), "reject malformed DMTF");
+
+            // Compare the live current process's WMI CreationDate against GetProcessTimes on this machine's timezone.
+            int selfPid = Process.GetCurrentProcess().Id;
+            string wmiRaw = null;
+            using (ManagementObjectSearcher searcher = new ManagementObjectSearcher(
+                "SELECT CreationDate FROM Win32_Process WHERE ProcessId = " + selfPid))
+            using (ManagementObjectCollection results = searcher.Get())
+            {
+                foreach (ManagementBaseObject item in results)
+                {
+                    using (item)
+                    {
+                        wmiRaw = item["CreationDate"] as string;
+                        break;
+                    }
+                }
+            }
+            Assert(!string.IsNullOrEmpty(wmiRaw), "read own WMI CreationDate");
+            long wmiUtc;
+            Assert(LauncherLogic.TryParseWmiCreationDateToFileTimeUtc(wmiRaw, out wmiUtc), "parse own WMI CreationDate");
+            long handleUtc;
+            string selfExe;
+            Assert(NativeMethods.TryGetProcessIdentity(Process.GetCurrentProcess().Handle, out handleUtc, out selfExe), "read own handle times");
+            long diffTicks = Math.Abs(wmiUtc - handleUtc);
+            Assert(diffTicks < TimeSpan.TicksPerSecond,
+                "WMI UTC FILETIME must match GetProcessTimes within 1s on non-UTC hosts, diff=" + diffTicks);
+        }
+
+        private static void TestBrowserCleanupIdentityAndDecoys()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "ac-browser-cleanup-" + Guid.NewGuid().ToString("N"));
+            string profileDir = Path.Combine(dir, "edge-profile");
+            string otherProfileDir = Path.Combine(dir, "other-profile");
+            string fakeLocalAppData = Path.Combine(dir, "localappdata");
+            string statePath = LauncherLogic.BrowserStatePath(fakeLocalAppData, "abcdef0123456789");
+            Directory.CreateDirectory(profileDir);
+            Directory.CreateDirectory(otherProfileDir);
+
+            // Private state directory gets a current-user-only protected DACL.
+            string stateDir = Path.GetDirectoryName(statePath);
+            LauncherLogic.EnsureProtectedDirectory(stateDir);
+            DirectorySecurity dirSec = Directory.GetAccessControl(stateDir);
+            Assert(dirSec.AreAccessRulesProtected, "state directory disables ACL inheritance");
+            AuthorizationRuleCollection dirRules = dirSec.GetAccessRules(true, true, typeof(SecurityIdentifier));
+            SecurityIdentifier currentUser;
+            using (WindowsIdentity id = WindowsIdentity.GetCurrent())
+            {
+                currentUser = id.User;
+            }
+            Assert(dirRules.Count == 1 && dirRules[0].IdentityReference.Equals(currentUser), "state directory grants only current user");
+
+            // Round-trip BrowserProcessRecord formatting and parsing.
+            BrowserProcessRecord sample = new BrowserProcessRecord();
+            sample.Pid = 4242;
+            sample.StartTicks = 133800000000000000L;
+            sample.ExePath = @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe";
+            sample.SessionId = 1;
+            sample.ProfileDir = profileDir;
+            BrowserProcessRecord parsed = LauncherLogic.ParseBrowserRecord(LauncherLogic.FormatBrowserRecord(sample));
+            Assert(parsed != null && parsed.Pid == 4242 && parsed.StartTicks == sample.StartTicks
+                && parsed.ExePath == sample.ExePath && parsed.SessionId == 1, "browser record round-trip");
+
+            string powershell = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.System),
+                @"WindowsPowerShell\v1.0\powershell.exe");
+            Assert(File.Exists(powershell), "powershell available for decoy test");
+
+            ChildProcess decoy = ChildProcess.Start(
+                "decoy",
+                powershell,
+                "-NoProfile -NonInteractive -Command " + LauncherLogic.QuoteArg(
+                    "Write-Output '--user-data-dir=" + profileDir + "'; Start-Sleep -Seconds 30"),
+                null,
+                null,
+                null,
+                null);
+            try
+            {
+                long decoyStart;
+                string decoyExe;
+                int decoySession;
+                Assert(decoy.TryGetIdentity(out decoyStart, out decoyExe, out decoySession), "read decoy identity");
+
+                // 1. Tampered record pointing to decoy PID with mismatched exe must spare decoy.
+                BrowserProcessRecord wrongExe = new BrowserProcessRecord();
+                wrongExe.Pid = decoy.Id;
+                wrongExe.StartTicks = decoyStart;
+                wrongExe.ExePath = @"C:\Fake\msedge.exe";
+                wrongExe.SessionId = decoySession;
+                wrongExe.ProfileDir = profileDir;
+                LauncherLogic.WriteProtectedFileAtomic(statePath, LauncherLogic.FormatBrowserRecord(wrongExe));
+
+                List<string> logs = new List<string>();
+                BrowserSession.EndStaleProfileBrowsers(
+                    profileDir, statePath, new string[] { @"C:\Fake\msedge.exe" }, delegate(string m) { logs.Add(m); });
+                Assert(!decoy.HasExited, "decoy with profile inside another arg and mismatched exe must survive");
+
+                // 2. Even if a record matches the decoy's EXACT pid/startTicks/exe/session AND exe is
+                // in allowedBrowsers, it must STILL be spared when the live effective profile doesn't match!
+                BrowserProcessRecord exactHandleWrongProfile = new BrowserProcessRecord();
+                exactHandleWrongProfile.Pid = decoy.Id;
+                exactHandleWrongProfile.StartTicks = decoyStart;
+                exactHandleWrongProfile.ExePath = decoyExe;
+                exactHandleWrongProfile.SessionId = decoySession;
+                exactHandleWrongProfile.ProfileDir = profileDir;
+                LauncherLogic.WriteProtectedFileAtomic(statePath, LauncherLogic.FormatBrowserRecord(exactHandleWrongProfile));
+                BrowserSession.EndStaleProfileBrowsers(
+                    profileDir, statePath, new string[] { decoyExe }, delegate(string m) { logs.Add(m); });
+                Assert(!decoy.HasExited, "recorded PID whose live effective profile does not match must survive");
+
+                // 3. Wrong start time / wrong session must spare the process.
+                Assert(!NativeMethods.TryTerminateVerifiedProcess(
+                    decoy.Id, decoyStart + 100000, 0, decoyExe, decoySession, 1000, delegate(string m) { logs.Add(m); }),
+                    "mismatched start time must not terminate");
+                Assert(!decoy.HasExited, "decoy survived mismatched start time");
+
+                Assert(!NativeMethods.TryTerminateVerifiedProcess(
+                    decoy.Id, decoyStart, 0, decoyExe, decoySession + 99, 1000, delegate(string m) { logs.Add(m); }),
+                    "mismatched session must not terminate");
+                Assert(!decoy.HasExited, "decoy survived mismatched session");
+
+                // 4. Exact verified identity terminates cleanly.
+                Assert(NativeMethods.TryTerminateVerifiedProcess(
+                    decoy.Id, decoyStart, 0, decoyExe, decoySession, 5000, delegate(string m) { logs.Add(m); }),
+                    "exact verified identity terminates");
+                Assert(decoy.WaitForExit(3000), "verified process exited");
+            }
+            finally
+            {
+                try { decoy.Kill(); } catch { }
+                decoy.Dispose();
+                try { Directory.Delete(dir, true); } catch { }
+            }
+        }
+
+        private static void TestQuoteArg()
+        {
+            Assert(LauncherLogic.QuoteArg("simple") == "simple", "plain arg unquoted");
+            Assert(LauncherLogic.QuoteArg(@"C:\Program Files\AutoClipper") == "\"C:\\Program Files\\AutoClipper\"", "spaces quoted");
+            Assert(LauncherLogic.QuoteArg("") == "\"\"", "empty arg quoted");
+        }
+
+        private static void TestBuildBackendServeArguments()
+        {
+            string args = LauncherLogic.BuildBackendServeArguments(
+                47301,
+                false,
+                @"C:\Users\Test User\AutoClipper\app\configs",
+                "launch-abc");
+            Assert(args.StartsWith("serve --host 127.0.0.1 --port 47301 --jobs pipeline ", StringComparison.Ordinal), "pipeline serve prefix");
+            Assert(args.Contains("--allowed-hosts 127.0.0.1:47301,localhost:47301"), "allowed-hosts flag");
+            Assert(args.Contains("--instance-id launch-abc"), "instance-id flag");
+            Assert(args.Contains("\"C:\\Users\\Test User\\AutoClipper\\app\\configs\\lexicon.yaml\""), "quoted config path");
+
+            string mockArgs = LauncherLogic.BuildBackendServeArguments(47301, true, @"C:\cfg", "launch-xyz");
+            Assert(mockArgs.Contains("--jobs mock "), "mock runner flag");
+        }
+
+        private static void TestTranslateFriendlyError()
+        {
+            string netErr = LauncherLogic.TranslateFriendlyError(
+                "setup",
+                "error: Failed to download `numpy`: dns error: no such host",
+                @"C:\Users\Test\AppData\Local\AutoClipper\logs\setup.log");
+            Assert(netErr.Contains("internet connection"), "friendly network message");
+            Assert(netErr.Contains("setup.log"), "includes setup log path");
+            Assert(!netErr.Contains("dns error"), "hides raw technical trace");
+
+            string backendExit = LauncherLogic.TranslateFriendlyError("backend", "exited with code 1", @"C:\logs\backend.log");
+            Assert(backendExit.Contains("backend server") && backendExit.Contains("backend.log"), "backend exit message");
+
+            string webTimeout = LauncherLogic.TranslateFriendlyError("web", "The web server did not respond within 120 seconds.", @"C:\logs\web.log");
+            Assert(webTimeout.Contains("web server") && webTimeout.Contains("didn't respond") && webTimeout.Contains("web.log"), "web timeout message");
+
+            string jobErr = LauncherLogic.TranslateFriendlyError("job", "CreateJobObject failed", @"C:\logs\launcher.log");
+            Assert(jobErr.Contains("background servers") && jobErr.Contains("launcher.log"), "job error message");
+        }
+
+        private static void TestInstancePipe()
+        {
+            string pipeName = InstancePipe.PipeName(
+                Process.GetCurrentProcess().SessionId,
+                "test" + Guid.NewGuid().ToString("N").Substring(0, 12));
+            Assert(pipeName.Contains("-" + Process.GetCurrentProcess().SessionId + "-"), "pipe name includes session id");
+
+            // Check SDDL and actual kernel DACL on the created pipe.
+            string logonSid = InstancePipe.CurrentLogonSid();
+            string sddl = InstancePipe.PipeSddl(logonSid);
+            Assert(sddl.Contains("(D;;GA;;;NU)") && sddl.Contains(logonSid), "SDDL denies network and allows logon SID");
+
+            using (NamedPipeServerStream probeServer = InstancePipe.CreateServer(pipeName + "-acl"))
+            {
+                PipeSecurity sec = probeServer.GetAccessControl();
+                Assert(sec.AreAccessRulesProtected, "pipe DACL is protected");
+                AuthorizationRuleCollection rules = sec.GetAccessRules(true, true, typeof(SecurityIdentifier));
+                SecurityIdentifier world = new SecurityIdentifier(WellKnownSidType.WorldSid, null);
+                SecurityIdentifier anon = new SecurityIdentifier(WellKnownSidType.AnonymousSid, null);
+                SecurityIdentifier expected = new SecurityIdentifier(logonSid);
+                bool foundAllowedSid = false;
+                foreach (PipeAccessRule rule in rules)
+                {
+                    Assert(!rule.IdentityReference.Equals(world), "pipe must not grant Everyone");
+                    Assert(!rule.IdentityReference.Equals(anon), "pipe must not grant Anonymous");
+                    if (rule.IdentityReference.Equals(expected) && rule.AccessControlType == AccessControlType.Allow)
+                    {
+                        foundAllowedSid = true;
+                    }
+                }
+                Assert(foundAllowedSid, "pipe grants current logon SID");
+            }
+
+            // Test repeated FOCUS round-trips, over-long message rejection, and stalled client timeout.
+            bool stopping = false;
+            int focusCount = 0;
+            List<string> pipeLogs = new List<string>();
+            Thread thread = InstancePipe.StartServer(
+                pipeName,
+                delegate { return stopping; },
+                delegate { Interlocked.Increment(ref focusCount); },
+                delegate(string msg) { lock (pipeLogs) { pipeLogs.Add(msg); } });
+            try
+            {
+                // Give the server thread a moment to create the pipe.
+                Thread.Sleep(100);
+                for (int i = 0; i < 3; i++)
+                {
+                    Assert(InstancePipe.SignalFocus(pipeName, 2000), "focus round-trip " + (i + 1));
+                }
+                Assert(focusCount == 3, "expected 3 focus callbacks, got " + focusCount);
+
+                // Over-long message (> MaxMessageBytes) is ignored without triggering focus.
+                using (NamedPipeClientStream bad = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous))
+                {
+                    bad.Connect(2000);
+                    byte[] junk = Encoding.ASCII.GetBytes(new string('A', InstancePipe.MaxMessageBytes + 20) + "\n");
+                    bad.Write(junk, 0, junk.Length);
+                    bad.Flush();
+                    string reply = InstancePipe.ReadLineBounded(bad, InstancePipe.MaxMessageBytes, 500);
+                    Assert(reply == null, "over-long command rejected");
+                }
+                Assert(focusCount == 3, "over-long command did not invoke focus");
+
+                // Stalled client that sends nothing times out and frees the pipe for the next real launch.
+                using (NamedPipeClientStream stalled = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous))
+                {
+                    stalled.Connect(2000);
+                    Thread.Sleep(InstancePipe.ReadTimeoutMs + 400);
+                }
+                Assert(InstancePipe.SignalFocus(pipeName, 3000), "focus succeeds after stalled client");
+                Assert(focusCount == 4, "expected 4th focus callback after stalled client");
+            }
+            finally
+            {
+                stopping = true;
+                thread.Join(2000);
+            }
+        }
+
+        private static void TestJobKillsGrandchild()
+        {
+            string powershell = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.System),
+                @"WindowsPowerShell\v1.0\powershell.exe");
+            Assert(File.Exists(powershell), "powershell.exe available for grandchild test");
+
+            int childPid = 0;
+            int grandchildPid = 0;
+            ManualResetEvent gotGrandchild = new ManualResetEvent(false);
+
+            using (NativeMethods.ChildProcessJob job = new NativeMethods.ChildProcessJob())
+            {
+                string script = "$p = Start-Process -FilePath 'powershell.exe' "
+                    + "-ArgumentList '-NoProfile','-Command','Start-Sleep -Seconds 60' "
+                    + "-WindowStyle Hidden -PassThru; "
+                    + "Write-Output ('GC_PID=' + $p.Id); "
+                    + "Start-Sleep -Seconds 60";
+                using (ChildProcess child = ChildProcess.Start(
+                    "grandchild-test",
+                    powershell,
+                    "-NoProfile -NonInteractive -Command " + LauncherLogic.QuoteArg(script),
+                    null,
+                    null,
+                    job,
+                    delegate(string line)
+                    {
+                        if (line != null && line.StartsWith("GC_PID=", StringComparison.Ordinal))
+                        {
+                            int parsed;
+                            if (int.TryParse(line.Substring(7).Trim(), out parsed))
+                            {
+                                grandchildPid = parsed;
+                                gotGrandchild.Set();
+                            }
+                        }
+                    }))
+                {
+                    childPid = child.Id;
+                    Assert(gotGrandchild.WaitOne(15000), "timed out waiting for grandchild PID");
+                    Assert(grandchildPid > 0, "valid grandchild PID");
+                    Assert(IsProcessAlive(childPid), "child alive before job terminate");
+                    Assert(IsProcessAlive(grandchildPid), "grandchild alive before job terminate");
+                    Assert(job.QueryActiveProcessCount() >= 2, "job tracks both child and grandchild");
+                    Assert(job.TerminateAndWait(5000), "TerminateAndWait waits for whole tree to exit");
+                    Assert(job.QueryActiveProcessCount() == 0, "zero active processes after TerminateAndWait");
+                    Assert(!IsProcessAlive(childPid), "child dead immediately after TerminateAndWait");
+                    Assert(!IsProcessAlive(grandchildPid), "grandchild dead immediately after TerminateAndWait");
+                }
+            }
+
+            // Both child and grandchild must be gone once the job closes.
+            DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+            while (DateTime.UtcNow < deadline && (IsProcessAlive(childPid) || IsProcessAlive(grandchildPid)))
+            {
+                Thread.Sleep(50);
+            }
+            Assert(!IsProcessAlive(childPid), "child survived job close");
+            Assert(!IsProcessAlive(grandchildPid), "grandchild survived job close");
+        }
+
+        private static void TestJobAssignmentFailure()
+        {
+            // Real Win32 AssignProcessToJobObject failure with an invalid handle throws Win32Exception.
+            using (NativeMethods.ChildProcessJob job = new NativeMethods.ChildProcessJob())
+            {
+                AssertThrows<Win32Exception>(delegate
+                {
+                    job.AssignSuspended(IntPtr.Zero);
+                }, "invalid process handle throws Win32Exception");
+            }
+
+            // Passing a disposed job to ChildProcess.Start aborts the suspended child before it runs.
+            NativeMethods.ChildProcessJob disposedJob = new NativeMethods.ChildProcessJob();
+            disposedJob.Dispose();
+
+            string sentinel = Path.Combine(Path.GetTempPath(), "ac-never-runs-" + Guid.NewGuid().ToString("N") + ".txt");
+            string cmdExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
+            try
+            {
+                AssertThrows<InvalidOperationException>(delegate
+                {
+                    ChildProcess.Start(
+                        "aborted-child",
+                        cmdExe,
+                        "/c echo ran > " + LauncherLogic.QuoteArg(sentinel),
+                        null,
+                        null,
+                        disposedJob,
+                        null);
+                }, "disposed job aborts suspended child");
+                Thread.Sleep(250);
+                Assert(!File.Exists(sentinel), "suspended child must never run when job assignment fails");
+            }
+            finally
+            {
+                if (File.Exists(sentinel))
+                {
+                    try { File.Delete(sentinel); } catch { }
+                }
+            }
+        }
+
+        private static void TestWindowTrackingMinimizeAndClose()
+        {
+            int pid = Process.GetCurrentProcess().Id;
+            using (Form testWindow = new Form())
+            {
+                testWindow.Text = "AutoClipper Window Tracking Test";
+                testWindow.StartPosition = FormStartPosition.Manual;
+                testWindow.Location = new Point(-2000, -2000);
+                testWindow.Size = new Size(320, 240);
+                testWindow.Show();
+                Application.DoEvents();
+
+                IntPtr expected = testWindow.Handle;
+                IntPtr found = NativeMethods.FindAppWindowForProcess(pid, false);
+                Assert(found == expected, "found visible top-level window");
+
+                // Minimize: HWND remains valid and still matched by FindAppWindowForProcess.
+                testWindow.WindowState = FormWindowState.Minimized;
+                Application.DoEvents();
+                Assert(NativeMethods.IsIconic(expected), "window is minimized");
+                Assert(NativeMethods.IsWindow(expected), "minimized window still exists");
+                Assert(NativeMethods.FindAppWindowForProcess(pid, false) == expected,
+                    "minimized window still tracked");
+
+                // Restore: still the same HWND.
+                testWindow.WindowState = FormWindowState.Normal;
+                Application.DoEvents();
+                Assert(NativeMethods.IsWindow(expected), "restored window exists");
+                Assert(!NativeMethods.IsIconic(expected), "restored window not iconic");
+
+                // Close: HWND destroyed and no longer found.
+                testWindow.Close();
+                Application.DoEvents();
+                Assert(!NativeMethods.IsWindow(expected), "closed window destroyed");
+                Assert(NativeMethods.FindAppWindowForProcess(pid, false) == IntPtr.Zero,
+                    "closed window no longer found");
+            }
+        }
+
+        private static bool IsProcessAlive(int pid)
+        {
+            try
+            {
+                using (Process p = Process.GetProcessById(pid))
+                {
+                    return !p.HasExited;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
+}

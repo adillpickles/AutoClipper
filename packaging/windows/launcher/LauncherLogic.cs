@@ -1,0 +1,1468 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Security.AccessControl;
+using System.Security.Cryptography;
+using System.Security.Principal;
+using System.Text;
+using System.Text.RegularExpressions;
+using Microsoft.Win32;
+
+namespace AutoClipper.Launcher
+{
+    public sealed class LaunchOptions
+    {
+        public int WebPort = LauncherLogic.DefaultWebPort;
+        public int ApiPort = LauncherLogic.DefaultApiPort;
+        public bool StrictPorts = false;
+        public bool Mock = false;
+        public string DataDir = null;
+        public bool CustomDataDir = false;
+        public string BrowserPath = null;
+        public bool NoBrowser = false;
+        public bool Repair = false;
+    }
+
+    /// <summary>Where browsers are looked for; tests pass fake folders and registry values.</summary>
+    public sealed class BrowserEnvironment
+    {
+        public string ProgramFilesX86;
+        public string ProgramFiles;
+        public string LocalAppData;
+        public Func<string, string[]> RegistryAppPaths;
+        public Func<string, bool> FileExists;
+
+        public static BrowserEnvironment Current()
+        {
+            BrowserEnvironment env = new BrowserEnvironment();
+            env.ProgramFilesX86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+            env.ProgramFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            env.LocalAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            env.RegistryAppPaths = LauncherLogic.ReadRegistryAppPaths;
+            env.FileExists = File.Exists;
+            return env;
+        }
+    }
+
+    /// <summary>What the stamp in .venv records about the last finished setup.</summary>
+    public sealed class EnvironmentStamp
+    {
+        public string Hash;
+        public string Extras;
+    }
+
+    /// <summary>Recorded identity of the browser process AutoClipper launched for a profile.</summary>
+    public sealed class BrowserProcessRecord
+    {
+        public int Pid;
+        public long StartTicks;
+        public string ExePath;
+        public int SessionId;
+        public string ProfileDir;
+    }
+
+    public enum EnvironmentState
+    {
+        Missing,
+        Stale,
+        Ready
+    }
+
+    /// <summary>A server that failed to start, with the log that explains why.</summary>
+    public sealed class ServerStartException : Exception
+    {
+        public readonly string Stage;
+        public readonly string LogPath;
+        public readonly bool PortConflict;
+
+        public ServerStartException(string stage, string message, string logPath, bool portConflict)
+            : base(message)
+        {
+            Stage = stage;
+            LogPath = logPath;
+            PortConflict = portConflict;
+        }
+    }
+
+    public sealed class SetupProgressUpdate
+    {
+        public readonly int Percent;
+        public readonly string StatusText;
+
+        public SetupProgressUpdate(int percent, string statusText)
+        {
+            Percent = percent;
+            StatusText = statusText;
+        }
+    }
+
+    public static class LauncherLogic
+    {
+        // Fixed, unusual ports so the app's browser origin (and its local storage) stays the same
+        // from launch to launch; they change only when another program already uses them.
+        public const int DefaultWebPort = 47300;
+        public const int DefaultApiPort = 47301;
+        public const string ExtrasCaptions = "captions";
+        public const string ExtrasNone = "none";
+
+        private static readonly Regex ResolvedPackagesRegex =
+            new Regex(@"Resolved\s+(\d+)\s+packages?", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        private static readonly Regex DownloadedPackagesRegex =
+            new Regex(@"Downloaded\s+(\d+)\s+packages?", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        private static readonly Regex PreparedPackagesRegex =
+            new Regex(@"Prepared\s+(\d+)\s+packages?", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        private static readonly Regex InstalledPackagesRegex =
+            new Regex(@"Installed\s+(\d+)\s+packages?", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        private static readonly Regex DownloadingNamedRegex =
+            new Regex(@"^\s*Downloading\s+([^\s(]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        private static readonly Regex EnvLineRegex =
+            new Regex(@"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$", RegexOptions.Compiled);
+
+        public static LaunchOptions ParseArguments(string[] args, string defaultLocalAppData, string envDataDir)
+        {
+            LaunchOptions opts = new LaunchOptions();
+            if (!string.IsNullOrEmpty(envDataDir) && envDataDir.Trim().Length > 0)
+            {
+                opts.DataDir = Path.GetFullPath(envDataDir.Trim());
+                opts.CustomDataDir = true;
+            }
+            else
+            {
+                opts.DataDir = Path.Combine(defaultLocalAppData, "AutoClipper");
+                opts.CustomDataDir = false;
+            }
+
+            if (args == null)
+            {
+                return opts;
+            }
+
+            for (int i = 0; i < args.Length; i++)
+            {
+                string raw = args[i];
+                if (string.IsNullOrEmpty(raw))
+                {
+                    continue;
+                }
+                string flag = raw;
+                string inlineValue = null;
+                int eq = raw.IndexOf('=');
+                if (eq > 0 && raw.StartsWith("--", StringComparison.Ordinal))
+                {
+                    flag = raw.Substring(0, eq);
+                    inlineValue = raw.Substring(eq + 1);
+                }
+
+                string lower = flag.ToLowerInvariant();
+                if (lower == "--web-port")
+                {
+                    string val = inlineValue != null ? inlineValue : NextArg(args, ref i, "--web-port");
+                    opts.WebPort = ParsePort(val, "--web-port");
+                }
+                else if (lower == "--api-port")
+                {
+                    string val = inlineValue != null ? inlineValue : NextArg(args, ref i, "--api-port");
+                    opts.ApiPort = ParsePort(val, "--api-port");
+                }
+                else if (lower == "--data-dir")
+                {
+                    string val = inlineValue != null ? inlineValue : NextArg(args, ref i, "--data-dir");
+                    if (string.IsNullOrEmpty(val.Trim()))
+                    {
+                        throw new ArgumentException("--data-dir requires a non-empty folder path.");
+                    }
+                    opts.DataDir = Path.GetFullPath(val.Trim());
+                    opts.CustomDataDir = true;
+                }
+                else if (lower == "--browser")
+                {
+                    string val = inlineValue != null ? inlineValue : NextArg(args, ref i, "--browser");
+                    opts.BrowserPath = val.Trim();
+                }
+                else if (lower == "--mock")
+                {
+                    opts.Mock = true;
+                }
+                else if (lower == "--strict-ports")
+                {
+                    opts.StrictPorts = true;
+                }
+                else if (lower == "--no-browser")
+                {
+                    opts.NoBrowser = true;
+                }
+                else if (lower == "--repair")
+                {
+                    opts.Repair = true;
+                }
+                else
+                {
+                    throw new ArgumentException(string.Format(CultureInfo.InvariantCulture, "Unknown option: {0}", raw));
+                }
+            }
+
+            if (opts.WebPort == opts.ApiPort)
+            {
+                throw new ArgumentException("Web port and API port must be different.");
+            }
+            return opts;
+        }
+
+        private static string NextArg(string[] args, ref int index, string flagName)
+        {
+            if (index + 1 >= args.Length)
+            {
+                throw new ArgumentException(string.Format(CultureInfo.InvariantCulture, "{0} requires a value.", flagName));
+            }
+            index++;
+            return args[index];
+        }
+
+        public static int ParsePort(string text, string flagName)
+        {
+            int port;
+            if (!int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out port)
+                || port < 1 || port > 65535)
+            {
+                throw new ArgumentException(string.Format(
+                    CultureInfo.InvariantCulture,
+                    "{0} must be a port number between 1 and 65535.",
+                    flagName));
+            }
+            return port;
+        }
+
+        public static string ComputeInstanceKey(string dataDir)
+        {
+            string normalized = Path.GetFullPath(dataDir).TrimEnd('\\', '/').ToLowerInvariant();
+            using (SHA256 sha = SHA256.Create())
+            {
+                byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(normalized));
+                StringBuilder sb = new StringBuilder(16);
+                for (int i = 0; i < 8; i++)
+                {
+                    sb.Append(hash[i].ToString("x2", CultureInfo.InvariantCulture));
+                }
+                return sb.ToString();
+            }
+        }
+
+        public static bool IsPortAvailable(int port)
+        {
+            if (port < 1 || port > 65535)
+            {
+                return false;
+            }
+            try
+            {
+                IPEndPoint[] active = IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners();
+                for (int i = 0; i < active.Length; i++)
+                {
+                    if (active[i].Port == port)
+                    {
+                        return false;
+                    }
+                }
+            }
+            catch
+            {
+                // Fall back to direct bind probe if IPGlobalProperties is restricted.
+            }
+
+            TcpListener listener = null;
+            try
+            {
+                listener = new TcpListener(IPAddress.Loopback, port);
+                listener.Start();
+                return true;
+            }
+            catch (SocketException)
+            {
+                return false;
+            }
+            finally
+            {
+                if (listener != null)
+                {
+                    try { listener.Stop(); } catch { }
+                }
+            }
+        }
+
+        public static int PickAvailablePort(int preferred, ICollection<int> avoid, bool strict)
+        {
+            if (!avoid.Contains(preferred) && IsPortAvailable(preferred))
+            {
+                return preferred;
+            }
+            if (strict)
+            {
+                throw new InvalidOperationException(string.Format(
+                    CultureInfo.InvariantCulture,
+                    "Port {0} is already in use by another program.",
+                    preferred));
+            }
+            for (int offset = 2; offset <= 40; offset++)
+            {
+                int candidate = preferred + offset;
+                if (candidate <= 65535 && !avoid.Contains(candidate) && IsPortAvailable(candidate))
+                {
+                    return candidate;
+                }
+            }
+            for (int attempt = 0; attempt < 10; attempt++)
+            {
+                TcpListener ephemeral = new TcpListener(IPAddress.Loopback, 0);
+                try
+                {
+                    ephemeral.Start();
+                    int chosen = ((IPEndPoint)ephemeral.LocalEndpoint).Port;
+                    if (!avoid.Contains(chosen))
+                    {
+                        return chosen;
+                    }
+                }
+                finally
+                {
+                    try { ephemeral.Stop(); } catch { }
+                }
+            }
+            throw new InvalidOperationException("Could not find a free local port for AutoClipper.");
+        }
+
+        /// <summary>Whether a server's log says it couldn't bind its port.</summary>
+        public static bool IsBindConflict(string logText)
+        {
+            if (string.IsNullOrEmpty(logText))
+            {
+                return false;
+            }
+            string lower = logText.ToLowerInvariant();
+            return lower.Contains("address already in use")
+                || lower.Contains("eaddrinuse")
+                || lower.Contains("errno 10048")
+                || lower.Contains("only one usage of each socket address")
+                || lower.Contains("error while attempting to bind");
+        }
+
+        /// <summary>A random marker for this launch, echoed by both servers so readiness checks can't be fooled.</summary>
+        public static string GenerateInstanceId()
+        {
+            return GenerateHexSalt(12);
+        }
+
+        public static string GenerateHexSalt(int byteCount)
+        {
+            byte[] bytes = new byte[byteCount];
+            using (RNGCryptoServiceProvider rng = new RNGCryptoServiceProvider())
+            {
+                rng.GetBytes(bytes);
+            }
+            StringBuilder sb = new StringBuilder(byteCount * 2);
+            for (int i = 0; i < bytes.Length; i++)
+            {
+                sb.Append(bytes[i].ToString("x2", CultureInfo.InvariantCulture));
+            }
+            return sb.ToString();
+        }
+
+        public static string GetEnvValue(string envFilePath, string variableName)
+        {
+            if (!File.Exists(envFilePath))
+            {
+                return string.Empty;
+            }
+            string[] lines = File.ReadAllLines(envFilePath, Encoding.UTF8);
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i];
+                if (i == 0 && line.Length > 0 && line[0] == '\uFEFF')
+                {
+                    line = line.Substring(1);
+                }
+                string trimmed = line.Trim();
+                if (trimmed.Length == 0 || trimmed.StartsWith("#", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+                Match m = EnvLineRegex.Match(line);
+                if (!m.Success)
+                {
+                    continue;
+                }
+                if (!string.Equals(m.Groups[1].Value, variableName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                string rawVal = m.Groups[2].Value.Trim();
+                if (rawVal.Length >= 2)
+                {
+                    char first = rawVal[0];
+                    char last = rawVal[rawVal.Length - 1];
+                    if ((first == '"' && last == '"') || (first == '\'' && last == '\''))
+                    {
+                        return rawVal.Substring(1, rawVal.Length - 2).Trim();
+                    }
+                }
+                int hashIdx = rawVal.IndexOf(" #", StringComparison.Ordinal);
+                if (hashIdx >= 0)
+                {
+                    rawVal = rawVal.Substring(0, hashIdx).Trim();
+                }
+                return rawVal;
+            }
+            return string.Empty;
+        }
+
+        /// <summary>
+        /// Create the user's .env from the template if needed, add a chat salt if it has none, and
+        /// keep it readable by the current user only (it holds Twitch credentials).
+        /// </summary>
+        public static void EnsureUserEnvFile(string envFilePath, string templatePath)
+        {
+            string dir = Path.GetDirectoryName(envFilePath);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            if (!File.Exists(envFilePath))
+            {
+                string initial = !string.IsNullOrEmpty(templatePath) && File.Exists(templatePath)
+                    ? File.ReadAllText(templatePath, Encoding.UTF8)
+                    : "TWITCH_CLIENT_ID=\nTWITCH_CLIENT_SECRET=\nAUTOCLIPPER_CHAT_HASH_SALT=\n";
+                WriteProtectedFileAtomic(envFilePath, initial);
+            }
+
+            string existingSalt = GetEnvValue(envFilePath, "AUTOCLIPPER_CHAT_HASH_SALT");
+            if (string.IsNullOrEmpty(existingSalt))
+            {
+                SetEnvValue(envFilePath, "AUTOCLIPPER_CHAT_HASH_SALT", GenerateHexSalt(32));
+            }
+            ProtectUserFile(envFilePath);
+        }
+
+        public static void SetEnvValue(string envFilePath, string variableName, string newValue)
+        {
+            List<string> lines = new List<string>();
+            if (File.Exists(envFilePath))
+            {
+                string[] existing = File.ReadAllLines(envFilePath, Encoding.UTF8);
+                for (int i = 0; i < existing.Length; i++)
+                {
+                    string line = existing[i];
+                    if (i == 0 && line.Length > 0 && line[0] == '\uFEFF')
+                    {
+                        line = line.Substring(1);
+                    }
+                    lines.Add(line);
+                }
+            }
+
+            bool replaced = false;
+            string entry = variableName + "=" + newValue;
+            for (int i = 0; i < lines.Count; i++)
+            {
+                Match m = EnvLineRegex.Match(lines[i]);
+                if (m.Success && string.Equals(m.Groups[1].Value, variableName, StringComparison.OrdinalIgnoreCase))
+                {
+                    lines[i] = entry;
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced)
+            {
+                lines.Add(entry);
+            }
+
+            WriteProtectedFileAtomic(envFilePath, string.Join("\n", lines.ToArray()) + "\n");
+        }
+
+        private static FileSecurity CurrentUserOnlySecurity()
+        {
+            FileSecurity security = new FileSecurity();
+            security.SetAccessRuleProtection(true, false);
+            using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
+            {
+                security.AddAccessRule(new FileSystemAccessRule(
+                    identity.User,
+                    FileSystemRights.FullControl,
+                    AccessControlType.Allow));
+            }
+            return security;
+        }
+
+        private static DirectorySecurity CurrentUserOnlyDirectorySecurity()
+        {
+            DirectorySecurity security = new DirectorySecurity();
+            security.SetAccessRuleProtection(true, false);
+            using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
+            {
+                security.AddAccessRule(new FileSystemAccessRule(
+                    identity.User,
+                    FileSystemRights.FullControl,
+                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                    PropagationFlags.None,
+                    AccessControlType.Allow));
+            }
+            return security;
+        }
+
+        /// <summary>Create <paramref name="dirPath"/> if needed and lock its DACL to the current user.</summary>
+        public static void EnsureProtectedDirectory(string dirPath)
+        {
+            DirectorySecurity sec = CurrentUserOnlyDirectorySecurity();
+            if (!Directory.Exists(dirPath))
+            {
+                Directory.CreateDirectory(dirPath, sec);
+            }
+            Directory.SetAccessControl(dirPath, sec);
+        }
+
+        /// <summary>User-private path for a launcher instance's recorded browser identity.</summary>
+        public static string BrowserStatePath(string localAppData, string instanceKey)
+        {
+            return Path.Combine(localAppData, "AutoClipper", "state", "browser-" + instanceKey + ".txt");
+        }
+
+        /// <summary>Replace the file's DACL with one that grants only the current user.</summary>
+        public static void ProtectUserFile(string path)
+        {
+            File.SetAccessControl(path, CurrentUserOnlySecurity());
+        }
+
+        /// <summary>
+        /// Write <paramref name="text"/> (UTF-8, LF) to a current-user-only temporary file in the same
+        /// folder, then swap it in, so a crash never leaves a truncated file behind.
+        /// </summary>
+        public static void WriteProtectedFileAtomic(string path, string text)
+        {
+            string normalized = text.Replace("\r\n", "\n").Replace("\r", "\n");
+            if (!normalized.EndsWith("\n", StringComparison.Ordinal))
+            {
+                normalized += "\n";
+            }
+            byte[] bytes = new UTF8Encoding(false).GetBytes(normalized);
+            string dir = Path.GetDirectoryName(Path.GetFullPath(path));
+            string temp = Path.Combine(dir, "." + Path.GetFileName(path) + "." + Guid.NewGuid().ToString("N") + ".tmp");
+            try
+            {
+                using (FileStream fs = new FileStream(
+                    temp,
+                    FileMode.CreateNew,
+                    FileSystemRights.Write | FileSystemRights.ReadData | FileSystemRights.ReadAttributes,
+                    FileShare.None,
+                    4096,
+                    FileOptions.None,
+                    CurrentUserOnlySecurity()))
+                {
+                    fs.Write(bytes, 0, bytes.Length);
+                    fs.Flush(true);
+                }
+                for (int attempt = 1; ; attempt++)
+                {
+                    try
+                    {
+                        if (File.Exists(path))
+                        {
+                            // ReplaceFile preserves the destination's DACL, so tighten the existing
+                            // file BEFORE replacing it; an interruption can never leave the new
+                            // contents broadly readable.
+                            ProtectUserFile(path);
+                            File.Replace(temp, path, null, true);
+                        }
+                        else
+                        {
+                            File.Move(temp, path);
+                        }
+                        break;
+                    }
+                    catch (IOException)
+                    {
+                        if (attempt >= 4) throw;
+                        System.Threading.Thread.Sleep(40 * attempt);
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        if (attempt >= 4) throw;
+                        System.Threading.Thread.Sleep(40 * attempt);
+                    }
+                }
+            }
+            finally
+            {
+                if (File.Exists(temp))
+                {
+                    try { File.Delete(temp); } catch { }
+                }
+            }
+            ProtectUserFile(path);
+        }
+
+        public static string ComputeEnvironmentStamp(string appDir, string launcherVersion)
+        {
+            string[] files = new string[]
+            {
+                Path.Combine(appDir, "version.txt"),
+                Path.Combine(appDir, "pyproject.toml"),
+                Path.Combine(appDir, "uv.lock"),
+                Path.Combine(appDir, ".python-version")
+            };
+
+            using (SHA256 sha = SHA256.Create())
+            {
+                byte[] prefix = Encoding.UTF8.GetBytes("v1|" + (launcherVersion ?? "") + "|");
+                sha.TransformBlock(prefix, 0, prefix.Length, null, 0);
+
+                for (int i = 0; i < files.Length; i++)
+                {
+                    byte[] nameBytes = Encoding.UTF8.GetBytes(Path.GetFileName(files[i]) + ":");
+                    sha.TransformBlock(nameBytes, 0, nameBytes.Length, null, 0);
+                    if (File.Exists(files[i]))
+                    {
+                        byte[] content = File.ReadAllBytes(files[i]);
+                        sha.TransformBlock(content, 0, content.Length, null, 0);
+                    }
+                }
+                sha.TransformFinalBlock(new byte[0], 0, 0);
+                StringBuilder sb = new StringBuilder(sha.Hash.Length * 2);
+                for (int i = 0; i < sha.Hash.Length; i++)
+                {
+                    sb.Append(sha.Hash[i].ToString("x2", CultureInfo.InvariantCulture));
+                }
+                return sb.ToString();
+            }
+        }
+
+        public static string FormatStamp(string hash, string extras)
+        {
+            return "stamp=" + hash + "\nextras=" + extras + "\n";
+        }
+
+        /// <summary>Parse a stamp file; an older single-line stamp has unknown extras.</summary>
+        public static EnvironmentStamp ParseStamp(string text)
+        {
+            EnvironmentStamp stamp = new EnvironmentStamp();
+            stamp.Hash = string.Empty;
+            stamp.Extras = "unknown";
+            if (string.IsNullOrEmpty(text))
+            {
+                return stamp;
+            }
+            string[] lines = text.Replace("\r", string.Empty).Split('\n');
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i].Trim();
+                if (line.StartsWith("stamp=", StringComparison.Ordinal))
+                {
+                    stamp.Hash = line.Substring(6).Trim();
+                }
+                else if (line.StartsWith("extras=", StringComparison.Ordinal))
+                {
+                    stamp.Extras = line.Substring(7).Trim();
+                }
+                else if (i == 0 && line.Length == 64 && line.IndexOf('=') < 0)
+                {
+                    stamp.Hash = line;
+                }
+            }
+            return stamp;
+        }
+
+        public static string StampPath(string installDir)
+        {
+            return Path.Combine(installDir, ".venv", ".autoclipper-stamp");
+        }
+
+        /// <summary>
+        /// Whether setup can be skipped: the stamp matches this payload and the venv still has its
+        /// scripts and the base interpreter it points at. Running that interpreter is the caller's
+        /// last check.
+        /// </summary>
+        public static EnvironmentState CheckEnvironment(
+            string installDir,
+            string appDir,
+            string launcherVersion,
+            out EnvironmentStamp stamp)
+        {
+            stamp = null;
+            string venvDir = Path.Combine(installDir, ".venv");
+            string stampPath = StampPath(installDir);
+            if (!File.Exists(stampPath))
+            {
+                return EnvironmentState.Missing;
+            }
+            try
+            {
+                stamp = ParseStamp(File.ReadAllText(stampPath, Encoding.UTF8));
+                string expected = ComputeEnvironmentStamp(appDir, launcherVersion);
+                if (!string.Equals(stamp.Hash, expected, StringComparison.Ordinal))
+                {
+                    return EnvironmentState.Stale;
+                }
+                if (!string.Equals(stamp.Extras, ExtrasCaptions, StringComparison.Ordinal)
+                    && !string.Equals(stamp.Extras, ExtrasNone, StringComparison.Ordinal))
+                {
+                    return EnvironmentState.Stale;
+                }
+            }
+            catch
+            {
+                return EnvironmentState.Stale;
+            }
+            if (!File.Exists(Path.Combine(venvDir, "Scripts", "autoclipper.exe"))
+                || !File.Exists(Path.Combine(venvDir, "Scripts", "python.exe")))
+            {
+                return EnvironmentState.Stale;
+            }
+            string home = ReadVenvHome(Path.Combine(venvDir, "pyvenv.cfg"));
+            if (string.IsNullOrEmpty(home) || !File.Exists(Path.Combine(home, "python.exe")))
+            {
+                return EnvironmentState.Stale;
+            }
+            return EnvironmentState.Ready;
+        }
+
+        /// <summary>The <c>home</c> folder in a venv's pyvenv.cfg (the base interpreter's folder).</summary>
+        public static string ReadVenvHome(string pyvenvCfg)
+        {
+            if (!File.Exists(pyvenvCfg))
+            {
+                return null;
+            }
+            foreach (string line in File.ReadAllLines(pyvenvCfg, Encoding.UTF8))
+            {
+                int eq = line.IndexOf('=');
+                if (eq > 0 && string.Equals(line.Substring(0, eq).Trim(), "home", StringComparison.OrdinalIgnoreCase))
+                {
+                    return line.Substring(eq + 1).Trim();
+                }
+            }
+            return null;
+        }
+
+        public static SetupProgressUpdate ParseUvOutputLine(string line, int currentPercent)
+        {
+            if (string.IsNullOrEmpty(line))
+            {
+                return null;
+            }
+            string trimmed = line.Trim();
+            if (trimmed.Length == 0)
+            {
+                return null;
+            }
+
+            if (trimmed.IndexOf("Downloading cpython", StringComparison.OrdinalIgnoreCase) >= 0
+                || trimmed.IndexOf("Installing Python", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return new SetupProgressUpdate(Math.Max(currentPercent, 14), "Downloading Python 3.12...");
+            }
+            if (trimmed.IndexOf("Using CPython", StringComparison.OrdinalIgnoreCase) >= 0
+                || trimmed.IndexOf("Installed Python", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return new SetupProgressUpdate(Math.Max(currentPercent, 22), "Python 3.12 ready...");
+            }
+            if (trimmed.IndexOf("Creating virtual environment", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return new SetupProgressUpdate(Math.Max(currentPercent, 25), "Creating Python environment...");
+            }
+
+            Match resolved = ResolvedPackagesRegex.Match(trimmed);
+            if (resolved.Success)
+            {
+                return new SetupProgressUpdate(
+                    Math.Max(currentPercent, 30),
+                    string.Format(CultureInfo.InvariantCulture, "Resolved {0} packages...", resolved.Groups[1].Value));
+            }
+
+            Match dlNamed = DownloadingNamedRegex.Match(trimmed);
+            if (dlNamed.Success)
+            {
+                string pkg = dlNamed.Groups[1].Value;
+                int nextPct = Math.Min(68, Math.Max(currentPercent + 1, 34));
+                return new SetupProgressUpdate(
+                    nextPct,
+                    string.Format(CultureInfo.InvariantCulture, "Downloading {0}...", pkg));
+            }
+
+            Match dlCount = DownloadedPackagesRegex.Match(trimmed);
+            if (dlCount.Success)
+            {
+                return new SetupProgressUpdate(
+                    Math.Max(currentPercent, 70),
+                    string.Format(CultureInfo.InvariantCulture, "Downloaded {0} packages...", dlCount.Groups[1].Value));
+            }
+
+            if (trimmed.StartsWith("Building ", StringComparison.OrdinalIgnoreCase))
+            {
+                return new SetupProgressUpdate(Math.Max(currentPercent, 74), "Preparing AutoClipper package...");
+            }
+
+            Match prepared = PreparedPackagesRegex.Match(trimmed);
+            if (prepared.Success)
+            {
+                return new SetupProgressUpdate(
+                    Math.Max(currentPercent, 78),
+                    string.Format(CultureInfo.InvariantCulture, "Prepared {0} packages...", prepared.Groups[1].Value));
+            }
+
+            Match installed = InstalledPackagesRegex.Match(trimmed);
+            if (installed.Success)
+            {
+                return new SetupProgressUpdate(
+                    Math.Max(currentPercent, 85),
+                    string.Format(CultureInfo.InvariantCulture, "Installed {0} packages.", installed.Groups[1].Value));
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// App-mode browsers to try, in order: Edge (ships with Windows; per-machine or per-user),
+        /// then Chrome, then Chromium. Only paths that exist are returned, each once.
+        /// </summary>
+        public static List<string> FindAppModeBrowsers(string explicitBrowserPath, BrowserEnvironment env)
+        {
+            List<string> found = new List<string>();
+            if (!string.IsNullOrEmpty(explicitBrowserPath))
+            {
+                if (env.FileExists(explicitBrowserPath))
+                {
+                    found.Add(explicitBrowserPath);
+                }
+                return found;
+            }
+
+            List<string> candidates = new List<string>();
+            AddAll(candidates, env.RegistryAppPaths("msedge.exe"));
+            AddUnder(candidates, env.ProgramFilesX86, @"Microsoft\Edge\Application\msedge.exe");
+            AddUnder(candidates, env.ProgramFiles, @"Microsoft\Edge\Application\msedge.exe");
+            AddUnder(candidates, env.LocalAppData, @"Microsoft\Edge\Application\msedge.exe");
+            AddAll(candidates, env.RegistryAppPaths("chrome.exe"));
+            AddUnder(candidates, env.ProgramFiles, @"Google\Chrome\Application\chrome.exe");
+            AddUnder(candidates, env.ProgramFilesX86, @"Google\Chrome\Application\chrome.exe");
+            AddUnder(candidates, env.LocalAppData, @"Google\Chrome\Application\chrome.exe");
+            AddUnder(candidates, env.LocalAppData, @"Chromium\Application\chrome.exe");
+
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string path in candidates)
+            {
+                if (!string.IsNullOrEmpty(path) && seen.Add(path) && env.FileExists(path))
+                {
+                    found.Add(path);
+                }
+            }
+            return found;
+        }
+
+        private static void AddAll(List<string> target, string[] paths)
+        {
+            if (paths != null)
+            {
+                target.AddRange(paths);
+            }
+        }
+
+        private static void AddUnder(List<string> target, string root, string relative)
+        {
+            if (!string.IsNullOrEmpty(root))
+            {
+                target.Add(Path.Combine(root, relative));
+            }
+        }
+
+        /// <summary>The App Paths registry entries for <paramref name="exeName"/> (current user first).</summary>
+        public static string[] ReadRegistryAppPaths(string exeName)
+        {
+            List<string> paths = new List<string>();
+            string subKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\" + exeName;
+            RegistryKey[] hives = new RegistryKey[] { Registry.CurrentUser, Registry.LocalMachine };
+            for (int i = 0; i < hives.Length; i++)
+            {
+                try
+                {
+                    using (RegistryKey key = hives[i].OpenSubKey(subKey))
+                    {
+                        if (key != null)
+                        {
+                            string val = key.GetValue(null) as string;
+                            if (val != null)
+                            {
+                                string path = val.Trim().Trim('"');
+                                if (path.Length > 0)
+                                {
+                                    paths.Add(path);
+                                }
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                    // Ignore inaccessible registry hives.
+                }
+            }
+            return paths.ToArray();
+        }
+
+        public static string BuildBackendServeArguments(
+            int apiPort,
+            bool mock,
+            string configsDir,
+            string instanceId)
+        {
+            return string.Format(
+                CultureInfo.InvariantCulture,
+                "serve --host 127.0.0.1 --port {0} --jobs {1} --lexicon {2} --ranking-rules {3} --channels {4} "
+                    + "--allowed-hosts 127.0.0.1:{0},localhost:{0} --instance-id {5}",
+                apiPort,
+                mock ? "mock" : "pipeline",
+                QuoteArg(Path.Combine(configsDir, "lexicon.yaml")),
+                QuoteArg(Path.Combine(configsDir, "ranking.yaml")),
+                QuoteArg(Path.Combine(configsDir, "channels.yaml")),
+                instanceId);
+        }
+
+        public static string BuildAppModeArguments(string webUrl, string profileDir)
+        {
+            return string.Format(
+                CultureInfo.InvariantCulture,
+                "--app={0} --user-data-dir={1} --no-first-run --no-default-browser-check --disable-background-mode --disable-extensions --window-size=1360,860",
+                QuoteArg(webUrl),
+                QuoteArg(profileDir));
+        }
+
+        public static string NormalizePathSafe(string path)
+        {
+            if (string.IsNullOrEmpty(path))
+            {
+                return string.Empty;
+            }
+            try
+            {
+                return Path.GetFullPath(path.Trim().Trim('"')).TrimEnd('\\', '/');
+            }
+            catch
+            {
+                return path.Trim().Trim('"').TrimEnd('\\', '/');
+            }
+        }
+
+        public static string FormatBrowserRecord(BrowserProcessRecord record)
+        {
+            return string.Format(
+                CultureInfo.InvariantCulture,
+                "pid={0}\nstartTicks={1}\nexe={2}\nsession={3}\nprofile={4}\n",
+                record.Pid,
+                record.StartTicks,
+                record.ExePath ?? string.Empty,
+                record.SessionId,
+                record.ProfileDir ?? string.Empty);
+        }
+
+        public static BrowserProcessRecord ParseBrowserRecord(string text)
+        {
+            if (string.IsNullOrEmpty(text))
+            {
+                return null;
+            }
+            BrowserProcessRecord record = new BrowserProcessRecord();
+            record.SessionId = -1;
+            string[] lines = text.Replace("\r", string.Empty).Split('\n');
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i].Trim();
+                int eq = line.IndexOf('=');
+                if (eq <= 0)
+                {
+                    continue;
+                }
+                string key = line.Substring(0, eq).Trim();
+                string val = line.Substring(eq + 1).Trim();
+                if (key == "pid")
+                {
+                    int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out record.Pid);
+                }
+                else if (key == "startTicks")
+                {
+                    long.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out record.StartTicks);
+                }
+                else if (key == "exe")
+                {
+                    record.ExePath = val;
+                }
+                else if (key == "session")
+                {
+                    int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out record.SessionId);
+                }
+                else if (key == "profile")
+                {
+                    record.ProfileDir = val;
+                }
+            }
+            if (record.Pid <= 0 || record.StartTicks <= 0 || string.IsNullOrEmpty(record.ExePath) || record.SessionId < 0)
+            {
+                return null;
+            }
+            return record;
+        }
+
+        /// <summary>Split a Windows process command line into argv tokens using CommandLineToArgvW rules.</summary>
+        public static List<string> SplitWindowsCommandLine(string commandLine)
+        {
+            List<string> args = new List<string>();
+            if (string.IsNullOrEmpty(commandLine))
+            {
+                return args;
+            }
+            int i = 0;
+            int n = commandLine.Length;
+            while (i < n)
+            {
+                while (i < n && (commandLine[i] == ' ' || commandLine[i] == '\t'))
+                {
+                    i++;
+                }
+                if (i >= n)
+                {
+                    break;
+                }
+                StringBuilder current = new StringBuilder();
+                bool inQuotes = false;
+                bool isProgramName = args.Count == 0;
+                while (i < n)
+                {
+                    char c = commandLine[i];
+                    if (isProgramName)
+                    {
+                        if (c == '"')
+                        {
+                            inQuotes = !inQuotes;
+                            i++;
+                        }
+                        else if (!inQuotes && (c == ' ' || c == '\t'))
+                        {
+                            break;
+                        }
+                        else
+                        {
+                            current.Append(c);
+                            i++;
+                        }
+                    }
+                    else
+                    {
+                        if (c == '\\')
+                        {
+                            int slashes = 0;
+                            while (i < n && commandLine[i] == '\\')
+                            {
+                                slashes++;
+                                i++;
+                            }
+                            if (i < n && commandLine[i] == '"')
+                            {
+                                current.Append('\\', slashes / 2);
+                                if ((slashes % 2) == 1)
+                                {
+                                    current.Append('"');
+                                }
+                                else
+                                {
+                                    inQuotes = !inQuotes;
+                                }
+                                i++;
+                            }
+                            else
+                            {
+                                current.Append('\\', slashes);
+                            }
+                        }
+                        else if (c == '"')
+                        {
+                            if (inQuotes && i + 1 < n && commandLine[i + 1] == '"')
+                            {
+                                current.Append('"');
+                                i += 2;
+                            }
+                            else
+                            {
+                                inQuotes = !inQuotes;
+                                i++;
+                            }
+                        }
+                        else if (!inQuotes && (c == ' ' || c == '\t'))
+                        {
+                            break;
+                        }
+                        else
+                        {
+                            current.Append(c);
+                            i++;
+                        }
+                    }
+                }
+                args.Add(current.ToString());
+            }
+            return args;
+        }
+
+        /// <summary>
+        /// Parse a WMI DMTF timestamp (<c>YYYYMMDDHHMMSS.ffffff+OOO</c> or <c>-OOO</c>, where
+        /// <c>OOO</c> is the UTC offset in minutes) into an exact UTC Win32 FILETIME, preserving
+        /// the recorded timezone offset on non-UTC machines.
+        /// </summary>
+        public static bool TryParseWmiCreationDateToFileTimeUtc(string dmtf, out long fileTimeUtc)
+        {
+            fileTimeUtc = 0;
+            if (string.IsNullOrEmpty(dmtf) || dmtf.Length < 25)
+            {
+                return false;
+            }
+            int year;
+            int month;
+            int day;
+            int hour;
+            int minute;
+            int second;
+            int microseconds;
+            int offsetMinutes;
+            char sign = dmtf[21];
+            if ((sign != '+' && sign != '-') || dmtf[14] != '.')
+            {
+                return false;
+            }
+            if (!int.TryParse(dmtf.Substring(0, 4), NumberStyles.None, CultureInfo.InvariantCulture, out year)
+                || !int.TryParse(dmtf.Substring(4, 2), NumberStyles.None, CultureInfo.InvariantCulture, out month)
+                || !int.TryParse(dmtf.Substring(6, 2), NumberStyles.None, CultureInfo.InvariantCulture, out day)
+                || !int.TryParse(dmtf.Substring(8, 2), NumberStyles.None, CultureInfo.InvariantCulture, out hour)
+                || !int.TryParse(dmtf.Substring(10, 2), NumberStyles.None, CultureInfo.InvariantCulture, out minute)
+                || !int.TryParse(dmtf.Substring(12, 2), NumberStyles.None, CultureInfo.InvariantCulture, out second)
+                || !int.TryParse(dmtf.Substring(15, 6), NumberStyles.None, CultureInfo.InvariantCulture, out microseconds)
+                || !int.TryParse(dmtf.Substring(22, 3), NumberStyles.None, CultureInfo.InvariantCulture, out offsetMinutes))
+            {
+                return false;
+            }
+            if (sign == '-')
+            {
+                offsetMinutes = -offsetMinutes;
+            }
+            try
+            {
+                DateTimeOffset dto = new DateTimeOffset(
+                    year, month, day, hour, minute, second, TimeSpan.FromMinutes(offsetMinutes));
+                dto = dto.AddTicks(microseconds * 10L);
+                fileTimeUtc = dto.ToFileTime();
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool IsAsciiLetter(char c)
+        {
+            return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+        }
+
+        /// <summary>
+        /// True only for a fully qualified Windows drive path (<c>C:\...</c> / <c>C:/...</c>) or
+        /// standard UNC share path (<c>\\server\share...</c>). Rejects relative, drive-relative
+        /// (<c>C:foo</c>), current-drive-relative (<c>\foo</c>), and malformed paths without throwing.
+        /// </summary>
+        public static bool IsFullyQualifiedWindowsPath(string path)
+        {
+            if (string.IsNullOrEmpty(path))
+            {
+                return false;
+            }
+            // Drive-qualified: e.g. C:\foo or C:/foo
+            if (path.Length >= 3 && IsAsciiLetter(path[0]) && path[1] == ':' && (path[2] == '\\' || path[2] == '/'))
+            {
+                return true;
+            }
+            // Standard UNC: \\server\share (reject \\?\ device paths, \\.\, or missing share)
+            if (path.Length >= 5 && path[0] == '\\' && path[1] == '\\'
+                && path[2] != '\\' && path[2] != '/' && path[2] != '?' && path[2] != '.')
+            {
+                int sep = path.IndexOfAny(new char[] { '\\', '/' }, 3);
+                return sep > 2 && sep + 1 < path.Length && path[sep + 1] != '\\' && path[sep + 1] != '/';
+            }
+            return false;
+        }
+
+        private static bool TryMatchUserDataDirSwitch(
+            string arg,
+            out bool isExactDoubleDashEquals,
+            out string inlineValue)
+        {
+            isExactDoubleDashEquals = false;
+            inlineValue = null;
+            if (string.IsNullOrEmpty(arg))
+            {
+                return false;
+            }
+            string body = null;
+            bool isDoubleDash = false;
+            if (arg.StartsWith("--", StringComparison.Ordinal))
+            {
+                isDoubleDash = true;
+                body = arg.Substring(2);
+            }
+            else if (arg[0] == '-' || arg[0] == '/')
+            {
+                body = arg.Substring(1);
+            }
+            if (body == null)
+            {
+                return false;
+            }
+            if (body.StartsWith("user-data-dir=", StringComparison.OrdinalIgnoreCase))
+            {
+                inlineValue = body.Substring("user-data-dir=".Length);
+                // Chrome's Windows startup parser (install_util.cc) only recognizes exact lowercase
+                // `--user-data-dir=`; any other spelling makes the effective profile ambiguous.
+                isExactDoubleDashEquals = isDoubleDash && body.StartsWith("user-data-dir=", StringComparison.Ordinal);
+                return true;
+            }
+            if (string.Equals(body, "user-data-dir", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Extract Chromium's effective <c>--user-data-dir=&lt;dir&gt;</c> value from a parsed
+        /// command line: stops switch parsing at <c>--</c>, accepts only the exact
+        /// <c>--user-data-dir=</c> spelling the launcher emits with a fully qualified drive or UNC
+        /// path, and returns null (never throwing) whenever another spelling (<c>-user-data-dir</c>,
+        /// <c>/user-data-dir</c>, etc.), conflicting duplicates, or a relative/malformed value makes
+        /// the effective profile ambiguous.
+        /// </summary>
+        public static string ExtractEffectiveUserDataDir(string commandLine)
+        {
+            if (string.IsNullOrEmpty(commandLine))
+            {
+                return null;
+            }
+            List<string> argv = SplitWindowsCommandLine(commandLine);
+            string resolved = null;
+            for (int i = 1; i < argv.Count; i++)
+            {
+                string arg = argv[i];
+                if (string.Equals(arg, "--", StringComparison.Ordinal))
+                {
+                    break;
+                }
+                bool isExactDoubleDashEquals;
+                string inlineValue;
+                if (!TryMatchUserDataDirSwitch(arg, out isExactDoubleDashEquals, out inlineValue))
+                {
+                    continue;
+                }
+                if (!isExactDoubleDashEquals || string.IsNullOrEmpty(inlineValue))
+                {
+                    return null;
+                }
+                string normalized;
+                try
+                {
+                    string trimmed = inlineValue.Trim();
+                    if (!IsFullyQualifiedWindowsPath(trimmed))
+                    {
+                        return null;
+                    }
+                    normalized = Path.GetFullPath(trimmed).TrimEnd('\\', '/');
+                }
+                catch
+                {
+                    return null;
+                }
+                if (resolved != null && !string.Equals(resolved, normalized, StringComparison.OrdinalIgnoreCase))
+                {
+                    // Conflicting duplicate switches: effective profile cannot be established.
+                    return null;
+                }
+                resolved = normalized;
+            }
+            return resolved;
+        }
+
+        /// <summary>
+        /// Whether a parsed process command line unambiguously sets AutoClipper's profile folder
+        /// via the exact <c>--user-data-dir=</c> switch before <c>--</c>.
+        /// </summary>
+        public static bool CommandLineUsesProfile(string commandLine, string profileDir)
+        {
+            if (string.IsNullOrEmpty(commandLine) || string.IsNullOrEmpty(profileDir))
+            {
+                return false;
+            }
+            string expected;
+            try
+            {
+                string trimmedProfile = profileDir.Trim();
+                if (!IsFullyQualifiedWindowsPath(trimmedProfile))
+                {
+                    return false;
+                }
+                expected = Path.GetFullPath(trimmedProfile).TrimEnd('\\', '/');
+            }
+            catch
+            {
+                return false;
+            }
+            string effective = ExtractEffectiveUserDataDir(commandLine);
+            if (string.IsNullOrEmpty(effective))
+            {
+                return false;
+            }
+            return string.Equals(effective, expected, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>Whether a parsed Chromium command line carries a <c>--type=...</c> child process flag.</summary>
+        public static bool CommandLineIsBrowserHelper(string commandLine)
+        {
+            List<string> argv = SplitWindowsCommandLine(commandLine);
+            for (int i = 1; i < argv.Count; i++)
+            {
+                if (string.Equals(argv[i], "--", StringComparison.Ordinal))
+                {
+                    break;
+                }
+                if (argv[i].StartsWith("--type=", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(argv[i], "--type", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public static string QuoteArg(string arg)
+        {
+            if (string.IsNullOrEmpty(arg))
+            {
+                return "\"\"";
+            }
+            bool needsQuotes = false;
+            for (int i = 0; i < arg.Length; i++)
+            {
+                char c = arg[i];
+                if (c == ' ' || c == '\t' || c == '"')
+                {
+                    needsQuotes = true;
+                    break;
+                }
+            }
+            if (!needsQuotes)
+            {
+                return arg;
+            }
+            StringBuilder sb = new StringBuilder();
+            sb.Append('"');
+            int backslashes = 0;
+            for (int i = 0; i < arg.Length; i++)
+            {
+                char c = arg[i];
+                if (c == '\\')
+                {
+                    backslashes++;
+                }
+                else if (c == '"')
+                {
+                    sb.Append('\\', backslashes * 2 + 1);
+                    sb.Append('"');
+                    backslashes = 0;
+                }
+                else
+                {
+                    if (backslashes > 0)
+                    {
+                        sb.Append('\\', backslashes);
+                        backslashes = 0;
+                    }
+                    sb.Append(c);
+                }
+            }
+            if (backslashes > 0)
+            {
+                sb.Append('\\', backslashes * 2);
+            }
+            sb.Append('"');
+            return sb.ToString();
+        }
+
+        public static string TranslateFriendlyError(string stage, string detailText, string logPath)
+        {
+            string detail = detailText ?? string.Empty;
+            string lower = detail.ToLowerInvariant();
+            string reason;
+            bool isSetup = string.Equals(stage, "setup", StringComparison.OrdinalIgnoreCase);
+
+            if (isSetup
+                && (lower.Contains("failed to download")
+                    || lower.Contains("dns error")
+                    || lower.Contains("name resolution")
+                    || lower.Contains("timed out")
+                    || lower.Contains("connection refused")
+                    || lower.Contains("network is unreachable")
+                    || lower.Contains("no such host")))
+            {
+                reason = "AutoClipper couldn't download its Python components. Check your internet connection and try opening AutoClipper again.";
+            }
+            else if (lower.Contains("not enough space")
+                || lower.Contains("no space left")
+                || lower.Contains("disk full"))
+            {
+                reason = "There isn't enough free disk space to finish setting up AutoClipper. Free up some space and try again.";
+            }
+            else if (lower.Contains("access is denied") || lower.Contains("permission denied"))
+            {
+                reason = "Windows blocked AutoClipper from writing its files. Check that antivirus software isn't blocking the folder and try again.";
+            }
+            else if (isSetup)
+            {
+                reason = "AutoClipper couldn't finish setting up its Python environment. Check your internet connection and try again, or choose Repair.";
+            }
+            else if (string.Equals(stage, "backend", StringComparison.OrdinalIgnoreCase))
+            {
+                reason = lower.Contains("did not respond")
+                    ? "AutoClipper's backend server (the Python API) didn't respond in time."
+                    : "AutoClipper's backend server (the Python API) stopped before the app could open.";
+            }
+            else if (string.Equals(stage, "web", StringComparison.OrdinalIgnoreCase))
+            {
+                reason = lower.Contains("did not respond")
+                    ? "AutoClipper's web server (the app's interface) didn't respond in time."
+                    : "AutoClipper's web server (the app's interface) stopped before the app could open.";
+            }
+            else if (string.Equals(stage, "ports", StringComparison.OrdinalIgnoreCase))
+            {
+                reason = detail.Length > 0 ? detail : "AutoClipper couldn't reserve local network ports.";
+            }
+            else if (string.Equals(stage, "job", StringComparison.OrdinalIgnoreCase))
+            {
+                reason = "Windows wouldn't let AutoClipper manage its background servers, so it didn't start them.";
+            }
+            else
+            {
+                reason = "AutoClipper ran into a problem while starting.";
+            }
+
+            if (!string.IsNullOrEmpty(logPath))
+            {
+                return reason + "\n\nLog file:\n" + logPath;
+            }
+            return reason;
+        }
+    }
+}

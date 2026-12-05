@@ -87,6 +87,10 @@ Start with the task guide and current state, then read what's relevant:
 5. [`CONTRIBUTING.md`](CONTRIBUTING.md): how to pick up an issue, open a PR and get it merged.
 6. The issue you're working on ([GitHub issues](https://github.com/adillpickles/AutoClipper/issues), ordered by week in the [roadmap](docs/product/roadmap.md)), plus the docs [`AGENTS.md` § 3](AGENTS.md#3-what-to-read-for-which-task) lists for that kind of task.
 
+## Get it
+
+On Windows 10 or 11 (x64), once the first public release is published on [GitHub Releases](https://github.com/adillpickles/AutoClipper/releases), download `AutoClipper-Setup.exe` and run it (per-user install, no admin rights required). Because the installer is not code-signed yet, if Windows SmartScreen shows **"Windows protected your PC"**, click **More info** → **Run anyway**. On first launch, a setup window installs Python and the locked dependencies once, then AutoClipper opens in its own window; user data stays in `%LOCALAPPDATA%\AutoClipper`. See the [Windows installer guide](docs/development/windows-download.md).
+
 ## First local run
 
 **One command:** with uv and Node.js installed (step 1), this does steps 2–5 and opens the app in your browser:
