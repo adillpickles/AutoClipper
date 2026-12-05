@@ -1619,6 +1619,12 @@ export function ClipEditor() {
                     }
                     optionsPreview={!showVideo}
                     facecamShown={facecamInClip}
+                    captionLines={
+                      clipCaptions.status === "ready"
+                        ? clipCaptions.lines
+                        : null
+                    }
+                    phone={phone}
                     layout={layout}
                     available={captionsAvailable}
                     checking={captionsChecking}

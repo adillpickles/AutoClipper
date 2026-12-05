@@ -12,7 +12,10 @@ import {
 import { ApiRequestError } from "@/lib/api/errors";
 import {
   createSampleClient,
+  formatCurationLabel,
+  loadSampleCuration,
   matchesSampleExport,
+  resetSampleMetaCache,
   sampleUrl,
   sliceTimeline,
   type SampleIndex,
@@ -226,6 +229,7 @@ const request = (
 
 afterEach(() => {
   closeSampleNote();
+  resetSampleMetaCache();
   window.localStorage.clear();
 });
 
@@ -458,5 +462,109 @@ describe("blockInSample", () => {
       ),
     ).toBe(false);
     expect(isSampleBlocked(new Error("x"))).toBe(false);
+  });
+});
+
+describe("sample curation and original ranks", () => {
+  it("formats curated sample labels cleanly", () => {
+    expect(formatCurationLabel(3, 3)).toBe(
+      "Curated sample: 3 clips hidden for language",
+    );
+    expect(formatCurationLabel(1, 1)).toBe(
+      "Curated sample: 1 clip hidden for language",
+    );
+    expect(formatCurationLabel(0, 2)).toBe("Curated sample: 2 clips hidden");
+    expect(formatCurationLabel(0, 0)).toBeNull();
+  });
+
+  it("restores original ranks on format 1 and picks the first clip with speech for the tour", async () => {
+    const v1Index: SampleIndex = {
+      format: 1,
+      generated_at: T,
+      jobs: [summary("job_kai", "Kai"), summary("job_case", "Case")],
+      dropped: [
+        { job_id: "job_kai", candidate_id: "c001", reason: "captions" },
+        { job_id: "job_kai", candidate_id: "c003", reason: "captions" },
+        { job_id: "job_case", candidate_id: "c008", reason: "captions" },
+      ],
+    };
+    const v1Kai: SampleJob = {
+      ...JOB_A,
+      result: {
+        ...JOB_A.result,
+        candidates: [
+          {
+            candidate_id: "c002",
+            rank: 1,
+            score: 3.1,
+            start_s: 100,
+            end_s: 130,
+            source: "discovered",
+            n_viewer_clips: 0,
+            top_signals: ["chat_rate"],
+            display_score: 73,
+          },
+          {
+            candidate_id: "c004",
+            rank: 2,
+            score: 2.0,
+            start_s: 200,
+            end_s: 230,
+            source: "discovered",
+            n_viewer_clips: 0,
+            top_signals: ["chat_rate"],
+            display_score: 35,
+          },
+        ],
+      },
+      candidates: {
+        c002: {
+          ...JOB_A.candidates.c001,
+          captions: {
+            status: "ready",
+            export_id: "exp_2",
+            start_s: 100,
+            end_s: 130,
+            lines: [],
+          },
+        },
+        c004: {
+          ...JOB_A.candidates.c001,
+          captions: {
+            status: "ready",
+            export_id: "exp_4",
+            start_s: 200,
+            end_s: 230,
+            lines: [0, 1, 2, 3].map((i) => ({
+              text: `Line ${i}`,
+              start_s: 200 + i,
+              end_s: 201 + i,
+              words: [],
+            })),
+          },
+        },
+      },
+    };
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/sample/index.json") return Response.json(v1Index);
+      if (url === "/sample/jobs/job_kai.json") return Response.json(v1Kai);
+      return new Response("Not found", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const client = createSampleClient({ fetchImpl });
+    const result = await client.getResult("job_kai");
+    expect(
+      result.candidates.map((c) => [c.candidate_id, c.rank, c.display_score]),
+    ).toEqual([
+      ["c002", 2, 73],
+      ["c004", 4, 35],
+    ]);
+
+    const info = await loadSampleCuration("job_kai", { fetchImpl });
+    expect(info.tourCandidateId).toBe("c004");
+    expect(info.tourRank).toBe(4);
+    expect(info.job?.hidden_for_language).toBe(2);
+    expect(info.totalHiddenForLanguage).toBe(3);
   });
 });

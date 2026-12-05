@@ -34,14 +34,31 @@ import {
   type SampleAction,
 } from "@/lib/sample-mode";
 
-/** The sample set's format version (`scripts/export_sample.py`'s `SAMPLE_FORMAT`). */
-export const SAMPLE_FORMAT = 1;
+/** The sample set's latest format version (`scripts/export_sample.py`'s `SAMPLE_FORMAT`). */
+export const SAMPLE_FORMAT = 2;
 
-/** `index.json`: the jobs, newest first. */
+/** Curation metadata for one sample job (`scripts/export_sample.py`). */
+export interface SampleCuration {
+  top: number;
+  hidden: number;
+  hidden_for_language: number;
+  tour_candidate_id: string | null;
+}
+
+/** One clip omitted when exporting the sample set. */
+export interface SampleDropped {
+  job_id: string;
+  candidate_id: string;
+  reason: string;
+}
+
+/** `index.json`: the jobs, newest first, plus optional curation metadata. */
 export interface SampleIndex {
   format: number;
   generated_at: string;
   jobs: JobSummary[];
+  curation?: Record<string, SampleCuration>;
+  dropped?: SampleDropped[];
 }
 
 /** What the set holds for one clip. */
@@ -57,7 +74,110 @@ export interface SampleCandidate {
 export interface SampleJob {
   job: Job;
   result: AnalysisResult;
+  curation?: SampleCuration;
   candidates: Record<string, SampleCandidate>;
+}
+
+/** Minimum caption lines for a clip the tour opens automatically (matches `export_sample.py`). */
+const TOUR_MIN_LINES = 4;
+
+/** Human label for curated sample sets ("Curated sample: 3 clips hidden for language"). */
+export function formatCurationLabel(
+  hiddenForLanguage: number,
+  hidden = hiddenForLanguage,
+): string | null {
+  if (hiddenForLanguage > 0) {
+    return `Curated sample: ${hiddenForLanguage} ${hiddenForLanguage === 1 ? "clip" : "clips"} hidden for language`;
+  }
+  if (hidden > 0) {
+    return `Curated sample: ${hidden} ${hidden === 1 ? "clip" : "clips"} hidden`;
+  }
+  return null;
+}
+
+/**
+ * Restore original ranks on format-1 sets (which renumbered kept clips 1..N) so both format 1
+ * and format 2 show original ranks (#2, #4, ...) honestly.
+ */
+function normalizeSampleResult(
+  result: AnalysisResult,
+  format: number,
+  jobDropped: readonly SampleDropped[],
+): AnalysisResult {
+  if (format >= 2 || jobDropped.length === 0) return result;
+  const parsed = result.candidates.map((candidate) => {
+    const match = /^c0*(\d+)$/.exec(candidate.candidate_id);
+    return match ? Number(match[1]) : null;
+  });
+  if (parsed.some((rank) => rank === null || rank < 1)) return result;
+  return {
+    ...result,
+    candidates: result.candidates.map((candidate, index) => ({
+      ...candidate,
+      rank: parsed[index]!,
+    })),
+  };
+}
+
+/** Choose the tour clip for `doc`: explicit curation, else first clip with speech, else first. */
+export function resolveTourCandidate(doc: SampleJob): {
+  candidateId: string | null;
+  rank: number | null;
+} {
+  const candidates = doc.result.candidates;
+  const wanted = doc.curation?.tour_candidate_id ?? null;
+  if (wanted) {
+    const found = candidates.find((c) => c.candidate_id === wanted);
+    if (found) return { candidateId: found.candidate_id, rank: found.rank };
+  }
+  const spoken = candidates.find((c) => {
+    const caps = doc.candidates[c.candidate_id]?.captions;
+    return caps?.status === "ready" && caps.lines.length >= TOUR_MIN_LINES;
+  });
+  const picked = spoken ?? candidates[0] ?? null;
+  return {
+    candidateId: picked?.candidate_id ?? null,
+    rank: picked?.rank ?? null,
+  };
+}
+
+/** Derive `SampleCuration` for one job from format-2 metadata or format-1 `dropped`. */
+export function curationForJob(
+  index: SampleIndex,
+  jobId: string,
+  doc?: SampleJob,
+): SampleCuration {
+  const explicit = doc?.curation ?? index.curation?.[jobId];
+  if (explicit) return explicit;
+  const dropped = (index.dropped ?? []).filter((d) => d.job_id === jobId);
+  const kept =
+    doc?.result.candidates.length ??
+    index.jobs.find((j) => j.job_id === jobId)?.candidate_count ??
+    0;
+  const hiddenForLanguage = dropped.filter(
+    (d) => d.reason === "captions",
+  ).length;
+  return {
+    top: kept + dropped.length,
+    hidden: dropped.length,
+    hidden_for_language: hiddenForLanguage,
+    tour_candidate_id: doc ? resolveTourCandidate(doc).candidateId : null,
+  };
+}
+
+/** Aggregate curation counts across every job in `index`. */
+export function sampleSetCuration(index: SampleIndex): {
+  totalHidden: number;
+  totalHiddenForLanguage: number;
+} {
+  let totalHidden = 0;
+  let totalHiddenForLanguage = 0;
+  for (const summary of index.jobs) {
+    const c = curationForJob(index, summary.job_id);
+    totalHidden += c.hidden;
+    totalHiddenForLanguage += c.hidden_for_language;
+  }
+  return { totalHidden, totalHiddenForLanguage };
 }
 
 /** The layouts the sample's editor offers, as a server that renders them all. */
@@ -244,12 +364,21 @@ export function createSampleClient(
     return (await response.json()) as T;
   };
 
+  let indexData: Promise<SampleIndex> | null = null;
   let index: Promise<JobSummary[]> | null = null;
   const jobs = new Map<string, Promise<SampleJob>>();
   let profiles: ProfileSettings | null = null;
 
+  function loadIndex(): Promise<SampleIndex> {
+    indexData ??= fetchJson<SampleIndex>("index.json");
+    indexData.catch(() => {
+      indexData = null;
+    });
+    return indexData;
+  }
+
   function summaries(): Promise<JobSummary[]> {
-    index ??= fetchJson<SampleIndex>("index.json").then((data) =>
+    index ??= loadIndex().then((data) =>
       data.jobs.map((summary) => resolveSummary(summary, base)),
     );
     // A failed load is tried again next time.
@@ -260,7 +389,8 @@ export function createSampleClient(
   }
 
   async function jobDoc(jobId: string): Promise<SampleJob> {
-    const known = (await summaries()).some((s) => s.job_id === jobId);
+    const rawIndex = await loadIndex();
+    const known = rawIndex.jobs.some((s) => s.job_id === jobId);
     if (!known) {
       throw notFound(
         "job_not_found",
@@ -269,8 +399,21 @@ export function createSampleClient(
     }
     let doc = jobs.get(jobId);
     if (!doc) {
+      const jobDropped = (rawIndex.dropped ?? []).filter(
+        (d) => d.job_id === jobId,
+      );
       doc = fetchJson<SampleJob>(`jobs/${encodeURIComponent(jobId)}.json`).then(
-        (data) => resolveJob(data, base),
+        (data) => {
+          const resolved = resolveJob(data, base);
+          return {
+            ...resolved,
+            result: normalizeSampleResult(
+              resolved.result,
+              rawIndex.format,
+              jobDropped,
+            ),
+          };
+        },
       );
       jobs.set(jobId, doc);
       doc.catch(() => jobs.delete(jobId));
@@ -489,5 +632,93 @@ export function createSampleClient(
     resolveUrl(url) {
       return url;
     },
+  };
+}
+
+export interface SampleCurationInfo {
+  job: SampleCuration | null;
+  tourCandidateId: string | null;
+  tourRank: number | null;
+  totalHidden: number;
+  totalHiddenForLanguage: number;
+}
+
+const metaIndexCache = new Map<string, Promise<SampleIndex>>();
+const metaJobCache = new Map<string, Promise<SampleJob>>();
+
+/** Clear cached sample metadata (for tests). */
+export function resetSampleMetaCache(): void {
+  metaIndexCache.clear();
+  metaJobCache.clear();
+}
+
+/**
+ * Load curation counts and the guided tour's clip for the sample set (or one job in it).
+ * Works with both format 1 (`dropped` array) and format 2 (explicit `curation`).
+ */
+export async function loadSampleCuration(
+  jobId?: string,
+  options: SampleClientOptions = {},
+): Promise<SampleCurationInfo> {
+  const base = (options.base ?? SAMPLE_BASE).replace(/\/+$/, "");
+  const doFetch = options.fetchImpl ?? fetch;
+  const useCache = options.fetchImpl === undefined;
+
+  const getIndex = (): Promise<SampleIndex> => {
+    const load = () =>
+      doFetch(`${base}/index.json`).then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json() as Promise<SampleIndex>;
+      });
+    if (!useCache) return load();
+    let cached = metaIndexCache.get(base);
+    if (!cached) {
+      cached = load();
+      metaIndexCache.set(base, cached);
+      cached.catch(() => metaIndexCache.delete(base));
+    }
+    return cached;
+  };
+
+  const getJob = (id: string): Promise<SampleJob> => {
+    const load = () =>
+      doFetch(`${base}/jobs/${encodeURIComponent(id)}.json`).then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json() as Promise<SampleJob>;
+      });
+    if (!useCache) return load();
+    const key = `${base}:${id}`;
+    let cached = metaJobCache.get(key);
+    if (!cached) {
+      cached = load();
+      metaJobCache.set(key, cached);
+      cached.catch(() => metaJobCache.delete(key));
+    }
+    return cached;
+  };
+
+  const index = await getIndex();
+  const totals = sampleSetCuration(index);
+  if (!jobId) {
+    return {
+      job: null,
+      tourCandidateId: null,
+      tourRank: null,
+      ...totals,
+    };
+  }
+  const jobDropped = (index.dropped ?? []).filter((d) => d.job_id === jobId);
+  const rawDoc = await getJob(jobId);
+  const doc: SampleJob = {
+    ...rawDoc,
+    result: normalizeSampleResult(rawDoc.result, index.format, jobDropped),
+  };
+  const job = curationForJob(index, jobId, doc);
+  const tour = resolveTourCandidate({ ...doc, curation: job });
+  return {
+    job: { ...job, tour_candidate_id: tour.candidateId },
+    tourCandidateId: tour.candidateId,
+    tourRank: tour.rank,
+    ...totals,
   };
 }

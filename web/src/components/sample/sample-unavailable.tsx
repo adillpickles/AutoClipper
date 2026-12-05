@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+
 import { buttonClasses } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { DownloadIcon } from "@/components/ui/icons";
@@ -9,9 +11,15 @@ import {
 
 /**
  * A whole page that needs the app, in sample mode (#347): what it does there, and the download.
- * The Channels page shows it in place of the channels.
+ * Used by Channels and unsupported `/new` setup URLs.
  */
-export function SampleUnavailable({ action }: { action: SampleAction }) {
+export function SampleUnavailable({
+  action,
+  secondaryAction,
+}: {
+  action: SampleAction;
+  secondaryAction?: ReactNode;
+}) {
   const note = SAMPLE_NOTES[action];
   return (
     <EmptyState
@@ -20,10 +28,13 @@ export function SampleUnavailable({ action }: { action: SampleAction }) {
       title={note.title}
       description={note.body}
       action={
-        <a href={DOWNLOAD_URL} className={buttonClasses()}>
-          <DownloadIcon className="size-4" />
-          Download AutoClipper
-        </a>
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          <a href={DOWNLOAD_URL} className={buttonClasses()}>
+            <DownloadIcon className="size-4" />
+            Download AutoClipper
+          </a>
+          {secondaryAction}
+        </div>
       }
     />
   );

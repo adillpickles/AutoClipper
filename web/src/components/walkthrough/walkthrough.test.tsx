@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { Dialog } from "@/components/ui/dialog";
 import type { WalkthroughLocation, WalkthroughStep } from "./model";
 import { useWalkthrough, visibleElement, Walkthrough } from "./walkthrough";
 
@@ -279,5 +280,199 @@ describe("Walkthrough", () => {
     render(<Harness steps={STEPS} storageKey="test.tour" />);
     expect(await screen.findByRole("heading", { name: "Second" })).toBeTruthy();
     await act(async () => {});
+  });
+
+  it("advances only once when nextClicks fires a matching synchronous trigger", async () => {
+    const onTwo = vi.fn();
+    const steps: WalkthroughStep[] = [
+      {
+        id: "open",
+        target: "#two",
+        title: "Open it",
+        body: "",
+        nextClicks: true,
+        advanceOn: { kind: "dom", event: "click", selector: "#two" },
+      },
+      { id: "middle", target: "#one", title: "Middle", body: "" },
+      { id: "end", title: "End", body: "" },
+    ];
+    render(<Harness steps={steps} onTwo={onTwo} />);
+    fireEvent.click(screen.getByText("Start"));
+    fireEvent.click(await screen.findByRole("button", { name: "Next" }));
+    expect(onTwo).toHaveBeenCalledTimes(1);
+    expect(await screen.findByRole("heading", { name: "Middle" })).toBeTruthy();
+    expect(status()).toBe("running:1");
+  });
+
+  it("repositions a targetless card when the viewport resizes from desktop to phone", async () => {
+    Object.defineProperty(window, "innerWidth", {
+      value: 1440,
+      configurable: true,
+    });
+    Object.defineProperty(window, "innerHeight", {
+      value: 900,
+      configurable: true,
+    });
+    const steps: WalkthroughStep[] = [
+      { id: "done", title: "All done", body: "Targetless card." },
+    ];
+    render(<Harness steps={steps} />);
+    fireEvent.click(screen.getByText("Start"));
+    await screen.findByRole("heading", { name: "All done" });
+    expect(card()!.style.left).not.toBe("12px");
+
+    Object.defineProperty(window, "innerWidth", {
+      value: 375,
+      configurable: true,
+    });
+    Object.defineProperty(window, "innerHeight", {
+      value: 812,
+      configurable: true,
+    });
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    await waitFor(() => {
+      expect(card()!.style.left).toBe("12px");
+      expect(card()!.style.right).toBe("12px");
+    });
+  });
+
+  it("restores focus to a valid control when skipped, never leaving focus on body", async () => {
+    render(<Harness steps={STEPS} />);
+    const start = screen.getByText("Start");
+    start.focus();
+    fireEvent.click(start);
+    await screen.findByRole("heading", { name: "First" });
+    await waitFor(() => expect(document.activeElement).toBe(card()));
+
+    fireEvent.keyDown(card()!, { key: "Escape" });
+    expect(card()).toBeNull();
+    expect(document.activeElement).toBe(start);
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it("stays inside an active modal's aria-modal subtree, shares its Tab trap, and hands Escape/focus back", async () => {
+    const onClose = vi.fn();
+    function DialogTour() {
+      const steps: WalkthroughStep[] = [
+        { id: "in-modal", target: "#clip-control", title: "Why", body: "" },
+      ];
+      const [state, dispatch] = useWalkthrough(steps);
+      return (
+        <>
+          <button type="button" onClick={() => dispatch({ type: "start" })}>
+            Start
+          </button>
+          <Dialog labelledBy="clip-h" onClose={onClose}>
+            <h2 id="clip-h">Clip</h2>
+            <button id="clip-control" type="button">
+              Download
+            </button>
+            <button type="button">Edit clip</button>
+          </Dialog>
+          <Walkthrough
+            steps={steps}
+            state={state}
+            dispatch={dispatch}
+            location={HOME}
+            label="Tour"
+          />
+        </>
+      );
+    }
+
+    render(<DialogTour />);
+    const modal = screen.getByRole("dialog", { name: "Clip" });
+    fireEvent.click(screen.getByText("Start"));
+    await screen.findByRole("heading", { name: "Why" });
+    const coach = card()!;
+    // Coach card sits inside the active modal's aria-modal subtree.
+    expect(modal.contains(coach)).toBe(true);
+
+    // Tabbing past the last coach button wraps to the first dialog control (never body).
+    const done = screen.getByRole("button", { name: "Done" });
+    done.focus();
+    fireEvent.keyDown(done, { key: "Tab" });
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Download" }),
+    );
+
+    // Shift+Tab from the first dialog control wraps to the last coach button.
+    fireEvent.keyDown(document.activeElement!, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(done);
+
+    // Escape on the focused coach skips the tour, keeps the dialog open, and focuses inside it.
+    fireEvent.keyDown(done, { key: "Escape" });
+    expect(card()).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(modal.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it("does not immediately re-advance on Back when a page trigger hasn't cleared yet", async () => {
+    const onBack = vi.fn();
+    const steps: WalkthroughStep[] = [
+      { id: "top", target: "#one", title: "Top", body: "" },
+      {
+        id: "open",
+        target: "#two",
+        title: "Open",
+        body: "",
+        advanceOn: {
+          kind: "page",
+          matches: (loc) => loc.search.includes("clip="),
+        },
+      },
+      { id: "why", target: "#one", title: "Why", body: "" },
+    ];
+    function BackHarness({ location }: { location: WalkthroughLocation }) {
+      const [state, dispatch] = useWalkthrough(steps);
+      return (
+        <>
+          <button
+            type="button"
+            onClick={() => dispatch({ type: "start", index: 2 })}
+          >
+            Start at Why
+          </button>
+          <div id="one">One</div>
+          <div id="two">Two</div>
+          <Walkthrough
+            steps={steps}
+            state={state}
+            dispatch={dispatch}
+            location={location}
+            label="Tour"
+            onBack={onBack}
+          />
+        </>
+      );
+    }
+
+    const { rerender } = render(
+      <BackHarness
+        location={{ pathname: "/jobs/j/results", search: "clip=c004" }}
+      />,
+    );
+    fireEvent.click(screen.getByText("Start at Why"));
+    await screen.findByRole("heading", { name: "Why" });
+
+    // Back from Why while `?clip=c004` is still momentarily in the URL must land on Open.
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(onBack).toHaveBeenCalledTimes(1);
+    expect(await screen.findByRole("heading", { name: "Open" })).toBeTruthy();
+
+    // Once `?clip=` clears, opening a clip later advances normally to Why.
+    rerender(
+      <BackHarness location={{ pathname: "/jobs/j/results", search: "" }} />,
+    );
+    expect(screen.getByRole("heading", { name: "Open" })).toBeTruthy();
+    rerender(
+      <BackHarness
+        location={{ pathname: "/jobs/j/results", search: "clip=c004" }}
+      />,
+    );
+    expect(await screen.findByRole("heading", { name: "Why" })).toBeTruthy();
   });
 });

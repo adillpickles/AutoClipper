@@ -27,6 +27,7 @@ const state = vi.hoisted(() => ({
   updateProfiles: vi.fn(),
   getHealth: vi.fn(),
   mock: false,
+  sample: false,
 }));
 
 vi.mock("@/lib/api/client", async () => {
@@ -37,6 +38,7 @@ vi.mock("@/lib/api/client", async () => {
   return {
     ...actual,
     isMockMode: () => state.mock,
+    isSampleMode: () => state.sample,
     getApiClient: () => ({
       getSettings: state.getSettings,
       updateSettings: state.updateSettings,
@@ -819,6 +821,7 @@ describe("SettingsView: output folder", () => {
 
   it("turns the folder off in browser mock mode", async () => {
     state.mock = true;
+    state.sample = false;
     render(<SettingsView />);
     await profileList();
 
@@ -831,5 +834,28 @@ describe("SettingsView: output folder", () => {
     expect(
       screen.getByRole("button", { name: "Save" }).hasAttribute("disabled"),
     ).toBe(true);
+  });
+
+  it("shows the download link for the output folder and labels profiles browser-local in sample mode", async () => {
+    state.mock = true;
+    state.sample = true;
+    try {
+      render(<SettingsView />);
+      await profileList();
+
+      expect(folderInput().disabled).toBe(true);
+      expect(screen.queryByText(/connect to the local backend/i)).toBeNull();
+      expect(
+        screen.getByText(/output folder and tools are set up/i),
+      ).toBeTruthy();
+      expect(
+        screen.getByRole("link", { name: /download autoclipper/i }),
+      ).toBeTruthy();
+      expect(screen.getByTestId("sample-profiles-note").textContent).toMatch(
+        /saved in this browser only/i,
+      );
+    } finally {
+      state.sample = false;
+    }
   });
 });

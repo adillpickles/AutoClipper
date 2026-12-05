@@ -64,6 +64,7 @@ const ClipTile = memo(function ClipTile({
     <li
       className="min-w-0"
       data-testid="clip-tile"
+      data-tour-candidate={candidate.candidate_id}
       data-tour-rank={candidate.rank}
     >
       <MediaTile
