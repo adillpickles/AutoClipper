@@ -1310,3 +1310,118 @@ def test_windows_launcher_stops_when_tracked_app_window_closes_despite_second_wi
             proc.wait(timeout=5)
         if browser_pid and _win_pid_alive(browser_pid):
             subprocess.run(["taskkill", "/F", "/PID", str(browser_pid)], check=False)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows stale browser cleanup runs on Windows")
+def test_windows_launcher_clears_stale_browser_without_record_and_spares_other_effective_profile(
+    tmp_path: Path,
+) -> None:
+    _, launcher_exe, browser_exe = _prepare_stub_install(tmp_path)
+    data_dir = tmp_path / "data-missing-record"
+    profile_dir = data_dir / "edge-profile"
+    other_profile = tmp_path / "other-browser-profile"
+    other_profile.mkdir(parents=True, exist_ok=True)
+    state_file = tmp_path / "missing-record-browser-state.txt"
+    launcher_log = data_dir / "logs" / "launcher.log"
+
+    # Compute the exact user-private state file path so we can remove it before restarting.
+    norm_data = str(data_dir.resolve()).rstrip("\\/").lower()
+    instance_key = hashlib.sha256(norm_data.encode("utf-8")).hexdigest()[:16]
+    local_app_data = Path(os.environ["LOCALAPPDATA"])
+    record_path = local_app_data / "AutoClipper" / "state" / f"browser-{instance_key}.txt"
+
+    env = dict(os.environ)
+    env["STUB_BROWSER_STATE"] = str(state_file)
+    cmd = [
+        str(launcher_exe),
+        "--browser",
+        str(browser_exe),
+        "--web-port",
+        str(_free_port()),
+        "--api-port",
+        str(_free_port()),
+        "--data-dir",
+        str(data_dir),
+    ]
+
+    user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+    wm_close = 0x0010
+
+    def _wait_tracked(prev_pid: int | None = None) -> tuple[int, int]:
+        deadline = time.monotonic() + 25.0
+        while time.monotonic() < deadline:
+            if state_file.is_file() and launcher_log.is_file():
+                raw = state_file.read_text(encoding="utf-8").strip()
+                if "," in raw:
+                    h_str, p_str = raw.split(",", 1)
+                    hwnd_val, pid_val = int(h_str), int(p_str)
+                    marker = f"App window ready hwnd={hwnd_val} pid={pid_val}"
+                    if (
+                        pid_val != prev_pid
+                        and _win_pid_alive(pid_val)
+                        and marker in launcher_log.read_text(encoding="utf-8")
+                    ):
+                        return hwnd_val, pid_val
+            time.sleep(0.1)
+        raise TimeoutError("Stub browser window was not tracked in time.")
+
+    proc1 = subprocess.Popen(cmd, env=env)
+    browser_pid1 = 0
+    decoy_browser: subprocess.Popen[bytes] | None = None
+    try:
+        _, browser_pid1 = _wait_tracked()
+        # Confirm the browser record lives in the user-private state folder, not inside data_dir.
+        assert record_path.is_file()
+        assert not (data_dir / "browser-session.txt").exists()
+
+        # Force-kill launcher and DELETE the saved session record (forces WMI fallback scan).
+        proc1.kill()
+        proc1.wait(timeout=5)
+        assert _win_pid_alive(browser_pid1)
+        record_path.unlink()
+
+        # Also start a decoy of the SAME browser binary whose earlier switch names our profile
+        # but whose EFFECTIVE (last) --user-data-dir is a different profile folder.
+        decoy_env = dict(os.environ)
+        decoy_env.pop("STUB_BROWSER_STATE", None)
+        decoy_browser = subprocess.Popen(
+            [
+                str(browser_exe),
+                f"--user-data-dir={profile_dir}",
+                f"--user-data-dir={other_profile}",
+            ],
+            env=decoy_env,
+        )
+        time.sleep(0.5)
+        assert decoy_browser.poll() is None
+
+        # Relaunch: must kill stale browser_pid1 via UTC-converted WMI time while sparing decoy!
+        state_file.unlink(missing_ok=True)
+        proc2 = subprocess.Popen(cmd, env=env)
+        try:
+            hwnd2, browser_pid2 = _wait_tracked(prev_pid=browser_pid1)
+            assert not _win_pid_alive(browser_pid1), (
+                "Stale browser must be cleared via WMI scan even when browser record is missing"
+            )
+            assert decoy_browser.poll() is None, (
+                "Separate browser whose effective --user-data-dir is another folder must survive"
+            )
+            assert browser_pid2 != browser_pid1
+
+            user32.PostMessageW(ctypes.c_void_p(hwnd2), wm_close, 0, 0)
+            assert proc2.wait(timeout=15) == 0
+            assert decoy_browser.poll() is None
+        finally:
+            if proc2.poll() is None:
+                proc2.kill()
+                proc2.wait(timeout=5)
+    finally:
+        if proc1.poll() is None:
+            proc1.kill()
+            proc1.wait(timeout=5)
+        if browser_pid1 and _win_pid_alive(browser_pid1):
+            subprocess.run(["taskkill", "/F", "/PID", str(browser_pid1)], check=False)
+        if decoy_browser is not None and decoy_browser.poll() is None:
+            decoy_browser.kill()
+            decoy_browser.wait(timeout=5)
+        record_path.unlink(missing_ok=True)

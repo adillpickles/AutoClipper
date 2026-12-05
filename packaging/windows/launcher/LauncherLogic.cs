@@ -497,6 +497,39 @@ namespace AutoClipper.Launcher
             return security;
         }
 
+        private static DirectorySecurity CurrentUserOnlyDirectorySecurity()
+        {
+            DirectorySecurity security = new DirectorySecurity();
+            security.SetAccessRuleProtection(true, false);
+            using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
+            {
+                security.AddAccessRule(new FileSystemAccessRule(
+                    identity.User,
+                    FileSystemRights.FullControl,
+                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                    PropagationFlags.None,
+                    AccessControlType.Allow));
+            }
+            return security;
+        }
+
+        /// <summary>Create <paramref name="dirPath"/> if needed and lock its DACL to the current user.</summary>
+        public static void EnsureProtectedDirectory(string dirPath)
+        {
+            DirectorySecurity sec = CurrentUserOnlyDirectorySecurity();
+            if (!Directory.Exists(dirPath))
+            {
+                Directory.CreateDirectory(dirPath, sec);
+            }
+            Directory.SetAccessControl(dirPath, sec);
+        }
+
+        /// <summary>User-private path for a launcher instance's recorded browser identity.</summary>
+        public static string BrowserStatePath(string localAppData, string instanceKey)
+        {
+            return Path.Combine(localAppData, "AutoClipper", "state", "browser-" + instanceKey + ".txt");
+        }
+
         /// <summary>Replace the file's DACL with one that grants only the current user.</summary>
         public static void ProtectUserFile(string path)
         {
@@ -1081,9 +1114,158 @@ namespace AutoClipper.Launcher
         }
 
         /// <summary>
-        /// Whether a parsed process command line passes AutoClipper's profile folder via a real
-        /// <c>--user-data-dir=&lt;dir&gt;</c> or <c>--user-data-dir &lt;dir&gt;</c> argument.
-        /// Substrings inside other arguments (such as a script body or another flag) never match.
+        /// Parse a WMI DMTF timestamp (<c>YYYYMMDDHHMMSS.ffffff+OOO</c> or <c>-OOO</c>, where
+        /// <c>OOO</c> is the UTC offset in minutes) into an exact UTC Win32 FILETIME, preserving
+        /// the recorded timezone offset on non-UTC machines.
+        /// </summary>
+        public static bool TryParseWmiCreationDateToFileTimeUtc(string dmtf, out long fileTimeUtc)
+        {
+            fileTimeUtc = 0;
+            if (string.IsNullOrEmpty(dmtf) || dmtf.Length < 25)
+            {
+                return false;
+            }
+            int year;
+            int month;
+            int day;
+            int hour;
+            int minute;
+            int second;
+            int microseconds;
+            int offsetMinutes;
+            char sign = dmtf[21];
+            if ((sign != '+' && sign != '-') || dmtf[14] != '.')
+            {
+                return false;
+            }
+            if (!int.TryParse(dmtf.Substring(0, 4), NumberStyles.None, CultureInfo.InvariantCulture, out year)
+                || !int.TryParse(dmtf.Substring(4, 2), NumberStyles.None, CultureInfo.InvariantCulture, out month)
+                || !int.TryParse(dmtf.Substring(6, 2), NumberStyles.None, CultureInfo.InvariantCulture, out day)
+                || !int.TryParse(dmtf.Substring(8, 2), NumberStyles.None, CultureInfo.InvariantCulture, out hour)
+                || !int.TryParse(dmtf.Substring(10, 2), NumberStyles.None, CultureInfo.InvariantCulture, out minute)
+                || !int.TryParse(dmtf.Substring(12, 2), NumberStyles.None, CultureInfo.InvariantCulture, out second)
+                || !int.TryParse(dmtf.Substring(15, 6), NumberStyles.None, CultureInfo.InvariantCulture, out microseconds)
+                || !int.TryParse(dmtf.Substring(22, 3), NumberStyles.None, CultureInfo.InvariantCulture, out offsetMinutes))
+            {
+                return false;
+            }
+            if (sign == '-')
+            {
+                offsetMinutes = -offsetMinutes;
+            }
+            try
+            {
+                DateTimeOffset dto = new DateTimeOffset(
+                    year, month, day, hour, minute, second, TimeSpan.FromMinutes(offsetMinutes));
+                dto = dto.AddTicks(microseconds * 10L);
+                fileTimeUtc = dto.ToFileTime();
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool TryMatchUserDataDirSwitch(string arg, out bool hasEquals, out string inlineValue)
+        {
+            hasEquals = false;
+            inlineValue = null;
+            if (string.IsNullOrEmpty(arg))
+            {
+                return false;
+            }
+            string body = null;
+            if (arg.StartsWith("--", StringComparison.Ordinal))
+            {
+                body = arg.Substring(2);
+            }
+            else if (arg[0] == '-' || arg[0] == '/')
+            {
+                body = arg.Substring(1);
+            }
+            if (body == null)
+            {
+                return false;
+            }
+            if (body.StartsWith("user-data-dir=", StringComparison.OrdinalIgnoreCase))
+            {
+                hasEquals = true;
+                inlineValue = body.Substring("user-data-dir=".Length);
+                return true;
+            }
+            if (string.Equals(body, "user-data-dir", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Extract Chromium's effective <c>--user-data-dir</c> value from a parsed command line:
+        /// stops switch parsing at <c>--</c>, ignores positional arguments, and lets the last
+        /// occurrence win. Returns null when absent, relative, empty, or malformed.
+        /// </summary>
+        public static string ExtractEffectiveUserDataDir(string commandLine)
+        {
+            if (string.IsNullOrEmpty(commandLine))
+            {
+                return null;
+            }
+            List<string> argv = SplitWindowsCommandLine(commandLine);
+            string effective = null;
+            for (int i = 1; i < argv.Count; i++)
+            {
+                string arg = argv[i];
+                if (string.Equals(arg, "--", StringComparison.Ordinal))
+                {
+                    break;
+                }
+                bool hasEquals;
+                string inlineValue;
+                if (!TryMatchUserDataDirSwitch(arg, out hasEquals, out inlineValue))
+                {
+                    continue;
+                }
+                if (hasEquals)
+                {
+                    effective = inlineValue;
+                }
+                else if (i + 1 < argv.Count
+                    && !string.Equals(argv[i + 1], "--", StringComparison.Ordinal)
+                    && !argv[i + 1].StartsWith("-", StringComparison.Ordinal)
+                    && !argv[i + 1].StartsWith("/", StringComparison.Ordinal))
+                {
+                    effective = argv[++i];
+                }
+                else
+                {
+                    // Bare switch with no value overrides any earlier profile switch.
+                    effective = string.Empty;
+                }
+            }
+            if (string.IsNullOrEmpty(effective))
+            {
+                return null;
+            }
+            string trimmed = effective.Trim();
+            if (trimmed.Length == 0 || !Path.IsPathRooted(trimmed))
+            {
+                return null;
+            }
+            try
+            {
+                return Path.GetFullPath(trimmed).TrimEnd('\\', '/');
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Whether a parsed process command line's EFFECTIVE <c>--user-data-dir</c> switch matches
+        /// AutoClipper's profile folder (last switch wins, stops at <c>--</c>, positional args ignored).
         /// </summary>
         public static bool CommandLineUsesProfile(string commandLine, string profileDir)
         {
@@ -1100,39 +1282,12 @@ namespace AutoClipper.Launcher
             {
                 return false;
             }
-
-            List<string> argv = SplitWindowsCommandLine(commandLine);
-            const string prefix = "--user-data-dir=";
-            for (int i = 1; i < argv.Count; i++)
+            string effective = ExtractEffectiveUserDataDir(commandLine);
+            if (string.IsNullOrEmpty(effective))
             {
-                string arg = argv[i];
-                string value = null;
-                if (arg.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-                {
-                    value = arg.Substring(prefix.Length);
-                }
-                else if (string.Equals(arg, "--user-data-dir", StringComparison.OrdinalIgnoreCase) && i + 1 < argv.Count)
-                {
-                    value = argv[++i];
-                }
-                if (string.IsNullOrEmpty(value))
-                {
-                    continue;
-                }
-                try
-                {
-                    string actual = Path.GetFullPath(value.Trim()).TrimEnd('\\', '/');
-                    if (string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
-                    {
-                        return true;
-                    }
-                }
-                catch
-                {
-                    // Ignore malformed path argument values.
-                }
+                return false;
             }
-            return false;
+            return string.Equals(effective, expected, StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>Whether a parsed Chromium command line carries a <c>--type=...</c> child process flag.</summary>
@@ -1141,6 +1296,10 @@ namespace AutoClipper.Launcher
             List<string> argv = SplitWindowsCommandLine(commandLine);
             for (int i = 1; i < argv.Count; i++)
             {
+                if (string.Equals(argv[i], "--", StringComparison.Ordinal))
+                {
+                    break;
+                }
                 if (argv[i].StartsWith("--type=", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(argv[i], "--type", StringComparison.OrdinalIgnoreCase))
                 {

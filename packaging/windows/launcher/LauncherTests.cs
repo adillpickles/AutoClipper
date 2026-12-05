@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.IO.Pipes;
+using System.Management;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.AccessControl;
@@ -33,8 +34,9 @@ namespace AutoClipper.Launcher
             Run("CheckEnvironment validates stamp extras lock and base interpreter", TestEnvironmentStamp);
             Run("ParseUvOutputLine advances progress", TestParseUvOutputLine);
             Run("FindAppModeBrowsers checks registry Program Files and per-user installs", TestFindAppModeBrowsers);
-            Run("CommandLineUsesProfile parses argv and rejects decoys", TestCommandLineUsesProfile);
-            Run("Browser cleanup verifies handle identity and spares decoys", TestBrowserCleanupIdentityAndDecoys);
+            Run("CommandLineUsesProfile parses effective profile and stops at --", TestCommandLineUsesProfile);
+            Run("WMI CreationDate converts non-UTC offsets to exact UTC FILETIME", TestWmiCreationDateUtcConversion);
+            Run("Browser cleanup verifies handle identity, private state, and live profile", TestBrowserCleanupIdentityAndDecoys);
             Run("QuoteArg handles spaces and quotes", TestQuoteArg);
             Run("BuildBackendServeArguments emits serve flags", TestBuildBackendServeArguments);
             Run("TranslateFriendlyError covers every stage and hides traces", TestTranslateFriendlyError);
@@ -392,6 +394,7 @@ namespace AutoClipper.Launcher
         private static void TestCommandLineUsesProfile()
         {
             string profile = @"C:\Users\Test User\AppData\Local\AutoClipper\edge-profile";
+            string other = @"C:\Users\Test User\AppData\Local\Other\profile";
             Assert(
                 LauncherLogic.CommandLineUsesProfile(
                     "\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" --app=http://127.0.0.1:47300 --user-data-dir=\"" + profile + "\" --no-first-run",
@@ -417,6 +420,44 @@ namespace AutoClipper.Launcher
                     "chrome.exe --user-data-dir=C:\\Temp\\other-profile",
                     profile),
                 "different profile does not match");
+            // Duplicate switches: Chromium's last occurrence wins.
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    "chrome.exe --user-data-dir=\"" + profile + "\" --user-data-dir=\"" + other + "\"",
+                    profile),
+                "duplicate switch overridden by other profile must not match");
+            Assert(
+                LauncherLogic.CommandLineUsesProfile(
+                    "chrome.exe --user-data-dir=\"" + other + "\" --user-data-dir=\"" + profile + "\"",
+                    profile),
+                "duplicate switch ending on app profile matches");
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    "chrome.exe --user-data-dir=\"" + profile + "\" --user-data-dir=",
+                    profile),
+                "empty later switch clears effective profile");
+            // Positional arguments after -- must never count as switches.
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    "chrome.exe --user-data-dir=\"" + other + "\" -- --user-data-dir=\"" + profile + "\"",
+                    profile),
+                "positional arg after -- must not override switch");
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    "chrome.exe -- --user-data-dir=\"" + profile + "\"",
+                    profile),
+                "positional arg after -- with no prior switch must not match");
+            Assert(
+                LauncherLogic.CommandLineUsesProfile(
+                    "chrome.exe --user-data-dir=\"" + profile + "\" -- https://example.com",
+                    profile),
+                "switch before -- still matches");
+            // Relative profile path cannot be established safely.
+            Assert(
+                !LauncherLogic.CommandLineUsesProfile(
+                    "chrome.exe --user-data-dir=edge-profile",
+                    profile),
+                "relative profile path must not match");
             // Decoys with the flag embedded inside another argument must NEVER match.
             Assert(
                 !LauncherLogic.CommandLineUsesProfile(
@@ -435,12 +476,74 @@ namespace AutoClipper.Launcher
                 "flag as value of another option must not match");
         }
 
+        private static void TestWmiCreationDateUtcConversion()
+        {
+            long estTicks;
+            Assert(LauncherLogic.TryParseWmiCreationDateToFileTimeUtc("20261205143012.345678-300", out estTicks), "parse EST offset");
+            long expectedEstUtc = new DateTimeOffset(2026, 12, 5, 19, 30, 12, TimeSpan.Zero).AddTicks(3456780L).ToFileTime();
+            Assert(estTicks == expectedEstUtc, "EST (-300 min) converts to exact UTC FILETIME");
+
+            long istTicks;
+            Assert(LauncherLogic.TryParseWmiCreationDateToFileTimeUtc("20261205143012.000000+330", out istTicks), "parse IST offset");
+            long expectedIstUtc = new DateTimeOffset(2026, 12, 5, 9, 0, 12, TimeSpan.Zero).ToFileTime();
+            Assert(istTicks == expectedIstUtc, "IST (+330 min) converts to exact UTC FILETIME");
+
+            long utcTicks;
+            Assert(LauncherLogic.TryParseWmiCreationDateToFileTimeUtc("20261205193012.000000+000", out utcTicks), "parse UTC offset");
+            Assert(utcTicks == new DateTimeOffset(2026, 12, 5, 19, 30, 12, TimeSpan.Zero).ToFileTime(), "UTC (+000) exact match");
+
+            long bad;
+            Assert(!LauncherLogic.TryParseWmiCreationDateToFileTimeUtc("not-a-timestamp", out bad), "reject malformed DMTF");
+
+            // Compare the live current process's WMI CreationDate against GetProcessTimes on this machine's timezone.
+            int selfPid = Process.GetCurrentProcess().Id;
+            string wmiRaw = null;
+            using (ManagementObjectSearcher searcher = new ManagementObjectSearcher(
+                "SELECT CreationDate FROM Win32_Process WHERE ProcessId = " + selfPid))
+            using (ManagementObjectCollection results = searcher.Get())
+            {
+                foreach (ManagementBaseObject item in results)
+                {
+                    using (item)
+                    {
+                        wmiRaw = item["CreationDate"] as string;
+                        break;
+                    }
+                }
+            }
+            Assert(!string.IsNullOrEmpty(wmiRaw), "read own WMI CreationDate");
+            long wmiUtc;
+            Assert(LauncherLogic.TryParseWmiCreationDateToFileTimeUtc(wmiRaw, out wmiUtc), "parse own WMI CreationDate");
+            long handleUtc;
+            string selfExe;
+            Assert(NativeMethods.TryGetProcessIdentity(Process.GetCurrentProcess().Handle, out handleUtc, out selfExe), "read own handle times");
+            long diffTicks = Math.Abs(wmiUtc - handleUtc);
+            Assert(diffTicks < TimeSpan.TicksPerSecond,
+                "WMI UTC FILETIME must match GetProcessTimes within 1s on non-UTC hosts, diff=" + diffTicks);
+        }
+
         private static void TestBrowserCleanupIdentityAndDecoys()
         {
             string dir = Path.Combine(Path.GetTempPath(), "ac-browser-cleanup-" + Guid.NewGuid().ToString("N"));
             string profileDir = Path.Combine(dir, "edge-profile");
-            string statePath = Path.Combine(dir, "browser-session.txt");
+            string otherProfileDir = Path.Combine(dir, "other-profile");
+            string fakeLocalAppData = Path.Combine(dir, "localappdata");
+            string statePath = LauncherLogic.BrowserStatePath(fakeLocalAppData, "abcdef0123456789");
             Directory.CreateDirectory(profileDir);
+            Directory.CreateDirectory(otherProfileDir);
+
+            // Private state directory gets a current-user-only protected DACL.
+            string stateDir = Path.GetDirectoryName(statePath);
+            LauncherLogic.EnsureProtectedDirectory(stateDir);
+            DirectorySecurity dirSec = Directory.GetAccessControl(stateDir);
+            Assert(dirSec.AreAccessRulesProtected, "state directory disables ACL inheritance");
+            AuthorizationRuleCollection dirRules = dirSec.GetAccessRules(true, true, typeof(SecurityIdentifier));
+            SecurityIdentifier currentUser;
+            using (WindowsIdentity id = WindowsIdentity.GetCurrent())
+            {
+                currentUser = id.User;
+            }
+            Assert(dirRules.Count == 1 && dirRules[0].IdentityReference.Equals(currentUser), "state directory grants only current user");
 
             // Round-trip BrowserProcessRecord formatting and parsing.
             BrowserProcessRecord sample = new BrowserProcessRecord();
@@ -474,7 +577,7 @@ namespace AutoClipper.Launcher
                 int decoySession;
                 Assert(decoy.TryGetIdentity(out decoyStart, out decoyExe, out decoySession), "read decoy identity");
 
-                // Write a stale record with the decoy's PID but wrong exe/start time (simulates PID reuse).
+                // 1. Tampered record pointing to decoy PID with mismatched exe must spare decoy.
                 BrowserProcessRecord wrongExe = new BrowserProcessRecord();
                 wrongExe.Pid = decoy.Id;
                 wrongExe.StartTicks = decoyStart;
@@ -484,22 +587,35 @@ namespace AutoClipper.Launcher
                 LauncherLogic.WriteProtectedFileAtomic(statePath, LauncherLogic.FormatBrowserRecord(wrongExe));
 
                 List<string> logs = new List<string>();
-                BrowserSession.EndStaleProfileBrowsers(profileDir, statePath, @"C:\Fake\msedge.exe", delegate(string m) { logs.Add(m); });
+                BrowserSession.EndStaleProfileBrowsers(
+                    profileDir, statePath, new string[] { @"C:\Fake\msedge.exe" }, delegate(string m) { logs.Add(m); });
                 Assert(!decoy.HasExited, "decoy with profile inside another arg and mismatched exe must survive");
 
-                // Wrong start time must also spare the process.
+                // 2. Even if a record matches the decoy's EXACT pid/startTicks/exe/session AND exe is
+                // in allowedBrowsers, it must STILL be spared when the live effective profile doesn't match!
+                BrowserProcessRecord exactHandleWrongProfile = new BrowserProcessRecord();
+                exactHandleWrongProfile.Pid = decoy.Id;
+                exactHandleWrongProfile.StartTicks = decoyStart;
+                exactHandleWrongProfile.ExePath = decoyExe;
+                exactHandleWrongProfile.SessionId = decoySession;
+                exactHandleWrongProfile.ProfileDir = profileDir;
+                LauncherLogic.WriteProtectedFileAtomic(statePath, LauncherLogic.FormatBrowserRecord(exactHandleWrongProfile));
+                BrowserSession.EndStaleProfileBrowsers(
+                    profileDir, statePath, new string[] { decoyExe }, delegate(string m) { logs.Add(m); });
+                Assert(!decoy.HasExited, "recorded PID whose live effective profile does not match must survive");
+
+                // 3. Wrong start time / wrong session must spare the process.
                 Assert(!NativeMethods.TryTerminateVerifiedProcess(
                     decoy.Id, decoyStart + 100000, 0, decoyExe, decoySession, 1000, delegate(string m) { logs.Add(m); }),
                     "mismatched start time must not terminate");
                 Assert(!decoy.HasExited, "decoy survived mismatched start time");
 
-                // Wrong session ID must also spare the process.
                 Assert(!NativeMethods.TryTerminateVerifiedProcess(
                     decoy.Id, decoyStart, 0, decoyExe, decoySession + 99, 1000, delegate(string m) { logs.Add(m); }),
                     "mismatched session must not terminate");
                 Assert(!decoy.HasExited, "decoy survived mismatched session");
 
-                // Exact verified identity terminates cleanly.
+                // 4. Exact verified identity terminates cleanly.
                 Assert(NativeMethods.TryTerminateVerifiedProcess(
                     decoy.Id, decoyStart, 0, decoyExe, decoySession, 5000, delegate(string m) { logs.Add(m); }),
                     "exact verified identity terminates");

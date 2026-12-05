@@ -206,7 +206,7 @@ namespace AutoClipper.Launcher
                 using (Mutex appRunningMutex = new Mutex(false, @"Local\AutoClipper-Running", out unused))
                 {
                     GC.KeepAlive(appRunningMutex);
-                    exitCode = RunPrimaryInstance(installDir, dataDir, logsDir, options, pipeName);
+                    exitCode = RunPrimaryInstance(installDir, dataDir, logsDir, defaultLocalAppData, instanceKey, options, pipeName);
                 }
                 try { instanceMutex.ReleaseMutex(); } catch { }
             }
@@ -297,6 +297,8 @@ namespace AutoClipper.Launcher
             string installDir,
             string dataDir,
             string logsDir,
+            string defaultLocalAppData,
+            string instanceKey,
             LaunchOptions options,
             string pipeName)
         {
@@ -307,7 +309,7 @@ namespace AutoClipper.Launcher
             Icon appIcon = options.NoBrowser ? null : LoadAppIcon(installDir);
             string appDir = Path.Combine(installDir, "app");
             string profileDir = Path.Combine(dataDir, "edge-profile");
-            string browserStatePath = Path.Combine(dataDir, "browser-session.txt");
+            string browserStatePath = LauncherLogic.BrowserStatePath(defaultLocalAppData, instanceKey);
 
             NativeMethods.ChildProcessJob setupJob;
             try
