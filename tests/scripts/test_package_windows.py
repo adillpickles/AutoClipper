@@ -792,17 +792,20 @@ def test_windows_launcher_survives_minimize_and_recovers_from_forced_restart(
     wm_close = 0x0010
 
     def _wait_browser_state(prev_pid: int | None = None) -> tuple[int, int]:
-        deadline = time.monotonic() + 20.0
+        launcher_log = data_dir / "logs" / "launcher.log"
+        deadline = time.monotonic() + 25.0
         while time.monotonic() < deadline:
-            if state_file.is_file():
+            if state_file.is_file() and launcher_log.is_file():
                 raw = state_file.read_text(encoding="utf-8").strip()
+                log_text = launcher_log.read_text(encoding="utf-8")
                 if "," in raw:
                     h_str, p_str = raw.split(",", 1)
                     hwnd_val, pid_val = int(h_str), int(p_str)
-                    if pid_val != prev_pid and _win_pid_alive(pid_val):
+                    marker = f"App window ready hwnd={hwnd_val} pid={pid_val}"
+                    if pid_val != prev_pid and _win_pid_alive(pid_val) and marker in log_text:
                         return hwnd_val, pid_val
             time.sleep(0.1)
-        raise TimeoutError("Stub browser window did not appear.")
+        raise TimeoutError("Stub browser window was not tracked by the launcher in time.")
 
     proc1 = subprocess.Popen(cmd, env=env)
     browser_pid1 = 0
