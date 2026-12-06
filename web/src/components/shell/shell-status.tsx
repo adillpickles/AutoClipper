@@ -104,7 +104,7 @@ export function ShellStatus({ compact = false }: { compact?: boolean }) {
   const sample = isSampleMode();
   return (
     <div className="flex shrink-0 items-center gap-1.5">
-      {sample && <TakeTourButton />}
+      {sample && <TakeTourButton compact={compact} />}
       {mock && <MockDataStatus mock={mock} compact={compact} />}
       <PreflightStatus />
     </div>

@@ -485,28 +485,43 @@ export function Walkthrough({
     if (active && target.missing && step?.ifMissing === "skip") advance();
   }, [active, target.missing, step, advance]);
 
-  // Bring the target into view once per step, and again when the window changes size (a phone
-  // turned, a desktop window narrowed to a phone's width).
+  // Bring the target into view once per step, again when the window changes size (a phone
+  // turned, a desktop window narrowed to a phone's width) and again when the target is a new
+  // element (the page swapped views under the same step).
   const scrolledFor = useRef<string | null>(null);
+  const scrolledTo = useRef<Element | null>(null);
   const stepKey = `${state.status}:${index}`;
   const scrollKey = `${stepKey}:${viewport.width}x${viewport.height}`;
   useEffect(() => {
     const element = target.element;
-    if (!active || !element || scrolledFor.current === scrollKey) {
+    if (
+      !active ||
+      !element ||
+      (scrolledFor.current === scrollKey && scrolledTo.current === element)
+    ) {
       return;
     }
     scrolledFor.current = scrollKey;
-    const rect = element.getBoundingClientRect();
-    const height = window.innerHeight;
-    const shows =
-      rect.top >= 0 && rect.top <= height - Math.min(rect.height, height * 0.4);
-    if (!shows && typeof element.scrollIntoView === "function") {
-      element.scrollIntoView({
-        block: rect.height > window.innerHeight ? "start" : "center",
-        inline: "nearest",
-        behavior: reducedMotion ? "auto" : "smooth",
-      });
-    }
+    scrolledTo.current = element;
+    const bringIntoView = (behavior: ScrollBehavior) => {
+      const rect = element.getBoundingClientRect();
+      const height = window.innerHeight;
+      const shows =
+        rect.top >= 0 &&
+        rect.top <= height - Math.min(rect.height, height * 0.4);
+      if (!shows && typeof element.scrollIntoView === "function") {
+        element.scrollIntoView({
+          block: rect.height > height ? "start" : "center",
+          inline: "nearest",
+          behavior,
+        });
+      }
+    };
+    bringIntoView(reducedMotion ? "auto" : "smooth");
+    // A page still settling (a view that just swapped in, media sizing itself) can cut a smooth
+    // scroll short; check once more when it's done.
+    const retry = window.setTimeout(() => bringIntoView("auto"), 900);
+    return () => window.clearTimeout(retry);
   }, [active, target.element, scrollKey, reducedMotion]);
 
   const shown =
@@ -803,8 +818,10 @@ export function Walkthrough({
               {step.action?.hint}
             </p>
           ) : (
-            !phone && (
+            !phone &&
+            !(last && finishExtra) && (
               // The keys that step the tour, for anyone who'd rather not reach for the mouse.
+              // The end card with an extra action has no room for them.
               <span
                 aria-hidden="true"
                 className="mr-auto flex items-center gap-1 text-2xs text-ink-tertiary"

@@ -23,14 +23,17 @@ import { SampleTour } from "./sample-tour";
  * The top bar's one sample-mode control: start the guided tour over. Nothing else says "sample":
  * the tour starts by itself, and the actions that need the app explain themselves.
  */
-export function TakeTourButton() {
+export function TakeTourButton({ compact = false }: { compact?: boolean }) {
   return (
     <Button
       variant="ghost"
       size="sm"
       data-tour-trigger=""
       onClick={startSampleTour}
-      className="text-ink-secondary"
+      // A phone's editor bar needs its room for the clip title and the export buttons.
+      className={
+        compact ? "text-ink-secondary max-sm:hidden" : "text-ink-secondary"
+      }
     >
       Take the tour
     </Button>
