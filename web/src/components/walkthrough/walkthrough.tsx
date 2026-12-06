@@ -390,12 +390,11 @@ export function Walkthrough({
   const [doneSteps, setDoneSteps] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  // A new run (the walkthrough ended, or started over at its first step) forgets them.
-  const runKey = running && index > 0;
-  const [doneRunKey, setDoneRunKey] = useState(runKey);
-  if (doneRunKey !== runKey) {
-    setDoneRunKey(runKey);
-    if (!runKey && doneSteps.size > 0) setDoneSteps(new Set());
+  // Ending the walkthrough (skipped, finished or suspended) forgets them.
+  const [doneWhileRunning, setDoneWhileRunning] = useState(running);
+  if (doneWhileRunning !== running) {
+    setDoneWhileRunning(running);
+    if (!running && doneSteps.size > 0) setDoneSteps(new Set());
   }
   const done =
     step?.action !== undefined && (target.done || doneSteps.has(step.id));

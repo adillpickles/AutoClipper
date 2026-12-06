@@ -62,9 +62,10 @@ uv run python scripts/export_sample.py \
 
 - It packages only finished, current, captioned renders that already exist in the source library
   (never calling `POST /exports`). Confirmed language drops (`reason: "language"`) and unverifiable
-  captions (`reason: "captions_unverified"`) are tracked separately so only confirmed language
-  drops appear in the `"hidden for language"` label.
-- Kept clips preserve their original ranks, scores, grades, `window_scores` (filtering
+  captions (`reason: "captions_unverified"`) are counted separately in `curation` (for the export
+  report; the app shows no label).
+- Kept clips are numbered 1..N in rank order (a dropped clip leaves no gap) and keep their scores,
+  grades, `window_scores` (filtering
   `candidate_peaks` to kept candidates) and `viewer_moments`. By default the exporter **fails** if
   any exported job is missing `window_scores` or `viewer_moments` (including when viewer clips were
   unavailable, telling the operator to retry collection; pass `--allow-legacy-results` only when
@@ -74,9 +75,10 @@ uv run python scripts/export_sample.py \
   overlap the source library or each other. Both folders and any separate transcript log are built
   in staging first and swapped transactionally, keeping all backups until every swap succeeds and
   restoring every prior path on failure.
-- Clips are re-encoded for the web (720×1280 H.264, capped near 0.9 Mbit/s; the source video
-  640×360, the moment plus 4 s each side), so a 45 s clip is about 3–5 MB. Media never go into
-  git: `web/public/sample/` and `artifacts/` are git-ignored.
+- Clips are re-encoded for the web: 720×1280 H.264 and the source video (the moment plus 4 s each
+  side) 1280×720, both CRF-capped near 3 Mbit/s (`--clip-bitrate`, `--source-bitrate`,
+  `--source-height`), so a 45 s clip and its source are about 25–35 MB together. Media never go
+  into git: `web/public/sample/` and `artifacts/` are git-ignored.
 
 ### Step 3: visually review burned-in captions and approve
 
@@ -119,8 +121,13 @@ uv run python scripts/export_sample.py \
   index export entries must match validated candidate exports, and any stray file fails);
 - every listed job carries both `#360`'s `window_scores` and `viewer_moments` (unless
   `--allow-legacy-results` is passed); and
+- the approval record is the current review format (an older record, made from sheets that could
+  miss cues, is refused and its approvals are never carried into a new review); and
 - every packaged captioned `export_id` is marked `"approved": true` with a matching `clip_sha256`
   (and `"full_playback": true` when `needs_full_playback` is true).
+
+If a swap fails and putting a previous folder back fails too (a second Windows lock), the exporter
+says which target wasn't restored and keeps the backup folder holding its previous files.
 
 Update the two job IDs in `site/index.html` (§ Try it yourself) to `<KAI_JOB_ID>` and
 `<CASEOH_JOB_ID>` when publishing `sample-data-v2`.
@@ -217,6 +224,6 @@ NEXT_PUBLIC_API_MODE=sample SAMPLE_DATA_DIR=public/sample npm run build:sample
 npm run start -- --port 3820                   # then open http://127.0.0.1:3820/library
 ```
 
-The tour starts on the first visit to a results page (or with `?tour=1`); the banner's
+Opening the sample starts the tour (the first visit, or `?tour=1` on any page); the top bar's
 "Take the tour" starts it over. The e2e tests (`npm run test:e2e:sample`) use a synthetic set
 instead, so they need no real media ([testing](testing.md#end-to-end-tests-web)).

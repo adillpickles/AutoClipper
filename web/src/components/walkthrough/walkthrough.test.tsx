@@ -151,6 +151,107 @@ describe("Walkthrough", () => {
     expect(status()).toBe("skipped:0");
   });
 
+  it("dims the page around the target, and the whole page for a step without one", async () => {
+    render(<Harness steps={STEPS} />);
+    fireEvent.click(screen.getByText("Start"));
+    await screen.findByRole("heading", { name: "First" });
+    const spot = document.querySelector<HTMLElement>(
+      "[data-walkthrough-spotlight]",
+    );
+    expect(spot).not.toBeNull();
+    // The hole sits on the target (100, 100) with the ring's gap around it.
+    expect(spot!.style.top).toBe("94px");
+    expect(spot!.style.width).toBe("92px");
+    expect(spot!.className).toContain("pointer-events-none");
+    // The keys that step it are shown.
+    expect(card()!.querySelectorAll("kbd")).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Next" }));
+    await screen.findByRole("heading", { name: "Last" });
+    const whole = document.querySelector<HTMLElement>(
+      "[data-walkthrough-spotlight]",
+    );
+    expect(whole!.className).toContain("inset-0");
+    expect(card()!.querySelectorAll("kbd")).toHaveLength(2);
+  });
+
+  it("keeps Next off on an action step until it's done, and shows the done text", async () => {
+    let finished = false;
+    const steps: WalkthroughStep[] = [
+      {
+        id: "act",
+        target: "#two",
+        title: "Press it",
+        body: "Go on.",
+        action: {
+          hint: "Press it to continue",
+          doneOn: { kind: "dom", event: "click", selector: "#two" },
+        },
+      },
+      {
+        id: "poll",
+        target: "#one",
+        title: "Wait for it",
+        body: "Soon.",
+        action: {
+          hint: "Wait to continue",
+          isDone: () => finished,
+          doneTitle: "It's ready",
+        },
+      },
+      { id: "end", title: "End", body: "Bye." },
+    ];
+    render(<Harness steps={steps} />);
+    fireEvent.click(screen.getByText("Start"));
+    await screen.findByRole("heading", { name: "Press it" });
+    const next = () =>
+      screen.getByRole("button", { name: "Next" }) as HTMLButtonElement;
+    expect(next().disabled).toBe(true);
+    expect(screen.getByText("Press it to continue")).toBeTruthy();
+    expect(ring()!.hasAttribute("data-pulse")).toBe(true);
+    // Neither Next nor the arrow key moves past it.
+    fireEvent.keyDown(card()!, { key: "ArrowRight" });
+    expect(status()).toBe("running:0");
+
+    // Doing the thing unlocks Next without moving on.
+    fireEvent.click(document.getElementById("two")!);
+    await waitFor(() => expect(next().disabled).toBe(false));
+    expect(status()).toBe("running:0");
+    expect(ring()!.hasAttribute("data-pulse")).toBe(false);
+    fireEvent.click(next());
+    await screen.findByRole("heading", { name: "Wait for it" });
+    expect(next().disabled).toBe(true);
+
+    finished = true;
+    expect(
+      await screen.findByRole("heading", { name: "It's ready" }),
+    ).toBeTruthy();
+    expect(next().disabled).toBe(false);
+
+    // Back to a step already done keeps it done; Skip always works.
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await screen.findByRole("heading", { name: "Press it" });
+    expect(next().disabled).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Skip the tour" }));
+    expect(status()).toBe("skipped:0");
+  });
+
+  it("tries a step's targets in order", async () => {
+    const steps: WalkthroughStep[] = [
+      {
+        id: "list",
+        target: ["#hidden", "#missing", "#two"],
+        title: "Somewhere",
+        body: "Here.",
+      },
+    ];
+    render(<Harness steps={steps} />);
+    fireEvent.click(screen.getByText("Start"));
+    await screen.findByRole("heading", { name: "Somewhere" });
+    expect(ring()).not.toBeNull();
+  });
+
   it("restarts at the first step", async () => {
     render(<Harness steps={STEPS} />);
     fireEvent.click(screen.getByText("Start"));

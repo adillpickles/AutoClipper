@@ -182,6 +182,20 @@ function sampleJobIds(): Promise<string[]> {
   return knownJobs;
 }
 
+/** Open a clip pop-up on the current results page (the List view has no pop-up to open). */
+function openClipParam(candidateId: string): void {
+  const url = new URL(window.location.href);
+  url.searchParams.set("clip", candidateId);
+  window.history.pushState({ autoclipperClip: true }, "", url);
+}
+
+/** The List view: each clip is a row with everything inline, and no pop-up of its own. */
+function inListView(): boolean {
+  return (
+    visibleElement('[data-testid="clip-row"][data-tour-candidate]') !== null
+  );
+}
+
 /** Whether the clip pop-up's video is playing. */
 function playerPlaying(): boolean {
   const video = document.querySelector<HTMLVideoElement>(PLAYER_VIDEO);
@@ -203,7 +217,8 @@ export function buildSampleTourSteps(
       placement: "right",
       title: "This stream's top moments",
       body: `Each one is ready to post: a vertical clip with captions. Open ${clipLabel}.`,
-      action: { hint: "Open the clip to continue" },
+      // In the List view Next opens it (`handleNext`); elsewhere the visitor does.
+      action: { hint: "Open the clip to continue", isDone: inListView },
       advanceOn: { kind: "page", matches: clipOpen },
     },
     {
@@ -320,7 +335,9 @@ export function SampleTour() {
     }
   }, [jobIds, context, known]);
 
-  // Resolve the tour clip for the active job.
+  // Resolve the tour clip for the active job (the card waits for it, so it never points at
+  // the wrong clip first).
+  const [resolvedJobId, setResolvedJobId] = useState<string | null>(null);
   const activeJobId =
     context?.jobId ?? (known(currentJobId) ? currentJobId : null);
   useEffect(() => {
@@ -336,8 +353,12 @@ export function SampleTour() {
           candidateId: info.tourCandidateId,
           rank: info.tourRank,
         });
+        setResolvedJobId(activeJobId);
       })
-      .catch(() => {});
+      .catch(() => {
+        // No curation info: the tour points at the first clip instead.
+        if (!cancelled) setResolvedJobId(activeJobId);
+      });
     return () => {
       cancelled = true;
     };
@@ -460,6 +481,7 @@ export function SampleTour() {
   const supported =
     currentJobId !== null &&
     known(currentJobId) &&
+    resolvedJobId === currentJobId &&
     (tourJobId === null || currentJobId === tourJobId) &&
     (onResults || onEditor);
 
@@ -498,6 +520,22 @@ export function SampleTour() {
     openClipId,
     dispatch,
   ]);
+
+  const handleNext = useCallback(
+    (step: WalkthroughStep) => {
+      if (step.id !== "open-first") return;
+      const cid =
+        targetCandidateId ??
+        document
+          .querySelector<HTMLElement>("[data-tour-candidate]")
+          ?.getAttribute("data-tour-candidate") ??
+        null;
+      if (cid === null) return;
+      expectRoute("clip-open");
+      openClipParam(cid);
+    },
+    [targetCandidateId, expectRoute],
+  );
 
   const handleBack = useCallback(
     (fromStep: WalkthroughStep, toStep: WalkthroughStep) => {
@@ -548,6 +586,7 @@ export function SampleTour() {
           Download AutoClipper
         </a>
       }
+      onNext={handleNext}
       onBack={handleBack}
       paused={note !== null}
       suspended={!supported}
