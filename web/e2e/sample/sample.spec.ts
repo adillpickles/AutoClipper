@@ -270,6 +270,12 @@ test("List and Timeline views, Back from Why, and reload suspension on Library w
         }),
       )
       .toBe(true);
+
+    // The tour survives a reload, so end it before the next width loads the page again.
+    if (vp !== widths[widths.length - 1]) {
+      await sample.tourSkip.click();
+      await expect(sample.tour).toBeHidden();
+    }
   }
 
   // Timeline view: the tour points at the clip's row there, and its Open button moves it on.
