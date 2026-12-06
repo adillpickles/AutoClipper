@@ -6,7 +6,10 @@
 - **Why** exp-004 to exp-006 all scored one validation streamer with 5 VODs. Every model
   comparison there was inconclusive, and hit rate@10 barely separates scorers (random already
   reaches 80.6%).
-- **Status** Written before the run. Results: TBD.
+- **Status** The plan below was committed before the run (`f0b4fb0b`); results added after.
+- **Code** Git commit `5fbe083a5ad9e1fbb837a107253fec47c1cb4556` on Windows 11 x64 (AMD), with
+  the locked dependencies. About 50 seconds per run; two runs wrote byte-identical
+  [`metrics.json`](metrics.json).
 
 ## Plan (fixed before the run)
 
@@ -65,6 +68,113 @@ uv run --locked python scripts/evaluate_rotation.py \
 cmp artifacts/reports/exp-007-all-streamers/metrics.json experiments/exp-007-all-streamers/metrics.json
 ```
 
+The run trains 36 models (4 rotations × 3 models × 3 seeds) into
+`artifacts/models/exp-007-all-streamers-r<N>-<model>-seed<N>/`, replacing earlier runs of the
+same IDs.
+
+**About the dataset hash.** `metrics.json` records `249bfaea…` as the manifest SHA-256, not the
+frozen `780857d8…` that exp-004 to exp-006 record. The manifest stores the build machine (git
+commit, Python version, absolute input paths, line endings), so a rebuild on another machine
+never has the same manifest hash. The tables match: rerun on this build, exp-004 and exp-006
+write their committed `metrics.json` again, apart from the manifest hash line and logistic
+regression's window average precision in exp-006 (7th decimal). exp-005's top-10 metrics match
+too; logistic regression's coefficients differ in about the 3rd decimal on this CPU (its solver,
+not the data: LightGBM's training precision and feature shares match to all 12 decimals). The
+build's counts match the frozen v1 (25 VODs, 5 streamers, 37,240 windows, 19,514 positive,
+7,119 confident negative, 2,255 moments, 12,777 clips).
+
 ## Results
 
-TBD.
+20 VODs from 4 streamers, 30,112 windows, 2,099 observed moments; every VOD counts for every
+metric. 95% VOD-bootstrap intervals; trained models are averaged per VOD over seeds 0–2.
+
+| Scorer | Top-clip recall@10 | Hit rate@10 | NDCG@10 |
+|---|---:|---:|---:|
+| Random (mean of 100 seeds) | 19.4% (14.9–24.8) | 83.1% (80.2–85.8) | 10.8% (8.0–14.4) |
+| Chat spike | 31.8% (21.5–44.8) | 75.5% (70.0–81.0) | 13.6% (7.4–21.2) |
+| Loudness | 20.6% (12.6–29.3) | 82.0% (74.5–88.0) | 13.5% (5.8–24.1) |
+| Chat + loudness | 24.6% (13.2–38.2) | 78.0% (71.5–84.0) | 16.0% (7.6–24.9) |
+| **Chat + loudness + ranking rules (the app)** | **25.8% (13.9–39.5)** | **79.0% (73.0–84.5)** | **16.8% (8.6–25.5)** |
+| Logistic regression | 36.2% (25.4–49.8) | 85.5% (80.0–90.5) | 19.8% (12.9–28.3) |
+| LightGBM, untuned | **39.1% (31.4–49.5)** | 86.8% (82.3–90.7) | **22.9% (15.2–32.0)** |
+| LightGBM, tuned | 38.2% (27.6–50.8) | **87.0% (81.3–91.3)** | 22.0% (13.7–33.0) |
+
+**Against the app's ranking** (scorer minus chat + loudness + ranking rules, per VOD; streamers
+better / worse out of 4):
+
+| Scorer | Top-clip recall@10 | Hit rate@10 | NDCG@10 | Verdict (§ 3a) |
+|---|---:|---:|---:|---|
+| Logistic regression | **+10.4 pts (+0.4 to +20.8); 3 / 0** | **+6.5 (+1.0 to +11.5); 4 / 0** | +3.0 (−4.7 to +10.4); 3 / 1 | **Beats** |
+| LightGBM, untuned | **+13.2 pts (+1.2 to +24.3); 3 / 1** | **+7.8 (+3.0 to +12.2); 4 / 0** | +6.1 (−1.8 to +13.7); 3 / 1 | **Beats** |
+| LightGBM, tuned | +12.4 pts (−1.1 to +24.9); 3 / 1 | **+8.0 (+2.2 to +13.8); 4 / 0** | +5.2 (−5.1 to +14.9); 3 / 1 | No clear difference |
+| Chat + loudness (no rules) | −1.2 pts (−3.8 to 0.0); 0 / 1 | −1.0 (−2.5 to 0.0); 0 / 2 | −0.8 (−2.3 to 0.0); 0 / 4 | |
+| Chat spike | +6.0 pts (−3.3 to +15.1); 2 / 2 | −3.5 (−10.5 to +4.0); 1 / 3 | −3.2 (−11.3 to +4.9); 2 / 2 | |
+| Loudness | −5.2 pts (−15.2 to +3.8); 1 / 2 | +3.0 (−2.5 to +9.0); 4 / 0 | −3.4 (−10.4 to +3.2); 1 / 3 | |
+| Random | −6.4 pts (−18.8 to +3.9); 1 / 3 | +4.1 (−1.3 to +10.4); 2 / 2 | −6.0 (−14.3 to +0.9); 2 / 2 | |
+
+Paired differences against plain chat + loudness are in `metrics.json`
+(`pooled.paired.chat_loudness`); they are the same story, 1 point larger.
+
+**Per streamer, top-clip recall@10** (5 VODs each; streamer A is fold 0's validation streamer
+of exp-004 to exp-006, whose numbers its baseline and model rows reproduce):
+
+| Scorer | A | B | C | D |
+|---|---:|---:|---:|---:|
+| The app (chat + loudness + rules) | 25.0% | 0.0% | 31.7% | 46.7% |
+| Logistic regression | 36.0% | 20.0% | 42.3% | 46.7% |
+| LightGBM, untuned | 29.7% | 30.7% | 51.8% | 44.2% |
+| LightGBM, tuned | 26.7% | 34.4% | 46.9% | 45.0% |
+| Random | 13.4% | 10.8% | 27.1% | 26.4% |
+
+- **Seeds matter for untuned LightGBM.** Its three seeds score 35.8%, 36.9% and 44.6% pooled
+  top-clip recall (tuned: 38.2% each; logistic regression is deterministic, 36.2%). Every seed is
+  still above the app's 25.8%.
+- **Window average precision** is higher for both LightGBM models than for any rule on every
+  streamer, and for logistic regression on A, B and C (on D it scores 0.954 against loudness's
+  0.960). All values are in `metrics.json`.
+- **Hit rate@10 is still near its ceiling.** Random reaches 83.1%; the app's ranking 79.0%, below
+  random. Top-clip recall is the metric that separates scorers.
+- **The ranking rules never hurt here.** They lift chat + loudness by 1.2 points of top-clip
+  recall (one VOD better, none worse) and NDCG on 8 VODs.
+
+## Conclusion
+
+**Yes: by the rule fixed before the run, logistic regression and untuned LightGBM both beat what
+the app ships on top-clip recall@10.** They find about 10–13 points more of each VOD's
+biggest moments (36–39% against 26%), with pooled intervals above zero and better on 3 of 4
+streamers. Hit rate@10 agrees (clear on all 4 streamers). Tuned LightGBM is as good on average
+but its interval touches zero, so it doesn't pass the rule.
+
+**For #47:** by § 3a, untuned LightGBM is the pick (39.1% against logistic regression's 36.2%).
+The gap between the two models is small and not tested; either is a defensible choice once
+#47 has weighed the product risks below.
+
+## Notes and caveats
+
+- **Close to the line.** Logistic regression's lower bound is +0.4 points, LightGBM's +1.2. Three
+  models were compared with no correction for that, and the VOD bootstrap treats 20 VODs as
+  independent though they come from 4 streamers, so the real intervals are wider. "Better on 3
+  of 4 streamers" is a consistency check, not a test.
+- **One streamer carries much of the gap.** On streamer B the app's ranking found none of the
+  biggest moments (0%, all 5 VODs) and the models found 20–34%. On D the models only tie.
+- **Untuned LightGBM varies by seed** (35.8–44.6%). The app would ship one trained model, not a
+  seed average.
+- **Product risks, unmeasured here.** With a model the app's ranking rules switch off, a VOD
+  missing chat or audio fails instead of degrading, and the model must ship with the app. All
+  five pilot streamers are very large channels; behaviour on small channels is unknown.
+- **Logistic regression is slightly platform-dependent** (its coefficients differ in the 3rd
+  decimal between machines; its top-10 results didn't change). LightGBM and the rules are exact.
+- **Not the test streamer.** It stays held out for the final write-up (#49).
+
+### For the How it works page
+
+Twenty streams from four streamers; "Biggest clips found" = top-clip recall@10. The LightGBM
+row is the untuned model (pooled means from `metrics.json`, rounded). Caption idea: "Twenty
+streams, four streamers: the trained models find more of the biggest moments."
+
+| | Biggest clips found | Top-10 picks viewers also clipped |
+|---|---:|---:|
+| Random | 19% | 83% |
+| Chat + loudness (the app today) | 26% | 79% |
+| Logistic regression | 36% | 86% |
+| LightGBM | 39% | 87% |
