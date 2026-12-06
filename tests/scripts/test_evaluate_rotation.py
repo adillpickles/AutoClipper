@@ -13,14 +13,17 @@ from pydantic import ValidationError
 
 from autoclipper.analysis import Candidate
 from autoclipper.labels.dataset import build_dataset
+from autoclipper.models import train as train_module
 from autoclipper.models.candidates import CandidateParams, MomentInput, generate_candidates
 from autoclipper.models.ranking_rules import load_ranking_rules
 from autoclipper.models.train import TrainConfig, rotate_validation, train
+from autoclipper.models.trained import TrainedScorer
 from autoclipper.synthetic import generate_dataset
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = ROOT / "experiments/exp-007-all-streamers/config.yaml"
 TABLES = Path("processed/datasets/v1")
+APP = evaluate_rotation.APP_SCORER
 
 
 def _relabel_both_classes(root: Path) -> None:
@@ -90,8 +93,39 @@ def test_report_is_reproducible_and_never_reads_the_test_streamer(
     vods = pl.read_parquet(dataset / TABLES / "vods.parquet")
     test_vods = set(vods.filter(pl.col("broadcaster_id").is_in(test))["video_id"])
     other_vods = set(vods["video_id"]) - test_vods
+    owner_of_vod = dict(zip(vods["video_id"], vods["broadcaster_id"], strict=True))
+    non_test = set(manifest["folds"][0]["train"] + manifest["folds"][0]["val"])
     seen: set[str] = set()
     validated: list[str] = []
+    fitted: list[set[str]] = []  # the streamers whose rows each fit received
+    measured: list[set[str]] = []  # the streamers of the rows each _metrics call scored
+    scanned: set[str] = set()  # every VOD a table scan was allowed to return
+
+    def owners(window_ids: Sequence[str]) -> set[str]:
+        return {owner_of_vod[w.rsplit(":", 1)[0]] for w in window_ids}
+
+    real_fit = TrainedScorer.fit
+    real_metrics = train_module._metrics  # pyright: ignore[reportPrivateUsage]
+    real_scan = train_module.scan_allowed
+
+    def spy_fit(
+        self: TrainedScorer, features: pl.DataFrame, *args: object, **kw: object
+    ) -> TrainedScorer:
+        fitted.append(owners(features["window_id"].to_list()))
+        return real_fit(self, features, *args, **kw)  # pyright: ignore[reportArgumentType]
+
+    def spy_metrics(scorer: object, rows: pl.DataFrame, columns: object) -> object:
+        measured.append(owners(rows["window_id"].to_list()))
+        return real_metrics(scorer, rows, columns)  # pyright: ignore[reportArgumentType]
+
+    def spy_scan(path: Path, video_ids: Sequence[str]) -> pl.LazyFrame:
+        scanned.update(video_ids)
+        frame = real_scan(path, video_ids)
+        loaded = frame.collect()
+        key = "video_id" if "video_id" in loaded.columns else "window_id"
+        vods_loaded = {v.rsplit(":", 1)[0] if key == "window_id" else v for v in loaded[key]}
+        assert vods_loaded <= set(video_ids)
+        return frame
 
     def check_discovery(
         scores: pl.DataFrame,
@@ -110,7 +144,19 @@ def test_report_is_reproducible_and_never_reads_the_test_streamer(
         assert validation_streamer is not None
         assert validation_streamer not in test
         validated.append(validation_streamer)
-        return train(config, validation_streamer=validation_streamer, **kwargs)  # pyright: ignore[reportArgumentType]
+        fitted.clear()
+        measured.clear()
+        run = train(config, validation_streamer=validation_streamer, **kwargs)  # pyright: ignore[reportArgumentType]
+        # The rows actually used, by owner: fit gets exactly the other three non-test streamers,
+        # validation exactly the rotation's one, and the test streamer appears in neither.
+        assert fitted == [non_test - {validation_streamer}]
+        assert measured == [non_test - {validation_streamer}, {validation_streamer}]
+        return run
+
+    monkeypatch.setattr(TrainedScorer, "fit", spy_fit)
+    monkeypatch.setattr(train_module, "_metrics", spy_metrics)
+    monkeypatch.setattr(train_module, "scan_allowed", spy_scan)
+    monkeypatch.setattr(evaluate_rotation, "scan_allowed", spy_scan)
 
     monkeypatch.setattr(evaluate_rotation, "generate_candidates", check_discovery)
     monkeypatch.setattr(evaluate_rotation, "train", check_training)
@@ -130,6 +176,7 @@ def test_report_is_reproducible_and_never_reads_the_test_streamer(
         )
     assert seen == other_vods
     assert not seen & test_vods
+    assert scanned == other_vods  # no table scan was ever allowed a test VOD
     assert first.read_bytes() == second.read_bytes()
     # Each of the four non-test streamers is validated once per model and seed, fold 0's first.
     rotations = list(dict.fromkeys(validated))
@@ -188,6 +235,33 @@ def test_rotation_zero_reproduces_the_saved_fold_evaluation(dataset: Path, tmp_p
     paired = rotated["rotations"][0]["paired"]["chat_loudness"]["lightgbm_tuned"]
     for metric in ("hit_rate_at_10", "top_clip_recall_at_10"):
         assert paired[metric] == saved["paired_vs_baselines"]["chat_loudness"][metric]
+
+
+def test_the_app_row_is_the_shipped_rules_not_the_plain_baseline(
+    dataset: Path, tmp_path: Path
+) -> None:
+    raw = yaml.safe_load(CONFIG.read_bytes())
+    one_model = {"logreg": raw["models"]["logreg"]}
+
+    def app_rows(name: str, rules: dict[str, object]) -> list[tuple[object, object]]:
+        report = as_json(
+            evaluate_rotation.run_experiment(
+                config(models=one_model, ranking_rules=rules), dataset, tmp_path / name
+            )
+        )
+        return [
+            (r["window_average_precision"]["chat_loudness"], r["window_average_precision"][APP])
+            for r in report["rotations"]
+        ]
+
+    shipped = app_rows("shipped", raw["ranking_rules"])
+    turned_off = app_rows("off", {**raw["ranking_rules"], "enabled": False})
+
+    # The shipped rules reorder this data's windows, so the app row differs from plain
+    # chat + loudness; with the rules off, it is the plain baseline exactly.
+    assert any(plain != app for plain, app in shipped)
+    assert all(plain == app for plain, app in turned_off)
+    assert [plain for plain, _ in shipped] == [plain for plain, _ in turned_off]
 
 
 def test_paired_difference_is_scorer_minus_reference() -> None:

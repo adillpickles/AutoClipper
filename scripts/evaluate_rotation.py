@@ -6,27 +6,36 @@ non-test streamers, so rotation 0 is the saved fold itself (and reproduces exp-0
 each rotation the same candidate generator and evaluation as exp-004 score:
 
 - the four baselines (random as the mean of seeds 0-99);
-- ``chat_loudness_rules``: chat + loudness with the #192 ranking rules on top, what the app ships
-  (`autoclipper.analyze` with its default scorer, in zero-clip mode: no viewer clips during
-  discovery and no pause snapping, like every other row);
+- ``chat_loudness_rules``: the shipped scoring rules in the independent-discovery benchmark.
+  That is chat + loudness with the #192 ranking rules on top, the default scorer of
+  `autoclipper.analyze`, run here like every other row: without viewer clips and without audio
+  pause snapping. Live analysis adds both (viewer-clip moments join the candidates, and edges
+  snap to pauses), so this row measures the shipped scoring and ranking, not the full app;
 - each configured model, trained per rotation with every training seed and averaged per VOD over
   the seeds.
 
 The report gives, per rotation and pooled over every validation VOD: hit rate@10, top-clip
 recall@10 and NDCG@10 with 95% VOD-bootstrap intervals; paired per-VOD differences of every
-scorer against plain chat + loudness and against the app's ranking, with how many streamers each
-is better or worse on; window average precision per rotation; and the decision rule of
-docs/ml/evaluation.md § 3a applied to each model.
+scorer against plain chat + loudness and against the shipped rules, with how many streamers each
+is better or worse on; window average precision per rotation; the decision rule of
+docs/ml/evaluation.md § 3a applied to each model; and, beside the rule, sensitivity checks that
+treat the streamer as the unit (see `sensitivity`).
 
-The test streamer is never read past the checksum: no window, label, moment or clip of its VODs
-is scored, trained on or evaluated. The output holds no streamer or VOD IDs, timestamps or paths,
-so a rerun on the same inputs writes the same bytes.
+The test streamer's rows are never loaded. Each table's SHA-256 is checked over its bytes, the
+VOD table's two ID columns map VODs to streamers, and every table is then scanned with only the
+non-test streamers' VODs (`autoclipper.labels.allowed` states the exact byte boundary: the
+reader decodes the other VODs' key column to filter them, never their other columns). Training
+does the same with its rotation's streamers. No window, label, feature, moment or clip of a test
+VOD is materialized, scored, trained on or evaluated. The output holds no streamer or VOD IDs,
+timestamps or paths, so a rerun on the same inputs writes the same bytes.
 """
 
 import argparse
 import hashlib
+import itertools
 import json
 import logging
+import math
 import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -50,6 +59,7 @@ from autoclipper.eval.harness import (
     evaluate_mean,
 )
 from autoclipper.eval.metrics import TOL_S, TOP_CLIPS, TOP_K
+from autoclipper.labels.allowed import allowed_video_ids, file_sha256, scan_allowed
 from autoclipper.labels.splits import validate_version
 from autoclipper.models.base import load_scorer, make_scorer
 from autoclipper.models.baselines import BASELINES, RANDOM_SEEDS, random_scorers
@@ -60,9 +70,19 @@ from autoclipper.models.train import TrainConfig, train
 log = logging.getLogger(__name__)
 
 APP_SCORER: Final = "chat_loudness_rules"
-"""The app's default ranking: ``chat_loudness`` with the ranking rules."""
+"""The shipped scoring rules: ``chat_loudness`` with the ranking rules, no viewer clips."""
 REFERENCES: Final = ("chat_loudness", APP_SCORER)
 """What every scorer is compared with, paired per VOD."""
+TABLES: Final = (
+    "vods",
+    "windows",
+    "window_labels",
+    "features_chat",
+    "features_audio",
+    "moments",
+    "clips",
+)
+"""The dataset tables the runner reads, each checked against the build's SHA-256."""
 MIN_STREAMERS: Final = 3
 """Streamers a model must be better (or worse) on for a verdict (evaluation.md § 3a)."""
 
@@ -130,7 +150,7 @@ def _candidates(
 def _with_ranking_rules(
     scores: pl.DataFrame, windows: pl.DataFrame, vods: pl.DataFrame, rules: RankingRules
 ) -> pl.DataFrame:
-    """The scores after the app's ranking rules, applied one VOD at a time as the app does."""
+    """The scores after the shipped ranking rules, applied one VOD at a time as analysis does."""
     scored = windows.select("video_id", "window_id", "start_s", "end_s").join(
         scores.select("window_id", "score"), on="window_id", validate="1:1"
     )
@@ -193,6 +213,78 @@ def verdict(
     return "no clear difference"
 
 
+T_975: Final = {
+    1: 12.706204736,
+    2: 4.302652730,
+    3: 3.182446305,
+    4: 2.776445105,
+    5: 2.570581836,
+    6: 2.446911851,
+    7: 2.364624252,
+    8: 2.306004135,
+    9: 2.262157163,
+}
+"""The t distribution's 97.5th percentile by degrees of freedom, for a 95% interval."""
+
+
+def sensitivity(
+    diffs_by_streamer: Sequence[Sequence[float]],
+    pooled_diffs: Sequence[float],
+    *,
+    seed: int,
+    comparisons: int,
+) -> dict[str, object] | None:
+    """How the pooled paired difference holds up under other assumptions (exp-007's R4).
+
+    Not part of the decision rule; it sits beside it.
+
+    - ``streamer_bootstrap``: 2.5th and 97.5th percentiles of the pooled mean over every way of
+      drawing the streamers with replacement (k^k resamples for k streamers).
+    - ``t_interval``: a 95% t interval over the streamers' mean differences (k - 1 degrees of
+      freedom), treating each streamer as one observation.
+    - ``bonferroni``: the VOD bootstrap at 1 - 0.05 / `comparisons` confidence, same seed.
+    - ``without_top_streamer``: the pooled mean without the streamer with the largest gain.
+    - ``streamer_means``: each streamer's mean difference, in rotation order.
+
+    Args:
+        diffs_by_streamer: Per-VOD differences of each streamer, in rotation order.
+        pooled_diffs: The same differences in the pooled order (by ``video_id``).
+        seed: The bootstrap seed.
+        comparisons: How many models the decision rule compares.
+
+    Returns:
+        None when fewer than two streamers have differences.
+    """
+    groups = [list(g) for g in diffs_by_streamer if len(g)]
+    k = len(groups)
+    if k < 2 or k - 1 not in T_975:
+        return None
+    means = [float(np.mean(g)) for g in groups]
+    resampled = [
+        float(np.mean([d for i in picks for d in groups[i]]))
+        for picks in itertools.product(range(k), repeat=k)
+    ]
+    low, high = np.percentile(resampled, [2.5, 97.5])
+    centre = float(np.mean(means))
+    half = T_975[k - 1] * float(np.std(means, ddof=1)) / math.sqrt(k)
+    bonferroni = bootstrap_mean(pooled_diffs, seed=seed, confidence=1 - 0.05 / comparisons)
+    top = int(np.argmax(means))
+    rest = [d for i, g in enumerate(groups) if i != top for d in g]
+    return {
+        "streamer_means": [round(m, 12) for m in means],
+        "streamer_bootstrap": {"ci_low": round(float(low), 12), "ci_high": round(float(high), 12)},
+        "t_interval": {"ci_low": round(centre - half, 12), "ci_high": round(centre + half, 12)},
+        "bonferroni": None
+        if bonferroni is None
+        else {
+            "comparisons": comparisons,
+            "ci_low": round(bonferroni.low, 12),
+            "ci_high": round(bonferroni.high, 12),
+        },
+        "without_top_streamer": round(float(np.mean(rest)), 12),
+    }
+
+
 def _pool(results: Sequence[EvalResult], seed: int) -> EvalResult:
     """Every rotation's VODs as one population, bootstrapped over VODs."""
     per_vod = pl.concat([r.per_vod for r in results]).sort("video_id")
@@ -240,14 +332,16 @@ def run_experiment(
     test, rotations = _rotations(manifest, config.fold)
     streamers = sorted(v for _, v in rotations)
     pinned = {entry["path"]: entry["sha256"] for entry in manifest["outputs"]}
+    for name in TABLES:
+        path = directory / f"{name}.parquet"
+        if pinned.get(path.relative_to(data_dir).as_posix()) != file_sha256(path):
+            raise ValueError(f"output checksum differs: {path.name}")
+    # The non-test streamers' VODs, chosen before any other row is read; every table below is
+    # scanned with only their rows (`autoclipper.labels.allowed`).
+    allowed = allowed_video_ids(directory, streamers)
 
     def scan(name: str) -> pl.LazyFrame:
-        path = directory / f"{name}.parquet"
-        with path.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        if pinned.get(path.relative_to(data_dir).as_posix()) != digest:
-            raise ValueError(f"output checksum differs: {path.name}")
-        return pl.scan_parquet(path)
+        return scan_allowed(directory / f"{name}.parquet", allowed)
 
     # Train first. Each run reads only its rotation's training and validation streamers.
     runs: dict[int, dict[str, dict[int, Path]]] = {}
@@ -275,19 +369,13 @@ def run_experiment(
                 )
                 log.info("trained run_id=%s", run_id)
 
-    # Only the non-test streamers' VODs are read from here on.
     vods_all = (
-        scan("vods")
-        .filter(pl.col("broadcaster_id").is_in(streamers))
-        .select("video_id", "broadcaster_id", "duration_s")
-        .sort("video_id")
-        .collect()
+        scan("vods").select("video_id", "broadcaster_id", "duration_s").sort("video_id").collect()
     )
     if set(vods_all["broadcaster_id"]) & set(test):
         raise AssertionError("a test streamer's VOD was selected")
     windows_all = (
         scan("windows")
-        .filter(pl.col("video_id").is_in(vods_all["video_id"].to_list()))
         .select("video_id", "window_id", "start_s", "end_s")
         .join(scan("features_chat").drop("feature_version"), on="window_id", validate="1:1")
         .join(scan("features_audio").drop("feature_version"), on="window_id", validate="1:1")
@@ -302,12 +390,7 @@ def run_experiment(
         .collect()
     )
     coverage = {row["video_id"]: row for row in manifest["coverage"]}
-    moments_all = (
-        scan("moments")
-        .filter(pl.col("video_id").is_in(vods_all["video_id"].to_list()))
-        .select(MOMENT_COLUMNS)
-        .collect()
-    )
+    moments_all = scan("moments").select(MOMENT_COLUMNS).collect()
     params = config.candidate_params
 
     rotation_reports: list[dict[str, object]] = []
@@ -417,6 +500,7 @@ def run_experiment(
         name: _pool(by_rotation, config.seed) for name, by_rotation in seed_results.items()
     }
     pooled_paired: dict[str, dict[str, dict[str, object]]] = {}
+    robustness: dict[str, dict[str, object]] = {reference: {} for reference in REFERENCES}
     for reference in REFERENCES:
         pooled_paired[reference] = {}
         for name, result in pooled.items():
@@ -424,17 +508,17 @@ def run_experiment(
                 continue
             by_metric: dict[str, object] = {}
             for metric in METRICS:
-                _, summary = paired_difference(
+                pooled_diffs, summary = paired_difference(
                     result.per_vod, pooled[reference].per_vod, metric, seed=config.seed
                 )
-                means = [
-                    float(np.mean(diffs))
+                by_streamer = [
+                    diffs
                     for diffs, _ in (
                         paired_difference(mine.per_vod, theirs.per_vod, metric, seed=config.seed)
                         for mine, theirs in zip(results[name], results[reference], strict=True)
                     )
-                    if diffs
                 ]
+                means = [float(np.mean(diffs)) for diffs in by_streamer if diffs]
                 by_metric[metric] = (
                     None
                     if summary is None
@@ -445,6 +529,13 @@ def run_experiment(
                         "streamers_worse": sum(m < 0 for m in means),
                     }
                 )
+                if metric == config.headline_metric and summary is not None:
+                    robustness[reference][name] = sensitivity(
+                        by_streamer,
+                        pooled_diffs,
+                        seed=config.seed,
+                        comparisons=len(config.models),
+                    )
             pooled_paired[reference][name] = by_metric
 
     decision: dict[str, str] = {}
@@ -486,6 +577,18 @@ def run_experiment(
             },
             "paired": pooled_paired,
         },
+        "sensitivity": {
+            "metric": config.headline_metric,
+            "note": "beside the decision rule, not part of it",
+            "vs": robustness,
+            "seed_means": {
+                name: [
+                    _headline_mean(pooled_seeds[f"{name}_seed{s}"], config.headline_metric)
+                    for s in config.training_seeds
+                ]
+                for name in config.models
+            },
+        },
         "decision": {
             "metric": config.headline_metric,
             "reference": APP_SCORER,
@@ -493,6 +596,11 @@ def run_experiment(
             "models": decision,
         },
     }
+
+
+def _headline_mean(result: EvalResult, metric: str) -> float | None:
+    interval = result.summary[metric]
+    return None if interval is None else round(interval.mean, 12)
 
 
 def _positive_rate(labels: pl.DataFrame) -> float | None:
