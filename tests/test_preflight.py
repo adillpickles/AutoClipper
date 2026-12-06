@@ -488,7 +488,17 @@ def test_run_preflight_desktop_gives_app_steps_not_developer_commands(
     assert "Modify" in (by_name["captions"].fix or "")
     for check in report.checks:
         text = f"{check.message} {check.fix or ''}"
-        for developer_hint in ("uv ", ".env.example", "--jobs", "setup-tools", "python -c"):
+        assert len(check.message.split()) <= 15, check.name  # one short line per item
+        for developer_hint in (
+            "uv ",
+            ".env.example",
+            "--jobs",
+            "--video",
+            "PATH",
+            "AUTOCLIPPER_",
+            "setup-tools",
+            "python -c",
+        ):
             assert developer_hint not in text, (check.name, developer_hint)
 
     # Without the flag, developers keep the commands.

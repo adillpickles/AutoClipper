@@ -47,6 +47,13 @@ _DESKTOP_FIXES: Final[dict[str, str]] = {
         f"Add your Twitch keys to {DESKTOP_ENV_FILE}, then close and reopen AutoClipper."
     ),
 }
+_DESKTOP_MESSAGES: Final[dict[str, str]] = {
+    "ffmpeg": "AutoClipper's video tools aren't ready, so it can't cut clips yet.",
+    "twitch_downloader": "AutoClipper's chat downloader isn't ready, so it can't read chat yet.",
+    "chat_hash_salt": "AutoClipper's private chat key is missing, so it can't use chat yet.",
+    "captions": "Captions didn't install, so clips won't have captions.",
+    "twitch_credentials": "AutoClipper needs your Twitch app's keys to analyze VODs.",
+}
 _SOURCE_LABELS: Final[dict[ToolSource, str]] = {
     "config": "configured path",
     "managed": "managed tools folder",
@@ -321,11 +328,14 @@ def _for_desktop(check: PreflightCheck) -> PreflightCheck:
     """Swap developer instructions for what a Windows app user can do (#70)."""
     if check.status == "ok":
         return check
+    if check.source == "config":
+        # Someone set this tool's path by hand; their own setting is the thing to fix.
+        return check
     update: dict[str, str] = {}
-    if check.name in _DESKTOP_FIXES and check.source != "config":
+    if check.name in _DESKTOP_FIXES:
         update["fix"] = _DESKTOP_FIXES[check.name]
-    if check.name == "twitch_credentials":
-        update["message"] = "AutoClipper needs your Twitch app's keys to analyze VODs."
+    if check.name in _DESKTOP_MESSAGES:
+        update["message"] = _DESKTOP_MESSAGES[check.name]
     return check.model_copy(update=update) if update else check
 
 
