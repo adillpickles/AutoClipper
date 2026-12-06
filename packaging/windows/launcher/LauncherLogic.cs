@@ -186,6 +186,30 @@ namespace AutoClipper.Launcher
         public const string DataFolderErrorMessage =
             "AutoClipper couldn't create its data folder. Check that your account can save files, then open it again.";
 
+        /// <summary>Setup writes this into the install folder; it marks the folder as AutoClipper's.</summary>
+        public const string InstallMarkerName = "autoclipper-install.marker";
+        /// <summary>Exit code when setup or repair refuses an install folder it can't safely change.</summary>
+        public const int UnsafeInstallFolderExitCode = 8;
+        public const string RedirectedInstallFolderMessage =
+            "Part of AutoClipper's install folder links somewhere else, so nothing was changed. Remove the link, then try again.";
+        public const string UnmarkedInstallFolderMessage =
+            "AutoClipper's install folder is missing a file, so nothing was changed. Run Setup again to fix it.";
+
+        /// <summary>
+        /// Folders that setup and repair delete or hand to uv, relative to the install folder.
+        /// Parents come before children, so every component of every path gets checked.
+        /// </summary>
+        public static readonly string[] ManagedPaths =
+        {
+            "app",
+            "runtime",
+            @"runtime\uv",
+            @"runtime\node",
+            @"runtime\python",
+            @"runtime\uv-cache",
+            ".venv",
+        };
+
         /// <summary>The setup question after setup succeeded without the optional captions.</summary>
         public const string CaptionsRetryQuestion =
             "AutoClipper installed without captions (details in setup.log).\n\n"
@@ -761,6 +785,73 @@ namespace AutoClipper.Launcher
                 }
             }
             return stamp;
+        }
+
+        /// <summary>
+        /// True when <paramref name="path"/> is a junction or symlink (or its attributes can't be
+        /// read, which is treated the same way). A missing path is not redirected.
+        /// </summary>
+        public static bool IsRedirected(string path)
+        {
+            try
+            {
+                // GetAttributes reads the link itself, not its target.
+                return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+            }
+            catch (FileNotFoundException)
+            {
+                return false;
+            }
+            catch (DirectoryNotFoundException)
+            {
+                return false;
+            }
+            catch (Exception)
+            {
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// The install folder itself (".") or the first managed path that is, or passes through, a
+        /// junction or symlink; null when none does.
+        /// </summary>
+        public static string FindRedirectedPath(string installDir)
+        {
+            if (IsRedirected(installDir.TrimEnd('\\', '/')))
+            {
+                return ".";
+            }
+            foreach (string relative in ManagedPaths)
+            {
+                if (IsRedirected(Path.Combine(installDir, relative)))
+                {
+                    return relative;
+                }
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Whether setup or repair may change the install folder: it carries Setup's marker and no
+        /// managed path goes through a junction or symlink. Returns the plain message to show, or
+        /// null when it's safe; <paramref name="detail"/> says why for the log.
+        /// </summary>
+        public static string CheckInstallFolder(string installDir, out string detail)
+        {
+            string redirected = FindRedirectedPath(installDir);
+            if (redirected != null)
+            {
+                detail = (redirected == "." ? "the install folder" : redirected) + " is a junction or symlink";
+                return RedirectedInstallFolderMessage;
+            }
+            if (!File.Exists(Path.Combine(installDir, InstallMarkerName)))
+            {
+                detail = "no " + InstallMarkerName;
+                return UnmarkedInstallFolderMessage;
+            }
+            detail = null;
+            return null;
         }
 
         public static string StampPath(string installDir)

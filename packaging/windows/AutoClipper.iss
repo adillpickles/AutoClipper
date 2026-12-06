@@ -78,8 +78,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Type: filesandordirs; Name: "{app}\app"; Check: OwnsInstallDir
 Type: filesandordirs; Name: "{app}\runtime\uv"; Check: OwnsInstallDir
 Type: filesandordirs; Name: "{app}\runtime\node"; Check: OwnsInstallDir
-; Earlier builds had a Repair shortcut; Repair is now Modify in Windows' Installed apps.
-Type: files; Name: "{autoprograms}\Repair AutoClipper.lnk"
+; Earlier builds' "Repair AutoClipper" shortcut is removed in CurStepChanged, only when it
+; opens this install's launcher with --repair.
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -95,7 +95,8 @@ Filename: "{app}\AutoClipper.exe"; Description: "{cm:LaunchProgram,AutoClipper}"
 ; Remove runtime caches, bytecode (__pycache__), Next.js route caches, and the Python
 ; environment created inside the install folder after installation.
 ; User data in %LOCALAPPDATA%\AutoClipper is intentionally left untouched. Setup only installs
-; into an empty folder or one AutoClipper already owns, so these folders are AutoClipper's.
+; into an empty folder or one AutoClipper already owns, so these folders are AutoClipper's, and
+; InitializeUninstall stops before anything is removed if one of them leads somewhere else.
 Type: filesandordirs; Name: "{app}\.venv"
 Type: filesandordirs; Name: "{app}\runtime"
 Type: filesandordirs; Name: "{app}\app"
@@ -107,6 +108,13 @@ const
   UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{8F5E3B7A-4C91-4E2A-9B3E-7D6A1F2C8E40}_is1';
   PythonRegistryKey = 'Software\Python\Astral';
   MarkerName = 'autoclipper-install.marker';
+  RepairShortcut = '{autoprograms}\Repair AutoClipper.lnk';
+  AttrDirectory = $10;
+  AttrReparsePoint = $400;
+  ForeignFolderMessage = 'AutoClipper''s install folder already has other files. Move them out, then run Setup again.';
+  RedirectedSetupMessage = 'Part of AutoClipper''s install folder links somewhere else, so Setup changed nothing. Remove the link, then try again.';
+  RedirectedUninstallMessage = 'Part of AutoClipper''s install folder links somewhere else, so nothing was removed. Remove the link, then try again.';
+  ForeignUninstallMessage = 'This folder doesn''t look like AutoClipper''s, so nothing was removed.';
 
 function DirIsEmpty(Dir: String): Boolean;
 var
@@ -141,13 +149,154 @@ begin
     Result := (CompareText(RemoveBackslash(Recorded), Dir) = 0) and FileExists(Dir + '\AutoClipper.exe');
 end;
 
-// Refuse a folder that already holds someone else's files, before anything is deleted or copied.
-// A silent install exits with code 7 and leaves the folder as it was.
+// True when Path is a junction or symlink. FindFirst without a wildcard describes the entry
+// itself, so the link's own attributes are read, never its target's. Missing paths are fine.
+function IsRedirected(Path: String): Boolean;
+var
+  Rec: TFindRec;
+begin
+  Result := False;
+  if FindFirst(RemoveBackslash(Path), Rec) then
+  begin
+    try
+      Result := (Rec.Attributes and AttrReparsePoint) <> 0;
+    finally
+      FindClose(Rec);
+    end;
+  end;
+end;
+
+// True when anything below Dir is a junction or symlink (it doesn't follow them).
+function TreeHasRedirect(Dir: String): Boolean;
+var
+  Rec: TFindRec;
+begin
+  Result := False;
+  if FindFirst(AddBackslash(Dir) + '*', Rec) then
+  begin
+    try
+      repeat
+        if (Rec.Name <> '.') and (Rec.Name <> '..') then
+        begin
+          if (Rec.Attributes and AttrReparsePoint) <> 0 then
+            Result := True
+          else if (Rec.Attributes and AttrDirectory) <> 0 then
+            Result := TreeHasRedirect(AddBackslash(Dir) + Rec.Name);
+        end;
+      until Result or not FindNext(Rec);
+    finally
+      FindClose(Rec);
+    end;
+  end;
+end;
+
+// The folders Setup, Repair and uninstall delete or hand to uv. Parents come before children,
+// so every component of each path is checked. The payload folders (app, runtime\uv,
+// runtime\node) are also checked all the way down, because uninstall deletes their files one by
+// one from its log. Returns the first redirected path ('.' for the folder itself), or ''.
+function FindRedirectedPath(Dir: String): String;
+var
+  Paths: TArrayOfString;
+  I: Integer;
+begin
+  Result := '';
+  Dir := RemoveBackslash(Dir);
+  if IsRedirected(Dir) then
+  begin
+    Result := '.';
+    Exit;
+  end;
+  SetArrayLength(Paths, 7);
+  Paths[0] := 'app';
+  Paths[1] := 'runtime';
+  Paths[2] := 'runtime\uv';
+  Paths[3] := 'runtime\node';
+  Paths[4] := 'runtime\python';
+  Paths[5] := 'runtime\uv-cache';
+  Paths[6] := '.venv';
+  for I := 0 to GetArrayLength(Paths) - 1 do
+    if IsRedirected(Dir + '\' + Paths[I]) then
+    begin
+      Result := Paths[I];
+      Exit;
+    end;
+  for I := 0 to 3 do
+    if (I <> 1) and TreeHasRedirect(Dir + '\' + Paths[I]) then
+    begin
+      Result := Paths[I] + '\...';
+      Exit;
+    end;
+end;
+
+// Refuse a folder that already holds someone else's files, or one where a managed folder leads
+// somewhere else, before anything is deleted or copied. A silent install exits with code 7
+// (Inno's code for this step) and leaves everything as it was.
 function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Redirected: String;
 begin
   Result := '';
   if not OwnsInstallDir then
-    Result := 'This folder already has other files in it, so AutoClipper won''t install there. Choose an empty folder.';
+    Result := ForeignFolderMessage
+  else
+  begin
+    Redirected := FindRedirectedPath(ExpandConstant('{app}'));
+    if Redirected <> '' then
+    begin
+      Log('Refusing: ' + Redirected + ' in the install folder is a junction or symlink.');
+      Result := RedirectedSetupMessage;
+    end;
+  end;
+end;
+
+// Uninstall runs the same checks first, before it replays its file log or deletes any folder.
+function InitializeUninstall(): Boolean;
+var
+  Redirected: String;
+begin
+  Result := True;
+  if not OwnsInstallDir then
+  begin
+    Log('Uninstall refused: the folder has no AutoClipper marker.');
+    SuppressibleMsgBox(ForeignUninstallMessage, mbError, MB_OK, IDOK);
+    Result := False;
+    Exit;
+  end;
+  Redirected := FindRedirectedPath(ExpandConstant('{app}'));
+  if Redirected <> '' then
+  begin
+    Log('Uninstall refused: ' + Redirected + ' in the install folder is a junction or symlink.');
+    SuppressibleMsgBox(RedirectedUninstallMessage, mbError, MB_OK, IDOK);
+    Result := False;
+  end;
+end;
+
+// Earlier builds had a "Repair AutoClipper" Start Menu shortcut; Repair is now Windows' Modify.
+// Remove it only when it opens this install's launcher with --repair.
+procedure RemoveOldRepairShortcut;
+var
+  Path, Target, Args: String;
+  Shell, Link: Variant;
+begin
+  Path := ExpandConstant(RepairShortcut);
+  if not FileExists(Path) then
+    Exit;
+  try
+    Shell := CreateOleObject('WScript.Shell');
+    Link := Shell.CreateShortcut(Path);
+    Target := Link.TargetPath;
+    Args := Link.Arguments;
+    if (CompareText(Target, ExpandConstant('{app}\AutoClipper.exe')) = 0)
+      and (Pos('--repair', Lowercase(Args)) > 0) then
+    begin
+      if DeleteFile(Path) then
+        Log('Removed the old Repair AutoClipper shortcut.');
+    end
+    else
+      Log('Kept a Repair AutoClipper shortcut that isn''t this install''s.');
+  except
+    Log('Couldn''t read the Repair AutoClipper shortcut; kept it.');
+  end;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -168,6 +317,7 @@ begin
   begin
     RegWriteStringValue(HKA, UninstallKey, 'ModifyPath', '"' + ExpandConstant('{app}\AutoClipper.exe') + '" --repair');
     RegWriteDWordValue(HKA, UninstallKey, 'NoModify', 0);
+    RemoveOldRepairShortcut;
   end;
 end;
 

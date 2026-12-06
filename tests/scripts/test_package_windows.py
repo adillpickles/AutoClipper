@@ -308,6 +308,13 @@ def test_build_windows_installer_wires_all_stages(
     assert "/DAppVersion=0.2.0" in observed_cmds[1]
 
 
+def _launcher_managed_paths(repo: Path) -> list[str]:
+    """The folders the launcher checks before setup or repair (``LauncherLogic.ManagedPaths``)."""
+    source = (repo / "packaging/windows/launcher/LauncherLogic.cs").read_text(encoding="utf-8")
+    block = source.split("ManagedPaths =", 1)[1].split("};", 1)[0]
+    return re.findall(r'@?"([^"]+)"', block)
+
+
 def test_inno_script_is_branded_short_and_offers_repair_through_modify() -> None:
     repo = Path(__file__).resolve().parents[2]
     iss = (repo / INNO_SCRIPT).read_text(encoding="utf-8")
@@ -324,6 +331,25 @@ def test_inno_script_is_branded_short_and_offers_repair_through_modify() -> None
     assert "if not OwnsInstallDir then" in iss
     assert "autoclipper-install.marker" in iss
     assert "if CurStep = ssInstall then" in iss
+    # With no folder page, the refusal says what to do instead of "choose another folder".
+    assert "Choose an empty folder" not in iss
+    assert "Move them out, then run Setup again." in iss
+    # Setup and uninstall refuse when a managed folder is a junction or symlink: every
+    # component of every path the launcher hands to uv or Inno deletes is checked first.
+    prepare = iss.split("function PrepareToInstall(", 1)[1].split("end;\n\n", 1)[0]
+    assert "FindRedirectedPath(ExpandConstant('{app}'))" in prepare
+    uninstall = iss.split("function InitializeUninstall(", 1)[1].split("end;\n\n", 1)[0]
+    assert "if not OwnsInstallDir then" in uninstall
+    assert "FindRedirectedPath(ExpandConstant('{app}'))" in uninstall
+    assert "Result := False;" in uninstall
+    managed_paths = _launcher_managed_paths(repo)
+    assert {"app", "runtime", "runtime\\uv", "runtime\\node", ".venv"} <= set(managed_paths)
+    for managed in managed_paths:
+        assert f"'{managed}'" in iss
+    # The old Repair shortcut goes only when it is this install's launcher with --repair.
+    assert "Repair AutoClipper.lnk" not in install_delete
+    assert "procedure RemoveOldRepairShortcut;" in iss
+    assert "Pos('--repair', Lowercase(Args))" in iss
     # Repair is Windows' Modify button, not a second Start Menu entry.
     icons = iss.split("[Icons]", 1)[1].split("[Run]", 1)[0]
     assert "--repair" not in icons
@@ -737,6 +763,8 @@ def _prepare_stub_install(tmp_path: Path) -> tuple[Path, Path, Path]:
     (app_dir / ".python-version").write_text("3.12\n", encoding="utf-8")
     (web_dir / "server.js").write_text("// stub\n", encoding="utf-8")
     (install_dir / ".venv" / "pyvenv.cfg").write_text(f"home = {base_py_dir}\n", encoding="utf-8")
+    # Setup writes this marker; the launcher only sets up or repairs a folder that has it.
+    (install_dir / "autoclipper-install.marker").write_text("AutoClipper\n", encoding="utf-8")
 
     # Compute the exact LauncherVersion="2" environment stamp so startup skips uv sync.
     digest = hashlib.sha256()
@@ -886,6 +914,64 @@ def test_windows_launcher_setup_keeps_python_private_and_reports_plain_progress(
     assert "TWITCH_CLIENT_ID=\n" in env_text
     assert re.search(r"^AUTOCLIPPER_CHAT_HASH_SALT=[0-9a-f]{64}$", env_text, re.MULTILINE)
     assert len(env_text) < 600
+
+
+def _make_junction(link: Path, target: Path) -> None:
+    subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True
+    )
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
+@pytest.mark.parametrize("redirected", [".venv", "runtime", None])
+def test_windows_launcher_repair_refuses_junctions_and_unmarked_folders(
+    tmp_path: Path, redirected: str | None
+) -> None:
+    """Repair touches nothing when a managed folder is a junction or the marker is missing."""
+    install_dir, launcher_exe, _ = _prepare_stub_install(tmp_path)
+    uv_exe = install_dir / "runtime" / "uv" / "uv.exe"
+    uv_exe.parent.mkdir(parents=True, exist_ok=True)
+    uv_cs = tmp_path / "StubUv.cs"
+    uv_cs.write_text(_STUB_UV_CS, encoding="utf-8")
+    subprocess.run(
+        [str(find_csc()), "/nologo", "/target:exe", f"/out:{uv_exe}", str(uv_cs)], check=True
+    )
+    if redirected is None:
+        (install_dir / "autoclipper-install.marker").unlink()
+        expected = "no autoclipper-install.marker"
+        sentinel = install_dir
+    else:
+        # Move the real folder out and point a junction at it, with a sentinel file inside.
+        sentinel = tmp_path / f"outside-{redirected.strip('.')}"
+        (install_dir / redirected).rename(sentinel)
+        _make_junction(install_dir / redirected, sentinel)
+        expected = f"{redirected} is a junction or symlink"
+    (sentinel / "sentinel.txt").write_text("keep\n", encoding="utf-8")
+    before = sorted(str(p.relative_to(sentinel)) for p in sentinel.rglob("*"))
+
+    uv_log = tmp_path / "uv-args.txt"
+    data_dir = tmp_path / "data-refused"
+    env = _launcher_env(tmp_path)
+    env["STUB_UV_LOG"] = str(uv_log)
+    result = subprocess.run(
+        [str(launcher_exe), "--no-browser", "--repair", "--data-dir", str(data_dir)],
+        env=env,
+        timeout=60,
+        check=False,
+    )
+    try:
+        assert result.returncode == 8
+        log_text = (data_dir / "logs" / "launcher.log").read_text(encoding="utf-8")
+        assert f"Setup refused: {expected}. Nothing was changed." in log_text
+        assert not uv_log.exists(), "uv ran"
+        assert sorted(str(p.relative_to(sentinel)) for p in sentinel.rglob("*")) == before
+        assert (sentinel / "sentinel.txt").read_text(encoding="utf-8") == "keep\n"
+        if redirected == ".venv" or redirected is None:
+            venv = sentinel if redirected else install_dir / ".venv"
+            assert (venv / ".autoclipper-stamp").is_file(), "repair deleted the stamp"
+    finally:
+        if redirected is not None:
+            (install_dir / redirected).rmdir()  # removes only the junction
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")

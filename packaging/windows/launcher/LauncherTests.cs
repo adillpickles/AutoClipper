@@ -33,6 +33,7 @@ namespace AutoClipper.Launcher
             Run("EnsureUserEnvFile protects ACL and replaces atomically", TestEnsureUserEnvFile);
             Run("CheckEnvironment validates stamp extras lock and base interpreter", TestEnvironmentStamp);
             Run("Setup keeps Python local and reports download bytes", TestSetupProgress);
+            Run("Install folder check refuses unmarked folders and junctions", TestInstallFolderCheck);
             Run("FindAppModeBrowsers checks registry Program Files and per-user installs", TestFindAppModeBrowsers);
             Run("CommandLineUsesProfile parses effective profile and stops at --", TestCommandLineUsesProfile);
             Run("WMI CreationDate converts non-UTC offsets to exact UTC FILETIME", TestWmiCreationDateUtcConversion);
@@ -756,6 +757,100 @@ namespace AutoClipper.Launcher
 
             string mockArgs = LauncherLogic.BuildBackendServeArguments(47301, true, @"C:\cfg", "launch-xyz");
             Assert(mockArgs.Contains("--jobs mock "), "mock runner flag");
+        }
+
+        private static void MakeJunction(string link, string target)
+        {
+            ProcessStartInfo psi = new ProcessStartInfo("cmd.exe", "/c mklink /J \"" + link + "\" \"" + target + "\"");
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.RedirectStandardOutput = true;
+            using (Process p = Process.Start(psi))
+            {
+                p.StandardOutput.ReadToEnd();
+                p.WaitForExit();
+                Assert(p.ExitCode == 0 && Directory.Exists(link), "mklink /J " + link);
+            }
+        }
+
+        private static void TestInstallFolderCheck()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "ac-folder-check-" + Guid.NewGuid().ToString("N"));
+            string install = Path.Combine(root, "install");
+            string outside = Path.Combine(root, "outside");
+            string sentinel = Path.Combine(outside, "keep.txt");
+            Directory.CreateDirectory(Path.Combine(install, @"runtime\uv"));
+            Directory.CreateDirectory(Path.Combine(install, @"app"));
+            Directory.CreateDirectory(outside);
+            File.WriteAllText(sentinel, "keep");
+            try
+            {
+                string detail;
+                Assert(LauncherLogic.CheckInstallFolder(install, out detail) == LauncherLogic.UnmarkedInstallFolderMessage, "unmarked folder refused");
+                Assert(detail.Contains(LauncherLogic.InstallMarkerName), "unmarked detail");
+
+                File.WriteAllText(Path.Combine(install, LauncherLogic.InstallMarkerName), "AutoClipper");
+                Assert(LauncherLogic.CheckInstallFolder(install, out detail) == null && detail == null, "marked real folder allowed");
+                Assert(!LauncherLogic.IsRedirected(Path.Combine(install, ".venv")), "missing path isn't redirected");
+
+                // Each managed path, and the folder itself, refused when it is a junction.
+                string[] cases = { "runtime", @"runtime\node", ".venv", "app" };
+                foreach (string relative in cases)
+                {
+                    string link = Path.Combine(install, relative);
+                    string moved = link + ".real";
+                    bool existed = Directory.Exists(link);
+                    if (existed)
+                    {
+                        Directory.Move(link, moved);
+                    }
+                    MakeJunction(link, outside);
+                    try
+                    {
+                        string message = LauncherLogic.CheckInstallFolder(install, out detail);
+                        Assert(message == LauncherLogic.RedirectedInstallFolderMessage, relative + " junction refused");
+                        Assert(detail == relative + " is a junction or symlink", relative + " detail: " + detail);
+                    }
+                    finally
+                    {
+                        Directory.Delete(link);
+                        if (existed)
+                        {
+                            Directory.Move(moved, link);
+                        }
+                    }
+                }
+
+                // A junction deeper than a managed child (runtime\uv's parent) is caught at runtime.
+                Directory.Move(Path.Combine(install, "runtime"), Path.Combine(root, "runtime-real"));
+                MakeJunction(Path.Combine(install, "runtime"), Path.Combine(root, "runtime-real"));
+                Assert(LauncherLogic.FindRedirectedPath(install) == "runtime", "parent junction found before its children");
+                Directory.Delete(Path.Combine(install, "runtime"));
+                Directory.Move(Path.Combine(root, "runtime-real"), Path.Combine(install, "runtime"));
+
+                string linkedInstall = Path.Combine(root, "linked-install");
+                MakeJunction(linkedInstall, install);
+                Assert(LauncherLogic.FindRedirectedPath(linkedInstall) == ".", "install folder junction refused");
+                Assert(LauncherLogic.FindRedirectedPath(linkedInstall + "\\") == ".", "trailing slash");
+                Directory.Delete(linkedInstall);
+
+                Assert(LauncherLogic.CheckInstallFolder(install, out detail) == null, "allowed again after links removed");
+                Assert(File.ReadAllText(sentinel) == "keep", "checks never touch the link target");
+                Assert(!LauncherLogic.RedirectedInstallFolderMessage.Contains(":\\"), "no paths on screen");
+                Assert(LauncherLogic.RedirectedInstallFolderMessage.Split(' ').Length <= 20, "short redirect message");
+                Assert(LauncherLogic.UnmarkedInstallFolderMessage.Split(' ').Length <= 20, "short unmarked message");
+            }
+            finally
+            {
+                foreach (string link in new[] { Path.Combine(root, "linked-install"), Path.Combine(install, "runtime") })
+                {
+                    if (LauncherLogic.IsRedirected(link) && Directory.Exists(link))
+                    {
+                        Directory.Delete(link);
+                    }
+                }
+                Directory.Delete(root, true);
+            }
         }
 
         private static void TestTranslateFriendlyError()

@@ -228,6 +228,174 @@ def check_refuses_foreign_folder(installer: Path, root: Path, env: dict[str, str
     print(f"Refused with exit code {result.returncode}; the folder is unchanged.")
 
 
+SENTINEL_FILES: dict[str, tuple[str, ...]] = {
+    # What upgrade, repair and uninstall would delete or rewrite through each junction.
+    "runtime": ("keep.txt", "uv/uv.exe", "node/node.exe", "python/keep.txt", "uv-cache/keep.txt"),
+    ".venv": ("keep.txt", ".autoclipper-stamp", "Scripts/python.exe", "Lib/keep.py"),
+}
+UNSAFE_FOLDER_EXIT_CODE = 8
+"""The launcher's exit code when setup or repair refuses the install folder."""
+INNO_PREPARE_FAILED_EXIT_CODE = 7
+"""Inno Setup's exit code when PrepareToInstall refuses (it can't be customized)."""
+
+
+def _snapshot(folder: Path) -> dict[str, bytes]:
+    """Every file under a real (not redirected) folder, with its bytes."""
+    return {
+        str(path.relative_to(folder)): path.read_bytes()
+        for path in sorted(folder.rglob("*"))
+        if path.is_file()
+    }
+
+
+def _make_junction(link: Path, target: Path) -> None:
+    subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True
+    )
+    if not link.is_junction():
+        raise RuntimeError(f"{link} isn't a junction")
+
+
+def _wait_for_log(log: Path, text: str, timeout_s: float = 60.0) -> str:
+    """Wait for ``text`` in a log another process (the uninstaller's copy) is still writing."""
+    deadline = time.monotonic() + timeout_s
+    content = ""
+    while time.monotonic() < deadline:
+        if log.is_file():
+            content = log.read_text(encoding="utf-8", errors="replace")
+            if text in content:
+                return content
+        time.sleep(0.25)
+    raise RuntimeError(f"{text!r} never appeared in {log.name}:\n{content}")
+
+
+def check_refuses_redirected_folder(
+    installer: Path,
+    install_dir: Path,
+    launcher_cmd: list[str],
+    root: Path,
+    env: dict[str, str],
+    name: str,
+) -> None:
+    """Check that a junction at ``install_dir/name`` stops upgrade, repair and uninstall.
+
+    The junction points at a sentinel folder outside the install. Each step must refuse and
+    leave the sentinel and the install exactly as they were.
+    """
+    slug = name.strip(".")
+    real = install_dir / name
+    moved = root / f"real-{slug}"
+    sentinel = root / f"sentinel-{slug}"
+    for relative in SENTINEL_FILES[name]:
+        path = sentinel / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"sentinel {relative}\n", encoding="utf-8")
+    real.rename(moved)
+    _make_junction(real, sentinel)
+    sentinel_before = _snapshot(sentinel)
+    app_before = _snapshot(install_dir / "app")
+    top_before = sorted(p.name for p in install_dir.iterdir())
+    print(f"{name} is now a junction to {sentinel}; upgrade, repair and uninstall must refuse...")
+
+    def unchanged(step: str) -> None:
+        if _snapshot(sentinel) != sentinel_before:
+            raise RuntimeError(f"{step} changed files behind the {name} junction.")
+        if not real.is_junction():
+            raise RuntimeError(f"{step} removed the {name} junction.")
+        if _snapshot(install_dir / "app") != app_before:
+            raise RuntimeError(f"{step} changed app/ after refusing.")
+        if sorted(p.name for p in install_dir.iterdir()) != top_before:
+            raise RuntimeError(f"{step} changed the install folder after refusing.")
+
+    try:
+        setup_log = root / f"setup-{slug}.log"
+        upgrade = subprocess.run(
+            [*_installer_cmd(installer, install_dir), f"/LOG={setup_log}"], env=env, check=False
+        )
+        if upgrade.returncode != INNO_PREPARE_FAILED_EXIT_CODE:
+            raise RuntimeError(f"Upgrade through a {name} junction exited {upgrade.returncode}.")
+        _wait_for_log(setup_log, f"Refusing: {name} in the install folder is a junction")
+        unchanged("Upgrade")
+
+        repair = subprocess.run([*launcher_cmd, "--repair"], env=env, timeout=60, check=False)
+        if repair.returncode != UNSAFE_FOLDER_EXIT_CODE:
+            raise RuntimeError(f"Repair through a {name} junction exited {repair.returncode}.")
+        logs_dir = Path(launcher_cmd[launcher_cmd.index("--data-dir") + 1]) / "logs"
+        _wait_for_log(logs_dir / "launcher.log", f"Setup refused: {name} is a junction or symlink")
+        unchanged("Repair")
+
+        uninstall_log = root / f"uninstall-{slug}.log"
+        uninstall = subprocess.run(
+            [
+                str(install_dir / "unins000.exe"),
+                "/VERYSILENT",
+                "/SUPPRESSMSGBOXES",
+                "/NORESTART",
+                f"/LOG={uninstall_log}",
+            ],
+            env=env,
+            check=False,
+        )
+        _wait_for_log(uninstall_log, f"Uninstall refused: {name} in the install folder is a")
+        time.sleep(2.0)  # the uninstaller's temp copy exits after logging; nothing may follow
+        unchanged("Uninstall")
+        print(
+            f"Refused: upgrade {upgrade.returncode}, repair {repair.returncode}, "
+            f"uninstall {uninstall.returncode}; the {name} sentinel and the install are intact."
+        )
+    finally:
+        if real.is_junction():
+            real.rmdir()  # removes only the junction, never its target
+        if moved.is_dir() and not real.exists():
+            moved.rename(real)
+    if _snapshot(sentinel) != sentinel_before:
+        raise RuntimeError(f"Removing the {name} junction changed the sentinel.")
+
+
+def _programs_folder(env: dict[str, str]) -> Path | None:
+    """The Start Menu folder Setup uses under ``env``; None unless it's inside the temp profile."""
+    result = subprocess.run(
+        [
+            "powershell",
+            "-NoProfile",
+            "-Command",
+            "[Environment]::GetFolderPath('Programs')",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    folder = Path(result.stdout.strip())
+    profile = Path(env["USERPROFILE"]).resolve()
+    return folder if folder.resolve().is_relative_to(profile) else None
+
+
+def _write_shortcut(root: Path, link: Path, target: str, arguments: str) -> None:
+    script = root / "write-shortcut.ps1"
+    script.write_text(
+        "param($Path, $Target, $Arguments)\n"
+        "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($Path)\n"
+        "$s.TargetPath = $Target\n$s.Arguments = $Arguments\n$s.Save()\n",
+        encoding="utf-8",
+    )
+    link.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(script),
+            str(link),
+            target,
+            arguments,
+        ],
+        check=True,
+    )
+
+
 def _extract_pids(launcher_log: Path) -> list[int]:
     if not launcher_log.is_file():
         return []
@@ -261,9 +429,20 @@ def run_smoke_test(
         # 0. A folder that holds someone else's files is refused and left as it was.
         check_refuses_foreign_folder(installer, root, env)
 
+        # A "Repair AutoClipper" shortcut that isn't this install's stays put. Only checked when
+        # Windows puts the Start Menu inside the temp profile, so a real one is never touched.
+        programs = _programs_folder(env)
+        repair_link = programs / "Repair AutoClipper.lnk" if programs else None
+        if repair_link is not None:
+            _write_shortcut(root, repair_link, r"C:\Windows\notepad.exe", "--repair")
+        else:
+            print("Start Menu isn't inside the temp profile; skipping the shortcut checks.")
+
         # 1. Silent per-user install into a private directory.
         print(f"Installing {installer.name} into {install_dir}...")
         subprocess.run(_installer_cmd(installer, install_dir), env=env, check=True)
+        if repair_link is not None and not repair_link.is_file():
+            raise RuntimeError("Setup deleted a Repair AutoClipper shortcut that wasn't its own.")
         if not (install_dir / "autoclipper-install.marker").is_file():
             raise RuntimeError("Setup didn't mark its install folder as AutoClipper's.")
         launcher_exe = install_dir / "AutoClipper.exe"
@@ -389,23 +568,34 @@ def run_smoke_test(
             raise RuntimeError(f"Ports {web_port}/{api_port} stayed bound after launcher exit.")
         print("Process tree cleanup verified.")
 
-        # 10. Upgrade cleans stale payload files under app/ while preserving .venv and user data.
+        # 10. A junction at runtime or .venv (to a sentinel folder outside the install): upgrade,
+        # repair and uninstall each refuse before touching a file, and the sentinel survives.
+        for name in ("runtime", ".venv"):
+            check_refuses_redirected_folder(installer, install_dir, launcher_cmd, root, env, name)
+
+        # 11. Upgrade cleans stale payload files under app/ while preserving .venv and user data.
         stale_file = install_dir / "app" / "stale-from-older-version.txt"
         stale_file.write_text("stale\n", encoding="utf-8")
         sentinel_line = "\n# smoke-preserve-marker\n"
         env_file = data_dir / ".env"
         env_file.write_text(env_file.read_text(encoding="utf-8") + sentinel_line, encoding="utf-8")
 
+        if repair_link is not None:
+            # This install's own old Repair shortcut is removed by the upgrade.
+            _write_shortcut(root, repair_link, str(launcher_exe), "--repair")
+
         print("Running upgrade pass...")
         subprocess.run(_installer_cmd(installer, install_dir), env=env, check=True)
         if stale_file.exists():
             raise RuntimeError("Upgrade left stale file under app/ behind.")
+        if repair_link is not None and repair_link.exists():
+            raise RuntimeError("Upgrade kept this install's old Repair AutoClipper shortcut.")
         if not (install_dir / ".venv" / ".autoclipper-stamp").is_file():
             raise RuntimeError("Upgrade unexpectedly wiped .venv stamp.")
         if "smoke-preserve-marker" not in env_file.read_text(encoding="utf-8"):
             raise RuntimeError("Upgrade modified user .env.")
 
-        # 11. Uninstall removes install_dir while leaving user data intact.
+        # 12. Uninstall removes install_dir while leaving user data intact.
         uninstaller = install_dir / "unins000.exe"
         if not uninstaller.is_file():
             raise RuntimeError(f"Uninstaller not found at {uninstaller}")

@@ -425,6 +425,29 @@ namespace AutoClipper.Launcher
             bool needsSetup = options.Repair || envState != EnvironmentState.Ready;
             Log("Python environment state=" + envState + (options.Repair ? " (repair requested)" : string.Empty));
 
+            if (needsSetup)
+            {
+                // Setup and repair delete the stamp and hand .venv and runtime\ to uv. Touch nothing
+                // unless the folder is Setup's and none of those paths lead somewhere else.
+                string folderDetail;
+                string folderProblem = LauncherLogic.CheckInstallFolder(installDir, out folderDetail);
+                if (folderProblem != null)
+                {
+                    Log("Setup refused: " + folderDetail + ". Nothing was changed.");
+                    setupJob.Dispose();
+                    if (!options.NoBrowser)
+                    {
+                        ShowRuntimeError(
+                            options.Repair ? "Couldn't repair AutoClipper" : "Couldn't set up AutoClipper",
+                            folderProblem,
+                            _launcherLogPath,
+                            appIcon,
+                            false);
+                    }
+                    return LauncherLogic.UnsafeInstallFolderExitCode;
+                }
+            }
+
             NativeMethods.ChildProcessJob serverJob = null;
             using (setupJob)
             {
