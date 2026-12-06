@@ -1019,9 +1019,11 @@ namespace AutoClipper.Launcher
 
         public static string BuildAppModeArguments(string webUrl, string profileDir)
         {
+            // --force-dark-mode keeps the browser-drawn title bar dark even when Windows uses
+            // light mode, so it never shows as a light strip above the app's dark top bar.
             return string.Format(
                 CultureInfo.InvariantCulture,
-                "--app={0} --user-data-dir={1} --no-first-run --no-default-browser-check --disable-background-mode --disable-extensions --window-size=1360,860",
+                "--app={0} --user-data-dir={1} --no-first-run --no-default-browser-check --disable-background-mode --disable-extensions --force-dark-mode --window-size=1360,860",
                 QuoteArg(webUrl),
                 QuoteArg(profileDir));
         }

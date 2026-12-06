@@ -101,6 +101,17 @@ namespace AutoClipper.Launcher
             ref int attrValue,
             int attrSize);
 
+        // COLORREFs (0x00BBGGRR) of the web app's tokens: --surface-canvas #0e0e10 (its top bar),
+        // --surface-control #232327 and --ink-primary #fafafa.
+        public const int CaptionColor = 0x00100E0E;
+        public const int BorderColor = 0x00272323;
+        public const int CaptionTextColor = 0x00FAFAFA;
+
+        /// <summary>
+        /// Make a window's native title bar part of the app: dark mode everywhere, and on
+        /// Windows 11 the caption in the app's background colour (no lighter strip above the
+        /// window's content), a subtle border and light title text.
+        /// </summary>
         public static void TryEnableDarkTitleBar(IntPtr hWnd)
         {
             if (hWnd == IntPtr.Zero)
@@ -115,6 +126,14 @@ namespace AutoClipper.Launcher
                 {
                     DwmSetWindowAttribute(hWnd, 19, ref enabled, sizeof(int));
                 }
+                // 34/35/36 = DWMWA_BORDER_COLOR / CAPTION_COLOR / TEXT_COLOR (Windows 11 only;
+                // older Windows ignores them and keeps the dark title bar above).
+                int border = BorderColor;
+                int caption = CaptionColor;
+                int text = CaptionTextColor;
+                DwmSetWindowAttribute(hWnd, 34, ref border, sizeof(int));
+                DwmSetWindowAttribute(hWnd, 35, ref caption, sizeof(int));
+                DwmSetWindowAttribute(hWnd, 36, ref text, sizeof(int));
             }
             catch
             {

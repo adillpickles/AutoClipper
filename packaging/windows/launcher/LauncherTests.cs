@@ -429,6 +429,7 @@ namespace AutoClipper.Launcher
                 "http://127.0.0.1:47300",
                 @"C:\Users\Test User\AppData\Local\AutoClipper\edge-profile");
             Assert(args.Contains("--app=http://127.0.0.1:47300"), "app flag");
+            Assert(args.Contains("--force-dark-mode"), "dark browser title bar");
             Assert(args.Contains("--user-data-dir=\"C:\\Users\\Test User\\AppData\\Local\\AutoClipper\\edge-profile\""), "quoted profile dir");
         }
 

@@ -1,5 +1,5 @@
 import "@fontsource-variable/inter";
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 
 import { SIDEBAR_INIT_SCRIPT } from "@/components/shell/sidebar-state";
 import { SkipLink } from "@/components/ui/skip-link";
@@ -13,6 +13,12 @@ export const metadata: Metadata = {
   },
   description:
     "Turn long Twitch VODs into ranked, captioned 9:16 clips and 16:9 highlights.",
+};
+
+/** Browser and OS chrome that honours theme-color matches the top bar (`--surface-canvas`). */
+export const viewport: Viewport = {
+  themeColor: "#0e0e10",
+  colorScheme: "dark",
 };
 
 /**
