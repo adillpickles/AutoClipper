@@ -589,8 +589,10 @@ def run_smoke_test(
         env_file.write_text(env_file.read_text(encoding="utf-8") + sentinel_line, encoding="utf-8")
 
         if repair_link is not None:
-            # This install's own old Repair shortcut is removed by the upgrade.
-            _write_shortcut(root, repair_link, str(launcher_exe), "--repair")
+            # This install's own old Repair shortcut is removed by the upgrade. Windows stores a
+            # shortcut's target in its long form, as the earlier builds' shortcut has it, while
+            # Setup's {app} here keeps the /DIR= form (8.3 short names on CI runners).
+            _write_shortcut(root, repair_link, str(launcher_exe.resolve()), "--repair")
 
         print("Running upgrade pass...")
         subprocess.run(_installer_cmd(installer, install_dir), env=env, check=True)

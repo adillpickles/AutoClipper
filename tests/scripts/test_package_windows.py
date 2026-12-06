@@ -34,6 +34,7 @@ from package_windows import (
     export_web_sources,
     extract_zip_member,
     find_csc,
+    find_iscc,
     parse_version,
     render_logo_bmp,
     stage_app_sources,
@@ -914,6 +915,105 @@ def test_windows_launcher_setup_keeps_python_private_and_reports_plain_progress(
     assert "TWITCH_CLIENT_ID=\n" in env_text
     assert re.search(r"^AUTOCLIPPER_CHAT_HASH_SALT=[0-9a-f]{64}$", env_text, re.MULTILINE)
     assert len(env_text) < 600
+
+
+_SAME_PATH_PROBE_ISS = """[Setup]
+AppName=SamePathProbe
+AppVersion=1
+CreateAppDir=no
+Uninstallable=no
+PrivilegesRequired=lowest
+OutputDir={out_dir}
+OutputBaseFilename=same-path-probe
+
+[Code]
+{functions}
+
+// Each pair of lines in /cases= is compared; /out= gets one 1 or 0 per pair. No window opens.
+function InitializeSetup(): Boolean;
+var
+  Lines: TArrayOfString;
+  Answers: String;
+  I: Integer;
+begin
+  LoadStringsFromFile(ExpandConstant('{{param:cases}}'), Lines);
+  Answers := '';
+  for I := 0 to GetArrayLength(Lines) div 2 - 1 do
+    if SamePath(Lines[2 * I], Lines[2 * I + 1]) then
+      Answers := Answers + '1'
+    else
+      Answers := Answers + '0';
+  SaveStringToFile(ExpandConstant('{{param:out}}'), Answers, False);
+  Result := False;
+end;
+"""
+
+
+def _short_path(path: Path) -> str:
+    buffer = ctypes.create_unicode_buffer(1024)
+    ctypes.windll.kernel32.GetShortPathNameW(str(path), buffer, 1024)  # type: ignore[attr-defined]
+    return buffer.value
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Inno Setup runs on Windows")
+def test_installer_same_path_matches_short_long_case_and_trailing_separator(
+    tmp_path: Path,
+) -> None:
+    """Run the installer's own LongPath/SamePath code (used for the old Repair shortcut)."""
+    try:
+        iscc = find_iscc()
+    except FileNotFoundError:
+        pytest.skip("Inno Setup isn't installed here (CI installs it for this job)")
+    repo = Path(__file__).resolve().parents[2]
+    iss = (repo / INNO_SCRIPT).read_text(encoding="utf-8")
+    functions = (
+        "function GetLongPathNameW"
+        + iss.split("function GetLongPathNameW", 1)[1].split("function DirIsEmpty", 1)[0]
+    )
+    install = tmp_path / "a-long-install-folder-name"
+    install.mkdir()
+    exe = install / "AutoClipper.exe"
+    exe.write_bytes(b"MZ")
+    other = tmp_path / "another-long-folder-name"
+    other.mkdir()
+    (other / "AutoClipper.exe").write_bytes(b"MZ")
+    short_install = _short_path(install)
+    if short_install == str(install):
+        pytest.skip("8.3 short names are off on this drive")
+    cases = [
+        # A shortcut stores the long, real-case target; {app} may be the short /DIR= form.
+        (str(exe), short_install + "\\AutoClipper.exe", "1"),
+        (str(exe).upper(), short_install.lower() + "\\autoclipper.exe", "1"),
+        (str(install) + "\\", short_install, "1"),
+        (str(exe), str(other / "AutoClipper.exe"), "0"),
+        (str(exe), _short_path(other / "AutoClipper.exe"), "0"),
+        (str(exe), "", "0"),
+        (
+            str(tmp_path / "Missing" / "AutoClipper.exe"),
+            str(tmp_path / "missing" / "autoclipper.exe"),
+            "1",
+        ),
+    ]
+    cases_file = tmp_path / "cases.txt"
+    cases_file.write_bytes("".join(f"{a}\r\n{b}\r\n" for a, b, _ in cases).encode("ascii"))
+    probe = tmp_path / "probe.iss"
+    probe.write_text(
+        _SAME_PATH_PROBE_ISS.format(out_dir=tmp_path, functions=functions), encoding="utf-8"
+    )
+    subprocess.run([str(iscc), "/Q", str(probe)], check=True, capture_output=True)
+    answers = tmp_path / "answers.txt"
+    subprocess.run(
+        [
+            str(tmp_path / "same-path-probe.exe"),
+            "/VERYSILENT",
+            "/SUPPRESSMSGBOXES",
+            f"/cases={cases_file}",
+            f"/out={answers}",
+        ],
+        check=False,
+        timeout=60,
+    )
+    assert answers.read_text(encoding="ascii") == "".join(expected for _, _, expected in cases)
 
 
 def _make_junction(link: Path, target: Path) -> None:

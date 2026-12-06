@@ -116,6 +116,30 @@ const
   RedirectedUninstallMessage = 'Part of AutoClipper''s install folder links somewhere else, so nothing was removed. Remove the link, then try again.';
   ForeignUninstallMessage = 'This folder doesn''t look like AutoClipper''s, so nothing was removed.';
 
+function GetLongPathNameW(ShortPath: String; LongPath: String; Size: Cardinal): Cardinal;
+  external 'GetLongPathNameW@kernel32.dll stdcall';
+
+// The full, long form of a path (C:\Users\RUNNER~1\... becomes C:\Users\runneradmin\...),
+// without a trailing separator. Windows stores shortcut targets in this form while {app} keeps
+// whatever form /DIR= or the environment gave. A path that doesn't exist keeps its full form.
+function LongPath(Path: String): String;
+var
+  Buffer: String;
+  Len: Cardinal;
+begin
+  Result := RemoveBackslashUnlessRoot(ExpandFileName(Path));
+  SetLength(Buffer, 1024);
+  Len := GetLongPathNameW(Result, Buffer, 1024);
+  if (Len > 0) and (Len < 1024) then
+    Result := RemoveBackslashUnlessRoot(Copy(Buffer, 1, Len));
+end;
+
+// True when two paths name the same file or folder: long form, any case, no trailing separator.
+function SamePath(A, B: String): Boolean;
+begin
+  Result := (A <> '') and (B <> '') and (CompareText(LongPath(A), LongPath(B)) = 0);
+end;
+
 function DirIsEmpty(Dir: String): Boolean;
 var
   Rec: TFindRec;
@@ -146,7 +170,7 @@ begin
   Dir := RemoveBackslash(ExpandConstant('{app}'));
   Result := (not DirExists(Dir)) or DirIsEmpty(Dir) or FileExists(Dir + '\' + MarkerName);
   if (not Result) and RegQueryStringValue(HKA, UninstallKey, 'InstallLocation', Recorded) then
-    Result := (CompareText(RemoveBackslash(Recorded), Dir) = 0) and FileExists(Dir + '\AutoClipper.exe');
+    Result := SamePath(Recorded, Dir) and FileExists(Dir + '\AutoClipper.exe');
 end;
 
 // True when Path is a junction or symlink. FindFirst without a wildcard describes the entry
@@ -286,7 +310,7 @@ begin
     Link := Shell.CreateShortcut(Path);
     Target := Link.TargetPath;
     Args := Link.Arguments;
-    if (CompareText(Target, ExpandConstant('{app}\AutoClipper.exe')) = 0)
+    if SamePath(Target, ExpandConstant('{app}\AutoClipper.exe'))
       and (Pos('--repair', Lowercase(Args)) > 0) then
     begin
       if DeleteFile(Path) then
