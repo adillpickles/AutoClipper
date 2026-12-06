@@ -746,25 +746,24 @@ namespace AutoClipper.Launcher
         {
             string netErr = LauncherLogic.TranslateFriendlyError(
                 "setup",
-                "error: Failed to download `numpy`: dns error: no such host",
-                @"C:\Users\Test\AppData\Local\AutoClipper\logs\setup.log");
+                @"error: Failed to download `numpy` to C:\Users\Test\AppData\Local\uv: dns error: no such host");
             Assert(netErr.Contains("internet connection"), "friendly network message");
-            Assert(netErr.Contains("setup.log"), "includes setup log path");
             Assert(!netErr.Contains("dns error"), "hides raw technical trace");
+            Assert(!netErr.Contains(@":\"), "no file paths on screen");
 
-            string backendExit = LauncherLogic.TranslateFriendlyError("backend", "exited with code 1", @"C:\logs\backend.log");
-            Assert(backendExit.Contains("server stopped") && backendExit.Contains("Repair") && backendExit.Contains("backend.log"), "backend exit message");
+            string backendExit = LauncherLogic.TranslateFriendlyError("backend", "exited with code 1");
+            Assert(backendExit.Contains("server stopped") && backendExit.Contains("Repair"), "backend exit message");
             Assert(netErr.Contains("Try again"), "network message names the Try again button");
             Assert(LauncherLogic.IsNetworkFailure("setup", "error: Failed to download `numpy`"), "network failure detected");
             Assert(!LauncherLogic.IsNetworkFailure("backend", "timed out"), "only setup failures are network failures");
             Assert(LauncherLogic.ErrorActionLabel("setup") == "Try again", "setup errors offer Try again");
             Assert(LauncherLogic.ErrorActionLabel("backend") == "Repair", "server errors offer Repair");
 
-            string webTimeout = LauncherLogic.TranslateFriendlyError("web", "The web server did not respond within 120 seconds.", @"C:\logs\web.log");
-            Assert(webTimeout.Contains("window") && webTimeout.Contains("didn't load") && webTimeout.Contains("web.log"), "web timeout message");
+            string webTimeout = LauncherLogic.TranslateFriendlyError("web", "The web server did not respond within 120 seconds.");
+            Assert(webTimeout.Contains("window") && webTimeout.Contains("didn't load"), "web timeout message");
 
-            string jobErr = LauncherLogic.TranslateFriendlyError("job", "CreateJobObject failed", @"C:\logs\launcher.log");
-            Assert(jobErr.Contains("background tasks") && jobErr.Contains("launcher.log"), "job error message");
+            string jobErr = LauncherLogic.TranslateFriendlyError("job", "CreateJobObject failed");
+            Assert(jobErr.Contains("background tasks"), "job error message");
         }
 
         private static void TestInstancePipe()

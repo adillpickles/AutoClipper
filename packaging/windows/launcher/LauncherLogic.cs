@@ -1442,7 +1442,11 @@ namespace AutoClipper.Launcher
             return string.Equals(stage, "setup", StringComparison.OrdinalIgnoreCase) ? "Try again" : "Repair";
         }
 
-        public static string TranslateFriendlyError(string stage, string detailText, string logPath)
+        /// <summary>
+        /// One plain sentence for the error window. The log stays behind the window's
+        /// "Open logs folder" button rather than as a path on screen.
+        /// </summary>
+        public static string TranslateFriendlyError(string stage, string detailText)
         {
             string detail = detailText ?? string.Empty;
             string lower = detail.ToLowerInvariant();
@@ -1490,11 +1494,6 @@ namespace AutoClipper.Launcher
             else
             {
                 reason = "AutoClipper ran into a problem while starting.";
-            }
-
-            if (!string.IsNullOrEmpty(logPath))
-            {
-                return reason + "\n\nLog file:\n" + logPath;
             }
             return reason;
         }

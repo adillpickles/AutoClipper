@@ -369,7 +369,7 @@ namespace AutoClipper.Launcher
                 {
                     ShowRuntimeError(
                         "Couldn't start AutoClipper",
-                        LauncherLogic.TranslateFriendlyError("job", ex.Message, _launcherLogPath),
+                        LauncherLogic.TranslateFriendlyError("job", ex.Message),
                         _launcherLogPath,
                         appIcon,
                         false);
@@ -487,7 +487,7 @@ namespace AutoClipper.Launcher
                                 relevantLog = serverError.LogPath;
                             }
                             Log("Startup failed in stage=" + activeStage + " log=" + relevantLog + ": " + ex);
-                            string friendly = LauncherLogic.TranslateFriendlyError(activeStage, ex.Message, relevantLog);
+                            string friendly = LauncherLogic.TranslateFriendlyError(activeStage, ex.Message);
                             Action repair = null;
                             if (activeStage == "setup" || activeStage == "backend")
                             {
@@ -1395,8 +1395,8 @@ namespace AutoClipper.Launcher
         {
             Log((server.Stage == "backend" ? "Backend" : "Web") + " server exited unexpectedly with code " + server.Process.ExitCode);
             string detail = server.Stage == "backend"
-                ? "AutoClipper's backend server (the Python API) stopped unexpectedly."
-                : "AutoClipper's web server (the app's interface) stopped unexpectedly.";
+                ? "AutoClipper's server stopped. Choose Repair to set it up again."
+                : "AutoClipper's window stopped working. Open AutoClipper again.";
             BrowserSession browser = _browser;
             if (browser != null)
             {
@@ -1408,7 +1408,7 @@ namespace AutoClipper.Launcher
             }
             ShowRuntimeError(
                 "AutoClipper stopped unexpectedly",
-                detail + "\n\nLog file:\n" + server.LogPath,
+                detail,
                 server.LogPath,
                 appIcon,
                 server.Stage == "backend");
