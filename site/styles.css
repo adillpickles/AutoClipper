@@ -403,7 +403,55 @@ p {
   font-size: 1.075rem;
 }
 
-/* What you get: three real clips */
+/* What you get: three real clips, with a quiet pause button beside the heading */
+.clips-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: var(--head-space);
+}
+.clips-head .section-head {
+  margin-bottom: 0;
+}
+.clips-toggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  padding: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-pill);
+  background: var(--surface-control);
+  color: var(--ink-secondary);
+  cursor: pointer;
+  transition:
+    background-color 150ms var(--ease-out),
+    color 150ms var(--ease-out);
+}
+/* Hidden until a clip plays, but its space stays, so the heading never rewraps when it appears. */
+.clips-toggle[hidden] {
+  display: inline-flex;
+  visibility: hidden;
+}
+.clips-toggle:hover {
+  background: var(--surface-elevated);
+  color: var(--ink-primary);
+}
+.clips-toggle svg {
+  width: 1rem;
+  height: 1rem;
+}
+.clips-toggle .icon-play,
+.clips-toggle[data-paused] .icon-pause {
+  display: none;
+}
+.clips-toggle[data-paused] .icon-play {
+  display: block;
+}
+
 .clips {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

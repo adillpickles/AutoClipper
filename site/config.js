@@ -13,8 +13,8 @@ window.AUTOCLIPPER_SITE = {
   // sample app; the tile loops seconds `from` to `to`. Each tile's still in assets/ is its poster
   // and what shows when the clip can't load. A new sample set changes the job IDs: update them.
   loops: [
-    { path: "sample/media/job_74ce1af90c5fb90c/c006.mp4", from: 22, to: 29 },
-    { path: "sample/media/job_670ab22c6591e841/c001.mp4", from: 1.2, to: 8.5 },
-    { path: "sample/media/job_74ce1af90c5fb90c/c004.mp4", from: 17.3, to: 25 },
+    { path: "sample/media/job_0bd9a900ca7519de/c002.mp4", from: 26.6, to: 33.5 },
+    { path: "sample/media/job_50749a851f9fa759/c001.mp4", from: 1, to: 8.5 },
+    { path: "sample/media/job_0bd9a900ca7519de/c006.mp4", from: 9.5, to: 16.5 },
   ],
 };

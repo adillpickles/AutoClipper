@@ -192,7 +192,9 @@ const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
 // Clip loops: each tile in "Ten clips, ready to post" plays a few muted seconds of its clip from
 // the sample app (config.js), only while it's on screen and only without reduced motion. The
-// still under it stays as the poster, and stays alone if the clip can't load.
+// still under it stays as the poster, and stays alone if the clip can't load. The round button
+// beside the heading pauses and resumes all three; the choice holds while scrolling and, for the
+// rest of the visit, across reloads.
 (() => {
   const loops = Array.isArray(SITE.loops) ? SITE.loops : [];
   const base = (SITE.sampleApp ?? "").replace(/\/+$/, "");
@@ -200,6 +202,21 @@ const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   if (!base || !loops.length || !tiles.length || !("IntersectionObserver" in window)) return;
 
   const players = new Map();
+  const toggle = document.querySelector("[data-loop-toggle]");
+  const STORE = "autoclipper-clips-paused";
+  let stopped = false;
+  try {
+    stopped = sessionStorage.getItem(STORE) === "1";
+  } catch {
+    // Storage can be blocked; the button still works for this page view.
+  }
+  const showToggle = () => {
+    if (!toggle) return;
+    toggle.hidden = reduceMotion.matches;
+    toggle.toggleAttribute("data-paused", stopped);
+    toggle.setAttribute("aria-label", stopped ? "Play the clips" : "Pause the clips");
+  };
+
   const make = (tile) => {
     const loop = loops[Number(tile.dataset.loop)];
     if (!loop?.path) return null;
@@ -226,7 +243,10 @@ const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
       restart();
       video.play().catch(() => {});
     });
-    video.addEventListener("playing", () => video.classList.add("is-playing"));
+    video.addEventListener("playing", () => {
+      video.classList.add("is-playing");
+      showToggle();
+    });
     video.addEventListener("error", () => {
       players.set(tile, null);
       video.remove();
@@ -238,7 +258,7 @@ const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   const sync = (tile, visible) => {
     let video = players.get(tile);
     if (video === null) return; // it failed to load: the still stays
-    if (visible && !reduceMotion.matches && document.visibilityState === "visible") {
+    if (visible && !stopped && !reduceMotion.matches && document.visibilityState === "visible") {
       if (!video) {
         video = make(tile);
         players.set(tile, video);
@@ -264,7 +284,20 @@ const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   tiles.forEach((tile) => observer.observe(tile));
   const syncAll = () => tiles.forEach((tile) => sync(tile, visible.has(tile)));
   document.addEventListener("visibilitychange", syncAll);
+  // Paused before any clip ever played: show the button anyway, so the clips can be started.
+  if (stopped && !reduceMotion.matches) showToggle();
+  toggle?.addEventListener("click", () => {
+    stopped = !stopped;
+    try {
+      sessionStorage.setItem(STORE, stopped ? "1" : "0");
+    } catch {
+      // Not remembered across reloads; the page still pauses.
+    }
+    showToggle();
+    syncAll();
+  });
   reduceMotion.addEventListener("change", () => {
+    if (toggle && reduceMotion.matches) toggle.hidden = true;
     syncAll();
     // With reduced motion switched on mid-visit, go back to the stills.
     if (reduceMotion.matches) {

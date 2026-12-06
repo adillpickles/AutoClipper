@@ -1,0 +1,49 @@
+# Checks for the landing page in site/: its links still match site/config.js, and its scripts
+# parse. CI (ci.yml) skips site-only changes, so this small job covers them. pages.yml publishes.
+name: Site
+
+on:
+  pull_request:
+    paths:
+      - "site/**"
+      - "tests/test_site.py"
+      - ".github/workflows/site.yml"
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+      - "tests/test_site.py"
+      - ".github/workflows/site.yml"
+
+permissions:
+  contents: read
+
+# Superseded PR runs are cancelled. Each push to main gets its own group (keyed by run ID).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: Landing page links and scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+
+      - name: Install the project
+        run: uv sync --locked
+
+      - name: Check the links against site/config.js
+        run: uv run pytest tests/test_site.py -n 0
+
+      # The runner image ships Node.js; a syntax error would silently drop every script on the page.
+      - name: Check the scripts parse
+        run: |
+          node --check site/config.js
+          node --check site/main.js

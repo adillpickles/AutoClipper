@@ -173,24 +173,36 @@
       <!-- What you get: three real clips, looping while they're on screen (main.js, config.js) -->
       <section class="section" id="clips" aria-labelledby="clips-title">
         <div class="wrap">
-          <div class="section-head">
-            <h2 id="clips-title">Ten clips, ready to post.</h2>
-            <p>Cut to 9:16, facecam on top, captions burned in.</p>
+          <!-- main.js shows the pause button once a clip is playing. -->
+          <div class="clips-head">
+            <div class="section-head">
+              <h2 id="clips-title">Ten clips, ready to post.</h2>
+              <p>Cut to 9:16, facecam on top, captions burned in.</p>
+            </div>
+            <button class="clips-toggle" type="button" aria-label="Pause the clips" hidden data-loop-toggle>
+              <svg class="icon-pause" viewBox="0 0 16 16" aria-hidden="true">
+                <rect x="4" y="3" width="2.6" height="10" rx="1" fill="currentColor" />
+                <rect x="9.4" y="3" width="2.6" height="10" rx="1" fill="currentColor" />
+              </svg>
+              <svg class="icon-play" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M5 3.2v9.6a.8.8 0 0 0 1.2.7l7.6-4.8a.8.8 0 0 0 0-1.4L6.2 2.5A.8.8 0 0 0 5 3.2Z" fill="currentColor" />
+              </svg>
+            </button>
           </div>
           <ul class="clips" aria-label="Three clips AutoClipper made from real streams">
             <li>
               <figure>
                 <div class="clip-media" data-loop="0">
                   <img
-                    src="assets/clip-kai-beach.webp"
+                    src="assets/clip-kai-money.webp"
                     width="600"
                     height="1067"
                     loading="lazy"
                     decoding="async"
-                    alt="A vertical clip with Kai Cenat's facecam on top and a stickered car on a city street below, with the caption 'The rock star beach'."
+                    alt="A vertical clip with Kai Cenat laughing on camera on top and a game scene below, with the caption '183,000 dollars chat'."
                   />
                 </div>
-                <figcaption><strong>Laughing chat</strong><span>Kai Cenat</span></figcaption>
+                <figcaption><strong>Chat surge</strong><span>Kai Cenat</span></figcaption>
               </figure>
             </li>
             <li>
@@ -205,24 +217,22 @@
                     alt="A vertical clip with caseoh_'s facecam on top and dashcam footage below, with the caption 'Was you trying to get'."
                   />
                 </div>
-                <figcaption>
-                  <strong>Loud audio &amp; laughing chat</strong><span>caseoh_</span>
-                </figcaption>
+                <figcaption><strong>Loud audio &amp; laughing chat</strong><span>caseoh_</span></figcaption>
               </figure>
             </li>
             <li>
               <figure>
                 <div class="clip-media" data-loop="2">
                   <img
-                    src="assets/clip-kai-route.webp"
+                    src="assets/clip-kai-drive.webp"
                     width="600"
                     height="1067"
                     loading="lazy"
                     decoding="async"
-                    alt="A vertical clip with Kai Cenat's facecam on top and a game map below, with the caption 'We are going to find'."
+                    alt="A vertical clip with Kai Cenat's facecam on top and a car driving at night below, with the caption 'Yo production I made it'."
                   />
                 </div>
-                <figcaption><strong>Viewer-clipped moment</strong><span>Kai Cenat</span></figcaption>
+                <figcaption><strong>Chat surge</strong><span>Kai Cenat</span></figcaption>
               </figure>
             </li>
           </ul>
@@ -249,7 +259,7 @@
                 />
               </div>
               <h3><span class="step-num">1</span>Paste a link</h3>
-              <p>A Twitch VOD or channel link, or a video you have.</p>
+              <p>Paste a Twitch VOD or channel link. You can attach a downloaded VOD.</p>
             </li>
             <li class="step">
               <div class="step-visual">
@@ -312,7 +322,7 @@
                 </svg>
               </div>
               <h3><span class="step-num">3</span>Ranked moments</h3>
-              <p>The top 10 by chat and loudness, each with a one-line reason.</p>
+              <p>Chat, loudness and ranking rules pick ten moments, each with a reason.</p>
             </li>
             <li class="step">
               <div class="step-visual step-visual-clip">
