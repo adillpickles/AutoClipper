@@ -408,6 +408,37 @@ export interface WindowScores {
   peak_indices: number[];
   kept_peak_indices: number[];
   candidate_peaks: CandidatePeak[];
+  // How each score was made (#354); omitted in results saved before them.
+  /** The scorer's own scores before the ranking rules; present when `rules_applied`. */
+  base_scores?: number[] | null;
+  /** The median of `base_scores` the rules measure heights from. */
+  rules_median?: number | null;
+  /** Windows the rules lowered: score = median + factor × (base − median). */
+  rule_adjustments?: RuleAdjustment[] | null;
+  signals?: WindowSignals | null;
+}
+
+/** One window the ranking rules lowered (§ 4.1, #192, #354). */
+export interface RuleAdjustment {
+  window_index: number;
+  flags: string[];
+  factor: number;
+}
+
+/**
+ * The chat and loudness each window was scored from (§ 4.1, #354): values, their z-scores
+ * against the whole VOD (`null` where the scorer counted the signal as 0) and the VOD's mean
+ * and spread. `loudness` is the loudest frame RMS on a 0–1 full-scale level.
+ */
+export interface WindowSignals {
+  chat_rate?: (number | null)[] | null;
+  chat_z?: (number | null)[] | null;
+  chat_mean?: number | null;
+  chat_std?: number | null;
+  loudness?: (number | null)[] | null;
+  loudness_z?: (number | null)[] | null;
+  loudness_mean?: number | null;
+  loudness_std?: number | null;
 }
 
 export interface AnalysisResult {

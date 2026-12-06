@@ -59,7 +59,7 @@ export const MODEL_ROWS: readonly ModelRow[] = [
   {
     key: "logreg",
     name: "Logistic regression",
-    how: "39 signals, learned weights",
+    how: "Adds up 39 signals, each with a learned weight",
     hitRate: { mean: 0.86, ciLow: 0.72, ciHigh: 0.96 },
     topClips: { mean: 0.36, ciLow: 0.16, ciHigh: 0.54 },
   },
@@ -67,7 +67,7 @@ export const MODEL_ROWS: readonly ModelRow[] = [
     // The tuned model, exp-006's pre-specified result (not the untuned `lightgbm_defaults`).
     key: "lightgbm",
     name: "LightGBM",
-    how: "39 signals, decision trees",
+    how: "Many small yes/no rules that vote",
     hitRate: { mean: 0.886666666667, ciLow: 0.86, ciHigh: 0.9 },
     topClips: {
       mean: 0.266666666667,

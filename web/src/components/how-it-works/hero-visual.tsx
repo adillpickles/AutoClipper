@@ -4,7 +4,13 @@
 // peaks light up in rank order and drop into ten clip cards. Pointing at a peak or a card (or
 // stepping with the arrow keys) says why it became a clip, from the real stream's numbers.
 
-import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
 
 import { FOCUS_RING } from "@/components/ui/button";
 import { formatTime } from "@/lib/format";
@@ -21,6 +27,7 @@ import {
 } from "@/lib/how-it-works";
 import { usePrefersReducedMotion } from "@/lib/use-reduced-motion";
 
+import { ClipExplainer } from "./clip-explainer";
 import { markerTone } from "./marker-tone";
 import { useElementWidth } from "./use-element-width";
 
@@ -124,6 +131,9 @@ export function HeroVisual({
   const { chatPath, loudPath, peaks } = useHeroData(explanation);
   const [revealed, setRevealed] = useState(false);
   const [active, setActive] = useState<number | null>(null);
+  // The clip whose step-by-step is open (a tap, a click or Enter), else none.
+  const [open, setOpen] = useState<number | null>(null);
+  const explainerRef = useRef<HTMLDivElement>(null);
   // After the intro, hover changes shouldn't wait for the intro's delays.
   const [settled, setSettled] = useState(false);
   const { ref: chartRef, width } = useElementWidth<HTMLDivElement>();
@@ -158,6 +168,23 @@ export function HeroVisual({
   }, [revealed, reduced, peaks]);
 
   const activePeak = peaks.find((p) => p.rank === active) ?? null;
+  const openPick =
+    explanation && open !== null
+      ? (explanation.picks.find((p) => p.rank === open) ?? null)
+      : null;
+
+  function openClip(rank: number) {
+    setActive(rank);
+    if (!explanation) return;
+    setOpen(rank);
+    // Bring the steps into view once they're drawn.
+    requestAnimationFrame(() =>
+      explainerRef.current?.scrollIntoView?.({
+        block: "nearest",
+        behavior: reduced ? "auto" : "smooth",
+      }),
+    );
+  }
   const delay = (i: number) => (reduced || settled ? 0 : LINE_MS + i * STEP_MS);
   const transition = reduced ? "none" : undefined;
 
@@ -175,21 +202,18 @@ export function HeroVisual({
     return best;
   }
 
-  function onPointer(event: React.PointerEvent<HTMLDivElement>) {
+  /** The clip under the pointer: the marker drawn there (stacked markers share x), else the
+   * nearest peak. */
+  function clipAt(event: React.PointerEvent<HTMLDivElement>): number | null {
     const box = event.currentTarget.getBoundingClientRect();
-    if (box.width <= 0) return;
-    // The marker drawn under the pointer wins (stacked markers share x), then the nearest peak.
+    if (box.width <= 0) return null;
     const marker = hitMarker(
       drawnMarkers,
       event.clientX - box.left,
       event.clientY - box.top,
     );
-    if (marker !== null) {
-      setActive(marker);
-      return;
-    }
-    const hit = nearest((event.clientX - box.left) / box.width);
-    if (hit) setActive(hit.rank);
+    if (marker !== null) return marker;
+    return nearest((event.clientX - box.left) / box.width)?.rank ?? null;
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
@@ -211,13 +235,20 @@ export function HeroVisual({
     if (next !== null) {
       event.preventDefault();
       setActive(peaks[next].rank);
+      if (open !== null) setOpen(peaks[next].rank);
+    } else if (
+      (event.key === "Enter" || event.key === " ") &&
+      event.target === event.currentTarget
+    ) {
+      event.preventDefault();
+      openClip(active ?? peaks[0].rank);
     }
   }
 
   return (
     <div
       role="group"
-      aria-label="A stream's chat and voice, with its top clips. Arrow keys step through the clips."
+      aria-label="A stream's chat and voice, with its top clips. Arrow keys step through the clips; Enter shows how one was picked."
       tabIndex={0}
       onKeyDown={onKeyDown}
       className={`flex flex-col gap-3 rounded-large ${FOCUS_RING}`}
@@ -226,8 +257,14 @@ export function HeroVisual({
       <div
         ref={chartRef}
         className="relative flex min-h-44 touch-none flex-col overflow-hidden rounded-large bg-surface-panel sm:min-h-56"
-        onPointerMove={onPointer}
-        onPointerDown={onPointer}
+        onPointerMove={(event) => {
+          const rank = clipAt(event);
+          if (rank !== null) setActive(rank);
+        }}
+        onPointerDown={(event) => {
+          const rank = clipAt(event);
+          if (rank !== null) openClip(rank);
+        }}
       >
         <div className="pointer-events-none absolute top-3 left-4 z-10 flex gap-3 text-2xs text-ink-secondary">
           {chatPath && (
@@ -326,6 +363,36 @@ export function HeroVisual({
         })}
       </div>
 
+      <div className="flex min-h-5 flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+        <p
+          aria-live="polite"
+          className="text-sm text-ink-secondary"
+          data-testid="hero-readout"
+        >
+          {activePeak
+            ? activePeak.label
+            : explanation && peaks.length === 0
+              ? "Nothing stood out enough to make a clip."
+              : " "}
+        </p>
+        {explanation && peaks.length > 0 && open === null && (
+          <p className="text-2xs text-ink-tertiary">
+            Tap a clip to see how it was picked.
+          </p>
+        )}
+      </div>
+
+      {openPick && explanation && (
+        <div ref={explainerRef} className="scroll-mt-4">
+          <ClipExplainer
+            key={openPick.rank}
+            explanation={explanation}
+            pick={openPick}
+            onClose={() => setOpen(null)}
+          />
+        </div>
+      )}
+
       {peaks.length > 0 && (
         <ol
           aria-label="Top clips"
@@ -336,49 +403,41 @@ export function HeroVisual({
             return (
               <li
                 key={p.rank}
-                onPointerEnter={() => setActive(p.rank)}
-                onPointerDown={() => setActive(p.rank)}
-                className={`flex aspect-[9/14] flex-col items-center justify-center gap-0.5 rounded-card border transition-[opacity,transform,background-color,border-color] ${
-                  on
-                    ? "border-accent bg-accent-soft"
-                    : "border-transparent bg-surface-control"
-                }`}
+                className="flex"
                 style={{
                   opacity: revealed ? 1 : 0,
                   transform: revealed ? "none" : "translateY(8px)",
-                  transitionDuration: reduced
-                    ? "0ms"
-                    : settled
-                      ? "150ms"
-                      : "350ms",
-                  transitionDelay: settled ? "0ms" : `${delay(i) + 120}ms`,
+                  transition: reduced
+                    ? "none"
+                    : `opacity ${settled ? 150 : 350}ms ${settled ? 0 : delay(i) + 120}ms, transform ${settled ? 150 : 350}ms ${settled ? 0 : delay(i) + 120}ms`,
                 }}
               >
-                <span className="text-title font-semibold text-ink-primary">
-                  {p.rank}
-                </span>
-                {p.time && (
-                  <span className="text-2xs text-ink-secondary tabular-nums">
-                    {p.time}
+                <button
+                  type="button"
+                  aria-label={`Clip ${p.rank}${p.time ? ` at ${p.time}` : ""}: how it was picked`}
+                  aria-expanded={explanation ? open === p.rank : undefined}
+                  onPointerEnter={() => setActive(p.rank)}
+                  onClick={() => openClip(p.rank)}
+                  className={`flex aspect-[9/14] w-full flex-col items-center justify-center gap-0.5 rounded-card border transition-[background-color,border-color] ${FOCUS_RING} ${
+                    on || open === p.rank
+                      ? "border-accent bg-accent-soft"
+                      : "border-transparent bg-surface-control hover:bg-surface-elevated"
+                  }`}
+                >
+                  <span className="text-title font-semibold text-ink-primary">
+                    {p.rank}
                   </span>
-                )}
+                  {p.time && (
+                    <span className="text-2xs text-ink-secondary tabular-nums">
+                      {p.time}
+                    </span>
+                  )}
+                </button>
               </li>
             );
           })}
         </ol>
       )}
-
-      <p
-        aria-live="polite"
-        className="min-h-5 text-sm text-ink-secondary"
-        data-testid="hero-readout"
-      >
-        {activePeak
-          ? activePeak.label
-          : explanation && peaks.length === 0
-            ? "Nothing stood out enough to make a clip."
-            : " "}
-      </p>
     </div>
   );
 }

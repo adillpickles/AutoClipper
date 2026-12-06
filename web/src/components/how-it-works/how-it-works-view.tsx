@@ -391,7 +391,7 @@ export function HowItWorksView() {
         )}
       </section>
 
-      <UnderTheHood />
+      <UnderTheHood explanation={explanation} />
     </div>
   );
 }

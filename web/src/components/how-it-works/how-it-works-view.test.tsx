@@ -173,7 +173,7 @@ describe("HowItWorksView", () => {
     expect(screen.getByTestId("hero-visual")).toBeTruthy();
     expect(mockState.getResult).toHaveBeenCalledWith("job_a");
     expect(screen.getByTestId("stage-line").textContent).toBe(
-      "Cut into 26 pieces, 10 seconds each.",
+      "Cut into 26 pieces of 10 seconds, each scored on its own.",
     );
     // A short stream has no zoom toggle.
     expect(screen.queryByRole("radio", { name: "Whole stream" })).toBeNull();
@@ -246,8 +246,8 @@ describe("HowItWorksView", () => {
       "Chat onlyChat z",
       "Loudness onlyLoudness z",
       "Chat + loudnessThe app builds on thisChat z + loudness z",
-      "Logistic regression39 signals, learned weights",
-      "LightGBM39 signals, decision trees",
+      "Logistic regressionAdds up 39 signals, each with a learned weight",
+      "LightGBMMany small yes/no rules that vote",
     ]);
     expect(
       rows.map((r) =>
@@ -396,7 +396,7 @@ describe("HowItWorksView", () => {
   it("numbers a ranged result's pieces from the part's first piece", async () => {
     await renderWith(RANGED);
     expect(screen.getByTestId("stage-line").textContent).toBe(
-      "Cut into 14 pieces, 10 seconds each.",
+      "Cut into 14 pieces of 10 seconds, each scored on its own.",
     );
     fireEvent.keyDown(screen.getByTestId("example-chart"), { key: "Home" });
     expect(screen.getByTestId("example-readout").textContent).toBe(
@@ -504,5 +504,157 @@ describe("HowItWorksView", () => {
     expect(px(plot, "minHeight")).toBe(PLOT_MIN_PX);
     expect(strip.nextElementSibling).toBe(plot);
     expect(plot.parentElement!.className).not.toMatch(/(^|\s)h-48\b/);
+  });
+
+  describe("with the numbers each score was made from", () => {
+    // The fixture's scores, explained: chat z = score − 0.5 and voice z = 0.5 everywhere, so
+    // each base score is their sum. Clip 1's piece (window 7) was lowered by the stream-start
+    // rule; window 16 is a peak dropped for sitting within a minute of clip 2.
+    const MEDIAN = -0.86;
+    const FINAL_7 = WS.scores[7];
+    const BASE_7 = MEDIAN + (FINAL_7 - MEDIAN) / 0.5;
+    const base = WS.scores.map((s, i) => (i === 7 ? BASE_7 : s));
+    const WALK: AnalysisResult = {
+      ...RESULT,
+      window_scores: {
+        ...WS,
+        peak_indices: [0, 7, 15, 16, 22],
+        kept_peak_indices: [0, 7, 15, 22],
+        base_scores: base,
+        rules_median: MEDIAN,
+        rule_adjustments: [
+          { window_index: 7, flags: ["stream_start"], factor: 0.5 },
+        ],
+        signals: {
+          chat_rate: base.map((b) => 1 + (b - 0.5) * 0.5),
+          chat_z: base.map((b) => b - 0.5),
+          chat_mean: 1,
+          chat_std: 0.5,
+          loudness: base.map(() => 0.11),
+          loudness_z: base.map(() => 0.5),
+          loudness_mean: 0.1,
+          loudness_std: 0.02,
+        },
+      },
+    };
+
+    it("opens clip 1's steps under the picture, with its real numbers", async () => {
+      await renderWith(WALK);
+      expect(screen.queryByTestId("clip-explainer")).toBeNull();
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: /^Clip 1 at 0:47: how it was picked/,
+        }),
+      );
+      const steps = screen.getByRole("region", {
+        name: "How clip 1 was picked",
+      });
+      const text = steps.textContent ?? "";
+      expect(text).toContain("At 1:10");
+      expect(text).toContain("Chat 4.5/s, voice -19 dB at its loudest.");
+      expect(text).toContain("Chat 6.9× its usual spread above normal");
+      expect(text).toContain("usual 1.0/s");
+      expect(within(steps).getByTestId("score-sum").textContent).toBe(
+        `${(BASE_7 - 0.5).toFixed(2)}chat+0.50voice=${BASE_7.toFixed(2)}score`,
+      );
+      expect(text).toContain(
+        `Near the stream’s start, so it kept half its lift: ${BASE_7.toFixed(2)} → 3.28.`,
+      );
+      expect(text).toContain("No higher clip within a minute.");
+      expect(text).toContain("Viewers clipped this moment too.");
+      expect(text).toContain("#1: the highest score of all.");
+      expect(text).toContain("Clips go by score, not by time.");
+
+      // Another clip swaps the steps; closing hides them.
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: /^Clip 2 at 2:10: how it was picked/,
+        }),
+      );
+      const second = screen.getByRole("region", {
+        name: "How clip 2 was picked",
+      });
+      expect(second.textContent).toContain("No rule lowered it.");
+      expect(second.textContent).toContain("#2: 1 clip scored higher.");
+      fireEvent.click(screen.getByRole("button", { name: "Close the steps" }));
+      expect(screen.queryByTestId("clip-explainer")).toBeNull();
+    });
+
+    it("opens the steps from the keyboard", async () => {
+      await renderWith(WALK);
+      const hero = screen.getByTestId("hero-visual");
+      fireEvent.keyDown(hero, { key: "ArrowRight" });
+      fireEvent.keyDown(hero, { key: "Enter" });
+      expect(
+        screen.getByRole("region", { name: "How clip 1 was picked" }),
+      ).toBeTruthy();
+    });
+
+    it("shows how a piece got its score, and why the picks won", async () => {
+      await renderWith(WALK);
+      fireEvent.click(screen.getByRole("radio", { name: "2 Score" }));
+      const formula = screen.getByTestId("piece-formula");
+      expect(formula.textContent).toContain("How 1:10–1:20 got its score");
+      expect(formula.textContent).toContain(
+        "Lowered to 3.28: near the stream’s start.",
+      );
+      // Pointing at another piece explains that one.
+      fireEvent.keyDown(screen.getByTestId("example-chart"), {
+        key: "ArrowRight",
+      });
+      fireEvent.keyDown(screen.getByTestId("example-chart"), {
+        key: "ArrowRight",
+      });
+      expect(screen.getByTestId("piece-formula").textContent).toContain(
+        "How 2:30–2:40 got its score",
+      );
+
+      fireEvent.click(screen.getByRole("radio", { name: "3 Pick" }));
+      const why = screen.getByTestId("pick-why");
+      expect(why.textContent).toContain(
+        "Clips go by score, highest first, not by time.",
+      );
+      expect(why.textContent).toContain(
+        "2:40 (score 1.08) was skipped: too close to clip 2.",
+      );
+      expect(screen.getAllByTestId("skipped-peak")).toHaveLength(1);
+    });
+
+    it("walks clip 1's piece end to end under the hood", async () => {
+      await renderWith(WALK);
+      fireEvent.click(screen.getByRole("button", { name: "Under the hood" }));
+      const walk = screen.getByTestId("walkthrough");
+      const text = walk.textContent ?? "";
+      const chatZ = (BASE_7 - 0.5).toFixed(2);
+      expect(text).toContain(
+        `chat (${(1 + (BASE_7 - 0.5) * 0.5).toFixed(2)} − 1.00) ÷ 0.50 = ${chatZ}`,
+      );
+      expect(text).toContain("loudness (0.110 − 0.100) ÷ 0.020 = 0.50");
+      expect(text).toContain(`${chatZ} + 0.50 = ${BASE_7.toFixed(2)}`);
+      expect(text).toContain(
+        `(-0.86) + 0.50 × (${BASE_7.toFixed(2)} − (-0.86)) = 3.28`,
+      );
+      expect(text).toContain("near the stream’s start: kept half its lift");
+      expect(screen.getByTestId("model-why").textContent).toBe(
+        "Logistic regression finds more big clips here, but five streams is little data.",
+      );
+    });
+
+    it("keeps older results to what they saved", async () => {
+      await renderWith({ ...RESULT, window_scores: null });
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: /^Clip 1 at 0:47: how it was picked/,
+        }),
+      );
+      const text =
+        screen.getByRole("region", { name: "How clip 1 was picked" })
+          .textContent ?? "";
+      expect(text).toContain("It scored 3.28.");
+      expect(text).not.toContain("spread");
+      expect(text).toContain("#1: the highest score of all.");
+      fireEvent.click(screen.getByRole("button", { name: "Under the hood" }));
+      expect(screen.queryByTestId("walkthrough")).toBeNull();
+    });
   });
 });

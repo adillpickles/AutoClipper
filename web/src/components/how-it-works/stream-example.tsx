@@ -34,8 +34,16 @@ import {
   type Explanation,
   type Span,
 } from "@/lib/how-it-works";
+import {
+  fixed,
+  hasSignals,
+  pieceMath,
+  ruleWords,
+  skippedPeaks,
+} from "@/lib/how-it-works-math";
 import { usePrefersReducedMotion } from "@/lib/use-reduced-motion";
 
+import { ClipSum } from "./clip-sum";
 import { markerTone } from "./marker-tone";
 import { useElementWidth } from "./use-element-width";
 
@@ -82,7 +90,7 @@ function gapWords(seconds: number): string {
 
 function stageLine(stage: Stage, e: Explanation): string {
   if (stage === "cut") {
-    return `Cut into ${e.pieceCount.toLocaleString("en-US")} pieces, 10 seconds each.`;
+    return `Cut into ${e.pieceCount.toLocaleString("en-US")} pieces of 10 seconds, each scored on its own.`;
   }
   if (stage === "score") return scoreLine(e);
   if (e.picks.length === 0) return "Nothing stood out enough to make a clip.";
@@ -333,6 +341,21 @@ export function StreamExample({
     readout = `Clip ${activePick.rank} · ${formatTime(activePick.startS)} · ${pickWhy(activePick)}`;
   }
 
+  // Score: how one piece got its number, the pointed one or else the top one in view.
+  const formulaPiece =
+    stage === "score" && e.trace && visiblePieces && visiblePieces.length > 0
+      ? active?.kind === "piece"
+        ? active.index
+        : byScore(visiblePieces)[0].index
+      : null;
+  const formula =
+    formulaPiece !== null
+      ? pieceMath(e.trace, formulaPiece, e.durationS)
+      : null;
+
+  // Pick: high peaks that didn't become clips, and why.
+  const skipped = stage === "pick" ? skippedPeaks(e) : [];
+
   const motion = reduced ? "none" : "transform 450ms var(--ease-out)";
   const barStyle = {
     transformBox: "view-box" as const,
@@ -532,6 +555,26 @@ export function StreamExample({
                   </g>
                 ))}
 
+              {/* Pick: high peaks that were skipped, dashed. */}
+              {stage === "pick" &&
+                skipped
+                  .filter(
+                    (k) => k.startS >= span.startS && k.startS <= span.endS,
+                  )
+                  .map((k) => (
+                    <line
+                      key={k.index}
+                      data-testid="skipped-peak"
+                      x1={xOf(k.startS + 5, span)}
+                      x2={xOf(k.startS + 5, span)}
+                      y1={0}
+                      y2={100}
+                      stroke="var(--ink-tertiary)"
+                      strokeDasharray="3 3"
+                      vectorEffect="non-scaling-stroke"
+                    />
+                  ))}
+
               {/* The piece being explained. */}
               {activeStart !== null && (
                 <rect
@@ -585,6 +628,47 @@ export function StreamExample({
       >
         {readout}
       </p>
+
+      {formula && hasSignals(formula) && (
+        <div
+          className="flex flex-col gap-2 rounded-card bg-surface-panel p-3"
+          data-testid="piece-formula"
+        >
+          <p className="text-sm text-ink-secondary">
+            How {formatTime(formula.startS)}–{formatTime(formula.endS)} got its
+            score
+          </p>
+          <ClipSum e={e} math={formula} />
+          {formula.rule && (
+            <p className="text-sm text-ink-secondary">
+              Lowered to {fixed(formula.final)}: {ruleWords(formula.rule.flags)}
+              .
+            </p>
+          )}
+        </div>
+      )}
+
+      {stage === "pick" && e.picks.length > 0 && (
+        <div
+          className="flex flex-col gap-1.5 rounded-card bg-surface-panel p-3"
+          data-testid="pick-why"
+        >
+          <p className="text-sm text-ink-primary">
+            Clips go by score, highest first, not by time.
+          </p>
+          {skipped.map((k) => (
+            <p key={k.index} className="text-sm text-ink-secondary">
+              <span className="tabular-nums">{formatTime(k.startS)}</span>{" "}
+              (score {fixed(Math.max(k.base, k.score))}) was skipped:{" "}
+              {k.reason.kind === "spacing"
+                ? k.reason.byRank !== null
+                  ? `too close to clip ${k.reason.byRank}.`
+                  : `too close to a higher peak at ${formatTime(k.reason.byStartS)}.`
+                : `${ruleWords(k.reason.flags)}, so it dropped to ${fixed(k.score)}.`}
+            </p>
+          ))}
+        </div>
+      )}
 
       {stage === "pick" && e.picks.length > 0 && (
         <ol

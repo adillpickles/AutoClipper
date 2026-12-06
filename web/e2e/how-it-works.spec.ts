@@ -11,12 +11,28 @@ test("explains a finished analysis at 375 px", async ({ page }) => {
   await expect(page.getByText(/Top \d+/)).toBeVisible({ timeout: 60_000 });
 
   await page.setViewportSize({ width: 375, height: 812 });
-  await page.goto("/how-it-works");
+  // It's opened from Settings → Help, not the navigation.
+  await page.goto("/settings");
+  await page
+    .getByRole("region", { name: "Help" })
+    .getByRole("link", { name: /How it works/ })
+    .click();
+  await expect(page).toHaveURL(/\/how-it-works$/);
 
   await expect(
     page.getByRole("heading", { level: 1, name: "How it works" }),
   ).toBeVisible();
   await expect(page.getByTestId("hero-visual")).toBeVisible();
+
+  // Tapping clip 1 opens its steps under the picture.
+  await page
+    .getByRole("button", { name: /^Clip 1 at .*: how it was picked/ })
+    .click();
+  const steps = page.getByRole("region", { name: "How clip 1 was picked" });
+  await expect(steps).toBeVisible();
+  await expect(steps).toContainText("#1: the highest score of all.");
+  await page.getByRole("button", { name: "Close the steps" }).click();
+  await expect(steps).toBeHidden();
   await expect(page.getByTestId("stage-line")).toHaveText(
     /^Cut into \d+ pieces/,
   );

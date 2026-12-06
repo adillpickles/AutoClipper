@@ -3,7 +3,13 @@
 // the chat and loudness lines come from `activity`; the picks are the top 10 candidates.
 
 import { normalizeSeries, quantile } from "@/components/timeline/activity";
-import type { Activity, AnalysisResult, Candidate } from "@/lib/api/types";
+import type {
+  Activity,
+  AnalysisResult,
+  Candidate,
+  CandidateSource,
+  WindowScores,
+} from "@/lib/api/types";
 
 /** The pipeline's window length and stride (`src/autoclipper/labels/windows.py`). */
 export const PIECE_S = 10;
@@ -53,6 +59,11 @@ export interface ClipPick {
    * closer together).
    */
   spaced: boolean;
+  /** The score the clips were ranked by (the candidate's own). */
+  rankScore: number;
+  /** The saved window (`window_scores` index) holding the clip's score, when saved. */
+  peakIndex: number | null;
+  source: CandidateSource;
 }
 
 /** What the result's scorer scored the pieces from. */
@@ -78,6 +89,8 @@ export interface Explanation {
   scoredFrom: ScoredFrom;
   /** The scores came from a trained model rather than a simple rule. */
   trainedModel: boolean;
+  /** The result's saved score trace, for the step-by-step math; `null` on older results. */
+  trace: WindowScores | null;
 }
 
 function finiteDuration(durationS: number): number {
@@ -214,6 +227,9 @@ export function explain(result: AnalysisResult): Explanation {
       louderDb,
       fromViewers: c.source === "viewer_clips",
       spaced: peak !== null && c.source !== "viewer_clips",
+      rankScore: c.score,
+      peakIndex: peak ? peak.index : null,
+      source: c.source,
     };
   });
 
@@ -241,6 +257,7 @@ export function explain(result: AnalysisResult): Explanation {
     minGapS: result.window_scores?.min_gap_s ?? 60,
     scoredFrom: scoredFrom(result, chatRaw !== null, loudRaw !== null),
     trainedModel: result.scorer?.kind === "trained_model",
+    trace: pieces ? (result.window_scores ?? null) : null,
   };
 }
 

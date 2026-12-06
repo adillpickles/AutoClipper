@@ -40,6 +40,9 @@ function pick(rank: number, startS: number, endS: number): ClipPick {
     louderDb: null,
     fromViewers: false,
     spaced: true,
+    rankScore: 0,
+    peakIndex: null,
+    source: "discovered",
   };
 }
 
