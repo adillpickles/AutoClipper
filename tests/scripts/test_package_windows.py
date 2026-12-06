@@ -325,6 +325,10 @@ def test_inno_script_is_branded_short_and_offers_repair_through_modify() -> None
     assert "WizardStyle=modern dark" in iss
     assert "WizardImageFile={#WizardDir}" in iss
     assert "WizardSmallImageFile={#WizardDir}" in iss
+    # One artwork file per scaling level that write_wizard_images makes.
+    for name, variants in wizard_image_files().items():
+        assert f"{name}-{len(variants)}.bmp" in iss
+    assert "WelcomeLabel1=Install AutoClipper" in iss
     tasks = iss.split("[Tasks]", 1)[1].split("[", 1)[0]
     assert "desktopicon" in tasks
     assert "unchecked" not in tasks

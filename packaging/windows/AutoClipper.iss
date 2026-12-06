@@ -56,6 +56,14 @@ RestartApplications=no
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
+[Messages]
+; Plainer than Inno Setup's stock wording.
+WelcomeLabel1=Install AutoClipper
+WelcomeLabel2=AutoClipper finds the best moments in Twitch VODs and turns them into clips.%n%nChoose Next to install it.
+FinishedHeadingLabel=AutoClipper is installed
+FinishedLabelNoIcons=The first time it opens, AutoClipper downloads its components once.
+FinishedLabel=The first time it opens, AutoClipper downloads its components once.
+
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
