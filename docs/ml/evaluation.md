@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Current. Start with § 0; the later sections are the fuller protocol to grow into. |
-| **Last updated** | 2026-12-01 |
+| **Last updated** | 2026-12-06 |
 
 > The [dataset v1 baseline experiment](../../experiments/exp-004-baselines/README.md) records the first validation results. Report numbers from runs recorded in `experiments/`.
 
@@ -11,7 +11,7 @@
 
 **Step 1: first numbers.** For each VOD of the held-out streamer, take the scorer's top 10 candidate moments. **Hit rate@10** is the fraction that match a viewer-clip moment within ±15 seconds, one to one (§ 3). Average over VODs and compare the four baselines: random, chat spike, loudness, and chat + loudness. Also report **top-clip recall@10**: of the moments holding the VOD's 5 most-viewed clips, how many our top 10 found. Use the validation streamer for development comparisons and reserve the test streamer for final reporting. Report 95% VOD-bootstrap intervals for both metrics.
 
-**Step 2: sharper.** Add NDCG@10 with relevance from relative clip views, rotate the test streamer across all five folds, and run the small-streamer simulation (§ 6).
+**Step 2: sharper.** Add NDCG@10 with relevance from relative clip views, rotate validation over every non-test streamer ([exp-007](../../experiments/exp-007-all-streamers/README.md), #346; the decision rule is in § 3a), and run the small-streamer simulation (§ 6).
 
 **Step 3: people.** Blind taste test: classmates compare our clips with the chat-spike baseline's side by side, without knowing which is which, and may also rate each from 1 to 5 (§ 7).
 
@@ -20,7 +20,7 @@ Build step 1 first. Everything below is the fuller version.
 ## 1. Principles
 
 1. **Compare honestly.** Report every model alongside the four baselines on the same population and candidate budget. Beating the baselines is a research goal, not a gate on interface or export work.
-2. **One primary metric**, chosen before running: hit rate@10. NDCG@10 and top-clip recall@10 are secondary.
+2. **One primary metric**, chosen before running: **top-clip recall@10** from #346 on (exp-007 and later). exp-004 to exp-006 used hit rate@10, which random already scores about 80% on; it stays in every table for continuity. NDCG@10 is secondary.
 3. **Held-out streamers.** Splits are a leave-one-streamer-out rotation over the five pilot streamers: each fold trains on 3, validates on 1 and tests on 1 ([labeling § 8](../data/labeling.md#8-splits)). Fold 0 is the primary split. The test streamer is never seen in training.
 4. **Uncertainty is part of the result.** Report 95% bootstrap confidence intervals, resampling **VODs**, not windows.
 5. **The test streamer's data is for final numbers only.** Model and threshold choices use validation.
@@ -48,12 +48,23 @@ over the reported split.
 
 | Metric | Definition | Role |
 |---|---|---|
-| **Hit rate@10** | Fraction of the top 10 candidates per VOD that match an observed moment | **Primary** |
-| Top-clip recall@10 | Fraction of the moments holding the VOD's 5 most-viewed clips that the top 10 match. The 5 are chosen among all of the VOD's clips (view ties to the smaller clip ID); one without a VOD offset holds no moment and isn't replaced | Secondary: do we find the *big* moments? |
-| NDCG@10 | Relevance of a candidate = strength of its matched moment (0 if none; [labeling § 6](../data/labeling.md#6-normalization-across-channels)); ideal DCG from the VOD's strongest moments | Secondary: ranking quality |
+| **Top-clip recall@10** | Fraction of the moments holding the VOD's 5 most-viewed clips that the top 10 match. The 5 are chosen among all of the VOD's clips (view ties to the smaller clip ID); one without a VOD offset holds no moment and isn't replaced | **Primary** (from #346): do we find the *big* moments? |
+| Hit rate@10 | Fraction of the top 10 candidates per VOD that match an observed moment | Secondary, kept for continuity (primary in exp-004 to exp-006) |
+| NDCG@10 | DCG = Σ rel<sub>i</sub> / log₂(i + 1) over the top 10 in rank order, where rel<sub>i</sub> is the strength of the moment candidate *i* matched (0 if none; [labeling § 6](../data/labeling.md#6-normalization-across-channels)); divided by the ideal DCG of the VOD's 10 strongest moments. Strength is a moment's most-viewed clip's views over the channel's median, and the median is one number per VOD, so the moment's most-viewed clip's views give the same value | Secondary: are the biggest moments ranked first? |
 | Recall@10 | Fraction of all observed moments matched by the top 10 | Diagnostic coverage; capped by 10 / number of moments |
 
 **Edge cases.** A VOD that yields fewer than 10 candidates is scored on what it returns (hit rate divides by the number returned). VODs with no observed moments are excluded from these metrics and counted in the report. VODs whose clip snapshot is flagged ([labeling § 7](../data/labeling.md#7-view-count-maturity)) are excluded from the view-weighted metrics (top-clip recall@10 and NDCG@10).
+
+## 3a. Choosing the app's scorer (#346, #47)
+
+Fixed before exp-007 ran, so #47's choice can't be made after seeing the numbers.
+
+- **Population:** every VOD of the four streamers that aren't fold 0's test streamer. Validation rotates over them; each rotation trains on the other three. The test streamer is never read.
+- **Reference:** what the app ships, chat + loudness with the #192 ranking rules (`chat_loudness_rules` in reports). Plain chat + loudness is reported too.
+- **Models:** logistic regression (defaults), LightGBM with its defaults, LightGBM with exp-006's tuned settings. No tuning on these numbers.
+- **Comparison:** pooled top-clip recall@10, paired per VOD (model minus reference), 95% VOD-bootstrap interval; plus the sign of each streamer's mean difference.
+- **Beats** the reference: the interval's lower bound is above zero **and** the model is better on at least 3 of the 4 streamers. **Worse:** the upper bound is below zero and it is worse on at least 3 of 4. Anything else: **no clear difference**.
+- **#47:** switch to the model with the highest pooled top-clip recall@10 among those that beat the reference, after weighing its product risks; if none does, keep chat + loudness + ranking rules.
 
 ## 4. Window-level diagnostics
 

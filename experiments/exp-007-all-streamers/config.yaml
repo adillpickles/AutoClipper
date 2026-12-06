@@ -1,0 +1,61 @@
+# exp-007: every scorer on all four non-test streamers of dataset v1 (#346). Validation rotates
+# over the streamers that aren't fold 0's test streamer; each rotation trains on the other three.
+# Written before the run; see README.md for the headline metric and the decision rule.
+experiment_id: exp-007-all-streamers
+dataset_version: v1
+fold: 0                  # whose test streamer stays held out (never read)
+seed: 0                  # bootstrap resampling of VODs
+training_seeds: [0, 1, 2]
+feature_families: [chat, audio]
+exclude_features: []
+random_seed_range: [0, 99]  # Inclusive.
+headline_metric: top_clip_recall_at_10
+app_scorer: chat_loudness_rules  # what the app ships: chat + loudness with the #192 ranking rules
+candidate_params:        # exp-004's, unchanged
+  smooth_windows: 3
+  min_gap_s: 60
+  pre_s: 20
+  post_s: 10
+  min_len_s: 20
+  max_len_s: 45
+  shortlist_k: 50
+  half_peak: 0.5
+ranking_rules:           # configs/ranking.yaml as the app ships it (a test checks they match)
+  enabled: true
+  intro_s: 180
+  outro_s: 180
+  edge_factor: 0.5
+  silence_frac_min: 0.95
+  silence_factor: 0.5
+  participation_frac_min: 0.25
+  participation_factor: 0.5
+  answer_frac_min: 0.7
+  answer_min_msg_rate: 2.0
+  answer_min_msgs: 40
+  answer_rate_quantile: 0.9
+  answer_factor: 1.0
+  silent_warning_min_s: 60
+models:                  # no new tuning: settings as #42 and #43 left them
+  logreg:                # exp-005's model, its defaults
+    model: logreg
+    params: {c: 1.0, max_iter: 1000}
+  lightgbm_defaults:     # the scorer's defaults (exp-006 trial 0), untuned
+    model: lightgbm
+    params:
+      n_estimators: 200
+      learning_rate: 0.05
+      num_leaves: 15
+      min_child_samples: 20
+      subsample: 0.8
+      colsample_bytree: 0.8
+      reg_lambda: 1.0
+  lightgbm_tuned:        # exp-006's chosen settings (tuned on fold 0's validation streamer)
+    model: lightgbm
+    params:
+      n_estimators: 224
+      learning_rate: 0.01693
+      num_leaves: 9
+      min_child_samples: 241
+      subsample: 0.5142
+      colsample_bytree: 0.8108
+      reg_lambda: 0.07806
