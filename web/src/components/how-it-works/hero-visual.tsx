@@ -112,6 +112,8 @@ const LINE_MS = 1100;
 const STEP_MS = 140;
 const MARKER_PX = 24;
 const MARKER_TOP_PX = 32;
+/** The plot keeps at least this height however many rows the markers stack into. */
+export const HERO_PLOT_MIN_PX = 96;
 
 export function HeroVisual({
   explanation,
@@ -130,7 +132,8 @@ export function HeroVisual({
     MARKER_PX + 2,
   );
   const rowCount = rows.length > 0 ? Math.max(...rows) + 1 : 1;
-  const lineTop = MARKER_TOP_PX + (rowCount - 1) * MARKER_PX;
+  // The legend and the marker rows get their own height above the plot.
+  const stripPx = MARKER_TOP_PX + (rowCount - 1) * MARKER_PX + 12;
   const drawnMarkers: DrawnMarker[] = peaks.map((p, i) => ({
     rank: p.rank,
     xPx: (p.x / 1000) * width,
@@ -222,7 +225,7 @@ export function HeroVisual({
     >
       <div
         ref={chartRef}
-        className="relative h-44 touch-none overflow-hidden rounded-large bg-surface-panel sm:h-56"
+        className="relative flex min-h-44 touch-none flex-col overflow-hidden rounded-large bg-surface-panel sm:min-h-56"
         onPointerMove={onPointer}
         onPointerDown={onPointer}
       >
@@ -248,17 +251,24 @@ export function HeroVisual({
         </div>
         <div
           aria-hidden="true"
-          className="absolute inset-x-0 bottom-0 ease-out"
+          className="shrink-0"
+          style={{ height: stripPx }}
+          data-testid="hero-marker-strip"
+        />
+        <div
+          aria-hidden="true"
+          className="relative flex-1 ease-out"
           style={{
-            top: lineTop + 12,
+            minHeight: HERO_PLOT_MIN_PX,
             clipPath: revealed ? "inset(0 0 0 0)" : "inset(0 100% 0 0)",
             transition: transition ?? `clip-path ${LINE_MS}ms`,
           }}
+          data-testid="hero-plot"
         >
           <svg
             viewBox="0 0 1000 100"
             preserveAspectRatio="none"
-            className="h-full w-full"
+            className="absolute inset-0 h-full w-full"
           >
             {chatPath && (
               <path

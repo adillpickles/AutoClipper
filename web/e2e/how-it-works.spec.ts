@@ -67,3 +67,71 @@ test("explains a finished analysis at 375 px", async ({ page }) => {
   );
   expect(overflow).toBe(false);
 });
+
+// Ten clips bunched in one part of a long stream stack their markers into many rows. The rows
+// get their own height, so at phone width both plots keep their height and no marker is cut off.
+// The result is rewritten on its way from the backend, so this needs the backend variant.
+test("keeps both plots and every marker at 375 px when clips bunch up", async ({
+  page,
+}) => {
+  test.skip(
+    !process.env.E2E_API_ORIGIN?.trim(),
+    "rewrites the backend's result response",
+  );
+  await page.goto("/");
+  await findMoments(page, freshVodUrl());
+  await expect(page.getByText(/Top \d+/)).toBeVisible({ timeout: 60_000 });
+
+  await page.route("**/api/v1/jobs/*/result", async (route) => {
+    const response = await route.fetch();
+    const result = await response.json();
+    const duration = Math.max(7200, result.vod.duration_s);
+    const first = result.candidates[0];
+    result.vod.duration_s = duration;
+    result.window_scores = null;
+    result.candidates = Array.from({ length: 10 }, (_, i) => ({
+      ...first,
+      candidate_id: `c${String(i + 1).padStart(3, "0")}`,
+      rank: i + 1,
+      start_s: duration * 0.3 + i * 3,
+      end_s: duration * 0.3 + i * 3 + 30,
+    }));
+    await route.fulfill({ response, json: result });
+  });
+
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto("/how-it-works");
+
+  async function expectRoomy(plotId: string) {
+    const plot = page.getByTestId(plotId);
+    const chart = plot.locator("..");
+    await chart.scrollIntoViewIfNeeded();
+    const plotBox = (await plot.boundingBox())!;
+    const svgBox = (await plot.locator("svg").boundingBox())!;
+    expect(plotBox.height).toBeGreaterThanOrEqual(96);
+    expect(svgBox.height).toBeGreaterThanOrEqual(96);
+    const chartBox = (await chart.boundingBox())!;
+    const markers = chart.locator("span", { hasText: /^\d+$/ });
+    await expect(markers).toHaveCount(10);
+    for (const marker of await markers.all()) {
+      const box = (await marker.boundingBox())!;
+      expect(box.y).toBeGreaterThanOrEqual(chartBox.y);
+      expect(box.y + box.height).toBeLessThanOrEqual(
+        plotBox.y + plotBox.height,
+      );
+      expect(box.y + box.height).toBeLessThanOrEqual(
+        chartBox.y + chartBox.height,
+      );
+    }
+  }
+
+  await expect(page.getByRole("list", { name: "Top clips" })).toBeVisible();
+  await expectRoomy("hero-plot");
+
+  await page.getByRole("radio", { name: "3 Pick" }).click();
+  await page.getByRole("radio", { name: "Whole stream" }).click();
+  await expect(page.getByTestId("stage-line")).toHaveText(
+    "The 10 best moments become clips.",
+  );
+  await expectRoomy("example-plot");
+});

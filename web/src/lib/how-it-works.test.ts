@@ -16,6 +16,7 @@ import {
   pickWhy,
   pieceGrid,
   savedPieces,
+  scoredFrom,
   scoreWords,
   seriesPath,
   smoothSeries,
@@ -38,6 +39,7 @@ function pick(rank: number, startS: number, endS: number): ClipPick {
     chatRatio: null,
     louderDb: null,
     fromViewers: false,
+    spaced: true,
   };
 }
 
@@ -115,6 +117,55 @@ describe("explain", () => {
     expect(e.chat).toBeNull();
     expect(e.loudness).toBeNull();
     expect(e.pieceCount).toBe(26);
+  });
+});
+
+describe("spacing and scorer", () => {
+  it("promises spacing only for saved score peaks", () => {
+    const viewer = {
+      ...RESULT,
+      candidates: RESULT.candidates.map((c) =>
+        c.rank === 2 ? { ...c, source: "viewer_clips" as const } : c,
+      ),
+    };
+    expect(explain(viewer).picks.map((p) => p.spaced)).toEqual([
+      true,
+      false,
+      true,
+      true,
+    ]);
+    // An older result saved no peaks: its clip middles aren't known to be spaced.
+    expect(
+      explain({ ...RESULT, window_scores: null }).picks.some((p) => p.spaced),
+    ).toBe(false);
+  });
+
+  it("names what the scorer scored from", () => {
+    const named = (name: string, kind = "heuristic") => ({
+      ...RESULT,
+      scorer: { kind: kind as "heuristic", name, run_id: null },
+    });
+    expect(scoredFrom(named("loudness"), true, true)).toBe("voice");
+    expect(scoredFrom(named("chat_spike"), true, true)).toBe("chat");
+    expect(scoredFrom(named("random"), true, true)).toBe("random");
+    expect(scoredFrom(named("chat_loudness"), true, true)).toBe(
+      "chat_and_voice",
+    );
+    // The default degrades to the one signal the result measured.
+    expect(scoredFrom(named("chat_loudness"), false, true)).toBe("voice");
+    expect(scoredFrom(named("mock", "mock"), true, false)).toBe("chat");
+    // Without activity there's nothing to narrow it by.
+    expect(
+      scoredFrom({ ...named("chat_loudness"), activity: null }, false, false),
+    ).toBe("chat_and_voice");
+    const model = explain({
+      ...RESULT,
+      scorer: { kind: "trained_model", name: "lightgbm", run_id: "r1" },
+    });
+    expect([model.scoredFrom, model.trainedModel]).toEqual([
+      "chat_and_voice",
+      true,
+    ]);
   });
 });
 

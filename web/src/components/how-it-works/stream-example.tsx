@@ -1,8 +1,8 @@
 "use client";
 
 // "See it on a real stream" (#354): one finished analysis in three stages on one chart. Cut: the
-// stream as 10-second pieces. Score: each piece's saved rank score. Pick: the top 10 peaks,
-// spaced apart, and the clips they became. Zoomed to one stretch by default; "Whole stream"
+// stream as 10-second pieces. Score: each piece's saved rank score. Pick: the top 10 clips (the
+// saved score peaks spaced apart, and any moments viewers clipped). Zoomed to one stretch by default; "Whole stream"
 // shows all of it. Pointing (or the arrow keys, in score order) explains a piece or a clip.
 
 import Link from "next/link";
@@ -59,6 +59,8 @@ const MAX_DRAWN_BORDERS = 160;
 const TOP = 6;
 const MARKER_ROW_PX = 24;
 const MARKER_TOP_PX = 4;
+/** The plot keeps at least this height however many rows the markers stack into. */
+export const PLOT_MIN_PX = 96;
 /** Where zero sits when some scores are negative: below-normal pieces get the bottom quarter. */
 const ZERO_AT = 0.75;
 
@@ -82,24 +84,46 @@ function stageLine(stage: Stage, e: Explanation): string {
   if (stage === "cut") {
     return `Cut into ${e.pieceCount.toLocaleString("en-US")} pieces, 10 seconds each.`;
   }
-  if (stage === "score") {
-    return e.pieces
-      ? "Each piece scores how far chat and voice jump above normal."
-      : "Each piece is scored from chat speed and voice loudness.";
-  }
+  if (stage === "score") return scoreLine(e);
   if (e.picks.length === 0) return "Nothing stood out enough to make a clip.";
-  const peaks = e.picks.filter((p) => !p.fromViewers).length;
-  const clipped = e.picks.length - peaks;
-  const top =
-    peaks === 1
+  const clipped = e.picks.filter((p) => p.fromViewers).length;
+  const others = e.picks.length - clipped;
+  // The spacing is only promised for score peaks the result saved; older results only kept
+  // their clips, whose middles can sit closer together.
+  const allSpaced = e.picks.every((p) => p.fromViewers || p.spaced);
+  const top = allSpaced
+    ? others === 1
       ? "The highest peak"
-      : `The ${peaks} highest peaks, at least ${gapWords(e.minGapS)} apart,`;
+      : `The ${others} highest peaks, at least ${gapWords(e.minGapS)} apart,`
+    : others === 1
+      ? "The best moment"
+      : `The ${others} best moments`;
   if (clipped === 0) {
-    return peaks === 1 ? `${top} becomes a clip.` : `${top} become clips.`;
+    return others === 1 ? `${top} becomes a clip.` : `${top} become clips.`;
   }
   const moments = `${clipped} ${clipped === 1 ? "moment" : "moments"} viewers clipped`;
-  if (peaks === 0) return `The clips are ${moments}.`;
+  if (others === 0) return `The clips are ${moments}.`;
   return `${top} and ${moments}.`;
+}
+
+/** The Score stage's sentence: only the signals that went into this result's scores. */
+function scoreLine(e: Explanation): string {
+  if (e.scoredFrom === "random") return "Each piece gets a random score.";
+  const what = {
+    chat_and_voice: [
+      "chat and voice",
+      "chat and voice jump above",
+      "chat speed and voice loudness",
+    ],
+    chat: ["chat", "chat jumps above", "chat speed"],
+    voice: ["voice", "the voice gets louder than", "voice loudness"],
+  }[e.scoredFrom];
+  if (e.trainedModel) {
+    return `A trained model scores each piece from its ${what[0]}.`;
+  }
+  return e.pieces
+    ? `Each piece scores how far ${what[1]} normal.`
+    : `Each piece is scored from ${what[2]}.`;
 }
 
 export function StreamExample({
@@ -364,22 +388,30 @@ export function StreamExample({
       >
         <div
           ref={chartRef}
-          className="relative h-48 touch-none overflow-hidden rounded-card bg-surface-canvas sm:h-64"
+          className="relative flex min-h-48 touch-none flex-col overflow-hidden rounded-card bg-surface-canvas sm:min-h-64"
           onPointerMove={onPointer}
           onPointerDown={onPointer}
           onPointerLeave={(event) => {
             if (event.pointerType === "mouse") setActive(null);
           }}
         >
+          {/* The marker rows get their own height, so stacked markers never squeeze the plot. */}
           <div
             aria-hidden="true"
-            className="absolute inset-x-0 bottom-0"
-            style={{ top: markerStrip }}
+            className="shrink-0"
+            style={{ height: markerStrip }}
+            data-testid="example-marker-strip"
+          />
+          <div
+            aria-hidden="true"
+            className="relative flex-1"
+            style={{ minHeight: PLOT_MIN_PX }}
+            data-testid="example-plot"
           >
             <svg
               viewBox="0 0 1000 100"
               preserveAspectRatio="none"
-              className="h-full w-full"
+              className="absolute inset-0 h-full w-full"
             >
               {/* Chat and voice behind everything. */}
               {e.chat && (
@@ -472,8 +504,9 @@ export function StreamExample({
               {stage === "pick" &&
                 visiblePicks.map((p) => (
                   <g key={p.rank}>
-                    {scope === "stretch" && !p.fromViewers && (
+                    {scope === "stretch" && p.spaced && (
                       <rect
+                        data-testid="spacing-band"
                         x={xOf(p.peakS - e.minGapS, span)}
                         width={
                           xOf(p.peakS + e.minGapS, span) -

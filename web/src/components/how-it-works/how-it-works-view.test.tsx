@@ -12,6 +12,8 @@ import type { MouseEvent, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { HowItWorksView } from "@/components/how-it-works/how-it-works-view";
+import { HERO_PLOT_MIN_PX } from "@/components/how-it-works/hero-visual";
+import { PLOT_MIN_PX } from "@/components/how-it-works/stream-example";
 import type { AnalysisResult, JobSummary } from "@/lib/api/types";
 import synthetic from "@/test/how-it-works-synthetic-result.json";
 
@@ -293,6 +295,36 @@ describe("HowItWorksView", () => {
     );
     fireEvent.click(screen.getByRole("radio", { name: "3 Pick" }));
     expect(screen.getAllByRole("link", { name: /Clip \d/ })).toHaveLength(4);
+    // Without saved peaks, only the clips are known: no spacing promise, no spacing bands.
+    expect(screen.getByTestId("stage-line").textContent).toBe(
+      "The 4 best moments become clips.",
+    );
+    expect(screen.queryAllByTestId("spacing-band")).toHaveLength(0);
+  });
+
+  it("draws a spacing band around each saved score peak", async () => {
+    await renderWith(RESULT);
+    fireEvent.click(screen.getByRole("radio", { name: "3 Pick" }));
+    expect(screen.getAllByTestId("spacing-band")).toHaveLength(4);
+  });
+
+  it("says only the voice scored an audio-only result", async () => {
+    const audioOnly: AnalysisResult = {
+      ...RESULT,
+      scorer: { kind: "heuristic", name: "loudness", run_id: null },
+      activity: { ...RESULT.activity!, chat: null },
+    };
+    await renderWith(audioOnly);
+    fireEvent.click(screen.getByRole("radio", { name: "2 Score" }));
+    expect(screen.getByTestId("stage-line").textContent).toBe(
+      "Each piece scores how far the voice gets louder than normal.",
+    );
+    cleanup();
+    await renderWith({ ...audioOnly, window_scores: null });
+    fireEvent.click(screen.getByRole("radio", { name: "2 Score" }));
+    expect(screen.getByTestId("stage-line").textContent).toBe(
+      "Each piece is scored from voice loudness.",
+    );
   });
 
   it("says so when nothing stood out", async () => {
@@ -430,5 +462,47 @@ describe("HowItWorksView", () => {
     expect(clips.getAllByRole("link")[0].textContent).not.toContain(
       "Viewers clipped this",
     );
+  });
+
+  it("gives stacked markers their own rows above a plot that keeps its height", async () => {
+    // Ten clips within a few seconds of a two-hour stream: every marker lands on one spot and
+    // stacks into its own row. The old fixed-height boxes left the plots 0 px tall.
+    const first = RESULT.candidates[0];
+    const dense: AnalysisResult = {
+      ...RESULT,
+      vod: { ...RESULT.vod, duration_s: 7873 },
+      window_scores: null,
+      candidates: Array.from({ length: 10 }, (_, i) => ({
+        ...first,
+        candidate_id: `c${String(i + 1).padStart(3, "0")}`,
+        rank: i + 1,
+        start_s: 1700 + i * 2,
+        end_s: 1730 + i * 2,
+      })),
+    };
+    await renderWith(dense);
+
+    const px = (el: HTMLElement, prop: "height" | "minHeight") =>
+      Number.parseFloat(el.style[prop]);
+    // Hero: 10 rows of 24 px from 32 px down; the old box was 176 px (h-44) tall.
+    const heroStrip = screen.getByTestId("hero-marker-strip");
+    const heroPlot = screen.getByTestId("hero-plot");
+    expect(px(heroStrip, "height")).toBe(32 + 9 * 24 + 12);
+    expect(px(heroStrip, "height")).toBeGreaterThan(176 - HERO_PLOT_MIN_PX);
+    expect(px(heroPlot, "minHeight")).toBe(HERO_PLOT_MIN_PX);
+    expect(heroStrip.nextElementSibling).toBe(heroPlot);
+    expect(heroPlot.parentElement!.className).toMatch(/\bflex-col\b/);
+    expect(heroPlot.parentElement!.className).not.toMatch(/(^|\s)h-44\b/);
+
+    // Pick: the same, below the stage's own marker rows.
+    fireEvent.click(screen.getByRole("radio", { name: "3 Pick" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Whole stream" }));
+    const strip = screen.getByTestId("example-marker-strip");
+    const plot = screen.getByTestId("example-plot");
+    expect(px(strip, "height")).toBe(10 * 24 + 6);
+    expect(px(strip, "height")).toBeGreaterThan(192 - PLOT_MIN_PX);
+    expect(px(plot, "minHeight")).toBe(PLOT_MIN_PX);
+    expect(strip.nextElementSibling).toBe(plot);
+    expect(plot.parentElement!.className).not.toMatch(/(^|\s)h-48\b/);
   });
 });

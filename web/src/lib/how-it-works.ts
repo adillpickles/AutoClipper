@@ -46,7 +46,17 @@ export interface ClipPick {
    * source `viewer_clips`), so the minute of spacing between peaks doesn't apply to it.
    */
   fromViewers: boolean;
+  /**
+   * The clip sits on a score peak the result saved (`window_scores.candidate_peaks`), so the
+   * pipeline kept it at least `minGapS` from the other spaced peaks. False for viewer-clip
+   * moments and for older results that didn't save their peaks (their clip middles can sit
+   * closer together).
+   */
+  spaced: boolean;
 }
+
+/** What the result's scorer scored the pieces from. */
+export type ScoredFrom = "chat_and_voice" | "chat" | "voice" | "random";
 
 export interface Explanation {
   durationS: number;
@@ -64,6 +74,10 @@ export interface Explanation {
   stepS: number;
   /** Spacing the pipeline keeps between picked peaks, in seconds. */
   minGapS: number;
+  /** What the scores came from: the scorer's signals, less any the result didn't measure. */
+  scoredFrom: ScoredFrom;
+  /** The scores came from a trained model rather than a simple rule. */
+  trainedModel: boolean;
 }
 
 function finiteDuration(durationS: number): number {
@@ -199,6 +213,7 @@ export function explain(result: AnalysisResult): Explanation {
       chatRatio,
       louderDb,
       fromViewers: c.source === "viewer_clips",
+      spaced: peak !== null && c.source !== "viewer_clips",
     };
   });
 
@@ -224,7 +239,29 @@ export function explain(result: AnalysisResult): Explanation {
     loudness: loudRaw ? normalizeSeries(loudRaw, "loudness") : null,
     stepS,
     minGapS: result.window_scores?.min_gap_s ?? 60,
+    scoredFrom: scoredFrom(result, chatRaw !== null, loudRaw !== null),
+    trainedModel: result.scorer?.kind === "trained_model",
   };
+}
+
+/**
+ * What a result's scores came from. The named baselines score one signal each (`chat_spike`
+ * chat, `loudness` the voice, `random` neither); the default and trained models use both. When
+ * the result measured only one of them (its `activity` lacks the other), only that one counted:
+ * the default degrades to the signal that arrived.
+ */
+export function scoredFrom(
+  result: Pick<AnalysisResult, "scorer" | "activity">,
+  hasChat: boolean,
+  hasVoice: boolean,
+): ScoredFrom {
+  const name = result.scorer?.name;
+  if (name === "random") return "random";
+  if (name === "chat_spike") return "chat";
+  if (name === "loudness") return "voice";
+  if (result.activity && hasChat !== hasVoice)
+    return hasChat ? "chat" : "voice";
+  return "chat_and_voice";
 }
 
 /**
