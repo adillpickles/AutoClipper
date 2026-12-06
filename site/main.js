@@ -87,7 +87,7 @@ const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
     ".section-head",
     ".clips > li",
     ".steps > li",
-    ".try-shot",
+    ".try-media",
     ".demo",
     ".screens > .screen",
     ".get-card",
@@ -303,5 +303,94 @@ const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
     if (reduceMotion.matches) {
       for (const video of players.values()) video?.classList.remove("is-playing");
     }
+  });
+})();
+
+// Try it yourself: a short, muted walkthrough of the sample loops over the picture while it's on
+// screen. Like the clip loops it never loads with reduced motion, the picture stays if the video
+// can't play, and the round button on its corner pauses it for the rest of the visit.
+(() => {
+  const link = document.querySelector("[data-walkthrough]");
+  const toggle = document.querySelector("[data-walk-toggle]");
+  if (!link || !("IntersectionObserver" in window)) return;
+  const STORE = "autoclipper-walkthrough-paused";
+  let stopped = false;
+  try {
+    stopped = sessionStorage.getItem(STORE) === "1";
+  } catch {
+    // Storage can be blocked; the button still works for this page view.
+  }
+  let video = null;
+  let failed = false;
+  let visible = false;
+
+  const showToggle = () => {
+    if (!toggle) return;
+    toggle.hidden = reduceMotion.matches || failed;
+    toggle.toggleAttribute("data-paused", stopped);
+    toggle.setAttribute("aria-label", stopped ? "Play the walkthrough" : "Pause the walkthrough");
+  };
+  const make = () => {
+    const base = link.dataset.walkthrough;
+    const probe = document.createElement("video");
+    const webm = probe.canPlayType('video/webm; codecs="vp9"');
+    video = document.createElement("video");
+    video.muted = true;
+    video.defaultMuted = true;
+    video.playsInline = true;
+    video.loop = true;
+    video.preload = "auto";
+    video.setAttribute("muted", "");
+    video.setAttribute("playsinline", "");
+    video.setAttribute("aria-hidden", "true");
+    video.tabIndex = -1;
+    video.disablePictureInPicture = true;
+    video.src = `${base}.${webm ? "webm" : "mp4"}`;
+    video.addEventListener("playing", () => {
+      video.classList.add("is-playing");
+      showToggle();
+    });
+    video.addEventListener("error", () => {
+      failed = true;
+      video.remove();
+      showToggle();
+    });
+    link.append(video);
+  };
+  const sync = () => {
+    if (failed) return;
+    if (visible && !stopped && !reduceMotion.matches && document.visibilityState === "visible") {
+      if (!video) make();
+      video.play().catch(() => {});
+    } else if (video && !video.paused) {
+      video.pause();
+    }
+  };
+
+  new IntersectionObserver(
+    (entries) => {
+      visible = entries.some((entry) => entry.isIntersecting);
+      sync();
+    },
+    { threshold: 0.35 },
+  ).observe(link);
+  document.addEventListener("visibilitychange", sync);
+  if (stopped && !reduceMotion.matches) showToggle();
+  toggle?.addEventListener("click", () => {
+    stopped = !stopped;
+    try {
+      sessionStorage.setItem(STORE, stopped ? "1" : "0");
+    } catch {
+      // Not remembered across reloads; the walkthrough still pauses.
+    }
+    showToggle();
+    sync();
+  });
+  reduceMotion.addEventListener("change", () => {
+    if (reduceMotion.matches) {
+      video?.classList.remove("is-playing");
+      if (toggle) toggle.hidden = true;
+    }
+    sync();
   });
 })();

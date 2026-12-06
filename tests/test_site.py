@@ -64,6 +64,7 @@ class _Page(HTMLParser):
         super().__init__()
         self.links: list[_Link] = []
         self.loop_tiles: list[str] = []
+        self.walkthroughs: list[str] = []
         self._where: list[str] = []
         self._open: _Link | None = None
 
@@ -75,6 +76,8 @@ class _Page(HTMLParser):
             self._where.append(values.get("id") or "section")
         if values.get("data-loop") is not None:
             self.loop_tiles.append(values["data-loop"] or "")
+        if values.get("data-walkthrough"):
+            self.walkthroughs.append(values["data-walkthrough"] or "")
         if tag == "a":
             self._open = _Link(
                 where=self._where[-1] if self._where else "",
@@ -157,3 +160,13 @@ def test_every_clip_tile_has_a_loop() -> None:
 
     assert tiles == [str(i) for i in range(len(tiles))]
     assert len(loops) == len(tiles)
+
+
+def test_walkthrough_loop_files_exist_and_stay_small() -> None:
+    # main.js plays <base>.webm, or <base>.mp4 where VP9 can't play. Both live in git (the
+    # .gitignore allows exactly these), so they stay under the 500 KB large-file hook.
+    assert _page().walkthroughs == ["assets/try-walkthrough"]
+    for ext in ("webm", "mp4"):
+        video = SITE / f"assets/try-walkthrough.{ext}"
+        assert video.is_file(), f"{video.name} is missing"
+        assert video.stat().st_size <= 500 * 1024, f"{video.name} is over 500 KB"

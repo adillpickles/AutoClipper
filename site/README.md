@@ -19,12 +19,13 @@ Opening `index.html` directly also works, but some browsers block the font over 
 | `index.html` | The page, including the Open Graph tags and the inline "ranked moments" chart |
 | `config.js` | The two outside URLs (the hosted sample app and the Windows installer) and the clip loops; see [Links](#links) |
 | `styles.css` | Styles; tokens copied from `web/src/app/globals.css` |
-| `main.js` | Applies `config.js` to the links, the hero's rotating phrase, the scroll motion, the clip loops and the demo video's play-when-visible (the page works without it) |
-| `assets/shot-*.webp` | App screenshots from a 1440×900 window at 2× (`shot-results-crop.webp` is the phone crop of the hero; `shot-try.webp` is the sample app with its tour on the "Why it was picked" step, for **Try it yourself**) |
+| `main.js` | Applies `config.js` to the links, the hero's rotating phrase, the scroll motion, the clip loops, the Try it yourself walkthrough loop and the demo video's play-when-visible (the page works without it) |
+| `assets/shot-*.webp` | App screenshots from a 1440×900 window at 2× (`shot-results-crop.webp` is the phone crop of the hero; `shot-try.webp` is the sample app with its tour on the "Why it was picked" step, the poster of **Try it yourself**) |
 | `assets/clip-*.webp` | The three clip tiles' stills: the first frame of each tile's loop in `sample-data-v2`, 600×1067 WebP, under 50 KB each |
 | `assets/step-clip.webp` | A frame from a rendered 9:16 clip |
 | `assets/step-*.webp` | Crops of the app for the "How it works" steps |
-| `assets/demo.mp4`, `assets/demo.webm`, `assets/demo-poster.webp` | The silent 30-second walkthrough (H.264 and VP9) and its poster; `.gitignore` allows exactly these two video files |
+| `assets/demo.mp4`, `assets/demo.webm`, `assets/demo-poster.webp` | The silent 30-second walkthrough (H.264 and VP9) and its poster |
+| `assets/try-walkthrough.webm`, `assets/try-walkthrough.mp4` | The silent ~17-second loop of the sample for **Try it yourself** (VP9, and H.264 where VP9 can't play), 1440×900, under 500 KB each. `.gitignore` allows exactly these and the two demo files |
 | `assets/og.png` | 1200×630 social preview image |
 | `assets/fonts/` | The Latin subset of Inter (SIL Open Font License 1.1, from `@fontsource-variable/inter`, the font the app uses) |
 
@@ -33,9 +34,10 @@ Opening `index.html` directly also works, but some browsers block the font over 
 Subtle and opt-in. The inline script in `<head>` adds `motion` to `<html>` only when JavaScript runs, `IntersectionObserver` exists and the visitor hasn't asked for reduced motion; every animated style in `styles.css` is keyed on it, so without JavaScript or with reduced motion the page is static and fully visible.
 
 - **Hero phrase:** the headline's last words cycle every 2.5 s ("clips worth posting.", "a week of posts.", "your best moments.", "a highlights reel."). All phrases sit in one grid cell, so the headline keeps the size of the largest and never shifts; on screens up to 420px the headline scales so the longest phrase stays on one line. Only the first phrase is in the accessible name (the others are `aria-hidden`). It pauses while it's off screen, while the tab is in the background and while the mouse is over the headline. To change a phrase, edit the `.rotator-word` spans in `index.html` and check the longest one still fits on one line at 320px.
-- **Scroll reveals:** section headings, the clips, the steps, the Try it yourself picture, the demo, the screens and the download card fade and rise in (480 ms, 40 ms stagger when several arrive together, 600 ms at most). Blocks already on screen when the page loads are never hidden. The list of selectors is `REVEAL` in `main.js`.
+- **Scroll reveals:** section headings, the clips, the steps, the Try it yourself walkthrough, the demo, the screens and the download card fade and rise in (480 ms, 40 ms stagger when several arrive together, 600 ms at most). Blocks already on screen when the page loads are never hidden. The list of selectors is `REVEAL` in `main.js`.
 - **Hero shot:** starts slightly smaller and tilted back, and settles flat over the first half-screen of scrolling; it then stays flat.
 - **Clip loops:** each tile in "Ten clips, ready to post" plays a few muted seconds of its clip, streamed from the sample app, while at least a third of it is on screen and the tab is visible; it pauses otherwise. Nothing loads with reduced motion. The still stays underneath and the clip fades in once it's actually playing, so a slow, missing or blocked sample host just leaves the still. A round pause button beside the heading appears once a clip plays: it stops and restarts all three (Space or Enter work too), and the choice holds while scrolling and for the rest of the visit (session storage).
+- **Try it yourself walkthrough:** the same rules for the sample walkthrough (`try-walkthrough.*`): it loops muted over `shot-try.webp` while on screen, never loads with reduced motion, leaves the picture if it can't play, and has its own pause button on the picture's corner.
 
 ## Links
 
@@ -59,4 +61,5 @@ The current pictures come from the app running on real data: Jynxzi's VOD 294817
   2. Pick three clips with clean captions and a lively 7-second stretch where a caption is on screen (skip dark cutscenes), and write their paths and `from`/`to` seconds in `config.js`.
   3. Replace each `assets/clip-*.webp` with its clip's frame at `from`: `ffmpeg -ss <from> -i <clip>.mp4 -frames:v 1 -vf scale=600:1067 -c:v libwebp -quality 80 <still>.webp` (about 30–45 KB).
   4. Update the tiles' labels (the clip's title), streamer names and `alt` text in `index.html`, then run `uv run pytest tests/test_site.py`.
-- Keep the page free of frameworks and third-party scripts, and its total weight (with the video) under ~8 MB.
+- **Try it yourself walkthrough:** record the sample app headlessly with Playwright's `recordVideo` at 1440×900, from a sample-mode build (`npm run build:sample`) on a spare port. Mark the tour as seen first (`localStorage["autoclipper.sample-tour.seen"] = "1"`) so no tour cards show. Show the pointer with a small DOM overlay (a cursor that glides to each target and pulses on click), and open the editor once before recording starts so it loads at once. The path: results → open a clip → play a few seconds → Edit clip → drag both trim handles → Export until "Clip ready" → back (close the reopened pop-up) → Highlights video → Keep exploring, ending where it started so the loop is seamless. Speed it up 2× and encode both formats under 500 KB each: `ffmpeg -ss <start> -t <length> -i rec.webm -vf "setpts=PTS/2,fps=25" -an -c:v libvpx-vp9 -b:v 0 -crf 50 -row-mt 1 try-walkthrough.webm` and `… -c:v libx264 -preset slow -crf 33 -pix_fmt yuv420p -movflags +faststart try-walkthrough.mp4`. Check that no profane captions are on screen.
+- Keep the page free of frameworks and third-party scripts, and its total weight (with the videos) under ~8 MB.

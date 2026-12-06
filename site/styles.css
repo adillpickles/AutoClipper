@@ -414,7 +414,8 @@ p {
 .clips-head .section-head {
   margin-bottom: 0;
 }
-.clips-toggle {
+/* The round pause/play buttons for the clip loops and the walkthrough. */
+.loop-toggle {
   display: inline-flex;
   flex: none;
   align-items: center;
@@ -432,23 +433,23 @@ p {
     color 150ms var(--ease-out);
 }
 /* Hidden until a clip plays, but its space stays, so the heading never rewraps when it appears. */
-.clips-toggle[hidden] {
+.loop-toggle[hidden] {
   display: inline-flex;
   visibility: hidden;
 }
-.clips-toggle:hover {
+.loop-toggle:hover {
   background: var(--surface-elevated);
   color: var(--ink-primary);
 }
-.clips-toggle svg {
+.loop-toggle svg {
   width: 1rem;
   height: 1rem;
 }
-.clips-toggle .icon-play,
-.clips-toggle[data-paused] .icon-pause {
+.loop-toggle .icon-play,
+.loop-toggle[data-paused] .icon-pause {
   display: none;
 }
-.clips-toggle[data-paused] .icon-play {
+.loop-toggle[data-paused] .icon-play {
   display: block;
 }
 
@@ -472,19 +473,22 @@ p {
   background: var(--surface-media);
 }
 .clip-media img,
-.clip-media video {
+.clip-media video,
+.try-shot video {
   width: 100%;
   height: 100%;
   object-fit: cover;
 }
 /* main.js adds the loop over the still and shows it once it is actually playing. */
-.clip-media video {
+.clip-media video,
+.try-shot video {
   position: absolute;
   inset: 0;
   opacity: 0;
   transition: opacity 400ms var(--ease-out);
 }
-.clip-media video.is-playing {
+.clip-media video.is-playing,
+.try-shot video.is-playing {
   opacity: 1;
 }
 .clips figcaption {
@@ -623,9 +627,26 @@ p {
 .try .section-head {
   margin-bottom: 1.5rem;
 }
+.try-media {
+  position: relative;
+}
 .try-shot {
+  position: relative;
   display: block;
   border-radius: var(--radius-card);
+}
+/* The walkthrough's pause button sits on the picture's bottom-right corner. */
+.try-toggle {
+  position: absolute;
+  right: 0.75rem;
+  bottom: 0.75rem;
+  border-color: var(--border-strong);
+  background: rgb(14 14 16 / 0.72);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+.try-toggle:hover {
+  background: rgb(35 35 39 / 0.9);
 }
 
 /* Demo */
