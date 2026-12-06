@@ -153,9 +153,9 @@ class Settings(BaseSettings):
         whisper_model: ``AUTOCLIPPER_WHISPER_MODEL``: the faster-whisper model that captions
             exported clips, e.g. ``tiny``, ``base``, ``small``. Defaults to ``base``, which runs
             on a laptop CPU.
-        record_rendered_captions: ``AUTOCLIPPER_RECORD_RENDERED_CAPTIONS``: opt-in for sample-set
-            builds (#347) to write a render-tied ``<export>.captions.json`` sidecar next to each
-            captioned export. Defaults to ``False`` (normal app use writes no sidecars).
+        record_rendered_captions: ``AUTOCLIPPER_RECORD_RENDERED_CAPTIONS``: for sample-set
+            builds (#347), each render's saved caption lines (``<export>.captions.json``, #349)
+            also name the render and the MP4's SHA-256. Defaults to ``False``.
         export_region: ``AUTOCLIPPER_EXPORT_REGION``: the fixed part of the source frame that
             vertical exports show, as ``x,y,width,height`` in fractions (0-1) of the source
             width and height from the top-left corner, e.g. ``0.25,0,0.5,1``; a region that

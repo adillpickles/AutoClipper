@@ -1189,7 +1189,7 @@ def test_short_cue_0_to_005s_on_real_30fps_render_and_uncovered_cue_requires_ful
             captions=True,
         ),
         transcriber=lambda _wav: words,
-        on_captions=burned.extend,
+        on_caption_lines=burned.extend,
     )
     assert [(line.start_s, line.end_s) for line in burned] == [(0.0, 0.05), (0.05, 0.5)]
 
@@ -1877,7 +1877,7 @@ def test_service_render_sidecar_is_opt_in_and_write_failure_does_not_fail_render
     monkeypatch: pytest.MonkeyPatch,
     make_test_media: Callable[..., Path],
 ) -> None:
-    """Normal app renders write NO caption sidecars; opt-in writes one and tolerates OSError."""
+    """Saved caption lines name the render and its MP4 only when opted in; a failed save is fine."""
     from autoclipper.api.service import MockService, ensure_sample_media
     from autoclipper.export.captions import ffmpeg_supports_subtitles
 
@@ -1991,14 +1991,15 @@ def test_service_render_sidecar_is_opt_in_and_write_failure_does_not_fail_render
             service.close()
             get_settings.cache_clear()
 
-    # 1. Default app use (env unset): writes NO .captions.json sidecar anywhere!
+    # 1. Default app use (env unset): the lines are saved (#349) but tie to no render.
     default_dir = tmp_path / "default_app"
     mp4_default, _ = _run_one_export(default_dir, env_value=None)
-    assert not list(default_dir.rglob("*.captions.json"))
-    assert not (default_dir / "cache" / "rendered_captions").exists()
-    assert not mp4_default.with_suffix(".captions.json").exists()
+    saved = json.loads(mp4_default.with_suffix(".captions.json").read_text(encoding="utf-8"))
+    assert [line["text"] for line in saved["lines"]] == ["Hello there"]
+    assert "render_id" not in saved
+    assert "mp4_sha256" not in saved
 
-    # 2. Opt-in (AUTOCLIPPER_RECORD_RENDERED_CAPTIONS=1): writes verified sidecar next to MP4!
+    # 2. Opt-in (AUTOCLIPPER_RECORD_RENDERED_CAPTIONS=1): the same file names the render and MP4.
     optin_dir = tmp_path / "optin_app"
     mp4_optin, eid_optin = _run_one_export(optin_dir, env_value="1")
     sidecar = mp4_optin.with_suffix(".captions.json")
@@ -2008,8 +2009,13 @@ def test_service_render_sidecar_is_opt_in_and_write_failure_does_not_fail_render
     assert payload["render_id"] == eid_optin
     assert payload["mp4_sha256"] == es._file_sha256(mp4_optin)
     assert [line["text"] for line in payload["lines"]] == ["Hello there"]
+    # The app's own reader still uses it.
+    assert payload["file"] == {
+        "size": mp4_optin.stat().st_size,
+        "mtime_ns": mp4_optin.stat().st_mtime_ns,
+    }
 
-    # 3. Failure to write the sidecar MUST NOT fail the render (and leaves no partial).
+    # 3. Failure to write the lines doesn't fail the render.
     from autoclipper.api import service as service_mod
 
     real_replace = service_mod.replace_with_retry
@@ -2024,13 +2030,12 @@ def test_service_render_sidecar_is_opt_in_and_write_failure_does_not_fail_render
     mp4_fail, _ = _run_one_export(fail_dir, env_value="1")
     assert mp4_fail.is_file()
     assert not mp4_fail.with_suffix(".captions.json").exists()
-    assert not list(fail_dir.rglob("*.part"))
 
 
 def test_render_clip_records_burned_in_captions_for_export_review(
     tmp_path: Path, make_test_media: Callable[..., Path]
 ) -> None:
-    """`render_clip` emits its exact burned-in cues via `on_captions` for downstream review."""
+    """`render_clip` emits its exact burned-in cues via `on_caption_lines` for review."""
     from autoclipper.export.captions import CaptionLine, ffmpeg_supports_subtitles
     from autoclipper.export.clip import ClipSpec, render_clip
     from autoclipper.export.cut import Interval
@@ -2064,7 +2069,7 @@ def test_render_clip_records_burned_in_captions_for_export_review(
             captions=True,
         ),
         transcriber=fake_transcriber,
-        on_captions=lambda lines: recorded.append(list(lines)),
+        on_caption_lines=lambda lines: recorded.append(list(lines)),
     )
     assert output_mp4.is_file()
     assert len(recorded) == 1

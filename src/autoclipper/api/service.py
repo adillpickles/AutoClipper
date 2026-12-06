@@ -24,6 +24,7 @@ export. Highlights videos are real too (#72): the worker joins the job's resolve
 
 import contextlib
 import functools
+import hashlib
 import itertools
 import json
 import logging
@@ -1027,6 +1028,8 @@ class MockService:
     # `mock.build_filmstrip`.
     filmstrip_builder: FilmstripBuilder | None = field(default=None, kw_only=True)
     facecam_detector: FacecamDetector | None = field(default=None, kw_only=True)
+    # Sample-set builds (#347): tie each render's saved caption lines to its exact file.
+    record_rendered_captions: bool = field(default=False, kw_only=True)
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False)
     _store: JobStore = field(init=False)
     _next_seq: int = field(default=0, init=False)
@@ -6018,7 +6021,11 @@ class MockService:
             raise RuntimeError(f"the renderer wrote no file for {record.render_id}")
         if caption_lines:
             # Saved before the render reads as done, so the editor's first ask gets them.
-            _save_caption_lines(target, caption_lines[-1])
+            _save_caption_lines(
+                target,
+                caption_lines[-1],
+                render_id=record.render_id if self.record_rendered_captions else None,
+            )
         framing = framings[-1] if framings else None
         with self._lock:
             if any(warning.detection_failed for warning in warnings):
@@ -6147,14 +6154,31 @@ def _caption_lines_path(file: Path) -> Path:
     return file.with_name(f"{file.stem}.captions.json")
 
 
-def _save_caption_lines(file: Path, lines: Sequence[CaptionLine]) -> None:
+def _save_caption_lines(
+    file: Path, lines: Sequence[CaptionLine], *, render_id: str | None = None
+) -> None:
     """Save the caption lines burned into `file` beside it, keyed on the finished file.
 
-    Best effort: without them the captions endpoint transcribes the file instead.
+    With `render_id` (``AUTOCLIPPER_RECORD_RENDERED_CAPTIONS``, sample-set builds, #347) the
+    record also names the render and the file's SHA-256, so `scripts/export_sample.py` can tie
+    the lines to the exact MP4 it ships. Best effort: without them the captions endpoint
+    transcribes the file instead.
     """
     stamp = _file_stamp(file)
-    if stamp is not None:
-        _write_caption_cache(_caption_lines_path(file), stamp, lines)
+    if stamp is None:
+        return
+    tie: dict[str, str] | None = None
+    if render_id is not None:
+        try:
+            digest = hashlib.sha256()
+            with file.open("rb") as handle:
+                for chunk in iter(lambda: handle.read(1 << 20), b""):
+                    digest.update(chunk)
+        except OSError as exc:
+            log.warning("couldn't hash %s for its caption lines: %s", file, exc)
+        else:
+            tie = {"source": "rendered", "render_id": render_id, "mp4_sha256": digest.hexdigest()}
+    _write_caption_cache(_caption_lines_path(file), stamp, lines, extra=tie)
 
 
 def _remove_caption_lines(file: Path) -> None:
@@ -6183,10 +6207,18 @@ def _read_caption_cache(path: Path, stamp: Mapping[str, int]) -> list[CaptionLin
 
 
 def _write_caption_cache(
-    path: Path, stamp: Mapping[str, int], lines: Sequence[CaptionLine]
+    path: Path,
+    stamp: Mapping[str, int],
+    lines: Sequence[CaptionLine],
+    *,
+    extra: Mapping[str, str] | None = None,
 ) -> None:
-    """Cache `lines` at `path` (best effort: a failure only means transcribing again)."""
+    """Cache `lines` at `path` (best effort: a failure only means transcribing again).
+
+    `extra` adds fields that readers of the cache ignore (`_save_caption_lines`).
+    """
     data = {
+        **(extra or {}),
         "version": _CAPTION_CACHE_VERSION,
         "file": dict(stamp),
         "lines": [
