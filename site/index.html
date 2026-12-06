@@ -66,14 +66,33 @@
           </svg>
           <span>AutoClipper</span>
         </a>
-        <nav aria-label="Sections">
+        <nav aria-label="Main">
           <ul class="nav-list">
-            <li class="nav-hide"><a href="#how">How it works</a></li>
-            <li class="nav-hide"><a href="#screens">Screens</a></li>
-            <li class="nav-hide">
-              <a href="https://github.com/adillpickles/AutoClipper">GitHub</a>
+            <li>
+              <a class="nav-text" href="https://autoclipper-sample.vercel.app/?tour=1" data-link="sample">Try it</a>
             </li>
-            <li><a class="btn btn-primary btn-small" href="#get">Download</a></li>
+            <li>
+              <a
+                class="nav-icon"
+                href="https://github.com/adillpickles/AutoClipper"
+                aria-label="AutoClipper on GitHub"
+                title="GitHub"
+              >
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path
+                    fill="currentColor"
+                    d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"
+                  />
+                </svg>
+              </a>
+            </li>
+            <li>
+              <a
+                class="btn btn-primary btn-small"
+                href="https://github.com/adillpickles/AutoClipper/releases/latest/download/AutoClipper-Setup.exe"
+                data-link="download"
+              >Download</a>
+            </li>
           </ul>
         </nav>
       </div>
@@ -99,13 +118,13 @@
             </span>
           </h1>
           <p class="lede">
-            Paste a VOD link. AutoClipper reads the chat and the audio, finds the moments that
-            popped, and hands back the top&nbsp;10 as captioned vertical clips.
+            Paste a VOD link, get its top&nbsp;10 moments as captioned vertical clips.
           </p>
           <div class="cta-row">
             <a
               class="btn btn-primary"
-              href="https://github.com/adillpickles/AutoClipper/releases/latest"
+              href="https://github.com/adillpickles/AutoClipper/releases/latest/download/AutoClipper-Setup.exe"
+              data-link="download"
             >
               <svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true">
                 <path
@@ -117,16 +136,16 @@
                   stroke-linejoin="round"
                 />
               </svg>
-              Download for Windows
+              Get AutoClipper
             </a>
-            <a class="btn btn-secondary" href="https://github.com/adillpickles/AutoClipper">
-              View on GitHub
+            <a
+              class="btn btn-secondary"
+              href="https://autoclipper-sample.vercel.app/?tour=1"
+              data-link="sample"
+            >
+              Try the sample
             </a>
           </div>
-          <p class="cta-note">
-            Free and open source, and it runs on your computer. On macOS or Linux,
-            <a href="#source">run it from source</a>.
-          </p>
         </div>
 
         <figure class="wrap-wide hero-shot">
@@ -151,56 +170,59 @@
         </figure>
       </section>
 
-      <!-- What you get -->
+      <!-- What you get: three real clips, looping while they're on screen (main.js, config.js) -->
       <section class="section" id="clips" aria-labelledby="clips-title">
         <div class="wrap">
           <div class="section-head">
             <h2 id="clips-title">Ten clips, ready to post.</h2>
-            <p>
-              Each moment comes back cut to 9:16, with the streamer's facecam over the gameplay and
-              the captions burned in. Post it as is, or trim it first.
-            </p>
+            <p>Cut to 9:16, facecam on top, captions burned in.</p>
           </div>
           <ul class="clips" aria-label="Three clips AutoClipper made from real streams">
             <li>
               <figure>
-                <img
-                  src="assets/clip-chat.webp"
-                  width="600"
-                  height="1067"
-                  loading="lazy"
-                  decoding="async"
-                  alt="A vertical clip of Jynxzi laughing on camera in cat-ear headphones, with the caption 'Mojang never sent me a'."
-                />
-                <figcaption><strong>Big chat spike</strong><span>Just chatting</span></figcaption>
+                <div class="clip-media" data-loop="0">
+                  <img
+                    src="assets/clip-kai-beach.webp"
+                    width="600"
+                    height="1067"
+                    loading="lazy"
+                    decoding="async"
+                    alt="A vertical clip with Kai Cenat's facecam on top and a stickered car on a city street below, with the caption 'The rock star beach'."
+                  />
+                </div>
+                <figcaption><strong>Laughing chat</strong><span>Kai Cenat</span></figcaption>
               </figure>
             </li>
             <li>
               <figure>
-                <img
-                  src="assets/clip-siege.webp"
-                  width="600"
-                  height="1067"
-                  loading="lazy"
-                  decoding="async"
-                  alt="A vertical clip with Jynxzi's facecam on top, mouth wide open, over a Rainbow Six Siege scoreboard, with the caption 'what? Oh my god. Yo.'"
-                />
+                <div class="clip-media" data-loop="1">
+                  <img
+                    src="assets/clip-caseoh-claim.webp"
+                    width="600"
+                    height="1067"
+                    loading="lazy"
+                    decoding="async"
+                    alt="A vertical clip with caseoh_'s facecam on top and dashcam footage below, with the caption 'Was you trying to get'."
+                  />
+                </div>
                 <figcaption>
-                  <strong>Loud audio &amp; laughing chat</strong><span>Rainbow Six Siege</span>
+                  <strong>Loud audio &amp; laughing chat</strong><span>caseoh_</span>
                 </figcaption>
               </figure>
             </li>
             <li>
               <figure>
-                <img
-                  src="assets/clip-trivia.webp"
-                  width="600"
-                  height="1067"
-                  loading="lazy"
-                  decoding="async"
-                  alt="A vertical clip with Jynxzi yelling into the camera on top and a word game below, with the caption 'Indonesia, name'."
-                />
-                <figcaption><strong>Popular viewer clip</strong><span>A word game</span></figcaption>
+                <div class="clip-media" data-loop="2">
+                  <img
+                    src="assets/clip-kai-route.webp"
+                    width="600"
+                    height="1067"
+                    loading="lazy"
+                    decoding="async"
+                    alt="A vertical clip with Kai Cenat's facecam on top and a game map below, with the caption 'We are going to find'."
+                  />
+                </div>
+                <figcaption><strong>Viewer-clipped moment</strong><span>Kai Cenat</span></figcaption>
               </figure>
             </li>
           </ul>
@@ -212,10 +234,7 @@
         <div class="wrap">
           <div class="section-head">
             <h2 id="how-title">How it works</h2>
-            <p>
-              Chat explodes right after something happens, and the streamer gets loud. AutoClipper
-              listens for both.
-            </p>
+            <p>Chat explodes and the streamer gets loud. AutoClipper catches both.</p>
           </div>
           <ol class="steps">
             <li class="step">
@@ -230,7 +249,7 @@
                 />
               </div>
               <h3><span class="step-num">1</span>Paste a link</h3>
-              <p>A Twitch VOD or channel link, or a video file you already have.</p>
+              <p>A Twitch VOD or channel link, or a video you have.</p>
             </li>
             <li class="step">
               <div class="step-visual">
@@ -244,10 +263,7 @@
                 />
               </div>
               <h3><span class="step-num">2</span>Chat, audio and viewer clips</h3>
-              <p>
-                It pulls the chat replay, the audio and the clips viewers already made, then grades
-                every moment against the rest of the stream.
-              </p>
+              <p>Every moment is graded against the rest of the stream.</p>
             </li>
             <li class="step">
               <div class="step-visual step-visual-chart">
@@ -296,10 +312,7 @@
                 </svg>
               </div>
               <h3><span class="step-num">3</span>Ranked moments</h3>
-              <p>
-                The top 10 come back ranked, each with a one-line reason. Today the ranking uses chat
-                and loudness; a model trained on viewer clips is on the way.
-              </p>
+              <p>The top 10 by chat and loudness, each with a one-line reason.</p>
             </li>
             <li class="step">
               <div class="step-visual step-visual-clip">
@@ -313,12 +326,54 @@
                 />
               </div>
               <h3><span class="step-num">4</span>Vertical clips</h3>
-              <p>
-                Cut to 9:16 with the facecam over the gameplay and captions burned in. Trim, export,
-                or join the best into one 16:9 highlights video.
-              </p>
+              <p>Trim and export, or join the best into one highlights video.</p>
             </li>
           </ol>
+        </div>
+      </section>
+
+      <!-- Try it yourself: the hosted sample app, which starts its own tour (config.js) -->
+      <section class="section" id="try" aria-labelledby="try-title">
+        <div class="wrap try">
+          <div class="try-copy">
+            <div class="section-head">
+              <h2 id="try-title">Try it yourself</h2>
+              <p>Click through two real streams, right in your browser.</p>
+            </div>
+            <a
+              class="btn btn-primary"
+              href="https://autoclipper-sample.vercel.app/?tour=1"
+              data-link="sample"
+            >
+              Try the sample
+              <svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true">
+                <path
+                  d="M3.5 8h9m0 0L9 4.5M12.5 8 9 11.5"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </a>
+          </div>
+          <a
+            class="frame try-shot"
+            href="https://autoclipper-sample.vercel.app/?tour=1"
+            data-link="sample"
+            tabindex="-1"
+            aria-hidden="true"
+          >
+            <img
+              src="assets/shot-try.webp"
+              width="2880"
+              height="1800"
+              loading="lazy"
+              decoding="async"
+              alt=""
+            />
+          </a>
         </div>
       </section>
 
@@ -327,10 +382,7 @@
         <div class="wrap">
           <div class="section-head">
             <h2 id="demo-title">See it run</h2>
-            <p>
-              Thirty seconds in the app with a real stream: paste a link, open the results, play a
-              clip, then export it.
-            </p>
+            <p>Thirty seconds in the app with a real stream.</p>
           </div>
           <figure class="demo">
             <div class="frame">
@@ -378,8 +430,7 @@
                 />
               </div>
               <figcaption>
-                <strong>Start.</strong> Paste a VOD or channel link and choose clips, a highlights
-                video or both.
+                <strong>Start.</strong> Paste a link, pick clips or a highlights video.
               </figcaption>
             </figure>
             <figure class="screen">
@@ -394,8 +445,7 @@
                 />
               </div>
               <figcaption>
-                <strong>Clip.</strong> Every pick shows its score, its grades and why it made the
-                list.
+                <strong>Clip.</strong> Its score, its grades and why it made the list.
               </figcaption>
             </figure>
             <figure class="screen">
@@ -410,8 +460,7 @@
                 />
               </div>
               <figcaption>
-                <strong>Editor.</strong> Change the layout, crop and captions, and trim against the
-                chat and the audio.
+                <strong>Editor.</strong> Layout, crop, captions and trim.
               </figcaption>
             </figure>
             <figure class="screen">
@@ -426,8 +475,7 @@
                 />
               </div>
               <figcaption>
-                <strong>Highlights.</strong> Join the top moments into one 16:9 video for anyone who
-                missed the stream.
+                <strong>Highlights.</strong> The top moments in one 16:9 video.
               </figcaption>
             </figure>
           </div>
@@ -437,63 +485,31 @@
       <!-- Get it -->
       <section class="section" id="get" aria-labelledby="get-title">
         <div class="wrap">
-          <div class="section-head">
+          <div class="get-card">
             <h2 id="get-title">Get AutoClipper</h2>
-            <p>
-              An early release: it ranks with chat and loudness today. Your VODs and clips stay on
-              your computer.
+            <p class="get-os">Windows</p>
+            <a
+              class="btn btn-primary"
+              href="https://github.com/adillpickles/AutoClipper/releases/latest/download/AutoClipper-Setup.exe"
+              data-link="download"
+            >
+              <svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true">
+                <path
+                  d="M8 2v8m0 0 3.2-3.2M8 10 4.8 6.8M3 13.5h10"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+              Download for Windows
+            </a>
+            <p class="fine">macOS and Linux aren't supported yet.</p>
+            <p class="fine">
+              The installer isn't signed yet. If Windows shows "Windows protected your PC", click
+              <strong>More info → Run anyway</strong>.
             </p>
-          </div>
-          <div class="get-grid">
-            <div class="get-card get-download">
-              <h3>Windows</h3>
-              <p>
-                Unzip it and double-click <strong>AutoClipper</strong>. The first run sets up what
-                it needs, then the app opens in your browser.
-              </p>
-              <a
-                class="btn btn-primary"
-                href="https://github.com/adillpickles/AutoClipper/releases/latest"
-              >
-                <svg class="btn-icon" viewBox="0 0 16 16" aria-hidden="true">
-                  <path
-                    d="M8 2v8m0 0 3.2-3.2M8 10 4.8 6.8M3 13.5h10"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.6"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  />
-                </svg>
-                Download for Windows
-              </a>
-              <p class="fine">Windows 10 or 11, from GitHub Releases.</p>
-            </div>
-
-            <div class="get-card" id="source">
-              <h3>Run from source</h3>
-              <p>
-                On any system with <a href="https://docs.astral.sh/uv/getting-started/installation/">uv</a>,
-                <a href="https://nodejs.org/">Node.js 24</a> and git. The
-                <a href="https://github.com/adillpickles/AutoClipper#first-local-run">setup guide</a>
-                shows where your Twitch API keys go.
-              </p>
-              <div class="term">
-                <pre><code>git clone https://github.com/adillpickles/AutoClipper.git
-cd AutoClipper</code></pre>
-                <button class="copy" type="button" data-copy hidden>Copy</button>
-              </div>
-              <p class="term-label">Then on Windows (PowerShell)</p>
-              <div class="term">
-                <pre><code>powershell -ExecutionPolicy Bypass -File scripts/demo.ps1</code></pre>
-                <button class="copy" type="button" data-copy hidden>Copy</button>
-              </div>
-              <p class="term-label">or on macOS and Linux</p>
-              <div class="term">
-                <pre><code>bash scripts/demo.sh</code></pre>
-                <button class="copy" type="button" data-copy hidden>Copy</button>
-              </div>
-            </div>
           </div>
         </div>
       </section>
@@ -512,10 +528,9 @@ cd AutoClipper</code></pre>
             <span>AutoClipper</span>
           </a>
           <p>
-            Built by Adil, Harrison, Rashen and Shahad for the
-            <a href="https://www.cunytechprep.org/">CUNY Tech Prep</a> data science fellowship.
+            Built by Adil, Harrison, Rashen and Shahad for
+            <a href="https://www.cunytechprep.org/">CUNY Tech Prep</a>.
           </p>
-          <p class="footer-stack">Python, Polars, LightGBM, FFmpeg, FastAPI and Next.js.</p>
         </div>
         <ul class="footer-links">
           <li><a href="https://github.com/adillpickles/AutoClipper">Source on GitHub</a></li>
@@ -526,6 +541,7 @@ cd AutoClipper</code></pre>
       </div>
     </footer>
 
+    <script src="config.js"></script>
     <script src="main.js" defer></script>
   </body>
 </html>
