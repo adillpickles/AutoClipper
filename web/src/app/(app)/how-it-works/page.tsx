@@ -10,7 +10,7 @@ import { MainContent } from "@/components/shell/main-content";
 export const metadata: Metadata = {
   title: "How it works",
   description:
-    "Step through a finished Twitch VOD analysis — 10-second windows, chat and loudness signals, z-score ranking and the top 10 clips — plus the math and dataset v1 validation numbers.",
+    "How AutoClipper finds clips: it watches the chat and the streamer's voice and finds where both spike, shown on a real stream.",
 };
 
 export default function HowItWorksPage() {
