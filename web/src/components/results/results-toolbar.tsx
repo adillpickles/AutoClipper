@@ -3,6 +3,8 @@
 // The results toolbar: Grid / List / Timeline and "Top 10 · 7 ready" on the left; on the right
 // the warnings (an icon with a count that opens a list, never a banner), "Highlights video" and
 // "Download ▾". Re-analyze and the VOD on Twitch are in the page's header, beside the VOD.
+// The highlights button carries its video's state (#352): queued, rendering with its share,
+// ready with its length, or failed, so a render keeps showing after its dialog is closed.
 
 import {
   ArchiveDownloadMenu,
@@ -12,6 +14,7 @@ import {
 import { Button, FOCUS_RING } from "@/components/ui/button";
 import { InfoTip } from "@/components/ui/info-tip";
 import {
+  ClockIcon,
   FilmIcon,
   GridIcon,
   ListIcon,
@@ -23,6 +26,7 @@ import { Spinner } from "@/components/ui/progress";
 import { SegmentedToggle } from "@/components/ui/segmented-toggle";
 import { Tooltip } from "@/components/ui/tooltip";
 import { formatTime } from "@/lib/format";
+import type { HighlightsStatus } from "./use-finished-highlights";
 import { PHONE_QUERY, useMediaQuery } from "@/lib/use-media-query";
 
 export type ResultsView = "grid" | "list" | "timeline";
@@ -93,6 +97,9 @@ export function ResultsToolbar({
   rendering,
   notes,
   highlightsReadyS = null,
+  highlights = highlightsReadyS === null
+    ? { kind: "none" }
+    : { kind: "ready", durationS: highlightsReadyS },
   onOpenHighlights,
 }: {
   jobId: string;
@@ -106,6 +113,8 @@ export function ResultsToolbar({
   notes: readonly ResultsNote[];
   /** The length of the job's finished highlights video, or null when it has none yet. */
   highlightsReadyS?: number | null;
+  /** The highlights video's state for its button; by default ready when `highlightsReadyS` is. */
+  highlights?: HighlightsStatus;
   onOpenHighlights: () => void;
 }) {
   const archives = useArchiveDownloads(jobId);
@@ -182,11 +191,7 @@ export function ResultsToolbar({
             <>
               {/* Icon-only with a tooltip on a phone, so the toolbar fits on two rows. */}
               <Tooltip
-                content={
-                  highlightsReadyS === null
-                    ? "Highlights video"
-                    : "Highlights video · ready"
-                }
+                content={`Highlights video${HIGHLIGHTS_TIP[highlights.kind]}`}
                 disabled={!phone}
               >
                 <Button
@@ -197,22 +202,14 @@ export function ResultsToolbar({
                 >
                   <FilmIcon />
                   <span className="max-sm:sr-only">Highlights video</span>
-                  {highlightsReadyS !== null && (
-                    // A finished video: a green dot and its length (a dot alone on a phone).
-                    // Drawn only, so the button keeps its name.
-                    <span
-                      aria-hidden="true"
-                      data-testid="highlights-ready"
-                      className="inline-flex items-center gap-1 text-xs text-ink-tertiary tabular-nums max-sm:absolute max-sm:top-1 max-sm:right-1"
-                    >
-                      <span className="size-1.5 rounded-full bg-status-done" />
-                      <span className="max-sm:hidden">
-                        {formatTime(highlightsReadyS)}
-                      </span>
-                    </span>
-                  )}
+                  <HighlightsMark status={highlights} />
                 </Button>
               </Tooltip>
+              {/* Said once per change of state (not every percent), outside the button so it
+                  keeps its name. */}
+              <span role="status" className="sr-only">
+                {HIGHLIGHTS_ANNOUNCEMENT[highlights.kind]}
+              </span>
               <ArchiveDownloadMenu
                 busy={archives.busy}
                 highlightsReady={highlightsReadyS !== null}
@@ -225,4 +222,90 @@ export function ResultsToolbar({
       <ArchiveStatusText status={archives.status} />
     </div>
   );
+}
+
+const HIGHLIGHTS_TIP: Record<HighlightsStatus["kind"], string> = {
+  none: "",
+  queued: " · queued",
+  rendering: " · rendering",
+  ready: " · ready",
+  failed: " · failed",
+};
+
+const HIGHLIGHTS_ANNOUNCEMENT: Record<HighlightsStatus["kind"], string> = {
+  none: "",
+  queued: "Highlights video queued",
+  rendering: "Highlights video rendering",
+  ready: "Highlights video ready",
+  failed: "Highlights video failed",
+};
+
+/**
+ * The highlights video's state on its button, drawn only (the button keeps its name): a clock
+ * and "Queued", a spinner and the share done, a green dot and the length, or a red dot. On a
+ * phone, where the button is an icon, just the dot or spinner in its corner.
+ */
+function HighlightsMark({ status }: { status: HighlightsStatus }) {
+  if (status.kind === "none") return null;
+  const corner =
+    "inline-flex items-center gap-1 text-xs tabular-nums max-sm:absolute";
+  switch (status.kind) {
+    case "queued":
+      return (
+        <span
+          aria-hidden="true"
+          data-testid="highlights-status"
+          data-state="queued"
+          className={`${corner} text-ink-tertiary max-sm:-top-0.5 max-sm:-right-0.5`}
+        >
+          <ClockIcon className="size-3.5 max-sm:size-2.5" />
+          <span className="max-sm:hidden">Queued</span>
+        </span>
+      );
+    case "rendering":
+      return (
+        <span
+          aria-hidden="true"
+          data-testid="highlights-status"
+          data-state="rendering"
+          className={`${corner} text-ink-secondary max-sm:-top-0.5 max-sm:-right-0.5`}
+        >
+          <Spinner className="size-3.5 max-sm:size-2.5 max-sm:border-[1.5px]" />
+          <span className="max-sm:hidden">
+            {status.percent === null ? "Rendering" : `${status.percent}%`}
+          </span>
+        </span>
+      );
+    case "ready":
+      return (
+        <span
+          aria-hidden="true"
+          data-testid="highlights-status"
+          data-state="ready"
+          className={`${corner} text-ink-tertiary max-sm:top-1 max-sm:right-1`}
+        >
+          <span
+            data-testid="highlights-ready"
+            className="inline-flex items-center gap-1"
+          >
+            <span className="size-1.5 rounded-full bg-status-done" />
+            <span className="max-sm:hidden">
+              {formatTime(status.durationS)}
+            </span>
+          </span>
+        </span>
+      );
+    case "failed":
+      return (
+        <span
+          aria-hidden="true"
+          data-testid="highlights-status"
+          data-state="failed"
+          className={`${corner} text-status-failed max-sm:top-1 max-sm:right-1`}
+        >
+          <span className="size-1.5 rounded-full bg-status-failed" />
+          <span className="max-sm:hidden">Failed</span>
+        </span>
+      );
+  }
 }

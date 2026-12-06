@@ -51,6 +51,37 @@ describe("ResultsToolbar", () => {
     ).toBeTruthy();
   });
 
+  it("shows the highlights video queued, rendering with its share, or failed (#352)", () => {
+    const states = [
+      [{ kind: "queued" }, "queued", "Queued"],
+      [{ kind: "rendering", percent: 42 }, "rendering", "42%"],
+      [{ kind: "rendering", percent: null }, "rendering", "Rendering"],
+      [{ kind: "failed" }, "failed", "Failed"],
+    ] as const;
+    for (const [status, state, text] of states) {
+      cleanup();
+      render(
+        <ResultsToolbar
+          jobId="job_1"
+          view="grid"
+          onViewChange={() => undefined}
+          shown={3}
+          ready={3}
+          rendering={0}
+          notes={[]}
+          highlights={status}
+          onOpenHighlights={() => undefined}
+        />,
+      );
+      const mark = screen.getByTestId("highlights-status");
+      expect(mark.getAttribute("data-state")).toBe(state);
+      expect(mark.textContent).toContain(text);
+      expect(
+        screen.getByRole("button", { name: "Highlights video" }),
+      ).toBeTruthy();
+    }
+  });
+
   it("doesn't say Rendering when the clips left are idle, failed or unavailable", () => {
     // A highlights-only job: three clips nobody asked to render yet.
     toolbar({ ready: 0, rendering: 0 });
