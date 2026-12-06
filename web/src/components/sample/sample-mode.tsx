@@ -1,60 +1,22 @@
 "use client";
 
-// Sample mode's own pieces (#347): the top bar's "Take the tour", the "do this in the app" note,
-// and the guided tour. The root layout and the top bars render them only in sample mode.
+// Sample mode's own pieces (#347): the "do this in the app" note and the guided tour. The root
+// layout renders them only in sample mode (Settings → Help restarts the tour).
 
 import { Suspense, useId, useRef, useSyncExternalStore } from "react";
 
 import { Button, buttonClasses } from "@/components/ui/button";
 import { Dialog, DialogHeader } from "@/components/ui/dialog";
-import { IconButton } from "@/components/ui/icon-button";
-import { DownloadIcon, SparkIcon } from "@/components/ui/icons";
+import { DownloadIcon } from "@/components/ui/icons";
 import {
   closeSampleNote,
   DOWNLOAD_URL,
   SAMPLE_NOTES,
   sampleNote,
-  startSampleTour,
   subscribeSampleNote,
 } from "@/lib/sample-mode";
 
 import { SampleTour } from "./sample-tour";
-
-/**
- * The top bar's one sample-mode control: start the guided tour over. Nothing else says "sample":
- * the tour starts by itself, and the actions that need the app explain themselves.
- */
-export function TakeTourButton({ compact = false }: { compact?: boolean }) {
-  const button = (
-    <Button
-      variant="ghost"
-      size="sm"
-      data-tour-trigger=""
-      onClick={startSampleTour}
-      className={
-        compact ? "text-ink-secondary max-sm:hidden" : "text-ink-secondary"
-      }
-    >
-      Take the tour
-    </Button>
-  );
-  if (!compact) return button;
-  // A phone's editor bar needs its room for the clip title and the export buttons: an icon there.
-  return (
-    <>
-      {button}
-      <IconButton
-        label="Take the tour"
-        tooltipSide="bottom"
-        data-tour-trigger=""
-        onClick={startSampleTour}
-        className="sm:hidden"
-      >
-        <SparkIcon />
-      </IconButton>
-    </>
-  );
-}
 
 /** The note an action that needs the app opens (`blockInSample`). */
 export function SampleNote() {

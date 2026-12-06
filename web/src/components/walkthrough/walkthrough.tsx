@@ -8,6 +8,9 @@
 // It never blocks the page: the spotlight (the page dimmed around the step's target) and the ring
 // let clicks through, and the card is the only thing it puts in the way. An action step keeps
 // Next off until the visitor does the thing (the target pulses meanwhile); its ✕ always works.
+// Once they do it, the walkthrough steps aside for a moment (`REST_MS`, or a step's `restAfter`)
+// so they see what happened, then fades the next step in. The last step glides to the middle,
+// with confetti when the host asks for it (`celebrate`); reduced motion skips both.
 // Esc on the card (or its ✕) skips the tour and restores focus, ←/→ step it. When a modal `<Dialog>` is open, the card portals into that dialog's overlay host so
 // it stays inside `aria-modal="true"` and shares the dialog's Tab trap. On a phone the card
 // docks along the top or bottom edge, away from what it points at.
@@ -38,8 +41,10 @@ import { IconButton } from "@/components/ui/icon-button";
 import { CloseIcon } from "@/components/ui/icons";
 import { usePrefersReducedMotion } from "@/lib/use-reduced-motion";
 
+import { Confetti } from "./confetti";
 import {
   DEFAULT_WAIT_MS,
+  REST_MS,
   doneTriggersOf,
   IDLE,
   parseWalkthroughState,
@@ -67,13 +72,16 @@ export function visibleElement(selector: string): HTMLElement | null {
   return null;
 }
 
-/** The first of `selectors` with a match on screen, tried in order. */
-function firstVisible(selectors: readonly string[]): HTMLElement | null {
-  for (const selector of selectors) {
+/** The first of `selectors` with a match on screen, tried in order, and which one it was. */
+function firstVisible(selectors: readonly string[]): {
+  element: HTMLElement | null;
+  which: number;
+} {
+  for (const [which, selector] of selectors.entries()) {
     const element = visibleElement(selector);
-    if (element) return element;
+    if (element) return { element, which };
   }
-  return null;
+  return { element: null, which: -1 };
 }
 
 /** One box around every visible match of `selector`, or null when none shows. */
@@ -111,6 +119,8 @@ interface TargetState {
   /** Which step this was measured for. */
   step: number;
   element: HTMLElement | null;
+  /** Which of the step's target selectors matched (-1: none). */
+  which: number;
   box: Box | null;
   /** What stays lit (the target's box unless the step names a `spotlight`). */
   spot: Box | null;
@@ -182,6 +192,7 @@ function useStepTarget(
   const [state, setState] = useState<TargetState>({
     step: -1,
     element: null,
+    which: -1,
     box: null,
     spot: null,
     missing: false,
@@ -204,7 +215,7 @@ function useStepTarget(
     let cancel = () => {};
     const selectors = targetSelectors(step);
     const tick = () => {
-      const element = firstVisible(selectors);
+      const { element, which } = firstVisible(selectors);
       const rect = element?.getBoundingClientRect() ?? null;
       const box: Box | null = rect
         ? {
@@ -231,7 +242,7 @@ function useStepTarget(
         !sameBox(last.box, box) ||
         !sameBox(last.spot, spot)
       ) {
-        last = { step: index, element, box, spot, missing, done };
+        last = { step: index, element, which, box, spot, missing, done };
         setState(last);
       }
       if (appears.length > 0) {
@@ -258,6 +269,7 @@ function useStepTarget(
     : {
         step: index,
         element: null,
+        which: -1,
         box: null,
         spot: null,
         missing: false,
@@ -330,6 +342,21 @@ export interface WalkthroughProps {
   onNext?: (step: WalkthroughStep) => void;
   /** Called right before stepping Back, so the host can reconcile routes or open UI. */
   onBack?: (fromStep: WalkthroughStep, toStep: WalkthroughStep) => void;
+  /** Confetti when the last step shows (not with reduced motion). */
+  celebrate?: boolean;
+}
+
+/**
+ * The walkthrough stepping aside after the visitor did something (see the module comment):
+ * `advance` moves on from step `index` once it ends (else the step stays, its card re-shown).
+ */
+interface Rest {
+  index: number;
+  started: number;
+  ms: number;
+  endsEarly?: () => boolean;
+  keepSpotlight: boolean;
+  advance: boolean;
 }
 
 /** A key cap in the card's key hints. */
@@ -342,6 +369,9 @@ const ARROW_FREE_CONTROL =
 
 /** Room around the target that the ring leaves, in px. */
 const RING_GAP = 6;
+/** The dim around the lit target: fades in, and follows the target as it moves. */
+const SPOTLIGHT_CLASS =
+  "pointer-events-none fixed z-[68] rounded-card shadow-[0_0_0_200vmax_var(--scrim)] transition-[top,left,width,height] duration-200 ease-out motion-safe:animate-tour-dim-in motion-reduce:transition-none";
 /** Below this width the card sits along an edge instead of beside the target. */
 const DOCK_BELOW_PX = 640;
 const EDGE_PX = 12;
@@ -360,6 +390,7 @@ export function Walkthrough({
   suspended = false,
   onNext,
   onBack,
+  celebrate = false,
 }: WalkthroughProps) {
   const mounted = useMounted();
   const reducedMotion = usePrefersReducedMotion();
@@ -388,7 +419,89 @@ export function Walkthrough({
     () => dispatch({ type: "advanceFrom", index }),
     [dispatch, index],
   );
-  const target = useStepTarget(step, index, active, waitClearForRef, advance);
+
+  // Stepping aside after an action (see `Rest`). The ref guards against a trigger that fires
+  // again (a page trigger re-checked) while it rests.
+  const [rest, setRest] = useState<Rest | null>(null);
+  const restRef = useRef<Rest | null>(null);
+  const startRest = useCallback((next: Rest) => {
+    restRef.current = next;
+    setRest(next);
+  }, []);
+  // A trigger moved the step on: rest first, then move on.
+  const advanceAfterAction = useCallback(() => {
+    if (restRef.current?.index === index && restRef.current.advance) return;
+    const after = step?.restAfter;
+    startRest({
+      index,
+      started: Date.now(),
+      ms: Math.max(REST_MS, after?.ms ?? REST_MS),
+      endsEarly: after?.endsEarly,
+      keepSpotlight: after?.keepSpotlight ?? false,
+      advance: true,
+    });
+  }, [index, step, startRest]);
+  useEffect(() => {
+    if (rest === null) return;
+    const end = () => {
+      restRef.current = null;
+      setRest(null);
+      if (rest.advance) dispatch({ type: "advanceFrom", index: rest.index });
+    };
+    const timer = window.setInterval(() => {
+      // A walkthrough that stopped (skipped, finished, suspended) forgets its rest.
+      if (!running) {
+        restRef.current = null;
+        setRest(null);
+        return;
+      }
+      const elapsed = Date.now() - rest.started;
+      let early = false;
+      if (elapsed >= REST_MS && rest.endsEarly) {
+        try {
+          early = rest.endsEarly();
+        } catch {
+          early = true;
+        }
+      }
+      if (elapsed >= rest.ms || early) end();
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, [rest, running, dispatch]);
+  const liveRest = running ? rest : null;
+
+  const target = useStepTarget(
+    step,
+    index,
+    active,
+    waitClearForRef,
+    advanceAfterAction,
+  );
+
+  // The step's target changed to an earlier choice of its list (the Captions button opened the
+  // colours): rest a moment too, then show the card at the new target.
+  const targetWhich = target.which;
+  const whichFor = useRef<{ index: number; which: number } | null>(null);
+  useEffect(() => {
+    if (!active) return;
+    const prev = whichFor.current;
+    whichFor.current = { index, which: targetWhich };
+    if (
+      prev !== null &&
+      prev.index === index &&
+      prev.which > targetWhich &&
+      targetWhich >= 0 &&
+      restRef.current === null
+    ) {
+      startRest({
+        index,
+        started: Date.now(),
+        ms: REST_MS,
+        keepSpotlight: false,
+        advance: false,
+      });
+    }
+  }, [active, index, targetWhich, startRest]);
 
   // An action step's `doneOn` fired (kept per step, so Back to a step already done keeps Next on).
   const [doneSteps, setDoneSteps] = useState<ReadonlySet<string>>(
@@ -420,7 +533,7 @@ export function Walkthrough({
           const element = event.target instanceof Element ? event.target : null;
           if (!element || element.closest("[data-walkthrough-card]")) return;
           if (selectors.some((selector) => element.closest(selector))) {
-            advance();
+            advanceAfterAction();
           }
         };
         document.addEventListener(trigger.event, listener, true);
@@ -428,7 +541,7 @@ export function Walkthrough({
           document.removeEventListener(trigger.event, listener, true),
         );
       } else if (trigger.kind === "window") {
-        const listener = () => advance();
+        const listener = () => advanceAfterAction();
         window.addEventListener(trigger.event, listener);
         cleanups.push(() =>
           window.removeEventListener(trigger.event, listener),
@@ -467,7 +580,7 @@ export function Walkthrough({
       }
     }
     return () => cleanups.forEach((cleanup) => cleanup());
-  }, [running, paused, step, advance]);
+  }, [running, paused, step, advanceAfterAction]);
 
   // `page` triggers: the visitor got where the step leads (never loops right after Back).
   useEffect(() => {
@@ -481,8 +594,8 @@ export function Walkthrough({
       if (!reached) waitClearForRef.current = null;
       return;
     }
-    if (reached) advance();
-  }, [active, step, location, index, advance]);
+    if (reached) advanceAfterAction();
+  }, [active, step, location, index, advanceAfterAction]);
 
   // A step whose target never came: skip it when it says so.
   useEffect(() => {
@@ -528,11 +641,16 @@ export function Walkthrough({
     return () => window.clearTimeout(retry);
   }, [active, target.element, scrollKey, reducedMotion]);
 
+  const resting = liveRest !== null;
   const shown =
     active &&
+    !resting &&
     step !== null &&
     (!step.target || target.box !== null || target.missing) &&
     !(target.missing && step.ifMissing === "skip");
+  // Confetti once each time the last step shows.
+  const celebrating =
+    celebrate && shown && last && state.status === "running" && !reducedMotion;
   const phone = viewport.width < DOCK_BELOW_PX;
 
   // Measure the card for placing it (re-measure whenever the portal host changes, and ignore
@@ -650,12 +768,7 @@ export function Walkthrough({
         return;
       }
     }
-    // The trigger that shows (a top bar can carry a text and an icon one, one per width).
-    const fallback =
-      Array.from(
-        document.querySelectorAll<HTMLElement>("[data-tour-trigger]"),
-      ).find((trigger) => trigger.getClientRects().length > 0) ??
-      document.querySelector<HTMLElement>("main");
+    const fallback = document.querySelector<HTMLElement>("main");
     if (fallback) {
       if (!fallback.hasAttribute("tabindex") && fallback.tagName === "MAIN") {
         fallback.tabIndex = -1;
@@ -664,7 +777,26 @@ export function Walkthrough({
     }
   }, [target.element]);
 
-  if (!mounted || !shown || step === null) return null;
+  if (!mounted) return null;
+  if (liveRest !== null && active && liveRest.keepSpotlight && target.spot) {
+    // Watching what the step asked for: it stays lit, the rest stays dim, nothing else shows.
+    const lit = target.spot;
+    return createPortal(
+      <div
+        aria-hidden="true"
+        data-walkthrough-spotlight=""
+        className={SPOTLIGHT_CLASS}
+        style={{
+          top: lit.top - RING_GAP,
+          left: lit.left - RING_GAP,
+          width: lit.width + RING_GAP * 2,
+          height: lit.height + RING_GAP * 2,
+        }}
+      />,
+      dialogOverlayHost ?? document.body,
+    );
+  }
+  if (!shown || step === null) return null;
 
   const box = target.box;
   let cardStyle: CSSProperties;
@@ -767,17 +899,32 @@ export function Walkthrough({
   const title =
     done && step.action?.doneTitle ? step.action.doneTitle : step.title;
   const body = done && step.action?.doneBody ? step.action.doneBody : step.body;
-  const spot = target.spot;
+  // A step with nothing to point at dims the whole page: the spotlight closes to a point in the
+  // middle (from the last target, it closes smoothly).
+  const spot: Box | null =
+    target.spot ??
+    (step.target
+      ? null
+      : {
+          top: viewport.height / 2 + RING_GAP,
+          left: viewport.width / 2 + RING_GAP,
+          width: -RING_GAP * 2,
+          height: -RING_GAP * 2,
+        });
+  // The last step's card glides to its place (the middle) instead of jumping there.
+  const glide = last
+    ? " motion-safe:transition-[top,left] motion-safe:duration-500 motion-safe:ease-out"
+    : "";
 
   return createPortal(
     <>
       {/* The spotlight: everything but the step's target dims, so the eye goes there. It takes
-          no clicks. A step with nothing to point at dims the whole page under its card. */}
-      {spot ? (
+          no clicks. */}
+      {spot && (
         <div
           aria-hidden="true"
           data-walkthrough-spotlight=""
-          className="pointer-events-none fixed z-[68] rounded-card shadow-[0_0_0_200vmax_var(--scrim)] transition-[top,left,width,height] duration-200 ease-out motion-safe:animate-scrim-in motion-reduce:transition-none"
+          className={`${SPOTLIGHT_CLASS}${last ? "motion-safe:duration-500" : ""}`}
           style={{
             top: spot.top - RING_GAP,
             left: spot.left - RING_GAP,
@@ -785,15 +932,8 @@ export function Walkthrough({
             height: spot.height + RING_GAP * 2,
           }}
         />
-      ) : (
-        !step.target && (
-          <div
-            aria-hidden="true"
-            data-walkthrough-spotlight=""
-            className="pointer-events-none fixed inset-0 z-[68] bg-scrim motion-safe:animate-scrim-in"
-          />
-        )
       )}
+      {celebrating && <Confetti />}
       {box && (
         <div
           aria-hidden="true"
@@ -827,9 +967,9 @@ export function Walkthrough({
         data-walkthrough-card=""
         data-walkthrough-step={step.id}
         onKeyDown={handleKeyDown}
-        className={`fixed z-[70] flex flex-col gap-2 rounded-card border border-border-strong bg-surface-elevated p-4 text-ink-primary outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-safe:animate-pop-in ${
+        className={`fixed z-[70] flex flex-col gap-2 rounded-card border border-border-strong bg-surface-elevated p-4 text-ink-primary outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-safe:animate-tour-card-in ${
           phone ? "" : "w-[22rem]"
-        }`}
+        }${glide}`}
         style={cardStyle}
       >
         <div className="flex items-center justify-between gap-2">

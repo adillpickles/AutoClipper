@@ -3,6 +3,7 @@
 import {
   act,
   cleanup,
+  configure,
   fireEvent,
   render,
   screen,
@@ -11,21 +12,30 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { Dialog } from "@/components/ui/dialog";
-import type { WalkthroughLocation, WalkthroughStep } from "./model";
+import {
+  REST_MS,
+  type WalkthroughLocation,
+  type WalkthroughStep,
+} from "./model";
 import { useWalkthrough, visibleElement, Walkthrough } from "./walkthrough";
 
 const HOME: WalkthroughLocation = { pathname: "/", search: "" };
+
+// A step a trigger moves on rests about a second first (REST_MS), so allow for it.
+configure({ asyncUtilTimeout: 3000 });
 
 function Harness({
   steps,
   location = HOME,
   onTwo,
   storageKey,
+  celebrate,
 }: {
   steps: readonly WalkthroughStep[];
   location?: WalkthroughLocation;
   onTwo?: () => void;
   storageKey?: string;
+  celebrate?: boolean;
 }) {
   const [state, dispatch] = useWalkthrough(steps, { storageKey });
   return (
@@ -52,6 +62,7 @@ function Harness({
         dispatch={dispatch}
         location={location}
         label="Tour"
+        celebrate={celebrate}
       />
     </>
   );
@@ -172,7 +183,9 @@ describe("Walkthrough", () => {
     const whole = document.querySelector<HTMLElement>(
       "[data-walkthrough-spotlight]",
     );
-    expect(whole!.className).toContain("inset-0");
+    // No target: the hole closes to nothing in the middle, so the whole page dims.
+    expect(whole!.style.width).toBe("0px");
+    expect(whole!.style.height).toBe("0px");
     expect(card()!.querySelectorAll("kbd")).toHaveLength(2);
   });
 
@@ -395,6 +408,106 @@ describe("Walkthrough", () => {
       <Harness steps={steps} location={{ pathname: "/there", search: "" }} />,
     );
     expect(await screen.findByRole("heading", { name: "End" })).toBeTruthy();
+  });
+
+  it("steps aside for a moment after the visitor does the thing, then shows the next step", async () => {
+    const steps: WalkthroughStep[] = [
+      {
+        id: "click-two",
+        target: "#two",
+        title: "Press it",
+        body: "",
+        advanceOn: { kind: "dom", event: "click" },
+      },
+      { id: "end", title: "End", body: "" },
+    ];
+    render(<Harness steps={steps} />);
+    fireEvent.click(screen.getByText("Start"));
+    await screen.findByRole("heading", { name: "Press it" });
+
+    const pressed = Date.now();
+    fireEvent.click(screen.getByText("The second thing"));
+    // Nothing covers what they just did: no card, no dim.
+    await waitFor(() => expect(card()).toBeNull());
+    expect(document.querySelector("[data-walkthrough-spotlight]")).toBeNull();
+    expect(status()).toBe("running:0");
+
+    await screen.findByRole("heading", { name: "End" });
+    expect(Date.now() - pressed).toBeGreaterThanOrEqual(REST_MS - 50);
+  });
+
+  it("keeps what the visitor watches lit while it rests, and ends the rest once it stops", async () => {
+    let playing = true;
+    const steps: WalkthroughStep[] = [
+      {
+        id: "play",
+        target: "#two",
+        title: "Play it",
+        body: "",
+        advanceOn: { kind: "dom", event: "click" },
+        restAfter: {
+          ms: 10_000,
+          endsEarly: () => !playing,
+          keepSpotlight: true,
+        },
+      },
+      { id: "end", title: "End", body: "" },
+    ];
+    render(<Harness steps={steps} />);
+    fireEvent.click(screen.getByText("Start"));
+    await screen.findByRole("heading", { name: "Play it" });
+
+    fireEvent.click(screen.getByText("The second thing"));
+    await waitFor(() => expect(card()).toBeNull());
+    // The player stays lit (the hole sits on it); there's no ring or card over it.
+    const spot = document.querySelector<HTMLElement>(
+      "[data-walkthrough-spotlight]",
+    );
+    expect(spot).not.toBeNull();
+    expect(spot!.style.top).toBe("94px");
+    expect(ring()).toBeNull();
+
+    await new Promise((resolve) => setTimeout(resolve, REST_MS + 300));
+    expect(card()).toBeNull();
+    expect(status()).toBe("running:0");
+
+    // They pause: the next step comes now, not after the whole ten seconds.
+    playing = false;
+    expect(await screen.findByRole("heading", { name: "End" })).toBeTruthy();
+  });
+
+  it("celebrates the last step, but not with reduced motion", async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    const confetti = () =>
+      document.querySelector("[data-walkthrough-confetti]");
+    const { unmount } = render(<Harness steps={STEPS} celebrate />);
+    fireEvent.click(screen.getByText("Start"));
+    await screen.findByRole("heading", { name: "First" });
+    expect(confetti()).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Next" }));
+    await screen.findByRole("heading", { name: "Last" });
+    expect(confetti()).not.toBeNull();
+    unmount();
+
+    const matchMedia = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes("reduce"),
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })) as unknown as typeof window.matchMedia;
+    try {
+      render(<Harness steps={STEPS} celebrate />);
+      fireEvent.click(screen.getByText("Start"));
+      await screen.findByRole("heading", { name: "First" });
+      fireEvent.click(screen.getByRole("button", { name: "Next" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Next" }));
+      await screen.findByRole("heading", { name: "Last" });
+      expect(confetti()).toBeNull();
+    } finally {
+      window.matchMedia = matchMedia;
+    }
   });
 
   it("clicks the target with Next when the step says so", async () => {

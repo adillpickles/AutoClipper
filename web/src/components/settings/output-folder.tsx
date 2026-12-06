@@ -2,13 +2,11 @@
 
 import { useId, useState } from "react";
 
-import { Button, buttonClasses } from "@/components/ui/button";
-import { DownloadIcon } from "@/components/ui/icons";
+import { Button } from "@/components/ui/button";
 import { InfoTip } from "@/components/ui/info-tip";
 import { FieldMessage, Input } from "@/components/ui/input";
 import { getApiClient, requestErrorMessage } from "@/lib/api/client";
 import type { AppSettings, OutputCopy } from "@/lib/api/types";
-import { DOWNLOAD_URL, SAMPLE_NOTES } from "@/lib/sample-mode";
 
 /** What the in-browser mock answers: it has no files to copy. */
 const MOCK_MESSAGE = "Connect to the local backend to choose an output folder.";
@@ -38,13 +36,10 @@ function LastCopy({ copy }: { copy: OutputCopy }) {
 export function OutputFolder({
   initial,
   mock,
-  sample = false,
 }: {
   initial: AppSettings;
   /** Browser mock mode: show the field, but off. */
   mock: boolean;
-  /** Sample mode (#347): show the download message and link instead of the local-backend note. */
-  sample?: boolean;
 }) {
   const inputId = useId();
   const [settings, setSettings] = useState(initial);
@@ -75,8 +70,7 @@ export function OutputFolder({
     }
   }
 
-  const disabled = mock || sample;
-  const off = disabled || saving;
+  const off = mock || saving;
   return (
     <section
       aria-labelledby={`${inputId}-label`}
@@ -113,7 +107,7 @@ export function OutputFolder({
             placeholder="e.g. ~/Videos/AutoClipper"
             spellCheck={false}
             autoComplete="off"
-            disabled={disabled}
+            disabled={mock}
             className="tabular-nums"
             aria-invalid={error ? true : undefined}
             aria-describedby={`${inputId}-status${error ? ` ${inputId}-error` : ""}`}
@@ -139,22 +133,9 @@ export function OutputFolder({
         <div
           id={`${inputId}-status`}
           role="status"
-          className="flex min-w-0 flex-col gap-1.5 text-sm text-ink-secondary empty:hidden"
+          className="flex min-w-0 flex-col gap-1 text-sm text-ink-secondary empty:hidden"
         >
-          {sample ? (
-            <div className="flex flex-col items-start gap-2">
-              <p>{SAMPLE_NOTES.settings.body}</p>
-              <a
-                href={DOWNLOAD_URL}
-                className={buttonClasses({ variant: "secondary", size: "sm" })}
-              >
-                <DownloadIcon className="size-4" />
-                Download AutoClipper
-              </a>
-            </div>
-          ) : (
-            mock && <p>{MOCK_MESSAGE}</p>
-          )}
+          {mock && <p>{MOCK_MESSAGE}</p>}
           {notice && <p>{notice}</p>}
           {settings.last_copy && <LastCopy copy={settings.last_copy} />}
         </div>

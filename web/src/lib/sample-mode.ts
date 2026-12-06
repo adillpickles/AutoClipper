@@ -26,7 +26,7 @@ export const SAMPLE_NOTE_EVENT = "autoclipper:sample-note";
 /** Fired on `window` when the note closes. */
 export const SAMPLE_NOTE_CLOSED_EVENT = "autoclipper:sample-note-closed";
 
-/** Ask the sample tour to start over (the top bar's "Take the tour"). */
+/** Ask the sample tour to start over (Settings → Help → "Restart the tour"). */
 export const SAMPLE_TOUR_EVENT = "autoclipper:sample-tour";
 
 /** Start the sample tour from the beginning. */

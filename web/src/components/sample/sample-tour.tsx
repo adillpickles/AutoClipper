@@ -3,9 +3,10 @@
 // The sample's guided tour (#347), seven steps: open the stream's tour clip (a reviewed clip with
 // speech) → why it was picked → play it → open the editor → pick a caption colour → export and
 // download → done. Opening the sample starts it (the first visit to the Start page, the Library
-// or a results page, or any page with `?tour=1`), and the top bar's "Take the tour" starts it
-// over. The steps that ask the visitor to do something wait for it (Next stays off; Skip always
-// works). It works across the Grid, List and Timeline views, suspends off its supported routes,
+// or a results page, or any page with `?tour=1`), and Settings → Help → "Restart the tour"
+// starts it over. The steps that ask the visitor to do something wait for it (Next stays off;
+// Skip always works), and once done the tour steps aside for a moment before the next step; the
+// clip plays for a few seconds, still lit, before "Open the editor" shows. It works across the Grid, List and Timeline views, suspends off its supported routes,
 // and reconciles navigation on Back and reload. A link to an analysis the sample doesn't have
 // goes to the Library and starts the tour there. Built on the generic `Walkthrough`.
 
@@ -81,7 +82,10 @@ const STATE_KEY = "autoclipper.sample-tour";
 const CONTEXT_KEY = "autoclipper.sample-tour.context";
 const SEEN_KEY = "autoclipper.sample-tour.seen";
 
-const PLAYER_VIDEO = '[data-tour="clip-player"] video';
+const PLAYER = '[data-tour="clip-player"]';
+const PLAYER_VIDEO = `${PLAYER} video`;
+/** How long the clip plays before the next step shows (a pause shows it sooner). */
+const WATCH_MS = 4000;
 const COLOUR_SWATCHES = '[data-testid="caption-options"] [role="radiogroup"]';
 const EXPORTED_DOWNLOAD = '[data-tour="editor-export"] a[download]';
 
@@ -234,16 +238,24 @@ export function buildSampleTourSteps(
     },
     {
       id: "play",
-      target: '[data-tour="clip-player"]',
+      target: PLAYER,
       placement: "right",
       title: "Play it",
       body: "This is the finished clip, captions and all.",
       action: { hint: "Press play to continue", isDone: playerPlaying },
       advanceOn: { kind: "dom", event: "play", selector: PLAYER_VIDEO },
+      // Let them watch: the clip stays lit, and the next step waits a few seconds (or the pause).
+      restAfter: {
+        ms: WATCH_MS,
+        endsEarly: () => !playerPlaying(),
+        keepSpotlight: true,
+      },
     },
     {
       id: "open-editor",
       target: '[data-tour="clip-edit"]',
+      // The clip may still be playing: it stays lit with the button.
+      spotlight: `${PLAYER}, [data-tour="clip-edit"]`,
       placement: "top",
       title: "Open the editor",
       body: "Trim the clip, change its layout or restyle its captions.",
@@ -418,7 +430,7 @@ export function SampleTour() {
   const idle = state.status === "idle";
 
   // Start over on `jobId`'s results (this page's stream when it's in the sample, else the
-  // Library's first): the top bar's "Take the tour", `?tour=1` and a first visit.
+  // Library's first): Settings' "Restart the tour", `?tour=1` and a first visit.
   const startOver = useCallback(
     (jobId: string | null) => {
       if (jobIds === null) return;
@@ -471,12 +483,22 @@ export function SampleTour() {
     startOver,
   ]);
 
-  // The top bar's "Take the tour".
+  // Settings' "Restart the tour". Pressed before the sample's list has loaded, it waits for it
+  // instead of doing nothing.
+  const restartAsked = useRef(false);
   useEffect(() => {
-    const listener = () => startOver(jobIdOf(window.location.pathname));
+    const listener = () => {
+      if (jobIds === null) restartAsked.current = true;
+      else startOver(jobIdOf(window.location.pathname));
+    };
     window.addEventListener(SAMPLE_TOUR_EVENT, listener);
     return () => window.removeEventListener(SAMPLE_TOUR_EVENT, listener);
-  }, [startOver]);
+  }, [jobIds, startOver]);
+  useEffect(() => {
+    if (jobIds === null || !restartAsked.current) return;
+    restartAsked.current = false;
+    startOver(jobIdOf(window.location.pathname));
+  }, [jobIds, startOver]);
 
   // Supported routes: only the tour's own job (its results page or editor). Off those routes
   // (e.g. Library, Start, Settings, Channels, or another job), suspend the tour cleanly.
@@ -605,6 +627,7 @@ export function SampleTour() {
       onBack={handleBack}
       paused={note !== null}
       suspended={!supported}
+      celebrate
     />
   );
 }

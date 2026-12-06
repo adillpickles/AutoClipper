@@ -69,7 +69,10 @@ test("opening the sample starts the tour, and each action step waits for the act
   ).toHaveCount(0);
   await expect(results.count).toContainText(/top 6/i);
   await expect(page.getByTestId("clip-tile").first()).toContainText("#1");
-  await expect(sample.takeTour).toBeVisible();
+  // The tour restarts from Settings, not the top bar.
+  await expect(
+    page.getByRole("banner").getByRole("button", { name: /tour/i }),
+  ).toHaveCount(0);
 
   // The spotlight dims the page around the clip; Next waits for the clip to be opened.
   await expect(sample.tourSpotlight).toHaveCount(1);
@@ -93,8 +96,10 @@ test("opening the sample starts the tour, and each action step waits for the act
     ).toBe(true);
   }
 
+  // Each action gets a calm moment before the next card: nothing shows over the clip at first.
   await results.openClip(2).click();
   await expect(page).toHaveURL(/[?&]clip=c004/);
+  await expect(sample.tour).toBeHidden();
   await expect(sample.tourStep("why")).toBeVisible();
   await expect(sample.tour).toContainText(/rank order/i);
   await expect(results.clipDialog.first()).toContainText(/chat/i);
@@ -123,7 +128,24 @@ test("opening the sample starts the tour, and each action step waits for the act
     .locator('button[aria-label^="Play"]')
     .first()
     .click();
-  await expect(sample.tourStep("open-editor")).toBeVisible();
+  // While the clip plays, the player stays lit (the page around it dims) and no card covers it.
+  await expect(sample.tour).toBeHidden();
+  await expect(sample.tourSpotlight).toHaveCount(1);
+  const player = await results.clipDialog
+    .first()
+    .locator('[data-tour="clip-player"]')
+    .first()
+    .boundingBox();
+  const lit = await sample.tourSpotlight.boundingBox();
+  expect(lit!.x).toBeLessThanOrEqual(player!.x + 1);
+  expect(lit!.y).toBeLessThanOrEqual(player!.y + 1);
+  expect(lit!.x + lit!.width).toBeGreaterThanOrEqual(
+    player!.x + player!.width - 1,
+  );
+  // About four seconds of watching (sooner if it's paused), then the next step.
+  const pressedPlay = Date.now();
+  await expect(sample.tourStep("open-editor")).toBeVisible({ timeout: 8_000 });
+  expect(Date.now() - pressedPlay).toBeGreaterThan(800);
   await expect(sample.tourNext).toBeDisabled();
 
   // The editor opens from its own button.
@@ -236,7 +258,7 @@ test("List and Timeline views, Back from Why, and reload suspension on Library w
     await page.goto(`/jobs/${JOB_A}/results`);
     await expect(sample.tour).toBeHidden();
     await expect(results.view(/list/i)).toHaveAttribute("aria-checked", "true");
-    await sample.takeTour.click();
+    await page.goto(`/jobs/${JOB_A}/results?tour=1`);
     await expect(sample.tourStep("open-first")).toBeVisible();
 
     // A List row has no pop-up of its own: Next opens it.
@@ -372,18 +394,21 @@ test("both jobs work, direct-link reloads stay healthy, and unsupported setup/se
     page.getByRole("link", { name: /open the library/i }),
   ).toHaveAttribute("href", "/library");
 
-  // Settings shows the download message for output folder and browser-local label on profiles.
+  // Settings shows only what works in the sample: profiles (kept in this browser) and Help,
+  // whose "Restart the tour" starts the tour over on the first stream.
   await page.goto("/settings");
   await expect(page.getByText(/connect to the local backend/i)).toHaveCount(0);
-  await expect(
-    page.getByText(/your output folder and tools are set up on your own pc/i),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("main").getByRole("link", { name: /download autoclipper/i }),
-  ).toBeVisible();
+  await expect(page.getByText(/output folder/i)).toHaveCount(0);
   await expect(page.getByTestId("sample-profiles-note")).toHaveText(
     /saved in this browser only/i,
   );
+  await expect(
+    page.getByRole("heading", { name: /^help$/i, level: 2 }),
+  ).toBeVisible();
+  await sample.restartTour.click();
+  await expect(page).toHaveURL(new RegExp(`/jobs/${JOB_A}/results$`));
+  await expect(sample.tourStep("open-first")).toBeVisible();
+  await sample.tourSkip.click();
 
   // What needs the app opens the note, never an error.
   await page.goto("/");

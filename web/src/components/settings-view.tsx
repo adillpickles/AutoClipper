@@ -110,8 +110,6 @@ function SettingsSkeleton() {
 const PROFILES: SettingsGroup = { id: "profiles", label: "Profiles" };
 const FOLDER: SettingsGroup = { id: "output-folder", label: "Output folder" };
 const HELP: SettingsGroup = { id: "help", label: "Help" };
-const ALL_GROUPS = [PROFILES, FOLDER, HELP] as const;
-const NO_PROFILE_GROUPS = [FOLDER, HELP] as const;
 
 /** A group's place on the page: the target of its link, clear of the sticky top bar. */
 const GROUP_CLASS = "scroll-mt-16 outline-none";
@@ -119,9 +117,11 @@ const GROUP_CLASS = "scroll-mt-16 outline-none";
 /**
  * The settings page: the profiles (saved job options, the start page's presets), the output
  * folder and Help, with a column of links to each. A server older than 1.2 has no profiles, so
- * only the folder shows. Help needs no server, so it shows whatever the load did.
+ * they don't show. The sample (#347) shows only what works there: the profiles (kept in the
+ * browser) and Help. Help needs no server, so it shows whatever the load did.
  */
 export function SettingsView() {
+  const sample = isSampleMode();
   const [load, setLoad] = useState<Load>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
 
@@ -192,7 +192,12 @@ export function SettingsView() {
       {load.kind === "ready" && (
         <div className="flex flex-col gap-6 md:grid md:grid-cols-[10rem_minmax(0,1fr)] md:items-start md:gap-10">
           <SettingsNav
-            groups={load.profiles ? ALL_GROUPS : NO_PROFILE_GROUPS}
+            groups={[
+              ...(load.profiles ? [PROFILES] : []),
+              // The output folder needs the app on a PC: the sample leaves it out.
+              ...(sample ? [] : [FOLDER]),
+              HELP,
+            ]}
           />
           <div className="flex min-w-0 flex-col gap-10">
             {load.profiles && (
@@ -201,27 +206,25 @@ export function SettingsView() {
                   initial={load.profiles}
                   unsaved={load.unsaved}
                   capabilities={load.capabilities}
-                  sample={isSampleMode()}
+                  sample={sample}
                 />
               </div>
             )}
-            <div
-              id={FOLDER.id}
-              tabIndex={-1}
-              className={`${GROUP_CLASS} ${load.profiles ? "border-t border-border-subtle pt-8" : ""}`}
-            >
-              <OutputFolder
-                initial={load.settings}
-                mock={isMockMode()}
-                sample={isSampleMode()}
-              />
-            </div>
+            {!sample && (
+              <div
+                id={FOLDER.id}
+                tabIndex={-1}
+                className={`${GROUP_CLASS} ${load.profiles ? "border-t border-border-subtle pt-8" : ""}`}
+              >
+                <OutputFolder initial={load.settings} mock={isMockMode()} />
+              </div>
+            )}
             <div
               id={HELP.id}
               tabIndex={-1}
               className={`${GROUP_CLASS} border-t border-border-subtle pt-8`}
             >
-              <HelpSection />
+              <HelpSection sample={sample} />
             </div>
           </div>
         </div>
@@ -229,7 +232,7 @@ export function SettingsView() {
 
       {load.kind === "error" && (
         <div className="border-t border-border-subtle pt-8">
-          <HelpSection />
+          <HelpSection sample={sample} />
         </div>
       )}
     </div>

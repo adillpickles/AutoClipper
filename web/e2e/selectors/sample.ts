@@ -1,13 +1,14 @@
 import type { Page } from "@playwright/test";
 
-/** Sample mode's own pieces (#347): the top bar's tour button, the tour's card and the app note. */
+/** Sample mode's own pieces (#347): the tour's card, Settings' Restart the tour and the app note. */
 export function samplePage(page: Page) {
   const tour = page.getByRole("dialog", { name: /^tour$/i });
   const note = page.getByTestId("sample-note");
   return {
-    takeTour: page
-      .getByRole("banner")
-      .getByRole("button", { name: /^take the tour$/i }),
+    /** Settings → Help → "Restart the tour". */
+    restartTour: page
+      .getByRole("main")
+      .getByRole("button", { name: /^restart the tour/i }),
     tour,
     /** The tour's card while it shows step `id` (`WalkthroughStep.id`). */
     tourStep: (id: string) =>

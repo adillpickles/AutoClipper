@@ -298,6 +298,9 @@
   --animate-sheen: sheen 1.6s ease-in-out infinite;
   --animate-signal-rise: signal-rise 700ms var(--ease-out) both;
   --animate-tour-pulse: tour-pulse 1.4s ease-in-out infinite;
+  /* The guided tour's dim and card fading in after it stepped aside (calm, not sluggish). */
+  --animate-tour-dim-in: scrim-in 450ms ease-out both;
+  --animate-tour-card-in: rise-in 300ms var(--ease-out) both;
 
   /* The guided tour's ring while it waits for the visitor to act: a soft accent halo. */
   @keyframes tour-pulse {

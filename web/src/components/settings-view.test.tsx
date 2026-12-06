@@ -20,6 +20,7 @@ import type {
   ProfileSettings,
 } from "@/lib/api/types";
 import { BUILTIN_PROFILES } from "@/lib/profiles";
+import { SAMPLE_TOUR_EVENT } from "@/lib/sample-mode";
 
 const state = vi.hoisted(() => ({
   getSettings: vi.fn(),
@@ -899,26 +900,38 @@ describe("SettingsView: output folder", () => {
     ).toBe(true);
   });
 
-  it("shows the download link for the output folder and labels profiles browser-local in sample mode", async () => {
+  it("shows only what works in sample mode: the profiles, kept in the browser, and Help", async () => {
     state.mock = true;
     state.sample = true;
+    const started = vi.fn();
+    window.addEventListener(SAMPLE_TOUR_EVENT, started);
     try {
       render(<SettingsView />);
       await profileList();
 
-      expect(folderInput().disabled).toBe(true);
+      expect(screen.queryByLabelText(/output folder/i)).toBeNull();
       expect(screen.queryByText(/connect to the local backend/i)).toBeNull();
-      expect(
-        screen.getByText(/output folder and tools are set up/i),
-      ).toBeTruthy();
-      expect(
-        screen.getByRole("link", { name: /download autoclipper/i }),
-      ).toBeTruthy();
       expect(screen.getByTestId("sample-profiles-note").textContent).toMatch(
         /saved in this browser only/i,
       );
+      expect(screen.getByRole("heading", { name: "Help" })).toBeTruthy();
+      fireEvent.click(
+        screen.getByRole("button", { name: /restart the tour/i }),
+      );
+      expect(started).toHaveBeenCalledTimes(1);
     } finally {
+      window.removeEventListener(SAMPLE_TOUR_EVENT, started);
       state.sample = false;
     }
+  });
+
+  it("has no Restart the tour outside sample mode", async () => {
+    state.mock = true;
+    state.sample = false;
+    render(<SettingsView />);
+    await profileList();
+    expect(
+      screen.queryByRole("button", { name: /restart the tour/i }),
+    ).toBeNull();
   });
 });

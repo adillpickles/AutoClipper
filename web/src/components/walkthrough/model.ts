@@ -74,6 +74,17 @@ export interface WalkthroughStep {
   /** What moves the step on besides Next (any of them). */
   advanceOn?: AdvanceTrigger | readonly AdvanceTrigger[];
   /**
+   * When an `advanceOn` trigger fires, the walkthrough steps aside so the visitor sees what
+   * they did, then shows the next step (`REST_MS` by default). `ms` makes it longer (watching a
+   * clip), `endsEarly` ends it sooner once it holds (the clip paused), and `keepSpotlight` keeps
+   * this step's spotlight meanwhile, so what they watch stays lit while the rest stays dim.
+   */
+  restAfter?: {
+    ms: number;
+    endsEarly?: () => boolean;
+    keepSpotlight?: boolean;
+  };
+  /**
    * What Next does before moving on: `true` clicks the target (Next opens the clip it points
    * at), a selector clicks its first match inside the target (in the page when the step has no
    * target on screen).
@@ -93,6 +104,12 @@ export interface WalkthroughStep {
 }
 
 export const DEFAULT_WAIT_MS = 2500;
+
+/**
+ * How long the walkthrough steps aside after the visitor does what a step asked (a trigger
+ * moved it on, or the step's target changed to what that opened), before the next card shows.
+ */
+export const REST_MS = 900;
 
 /** The selectors a step's `target` tries, in order. */
 export function targetSelectors(step: WalkthroughStep): readonly string[] {
