@@ -1,6 +1,7 @@
 """Tests for the evaluation harness, report files and the evaluate command."""
 
 import json
+import math
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
@@ -96,6 +97,10 @@ def test_evaluate_scores_each_vod_and_averages_over_vods(
     assert per_vod["a"]["top_clip_recall_at_10"] == 0.5  # both moments are top-clip moments
     assert per_vod["b"]["hit_rate_at_10"] == 1.0
     assert per_vod["b"]["top_clip_recall_at_10"] == 1.0
+    # a's top 10 found m0 (10 views) at rank 1 and missed m1 (50 views): 10 / (50 + 10 / log2 3).
+    assert per_vod["a"]["ndcg_at_10"] == pytest.approx(10 / (50 + 10 / math.log2(3)))
+    assert per_vod["b"]["ndcg_at_10"] == 1.0
+    assert per_vod["c"]["ndcg_at_10"] is None
     assert per_vod["c"]["hit_rate_at_10"] is None
     assert result.excluded == {"c": "no observed moments"}
     assert result.n_vods == 3
@@ -112,6 +117,7 @@ def test_flagged_snapshots_are_left_out_of_top_clip_recall_only(
     row = result.per_vod.filter(pl.col("video_id") == "b").row(0, named=True)
     assert row["hit_rate_at_10"] == 1.0
     assert row["top_clip_recall_at_10"] is None
+    assert row["ndcg_at_10"] is None
     assert "flagged" in result.excluded["b"]
 
 
@@ -201,7 +207,7 @@ def test_report_records_dataset_commit_and_seed(
     metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
     assert metrics["dataset_version"] == "v-synthetic"
     assert (metrics["label_rules_version"], metrics["clip_position"]) == ("v1", "end")
-    assert metrics["schema_version"] == 2
+    assert metrics["schema_version"] == 3
     assert metrics["git_sha"] == "abc123"
     assert metrics["seed"] == 3
     assert metrics["split"] == "splits/v1.json fold 0"

@@ -1,0 +1,312 @@
+import hashlib
+import json
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+import evaluate_models
+import evaluate_rotation
+import polars as pl
+import pytest
+import yaml
+from pydantic import ValidationError
+
+from autoclipper.analysis import Candidate
+from autoclipper.labels.dataset import build_dataset
+from autoclipper.models.candidates import CandidateParams, MomentInput, generate_candidates
+from autoclipper.models.ranking_rules import load_ranking_rules
+from autoclipper.models.train import TrainConfig, rotate_validation, train
+from autoclipper.synthetic import generate_dataset
+
+ROOT = Path(__file__).resolve().parents[2]
+CONFIG = ROOT / "experiments/exp-007-all-streamers/config.yaml"
+TABLES = Path("processed/datasets/v1")
+
+
+def _relabel_both_classes(root: Path) -> None:
+    """Give every non-test streamer confident windows of both classes, then re-pin the hash.
+
+    The synthetic pilot's VODs are tiny and only one streamer has negative windows, so a
+    rotation validating on it would leave no negatives to train on. Labels only feed training
+    and window average precision; the top-10 metrics read moments and clips, left untouched.
+    """
+    split = root / "splits/v1.json"
+    manifest = json.loads(split.read_bytes())
+    test = set(manifest["folds"][0]["test"])
+    tables = root / TABLES
+    owner = pl.read_parquet(tables / "windows.parquet").join(
+        pl.read_parquet(tables / "vods.parquet").select("video_id", "broadcaster_id"),
+        on="video_id",
+    )
+    labels = pl.read_parquet(tables / "window_labels.parquet")
+    relabel = set(owner.filter(~pl.col("broadcaster_id").is_in(list(test)))["window_id"])
+    order = pl.int_range(pl.len()).over(pl.lit(1))
+    labels = labels.sort("window_id").with_columns(
+        label_pos=pl.when(pl.col("window_id").is_in(list(relabel)))
+        .then(order % 2 == 0)
+        .otherwise(pl.col("label_pos")),
+        train_eligible=pl.when(pl.col("window_id").is_in(list(relabel)))
+        .then(pl.lit(True))
+        .otherwise(pl.col("train_eligible")),
+        sample_weight=pl.when(pl.col("window_id").is_in(list(relabel)))
+        .then(pl.lit(1.0))
+        .otherwise(pl.col("sample_weight")),
+    )
+    path = tables / "window_labels.parquet"
+    labels.write_parquet(path)
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    for entry in manifest["outputs"]:
+        if entry["path"].endswith("/window_labels.parquet"):
+            entry["sha256"] = digest
+    payload = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    split.write_bytes(payload)
+    (tables / "manifest.json").write_bytes(payload)
+
+
+@pytest.fixture(scope="module")
+def dataset(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = tmp_path_factory.mktemp("rotation") / "dataset"
+    generate_dataset(root, seed=1, pilot=True, video=None)
+    build_dataset(root, version="v1", seed=1, lexicon_path=ROOT / "configs/lexicon.yaml")
+    _relabel_both_classes(root)
+    return root
+
+
+def config(**changes: object) -> evaluate_rotation.RotationConfig:
+    raw = yaml.safe_load(CONFIG.read_bytes())
+    raw.update(changes)
+    return evaluate_rotation.RotationConfig.model_validate(raw)
+
+
+def as_json(report: dict[str, object]) -> dict[str, Any]:
+    return json.loads(json.dumps(report))
+
+
+def test_report_is_reproducible_and_never_reads_the_test_streamer(
+    dataset: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest = json.loads((dataset / "splits/v1.json").read_bytes())
+    test = manifest["folds"][0]["test"]
+    vods = pl.read_parquet(dataset / TABLES / "vods.parquet")
+    test_vods = set(vods.filter(pl.col("broadcaster_id").is_in(test))["video_id"])
+    other_vods = set(vods["video_id"]) - test_vods
+    seen: set[str] = set()
+    validated: list[str] = []
+
+    def check_discovery(
+        scores: pl.DataFrame,
+        *,
+        duration_s: float,
+        params: CandidateParams,
+        moments: Sequence[MomentInput] = (),
+    ) -> list[Candidate]:
+        assert not moments  # viewer clips stay hidden during discovery
+        seen.update(scores["video_id"])
+        return generate_candidates(scores, duration_s=duration_s, params=params)
+
+    def check_training(
+        config: TrainConfig, *, validation_streamer: str | None = None, **kwargs: object
+    ) -> Path:
+        assert validation_streamer is not None
+        assert validation_streamer not in test
+        validated.append(validation_streamer)
+        return train(config, validation_streamer=validation_streamer, **kwargs)  # pyright: ignore[reportArgumentType]
+
+    monkeypatch.setattr(evaluate_rotation, "generate_candidates", check_discovery)
+    monkeypatch.setattr(evaluate_rotation, "train", check_training)
+    first, second = (tmp_path / name / "metrics.json" for name in ("first", "second"))
+    for output in (first, second):
+        evaluate_rotation.main(
+            [
+                "--config",
+                str(CONFIG),
+                "--data-dir",
+                str(dataset),
+                "--out",
+                str(output),
+                "--artifacts-dir",
+                str(tmp_path / "artifacts"),
+            ]
+        )
+    assert seen == other_vods
+    assert not seen & test_vods
+    assert first.read_bytes() == second.read_bytes()
+    # Each of the four non-test streamers is validated once per model and seed, fold 0's first.
+    rotations = list(dict.fromkeys(validated))
+    assert rotations[0] == manifest["folds"][0]["val"][0]
+    assert sorted(rotations) == sorted(manifest["folds"][0]["train"] + manifest["folds"][0]["val"])
+    assert len(validated) == 2 * 4 * 3 * 3  # two runs, 4 rotations, 3 models, 3 seeds
+    for path in (tmp_path / "artifacts/models").iterdir():
+        streamers = json.loads((path / "run.json").read_text("utf-8"))["streamers"]
+        assert not set(test) & set(streamers["train"] + streamers["val"])
+
+    report = json.loads(first.read_bytes())
+    assert [r["rotation"] for r in report["rotations"]] == [0, 1, 2, 3]
+    assert report["pooled"]["population"]["vods"] == len(other_vods)
+    assert report["pooled"]["population"]["streamers"] == 4
+    names = {"random", "chat_spike", "loudness", "chat_loudness", "chat_loudness_rules"}
+    names |= {"logreg", "lightgbm_defaults", "lightgbm_tuned"}
+    assert names <= set(report["pooled"]["scorers"])
+    assert "lightgbm_tuned_seed2" in report["pooled"]["scorers"]
+    for metric in ("hit_rate_at_10", "top_clip_recall_at_10", "ndcg_at_10"):
+        assert metric in report["pooled"]["scorers"]["chat_loudness"]["metrics"]
+    # Every scorer is paired with both references, the untuned LightGBM included.
+    app = report["pooled"]["paired"]["chat_loudness_rules"]
+    assert set(app) == names - {"chat_loudness_rules"}
+    assert set(report["pooled"]["paired"]["chat_loudness"]) == names - {"chat_loudness"}
+    headline = app["lightgbm_defaults"]["top_clip_recall_at_10"]
+    if headline is not None:
+        assert headline["streamers_better"] + headline["streamers_worse"] <= 4
+    assert set(report["decision"]["models"]) == {"logreg", "lightgbm_defaults", "lightgbm_tuned"}
+    assert set(report["decision"]["models"].values()) <= {"beats", "worse", "no clear difference"}
+    # No streamer or VOD ID reaches the report.
+    text = first.read_text("utf-8")
+    assert not any(video_id in text for video_id in vods["video_id"])
+    assert not any(streamer in text for streamer in vods["broadcaster_id"])
+
+
+def test_rotation_zero_reproduces_the_saved_fold_evaluation(dataset: Path, tmp_path: Path) -> None:
+    exp006 = yaml.safe_load((ROOT / "experiments/exp-006-lightgbm/config.yaml").read_bytes())
+    saved = as_json(
+        evaluate_models.run_experiment(
+            evaluate_models.ModelExperimentConfig.model_validate(exp006), dataset, tmp_path / "a"
+        )
+    )
+    rotated = as_json(evaluate_rotation.run_experiment(config(), dataset, tmp_path / "b"))
+    first = rotated["rotations"][0]["scorers"]
+    for name, theirs in {
+        "random": "random",
+        "chat_spike": "chat_spike",
+        "loudness": "loudness",
+        "chat_loudness": "chat_loudness",
+        "logreg": "logreg",
+        "lightgbm_defaults": "lightgbm_defaults",
+        "lightgbm_tuned": "lightgbm",
+    }.items():
+        for metric in ("hit_rate_at_10", "top_clip_recall_at_10"):
+            assert first[name]["metrics"][metric] == saved["scorers"][theirs]["metrics"][metric]
+    paired = rotated["rotations"][0]["paired"]["chat_loudness"]["lightgbm_tuned"]
+    for metric in ("hit_rate_at_10", "top_clip_recall_at_10"):
+        assert paired[metric] == saved["paired_vs_baselines"]["chat_loudness"][metric]
+
+
+def test_paired_difference_is_scorer_minus_reference() -> None:
+    scorer = pl.DataFrame({"video_id": ["a", "b", "c"], "m": [0.6, 0.4, None]})
+    reference = pl.DataFrame({"video_id": ["b", "a", "c"], "m": [0.5, 0.2, 0.3]})
+
+    diffs, summary = evaluate_rotation.paired_difference(scorer, reference, "m", seed=0)
+
+    assert diffs == pytest.approx([0.4, -0.1])  # a, b; c has no scorer value
+    assert summary is not None
+    assert summary["mean"] == pytest.approx(0.15)
+    assert (summary["vods_better"], summary["vods_worse"], summary["n_vods"]) == (1, 1, 2)
+    flipped = evaluate_rotation.paired_difference(reference, scorer, "m", seed=0)[1]
+    assert flipped is not None
+    assert flipped["mean"] == pytest.approx(-0.15)
+
+
+def test_saved_fold_paired_difference_is_model_minus_baseline() -> None:
+    def result(values: list[float]) -> evaluate_models.EvalResult:
+        per_vod = pl.DataFrame(
+            {
+                "video_id": ["a", "b"],
+                "hit_rate_at_10": values,
+                "top_clip_recall_at_10": values,
+            }
+        )
+        return evaluate_models.EvalResult(per_vod, {}, 2, {})
+
+    paired = evaluate_models._paired(result([0.9, 0.8]), result([0.5, 0.8]), seed=0)  # pyright: ignore[reportPrivateUsage]
+
+    summary = paired["hit_rate_at_10"]
+    assert isinstance(summary, dict)
+    assert summary["mean"] == pytest.approx(0.2)
+    assert (summary["vods_better"], summary["vods_worse"]) == (1, 0)
+
+
+@pytest.mark.parametrize(
+    ("low", "high", "better", "worse", "expected"),
+    [
+        (0.01, 0.2, 3, 1, "beats"),
+        (0.01, 0.2, 2, 1, "no clear difference"),  # interval clear, but only 2 of 4 streamers
+        (-0.01, 0.2, 4, 0, "no clear difference"),  # every streamer, but the interval reaches 0
+        (0.0, 0.2, 4, 0, "no clear difference"),  # a lower bound of exactly 0 isn't above zero
+        (-0.2, -0.01, 0, 3, "worse"),
+        (-0.2, -0.01, 1, 2, "no clear difference"),
+    ],
+)
+def test_decision_rule(low: float, high: float, better: int, worse: int, expected: str) -> None:
+    pooled = {"mean": (low + high) / 2, "ci_low": low, "ci_high": high}
+
+    assert evaluate_rotation.verdict(pooled, better, worse) == expected
+
+
+def test_no_comparison_is_no_clear_difference() -> None:
+    assert evaluate_rotation.verdict(None, 0, 0) == "no clear difference"
+
+
+def test_ranking_rules_are_applied_per_vod_like_the_app() -> None:
+    windows = pl.DataFrame(
+        {
+            "video_id": ["a"] * 100 + ["b"] * 100,
+            "window_id": [f"a:w{i:03d}" for i in range(100)] + [f"b:w{i:03d}" for i in range(100)],
+            "start_s": [10.0 * i for i in range(100)] * 2,
+            "end_s": [10.0 * i + 10 for i in range(100)] * 2,
+            "audio_silence_frac": [0.0] * 200,
+        }
+    )
+    vods = pl.DataFrame({"video_id": ["a", "b"], "duration_s": [1000.0, 1000.0]})
+    # A peak in a's first 3 minutes and one mid-stream; b sits far higher overall.
+    a = [1.0] * 100
+    a[2], a[50] = 9.0, 9.0
+    b = [100.0] * 100
+    scores = pl.DataFrame({"window_id": windows["window_id"], "score": a + b})
+
+    ruled = evaluate_rotation._with_ranking_rules(  # pyright: ignore[reportPrivateUsage]
+        scores, windows, vods, evaluate_rotation.RankingRules()
+    )
+
+    by_id = dict(zip(ruled["window_id"], ruled["score"], strict=True))
+    assert by_id["a:w002"] == pytest.approx(1.0 + 0.5 * 8.0)  # half its height over a's median
+    assert by_id["a:w050"] == 9.0
+    assert by_id["b:w050"] == 100.0  # b's own median, not one pooled over both VODs
+
+
+def test_config_matches_the_shipped_rules_and_earlier_settings() -> None:
+    loaded = config()
+    assert loaded.ranking_rules == load_ranking_rules(ROOT / "configs/ranking.yaml")
+    exp006 = yaml.safe_load((ROOT / "experiments/exp-006-lightgbm/config.yaml").read_bytes())
+    exp005 = yaml.safe_load((ROOT / "experiments/exp-005-logreg/config.yaml").read_bytes())
+    assert loaded.models["lightgbm_tuned"].params == exp006["params"]
+    assert (
+        loaded.models["lightgbm_defaults"].params
+        == (exp006["references"]["lightgbm_defaults"]["params"])
+    )
+    assert loaded.models["logreg"].params == exp005["params"]
+    assert loaded.candidate_params == CandidateParams(**exp006["candidate_params"])
+
+
+def test_config_rejects_taken_names_and_other_headlines() -> None:
+    with pytest.raises(ValidationError, match="taken"):
+        config(models={"chat_loudness_rules": {"model": "logreg"}})
+    with pytest.raises(ValidationError, match="taken"):
+        config(models={"logreg_seed0": {"model": "logreg"}})
+    with pytest.raises(ValidationError, match="top_clip_recall_at_10"):
+        config(headline_metric="hit_rate_at_10")
+    with pytest.raises(ValidationError, match="extra"):
+        config(colour="blue")
+
+
+def test_rotation_keeps_the_test_streamer_out() -> None:
+    fold = {"train": ["s1", "s2", "s4"], "val": ["s3"], "test": ["s0"]}
+
+    assert rotate_validation(fold, "s2") == {
+        "train": ["s1", "s3", "s4"],
+        "val": ["s2"],
+        "test": ["s0"],
+    }
+    assert rotate_validation(fold, "s3") == fold
+    with pytest.raises(ValueError, match="non-test"):
+        rotate_validation(fold, "s0")
+    with pytest.raises(ValueError, match="non-test"):
+        rotate_validation(fold, "unknown")

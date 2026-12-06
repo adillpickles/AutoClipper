@@ -1,5 +1,7 @@
 """Hand-worked examples for the top-10 metrics and the bootstrap (docs/ml/evaluation.md § 3)."""
 
+import math
+
 import pytest
 
 from autoclipper.eval.bootstrap import bootstrap_mean
@@ -8,6 +10,8 @@ from autoclipper.eval.metrics import (
     Moment,
     hit_rate_at_k,
     match_candidates,
+    moment_strengths,
+    ndcg_at_k,
     rank_candidates,
     top_clip_moments,
     top_clip_recall_at_k,
@@ -121,6 +125,70 @@ def test_top_clip_recall_counts_matched_top_moments() -> None:
 
     assert top_clip_recall_at_k(candidates, moments, {"m0", "m1"}) == 0.5
     assert top_clip_recall_at_k(candidates, moments, set()) is None
+
+
+def test_moment_strength_is_its_most_viewed_clip() -> None:
+    members = {"m0": ["a", "b"], "m1": ["c"], "m2": ["unlisted"]}
+
+    assert moment_strengths(members, {"a": 10, "b": 40, "c": 5}) == {
+        "m0": 40.0,
+        "m1": 5.0,
+        "m2": 0.0,
+    }
+
+
+def test_ndcg_by_hand() -> None:
+    moments = [m("m0", 0.0, 30.0), m("m1", 100.0, 130.0), m("m2", 500.0, 530.0)]
+    strengths = {"m0": 1.0, "m1": 4.0, "m2": 2.0}
+    # Ranked: a (m0, gain 1), miss, b (m2, gain 2).
+    candidates = [
+        c("a", 0.0, 30.0, 3.0),
+        c("miss", 900.0, 930.0, 2.0),
+        c("b", 500.0, 530.0, 1.0),
+    ]
+    dcg = 1.0 / math.log2(2) + 2.0 / math.log2(4)
+    ideal = 4.0 / math.log2(2) + 2.0 / math.log2(3) + 1.0 / math.log2(4)
+
+    assert ndcg_at_k(candidates, moments, strengths) == pytest.approx(dcg / ideal)
+
+
+def test_ndcg_is_one_for_the_ideal_order_and_lower_when_reversed() -> None:
+    moments = [m("m0", 0.0, 30.0), m("m1", 100.0, 130.0)]
+    strengths = {"m0": 1.0, "m1": 9.0}
+    best_first = [c("a", 100.0, 130.0, 2.0), c("b", 0.0, 30.0, 1.0)]
+    worst_first = [c("a", 100.0, 130.0, 1.0), c("b", 0.0, 30.0, 2.0)]
+
+    assert ndcg_at_k(best_first, moments, strengths) == pytest.approx(1.0)
+    reversed_ndcg = ndcg_at_k(worst_first, moments, strengths)
+    assert reversed_ndcg is not None
+    assert reversed_ndcg < 1.0
+    # Scaling every strength by one number (the channel's median views) changes nothing.
+    scaled = {k: v / 7.0 for k, v in strengths.items()}
+    assert ndcg_at_k(worst_first, moments, scaled) == pytest.approx(
+        ndcg_at_k(worst_first, moments, strengths)
+    )
+
+
+def test_ndcg_counts_only_the_top_k_and_each_moment_once() -> None:
+    moments = [m("m0", 0.0, 30.0), m("m1", 100.0, 130.0)]
+    strengths = {"m0": 1.0, "m1": 1.0}
+    # Both candidates sit on m0: the second can't claim it again, and m1 is ranked past k=1.
+    candidates = [c("a", 0.0, 30.0, 3.0), c("b", 5.0, 25.0, 2.0), c("c", 100.0, 130.0, 1.0)]
+
+    assert ndcg_at_k(candidates, moments, strengths, k=2) == pytest.approx(
+        1.0 / (1.0 + 1.0 / math.log2(3))
+    )
+    assert ndcg_at_k(candidates, moments, strengths, k=1) == pytest.approx(1.0)
+
+
+def test_ndcg_without_strength_is_none_and_bad_strength_fails() -> None:
+    moments = [m("m0", 0.0, 30.0)]
+
+    assert ndcg_at_k([c("a", 0.0, 30.0, 1.0)], moments, {"m0": 0.0}) is None
+    assert ndcg_at_k([c("a", 0.0, 30.0, 1.0)], [], {}) is None
+    assert ndcg_at_k([], moments, {"m0": 3.0}) == 0.0
+    with pytest.raises(ValueError, match="finite"):
+        ndcg_at_k([], moments, {"m0": -1.0})
 
 
 def test_bootstrap_is_deterministic_and_brackets_the_mean() -> None:

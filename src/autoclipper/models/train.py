@@ -103,6 +103,7 @@ def train(
     artifacts_dir: Path,
     run_id: str,
     force: bool = False,
+    validation_streamer: str | None = None,
 ) -> Path:
     """Train the configured scorer and save the run; returns the run folder.
 
@@ -112,10 +113,14 @@ def train(
         artifacts_dir: The artifacts root; the run goes in ``models/<run_id>/``.
         run_id: The run folder's name.
         force: Replace an existing run with this ID.
+        validation_streamer: Validate on this one of the fold's training or validation
+            streamers instead, and train on the other three (#346's rotation). The fold's test
+            streamer can't be chosen and stays unused.
 
     Raises:
         ValueError: The dataset is missing, changed or can't be trained on (no positive
-            windows, a bad parameter, an unknown feature to exclude).
+            windows, a bad parameter, an unknown feature to exclude), or
+            `validation_streamer` isn't one of the fold's training or validation streamers.
         RunExistsError: The run folder exists and `force` is false.
     """
     validate_version(config.dataset_version)
@@ -127,6 +132,8 @@ def train(
     manifest = _read_json(split_path)
     folds: list[dict[str, list[str]]] = manifest["folds"]
     fold = folds[config.fold]
+    if validation_streamer is not None:
+        fold = rotate_validation(fold, validation_streamer)
 
     tables = _load_tables(root, config.dataset_version, manifest)
     columns = _feature_columns(tables["features"], config)
@@ -212,6 +219,24 @@ def train(
     }
     _publish(out, scorer, config, run, force=force)
     return out
+
+
+def rotate_validation(fold: dict[str, list[str]], validation: str) -> dict[str, list[str]]:
+    """`fold` with `validation` as its validation streamer and the rest of train and val training.
+
+    The test streamer is kept as it is, so it is never trained or validated on.
+
+    Raises:
+        ValueError: `validation` isn't one of the fold's training or validation streamers.
+    """
+    pool = sorted(set(fold["train"]) | set(fold["val"]))
+    if validation not in pool or validation in fold["test"]:
+        raise ValueError("the validation streamer must be one of the fold's non-test streamers")
+    return {
+        "train": [s for s in pool if s != validation],
+        "val": [validation],
+        "test": list(fold["test"]),
+    }
 
 
 def _read_json(path: Path) -> dict:

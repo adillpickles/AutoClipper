@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from autoclipper.eval.bootstrap import CONFIDENCE, N_RESAMPLES
 from autoclipper.eval.harness import (
     CLIP_COLUMNS,
+    LEGACY_METRICS,
     MOMENT_COLUMNS,
     EvalResult,
     evaluate,
@@ -72,7 +73,10 @@ def _candidates(
     )
 
 
-def _metric_summary(result: EvalResult) -> dict[str, object]:
+def _metric_summary(
+    result: EvalResult, metrics: Sequence[str] = LEGACY_METRICS
+) -> dict[str, object]:
+    """Each of `metrics`' mean and interval over VODs, and why VODs were left out."""
     return {
         "metrics": {
             metric: {
@@ -84,6 +88,7 @@ def _metric_summary(result: EvalResult) -> dict[str, object]:
             if interval is not None
             else None
             for metric, interval in result.summary.items()
+            if metric in metrics
         },
         "excluded_vods": dict(Counter(result.excluded.values())),
     }

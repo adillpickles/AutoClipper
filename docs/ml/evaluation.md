@@ -170,6 +170,15 @@ Template table:
   derived bundle for discovery and uses the pinned snapshots for evaluation.
   Its aggregate `metrics.json` is deterministic. The experiment README records
   the run ID and Git commit.
+- The rotation runner `scripts/evaluate_rotation.py` (#346, [exp-007](../../experiments/exp-007-all-streamers/README.md))
+  scores every scorer on every non-test streamer: rotation *r* validates on saved
+  fold *r*'s validation streamer and trains on the other non-test streamers
+  (`autoclipper.models.train.train(..., validation_streamer=...)`, which refuses
+  the test streamer). It adds `chat_loudness_rules`, the app's ranking, and
+  reports per rotation and pooled, paired differences against `chat_loudness`
+  and `chat_loudness_rules` with streamers better/worse, and § 3a's verdict per
+  model. exp-004 to exp-006's runners keep to hit rate@10 and top-clip recall@10
+  (`LEGACY_METRICS`), so their `metrics.json` still reproduce byte for byte.
 - The evaluation CLI accepts an existing candidate table and writes
   `artifacts/reports/<run_id>/metrics.json` plus a Markdown summary
   (`summary.md`) with the dataset version, the moments' label rules version and
@@ -183,7 +192,7 @@ Template table:
       [--vods test-vods.txt] [--flagged flagged.txt] [--split "<split file> fold 0"]
   ```
 
-  `--vods` lists the VODs to evaluate (the test streamer's), one ID per line; by default every VOD with candidates is evaluated and other VODs' moments are ignored. `--flagged` lists VODs whose clip snapshot is flagged (left out of top-clip recall). `--split` is recorded in the report. The git commit is that of the installed code, wherever the command runs from.
+  `--vods` lists the VODs to evaluate (the test streamer's), one ID per line; by default every VOD with candidates is evaluated and other VODs' moments are ignored. `--flagged` lists VODs whose clip snapshot is flagged (left out of top-clip recall and NDCG). `--split` is recorded in the report. The git commit is that of the installed code, wherever the command runs from.
 
-  Candidates have `video_id`, `candidate_id`, `start_s`, `end_s` and `score`; only each VOD's top 10 by score count. Moments and clips come from the same snapshot. The moments must carry one `clip_position` (data model § moments): since #126 a viewer clip is matched where it really is, `[vod_offset_s − duration_s, vod_offset_s)`, and moments built without the column (before #126) or mixing `v0` and `v1` are rejected, so numbers from the two rule versions can't be mixed or compared unknowingly. Report schema version 2 added these fields. Step 1 is implemented in `autoclipper.eval` (`metrics`, `bootstrap`, `harness`): hit rate@10 and top-clip recall@10 per VOD, averaged, with VOD-resampled 95% intervals. A VOD with moments but no candidates scores 0.
+  Candidates have `video_id`, `candidate_id`, `start_s`, `end_s` and `score`; only each VOD's top 10 by score count. Moments and clips come from the same snapshot. The moments must carry one `clip_position` (data model § moments): since #126 a viewer clip is matched where it really is, `[vod_offset_s − duration_s, vod_offset_s)`, and moments built without the column (before #126) or mixing `v0` and `v1` are rejected, so numbers from the two rule versions can't be mixed or compared unknowingly. Report schema version 2 added these fields; version 3 adds `ndcg_at_10` (#346). The metrics are in `autoclipper.eval` (`metrics`, `bootstrap`, `harness`): hit rate@10, top-clip recall@10 and NDCG@10 per VOD, averaged, with VOD-resampled 95% intervals. A VOD with moments but no candidates scores 0.
 - Bootstrap: 1,000 resamples of VODs with a fixed seed.
