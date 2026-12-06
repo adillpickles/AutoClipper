@@ -550,7 +550,7 @@ describe("HowItWorksView", () => {
         name: "How clip 1 was picked",
       });
       const text = steps.textContent ?? "";
-      expect(text).toContain("At 1:10");
+      expect(text).toContain("Its peak, 1:10");
       expect(text).toContain("Chat 4.5/s, voice -19 dB at its loudest.");
       expect(text).toContain("Chat 6.9× its usual spread above normal");
       expect(text).toContain("usual 1.0/s");

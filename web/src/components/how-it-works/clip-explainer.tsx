@@ -200,7 +200,7 @@ export function clipSteps(e: Explanation, pick: ClipPick): Step[] {
       bits.push(`voice ${decibels(math.loudness.value)} at its loudest`);
     steps.push({
       key: "moment",
-      title: `At ${formatTime(math.startS)}`,
+      title: `Its peak, ${formatTime(math.startS)}`,
       body: `${capital(bits.join(", "))}.`,
     });
     steps.push({
