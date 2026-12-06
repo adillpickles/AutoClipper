@@ -119,10 +119,12 @@ LOGO_BARS = (
 )
 # Wizard artwork in pixels at 100%, 125%, 150%, 175% and 200% scaling. Inno Setup picks the
 # variant that fits its welcome-page side panel (164 x 314 at 100%), so each is a full panel
-# with the mark centred, and the header gets a plain square mark.
+# with the mark centred. The header's square (55 x 55 at 100%) gets the mark with a margin so
+# its rounded corners aren't clipped.
 WIZARD_SIDE_PANELS = ((164, 314), (205, 393), (246, 471), (287, 550), (328, 628))
 WIZARD_SIDE_LOGO_SHARE = 0.55
-WIZARD_HEADER_SIZES = (48, 60, 72, 84, 96)
+WIZARD_HEADER_SIZES = (55, 69, 83, 96, 110)
+WIZARD_HEADER_LOGO_SHARE = 0.72
 # The environment `uv sync` resolves markers against in the installed app.
 WINDOWS_MARKER_ENV = {
     "sys_platform": "win32",
@@ -367,7 +369,9 @@ def wizard_image_files() -> dict[str, list[tuple[int, tuple[int, int]]]]:
         (round(width * WIZARD_SIDE_LOGO_SHARE), (width, height))
         for width, height in WIZARD_SIDE_PANELS
     ]
-    header = [(size, (size, size)) for size in WIZARD_HEADER_SIZES]
+    header = [
+        (round(size * WIZARD_HEADER_LOGO_SHARE), (size, size)) for size in WIZARD_HEADER_SIZES
+    ]
     return {"wizard-image": side, "wizard-small": header}
 
 
