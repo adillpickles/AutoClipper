@@ -305,6 +305,53 @@ class ViewerMoment(_Model):
         return self
 
 
+class RuleAdjustment(_Model):
+    """One ranked window the ranking rules lowered (§ 4.1, #192, #354).
+
+    Its score became ``rules_median + factor * (base - rules_median)``, where ``base`` is its
+    ``base_scores`` entry; ``flags`` name the rules (``autoclipper.models.ranking_rules.FLAGS``).
+    """
+
+    window_index: int = Field(ge=0)
+    flags: tuple[str, ...] = Field(min_length=1)
+    factor: FiniteFloat = Field(ge=0, lt=1)
+
+
+class WindowSignals(_Model):
+    """The two signals behind each ranked window's score, as the scorer read them (§ 4.1, #354).
+
+    Each series has one entry per ``window_scores`` window. ``chat_rate`` is chat messages per
+    second (``chat_msg_rate``) and ``loudness`` the window's loudest frame RMS on a 0-1 full-scale
+    level (``audio_rms_max``). ``*_z`` is ``(value - *_mean) / *_std`` against every window of the
+    VOD, the values the scorer added: ``None`` where it counted the signal as 0 (a window Twitch
+    muted, chat the replay lost). ``chat_std`` is the population standard deviation (a chat z is
+    0 when it is below 1e-9); ``loudness_std`` is floored at the -60 dBFS silence level. A family
+    that didn't arrive is ``None`` throughout.
+    """
+
+    chat_rate: tuple[FiniteFloat | None, ...] | None = None
+    chat_z: tuple[FiniteFloat | None, ...] | None = None
+    chat_mean: FiniteFloat | None = None
+    chat_std: FiniteFloat | None = Field(default=None, ge=0)
+    loudness: tuple[FiniteFloat | None, ...] | None = None
+    loudness_z: tuple[FiniteFloat | None, ...] | None = None
+    loudness_mean: FiniteFloat | None = None
+    loudness_std: FiniteFloat | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        for family in ("chat", "loudness"):
+            value = getattr(self, "chat_rate" if family == "chat" else "loudness")
+            z = getattr(self, f"{family}_z")
+            stats = (getattr(self, f"{family}_mean"), getattr(self, f"{family}_std"))
+            present = [value is not None, z is not None, *(v is not None for v in stats)]
+            if any(present) and not all(present):
+                raise ValueError(f"window_scores.signals {family}: series and stats go together")
+            if value is not None and z is not None and len(value) != len(z):
+                raise ValueError(f"window_scores.signals {family}: series lengths differ")
+        return self
+
+
 class WindowScores(_Model):
     """Per-window rank scores and peak-selection trace inside the ranked span (§ 4.1, #354).
 
@@ -318,6 +365,12 @@ class WindowScores(_Model):
     suppression; ``kept_peak_indices`` is the subset that survived (suppression visits peaks by
     raw score descending, ties to the earlier window; the list is in ascending window index);
     ``candidate_peaks`` maps each returned candidate to its peak window index.
+
+    The walkthrough fields (#354) show how each score was made. ``base_scores`` are the scorer's
+    own scores before the ranking rules (present when ``rules_applied``); ``rules_median`` is the
+    median of ``base_scores`` the rules measured heights from; ``rule_adjustments`` lists every
+    window they lowered, ascending by index. ``signals`` holds the chat and loudness each window
+    was scored from. All are omitted in files saved before them.
     """
 
     start_s: FiniteFloat = Field(ge=0)
@@ -331,12 +384,37 @@ class WindowScores(_Model):
     peak_indices: tuple[int, ...] = ()
     kept_peak_indices: tuple[int, ...] = ()
     candidate_peaks: tuple[CandidatePeak, ...] = ()
+    base_scores: tuple[FiniteFloat, ...] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    rules_median: FiniteFloat | None = Field(default=None, exclude_if=lambda v: v is None)
+    rule_adjustments: tuple[RuleAdjustment, ...] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    signals: WindowSignals | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @model_validator(mode="after")
     def _check(self) -> Self:
         n = len(self.scores)
         if len(self.smoothed) != n:
             raise ValueError("window_scores.smoothed must have the same length as scores")
+        if self.base_scores is not None and len(self.base_scores) != n:
+            raise ValueError("window_scores.base_scores must have the same length as scores")
+        if self.rule_adjustments:
+            indices = [a.window_index for a in self.rule_adjustments]
+            if any(i >= n for i in indices) or indices != sorted(set(indices)):
+                raise ValueError(
+                    "window_scores.rule_adjustments must be in range, ascending and unique"
+                )
+            if self.base_scores is None or self.rules_median is None:
+                raise ValueError(
+                    "window_scores.rule_adjustments needs base_scores and rules_median"
+                )
+        if self.signals is not None:
+            for name in ("chat_rate", "chat_z", "loudness", "loudness_z"):
+                series = getattr(self.signals, name)
+                if series is not None and len(series) != n:
+                    raise ValueError(f"window_scores.signals.{name} must have one entry per window")
         for name, indices in (
             ("peak_indices", self.peak_indices),
             ("kept_peak_indices", self.kept_peak_indices),

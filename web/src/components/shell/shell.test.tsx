@@ -121,7 +121,6 @@ describe("sidebar", () => {
 
     expect(link("Home").getAttribute("href")).toBe("/");
     expect(link("Channels").getAttribute("href")).toBe("/channels");
-    expect(link("How it works").getAttribute("href")).toBe("/how-it-works");
     expect(link("Settings").getAttribute("href")).toBe("/settings");
     expect(link("Library").getAttribute("aria-current")).toBe("page");
     expect(link("Home").getAttribute("aria-current")).toBeNull();

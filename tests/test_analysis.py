@@ -15,6 +15,7 @@ from autoclipper.analysis import (
     Candidate,
     CandidateGrades,
     CandidatePeak,
+    RuleAdjustment,
     ScorerInfo,
     SignalDetail,
     SignalGrade,
@@ -23,6 +24,7 @@ from autoclipper.analysis import (
     ViewerMoment,
     VodSummary,
     WindowScores,
+    WindowSignals,
 )
 
 VOD = VodSummary(
@@ -566,6 +568,70 @@ def test_viewer_moments_invariants_and_downgrade_helper() -> None:
             n_viewer_clips_total=2,
             viewer_moments=(ViewerMoment(start_s=100.0, end_s=VOD.duration_s + 10.0, n_clips=1),),
         )
+
+
+def test_window_scores_walkthrough_fields_roundtrip_and_checks() -> None:
+    """The #354 walkthrough fields: one entry per window, adjustments in range and ascending."""
+
+    def trace(
+        base_scores: tuple[float, ...] | None = None,
+        rules_median: float | None = None,
+        rule_adjustments: tuple[RuleAdjustment, ...] | None = None,
+        signals: WindowSignals | None = None,
+    ) -> WindowScores:
+        return WindowScores(
+            start_s=0.0,
+            window_s=10.0,
+            stride_s=10.0,
+            scores=(0.0, 1.5, 3.0),
+            smoothed=(0.75, 1.5, 2.25),
+            smooth_windows=3,
+            min_gap_s=60.0,
+            rules_applied=True,
+            base_scores=base_scores,
+            rules_median=rules_median,
+            rule_adjustments=rule_adjustments,
+            signals=signals,
+        )
+
+    signals = WindowSignals(
+        chat_rate=(1.0, 2.0, 4.0),
+        chat_z=(-1.0, 0.0, 2.0),
+        chat_mean=2.0,
+        chat_std=1.0,
+        loudness=(0.1, 0.2, None),
+        loudness_z=(0.0, 1.0, None),
+        loudness_mean=0.1,
+        loudness_std=0.1,
+    )
+    ws = trace(
+        base_scores=(-1.0, 1.0, 2.0),
+        rules_median=1.0,
+        rule_adjustments=(RuleAdjustment(window_index=2, flags=("stream_end",), factor=0.5),),
+        signals=signals,
+    )
+    assert WindowScores.model_validate_json(ws.model_dump_json()) == ws
+    # Older traces leave them out of the JSON.
+    assert "signals" not in trace().model_dump(mode="json")
+
+    with pytest.raises(ValidationError, match="base_scores must have the same length"):
+        trace(base_scores=(1.0,), rules_median=1.0)
+    with pytest.raises(ValidationError, match="ascending and unique"):
+        trace(
+            base_scores=(-1.0, 1.0, 2.0),
+            rules_median=1.0,
+            rule_adjustments=(RuleAdjustment(window_index=5, flags=("silent_audio",), factor=0.5),),
+        )
+    with pytest.raises(ValidationError, match="needs base_scores"):
+        trace(
+            rule_adjustments=(RuleAdjustment(window_index=1, flags=("greetings",), factor=0.5),),
+        )
+    with pytest.raises(ValidationError, match="one entry per window"):
+        trace(
+            signals=WindowSignals(chat_rate=(1.0,), chat_z=(0.0,), chat_mean=1.0, chat_std=0.0),
+        )
+    with pytest.raises(ValidationError, match="series and stats go together"):
+        WindowSignals(chat_rate=(1.0,), chat_z=(0.0,))
 
 
 def test_mock_example_window_scores_match_production_peak_finder_and_web_fixture() -> None:
