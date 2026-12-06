@@ -1775,7 +1775,7 @@ Job failure codes (§ 3.5, including `video_mismatch`), export failure codes (§
 | `label` | str | Short human-readable label for display |
 | `status` | `ok` \| `warn` \| `fail` | Readiness state for this check |
 | `message` | str | Short English status sentence safe for the UI |
-| `fix` | str \| null | Actionable fix (exact command or env var name) when `status` is `warn` or `fail`; `null` when `ok` |
+| `fix` | str \| null | Actionable fix (exact command or env var name) when `status` is `warn` or `fail`; `null` when `ok`. A server started with `serve --desktop` (the Windows app) gives app steps instead, such as "Add your Twitch keys to `%LOCALAPPDATA%\AutoClipper\.env`, then close and reopen AutoClipper.", and a plain `message` for missing Twitch keys |
 | `source` | str \| null (open enum) | Which copy is in use for external tool checks: `config`, `managed`, `path`, `mixed`, or `null` when missing or not applicable (never a local file path) |
 
 Example:

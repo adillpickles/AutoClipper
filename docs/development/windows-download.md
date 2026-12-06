@@ -1,62 +1,55 @@
-# Windows installer
+# Windows installer: how it works, build and release
 
-## Install and run AutoClipper
+For installing and using the app, see the user guide: [AutoClipper for Windows](../user/windows-app.md). This page is for people changing or shipping the installer.
 
-Once the first public release is published on [GitHub Releases](https://github.com/adillpickles/AutoClipper/releases), download **`AutoClipper-Setup.exe`** and double-click it on Windows 10 or 11 (x64).
+## What gets installed
 
-- **Windows SmartScreen:** `AutoClipper-Setup.exe` is currently unsigned. When Windows shows **"Windows protected your PC"**, click **More info** → **Run anyway**.
-- **Per-user install (no admin rights):** installs to `%LOCALAPPDATA%\Programs\AutoClipper` with **AutoClipper** and **Repair AutoClipper** Start Menu shortcuts, an optional Desktop shortcut, and a standard Windows uninstaller. Nothing external needs to be installed ahead of time (`uv.exe`, a portable Node.js 24 runtime, and the prebuilt standalone web app are bundled).
-- **First launch:** opening **AutoClipper** shows a small native **"Setting up AutoClipper..."** progress window while Python 3.12 and the locked Python dependencies (including speech-to-text captions) install once (~1–2 minutes, internet access required). Setup writes a verified stamp recording both the lockfile hash and installed extras, so later launches skip setup and open in a few seconds while upgrades with updated dependencies re-sync automatically. If optional captions fail to install, setup warns you and you can retry anytime via **Repair AutoClipper** in the Start Menu (or `AutoClipper.exe --repair`).
-- **Native app window:** AutoClipper opens in its own window using Microsoft Edge's app mode (with Chrome app mode and default browser fallbacks) and never shows console windows. Minimizing and restoring the window keeps the local servers running; closing the app window stops both servers cleanly. If neither Edge nor Chrome is installed, AutoClipper opens in your default browser alongside a small control window — closing the browser tab doesn't stop the local servers, so use **Quit AutoClipper** (or close that control window) when you're done. Launching AutoClipper again while it is already running focuses the existing window via a current-user, session-scoped named pipe instead of starting a second copy.
-- **Ports and local storage:** AutoClipper defaults to loopback ports **`47300`** (web) and **`47301`** (API) so the browser storage origin stays consistent across launches (preserving tracked channels, queue history, and saved clip trims). If either port is occupied by another program, the launcher falls back to free local ports automatically (note that browser-side local storage is per port). The desktop backend checks `Host` headers (`127.0.0.1:<port>` / `localhost:<port>`, returning `421` otherwise); isolating the loopback API from other Windows accounts signed in to the same PC with a per-launch session token is tracked in #364.
-- **Missing tools or Twitch keys:** the app still opens without waiting on FFmpeg and surfaces missing prerequisites in the top bar's preflight menu (where FFmpeg/FFprobe and TwitchDownloaderCLI can be downloaded in one click). Add `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET` from the [Twitch Developer Console](https://dev.twitch.tv/console) to `%LOCALAPPDATA%\AutoClipper\.env` (protected with a current-user-only ACL) and reopen AutoClipper to analyze real VODs.
+`AutoClipper-Setup.exe` (Inno Setup, per-user, no admin) installs to `%LOCALAPPDATA%\Programs\AutoClipper`:
 
-### Where user data lives
+- `AutoClipper.exe`: the native C# launcher (`packaging/windows/launcher/*.cs`).
+- `runtime/uv/uv.exe` (pinned) and `runtime/node/node.exe` (portable Node.js 24).
+- `app/`: the Python sources, configs, `uv.lock`, `setup-size.txt` (the first launch's download size) and the prebuilt Next.js standalone app.
 
-All user data stays outside the install folder under `%LOCALAPPDATA%\AutoClipper\`:
+The wizard is dark with the purple mark (artwork rendered at build time), has no license gate or ready page, and ticks the desktop shortcut by default. The folder page asks for about 1 GB more than the payload (`ExtraDiskSpaceRequired`) because the first launch fills `.venv` and the uv cache. The Start Menu has one shortcut; **Repair** is Windows' **Modify** button for the app (`ModifyPath` = `AutoClipper.exe --repair`).
 
-- `.env` — settings and Twitch API keys (created atomically with a current-user-only ACL and a random `AUTOCLIPPER_CHAT_HASH_SALT`)
-- `data/` — downloaded VOD chat, audio and video segments
-- `artifacts/` — analysis library (`library.db`), exports, highlights and caches
-- `tools/` — managed FFmpeg, FFprobe and TwitchDownloaderCLI
-- `logs/` — `launcher.log`, `setup.log`, `backend.log`, `web.log`
-- `edge-profile/` — isolated app-window browser profile
+Upgrades clear `app/`, `runtime/uv/` and `runtime/node/` first and keep `.venv`, the caches and the user data. Uninstall removes the program files, `.venv` and `runtime/`, plus any `HKCU\Software\Python\Astral` entry that points into the install folder (left by test builds before setup passed `--no-registry`). User data in `%LOCALAPPDATA%\AutoClipper` stays.
 
-Upgrading AutoClipper clears stale files from the previous version's managed `app/`, `runtime/uv/`, and `runtime/node/` directories before installing the new build while preserving `.venv`, runtime caches, and everything in `%LOCALAPPDATA%\AutoClipper\`.
+## What the launcher does
 
-### Uninstalling
+- **First launch:** a small dark window runs `uv python install 3.12 --no-bin --no-registry` (Python stays inside the install folder: no `python3.12.exe` on `PATH`, no registry entry) and `uv sync --locked --no-dev --extra captions` into `.venv`. The bar and its one line ("Downloading AutoClipper's components: 120 of 276 MB") follow the bytes uv unpacks into its cache, measured against Python's size plus `setup-size.txt`, which `scripts/package_windows.py` computes from `uv.lock` (64-bit Windows wheels of the runtime dependencies and the captions extra). If captions fail, setup retries without them and asks once to try again. A stamp (lockfile hash plus installed extras) lets later launches skip setup.
+- **Settings:** creates `%LOCALAPPDATA%\AutoClipper\.env` from a short template (the two Twitch keys and a generated chat salt) with a current-user-only ACL.
+- **Servers:** starts `autoclipper serve --desktop` and the Next.js server on `47300` (web) and `47301` (API), falling back to free ports when those are taken (`--strict-ports` turns that off). The backend only answers its own `Host` (`421` otherwise) and echoes an instance marker. `--desktop` makes the setup checks give app steps ("Add your Twitch keys to `%LOCALAPPDATA%\AutoClipper\.env`...") instead of uv commands.
+- **Window:** Edge, then Chrome, in app mode with an isolated profile; the default browser plus a small control window if neither is installed. Closing the app window stops both servers. A second launch focuses the open window over a session-scoped named pipe.
+- **Errors:** a dark error window with the log folder. Setup failures offer **Try again**, server failures **Repair**.
 
-Uninstall **AutoClipper** from **Windows Settings → Apps → Installed apps**. Uninstalling removes the program files, shortcuts, and the `.venv` / Python runtime created inside the install folder, while preserving `%LOCALAPPDATA%\AutoClipper\`. Delete that folder manually if you also want to remove your clips, data and settings.
+User data in `%LOCALAPPDATA%\AutoClipper\`: `.env`, `data/`, `artifacts/`, `tools/` (FFmpeg, TwitchDownloaderCLI), `logs/` (`launcher.log`, `setup.log`, `backend.log`, `web.log`) and `edge-profile/`.
 
-### Optional launcher flags
-
-For custom ports, isolated testing, repair, or mock mode, `AutoClipper.exe` accepts:
+Launcher flags, for testing: `--web-port`, `--api-port`, `--strict-ports`, `--data-dir` (or `AUTOCLIPPER_APP_DATA_DIR`), `--browser`, `--no-browser`, `--mock` and `--repair`.
 
 ```powershell
 & "$env:LOCALAPPDATA\Programs\AutoClipper\AutoClipper.exe" --web-port 3810 --api-port 3811 --data-dir C:\Temp\ac-data --mock
 ```
 
-Supported flags: `--web-port`, `--api-port`, `--strict-ports`, `--data-dir`, `--browser`, `--no-browser`, `--mock`, and `--repair`.
+## Build
 
-## Build and release
-
-The installer is built from the committed files at `HEAD` using `scripts/package_windows.py`, Windows' built-in `.NET Framework` C# compiler (`csc.exe`), Node.js 24 LTS, and [Inno Setup 6](https://jrsoftware.org/isinfo.php):
+The installer is built from the committed files at `HEAD` with `scripts/package_windows.py`, Windows' built-in .NET Framework C# compiler (`csc.exe`), Node.js 24 LTS and [Inno Setup 6](https://jrsoftware.org/isinfo.php):
 
 ```powershell
 uv run --no-project --python 3.12 python scripts/package_windows.py --version v0.1.0 --output-dir dist
 ```
 
-This writes `dist/AutoClipper-Setup.exe` (target < 150 MB). The script:
+This writes `dist/AutoClipper-Setup.exe` (target under 150 MB). The script:
 
-1. Exports committed Python sources, configs, `.env.example` (verifying secret fields are empty), `README.txt` and `AutoClipper.ico` via `git archive HEAD`.
-2. Downloads and SHA-256-verifies pinned `uv.exe` and portable Node.js 24 LTS (`node.exe`), cached between local runs (pass `--uv-exe` / `--node-exe` to override locally).
-3. Exports committed `web/` sources to a clean temporary directory, runs `npm ci` and plain `npm run build` (`next build`) with `AUTOCLIPPER_STANDALONE=1` (with sample/dev env vars stripped), and copies `.next/standalone`, `.next/static` and `public` without symlinks or junction points.
-4. Compiles `packaging/windows/launcher/*.cs` into `AutoClipper.exe` (`/target:winexe`, x64, embedded icon).
-5. Runs Inno Setup (`ISCC.exe`, or pass `--iscc <path>`) on `packaging/windows/AutoClipper.iss`.
+1. Exports the committed Python sources, configs, `.env.example` (checking its secrets are empty), `README.txt` and `AutoClipper.ico` with `git archive HEAD`, and writes `version.txt` and `setup-size.txt`.
+2. Downloads and SHA-256-checks the pinned `uv.exe` and portable `node.exe`, cached between runs (`--uv-exe` / `--node-exe` override them).
+3. Exports the committed `web/` sources, runs `npm ci` and `npm run build` with `AUTOCLIPPER_STANDALONE=1` (dev and sample variables stripped), and copies `.next/standalone`, `.next/static` and `public` without links.
+4. Compiles the launcher (`/target:winexe`, x64, embedded icon).
+5. Renders the wizard artwork and runs `ISCC.exe` (or `--iscc <path>`) on `packaging/windows/AutoClipper.iss`.
 
-### Release workflow
+## Release workflow
 
-`.github/workflows/release.yml` runs on `windows-latest`:
+`.github/workflows/release.yml` runs on `windows-latest`. Each run runs the packaging and launcher tests, builds the installer, checks its size, runs the headless smoke test (`scripts/smoke_windows_installer.py`: install, `/health`, the `421` Host check, `/runtime-config.js`, second-launch focus, process cleanup, upgrade and uninstall) and uploads `AutoClipper-Setup.exe` as a workflow artifact.
 
-- **Pull requests (packaging and web build inputs) and `workflow_dispatch`:** runs the packaging and C# launcher tests, builds `AutoClipper-Setup.exe`, checks that it stays under 150 MB, runs the headless installer smoke test (`scripts/smoke_windows_installer.py`: install, `/health`, `421` Host check, `/runtime-config.js`, second-launch IPC, process-tree cleanup, upgrade, and uninstall), and uploads `AutoClipper-Setup.exe` as a workflow artifact without creating or publishing a release (even when `workflow_dispatch` is triggered on a tag).
-- **Version tag pushes (`push` to `refs/tags/v*`, e.g. `v0.1.0`):** runs the same checks, build, and smoke test, then attaches `AutoClipper-Setup.exe` to a **draft** GitHub release for the owner to review and publish. Tags with a hyphen (such as `v0.1.0-rc.1`) are marked `--prerelease`.
+- **Pull requests** run it only when packaging inputs change: `packaging/**`, the packaging scripts and their tests, the workflow, `.python-version`, `pyproject.toml`, `uv.lock`, the web build config and lockfile, and the two desktop web files.
+- **Nightly** (06:17 UTC) and **`workflow_dispatch`** run it on the branch, so backend and web changes still get a Windows build within a day. Neither creates a release.
+- **Version tags** (`v*`, such as `v0.1.0`) also attach the installer to a **draft** GitHub release for the owner to check and publish. Tags with a hyphen (`v0.1.0-rc.1`) are marked as prereleases.
