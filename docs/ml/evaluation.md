@@ -53,7 +53,7 @@ over the reported split.
 | NDCG@10 | DCG = Σ rel<sub>i</sub> / log₂(i + 1) over the top 10 in rank order, where rel<sub>i</sub> is the strength of the moment candidate *i* matched (0 if none; [labeling § 6](../data/labeling.md#6-normalization-across-channels)); divided by the ideal DCG of the VOD's 10 strongest moments. Strength is a moment's most-viewed clip's views over the channel's median, and the median is one number per VOD, so the moment's most-viewed clip's views give the same value | Secondary: are the biggest moments ranked first? |
 | Recall@10 | Fraction of all observed moments matched by the top 10 | Diagnostic coverage; capped by 10 / number of moments |
 
-**Edge cases.** A VOD that yields fewer than 10 candidates is scored on what it returns (hit rate divides by the number returned). VODs with no observed moments are excluded from these metrics and counted in the report. VODs whose clip snapshot is flagged ([labeling § 7](../data/labeling.md#7-view-count-maturity)) are excluded from the view-weighted metrics (top-clip recall@10 and NDCG@10).
+**Edge cases.** A VOD that yields fewer than 10 candidates is scored on what it returns (hit rate divides by the number returned). VODs with no observed moments are excluded from these metrics and counted in the report. VODs whose clip snapshot is flagged ([labeling § 7](../data/labeling.md#7-view-count-maturity)) are excluded from the view-weighted metrics (top-clip recall@10 and NDCG@10). A VOD whose moments all have zero strength (no listed clip views) has no ideal ranking, so it is left out of NDCG@10 with the reason "no positive moment strength for NDCG".
 
 ## 3a. Choosing the app's scorer (#346, #47)
 
@@ -61,6 +61,7 @@ Fixed before exp-007 ran, so #47's choice can't be made after seeing the numbers
 
 - **Population:** every VOD of the four streamers that aren't fold 0's test streamer. Validation rotates over them; each rotation trains on the other three. The test streamer is never read.
 - **Reference:** what the app ships, chat + loudness with the #192 ranking rules (`chat_loudness_rules` in reports). Plain chat + loudness is reported too.
+  - *Added after the run, wording only:* this row is the shipped scoring rules in the independent-discovery benchmark, scored like every other row, without viewer clips and without audio pause snapping. Live analysis adds both (viewer-clip moments join the candidates; clip edges snap to pauses), so the row measures the shipped scoring and ranking, not the whole app.
 - **Models:** logistic regression (defaults), LightGBM with its defaults, LightGBM with exp-006's tuned settings. No tuning on these numbers.
 - **Comparison:** pooled top-clip recall@10, paired per VOD (model minus reference), 95% VOD-bootstrap interval; plus the sign of each streamer's mean difference.
 - **Beats** the reference: the interval's lower bound is above zero **and** the model is better on at least 3 of the 4 streamers. **Worse:** the upper bound is below zero and it is worse on at least 3 of 4. Anything else: **no clear difference**.
@@ -174,7 +175,7 @@ Template table:
   scores every scorer on every non-test streamer: rotation *r* validates on saved
   fold *r*'s validation streamer and trains on the other non-test streamers
   (`autoclipper.models.train.train(..., validation_streamer=...)`, which refuses
-  the test streamer). It adds `chat_loudness_rules`, the app's ranking, and
+  the test streamer). It adds `chat_loudness_rules`, the shipped scoring rules, and
   reports per rotation and pooled, paired differences against `chat_loudness`
   and `chat_loudness_rules` with streamers better/worse, and § 3a's verdict per
   model. exp-004 to exp-006's runners keep to hit rate@10 and top-clip recall@10

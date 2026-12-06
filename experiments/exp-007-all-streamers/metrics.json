@@ -3487,6 +3487,341 @@
     }
   ],
   "schema_version": 1,
+  "sensitivity": {
+    "metric": "top_clip_recall_at_10",
+    "note": "beside the decision rule, not part of it",
+    "seed_means": {
+      "lightgbm_defaults": [
+        0.3575,
+        0.369166666667,
+        0.445833333333
+      ],
+      "lightgbm_tuned": [
+        0.3825,
+        0.3825,
+        0.3825
+      ],
+      "logreg": [
+        0.3625,
+        0.3625,
+        0.3625
+      ]
+    },
+    "vs": {
+      "chat_loudness": {
+        "chat_loudness_rules": {
+          "bonferroni": {
+            "ci_high": 0.05,
+            "ci_low": 0.0,
+            "comparisons": 3
+          },
+          "streamer_bootstrap": {
+            "ci_high": 0.0375,
+            "ci_low": 0.0
+          },
+          "streamer_means": [
+            0.05,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "t_interval": {
+            "ci_high": 0.052280578813,
+            "ci_low": -0.027280578813
+          },
+          "without_top_streamer": 0.0
+        },
+        "chat_spike": {
+          "bonferroni": {
+            "ci_high": 0.1853125,
+            "ci_low": -0.035291666667,
+            "comparisons": 3
+          },
+          "streamer_bootstrap": {
+            "ci_high": 0.205,
+            "ci_low": -0.018333333333
+          },
+          "streamer_means": [
+            -0.01,
+            0.276666666667,
+            -0.026666666667,
+            0.05
+          ],
+          "t_interval": {
+            "ci_high": 0.295329115627,
+            "ci_low": -0.150329115627
+          },
+          "without_top_streamer": 0.004444444444
+        },
+        "lightgbm_defaults": {
+          "bonferroni": {
+            "ci_high": 0.271583333333,
+            "ci_low": -0.004375,
+            "comparisons": 3
+          },
+          "streamer_bootstrap": {
+            "ci_high": 0.254166666667,
+            "ci_low": 0.031944444444
+          },
+          "streamer_means": [
+            0.096666666667,
+            0.306666666667,
+            0.201111111111,
+            -0.024444444444
+          ],
+          "t_interval": {
+            "ci_high": 0.370654853252,
+            "ci_low": -0.080654853252
+          },
+          "without_top_streamer": 0.091111111111
+        },
+        "lightgbm_tuned": {
+          "bonferroni": {
+            "ci_high": 0.283715277778,
+            "ci_low": -0.03325,
+            "comparisons": 3
+          },
+          "streamer_bootstrap": {
+            "ci_high": 0.275,
+            "ci_low": 0.025
+          },
+          "streamer_means": [
+            0.066666666667,
+            0.344444444444,
+            0.152222222222,
+            -0.016666666667
+          ],
+          "t_interval": {
+            "ci_high": 0.382877606574,
+            "ci_low": -0.109544273241
+          },
+          "without_top_streamer": 0.067407407407
+        },
+        "logreg": {
+          "bonferroni": {
+            "ci_high": 0.238354166667,
+            "ci_low": -0.003354166667,
+            "comparisons": 3
+          },
+          "streamer_bootstrap": {
+            "ci_high": 0.18,
+            "ci_low": 0.04
+          },
+          "streamer_means": [
+            0.16,
+            0.2,
+            0.106666666667,
+            0.0
+          ],
+          "t_interval": {
+            "ci_high": 0.254572673217,
+            "ci_low": -0.021239339883
+          },
+          "without_top_streamer": 0.088888888889
+        },
+        "loudness": {
+          "bonferroni": {
+            "ci_high": 0.05,
+            "ci_low": -0.153375,
+            "comparisons": 3
+          },
+          "streamer_bootstrap": {
+            "ci_high": 0.045,
+            "ci_low": -0.135
+          },
+          "streamer_means": [
+            -0.06,
+            0.08,
+            0.0,
+            -0.18
+          ],
+          "t_interval": {
+            "ci_high": 0.13430976293,
+            "ci_low": -0.21430976293
+          },
+          "without_top_streamer": -0.08
+        },
+        "random": {
+          "bonferroni": {
+            "ci_high": 0.0624175,
+            "ci_low": -0.203979166667,
+            "comparisons": 3
+          },
+          "streamer_bootstrap": {
+            "ci_high": 0.064675,
+            "ci_low": -0.163483333333
+          },
+          "streamer_means": [
+            -0.0662,
+            0.1083,
+            -0.045233333333,
+            -0.2029
+          ],
+          "t_interval": {
+            "ci_high": 0.151257374736,
+            "ci_low": -0.254274041403
+          },
+          "without_top_streamer": -0.104777777778
+        }
+      },
+      "chat_loudness_rules": {
+        "chat_loudness": {
+          "bonferroni": {
+            "ci_high": 0.0,
+            "ci_low": -0.05,
+            "comparisons": 3
+          },
+          "streamer_bootstrap": {
+            "ci_high": 0.0,
+            "ci_low": -0.0375
+          },
+          "streamer_means": [
+            -0.05,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "t_interval": {
+            "ci_high": 0.027280578813,
+            "ci_low": -0.052280578813
+          },
+          "without_top_streamer": -0.016666666667
+        },
+        "chat_spike": {
+          "bonferroni": {
+            "ci_high": 0.182229166667,
+            "ci_low": -0.052520833333,
+            "comparisons": 3
+          },
+          "streamer_bootstrap": {
+            "ci_high": 0.200833333333,
+            "ci_low": -0.043333333333
+          },
+          "streamer_means": [
+            -0.06,
+            0.276666666667,
+            -0.026666666667,
+            0.05
+          ],
+          "t_interval": {
+            "ci_high": 0.301243206753,
+            "ci_low": -0.181243206753
+          },
+          "without_top_streamer": -0.012222222222
+        },
+        "lightgbm_defaults": {
+          "bonferroni": {
+            "ci_high": 0.269298611111,
+            "ci_low": -0.0159375,
+            "comparisons": 3
+          },
+          "streamer_bootstrap": {
+            "ci_high": 0.253888888889,
+            "ci_low": 0.011111111111
+          },
+          "streamer_means": [
+            0.046666666667,
+            0.306666666667,
+            0.201111111111,
+            -0.024444444444
+          ],
+          "t_interval": {
+            "ci_high": 0.370369557269,
+            "ci_low": -0.105369557269
+          },
+          "without_top_streamer": 0.074444444444
+        },
+        "lightgbm_tuned": {
+          "bonferroni": {
+            "ci_high": 0.2810625,
+            "ci_low": -0.047048611111,
+            "comparisons": 3
+          },
+          "streamer_bootstrap": {
+            "ci_high": 0.2625,
+            "ci_low": -0.0
+          },
+          "streamer_means": [
+            0.016666666667,
+            0.344444444444,
+            0.152222222222,
+            -0.016666666667
+          ],
+          "t_interval": {
+            "ci_high": 0.385146169048,
+            "ci_low": -0.136812835715
+          },
+          "without_top_streamer": 0.050740740741
+        },
+        "logreg": {
+          "bonferroni": {
+            "ci_high": 0.2305625,
+            "ci_low": -0.017229166667,
+            "comparisons": 3
+          },
+          "streamer_bootstrap": {
+            "ci_high": 0.176666666667,
+            "ci_low": 0.0275
+          },
+          "streamer_means": [
+            0.11,
+            0.2,
+            0.106666666667,
+            0.0
+          ],
+          "t_interval": {
+            "ci_high": 0.234332870364,
+            "ci_low": -0.025999537031
+          },
+          "without_top_streamer": 0.072222222222
+        },
+        "loudness": {
+          "bonferroni": {
+            "ci_high": 0.05,
+            "ci_low": -0.1741875,
+            "comparisons": 3
+          },
+          "streamer_bootstrap": {
+            "ci_high": 0.04,
+            "ci_low": -0.145
+          },
+          "streamer_means": [
+            -0.11,
+            0.08,
+            0.0,
+            -0.18
+          ],
+          "t_interval": {
+            "ci_high": 0.130951306847,
+            "ci_low": -0.235951306847
+          },
+          "without_top_streamer": -0.096666666667
+        },
+        "random": {
+          "bonferroni": {
+            "ci_high": 0.054754375,
+            "ci_low": -0.214711041667,
+            "comparisons": 3
+          },
+          "streamer_bootstrap": {
+            "ci_high": 0.052175,
+            "ci_low": -0.163483333333
+          },
+          "streamer_means": [
+            -0.1162,
+            0.1083,
+            -0.045233333333,
+            -0.2029
+          ],
+          "t_interval": {
+            "ci_high": 0.14560177887,
+            "ci_low": -0.273618445537
+          },
+          "without_top_streamer": -0.121444444444
+        }
+      }
+    }
+  },
   "split_file": "splits/v1.json",
   "tolerance_s": 15.0,
   "top_viewed_clips": 5
