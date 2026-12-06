@@ -41,6 +41,11 @@ export interface ClipPick {
   chatRatio: number | null;
   /** How many dB the clip's loudest moment sits above the stream's usual loudness. */
   louderDb: number | null;
+  /**
+   * The clip came from a moment viewers clipped, not from a spaced-out score peak (candidate
+   * source `viewer_clips`), so the minute of spacing between peaks doesn't apply to it.
+   */
+  fromViewers: boolean;
 }
 
 export interface Explanation {
@@ -49,6 +54,8 @@ export interface Explanation {
   pieces: Piece[] | null;
   /** How many 10-second pieces the stream was cut into. */
   pieceCount: number;
+  /** The part of the stream that was cut and scored (the whole VOD unless a range was ranked). */
+  analyzed: Span;
   /** The top 10 clips by rank (fewer when the result has fewer). */
   picks: ClipPick[];
   /** Chat and loudness heights in `[0, 1]` for drawing, per `activity.step_s`. */
@@ -191,6 +198,7 @@ export function explain(result: AnalysisResult): Explanation {
       score: peak ? peak.score : null,
       chatRatio,
       louderDb,
+      fromViewers: c.source === "viewer_clips",
     };
   });
 
@@ -199,16 +207,18 @@ export function explain(result: AnalysisResult): Explanation {
   const chatRaw = cleanSeries(activity?.chat);
   const loudRaw = cleanSeries(activity?.loudness);
 
+  const analyzed = analyzedSpan(result, pieces);
   const pieceCount =
     pieces?.length ??
     (typeof result.n_windows === "number" && result.n_windows > 0
       ? result.n_windows
-      : Math.max(1, Math.round(durationS / PIECE_S)));
+      : Math.max(1, pieceGrid(analyzed, analyzed, durationS).length));
 
   return {
     durationS,
     pieces,
     pieceCount,
+    analyzed,
     picks,
     chat: chatRaw ? normalizeSeries(chatRaw, "chat") : null,
     loudness: loudRaw ? normalizeSeries(loudRaw, "loudness") : null,
@@ -218,20 +228,21 @@ export function explain(result: AnalysisResult): Explanation {
 }
 
 /**
- * The stretch the example opens on: `lengthS` long, holding the top clip whole and as many other
- * top clips as possible (ties go to the better-ranked ones). Without picks, the stream's start.
+ * The stretch the example opens on: `lengthS` of the analyzed part (all of it when shorter),
+ * holding the top clip whole and as many other top clips as possible (ties go to the
+ * better-ranked ones). Without picks, the part's start.
  */
 export function defaultStretch(
   picks: readonly ClipPick[],
-  durationS: number,
+  analyzed: Span,
   lengthS = STRETCH_S,
 ): Span {
-  const duration = finiteDuration(durationS);
-  if (duration <= lengthS) return { startS: 0, endS: duration };
-  if (picks.length === 0) return { startS: 0, endS: lengthS };
+  const lo = analyzed.startS;
+  const hi = Math.max(analyzed.endS, lo + 1);
+  if (hi - lo <= lengthS) return { startS: lo, endS: hi };
+  if (picks.length === 0) return { startS: lo, endS: lo + lengthS };
   const top = picks.reduce((a, b) => (b.rank < a.rank ? b : a));
-  const clamp = (start: number) =>
-    Math.min(Math.max(0, start), duration - lengthS);
+  const clamp = (start: number) => Math.min(Math.max(lo, start), hi - lengthS);
   // Each pick's left or right edge (with 30 s of air) is a natural place for a stretch to start.
   const starts = picks.flatMap((p) => [
     clamp(p.startS - 30),
@@ -255,12 +266,8 @@ export function defaultStretch(
       best = { span, count, rankSum };
     }
   }
-  return (
-    best?.span ?? {
-      startS: clamp(top.startS - 30),
-      endS: clamp(top.startS - 30) + lengthS,
-    }
-  );
+  const fallback = clamp(top.startS - 30);
+  return best?.span ?? { startS: fallback, endS: fallback + lengthS };
 }
 
 /** Plain words for a piece's score (a sum of two z-scores). */
@@ -273,7 +280,7 @@ export function scoreWords(score: number): string {
 
 /** "Chat 4× faster, louder voice": why a pick stood out, from real activity numbers. */
 export function pickWhy(pick: ClipPick): string {
-  const parts: string[] = [];
+  const parts: string[] = pick.fromViewers ? ["viewers clipped this"] : [];
   if (pick.chatRatio !== null) {
     const r = pick.chatRatio;
     if (r >= 1.5) {
@@ -297,12 +304,53 @@ export function piecesIn(pieces: readonly Piece[], span: Span): Piece[] {
   return pieces.filter((p) => p.endS > span.startS && p.startS < span.endS);
 }
 
-/** Every 10-second piece start in `span` (for results without saved scores). */
-export function pieceGrid(span: Span, durationS: number): Span[] {
-  const out: Span[] = [];
-  const first = Math.floor(span.startS / PIECE_S) * PIECE_S;
-  for (let s = first; s < span.endS && s < durationS; s += PIECE_S) {
-    out.push({ startS: s, endS: Math.min(s + PIECE_S, durationS) });
+/**
+ * The part of the stream that was cut and scored: the saved pieces' extent, else the result's
+ * `analysis_range`, else the whole VOD.
+ */
+export function analyzedSpan(
+  result: Pick<AnalysisResult, "analysis_range" | "vod">,
+  pieces: readonly Piece[] | null,
+): Span {
+  const durationS = finiteDuration(result.vod.duration_s);
+  if (pieces && pieces.length > 0) {
+    return { startS: pieces[0].startS, endS: pieces[pieces.length - 1].endS };
+  }
+  const range = result.analysis_range;
+  if (range && Number.isFinite(range.start_s) && Number.isFinite(range.end_s)) {
+    const startS = Math.min(Math.max(range.start_s, 0), durationS);
+    const endS = Math.min(Math.max(range.end_s, startS), durationS);
+    if (endS > startS) return { startS, endS };
+  }
+  return { startS: 0, endS: durationS };
+}
+
+/** A 10-second piece without a saved score, numbered from the analyzed part's first piece. */
+export interface GridPiece {
+  index: number;
+  startS: number;
+  endS: number;
+}
+
+/**
+ * The pipeline's pieces in `span` for results without saved scores: VOD-aligned 10 s windows
+ * (a last window under 5 s is dropped) lying wholly inside `analyzed`, numbered from the first
+ * of them, as `analyze` cuts a ranged part.
+ */
+export function pieceGrid(
+  span: Span,
+  analyzed: Span,
+  durationS: number,
+): GridPiece[] {
+  const out: GridPiece[] = [];
+  const first = Math.ceil((analyzed.startS - 1e-6) / PIECE_S) * PIECE_S;
+  let index = 0;
+  for (let s = first; s < analyzed.endS && s < durationS; s += PIECE_S) {
+    const e = Math.min(s + PIECE_S, durationS);
+    if (e - s < PIECE_S / 2 || e > analyzed.endS + 1e-6) break;
+    if (e > span.startS && s < span.endS)
+      out.push({ index, startS: s, endS: e });
+    index += 1;
   }
   return out;
 }
@@ -414,6 +462,34 @@ export function markerRows(
     rows[i] = row;
   }
   return rows;
+}
+
+/** A marker as drawn: its centre in px inside the chart box. */
+export interface DrawnMarker {
+  rank: number;
+  xPx: number;
+  yPx: number;
+}
+
+/**
+ * The marker under a point, by what is drawn (x and row), or `null`: the closest centre within
+ * `radiusPx` on both axes. Stacked markers share x, so the row decides.
+ */
+export function hitMarker(
+  markers: readonly DrawnMarker[],
+  xPx: number,
+  yPx: number,
+  radiusPx = 12,
+): number | null {
+  let best: { rank: number; d: number } | null = null;
+  for (const m of markers) {
+    const dx = Math.abs(m.xPx - xPx);
+    const dy = Math.abs(m.yPx - yPx);
+    if (dx > radiusPx || dy > radiusPx) continue;
+    const d = dx * dx + dy * dy;
+    if (best === null || d < best.d) best = { rank: m.rank, d };
+  }
+  return best?.rank ?? null;
 }
 
 /** Deep link to a clip on the Results screen. */

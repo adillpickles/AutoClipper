@@ -9,16 +9,19 @@ import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { FOCUS_RING } from "@/components/ui/button";
 import { formatTime } from "@/lib/format";
 import {
+  hitMarker,
   markerRows,
   pickWhy,
   seriesPath,
   smoothSeries,
   xOf,
+  type DrawnMarker,
   type Explanation,
   type Span,
 } from "@/lib/how-it-works";
 import { usePrefersReducedMotion } from "@/lib/use-reduced-motion";
 
+import { markerTone } from "./marker-tone";
 import { useElementWidth } from "./use-element-width";
 
 interface HeroPeak {
@@ -26,6 +29,7 @@ interface HeroPeak {
   x: number; // 0–1000
   label: string;
   time: string | null;
+  fromViewers: boolean;
 }
 
 /** A made-up stream shape for when no real analysis is loaded yet: ten bumps on a calm line. */
@@ -53,32 +57,37 @@ function shapeSeries(): { chat: number[]; loudness: number[] } {
   return { chat, loudness };
 }
 
+/**
+ * What the picture draws. With a loaded result: only the series it measured and only its real
+ * clips (none when nothing stood out). The made-up shape is for when no result is loaded.
+ */
 function useHeroData(explanation: Explanation | null) {
   return useMemo(() => {
-    if (explanation && explanation.picks.length > 0 && explanation.chat) {
+    if (explanation) {
       const span: Span = { startS: 0, endS: explanation.durationS };
       const peaks: HeroPeak[] = explanation.picks.map((p) => ({
         rank: p.rank,
         x: xOf(p.peakS, span),
         label: `${pickWhy(p)} → clip ${p.rank}`,
         time: formatTime(p.startS),
+        fromViewers: p.fromViewers,
       }));
+      const { chat, loudness, stepS } = explanation;
       // About 80 points across: calm enough to see the peaks at a glance.
-      const window = Math.max(1, Math.round(explanation.chat.length / 80));
+      const points = Math.max(chat?.length ?? 0, loudness?.length ?? 0);
+      const window = Math.max(1, Math.round(points / 80));
       return {
-        chatPath: seriesPath(
-          smoothSeries(explanation.chat, window),
-          explanation.stepS,
-          span,
-          { area: true, top: 10 },
-        ),
-        loudPath: explanation.loudness
-          ? seriesPath(
-              smoothSeries(explanation.loudness, window),
-              explanation.stepS,
-              span,
-              { top: 45 },
-            )
+        chatPath: chat
+          ? seriesPath(smoothSeries(chat, window), stepS, span, {
+              area: true,
+              top: 10,
+            })
+          : "",
+        loudPath: loudness
+          ? seriesPath(smoothSeries(loudness, window), stepS, span, {
+              area: !chat,
+              top: chat ? 45 : 10,
+            })
           : "",
         peaks,
       };
@@ -93,6 +102,7 @@ function useHeroData(explanation: Explanation | null) {
         x: p * 1000,
         label: `Chat speeds up, voice gets louder → clip ${SHAPE_RANKS[k]}`,
         time: null,
+        fromViewers: false,
       })).sort((a, b) => a.rank - b.rank),
     };
   }, [explanation]);
@@ -101,6 +111,7 @@ function useHeroData(explanation: Explanation | null) {
 const LINE_MS = 1100;
 const STEP_MS = 140;
 const MARKER_PX = 24;
+const MARKER_TOP_PX = 32;
 
 export function HeroVisual({
   explanation,
@@ -119,7 +130,12 @@ export function HeroVisual({
     MARKER_PX + 2,
   );
   const rowCount = rows.length > 0 ? Math.max(...rows) + 1 : 1;
-  const lineTop = 32 + (rowCount - 1) * MARKER_PX;
+  const lineTop = MARKER_TOP_PX + (rowCount - 1) * MARKER_PX;
+  const drawnMarkers: DrawnMarker[] = peaks.map((p, i) => ({
+    rank: p.rank,
+    xPx: (p.x / 1000) * width,
+    yPx: MARKER_TOP_PX + rows[i] * MARKER_PX + MARKER_PX / 2,
+  }));
 
   // Draw in once on mount (the page remounts this for another stream).
   useEffect(() => {
@@ -159,6 +175,16 @@ export function HeroVisual({
   function onPointer(event: React.PointerEvent<HTMLDivElement>) {
     const box = event.currentTarget.getBoundingClientRect();
     if (box.width <= 0) return;
+    // The marker drawn under the pointer wins (stacked markers share x), then the nearest peak.
+    const marker = hitMarker(
+      drawnMarkers,
+      event.clientX - box.left,
+      event.clientY - box.top,
+    );
+    if (marker !== null) {
+      setActive(marker);
+      return;
+    }
     const hit = nearest((event.clientX - box.left) / box.width);
     if (hit) setActive(hit.rank);
   }
@@ -201,20 +227,24 @@ export function HeroVisual({
         onPointerDown={onPointer}
       >
         <div className="pointer-events-none absolute top-3 left-4 z-10 flex gap-3 text-2xs text-ink-secondary">
-          <span className="flex items-center gap-1.5">
-            <span
-              aria-hidden="true"
-              className="size-2 rounded-full bg-signal"
-            />
-            Chat speed
-          </span>
-          <span className="flex items-center gap-1.5">
-            <span
-              aria-hidden="true"
-              className="size-2 rounded-full bg-loudness"
-            />
-            Voice loudness
-          </span>
+          {chatPath && (
+            <span className="flex items-center gap-1.5">
+              <span
+                aria-hidden="true"
+                className="size-2 rounded-full bg-signal"
+              />
+              Chat speed
+            </span>
+          )}
+          {loudPath && (
+            <span className="flex items-center gap-1.5">
+              <span
+                aria-hidden="true"
+                className="size-2 rounded-full bg-loudness"
+              />
+              Voice loudness
+            </span>
+          )}
         </div>
         <div
           aria-hidden="true"
@@ -230,18 +260,21 @@ export function HeroVisual({
             preserveAspectRatio="none"
             className="h-full w-full"
           >
-            <path
-              d={chatPath}
-              fill="var(--signal)"
-              fillOpacity={0.16}
-              stroke="var(--signal)"
-              strokeWidth={1.5}
-              vectorEffect="non-scaling-stroke"
-            />
+            {chatPath && (
+              <path
+                d={chatPath}
+                fill="var(--signal)"
+                fillOpacity={0.16}
+                stroke="var(--signal)"
+                strokeWidth={1.5}
+                vectorEffect="non-scaling-stroke"
+              />
+            )}
             {loudPath && (
               <path
                 d={loudPath}
-                fill="none"
+                fill={chatPath ? "none" : "var(--loudness)"}
+                fillOpacity={0.16}
                 stroke="var(--loudness)"
                 strokeWidth={1.25}
                 vectorEffect="non-scaling-stroke"
@@ -258,17 +291,16 @@ export function HeroVisual({
               className="pointer-events-none absolute bottom-0 flex -translate-x-1/2 flex-col items-center"
               style={{
                 left: `${p.x / 10}%`,
-                top: 32 + rows[i] * MARKER_PX,
+                top: MARKER_TOP_PX + rows[i] * MARKER_PX,
                 opacity: revealed ? 1 : 0,
                 transition: transition ?? `opacity 300ms ${delay(i)}ms`,
               }}
             >
               <span
-                className={`flex size-6 items-center justify-center rounded-full text-2xs font-semibold transition-colors ${
-                  on
-                    ? "bg-primary text-primary-ink"
-                    : "bg-accent text-accent-ink"
-                }`}
+                className={`flex size-6 items-center justify-center rounded-full text-2xs font-semibold transition-colors ${markerTone(
+                  p,
+                  on,
+                )}`}
               >
                 {p.rank}
               </span>
@@ -284,52 +316,58 @@ export function HeroVisual({
         })}
       </div>
 
-      <ol
-        aria-label="Top clips"
-        className="grid grid-cols-5 gap-2 sm:grid-cols-10"
-      >
-        {peaks.map((p, i) => {
-          const on = p.rank === active;
-          return (
-            <li
-              key={p.rank}
-              onPointerEnter={() => setActive(p.rank)}
-              onPointerDown={() => setActive(p.rank)}
-              className={`flex aspect-[9/14] flex-col items-center justify-center gap-0.5 rounded-card border transition-[opacity,transform,background-color,border-color] ${
-                on
-                  ? "border-accent bg-accent-soft"
-                  : "border-transparent bg-surface-control"
-              }`}
-              style={{
-                opacity: revealed ? 1 : 0,
-                transform: revealed ? "none" : "translateY(8px)",
-                transitionDuration: reduced
-                  ? "0ms"
-                  : settled
-                    ? "150ms"
-                    : "350ms",
-                transitionDelay: settled ? "0ms" : `${delay(i) + 120}ms`,
-              }}
-            >
-              <span className="text-title font-semibold text-ink-primary">
-                {p.rank}
-              </span>
-              {p.time && (
-                <span className="text-2xs text-ink-secondary tabular-nums">
-                  {p.time}
+      {peaks.length > 0 && (
+        <ol
+          aria-label="Top clips"
+          className="grid grid-cols-5 gap-2 sm:grid-cols-10"
+        >
+          {peaks.map((p, i) => {
+            const on = p.rank === active;
+            return (
+              <li
+                key={p.rank}
+                onPointerEnter={() => setActive(p.rank)}
+                onPointerDown={() => setActive(p.rank)}
+                className={`flex aspect-[9/14] flex-col items-center justify-center gap-0.5 rounded-card border transition-[opacity,transform,background-color,border-color] ${
+                  on
+                    ? "border-accent bg-accent-soft"
+                    : "border-transparent bg-surface-control"
+                }`}
+                style={{
+                  opacity: revealed ? 1 : 0,
+                  transform: revealed ? "none" : "translateY(8px)",
+                  transitionDuration: reduced
+                    ? "0ms"
+                    : settled
+                      ? "150ms"
+                      : "350ms",
+                  transitionDelay: settled ? "0ms" : `${delay(i) + 120}ms`,
+                }}
+              >
+                <span className="text-title font-semibold text-ink-primary">
+                  {p.rank}
                 </span>
-              )}
-            </li>
-          );
-        })}
-      </ol>
+                {p.time && (
+                  <span className="text-2xs text-ink-secondary tabular-nums">
+                    {p.time}
+                  </span>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+      )}
 
       <p
         aria-live="polite"
         className="min-h-5 text-sm text-ink-secondary"
         data-testid="hero-readout"
       >
-        {activePeak ? activePeak.label : " "}
+        {activePeak
+          ? activePeak.label
+          : explanation && peaks.length === 0
+            ? "Nothing stood out enough to make a clip."
+            : " "}
       </p>
     </div>
   );

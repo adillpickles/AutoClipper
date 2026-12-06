@@ -5,11 +5,13 @@ import { describe, expect, it } from "vitest";
 
 import type { AnalysisResult, Candidate } from "@/lib/api/types";
 import {
+  analyzedSpan,
   byScore,
   clipHref,
   clipVsStream,
   defaultStretch,
   explain,
+  hitMarker,
   markerRows,
   pickWhy,
   pieceGrid,
@@ -35,6 +37,7 @@ function pick(rank: number, startS: number, endS: number): ClipPick {
     score: null,
     chatRatio: null,
     louderDb: null,
+    fromViewers: false,
   };
 }
 
@@ -78,6 +81,10 @@ describe("explain", () => {
     expect(e.picks[0].score).toBeCloseTo(3.2813, 3);
     expect(e.picks[0].title).toBe("Loud audio & laughing chat");
     expect(e.minGapS).toBe(60);
+    expect(e.analyzed).toEqual({ startS: 0, endS: 256 });
+    expect(e.picks.map((p) => p.fromViewers)).toEqual(
+      RESULT.candidates.map((c) => c.source === "viewer_clips"),
+    );
   });
 
   it("keeps at most ten clips", () => {
@@ -138,10 +145,12 @@ describe("clipVsStream", () => {
 
 describe("defaultStretch", () => {
   it("is the whole stream when it is short", () => {
-    expect(defaultStretch([pick(1, 10, 40)], 300)).toEqual({
-      startS: 0,
-      endS: 300,
-    });
+    expect(defaultStretch([pick(1, 10, 40)], { startS: 0, endS: 300 })).toEqual(
+      {
+        startS: 0,
+        endS: 300,
+      },
+    );
   });
 
   it("always holds clip 1, then as many others as fit", () => {
@@ -152,14 +161,24 @@ describe("defaultStretch", () => {
       pick(4, 200, 230),
       pick(5, 300, 330),
     ];
-    const span = defaultStretch(picks, 8000, 600);
+    const span = defaultStretch(picks, { startS: 0, endS: 8000 }, 600);
     expect(span.endS - span.startS).toBe(600);
     expect(span.startS).toBeLessThanOrEqual(5000);
     expect(span.endS).toBeGreaterThanOrEqual(5340);
   });
 
+  it("is the whole analyzed part when that is short", () => {
+    expect(
+      defaultStretch([pick(1, 4262, 4300)], { startS: 4205, endS: 4359 }),
+    ).toEqual({ startS: 4205, endS: 4359 });
+  });
+
   it("stays inside the stream", () => {
-    const span = defaultStretch([pick(1, 7950, 7990)], 8000, 600);
+    const span = defaultStretch(
+      [pick(1, 7950, 7990)],
+      { startS: 0, endS: 8000 },
+      600,
+    );
     expect(span).toEqual({ startS: 7400, endS: 8000 });
   });
 });
@@ -176,6 +195,9 @@ describe("words", () => {
       "Chat at its usual speed",
     );
     expect(pickWhy(pick(3, 0, 1))).toBe("Stood out from the rest");
+    expect(
+      pickWhy({ ...pick(3, 0, 1), fromViewers: true, chatRatio: 2.2 }),
+    ).toBe("Viewers clipped this, chat 2.2× faster");
   });
 
   it("puts a score in plain words", () => {
@@ -197,12 +219,60 @@ describe("helpers", () => {
   });
 
   it("cuts a span into 10-second pieces that stop at the VOD's end", () => {
-    expect(pieceGrid({ startS: 15, endS: 45 }, 42)).toEqual([
-      { startS: 10, endS: 20 },
-      { startS: 20, endS: 30 },
-      { startS: 30, endS: 40 },
-      { startS: 40, endS: 42 },
+    const whole = { startS: 0, endS: 42 };
+    expect(pieceGrid({ startS: 15, endS: 45 }, whole, 42)).toEqual([
+      { index: 1, startS: 10, endS: 20 },
+      { index: 2, startS: 20, endS: 30 },
+      { index: 3, startS: 30, endS: 40 },
     ]);
+    // A 6 s last piece counts; one under 5 s wouldn't.
+    expect(
+      pieceGrid({ startS: 0, endS: 46 }, { startS: 0, endS: 46 }, 46).map(
+        (p) => p.endS,
+      ),
+    ).toEqual([10, 20, 30, 40, 46]);
+  });
+
+  it("numbers a ranged part's pieces from its first whole piece", () => {
+    // 1:10:05–1:12:39: VOD-aligned pieces wholly inside, 4210 to 4350.
+    const analyzed = { startS: 4205, endS: 4359 };
+    const grid = pieceGrid(analyzed, analyzed, 7873);
+    expect(grid).toHaveLength(14);
+    expect(grid[0]).toEqual({ index: 0, startS: 4210, endS: 4220 });
+    expect(grid[13]).toEqual({ index: 13, startS: 4340, endS: 4350 });
+  });
+
+  it("finds the analyzed part", () => {
+    const vod = { ...RESULT.vod, duration_s: 7873 };
+    expect(
+      analyzedSpan(
+        { vod, analysis_range: { start_s: 4205, end_s: 4359 } },
+        null,
+      ),
+    ).toEqual({ startS: 4205, endS: 4359 });
+    expect(analyzedSpan({ vod, analysis_range: null }, null)).toEqual({
+      startS: 0,
+      endS: 7873,
+    });
+    const pieces = [
+      { index: 0, startS: 4210, endS: 4220, score: 0 },
+      { index: 1, startS: 4220, endS: 4230, score: 0 },
+    ];
+    expect(analyzedSpan({ vod, analysis_range: null }, pieces)).toEqual({
+      startS: 4210,
+      endS: 4230,
+    });
+  });
+
+  it("hits the drawn marker, row first, before anything else", () => {
+    // Clip 7 on row 0 and clip 10 on row 1 at almost the same x (a phone, whole stream).
+    const markers = [
+      { rank: 7, xPx: 100, yPx: 44 },
+      { rank: 10, xPx: 103, yPx: 68 },
+    ];
+    expect(hitMarker(markers, 106, 44)).toBe(7);
+    expect(hitMarker(markers, 106, 66)).toBe(10);
+    expect(hitMarker(markers, 106, 140)).toBeNull();
   });
 
   it("stacks markers that would overlap into rows", () => {

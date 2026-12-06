@@ -21,6 +21,7 @@ import {
   byScore,
   clipHref,
   defaultStretch,
+  hitMarker,
   pickWhy,
   pieceGrid,
   piecesIn,
@@ -29,11 +30,13 @@ import {
   seriesPath,
   xOf,
   type ClipPick,
+  type DrawnMarker,
   type Explanation,
   type Span,
 } from "@/lib/how-it-works";
 import { usePrefersReducedMotion } from "@/lib/use-reduced-motion";
 
+import { markerTone } from "./marker-tone";
 import { useElementWidth } from "./use-element-width";
 
 export type Stage = "cut" | "score" | "pick";
@@ -46,7 +49,7 @@ const STAGES = [
 ] as const;
 
 const SCOPES = [
-  { value: "stretch", label: "10 minutes" },
+  { value: "stretch", label: "Close up" },
   { value: "whole", label: "Whole stream" },
 ] as const;
 
@@ -55,6 +58,7 @@ const MAX_DRAWN_BORDERS = 160;
 /** Chart area below the marker strip, as a fraction of the SVG's height (viewBox units). */
 const TOP = 6;
 const MARKER_ROW_PX = 24;
+const MARKER_TOP_PX = 4;
 /** Where zero sits when some scores are negative: below-normal pieces get the bottom quarter. */
 const ZERO_AT = 0.75;
 
@@ -84,7 +88,18 @@ function stageLine(stage: Stage, e: Explanation): string {
       : "Each piece is scored from chat speed and voice loudness.";
   }
   if (e.picks.length === 0) return "Nothing stood out enough to make a clip.";
-  return `The ${e.picks.length} highest peaks, at least ${gapWords(e.minGapS)} apart, become clips.`;
+  const peaks = e.picks.filter((p) => !p.fromViewers).length;
+  const clipped = e.picks.length - peaks;
+  const top =
+    peaks === 1
+      ? "The highest peak"
+      : `The ${peaks} highest peaks, at least ${gapWords(e.minGapS)} apart,`;
+  if (clipped === 0) {
+    return peaks === 1 ? `${top} becomes a clip.` : `${top} become clips.`;
+  }
+  const moments = `${clipped} ${clipped === 1 ? "moment" : "moments"} viewers clipped`;
+  if (peaks === 0) return `The clips are ${moments}.`;
+  return `${top} and ${moments}.`;
 }
 
 export function StreamExample({
@@ -102,8 +117,8 @@ export function StreamExample({
   const { ref: chartRef, width } = useElementWidth<HTMLDivElement>();
 
   const stretch = useMemo(
-    () => defaultStretch(e.picks, e.durationS),
-    [e.picks, e.durationS],
+    () => defaultStretch(e.picks, e.analyzed),
+    [e.picks, e.analyzed],
   );
   const canZoom = stretch.endS - stretch.startS < e.durationS;
   const span: Span =
@@ -123,8 +138,8 @@ export function StreamExample({
     [e.pieces, span.startS, span.endS], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const grid = useMemo(
-    () => pieceGrid(span, e.durationS),
-    [span.startS, span.endS, e.durationS], // eslint-disable-line react-hooks/exhaustive-deps
+    () => pieceGrid(span, e.analyzed, e.durationS),
+    [span.startS, span.endS, e.analyzed, e.durationS], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const visiblePicks = e.picks.filter(
     (p) => p.peakS >= span.startS && p.peakS <= span.endS,
@@ -149,6 +164,11 @@ export function StreamExample({
     MARKER_ROW_PX + 2,
   );
   const rowCount = rows.length > 0 ? Math.max(...rows) + 1 : 1;
+  const drawnMarkers: DrawnMarker[] = visiblePicks.map((p, i) => ({
+    rank: p.rank,
+    xPx: (xOf(p.peakS, span) / 1000) * width,
+    yPx: MARKER_TOP_PX + rows[i] * MARKER_ROW_PX + MARKER_ROW_PX / 2,
+  }));
   const markerStrip = stage === "pick" ? rowCount * MARKER_ROW_PX + 6 : 12;
 
   // Keyboard order: pieces in time order (cut), by score (score), clips by rank (pick).
@@ -165,14 +185,21 @@ export function StreamExample({
         score: p.score,
       }));
     }
-    const pieces =
-      visiblePieces ?? grid.map((g, i) => ({ ...g, index: i, score: 0 }));
-    return pieces.map((p) => ({
+    if (visiblePieces) {
+      return visiblePieces.map((p) => ({
+        kind: "piece" as const,
+        startS: p.startS,
+        endS: p.endS,
+        index: p.index,
+        score: p.score,
+      }));
+    }
+    return grid.map((g) => ({
       kind: "piece" as const,
-      startS: p.startS,
-      endS: p.endS,
-      index: Math.round(p.startS / 10),
-      score: visiblePieces ? p.score : null,
+      startS: g.startS,
+      endS: g.endS,
+      index: g.index,
+      score: null,
     }));
   }, [stage, visiblePicks, visiblePieces, grid]);
 
@@ -195,7 +222,7 @@ export function StreamExample({
           kind: "piece",
           startS: g.startS,
           endS: g.endS,
-          index: Math.round(g.startS / 10),
+          index: g.index,
           score: null,
         }
       : null;
@@ -207,6 +234,17 @@ export function StreamExample({
     const f = Math.min(1, Math.max(0, (event.clientX - box.left) / box.width));
     const t = span.startS + f * spanWidth;
     if (stage === "pick") {
+      // The marker drawn under the pointer wins (stacked markers share x), then the nearest
+      // peak in time for the chart body.
+      const hit = hitMarker(
+        drawnMarkers,
+        event.clientX - box.left,
+        event.clientY - box.top,
+      );
+      if (hit !== null) {
+        setActive({ kind: "pick", rank: hit });
+        return;
+      }
       let best: ClipPick | null = null;
       for (const p of visiblePicks) {
         const d = Math.abs(p.peakS - t) / spanWidth;
@@ -430,11 +468,11 @@ export function StreamExample({
                 </g>
               )}
 
-              {/* Pick: each clip's stretch and the spacing kept around its peak. */}
+              {/* Pick: each clip's stretch, and the spacing kept around a score peak. */}
               {stage === "pick" &&
                 visiblePicks.map((p) => (
                   <g key={p.rank}>
-                    {scope === "stretch" && (
+                    {scope === "stretch" && !p.fromViewers && (
                       <rect
                         x={xOf(p.peakS - e.minGapS, span)}
                         width={
@@ -482,14 +520,13 @@ export function StreamExample({
                 <span
                   key={p.rank}
                   aria-hidden="true"
-                  className={`pointer-events-none absolute flex size-6 -translate-x-1/2 items-center justify-center rounded-full text-2xs font-semibold ${
-                    on
-                      ? "bg-primary text-primary-ink"
-                      : "bg-accent text-accent-ink"
-                  }`}
+                  className={`pointer-events-none absolute flex size-6 -translate-x-1/2 items-center justify-center rounded-full text-2xs font-semibold ${markerTone(
+                    p,
+                    on,
+                  )}`}
                   style={{
                     left: `${xOf(p.peakS, span) / 10}%`,
-                    top: 4 + rows[i] * MARKER_ROW_PX,
+                    top: MARKER_TOP_PX + rows[i] * MARKER_ROW_PX,
                     opacity: shown ? 1 : 0,
                     transition: reduced
                       ? "none"
@@ -539,7 +576,7 @@ export function StreamExample({
                 >
                   <span
                     aria-hidden="true"
-                    className="flex size-7 shrink-0 items-center justify-center rounded-full bg-accent text-sm font-semibold text-accent-ink"
+                    className={`flex size-7 shrink-0 items-center justify-center rounded-full text-sm font-semibold ${markerTone(p, false)}`}
                   >
                     {p.rank}
                   </span>

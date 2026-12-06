@@ -136,6 +136,27 @@ afterEach(() => {
   cleanup();
 });
 
+const WS = RESULT.window_scores!;
+
+/** A part of the demo VOD, 1:10:05–1:12:39, ranked with saved scores: 14 pieces from 1:10:10. */
+const RANGED: AnalysisResult = {
+  ...RESULT,
+  vod: { ...RESULT.vod, duration_s: 7873 },
+  analysis_range: { start_s: 4205, end_s: 4359 },
+  n_windows: 14,
+  window_scores: {
+    ...WS,
+    start_s: 4210,
+    scores: WS.scores.slice(0, 14),
+    smoothed: WS.smoothed.slice(0, 14),
+    peak_indices: [7],
+    kept_peak_indices: [7],
+    candidate_peaks: [{ candidate_id: "c001", window_index: 7 }],
+  },
+  activity: null,
+  candidates: [{ ...RESULT.candidates[0], start_s: 4262, end_s: 4300 }],
+};
+
 describe("HowItWorksView", () => {
   it("opens on one sentence, the picture and the newest stream", async () => {
     await renderWith(RESULT);
@@ -339,5 +360,75 @@ describe("HowItWorksView", () => {
     await flush();
     await flush();
     expect(screen.getByTestId("stage-line")).toBeTruthy();
+  });
+  it("numbers a ranged result's pieces from the part's first piece", async () => {
+    await renderWith(RANGED);
+    expect(screen.getByTestId("stage-line").textContent).toBe(
+      "Cut into 14 pieces, 10 seconds each.",
+    );
+    fireEvent.keyDown(screen.getByTestId("example-chart"), { key: "Home" });
+    expect(screen.getByTestId("example-readout").textContent).toBe(
+      "Piece 1 of 14 · 1:10:10–1:10:20",
+    );
+    fireEvent.keyDown(screen.getByTestId("example-chart"), { key: "End" });
+    expect(screen.getByTestId("example-readout").textContent).toBe(
+      "Piece 14 of 14 · 1:12:20–1:12:30",
+    );
+    fireEvent.click(screen.getByRole("radio", { name: "3 Pick" }));
+    expect(screen.getByTestId("stage-line").textContent).toBe(
+      "The highest peak becomes a clip.",
+    );
+  });
+
+  it("numbers an older ranged result without saved scores the same way", async () => {
+    await renderWith({ ...RANGED, window_scores: null });
+    fireEvent.keyDown(screen.getByTestId("example-chart"), { key: "Home" });
+    expect(screen.getByTestId("example-readout").textContent).toBe(
+      "Piece 1 of 14 · 1:10:10–1:10:20",
+    );
+  });
+
+  it("draws only the voice in the picture when chat is missing", async () => {
+    await renderWith({
+      ...RESULT,
+      activity: { ...RESULT.activity!, chat: null },
+    });
+    const hero = screen.getByTestId("hero-visual");
+    expect(within(hero).queryByText("Chat speed")).toBeNull();
+    expect(within(hero).getByText("Voice loudness")).toBeTruthy();
+    fireEvent.keyDown(hero, { key: "ArrowRight" });
+    const readout = screen.getByTestId("hero-readout").textContent ?? "";
+    expect(readout).toMatch(/→ clip 1$/);
+    expect(readout.toLowerCase()).not.toContain("chat");
+  });
+
+  it("shows no clip cards in the picture when nothing stood out", async () => {
+    await renderWith({ ...RESULT, candidates: [] });
+    expect(screen.queryByRole("list", { name: "Top clips" })).toBeNull();
+    expect(screen.getByTestId("hero-readout").textContent).toBe(
+      "Nothing stood out enough to make a clip.",
+    );
+  });
+
+  it("keeps the spacing promise to score peaks and names moments viewers clipped", async () => {
+    await renderWith({
+      ...RESULT,
+      candidates: RESULT.candidates.map((c) =>
+        c.rank === 4 ? { ...c, source: "viewer_clips" as const } : c,
+      ),
+    });
+    fireEvent.click(screen.getByRole("radio", { name: "3 Pick" }));
+    expect(screen.getByTestId("stage-line").textContent).toBe(
+      "The 3 highest peaks, at least a minute apart, and 1 moment viewers clipped.",
+    );
+    const clips = within(
+      screen.getByRole("list", { name: "Clips, best first" }),
+    );
+    expect(clips.getAllByRole("link")[3].textContent).toContain(
+      "Viewers clipped this",
+    );
+    expect(clips.getAllByRole("link")[0].textContent).not.toContain(
+      "Viewers clipped this",
+    );
   });
 });

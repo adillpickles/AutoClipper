@@ -315,9 +315,9 @@ class WindowScores(_Model):
     mean over ``smooth_windows`` windows with partial edge windows (``min_samples=1``).
     ``peak_indices`` lists every unique snapped peak window (each smoothed local maximum moved
     to the highest raw score within its smoothing span) before ``min_gap_s`` non-max
-    suppression; ``kept_peak_indices`` is the subset that survived (ordered by raw score
-    descending, ties to earlier window start); ``candidate_peaks`` maps each returned candidate
-    to its peak window index.
+    suppression; ``kept_peak_indices`` is the subset that survived (suppression visits peaks by
+    raw score descending, ties to the earlier window; the list is in ascending window index);
+    ``candidate_peaks`` maps each returned candidate to its peak window index.
     """
 
     start_s: FiniteFloat = Field(ge=0)
@@ -389,7 +389,8 @@ class AnalysisResult(_Model):
     # (#354). Omitted when no windows were scored (`no_signals`), and in files saved before it.
     window_scores: WindowScores | None = Field(default=None, exclude_if=lambda v: v is None)
     # Merged Twitch viewer-clip moments across the whole VOD (#354), independent of returned
-    # candidates. Omitted when viewer clips were unavailable or in files saved before it.
+    # candidates, for consumers that need every moment, such as the sample export (#361).
+    # Omitted when viewer clips were unavailable or in files saved before it.
     viewer_moments: tuple[ViewerMoment, ...] | None = Field(
         default=None, exclude_if=lambda v: v is None
     )

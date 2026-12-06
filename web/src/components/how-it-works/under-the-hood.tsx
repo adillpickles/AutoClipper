@@ -7,7 +7,7 @@
 import { useId, useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
-import { FOCUS_RING } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { ChevronDownIcon } from "@/components/ui/icons";
 import {
   MODEL_ROWS,
@@ -29,20 +29,19 @@ export function UnderTheHood() {
 
   return (
     <section aria-label="Under the hood" className="flex flex-col gap-4">
-      <button
-        type="button"
+      <Button
+        variant="secondary"
+        size="lg"
         aria-expanded={open}
         aria-controls={panelId}
         onClick={() => setOpen((v) => !v)}
-        className={`flex min-h-11 w-full items-center justify-between gap-3 rounded-large bg-surface-panel px-4 text-left sm:px-5 ${FOCUS_RING}`}
+        className="self-start"
       >
-        <span className="text-base font-semibold text-ink-primary">
-          Under the hood
-        </span>
+        Under the hood
         <ChevronDownIcon
           className={`size-4 text-ink-secondary transition-transform duration-200 ${open ? "rotate-180" : ""}`}
         />
-      </button>
+      </Button>
 
       <div id={panelId} hidden={!open} className="flex flex-col gap-4">
         <div className="grid gap-3 sm:grid-cols-2">
