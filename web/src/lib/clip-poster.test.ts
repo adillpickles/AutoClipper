@@ -9,6 +9,7 @@ import {
   pickPoster,
   posterTime,
   posterTries,
+  registerPosterImage,
 } from "@/lib/clip-poster";
 
 describe("posterTime", () => {
@@ -94,60 +95,129 @@ describe("darkShare and pickPoster", () => {
   });
 });
 
+/** A fake hidden video: its frames are dark before `lightFrom` s; `stuckAfter` seeks never end. */
+function fakeVideo({
+  lightFrom = 0,
+  stuckAfter = Number.POSITIVE_INFINITY,
+}: { lightFrom?: number; stuckAfter?: number } = {}) {
+  const seeks: number[] = [];
+  const video = Object.assign(new EventTarget(), {
+    crossOrigin: "",
+    muted: false,
+    playsInline: false,
+    preload: "",
+    duration: 45,
+    videoWidth: 720,
+    videoHeight: 1280,
+    _time: 0,
+    _lightFrom: lightFrom,
+    _released: false,
+    removeAttribute: () => {
+      video._released = true;
+    },
+    load: () => undefined,
+  });
+  Object.defineProperty(video, "currentTime", {
+    get: () => video._time,
+    set: (t: number) => {
+      video._time = t;
+      seeks.push(t);
+      if (seeks.length > stuckAfter) return;
+      queueMicrotask(() => video.dispatchEvent(new Event("seeked")));
+    },
+  });
+  Object.defineProperty(video, "src", {
+    set: () =>
+      queueMicrotask(() => video.dispatchEvent(new Event("loadedmetadata"))),
+  });
+  return { video, seeks };
+}
+
+/** `document.createElement` hands out `videos` in order and canvases that draw them. */
+function useFakes(videos: ReturnType<typeof fakeVideo>["video"][]) {
+  const queue = [...videos];
+  const create = document.createElement.bind(document);
+  vi.spyOn(document, "createElement").mockImplementation((tag: string) => {
+    if (tag === "video") return queue.shift() as unknown as HTMLElement;
+    if (tag !== "canvas") return create(tag);
+    let drawn = videos[0];
+    return {
+      width: 0,
+      height: 0,
+      getContext: () => ({
+        drawImage: (source: typeof drawn) => {
+          drawn = source;
+        },
+        getImageData: () => ({
+          data: pixels(drawn._time < drawn._lightFrom ? 72 : 37),
+        }),
+      }),
+      toDataURL: () => `frame@${drawn._time}`,
+    } as unknown as HTMLElement;
+  });
+}
+
 describe("clipPoster", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
+  it("takes one seek for a clip that doesn't open dark, as before", async () => {
+    const light = fakeVideo();
+    useFakes([light.video]);
+    expect(await clipPoster("/light.mp4")).toBe("frame@1.5");
+    expect(light.seeks).toEqual([1.5]);
+    expect(light.video._released).toBe(true);
+  });
+
   it("skips a dark opening and keeps a later frame, with no change to the video", async () => {
     // A fake 45 s clip whose frames are dark until 10 s in.
-    const seeks: number[] = [];
-    const video = Object.assign(new EventTarget(), {
-      crossOrigin: "",
-      muted: false,
-      playsInline: false,
-      preload: "",
-      duration: 45,
-      videoWidth: 720,
-      videoHeight: 1280,
-      _time: 0,
-      removeAttribute: () => undefined,
-      load: () => undefined,
-    });
-    Object.defineProperty(video, "currentTime", {
-      get: () => video._time,
-      set: (t: number) => {
-        video._time = t;
-        seeks.push(t);
-        queueMicrotask(() => video.dispatchEvent(new Event("seeked")));
-      },
-    });
-    Object.defineProperty(video, "src", {
-      set: () =>
-        queueMicrotask(() => video.dispatchEvent(new Event("loadedmetadata"))),
-    });
-    const canvas = {
-      width: 0,
-      height: 0,
-      getContext: () => ({
-        drawImage: () => undefined,
-        getImageData: () => ({
-          data: pixels(video._time < 10 ? 72 : 37),
-        }),
-      }),
-      toDataURL: () => `frame@${video._time}`,
-    };
-    const create = document.createElement.bind(document);
-    vi.spyOn(document, "createElement").mockImplementation(
-      (tag: string) =>
-        (tag === "video"
-          ? video
-          : tag === "canvas"
-            ? canvas
-            : create(tag)) as unknown as HTMLElement,
-    );
-
+    const dark = fakeVideo({ lightFrom: 10 });
+    const later = fakeVideo({ lightFrom: 10 });
+    useFakes([dark.video, later.video]);
     expect(await clipPoster("/dark-opening.mp4")).toBe("frame@10");
-    expect(seeks).toEqual([1.5, 3, 4.5, 6, 8, 10]);
+    // The first try, then the rest on a new video once it's this clip's turn again.
+    expect(dark.seeks).toEqual([1.5]);
+    expect(later.seeks).toEqual([3, 4.5, 6, 8, 10]);
+    expect(dark.video._released).toBe(true);
+    expect(later.video._released).toBe(true);
+  });
+
+  it("tries a dark opening's later frames only after the other clips' first tries", async () => {
+    // Two dark clips take both places first; their later tries never finish here.
+    const darkA = fakeVideo({ lightFrom: 99 });
+    const darkB = fakeVideo({ lightFrom: 99 });
+    const lightA = fakeVideo();
+    const lightB = fakeVideo();
+    const searchA = fakeVideo({ lightFrom: 99, stuckAfter: 0 });
+    const searchB = fakeVideo({ lightFrom: 99, stuckAfter: 0 });
+    useFakes([
+      darkA.video,
+      darkB.video,
+      lightA.video,
+      lightB.video,
+      searchA.video,
+      searchB.video,
+    ]);
+    void clipPoster("/dark-a.mp4");
+    void clipPoster("/dark-b.mp4");
+    expect(
+      await Promise.all([
+        clipPoster("/light-a.mp4"),
+        clipPoster("/light-b.mp4"),
+      ]),
+    ).toEqual(["frame@1.5", "frame@1.5"]);
+    expect(darkA.seeks).toEqual([1.5]);
+    expect(darkA.video._released).toBe(true);
+    expect(lightB.seeks).toEqual([1.5]);
+  });
+
+  it("uses a registered poster image without loading the video", async () => {
+    const spy = vi.spyOn(document, "createElement");
+    registerPosterImage("/set/c001.mp4", "/set/c001-poster.jpg");
+    expect(await clipPoster("/set/c001.mp4", { width: 720 })).toBe(
+      "/set/c001-poster.jpg",
+    );
+    expect(spy).not.toHaveBeenCalled();
   });
 });

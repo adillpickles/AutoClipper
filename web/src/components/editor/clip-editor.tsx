@@ -286,6 +286,8 @@ export function ClipEditor() {
   const [lead, setLead] = useState<HTMLVideoElement | null>(null);
   const [playing, setPlaying] = useState(false);
   const [playheadS, setPlayheadS] = useState(0);
+  // A seek asked for before the preview loaded its metadata, applied once it has.
+  const pendingSeekS = useRef<number | null>(null);
   // The words the clip's render burned in (§ 6.9); `none` keeps the labelled sample.
   const [clipCaptions, setClipCaptions] = useState<ClipCaptionsState>({
     status: "loading",
@@ -869,6 +871,8 @@ export function ClipEditor() {
       return;
     }
     const clamped = Math.min(mediaEndS, Math.max(mediaStartS, vodTimeS));
+    // Before its metadata the video can't seek yet, and loading it would start at the trim.
+    pendingSeekS.current = element.readyState === 0 ? clamped : null;
     element.currentTime = Math.max(0, clamped - mediaStartS);
     setPlayheadS(clamped);
   }
@@ -931,7 +935,7 @@ export function ClipEditor() {
     if (element.videoWidth > 0 && element.videoHeight > 0) {
       setVideoSize({ width: element.videoWidth, height: element.videoHeight });
     }
-    seekToVodTime(trim.startS);
+    seekToVodTime(pendingSeekS.current ?? trim.startS);
   }
 
   function clearStaleRender() {

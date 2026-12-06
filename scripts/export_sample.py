@@ -15,8 +15,10 @@ The set it writes:
                                  "curation": {"<job_id>": SampleCuration}}
     jobs/<job_id>.json          {"job": Job, "result": AnalysisResult, "curation": ...,
                                  "candidates": {"<candidate_id>": {"media", "framing",
-                                                "timeline", "captions", "export"}}}
+                                                "timeline", "captions", "export",
+                                                "poster_url"}}}
     media/<job_id>/<id>.mp4     the 9:16 clip, re-encoded for the web
+    media/<job_id>/<id>-poster.jpg      the clip's poster frame (`write_poster`)
     media/<job_id>/<id>-source.mp4      the 16:9 video around the moment (editor, timeline)
     media/<job_id>/<id>-filmstrip.jpg   the editor timeline's frames
     media/<job_id>/thumbnail.jpg, avatar.<ext>
@@ -580,6 +582,7 @@ def public_entry(entry: Mapping[str, Any]) -> dict[str, Any]:
         },
         "captions": _public_captions(entry["captions"]),
         "export": {**export, "error": None, "progress": None},
+        "poster_url": entry.get("poster_url"),
     }
 
 
@@ -1087,6 +1090,90 @@ def _encode(source: Path, target: Path, encode: Sequence[str], *, span: tuple[fl
     run_command(command, timeout_s=max(120.0, duration_s * 20))
 
 
+# A clip's poster: the same rule as the web app's `web/src/lib/clip-poster.ts`, so a set's posters
+# match what the app would grab itself. The first try is a little way in; while a frame is mostly
+# dark (a cutscene, a fade), later ones inside the clip's first part are tried.
+POSTER_WIDTH: Final = 540
+_POSTER_LATER_TRIES_S: Final = (1.5, 3.0, 4.5, 6.5, 8.5, 10.5)
+_POSTER_TRY_WITHIN: Final = 0.4
+_DARK_LUMA: Final = 32
+DARK_FRAME_SHARE: Final = 0.5
+# Frames are judged at this size (raw RGB): plenty for a share of dark pixels.
+_JUDGE_SIZE: Final = (90, 160)
+
+
+def poster_tries(duration_s: float) -> list[float]:
+    """The times a clip's poster is tried at, in order (`posterTries` in the web app)."""
+    if not math.isfinite(duration_s) or duration_s <= 0:
+        return [0.0]
+    last = max(0.0, duration_s - 0.1)
+    first = min(1.5, duration_s * 0.3, last)
+    limit = min(last, first + duration_s * _POSTER_TRY_WITHIN)
+    return [first, *(first + s for s in _POSTER_LATER_TRIES_S if first + s <= limit)]
+
+
+def dark_share(rgb: bytes) -> float:
+    """The share of pixels in raw RGB24 `rgb` that are near black (luma below 32)."""
+    total = len(rgb) // 3
+    if total == 0:
+        return 0.0
+    dark = sum(
+        1
+        for i in range(0, total * 3, 3)
+        if 0.299 * rgb[i] + 0.587 * rgb[i + 1] + 0.114 * rgb[i + 2] < _DARK_LUMA
+    )
+    return dark / total
+
+
+def pick_poster(shares: Sequence[float], tries: int) -> int | None:
+    """The first try that isn't mostly dark, else the least dark (earliest of equals).
+
+    `None` while a later try might still do better (`pickPoster` in the web app).
+    """
+    for n, share in enumerate(shares):
+        if share <= DARK_FRAME_SHARE:
+            return n
+    if len(shares) < tries:
+        return None
+    return min(range(len(shares)), key=lambda n: (shares[n], n))
+
+
+def write_poster(clip: Path, target: Path, duration_s: float, work: Path) -> float:
+    """Write `clip`'s poster frame to `target` as a JPEG; return the time it was taken at.
+
+    Frames are only read from the finished MP4: nothing is rendered or encoded again.
+    """
+    tries = poster_tries(duration_s)
+    shares: list[float] = []
+    raw = work / f"{target.stem}.rgb"
+    picked: int | None = None
+    try:
+        while picked is None:
+            at = tries[len(shares)]
+            width, height = _JUDGE_SIZE
+            run_command(
+                ffmpeg_command(
+                    "-y", "-ss", f"{at:.3f}", "-i", clip, "-frames:v", "1",
+                    "-vf", f"scale={width}:{height},format=rgb24", "-f", "rawvideo", raw,
+                ),
+                timeout_s=60,
+            )  # fmt: skip
+            shares.append(dark_share(raw.read_bytes()))
+            picked = pick_poster(shares, len(tries))
+    finally:
+        raw.unlink(missing_ok=True)
+    at = tries[picked]
+    target.parent.mkdir(parents=True, exist_ok=True)
+    run_command(
+        ffmpeg_command(
+            "-y", "-ss", f"{at:.3f}", "-i", clip, "-frames:v", "1",
+            "-vf", f"scale={POSTER_WIDTH}:-2", "-q:v", "4", target,
+        ),
+        timeout_s=60,
+    )  # fmt: skip
+    return at
+
+
 def _fetch_image(client: httpx.Client, urls: Sequence[str], target: Path) -> bool:
     """Save the first of `urls` that answers with an image; False when none does."""
     for url in urls:
@@ -1255,6 +1342,8 @@ def export_job(
                 drop(cid, "language", f"final MP4: {len(flagged)} blocked word(s)")
                 continue
 
+        poster_path = media_dir / f"{cid}-poster.jpg"
+        poster_at = write_poster(clip_path, poster_path, clip_s, work)
         filmstrip = timeline["filmstrip"]
         if filmstrip["status"] == "ready" and filmstrip.get("url"):
             strip_path = media_dir / f"{cid}-filmstrip.jpg"
@@ -1262,6 +1351,7 @@ def export_job(
             filmstrip = {**filmstrip, "url": _relative(strip_path, out)}
         entries[cid] = public_entry(
             {
+                "poster_url": _relative(poster_path, out),
                 "media": {
                     **media,
                     "preview": {
@@ -1280,7 +1370,8 @@ def export_job(
         )
         lines_per_clip[cid] = len(captions.get("lines") or [])
         report(
-            f"  {cid}: kept (#{candidate['rank']}, {lines_per_clip[cid]} caption lines): "
+            f"  {cid}: kept (#{candidate['rank']}, {lines_per_clip[cid]} caption lines, "
+            f"poster at {poster_at:.1f}s): "
             f"{text or '(no words)'}"
         )
         review.add("   KEPT")
@@ -1544,6 +1635,16 @@ def build_sample_manifest(folder: Path) -> SampleManifest:
                             allowed_suffixes=_IMAGE_SUFFIXES,
                         )
                     )
+            if entry.get("poster_url") is not None:
+                files.add(
+                    _validate_media_ref(
+                        folder,
+                        root_resolved,
+                        entry.get("poster_url"),
+                        where=f"{job_rel}.candidates[{cid}].poster_url",
+                        allowed_suffixes=_IMAGE_SUFFIXES,
+                    )
+                )
 
             captions_obj = entry.get("captions")
             packaged = PackagedExport(

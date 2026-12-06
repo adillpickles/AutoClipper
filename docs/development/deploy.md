@@ -9,7 +9,7 @@ slow CPU jobs). The landing page links to it; its deployment is described with t
 
 Sample mode serves a static set of real analyses: one JSON per job in the API contract's shapes,
 the 9:16 clips, the 16:9 video around each moment (the editor and the timeline play it), the
-editor timeline's frames, the thumbnails and the activity data. `scripts/export_sample.py` copies
+editor timeline's frames, each clip's poster frame, the thumbnails and the activity data. `scripts/export_sample.py` copies
 the chosen jobs' records and media into a disposable sandbox (never writing to the source
 library), runs the backend in-process over that copy, renders multi-page cue contact sheets for
 visual caption review, and packs the approved set into a zip.
@@ -82,6 +82,10 @@ uv run python scripts/export_sample.py \
   side) 1280×720, both CRF-capped near 3 Mbit/s (`--clip-bitrate`, `--source-bitrate`,
   `--source-height`), so a 45 s clip and its source are about 15–38 MB together. Media never go
   into git: `web/public/sample/` and `artifacts/` are git-ignored.
+- Each clip gets a poster image (`<id>-poster.jpg`, 540 px wide), a frame read from the finished
+  MP4 with the app's rule (1.5 s in, or for a dark opening the first later try that isn't mostly
+  black). The app shows it instead of loading the video to grab a frame; sets without posters
+  (v1) still grab one.
 
 ### Step 3: visually review burned-in captions and approve
 
@@ -120,7 +124,7 @@ uv run python scripts/export_sample.py \
 - `--zip` is a new `.zip` path that does not already exist and does not overlap `--out` or any
   supplied source roots (written to an exclusively created unique partial before moving into place);
 - `--out` contains **only** the explicit structured manifest files (`index.json`, the listed
-  `jobs/<job_id>.json` files, validated candidate MP4/preview/filmstrip assets and job artwork;
+  `jobs/<job_id>.json` files, validated candidate MP4/preview/filmstrip/poster assets and job artwork;
   index export entries must match validated candidate exports, and any stray file fails);
 - every listed job carries both `#360`'s `window_scores` and `viewer_moments` (unless
   `--allow-legacy-results` is passed); and

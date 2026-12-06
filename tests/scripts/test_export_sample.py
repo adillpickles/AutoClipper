@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 import shutil
 import zipfile
 from collections.abc import Callable, Iterator, Sequence
@@ -317,7 +318,14 @@ def fake_encode(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, tuple[float,
         shutil.copyfile(source, target)
         calls.append((target.name, span))
 
+    def poster(clip: Path, target: Path, duration_s: float, work: Path) -> float:
+        del clip, duration_s, work
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"\xff\xd8poster")
+        return 1.5
+
     monkeypatch.setattr(es, "_encode", encode)
+    monkeypatch.setattr(es, "write_poster", poster)
     return calls
 
 
@@ -372,6 +380,8 @@ def test_export_job_renumbers_kept_ranks_screens_captions_and_reports_full_text(
     assert entry["media"]["preview"]["media_start_s"] == 700.0 - es.SOURCE_PAD_S
     assert entry["media"]["export"]["max_end_s"] == 730.0 + es.SOURCE_PAD_S
     assert entry["timeline"]["filmstrip"]["url"] == f"media/{JOB_ID}/c004-filmstrip.jpg"
+    assert entry["poster_url"] == f"media/{JOB_ID}/c004-poster.jpg"
+    assert (out / "media" / JOB_ID / "c004-poster.jpg").is_file()
     assert ("c004-source.mp4", (30.0 - es.SOURCE_PAD_S, 60.0 + es.SOURCE_PAD_S)) in fake_encode
     assert summary["thumbnail_url"] == f"media/{JOB_ID}/thumbnail.jpg"
     assert summary["profile_image_url"] == f"media/{JOB_ID}/avatar.png"
@@ -2110,3 +2120,47 @@ def test_write_zip_stores_media_and_deflates_json(tmp_path: Path) -> None:
         assert set(infos) == {"index.json", f"jobs/{JOB_ID}.json", f"media/{JOB_ID}/c004.mp4"}
         assert infos[f"media/{JOB_ID}/c004.mp4"].compress_type == zipfile.ZIP_STORED
         assert infos["index.json"].compress_type == zipfile.ZIP_DEFLATED
+
+
+def test_poster_rule_matches_the_web_app() -> None:
+    # Same tries as `posterTries(duration, posterTime(duration))` in web/src/lib/clip-poster.ts.
+    assert es.poster_tries(45) == [1.5, 3.0, 4.5, 6.0, 8.0, 10.0, 12.0]
+    assert es.poster_tries(10) == [1.5, 3.0, 4.5]
+    assert es.poster_tries(2) == pytest.approx([0.6])
+    assert es.poster_tries(0) == [0.0]
+    assert es.poster_tries(math.nan) == [0.0]
+    black, grey = bytes([5, 5, 5]), bytes([140, 140, 140])
+    assert es.dark_share(black * 70 + grey * 30) == pytest.approx(0.7)
+    assert es.dark_share(b"") == 0.0
+    # Kai's #1 opens on a dark cutscene: the first tries are dark, a later one isn't.
+    assert es.pick_poster([0.72, 0.7], 7) is None
+    assert es.pick_poster([0.72, 0.7, 0.37], 7) == 2
+    assert es.pick_poster([0.2], 7) == 0
+    # Every try dark: the least dark, the earliest of equals.
+    assert es.pick_poster([0.7, 0.68, 0.68], 3) == 1
+
+
+def test_write_poster_skips_a_dark_opening_on_a_real_mp4(tmp_path: Path) -> None:
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("needs FFmpeg")
+    from autoclipper.ffmpeg import ffmpeg_command, run_command
+
+    clip = tmp_path / "clip.mp4"
+    # 20 s of grey, black for its first 4 s.
+    run_command(
+        ffmpeg_command(
+            "-y", "-f", "lavfi", "-i", "color=c=gray:s=180x320:d=20:r=10",
+            "-vf", "drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill:enable='lt(t,4)'",
+            "-pix_fmt", "yuv420p", clip,
+        ),
+        timeout_s=120,
+    )  # fmt: skip
+    before = clip.read_bytes()
+    target = tmp_path / "media" / "c001-poster.jpg"
+    work = tmp_path / "work"
+    work.mkdir()
+
+    assert es.write_poster(clip, target, 20.0, work) == pytest.approx(4.5)
+    assert target.read_bytes()[:2] == b"\xff\xd8"
+    assert clip.read_bytes() == before
+    assert list(work.iterdir()) == []

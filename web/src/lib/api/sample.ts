@@ -27,6 +27,7 @@ import type {
   VodInfo,
 } from "@/lib/api/types";
 import { CAPTION_STYLES } from "@/lib/api/types";
+import { registerPosterImage } from "@/lib/clip-poster";
 import { DEFAULT_PROFILE_SETTINGS } from "@/lib/profiles";
 import {
   openSampleNote,
@@ -71,6 +72,8 @@ export interface SampleCandidate {
   timeline: ClipTimeline;
   captions: ClipCaptions;
   export: Export;
+  /** The finished clip's poster image (sets from v2 on); older sets grab a frame instead. */
+  poster_url?: string | null;
 }
 
 /** `jobs/<job_id>.json`. */
@@ -230,6 +233,7 @@ function resolveJob(doc: SampleJob, base: string): SampleJob {
         ...entry.export,
         download_url: sampleUrl(base, entry.export.download_url),
       },
+      poster_url: sampleUrl(base, entry.poster_url ?? null),
     };
   }
   return { ...doc, candidates };
@@ -452,6 +456,11 @@ export function createSampleClient(
       doc = fetchJson<SampleJob>(`jobs/${encodeURIComponent(jobId)}.json`).then(
         (data) => {
           const resolved = resolveJob(data, base);
+          for (const entry of Object.values(resolved.candidates)) {
+            if (entry.poster_url && entry.export.download_url) {
+              registerPosterImage(entry.export.download_url, entry.poster_url);
+            }
+          }
           return {
             ...resolved,
             result: normalizeSampleResult(resolved.result),

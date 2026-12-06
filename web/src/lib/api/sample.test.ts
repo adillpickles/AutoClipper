@@ -28,6 +28,7 @@ import type {
   Export,
   JobSummary,
 } from "@/lib/api/types";
+import { clipPoster } from "@/lib/clip-poster";
 import {
   blockInSample,
   closeSampleNote,
@@ -295,6 +296,28 @@ describe("the sample client", () => {
       (error: unknown) =>
         error instanceof ApiRequestError &&
         error.error.code === "candidate_not_found",
+    );
+  });
+
+  it("uses a set's poster images for its clips", async () => {
+    const withPoster: SampleJob = {
+      ...JOB_A,
+      candidates: {
+        c001: {
+          ...JOB_A.candidates.c001,
+          poster_url: "media/job_a/c001-poster.jpg",
+        },
+      },
+    };
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) =>
+      String(input) === "/sample/index.json"
+        ? Response.json(INDEX)
+        : Response.json(withPoster),
+    ) as unknown as typeof fetch;
+    const client = createSampleClient({ fetchImpl });
+    await client.getJob("job_a");
+    expect(await clipPoster("/sample/media/job_a/c001.mp4")).toBe(
+      "/sample/media/job_a/c001-poster.jpg",
     );
   });
 
