@@ -671,6 +671,23 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
+def _launcher_env(tmp_path: Path) -> dict[str, str]:
+    """Return an environment whose user profile lives in ``tmp_path``.
+
+    The launcher keeps per-user state in an AutoClipper/state folder under LOCALAPPDATA. Windows
+    only redirects that folder when both ``USERPROFILE`` and ``LOCALAPPDATA`` point elsewhere,
+    so tests set both and never write to the real profile.
+    """
+    profile = tmp_path / "profile"
+    local = profile / "AppData" / "Local"
+    roaming = profile / "AppData" / "Roaming"
+    local.mkdir(parents=True, exist_ok=True)
+    roaming.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ)
+    env.update(USERPROFILE=str(profile), LOCALAPPDATA=str(local), APPDATA=str(roaming))
+    return env
+
+
 def _win_pid_alive(pid: int) -> bool:
     kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
     handle = kernel32.OpenProcess(0x1000 | 0x00100000, False, pid)
@@ -806,7 +823,7 @@ def test_windows_launcher_setup_keeps_python_private_and_reports_plain_progress(
     uv_log = tmp_path / "uv-args.txt"
     data_dir = tmp_path / "data-setup"
     launcher_log = data_dir / "logs" / "launcher.log"
-    env = dict(os.environ)
+    env = _launcher_env(tmp_path)
     env["STUB_UV_LOG"] = str(uv_log)
     proc = subprocess.Popen(
         [
@@ -866,7 +883,7 @@ def test_windows_launcher_reports_failing_server_log_and_handles_port_collisions
 
     def _run_failure(name: str, extra_env: dict[str, str], *, strict: bool = False) -> str:
         data_dir = tmp_path / f"data-{name}"
-        env = dict(os.environ)
+        env = _launcher_env(tmp_path)
         env["AUTOCLIPPER_LAUNCHER_READINESS_TIMEOUT_S"] = "2"
         env.update(extra_env)
         cmd = [
@@ -1030,7 +1047,7 @@ def test_windows_launcher_survives_minimize_and_recovers_from_forced_restart(
     web_port = _free_port()
     api_port = _free_port()
 
-    env = dict(os.environ)
+    env = _launcher_env(tmp_path)
     env["STUB_BROWSER_STATE"] = str(state_file)
     cmd = [
         str(launcher_exe),
@@ -1420,7 +1437,7 @@ def test_windows_launcher_bind_retry_kills_descendant_api_listener_before_retryi
     fail_marker = tmp_path / "web-failed-once.txt"
     launcher_log = data_dir / "logs" / "launcher.log"
 
-    env = dict(os.environ)
+    env = _launcher_env(tmp_path)
     env["STUB_API_CHILD_EXE"] = str(api_child_exe)
     env["STUB_API_RECORD_FILE"] = str(record_file)
     env["STUB_WEB_FAIL_ONCE_FILE"] = str(fail_marker)
@@ -1503,7 +1520,7 @@ def test_windows_launcher_stops_when_tracked_app_window_closes_despite_second_wi
     data_dir = tmp_path / "data-two-win"
     state_file = tmp_path / "two-win-state.txt"
     launcher_log = data_dir / "logs" / "launcher.log"
-    env = dict(os.environ)
+    env = _launcher_env(tmp_path)
     env["STUB_BROWSER_STATE"] = str(state_file)
 
     user32 = ctypes.windll.user32  # type: ignore[attr-defined]
@@ -1576,11 +1593,10 @@ def test_windows_launcher_clears_stale_browser_without_record_and_spares_other_e
     # Compute the exact user-private state file path so we can remove it before restarting.
     norm_data = str(data_dir.resolve()).rstrip("\\/").lower()
     instance_key = hashlib.sha256(norm_data.encode("utf-8")).hexdigest()[:16]
-    local_app_data = Path(os.environ["LOCALAPPDATA"])
-    record_path = local_app_data / "AutoClipper" / "state" / f"browser-{instance_key}.txt"
-
-    env = dict(os.environ)
+    env = _launcher_env(tmp_path)
     env["STUB_BROWSER_STATE"] = str(state_file)
+    local_app_data = Path(env["LOCALAPPDATA"])
+    record_path = local_app_data / "AutoClipper" / "state" / f"browser-{instance_key}.txt"
     cmd = [
         str(launcher_exe),
         "--browser",
@@ -1634,7 +1650,7 @@ def test_windows_launcher_clears_stale_browser_without_record_and_spares_other_e
         # - conflicting duplicate switches,
         # - single-dash and slash aliases,
         # - drive-relative and current-drive-relative paths.
-        decoy_env = dict(os.environ)
+        decoy_env = dict(env)
         decoy_env.pop("STUB_BROWSER_STATE", None)
         decoy_arg_lists = [
             [r"--user-data-dir=C:\bad<>|path"],
