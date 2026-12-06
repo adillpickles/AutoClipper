@@ -1,8 +1,8 @@
 "use client";
 
-// The step-by-step for one clip on `/how-it-works` (#354): its peak against the stream, the sum
-// that made its score, the rules that touched it and its rank. Every number is one the result
-// saved; the meters and the ladder carry most of it, so the words stay short.
+// The step-by-step for one clip on `/how-it-works` (#354): its peak's readings turned into points
+// and a score (one picture), the rules that touched it and its rank. Every number is one the
+// result saved; the bars and the ladder carry most of it, so the words stay short.
 
 import { useEffect, useState, type ReactNode } from "react";
 
@@ -11,20 +11,17 @@ import { CloseIcon } from "@/components/ui/icons";
 import { formatTime } from "@/lib/format";
 import { pickWhy, type ClipPick, type Explanation } from "@/lib/how-it-works";
 import {
-  decibels,
   factorWords,
   fixed,
   hasSignals,
-  levelWords,
   pieceMath,
   ruleWords,
   scoreLadder,
   type PieceMath,
-  type SignalMath,
 } from "@/lib/how-it-works-math";
 import { usePrefersReducedMotion } from "@/lib/use-reduced-motion";
 
-import { ClipSum } from "./clip-sum";
+import { PointsBars } from "./points-bars";
 
 interface Step {
   key: string;
@@ -34,60 +31,6 @@ interface Step {
 
 function capital(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
-}
-
-function chatRate(value: number): string {
-  return `${fixed(value, value < 10 ? 1 : 0)}/s`;
-}
-
-/**
- * One reading against the stream: the fill is this clip, the tick the stream's average, on a
- * scale from 0 to twice the average (or the reading, when higher).
- */
-function Meter({
-  label,
-  signal,
-  kind,
-  here,
-  usual,
-}: {
-  label: string;
-  signal: SignalMath;
-  kind: "chat" | "voice";
-  here: string;
-  usual: string;
-}) {
-  const top = Math.max(signal.value ?? 0, 2 * signal.mean);
-  const at = (v: number) => (top > 0 ? Math.min(1, Math.max(0, v / top)) : 0);
-  const color = kind === "chat" ? "bg-signal" : "bg-loudness";
-  return (
-    <span className="flex flex-col gap-1">
-      <span className="flex flex-wrap items-baseline justify-between gap-x-2">
-        <span className="text-sm text-ink-primary">
-          {label} ·{" "}
-          {signal.z === null
-            ? "no reading, counts as 0"
-            : levelWords(signal.z, kind)}
-        </span>
-        <span className="text-2xs text-ink-tertiary tabular-nums">
-          {here} · usual {usual}
-        </span>
-      </span>
-      <span
-        aria-hidden="true"
-        className="relative block h-2 w-full rounded-full bg-surface-control"
-      >
-        <span
-          className={`absolute inset-y-0 left-0 rounded-full ${color}`}
-          style={{ width: `${at(signal.value ?? 0) * 100}%` }}
-        />
-        <span
-          className="absolute -inset-y-1 w-0.5 rounded-full bg-ink-primary"
-          style={{ left: `calc(${at(signal.mean) * 100}% - 1px)` }}
-        />
-      </span>
-    </span>
-  );
 }
 
 /** The picks' scores as bars, best first, with this clip's bar lit. */
@@ -116,33 +59,25 @@ function Ladder({ picks, rank }: { picks: readonly ClipPick[]; rank: number }) {
   );
 }
 
-function scoreStep(
+/** Whether the points picture explains this result's score: a sum of the saved signals. */
+function pointsExplain(
+  e: Explanation,
+  math: PieceMath | null,
+): math is PieceMath {
+  return !e.trainedModel && e.scoredFrom !== "random" && hasSignals(math);
+}
+
+/** The score in words, for scores that aren't a sum of the saved signals. */
+function scoreLine(
   e: Explanation,
   pick: ClipPick,
   math: PieceMath | null,
-): Step {
-  const title = "Score";
-  if (e.scoredFrom === "random") {
-    return {
-      key: "score",
-      title,
-      body: `A random score: ${fixed(pick.rankScore)}.`,
-    };
-  }
-  if (e.trainedModel || !hasSignals(math)) {
-    return {
-      key: "score",
-      title,
-      body: e.trainedModel
-        ? `A trained model scored it ${fixed(math?.base ?? pick.rankScore)}.`
-        : `It scored ${fixed(pick.rankScore)}.`,
-    };
-  }
-  return {
-    key: "score",
-    title,
-    body: <ClipSum e={e} math={math} />,
-  };
+): string {
+  if (e.scoredFrom === "random")
+    return `A random score: ${fixed(pick.rankScore)}.`;
+  if (e.trainedModel)
+    return `A trained model scored it ${fixed(math?.base ?? pick.rankScore)}.`;
+  return `It scored ${fixed(pick.rankScore)}.`;
 }
 
 /** Only the rules that touched this clip, one short line each. */
@@ -169,43 +104,24 @@ function rankLine(rank: number): string {
 export function clipSteps(e: Explanation, pick: ClipPick): Step[] {
   const math = pieceMath(e.trace, pick.peakIndex ?? -1, e.durationS);
   const steps: Step[] = [];
-  if (hasSignals(math)) {
+  if (pointsExplain(e, math)) {
     steps.push({
-      key: "vs",
+      key: "points",
       title: `Peak ${formatTime(math.startS)} vs the stream`,
-      body: (
-        <span className="flex flex-col gap-2.5">
-          {math.chat && (
-            <Meter
-              label="Chat"
-              signal={math.chat}
-              kind="chat"
-              here={
-                math.chat.value === null ? "no chat" : chatRate(math.chat.value)
-              }
-              usual={chatRate(math.chat.mean)}
-            />
-          )}
-          {math.loudness && (
-            <Meter
-              label="Voice"
-              signal={math.loudness}
-              kind="voice"
-              here={decibels(math.loudness.value)}
-              usual={decibels(math.loudness.mean)}
-            />
-          )}
-        </span>
-      ),
+      body: <PointsBars e={e} math={math} />,
     });
   } else {
     steps.push({
-      key: "vs",
+      key: "moment",
       title: `At ${formatTime(pick.startS)}`,
       body: `${pickWhy(pick)}.`,
     });
+    steps.push({
+      key: "score",
+      title: "Score",
+      body: scoreLine(e, pick, math),
+    });
   }
-  steps.push(scoreStep(e, pick, math));
   const rules = ruleLines(pick, math);
   if (rules.length > 0) {
     steps.push({

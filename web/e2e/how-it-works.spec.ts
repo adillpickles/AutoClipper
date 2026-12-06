@@ -11,12 +11,18 @@ test("explains a finished analysis at 375 px", async ({ page }) => {
   await expect(page.getByText(/Top \d+/)).toBeVisible({ timeout: 60_000 });
 
   await page.setViewportSize({ width: 375, height: 812 });
-  // It's opened from Settings → Help, not the navigation.
+  // It's opened from Settings → Help, not the navigation: on a phone, the row of groups on top
+  // jumps to Help.
   await page.goto("/settings");
   await page
-    .getByRole("region", { name: "Help" })
-    .getByRole("link", { name: /How it works/ })
+    .getByRole("navigation", { name: "Settings groups" })
+    .getByRole("link", { name: "Help" })
     .click();
+  const howItWorks = page
+    .getByRole("region", { name: "Help" })
+    .getByRole("link", { name: /How it works/ });
+  await expect(howItWorks).toBeInViewport();
+  await howItWorks.click();
   await expect(page).toHaveURL(/\/how-it-works$/);
 
   await expect(

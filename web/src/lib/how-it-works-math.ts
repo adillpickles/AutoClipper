@@ -5,7 +5,7 @@
 
 import type { WindowScores } from "@/lib/api/types";
 
-import type { ClipPick, Explanation } from "./how-it-works";
+import type { ClipPick, Explanation, ScoredFrom } from "./how-it-works";
 
 /** One family's numbers for one piece. `z` is `null` where the scorer counted it as 0. */
 export interface SignalMath {
@@ -102,12 +102,18 @@ export function dbOf(rms: number | null): number | null {
   return rms !== null && rms > 0 ? 20 * Math.log10(rms) : null;
 }
 
-/** "−12 dB" (a true minus sign) for a 0–1 RMS level, or "silent". */
-export function decibels(rms: number | null): string {
-  const db = dbOf(rms);
-  if (db === null) return "silent";
-  const n = Math.round(db);
-  return `${n < 0 ? "−" : ""}${Math.abs(n)} dB`;
+/**
+ * The voice against the stream's usual level in words that can't be misread: "8 dB louder than
+ * usual", "3 dB quieter than usual", "as loud as usual", or "silent". Never a negative dB value.
+ */
+export function louderWords(rms: number | null, usualRms: number): string {
+  const here = dbOf(rms);
+  if (here === null) return "silent";
+  const usual = dbOf(usualRms);
+  if (usual === null) return "louder than usual";
+  const diff = Math.round(here - usual);
+  if (diff === 0) return "as loud as usual";
+  return `${Math.abs(diff)} dB ${diff > 0 ? "louder" : "quieter"} than usual`;
 }
 
 const RULE_WORDS: Record<string, string> = {
@@ -157,7 +163,8 @@ export function roundedSum(
     diff -= step;
   }
   const show = (n: number) =>
-    (n / unit).toFixed(decimals).replace(/^-0\./, "0.");
+    // A negative zero ("-0.00") shows as "0.00"; "-0.40" keeps its sign.
+    (n / unit).toFixed(decimals).replace(/^-(0\.0*)$/, "$1");
   return { parts: rounded.map(show), total: show(shownTotal) };
 }
 
@@ -170,18 +177,67 @@ export function fixed(n: number, decimals = 2): string {
 /** How far from usual (in usual spreads) a reading must be to count as above or below it. */
 export const LEVEL_Z = 0.25;
 
-const LEVEL_UP = { chat: "busier", voice: "louder" } as const;
-const LEVEL_DOWN = { chat: "calmer", voice: "quieter" } as const;
+/** One signal's share of a piece's score, in points (its z-score). */
+export interface PointPart {
+  kind: "chat" | "voice";
+  points: number;
+  /** As shown: "+0.73", "−0.40" (a true minus); the shown parts add up to the shown total. */
+  shown: string;
+  /** Where its segment of the joined score bar starts and ends, in points. */
+  from: number;
+  to: number;
+}
+
+export interface ScorePoints {
+  parts: PointPart[];
+  total: number;
+  shownTotal: string;
+  /** The shared scale of every bar, in points: it holds 0, each part and the joined bar. */
+  lo: number;
+  hi: number;
+}
+
+function signed(text: string): string {
+  if (text.startsWith("-")) return `−${text.slice(1)}`;
+  return /^0\.0*$/.test(text) ? text : `+${text}`;
+}
 
 /**
- * A piece's z-score in a few plain words: "usual", then "a bit", "much" or "far" busier (chat)
- * or louder (voice), at 0.25, 1.5 and 3 usual spreads from the stream's average.
+ * A piece's score as points: each signal the scorer added (a reading with no z counts as 0),
+ * end to end on one scale. Shown numbers add up to the shown total (`roundedSum`).
  */
-export function levelWords(z: number, kind: "chat" | "voice"): string {
-  const size = Math.abs(z);
-  if (size < LEVEL_Z) return "usual";
-  const how = size < 1.5 ? "a bit" : size < 3 ? "much" : "far";
-  return `${how} ${z > 0 ? LEVEL_UP[kind] : LEVEL_DOWN[kind]}`;
+export function scorePoints(
+  math: PieceMath,
+  scoredFrom: ScoredFrom,
+): ScorePoints {
+  const raw: { kind: "chat" | "voice"; points: number }[] = [];
+  if (math.chat && scoredFrom !== "voice")
+    raw.push({ kind: "chat", points: math.chat.z ?? 0 });
+  if (math.loudness && scoredFrom !== "chat")
+    raw.push({ kind: "voice", points: math.loudness.z ?? 0 });
+  const shown = roundedSum(
+    raw.map((r) => r.points),
+    math.base,
+  );
+  let at = 0;
+  let lo = 0;
+  let hi = 0;
+  const parts = raw.map((r, i) => {
+    const from = at;
+    at += r.points;
+    lo = Math.min(lo, r.points, at);
+    hi = Math.max(hi, r.points, at);
+    return { ...r, shown: signed(shown.parts[i]), from, to: at };
+  });
+  lo = Math.min(lo, math.base);
+  hi = Math.max(hi, math.base);
+  return {
+    parts,
+    total: math.base,
+    shownTotal: shown.total.replace(/^-/, "−"),
+    lo,
+    hi,
+  };
 }
 
 /** A high peak that didn't become a clip, and why. */

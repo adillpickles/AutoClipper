@@ -4,14 +4,13 @@ import type { AnalysisResult, WindowScores } from "@/lib/api/types";
 import { explain } from "@/lib/how-it-works";
 import {
   dbOf,
-  decibels,
   factorWords,
   fixed,
   hasSignals,
-  LEVEL_Z,
-  levelWords,
+  louderWords,
   pieceMath,
   roundedSum,
+  scorePoints,
   ruleWords,
   scoreLadder,
   skippedPeaks,
@@ -90,6 +89,11 @@ describe("words and numbers", () => {
       parts: ["1.01", "2.00"],
       total: "3.01",
     });
+    // A part between −1 and 0 keeps its sign.
+    expect(roundedSum([-0.4, 1.2], 0.8)).toEqual({
+      parts: ["-0.40", "1.20"],
+      total: "0.80",
+    });
     expect(roundedSum([-0.001, 0.5], 0.499)).toEqual({
       parts: ["0.00", "0.50"],
       total: "0.50",
@@ -107,18 +111,6 @@ describe("words and numbers", () => {
   });
 
   it("puts z-scores, rules and shares in plain words", () => {
-    expect(levelWords(0, "chat")).toBe("usual");
-    expect(levelWords(LEVEL_Z - 0.01, "voice")).toBe("usual");
-    expect(levelWords(LEVEL_Z, "chat")).toBe("a bit busier");
-    expect(levelWords(0.73, "chat")).toBe("a bit busier");
-    expect(levelWords(1.5, "voice")).toBe("much louder");
-    expect(levelWords(2.99, "chat")).toBe("much busier");
-    expect(levelWords(5.36, "voice")).toBe("far louder");
-    expect(levelWords(-0.5, "chat")).toBe("a bit calmer");
-    expect(levelWords(-3.2, "voice")).toBe("far quieter");
-    expect(decibels(0.251)).toBe("−12 dB");
-    expect(decibels(1)).toBe("0 dB");
-    expect(decibels(0)).toBe("silent");
     expect(ruleWords(["stream_start", "silent_audio"])).toBe(
       "near the stream’s start and the audio was silent",
     );
@@ -186,5 +178,83 @@ describe("scoreLadder", () => {
       1, 2, 3, 4,
     ]);
     expect(scoreLadder(e.picks)[0].score).toBe(RESULT.candidates[0].score);
+  });
+});
+
+describe("louderWords", () => {
+  it("says the voice against usual in dB, never as a negative level", () => {
+    // 0.251 is −12 dB, 0.097 is −20 dB: 8 dB louder.
+    expect(louderWords(0.251, 0.097)).toBe("8 dB louder than usual");
+    expect(louderWords(0.097, 0.251)).toBe("8 dB quieter than usual");
+    expect(louderWords(0.1, 0.1)).toBe("as loud as usual");
+    expect(louderWords(0.104, 0.1)).toBe("as loud as usual");
+    expect(louderWords(null, 0.1)).toBe("silent");
+    expect(louderWords(0, 0.1)).toBe("silent");
+    for (const [a, b] of [
+      [0.3, 0.01],
+      [0.01, 0.3],
+      [0.5, 0.49],
+    ]) {
+      expect(louderWords(a, b)).not.toMatch(/-|−/);
+    }
+  });
+});
+
+describe("scorePoints", () => {
+  const math = (chatZ: number | null, voiceZ: number | null, base: number) => ({
+    ...pieceMath(traced(), 7, 256)!,
+    chat: { value: 1, z: chatZ, mean: 1, std: 1 },
+    loudness: { value: 0.1, z: voiceZ, mean: 0.1, std: 0.1 },
+    base,
+  });
+
+  it("gives each signal its points, joined end to end to the score", () => {
+    const p = scorePoints(math(0.734, 5.356, 6.09), "chat_and_voice");
+    expect(p.parts.map((x) => [x.kind, x.shown])).toEqual([
+      ["chat", "+0.73"],
+      ["voice", "+5.36"],
+    ]);
+    expect(p.shownTotal).toBe("6.09");
+    // The voice segment starts where chat's ends, and the last one ends at the total.
+    expect(p.parts[0]).toMatchObject({ from: 0, to: 0.734 });
+    expect(p.parts[1].from).toBe(p.parts[0].to);
+    expect(p.parts[1].to).toBeCloseTo(6.09, 9);
+    expect([p.lo, p.hi]).toEqual([0, p.parts[1].to]);
+  });
+
+  it("makes the shown points add up to the shown total", () => {
+    for (const [c, v] of [
+      [1.004, 2.003],
+      [0.125, 0.125],
+      [3.335, -1.115],
+      [-0.42, -0.31],
+    ]) {
+      const p = scorePoints(math(c, v, c + v), "chat_and_voice");
+      const num = (t: string) => Number(t.replace("−", "-"));
+      expect(num(p.parts[0].shown) + num(p.parts[1].shown)).toBeCloseTo(
+        num(p.shownTotal),
+        9,
+      );
+    }
+  });
+
+  it("goes left of usual for readings below it, and keeps 0 on the scale", () => {
+    const p = scorePoints(math(-0.4, 1.2, 0.8), "chat_and_voice");
+    expect(p.parts[0].shown).toBe("−0.40");
+    expect(p.lo).toBe(-0.4);
+    expect(p.hi).toBeCloseTo(1.2, 9);
+    const up = scorePoints(math(2, 1, 3), "chat_and_voice");
+    expect(up.lo).toBe(0);
+  });
+
+  it("counts only what the scorer added, and a missing reading as 0", () => {
+    expect(
+      scorePoints(math(2, 1, 1), "voice").parts.map((x) => x.kind),
+    ).toEqual(["voice"]);
+    expect(scorePoints(math(2, 1, 2), "chat").parts.map((x) => x.kind)).toEqual(
+      ["chat"],
+    );
+    const missing = scorePoints(math(null, 1.5, 1.5), "chat_and_voice");
+    expect(missing.parts[0]).toMatchObject({ points: 0, shown: "0.00" });
   });
 });

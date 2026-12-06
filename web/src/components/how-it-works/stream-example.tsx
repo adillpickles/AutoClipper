@@ -43,7 +43,7 @@ import {
 } from "@/lib/how-it-works-math";
 import { usePrefersReducedMotion } from "@/lib/use-reduced-motion";
 
-import { ClipSum } from "./clip-sum";
+import { PointsBars } from "./points-bars";
 import { markerTone } from "./marker-tone";
 import { useElementWidth } from "./use-element-width";
 
@@ -629,23 +629,26 @@ export function StreamExample({
         {readout}
       </p>
 
-      {formula && hasSignals(formula) && (
-        <div
-          className="flex flex-col gap-2 rounded-card bg-surface-panel p-3"
-          data-testid="piece-formula"
-        >
-          <p className="text-2xs text-ink-tertiary tabular-nums">
-            {formatTime(formula.startS)}–{formatTime(formula.endS)}
-          </p>
-          <ClipSum e={e} math={formula} />
-          {formula.rule && (
-            <p className="text-sm text-ink-secondary">
-              Lowered to {fixed(formula.final)}: {ruleWords(formula.rule.flags)}
-              .
+      {formula &&
+        hasSignals(formula) &&
+        !e.trainedModel &&
+        e.scoredFrom !== "random" && (
+          <div
+            className="flex flex-col gap-2 rounded-card bg-surface-panel p-3"
+            data-testid="piece-formula"
+          >
+            <p className="text-2xs text-ink-tertiary tabular-nums">
+              {formatTime(formula.startS)}–{formatTime(formula.endS)}
             </p>
-          )}
-        </div>
-      )}
+            <PointsBars e={e} math={formula} />
+            {formula.rule && (
+              <p className="text-sm text-ink-secondary">
+                Lowered to {fixed(formula.final)}:{" "}
+                {ruleWords(formula.rule.flags)}.
+              </p>
+            )}
+          </div>
+        )}
 
       {stage === "pick" && e.picks.length > 0 && (
         <div

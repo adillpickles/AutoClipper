@@ -542,16 +542,16 @@ describe("HowItWorksView", () => {
       });
       const text = steps.textContent ?? "";
       expect(text).toContain("Peak 1:10 vs the stream");
-      expect(text).toContain("Chat · far busier");
-      expect(text).toContain("4.5/s · usual 1.0/s");
-      expect(text).toContain("Voice · a bit louder");
-      expect(text).toContain("−19 dB · usual −20 dB");
-      // Each reading appears once, and the z-scores only in the sum.
-      expect(text.split("4.5/s").length - 1).toBe(1);
-      expect(text).not.toContain("spread");
-      expect(within(steps).getByTestId("score-sum").textContent).toBe(
-        `${(BASE_7 - 0.5).toFixed(2)}chat+0.50voice=${BASE_7.toFixed(2)}score`,
+      // Readings → points → score, in one picture.
+      const pts = within(steps).getByTestId("score-points").textContent;
+      expect(pts).toBe(
+        `Chat 4.5/s · usual 1.0/s+${(BASE_7 - 0.5).toFixed(2)}` +
+          "Voice 1 dB louder than usual+0.50" +
+          `Score${BASE_7.toFixed(2)}` +
+          "1 point = one usual swing above normal",
       );
+      expect(text.split("4.5/s").length - 1).toBe(1);
+      expect(text).not.toMatch(/−\d+ dB/);
       expect(text).toContain(
         `Near the stream’s start: kept half its lift, ${BASE_7.toFixed(2)} → 3.28.`,
       );
@@ -629,13 +629,13 @@ describe("HowItWorksView", () => {
       const text = walk.textContent ?? "";
       const chatZ = (BASE_7 - 0.5).toFixed(2);
       expect(text).toContain(
-        `chat (${(1 + (BASE_7 - 0.5) * 0.5).toFixed(2)} − 1.00) ÷ 0.50 = ${chatZ}`,
+        `chat (${(1 + (BASE_7 - 0.5) * 0.5).toFixed(2)} − 1.00) ÷ 0.50 = +${chatZ}`,
       );
-      expect(text).toContain("loudness 0.110 ≈ −19 dB");
-      expect(text).toContain("loudness (0.110 − 0.100) ÷ 0.020 = 0.50");
+      expect(text).toContain("voice (0.110 − 0.100) ÷ 0.020 = +0.50");
+      expect(text).not.toMatch(/dB/);
       expect(text).toContain(`${chatZ} + 0.50 = ${BASE_7.toFixed(2)}`);
       expect(text).toContain(
-        `(-0.86) + 0.50 × (${BASE_7.toFixed(2)} − (-0.86)) = 3.28`,
+        `(−0.86) + 0.50 × (${BASE_7.toFixed(2)} − (−0.86)) = 3.28`,
       );
       // The math view, not the clip steps again in words.
       expect(text).not.toContain("kept half");

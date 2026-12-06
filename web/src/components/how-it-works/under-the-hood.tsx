@@ -17,12 +17,11 @@ import {
   type Estimate,
 } from "@/lib/how-it-works-data";
 import {
-  decibels,
   fixed,
   hasSignals,
   pieceMath,
   type PieceMath,
-  roundedSum,
+  scorePoints,
   type SignalMath,
 } from "@/lib/how-it-works-math";
 
@@ -36,13 +35,30 @@ function Value({ estimate }: { estimate: Estimate }) {
 
 /** A number, in brackets when negative, so "− (−0.86)" reads right. */
 function paren(n: number, decimals = 2): string {
-  return n < 0 ? `(${fixed(n, decimals)})` : fixed(n, decimals);
+  return n < 0 ? `(−${fixed(-n, decimals)})` : fixed(n, decimals);
 }
 
-function zLine(signal: SignalMath, decimals: number): string {
+/** "0.73 + 5.36" or "0.73 − 0.40" from signed parts ("+0.73", "−0.40"). */
+function sumText(parts: readonly string[]): string {
+  return parts
+    .map((p, i) => {
+      const sign = p.startsWith("−") ? "−" : "+";
+      const size = p.replace(/^[+−]/, "");
+      if (i === 0) return sign === "−" ? p : size;
+      return `${sign} ${size}`;
+    })
+    .join(" ");
+}
+
+/** "(7.40 − 4.94) ÷ 3.37 = +0.73", ending in the points the clip's steps show. */
+function pointsLine(
+  signal: SignalMath,
+  shown: string,
+  decimals: number,
+): string {
   if (signal.value === null || signal.z === null)
     return "no reading, counts as 0";
-  return `(${fixed(signal.value, decimals)} − ${paren(signal.mean, decimals)}) ÷ ${fixed(signal.std, decimals)} = ${fixed(signal.z)}`;
+  return `(${fixed(signal.value, decimals)} − ${paren(signal.mean, decimals)}) ÷ ${fixed(signal.std, decimals)} = ${shown}`;
 }
 
 function Row({
@@ -65,19 +81,13 @@ function Row({
   );
 }
 
-/** Clip 1's piece as math: measured → z-scores → score → rules. */
+/** Clip 1's piece as math, in the same points as its steps: readings → points → score → rules. */
 function Walkthrough({ e, math }: { e: Explanation; math: PieceMath }) {
-  const parts: number[] = [];
-  const names: string[] = [];
-  if (math.chat && e.scoredFrom !== "voice") {
-    parts.push(math.chat.z ?? 0);
-    names.push("chat z");
-  }
-  if (math.loudness && e.scoredFrom !== "chat") {
-    parts.push(math.loudness.z ?? 0);
-    names.push("loudness z");
-  }
-  const sum = roundedSum(parts, math.base);
+  const points = scorePoints(math, e.scoredFrom);
+  const part = (kind: "chat" | "voice") =>
+    points.parts.find((p) => p.kind === kind) ?? null;
+  const chat = part("chat");
+  const voice = part("voice");
   const rule = math.rule;
 
   return (
@@ -89,24 +99,20 @@ function Walkthrough({ e, math }: { e: Explanation; math: PieceMath }) {
         Clip 1, the math
       </p>
       <div className="flex flex-col">
-        <Row label="Measured" formula="per second · 0–1 level">
-          {math.chat?.value != null && (
-            <span>chat {fixed(math.chat.value)}/s</span>
+        <Row label="Points" formula="(reading − usual) ÷ usual swing">
+          {chat && math.chat && (
+            <span>chat {pointsLine(math.chat, chat.shown, 2)}</span>
           )}
-          {math.loudness?.value != null && (
-            <span>
-              loudness {fixed(math.loudness.value, 3)} ≈{" "}
-              {decibels(math.loudness.value)}
-            </span>
+          {voice && math.loudness && (
+            <span>voice {pointsLine(math.loudness, voice.shown, 3)}</span>
           )}
         </Row>
-        <Row label="z-score" formula="(value − average) ÷ spread">
-          {math.chat && <span>chat {zLine(math.chat, 2)}</span>}
-          {math.loudness && <span>loudness {zLine(math.loudness, 3)}</span>}
-        </Row>
-        <Row label="Score" formula={names.join(" + ")}>
+        <Row
+          label="Score"
+          formula={points.parts.map((p) => `${p.kind} points`).join(" + ")}
+        >
           <span>
-            {sum.parts.join(" + ")} = {sum.total}
+            {sumText(points.parts.map((p) => p.shown))} = {points.shownTotal}
           </span>
         </Row>
         <Row
@@ -119,7 +125,7 @@ function Walkthrough({ e, math }: { e: Explanation; math: PieceMath }) {
         >
           {rule ? (
             <span>
-              {paren(rule.median)} + {fixed(rule.factor)} × ({fixed(math.base)}{" "}
+              {paren(rule.median)} + {fixed(rule.factor)} × ({points.shownTotal}{" "}
               − {paren(rule.median)}) = {fixed(math.final)}
             </span>
           ) : (
@@ -128,7 +134,8 @@ function Walkthrough({ e, math }: { e: Explanation; math: PieceMath }) {
         </Row>
       </div>
       <p className="text-2xs text-ink-tertiary">
-        z-score: how many usual spreads above the stream’s average.
+        Points are z-scores: usual is the average, swing its standard deviation.
+        Voice readings are loudest levels, 0 to 1.
       </p>
     </div>
   );
