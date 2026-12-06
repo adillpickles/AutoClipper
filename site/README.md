@@ -20,7 +20,7 @@ Opening `index.html` directly also works, but some browsers block the font over 
 | `config.js` | The two outside URLs (the hosted sample app and the Windows installer) and the clip loops; see [Links](#links) |
 | `styles.css` | Styles; tokens copied from `web/src/app/globals.css` |
 | `main.js` | Applies `config.js` to the links, the hero's rotating phrase, the scroll motion, the clip loops and the demo video's play-when-visible (the page works without it) |
-| `assets/shot-*.webp` | App screenshots from a 1440×900 window at 2× (`shot-results-crop.webp` is the phone crop of the hero; `shot-try.webp` is the sample app with its tour, for **Try it yourself**) |
+| `assets/shot-*.webp` | App screenshots from a 1440×900 window at 2× (`shot-results-crop.webp` is the phone crop of the hero; `shot-try.webp` is the sample app with its tour on the "Why it was picked" step, for **Try it yourself**) |
 | `assets/clip-*.webp` | The three clip tiles' stills: the first frame of each tile's loop in `sample-data-v2`, 600×1067 WebP, under 50 KB each |
 | `assets/step-clip.webp` | A frame from a rendered 9:16 clip |
 | `assets/step-*.webp` | Crops of the app for the "How it works" steps |
@@ -49,7 +49,7 @@ Every outside URL lives in [`config.js`](config.js):
 
 ## Updating
 
-The current pictures come from the app running on real data: Jynxzi's VOD 2948173299 (results, pop-up, editor and highlights) and jasontheween's VOD 2944714058 (the step 4 clip). The clip tiles come from `sample-data-v2`: Kai Cenat's "KAI VS SPEED" VOD 2939504732 (`job_0bd9a900ca7519de`, clips 2 and 6) and caseoh_'s "LOSING MY MIND" VOD 2947692748 (`job_50749a851f9fa759`, clip 1). `shot-try.webp` is the sample app on the first sample set.
+The current pictures come from the app running on real data: Jynxzi's VOD 2948173299 (results, pop-up, editor and highlights) and jasontheween's VOD 2944714058 (the step 4 clip). The clip tiles come from `sample-data-v2`: Kai Cenat's "KAI VS SPEED" VOD 2939504732 (`job_0bd9a900ca7519de`, clips 2 and 6) and caseoh_'s "LOSING MY MIND" VOD 2947692748 (`job_50749a851f9fa759`, clip 1). `shot-try.webp` is the sample app on `sample-data-v2`: Kai Cenat's clip 1 open in its pop-up at the tour's step 2 (open `<sample app>/?tour=1` in a fresh browser at 1440×900, device scale 2, click clip #1).
 
 - **Screenshots:** run the app on real data, capture the dark UI in a 1440×900 window at device scale 2, and save WebP (`quality` about 80) under ~250 KB each. Pick clips whose captions are fine to publish. When a picture's size changes, update its `width` and `height` in `index.html`.
 - **"Ranked moments" chart:** an inline SVG drawn from one analysis result's `activity` arrays (chat and loudness per window) and its top 10 candidates. Regenerate it from `GET /api/v1/jobs/{job_id}/result` if the pictured stream changes.
