@@ -122,6 +122,10 @@ describe("sidebar", () => {
     expect(link("Home").getAttribute("href")).toBe("/");
     expect(link("Channels").getAttribute("href")).toBe("/channels");
     expect(link("Settings").getAttribute("href")).toBe("/settings");
+    // How it works is read once: it lives in Settings, not the navigation.
+    expect(
+      within(nav).queryByRole("link", { name: /How it works/ }),
+    ).toBeNull();
     expect(link("Library").getAttribute("aria-current")).toBe("page");
     expect(link("Home").getAttribute("aria-current")).toBeNull();
     // The New button starts an analysis on the start page, with its link box focused.

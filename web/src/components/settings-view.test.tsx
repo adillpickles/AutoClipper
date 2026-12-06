@@ -170,6 +170,24 @@ describe("SettingsView: loading", () => {
     expect(state.getSettings).toHaveBeenCalledTimes(2);
   });
 
+  it("ends with Help, whose How it works row opens the page", async () => {
+    render(<SettingsView />);
+    await profileList();
+    const help = screen.getByRole("region", { name: "Help" });
+    expect(
+      within(help)
+        .getByRole("link", { name: /^How it works/ })
+        .getAttribute("href"),
+    ).toBe("/how-it-works");
+  });
+
+  it("keeps Help when the settings can't be loaded", async () => {
+    state.getSettings.mockRejectedValue(new TypeError("Failed to fetch"));
+    render(<SettingsView />);
+    expect(await screen.findByText("Couldn't load settings")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /^How it works/ })).toBeTruthy();
+  });
+
   it("shows only the folder on a server without profiles", async () => {
     state.getProfiles.mockRejectedValue(
       new ApiRequestError(404, {

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 
+import { HelpSection } from "@/components/settings/help-section";
 import { OutputFolder } from "@/components/settings/output-folder";
 import {
   takeUnsavedProfiles,
@@ -102,8 +103,9 @@ function SettingsSkeleton() {
 }
 
 /**
- * The settings page: the profiles (saved job options, the start page's presets) and the output
- * folder. A server older than 1.2 has no profiles, so only the folder shows.
+ * The settings page: the profiles (saved job options, the start page's presets), the output
+ * folder and Help. A server older than 1.2 has no profiles, so only the folder shows. Help
+ * needs no server, so it shows whatever the load did.
  */
 export function SettingsView() {
   const [load, setLoad] = useState<Load>({ kind: "loading" });
@@ -190,6 +192,12 @@ export function SettingsView() {
             <OutputFolder initial={load.settings} mock={isMockMode()} />
           </div>
         </>
+      )}
+
+      {load.kind !== "loading" && (
+        <div className="border-t border-border-subtle pt-8">
+          <HelpSection />
+        </div>
       )}
     </div>
   );
