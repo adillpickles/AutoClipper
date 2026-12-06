@@ -1421,16 +1421,20 @@ Like the style, the options matter only when captions are on: reuse (§ 6.1, § 
 
 `GET /api/v1/jobs/{job_id}/candidates/{candidate_id}/captions` returns `200` `ClipCaptions` with `Cache-Control: no-store`: the caption lines burned into the candidate's newest finished export that has captions, so the clip editor can draw the clip's own words over its preview, in sync with playback and in the chosen style, instead of a sample. Read-only; errors as for § 6.7.
 
-The server picks the candidate's done, captioned, current (not superseded) export with its file on disk that finished last. A render doesn't keep its transcript, so the first request for that export transcribes the finished file's audio with the server's caption transcriber (faster-whisper, the clip's own audio, so the words its captions were made from) and groups the words into lines exactly as the renderer does; that takes a few seconds. The lines are then cached under `<artifacts dir>/cache/captions/<export_id>.json`, keyed on the file's size and modification time, and later requests read the cache. Two requests for one export at once transcribe it once. Without such an export, or when its audio can't be read or transcribed, the answer is `none` (never an error), and the editor shows a sample caption labelled as one.
+The server picks the candidate's done, captioned, current (not superseded) export with its file on disk that finished last. **A captioned render saves the lines it burns in (#349)**: text, start and end of each line and its timed words, in clip time, written atomically beside the file as `<artifacts dir>/exports/<export_id>.captions.json` and keyed on the finished file's size and modification time. They're saved before the export reads as `done`, and the answer is exactly those lines, so the editor's words and timing match the clip and nothing is transcribed. The file goes when its render's file does (replaced, or the job deleted with its exports).
+
+An export rendered before #349 (or whose saved lines can't be read) has none, so the first request for it falls back to transcribing the finished file's audio with the server's caption transcriber (faster-whisper, the clip's own audio, so the words its captions were made from) and groups the words into lines exactly as the renderer does; that takes a few seconds. Those lines are cached under `<artifacts dir>/cache/captions/<export_id>.json`, keyed the same way, and later requests read the cache. Two requests for one export at once transcribe it once.
+
+Without such an export, the answer is `preparing` while a current captioned export of the candidate is `queued` or `running`, and `none` otherwise, also when the fallback can't read or transcribe the audio (never an error). For both the editor shows a sample caption labelled as one; on `preparing` it asks again every few seconds (`POLL_INTERVAL_MS`) until the answer is `ready` or `none`, so captions appear when the clip's render finishes, without a reload. A finished export wins over one still rendering: the answer is the finished one's lines.
 
 | Field | Type | Notes |
 |---|---|---|
-| `status` | `ready` \| `none` | `none`: no finished captioned export of this candidate yet, or its words couldn't be read; every field below is null or empty |
+| `status` | `ready` \| `preparing` \| `none` | `preparing` (#349): no finished captioned export yet, but one is queued or rendering, so ask again. `none`: neither, or its words couldn't be read. For both every field below is null or empty |
 | `export_id` | str \| null | The export the words come from |
 | `start_s`, `end_s` | float \| null | The export's interval, VOD time |
 | `lines` | list<`CaptionLine`> | Each line on screen, in order: `text`, `start_s`, `end_s` (VOD time) and `words` (`text`, `start_s`, `end_s`, VOD time), the timed words the line was grouped from. An export without speech has none. |
 
-The editor asks once it has the result, and again when an export it started finishes. The browser mock answers `none` for every candidate.
+The editor asks once it has the result, again when an export it started finishes, and every few seconds while the answer is `preparing`. The browser mock answers `preparing` while a captioned export of the candidate is queued or rendering and `none` otherwise (its renders have no speech).
 
 ```json
 {

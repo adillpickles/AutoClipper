@@ -97,6 +97,7 @@ export function EditorCanvas({
   captionOptions = null,
   captionLines = null,
   captionsLoading = false,
+  captionsPreparing = false,
   mediaStartS = 0,
   playing = false,
   playheadS = 0,
@@ -136,6 +137,8 @@ export function EditorCanvas({
   captionLines?: readonly CaptionLine[] | null;
   /** The clip's captions are still being fetched: the sample's label says so. */
   captionsLoading?: boolean;
+  /** The clip's captioned render is still being made (#349): the sample's label says so. */
+  captionsPreparing?: boolean;
   /** VOD time of the preview video's first frame, and the playhead, for the clip's captions. */
   mediaStartS?: number;
   playing?: boolean;
@@ -275,7 +278,11 @@ export function EditorCanvas({
           data-testid="caption-sample-label"
           className="pointer-events-none absolute top-2 left-2 rounded-full bg-black/65 px-2 py-0.5 text-[11px] font-medium text-white/85"
         >
-          {captionsLoading ? "Loading captions…" : "Sample captions"}
+          {captionsLoading
+            ? "Loading captions…"
+            : captionsPreparing
+              ? "Sample captions · clip rendering…"
+              : "Sample captions"}
         </span>
       ) : null}
       {overlay}

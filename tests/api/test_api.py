@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Final
 
 import httpx
 import httpx2
@@ -38,7 +38,13 @@ from autoclipper.api.service import (
     ensure_sample_media,
 )
 from autoclipper.config import TwitchCredentials
-from autoclipper.export.captions import CaptioningError, Stage, Transcriber, Word
+from autoclipper.export.captions import (
+    CaptioningError,
+    CaptionLine,
+    Stage,
+    Transcriber,
+    Word,
+)
 from autoclipper.export.clip import (
     ClipSpec,
     IntervalOutsideMediaError,
@@ -82,11 +88,21 @@ def samples(tmp_path: Path) -> SampleMedia:
 
 
 class FakeRenderer:
-    """Stands in for `render_clip`: records each spec, reports the stages, writes a file."""
+    """Stands in for `render_clip`: records each spec, reports the stages, writes a file.
 
-    def __init__(self, error: Exception | None = None, *, delay_s: float = 0.0) -> None:
+    With `caption_lines`, a captioned render reports them as the lines it burned in (#349).
+    """
+
+    def __init__(
+        self,
+        error: Exception | None = None,
+        *,
+        delay_s: float = 0.0,
+        caption_lines: Sequence[CaptionLine] | None = None,
+    ) -> None:
         self.error = error
         self.delay_s = delay_s
+        self.caption_lines = caption_lines
         self.specs: list[ClipSpec] = []
         self.stages: list[Stage] = []
         self.regions: list[object] = []
@@ -102,11 +118,15 @@ class FakeRenderer:
         on_stage: Callable[[Stage], None],
         on_warning: object = None,
         on_framing: object = None,
+        on_caption_lines: Callable[[Sequence[CaptionLine]], None] | None = None,
     ) -> object:
         self.specs.append(spec)
         self.regions.append(region)
         stages: list[Stage] = ["transcribing", "rendering"] if spec.captions else ["rendering"]
         for stage in stages:
+            lines = self.caption_lines if spec.captions else None
+            if stage == "rendering" and lines is not None and on_caption_lines is not None:
+                on_caption_lines(lines)
             on_stage(stage)
             self.stages.append(stage)
             time.sleep(self.delay_s)
@@ -791,6 +811,7 @@ class GatedRenderer(FakeRenderer):
         on_stage: Callable[[Stage], None],
         on_warning: object = None,
         on_framing: object = None,
+        on_caption_lines: object = None,
     ) -> object:
         if not self.started.is_set():
             self.started.set()
@@ -1587,6 +1608,7 @@ class CenterCropFallbackRenderer(FakeRenderer):
         on_stage: Callable[[Stage], None],
         on_warning: object = None,
         on_framing: object = None,
+        on_caption_lines: object = None,
     ) -> object:
         assert callable(on_warning)
         if spec.layout == "stacked":
@@ -1706,6 +1728,7 @@ class ConcurrentRenderer(FakeRenderer):
         on_stage: Callable[[Stage], None],
         on_warning: object = None,
         on_framing: object = None,
+        on_caption_lines: object = None,
     ) -> object:
         with self._lock:
             self.entered.append(spec.output.stem)
@@ -2112,6 +2135,7 @@ class DetectionErrorRenderer(FakeRenderer):
         on_stage: Callable[[Stage], None],
         on_warning: object = None,
         on_framing: object = None,
+        on_caption_lines: object = None,
     ) -> object:
         assert callable(on_warning)
         on_warning(LayoutWarning("facecam detection failed", detection_failed=True))
@@ -2131,6 +2155,7 @@ class FailUncaptionedRenderer(FakeRenderer):
         on_stage: Callable[[Stage], None],
         on_warning: object = None,
         on_framing: object = None,
+        on_caption_lines: object = None,
     ) -> object:
         if not spec.captions:
             raise ExportError("bad layout")
@@ -2757,14 +2782,145 @@ def test_a_clip_whose_words_cant_be_read_has_no_captions(
     assert response.json()["status"] == "none"
 
 
+class NoWords:
+    """A transcriber that must not be asked: the captions come from what the render saved."""
+
+    def __call__(self, wav: Path, /) -> list[Word]:
+        raise AssertionError("transcribed a clip whose render saved its caption lines")
+
+
+SAVED_LINES: Final = (
+    CaptionLine("no way", 2.5, 3.25, (Word("no", 2.5, 2.75), Word("way", 2.75, 3.25))),
+    CaptionLine("that happened", 4.0, 5.0),
+)
+
+
+def test_a_clips_captions_are_the_lines_its_render_burned_in(
+    make_client: Callable[..., tuple[TestClient, MockService]], tmp_path: Path
+) -> None:
+    """#349: a render saves its caption lines beside its file, and § 6.9 serves exactly those
+    (in VOD time) without transcribing the clip again."""
+    client, _ = make_client(render=FakeRenderer(caption_lines=SAVED_LINES), transcriber=NoWords())
+    job = done_job(client)
+    created = client.post(f"{API}/exports", json=export_body(job["job_id"])).json()
+    assert client.get(f"{API}/exports/{created['export_id']}").json()["state"] == "done"
+
+    response = client.get(f"{API}/jobs/{job['job_id']}/candidates/c001/captions")
+
+    assert response.json() == {
+        "status": "ready",
+        "export_id": created["export_id"],
+        "start_s": 115.5,
+        "end_s": 150.0,
+        "lines": [
+            {
+                "text": "no way",
+                "start_s": 118.0,
+                "end_s": 118.75,
+                "words": [
+                    {"text": "no", "start_s": 118.0, "end_s": 118.25},
+                    {"text": "way", "start_s": 118.25, "end_s": 118.75},
+                ],
+            },
+            {"text": "that happened", "start_s": 119.5, "end_s": 120.5, "words": []},
+        ],
+    }
+    exports = tmp_path / "artifacts" / "exports"
+    assert (exports / f"{created['export_id']}.captions.json").is_file()
+
+
+def test_a_render_without_speech_has_ready_captions_with_no_lines(
+    make_client: Callable[..., tuple[TestClient, MockService]],
+) -> None:
+    """A captioned render with nothing said saves an empty list: ``ready`` with no lines."""
+    client, _ = make_client(render=FakeRenderer(caption_lines=()), transcriber=NoWords())
+    job = done_job(client)
+    created = client.post(f"{API}/exports", json=export_body(job["job_id"])).json()
+
+    response = client.get(f"{API}/jobs/{job['job_id']}/candidates/c001/captions").json()
+
+    assert (response["status"], response["export_id"], response["lines"]) == (
+        "ready",
+        created["export_id"],
+        [],
+    )
+
+
+def test_a_clips_captions_are_preparing_while_its_render_runs(
+    make_client: Callable[..., tuple[TestClient, MockService]],
+) -> None:
+    """#349: while a captioned export of the clip is queued or rendering, § 6.9 says
+    ``preparing`` (so the editor asks again), then ``ready`` once it's done."""
+    renderer = FakeRenderer(caption_lines=SAVED_LINES)
+    client, service = make_client(render=renderer, transcriber=NoWords())
+    job = done_job(client)
+    seen: list[str] = []
+
+    def record(spec: ClipSpec) -> None:
+        seen.append(service.candidate_captions(job["job_id"], "c001").status)
+        # Another clip's render says nothing about this one.
+        seen.append(service.candidate_captions(job["job_id"], "c002").status)
+
+    renderer.on_stage_seen = record
+    url = f"{API}/jobs/{job['job_id']}/candidates/c001/captions"
+
+    client.post(f"{API}/exports", json=export_body(job["job_id"]))
+
+    assert seen == ["preparing", "none", "preparing", "none"]
+    assert client.get(url).json()["status"] == "ready"
+
+
+def test_a_clips_captions_are_none_after_its_render_fails(
+    make_client: Callable[..., tuple[TestClient, MockService]],
+) -> None:
+    """A failed render isn't pending any more, so the editor stops asking."""
+    client, _ = make_client(render=FakeRenderer(ExportError("boom")), transcriber=NoWords())
+    job = done_job(client)
+    client.post(f"{API}/exports", json=export_body(job["job_id"]))
+
+    response = client.get(f"{API}/jobs/{job['job_id']}/candidates/c001/captions")
+
+    assert response.json()["status"] == "none"
+
+
+def test_deleting_a_job_removes_its_renders_saved_caption_lines(
+    make_client: Callable[..., tuple[TestClient, MockService]], tmp_path: Path
+) -> None:
+    client, _ = make_client(render=FakeRenderer(caption_lines=SAVED_LINES))
+    job = done_job(client)
+    created = client.post(f"{API}/exports", json=export_body(job["job_id"])).json()
+    saved = tmp_path / "artifacts" / "exports" / f"{created['export_id']}.captions.json"
+    assert saved.is_file()
+
+    deleted = client.delete(f"{API}/jobs/{job['job_id']}", params={"delete_exports": "true"})
+
+    assert deleted.status_code == 200, deleted.text
+    assert not saved.exists()
+
+
 @pytest.mark.ffmpeg
 def test_a_clips_captions_are_its_finished_renders_words_in_vod_time(
     make_client: Callable[..., tuple[TestClient, MockService]], tmp_path: Path
 ) -> None:
-    """§ 6.9: the words of the newest captioned render, transcribed once and then cached."""
+    """§ 6.9 with the real renderer: the editor gets the very lines the render burned in, with
+    no second transcription (#349); a render without saved lines is transcribed once, then
+    cached (exports made before #349)."""
+    from autoclipper.export.clip import render_clip
+
+    burned: list[Sequence[CaptionLine]] = []
+
+    def render(spec: ClipSpec, /, **kwargs: Any) -> object:  # noqa: ANN401
+        report = kwargs.pop("on_caption_lines")
+
+        def both(lines: Sequence[CaptionLine]) -> None:
+            burned.append(lines)
+            report(lines)
+
+        return render_clip(spec, on_caption_lines=both, **kwargs)
+
     samples = ensure_sample_media(tmp_path / "media", preview_duration_s=6.0)
     words = CountingWords()
-    client, _ = make_client(samples=samples, render=_real_render(), transcriber=words)
+    client, _ = make_client(samples=samples, render=render, transcriber=words)
     job = done_job(client)
     created = client.post(
         f"{API}/exports", json=export_body(job["job_id"], start_s=1.25, end_s=4.0)
@@ -2774,11 +2930,10 @@ def test_a_clips_captions_are_its_finished_renders_words_in_vod_time(
     url = f"{API}/jobs/{job['job_id']}/candidates/c001/captions"
 
     first = client.get(url)
-    second = client.get(url).json()
 
     assert first.status_code == 200
     assert first.headers["cache-control"] == "no-store"
-    assert first.json() == {
+    expected = {
         "status": "ready",
         "export_id": created["export_id"],
         "start_s": 1.25,
@@ -2795,8 +2950,19 @@ def test_a_clips_captions_are_its_finished_renders_words_in_vod_time(
             }
         ],
     }
-    assert second == first.json()
-    assert words.calls == rendered + 1  # the second answer came from the cache
+    assert first.json() == expected
+    assert words.calls == rendered  # the render's own lines, not a second transcription
+    assert len(burned) == 1
+    assert [(line["text"], line["start_s"], line["end_s"]) for line in first.json()["lines"]] == [
+        (line.text, round(1.25 + line.start_s, 3), round(1.25 + line.end_s, 3))
+        for line in burned[0]
+    ]
+
+    # An export from before #349 has no saved lines: transcribed once, then cached.
+    (tmp_path / "artifacts" / "exports" / f"{created['export_id']}.captions.json").unlink()
+    assert client.get(url).json() == expected
+    assert client.get(url).json() == expected
+    assert words.calls == rendered + 1
 
 
 @pytest.mark.ffmpeg
@@ -5193,6 +5359,7 @@ def test_preview_invalidation_defers_while_parallel_export_uses_segment(
         on_stage: Callable[[Stage], None],
         on_warning: object = None,
         on_framing: object = None,
+        on_caption_lines: object = None,
     ) -> object:
         entered.set()
         assert resume.wait(timeout=10.0)

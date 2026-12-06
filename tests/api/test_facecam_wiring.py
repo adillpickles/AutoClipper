@@ -72,6 +72,7 @@ class _Renderer:
         *,
         on_warning: Callable[[LayoutWarning], None] | None = None,
         on_framing: Callable[[ClipFraming], None] | None = None,
+        on_caption_lines: object = None,
         **_: object,
     ) -> object:
         self.specs.append(spec)

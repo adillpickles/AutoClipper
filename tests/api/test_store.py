@@ -53,6 +53,7 @@ class _FakeClipRenderer:
         on_stage: object,
         on_warning: object = None,
         on_framing: object = None,
+        on_caption_lines: object = None,
     ) -> object:
         del region, transcriber
         if callable(on_stage):
