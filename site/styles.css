@@ -453,55 +453,6 @@ p {
   color: var(--ink-secondary);
   font-size: 0.95rem;
 }
-.how-more {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem 1.5rem;
-  margin-top: clamp(1.75rem, 3.5vw, 2.5rem);
-  padding: 1.1rem 1.35rem;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-card);
-  background: var(--surface-panel);
-}
-.how-more p {
-  max-width: 42rem;
-  margin: 0;
-  color: var(--ink-secondary);
-  font-size: 0.925rem;
-}
-.how-more strong,
-.how-more code {
-  color: var(--ink-primary);
-}
-.get-how {
-  max-width: 42rem;
-  margin: 1.5rem 0 0;
-  color: var(--ink-secondary);
-  font-size: 0.925rem;
-  scroll-margin-top: 5rem;
-}
-.get-how strong,
-.get-how code {
-  color: var(--ink-primary);
-}
-.get-how a {
-  color: var(--ink-primary);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-.get-how a:hover {
-  color: var(--accent);
-}
-.get-how code,
-.how-more code {
-  font-family: inherit;
-  font-size: 0.875em;
-  padding: 0.1rem 0.35rem;
-  border-radius: 0.3rem;
-  background: var(--surface-control);
-}
 .step-visual {
   position: relative;
   aspect-ratio: 16 / 10;
