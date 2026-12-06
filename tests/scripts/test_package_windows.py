@@ -917,6 +917,28 @@ def test_windows_launcher_setup_keeps_python_private_and_reports_plain_progress(
     assert len(env_text) < 600
 
 
+def test_smoke_run_installer_shows_the_log_tail_on_an_unexpected_exit(tmp_path: Path) -> None:
+    """A failing Setup step explains itself: the error carries the end of its /LOG."""
+    fake_setup = [
+        sys.executable,
+        "-c",
+        "import sys; path = sys.argv[1].split('=', 1)[1]; "
+        "open(path, 'w').write('Starting the installation process.\\nboom: why it failed\\n'); "
+        "sys.exit(3)",
+    ]
+    log = tmp_path / "setup.log"
+    with pytest.raises(RuntimeError) as failure:
+        smoke_windows_installer.run_installer(fake_setup, log, dict(os.environ), what="Upgrade")
+    assert "Upgrade exited with 3, expected 0." in str(failure.value)
+    assert "boom: why it failed" in str(failure.value)
+    assert (
+        smoke_windows_installer.run_installer(
+            fake_setup, log, dict(os.environ), what="Refusal", expect=3
+        )
+        == 3
+    )
+
+
 _SAME_PATH_PROBE_ISS = """[Setup]
 AppName=SamePathProbe
 AppVersion=1
