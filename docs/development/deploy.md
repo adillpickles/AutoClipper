@@ -1,15 +1,9 @@
-# Deploying the landing page and the sample app
+# Deploying the sample app
 
-Two static deployments on Vercel (#347). Neither runs a backend: real analyses run in the app on
-the user's PC (a hosted backend was decided against: a paid server and slow CPU jobs).
-
-| Project | Root directory | What it serves |
-| --- | --- | --- |
-| Landing page | `site/` | The static page (no build step). Its **Try it yourself** section links to the sample app. |
-| Sample app | `web/` | The Next.js app in **sample mode**: two real, finished analyses, read-only, with a guided tour. |
-
-GitHub Pages (`.github/workflows/pages.yml`) keeps publishing `site/` to
-<https://adillpickles.github.io/AutoClipper/> as a mirror until the Vercel URL replaces it.
+The sample app is a static deployment on Vercel (#347): the Next.js app in `web/` in **sample
+mode**, serving two real, finished analyses read-only with a guided tour. It runs no backend: real
+analyses run in the app on the user's PC (a hosted backend was decided against: a paid server and
+slow CPU jobs). The landing page links to it; its deployment is described with the landing page.
 
 ## The sample set
 
@@ -20,16 +14,24 @@ the chosen jobs' records and media into a disposable sandbox (never writing to t
 library), runs the backend in-process over that copy, renders multi-page cue contact sheets for
 visual caption review, and packs the approved set into a zip.
 
-### Step 1: re-analyze and render the two sample VODs after #360 merges
+**`sample-data-v2`** shows two streams:
 
-The pre-#360 jobs (`job_74ce1af90c5fb90c`, `job_670ab22c6591e841`) predate #360 and lack
-`window_scores`, `viewer_moments` and renderer-recorded caption cue sidecars. To build
-`sample-data-v2` with full walkthrough data without touching the owner's main library:
+- **Lead:** Kai Cenat "KAI VS SPEED: FIRST TO MAKE A MILLION DOLLARS IN GTA 6" (VOD `2939504732`).
+  The tour opens on its #1 clip.
+- caseoh_ "LOSING MY MIND" (VOD `2947692748`), without the borderline clip `c009`
+  ("bust on me bro").
 
-1. Copy the two VODs' cached ingest tables and segments (VOD `2935613960` Kai Cenat and VOD
-   `2947692748` caseoh_) from the read-only source `data/` into a disposable temp folder (for
-   example `temp-v2/data` and `temp-v2/artifacts`). Never point a temporary server at the owner's
-   `data/` or `artifacts/`.
+### Step 1: re-analyze and render the two sample VODs
+
+The library's jobs predate #360 and lack `window_scores`, `viewer_moments` and renderer-recorded
+caption cue sidecars. To build `sample-data-v2` with full walkthrough data without touching the
+owner's main library:
+
+1. Copy the two VODs' cached ingest tables and segments (`data/catalog.parquet`,
+   `data/processed/`, and each VOD's files under `data/interim/` and `data/raw/`) from the
+   read-only source `data/` into a disposable temp folder (for example `temp-v2/data`; the backend
+   makes `temp-v2/artifacts`). Never point a temporary server at the owner's `data/` or
+   `artifacts/`. The cached chat, audio and clip segments mean no VOD download.
 2. Start the merged backend against that disposable folder on an unused port (not 3000/8000) with
    the opt-in `AUTOCLIPPER_RECORD_RENDERED_CAPTIONS=1` flag (normal app use writes no caption
    sidecars):
@@ -41,7 +43,7 @@ The pre-#360 jobs (`job_74ce1af90c5fb90c`, `job_670ab22c6591e841`) predate #360 
    uv run autoclipper serve --port 3821
    ```
 
-3. Submit both VODs (`2935613960` and `2947692748`, range `3600–7200`, stacked layout, classic
+3. Submit both VODs (`2939504732` and `2947692748`, range `3600–7200`, stacked layout, classic
    captions) to that temporary server and let analysis + automatic top-10 captioned clip renders
    finish. Each rendered clip writes its exact burned-in cue sidecar
    (`<export>.captions.json`, tied to `render_id` and `mp4_sha256`) next to the MP4 inside
@@ -55,7 +57,8 @@ uv run python scripts/export_sample.py \
     --source-artifacts /path/to/temp-v2/artifacts \
     --source-data /path/to/temp-v2/data \
     --job <KAI_JOB_ID> --job <CASEOH_JOB_ID> \
-    --tour <KAI_JOB_ID>:c004 \
+    --tour <KAI_JOB_ID>:c001 \
+    --drop <CASEOH_JOB_ID>:c009 \
     --out web/public/sample \
     --review-dir artifacts/sample/review
 ```
@@ -77,7 +80,7 @@ uv run python scripts/export_sample.py \
   restoring every prior path on failure.
 - Clips are re-encoded for the web: 720×1280 H.264 and the source video (the moment plus 4 s each
   side) 1280×720, both CRF-capped near 3 Mbit/s (`--clip-bitrate`, `--source-bitrate`,
-  `--source-height`), so a 45 s clip and its source are about 25–35 MB together. Media never go
+  `--source-height`), so a 45 s clip and its source are about 15–38 MB together. Media never go
   into git: `web/public/sample/` and `artifacts/` are git-ignored.
 
 ### Step 3: visually review burned-in captions and approve
@@ -129,14 +132,18 @@ uv run python scripts/export_sample.py \
 If a swap fails and putting a previous folder back fails too (a second Windows lock), the exporter
 says which target wasn't restored and keeps the backup folder holding its previous files.
 
-Update the two job IDs in `site/index.html` (§ Try it yourself) to `<KAI_JOB_ID>` and
-`<CASEOH_JOB_ID>` when publishing `sample-data-v2`.
+The app reads the job IDs from the set itself, so a new set needs no code change. A link to a job
+the set no longer has opens the Library and starts the tour.
 
 **`sample-data-v1`** (Dec 4 2026): Kai Cenat "BEATING GTA 6 RIGHT NOW \*FINALE\*" (VOD 2935613960,
 8 clips) and caseoh_ "LOSING MY MIND" (VOD 2947692748, 9 clips), 87.2 MB, SHA-256
 `6fa9a83c4b28649e0b6f869b5f1c6c2ddd7c4f2b94a6af81e3b0f27c87e07b2e`. Three clips were dropped for
-their captions (Kai #1 and #3, caseoh_ #8). `sample-data-v2` (format 2) replaces it after #360
-merges using the steps above.
+their captions (Kai #1 and #3, caseoh_ #8).
+
+**`sample-data-v2`** (exported Dec 6 2026, waiting for caption approval): jobs
+`job_0bd9a900ca7519de` (Kai Cenat, VOD 2939504732, 10 clips, scores 56–84) and
+`job_50749a851f9fa759` (caseoh_, VOD 2947692748, 8 clips: `c008` dropped for language, `c009` by
+hand), about 437 MB at 720p and near 3 Mbit/s. It replaces v1 once approved, packed and uploaded.
 
 ### Publishing it
 
@@ -191,30 +198,13 @@ Environment variables (Production and Preview):
 | `NEXT_TELEMETRY_DISABLED` | `1` | no |
 
 Leave `NEXT_PUBLIC_API_ORIGIN` unset. `web/vercel.json` sets the build command and caches the
-sample's media for a day. The landing page links to `https://autoclipper-sample.vercel.app`; name
-the project `autoclipper-sample` to get that URL, or update the three links in `site/index.html`
-(§ Try it yourself: the "Open the sample" button, the caseoh_ link and the preview image link).
+sample's media for a day. Name the project `autoclipper-sample` to get
+`https://autoclipper-sample.vercel.app`, the address the landing page links to.
 
-The set is about 87 MB of static files. That is within what a static deployment serves, but check
-the project's usage page after the first deploy: every visit that plays clips downloads a few MB.
-
-### Landing page (`site/`)
-
-| Setting | Value |
-| --- | --- |
-| Root Directory | `site` |
-| Framework Preset | Other |
-| Build command | none (leave empty) |
-| Output directory | `.` |
-
-No environment variables. `site/vercel.json` turns on clean URLs and caches `assets/` for a week.
-
-### After the first deploy
-
-- Update the links that name the Pages URL: `site/index.html` (`canonical`, `og:url`, `og:image`),
-  `README.md`, `site/README.md` and the repository's About link.
-- Decide on `.github/workflows/pages.yml`: keep it as a mirror, or remove it once the Vercel URL is
-  the public one.
+Size: v1 is 87 MB of static files and v2 about 437 MB. Both fit a GitHub release asset (2 GiB per
+file). Check the first v2 deploy on Vercel (build time and the project's usage page): every visit
+that plays clips downloads a few MB. If v2 is too big there, export again with
+`--clip-bitrate 2M --source-bitrate 2M` (about two thirds the size).
 
 ## Checking a sample build locally
 

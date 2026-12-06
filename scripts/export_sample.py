@@ -48,7 +48,7 @@ Usage::
         --source-artifacts /path/to/temp-v2/artifacts \
         --source-data /path/to/temp-v2/data \
         --job <KAI_JOB_ID> --job <CASEOH_JOB_ID> \
-        --tour <KAI_JOB_ID>:c004 \
+        --tour <KAI_JOB_ID>:c001 \
         --out web/public/sample --review-dir artifacts/sample/review
 
     # After inspecting every contact-sheet page and approving in caption-review.json:

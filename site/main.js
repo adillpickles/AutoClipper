@@ -99,7 +99,6 @@ const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
     ".clips > li",
     ".steps > li",
     ".demo",
-    ".try-shot",
     ".screens > .screen",
     ".get-card",
   ].join(", ");
