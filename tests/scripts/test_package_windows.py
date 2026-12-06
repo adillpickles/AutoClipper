@@ -347,10 +347,10 @@ def test_inno_script_is_branded_short_and_offers_repair_through_modify() -> None
     assert {"app", "runtime", "runtime\\uv", "runtime\\node", ".venv"} <= set(managed_paths)
     for managed in managed_paths:
         assert f"'{managed}'" in iss
-    # The old Repair shortcut goes only when it is this install's launcher with --repair.
-    assert "Repair AutoClipper.lnk" not in install_delete
-    assert "procedure RemoveOldRepairShortcut;" in iss
-    assert "Pos('--repair', Lowercase(Args))" in iss
+    # Setup never deletes a shortcut outside the install (no released build had a Repair one).
+    assert "Repair AutoClipper" not in iss
+    # The install location Windows has on record is compared in long form (see the test below).
+    assert "Result := SamePath(Recorded, Dir)" in iss
     # Repair is Windows' Modify button, not a second Start Menu entry.
     icons = iss.split("[Icons]", 1)[1].split("[Run]", 1)[0]
     assert "--repair" not in icons
@@ -959,7 +959,7 @@ def _short_path(path: Path) -> str:
 def test_installer_same_path_matches_short_long_case_and_trailing_separator(
     tmp_path: Path,
 ) -> None:
-    """Run the installer's own LongPath/SamePath code (used for the old Repair shortcut)."""
+    """Run the installer's own LongPath/SamePath code (the recorded install location check)."""
     try:
         iscc = find_iscc()
     except FileNotFoundError:
@@ -981,7 +981,7 @@ def test_installer_same_path_matches_short_long_case_and_trailing_separator(
     if short_install == str(install):
         pytest.skip("8.3 short names are off on this drive")
     cases = [
-        # A shortcut stores the long, real-case target; {app} may be the short /DIR= form.
+        # Windows may record the long, real-case path; {app} may be the short /DIR= form.
         (str(exe), short_install + "\\AutoClipper.exe", "1"),
         (str(exe).upper(), short_install.lower() + "\\autoclipper.exe", "1"),
         (str(install) + "\\", short_install, "1"),

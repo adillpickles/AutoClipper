@@ -207,6 +207,41 @@ def _installer_cmd(installer: Path, install_dir: Path) -> list[str]:
     ]
 
 
+def _uninstaller_cmd(install_dir: Path) -> list[str]:
+    return [str(install_dir / "unins000.exe"), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
+
+
+UNSAFE_FOLDER_EXIT_CODE = 8
+"""The launcher's exit code when setup or repair refuses the install folder."""
+INNO_PREPARE_FAILED_EXIT_CODE = 7
+"""Inno Setup's exit code when PrepareToInstall refuses (it can't be customized)."""
+INNO_UNINSTALL_REFUSED_EXIT_CODE = 1
+"""What the uninstaller returns when InitializeUninstall stops it."""
+
+
+def _log_tail(log: Path, *, max_lines: int = 60) -> str:
+    """The end of an Inno Setup ``/LOG`` (the uninstaller's copy may still be writing it)."""
+    deadline = time.monotonic() + 5.0
+    while not log.is_file() and time.monotonic() < deadline:
+        time.sleep(0.25)
+    if not log.is_file():
+        return f"(no log at {log})"
+    lines = log.read_text(encoding="utf-8", errors="replace").splitlines()[-max_lines:]
+    return f"--- {log.name} (last {len(lines)} lines) ---\n" + "\n".join(lines)
+
+
+def run_installer(
+    cmd: list[str], log: Path, env: dict[str, str], *, what: str, expect: int = 0
+) -> int:
+    """Run Setup or the uninstaller with ``/LOG``; on an unexpected exit code, show the log."""
+    result = subprocess.run([*cmd, f"/LOG={log}"], env=env, check=False)
+    if result.returncode != expect:
+        raise RuntimeError(
+            f"{what} exited with {result.returncode}, expected {expect}.\n{_log_tail(log)}"
+        )
+    return result.returncode
+
+
 def check_refuses_foreign_folder(installer: Path, root: Path, env: dict[str, str]) -> None:
     """A fresh install into a folder with someone else's files is refused and changes nothing."""
     foreign = root / "someone-elses-folder"
@@ -216,16 +251,20 @@ def check_refuses_foreign_folder(installer: Path, root: Path, env: dict[str, str
         path.write_text(f"keep {relative}\n", encoding="utf-8")
     before = sorted(str(p.relative_to(foreign)) for p in foreign.rglob("*"))
     print(f"Installing into a folder with other files ({foreign}); expecting a refusal...")
-    result = subprocess.run(_installer_cmd(installer, foreign), env=env, check=False)
-    if result.returncode == 0:
-        raise RuntimeError("Setup installed into a folder that already had someone else's files.")
+    code = run_installer(
+        _installer_cmd(installer, foreign),
+        root / "setup-foreign.log",
+        env,
+        what="Setup into a folder with someone else's files",
+        expect=INNO_PREPARE_FAILED_EXIT_CODE,
+    )
     after = sorted(str(p.relative_to(foreign)) for p in foreign.rglob("*"))
     if after != before:
         raise RuntimeError(f"Refused install still changed the folder: {before} -> {after}")
     for relative in FOREIGN_FILES:
         if (foreign / relative).read_text(encoding="utf-8") != f"keep {relative}\n":
             raise RuntimeError(f"Refused install changed {relative}")
-    print(f"Refused with exit code {result.returncode}; the folder is unchanged.")
+    print(f"Refused with exit code {code}; the folder is unchanged.")
 
 
 SENTINEL_FILES: dict[str, tuple[str, ...]] = {
@@ -233,10 +272,6 @@ SENTINEL_FILES: dict[str, tuple[str, ...]] = {
     "runtime": ("keep.txt", "uv/uv.exe", "node/node.exe", "python/keep.txt", "uv-cache/keep.txt"),
     ".venv": ("keep.txt", ".autoclipper-stamp", "Scripts/python.exe", "Lib/keep.py"),
 }
-UNSAFE_FOLDER_EXIT_CODE = 8
-"""The launcher's exit code when setup or repair refuses the install folder."""
-INNO_PREPARE_FAILED_EXIT_CODE = 7
-"""Inno Setup's exit code when PrepareToInstall refuses (it can't be customized)."""
 
 
 def _snapshot(folder: Path) -> dict[str, bytes]:
@@ -309,11 +344,13 @@ def check_refuses_redirected_folder(
 
     try:
         setup_log = root / f"setup-{slug}.log"
-        upgrade = subprocess.run(
-            [*_installer_cmd(installer, install_dir), f"/LOG={setup_log}"], env=env, check=False
+        upgrade = run_installer(
+            _installer_cmd(installer, install_dir),
+            setup_log,
+            env,
+            what=f"Upgrade through a {name} junction",
+            expect=INNO_PREPARE_FAILED_EXIT_CODE,
         )
-        if upgrade.returncode != INNO_PREPARE_FAILED_EXIT_CODE:
-            raise RuntimeError(f"Upgrade through a {name} junction exited {upgrade.returncode}.")
         _wait_for_log(setup_log, f"Refusing: {name} in the install folder is a junction")
         unchanged("Upgrade")
 
@@ -325,25 +362,19 @@ def check_refuses_redirected_folder(
         unchanged("Repair")
 
         uninstall_log = root / f"uninstall-{slug}.log"
-        uninstall = subprocess.run(
-            [
-                str(install_dir / "unins000.exe"),
-                "/VERYSILENT",
-                "/SUPPRESSMSGBOXES",
-                "/NORESTART",
-                f"/LOG={uninstall_log}",
-            ],
-            env=env,
-            check=False,
+        uninstall = run_installer(
+            _uninstaller_cmd(install_dir),
+            uninstall_log,
+            env,
+            what=f"Uninstall through a {name} junction",
+            expect=INNO_UNINSTALL_REFUSED_EXIT_CODE,
         )
-        if uninstall.returncode == 0:
-            raise RuntimeError(f"Uninstall through a {name} junction reported success.")
         _wait_for_log(uninstall_log, f"Uninstall refused: {name} in the install folder is a")
         time.sleep(2.0)  # the uninstaller's temp copy exits after logging; nothing may follow
         unchanged("Uninstall")
         print(
-            f"Refused: upgrade {upgrade.returncode}, repair {repair.returncode}, "
-            f"uninstall {uninstall.returncode}; the {name} sentinel and the install are intact."
+            f"Refused: upgrade {upgrade}, repair {repair.returncode}, "
+            f"uninstall {uninstall}; the {name} sentinel and the install are intact."
         )
     finally:
         if real.is_junction():
@@ -352,56 +383,6 @@ def check_refuses_redirected_folder(
             moved.rename(real)
     if _snapshot(sentinel) != sentinel_before:
         raise RuntimeError(f"Removing the {name} junction changed the sentinel.")
-
-
-def _programs_folder(env: dict[str, str]) -> Path | None:
-    """The Start Menu folder Setup uses under ``env``, or None when it's not safe to write there.
-
-    Windows usually keeps the Start Menu in the real profile even with the temp one in ``env``.
-    That's fine on a throwaway CI runner (``GITHUB_ACTIONS``), never on someone's own PC.
-    """
-    result = subprocess.run(
-        [
-            "powershell",
-            "-NoProfile",
-            "-Command",
-            "[Environment]::GetFolderPath('Programs')",
-        ],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    folder = Path(result.stdout.strip())
-    profile = Path(env["USERPROFILE"]).resolve()
-    if folder.resolve().is_relative_to(profile) or os.environ.get("GITHUB_ACTIONS") == "true":
-        return folder
-    return None
-
-
-def _write_shortcut(root: Path, link: Path, target: str, arguments: str) -> None:
-    script = root / "write-shortcut.ps1"
-    script.write_text(
-        "param($Path, $Target, $Arguments)\n"
-        "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($Path)\n"
-        "$s.TargetPath = $Target\n$s.Arguments = $Arguments\n$s.Save()\n",
-        encoding="utf-8",
-    )
-    link.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
-        [
-            "powershell",
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            str(script),
-            str(link),
-            target,
-            arguments,
-        ],
-        check=True,
-    )
 
 
 def _extract_pids(launcher_log: Path) -> list[int]:
@@ -437,20 +418,11 @@ def run_smoke_test(
         # 0. A folder that holds someone else's files is refused and left as it was.
         check_refuses_foreign_folder(installer, root, env)
 
-        # A "Repair AutoClipper" shortcut that isn't this install's stays put. Checked on CI
-        # runners (or when the Start Menu is inside the temp profile), never on a real PC.
-        programs = _programs_folder(env)
-        repair_link = programs / "Repair AutoClipper.lnk" if programs else None
-        if repair_link is not None:
-            _write_shortcut(root, repair_link, r"C:\Windows\notepad.exe", "--repair")
-        else:
-            print("Start Menu isn't inside the temp profile; skipping the shortcut checks.")
-
         # 1. Silent per-user install into a private directory.
         print(f"Installing {installer.name} into {install_dir}...")
-        subprocess.run(_installer_cmd(installer, install_dir), env=env, check=True)
-        if repair_link is not None and not repair_link.is_file():
-            raise RuntimeError("Setup deleted a Repair AutoClipper shortcut that wasn't its own.")
+        run_installer(
+            _installer_cmd(installer, install_dir), root / "setup-install.log", env, what="Install"
+        )
         if not (install_dir / "autoclipper-install.marker").is_file():
             raise RuntimeError("Setup didn't mark its install folder as AutoClipper's.")
         launcher_exe = install_dir / "AutoClipper.exe"
@@ -588,18 +560,12 @@ def run_smoke_test(
         env_file = data_dir / ".env"
         env_file.write_text(env_file.read_text(encoding="utf-8") + sentinel_line, encoding="utf-8")
 
-        if repair_link is not None:
-            # This install's own old Repair shortcut is removed by the upgrade. Windows stores a
-            # shortcut's target in its long form, as the earlier builds' shortcut has it, while
-            # Setup's {app} here keeps the /DIR= form (8.3 short names on CI runners).
-            _write_shortcut(root, repair_link, str(launcher_exe.resolve()), "--repair")
-
         print("Running upgrade pass...")
-        subprocess.run(_installer_cmd(installer, install_dir), env=env, check=True)
+        run_installer(
+            _installer_cmd(installer, install_dir), root / "setup-upgrade.log", env, what="Upgrade"
+        )
         if stale_file.exists():
             raise RuntimeError("Upgrade left stale file under app/ behind.")
-        if repair_link is not None and repair_link.exists():
-            raise RuntimeError("Upgrade kept this install's old Repair AutoClipper shortcut.")
         if not (install_dir / ".venv" / ".autoclipper-stamp").is_file():
             raise RuntimeError("Upgrade unexpectedly wiped .venv stamp.")
         if "smoke-preserve-marker" not in env_file.read_text(encoding="utf-8"):
@@ -610,16 +576,16 @@ def run_smoke_test(
         if not uninstaller.is_file():
             raise RuntimeError(f"Uninstaller not found at {uninstaller}")
         print("Running silent uninstall...")
-        subprocess.run(
-            [str(uninstaller), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"],
-            env=env,
-            check=True,
-        )
+        uninstall_log = root / "uninstall.log"
+        run_installer(_uninstaller_cmd(install_dir), uninstall_log, env, what="Uninstall")
         gone_deadline = time.monotonic() + 15.0
         while time.monotonic() < gone_deadline and install_dir.exists():
             time.sleep(0.25)
         if install_dir.exists():
-            raise RuntimeError(f"Install directory remained after uninstall: {install_dir}")
+            raise RuntimeError(
+                f"Install directory remained after uninstall: {install_dir}\n"
+                f"{_log_tail(uninstall_log)}"
+            )
         if not env_file.is_file() or "smoke-preserve-marker" not in env_file.read_text(
             encoding="utf-8"
         ):

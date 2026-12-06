@@ -78,8 +78,6 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Type: filesandordirs; Name: "{app}\app"; Check: OwnsInstallDir
 Type: filesandordirs; Name: "{app}\runtime\uv"; Check: OwnsInstallDir
 Type: filesandordirs; Name: "{app}\runtime\node"; Check: OwnsInstallDir
-; Earlier builds' "Repair AutoClipper" shortcut is removed in CurStepChanged, only when it
-; opens this install's launcher with --repair.
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -108,7 +106,6 @@ const
   UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{8F5E3B7A-4C91-4E2A-9B3E-7D6A1F2C8E40}_is1';
   PythonRegistryKey = 'Software\Python\Astral';
   MarkerName = 'autoclipper-install.marker';
-  RepairShortcut = '{autoprograms}\Repair AutoClipper.lnk';
   AttrDirectory = $10;
   AttrReparsePoint = $400;
   ForeignFolderMessage = 'AutoClipper''s install folder already has other files. Move them out, then run Setup again.';
@@ -120,7 +117,7 @@ function GetLongPathNameW(ShortPath: String; LongPath: String; Size: Cardinal): 
   external 'GetLongPathNameW@kernel32.dll stdcall';
 
 // The full, long form of a path (C:\Users\RUNNER~1\... becomes C:\Users\runneradmin\...),
-// without a trailing separator. Windows stores shortcut targets in this form while {app} keeps
+// without a trailing separator, so the install location Windows has on record matches {app}
 // whatever form /DIR= or the environment gave. A path that doesn't exist keeps its full form.
 function LongPath(Path: String): String;
 var
@@ -295,34 +292,6 @@ begin
   end;
 end;
 
-// Earlier builds had a "Repair AutoClipper" Start Menu shortcut; Repair is now Windows' Modify.
-// Remove it only when it opens this install's launcher with --repair.
-procedure RemoveOldRepairShortcut;
-var
-  Path, Target, Args: String;
-  Shell, Link: Variant;
-begin
-  Path := ExpandConstant(RepairShortcut);
-  if not FileExists(Path) then
-    Exit;
-  try
-    Shell := CreateOleObject('WScript.Shell');
-    Link := Shell.CreateShortcut(Path);
-    Target := Link.TargetPath;
-    Args := Link.Arguments;
-    if SamePath(Target, ExpandConstant('{app}\AutoClipper.exe'))
-      and (Pos('--repair', Lowercase(Args)) > 0) then
-    begin
-      if DeleteFile(Path) then
-        Log('Removed the old Repair AutoClipper shortcut.');
-    end
-    else
-      Log('Kept a Repair AutoClipper shortcut that isn''t this install''s.');
-  except
-    Log('Couldn''t read the Repair AutoClipper shortcut; kept it.');
-  end;
-end;
-
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Dir: String;
@@ -341,7 +310,6 @@ begin
   begin
     RegWriteStringValue(HKA, UninstallKey, 'ModifyPath', '"' + ExpandConstant('{app}\AutoClipper.exe') + '" --repair');
     RegWriteDWordValue(HKA, UninstallKey, 'NoModify', 0);
-    RemoveOldRepairShortcut;
   end;
 end;
 
