@@ -67,6 +67,27 @@ Fixed before exp-007 ran, so #47's choice can't be made after seeing the numbers
 - **Beats** the reference: the interval's lower bound is above zero **and** the model is better on at least 3 of the 4 streamers. **Worse:** the upper bound is below zero and it is worse on at least 3 of 4. Anything else: **no clear difference**.
 - **#47:** switch to the model with the highest pooled top-clip recall@10 among those that beat the reference, after weighing its product risks; if none does, keep chat + loudness + ranking rules.
 
+## 3b. Strict top-clip recall@10
+
+Added for [exp-008](../../experiments/exp-008-view-ranker/README.md) (#371), fixed before its run. A guard next to top-clip recall@10, not a replacement.
+
+**Why.** A moment is every overlapping clip merged, and the moments holding top clips are long, often minutes. Top-clip recall@10 credits a pick anywhere in that stretch, even far from the clip viewers watched.
+
+**Definition.** Take the VOD's 5 most-viewed clips as for top-clip recall@10. Each moment holding one or more of them gives one target: the interval of its most-viewed clip (`[vod_offset − duration, vod_offset)`). A target is found when any of the top 10 candidates overlaps it within `TOL_S = 15` s on each side. The metric is the fraction of targets found. It is not one to one: one pick near two targets finds both. The same VODs are excluded as for top-clip recall@10.
+
+## 3c. Calling a model a big win (#371)
+
+Fixed before exp-008 ran. The population, rotation and candidate generator are § 3a's. The new model is compared with two references, paired per VOD: the shipped rules (`chat_loudness_rules`) and untuned LightGBM as exp-007 reports it (`lightgbm_defaults`, seeds 0–2 averaged per VOD).
+
+The first verdict that applies:
+
+- **Big win:** pooled top-clip recall@10 gain of at least **+15 points** over the rules, or **+10 points** over untuned LightGBM; better on every streamer; the 95% t interval over the streamers' mean gains excludes 0; strict top-clip recall@10 gain of at least +10 points; and NDCG@10 gain above 0.
+- **Clear win:** § 3a's "beats" rule on top-clip recall@10.
+- **Edge on the guard metrics only:** not a clear win, but § 3a's rule holds for strict top-clip recall@10 or for NDCG@10.
+- **Worse:** § 3a's "worse" rule. Otherwise **no clear difference**.
+
+The bars are about half of the room between each reference (25.8% and 39.1% in exp-007) and the roughly 55–60% ceiling of a model that reads chat and audio reactions. With more than four streamers, "better on every streamer" becomes "better on at least 80% of them".
+
 ## 4. Window-level diagnostics
 
 | Metric | Definition | Role |
