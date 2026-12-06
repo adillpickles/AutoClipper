@@ -1148,6 +1148,7 @@ def export_clip_with_captions(
     transcript_cache: TranscriptWordCache | None = None,
     caption_style: CaptionStyle = DEFAULT_CAPTION_STYLE,
     caption_options: CaptionOptions | None = None,
+    on_caption_lines: Callable[[Sequence[CaptionLine]], None] | None = None,
 ) -> ExportResult:
     """Export `request` with burned-in captions of its speech.
 
@@ -1168,6 +1169,9 @@ def export_clip_with_captions(
         caption_options: Their colours and placement (`CaptionOptions`); None keeps the
             style's own look and place. A placement keeps clear of the layout's seam
             (`caption_seam`).
+        on_caption_lines: Called with the caption lines (clip time) exactly as they are
+            burned in, before encoding; an empty list when the clip has no speech or no audio.
+            A caller that saves them can show the clip's own words later (#349).
 
     Raises:
         UnknownCaptionStyleError: `caption_style` isn't one of `CAPTION_STYLES`; raised before
@@ -1202,6 +1206,8 @@ def export_clip_with_captions(
                 runner=runner,
                 transcript_cache=transcript_cache,
             )
+            if on_caption_lines is not None:
+                on_caption_lines(lines)
             if on_stage is not None:
                 on_stage("rendering")
             log.info(

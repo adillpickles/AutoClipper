@@ -385,6 +385,33 @@ describe("createMockClient", () => {
     );
   });
 
+  it("says a clip's captions are preparing while its captioned export renders (#349)", async () => {
+    let now = T0;
+    const client = createMockClient(() => now);
+    const { job } = await client.createJob({ vod: "9000000021" });
+    now += 12 * MOCK_STEP_MS;
+    const captions = () => client.getClipCaptions(job.job_id, "c002");
+    const before = await captions();
+    await client.createExport({
+      job_id: job.job_id,
+      candidate_id: "c002",
+      start_s: 0,
+      end_s: 30,
+      layout: "center_crop",
+      captions: true,
+    });
+
+    const rendering = await captions();
+    now += 60 * MOCK_RENDER_STEP_MS; // every render the job queued is done by now
+    const done = await captions();
+
+    expect(rendering.status).toBe("preparing");
+    expect(rendering.lines).toEqual([]);
+    // The mock's renders have no speech: the editor keeps its sample once they're done.
+    expect(done.status).toBe("none");
+    expect(["none", "preparing"]).toContain(before.status);
+  });
+
   it("refuses exports of 9000000007 and over-long ones", async () => {
     let now = T0;
     const client = createMockClient(() => now);

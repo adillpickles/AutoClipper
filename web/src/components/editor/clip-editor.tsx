@@ -147,6 +147,7 @@ type CaptionsStatus = "checking" | "available" | "unavailable" | "unknown";
 /** The clip's own caption lines (§ 6.9), as far as the editor knows them. */
 type ClipCaptionsState =
   | { status: "loading" }
+  | { status: "preparing" }
   | { status: "none" }
   | { status: "ready"; lines: CaptionLine[] };
 
@@ -525,29 +526,38 @@ export function ClipEditor() {
     };
   }, [cropMode]);
 
-  // The clip's own captions (§ 6.9): the newest finished captioned render's words, fetched
-  // again when this editor's export finishes. The first ask may take a few seconds (the server
-  // transcribes the render once); until then, and if it fails, the canvas shows a sample.
+  // The clip's own captions (§ 6.9): the lines burned into the newest finished captioned
+  // render, fetched again when this editor's export finishes. While the clip's captioned render
+  // is still queued or rendering the server says `preparing`, and the editor asks again until
+  // the lines arrive (#349). Until then, and if it fails, the canvas shows a labelled sample.
   const doneExportId = render.kind === "done" ? render.export.export_id : null;
   useEffect(() => {
     if (!readyData) return;
     let cancelled = false;
+    let timer: (() => void) | undefined;
     const client = getApiClient();
-    Promise.resolve()
-      .then(() => client.getClipCaptions(jobId, candidateId))
-      .then((next) => {
+
+    async function pollCaptions() {
+      try {
+        const next = await client.getClipCaptions(jobId, candidateId);
         if (cancelled) return;
-        setClipCaptions(
-          next?.status === "ready"
-            ? { status: "ready", lines: next.lines }
-            : { status: "none" },
-        );
-      })
-      .catch(() => {
+        if (next?.status === "preparing") {
+          setClipCaptions({ status: "preparing" });
+          timer = schedulePoll(pollCaptions, POLL_INTERVAL_MS);
+        } else if (next?.status === "ready") {
+          setClipCaptions({ status: "ready", lines: next.lines });
+        } else {
+          setClipCaptions({ status: "none" });
+        }
+      } catch {
         if (!cancelled) setClipCaptions({ status: "none" });
-      });
+      }
+    }
+
+    void pollCaptions();
     return () => {
       cancelled = true;
+      timer?.();
     };
   }, [readyData, jobId, candidateId, doneExportId]);
 
@@ -1494,6 +1504,7 @@ export function ClipEditor() {
                     clipCaptions.status === "ready" ? clipCaptions.lines : null
                   }
                   captionsLoading={clipCaptions.status === "loading"}
+                  captionsPreparing={clipCaptions.status === "preparing"}
                   mediaStartS={mediaStartS}
                   playing={playing}
                   playheadS={playheadS}

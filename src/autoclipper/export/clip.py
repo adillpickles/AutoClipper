@@ -65,6 +65,7 @@ from typing import Final, Literal, TypeGuard, cast
 
 from autoclipper.export.captions import (
     DEFAULT_CAPTION_STYLE,
+    CaptionLine,
     CaptionOptions,
     CaptionStyle,
     Stage,
@@ -1046,6 +1047,7 @@ def render_clip(
     on_warning: Callable[[LayoutWarning], None] | None = None,
     on_framing: Callable[[ClipFraming], None] | None = None,
     facecam_cache: FacecamCache | None = None,
+    on_caption_lines: Callable[[Sequence[CaptionLine]], None] | None = None,
 ) -> ExportResult:
     """Render `spec` as a 1080x1920 H.264/AAC MP4 covering exactly its interval.
 
@@ -1073,6 +1075,8 @@ def render_clip(
             uses (#301): its parts, the facecam and whether it was remembered.
         facecam_cache: Where `detect_facecam` keeps detections; defaults to the process-wide
             cache.
+        on_caption_lines: With captions, called with the lines burned in (clip time), as
+            for `export_clip_with_captions` (#349). Not called without captions.
 
     Raises:
         UnknownCaptionStyleError: `spec.caption_style` isn't a known caption style.
@@ -1153,4 +1157,5 @@ def render_clip(
         on_stage=report,
         caption_style=caption_style,
         caption_options=spec.caption_options,
+        on_caption_lines=on_caption_lines,
     )

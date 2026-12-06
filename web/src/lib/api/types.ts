@@ -773,11 +773,12 @@ export interface CaptionLine {
 }
 
 /**
- * `GET /jobs/{job_id}/candidates/{candidate_id}/captions` (§ 6.9): the words burned into the
- * candidate's newest finished captioned export. `none` until there is one.
+ * `GET /jobs/{job_id}/candidates/{candidate_id}/captions` (§ 6.9): the lines burned into the
+ * candidate's newest finished captioned export. `preparing` while there is none yet but one is
+ * queued or rendering (ask again, #349); `none` when there is neither.
  */
 export interface ClipCaptions {
-  status: "ready" | "none";
+  status: "ready" | "preparing" | "none";
   export_id: string | null;
   start_s: number | null;
   end_s: number | null;

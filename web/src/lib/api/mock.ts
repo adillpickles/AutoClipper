@@ -2727,10 +2727,23 @@ export function createMockClient(
       candidateId: string,
     ): Promise<ClipCaptions> {
       // The mock's renders have no speech to show (§ 11): the editor keeps its labelled sample.
-      const { result } = doneJob(jobId, now());
+      // While a captioned export of the clip is queued or rendering it says `preparing`, as the
+      // server does (#349), so the editor's polling runs against the mock too.
+      const at = now();
+      const { result } = doneJob(jobId, at);
       findCandidate(result, candidateId);
+      const store = current();
+      const schedule = renderSchedule(store.exports, store.highlights);
+      const rendering = Object.values(store.exports).some(
+        (entry) =>
+          entry.export.job_id === jobId &&
+          entry.export.candidate_id === candidateId &&
+          entry.export.captions &&
+          exportStateAt(entry, at, schedule.get(entry.export.export_id)) !==
+            "done",
+      );
       return {
-        status: "none",
+        status: rendering ? "preparing" : "none",
         export_id: null,
         start_s: null,
         end_s: null,

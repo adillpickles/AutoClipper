@@ -371,6 +371,7 @@ class ClipRenderer(Protocol):
         on_stage: Callable[[Stage], None],
         on_warning: Callable[[LayoutWarning], None] | None = None,
         on_framing: Callable[[ClipFraming], None] | None = None,
+        on_caption_lines: Callable[[Sequence[CaptionLine]], None] | None = None,
     ) -> object:
         """Write `spec.output` or raise; `render_clip` returns its `ExportResult`."""
         ...
@@ -2009,6 +2010,7 @@ class MockService:
 
         for leftover in leftovers:
             if _is_within(leftover, self.output_dir):
+                _remove_caption_lines(leftover)
                 with contextlib.suppress(OSError):
                     leftover.unlink(missing_ok=True)
         deleted_files = 0
@@ -2018,6 +2020,7 @@ class MockService:
                 for file_path in render_files:
                     if not _is_within(file_path, self.output_dir):
                         continue
+                    _remove_caption_lines(file_path)
                     try:
                         file_path.unlink()
                     except FileNotFoundError:
@@ -3133,17 +3136,21 @@ class MockService:
     def candidate_captions(self, job_id: str, candidate_id: str) -> ClipCaptions:
         """The words burned into a candidate's newest finished captioned export (§ 6.9).
 
-        A render doesn't keep its transcript, so the first request for one transcribes its
+        A render saves the lines it burns in beside its file (#349), and those are returned.
+        A render saved before that has none, so the first request for one transcribes its
         finished file's audio (the clip's own audio, so the same words its captions were made
         from) and caches the lines under ``output_dir/cache/captions``, keyed on the file's size
-        and modification time; later requests read the cache. ``none`` when the candidate has
-        no finished captioned export, or its words can't be read.
+        and modification time; later requests read the cache. ``preparing`` while the candidate
+        has no finished captioned export but one is queued or running; ``none`` when it has
+        neither, or its words can't be read.
         """
         with self._lock:
             job = self._done_job(job_id)
             self._candidate(job, candidate_id)
             record = self._captioned_export_locked(job_id, candidate_id)
             if record is None or record.request is None or record.file is None:
+                if self._captioned_export_pending_locked(job_id, candidate_id):
+                    return ClipCaptions(status="preparing")
                 return ClipCaptions(status="none")
             render_id, file = record.render_id, record.file
             start_s, end_s = record.request.start_s, record.request.end_s
@@ -3182,16 +3189,33 @@ class MockService:
                 best = record
         return best
 
+    def _captioned_export_pending_locked(self, job_id: str, candidate_id: str) -> bool:
+        """Whether a current captioned export of the candidate is queued or running."""
+        return any(
+            record.kind == "export"
+            and record.job_id == job_id
+            and record.request is not None
+            and record.request.candidate_id == candidate_id
+            and record.captions
+            and record.state in ("queued", "running")
+            and record.superseded_by is None
+            for record in self._renders.values()
+        )
+
     def _clip_caption_lines(
         self, render_id: str, file: Path, duration_s: float
     ) -> list[CaptionLine] | None:
-        """`file`'s caption lines in clip time, from the cache or transcribed; None on failure."""
+        """`file`'s caption lines in clip time; None on failure.
+
+        The lines its render saved (#349), else the transcription cache, else transcribed now.
+        """
         cache = self.output_dir / "cache" / "captions" / f"{render_id}.json"
-        try:
-            stat = file.stat()
-        except OSError:
+        stamp = _file_stamp(file)
+        if stamp is None:
             return None
-        stamp = {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+        saved = _read_caption_cache(_caption_lines_path(file), stamp)
+        if saved is not None:
+            return saved
         cached = _read_caption_cache(cache, stamp)
         if cached is not None:
             return cached
@@ -5682,6 +5706,7 @@ class MockService:
         old = replaced.file
         replaced.file = None
         if old is not None and old != by.file and _is_within(old, self.output_dir):
+            _remove_caption_lines(old)
             try:
                 old.unlink(missing_ok=True)
             except OSError as exc:  # Windows: a player or the copy worker still has it open
@@ -5703,6 +5728,7 @@ class MockService:
             if record.superseded_by is None or old is None:
                 continue
             if _is_within(old, self.output_dir):
+                _remove_caption_lines(old)
                 try:
                     old.unlink(missing_ok=True)
                 except OSError as exc:
@@ -5926,6 +5952,7 @@ class MockService:
                 spec = replace(spec, remember_facecam=False)
             warnings: list[LayoutWarning] = []
             framings: list[ClipFraming] = []
+            caption_lines: list[Sequence[CaptionLine]] = []
             render = self.render
             if self.facecam_detector is not None and render is render_clip:
                 # The framing's detector finds the facecam for renders too, so both agree.
@@ -5938,6 +5965,7 @@ class MockService:
                     on_stage=lambda stage: self._set_render_stage(record, stage),
                     on_warning=warnings.append,
                     on_framing=framings.append,
+                    on_caption_lines=caption_lines.append,
                 )
             except CaptioningError as exc:
                 log.warning("export captions failed id=%s: %s", record.render_id, exc)
@@ -5965,6 +5993,9 @@ class MockService:
             self._release_segment_path(leased_path)
         if not target.is_file():  # a renderer that returned without writing is a bug
             raise RuntimeError(f"the renderer wrote no file for {record.render_id}")
+        if caption_lines:
+            # Saved before the render reads as done, so the editor's first ask gets them.
+            _save_caption_lines(target, caption_lines[-1])
         framing = framings[-1] if framings else None
         with self._lock:
             if any(warning.detection_failed for warning in warnings):
@@ -6079,6 +6110,36 @@ def _caption_line_model(line: CaptionLine, offset_s: float) -> CaptionLineModel:
     )
 
 
+def _file_stamp(file: Path) -> dict[str, int] | None:
+    """A file's size and modification time, which caption lines saved for it are keyed on."""
+    try:
+        stat = file.stat()
+    except OSError:
+        return None
+    return {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+
+
+def _caption_lines_path(file: Path) -> Path:
+    """Where a render's burned-in caption lines are saved: beside its file (#349)."""
+    return file.with_name(f"{file.stem}.captions.json")
+
+
+def _save_caption_lines(file: Path, lines: Sequence[CaptionLine]) -> None:
+    """Save the caption lines burned into `file` beside it, keyed on the finished file.
+
+    Best effort: without them the captions endpoint transcribes the file instead.
+    """
+    stamp = _file_stamp(file)
+    if stamp is not None:
+        _write_caption_cache(_caption_lines_path(file), stamp, lines)
+
+
+def _remove_caption_lines(file: Path) -> None:
+    """Remove the caption lines saved beside a render's file, if any."""
+    with contextlib.suppress(OSError):
+        _caption_lines_path(file).unlink(missing_ok=True)
+
+
 def _read_caption_cache(path: Path, stamp: Mapping[str, int]) -> list[CaptionLine] | None:
     """The lines cached at `path` for a file with this size and mtime, or None."""
     try:
@@ -6121,7 +6182,7 @@ def _write_caption_cache(
         partial.write_text(json.dumps(data), encoding="utf-8")
         replace_with_retry(partial, path)
     except OSError as exc:
-        log.warning("couldn't cache clip captions at %s: %s", path, exc)
+        log.warning("couldn't save clip captions at %s: %s", path, exc)
 
 
 type _JobKey = tuple[str, str | None, str | None, float | None, float | None, str]

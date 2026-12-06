@@ -1040,12 +1040,13 @@ class CaptionLineModel(_Response):
 class ClipCaptions(_Response):
     """``GET /jobs/{job_id}/candidates/{candidate_id}/captions``: a rendered clip's words (§ 6.9).
 
-    ``ready``: the lines burned into `export_id`, which covers `start_s` to `end_s`. ``none``:
-    no finished captioned render of the candidate yet (or its words couldn't be read), so every
-    other field is null or empty and the editor shows a labelled sample.
+    ``ready``: the lines burned into `export_id`, which covers `start_s` to `end_s`.
+    ``preparing``: no finished captioned render yet, but one is queued or running, so the editor
+    asks again (#349). ``none``: neither (or its words couldn't be read). For ``preparing`` and
+    ``none`` every other field is null or empty and the editor shows a labelled sample.
     """
 
-    status: Literal["ready", "none"]
+    status: Literal["ready", "preparing", "none"]
     export_id: str | None = None
     start_s: FiniteFloat | None = None
     end_s: FiniteFloat | None = None

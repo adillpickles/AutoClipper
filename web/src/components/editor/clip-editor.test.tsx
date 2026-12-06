@@ -541,6 +541,57 @@ describe("ClipEditor", () => {
     expect(screen.queryByTestId("caption-sample-label")).toBeNull();
   });
 
+  it("swaps the sample for the clip's own words when its render finishes after the editor opens (#349)", async () => {
+    api.getResult.mockResolvedValue(RESULT);
+    api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+    let finish: (() => void) | null = null;
+    api.getClipCaptions
+      .mockResolvedValueOnce({ ...NO_CAPTIONS, status: "preparing" })
+      .mockImplementation(
+        () =>
+          new Promise<ClipCaptions>((resolve) => {
+            finish = () =>
+              resolve({
+                status: "ready",
+                export_id: "exp_1",
+                start_s: 118,
+                end_s: 148,
+                lines: [
+                  {
+                    text: "it finished rendering",
+                    start_s: 117.5,
+                    end_s: 119.5,
+                    words: [],
+                  },
+                ],
+              });
+          }),
+      );
+
+    render(<ClipEditor />);
+    await readyCanvas();
+
+    // The clip's captioned render is still being made: a labelled sample meanwhile.
+    await vi.waitFor(() =>
+      expect(screen.getByTestId("caption-sample-label").textContent).toBe(
+        "Sample captions · clip rendering…",
+      ),
+    );
+    const sample = screen.getByTestId("caption-sample");
+    expect(sample.getAttribute("data-caption-source")).toBe("sample");
+    // The editor asks again by itself, with no export of its own and no reload.
+    await vi.waitFor(() => expect(finish).not.toBeNull(), { timeout: 5000 });
+    finish!();
+
+    await vi.waitFor(() =>
+      expect(sample.getAttribute("data-caption-source")).toBe("clip"),
+    );
+    expect(sample.textContent).toBe("it finished rendering");
+    expect(screen.queryByTestId("caption-sample-label")).toBeNull();
+    expect(api.getClipCaptions).toHaveBeenCalledTimes(2);
+    expect(api.createExport).not.toHaveBeenCalled();
+  });
+
   it("starts on Fill for a job without a layout, even with a facecam, so an untouched export is the automatic one (#268)", async () => {
     api.getResult.mockResolvedValue(RESULT);
     api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
