@@ -336,6 +336,8 @@ def check_refuses_redirected_folder(
             env=env,
             check=False,
         )
+        if uninstall.returncode == 0:
+            raise RuntimeError(f"Uninstall through a {name} junction reported success.")
         _wait_for_log(uninstall_log, f"Uninstall refused: {name} in the install folder is a")
         time.sleep(2.0)  # the uninstaller's temp copy exits after logging; nothing may follow
         unchanged("Uninstall")
@@ -353,7 +355,11 @@ def check_refuses_redirected_folder(
 
 
 def _programs_folder(env: dict[str, str]) -> Path | None:
-    """The Start Menu folder Setup uses under ``env``; None unless it's inside the temp profile."""
+    """The Start Menu folder Setup uses under ``env``, or None when it's not safe to write there.
+
+    Windows usually keeps the Start Menu in the real profile even with the temp one in ``env``.
+    That's fine on a throwaway CI runner (``GITHUB_ACTIONS``), never on someone's own PC.
+    """
     result = subprocess.run(
         [
             "powershell",
@@ -368,7 +374,9 @@ def _programs_folder(env: dict[str, str]) -> Path | None:
     )
     folder = Path(result.stdout.strip())
     profile = Path(env["USERPROFILE"]).resolve()
-    return folder if folder.resolve().is_relative_to(profile) else None
+    if folder.resolve().is_relative_to(profile) or os.environ.get("GITHUB_ACTIONS") == "true":
+        return folder
+    return None
 
 
 def _write_shortcut(root: Path, link: Path, target: str, arguments: str) -> None:
@@ -429,8 +437,8 @@ def run_smoke_test(
         # 0. A folder that holds someone else's files is refused and left as it was.
         check_refuses_foreign_folder(installer, root, env)
 
-        # A "Repair AutoClipper" shortcut that isn't this install's stays put. Only checked when
-        # Windows puts the Start Menu inside the temp profile, so a real one is never touched.
+        # A "Repair AutoClipper" shortcut that isn't this install's stays put. Checked on CI
+        # runners (or when the Start Menu is inside the temp profile), never on a real PC.
         programs = _programs_folder(env)
         repair_link = programs / "Repair AutoClipper.lnk" if programs else None
         if repair_link is not None:
