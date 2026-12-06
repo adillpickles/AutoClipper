@@ -69,7 +69,8 @@ uv run python scripts/export_sample.py \
   report; the app shows no label).
 - Kept clips are numbered 1..N in rank order (a dropped clip leaves no gap) and keep their scores,
   grades, `window_scores` (filtering
-  `candidate_peaks` to kept candidates) and `viewer_moments`. By default the exporter **fails** if
+  `candidate_peaks` to kept candidates, and keeping what each score is made from: `base_scores`,
+  `rules_median`, `rule_adjustments` and the chat and loudness `signals`) and `viewer_moments`. By default the exporter **fails** if
   any exported job is missing `window_scores` or `viewer_moments` (including when viewer clips were
   unavailable, telling the operator to retry collection; pass `--allow-legacy-results` only when
   intentionally exporting pre-#360 legacy results).

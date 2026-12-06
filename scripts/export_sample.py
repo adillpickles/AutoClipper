@@ -366,6 +366,14 @@ _WINDOW_SCORES_FIELDS: Final = (
     "start_s", "window_s", "stride_s", "scores", "smoothed", "smooth_windows", "min_gap_s",
     "rules_applied", "peak_indices", "kept_peak_indices",
 )  # fmt: skip
+# What each window score is made from (#360): the scores before the ranking rules, the rules'
+# median and what each rule lowered, and the chat and loudness each window was scored from.
+_WINDOW_SCORES_TRACE_FIELDS: Final = ("base_scores", "rules_median")
+_RULE_ADJUSTMENT_FIELDS: Final = ("window_index", "flags", "factor")
+_WINDOW_SIGNALS_FIELDS: Final = (
+    "chat_rate", "chat_z", "chat_mean", "chat_std",
+    "loudness", "loudness_z", "loudness_mean", "loudness_std",
+)  # fmt: skip
 _VIEWER_MOMENT_FIELDS: Final = ("start_s", "end_s", "n_clips")
 
 
@@ -511,6 +519,17 @@ def public_result(
                 and cp.get("candidate_id") in wanted
                 and "window_index" in cp
             ]
+        for key in _WINDOW_SCORES_TRACE_FIELDS:
+            if window_scores.get(key) is not None:
+                projected_ws[key] = window_scores[key]
+        adjustments = window_scores.get("rule_adjustments")
+        if isinstance(adjustments, list):
+            projected_ws["rule_adjustments"] = [
+                _pick(a, _RULE_ADJUSTMENT_FIELDS) for a in adjustments if isinstance(a, Mapping)
+            ]
+        signals = window_scores.get("signals")
+        if isinstance(signals, Mapping):
+            projected_ws["signals"] = _pick(signals, _WINDOW_SIGNALS_FIELDS)
         out["window_scores"] = projected_ws
     viewer_moments = result.get("viewer_moments")
     if isinstance(viewer_moments, list):

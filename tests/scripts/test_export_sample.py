@@ -946,6 +946,49 @@ def test_public_result_projects_pr_360_window_scores_and_viewer_moments() -> Non
     es.assert_public(projected, "pr360")
 
 
+def test_public_result_keeps_what_each_window_score_is_made_from() -> None:
+    """#360's score trace (base scores, rules, chat and loudness) ships; unknown keys don't."""
+    fixture_path = es.REPO_ROOT / "tests" / "fixtures" / "result-example-360.json"
+    fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
+    ws = fixture["window_scores"]
+    n = len(ws["scores"])
+    signals = {
+        "chat_rate": [0.5] * n,
+        "chat_z": [None] + [0.25] * (n - 1),
+        "chat_mean": 0.4,
+        "chat_std": 0.2,
+        "loudness": [0.1] * n,
+        "loudness_z": [1.5] * n,
+        "loudness_mean": 0.05,
+        "loudness_std": 0.03,
+    }
+    fixture["window_scores"] = {
+        **ws,
+        "base_scores": [s + 0.1 for s in ws["scores"]],
+        "rules_median": 0.3,
+        "rule_adjustments": [
+            {"window_index": 2, "flags": ["chat_only"], "factor": 0.5, "debug": "private"}
+        ],
+        "signals": {**signals, "raw_path": "C:/private/chat.parquet"},
+    }
+
+    projected = es.public_result(fixture, keep=["c001", "c003"], warnings=[])["window_scores"]
+
+    assert projected["base_scores"] == fixture["window_scores"]["base_scores"]
+    assert projected["rules_median"] == 0.3
+    assert projected["rule_adjustments"] == [
+        {"window_index": 2, "flags": ["chat_only"], "factor": 0.5}
+    ]
+    assert projected["signals"] == signals
+    es.assert_public(projected, "trace")
+
+    # A result saved before the trace ships without it.
+    older = es.public_result(
+        json.loads(fixture_path.read_text(encoding="utf-8")), keep=["c001"], warnings=[]
+    )["window_scores"]
+    assert not {"base_scores", "rules_median", "rule_adjustments", "signals"} & set(older)
+
+
 def _write_minimal_sample_tree(
     sample_dir: Path,
     clip_path: Path,
