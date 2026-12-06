@@ -27,10 +27,11 @@ AppUpdatesURL=https://github.com/adillpickles/AutoClipper/releases
 AppMutex=Local\AutoClipper-Running
 PrivilegesRequired=lowest
 DefaultDirName={localappdata}\Programs\AutoClipper
-; Pages: welcome, folder (first install only), shortcut, installing, finish.
+; Pages: welcome, shortcut, installing, finish. AutoClipper always goes to its own per-user
+; folder; a /DIR= that already holds someone else's files is refused (see PrepareToInstall).
 DisableProgramGroupPage=yes
 DisableWelcomePage=no
-DisableDirPage=auto
+DisableDirPage=yes
 DisableReadyPage=yes
 OutputDir={#OutputDir}
 OutputBaseFilename=AutoClipper-Setup
@@ -61,7 +62,6 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 WelcomeLabel1=Install AutoClipper
 WelcomeLabel2=AutoClipper finds the best moments in Twitch VODs and turns them into clips.
 ClickNext=Choose Next to continue, or Cancel to stop.
-SelectDirBrowseLabel=Choose Next to install here, or Browse to pick another folder.
 SelectTasksLabel2=Pick any extras, then choose Next.
 ClickFinish=Choose Finish to close Setup.
 FinishedHeadingLabel=AutoClipper is installed
@@ -74,10 +74,10 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [InstallDelete]
 ; Clear managed application files from an earlier version before unpacking the new payload so
 ; removed Python modules or web assets don't linger across upgrades. Keep .venv, Python/uv
-; caches, and user data in %LOCALAPPDATA%\AutoClipper intact.
-Type: filesandordirs; Name: "{app}\app"
-Type: filesandordirs; Name: "{app}\runtime\uv"
-Type: filesandordirs; Name: "{app}\runtime\node"
+; caches, and user data in %LOCALAPPDATA%\AutoClipper intact. Only in a folder AutoClipper owns.
+Type: filesandordirs; Name: "{app}\app"; Check: OwnsInstallDir
+Type: filesandordirs; Name: "{app}\runtime\uv"; Check: OwnsInstallDir
+Type: filesandordirs; Name: "{app}\runtime\node"; Check: OwnsInstallDir
 ; Earlier builds had a Repair shortcut; Repair is now Modify in Windows' Installed apps.
 Type: files; Name: "{autoprograms}\Repair AutoClipper.lnk"
 
@@ -94,19 +94,74 @@ Filename: "{app}\AutoClipper.exe"; Description: "{cm:LaunchProgram,AutoClipper}"
 [UninstallDelete]
 ; Remove runtime caches, bytecode (__pycache__), Next.js route caches, and the Python
 ; environment created inside the install folder after installation.
-; User data in %LOCALAPPDATA%\AutoClipper is intentionally left untouched.
+; User data in %LOCALAPPDATA%\AutoClipper is intentionally left untouched. Setup only installs
+; into an empty folder or one AutoClipper already owns, so these folders are AutoClipper's.
 Type: filesandordirs; Name: "{app}\.venv"
 Type: filesandordirs; Name: "{app}\runtime"
 Type: filesandordirs; Name: "{app}\app"
+Type: files; Name: "{app}\autoclipper-install.marker"
 Type: dirifempty; Name: "{app}"
 
 [Code]
 const
   UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{8F5E3B7A-4C91-4E2A-9B3E-7D6A1F2C8E40}_is1';
   PythonRegistryKey = 'Software\Python\Astral';
+  MarkerName = 'autoclipper-install.marker';
+
+function DirIsEmpty(Dir: String): Boolean;
+var
+  Rec: TFindRec;
+begin
+  Result := True;
+  if FindFirst(AddBackslash(Dir) + '*', Rec) then
+  begin
+    try
+      repeat
+        if (Rec.Name <> '.') and (Rec.Name <> '..') then
+        begin
+          Result := False;
+          Break;
+        end;
+      until not FindNext(Rec);
+    finally
+      FindClose(Rec);
+    end;
+  end;
+end;
+
+// True when the install folder is new, empty or already AutoClipper's: it holds the marker
+// this installer writes, or it is the folder of the AutoClipper install Windows has on record.
+function OwnsInstallDir: Boolean;
+var
+  Dir, Recorded: String;
+begin
+  Dir := RemoveBackslash(ExpandConstant('{app}'));
+  Result := (not DirExists(Dir)) or DirIsEmpty(Dir) or FileExists(Dir + '\' + MarkerName);
+  if (not Result) and RegQueryStringValue(HKA, UninstallKey, 'InstallLocation', Recorded) then
+    Result := (CompareText(RemoveBackslash(Recorded), Dir) = 0) and FileExists(Dir + '\AutoClipper.exe');
+end;
+
+// Refuse a folder that already holds someone else's files, before anything is deleted or copied.
+// A silent install exits with code 7 and leaves the folder as it was.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if not OwnsInstallDir then
+    Result := 'This folder already has other files in it, so AutoClipper won''t install there. Choose an empty folder.';
+end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Dir: String;
 begin
+  // Mark the folder as AutoClipper's before any file goes in, so a later upgrade or a retry
+  // after an interrupted install is allowed.
+  if CurStep = ssInstall then
+  begin
+    Dir := ExpandConstant('{app}');
+    ForceDirectories(Dir);
+    SaveStringToFile(AddBackslash(Dir) + MarkerName, 'AutoClipper install folder. Leave this file here.' + #13#10, False);
+  end;
   // Repair is Windows' Modify button for AutoClipper (Settings > Apps > Installed apps):
   // it reruns the first-launch setup.
   if CurStep = ssPostInstall then

@@ -12,6 +12,7 @@ on:
       - "scripts/smoke_windows_installer.py"
       - "tests/scripts/test_package_windows.py"
       - ".github/workflows/release.yml"
+      - ".env.example"
       - ".python-version"
       - "pyproject.toml"
       - "uv.lock"
@@ -19,6 +20,7 @@ on:
       - "web/package.json"
       - "web/package-lock.json"
       - "web/next.config.ts"
+      - "web/tsconfig.json"
       - "web/src/app/runtime-config.js/**"
       - "web/src/components/shell/desktop-config-guard.tsx"
   schedule:

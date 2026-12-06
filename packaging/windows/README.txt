@@ -27,8 +27,9 @@ Keep the secret private.
 
 Repair
 ------
-Windows Settings > Apps > Installed apps > AutoClipper > Modify downloads
-AutoClipper's components again.
+Close AutoClipper first. Then Windows Settings > Apps > Installed apps >
+AutoClipper > Modify downloads AutoClipper's components again (this also
+brings back missing captions).
 
 Your data
 ---------

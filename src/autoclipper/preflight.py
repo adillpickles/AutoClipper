@@ -42,7 +42,10 @@ _DESKTOP_FIXES: Final[dict[str, str]] = {
     "ffmpeg": "Use the download button above.",
     "twitch_downloader": "Use the download button above.",
     "chat_hash_salt": "Close AutoClipper and open it again to create it.",
-    "captions": "In Windows Settings > Apps > Installed apps, choose AutoClipper > Modify.",
+    "captions": (
+        "Close AutoClipper, then in Windows Settings > Apps > Installed apps, "
+        "choose AutoClipper > Modify."
+    ),
     "twitch_credentials": (
         f"Add your Twitch keys to {DESKTOP_ENV_FILE}, then close and reopen AutoClipper."
     ),

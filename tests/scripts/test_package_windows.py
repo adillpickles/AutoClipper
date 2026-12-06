@@ -153,7 +153,9 @@ def test_stage_app_sources_includes_only_committed_runtime_files(
         | set(ROOT_FILES.values())
     )
     assert staged_files == expected
-    assert (stage / "app" / "setup-size.txt").read_text(encoding="utf-8") == "download_bytes=0\n"
+    assert (stage / "app" / "setup-size.txt").read_text(
+        encoding="utf-8"
+    ) == "download_bytes=0\ncaptions_download_bytes=0\n"
     assert (stage / "app" / "version.txt").read_text(encoding="utf-8") == "0.1.0-rc.1\n"
     assert (stage / "app" / ".env.example").read_bytes() == b"committed\n"
     assert (stage / "README.txt").read_bytes() == b"committed\r\n"
@@ -310,10 +312,18 @@ def test_inno_script_is_branded_short_and_offers_repair_through_modify() -> None
     repo = Path(__file__).resolve().parents[2]
     iss = (repo / INNO_SCRIPT).read_text(encoding="utf-8")
     assert "[InstallDelete]" in iss
-    assert r'Name: "{app}\app"' in iss
-    assert r'Name: "{app}\runtime\uv"' in iss
-    assert r'Name: "{app}\runtime\node"' in iss
+    install_delete = iss.split("[InstallDelete]", 1)[1].split("[", 1)[0]
+    # Upgrades clear stale managed files, but only in a folder AutoClipper owns.
+    for folder in (r"{app}\app", r"{app}\runtime\uv", r"{app}\runtime\node"):
+        assert f'Name: "{folder}"; Check: OwnsInstallDir' in install_delete
     assert r"{localappdata}\AutoClipper" not in iss
+    # No folder page, and a /DIR= holding someone else's files is refused before anything
+    # is deleted or copied (the smoke test runs that refusal against the real installer).
+    assert "DisableDirPage=yes" in iss
+    assert "function PrepareToInstall(" in iss
+    assert "if not OwnsInstallDir then" in iss
+    assert "autoclipper-install.marker" in iss
+    assert "if CurStep = ssInstall then" in iss
     # Repair is Windows' Modify button, not a second Start Menu entry.
     icons = iss.split("[Icons]", 1)[1].split("[Run]", 1)[0]
     assert "--repair" not in icons
@@ -348,16 +358,19 @@ def test_release_workflow_guards_draft_release_marks_prereleases_and_limits_pr_r
     assert "scripts/smoke_windows_installer.py" in workflow
     assert "schedule:" in workflow
     pr_paths = workflow.split("pull_request:", 1)[1].split("schedule:", 1)[0]
+    # Every file the build reads directly (web build files, the validated .env template and
+    # the Python toolchain pins) triggers the installer check on a pull request.
     for path in (
         "packaging/**",
+        "scripts/package_windows.py",
+        "scripts/smoke_windows_installer.py",
+        ".env.example",
         ".python-version",
+        "pyproject.toml",
         "uv.lock",
-        "web/.nvmrc",
-        "web/package.json",
-        "web/package-lock.json",
-        "web/next.config.ts",
+        *WEB_FILES,
     ):
-        assert path in pr_paths
+        assert f'"{path}"' in pr_paths, path
     # Ordinary backend and web changes don't rebuild the installer on every pull request.
     assert "src/autoclipper/**" not in pr_paths
     assert '"web/src/**"' not in pr_paths

@@ -277,10 +277,18 @@ def expected_download_bytes(lock_text: str, extras: tuple[str, ...] = ("captions
 
 
 def write_setup_sizes(app_dir: Path) -> None:
-    """Write ``setup-size.txt``: the bytes the first launch downloads, for its progress bar."""
+    """Write ``setup-size.txt``: the bytes the first launch downloads, for its progress bar.
+
+    ``captions_download_bytes`` is what the optional captions extra adds; the launcher counts
+    against it when someone retries captions on their own.
+    """
     lock_text = (app_dir / "uv.lock").read_text(encoding="utf-8")
+    total = expected_download_bytes(lock_text)
+    captions = total - expected_download_bytes(lock_text, extras=())
     (app_dir / "setup-size.txt").write_text(
-        f"download_bytes={expected_download_bytes(lock_text)}\n", encoding="utf-8", newline="\n"
+        f"download_bytes={total}\ncaptions_download_bytes={captions}\n",
+        encoding="utf-8",
+        newline="\n",
     )
 
 

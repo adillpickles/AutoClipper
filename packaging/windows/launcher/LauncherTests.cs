@@ -344,9 +344,22 @@ namespace AutoClipper.Launcher
 
             long total = 276L * 1024 * 1024;
             Assert(LauncherLogic.DownloadPercent(0, total) == LauncherLogic.DownloadStartPercent, "starts at 8%");
-            Assert(LauncherLogic.DownloadPercent(total / 2, total) == 44, "halfway is 44%");
-            Assert(LauncherLogic.DownloadPercent(total, total) == LauncherLogic.DownloadEndPercent, "ends at 80%");
-            Assert(LauncherLogic.DownloadPercent(total * 2, total) == LauncherLogic.DownloadEndPercent, "never past 80%");
+            Assert(LauncherLogic.DownloadPercent(total / 2, total) == 39, "halfway is 39%");
+            Assert(LauncherLogic.DownloadPercent(total, total) == LauncherLogic.DownloadEndPercent, "ends at 70%");
+            Assert(LauncherLogic.DownloadPercent(total * 2, total) == LauncherLogic.DownloadEndPercent, "never past 70%");
+
+            // The captions retry has its own stretch after the components, so it only moves forward.
+            SetupPhase main = LauncherLogic.ComponentsPhase;
+            SetupPhase captions = LauncherLogic.CaptionsPhase;
+            Assert(main.StartPercent < main.EndPercent && main.EndPercent < main.PreparedPercent
+                && main.PreparedPercent < main.InstalledPercent, "components phase rises");
+            Assert(captions.StartPercent >= main.InstalledPercent, "captions start where the components end");
+            Assert(captions.EndPercent < captions.PreparedPercent && captions.PreparedPercent <= captions.InstalledPercent
+                && captions.InstalledPercent < 87, "captions finish before the environment check (87%)");
+            long captionsTotal = 70L * 1024 * 1024;
+            Assert(captions.DownloadStatus(35L * 1024 * 1024, captionsTotal) == "Downloading captions: 35 of 70 MB", "captions MB line");
+            Assert(captions.DownloadPercent(0, captionsTotal) == captions.StartPercent, "captions start");
+            Assert(captions.DownloadPercent(captionsTotal, captionsTotal) == captions.EndPercent, "captions end");
 
             Assert(LauncherLogic.FormatDownloadStatus(120L * 1024 * 1024, total)
                 == "Downloading AutoClipper's components: 120 of 276 MB", "plain MB line");
@@ -359,8 +372,10 @@ namespace AutoClipper.Launcher
             try
             {
                 Assert(LauncherLogic.ReadPackageDownloadBytes(dir) == LauncherLogic.DefaultPackageDownloadBytes, "default without file");
-                File.WriteAllText(Path.Combine(dir, "setup-size.txt"), "download_bytes=267006963\n");
+                Assert(LauncherLogic.ReadCaptionsDownloadBytes(dir) == LauncherLogic.DefaultCaptionsDownloadBytes, "captions default");
+                File.WriteAllText(Path.Combine(dir, "setup-size.txt"), "download_bytes=267006963\ncaptions_download_bytes=73486001\n");
                 Assert(LauncherLogic.ReadPackageDownloadBytes(dir) == 267006963L, "reads recorded size");
+                Assert(LauncherLogic.ReadCaptionsDownloadBytes(dir) == 73486001L, "reads recorded captions size");
                 File.WriteAllText(Path.Combine(dir, "setup-size.txt"), "download_bytes=-4\n");
                 Assert(LauncherLogic.ReadPackageDownloadBytes(dir) == LauncherLogic.DefaultPackageDownloadBytes, "rejects bad size");
             }
@@ -764,6 +779,13 @@ namespace AutoClipper.Launcher
 
             string jobErr = LauncherLogic.TranslateFriendlyError("job", "CreateJobObject failed");
             Assert(jobErr.Contains("background tasks"), "job error message");
+
+            // A repair started while the app is open says to close it; the steps say so up front.
+            Assert(LauncherLogic.RepairBlockedMessage.Contains("still open") && LauncherLogic.RepairBlockedMessage.Contains("Close it"),
+                "blocked repair asks to close the app");
+            Assert(LauncherLogic.CaptionsRetryQuestion.Contains("close AutoClipper, then"), "captions steps close the app first");
+            Assert(!LauncherLogic.DataFolderErrorMessage.Contains(@":\") && LauncherLogic.DataFolderErrorMessage.Split(' ').Length <= 20,
+                "data folder error is one short sentence without a path");
         }
 
         private static void TestInstancePipe()

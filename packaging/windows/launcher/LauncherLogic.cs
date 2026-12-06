@@ -96,6 +96,47 @@ namespace AutoClipper.Launcher
         PackagesInstalled
     }
 
+    /// <summary>
+    /// One stretch of the setup bar: a download counted in bytes between two percentages, then
+    /// two install steps (uv's "Prepared" and "Installed" lines).
+    /// </summary>
+    public sealed class SetupPhase
+    {
+        public readonly string What;
+        public readonly int StartPercent;
+        public readonly int EndPercent;
+        public readonly int PreparedPercent;
+        public readonly int InstalledPercent;
+        public readonly string InstallingStatus;
+
+        public SetupPhase(string what, int startPercent, int endPercent, int preparedPercent, int installedPercent, string installingStatus)
+        {
+            What = what;
+            StartPercent = startPercent;
+            EndPercent = endPercent;
+            PreparedPercent = preparedPercent;
+            InstalledPercent = installedPercent;
+            InstallingStatus = installingStatus;
+        }
+
+        public int DownloadPercent(long doneBytes, long totalBytes)
+        {
+            if (totalBytes <= 0)
+            {
+                return StartPercent;
+            }
+            double fraction = Math.Max(0.0, Math.Min(1.0, doneBytes / (double)totalBytes));
+            return StartPercent + (int)Math.Floor(fraction * (EndPercent - StartPercent));
+        }
+
+        public string DownloadStatus(long doneBytes, long totalBytes)
+        {
+            long totalMb = Math.Max(1, (long)Math.Round(totalBytes / (1024.0 * 1024.0)));
+            long doneMb = Math.Max(0, Math.Min(totalMb, (long)Math.Floor(doneBytes / (1024.0 * 1024.0))));
+            return string.Format(CultureInfo.InvariantCulture, "Downloading {0}: {1} of {2} MB", What, doneMb, totalMb);
+        }
+    }
+
     public static class LauncherLogic
     {
         // Fixed, unusual ports so the app's browser origin (and its local storage) stays the same
@@ -117,11 +158,40 @@ namespace AutoClipper.Launcher
         public const long PythonDownloadBytes = 21L * 1024 * 1024;
         /// <summary>Used when the payload has no setup-size.txt (a hand-built install).</summary>
         public const long DefaultPackageDownloadBytes = 255L * 1024 * 1024;
+        /// <summary>Used when the payload's setup-size.txt doesn't record the captions packages.</summary>
+        public const long DefaultCaptionsDownloadBytes = 70L * 1024 * 1024;
         /// <summary>uv unpacks what it downloads; its cache grows about this much per byte.</summary>
         public const double UnpackedBytesPerDownloadedByte = 3.0;
         public const int DownloadStartPercent = 8;
-        public const int DownloadEndPercent = 80;
+        public const int DownloadEndPercent = 70;
         public const string InstallingStatus = "Installing AutoClipper's components...";
+        public const string CaptionsInstallingStatus = "Installing captions...";
+
+        /// <summary>
+        /// First launch: Python and the packages download from 8% to 70%, then install (72%, 76%).
+        /// </summary>
+        public static readonly SetupPhase ComponentsPhase =
+            new SetupPhase("AutoClipper's components", DownloadStartPercent, DownloadEndPercent, 72, 76, InstallingStatus);
+
+        /// <summary>
+        /// The optional captions retry has its own stretch after that (76% to 84%), so the bar
+        /// keeps moving forward and counts only the captions download.
+        /// </summary>
+        public static readonly SetupPhase CaptionsPhase =
+            new SetupPhase("captions", 76, 82, 83, 84, CaptionsInstallingStatus);
+
+        public const string RepairBlockedHeading = "Close AutoClipper first";
+        public const string RepairBlockedMessage =
+            "AutoClipper is still open, so it can't be repaired. Close it, then choose Modify again.";
+        public const string DataFolderErrorMessage =
+            "AutoClipper couldn't create its data folder. Check that your account can save files, then open it again.";
+
+        /// <summary>The setup question after setup succeeded without the optional captions.</summary>
+        public const string CaptionsRetryQuestion =
+            "AutoClipper installed without captions (details in setup.log).\n\n"
+            + "Everything else works. To try again later, close AutoClipper, then open Windows Settings > "
+            + "Apps > Installed apps and choose AutoClipper > Modify.\n\n"
+            + "Try installing captions again now?";
 
         /// <summary>
         /// The short .env a desktop install starts with: the two Twitch keys and the chat salt
@@ -768,17 +838,29 @@ namespace AutoClipper.Launcher
         /// <summary>The package download size the build recorded in setup-size.txt, or a default.</summary>
         public static long ReadPackageDownloadBytes(string appDir)
         {
+            return ReadSetupSize(appDir, "download_bytes", DefaultPackageDownloadBytes);
+        }
+
+        /// <summary>What the optional captions packages add to the download, or a default.</summary>
+        public static long ReadCaptionsDownloadBytes(string appDir)
+        {
+            return ReadSetupSize(appDir, "captions_download_bytes", DefaultCaptionsDownloadBytes);
+        }
+
+        private static long ReadSetupSize(string appDir, string key, long fallback)
+        {
             try
             {
                 string path = Path.Combine(appDir, "setup-size.txt");
                 if (File.Exists(path))
                 {
+                    string prefix = key + "=";
                     foreach (string line in File.ReadAllLines(path, Encoding.UTF8))
                     {
                         string trimmed = line.Trim();
                         long value;
-                        if (trimmed.StartsWith("download_bytes=", StringComparison.Ordinal)
-                            && long.TryParse(trimmed.Substring(15), NumberStyles.None, CultureInfo.InvariantCulture, out value)
+                        if (trimmed.StartsWith(prefix, StringComparison.Ordinal)
+                            && long.TryParse(trimmed.Substring(prefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out value)
                             && value > 0)
                         {
                             return value;
@@ -790,7 +872,7 @@ namespace AutoClipper.Launcher
             {
                 // A missing or unreadable file only makes the estimate rougher.
             }
-            return DefaultPackageDownloadBytes;
+            return fallback;
         }
 
         /// <summary>Which point of setup a line of uv output marks.</summary>
@@ -817,27 +899,16 @@ namespace AutoClipper.Launcher
             return (long)(Math.Max(0, unpackedGrowthBytes) / UnpackedBytesPerDownloadedByte);
         }
 
-        /// <summary>The setup bar's percentage while downloading: 8% to 80% by bytes.</summary>
+        /// <summary>The setup bar's percentage while downloading the components: 8% to 70% by bytes.</summary>
         public static int DownloadPercent(long doneBytes, long totalBytes)
         {
-            if (totalBytes <= 0)
-            {
-                return DownloadStartPercent;
-            }
-            double fraction = Math.Max(0.0, Math.Min(1.0, doneBytes / (double)totalBytes));
-            return DownloadStartPercent + (int)Math.Floor(fraction * (DownloadEndPercent - DownloadStartPercent));
+            return ComponentsPhase.DownloadPercent(doneBytes, totalBytes);
         }
 
-        /// <summary>The one line under the setup heading while downloading, in MB.</summary>
+        /// <summary>The one line under the setup heading while downloading the components, in MB.</summary>
         public static string FormatDownloadStatus(long doneBytes, long totalBytes)
         {
-            long totalMb = Math.Max(1, (long)Math.Round(totalBytes / (1024.0 * 1024.0)));
-            long doneMb = Math.Max(0, Math.Min(totalMb, (long)Math.Floor(doneBytes / (1024.0 * 1024.0))));
-            return string.Format(
-                CultureInfo.InvariantCulture,
-                "Downloading AutoClipper's components: {0} of {1} MB",
-                doneMb,
-                totalMb);
+            return ComponentsPhase.DownloadStatus(doneBytes, totalBytes);
         }
 
         /// <summary>

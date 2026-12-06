@@ -88,17 +88,24 @@ namespace AutoClipper.Launcher
     /// The first-launch download line and bar: bytes only ever go up, and once uv starts
     /// installing the line says so instead.
     /// </summary>
+    /// <summary>
+    /// Drives the setup bar through one <see cref="SetupPhase"/>. Bytes and percentages only move
+    /// forward: a retry inside the phase never pulls the bar back.
+    /// </summary>
     internal sealed class DownloadProgress
     {
         private readonly object _lock = new object();
         private readonly Action<int, string, string> _setProgress;
+        private readonly SetupPhase _phase;
         private long _doneBytes = -1;
+        private int _percent = -1;
         private bool _installing;
 
         public readonly long TotalBytes;
 
-        public DownloadProgress(long totalBytes, Action<int, string, string> setProgress)
+        public DownloadProgress(SetupPhase phase, long totalBytes, Action<int, string, string> setProgress)
         {
+            _phase = phase;
             TotalBytes = totalBytes;
             _setProgress = setProgress;
         }
@@ -113,20 +120,35 @@ namespace AutoClipper.Launcher
                     return;
                 }
                 _doneBytes = clamped;
-                _setProgress(
-                    LauncherLogic.DownloadPercent(clamped, TotalBytes),
-                    LauncherLogic.FormatDownloadStatus(clamped, TotalBytes),
-                    null);
+                Show(_phase.DownloadPercent(clamped, TotalBytes), _phase.DownloadStatus(clamped, TotalBytes));
             }
         }
 
-        public void Installing(int percent)
+        /// <summary>uv finished downloading this phase's packages.</summary>
+        public void Prepared()
+        {
+            Installing(_phase.PreparedPercent);
+        }
+
+        /// <summary>uv finished installing this phase's packages.</summary>
+        public void Installed()
+        {
+            Installing(_phase.InstalledPercent);
+        }
+
+        private void Installing(int percent)
         {
             lock (_lock)
             {
                 _installing = true;
-                _setProgress(percent, LauncherLogic.InstallingStatus, null);
+                Show(percent, _phase.InstallingStatus);
             }
+        }
+
+        private void Show(int percent, string status)
+        {
+            _percent = Math.Max(_percent, percent);
+            _setProgress(_percent, status, null);
         }
     }
 
@@ -214,13 +236,18 @@ namespace AutoClipper.Launcher
             }
             catch (Exception ex)
             {
+                // No log yet (the logs live in that folder), so the detail goes to stderr for
+                // anyone running it from a terminal and the window keeps to one plain sentence.
+                try { Console.Error.WriteLine("AutoClipper couldn't create its data folder " + dataDir + ": " + ex); }
+                catch { }
                 if (!options.NoBrowser)
                 {
-                    MessageBox.Show(
-                        "AutoClipper couldn't create its data folder at:\n" + dataDir + "\n\n" + ex.Message,
-                        "AutoClipper",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Error);
+                    ShowRuntimeError(
+                        "Couldn't start AutoClipper",
+                        LauncherLogic.DataFolderErrorMessage,
+                        null,
+                        LoadAppIcon(installDir),
+                        false);
                 }
                 return 1;
             }
@@ -238,6 +265,22 @@ namespace AutoClipper.Launcher
                 {
                     // A repair started from the error window waits for the old launcher to exit.
                     createdNew = WaitForMutex(instanceMutex, 20000);
+                    if (!createdNew)
+                    {
+                        // Windows' Modify while AutoClipper is still open: say so instead of
+                        // quietly bringing the open window forward without repairing anything.
+                        Log("Repair blocked: AutoClipper is still open.");
+                        if (!options.NoBrowser)
+                        {
+                            ShowRuntimeError(
+                                LauncherLogic.RepairBlockedHeading,
+                                LauncherLogic.RepairBlockedMessage,
+                                _launcherLogPath,
+                                LoadAppIcon(installDir),
+                                false);
+                        }
+                        return 1;
+                    }
                 }
                 if (!createdNew)
                 {
@@ -663,7 +706,8 @@ namespace AutoClipper.Launcher
             Directory.CreateDirectory(uvCacheDir);
 
             long packageBytes = LauncherLogic.ReadPackageDownloadBytes(appDir);
-            DownloadProgress progress = new DownloadProgress(LauncherLogic.PythonDownloadBytes + packageBytes, setProgress);
+            DownloadProgress progress = new DownloadProgress(
+                LauncherLogic.ComponentsPhase, LauncherLogic.PythonDownloadBytes + packageBytes, setProgress);
             progress.Report(0);
             string extras = LauncherLogic.ExtrasCaptions;
 
@@ -703,17 +747,16 @@ namespace AutoClipper.Launcher
 
                 if (extras == LauncherLogic.ExtrasNone)
                 {
-                    bool retry = askYesNo(
-                        "AutoClipper installed without captions (details in setup.log).\n\n"
-                        + "Everything else works. To try again later, open Windows Settings > Apps > Installed apps, "
-                        + "then AutoClipper > Modify.\n\n"
-                        + "Try installing captions again now?");
+                    bool retry = askYesNo(LauncherLogic.CaptionsRetryQuestion);
                     if (retry)
                     {
-                        setProgress(84, "Installing captions...", null);
+                        // A fresh stretch of the bar that counts only the captions download.
+                        DownloadProgress captions = new DownloadProgress(
+                            LauncherLogic.CaptionsPhase, LauncherLogic.ReadCaptionsDownloadBytes(appDir), setProgress);
+                        captions.Report(0);
                         string err;
                         int exit = RunUvStep(uvExe, LauncherLogic.UvSyncArguments, appDir, env, uvCacheDir,
-                            setupLog, childJob, progress, LauncherLogic.PythonDownloadBytes, progress.TotalBytes, out err);
+                            setupLog, childJob, captions, 0, captions.TotalBytes, out err);
                         ThrowIfCancelled();
                         if (exit == 0)
                         {
@@ -851,13 +894,13 @@ namespace AutoClipper.Launcher
                     {
                         downloadsDone = true;
                         progress.Report(stepEndBytes);
-                        progress.Installing(82);
+                        progress.Prepared();
                     }
                     else if (kind == UvLineKind.PackagesInstalled)
                     {
                         downloadsDone = true;
                         progress.Report(stepEndBytes);
-                        progress.Installing(86);
+                        progress.Installed();
                     }
                 }
             };

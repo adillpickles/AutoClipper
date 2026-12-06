@@ -7,7 +7,7 @@ AutoClipper finds the best moments in a long Twitch stream and turns them into v
 1. Download **`AutoClipper-Setup.exe`** from [GitHub Releases](https://github.com/adillpickles/AutoClipper/releases).
 2. Open it. If your browser asks, choose **Keep**.
 3. If Windows shows **"Windows protected your PC"**, click **More info**, then **Run anyway**. The installer isn't signed yet, so Windows doesn't recognize it.
-4. Click through the installer. It installs for your account only and doesn't need an admin password.
+4. Click through the installer. It installs for your account only (in `%LOCALAPPDATA%\Programs\AutoClipper`) and doesn't need an admin password.
 
 ## First launch
 
@@ -46,7 +46,7 @@ Exporting clips needs FFmpeg, and chat needs TwitchDownloaderCLI. If either is m
 
 ## Something isn't working
 
-- **Repair:** open Windows **Settings > Apps > Installed apps**, find **AutoClipper**, click **...** and choose **Modify**. AutoClipper downloads its components again.
+- **Repair** (also brings back missing captions): close AutoClipper first. Then open Windows **Settings > Apps > Installed apps**, find **AutoClipper**, click **...** and choose **Modify**. AutoClipper downloads its components again. If AutoClipper is still open, it asks you to close it and try again.
 - **Logs:** they're in `%LOCALAPPDATA%\AutoClipper\logs`. Attach them when you [report a problem](https://github.com/adillpickles/AutoClipper/issues).
 
 ## Uninstall

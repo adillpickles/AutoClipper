@@ -6,6 +6,7 @@ import argparse
 import ctypes
 import http.client
 import json
+import os
 import re
 import socket
 import subprocess
@@ -167,6 +168,66 @@ def _modify_path() -> str:
     return str(value)
 
 
+FOREIGN_FILES = (
+    "app/keep.txt",
+    "runtime/uv/keep.txt",
+    "runtime/node/keep.txt",
+    ".venv/keep.txt",
+    "notes.txt",
+)
+"""Someone else's files in a folder the installer must refuse."""
+
+
+def _isolated_env(root: Path) -> dict[str, str]:
+    """Return an environment whose user profile and app data live under ``root``.
+
+    Windows only redirects the per-user folders when both ``USERPROFILE`` and ``LOCALAPPDATA``
+    point elsewhere, so the smoke run never writes to the real profile.
+    """
+    profile = root / "profile"
+    local = profile / "AppData" / "Local"
+    roaming = profile / "AppData" / "Roaming"
+    local.mkdir(parents=True, exist_ok=True)
+    roaming.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ)
+    env.update(USERPROFILE=str(profile), LOCALAPPDATA=str(local), APPDATA=str(roaming))
+    return env
+
+
+def _installer_cmd(installer: Path, install_dir: Path) -> list[str]:
+    return [
+        str(installer),
+        "/CURRENTUSER",
+        "/VERYSILENT",
+        "/SUPPRESSMSGBOXES",
+        "/NORESTART",
+        "/NOICONS",
+        "/MERGETASKS=!desktopicon",
+        f"/DIR={install_dir}",
+    ]
+
+
+def check_refuses_foreign_folder(installer: Path, root: Path, env: dict[str, str]) -> None:
+    """A fresh install into a folder with someone else's files is refused and changes nothing."""
+    foreign = root / "someone-elses-folder"
+    for relative in FOREIGN_FILES:
+        path = foreign / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"keep {relative}\n", encoding="utf-8")
+    before = sorted(str(p.relative_to(foreign)) for p in foreign.rglob("*"))
+    print(f"Installing into a folder with other files ({foreign}); expecting a refusal...")
+    result = subprocess.run(_installer_cmd(installer, foreign), env=env, check=False)
+    if result.returncode == 0:
+        raise RuntimeError("Setup installed into a folder that already had someone else's files.")
+    after = sorted(str(p.relative_to(foreign)) for p in foreign.rglob("*"))
+    if after != before:
+        raise RuntimeError(f"Refused install still changed the folder: {before} -> {after}")
+    for relative in FOREIGN_FILES:
+        if (foreign / relative).read_text(encoding="utf-8") != f"keep {relative}\n":
+            raise RuntimeError(f"Refused install changed {relative}")
+    print(f"Refused with exit code {result.returncode}; the folder is unchanged.")
+
+
 def _extract_pids(launcher_log: Path) -> list[int]:
     if not launcher_log.is_file():
         return []
@@ -195,22 +256,16 @@ def run_smoke_test(
         data_dir = root / "data"
         logs_dir = data_dir / "logs"
         launcher_log = logs_dir / "launcher.log"
+        env = _isolated_env(root)
+
+        # 0. A folder that holds someone else's files is refused and left as it was.
+        check_refuses_foreign_folder(installer, root, env)
 
         # 1. Silent per-user install into a private directory.
         print(f"Installing {installer.name} into {install_dir}...")
-        subprocess.run(
-            [
-                str(installer),
-                "/CURRENTUSER",
-                "/VERYSILENT",
-                "/SUPPRESSMSGBOXES",
-                "/NORESTART",
-                "/NOICONS",
-                "/MERGETASKS=!desktopicon",
-                f"/DIR={install_dir}",
-            ],
-            check=True,
-        )
+        subprocess.run(_installer_cmd(installer, install_dir), env=env, check=True)
+        if not (install_dir / "autoclipper-install.marker").is_file():
+            raise RuntimeError("Setup didn't mark its install folder as AutoClipper's.")
         launcher_exe = install_dir / "AutoClipper.exe"
         if "--repair" not in _modify_path():
             raise RuntimeError(f"Expected a --repair ModifyPath, got {_modify_path()!r}")
@@ -230,7 +285,7 @@ def run_smoke_test(
             "--data-dir",
             str(data_dir),
         ]
-        proc = subprocess.Popen(launcher_cmd)
+        proc = subprocess.Popen(launcher_cmd, env=env)
         server_pids: list[int] = []
         try:
             marker, health = _wait_ready(
@@ -296,11 +351,21 @@ def run_smoke_test(
                 raise RuntimeError(f"Expected backend and web PIDs in launcher.log: {server_pids}")
 
             # 7. Second launch signals the running instance via the pipe and exits 0.
-            second = subprocess.run(launcher_cmd, timeout=15, check=False)
+            second = subprocess.run(launcher_cmd, env=env, timeout=15, check=False)
             if second.returncode != 0:
                 raise RuntimeError(f"Second launch exited with {second.returncode}")
             if _extract_pids(launcher_log) != server_pids:
                 raise RuntimeError("Second launch spawned extra server processes.")
+
+            # 8. Repair (Windows' Modify) while AutoClipper is open says it must close first.
+            print("Starting a repair while AutoClipper is open; expecting it to be refused...")
+            repair = subprocess.run([*launcher_cmd, "--repair"], env=env, timeout=60, check=False)
+            if repair.returncode == 0:
+                raise RuntimeError("A repair ran while AutoClipper was still open.")
+            if "Repair blocked" not in launcher_log.read_text(encoding="utf-8", errors="replace"):
+                raise RuntimeError(f"Blocked repair wasn't logged.\n{_format_logs(logs_dir)}")
+            if _extract_pids(launcher_log) != server_pids:
+                raise RuntimeError("Blocked repair started extra server processes.")
         finally:
             if proc.poll() is None:
                 proc.terminate()
@@ -310,7 +375,7 @@ def run_smoke_test(
                     proc.kill()
                     proc.wait(timeout=5)
 
-        # 8. Confirm Job Object tore down every child process and freed both ports.
+        # 9. Confirm Job Object tore down every child process and freed both ports.
         cleanup_deadline = time.monotonic() + 10.0
         while time.monotonic() < cleanup_deadline:
             alive = [pid for pid in server_pids if _pid_alive(pid)]
@@ -324,7 +389,7 @@ def run_smoke_test(
             raise RuntimeError(f"Ports {web_port}/{api_port} stayed bound after launcher exit.")
         print("Process tree cleanup verified.")
 
-        # 9. Upgrade cleans stale payload files under app/ while preserving .venv and user data.
+        # 10. Upgrade cleans stale payload files under app/ while preserving .venv and user data.
         stale_file = install_dir / "app" / "stale-from-older-version.txt"
         stale_file.write_text("stale\n", encoding="utf-8")
         sentinel_line = "\n# smoke-preserve-marker\n"
@@ -332,19 +397,7 @@ def run_smoke_test(
         env_file.write_text(env_file.read_text(encoding="utf-8") + sentinel_line, encoding="utf-8")
 
         print("Running upgrade pass...")
-        subprocess.run(
-            [
-                str(installer),
-                "/CURRENTUSER",
-                "/VERYSILENT",
-                "/SUPPRESSMSGBOXES",
-                "/NORESTART",
-                "/NOICONS",
-                "/MERGETASKS=!desktopicon",
-                f"/DIR={install_dir}",
-            ],
-            check=True,
-        )
+        subprocess.run(_installer_cmd(installer, install_dir), env=env, check=True)
         if stale_file.exists():
             raise RuntimeError("Upgrade left stale file under app/ behind.")
         if not (install_dir / ".venv" / ".autoclipper-stamp").is_file():
@@ -352,13 +405,14 @@ def run_smoke_test(
         if "smoke-preserve-marker" not in env_file.read_text(encoding="utf-8"):
             raise RuntimeError("Upgrade modified user .env.")
 
-        # 10. Uninstall removes install_dir while leaving user data intact.
+        # 11. Uninstall removes install_dir while leaving user data intact.
         uninstaller = install_dir / "unins000.exe"
         if not uninstaller.is_file():
             raise RuntimeError(f"Uninstaller not found at {uninstaller}")
         print("Running silent uninstall...")
         subprocess.run(
             [str(uninstaller), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"],
+            env=env,
             check=True,
         )
         gone_deadline = time.monotonic() + 15.0
