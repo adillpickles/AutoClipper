@@ -2,6 +2,8 @@
 
 import { useSyncExternalStore } from "react";
 
+import { Button } from "@/components/ui/button";
+import { Notice } from "@/components/ui/notice";
 import {
   DESKTOP_CONFIG_MISSING_MESSAGE,
   isDesktopConfigMissing,
@@ -27,19 +29,22 @@ export function DesktopConfigGuard() {
   );
   if (!missing) return null;
   return (
-    <div
-      role="alert"
-      data-testid="desktop-config-error"
-      className="flex flex-wrap items-center justify-between gap-3 border-b border-status-failed/30 bg-status-failed/10 px-4 py-2.5 text-sm text-status-failed"
-    >
-      <p className="font-medium">{DESKTOP_CONFIG_MISSING_MESSAGE}</p>
-      <button
-        type="button"
-        onClick={() => window.location.reload()}
-        className="rounded-control border border-status-failed/40 px-3 py-1 text-xs font-medium text-ink-primary transition-colors hover:bg-surface-elevated"
+    <div data-testid="desktop-config-error" className="px-4 pt-3">
+      <Notice
+        tone="danger"
+        role="alert"
+        action={
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => window.location.reload()}
+          >
+            Reload
+          </Button>
+        }
       >
-        Reload
-      </button>
+        {DESKTOP_CONFIG_MISSING_MESSAGE}
+      </Notice>
     </div>
   );
 }

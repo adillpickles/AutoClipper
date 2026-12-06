@@ -248,9 +248,11 @@ function ChecksList({
                   {isFail ? "Required" : "Optional"}
                 </span>
               </div>
-              <p className="pl-3.5 text-ink-secondary">{check.message}</p>
+              <p className="pl-3.5 [overflow-wrap:anywhere] text-ink-secondary">
+                {check.message}
+              </p>
               {check.fix && (
-                <p className="pl-3.5 text-sm break-words text-ink-secondary">
+                <p className="pl-3.5 text-sm [overflow-wrap:anywhere] text-ink-secondary">
                   Fix: {check.fix}
                 </p>
               )}

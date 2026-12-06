@@ -1494,6 +1494,14 @@ def serve(
             "its own server from another program on the port.",
         ),
     ] = "",
+    desktop: Annotated[
+        bool,
+        typer.Option(
+            "--desktop",
+            help="Started by the Windows app: setup help names the app's settings file and "
+            "buttons instead of developer commands.",
+        ),
+    ] = False,
 ) -> None:
     """Run the backend API (open /docs for the endpoints)."""
     import uvicorn  # Deferred: only this command needs the web server.
@@ -1503,7 +1511,7 @@ def serve(
     from autoclipper.preflight import format_preflight_summary, run_preflight
 
     settings = get_settings()
-    report = run_preflight(settings, job_runner=jobs.value)
+    report = run_preflight(settings, job_runner=jobs.value, desktop=desktop)
     typer.echo(format_preflight_summary(report))
     mock_media_dir = settings.artifacts_dir / "mock-media"
     if jobs == JobRunner.PIPELINE:
@@ -1608,7 +1616,7 @@ def serve(
     api = create_app(
         service,
         cors_origins=settings.cors_origins,
-        preflight=lambda: run_preflight(settings, job_runner=jobs.value),
+        preflight=lambda: run_preflight(settings, job_runner=jobs.value, desktop=desktop),
         allowed_hosts=[part for part in allowed_hosts.split(",") if part.strip()],
         instance_id=instance_id.strip() or None,
     )
