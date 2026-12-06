@@ -551,9 +551,12 @@ describe("HowItWorksView", () => {
       });
       const text = steps.textContent ?? "";
       expect(text).toContain("Its peak, 1:10");
-      expect(text).toContain("Chat 4.5/s, voice -19 dB at its loudest.");
-      expect(text).toContain("Chat 6.9× its usual spread above normal");
-      expect(text).toContain("usual 1.0/s");
+      expect(text).toContain("Chat 4.5/s, voice −19 dB at its loudest.");
+      expect(text).toContain("Chat: far busier than usual");
+      expect(text).toContain("4.5/s vs 1.0/s");
+      expect(text).toContain("Voice: a bit louder than usual");
+      expect(text).toContain("−19 dB vs −20 dB");
+      expect(text).not.toContain("spread");
       expect(within(steps).getByTestId("score-sum").textContent).toBe(
         `${(BASE_7 - 0.5).toFixed(2)}chat+0.50voice=${BASE_7.toFixed(2)}score`,
       );
@@ -578,6 +581,14 @@ describe("HowItWorksView", () => {
       expect(second.textContent).toContain("#2: 1 clip scored higher.");
       fireEvent.click(screen.getByRole("button", { name: "Close the steps" }));
       expect(screen.queryByTestId("clip-explainer")).toBeNull();
+    });
+
+    it("gives every clip line the same chat and voice numbers as its steps", async () => {
+      await renderWith(WALK);
+      // Clip 1's peak: 4.5/s against the stream's 1.0/s, voice z 0.5.
+      fireEvent.click(screen.getByRole("radio", { name: "3 Pick" }));
+      const list = screen.getByRole("list", { name: "Clips, best first" });
+      expect(list.textContent).toContain("Chat 4.5× faster, louder voice");
     });
 
     it("opens the steps from the keyboard", async () => {
@@ -629,12 +640,17 @@ describe("HowItWorksView", () => {
       expect(text).toContain(
         `chat (${(1 + (BASE_7 - 0.5) * 0.5).toFixed(2)} − 1.00) ÷ 0.50 = ${chatZ}`,
       );
+      expect(text).toContain("loudness 0.110, about −19 dB");
       expect(text).toContain("loudness (0.110 − 0.100) ÷ 0.020 = 0.50");
       expect(text).toContain(`${chatZ} + 0.50 = ${BASE_7.toFixed(2)}`);
       expect(text).toContain(
         `(-0.86) + 0.50 × (${BASE_7.toFixed(2)} − (-0.86)) = 3.28`,
       );
       expect(text).toContain("near the stream’s start: kept half its lift");
+      expect(screen.getByTestId("table-gap").textContent).toBe(
+        "Viewers clip a lot, so even random picks often match. Biggest clips found shows the real gap.",
+      );
+      expect(document.body.textContent).not.toContain("matters most");
       expect(screen.getByTestId("model-why").textContent).toBe(
         "Logistic regression finds more big clips here, but five streams is little data.",
       );

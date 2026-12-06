@@ -11,14 +11,14 @@ import { CloseIcon } from "@/components/ui/icons";
 import { formatTime } from "@/lib/format";
 import { pickWhy, type ClipPick, type Explanation } from "@/lib/how-it-works";
 import {
-  dbOf,
+  decibels,
   factorWords,
   fixed,
   hasSignals,
+  levelWords,
   pieceMath,
   ruleWords,
   scoreLadder,
-  zWords,
   type PieceMath,
   type SignalMath,
 } from "@/lib/how-it-works-math";
@@ -38,11 +38,6 @@ function capital(text: string): string {
 
 function chatRate(value: number): string {
   return `${fixed(value, value < 10 ? 1 : 0)}/s`;
-}
-
-function decibels(rms: number | null): string {
-  const db = dbOf(rms);
-  return db === null ? "silent" : `${Math.round(db)} dB`;
 }
 
 /** A bar from the middle: how far a z sits above (right) or below (left) normal. */
@@ -70,28 +65,30 @@ function ZBar({ z, tone }: { z: number | null; tone: "signal" | "loudness" }) {
 function Compared({
   label,
   signal,
+  kind,
+  here,
   usual,
-  tone,
 }: {
   label: string;
   signal: SignalMath;
+  kind: "chat" | "voice";
+  here: string;
   usual: string;
-  tone: "signal" | "loudness";
 }) {
   return (
     <span className="flex flex-col gap-1">
       <span className="flex flex-wrap items-baseline justify-between gap-x-2">
         <span className="text-sm text-ink-primary">
-          {label}{" "}
+          {label}:{" "}
           {signal.z === null
-            ? "had no reading, so it counts as 0"
-            : zWords(signal.z)}
+            ? "no reading, so it counts as 0"
+            : levelWords(signal.z, kind)}
         </span>
         <span className="text-2xs text-ink-tertiary tabular-nums">
-          usual {usual}
+          {here} vs {usual}
         </span>
       </span>
-      <ZBar z={signal.z} tone={tone} />
+      <ZBar z={signal.z} tone={kind === "chat" ? "signal" : "loudness"} />
     </span>
   );
 }
@@ -212,16 +209,20 @@ export function clipSteps(e: Explanation, pick: ClipPick): Step[] {
             <Compared
               label="Chat"
               signal={math.chat}
+              kind="chat"
+              here={
+                math.chat.value === null ? "no chat" : chatRate(math.chat.value)
+              }
               usual={chatRate(math.chat.mean)}
-              tone="signal"
             />
           )}
           {math.loudness && (
             <Compared
               label="Voice"
               signal={math.loudness}
+              kind="voice"
+              here={decibels(math.loudness.value)}
               usual={decibels(math.loudness.mean)}
-              tone="loudness"
             />
           )}
         </span>

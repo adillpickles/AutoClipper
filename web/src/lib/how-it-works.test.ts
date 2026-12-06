@@ -38,6 +38,7 @@ function pick(rank: number, startS: number, endS: number): ClipPick {
     score: null,
     chatRatio: null,
     louderDb: null,
+    measured: null,
     fromViewers: false,
     spaced: true,
     rankScore: 0,
@@ -252,6 +253,54 @@ describe("words", () => {
     expect(
       pickWhy({ ...pick(3, 0, 1), fromViewers: true, chatRatio: 2.2 }),
     ).toBe("Viewers clipped this, chat 2.2× faster");
+  });
+
+  it("uses the clip's saved peak piece when the result has one", () => {
+    const saved = (chatZ: number | null, voiceZ: number | null) => ({
+      ...pick(1, 0, 30),
+      measured: { chatZ, voiceZ },
+    });
+    // 7.4/s against 4.94/s is 1.497×: shown as 1.5×, like "7.4/s vs 4.9/s" in its steps.
+    expect(pickWhy({ ...saved(0.73, 5.36), chatRatio: 7.4 / 4.94 })).toBe(
+      "Chat 1.5× faster, louder voice",
+    );
+    expect(pickWhy({ ...saved(0.3, 0.1), chatRatio: 1.02 })).toBe(
+      "Chat a bit faster, usual voice",
+    );
+    expect(pickWhy({ ...saved(0.1, -0.6), chatRatio: 1.4 })).toBe(
+      "Chat at its usual speed, quieter voice",
+    );
+    expect(pickWhy({ ...saved(-1, null), chatRatio: 0.5 })).toBe(
+      "Chat slower than usual",
+    );
+    // The activity-bin dB is ignored: the saved voice reading decides.
+    expect(pickWhy({ ...saved(null, 0.2), louderDb: 9 })).toBe("Usual voice");
+  });
+
+  it("reads clip lines from the saved peak piece", () => {
+    const ws = RESULT.window_scores!;
+    const e = explain({
+      ...RESULT,
+      window_scores: {
+        ...ws,
+        signals: {
+          chat_rate: ws.scores.map(() => 3),
+          chat_z: ws.scores.map(() => 2),
+          chat_mean: 2,
+          chat_std: 0.5,
+          loudness: ws.scores.map(() => 0.2),
+          loudness_z: ws.scores.map(() => 0),
+          loudness_mean: 0.1,
+          loudness_std: 0.1,
+        },
+      },
+    });
+    expect(e.picks[0].measured).toEqual({ chatZ: 2, voiceZ: 0 });
+    expect(e.picks[0].chatRatio).toBe(1.5);
+    expect(e.picks[0].louderDb).toBeCloseTo(20 * Math.log10(2), 9);
+    expect(pickWhy(e.picks[0])).toBe("Chat 1.5× faster, usual voice");
+    // Older results keep the activity-bin comparison.
+    expect(explain(RESULT).picks[0].measured).toBeNull();
   });
 
   it("puts a score in plain words", () => {

@@ -102,6 +102,14 @@ export function dbOf(rms: number | null): number | null {
   return rms !== null && rms > 0 ? 20 * Math.log10(rms) : null;
 }
 
+/** "−12 dB" (a true minus sign) for a 0–1 RMS level, or "silent". */
+export function decibels(rms: number | null): string {
+  const db = dbOf(rms);
+  if (db === null) return "silent";
+  const n = Math.round(db);
+  return `${n < 0 ? "−" : ""}${Math.abs(n)} dB`;
+}
+
 const RULE_WORDS: Record<string, string> = {
   stream_start: "near the stream’s start",
   stream_end: "near the stream’s end",
@@ -159,11 +167,21 @@ export function fixed(n: number, decimals = 2): string {
   return /^-0\.0*$/.test(text) ? text.slice(1) : text;
 }
 
-/** "3.1× its usual spread above normal": a z-score in plain words. */
-export function zWords(z: number): string {
-  const size = fixed(Math.abs(z), 1);
-  if (Math.abs(z) < 0.05) return "right at normal";
-  return `${size}× its usual spread ${z > 0 ? "above" : "below"} normal`;
+/** How far from usual (in usual spreads) a reading must be to count as above or below it. */
+export const LEVEL_Z = 0.25;
+
+const LEVEL_UP = { chat: "busier", voice: "louder" } as const;
+const LEVEL_DOWN = { chat: "calmer", voice: "quieter" } as const;
+
+/**
+ * A piece's z-score in plain words: "about usual", then "a bit", "much" or "far" busier (chat)
+ * or louder (voice) than usual, at 0.25, 1.5 and 3 usual spreads from the stream's average.
+ */
+export function levelWords(z: number, kind: "chat" | "voice"): string {
+  const size = Math.abs(z);
+  if (size < LEVEL_Z) return "about usual";
+  const how = size < 1.5 ? "a bit" : size < 3 ? "much" : "far";
+  return `${how} ${z > 0 ? LEVEL_UP[kind] : LEVEL_DOWN[kind]} than usual`;
 }
 
 /** A high peak that didn't become a clip, and why. */

@@ -10,6 +10,13 @@ import type {
   CandidateSource,
   WindowScores,
 } from "@/lib/api/types";
+import {
+  dbOf,
+  hasSignals,
+  LEVEL_Z,
+  pieceMath,
+  type PieceMath,
+} from "./how-it-works-math";
 
 /** The pipeline's window length and stride (`src/autoclipper/labels/windows.py`). */
 export const PIECE_S = 10;
@@ -47,6 +54,12 @@ export interface ClipPick {
   chatRatio: number | null;
   /** How many dB the clip's loudest moment sits above the stream's usual loudness. */
   louderDb: number | null;
+  /**
+   * The clip's peak piece against the stream, as the result saved it (`window_scores.signals`):
+   * its chat and voice z-scores. When set, `chatRatio` and `louderDb` come from that piece too.
+   * `null` on older results, which compare 30-second activity bins instead.
+   */
+  measured: { chatZ: number | null; voiceZ: number | null } | null;
   /**
    * The clip came from a moment viewers clipped, not from a spaced-out score peak (candidate
    * source `viewer_clips`), so the minute of spacing between peaks doesn't apply to it.
@@ -189,6 +202,26 @@ export function clipVsStream(
   return { chatRatio, louderDb };
 }
 
+/** A peak piece against the stream, from the numbers the result saved for it. */
+function peakVsStream(math: PieceMath): {
+  chatRatio: number | null;
+  louderDb: number | null;
+  measured: NonNullable<ClipPick["measured"]>;
+} {
+  const chat = math.chat;
+  const chatRatio =
+    chat && chat.value !== null && chat.mean > 0
+      ? chat.value / chat.mean
+      : null;
+  const here = dbOf(math.loudness?.value ?? null);
+  const usual = dbOf(math.loudness?.mean ?? null);
+  return {
+    chatRatio,
+    louderDb: here !== null && usual !== null ? here - usual : null,
+    measured: { chatZ: chat?.z ?? null, voiceZ: math.loudness?.z ?? null },
+  };
+}
+
 /** Top `TOP_K` candidates, by rank. */
 export function topCandidates(candidates: readonly Candidate[]): Candidate[] {
   return [...candidates]
@@ -210,11 +243,16 @@ export function explain(result: AnalysisResult): Explanation {
     const peakIndex = peakByCandidate.get(c.candidate_id);
     const peak =
       pieces && peakIndex !== undefined ? (pieces[peakIndex] ?? null) : null;
-    const { chatRatio, louderDb } = clipVsStream(
-      result.activity,
-      c.start_s,
-      c.end_s,
-    );
+    const math =
+      peak && result.window_scores
+        ? pieceMath(result.window_scores, peak.index, durationS)
+        : null;
+    const { chatRatio, louderDb, measured } = hasSignals(math)
+      ? peakVsStream(math)
+      : {
+          ...clipVsStream(result.activity, c.start_s, c.end_s),
+          measured: null,
+        };
     return {
       rank: c.rank,
       candidateId: c.candidate_id,
@@ -225,6 +263,7 @@ export function explain(result: AnalysisResult): Explanation {
       score: peak ? peak.score : null,
       chatRatio,
       louderDb,
+      measured,
       fromViewers: c.source === "viewer_clips",
       spaced: peak !== null && c.source !== "viewer_clips",
       rankScore: c.score,
@@ -332,20 +371,51 @@ export function scoreWords(score: number): string {
   return "quieter than normal";
 }
 
-/** "Chat 4× faster, louder voice": why a pick stood out, from real activity numbers. */
+function timesText(ratio: number): string {
+  return `${ratio >= 10 ? Math.round(ratio) : Number(ratio.toFixed(1))}×`;
+}
+
+/**
+ * "Chat 1.5× faster, louder voice": why a pick stood out. With the saved peak piece, the same
+ * numbers and levels as the clip's steps (its chat speed over the stream's average, and
+ * whether each reading sits above or below usual); otherwise, from the activity bins.
+ */
 export function pickWhy(pick: ClipPick): string {
   const parts: string[] = pick.fromViewers ? ["viewers clipped this"] : [];
-  if (pick.chatRatio !== null) {
+  if (pick.measured) {
+    const { chatZ, voiceZ } = pick.measured;
+    if (chatZ !== null) {
+      if (chatZ >= LEVEL_Z) {
+        const r = pick.chatRatio;
+        parts.push(
+          r !== null && r >= 1.05
+            ? `chat ${timesText(r)} faster`
+            : "chat a bit faster",
+        );
+      } else if (chatZ <= -LEVEL_Z) {
+        parts.push("chat slower than usual");
+      } else {
+        parts.push("chat at its usual speed");
+      }
+    }
+    if (voiceZ !== null) {
+      parts.push(
+        voiceZ >= LEVEL_Z
+          ? "louder voice"
+          : voiceZ <= -LEVEL_Z
+            ? "quieter voice"
+            : "usual voice",
+      );
+    }
+  } else if (pick.chatRatio !== null) {
     const r = pick.chatRatio;
     if (r >= 1.5) {
-      parts.push(
-        `chat ${r >= 10 ? Math.round(r) : Number(r.toFixed(1))}× faster`,
-      );
+      parts.push(`chat ${timesText(r)} faster`);
     } else {
       parts.push("chat at its usual speed");
     }
   }
-  if (pick.louderDb !== null) {
+  if (!pick.measured && pick.louderDb !== null) {
     parts.push(pick.louderDb >= 2 ? "louder voice" : "usual voice");
   }
   if (parts.length === 0) return "Stood out from the rest";

@@ -17,13 +17,14 @@ import {
   type Estimate,
 } from "@/lib/how-it-works-data";
 import {
+  decibels,
   factorWords,
   fixed,
   hasSignals,
   pieceMath,
+  type PieceMath,
   roundedSum,
   ruleWords,
-  type PieceMath,
   type SignalMath,
 } from "@/lib/how-it-works-math";
 
@@ -95,7 +96,10 @@ function Walkthrough({ e, math }: { e: Explanation; math: PieceMath }) {
             <span>chat {fixed(math.chat.value)} messages/s</span>
           )}
           {math.loudness?.value != null && (
-            <span>loudness {fixed(math.loudness.value, 3)} (0–1 level)</span>
+            <span>
+              loudness {fixed(math.loudness.value, 3)}, about{" "}
+              {decibels(math.loudness.value)}
+            </span>
           )}
         </Row>
         <Row label="z-score" formula="(piece − stream average) ÷ stream spread">
@@ -266,10 +270,7 @@ export function UnderTheHood({
               <dt className="font-medium text-ink-primary">
                 Top-10 picks viewers also clipped
               </dt>
-              <dd>
-                Of each stream’s 10 picks, how many viewers clipped too. This
-                matters most.
-              </dd>
+              <dd>Of each stream’s 10 picks, how many viewers clipped too.</dd>
             </div>
             <div>
               <dt className="font-medium text-ink-primary">
@@ -280,6 +281,13 @@ export function UnderTheHood({
               </dd>
             </div>
           </dl>
+          <p
+            className="mt-3 text-2xs text-ink-secondary"
+            data-testid="table-gap"
+          >
+            Viewers clip a lot, so even random picks often match. Biggest clips
+            found shows the real gap.
+          </p>
           <p
             className="mt-3 text-2xs text-ink-secondary"
             data-testid="model-why"
