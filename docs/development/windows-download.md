@@ -10,7 +10,7 @@ For installing and using the app, see the user guide: [AutoClipper for Windows](
 - `runtime/uv/uv.exe` (pinned) and `runtime/node/node.exe` (portable Node.js 24).
 - `app/`: the Python sources, configs, `uv.lock`, `setup-size.txt` (the first launch's download size) and the prebuilt Next.js standalone app.
 
-The wizard is dark with the purple mark (artwork rendered at build time), has no license gate or ready page, and ticks the desktop shortcut by default. The folder page asks for about 1 GB more than the payload (`ExtraDiskSpaceRequired`) because the first launch fills `.venv` and the uv cache. The Start Menu has one shortcut; **Repair** is Windows' **Modify** button for the app (`ModifyPath` = `AutoClipper.exe --repair`).
+The wizard is dark with the purple mark (artwork rendered at build time for 100–200% scaling), uses short plain text (`[Messages]` in the script), has no license gate or ready page, and ticks the desktop shortcut by default. The folder page asks for about 1 GB more than the payload (`ExtraDiskSpaceRequired`) because the first launch fills `.venv` and the uv cache. The Start Menu has one shortcut; **Repair** is Windows' **Modify** button for the app (`ModifyPath` = `AutoClipper.exe --repair`).
 
 Upgrades clear `app/`, `runtime/uv/` and `runtime/node/` first and keep `.venv`, the caches and the user data. Uninstall removes the program files, `.venv` and `runtime/`, plus any `HKCU\Software\Python\Astral` entry that points into the install folder (left by test builds before setup passed `--no-registry`). User data in `%LOCALAPPDATA%\AutoClipper` stays.
 
@@ -20,7 +20,7 @@ Upgrades clear `app/`, `runtime/uv/` and `runtime/node/` first and keep `.venv`,
 - **Settings:** creates `%LOCALAPPDATA%\AutoClipper\.env` from a short template (the two Twitch keys and a generated chat salt) with a current-user-only ACL.
 - **Servers:** starts `autoclipper serve --desktop` and the Next.js server on `47300` (web) and `47301` (API), falling back to free ports when those are taken (`--strict-ports` turns that off). The backend only answers its own `Host` (`421` otherwise) and echoes an instance marker. `--desktop` makes the setup checks give app steps ("Add your Twitch keys to `%LOCALAPPDATA%\AutoClipper\.env`...") instead of uv commands.
 - **Window:** Edge, then Chrome, in app mode with an isolated profile; the default browser plus a small control window if neither is installed. Closing the app window stops both servers. A second launch focuses the open window over a session-scoped named pipe.
-- **Errors:** a dark error window with the log folder. Setup failures offer **Try again**, server failures **Repair**.
+- **Errors:** a dark error window with one plain sentence (no paths or traces; **Open logs folder** shows the logs). Setup failures offer **Try again**, server failures **Repair**.
 
 User data in `%LOCALAPPDATA%\AutoClipper\`: `.env`, `data/`, `artifacts/`, `tools/` (FFmpeg, TwitchDownloaderCLI), `logs/` (`launcher.log`, `setup.log`, `backend.log`, `web.log`) and `edge-profile/`.
 
