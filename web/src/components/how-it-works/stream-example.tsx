@@ -59,7 +59,13 @@ const MARKER_ROW_PX = 24;
 const ZERO_AT = 0.75;
 
 type Active =
-  | { kind: "piece"; startS: number; endS: number; index: number; score: number | null }
+  | {
+      kind: "piece";
+      startS: number;
+      endS: number;
+      index: number;
+      score: number | null;
+    }
   | { kind: "pick"; rank: number }
   | null;
 
@@ -159,7 +165,8 @@ export function StreamExample({
         score: p.score,
       }));
     }
-    const pieces = visiblePieces ?? grid.map((g, i) => ({ ...g, index: i, score: 0 }));
+    const pieces =
+      visiblePieces ?? grid.map((g, i) => ({ ...g, index: i, score: 0 }));
     return pieces.map((p) => ({
       kind: "piece" as const,
       startS: p.startS,
@@ -173,12 +180,24 @@ export function StreamExample({
     if (visiblePieces) {
       const p = visiblePieces.find((q) => t >= q.startS && t < q.endS);
       return p
-        ? { kind: "piece", startS: p.startS, endS: p.endS, index: p.index, score: p.score }
+        ? {
+            kind: "piece",
+            startS: p.startS,
+            endS: p.endS,
+            index: p.index,
+            score: p.score,
+          }
         : null;
     }
     const g = grid.find((q) => t >= q.startS && t < q.endS);
     return g
-      ? { kind: "piece", startS: g.startS, endS: g.endS, index: Math.round(g.startS / 10), score: null }
+      ? {
+          kind: "piece",
+          startS: g.startS,
+          endS: g.endS,
+          index: Math.round(g.startS / 10),
+          score: null,
+        }
       : null;
   }
 
@@ -191,7 +210,10 @@ export function StreamExample({
       let best: ClipPick | null = null;
       for (const p of visiblePicks) {
         const d = Math.abs(p.peakS - t) / spanWidth;
-        if (d <= 0.04 && (best === null || d < Math.abs(best.peakS - t) / spanWidth)) {
+        if (
+          d <= 0.04 &&
+          (best === null || d < Math.abs(best.peakS - t) / spanWidth)
+        ) {
           best = p;
         }
       }
@@ -227,7 +249,9 @@ export function StreamExample({
   }
 
   const activePick =
-    active?.kind === "pick" ? (e.picks.find((p) => p.rank === active.rank) ?? null) : null;
+    active?.kind === "pick"
+      ? (e.picks.find((p) => p.rank === active.rank) ?? null)
+      : null;
 
   let readout = "Point at the chart, or tap it, for details.";
   if (active?.kind === "piece") {
@@ -239,7 +263,9 @@ export function StreamExample({
     } else {
       readout = time;
     }
-    const pick = e.picks.find((p) => p.peakS >= active.startS && p.peakS < active.endS);
+    const pick = e.picks.find(
+      (p) => p.peakS >= active.startS && p.peakS < active.endS,
+    );
     if (pick && stage !== "cut") readout += ` · clip ${pick.rank}`;
   } else if (activePick) {
     readout = `Clip ${activePick.rank} · ${formatTime(activePick.startS)} · ${pickWhy(activePick)}`;
@@ -253,7 +279,8 @@ export function StreamExample({
     transition: motion,
   };
   const activeStart = active?.kind === "piece" ? active.startS : null;
-  const drawBorders = (visiblePieces?.length ?? grid.length) <= MAX_DRAWN_BORDERS;
+  const drawBorders =
+    (visiblePieces?.length ?? grid.length) <= MAX_DRAWN_BORDERS;
   const pieceW = (10 / spanWidth) * 1000;
 
   return (
@@ -281,7 +308,10 @@ export function StreamExample({
         )}
       </div>
 
-      <p className="text-label font-medium text-ink-primary" data-testid="stage-line">
+      <p
+        className="text-label font-medium text-ink-primary"
+        data-testid="stage-line"
+      >
         {stageLine(stage, e)}
       </p>
 
@@ -369,11 +399,16 @@ export function StreamExample({
                     const y = scale.y(p.score);
                     const isPeak =
                       stage === "pick" &&
-                      e.picks.some((k) => k.peakS >= p.startS && k.peakS < p.endS);
+                      e.picks.some(
+                        (k) => k.peakS >= p.startS && k.peakS < p.endS,
+                      );
                     return (
                       <rect
                         key={p.index}
-                        x={xOf(p.startS, span) + (drawBorders ? pieceW * 0.12 : 0)}
+                        x={
+                          xOf(p.startS, span) +
+                          (drawBorders ? pieceW * 0.12 : 0)
+                        }
                         width={Math.max(0.6, pieceW * (drawBorders ? 0.76 : 1))}
                         y={Math.min(y, scale.zeroY)}
                         height={Math.max(0.4, Math.abs(scale.zeroY - y))}
@@ -402,7 +437,10 @@ export function StreamExample({
                     {scope === "stretch" && (
                       <rect
                         x={xOf(p.peakS - e.minGapS, span)}
-                        width={xOf(p.peakS + e.minGapS, span) - xOf(p.peakS - e.minGapS, span)}
+                        width={
+                          xOf(p.peakS + e.minGapS, span) -
+                          xOf(p.peakS - e.minGapS, span)
+                        }
                         y={0}
                         height={100}
                         fill="white"
@@ -411,13 +449,14 @@ export function StreamExample({
                     )}
                     <rect
                       x={xOf(p.startS, span)}
-                      width={Math.max(1.5, xOf(p.endS, span) - xOf(p.startS, span))}
+                      width={Math.max(
+                        1.5,
+                        xOf(p.endS, span) - xOf(p.startS, span),
+                      )}
                       y={0}
                       height={100}
                       fill="var(--accent)"
-                      fillOpacity={
-                        activePick?.rank === p.rank ? 0.3 : 0.14
-                      }
+                      fillOpacity={activePick?.rank === p.rank ? 0.3 : 0.14}
                     />
                   </g>
                 ))}
@@ -444,13 +483,17 @@ export function StreamExample({
                   key={p.rank}
                   aria-hidden="true"
                   className={`pointer-events-none absolute flex size-6 -translate-x-1/2 items-center justify-center rounded-full text-2xs font-semibold ${
-                    on ? "bg-primary text-primary-ink" : "bg-accent text-accent-ink"
+                    on
+                      ? "bg-primary text-primary-ink"
+                      : "bg-accent text-accent-ink"
                   }`}
                   style={{
                     left: `${xOf(p.peakS, span) / 10}%`,
                     top: 4 + rows[i] * MARKER_ROW_PX,
                     opacity: shown ? 1 : 0,
-                    transition: reduced ? "none" : `opacity 250ms ${120 + i * 60}ms`,
+                    transition: reduced
+                      ? "none"
+                      : `opacity 250ms ${120 + i * 60}ms`,
                   }}
                 >
                   {p.rank}
@@ -474,17 +517,24 @@ export function StreamExample({
       </p>
 
       {stage === "pick" && e.picks.length > 0 && (
-        <ol className="grid gap-2 sm:grid-cols-2" aria-label="Clips, best first">
+        <ol
+          className="grid gap-2 sm:grid-cols-2"
+          aria-label="Clips, best first"
+        >
           {e.picks.map((p) => {
             const on = activePick?.rank === p.rank;
             return (
               <li key={p.rank}>
                 <Link
                   href={clipHref(jobId, p.candidateId)}
-                  onPointerEnter={() => setActive({ kind: "pick", rank: p.rank })}
+                  onPointerEnter={() =>
+                    setActive({ kind: "pick", rank: p.rank })
+                  }
                   onFocus={() => setActive({ kind: "pick", rank: p.rank })}
                   className={`flex min-h-12 items-center gap-3 rounded-card px-3 py-2 transition-colors ${
-                    on ? "bg-surface-elevated" : "bg-surface-control hover:bg-surface-elevated"
+                    on
+                      ? "bg-surface-elevated"
+                      : "bg-surface-control hover:bg-surface-elevated"
                   } ${FOCUS_RING}`}
                 >
                   <span

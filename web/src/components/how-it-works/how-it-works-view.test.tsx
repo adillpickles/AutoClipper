@@ -97,7 +97,9 @@ vi.mock("next/link", () => ({
 
 vi.mock("@/lib/api/client", async () => {
   const actual =
-    await vi.importActual<typeof import("@/lib/api/client")>("@/lib/api/client");
+    await vi.importActual<typeof import("@/lib/api/client")>(
+      "@/lib/api/client",
+    );
   return {
     ...actual,
     isMockMode: () => mockState.mock,
@@ -110,7 +112,10 @@ vi.mock("@/lib/api/client", async () => {
 
 const flush = () => act(async () => undefined);
 
-async function renderWith(result: AnalysisResult | Error, jobs = [job("job_a")]) {
+async function renderWith(
+  result: AnalysisResult | Error,
+  jobs = [job("job_a")],
+) {
   mockState.listJobs.mockResolvedValue(page(jobs));
   if (result instanceof Error) mockState.getResult.mockRejectedValue(result);
   else mockState.getResult.mockResolvedValue(result);
@@ -134,7 +139,9 @@ afterEach(() => {
 describe("HowItWorksView", () => {
   it("opens on one sentence, the picture and the newest stream", async () => {
     await renderWith(RESULT);
-    expect(screen.getByRole("heading", { level: 1, name: "How it works" })).toBeTruthy();
+    expect(
+      screen.getByRole("heading", { level: 1, name: "How it works" }),
+    ).toBeTruthy();
     expect(
       screen.getByText(
         "AutoClipper watches the chat and the streamer’s voice and finds where both spike.",
@@ -162,7 +169,9 @@ describe("HowItWorksView", () => {
     expect(screen.getByTestId("stage-line").textContent).toBe(
       "The 4 highest peaks, at least a minute apart, become clips.",
     );
-    const clips = within(screen.getByRole("list", { name: "Clips, best first" }));
+    const clips = within(
+      screen.getByRole("list", { name: "Clips, best first" }),
+    );
     const links = clips.getAllByRole("link");
     expect(links).toHaveLength(4);
     expect(links[0].getAttribute("href")).toBe("/jobs/job_a/results?clip=c001");
@@ -187,7 +196,9 @@ describe("HowItWorksView", () => {
   it("steps through clips by rank in the pick stage", async () => {
     await renderWith(RESULT);
     fireEvent.click(screen.getByRole("radio", { name: "3 Pick" }));
-    fireEvent.keyDown(screen.getByTestId("example-chart"), { key: "ArrowRight" });
+    fireEvent.keyDown(screen.getByTestId("example-chart"), {
+      key: "ArrowRight",
+    });
     expect(screen.getByTestId("example-readout").textContent).toMatch(
       /^Clip 1 · 0:47 · Chat 20× faster/,
     );
@@ -197,13 +208,17 @@ describe("HowItWorksView", () => {
     await renderWith(RESULT);
     const toggle = screen.getByRole("button", { name: "Under the hood" });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.getByTestId("model-table").closest("[hidden]")).not.toBeNull();
+    expect(
+      screen.getByTestId("model-table").closest("[hidden]"),
+    ).not.toBeNull();
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     const table = screen.getByTestId("model-table");
     expect(table.closest("[hidden]")).toBeNull();
     const rows = within(table).getAllByRole("row").slice(1);
-    expect(rows.map((r) => within(r).getByRole("rowheader").textContent)).toEqual([
+    expect(
+      rows.map((r) => within(r).getByRole("rowheader").textContent),
+    ).toEqual([
       "RandomPicks pieces at random",
       "Chat onlyChat z",
       "Loudness onlyLoudness z",
@@ -244,7 +259,9 @@ describe("HowItWorksView", () => {
     await renderWith(RESULT);
     fireEvent.click(screen.getByRole("button", { name: "Under the hood" }));
     const text = document.body.textContent ?? "";
-    expect(text).not.toMatch(/#\d{2,}|exp-\d|\.py\b|\.yaml\b|src\/|configs\/|illustration/i);
+    expect(text).not.toMatch(
+      /#\d{2,}|exp-\d|\.py\b|\.yaml\b|src\/|configs\/|illustration/i,
+    );
   });
 
   it("explains a stream without saved scores from its clips", async () => {
@@ -263,13 +280,17 @@ describe("HowItWorksView", () => {
     expect(screen.getByTestId("stage-line").textContent).toBe(
       "Nothing stood out enough to make a clip.",
     );
-    expect(screen.queryByRole("list", { name: "Clips, best first" })).toBeNull();
+    expect(
+      screen.queryByRole("list", { name: "Clips, best first" }),
+    ).toBeNull();
   });
 
   it("shows the empty state without mentioning mock mode on a real backend", async () => {
     await renderWith(RESULT, []);
     expect(screen.getByText("No finished analysis yet")).toBeTruthy();
-    expect(screen.getByText("Analyze a VOD to see it explained here.")).toBeTruthy();
+    expect(
+      screen.getByText("Analyze a VOD to see it explained here."),
+    ).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/mock/i);
     expect(mockState.getResult).not.toHaveBeenCalled();
     // The picture and the math still explain the idea.
@@ -281,14 +302,21 @@ describe("HowItWorksView", () => {
     mockState.mock = true;
     await renderWith(RESULT, []);
     expect(
-      screen.getByText("Analyze a VOD, or run a mock analysis, to see it here."),
+      screen.getByText(
+        "Analyze a VOD, or run a mock analysis, to see it here.",
+      ),
     ).toBeTruthy();
   });
 
   it("offers other streams and loads the chosen one", async () => {
-    await renderWith(RESULT, [job("job_a"), job("job_b", { broadcaster_display_name: "Other" })]);
+    await renderWith(RESULT, [
+      job("job_a"),
+      job("job_b", { broadcaster_display_name: "Other" }),
+    ]);
     fireEvent.click(screen.getByRole("button", { name: /Change stream/ }));
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Other/ }));
+    fireEvent.click(
+      await screen.findByRole("menuitemradio", { name: /Other/ }),
+    );
     expect(mockState.replace).toHaveBeenCalledWith("/how-it-works?job=job_b", {
       scroll: false,
     });

@@ -230,7 +230,8 @@ export function defaultStretch(
   if (duration <= lengthS) return { startS: 0, endS: duration };
   if (picks.length === 0) return { startS: 0, endS: lengthS };
   const top = picks.reduce((a, b) => (b.rank < a.rank ? b : a));
-  const clamp = (start: number) => Math.min(Math.max(0, start), duration - lengthS);
+  const clamp = (start: number) =>
+    Math.min(Math.max(0, start), duration - lengthS);
   // Each pick's left or right edge (with 30 s of air) is a natural place for a stretch to start.
   const starts = picks.flatMap((p) => [
     clamp(p.startS - 30),
@@ -240,7 +241,8 @@ export function defaultStretch(
   let best: { span: Span; count: number; rankSum: number } | null = null;
   for (const startS of starts) {
     const span = { startS, endS: startS + lengthS };
-    const holds = (p: ClipPick) => p.startS >= span.startS && p.endS <= span.endS;
+    const holds = (p: ClipPick) =>
+      p.startS >= span.startS && p.endS <= span.endS;
     if (!holds(top) && top.endS - top.startS < lengthS) continue;
     const inside = picks.filter(holds);
     const count = inside.length;
@@ -253,7 +255,12 @@ export function defaultStretch(
       best = { span, count, rankSum };
     }
   }
-  return best?.span ?? { startS: clamp(top.startS - 30), endS: clamp(top.startS - 30) + lengthS };
+  return (
+    best?.span ?? {
+      startS: clamp(top.startS - 30),
+      endS: clamp(top.startS - 30) + lengthS,
+    }
+  );
 }
 
 /** Plain words for a piece's score (a sum of two z-scores). */
@@ -270,7 +277,9 @@ export function pickWhy(pick: ClipPick): string {
   if (pick.chatRatio !== null) {
     const r = pick.chatRatio;
     if (r >= 1.5) {
-      parts.push(`chat ${r >= 10 ? Math.round(r) : Number(r.toFixed(1))}× faster`);
+      parts.push(
+        `chat ${r >= 10 ? Math.round(r) : Number(r.toFixed(1))}× faster`,
+      );
     } else {
       parts.push("chat at its usual speed");
     }
@@ -347,7 +356,11 @@ export function seriesPath(
   heights: readonly (number | null)[],
   stepS: number,
   span: Span,
-  { area = false, top = 8, bottom = 100 }: { area?: boolean; top?: number; bottom?: number } = {},
+  {
+    area = false,
+    top = 8,
+    bottom = 100,
+  }: { area?: boolean; top?: number; bottom?: number } = {},
 ): string {
   if (!(stepS > 0)) return "";
   const y = (h: number) => bottom - h * (bottom - top);
@@ -383,7 +396,10 @@ export function seriesPath(
  * Rows for markers that would overlap: greedy, left to right, each marker goes to the first
  * row whose last marker is at least `minGapPx` away. Returns one row per input, in input order.
  */
-export function markerRows(xsPx: readonly number[], minGapPx: number): number[] {
+export function markerRows(
+  xsPx: readonly number[],
+  minGapPx: number,
+): number[] {
   const order = xsPx.map((x, i) => ({ x, i })).sort((a, b) => a.x - b.x);
   const rowEnds: number[] = [];
   const rows = new Array<number>(xsPx.length).fill(0);

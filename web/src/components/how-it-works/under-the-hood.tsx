@@ -62,10 +62,12 @@ export function UnderTheHood() {
           </div>
           <div className="flex flex-col gap-3 rounded-large bg-surface-panel p-4 sm:p-5">
             <p className="text-sm text-ink-primary">
-              Chat is messages per second. Loudness is the piece’s loudest moment.
+              Chat is messages per second. Loudness is the piece’s loudest
+              moment.
             </p>
             <p className="text-sm text-ink-secondary">
-              Pieces at the very start or end, in silence, or full of greetings score lower.
+              Pieces at the very start or end, in silence, or full of greetings
+              score lower.
             </p>
           </div>
         </div>
@@ -105,7 +107,9 @@ export function UnderTheHood() {
                         <Badge tone="accent">The app builds on this</Badge>
                       )}
                     </span>
-                    <span className="text-2xs text-ink-secondary">{row.how}</span>
+                    <span className="text-2xs text-ink-secondary">
+                      {row.how}
+                    </span>
                   </th>
                   <td className="py-2.5 align-top">
                     <Value estimate={row.hitRate} />
@@ -118,12 +122,14 @@ export function UnderTheHood() {
             </tbody>
           </table>
           <p className="mt-3 text-2xs text-ink-tertiary">
-            Five streams from one streamer. The trained models edge ahead, but not clearly yet.
+            Five streams from one streamer. The trained models edge ahead, but
+            not clearly yet.
           </p>
         </div>
 
         <p className="text-sm text-ink-secondary">
-          The app uses chat + loudness plus its ranking rules. A trained model is next.
+          The app uses chat + loudness plus its ranking rules. A trained model
+          is next.
         </p>
       </div>
     </section>

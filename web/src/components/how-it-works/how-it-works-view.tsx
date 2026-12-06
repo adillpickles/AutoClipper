@@ -161,7 +161,8 @@ export function HowItWorksView() {
     getApiClient()
       .getResult(selectedJobId)
       .then((result) => {
-        if (!cancelled) setResultLoad({ kind: "ready", jobId: selectedJobId, result });
+        if (!cancelled)
+          setResultLoad({ kind: "ready", jobId: selectedJobId, result });
       })
       .catch((error: unknown) => {
         if (!cancelled) {
@@ -198,7 +199,8 @@ export function HowItWorksView() {
   }
 
   async function loadMore() {
-    if (jobsLoad.kind !== "ready" || !jobsLoad.nextCursor || loadingMore) return;
+    if (jobsLoad.kind !== "ready" || !jobsLoad.nextCursor || loadingMore)
+      return;
     setLoadingMore(true);
     try {
       const page = await fetchFinishedJobs(
@@ -224,12 +226,17 @@ export function HowItWorksView() {
   const noStream = jobsLoad.kind === "ready" && selectedJobId === null;
   const jobsFailed = jobsLoad.kind === "error" && !requestedJobId;
   // The hero waits for the real stream, so it animates once, with real numbers.
-  const heroReady = explanation !== null || noStream || jobsFailed || active?.kind === "error";
+  const heroReady =
+    explanation !== null || noStream || jobsFailed || active?.kind === "error";
 
   const selectedSummary = jobs.find((j) => j.job_id === selectedJobId) ?? null;
   const vod = active?.kind === "ready" ? active.result.vod : null;
-  const channel = vod?.broadcaster_display_name ?? selectedSummary?.broadcaster_display_name ?? "Stream";
-  const showPicker = jobs.length > 1 || (jobsLoad.kind === "ready" && jobsLoad.hasMore);
+  const channel =
+    vod?.broadcaster_display_name ??
+    selectedSummary?.broadcaster_display_name ??
+    "Stream";
+  const showPicker =
+    jobs.length > 1 || (jobsLoad.kind === "ready" && jobsLoad.hasMore);
 
   return (
     <div className="flex flex-col gap-10">
@@ -249,7 +256,10 @@ export function HowItWorksView() {
       </div>
 
       <section aria-labelledby="hiw-example" className="flex flex-col gap-4">
-        <h2 id="hiw-example" className="text-title font-semibold text-ink-primary">
+        <h2
+          id="hiw-example"
+          className="text-title font-semibold text-ink-primary"
+        >
           See it on a real stream
         </h2>
 
@@ -354,7 +364,9 @@ export function HowItWorksView() {
               </div>
             </div>
 
-            {active === null && <Skeleton className="h-80 w-full rounded-card" />}
+            {active === null && (
+              <Skeleton className="h-80 w-full rounded-card" />
+            )}
 
             {active?.kind === "error" && (
               <ErrorState

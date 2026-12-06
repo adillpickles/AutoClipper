@@ -29,7 +29,9 @@ interface HeroPeak {
 }
 
 /** A made-up stream shape for when no real analysis is loaded yet: ten bumps on a calm line. */
-const SHAPE_PEAKS = [0.08, 0.17, 0.27, 0.36, 0.47, 0.55, 0.64, 0.74, 0.83, 0.93];
+const SHAPE_PEAKS = [
+  0.08, 0.17, 0.27, 0.36, 0.47, 0.55, 0.64, 0.74, 0.83, 0.93,
+];
 const SHAPE_RANKS = [6, 2, 9, 4, 1, 7, 3, 10, 5, 8];
 
 function shapeSeries(): { chat: number[]; loudness: number[] } {
@@ -100,7 +102,11 @@ const LINE_MS = 1100;
 const STEP_MS = 140;
 const MARKER_PX = 24;
 
-export function HeroVisual({ explanation }: { explanation: Explanation | null }) {
+export function HeroVisual({
+  explanation,
+}: {
+  explanation: Explanation | null;
+}) {
   const reduced = usePrefersReducedMotion();
   const { chatPath, loudPath, peaks } = useHeroData(explanation);
   const [revealed, setRevealed] = useState(false);
@@ -133,15 +139,17 @@ export function HeroVisual({ explanation }: { explanation: Explanation | null })
   }, [revealed, reduced, peaks]);
 
   const activePeak = peaks.find((p) => p.rank === active) ?? null;
-  const delay = (i: number) =>
-    reduced || settled ? 0 : LINE_MS + i * STEP_MS;
+  const delay = (i: number) => (reduced || settled ? 0 : LINE_MS + i * STEP_MS);
   const transition = reduced ? "none" : undefined;
 
   function nearest(fraction: number) {
     let best: HeroPeak | null = null;
     for (const p of peaks) {
       const d = Math.abs(p.x / 1000 - fraction);
-      if (d <= 0.05 && (best === null || d < Math.abs(best.x / 1000 - fraction))) {
+      if (
+        d <= 0.05 &&
+        (best === null || d < Math.abs(best.x / 1000 - fraction))
+      ) {
         best = p;
       }
     }
@@ -194,11 +202,17 @@ export function HeroVisual({ explanation }: { explanation: Explanation | null })
       >
         <div className="pointer-events-none absolute top-3 left-4 z-10 flex gap-3 text-2xs text-ink-secondary">
           <span className="flex items-center gap-1.5">
-            <span aria-hidden="true" className="size-2 rounded-full bg-signal" />
+            <span
+              aria-hidden="true"
+              className="size-2 rounded-full bg-signal"
+            />
             Chat speed
           </span>
           <span className="flex items-center gap-1.5">
-            <span aria-hidden="true" className="size-2 rounded-full bg-loudness" />
+            <span
+              aria-hidden="true"
+              className="size-2 rounded-full bg-loudness"
+            />
             Voice loudness
           </span>
         </div>
@@ -289,7 +303,11 @@ export function HeroVisual({ explanation }: { explanation: Explanation | null })
               style={{
                 opacity: revealed ? 1 : 0,
                 transform: revealed ? "none" : "translateY(8px)",
-                transitionDuration: reduced ? "0ms" : settled ? "150ms" : "350ms",
+                transitionDuration: reduced
+                  ? "0ms"
+                  : settled
+                    ? "150ms"
+                    : "350ms",
                 transitionDelay: settled ? "0ms" : `${delay(i) + 120}ms`,
               }}
             >

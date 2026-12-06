@@ -84,7 +84,9 @@ describe("explain", () => {
     const many = {
       ...RESULT,
       window_scores: null,
-      candidates: Array.from({ length: 14 }, (_, i) => candidate(14 - i, i * 15)),
+      candidates: Array.from({ length: 14 }, (_, i) =>
+        candidate(14 - i, i * 15),
+      ),
     };
     const e = explain(many);
     expect(e.picks.map((p) => p.rank)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
@@ -127,13 +129,19 @@ describe("clipVsStream", () => {
   });
 
   it("is empty without activity", () => {
-    expect(clipVsStream(null, 0, 10)).toEqual({ chatRatio: null, louderDb: null });
+    expect(clipVsStream(null, 0, 10)).toEqual({
+      chatRatio: null,
+      louderDb: null,
+    });
   });
 });
 
 describe("defaultStretch", () => {
   it("is the whole stream when it is short", () => {
-    expect(defaultStretch([pick(1, 10, 40)], 300)).toEqual({ startS: 0, endS: 300 });
+    expect(defaultStretch([pick(1, 10, 40)], 300)).toEqual({
+      startS: 0,
+      endS: 300,
+    });
   });
 
   it("always holds clip 1, then as many others as fit", () => {
