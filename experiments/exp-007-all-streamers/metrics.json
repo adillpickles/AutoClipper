@@ -97,7 +97,7 @@
       2
     ]
   },
-  "dataset_manifest_sha256": "249bfaead50e7a331e1cc42847d8821d90879939219d4874de8c7c2aa8321efa",
+  "dataset_manifest_sha256": "780857d889c9ce48a88d6f1ce17d048b023843d89e645af2228ec47a8ad0e0ec",
   "decision": {
     "metric": "top_clip_recall_at_10",
     "min_streamers": 3,
@@ -1647,9 +1647,9 @@
           "lightgbm_tuned_seed0": 0.973412931717,
           "lightgbm_tuned_seed1": 0.9734947245,
           "lightgbm_tuned_seed2": 0.973300420053,
-          "logreg_seed0": 0.96289827491,
-          "logreg_seed1": 0.96289827491,
-          "logreg_seed2": 0.96289827491
+          "logreg_seed0": 0.962899012499,
+          "logreg_seed1": 0.962899012499,
+          "logreg_seed2": 0.962899012499
         },
         "windows": {
           "train": {
@@ -1672,7 +1672,7 @@
         "chat_spike": 0.873698886473,
         "lightgbm_defaults": 0.936625345966,
         "lightgbm_tuned": 0.938486330875,
-        "logreg": 0.929809813069,
+        "logreg": 0.929811535431,
         "loudness": 0.910775321025
       }
     },
@@ -2250,9 +2250,9 @@
           "lightgbm_tuned_seed0": 0.979843740586,
           "lightgbm_tuned_seed1": 0.979738072442,
           "lightgbm_tuned_seed2": 0.979847701997,
-          "logreg_seed0": 0.970560838669,
-          "logreg_seed1": 0.970560838669,
-          "logreg_seed2": 0.970560838669
+          "logreg_seed0": 0.970560870724,
+          "logreg_seed1": 0.970560870724,
+          "logreg_seed2": 0.970560870724
         },
         "windows": {
           "train": {
@@ -2275,7 +2275,7 @@
         "chat_spike": 0.870751860262,
         "lightgbm_defaults": 0.895146363467,
         "lightgbm_tuned": 0.89660761776,
-        "logreg": 0.897657110992,
+        "logreg": 0.897656362751,
         "loudness": 0.86309963226
       }
     },
@@ -3456,9 +3456,9 @@
           "lightgbm_tuned_seed0": 0.965864222332,
           "lightgbm_tuned_seed1": 0.965899845546,
           "lightgbm_tuned_seed2": 0.96547708532,
-          "logreg_seed0": 0.955049996956,
-          "logreg_seed1": 0.955049996956,
-          "logreg_seed2": 0.955049996956
+          "logreg_seed0": 0.955049993163,
+          "logreg_seed1": 0.955049993163,
+          "logreg_seed2": 0.955049993163
         },
         "windows": {
           "train": {

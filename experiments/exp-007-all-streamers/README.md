@@ -8,10 +8,12 @@
   reaches 80.6%).
 - **Status** The plan below was committed before the run (`d7929ffd`, after rebasing the
   branch); results added after.
-- **Code** Git commit `1bcac1ee30eb40849cc683a0ea34c5ead0a17e5d` on Windows 11 x64 (AMD), with
-  the locked dependencies. About 50 seconds per run; two runs wrote byte-identical
-  [`metrics.json`](metrics.json). This commit only added the sensitivity section to the first
-  run's output (from `2a169052`); every other value is unchanged.
+- **Code** Git commit `1bcac1ee30eb40849cc683a0ea34c5ead0a17e5d` on Windows 11 x64 (AMD, 16
+  logical cores, run with `POLARS_MAX_THREADS=14 OMP_NUM_THREADS=14`), with the locked
+  dependencies. About 50 seconds per run; two runs wrote byte-identical
+  [`metrics.json`](metrics.json).
+- **Data** The team's frozen `dataset-v1.zip` (SHA-256 `79f1e8fc…478b`), extracted unchanged:
+  manifest `780857d8…`, the same as exp-004 to exp-006. See [Data provenance](#data-provenance).
 
 ## Plan (fixed before the run)
 
@@ -59,8 +61,8 @@ keeps chat + loudness + ranking rules.
 
 ## Reproduce the run
 
-Build dataset v1 as [the build breakdown](../../docs/data/dataset-v1-build-breakdown.md) says,
-so the data root contains `splits/v1.json` and `processed/datasets/v1/`. From the checkout root:
+Extract the team's frozen `dataset-v1.zip` so the data root directly contains `splits/v1.json`
+and `processed/datasets/v1/`. From the checkout root:
 
 ```bash
 uv run --locked python scripts/evaluate_rotation.py \
@@ -86,16 +88,34 @@ trained on or scored. Training does the same with its rotation's streamers
 (`autoclipper.labels.allowed`), and a test checks the actual rows each model is fitted and
 validated on.
 
-**About the dataset hash.** `metrics.json` records `249bfaea…` as the manifest SHA-256, not the
-frozen `780857d8…` that exp-004 to exp-006 record. The manifest stores details of the build
-(git commit, Python version, absolute input paths, line endings), which differ on this machine,
-so this rebuild's manifest hash differs. The tables match: rerun on this build, exp-004 and exp-006
-write their committed `metrics.json` again, apart from the manifest hash line and logistic
-regression's window average precision in exp-006 (7th decimal). exp-005's top-10 metrics match
-too; logistic regression's coefficients differ in about the 3rd decimal on this CPU (its solver,
-not the data: LightGBM's training precision and feature shares match to all 12 decimals). The
-build's counts match the frozen v1 (25 VODs, 5 streamers, 37,240 windows, 19,514 positive,
-7,119 confident negative, 2,255 moments, 12,777 clips).
+Logistic regression's training and window average precision can differ in the 6th to 8th
+decimal with the CPU and thread count (its solver); every other value, and all of its top-10
+metrics, reproduce exactly.
+
+### Data provenance
+
+- **This run used the frozen bundle itself.** `verify_dataset.py --data-dir <frozen>` passes
+  (7 tables verified; 25 VODs, 5 streamers, 37,240 windows, 19,514 positive, 7,119 confident
+  negative, 2,255 moments, 12,777 clips). `metrics.json` records manifest `780857d8…`.
+  Rotation 0's baseline window average precision equals exp-005's and exp-006's to all 12
+  decimals; logistic regression's differs in the 6th (its solver on this CPU).
+- **The first results came from a rebuild** of v1 from the pilot source copy, with manifest
+  `249bfaea…`. `verify_dataset.py --compare-data-dir <frozen>` does **not** pass against the
+  frozen bundle: it stops at `outputs`, the tables' file hashes. Every field it checks before
+  that matches (input hashes, VOD IDs, exclusions, seed, folds, label and weight versions,
+  parameters, feature versions, clip coverage, quality counts). Compared table by table:
+  `vods`, `windows`, `moments` and `clips` are byte-identical; `window_labels`,
+  `features_chat` and `features_audio` have the same rows, IDs and every non-float value, and
+  differ only in float rounding: 1–2 units in the last place in the z-scored chat and loudness
+  columns and their leads and lags (at most 8.9e-16) and in 15 sample weights (2.2e-16), and up
+  to 1.2e-7 relative in `audio_spectral_centroid_mean`. The team's acceptance rebuild (#40, on
+  macOS arm64) passed this same comparison, so the rounding belongs to this rebuild: Windows x64,
+  Python 3.12.10 (the frozen build used 3.12.15) and a later code commit. Which of these causes
+  it was not isolated.
+- **The numbers did not move.** On the frozen bundle, every top-10 metric, paired difference,
+  streamer count, verdict and sensitivity value equals the rebuild's to all 12 decimals. The
+  only other differences are the manifest hash and logistic regression's training and window
+  average precision (6th to 7th decimal).
 
 ## Results
 
