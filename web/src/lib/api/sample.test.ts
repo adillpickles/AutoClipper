@@ -12,10 +12,10 @@ import {
 import { ApiRequestError } from "@/lib/api/errors";
 import {
   createSampleClient,
-  formatCurationLabel,
   loadSampleCuration,
   matchesSampleExport,
   resetSampleMetaCache,
+  SAMPLE_RENDER_MS,
   sampleUrl,
   sliceTimeline,
   type SampleIndex,
@@ -33,7 +33,6 @@ import {
   isSampleBlocked,
   sampleNote,
   SAMPLE_BLOCKED_CODE,
-  SAMPLE_NOTE_EVENT,
 } from "@/lib/sample-mode";
 
 const T = "2026-12-04T00:00:00Z";
@@ -303,24 +302,48 @@ describe("the sample client", () => {
     expect((await client.getClipCaptions("job_a", "c001")).status).toBe("none");
   });
 
-  it("returns a clip's own render, and opens the note for any other export", async () => {
-    const client = createSampleClient({ fetchImpl: fakeFetch() });
+  it("returns a clip's own render, and pretends to render an edited one", async () => {
+    let clock = 1_000_000;
+    const client = createSampleClient({
+      fetchImpl: fakeFetch(),
+      now: () => clock,
+    });
     const same = await client.createExport(request());
     expect(same.created).toBe(false);
     expect(same.export.download_url).toBe("/sample/media/job_a/c001.mp4");
     expect((await client.getExport("exp_job_a")).state).toBe("done");
     expect(sampleNote()).toBeNull();
 
-    const heard = vi.fn();
-    window.addEventListener(SAMPLE_NOTE_EVENT, heard);
+    // An edit "renders" for a couple of seconds, with progress, then is the clip as made.
+    const edited = await client.createExport(
+      request({ caption_options: { text_color: "#FFD400" } }),
+    );
+    expect(edited.created).toBe(true);
+    expect(edited.export.state).toBe("running");
+    expect(edited.export.download_url).toBeNull();
+    const id = edited.export.export_id;
+    clock += SAMPLE_RENDER_MS / 2;
+    const half = await client.getExport(id);
+    expect(half.state).toBe("running");
+    expect(half.progress?.overall_fraction).toBeCloseTo(0.5);
+    clock += SAMPLE_RENDER_MS;
+    const done = await client.getExport(id);
+    expect(done.state).toBe("done");
+    expect(done.export_id).toBe(id);
+    expect(done.download_url).toBe("/sample/media/job_a/c001.mp4");
+    expect(sampleNote()).toBeNull();
+
+    // Remembered from an earlier visit (a new client): still the clip as made.
+    const later = createSampleClient({ fetchImpl: fakeFetch() });
+    expect((await later.getExport(id)).download_url).toBe(
+      "/sample/media/job_a/c001.mp4",
+    );
+
+    // A clip the set has no render for still needs the app.
     await expect(
-      client.createExport(
-        request({ caption_options: { text_color: "#FFD400" } }),
-      ),
+      client.createExport(request({ candidate_id: "c999" })),
     ).rejects.toSatisfy(isSampleBlocked);
     expect(sampleNote()).toBe("export");
-    expect(heard).toHaveBeenCalledTimes(1);
-    window.removeEventListener(SAMPLE_NOTE_EVENT, heard);
   });
 
   it("refuses what needs a server, with the note", async () => {
@@ -465,19 +488,8 @@ describe("blockInSample", () => {
   });
 });
 
-describe("sample curation and original ranks", () => {
-  it("formats curated sample labels cleanly", () => {
-    expect(formatCurationLabel(3, 3)).toBe(
-      "Curated sample: 3 clips hidden for language",
-    );
-    expect(formatCurationLabel(1, 1)).toBe(
-      "Curated sample: 1 clip hidden for language",
-    );
-    expect(formatCurationLabel(0, 2)).toBe("Curated sample: 2 clips hidden");
-    expect(formatCurationLabel(0, 0)).toBeNull();
-  });
-
-  it("restores original ranks on format 1 and picks the first clip with speech for the tour", async () => {
+describe("sample curation and ranks", () => {
+  it("numbers the kept clips 1..N and picks the first clip with speech for the tour", async () => {
     const v1Index: SampleIndex = {
       format: 1,
       generated_at: T,
@@ -488,6 +500,7 @@ describe("sample curation and original ranks", () => {
         { job_id: "job_case", candidate_id: "c008", reason: "captions" },
       ],
     };
+    // An older set that kept the original ranks (2 and 4, with 1 and 3 left out).
     const v1Kai: SampleJob = {
       ...JOB_A,
       result: {
@@ -495,7 +508,7 @@ describe("sample curation and original ranks", () => {
         candidates: [
           {
             candidate_id: "c002",
-            rank: 1,
+            rank: 2,
             score: 3.1,
             start_s: 100,
             end_s: 130,
@@ -506,7 +519,7 @@ describe("sample curation and original ranks", () => {
           },
           {
             candidate_id: "c004",
-            rank: 2,
+            rank: 4,
             score: 2.0,
             start_s: 200,
             end_s: 230,
@@ -557,13 +570,13 @@ describe("sample curation and original ranks", () => {
     expect(
       result.candidates.map((c) => [c.candidate_id, c.rank, c.display_score]),
     ).toEqual([
-      ["c002", 2, 73],
-      ["c004", 4, 35],
+      ["c002", 1, 73],
+      ["c004", 2, 35],
     ]);
 
     const info = await loadSampleCuration("job_kai", { fetchImpl });
     expect(info.tourCandidateId).toBe("c004");
-    expect(info.tourRank).toBe(4);
+    expect(info.tourRank).toBe(2);
     expect(info.job?.hidden_for_language).toBe(2);
     expect(info.totalHiddenForLanguage).toBe(3);
   });
@@ -593,8 +606,5 @@ describe("sample curation and original ranks", () => {
     expect(info.job?.hidden).toBe(2);
     expect(info.job?.hidden_for_language).toBe(1);
     expect(info.job?.hidden_unverified_captions).toBe(1);
-    expect(
-      formatCurationLabel(info.job!.hidden_for_language, info.job!.hidden),
-    ).toBe("Curated sample: 1 clip hidden for language");
   });
 });

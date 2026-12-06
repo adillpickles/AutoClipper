@@ -363,13 +363,21 @@ function ComposerForm() {
               </IconButton>
             )}
           >
+            {/* Sample mode (#347): both need the app, so the note says so right away. */}
             <MenuItem
               icon={<UploadIcon />}
-              onSelect={() => fileInputRef.current?.click()}
+              onSelect={() => {
+                if (!blockInSample("analyze")) fileInputRef.current?.click();
+              }}
             >
               Upload video file…
             </MenuItem>
-            <MenuItem icon={<FileVideoIcon />} onSelect={choosePath}>
+            <MenuItem
+              icon={<FileVideoIcon />}
+              onSelect={() => {
+                if (!blockInSample("analyze")) choosePath();
+              }}
+            >
               Use a file path on this computer…
             </MenuItem>
           </Menu>

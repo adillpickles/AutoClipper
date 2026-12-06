@@ -463,7 +463,7 @@ export function SetupView() {
           action="analyze"
           secondaryAction={
             <ButtonLink href="/library" variant="secondary">
-              Open the sample Library
+              Open the Library
             </ButtonLink>
           }
         />

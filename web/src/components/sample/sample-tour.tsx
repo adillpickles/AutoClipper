@@ -1,11 +1,13 @@
 "use client";
 
-// The sample's guided tour (#347): a stream's top clips → open a reviewed clip with speech
-// (Kai's c004, caseoh_'s c001) → why it was picked → play it → the editor → a caption colour →
-// Export (which, in the sample, explains that it renders on your PC). It starts by itself on the
-// first visit to a results page (or with `?tour=1`), the banner's "Take the tour" starts it over,
-// it works identically across Grid and List views, suspends off its supported routes, and
-// reconciles navigation on Back and reload. Built on the generic `Walkthrough`.
+// The sample's guided tour (#347), seven steps: open the stream's tour clip (a reviewed clip with
+// speech) → why it was picked → play it → open the editor → pick a caption colour → export and
+// download → done. Opening the sample starts it (the first visit to the Start page, the Library
+// or a results page, or any page with `?tour=1`), and the top bar's "Take the tour" starts it
+// over. The steps that ask the visitor to do something wait for it (Next stays off; Skip always
+// works). It works across the Grid, List and Timeline views, suspends off its supported routes,
+// and reconciles navigation on Back and reload. A link to an analysis the sample doesn't have
+// goes to the Library and starts the tour there. Built on the generic `Walkthrough`.
 
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
@@ -13,10 +15,12 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useState,
   useSyncExternalStore,
 } from "react";
 
 import { buttonClasses } from "@/components/ui/button";
+import { DownloadIcon } from "@/components/ui/icons";
 import {
   useWalkthrough,
   visibleElement,
@@ -30,7 +34,6 @@ import { getApiClient } from "@/lib/api/client";
 import { loadSampleCuration } from "@/lib/api/sample";
 import {
   DOWNLOAD_URL,
-  SAMPLE_NOTE_CLOSED_EVENT,
   SAMPLE_TOUR_EVENT,
   sampleNote,
   subscribeSampleNote,
@@ -58,21 +61,26 @@ const clipOpen = (location: WalkthroughLocation) =>
 const inEditor = (location: WalkthroughLocation) =>
   EDITOR_PATH.test(location.pathname);
 
+/** Pages where opening the sample for the first time starts the tour. */
+const ENTRY_PATH = /^\/(?:library\/?)?$/;
+
 const STEP_INDEX = {
-  topClips: 0,
-  openFirst: 1,
-  why: 2,
-  play: 3,
-  openEditor: 4,
-  captions: 5,
-  captionColour: 6,
-  export: 7,
-  done: 8,
+  openFirst: 0,
+  why: 1,
+  play: 2,
+  openEditor: 3,
+  captions: 4,
+  export: 5,
+  done: 6,
 } as const;
 
 const STATE_KEY = "autoclipper.sample-tour";
 const CONTEXT_KEY = "autoclipper.sample-tour.context";
 const SEEN_KEY = "autoclipper.sample-tour.seen";
+
+const PLAYER_VIDEO = '[data-tour="clip-player"] video';
+const COLOUR_SWATCHES = '[data-testid="caption-options"] [role="radiogroup"]';
+const EXPORTED_DOWNLOAD = '[data-tour="editor-export"] a[download]';
 
 interface TourContext {
   jobId: string;
@@ -154,19 +162,30 @@ function dropTourParam(): void {
   window.history.replaceState(window.history.state, "", url);
 }
 
-/** Open a clip pop-up on the current results page (works across Grid, List and Timeline views). */
-function openClipParam(candidateId: string): void {
-  const url = new URL(window.location.href);
-  url.searchParams.set("clip", candidateId);
-  window.history.pushState({ autoclipperClip: true }, "", url);
-}
-
 /** Close the clip pop-up on the current results page without leaving the page. */
 function closeClipParam(): void {
   const url = new URL(window.location.href);
   if (!url.searchParams.has("clip")) return;
   url.searchParams.delete("clip");
   window.history.replaceState(null, "", url);
+}
+
+/** The sample's analyses, newest first (the order the Library shows). */
+let knownJobs: Promise<string[]> | null = null;
+function sampleJobIds(): Promise<string[]> {
+  knownJobs ??= getApiClient()
+    .listJobs({ limit: 50 })
+    .then((page) => page.items.map((job) => job.job_id));
+  knownJobs.catch(() => {
+    knownJobs = null;
+  });
+  return knownJobs;
+}
+
+/** Whether the clip pop-up's video is playing. */
+function playerPlaying(): boolean {
+  const video = document.querySelector<HTMLVideoElement>(PLAYER_VIDEO);
+  return video !== null && !video.paused && !video.ended;
 }
 
 export function buildSampleTourSteps(
@@ -176,24 +195,15 @@ export function buildSampleTourSteps(
   const openTarget = candidateId
     ? `[data-tour-candidate="${candidateId}"]`
     : "[data-tour-candidate], [data-tour-rank]";
-  const clipLabel = rank !== null ? `clip #${rank}` : "this clip";
+  const clipLabel = rank !== null ? `clip #${rank}` : "a clip";
   return [
-    {
-      id: "top-clips",
-      // Anchor to the compact results toolbar so on 375 px phones the card docks below
-      // without covering the first row of clips.
-      target: '[data-tour="results-toolbar"]',
-      placement: "bottom",
-      title: "This stream's top moments",
-      body: "AutoClipper read this stream's chat and audio and ranked the moments where it went off. Each one is already cut to 9:16 and captioned.",
-      waitMs: 8000,
-    },
     {
       id: "open-first",
       target: openTarget,
       placement: "right",
-      title: `Open ${clipLabel}`,
-      body: "Open it (or press Next) to see it up close with its burned-in captions.",
+      title: "This stream's top moments",
+      body: `Each one is ready to post: a vertical clip with captions. Open ${clipLabel}.`,
+      action: { hint: "Open the clip to continue" },
       advanceOn: { kind: "page", matches: clipOpen },
     },
     {
@@ -201,7 +211,7 @@ export function buildSampleTourSteps(
       target: '[data-tour="clip-why"]',
       placement: "bottom",
       title: "Why it was picked",
-      body: "The score says how strong the moment was, out of 100. The grades break it down: how hard chat reacted, how loud the stream got and how many viewers clipped it. Under them, the reason in plain words.",
+      body: "Clips are in rank order. The ring scores this moment; the grades show chat, loudness and viewer clips.",
       waitMs: 4000,
     },
     {
@@ -209,13 +219,9 @@ export function buildSampleTourSteps(
       target: '[data-tour="clip-player"]',
       placement: "right",
       title: "Play it",
-      body: "This is the finished clip: 9:16, captions burned in, ready to download or share.",
-      nextClicks: 'button[aria-label^="Play"]',
-      advanceOn: {
-        kind: "dom",
-        event: "play",
-        selector: '[data-tour="clip-player"] video',
-      },
+      body: "This is the finished clip, captions and all.",
+      action: { hint: "Press play to continue", isDone: playerPlaying },
+      advanceOn: { kind: "dom", event: "play", selector: PLAYER_VIDEO },
     },
     {
       id: "open-editor",
@@ -223,46 +229,43 @@ export function buildSampleTourSteps(
       placement: "top",
       title: "Open the editor",
       body: "Trim the clip, change its layout or restyle its captions.",
+      action: { hint: "Press Edit clip to continue" },
       advanceOn: { kind: "page", matches: inEditor },
     },
     {
       id: "captions",
-      target: '[data-tour="editor-captions"]',
+      target: [COLOUR_SWATCHES, '[data-tour="editor-captions"]'],
       placement: "left",
-      title: "Restyle the captions",
-      body: "Open Captions to change how the words look.",
-      nextClicks: true,
-      advanceOn: {
-        kind: "appears",
-        selector: '[data-testid="caption-options"]',
+      title: "Pick a caption colour",
+      body: "Open Captions, then pick a text colour. The words on the clip change with it.",
+      action: {
+        hint: "Pick a colour to continue",
+        doneOn: {
+          kind: "dom",
+          event: "click",
+          selector: `${COLOUR_SWATCHES} [role="radio"]`,
+        },
       },
       waitMs: 8000,
-    },
-    {
-      id: "caption-colour",
-      target: '[data-testid="caption-options"] [role="radiogroup"]',
-      placement: "left",
-      title: "Try a caption colour",
-      body: "Pick a text colour. The preview changes as you go.",
-      advanceOn: {
-        kind: "dom",
-        event: "click",
-        selector: '[data-testid="caption-options"] [role="radio"]',
-      },
     },
     {
       id: "export",
       target: '[data-tour="editor-export"]',
       placement: "bottom",
       title: "Export",
-      body: "In the app, Export renders your edit into a new MP4 on your PC. Press it to see how that works here.",
-      nextClicks: "button",
-      advanceOn: { kind: "window", event: SAMPLE_NOTE_CLOSED_EVENT },
+      body: "Make the clip with your changes. In the app, it renders on your PC.",
+      action: {
+        hint: "Press Export to continue",
+        isDone: () => visibleElement(EXPORTED_DOWNLOAD) !== null,
+        doneTitle: "Download your clip",
+        doneBody:
+          "Here you get the clip as it was made. The app renders your edits on your PC.",
+      },
     },
     {
       id: "done",
       title: "That's the tour",
-      body: "Look around: the other clips, the Timeline view, or the other stream in the Library. To find the best moments of your own streams, download AutoClipper.",
+      body: "Look around the other clips and the Timeline. To clip your own streams, download AutoClipper.",
     },
   ];
 }
@@ -291,8 +294,35 @@ export function SampleTour() {
     () => null,
   );
 
-  // Resolve the tour clip (e.g. Kai's c004 with speech, caseoh_'s c001) for the active job.
-  const activeJobId = context?.jobId ?? currentJobId;
+  // The sample's analyses: a link to anything else (an old sample's ID) isn't a tour stop.
+  const [jobIds, setJobIds] = useState<readonly string[] | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    sampleJobIds()
+      .then((ids) => {
+        if (!cancelled) setJobIds(ids);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  const known = useCallback(
+    (jobId: string | null) =>
+      jobId !== null && jobIds?.includes(jobId) === true,
+    [jobIds],
+  );
+
+  // A stored tour context from an older sample (or a bad link) is dropped.
+  useEffect(() => {
+    if (jobIds !== null && context !== null && !known(context.jobId)) {
+      setTourContext(null);
+    }
+  }, [jobIds, context, known]);
+
+  // Resolve the tour clip for the active job.
+  const activeJobId =
+    context?.jobId ?? (known(currentJobId) ? currentJobId : null);
   useEffect(() => {
     if (!activeJobId) return;
     let cancelled = false;
@@ -363,46 +393,22 @@ export function SampleTour() {
   const asked = new URLSearchParams(search).get("tour") === "1";
   const idle = state.status === "idle";
 
-  // The first visit to a results page starts the tour, and so does `?tour=1`.
-  useEffect(() => {
-    if (asked) dropTourParam();
-    if (!onResults || currentJobId === null || !(asked || (idle && !seen()))) {
-      return;
-    }
-    markSeen();
-    const prev = getTourContext();
-    setTourContext({
-      jobId: currentJobId,
-      candidateId: prev?.jobId === currentJobId ? prev.candidateId : null,
-      rank: prev?.jobId === currentJobId ? prev.rank : null,
-    });
-    expectRoute(null);
-    dispatch({ type: "restart" });
-  }, [asked, onResults, currentJobId, idle, expectRoute, dispatch]);
-
-  // The banner's "Take the tour": start over on this stream's results (or the first sample's).
-  useEffect(() => {
-    let cancelled = false;
-    async function startOver() {
-      let jobId = jobIdOf(pathname);
-      if (jobId === null) {
-        try {
-          jobId =
-            (await getApiClient().listJobs({ limit: 1 })).items[0]?.job_id ??
-            null;
-        } catch {
-          jobId = null;
-        }
-      }
-      if (cancelled || jobId === null) return;
-      const href = `/jobs/${encodeURIComponent(jobId)}/results`;
+  // Start over on `jobId`'s results (this page's stream when it's in the sample, else the
+  // Library's first): the top bar's "Take the tour", `?tour=1` and a first visit.
+  const startOver = useCallback(
+    (jobId: string | null) => {
+      if (jobIds === null) return;
+      const target = jobId !== null && known(jobId) ? jobId : jobIds[0];
+      if (target === undefined) return;
+      const href = `/jobs/${encodeURIComponent(target)}/results`;
       const prev = getTourContext();
       setTourContext({
-        jobId,
-        candidateId: prev?.jobId === jobId ? prev.candidateId : null,
-        rank: prev?.jobId === jobId ? prev.rank : null,
+        jobId: target,
+        candidateId: prev?.jobId === target ? prev.candidateId : null,
+        rank: prev?.jobId === target ? prev.rank : null,
       });
-      if (pathname !== href || search !== "") {
+      const here = window.location.pathname;
+      if (here !== href || window.location.search !== "") {
         expectRoute("results");
         router.push(href);
       } else {
@@ -410,20 +416,50 @@ export function SampleTour() {
       }
       markSeen();
       dispatch({ type: "restart" });
-    }
-    const listener = () => void startOver();
+    },
+    [jobIds, known, expectRoute, router, dispatch],
+  );
+
+  // A link to an analysis the sample doesn't have: the Library, with the tour.
+  useEffect(() => {
+    if (jobIds === null || currentJobId === null || known(currentJobId)) return;
+    router.replace("/library?tour=1");
+  }, [jobIds, currentJobId, known, router]);
+
+  // Opening the sample starts the tour: `?tour=1` anywhere, or the first visit to the Start
+  // page, the Library or a results page.
+  useEffect(() => {
+    if (jobIds === null) return;
+    if (asked) dropTourParam();
+    if (currentJobId !== null && !known(currentJobId)) return;
+    const firstVisit =
+      idle && !seen() && (onResults || ENTRY_PATH.test(pathname));
+    if (!asked && !firstVisit) return;
+    startOver(currentJobId);
+  }, [
+    jobIds,
+    asked,
+    idle,
+    onResults,
+    pathname,
+    currentJobId,
+    known,
+    startOver,
+  ]);
+
+  // The top bar's "Take the tour".
+  useEffect(() => {
+    const listener = () => startOver(jobIdOf(window.location.pathname));
     window.addEventListener(SAMPLE_TOUR_EVENT, listener);
-    return () => {
-      cancelled = true;
-      window.removeEventListener(SAMPLE_TOUR_EVENT, listener);
-    };
-  }, [pathname, search, router, expectRoute, dispatch]);
+    return () => window.removeEventListener(SAMPLE_TOUR_EVENT, listener);
+  }, [startOver]);
 
   // Supported routes: only the tour's own job (its results page or editor). Off those routes
   // (e.g. Library, Start, Settings, Channels, or another job), suspend the tour cleanly.
   const tourJobId = context?.jobId ?? null;
   const supported =
     currentJobId !== null &&
+    known(currentJobId) &&
     (tourJobId === null || currentJobId === tourJobId) &&
     (onResults || onEditor);
 
@@ -450,17 +486,8 @@ export function SampleTour() {
       } else if (firstCheck && idx === STEP_INDEX.openFirst) {
         dispatch({ type: "goTo", index: STEP_INDEX.why });
       }
-    } else if (onEditor) {
-      if (idx < STEP_INDEX.captions) {
-        dispatch({ type: "goTo", index: STEP_INDEX.captions });
-      } else if (
-        firstCheck &&
-        idx === STEP_INDEX.captionColour &&
-        visibleElement('[data-testid="caption-options"]') === null
-      ) {
-        // After reloading the editor, the Captions panel starts closed.
-        dispatch({ type: "goTo", index: STEP_INDEX.captions });
-      }
+    } else if (onEditor && idx < STEP_INDEX.captions) {
+      dispatch({ type: "goTo", index: STEP_INDEX.captions });
     }
   }, [
     state.status,
@@ -471,38 +498,6 @@ export function SampleTour() {
     openClipId,
     dispatch,
   ]);
-
-  const handleNext = useCallback(
-    (step: WalkthroughStep) => {
-      if (step.id === "open-first") {
-        const fallbackEl = document.querySelector<HTMLElement>(
-          "[data-tour-candidate]",
-        );
-        const cid =
-          targetCandidateId ??
-          fallbackEl?.getAttribute("data-tour-candidate") ??
-          "c001";
-        expectRoute("clip-open");
-        openClipParam(cid);
-      } else if (step.id === "open-editor") {
-        const jobId = context?.jobId ?? currentJobId;
-        const cid = openClipId ?? targetCandidateId ?? "c001";
-        if (!jobId) return;
-        expectRoute("editor");
-        router.push(
-          `/jobs/${encodeURIComponent(jobId)}/results/${encodeURIComponent(cid)}`,
-        );
-      }
-    },
-    [
-      targetCandidateId,
-      context?.jobId,
-      currentJobId,
-      openClipId,
-      router,
-      expectRoute,
-    ],
-  );
 
   const handleBack = useCallback(
     (fromStep: WalkthroughStep, toStep: WalkthroughStep) => {
@@ -520,12 +515,8 @@ export function SampleTour() {
         router.push(
           `/jobs/${encodeURIComponent(jobId)}/results?clip=${encodeURIComponent(cid)}`,
         );
-      } else if (fromStep.id === "caption-colour" && toStep.id === "captions") {
-        const toggle = document.querySelector<HTMLButtonElement>(
-          '[data-tour="editor-captions"][aria-pressed="true"]',
-        );
-        toggle?.click();
-      } else if (fromStep.id === "export" && toStep.id === "caption-colour") {
+      } else if (fromStep.id === "export" && toStep.id === "captions") {
+        // Back to the colours: open the Captions panel again if it was closed.
         const toggle = document.querySelector<HTMLButtonElement>(
           '[data-tour="editor-captions"][aria-pressed="false"]',
         );
@@ -542,14 +533,6 @@ export function SampleTour() {
     ],
   );
 
-  // While the tour sits on step 0 (`top-clips`) and the visitor opens a clip directly to explore,
-  // pause the tour card so the clip dialog owns focus & Escape; closing it reveals the card again.
-  const pausedForClipExplore =
-    state.status === "running" &&
-    state.index === STEP_INDEX.topClips &&
-    onResults &&
-    Boolean(openClipId);
-
   return (
     <Walkthrough
       steps={steps}
@@ -558,17 +541,15 @@ export function SampleTour() {
       location={location}
       label="Tour"
       finishLabel="Done"
+      finishSecondary
       finishExtra={
-        <a
-          href={DOWNLOAD_URL}
-          className={buttonClasses({ variant: "secondary", size: "sm" })}
-        >
-          Download
+        <a href={DOWNLOAD_URL} className={buttonClasses({ size: "sm" })}>
+          <DownloadIcon className="size-4" />
+          Download AutoClipper
         </a>
       }
-      onNext={handleNext}
       onBack={handleBack}
-      paused={note !== null || pausedForClipExplore}
+      paused={note !== null}
       suspended={!supported}
     />
   );

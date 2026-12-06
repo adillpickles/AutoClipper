@@ -314,36 +314,17 @@ function ResultsView({
   const [view, setView] = useState<ResultsView>(storedView);
   const [highlightsOpen, setHighlightsOpen] = useState(false);
   const [reanalyzeOpen, setReanalyzeOpen] = useState(false);
-  const [curation, setCuration] = useState<{
-    top: number;
-    label: string;
-  } | null>(null);
 
   useEffect(() => preloadWhenIdle(), []);
 
+  // Sample mode (#347): the tour starting over begins on the clips, not the Timeline.
   useEffect(() => {
     if (!isSampleMode()) return;
-    let cancelled = false;
-    import("@/lib/api/sample")
-      .then((mod) =>
-        mod.loadSampleCuration(jobId).then((info) => {
-          if (cancelled || !info.job) return;
-          const label = mod.formatCurationLabel(
-            info.job.hidden_for_language,
-            info.job.hidden,
-          );
-          if (label) setCuration({ top: info.job.top, label });
-        }),
-      )
-      .catch(() => {});
     const onTourRestart = () =>
       setView((current) => (current === "timeline" ? storedView() : current));
     window.addEventListener(SAMPLE_TOUR_EVENT, onTourRestart);
-    return () => {
-      cancelled = true;
-      window.removeEventListener(SAMPLE_TOUR_EVENT, onTourRestart);
-    };
-  }, [jobId]);
+    return () => window.removeEventListener(SAMPLE_TOUR_EVENT, onTourRestart);
+  }, []);
 
   const { vod } = result;
   const candidates = result.candidates;
@@ -493,7 +474,6 @@ function ResultsView({
           rendering={rendering}
           notes={notes}
           highlightsReadyS={highlightsReadyS}
-          curation={curation}
           onOpenHighlights={() => {
             // Sample mode (#347): a highlights video renders on a PC; the note says so.
             if (!blockInSample("highlights")) setHighlightsOpen(true);

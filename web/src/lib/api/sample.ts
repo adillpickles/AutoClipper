@@ -3,7 +3,9 @@
 // the media) in the contract's own shapes, and the app serves it under `SAMPLE_BASE`. Reads
 // answer from it; anything that needs a server (a new analysis, a new render, deleting, channels)
 // opens the "do this in the app" note and is refused with `SAMPLE_BLOCKED_CODE`. Asking again
-// for a clip's automatic render returns the one in the set, as a server returns a finished render.
+// for a clip's automatic render returns the one in the set, as a server returns a finished render;
+// an edited export "renders" for a couple of seconds (progress and all) and then hands back the
+// clip as it was made, since there's nothing here to render an edit with.
 
 import type { ApiClient } from "@/lib/api/client";
 import { ApiRequestError } from "@/lib/api/errors";
@@ -82,40 +84,23 @@ export interface SampleJob {
 /** Minimum caption lines for a clip the tour opens automatically (matches `export_sample.py`). */
 const TOUR_MIN_LINES = 4;
 
-/** Human label for curated sample sets ("Curated sample: 3 clips hidden for language"). */
-export function formatCurationLabel(
-  hiddenForLanguage: number,
-  hidden = hiddenForLanguage,
-): string | null {
-  if (hiddenForLanguage > 0) {
-    return `Curated sample: ${hiddenForLanguage} ${hiddenForLanguage === 1 ? "clip" : "clips"} hidden for language`;
-  }
-  if (hidden > 0) {
-    return `Curated sample: ${hidden} ${hidden === 1 ? "clip" : "clips"} hidden`;
-  }
-  return null;
-}
+/** How long an edited export "renders" in the sample before it's done. */
+export const SAMPLE_RENDER_MS = 2500;
 
 /**
- * Restore original ranks on format-1 sets (which renumbered kept clips 1..N) so both format 1
- * and format 2 show original ranks (#2, #4, ...) honestly.
+ * The kept clips numbered 1..N in rank order: a clip left out of the sample (for language)
+ * leaves no gap. The exporter numbers them so too; older sets kept the original ranks.
  */
-function normalizeSampleResult(
-  result: AnalysisResult,
-  format: number,
-  jobDropped: readonly SampleDropped[],
-): AnalysisResult {
-  if (format >= 2 || jobDropped.length === 0) return result;
-  const parsed = result.candidates.map((candidate) => {
-    const match = /^c0*(\d+)$/.exec(candidate.candidate_id);
-    return match ? Number(match[1]) : null;
-  });
-  if (parsed.some((rank) => rank === null || rank < 1)) return result;
+function normalizeSampleResult(result: AnalysisResult): AnalysisResult {
+  const ordered = [...result.candidates].sort((a, b) => a.rank - b.rank);
+  if (ordered.every((candidate, index) => candidate.rank === index + 1)) {
+    return result;
+  }
   return {
     ...result,
-    candidates: result.candidates.map((candidate, index) => ({
+    candidates: ordered.map((candidate, index) => ({
       ...candidate,
-      rank: parsed[index]!,
+      rank: index + 1,
     })),
   };
 }
@@ -338,6 +323,8 @@ export interface SampleClientOptions {
   /** Where the set is served; `SAMPLE_BASE` by default. */
   base?: string;
   fetchImpl?: typeof fetch;
+  /** The clock for edited exports' pretend renders (tests). */
+  now?: () => number;
 }
 
 /** The read-only client over the sample set (see the module comment). */
@@ -375,6 +362,52 @@ export function createSampleClient(
   let index: Promise<JobSummary[]> | null = null;
   const jobs = new Map<string, Promise<SampleJob>>();
   let profiles: ProfileSettings | null = null;
+  const now = options.now ?? (() => Date.now());
+  /** Edited exports "rendering": when each started and the clip it ends as. */
+  const pretendRenders = new Map<string, { started: number; saved: Export }>();
+  let pretendCount = 0;
+
+  /** A pretend render as it stands now: rendering with its progress, then done. */
+  function pretendRender(exportId: string): Export | null {
+    const pending = pretendRenders.get(exportId);
+    if (!pending) return null;
+    const fraction = Math.min(1, (now() - pending.started) / SAMPLE_RENDER_MS);
+    const stamp = new Date(pending.started).toISOString();
+    if (fraction >= 1) {
+      const finished = new Date(
+        pending.started + SAMPLE_RENDER_MS,
+      ).toISOString();
+      return {
+        ...structuredClone(pending.saved),
+        export_id: exportId,
+        state: "done",
+        progress: null,
+        created_at: stamp,
+        started_at: stamp,
+        updated_at: finished,
+        finished_at: finished,
+      };
+    }
+    return {
+      ...structuredClone(pending.saved),
+      export_id: exportId,
+      state: "running",
+      progress: {
+        stage: "render",
+        stage_index: 1,
+        stage_count: 1,
+        stage_fraction: fraction,
+        message: "Rendering the clip",
+        overall_fraction: fraction,
+        eta_s: Math.ceil(((1 - fraction) * SAMPLE_RENDER_MS) / 1000),
+      },
+      download_url: null,
+      created_at: stamp,
+      started_at: stamp,
+      updated_at: new Date(now()).toISOString(),
+      finished_at: null,
+    };
+  }
 
   function loadIndex(): Promise<SampleIndex> {
     indexData ??= fetchJson<SampleIndex>("index.json");
@@ -406,19 +439,12 @@ export function createSampleClient(
     }
     let doc = jobs.get(jobId);
     if (!doc) {
-      const jobDropped = (rawIndex.dropped ?? []).filter(
-        (d) => d.job_id === jobId,
-      );
       doc = fetchJson<SampleJob>(`jobs/${encodeURIComponent(jobId)}.json`).then(
         (data) => {
           const resolved = resolveJob(data, base);
           return {
             ...resolved,
-            result: normalizeSampleResult(
-              resolved.result,
-              rawIndex.format,
-              jobDropped,
-            ),
+            result: normalizeSampleResult(resolved.result),
           };
         },
       );
@@ -609,13 +635,24 @@ export function createSampleClient(
     async createExport(request) {
       const doc = await jobDoc(request.job_id);
       const saved = doc.candidates[request.candidate_id]?.export;
-      if (saved && matchesSampleExport(request, saved)) {
+      if (!saved) return blocked("export");
+      if (matchesSampleExport(request, saved)) {
         return { export: structuredClone(saved), created: false };
       }
-      return blocked("export");
+      // An edit: "render" it for a moment, then hand back the clip as it was made.
+      pretendCount += 1;
+      const exportId = `${saved.export_id}-edit-${pretendCount}`;
+      pretendRenders.set(exportId, { started: now(), saved });
+      return { export: pretendRender(exportId)!, created: true };
     },
     async getExport(exportId) {
-      const found = await findExport(exportId);
+      const pretend = pretendRender(exportId);
+      if (pretend) return pretend;
+      // An edited export remembered from an earlier visit: the clip it ended as.
+      const edited = /^(.+)-edit-\d+$/.exec(exportId);
+      const found = await findExport(edited ? edited[1] : exportId);
+      if (found && edited)
+        return { ...structuredClone(found), export_id: exportId };
       if (!found) {
         throw notFound(
           "export_not_found",
@@ -714,11 +751,10 @@ export async function loadSampleCuration(
       ...totals,
     };
   }
-  const jobDropped = (index.dropped ?? []).filter((d) => d.job_id === jobId);
   const rawDoc = await getJob(jobId);
   const doc: SampleJob = {
     ...rawDoc,
-    result: normalizeSampleResult(rawDoc.result, index.format, jobDropped),
+    result: normalizeSampleResult(rawDoc.result),
   };
   const job = curationForJob(index, jobId, doc);
   const tour = resolveTourCandidate({ ...doc, curation: job });

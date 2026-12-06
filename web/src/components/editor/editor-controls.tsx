@@ -475,7 +475,7 @@ export function CaptionsPanelContent({
             <div
               data-testid="mobile-caption-preview"
               aria-hidden="true"
-              className="sticky top-0 z-10 -mx-1 flex min-h-14 items-center justify-center rounded-control border border-border-subtle bg-black/90 px-3 py-2 text-center text-base leading-tight backdrop-blur-sm"
+              className="sticky top-0 z-10 -mx-1 flex min-h-14 items-center justify-center rounded-control border border-border-subtle bg-scrim-strong px-3 py-2 text-center text-base leading-tight backdrop-blur-sm"
             >
               <CaptionSampleText
                 style={style}

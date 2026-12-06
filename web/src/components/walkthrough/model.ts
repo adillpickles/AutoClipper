@@ -31,16 +31,44 @@ export type AdvanceTrigger =
   | { kind: "window"; event: string }
   | { kind: "page"; matches: (location: WalkthroughLocation) => boolean };
 
+/** A trigger that marks an action step done without moving on (see `WalkthroughAction`). */
+export type DoneTrigger =
+  | { kind: "dom"; event: string; selector?: string }
+  | { kind: "window"; event: string };
+
+/**
+ * A step the visitor has to do, not just read: Next stays off, with `hint` where the key hints
+ * sit ("Press play to continue"), and the target pulses until it's done. Done is one of the
+ * step's `advanceOn` triggers (which also moves on), one of `doneOn` (which only unlocks Next),
+ * or `isDone()` (checked every frame: the clip is already playing). Skip always works.
+ */
+export interface WalkthroughStepAction {
+  hint: string;
+  doneOn?: DoneTrigger | readonly DoneTrigger[];
+  isDone?: () => boolean;
+  /** The title once done (the Export step reads "Download your clip" after the export). */
+  doneTitle?: string;
+  doneBody?: ReactNode;
+}
+
 export interface WalkthroughStep {
   /** Stable and unique within the walkthrough (tests and analytics read it). */
   id: string;
   title: string;
   body: ReactNode;
   /**
-   * CSS selector of the element the step points at; the first visible match is used. Leave it
-   * out for a step shown in the middle of the screen.
+   * CSS selector of the element the step points at; the first visible match is used. A list
+   * tries each selector in turn (the colour swatches once the panel is open, else the Captions
+   * button). Leave it out for a step shown in the middle of the screen.
    */
-  target?: string;
+  target?: string | readonly string[];
+  /**
+   * What stays lit while the rest of the page dims: the target by default, or every visible
+   * match of this selector (one box around them all).
+   */
+  spotlight?: string;
+  /** Make the visitor do the thing before Next (see `WalkthroughStepAction`). */
+  action?: WalkthroughStepAction;
   /** The side of the target the card prefers; it flips when there's no room. Default `bottom`. */
   placement?: FloatingSide;
   /** What moves the step on besides Next (any of them). */
@@ -65,6 +93,21 @@ export interface WalkthroughStep {
 }
 
 export const DEFAULT_WAIT_MS = 2500;
+
+/** The selectors a step's `target` tries, in order. */
+export function targetSelectors(step: WalkthroughStep): readonly string[] {
+  if (!step.target) return [];
+  return typeof step.target === "string" ? [step.target] : step.target;
+}
+
+/** An action step's `doneOn` triggers as a list. */
+export function doneTriggersOf(step: WalkthroughStep): readonly DoneTrigger[] {
+  const doneOn = step.action?.doneOn;
+  if (!doneOn) return [];
+  return Array.isArray(doneOn)
+    ? (doneOn as readonly DoneTrigger[])
+    : [doneOn as DoneTrigger];
+}
 
 /** The triggers of a step as a list. */
 export function triggersOf(step: WalkthroughStep): readonly AdvanceTrigger[] {

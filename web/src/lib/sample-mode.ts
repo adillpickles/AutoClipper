@@ -26,7 +26,7 @@ export const SAMPLE_NOTE_EVENT = "autoclipper:sample-note";
 /** Fired on `window` when the note closes. */
 export const SAMPLE_NOTE_CLOSED_EVENT = "autoclipper:sample-note-closed";
 
-/** Ask the sample tour to start over (the banner's "Tour" button). */
+/** Ask the sample tour to start over (the top bar's "Take the tour"). */
 export const SAMPLE_TOUR_EVENT = "autoclipper:sample-tour";
 
 /** Start the sample tour from the beginning. */
@@ -63,11 +63,11 @@ export const SAMPLE_NOTES: Readonly<Record<SampleAction, SampleNoteText>> = {
   },
   export: {
     title: "Exports render on your PC",
-    body: `In AutoClipper, Export renders your trim, layout and caption changes into a new 9:16 MP4 on your own computer. The sample has nothing behind it to render with, so its clips stay as they were made. ${APP}`,
+    body: `In AutoClipper, Export renders your trim, layout and caption changes into a new vertical clip on your own computer. The sample has nothing behind it to render with, so its clips stay as they were made. ${APP}`,
   },
   highlights: {
     title: "Highlights videos render on your PC",
-    body: `AutoClipper joins the top moments into one 16:9 video on your own computer. ${APP}`,
+    body: `AutoClipper joins the top moments into one widescreen video on your own computer. ${APP}`,
   },
   "download-all": {
     title: "Download the clips one by one",

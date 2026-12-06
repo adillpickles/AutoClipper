@@ -1,12 +1,7 @@
 import "@fontsource-variable/inter";
 import type { Metadata, Viewport } from "next";
-import type { CSSProperties } from "react";
 
-import {
-  SAMPLE_BANNER_HEIGHT,
-  SampleBanner,
-  SampleOverlays,
-} from "@/components/sample/sample-mode";
+import { SampleOverlays } from "@/components/sample/sample-mode";
 import { SIDEBAR_INIT_SCRIPT } from "@/components/shell/sidebar-state";
 import { SkipLink } from "@/components/ui/skip-link";
 import { ToastProvider } from "@/components/ui/toast";
@@ -31,8 +26,8 @@ export const viewport: Viewport = {
 /**
  * The root layout: document, font, the skip link and the toasts (shared by every page). The
  * shell itself comes from the route groups: `(app)/layout.tsx` (sidebar and top bar) and
- * `(focus)/layout.tsx` (no sidebar). In sample mode (#347) a slim banner sits over every page,
- * with the "do this in the app" note and the guided tour.
+ * `(focus)/layout.tsx` (no sidebar). In sample mode (#347) the "do this in the app" note and the
+ * guided tour sit over every page.
  */
 export default function RootLayout({ children }: LayoutProps<"/">) {
   const sample = isSampleMode();
@@ -45,11 +40,6 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       lang="en"
       className="h-full antialiased"
       data-sidebar="collapsed"
-      style={
-        sample
-          ? ({ "--sample-banner-h": SAMPLE_BANNER_HEIGHT } as CSSProperties)
-          : undefined
-      }
       suppressHydrationWarning
     >
       <head>
@@ -65,7 +55,6 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       >
         <SkipLink />
         <ToastProvider>
-          {sample && <SampleBanner />}
           {children}
           {sample && <SampleOverlays />}
         </ToastProvider>

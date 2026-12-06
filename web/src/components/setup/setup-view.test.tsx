@@ -718,7 +718,7 @@ describe("SetupView", () => {
       expect(screen.queryByText(/couldn't look up the vod/i)).toBeNull();
       expect(
         screen
-          .getByRole("link", { name: /open the sample library/i })
+          .getByRole("link", { name: /open the library/i })
           .getAttribute("href"),
       ).toBe("/library");
       expect(

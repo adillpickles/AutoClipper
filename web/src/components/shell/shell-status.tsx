@@ -7,6 +7,8 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { getApiClient, isMockMode } from "@/lib/api/client";
 import { isSampleMode } from "@/lib/api/mode";
 
+import { TakeTourButton } from "@/components/sample/sample-mode";
+
 import { PreflightStatus } from "./preflight-status";
 
 // The API mode never changes while the page is open.
@@ -24,7 +26,7 @@ export function useMockData(): "browser" | "server" | null {
     isMockMode,
     () => false,
   );
-  // Sample mode (#347) has its own banner; its analyses are real, so no "Mock data" chip.
+  // Sample mode's (#347) analyses are real, so no "Mock data" chip.
   const sample = isSampleMode();
   const [serverMock, setServerMock] = useState(false);
 
@@ -93,11 +95,16 @@ function MockDataStatus({
   );
 }
 
-/** The right side of the top bar: the mock-data status and the setup status. */
+/**
+ * The right side of the top bar: the mock-data status and the setup status, and in sample mode
+ * (#347) "Take the tour".
+ */
 export function ShellStatus({ compact = false }: { compact?: boolean }) {
   const mock = useMockData();
+  const sample = isSampleMode();
   return (
     <div className="flex shrink-0 items-center gap-1.5">
+      {sample && <TakeTourButton />}
       {mock && <MockDataStatus mock={mock} compact={compact} />}
       <PreflightStatus />
     </div>

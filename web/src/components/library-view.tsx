@@ -77,7 +77,7 @@ import {
   MAX_BACKOFF_MS,
   schedulePoll as pollAfter,
 } from "@/lib/poll";
-import { blockInSample, isSampleMode } from "@/lib/sample-mode";
+import { blockInSample } from "@/lib/sample-mode";
 import { usePrefersReducedMotion } from "@/lib/use-reduced-motion";
 
 // Progress polls back off on network errors (2, 4, 8 s, then every 10 s) and say so after about
@@ -1175,28 +1175,6 @@ export function LibraryView() {
   const canSelect = view.kind === "loaded" && !libraryEmpty;
   const selecting = selectMode && canSelect;
 
-  const [sampleCuration, setSampleCuration] = useState<string | null>(null);
-  useEffect(() => {
-    if (!isSampleMode()) return;
-    let cancelled = false;
-    import("@/lib/api/sample")
-      .then((mod) =>
-        mod.loadSampleCuration().then((info) => {
-          if (cancelled) return;
-          setSampleCuration(
-            mod.formatCurationLabel(
-              info.totalHiddenForLanguage,
-              info.totalHidden,
-            ),
-          );
-        }),
-      )
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
   let summary: string | null = null;
   if (view.kind === "loaded") {
     summary =
@@ -1231,15 +1209,6 @@ export function LibraryView() {
           }
           summary={summary}
         />
-      )}
-
-      {sampleCuration && (
-        <p
-          data-testid="sample-curation"
-          className="-mt-3 self-start rounded-pill bg-surface-control px-2.5 py-1 text-2xs font-medium text-ink-secondary"
-        >
-          {sampleCuration}
-        </p>
       )}
 
       {pollOffline && (

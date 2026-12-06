@@ -5,9 +5,10 @@
 // (`WalkthroughStep`, model.ts); the host keeps the state (`useWalkthrough`) and says where the
 // app is (`location`), so the same component runs the sample tour and in-app onboarding (#355).
 //
-// It never blocks the page: no scrim, the ring lets clicks through, and the card is the only
-// thing it puts in the way. Esc on the card (or its ✕) skips the tour and restores focus, ←/→
-// step it. When a modal `<Dialog>` is open, the card portals into that dialog's overlay host so
+// It never blocks the page: the spotlight (the page dimmed around the step's target) and the ring
+// let clicks through, and the card is the only thing it puts in the way. An action step keeps
+// Next off until the visitor does the thing (the target pulses meanwhile); its ✕ always works.
+// Esc on the card (or its ✕) skips the tour and restores focus, ←/→ step it. When a modal `<Dialog>` is open, the card portals into that dialog's overlay host so
 // it stays inside `aria-modal="true"` and shares the dialog's Tab trap. On a phone the card
 // docks along the top or bottom edge, away from what it points at.
 
@@ -39,8 +40,10 @@ import { usePrefersReducedMotion } from "@/lib/use-reduced-motion";
 
 import {
   DEFAULT_WAIT_MS,
+  doneTriggersOf,
   IDLE,
   parseWalkthroughState,
+  targetSelectors,
   triggersOf,
   walkthroughReducer,
   type WalkthroughAction,
@@ -64,6 +67,39 @@ export function visibleElement(selector: string): HTMLElement | null {
   return null;
 }
 
+/** The first of `selectors` with a match on screen, tried in order. */
+function firstVisible(selectors: readonly string[]): HTMLElement | null {
+  for (const selector of selectors) {
+    const element = visibleElement(selector);
+    if (element) return element;
+  }
+  return null;
+}
+
+/** One box around every visible match of `selector`, or null when none shows. */
+function unionBox(selector: string): Box | null {
+  let elements: NodeListOf<HTMLElement>;
+  try {
+    elements = document.querySelectorAll<HTMLElement>(selector);
+  } catch {
+    return null;
+  }
+  let top = Infinity;
+  let left = Infinity;
+  let right = -Infinity;
+  let bottom = -Infinity;
+  for (const element of elements) {
+    const rect = element.getBoundingClientRect();
+    if (rect.width <= 0 && rect.height <= 0) continue;
+    top = Math.min(top, rect.top);
+    left = Math.min(left, rect.left);
+    right = Math.max(right, rect.right);
+    bottom = Math.max(bottom, rect.bottom);
+  }
+  if (top === Infinity) return null;
+  return { top, left, width: right - left, height: bottom - top };
+}
+
 interface Box {
   top: number;
   left: number;
@@ -76,8 +112,12 @@ interface TargetState {
   step: number;
   element: HTMLElement | null;
   box: Box | null;
+  /** What stays lit (the target's box unless the step names a `spotlight`). */
+  spot: Box | null;
   /** The step has a target, it isn't on the page and `waitMs` has passed. */
   missing: boolean;
+  /** An action step's `isDone()` holds. */
+  done: boolean;
 }
 
 function sameBox(a: Box | null, b: Box | null): boolean {
@@ -143,7 +183,9 @@ function useStepTarget(
     step: -1,
     element: null,
     box: null,
+    spot: null,
     missing: false,
+    done: false,
   });
   const appearRef = useRef(onAppear);
   useEffect(() => {
@@ -160,8 +202,9 @@ function useStepTarget(
     let armed = waitClearRef.current !== index;
     let last: TargetState | null = null;
     let cancel = () => {};
+    const selectors = targetSelectors(step);
     const tick = () => {
-      const element = step.target ? visibleElement(step.target) : null;
+      const element = firstVisible(selectors);
       const rect = element?.getBoundingClientRect() ?? null;
       const box: Box | null = rect
         ? {
@@ -171,15 +214,24 @@ function useStepTarget(
             height: rect.height,
           }
         : null;
+      const spot = step.spotlight ? (unionBox(step.spotlight) ?? box) : box;
       const missing =
-        Boolean(step.target) && !element && Date.now() - started >= waitMs;
+        selectors.length > 0 && !element && Date.now() - started >= waitMs;
+      let done = false;
+      try {
+        done = step.action?.isDone?.() ?? false;
+      } catch {
+        done = false;
+      }
       if (
         last === null ||
         last.element !== element ||
         last.missing !== missing ||
-        !sameBox(last.box, box)
+        last.done !== done ||
+        !sameBox(last.box, box) ||
+        !sameBox(last.spot, spot)
       ) {
-        last = { step: index, element, box, missing };
+        last = { step: index, element, box, spot, missing, done };
         setState(last);
       }
       if (appears.length > 0) {
@@ -203,7 +255,14 @@ function useStepTarget(
 
   return state.step === index
     ? state
-    : { step: index, element: null, box: null, missing: false };
+    : {
+        step: index,
+        element: null,
+        box: null,
+        spot: null,
+        missing: false,
+        done: false,
+      };
 }
 
 export interface UseWalkthroughOptions {
@@ -259,6 +318,8 @@ export interface WalkthroughProps {
   label: string;
   /** The last step's Next. Default "Done". */
   finishLabel?: string;
+  /** The last step's Next as a secondary button, when `finishExtra` is the main action. */
+  finishSecondary?: boolean;
   /** Shown beside the last step's buttons (a download link, say). */
   finishExtra?: ReactNode;
   /** Hide the card and the ring for now (another dialog is up), keeping window triggers listening. */
@@ -270,6 +331,10 @@ export interface WalkthroughProps {
   /** Called right before stepping Back, so the host can reconcile routes or open UI. */
   onBack?: (fromStep: WalkthroughStep, toStep: WalkthroughStep) => void;
 }
+
+/** A key cap in the card's key hints. */
+const KEY_CLASS =
+  "inline-flex h-4 min-w-4 items-center justify-center rounded-sm border border-border-strong px-1 font-sans text-2xs leading-none";
 
 /** Room around the target that the ring leaves, in px. */
 const RING_GAP = 6;
@@ -285,6 +350,7 @@ export function Walkthrough({
   location,
   label,
   finishLabel = "Done",
+  finishSecondary = false,
   finishExtra,
   paused = false,
   suspended = false,
@@ -306,6 +372,7 @@ export function Walkthrough({
   const last = index === steps.length - 1;
   const titleId = useId();
   const bodyId = useId();
+  const hintId = useId();
   const cardRef = useRef<HTMLDivElement | null>(null);
   const [cardSize, setCardSize] = useState({ width: 352, height: 176 });
   // When Back moves to an earlier step whose `page`/`appears` trigger is still momentarily true
@@ -319,6 +386,21 @@ export function Walkthrough({
   );
   const target = useStepTarget(step, index, active, waitClearForRef, advance);
 
+  // An action step's `doneOn` fired (kept per step, so Back to a step already done keeps Next on).
+  const [doneSteps, setDoneSteps] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  // A new run (the walkthrough ended, or started over at its first step) forgets them.
+  const runKey = running && index > 0;
+  const [doneRunKey, setDoneRunKey] = useState(runKey);
+  if (doneRunKey !== runKey) {
+    setDoneRunKey(runKey);
+    if (!runKey && doneSteps.size > 0) setDoneSteps(new Set());
+  }
+  const done =
+    step?.action !== undefined && (target.done || doneSteps.has(step.id));
+  const gated = step?.action !== undefined && !done;
+
   // `dom` and `window` triggers: `window` triggers stay live while `paused` (e.g. a modal note
   // closing advances the step behind it), while `suspended` disables everything off-route.
   useEffect(() => {
@@ -327,12 +409,16 @@ export function Walkthrough({
     for (const trigger of triggersOf(step)) {
       if (trigger.kind === "dom") {
         if (paused) continue;
-        const selector = trigger.selector ?? step.target;
-        if (!selector) continue;
+        const selectors = trigger.selector
+          ? [trigger.selector]
+          : targetSelectors(step);
+        if (selectors.length === 0) continue;
         const listener = (event: Event) => {
           const element = event.target instanceof Element ? event.target : null;
           if (!element || element.closest("[data-walkthrough-card]")) return;
-          if (element.closest(selector)) advance();
+          if (selectors.some((selector) => element.closest(selector))) {
+            advance();
+          }
         };
         document.addEventListener(trigger.event, listener, true);
         cleanups.push(() =>
@@ -343,6 +429,37 @@ export function Walkthrough({
         window.addEventListener(trigger.event, listener);
         cleanups.push(() =>
           window.removeEventListener(trigger.event, listener),
+        );
+      }
+    }
+    const markDone = () => {
+      const id = step.id;
+      setDoneSteps((current) =>
+        current.has(id) ? current : new Set([...current, id]),
+      );
+    };
+    for (const trigger of doneTriggersOf(step)) {
+      if (trigger.kind === "dom") {
+        if (paused) continue;
+        const selectors = trigger.selector
+          ? [trigger.selector]
+          : targetSelectors(step);
+        if (selectors.length === 0) continue;
+        const listener = (event: Event) => {
+          const element = event.target instanceof Element ? event.target : null;
+          if (!element || element.closest("[data-walkthrough-card]")) return;
+          if (selectors.some((selector) => element.closest(selector))) {
+            markDone();
+          }
+        };
+        document.addEventListener(trigger.event, listener, true);
+        cleanups.push(() =>
+          document.removeEventListener(trigger.event, listener, true),
+        );
+      } else {
+        window.addEventListener(trigger.event, markDone);
+        cleanups.push(() =>
+          window.removeEventListener(trigger.event, markDone),
         );
       }
     }
@@ -369,15 +486,17 @@ export function Walkthrough({
     if (active && target.missing && step?.ifMissing === "skip") advance();
   }, [active, target.missing, step, advance]);
 
-  // Bring the target into view once per step.
+  // Bring the target into view once per step, and again when the window changes size (a phone
+  // turned, a desktop window narrowed to a phone's width).
   const scrolledFor = useRef<string | null>(null);
   const stepKey = `${state.status}:${index}`;
+  const scrollKey = `${stepKey}:${viewport.width}x${viewport.height}`;
   useEffect(() => {
     const element = target.element;
-    if (!active || !element || scrolledFor.current === stepKey) {
+    if (!active || !element || scrolledFor.current === scrollKey) {
       return;
     }
-    scrolledFor.current = stepKey;
+    scrolledFor.current = scrollKey;
     const rect = element.getBoundingClientRect();
     const height = window.innerHeight;
     const shows =
@@ -389,13 +508,14 @@ export function Walkthrough({
         behavior: reducedMotion ? "auto" : "smooth",
       });
     }
-  }, [active, target.element, stepKey, reducedMotion]);
+  }, [active, target.element, scrollKey, reducedMotion]);
 
   const shown =
     active &&
     step !== null &&
     (!step.target || target.box !== null || target.missing) &&
     !(target.missing && step.ifMissing === "skip");
+  const phone = viewport.width < DOCK_BELOW_PX;
 
   // Measure the card for placing it (re-measure whenever the portal host changes, and ignore
   // zero sizes emitted when an old portal host tears down).
@@ -487,7 +607,7 @@ export function Walkthrough({
 
   const box = target.box;
   let cardStyle: CSSProperties;
-  if (viewport.width < DOCK_BELOW_PX) {
+  if (phone) {
     // A phone: along the edge the visible part of the target isn't near.
     let targetLow = false;
     if (box !== null) {
@@ -537,6 +657,7 @@ export function Walkthrough({
   }
 
   function next() {
+    if (gated) return;
     waitClearForRef.current = null;
     if (step) onNext?.(step);
     if (step?.onNext) {
@@ -582,14 +703,47 @@ export function Walkthrough({
   }
 
   const portalTarget = dialogOverlayHost ?? document.body;
+  const title =
+    done && step.action?.doneTitle ? step.action.doneTitle : step.title;
+  const body = done && step.action?.doneBody ? step.action.doneBody : step.body;
+  const spot = target.spot;
 
   return createPortal(
     <>
+      {/* The spotlight: everything but the step's target dims, so the eye goes there. It takes
+          no clicks. A step with nothing to point at dims the whole page under its card. */}
+      {spot ? (
+        <div
+          aria-hidden="true"
+          data-walkthrough-spotlight=""
+          className="pointer-events-none fixed z-[68] rounded-card shadow-[0_0_0_200vmax_var(--scrim)] transition-[top,left,width,height] duration-200 ease-out motion-safe:animate-scrim-in motion-reduce:transition-none"
+          style={{
+            top: spot.top - RING_GAP,
+            left: spot.left - RING_GAP,
+            width: spot.width + RING_GAP * 2,
+            height: spot.height + RING_GAP * 2,
+          }}
+        />
+      ) : (
+        !step.target && (
+          <div
+            aria-hidden="true"
+            data-walkthrough-spotlight=""
+            className="pointer-events-none fixed inset-0 z-[68] bg-scrim motion-safe:animate-scrim-in"
+          />
+        )
+      )}
       {box && (
         <div
           aria-hidden="true"
           data-walkthrough-ring=""
-          className="pointer-events-none fixed z-[69] rounded-card outline-2 outline-accent outline-solid motion-safe:animate-pop-in"
+          data-pulse={gated ? "" : undefined}
+          // An action step's ring pulses until the visitor does the thing.
+          className={`pointer-events-none fixed z-[69] rounded-card outline-2 outline-accent outline-solid ${
+            gated
+              ? "motion-safe:animate-tour-pulse"
+              : "motion-safe:animate-pop-in"
+          }`}
           style={{
             top: box.top - RING_GAP,
             left: box.left - RING_GAP,
@@ -613,7 +767,7 @@ export function Walkthrough({
         data-walkthrough-step={step.id}
         onKeyDown={handleKeyDown}
         className={`fixed z-[70] flex flex-col gap-2 rounded-card border border-border-strong bg-surface-elevated p-4 text-ink-primary outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-safe:animate-pop-in ${
-          viewport.width < DOCK_BELOW_PX ? "" : "w-[22rem]"
+          phone ? "" : "w-[22rem]"
         }`}
         style={cardStyle}
       >
@@ -632,32 +786,48 @@ export function Walkthrough({
           </IconButton>
         </div>
         <h2 id={titleId} className="text-label font-semibold text-balance">
-          {step.title}
+          {title}
         </h2>
         <div
           id={bodyId}
           className="text-sm leading-5 text-pretty text-ink-secondary"
         >
-          {step.body}
+          {body}
         </div>
-        <div className="mt-2 flex flex-wrap items-center gap-2">
-          <span aria-hidden="true" className="mr-auto flex gap-1">
-            {steps.map((item, dot) => (
+        <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
+          {gated ? (
+            <p
+              id={hintId}
+              data-walkthrough-hint=""
+              className="mr-auto text-2xs font-medium text-accent"
+            >
+              {step.action?.hint}
+            </p>
+          ) : (
+            !phone && (
+              // The keys that step the tour, for anyone who'd rather not reach for the mouse.
               <span
-                key={item.id}
-                className={`size-1.5 rounded-pill ${
-                  dot === index ? "bg-accent" : "bg-border-strong"
-                }`}
-              />
-            ))}
-          </span>
+                aria-hidden="true"
+                className="mr-auto flex items-center gap-1 text-2xs text-ink-tertiary"
+              >
+                {index > 0 && <kbd className={KEY_CLASS}>←</kbd>}
+                <kbd className={KEY_CLASS}>→</kbd>
+              </span>
+            )
+          )}
           {last && finishExtra}
           {index > 0 && (
             <Button variant="secondary" size="sm" onClick={back}>
               Back
             </Button>
           )}
-          <Button size="sm" onClick={next}>
+          <Button
+            size="sm"
+            variant={last && finishSecondary ? "secondary" : "primary"}
+            onClick={next}
+            disabled={gated}
+            aria-describedby={gated ? hintId : undefined}
+          >
             {last ? finishLabel : (step.nextLabel ?? "Next")}
           </Button>
         </div>

@@ -1,11 +1,11 @@
 "use client";
 
-// Sample mode's own pieces (#347): the slim banner over every page, the "do this in the app"
-// note, and the guided tour. The root layout renders them only in sample mode.
+// Sample mode's own pieces (#347): the top bar's "Take the tour", the "do this in the app" note,
+// and the guided tour. The root layout and the top bars render them only in sample mode.
 
 import { Suspense, useId, useRef, useSyncExternalStore } from "react";
 
-import { Button, buttonClasses, FOCUS_RING } from "@/components/ui/button";
+import { Button, buttonClasses } from "@/components/ui/button";
 import { Dialog, DialogHeader } from "@/components/ui/dialog";
 import { DownloadIcon } from "@/components/ui/icons";
 import {
@@ -19,37 +19,21 @@ import {
 
 import { SampleTour } from "./sample-tour";
 
-/** The banner's height, as `--sample-banner-h` on `<html>` (pages that fit the screen use it). */
-export const SAMPLE_BANNER_HEIGHT = "2.25rem";
-
-/** "Sample mode · download AutoClipper to analyze your own streams", and the tour. */
-export function SampleBanner() {
+/**
+ * The top bar's one sample-mode control: start the guided tour over. Nothing else says "sample":
+ * the tour starts by itself, and the actions that need the app explain themselves.
+ */
+export function TakeTourButton() {
   return (
-    <div
-      role="region"
-      aria-label="Sample mode"
-      className="relative z-40 flex h-[var(--sample-banner-h,2.25rem)] shrink-0 items-center justify-center gap-3 border-b border-border-subtle bg-surface-sidebar px-3 text-sm text-ink-secondary"
+    <Button
+      variant="ghost"
+      size="sm"
+      data-tour-trigger=""
+      onClick={startSampleTour}
+      className="text-ink-secondary"
     >
-      <p className="min-w-0 truncate">
-        <span className="font-medium text-ink-primary">Sample mode</span>
-        <span aria-hidden="true"> · </span>
-        <a
-          href={DOWNLOAD_URL}
-          className={`rounded-[3px] font-medium text-ink-primary underline decoration-ink-tertiary/60 underline-offset-[3px] hover:decoration-ink-primary ${FOCUS_RING}`}
-        >
-          download AutoClipper
-        </a>
-        <span className="max-sm:hidden"> to analyze your own streams</span>
-      </p>
-      <button
-        type="button"
-        data-tour-trigger=""
-        onClick={startSampleTour}
-        className={`shrink-0 rounded-pill px-2.5 py-1 text-2xs font-medium text-ink-primary ring-1 ring-border-strong transition-colors hover:bg-surface-control ${FOCUS_RING}`}
-      >
-        Take the tour
-      </button>
-    </div>
+      Take the tour
+    </Button>
   );
 }
 

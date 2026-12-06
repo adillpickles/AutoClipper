@@ -83,7 +83,7 @@ import {
   type SetupLayout,
 } from "@/lib/profiles";
 import { reasonFor, signalDetailsFor, titleFor } from "@/lib/reason";
-import { isSampleBlocked } from "@/lib/sample-mode";
+import { isSampleBlocked, isSampleMode } from "@/lib/sample-mode";
 import {
   clipContextOf,
   displayScores,
@@ -873,6 +873,27 @@ export function ClipEditor() {
     setPlayheadS(clamped);
   }
 
+  /**
+   * Sample mode (#347): opening Captions on a silent frame moves the paused preview onto the
+   * clip's first spoken line, so a colour picked next shows on real words straight away.
+   */
+  function showSpokenCaption() {
+    if (!isSampleMode() || playing || clipCaptions.status !== "ready") return;
+    const lines = clipCaptions.lines;
+    if (
+      lines.some((line) => line.start_s <= playheadS && playheadS < line.end_s)
+    ) {
+      return;
+    }
+    const first = lines.find(
+      (line) => line.end_s > trim.startS && line.start_s < trim.endS,
+    );
+    if (!first) return;
+    const start = Math.max(first.start_s, trim.startS);
+    const end = Math.min(first.end_s, trim.endS);
+    seekToVodTime(start + (end - start) / 2);
+  }
+
   function togglePlay() {
     const element = videoRef.current;
     if (!element || !previewPlayable) return;
@@ -1066,7 +1087,9 @@ export function ClipEditor() {
           return;
         }
         setRender({ kind: "active", export: current });
-        await exportPolls.wait(POLL_INTERVAL_MS);
+        // The sample's pretend render (#347) lasts a couple of seconds: poll it often enough
+        // for the bar to move.
+        await exportPolls.wait(isSampleMode() ? 400 : POLL_INTERVAL_MS);
         if (pollRunRef.current !== runId) return;
 
         try {
@@ -1438,9 +1461,8 @@ export function ClipEditor() {
       />
       <MainContent
         // A phone and a desktop fit the screen: the canvas takes what the tools, the notes and
-        // the timeline leave, so nothing hides under the phone's bottom bar. The sample mode's
-        // banner (#347), when there is one, comes off the height too.
-        className="flex min-h-0 flex-1 flex-col max-sm:h-[calc(100dvh-3.5rem-var(--sample-banner-h,0px))] max-sm:pb-14 lg:h-[calc(100dvh-4rem-var(--sample-banner-h,0px))]"
+        // the timeline leave, so nothing hides under the phone's bottom bar.
+        className="flex min-h-0 flex-1 flex-col max-sm:h-[calc(100dvh-3.5rem)] max-sm:pb-14 lg:h-[calc(100dvh-4rem)]"
       >
         <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
           <section
@@ -1581,9 +1603,12 @@ export function ClipEditor() {
           <ToolStrip
             active={panel}
             panelId={panelId}
-            onToggle={(tool) =>
-              setPanel((current) => (current === tool ? null : tool))
-            }
+            onToggle={(tool) => {
+              if (tool === "captions" && panel !== "captions") {
+                showSpokenCaption();
+              }
+              setPanel((current) => (current === tool ? null : tool));
+            }}
             onClose={closePanel}
             buttonRef={(tool, button) => {
               toolButtonsRef.current[tool] = button;
