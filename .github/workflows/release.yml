@@ -3,6 +3,8 @@ name: Windows release
 on:
   push:
     tags: ["v*"]
+  # Only changes to what goes into the installer rebuild it on a pull request; the nightly run
+  # (and every v* tag) catches anything else, such as a backend or web change.
   pull_request:
     paths:
       - "packaging/**"
@@ -13,16 +15,14 @@ on:
       - ".python-version"
       - "pyproject.toml"
       - "uv.lock"
-      - ".env.example"
-      - "configs/**"
-      - "src/autoclipper/**"
       - "web/.nvmrc"
       - "web/package.json"
       - "web/package-lock.json"
       - "web/next.config.ts"
-      - "web/tsconfig.json"
-      - "web/public/**"
-      - "web/src/**"
+      - "web/src/app/runtime-config.js/**"
+      - "web/src/components/shell/desktop-config-guard.tsx"
+  schedule:
+    - cron: "17 6 * * *"
   workflow_dispatch:
     inputs:
       version:

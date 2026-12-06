@@ -30,10 +30,12 @@ from package_windows import (
     build_standalone_web,
     build_windows_installer,
     ensure_pinned_download,
+    expected_download_bytes,
     export_web_sources,
     extract_zip_member,
     find_csc,
     parse_version,
+    render_logo_bmp,
     stage_app_sources,
 )
 from typer.testing import CliRunner
@@ -43,6 +45,7 @@ import autoclipper.api.service as api_service_mod
 from autoclipper.cli import ExitCode
 from autoclipper.cli import app as cli_app
 from autoclipper.ffmpeg import FFmpegError
+from autoclipper.schemas import PreflightReport
 
 PYTHON_RUNTIME_FILES = {
     "src/autoclipper/__init__.py",
@@ -50,6 +53,7 @@ PYTHON_RUNTIME_FILES = {
 }
 WEB_RUNTIME_FILES = {
     "web/public/layouts/fill.webp",
+    "web/src/app/icon.png",
     "web/src/app/page.tsx",
     "web/src/lib/api/fixtures/result-example.json",
 }
@@ -106,6 +110,11 @@ def package_repo(tmp_path: Path) -> Path:
         target = repo / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(b"committed\n")
+    (repo / "uv.lock").write_text(
+        'version = 1\n\n[[package]]\nname = "autoclipper"\nversion = "0.1.0"\n'
+        'source = { editable = "." }\n',
+        encoding="utf-8",
+    )
     _commit(repo)
     return repo
 
@@ -138,10 +147,11 @@ def test_stage_app_sources_includes_only_committed_runtime_files(
     }
     expected = (
         {f"app/{name}" for name in set(APP_FILES) | PYTHON_RUNTIME_FILES}
-        | {"app/version.txt"}
+        | {"app/version.txt", "app/setup-size.txt"}
         | set(ROOT_FILES.values())
     )
     assert staged_files == expected
+    assert (stage / "app" / "setup-size.txt").read_text(encoding="utf-8") == "download_bytes=0\n"
     assert (stage / "app" / "version.txt").read_text(encoding="utf-8") == "0.1.0-rc.1\n"
     assert (stage / "app" / ".env.example").read_bytes() == b"committed\n"
     assert (stage / "README.txt").read_bytes() == b"committed\r\n"
@@ -294,7 +304,7 @@ def test_build_windows_installer_wires_all_stages(
     assert "/DAppVersion=0.2.0" in observed_cmds[1]
 
 
-def test_inno_script_clears_stale_payload_on_upgrade_and_adds_repair_shortcut() -> None:
+def test_inno_script_is_branded_short_and_offers_repair_through_modify() -> None:
     repo = Path(__file__).resolve().parents[2]
     iss = (repo / INNO_SCRIPT).read_text(encoding="utf-8")
     assert "[InstallDelete]" in iss
@@ -302,29 +312,138 @@ def test_inno_script_clears_stale_payload_on_upgrade_and_adds_repair_shortcut() 
     assert r'Name: "{app}\runtime\uv"' in iss
     assert r'Name: "{app}\runtime\node"' in iss
     assert r"{localappdata}\AutoClipper" not in iss
-    assert "Repair AutoClipper" in iss
-    assert 'Parameters: "--repair"' in iss
+    # Repair is Windows' Modify button, not a second Start Menu entry.
+    icons = iss.split("[Icons]", 1)[1].split("[Run]", 1)[0]
+    assert "--repair" not in icons
+    assert "'ModifyPath'" in iss
+    assert "--repair" in iss
+    # Branded, shorter wizard: no license gate, no ready page, desktop shortcut ticked.
+    assert "LicenseFile" not in iss
+    assert "DisableReadyPage=yes" in iss
+    assert "WizardStyle=modern dark" in iss
+    assert "WizardImageFile={#WizardDir}" in iss
+    assert "WizardSmallImageFile={#WizardDir}" in iss
+    tasks = iss.split("[Tasks]", 1)[1].split("[", 1)[0]
+    assert "desktopicon" in tasks
+    assert "unchecked" not in tasks
+    # The first launch adds about 1 GB, which the folder page counts.
+    assert "ExtraDiskSpaceRequired=1073741824" in iss
+    # Uninstall removes Python registry entries that point into the install folder.
+    assert r"Software\Python\Astral" in iss
+    assert "RegDeleteKeyIncludingSubkeys" in iss
 
 
-def test_release_workflow_guards_draft_release_marks_prereleases_and_watches_web_inputs() -> None:
+def test_release_workflow_guards_draft_release_marks_prereleases_and_limits_pr_runs() -> None:
     repo = Path(__file__).resolve().parents[2]
     workflow = (repo / ".github/workflows/release.yml").read_text(encoding="utf-8")
     assert "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')" in workflow
     assert '--repo "$GITHUB_REPOSITORY"' in workflow
     assert "--prerelease" in workflow
     assert "scripts/smoke_windows_installer.py" in workflow
+    assert "schedule:" in workflow
+    pr_paths = workflow.split("pull_request:", 1)[1].split("schedule:", 1)[0]
     for path in (
+        "packaging/**",
         ".python-version",
-        "configs/**",
-        "src/autoclipper/**",
+        "uv.lock",
         "web/.nvmrc",
         "web/package.json",
         "web/package-lock.json",
         "web/next.config.ts",
-        "web/public/**",
-        "web/src/**",
     ):
-        assert path in workflow
+        assert path in pr_paths
+    # Ordinary backend and web changes don't rebuild the installer on every pull request.
+    assert "src/autoclipper/**" not in pr_paths
+    assert '"web/src/**"' not in pr_paths
+
+
+def test_expected_download_bytes_follows_extras_markers_and_windows_wheels() -> None:
+    lock = """
+version = 1
+
+[[package]]
+name = "app"
+version = "0.1.0"
+source = { editable = "." }
+dependencies = [
+    { name = "numpy" },
+    { name = "macos-only", marker = "sys_platform == 'darwin'" },
+    { name = "httpx", extra = ["http2"] },
+]
+
+[package.optional-dependencies]
+captions = [{ name = "whisper" }]
+other = [{ name = "unused" }]
+
+[[package]]
+name = "numpy"
+version = "2.0.0"
+sdist = { url = "https://x/numpy-2.0.0.tar.gz", size = 9000 }
+wheels = [
+    { url = "https://x/numpy-2.0.0-cp312-cp312-manylinux_2_17_x86_64.whl", size = 700 },
+    { url = "https://x/numpy-2.0.0-cp312-cp312-win_amd64.whl", size = 100 },
+    { url = "https://x/numpy-2.0.0-cp311-cp311-win_amd64.whl", size = 5000 },
+]
+
+[[package]]
+name = "macos-only"
+version = "1.0"
+wheels = [{ url = "https://x/macos_only-1.0-py3-none-any.whl", size = 4000 }]
+
+[[package]]
+name = "httpx"
+version = "1.0"
+wheels = [{ url = "https://x/httpx-1.0-py3-none-any.whl", size = 20 }]
+
+[package.optional-dependencies]
+http2 = [{ name = "h2" }]
+
+[[package]]
+name = "h2"
+version = "1.0"
+wheels = [{ url = "https://x/h2-1.0-py3-none-any.whl", size = 3 }]
+
+[[package]]
+name = "whisper"
+version = "1.0"
+dependencies = [{ name = "numpy" }]
+sdist = { url = "https://x/whisper-1.0.tar.gz", size = 50 }
+
+[[package]]
+name = "unused"
+version = "1.0"
+wheels = [{ url = "https://x/unused-1.0-py3-none-any.whl", size = 8000 }]
+"""
+    # numpy's Windows cp312 wheel, httpx and its http2 extra, the captions extra's sdist.
+    assert expected_download_bytes(lock) == 100 + 20 + 3 + 50
+    assert expected_download_bytes(lock, extras=()) == 100 + 20 + 3
+
+
+def test_expected_download_bytes_of_the_real_lock_is_plausible() -> None:
+    repo = Path(__file__).resolve().parents[2]
+    total = expected_download_bytes((repo / "uv.lock").read_text(encoding="utf-8"))
+    # The Windows app downloads a few hundred MB on first launch (measured 255 MiB, Dec 2026).
+    assert 100 * 1024 * 1024 < total < 600 * 1024 * 1024
+
+
+def test_render_logo_bmp_is_a_premultiplied_32_bit_bitmap_with_clear_corners() -> None:
+    size = 48
+    bmp = render_logo_bmp(size)
+    assert bmp[:2] == b"BM"
+    assert int.from_bytes(bmp[18:22], "little", signed=True) == size
+    assert int.from_bytes(bmp[28:30], "little") == 32
+    pixels = bmp[54:]
+    assert len(pixels) == size * size * 4
+
+    def pixel(x: int, y: int) -> tuple[int, ...]:
+        offset = ((size - 1 - y) * size + x) * 4  # rows are stored bottom-up
+        return tuple(pixels[offset : offset + 4])
+
+    assert pixel(0, 0) == (0, 0, 0, 0)  # rounded corner: transparent
+    blue, green, red, alpha = pixel(4, size // 2)  # the purple tile
+    assert alpha == 255
+    assert (red, green, blue) == (167, 139, 250)
+    assert pixel(size // 2, size // 2)[:3] == (16, 14, 14)  # the dark middle bar
 
 
 def test_web_build_uses_plain_next_build_without_sample_env(
@@ -614,6 +733,97 @@ def _prepare_stub_install(tmp_path: Path) -> tuple[Path, Path, Path]:
         check=True,
     )
     return install_dir, launcher_exe, browser_exe
+
+
+_STUB_UV_CS = r"""
+using System;
+using System.IO;
+
+public static class StubUv {
+    public static int Main(string[] args) {
+        File.AppendAllText(
+            Environment.GetEnvironmentVariable("STUB_UV_LOG"), string.Join(" ", args) + "\n");
+        if (args.Length > 0 && args[0] == "sync") {
+            Console.WriteLine("Resolved 121 packages in 1ms");
+            Console.WriteLine("Downloading pyarrow (27.2MiB)");
+            Console.WriteLine("Prepared 58 packages in 0.10s");
+            Console.WriteLine("Installed 58 packages in 0.10s");
+        }
+        return 0;
+    }
+}
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
+def test_windows_launcher_setup_keeps_python_private_and_reports_plain_progress(
+    tmp_path: Path,
+) -> None:
+    install_dir, launcher_exe, _ = _prepare_stub_install(tmp_path)
+    uv_exe = install_dir / "runtime" / "uv" / "uv.exe"
+    uv_exe.parent.mkdir(parents=True, exist_ok=True)
+    uv_cs = tmp_path / "StubUv.cs"
+    uv_cs.write_text(_STUB_UV_CS, encoding="utf-8")
+    subprocess.run(
+        [str(find_csc()), "/nologo", "/target:exe", f"/out:{uv_exe}", str(uv_cs)], check=True
+    )
+    (install_dir / "app" / "setup-size.txt").write_text(
+        f"download_bytes={250 * 1024 * 1024}\n", encoding="utf-8"
+    )
+
+    uv_log = tmp_path / "uv-args.txt"
+    data_dir = tmp_path / "data-setup"
+    launcher_log = data_dir / "logs" / "launcher.log"
+    env = dict(os.environ)
+    env["STUB_UV_LOG"] = str(uv_log)
+    proc = subprocess.Popen(
+        [
+            str(launcher_exe),
+            "--no-browser",
+            "--repair",
+            "--data-dir",
+            str(data_dir),
+            "--web-port",
+            str(_free_port()),
+            "--api-port",
+            str(_free_port()),
+        ],
+        env=env,
+    )
+    try:
+        deadline = time.monotonic() + 30.0
+        while time.monotonic() < deadline:
+            if launcher_log.is_file() and "Servers ready" in launcher_log.read_text(
+                encoding="utf-8"
+            ):
+                break
+            assert proc.poll() is None, launcher_log.read_text(encoding="utf-8")
+            time.sleep(0.1)
+        log_text = launcher_log.read_text(encoding="utf-8")
+        assert "Servers ready" in log_text
+    finally:
+        proc.kill()
+        proc.wait(timeout=5)
+
+    # uv installs Python only inside the install folder: no python3.12.exe shim on PATH and no
+    # HKCU\Software\Python entry for the uninstaller to leave behind.
+    calls = uv_log.read_text(encoding="utf-8").splitlines()
+    assert calls[0] == "python install 3.12 --no-bin --no-registry"
+    assert calls[1] == "sync --locked --no-dev --extra captions"
+
+    # One plain progress line driven by bytes (21 MB of Python + the recorded 250 MB), then
+    # installing; never uv's own words.
+    assert "Downloading AutoClipper's components: 0 of 271 MB" in log_text
+    assert "Installing AutoClipper's components..." in log_text
+    progress = [line for line in log_text.splitlines() if "Progress " in line]
+    assert not any("pyarrow" in line or "Prepared" in line for line in progress)
+
+    # The new settings file is the short desktop template with a generated salt.
+    env_text = (data_dir / ".env").read_text(encoding="utf-8")
+    assert env_text.startswith("# AutoClipper settings\n")
+    assert "TWITCH_CLIENT_ID=\n" in env_text
+    assert re.search(r"^AUTOCLIPPER_CHAT_HASH_SALT=[0-9a-f]{64}$", env_text, re.MULTILINE)
+    assert len(env_text) < 600
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
@@ -947,13 +1157,14 @@ def test_launcher_serve_arguments_accepted_by_cli_and_pipeline_starts_without_ff
         logic_src = (repo / "packaging/windows/launcher/LauncherLogic.cs").read_text(
             encoding="utf-8"
         )
-        assert "--allowed-hosts 127.0.0.1:{0},localhost:{0} --instance-id {5}" in logic_src
+        expected_format = "--allowed-hosts 127.0.0.1:{0},localhost:{0} --instance-id {5} --desktop"
+        assert expected_format in logic_src
         pipeline_cmd = (
             f"serve --host 127.0.0.1 --port 47301 --jobs pipeline "
             f'--lexicon "{configs_dir / "lexicon.yaml"}" '
             f'--ranking-rules "{configs_dir / "ranking.yaml"}" '
             f'--channels "{configs_dir / "channels.yaml"}" '
-            f"--allowed-hosts 127.0.0.1:47301,localhost:47301 --instance-id launch-smoke"
+            f"--allowed-hosts 127.0.0.1:47301,localhost:47301 --instance-id launch-smoke --desktop"
         )
         mock_cmd = pipeline_cmd.replace("--jobs pipeline", "--jobs mock", 1)
 
@@ -984,6 +1195,12 @@ def test_launcher_serve_arguments_accepted_by_cli_and_pipeline_starts_without_ff
     assert uvicorn_calls == [("127.0.0.1", 47301)]
     assert app_kwargs[0]["allowed_hosts"] == ["127.0.0.1:47301", "localhost:47301"]
     assert app_kwargs[0]["instance_id"] == "launch-smoke"
+    # --desktop: the app's setup help names the app's settings file, not developer commands.
+    desktop_preflight = app_kwargs[0]["preflight"]
+    assert callable(desktop_preflight)
+    report = desktop_preflight()
+    assert isinstance(report, PreflightReport)
+    assert all(".env.example" not in (check.fix or "") for check in report.checks)
 
     # Explicit --jobs mock without FFmpeg fails with ExitCode.EXTERNAL_FAILURE (2), matching CI.
     mock_argv = [part.strip('"') for part in shlex.split(mock_cmd, posix=(sys.platform != "win32"))]

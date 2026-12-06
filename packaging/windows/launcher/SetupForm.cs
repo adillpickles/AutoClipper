@@ -7,6 +7,49 @@ using System.Windows.Forms;
 
 namespace AutoClipper.Launcher
 {
+    internal static class Theme
+    {
+        public static readonly Color Background = Color.FromArgb(14, 14, 16);
+        public static readonly Color Surface = Color.FromArgb(24, 24, 27);
+        public static readonly Color Control = Color.FromArgb(39, 39, 42);
+        public static readonly Color ControlHover = Color.FromArgb(52, 52, 56);
+        public static readonly Color Border = Color.FromArgb(63, 63, 70);
+        public static readonly Color Ink = Color.FromArgb(244, 244, 245);
+        public static readonly Color InkSecondary = Color.FromArgb(161, 161, 170);
+        public static readonly Color Accent = Color.FromArgb(167, 139, 250);
+        public static readonly Color Failed = Color.FromArgb(248, 113, 113);
+        public static readonly Color Primary = Color.FromArgb(250, 250, 250);
+        public static readonly Color PrimaryHover = Color.FromArgb(228, 228, 231);
+        public static readonly Color PrimaryInk = Color.FromArgb(14, 14, 16);
+
+        public static GraphicsPath Pill(RectangleF bounds)
+        {
+            GraphicsPath path = new GraphicsPath();
+            float d = Math.Min(bounds.Height, bounds.Width);
+            if (d <= 0)
+            {
+                return path;
+            }
+            path.AddArc(bounds.X, bounds.Y, d, d, 90, 180);
+            path.AddArc(bounds.Right - d, bounds.Y, d, d, 270, 180);
+            path.CloseFigure();
+            return path;
+        }
+
+        public static GraphicsPath Rounded(RectangleF bounds, float radius)
+        {
+            GraphicsPath path = new GraphicsPath();
+            float d = Math.Min(radius * 2, Math.Min(bounds.Width, bounds.Height));
+            path.AddArc(bounds.X, bounds.Y, d, d, 180, 90);
+            path.AddArc(bounds.Right - d, bounds.Y, d, d, 270, 90);
+            path.AddArc(bounds.Right - d, bounds.Bottom - d, d, d, 0, 90);
+            path.AddArc(bounds.X, bounds.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+    }
+
+    /// <summary>A rounded (pill) progress bar in the app's accent color.</summary>
     internal sealed class AccentProgressBar : Control
     {
         private int _value = 0;
@@ -37,32 +80,134 @@ namespace AutoClipper.Launcher
         {
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            Rectangle bounds = ClientRectangle;
-            using (SolidBrush track = new SolidBrush(Color.FromArgb(39, 39, 42)))
+            g.Clear(Parent != null ? Parent.BackColor : Theme.Background);
+            RectangleF bounds = new RectangleF(0, 0, Width - 1, Height - 1);
+            using (GraphicsPath track = Theme.Pill(bounds))
+            using (SolidBrush trackBrush = new SolidBrush(Theme.Control))
             {
-                g.FillRectangle(track, bounds);
+                g.FillPath(trackBrush, track);
             }
             if (_value > 0 && bounds.Width > 0)
             {
-                int fillWidth = Math.Max(4, (int)Math.Round(bounds.Width * (_value / 100.0)));
-                Rectangle fill = new Rectangle(bounds.X, bounds.Y, Math.Min(bounds.Width, fillWidth), bounds.Height);
-                using (SolidBrush bar = new SolidBrush(Color.FromArgb(167, 139, 250)))
+                float fillWidth = Math.Max(bounds.Height, bounds.Width * (_value / 100f));
+                using (GraphicsPath fill = Theme.Pill(new RectangleF(0, 0, Math.Min(bounds.Width, fillWidth), bounds.Height)))
+                using (SolidBrush bar = new SolidBrush(Theme.Accent))
                 {
-                    g.FillRectangle(bar, fill);
+                    g.FillPath(bar, fill);
                 }
             }
         }
     }
 
+    /// <summary>A pill button like the app's: white for the one primary action, dark otherwise.</summary>
+    internal sealed class PillButton : Button
+    {
+        private bool _hover;
+        private bool _primary;
+
+        public PillButton(string text, bool primary)
+        {
+            SetStyle(
+                ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer,
+                true);
+            Text = text;
+            FlatStyle = FlatStyle.Flat;
+            FlatAppearance.BorderSize = 0;
+            Cursor = Cursors.Hand;
+            Height = 34;
+            Primary = primary;
+        }
+
+        public bool Primary
+        {
+            get { return _primary; }
+            set
+            {
+                _primary = value;
+                Font = new Font("Segoe UI", 9.5f, value ? FontStyle.Bold : FontStyle.Regular);
+                Invalidate();
+            }
+        }
+
+        /// <summary>Width that fits the label with the app's button padding.</summary>
+        public void FitWidth()
+        {
+            Size text = TextRenderer.MeasureText(Text, Font);
+            Width = Math.Max(84, text.Width + 36);
+        }
+
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            _hover = true;
+            Invalidate();
+            base.OnMouseEnter(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            _hover = false;
+            Invalidate();
+            base.OnMouseLeave(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Parent != null ? Parent.BackColor : Theme.Background);
+            RectangleF bounds = new RectangleF(0.5f, 0.5f, Width - 2, Height - 2);
+            Color fill = _primary
+                ? (_hover ? Theme.PrimaryHover : Theme.Primary)
+                : (_hover ? Theme.ControlHover : Theme.Control);
+            if (!Enabled)
+            {
+                fill = Theme.Control;
+            }
+            using (GraphicsPath path = Theme.Pill(bounds))
+            {
+                using (SolidBrush brush = new SolidBrush(fill))
+                {
+                    g.FillPath(brush, path);
+                }
+                if (!_primary)
+                {
+                    using (Pen border = new Pen(Theme.Border))
+                    {
+                        g.DrawPath(border, path);
+                    }
+                }
+                if (Focused && ShowFocusCues)
+                {
+                    using (Pen ring = new Pen(Theme.Accent, 2f))
+                    {
+                        g.DrawPath(ring, path);
+                    }
+                }
+            }
+            Color ink = !Enabled ? Theme.InkSecondary : (_primary ? Theme.PrimaryInk : Theme.Ink);
+            TextRenderer.DrawText(
+                g,
+                Text,
+                Font,
+                new Rectangle(0, 0, Width, Height),
+                ink,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+        }
+    }
+
     internal sealed class SetupForm : Form
     {
+        private const int Margin_ = 24;
+        private const int ContentWidth = 412;
+
         private readonly Label _titleLabel;
         private readonly Label _statusLabel;
         private readonly Label _percentLabel;
         private readonly AccentProgressBar _progressBar;
-        private readonly Button _cancelButton;
-        private readonly Button _openLogsButton;
-        private readonly Button _repairButton;
+        private readonly PillButton _cancelButton;
+        private readonly PillButton _openLogsButton;
+        private readonly PillButton _repairButton;
+        private readonly Panel _errorPanel;
         private readonly TextBox _errorBox;
         private readonly Action _onCancel;
         private string _logFolder;
@@ -77,9 +222,9 @@ namespace AutoClipper.Launcher
             MaximizeBox = false;
             MinimizeBox = true;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(460, 178);
-            BackColor = Color.FromArgb(14, 14, 16);
-            ForeColor = Color.FromArgb(244, 244, 245);
+            ClientSize = new Size(460, 180);
+            BackColor = Theme.Background;
+            ForeColor = Theme.Ink;
             Font = new Font("Segoe UI", 9.5f, FontStyle.Regular);
             if (appIcon != null)
             {
@@ -89,53 +234,69 @@ namespace AutoClipper.Launcher
             _titleLabel = new Label();
             _titleLabel.Text = heading;
             _titleLabel.Font = new Font("Segoe UI", 13f, FontStyle.Bold);
-            _titleLabel.ForeColor = Color.FromArgb(250, 250, 250);
-            _titleLabel.Location = new Point(24, 22);
-            _titleLabel.Size = new Size(412, 28);
+            _titleLabel.ForeColor = Theme.Primary;
+            _titleLabel.Location = new Point(Margin_, 22);
+            _titleLabel.Size = new Size(ContentWidth, 28);
             Controls.Add(_titleLabel);
 
             _statusLabel = new Label();
             _statusLabel.Text = initialStatus;
-            _statusLabel.ForeColor = Color.FromArgb(161, 161, 170);
-            _statusLabel.Location = new Point(24, 56);
-            _statusLabel.Size = new Size(360, 22);
+            _statusLabel.ForeColor = Theme.InkSecondary;
+            _statusLabel.Location = new Point(Margin_, 58);
+            _statusLabel.Size = new Size(356, 22);
             _statusLabel.AutoEllipsis = true;
             Controls.Add(_statusLabel);
 
             _percentLabel = new Label();
             _percentLabel.Text = "0%";
-            _percentLabel.ForeColor = Color.FromArgb(167, 139, 250);
+            _percentLabel.ForeColor = Theme.Accent;
             _percentLabel.Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
             _percentLabel.TextAlign = ContentAlignment.TopRight;
-            _percentLabel.Location = new Point(386, 56);
-            _percentLabel.Size = new Size(50, 22);
+            _percentLabel.Location = new Point(Margin_ + ContentWidth - 56, 58);
+            _percentLabel.Size = new Size(56, 22);
             Controls.Add(_percentLabel);
 
             _progressBar = new AccentProgressBar();
-            _progressBar.Location = new Point(24, 88);
-            _progressBar.Size = new Size(412, 10);
+            _progressBar.Location = new Point(Margin_, 88);
+            _progressBar.Size = new Size(ContentWidth, 8);
             Controls.Add(_progressBar);
+
+            // The error text sits in a dark rounded card; the text box inside has no border and
+            // shows a (dark) scrollbar only when the message doesn't fit.
+            _errorPanel = new Panel();
+            _errorPanel.BackColor = Theme.Background;
+            _errorPanel.Location = new Point(Margin_, 60);
+            _errorPanel.Size = new Size(ContentWidth, 116);
+            _errorPanel.Visible = false;
+            _errorPanel.Paint += delegate(object sender, PaintEventArgs e)
+            {
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                using (GraphicsPath card = Theme.Rounded(new RectangleF(0, 0, _errorPanel.Width - 1, _errorPanel.Height - 1), 10))
+                using (SolidBrush brush = new SolidBrush(Theme.Surface))
+                using (Pen border = new Pen(Theme.Control))
+                {
+                    e.Graphics.FillPath(brush, card);
+                    e.Graphics.DrawPath(border, card);
+                }
+            };
+            Controls.Add(_errorPanel);
 
             _errorBox = new TextBox();
             _errorBox.Multiline = true;
             _errorBox.ReadOnly = true;
-            _errorBox.BorderStyle = BorderStyle.FixedSingle;
-            _errorBox.BackColor = Color.FromArgb(24, 24, 27);
+            _errorBox.BorderStyle = BorderStyle.None;
+            _errorBox.BackColor = Theme.Surface;
             _errorBox.ForeColor = Color.FromArgb(228, 228, 231);
-            _errorBox.Location = new Point(24, 58);
-            _errorBox.Size = new Size(412, 118);
-            _errorBox.ScrollBars = ScrollBars.Vertical;
-            _errorBox.Visible = false;
-            Controls.Add(_errorBox);
+            _errorBox.Location = new Point(12, 10);
+            _errorBox.Size = new Size(ContentWidth - 20, 116 - 20);
+            _errorBox.ScrollBars = ScrollBars.None;
+            _errorBox.TabStop = false;
+            _errorBox.HandleCreated += delegate { NativeMethods.TryUseDarkScrollbars(_errorBox.Handle); };
+            _errorPanel.Controls.Add(_errorBox);
 
-            _openLogsButton = new Button();
-            _openLogsButton.Text = "Open Logs Folder";
-            _openLogsButton.FlatStyle = FlatStyle.Flat;
-            _openLogsButton.BackColor = Color.FromArgb(39, 39, 42);
-            _openLogsButton.ForeColor = Color.FromArgb(244, 244, 245);
-            _openLogsButton.FlatAppearance.BorderColor = Color.FromArgb(63, 63, 70);
-            _openLogsButton.Size = new Size(138, 32);
-            _openLogsButton.Location = new Point(24, 192);
+            _openLogsButton = new PillButton("Open logs folder", false);
+            _openLogsButton.FitWidth();
+            _openLogsButton.Location = new Point(Margin_, 192);
             _openLogsButton.Visible = false;
             _openLogsButton.Click += delegate
             {
@@ -156,14 +317,7 @@ namespace AutoClipper.Launcher
             };
             Controls.Add(_openLogsButton);
 
-            _repairButton = new Button();
-            _repairButton.Text = "Repair";
-            _repairButton.FlatStyle = FlatStyle.Flat;
-            _repairButton.BackColor = Color.FromArgb(39, 39, 42);
-            _repairButton.ForeColor = Color.FromArgb(244, 244, 245);
-            _repairButton.FlatAppearance.BorderColor = Color.FromArgb(63, 63, 70);
-            _repairButton.Size = new Size(92, 32);
-            _repairButton.Location = new Point(244, 192);
+            _repairButton = new PillButton("Repair", true);
             _repairButton.Visible = false;
             _repairButton.Click += delegate
             {
@@ -176,14 +330,9 @@ namespace AutoClipper.Launcher
             };
             Controls.Add(_repairButton);
 
-            _cancelButton = new Button();
-            _cancelButton.Text = "Cancel";
-            _cancelButton.FlatStyle = FlatStyle.Flat;
-            _cancelButton.BackColor = Color.FromArgb(39, 39, 42);
-            _cancelButton.ForeColor = Color.FromArgb(244, 244, 245);
-            _cancelButton.FlatAppearance.BorderColor = Color.FromArgb(63, 63, 70);
-            _cancelButton.Size = new Size(92, 32);
-            _cancelButton.Location = new Point(344, 124);
+            _cancelButton = new PillButton("Cancel", false);
+            _cancelButton.FitWidth();
+            _cancelButton.Location = new Point(Margin_ + ContentWidth - _cancelButton.Width, 124);
             _cancelButton.Click += delegate
             {
                 if (_inErrorState)
@@ -247,11 +396,14 @@ namespace AutoClipper.Launcher
 
         public void ShowErrorSafe(string heading, string readableMessage, string logPath)
         {
-            ShowErrorSafe(heading, readableMessage, logPath, null);
+            ShowErrorSafe(heading, readableMessage, logPath, null, "Repair");
         }
 
-        /// <summary>Show a readable error; with <paramref name="onRepair"/> a Repair button reruns setup.</summary>
-        public void ShowErrorSafe(string heading, string readableMessage, string logPath, Action onRepair)
+        /// <summary>
+        /// Show a readable error. With <paramref name="onRepair"/>, a primary button labelled
+        /// <paramref name="actionLabel"/> ("Try again" or "Repair") reruns setup.
+        /// </summary>
+        public void ShowErrorSafe(string heading, string readableMessage, string logPath, Action onRepair, string actionLabel)
         {
             if (IsDisposed)
             {
@@ -259,31 +411,55 @@ namespace AutoClipper.Launcher
             }
             if (InvokeRequired)
             {
-                try { Invoke(new Action(delegate { ShowErrorSafe(heading, readableMessage, logPath, onRepair); })); }
+                try { Invoke(new Action(delegate { ShowErrorSafe(heading, readableMessage, logPath, onRepair, actionLabel); })); }
                 catch { }
                 return;
             }
             _inErrorState = true;
             _onRepair = onRepair;
-            _repairButton.Visible = onRepair != null;
             _logFolder = !string.IsNullOrEmpty(logPath) ? Path.GetDirectoryName(logPath) : null;
 
-            ClientSize = new Size(460, 242);
+            ClientSize = new Size(460, 246);
             _titleLabel.Text = heading;
-            _titleLabel.ForeColor = Color.FromArgb(248, 113, 113);
+            _titleLabel.ForeColor = Theme.Failed;
             _statusLabel.Visible = false;
             _percentLabel.Visible = false;
             _progressBar.Visible = false;
 
             _errorBox.Text = (readableMessage ?? string.Empty).Replace("\r\n", "\n").Replace("\n", "\r\n");
-            _errorBox.Visible = true;
+            Size needed = TextRenderer.MeasureText(
+                _errorBox.Text,
+                _errorBox.Font,
+                new Size(_errorBox.Width - 4, int.MaxValue),
+                TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
+            _errorBox.ScrollBars = needed.Height > _errorBox.Height ? ScrollBars.Vertical : ScrollBars.None;
+            _errorPanel.Visible = true;
             _errorBox.SelectionStart = 0;
             _errorBox.SelectionLength = 0;
 
-            _openLogsButton.Visible = !string.IsNullOrEmpty(_logFolder) && Directory.Exists(_logFolder);
+            const int buttonsY = 194;
+            int right = Margin_ + ContentWidth;
+            bool hasAction = onRepair != null;
+            if (hasAction)
+            {
+                _repairButton.Text = string.IsNullOrEmpty(actionLabel) ? "Repair" : actionLabel;
+                _repairButton.FitWidth();
+                _repairButton.Location = new Point(right - _repairButton.Width, buttonsY);
+                right = _repairButton.Left - 8;
+            }
+            _repairButton.Visible = hasAction;
+
+            // One primary button: the action when there is one, otherwise Close.
             _cancelButton.Text = "Close";
+            _cancelButton.Primary = !hasAction;
+            _cancelButton.FitWidth();
             _cancelButton.Enabled = true;
-            _cancelButton.Location = new Point(344, 192);
+            _cancelButton.Location = new Point(right - _cancelButton.Width, buttonsY);
+
+            _openLogsButton.Location = new Point(Margin_, buttonsY);
+            _openLogsButton.Visible = !string.IsNullOrEmpty(_logFolder) && Directory.Exists(_logFolder);
+            AcceptButton = hasAction ? (IButtonControl)_repairButton : _cancelButton;
+            (hasAction ? (Control)_repairButton : _cancelButton).Focus();
             BringToFrontSafe();
         }
 
@@ -385,14 +561,8 @@ namespace AutoClipper.Launcher
             sub.Size = new Size(376, 54);
             Controls.Add(sub);
 
-            Button openBtn = new Button();
-            openBtn.Text = "Open AutoClipper";
-            openBtn.FlatStyle = FlatStyle.Flat;
-            openBtn.BackColor = Color.FromArgb(167, 139, 250);
-            openBtn.ForeColor = Color.FromArgb(14, 14, 16);
-            openBtn.Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
-            openBtn.FlatAppearance.BorderSize = 0;
-            openBtn.Size = new Size(146, 34);
+            PillButton openBtn = new PillButton("Open AutoClipper", true);
+            openBtn.FitWidth();
             openBtn.Location = new Point(22, 116);
             openBtn.Click += delegate
             {
@@ -401,14 +571,9 @@ namespace AutoClipper.Launcher
             };
             Controls.Add(openBtn);
 
-            Button quitBtn = new Button();
-            quitBtn.Text = "Quit AutoClipper";
-            quitBtn.FlatStyle = FlatStyle.Flat;
-            quitBtn.BackColor = Color.FromArgb(39, 39, 42);
-            quitBtn.ForeColor = Color.FromArgb(244, 244, 245);
-            quitBtn.FlatAppearance.BorderColor = Color.FromArgb(63, 63, 70);
-            quitBtn.Size = new Size(126, 34);
-            quitBtn.Location = new Point(272, 116);
+            PillButton quitBtn = new PillButton("Quit AutoClipper", false);
+            quitBtn.FitWidth();
+            quitBtn.Location = new Point(398 - quitBtn.Width, 116);
             quitBtn.Click += delegate { Close(); };
             Controls.Add(quitBtn);
 

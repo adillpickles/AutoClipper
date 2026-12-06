@@ -122,6 +122,26 @@ namespace AutoClipper.Launcher
             }
         }
 
+        [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
+        private static extern int SetWindowTheme(IntPtr hWnd, string pszSubAppName, string pszSubIdList);
+
+        /// <summary>Give a control Windows' dark scrollbars (Windows 10 1809+); harmless elsewhere.</summary>
+        public static void TryUseDarkScrollbars(IntPtr hWnd)
+        {
+            if (hWnd == IntPtr.Zero)
+            {
+                return;
+            }
+            try
+            {
+                SetWindowTheme(hWnd, "DarkMode_Explorer", null);
+            }
+            catch
+            {
+                // Older Windows keeps the default scrollbars.
+            }
+        }
+
         [DllImport("user32.dll")]
         public static extern bool SetProcessDPIAware();
 

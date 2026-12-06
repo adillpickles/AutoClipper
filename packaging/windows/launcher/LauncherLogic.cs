@@ -88,16 +88,12 @@ namespace AutoClipper.Launcher
         }
     }
 
-    public sealed class SetupProgressUpdate
+    /// <summary>What a line of uv's output tells the setup window.</summary>
+    public enum UvLineKind
     {
-        public readonly int Percent;
-        public readonly string StatusText;
-
-        public SetupProgressUpdate(int percent, string statusText)
-        {
-            Percent = percent;
-            StatusText = statusText;
-        }
+        Other,
+        PackagesDownloaded,
+        PackagesInstalled
     }
 
     public static class LauncherLogic
@@ -109,16 +105,42 @@ namespace AutoClipper.Launcher
         public const string ExtrasCaptions = "captions";
         public const string ExtrasNone = "none";
 
-        private static readonly Regex ResolvedPackagesRegex =
-            new Regex(@"Resolved\s+(\d+)\s+packages?", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        /// <summary>
+        /// Installs Python only inside the install folder: no python3.12.exe shim on PATH and no
+        /// HKCU\Software\Python entry, which an uninstall would leave behind.
+        /// </summary>
+        public const string UvPythonInstallArguments = "python install 3.12 --no-bin --no-registry";
+        public const string UvSyncArguments = "sync --locked --no-dev --extra captions";
+        public const string UvSyncCoreArguments = "sync --locked --no-dev";
+
+        /// <summary>Roughly what uv downloads for Python itself (it isn't in uv.lock).</summary>
+        public const long PythonDownloadBytes = 21L * 1024 * 1024;
+        /// <summary>Used when the payload has no setup-size.txt (a hand-built install).</summary>
+        public const long DefaultPackageDownloadBytes = 255L * 1024 * 1024;
+        /// <summary>uv unpacks what it downloads; its cache grows about this much per byte.</summary>
+        public const double UnpackedBytesPerDownloadedByte = 3.0;
+        public const int DownloadStartPercent = 8;
+        public const int DownloadEndPercent = 80;
+        public const string InstallingStatus = "Installing AutoClipper's components...";
+
+        /// <summary>
+        /// The short .env a desktop install starts with: the two Twitch keys and the chat salt
+        /// (filled in on first launch). Every other setting keeps its default.
+        /// </summary>
+        public const string DesktopEnvTemplate =
+            "# AutoClipper settings\n"
+            + "# Paste your Twitch app's keys after the = signs, save, then reopen AutoClipper.\n"
+            + "# Get them at https://dev.twitch.tv/console/apps\n"
+            + "TWITCH_CLIENT_ID=\n"
+            + "TWITCH_CLIENT_SECRET=\n"
+            + "\n"
+            + "# Made by AutoClipper. Leave it as it is.\n"
+            + "AUTOCLIPPER_CHAT_HASH_SALT=\n";
+
         private static readonly Regex DownloadedPackagesRegex =
-            new Regex(@"Downloaded\s+(\d+)\s+packages?", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-        private static readonly Regex PreparedPackagesRegex =
-            new Regex(@"Prepared\s+(\d+)\s+packages?", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+            new Regex(@"^\s*(?:Downloaded|Prepared)\s+(\d+)\s+packages?", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private static readonly Regex InstalledPackagesRegex =
-            new Regex(@"Installed\s+(\d+)\s+packages?", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-        private static readonly Regex DownloadingNamedRegex =
-            new Regex(@"^\s*Downloading\s+([^\s(]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+            new Regex(@"^\s*(?:Installed|Audited)\s+(\d+)\s+packages?", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private static readonly Regex EnvLineRegex =
             new Regex(@"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$", RegexOptions.Compiled);
 
@@ -419,10 +441,10 @@ namespace AutoClipper.Launcher
         }
 
         /// <summary>
-        /// Create the user's .env from the template if needed, add a chat salt if it has none, and
-        /// keep it readable by the current user only (it holds Twitch credentials).
+        /// Create the user's .env from <paramref name="templateText"/> if needed, add a chat salt if
+        /// it has none, and keep it readable by the current user only (it holds Twitch credentials).
         /// </summary>
-        public static void EnsureUserEnvFile(string envFilePath, string templatePath)
+        public static void EnsureUserEnvFile(string envFilePath, string templateText)
         {
             string dir = Path.GetDirectoryName(envFilePath);
             if (!string.IsNullOrEmpty(dir))
@@ -432,10 +454,7 @@ namespace AutoClipper.Launcher
 
             if (!File.Exists(envFilePath))
             {
-                string initial = !string.IsNullOrEmpty(templatePath) && File.Exists(templatePath)
-                    ? File.ReadAllText(templatePath, Encoding.UTF8)
-                    : "TWITCH_CLIENT_ID=\nTWITCH_CLIENT_SECRET=\nAUTOCLIPPER_CHAT_HASH_SALT=\n";
-                WriteProtectedFileAtomic(envFilePath, initial);
+                WriteProtectedFileAtomic(envFilePath, string.IsNullOrEmpty(templateText) ? DesktopEnvTemplate : templateText);
             }
 
             string existingSalt = GetEnvValue(envFilePath, "AUTOCLIPPER_CHAT_HASH_SALT");
@@ -746,81 +765,79 @@ namespace AutoClipper.Launcher
             return null;
         }
 
-        public static SetupProgressUpdate ParseUvOutputLine(string line, int currentPercent)
+        /// <summary>The package download size the build recorded in setup-size.txt, or a default.</summary>
+        public static long ReadPackageDownloadBytes(string appDir)
+        {
+            try
+            {
+                string path = Path.Combine(appDir, "setup-size.txt");
+                if (File.Exists(path))
+                {
+                    foreach (string line in File.ReadAllLines(path, Encoding.UTF8))
+                    {
+                        string trimmed = line.Trim();
+                        long value;
+                        if (trimmed.StartsWith("download_bytes=", StringComparison.Ordinal)
+                            && long.TryParse(trimmed.Substring(15), NumberStyles.None, CultureInfo.InvariantCulture, out value)
+                            && value > 0)
+                        {
+                            return value;
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // A missing or unreadable file only makes the estimate rougher.
+            }
+            return DefaultPackageDownloadBytes;
+        }
+
+        /// <summary>Which point of setup a line of uv output marks.</summary>
+        public static UvLineKind ClassifyUvLine(string line)
         {
             if (string.IsNullOrEmpty(line))
             {
-                return null;
+                return UvLineKind.Other;
             }
-            string trimmed = line.Trim();
-            if (trimmed.Length == 0)
+            if (DownloadedPackagesRegex.IsMatch(line))
             {
-                return null;
+                return UvLineKind.PackagesDownloaded;
             }
+            if (InstalledPackagesRegex.IsMatch(line))
+            {
+                return UvLineKind.PackagesInstalled;
+            }
+            return UvLineKind.Other;
+        }
 
-            if (trimmed.IndexOf("Downloading cpython", StringComparison.OrdinalIgnoreCase) >= 0
-                || trimmed.IndexOf("Installing Python", StringComparison.OrdinalIgnoreCase) >= 0)
-            {
-                return new SetupProgressUpdate(Math.Max(currentPercent, 14), "Downloading Python 3.12...");
-            }
-            if (trimmed.IndexOf("Using CPython", StringComparison.OrdinalIgnoreCase) >= 0
-                || trimmed.IndexOf("Installed Python", StringComparison.OrdinalIgnoreCase) >= 0)
-            {
-                return new SetupProgressUpdate(Math.Max(currentPercent, 22), "Python 3.12 ready...");
-            }
-            if (trimmed.IndexOf("Creating virtual environment", StringComparison.OrdinalIgnoreCase) >= 0)
-            {
-                return new SetupProgressUpdate(Math.Max(currentPercent, 25), "Creating Python environment...");
-            }
+        /// <summary>Downloaded bytes estimated from how much a folder uv unpacks into has grown.</summary>
+        public static long EstimateDownloadedBytes(long unpackedGrowthBytes)
+        {
+            return (long)(Math.Max(0, unpackedGrowthBytes) / UnpackedBytesPerDownloadedByte);
+        }
 
-            Match resolved = ResolvedPackagesRegex.Match(trimmed);
-            if (resolved.Success)
+        /// <summary>The setup bar's percentage while downloading: 8% to 80% by bytes.</summary>
+        public static int DownloadPercent(long doneBytes, long totalBytes)
+        {
+            if (totalBytes <= 0)
             {
-                return new SetupProgressUpdate(
-                    Math.Max(currentPercent, 30),
-                    string.Format(CultureInfo.InvariantCulture, "Resolved {0} packages...", resolved.Groups[1].Value));
+                return DownloadStartPercent;
             }
+            double fraction = Math.Max(0.0, Math.Min(1.0, doneBytes / (double)totalBytes));
+            return DownloadStartPercent + (int)Math.Floor(fraction * (DownloadEndPercent - DownloadStartPercent));
+        }
 
-            Match dlNamed = DownloadingNamedRegex.Match(trimmed);
-            if (dlNamed.Success)
-            {
-                string pkg = dlNamed.Groups[1].Value;
-                int nextPct = Math.Min(68, Math.Max(currentPercent + 1, 34));
-                return new SetupProgressUpdate(
-                    nextPct,
-                    string.Format(CultureInfo.InvariantCulture, "Downloading {0}...", pkg));
-            }
-
-            Match dlCount = DownloadedPackagesRegex.Match(trimmed);
-            if (dlCount.Success)
-            {
-                return new SetupProgressUpdate(
-                    Math.Max(currentPercent, 70),
-                    string.Format(CultureInfo.InvariantCulture, "Downloaded {0} packages...", dlCount.Groups[1].Value));
-            }
-
-            if (trimmed.StartsWith("Building ", StringComparison.OrdinalIgnoreCase))
-            {
-                return new SetupProgressUpdate(Math.Max(currentPercent, 74), "Preparing AutoClipper package...");
-            }
-
-            Match prepared = PreparedPackagesRegex.Match(trimmed);
-            if (prepared.Success)
-            {
-                return new SetupProgressUpdate(
-                    Math.Max(currentPercent, 78),
-                    string.Format(CultureInfo.InvariantCulture, "Prepared {0} packages...", prepared.Groups[1].Value));
-            }
-
-            Match installed = InstalledPackagesRegex.Match(trimmed);
-            if (installed.Success)
-            {
-                return new SetupProgressUpdate(
-                    Math.Max(currentPercent, 85),
-                    string.Format(CultureInfo.InvariantCulture, "Installed {0} packages.", installed.Groups[1].Value));
-            }
-
-            return null;
+        /// <summary>The one line under the setup heading while downloading, in MB.</summary>
+        public static string FormatDownloadStatus(long doneBytes, long totalBytes)
+        {
+            long totalMb = Math.Max(1, (long)Math.Round(totalBytes / (1024.0 * 1024.0)));
+            long doneMb = Math.Max(0, Math.Min(totalMb, (long)Math.Floor(doneBytes / (1024.0 * 1024.0))));
+            return string.Format(
+                CultureInfo.InvariantCulture,
+                "Downloading AutoClipper's components: {0} of {1} MB",
+                doneMb,
+                totalMb);
         }
 
         /// <summary>
@@ -920,7 +937,7 @@ namespace AutoClipper.Launcher
             return string.Format(
                 CultureInfo.InvariantCulture,
                 "serve --host 127.0.0.1 --port {0} --jobs {1} --lexicon {2} --ranking-rules {3} --channels {4} "
-                    + "--allowed-hosts 127.0.0.1:{0},localhost:{0} --instance-id {5}",
+                    + "--allowed-hosts 127.0.0.1:{0},localhost:{0} --instance-id {5} --desktop",
                 apiPort,
                 mock ? "mock" : "pipeline",
                 QuoteArg(Path.Combine(configsDir, "lexicon.yaml")),
@@ -1401,6 +1418,30 @@ namespace AutoClipper.Launcher
             return sb.ToString();
         }
 
+        /// <summary>Whether a failed setup step looks like a lost or blocked internet connection.</summary>
+        public static bool IsNetworkFailure(string stage, string detailText)
+        {
+            if (!string.Equals(stage, "setup", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+            string lower = (detailText ?? string.Empty).ToLowerInvariant();
+            return lower.Contains("failed to download")
+                || lower.Contains("failed to fetch")
+                || lower.Contains("dns error")
+                || lower.Contains("name resolution")
+                || lower.Contains("timed out")
+                || lower.Contains("connection refused")
+                || lower.Contains("network is unreachable")
+                || lower.Contains("no such host");
+        }
+
+        /// <summary>The error window's action button: setup failures retry, server failures repair.</summary>
+        public static string ErrorActionLabel(string stage)
+        {
+            return string.Equals(stage, "setup", StringComparison.OrdinalIgnoreCase) ? "Try again" : "Repair";
+        }
+
         public static string TranslateFriendlyError(string stage, string detailText, string logPath)
         {
             string detail = detailText ?? string.Empty;
@@ -1408,16 +1449,9 @@ namespace AutoClipper.Launcher
             string reason;
             bool isSetup = string.Equals(stage, "setup", StringComparison.OrdinalIgnoreCase);
 
-            if (isSetup
-                && (lower.Contains("failed to download")
-                    || lower.Contains("dns error")
-                    || lower.Contains("name resolution")
-                    || lower.Contains("timed out")
-                    || lower.Contains("connection refused")
-                    || lower.Contains("network is unreachable")
-                    || lower.Contains("no such host")))
+            if (IsNetworkFailure(stage, detail))
             {
-                reason = "AutoClipper couldn't download its Python components. Check your internet connection and try opening AutoClipper again.";
+                reason = "AutoClipper couldn't download its components. Check your internet connection, then choose Try again.";
             }
             else if (lower.Contains("not enough space")
                 || lower.Contains("no space left")
@@ -1431,19 +1465,19 @@ namespace AutoClipper.Launcher
             }
             else if (isSetup)
             {
-                reason = "AutoClipper couldn't finish setting up its Python environment. Check your internet connection and try again, or choose Repair.";
+                reason = "AutoClipper couldn't finish setting up. Check your internet connection, then choose Try again.";
             }
             else if (string.Equals(stage, "backend", StringComparison.OrdinalIgnoreCase))
             {
                 reason = lower.Contains("did not respond")
-                    ? "AutoClipper's backend server (the Python API) didn't respond in time."
-                    : "AutoClipper's backend server (the Python API) stopped before the app could open.";
+                    ? "AutoClipper's server didn't respond in time. Choose Repair to set it up again."
+                    : "AutoClipper's server stopped before the app could open. Choose Repair to set it up again.";
             }
             else if (string.Equals(stage, "web", StringComparison.OrdinalIgnoreCase))
             {
                 reason = lower.Contains("did not respond")
-                    ? "AutoClipper's web server (the app's interface) didn't respond in time."
-                    : "AutoClipper's web server (the app's interface) stopped before the app could open.";
+                    ? "AutoClipper's window didn't load in time. Close it and open AutoClipper again."
+                    : "AutoClipper's window stopped loading before it could open. Close it and open AutoClipper again.";
             }
             else if (string.Equals(stage, "ports", StringComparison.OrdinalIgnoreCase))
             {
@@ -1451,7 +1485,7 @@ namespace AutoClipper.Launcher
             }
             else if (string.Equals(stage, "job", StringComparison.OrdinalIgnoreCase))
             {
-                reason = "Windows wouldn't let AutoClipper manage its background servers, so it didn't start them.";
+                reason = "Windows wouldn't let AutoClipper manage its background tasks, so it didn't start.";
             }
             else
             {

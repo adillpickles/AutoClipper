@@ -8,9 +8,11 @@ import re
 import shutil
 import subprocess
 import tempfile
+import tomllib
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from typing import Any
 from zipfile import ZipFile
 
 UV_VERSION = "0.13.1"
@@ -72,7 +74,7 @@ WEB_FILES = (
 )
 WEB_TREES = {
     "web/public": {".ico", ".jpg", ".jpeg", ".png", ".svg", ".webp", ".woff2"},
-    "web/src": {".css", ".json", ".svg", ".ts", ".tsx"},
+    "web/src": {".css", ".json", ".png", ".svg", ".ts", ".tsx"},
 }
 
 EXCLUDED_DIRS = {
@@ -103,6 +105,29 @@ STRIPPED_WEB_ENV = (
     "AUTOCLIPPER_SAMPLE_URL",
     "AUTOCLIPPER_SAMPLE_DIR",
 )
+# The purple mark from site/assets/icon.svg, in its 32-unit coordinates: a rounded tile and
+# three dark bars ((x, y, width, height), opacity).
+LOGO_UNITS = 32.0
+LOGO_TILE = (167, 139, 250)
+LOGO_TILE_RADIUS = 8.0
+LOGO_BAR_RADIUS = 2.0
+LOGO_INK = (14, 14, 16)
+LOGO_BARS = (
+    ((7.0, 15.0, 4.0, 10.0), 0.55),
+    ((14.0, 7.0, 4.0, 18.0), 1.0),
+    ((21.0, 12.0, 4.0, 13.0), 0.55),
+)
+# Wizard artwork sizes in pixels at 100%, 150% and 200% scaling.
+WIZARD_IMAGES = {"wizard-image": (112, 168, 224), "wizard-small": (48, 72, 96)}
+# The environment `uv sync` resolves markers against in the installed app.
+WINDOWS_MARKER_ENV = {
+    "sys_platform": "win32",
+    "platform_system": "Windows",
+    "platform_machine": "AMD64",
+    "os_name": "nt",
+    "implementation_name": "cpython",
+    "platform_python_implementation": "CPython",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,6 +164,188 @@ def _matches_tree(name: str, trees: dict[str, set[str]]) -> bool:
                 and ".test." not in path.name
             )
     return False
+
+
+def _marker_applies(marker: str | None) -> bool:
+    """Evaluate a ``uv.lock`` dependency marker for 64-bit Windows CPython 3.12.
+
+    Handles the ``==``/``!=`` comparisons joined by ``and``/``or`` that the lock uses; anything
+    else counts as true, so an unusual marker can only overestimate the download.
+    """
+    if not marker or "(" in marker:
+        return True
+    for alternative in marker.split(" or "):
+        if all(_marker_clause(clause.strip()) for clause in alternative.split(" and ")):
+            return True
+    return False
+
+
+def _marker_clause(clause: str) -> bool:
+    for op in ("==", "!="):
+        name, sep, value = clause.partition(f" {op} ")
+        if sep:
+            actual = WINDOWS_MARKER_ENV.get(name.strip())
+            if actual is None:
+                return True
+            matches = value.strip().strip("'\"") == actual
+            return matches if op == "==" else not matches
+    return True
+
+
+def _wheel_rank(filename: str) -> int | None:
+    """How well a wheel fits 64-bit Windows CPython 3.12 (lower is better), or None."""
+    parts = filename.removesuffix(".whl").split("-")
+    if len(parts) < 5:
+        return None
+    python_tags, abi_tags, platform_tags = (set(tag.split(".")) for tag in parts[-3:])
+    if "win_amd64" in platform_tags:
+        platform_rank = 0
+    elif "any" in platform_tags:
+        platform_rank = 1
+    else:
+        return None
+    if "cp312" in python_tags and abi_tags & {"cp312", "none"}:
+        return platform_rank
+    if "abi3" in abi_tags and any(
+        tag.startswith("cp3") and tag[3:].isdigit() and int(tag[3:]) <= 12 for tag in python_tags
+    ):
+        return platform_rank
+    if python_tags & {"py3", "py312"} and "none" in abi_tags:
+        return platform_rank + 2
+    return None
+
+
+def expected_download_bytes(lock_text: str, extras: tuple[str, ...] = ("captions",)) -> int:
+    """Sum the archive sizes ``uv sync --no-dev`` downloads on 64-bit Windows, from ``uv.lock``.
+
+    The launcher shows first-launch progress against this total. It follows the root project's
+    dependencies plus ``extras``, picks the best-matching Windows wheel (or the sdist) for each
+    package and skips the root project itself.
+    """
+    lock = tomllib.loads(lock_text)
+    packages: dict[str, list[dict[str, Any]]] = {}
+    for package in lock.get("package", []):
+        packages.setdefault(package["name"], []).append(package)
+    roots = [
+        package
+        for entries in packages.values()
+        for package in entries
+        if "editable" in package.get("source", {}) or "virtual" in package.get("source", {})
+    ]
+    if not roots:
+        raise ValueError("uv.lock has no editable or virtual root project.")
+    root = roots[0]
+
+    pending: list[tuple[str, tuple[str, ...]]] = []
+
+    def _queue(deps: list[dict[str, Any]]) -> None:
+        for dep in deps:
+            if _marker_applies(dep.get("marker")):
+                pending.append((dep["name"], tuple(dep.get("extra", ()))))
+
+    _queue(root.get("dependencies", []))
+    for extra in extras:
+        _queue(root.get("optional-dependencies", {}).get(extra, []))
+
+    seen: set[tuple[str, str]] = set()
+    total = 0
+    while pending:
+        name, dep_extras = pending.pop()
+        for package in packages.get(name, []):
+            key = (name, package.get("version", ""))
+            if key not in seen:
+                seen.add(key)
+                ranked = [
+                    (rank, int(wheel.get("size", 0)))
+                    for wheel in package.get("wheels", [])
+                    if (rank := _wheel_rank(PurePosixPath(wheel.get("url", "")).name)) is not None
+                ]
+                if ranked:
+                    total += min(ranked)[1]
+                elif "sdist" in package:
+                    total += int(package["sdist"].get("size", 0))
+                _queue(package.get("dependencies", []))
+            for extra in dep_extras:
+                _queue(package.get("optional-dependencies", {}).get(extra, []))
+    return total
+
+
+def write_setup_sizes(app_dir: Path) -> None:
+    """Write ``setup-size.txt``: the bytes the first launch downloads, for its progress bar."""
+    lock_text = (app_dir / "uv.lock").read_text(encoding="utf-8")
+    (app_dir / "setup-size.txt").write_text(
+        f"download_bytes={expected_download_bytes(lock_text)}\n", encoding="utf-8", newline="\n"
+    )
+
+
+def _inside_rounded_rect(
+    px: float, py: float, rect: tuple[float, float, float, float], radius: float
+) -> bool:
+    x, y, w, h = rect
+    dx = max(abs(px - (x + w / 2)) - (w / 2 - radius), 0.0)
+    dy = max(abs(py - (y + h / 2)) - (h / 2 - radius), 0.0)
+    return dx * dx + dy * dy <= radius * radius
+
+
+def render_logo_bmp(size: int, samples: int = 3) -> bytes:
+    """Draw AutoClipper's purple mark (``site/assets/icon.svg``) as a 32-bit premultiplied BMP.
+
+    The installer wizard shows it on its welcome/finish pages and in its header; pixels outside
+    the rounded tile are transparent, so it sits on the light or dark wizard alike.
+    """
+    scale = LOGO_UNITS / size
+    rows: list[bytes] = []
+    step = 1 / samples
+    for row in range(size - 1, -1, -1):  # BMP rows run bottom-up
+        out = bytearray()
+        for col in range(size):
+            r = g = b = a = 0.0
+            for sy in range(samples):
+                for sx in range(samples):
+                    ux = (col + (sx + 0.5) * step) * scale
+                    uy = (row + (sy + 0.5) * step) * scale
+                    if not _inside_rounded_rect(
+                        ux, uy, (0, 0, LOGO_UNITS, LOGO_UNITS), LOGO_TILE_RADIUS
+                    ):
+                        continue
+                    color = LOGO_TILE
+                    for bar_rect, opacity in LOGO_BARS:
+                        if _inside_rounded_rect(ux, uy, bar_rect, LOGO_BAR_RADIUS):
+                            color = tuple(
+                                round(c * (1 - opacity) + ink * opacity)
+                                for c, ink in zip(color, LOGO_INK, strict=True)
+                            )
+                    r, g, b, a = r + color[0], g + color[1], b + color[2], a + 1
+            count = samples * samples
+            # Premultiplied BGRA: each channel already scaled by coverage.
+            out += bytes(
+                (round(b / count), round(g / count), round(r / count), round(255 * a / count))
+            )
+        rows.append(bytes(out))
+    pixels = b"".join(rows)
+    header_size = 14 + 40
+    file_header = b"BM" + (header_size + len(pixels)).to_bytes(4, "little") + bytes(4)
+    file_header += header_size.to_bytes(4, "little")
+    info = (
+        (40).to_bytes(4, "little")
+        + size.to_bytes(4, "little", signed=True)
+        + size.to_bytes(4, "little", signed=True)
+        + (1).to_bytes(2, "little")
+        + (32).to_bytes(2, "little")
+        + bytes(4)  # BI_RGB
+        + len(pixels).to_bytes(4, "little")
+        + (2835).to_bytes(4, "little") * 2
+        + bytes(8)
+    )
+    return file_header + info + pixels
+
+
+def write_wizard_images(wizard_dir: Path) -> None:
+    """Write the installer's wizard artwork (100%, 150% and 200% DPI) into ``wizard_dir``."""
+    wizard_dir.mkdir(parents=True, exist_ok=True)
+    for name, sizes in WIZARD_IMAGES.items():
+        for index, size in enumerate(sizes, start=1):
+            (wizard_dir / f"{name}-{index}.bmp").write_bytes(render_logo_bmp(size))
 
 
 def validate_env_template(contents: bytes) -> None:
@@ -196,6 +403,7 @@ def stage_app_sources(repo: Path, version: str, staging_dir: Path) -> None:
                 root_target.write_bytes(out_bytes)
 
     (app_dir / "version.txt").write_text(f"{normalized}\n", encoding="utf-8", newline="\n")
+    write_setup_sizes(app_dir)
 
 
 def export_web_sources(repo: Path, dest_dir: Path) -> Path:
@@ -453,12 +661,17 @@ def compile_installer(
     with ZipFile(io.BytesIO(raw_zip)) as source:
         iss_path.write_bytes(source.read(INNO_SCRIPT))
 
+    # The wizard artwork stays out of the staged payload, so it isn't installed.
+    wizard_dir = work_dir / "wizard"
+    write_wizard_images(wizard_dir)
+
     output_dir.mkdir(parents=True, exist_ok=True)
     cmd = [
         str(iscc),
         "/Q",
         f"/DAppVersion={normalized}",
         f"/DSourceDir={staging_dir.resolve()}",
+        f"/DWizardDir={wizard_dir.resolve()}",
         f"/DOutputDir={output_dir.resolve()}",
         str(iss_path),
     ]

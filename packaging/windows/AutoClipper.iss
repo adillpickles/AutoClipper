@@ -1,6 +1,6 @@
 ; Inno Setup 6 installer script for AutoClipper (per-user, no admin required).
 ; Built by scripts/package_windows.py via ISCC.exe with:
-;   /DAppVersion=<semver> /DSourceDir=<staged-dir> /DOutputDir=<output-dir>
+;   /DAppVersion=<semver> /DSourceDir=<staged-dir> /DOutputDir=<output-dir> /DWizardDir=<artwork-dir>
 
 #ifndef AppVersion
   #define AppVersion "0.1.0"
@@ -10,6 +10,9 @@
 #endif
 #ifndef OutputDir
   #define OutputDir "dist"
+#endif
+#ifndef WizardDir
+  #error "WizardDir must be defined"
 #endif
 
 [Setup]
@@ -24,8 +27,11 @@ AppUpdatesURL=https://github.com/adillpickles/AutoClipper/releases
 AppMutex=Local\AutoClipper-Running
 PrivilegesRequired=lowest
 DefaultDirName={localappdata}\Programs\AutoClipper
+; Pages: welcome, folder (first install only), shortcut, installing, finish.
 DisableProgramGroupPage=yes
 DisableWelcomePage=no
+DisableDirPage=auto
+DisableReadyPage=yes
 OutputDir={#OutputDir}
 OutputBaseFilename=AutoClipper-Setup
 SetupIconFile={#SourceDir}\AutoClipper.ico
@@ -35,16 +41,23 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 Compression=lzma2
 SolidCompression=yes
-WizardStyle=modern
+; Dark like the app, with the purple mark on the welcome and finish pages and in the header.
+WizardStyle=modern dark
+WizardImageFile={#WizardDir}\wizard-image-1.bmp,{#WizardDir}\wizard-image-2.bmp,{#WizardDir}\wizard-image-3.bmp
+WizardSmallImageFile={#WizardDir}\wizard-small-1.bmp,{#WizardDir}\wizard-small-2.bmp,{#WizardDir}\wizard-small-3.bmp
+WizardImageAlphaFormat=premultiplied
+WizardImageStretch=no
+WizardImageBackColor=$100E0E
+; The first launch downloads Python and its packages into the install folder (about 1 GB).
+ExtraDiskSpaceRequired=1073741824
 CloseApplications=yes
 RestartApplications=no
-LicenseFile={#SourceDir}\LICENSE
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [InstallDelete]
 ; Clear managed application files from an earlier version before unpacking the new payload so
@@ -53,13 +66,14 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Type: filesandordirs; Name: "{app}\app"
 Type: filesandordirs; Name: "{app}\runtime\uv"
 Type: filesandordirs; Name: "{app}\runtime\node"
+; Earlier builds had a Repair shortcut; Repair is now Modify in Windows' Installed apps.
+Type: files; Name: "{autoprograms}\Repair AutoClipper.lnk"
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\AutoClipper"; Filename: "{app}\AutoClipper.exe"; IconFilename: "{app}\AutoClipper.ico"; Comment: "Find and export highlights from Twitch VODs"
-Name: "{autoprograms}\Repair AutoClipper"; Filename: "{app}\AutoClipper.exe"; Parameters: "--repair"; IconFilename: "{app}\AutoClipper.ico"; Comment: "Reinstall AutoClipper's Python environment and captions"
 Name: "{autodesktop}\AutoClipper"; Filename: "{app}\AutoClipper.exe"; IconFilename: "{app}\AutoClipper.ico"; Comment: "Find and export highlights from Twitch VODs"; Tasks: desktopicon
 
 [Run]
@@ -73,3 +87,49 @@ Type: filesandordirs; Name: "{app}\.venv"
 Type: filesandordirs; Name: "{app}\runtime"
 Type: filesandordirs; Name: "{app}\app"
 Type: dirifempty; Name: "{app}"
+
+[Code]
+const
+  UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{8F5E3B7A-4C91-4E2A-9B3E-7D6A1F2C8E40}_is1';
+  PythonRegistryKey = 'Software\Python\Astral';
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  // Repair is Windows' Modify button for AutoClipper (Settings > Apps > Installed apps):
+  // it reruns the first-launch setup.
+  if CurStep = ssPostInstall then
+  begin
+    RegWriteStringValue(HKA, UninstallKey, 'ModifyPath', '"' + ExpandConstant('{app}\AutoClipper.exe') + '" --repair');
+    RegWriteDWordValue(HKA, UninstallKey, 'NoModify', 0);
+  end;
+end;
+
+function IsUnderApp(Path: String): Boolean;
+var
+  AppDir: String;
+begin
+  AppDir := Lowercase(AddBackslash(ExpandConstant('{app}')));
+  Result := (Path <> '') and (Pos(AppDir, Lowercase(AddBackslash(Path))) = 1);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Names: TArrayOfString;
+  I: Integer;
+  InstallPath: String;
+begin
+  // Earlier test builds let uv register their Python under HKCU\Software\Python\Astral.
+  // Remove only the entries that point into this install folder.
+  if CurUninstallStep = usPostUninstall then
+  begin
+    if RegGetSubkeyNames(HKCU, PythonRegistryKey, Names) then
+    begin
+      for I := 0 to GetArrayLength(Names) - 1 do
+      begin
+        if RegQueryStringValue(HKCU, PythonRegistryKey + '\' + Names[I] + '\InstallPath', '', InstallPath)
+          and IsUnderApp(InstallPath) then
+          RegDeleteKeyIncludingSubkeys(HKCU, PythonRegistryKey + '\' + Names[I]);
+      end;
+    end;
+  end;
+end;

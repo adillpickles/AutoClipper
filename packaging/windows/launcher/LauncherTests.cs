@@ -32,7 +32,7 @@ namespace AutoClipper.Launcher
             Run("IsBindConflict recognizes server bind failures", TestIsBindConflict);
             Run("EnsureUserEnvFile protects ACL and replaces atomically", TestEnsureUserEnvFile);
             Run("CheckEnvironment validates stamp extras lock and base interpreter", TestEnvironmentStamp);
-            Run("ParseUvOutputLine advances progress", TestParseUvOutputLine);
+            Run("Setup keeps Python local and reports download bytes", TestSetupProgress);
             Run("FindAppModeBrowsers checks registry Program Files and per-user installs", TestFindAppModeBrowsers);
             Run("CommandLineUsesProfile parses effective profile and stops at --", TestCommandLineUsesProfile);
             Run("WMI CreationDate converts non-UTC offsets to exact UTC FILETIME", TestWmiCreationDateUtcConversion);
@@ -189,16 +189,16 @@ namespace AutoClipper.Launcher
             Directory.CreateDirectory(dir);
             try
             {
-                string template = Path.Combine(dir, ".env.example");
+                string template = LauncherLogic.DesktopEnvTemplate;
                 string envFile = Path.Combine(dir, ".env");
-                File.WriteAllText(
-                    template,
-                    "TWITCH_CLIENT_ID=\nTWITCH_CLIENT_SECRET=\nAUTOCLIPPER_CHAT_HASH_SALT=\n",
-                    new UTF8Encoding(false));
 
                 LauncherLogic.EnsureUserEnvFile(envFile, template);
                 string salt1 = LauncherLogic.GetEnvValue(envFile, "AUTOCLIPPER_CHAT_HASH_SALT");
                 Assert(salt1.Length == 64, "created 64-char hex salt");
+                string created = File.ReadAllText(envFile, Encoding.UTF8);
+                Assert(created.Contains("TWITCH_CLIENT_ID=\n") && created.Contains("TWITCH_CLIENT_SECRET=\n"), "short template has both keys");
+                Assert(created.Length < 600, "desktop .env stays short");
+                Assert(!created.Contains("uv run") && !created.Contains("commit"), "no developer instructions");
                 AssertOnlyCurrentUserAcl(envFile);
 
                 // Loosen ACL manually, then verify EnsureUserEnvFile tightens it back and preserves values.
@@ -329,19 +329,45 @@ namespace AutoClipper.Launcher
             }
         }
 
-        private static void TestParseUvOutputLine()
+        private static void TestSetupProgress()
         {
-            SetupProgressUpdate u1 = LauncherLogic.ParseUvOutputLine("Downloading cpython-3.12.10-windows-x86_64", 8);
-            Assert(u1 != null && u1.Percent >= 14, "python download progress");
+            // Python never lands outside the install folder (no PATH shim, no registry entry).
+            Assert(LauncherLogic.UvPythonInstallArguments.Contains("--no-bin"), "python install skips the bin shim");
+            Assert(LauncherLogic.UvPythonInstallArguments.Contains("--no-registry"), "python install skips the registry");
+            Assert(LauncherLogic.UvPythonInstallArguments.StartsWith("python install 3.12 ", StringComparison.Ordinal), "python 3.12");
 
-            SetupProgressUpdate u2 = LauncherLogic.ParseUvOutputLine("Resolved 121 packages in 12ms", u1.Percent);
-            Assert(u2 != null && u2.Percent >= 30 && u2.StatusText.Contains("121"), "resolved count");
+            Assert(LauncherLogic.ClassifyUvLine("Prepared 58 packages in 19.05s") == UvLineKind.PackagesDownloaded, "prepared ends downloads");
+            Assert(LauncherLogic.ClassifyUvLine("Installed 58 packages in 1.25s") == UvLineKind.PackagesInstalled, "installed packages");
+            Assert(LauncherLogic.ClassifyUvLine("Installed Python 3.12.15 in 3.49s") == UvLineKind.Other, "python install is not packages");
+            Assert(LauncherLogic.ClassifyUvLine("   Building autoclipper @ file:///C:/x") == UvLineKind.Other, "build line ignored");
+            Assert(LauncherLogic.ClassifyUvLine("Downloading pyarrow (27.2MiB)") == UvLineKind.Other, "named download ignored");
 
-            SetupProgressUpdate u3 = LauncherLogic.ParseUvOutputLine("Downloading numpy (12.3 MiB)", u2.Percent);
-            Assert(u3 != null && u3.Percent > u2.Percent && u3.StatusText.Contains("numpy"), "named package download");
+            long total = 276L * 1024 * 1024;
+            Assert(LauncherLogic.DownloadPercent(0, total) == LauncherLogic.DownloadStartPercent, "starts at 8%");
+            Assert(LauncherLogic.DownloadPercent(total / 2, total) == 44, "halfway is 44%");
+            Assert(LauncherLogic.DownloadPercent(total, total) == LauncherLogic.DownloadEndPercent, "ends at 80%");
+            Assert(LauncherLogic.DownloadPercent(total * 2, total) == LauncherLogic.DownloadEndPercent, "never past 80%");
 
-            SetupProgressUpdate u4 = LauncherLogic.ParseUvOutputLine("Installed 67 packages in 8.4s", u3.Percent);
-            Assert(u4 != null && u4.Percent >= 85 && u4.StatusText.Contains("67"), "installed count");
+            Assert(LauncherLogic.FormatDownloadStatus(120L * 1024 * 1024, total)
+                == "Downloading AutoClipper's components: 120 of 276 MB", "plain MB line");
+            Assert(LauncherLogic.FormatDownloadStatus(total * 3, total).EndsWith("276 of 276 MB", StringComparison.Ordinal), "clamped to total");
+            Assert(LauncherLogic.EstimateDownloadedBytes(300L * 1024 * 1024) == 100L * 1024 * 1024, "unpacked bytes / 3");
+            Assert(LauncherLogic.EstimateDownloadedBytes(-5) == 0, "no negative growth");
+
+            string dir = Path.Combine(Path.GetTempPath(), "ac-size-test-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            try
+            {
+                Assert(LauncherLogic.ReadPackageDownloadBytes(dir) == LauncherLogic.DefaultPackageDownloadBytes, "default without file");
+                File.WriteAllText(Path.Combine(dir, "setup-size.txt"), "download_bytes=267006963\n");
+                Assert(LauncherLogic.ReadPackageDownloadBytes(dir) == 267006963L, "reads recorded size");
+                File.WriteAllText(Path.Combine(dir, "setup-size.txt"), "download_bytes=-4\n");
+                Assert(LauncherLogic.ReadPackageDownloadBytes(dir) == LauncherLogic.DefaultPackageDownloadBytes, "rejects bad size");
+            }
+            finally
+            {
+                try { Directory.Delete(dir, true); } catch { }
+            }
         }
 
         private static void TestFindAppModeBrowsers()
@@ -709,6 +735,7 @@ namespace AutoClipper.Launcher
             Assert(args.StartsWith("serve --host 127.0.0.1 --port 47301 --jobs pipeline ", StringComparison.Ordinal), "pipeline serve prefix");
             Assert(args.Contains("--allowed-hosts 127.0.0.1:47301,localhost:47301"), "allowed-hosts flag");
             Assert(args.Contains("--instance-id launch-abc"), "instance-id flag");
+            Assert(args.EndsWith(" --desktop", StringComparison.Ordinal), "desktop flag for plain setup help");
             Assert(args.Contains("\"C:\\Users\\Test User\\AutoClipper\\app\\configs\\lexicon.yaml\""), "quoted config path");
 
             string mockArgs = LauncherLogic.BuildBackendServeArguments(47301, true, @"C:\cfg", "launch-xyz");
@@ -726,13 +753,18 @@ namespace AutoClipper.Launcher
             Assert(!netErr.Contains("dns error"), "hides raw technical trace");
 
             string backendExit = LauncherLogic.TranslateFriendlyError("backend", "exited with code 1", @"C:\logs\backend.log");
-            Assert(backendExit.Contains("backend server") && backendExit.Contains("backend.log"), "backend exit message");
+            Assert(backendExit.Contains("server stopped") && backendExit.Contains("Repair") && backendExit.Contains("backend.log"), "backend exit message");
+            Assert(netErr.Contains("Try again"), "network message names the Try again button");
+            Assert(LauncherLogic.IsNetworkFailure("setup", "error: Failed to download `numpy`"), "network failure detected");
+            Assert(!LauncherLogic.IsNetworkFailure("backend", "timed out"), "only setup failures are network failures");
+            Assert(LauncherLogic.ErrorActionLabel("setup") == "Try again", "setup errors offer Try again");
+            Assert(LauncherLogic.ErrorActionLabel("backend") == "Repair", "server errors offer Repair");
 
             string webTimeout = LauncherLogic.TranslateFriendlyError("web", "The web server did not respond within 120 seconds.", @"C:\logs\web.log");
-            Assert(webTimeout.Contains("web server") && webTimeout.Contains("didn't respond") && webTimeout.Contains("web.log"), "web timeout message");
+            Assert(webTimeout.Contains("window") && webTimeout.Contains("didn't load") && webTimeout.Contains("web.log"), "web timeout message");
 
             string jobErr = LauncherLogic.TranslateFriendlyError("job", "CreateJobObject failed", @"C:\logs\launcher.log");
-            Assert(jobErr.Contains("background servers") && jobErr.Contains("launcher.log"), "job error message");
+            Assert(jobErr.Contains("background tasks") && jobErr.Contains("launcher.log"), "job error message");
         }
 
         private static void TestInstancePipe()

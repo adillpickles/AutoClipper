@@ -115,6 +115,58 @@ def _wait_ready(
     )
 
 
+PYTHON_REGISTRY_KEY = r"Software\Python\Astral"
+UNINSTALL_KEY = (
+    r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
+    r"\{8F5E3B7A-4C91-4E2A-9B3E-7D6A1F2C8E40}_is1"
+)
+DESKTOP_KEYS_FIX = r"%LOCALAPPDATA%\AutoClipper\.env"
+
+
+def _python_registry_entries_under(folder: Path) -> list[str]:
+    """Registry entries uv made for a Python inside ``folder`` (``HKCU``, ``Astral``)."""
+    if sys.platform != "win32":
+        return []
+    import winreg
+
+    found: list[str] = []
+    prefix = str(folder.resolve()).lower().rstrip("\\") + "\\"
+    try:
+        root = winreg.OpenKey(winreg.HKEY_CURRENT_USER, PYTHON_REGISTRY_KEY)
+    except OSError:
+        return found
+    with root:
+        index = 0
+        while True:
+            try:
+                name = winreg.EnumKey(root, index)
+            except OSError:
+                break
+            index += 1
+            try:
+                with winreg.OpenKey(root, rf"{name}\InstallPath") as install_path:
+                    value, _ = winreg.QueryValueEx(install_path, "")
+            except OSError:
+                continue
+            if (str(value).lower().rstrip("\\") + "\\").startswith(prefix):
+                found.append(name)
+    return found
+
+
+def _modify_path() -> str:
+    """The installer's ``ModifyPath`` (Windows' Modify button, which repairs AutoClipper)."""
+    if sys.platform != "win32":
+        return ""
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY) as key:
+            value, _ = winreg.QueryValueEx(key, "ModifyPath")
+    except OSError:
+        return ""
+    return str(value)
+
+
 def _extract_pids(launcher_log: Path) -> list[int]:
     if not launcher_log.is_file():
         return []
@@ -154,11 +206,14 @@ def run_smoke_test(
                 "/SUPPRESSMSGBOXES",
                 "/NORESTART",
                 "/NOICONS",
+                "/MERGETASKS=!desktopicon",
                 f"/DIR={install_dir}",
             ],
             check=True,
         )
         launcher_exe = install_dir / "AutoClipper.exe"
+        if "--repair" not in _modify_path():
+            raise RuntimeError(f"Expected a --repair ModifyPath, got {_modify_path()!r}")
         if not launcher_exe.is_file():
             raise RuntimeError(f"AutoClipper.exe missing after install at {launcher_exe}")
 
@@ -196,6 +251,14 @@ def run_smoke_test(
                 raise RuntimeError(
                     f"Unexpected /api/v1/preflight ({preflight_status}): {preflight_body!r}"
                 )
+            # The app's setup help names its settings file, not developer commands.
+            keys_check = next(
+                (c for c in preflight_json["checks"] if c.get("name") == "twitch_credentials"), {}
+            )
+            if keys_check.get("status") != "ok" and DESKTOP_KEYS_FIX not in str(
+                keys_check.get("fix")
+            ):
+                raise RuntimeError(f"Expected the desktop keys fix, got {keys_check!r}")
 
             # 4. Verify Host header enforcement (421 on rebound Host).
             rebound_status, _, rebound_body = _http_get(
@@ -222,6 +285,11 @@ def run_smoke_test(
                 encoding="utf-8"
             ):
                 raise RuntimeError(f"Missing or incomplete .env at {env_file}")
+
+            # Python stays inside the install folder: no registry entry for it.
+            leaked = _python_registry_entries_under(install_dir)
+            if leaked:
+                raise RuntimeError(f"Setup registered Python in the registry: {leaked}")
 
             server_pids = _extract_pids(launcher_log)
             if len(server_pids) < 2:
@@ -272,6 +340,7 @@ def run_smoke_test(
                 "/SUPPRESSMSGBOXES",
                 "/NORESTART",
                 "/NOICONS",
+                "/MERGETASKS=!desktopicon",
                 f"/DIR={install_dir}",
             ],
             check=True,

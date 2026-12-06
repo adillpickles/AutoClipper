@@ -84,6 +84,52 @@ namespace AutoClipper.Launcher
         }
     }
 
+    /// <summary>
+    /// The first-launch download line and bar: bytes only ever go up, and once uv starts
+    /// installing the line says so instead.
+    /// </summary>
+    internal sealed class DownloadProgress
+    {
+        private readonly object _lock = new object();
+        private readonly Action<int, string, string> _setProgress;
+        private long _doneBytes = -1;
+        private bool _installing;
+
+        public readonly long TotalBytes;
+
+        public DownloadProgress(long totalBytes, Action<int, string, string> setProgress)
+        {
+            TotalBytes = totalBytes;
+            _setProgress = setProgress;
+        }
+
+        public void Report(long doneBytes)
+        {
+            lock (_lock)
+            {
+                long clamped = Math.Max(0, Math.Min(TotalBytes, doneBytes));
+                if (_installing || clamped <= _doneBytes)
+                {
+                    return;
+                }
+                _doneBytes = clamped;
+                _setProgress(
+                    LauncherLogic.DownloadPercent(clamped, TotalBytes),
+                    LauncherLogic.FormatDownloadStatus(clamped, TotalBytes),
+                    null);
+            }
+        }
+
+        public void Installing(int percent)
+        {
+            lock (_lock)
+            {
+                _installing = true;
+                _setProgress(percent, LauncherLogic.InstallingStatus, null);
+            }
+        }
+    }
+
     internal static class Program
     {
         private const string LauncherVersion = "2";
@@ -344,11 +390,11 @@ namespace AutoClipper.Launcher
                 bool startupSucceeded = false;
                 bool userCancelled = false;
 
-                Action<Action<int, string, string>, Func<string, bool>, Action<string, string, string, Action>> runStartup =
+                Action<Action<int, string, string>, Func<string, bool>, Action<string, string, string, Action, string>> runStartup =
                     delegate(
                         Action<int, string, string> setProgress,
                         Func<string, bool> askYesNo,
-                        Action<string, string, string, Action> onError)
+                        Action<string, string, string, Action, string> onError)
                     {
                         string activeStage = "startup";
                         string relevantLog = _launcherLogPath;
@@ -356,21 +402,21 @@ namespace AutoClipper.Launcher
                         {
                             setProgress(5, "Preparing settings...", null);
                             string envFile = Path.Combine(dataDir, ".env");
-                            LauncherLogic.EnsureUserEnvFile(envFile, Path.Combine(appDir, ".env.example"));
+                            LauncherLogic.EnsureUserEnvFile(envFile, LauncherLogic.DesktopEnvTemplate);
 
                             string setupLogPath = Path.Combine(logsDir, "setup.log");
                             if (!needsSetup)
                             {
-                                setProgress(20, "Checking the Python environment...", null);
+                                setProgress(20, "Checking AutoClipper...", null);
                                 if (!VerifyInterpreter(installDir, appDir, setupJob, setupLogPath, true))
                                 {
                                     Log("The Python environment failed its check; repairing it.");
                                     needsSetup = true;
-                                    setProgress(8, "Repairing the Python environment...", "Repairing AutoClipper...");
+                                    setProgress(8, "Repairing AutoClipper's components...", "Repairing AutoClipper...");
                                 }
                                 else if (stamp != null && stamp.Extras == LauncherLogic.ExtrasNone)
                                 {
-                                    Log("Captions aren't installed (setup finished without them). Use Repair AutoClipper to try again.");
+                                    Log("Captions aren't installed (setup finished without them). Use Modify in Windows' Installed apps to try again.");
                                 }
                             }
 
@@ -447,7 +493,7 @@ namespace AutoClipper.Launcher
                             {
                                 repair = delegate { _repairRequested = true; };
                             }
-                            onError("Couldn't start AutoClipper", friendly, relevantLog, repair);
+                            onError("Couldn't start AutoClipper", friendly, relevantLog, repair, LauncherLogic.ErrorActionLabel(activeStage));
                         }
                     };
 
@@ -459,7 +505,7 @@ namespace AutoClipper.Launcher
                             Log("Progress " + pct + "%: " + status);
                         },
                         delegate { return false; },
-                        delegate(string head, string friendly, string logPath, Action repair)
+                        delegate(string head, string friendly, string logPath, Action repair, string actionLabel)
                         {
                             Log(head + ": " + friendly.Replace("\n", " | "));
                         });
@@ -502,10 +548,10 @@ namespace AutoClipper.Launcher
                                 {
                                     return form.AskYesNoSafe(question);
                                 },
-                                delegate(string head, string friendly, string logPath, Action repair)
+                                delegate(string head, string friendly, string logPath, Action repair, string actionLabel)
                                 {
                                     showedError = true;
-                                    form.ShowErrorSafe(head, friendly, logPath, repair);
+                                    form.ShowErrorSafe(head, friendly, logPath, repair, actionLabel);
                                 });
                             if (!showedError)
                             {
@@ -613,12 +659,12 @@ namespace AutoClipper.Launcher
             Dictionary<string, string> env = UvEnvironment(installDir);
             string pythonDir = env["UV_PYTHON_INSTALL_DIR"];
             string uvCacheDir = env["UV_CACHE_DIR"];
-            string venvDir = env["UV_PROJECT_ENVIRONMENT"];
             Directory.CreateDirectory(pythonDir);
             Directory.CreateDirectory(uvCacheDir);
 
-            int currentPercent = 8;
-            setProgress(currentPercent, "Installing Python 3.12...", null);
+            long packageBytes = LauncherLogic.ReadPackageDownloadBytes(appDir);
+            DownloadProgress progress = new DownloadProgress(LauncherLogic.PythonDownloadBytes + packageBytes, setProgress);
+            progress.Report(0);
             string extras = LauncherLogic.ExtrasCaptions;
 
             using (StreamWriter setupLog = OpenLogWriter(setupLogPath))
@@ -627,32 +673,27 @@ namespace AutoClipper.Launcher
                 setupLog.Flush();
 
                 string pyError;
-                int pyExit = RunUvStep(uvExe, "python install 3.12", appDir, env, new string[] { pythonDir },
-                    setupLog, childJob, setProgress, ref currentPercent, 22, "Downloading Python 3.12...", out pyError);
+                int pyExit = RunUvStep(uvExe, LauncherLogic.UvPythonInstallArguments, appDir, env, pythonDir,
+                    setupLog, childJob, progress, 0, LauncherLogic.PythonDownloadBytes, out pyError);
                 ThrowIfCancelled();
                 if (pyExit != 0)
                 {
                     throw new InvalidOperationException("uv python install failed: " + pyError);
                 }
-
-                currentPercent = Math.Max(currentPercent, 24);
-                setProgress(currentPercent, "Downloading and installing Python packages...", null);
+                progress.Report(LauncherLogic.PythonDownloadBytes);
 
                 string syncError;
-                int syncExit = RunUvStep(uvExe, "sync --locked --no-dev --extra captions", appDir, env,
-                    new string[] { uvCacheDir, venvDir }, setupLog, childJob, setProgress, ref currentPercent, 84,
-                    "Downloading Python packages...", out syncError);
+                int syncExit = RunUvStep(uvExe, LauncherLogic.UvSyncArguments, appDir, env, uvCacheDir,
+                    setupLog, childJob, progress, LauncherLogic.PythonDownloadBytes, progress.TotalBytes, out syncError);
                 ThrowIfCancelled();
                 if (syncExit != 0)
                 {
                     Log("uv sync --extra captions failed (exit " + syncExit + "); retrying without captions.");
                     setupLog.WriteLine("=== Retrying uv sync without the captions extra ===");
                     setupLog.Flush();
-                    setProgress(Math.Max(currentPercent, 35), "Retrying setup without optional captions...", null);
                     extras = LauncherLogic.ExtrasNone;
-                    syncExit = RunUvStep(uvExe, "sync --locked --no-dev", appDir, env,
-                        new string[] { uvCacheDir, venvDir }, setupLog, childJob, setProgress, ref currentPercent, 84,
-                        "Installing core Python packages...", out syncError);
+                    syncExit = RunUvStep(uvExe, LauncherLogic.UvSyncCoreArguments, appDir, env, uvCacheDir,
+                        setupLog, childJob, progress, LauncherLogic.PythonDownloadBytes, progress.TotalBytes, out syncError);
                     ThrowIfCancelled();
                     if (syncExit != 0)
                     {
@@ -663,16 +704,16 @@ namespace AutoClipper.Launcher
                 if (extras == LauncherLogic.ExtrasNone)
                 {
                     bool retry = askYesNo(
-                        "AutoClipper installed without speech-to-text captions (details in setup.log).\n\n"
-                        + "Everything else works, and you can retry later with Repair AutoClipper in the Start menu.\n\n"
+                        "AutoClipper installed without captions (details in setup.log).\n\n"
+                        + "Everything else works. To try again later, open Windows Settings > Apps > Installed apps, "
+                        + "then AutoClipper > Modify.\n\n"
                         + "Try installing captions again now?");
                     if (retry)
                     {
-                        setProgress(84, "Retrying captions...", null);
+                        setProgress(84, "Installing captions...", null);
                         string err;
-                        int exit = RunUvStep(uvExe, "sync --locked --no-dev --extra captions", appDir, env,
-                            new string[] { uvCacheDir, venvDir }, setupLog, childJob, setProgress, ref currentPercent, 86,
-                            "Installing captions...", out err);
+                        int exit = RunUvStep(uvExe, LauncherLogic.UvSyncArguments, appDir, env, uvCacheDir,
+                            setupLog, childJob, progress, LauncherLogic.PythonDownloadBytes, progress.TotalBytes, out err);
                         ThrowIfCancelled();
                         if (exit == 0)
                         {
@@ -682,7 +723,7 @@ namespace AutoClipper.Launcher
                 }
             }
 
-            setProgress(87, "Checking the Python environment...", null);
+            setProgress(87, "Checking AutoClipper...", null);
             if (!VerifyInterpreter(installDir, appDir, childJob, setupLogPath, true))
             {
                 throw new InvalidOperationException("The Python environment didn't pass its check after setup.");
@@ -690,7 +731,7 @@ namespace AutoClipper.Launcher
 
             WriteFileAtomic(stampPath, LauncherLogic.FormatStamp(LauncherLogic.ComputeEnvironmentStamp(appDir, LauncherVersion), extras));
             Log("Setup finished extras=" + extras);
-            setProgress(88, "Python environment ready.", null);
+            setProgress(88, "AutoClipper is ready.", null);
         }
 
         private static void ThrowIfCancelled()
@@ -765,24 +806,28 @@ namespace AutoClipper.Launcher
             }
         }
 
+        /// <summary>
+        /// Run one uv command. While it runs, the bytes uv has unpacked into <paramref name="watchDir"/>
+        /// move the download line from <paramref name="stepStartBytes"/> towards
+        /// <paramref name="stepEndBytes"/>; uv's "Prepared"/"Installed" lines end the download.
+        /// </summary>
         private static int RunUvStep(
             string uvExe,
             string arguments,
             string workingDir,
             Dictionary<string, string> extraEnv,
-            string[] watchDirs,
+            string watchDir,
             StreamWriter setupLog,
             NativeMethods.ChildProcessJob childJob,
-            Action<int, string, string> setProgress,
-            ref int currentPercent,
-            int maxStepPercent,
-            string baseStatus,
+            DownloadProgress progress,
+            long stepStartBytes,
+            long stepEndBytes,
             out string errorTail)
         {
             List<string> tail = new List<string>();
             object stateLock = new object();
-            int localPercent = currentPercent;
-            long baselineBytes = MeasureDirectoryBytes(watchDirs);
+            bool downloadsDone = false;
+            long baselineBytes = MeasureDirectoryBytes(watchDir);
 
             setupLog.WriteLine("> " + uvExe + " " + arguments);
             setupLog.Flush();
@@ -801,11 +846,18 @@ namespace AutoClipper.Launcher
                             tail.RemoveAt(0);
                         }
                     }
-                    SetupProgressUpdate update = LauncherLogic.ParseUvOutputLine(line, localPercent);
-                    if (update != null)
+                    UvLineKind kind = LauncherLogic.ClassifyUvLine(line);
+                    if (kind == UvLineKind.PackagesDownloaded)
                     {
-                        localPercent = Math.Min(maxStepPercent, Math.Max(localPercent, update.Percent));
-                        setProgress(localPercent, update.StatusText, null);
+                        downloadsDone = true;
+                        progress.Report(stepEndBytes);
+                        progress.Installing(82);
+                    }
+                    else if (kind == UvLineKind.PackagesInstalled)
+                    {
+                        downloadsDone = true;
+                        progress.Report(stepEndBytes);
+                        progress.Installing(86);
                     }
                 }
             };
@@ -814,33 +866,22 @@ namespace AutoClipper.Launcher
             _activeSetupProcess = proc;
             try
             {
-                while (!proc.WaitForExit(750))
+                while (!proc.WaitForExit(1000))
                 {
                     if (_cancelRequested)
                     {
                         proc.Kill();
                         break;
                     }
-                    long grownBytes = Math.Max(0, MeasureDirectoryBytes(watchDirs) - baselineBytes);
-                    if (grownBytes > 2 * 1024 * 1024)
+                    long grown = MeasureDirectoryBytes(watchDir) - baselineBytes;
+                    lock (stateLock)
                     {
-                        double mb = grownBytes / (1024.0 * 1024.0);
-                        lock (stateLock)
+                        if (!downloadsDone)
                         {
-                            // Nudge progress by the bytes uv has downloaded and extracted so far.
-                            int byteBump = Math.Min(maxStepPercent - 2, localPercent + 1);
-                            if (mb >= 10 && localPercent < maxStepPercent - 2)
-                            {
-                                localPercent = Math.Max(localPercent, Math.Min(maxStepPercent - 2, (int)(24 + Math.Min(56, mb / 6.0))));
-                            }
-                            else if (byteBump > localPercent)
-                            {
-                                localPercent = byteBump;
-                            }
-                            setProgress(
-                                localPercent,
-                                string.Format(CultureInfo.InvariantCulture, "{0} ({1:0} MB)", baseStatus, mb),
-                                null);
+                            // Hold the last 1% back until uv says the downloads finished.
+                            long cap = stepEndBytes - Math.Max(1, (stepEndBytes - stepStartBytes) / 100);
+                            long estimate = stepStartBytes + LauncherLogic.EstimateDownloadedBytes(grown);
+                            progress.Report(Math.Min(cap, estimate));
                         }
                     }
                 }
@@ -854,7 +895,6 @@ namespace AutoClipper.Launcher
 
             lock (stateLock)
             {
-                currentPercent = localPercent;
                 errorTail = string.Join(" | ", tail.ToArray());
             }
             int exitCode = proc.ExitCode;
@@ -862,37 +902,38 @@ namespace AutoClipper.Launcher
             return exitCode;
         }
 
-        private static long MeasureDirectoryBytes(string[] dirs)
+        private static long MeasureDirectoryBytes(string dir)
         {
-            long total = 0;
-            for (int i = 0; i < dirs.Length; i++)
-            {
-                total += SumDirBytes(dirs[i], 0);
-            }
-            return total;
-        }
-
-        private static long SumDirBytes(string path, int depth)
-        {
-            if (depth > 4 || string.IsNullOrEmpty(path) || !Directory.Exists(path))
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
             {
                 return 0;
             }
             long total = 0;
-            try
+            Stack<DirectoryInfo> pending = new Stack<DirectoryInfo>();
+            pending.Push(new DirectoryInfo(dir));
+            while (pending.Count > 0)
             {
-                foreach (string file in Directory.GetFiles(path))
+                DirectoryInfo current = pending.Pop();
+                try
                 {
-                    try { total += new FileInfo(file).Length; } catch { }
+                    // FileInfo from the enumeration already carries its size: no extra disk call.
+                    foreach (FileSystemInfo entry in current.EnumerateFileSystemInfos())
+                    {
+                        FileInfo file = entry as FileInfo;
+                        if (file != null)
+                        {
+                            total += file.Length;
+                        }
+                        else if ((entry.Attributes & FileAttributes.ReparsePoint) == 0)
+                        {
+                            pending.Push((DirectoryInfo)entry);
+                        }
+                    }
                 }
-                foreach (string sub in Directory.GetDirectories(path))
+                catch
                 {
-                    total += SumDirBytes(sub, depth + 1);
+                    // Ignore folders uv is renaming or removing right now.
                 }
-            }
-            catch
-            {
-                // Ignore transient files being renamed by uv.
             }
             return total;
         }
@@ -957,12 +998,12 @@ namespace AutoClipper.Launcher
                 bool keepAttempt = false;
                 try
                 {
-                    setProgress(afterSetup ? 90 : 55, "Starting AutoClipper's backend...", "Starting AutoClipper...");
+                    setProgress(afterSetup ? 90 : 55, "Starting AutoClipper...", "Starting AutoClipper...");
                     backend = StartBackend(installDir, appDir, dataDir, logsDir, options, webPort, apiPort, instanceId, attemptJob);
-                    setProgress(afterSetup ? 92 : 70, "Starting AutoClipper's interface...", null);
+                    setProgress(afterSetup ? 92 : 70, "Starting AutoClipper...", null);
                     web = StartWeb(installDir, appDir, logsDir, webPort, apiOrigin, instanceId, attemptJob);
 
-                    setProgress(afterSetup ? 94 : 82, "Waiting for AutoClipper to respond...", null);
+                    setProgress(afterSetup ? 94 : 82, "Almost ready...", null);
                     WaitForServersReady(backend, web, apiOrigin, webUrl, instanceId, setProgress, afterSetup ? 94 : 82);
                     _activeWebUrl = webUrl;
                     serverJob = attemptJob;
@@ -1166,7 +1207,7 @@ namespace AutoClipper.Launcher
                     if (api == ProbeResult.Ours)
                     {
                         apiReady = true;
-                        setProgress(Math.Max(basePercent + 2, 96), "Backend ready, warming up the interface...", null);
+                        setProgress(Math.Max(basePercent + 2, 96), "Almost ready...", null);
                     }
                 }
                 if (!webReady)
@@ -1382,7 +1423,7 @@ namespace AutoClipper.Launcher
             {
                 repair = delegate { _repairRequested = true; };
             }
-            err.ShowErrorSafe(heading, message, logPath, repair);
+            err.ShowErrorSafe(heading, message, logPath, repair, "Repair");
             Application.Run(err);
         }
 
