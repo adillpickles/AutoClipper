@@ -17,6 +17,7 @@ import {
   resetSampleMetaCache,
   SAMPLE_RENDER_MS,
   sampleUrl,
+  setSampleRendersUnchanged,
   sliceTimeline,
   type SampleIndex,
   type SampleJob,
@@ -344,6 +345,35 @@ describe("the sample client", () => {
       client.createExport(request({ candidate_id: "c999" })),
     ).rejects.toSatisfy(isSampleBlocked);
     expect(sampleNote()).toBe("export");
+  });
+
+  it("renders an unchanged export too while the tour's Export step asks it to", async () => {
+    let clock = 1_000_000;
+    const client = createSampleClient({
+      fetchImpl: fakeFetch(),
+      now: () => clock,
+    });
+    setSampleRendersUnchanged(true);
+    try {
+      const shown = await client.createExport(request());
+      expect(shown.created).toBe(true);
+      expect(shown.export.state).toBe("running");
+      expect(shown.export.download_url).toBeNull();
+      clock += SAMPLE_RENDER_MS / 2;
+      expect((await client.getExport(shown.export.export_id)).state).toBe(
+        "running",
+      );
+      clock += SAMPLE_RENDER_MS;
+      const done = await client.getExport(shown.export.export_id);
+      expect(done.state).toBe("done");
+      expect(done.download_url).toBe("/sample/media/job_a/c001.mp4");
+    } finally {
+      setSampleRendersUnchanged(false);
+    }
+    // Off the tour, an unchanged export is the clip's own render, at once.
+    const same = await client.createExport(request());
+    expect(same.created).toBe(false);
+    expect(same.export.state).toBe("done");
   });
 
   it("refuses what needs a server, with the note", async () => {

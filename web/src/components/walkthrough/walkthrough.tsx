@@ -336,6 +336,10 @@ export interface WalkthroughProps {
 const KEY_CLASS =
   "inline-flex h-4 min-w-4 items-center justify-center rounded-sm border border-border-strong px-1 font-sans text-2xs leading-none";
 
+/** A focused control the tour's ← → may act on: a plain button or link, not one with arrow keys of its own. */
+const ARROW_FREE_CONTROL =
+  'a[href]:not([role]), button:not([role]), [role="button"], [role="link"]';
+
 /** Room around the target that the ring leaves, in px. */
 const RING_GAP = 6;
 /** Below this width the card sits along an edge instead of beside the target. */
@@ -554,6 +558,46 @@ export function Walkthrough({
     return () => observer.disconnect();
   }, [shown, index, viewport.width, dialogOverlayHost]);
 
+  // ← and → also step the tour while focus is on a plain button or link the step points at (the
+  // Download and Share an export just revealed, say). They press the card's own Back and Next,
+  // so a waiting step stays put. Controls that use arrows themselves (colour radios, sliders,
+  // tabs, fields) and everything outside the target keep their keys.
+  const targetElement = target.element;
+  useEffect(() => {
+    if (!shown || !targetElement) return;
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey ||
+        (event.key !== "ArrowRight" && event.key !== "ArrowLeft")
+      ) {
+        return;
+      }
+      const focused = document.activeElement;
+      if (
+        !(focused instanceof HTMLElement) ||
+        !targetElement.contains(focused) ||
+        cardRef.current?.contains(focused) ||
+        !focused.matches(ARROW_FREE_CONTROL)
+      ) {
+        return;
+      }
+      const button = cardRef.current?.querySelector<HTMLButtonElement>(
+        event.key === "ArrowRight"
+          ? "[data-walkthrough-next]"
+          : "[data-walkthrough-back]",
+      );
+      if (!button) return;
+      event.preventDefault();
+      if (!button.disabled) button.click();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [shown, targetElement]);
+
   // Each new step (and every portal-host transition, e.g. returning to the page after a modal
   // dialog closes) takes focus to the mounted card so focus never falls to <body>.
   const focusedFor = useRef<string | null>(null);
@@ -606,8 +650,11 @@ export function Walkthrough({
         return;
       }
     }
+    // The trigger that shows (a top bar can carry a text and an icon one, one per width).
     const fallback =
-      document.querySelector<HTMLElement>("[data-tour-trigger]") ??
+      Array.from(
+        document.querySelectorAll<HTMLElement>("[data-tour-trigger]"),
+      ).find((trigger) => trigger.getClientRects().length > 0) ??
       document.querySelector<HTMLElement>("main");
     if (fallback) {
       if (!fallback.hasAttribute("tabindex") && fallback.tagName === "MAIN") {
@@ -833,7 +880,12 @@ export function Walkthrough({
           )}
           {last && finishExtra}
           {index > 0 && (
-            <Button variant="secondary" size="sm" onClick={back}>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={back}
+              data-walkthrough-back=""
+            >
               Back
             </Button>
           )}
@@ -841,6 +893,7 @@ export function Walkthrough({
             size="sm"
             variant={last && finishSecondary ? "secondary" : "primary"}
             onClick={next}
+            data-walkthrough-next=""
             disabled={gated}
             aria-describedby={gated ? hintId : undefined}
           >

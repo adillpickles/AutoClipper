@@ -7,7 +7,8 @@ import { Suspense, useId, useRef, useSyncExternalStore } from "react";
 
 import { Button, buttonClasses } from "@/components/ui/button";
 import { Dialog, DialogHeader } from "@/components/ui/dialog";
-import { DownloadIcon } from "@/components/ui/icons";
+import { IconButton } from "@/components/ui/icon-button";
+import { DownloadIcon, SparkIcon } from "@/components/ui/icons";
 import {
   closeSampleNote,
   DOWNLOAD_URL,
@@ -24,19 +25,34 @@ import { SampleTour } from "./sample-tour";
  * the tour starts by itself, and the actions that need the app explain themselves.
  */
 export function TakeTourButton({ compact = false }: { compact?: boolean }) {
-  return (
+  const button = (
     <Button
       variant="ghost"
       size="sm"
       data-tour-trigger=""
       onClick={startSampleTour}
-      // A phone's editor bar needs its room for the clip title and the export buttons.
       className={
         compact ? "text-ink-secondary max-sm:hidden" : "text-ink-secondary"
       }
     >
       Take the tour
     </Button>
+  );
+  if (!compact) return button;
+  // A phone's editor bar needs its room for the clip title and the export buttons: an icon there.
+  return (
+    <>
+      {button}
+      <IconButton
+        label="Take the tour"
+        tooltipSide="bottom"
+        data-tour-trigger=""
+        onClick={startSampleTour}
+        className="sm:hidden"
+      >
+        <SparkIcon />
+      </IconButton>
+    </>
   );
 }
 

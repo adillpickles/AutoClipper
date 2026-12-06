@@ -237,6 +237,53 @@ describe("Walkthrough", () => {
     expect(status()).toBe("skipped:0");
   });
 
+  it("steps with ← → from a plain control the step points at, never past a waiting step", async () => {
+    let ready = false;
+    const steps: readonly WalkthroughStep[] = [
+      { id: "a", target: "#one", title: "First", body: "About the first." },
+      {
+        id: "b",
+        target: "#two",
+        title: "Second",
+        body: "About the second.",
+        action: { hint: "Wait to continue", isDone: () => ready },
+      },
+      { id: "c", title: "Last", body: "All done." },
+    ];
+    render(<Harness steps={steps} />);
+    fireEvent.click(screen.getByText("Start"));
+    await screen.findByRole("heading", { name: "First" });
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    await screen.findByRole("heading", { name: "Second" });
+
+    // Focus on the highlighted button: → waits with the step, ← goes back.
+    const two = document.getElementById("two")!;
+    two.focus();
+    fireEvent.keyDown(two, { key: "ArrowRight" });
+    expect(status()).toBe("running:1");
+    ready = true;
+    await waitFor(() =>
+      expect(
+        (screen.getByRole("button", { name: "Next" }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(false),
+    );
+    two.focus();
+    fireEvent.keyDown(two, { key: "ArrowRight" });
+    expect(status()).toBe("running:2");
+
+    // Focus elsewhere on the page keeps its arrow keys.
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    await screen.findByRole("heading", { name: "Second" });
+    const start = screen.getByText("Start");
+    start.focus();
+    fireEvent.keyDown(start, { key: "ArrowLeft" });
+    expect(status()).toBe("running:1");
+    two.focus();
+    fireEvent.keyDown(two, { key: "ArrowLeft" });
+    expect(status()).toBe("running:0");
+  });
+
   it("tries a step's targets in order", async () => {
     const steps: WalkthroughStep[] = [
       {

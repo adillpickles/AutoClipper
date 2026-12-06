@@ -87,6 +87,16 @@ const TOUR_MIN_LINES = 4;
 /** How long an edited export "renders" in the sample before it's done. */
 export const SAMPLE_RENDER_MS = 2500;
 
+let rendersUnchanged = false;
+
+/**
+ * While on, an export with nothing changed "renders" like an edited one instead of coming back
+ * at once: the tour's Export step turns it on so every path through the tour shows the render.
+ */
+export function setSampleRendersUnchanged(on: boolean): void {
+  rendersUnchanged = on;
+}
+
 /**
  * The kept clips numbered 1..N in rank order: a clip left out of the sample (for language)
  * leaves no gap. The exporter numbers them so too; older sets kept the original ranks.
@@ -636,10 +646,11 @@ export function createSampleClient(
       const doc = await jobDoc(request.job_id);
       const saved = doc.candidates[request.candidate_id]?.export;
       if (!saved) return blocked("export");
-      if (matchesSampleExport(request, saved)) {
+      if (matchesSampleExport(request, saved) && !rendersUnchanged) {
         return { export: structuredClone(saved), created: false };
       }
-      // An edit: "render" it for a moment, then hand back the clip as it was made.
+      // An edit (or the tour's Export step): "render" it for a moment, then hand back the clip
+      // as it was made.
       pretendCount += 1;
       const exportId = `${saved.export_id}-edit-${pretendCount}`;
       pretendRenders.set(exportId, { started: now(), saved });

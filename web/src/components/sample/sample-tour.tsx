@@ -31,7 +31,10 @@ import type {
   WalkthroughStep,
 } from "@/components/walkthrough/model";
 import { getApiClient } from "@/lib/api/client";
-import { loadSampleCuration } from "@/lib/api/sample";
+import {
+  loadSampleCuration,
+  setSampleRendersUnchanged,
+} from "@/lib/api/sample";
 import {
   DOWNLOAD_URL,
   SAMPLE_TOUR_EVENT,
@@ -484,6 +487,18 @@ export function SampleTour() {
     resolvedJobId === currentJobId &&
     (tourJobId === null || currentJobId === tourJobId) &&
     (onResults || onEditor);
+
+  // On the tour's Export step, an export with nothing changed still shows its render, so the
+  // step looks the same whichever colour was picked.
+  const onExportStep =
+    state.status === "running" &&
+    supported &&
+    onEditor &&
+    state.index === STEP_INDEX.export;
+  useEffect(() => {
+    setSampleRendersUnchanged(onExportStep);
+    return () => setSampleRendersUnchanged(false);
+  }, [onExportStep]);
 
   // Reconcile the step against the route on reload, browser Back, or closing the clip pop-up.
   const reconciledOnMount = useRef(false);
