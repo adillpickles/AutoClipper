@@ -10,7 +10,7 @@ import { MainContent } from "@/components/shell/main-content";
 export const metadata: Metadata = {
   title: "How it works",
   description:
-    "How AutoClipper finds clips: it watches the chat and the streamer's voice and finds where both spike, shown on a real stream.",
+    "How AutoClipper finds clips where chat and voice spike together, shown on a real stream.",
 };
 
 export default function HowItWorksPage() {

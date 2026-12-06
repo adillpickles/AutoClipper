@@ -1,8 +1,8 @@
 "use client";
 
-// "Under the hood" on `/how-it-works` (#354), collapsed by default: one real piece walked from
-// its measured chat and loudness to its rank, next to the formula; the ranking rules in one
-// line; and one table comparing the scorers on held-out streams. The table's numbers live in
+// "Under the hood" on `/how-it-works` (#354), collapsed by default: the math view. Clip 1's
+// piece as formulas with its real numbers, and one table comparing the scorers on held-out
+// streams. The main page stays the plain, visual view. The table's numbers live in
 // `@/lib/how-it-works-data` (from `experiments/`).
 
 import { useId, useState, type ReactNode } from "react";
@@ -18,13 +18,11 @@ import {
 } from "@/lib/how-it-works-data";
 import {
   decibels,
-  factorWords,
   fixed,
   hasSignals,
   pieceMath,
   type PieceMath,
   roundedSum,
-  ruleWords,
   type SignalMath,
 } from "@/lib/how-it-works-math";
 
@@ -53,7 +51,7 @@ function Row({
   children,
 }: {
   label: string;
-  formula: string;
+  formula?: string;
   children: ReactNode;
 }) {
   return (
@@ -67,7 +65,7 @@ function Row({
   );
 }
 
-/** Clip 1's piece, end to end: measured → z-scores → score → rules → rank. */
+/** Clip 1's piece as math: measured → z-scores → score → rules. */
 function Walkthrough({ e, math }: { e: Explanation; math: PieceMath }) {
   const parts: number[] = [];
   const names: string[] = [];
@@ -88,21 +86,21 @@ function Walkthrough({ e, math }: { e: Explanation; math: PieceMath }) {
       data-testid="walkthrough"
     >
       <p className="text-label font-semibold text-ink-primary">
-        Clip 1, one piece at a time
+        Clip 1, the math
       </p>
       <div className="flex flex-col">
-        <Row label="Measured" formula="in its 10 seconds">
+        <Row label="Measured" formula="per second · 0–1 level">
           {math.chat?.value != null && (
-            <span>chat {fixed(math.chat.value)} messages/s</span>
+            <span>chat {fixed(math.chat.value)}/s</span>
           )}
           {math.loudness?.value != null && (
             <span>
-              loudness {fixed(math.loudness.value, 3)}, about{" "}
+              loudness {fixed(math.loudness.value, 3)} ≈{" "}
               {decibels(math.loudness.value)}
             </span>
           )}
         </Row>
-        <Row label="z-score" formula="(piece − stream average) ÷ stream spread">
+        <Row label="z-score" formula="(value − average) ÷ spread">
           {math.chat && <span>chat {zLine(math.chat, 2)}</span>}
           {math.loudness && <span>loudness {zLine(math.loudness, 3)}</span>}
         </Row>
@@ -116,31 +114,21 @@ function Walkthrough({ e, math }: { e: Explanation; math: PieceMath }) {
           formula={
             rule
               ? "middle + share × (score − middle)"
-              : "lower only busy-looking pieces"
+              : "lower edges, silence, greetings"
           }
         >
           {rule ? (
-            <>
-              <span>
-                {paren(rule.median)} + {fixed(rule.factor)} × (
-                {fixed(math.base)} − {paren(rule.median)}) = {fixed(math.final)}
-              </span>
-              <span className="font-sans text-2xs text-ink-secondary">
-                {ruleWords(rule.flags)}: kept {factorWords(rule.factor)} its
-                lift
-              </span>
-            </>
+            <span>
+              {paren(rule.median)} + {fixed(rule.factor)} × ({fixed(math.base)}{" "}
+              − {paren(rule.median)}) = {fixed(math.final)}
+            </span>
           ) : (
-            <span>none applied: {sum.total}</span>
+            <span>none here</span>
           )}
-        </Row>
-        <Row label="Rank" formula="highest score first">
-          <span>clip 1</span>
         </Row>
       </div>
       <p className="text-2xs text-ink-tertiary">
-        A z-score counts how many usual spreads a piece sits above the stream’s
-        average.
+        z-score: how many usual spreads above the stream’s average.
       </p>
     </div>
   );
@@ -185,8 +173,8 @@ export function UnderTheHood({
 
       <div id={panelId} hidden={!open} className="flex flex-col gap-4">
         {walk && explanation && <Walkthrough e={explanation} math={walk} />}
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div className="flex flex-col gap-3 rounded-large bg-surface-panel p-4 sm:p-5">
+        {!walk && (
+          <div className="flex flex-col gap-2 rounded-large bg-surface-panel p-4 sm:p-5">
             <p
               className="font-mono text-label text-ink-primary"
               data-testid="score-formula"
@@ -194,23 +182,13 @@ export function UnderTheHood({
               score = chat z + loudness z
             </p>
             <p className="font-mono text-sm text-ink-primary">
-              z = (piece − stream average) ÷ stream spread
+              z = (value − average) ÷ spread
             </p>
-            <p className="text-sm text-ink-secondary">
-              A z of 2 means far busier, or louder, than this stream usually is.
-            </p>
-          </div>
-          <div className="flex flex-col gap-3 rounded-large bg-surface-panel p-4 sm:p-5">
-            <p className="text-sm text-ink-primary">
-              Chat is messages per second. Loudness is the piece’s loudest
-              moment.
-            </p>
-            <p className="text-sm text-ink-secondary">
-              Pieces at the very start or end, in silence, or full of greetings
-              score lower.
+            <p className="text-2xs text-ink-tertiary">
+              Edges, silence and greetings score lower.
             </p>
           </div>
-        </div>
+        )}
 
         <div className="rounded-large bg-surface-panel p-4 sm:p-5">
           <table className="w-full text-left" data-testid="model-table">
@@ -243,13 +221,13 @@ export function UnderTheHood({
                       <span className="text-sm font-medium text-ink-primary">
                         {row.name}
                       </span>
-                      {row.appBasis && (
-                        <Badge tone="accent">The app builds on this</Badge>
-                      )}
+                      {row.appBasis && <Badge tone="accent">In the app</Badge>}
                     </span>
-                    <span className="text-2xs text-ink-secondary">
-                      {row.how}
-                    </span>
+                    {row.how && (
+                      <span className="block text-2xs text-ink-secondary">
+                        {row.how}
+                      </span>
+                    )}
                   </th>
                   <td className="py-2.5 align-top">
                     <Value estimate={row.hitRate} />
@@ -261,46 +239,36 @@ export function UnderTheHood({
               ))}
             </tbody>
           </table>
-          <p className="mt-3 text-2xs text-ink-tertiary">
-            Five streams from one streamer. The trained models edge ahead, but
-            not clearly yet.
-          </p>
           <dl className="mt-3 grid gap-2 text-2xs text-ink-secondary sm:grid-cols-2">
             <div>
               <dt className="font-medium text-ink-primary">
                 Top-10 picks viewers also clipped
               </dt>
-              <dd>Of each stream’s 10 picks, how many viewers clipped too.</dd>
+              <dd>Share of picks viewers clipped too.</dd>
             </div>
             <div>
               <dt className="font-medium text-ink-primary">
                 Biggest clips found
               </dt>
-              <dd>
-                Of the 5 most-watched viewer clips, how many the picks found.
-              </dd>
+              <dd>Share of the 5 most-watched clips found.</dd>
             </div>
           </dl>
           <p
             className="mt-3 text-2xs text-ink-secondary"
             data-testid="table-gap"
           >
-            Viewers clip a lot, so even random picks often match. Biggest clips
-            found shows the real gap.
+            Even random picks often match, so biggest clips shows the real gap.
           </p>
           <p
             className="mt-3 text-2xs text-ink-secondary"
             data-testid="model-why"
           >
-            Logistic regression finds more big clips here, but five streams is
-            little data.
+            Logistic regression leads here, but five streams from one streamer
+            is little data.
           </p>
         </div>
 
-        <p className="text-sm text-ink-secondary">
-          The app uses chat + loudness plus its ranking rules. A trained model
-          is next.
-        </p>
+        <p className="text-sm text-ink-secondary">A trained model is next.</p>
       </div>
     </section>
   );

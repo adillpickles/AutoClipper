@@ -30,11 +30,11 @@ test("explains a finished analysis at 375 px", async ({ page }) => {
     .click();
   const steps = page.getByRole("region", { name: "How clip 1 was picked" });
   await expect(steps).toBeVisible();
-  await expect(steps).toContainText("#1: the highest score of all.");
+  await expect(steps).toContainText("#1: highest score");
   await page.getByRole("button", { name: "Close the steps" }).click();
   await expect(steps).toBeHidden();
   await expect(page.getByTestId("stage-line")).toHaveText(
-    /^Cut into \d+ pieces/,
+    /^Cut into \d+ ten-second pieces\.$/,
   );
 
   // Every control is big enough to tap.

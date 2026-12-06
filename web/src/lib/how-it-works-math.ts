@@ -174,14 +174,14 @@ const LEVEL_UP = { chat: "busier", voice: "louder" } as const;
 const LEVEL_DOWN = { chat: "calmer", voice: "quieter" } as const;
 
 /**
- * A piece's z-score in plain words: "about usual", then "a bit", "much" or "far" busier (chat)
- * or louder (voice) than usual, at 0.25, 1.5 and 3 usual spreads from the stream's average.
+ * A piece's z-score in a few plain words: "usual", then "a bit", "much" or "far" busier (chat)
+ * or louder (voice), at 0.25, 1.5 and 3 usual spreads from the stream's average.
  */
 export function levelWords(z: number, kind: "chat" | "voice"): string {
   const size = Math.abs(z);
-  if (size < LEVEL_Z) return "about usual";
+  if (size < LEVEL_Z) return "usual";
   const how = size < 1.5 ? "a bit" : size < 3 ? "much" : "far";
-  return `${how} ${z > 0 ? LEVEL_UP[kind] : LEVEL_DOWN[kind]} than usual`;
+  return `${how} ${z > 0 ? LEVEL_UP[kind] : LEVEL_DOWN[kind]}`;
 }
 
 /** A high peak that didn't become a clip, and why. */

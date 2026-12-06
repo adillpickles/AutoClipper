@@ -16,8 +16,8 @@ export interface ModelRow {
   /** The scorer's key in `metrics.json`. */
   key: string;
   name: string;
-  /** What the scorer looks at, in a few plain words. */
-  how: string;
+  /** How a trained scorer works, in a few plain words (a baseline's name says it). */
+  how?: string;
   /** Hit rate@10: share of the top 10 picks that viewers also clipped. */
   hitRate: Estimate;
   /** Top-clip recall@10: share of the 5 most-viewed clips the top 10 found. */
@@ -30,28 +30,24 @@ export const MODEL_ROWS: readonly ModelRow[] = [
   {
     key: "random",
     name: "Random",
-    how: "Picks pieces at random",
     hitRate: { mean: 0.8064, ciLow: 0.775, ciHigh: 0.8364 },
     topClips: { mean: 0.1338, ciLow: 0.1014, ciHigh: 0.168 },
   },
   {
     key: "chat_spike",
     name: "Chat only",
-    how: "Chat z",
     hitRate: { mean: 0.76, ciLow: 0.66, ciHigh: 0.86 },
     topClips: { mean: 0.19, ciLow: 0.04, ciHigh: 0.38025 },
   },
   {
     key: "loudness",
     name: "Loudness only",
-    how: "Loudness z",
     hitRate: { mean: 0.86, ciLow: 0.82, ciHigh: 0.9 },
     topClips: { mean: 0.14, ciLow: 0.04, ciHigh: 0.23025 },
   },
   {
     key: "chat_loudness",
     name: "Chat + loudness",
-    how: "Chat z + loudness z",
     hitRate: { mean: 0.84, ciLow: 0.8, ciHigh: 0.88 },
     topClips: { mean: 0.2, ciLow: 0.0, ciHigh: 0.5 },
     appBasis: true,

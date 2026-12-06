@@ -167,13 +167,13 @@ describe("HowItWorksView", () => {
     ).toBeTruthy();
     expect(
       screen.getByText(
-        "AutoClipper watches the chat and the streamer’s voice and finds where both spike.",
+        "AutoClipper finds where chat and voice spike together.",
       ),
     ).toBeTruthy();
     expect(screen.getByTestId("hero-visual")).toBeTruthy();
     expect(mockState.getResult).toHaveBeenCalledWith("job_a");
     expect(screen.getByTestId("stage-line").textContent).toBe(
-      "Cut into 26 pieces of 10 seconds, each scored on its own.",
+      "Cut into 26 ten-second pieces.",
     );
     // A short stream has no zoom toggle.
     expect(screen.queryByRole("radio", { name: "Whole stream" })).toBeNull();
@@ -186,7 +186,7 @@ describe("HowItWorksView", () => {
     await renderWith(RESULT);
     fireEvent.click(screen.getByRole("radio", { name: "2 Score" }));
     expect(screen.getByTestId("stage-line").textContent).toBe(
-      "Each piece scores how far chat and voice jump above normal.",
+      "Higher when chat and voice jump above usual.",
     );
     fireEvent.click(screen.getByRole("radio", { name: "3 Pick" }));
     expect(screen.getByTestId("stage-line").textContent).toBe(
@@ -242,10 +242,10 @@ describe("HowItWorksView", () => {
     expect(
       rows.map((r) => within(r).getByRole("rowheader").textContent),
     ).toEqual([
-      "RandomPicks pieces at random",
-      "Chat onlyChat z",
-      "Loudness onlyLoudness z",
-      "Chat + loudnessThe app builds on thisChat z + loudness z",
+      "Random",
+      "Chat only",
+      "Loudness only",
+      "Chat + loudnessIn the app",
       "Logistic regressionAdds up 39 signals, each with a learned weight",
       "LightGBMMany small yes/no rules that vote",
     ]);
@@ -263,19 +263,10 @@ describe("HowItWorksView", () => {
       ["86%", "36%"],
       ["89%", "27%"],
     ]);
-    expect(
-      screen.getByText(
-        "Five streams from one streamer. The trained models edge ahead, but not clearly yet.",
-      ),
-    ).toBeTruthy();
     expect(screen.getByTestId("score-formula").textContent).toBe(
       "score = chat z + loudness z",
     );
-    expect(
-      screen.getByText(
-        "The app uses chat + loudness plus its ranking rules. A trained model is next.",
-      ),
-    ).toBeTruthy();
+    expect(screen.getByText("A trained model is next.")).toBeTruthy();
   });
 
   it("shows no issue numbers, experiment names or file paths", async () => {
@@ -317,7 +308,7 @@ describe("HowItWorksView", () => {
     await renderWith(audioOnly);
     fireEvent.click(screen.getByRole("radio", { name: "2 Score" }));
     expect(screen.getByTestId("stage-line").textContent).toBe(
-      "Each piece scores how far the voice gets louder than normal.",
+      "Higher when the voice gets louder than usual.",
     );
     cleanup();
     await renderWith({ ...audioOnly, window_scores: null });
@@ -396,7 +387,7 @@ describe("HowItWorksView", () => {
   it("numbers a ranged result's pieces from the part's first piece", async () => {
     await renderWith(RANGED);
     expect(screen.getByTestId("stage-line").textContent).toBe(
-      "Cut into 14 pieces of 10 seconds, each scored on its own.",
+      "Cut into 14 ten-second pieces.",
     );
     fireEvent.keyDown(screen.getByTestId("example-chart"), { key: "Home" });
     expect(screen.getByTestId("example-readout").textContent).toBe(
@@ -550,23 +541,24 @@ describe("HowItWorksView", () => {
         name: "How clip 1 was picked",
       });
       const text = steps.textContent ?? "";
-      expect(text).toContain("Its peak, 1:10");
-      expect(text).toContain("Chat 4.5/s, voice −19 dB at its loudest.");
-      expect(text).toContain("Chat: far busier than usual");
-      expect(text).toContain("4.5/s vs 1.0/s");
-      expect(text).toContain("Voice: a bit louder than usual");
-      expect(text).toContain("−19 dB vs −20 dB");
+      expect(text).toContain("Peak 1:10 vs the stream");
+      expect(text).toContain("Chat · far busier");
+      expect(text).toContain("4.5/s · usual 1.0/s");
+      expect(text).toContain("Voice · a bit louder");
+      expect(text).toContain("−19 dB · usual −20 dB");
+      // Each reading appears once, and the z-scores only in the sum.
+      expect(text.split("4.5/s").length - 1).toBe(1);
       expect(text).not.toContain("spread");
       expect(within(steps).getByTestId("score-sum").textContent).toBe(
         `${(BASE_7 - 0.5).toFixed(2)}chat+0.50voice=${BASE_7.toFixed(2)}score`,
       );
       expect(text).toContain(
-        `Near the stream’s start, so it kept half its lift: ${BASE_7.toFixed(2)} → 3.28.`,
+        `Near the stream’s start: kept half its lift, ${BASE_7.toFixed(2)} → 3.28.`,
       );
-      expect(text).toContain("No higher clip within a minute.");
-      expect(text).toContain("Viewers clipped this moment too.");
-      expect(text).toContain("#1: the highest score of all.");
-      expect(text).toContain("Clips go by score, not by time.");
+      expect(text).toContain("Viewers clipped it too.");
+      expect(text).toContain("#1: highest score");
+      expect(text).not.toContain("not by time");
+      expect(text).not.toContain("add up");
 
       // Another clip swaps the steps; closing hides them.
       fireEvent.click(
@@ -577,8 +569,9 @@ describe("HowItWorksView", () => {
       const second = screen.getByRole("region", {
         name: "How clip 2 was picked",
       });
-      expect(second.textContent).toContain("No rule lowered it.");
-      expect(second.textContent).toContain("#2: 1 clip scored higher.");
+      // Only the rules that touched it: clip 2 wasn't lowered.
+      expect(second.textContent).not.toContain("lift");
+      expect(second.textContent).toContain("#2: 1 scored higher");
       fireEvent.click(screen.getByRole("button", { name: "Close the steps" }));
       expect(screen.queryByTestId("clip-explainer")).toBeNull();
     });
@@ -605,7 +598,7 @@ describe("HowItWorksView", () => {
       await renderWith(WALK);
       fireEvent.click(screen.getByRole("radio", { name: "2 Score" }));
       const formula = screen.getByTestId("piece-formula");
-      expect(formula.textContent).toContain("How 1:10–1:20 got its score");
+      expect(formula.textContent).toContain("1:10–1:20");
       expect(formula.textContent).toContain(
         "Lowered to 3.28: near the stream’s start.",
       );
@@ -617,16 +610,14 @@ describe("HowItWorksView", () => {
         key: "ArrowRight",
       });
       expect(screen.getByTestId("piece-formula").textContent).toContain(
-        "How 2:30–2:40 got its score",
+        "2:30–2:40",
       );
 
       fireEvent.click(screen.getByRole("radio", { name: "3 Pick" }));
       const why = screen.getByTestId("pick-why");
+      expect(why.textContent).toContain("Ranked by score, not time.");
       expect(why.textContent).toContain(
-        "Clips go by score, highest first, not by time.",
-      );
-      expect(why.textContent).toContain(
-        "2:40 (score 1.08) was skipped: too close to clip 2.",
+        "Skipped 2:40 (1.08): too close to clip 2.",
       );
       expect(screen.getAllByTestId("skipped-peak")).toHaveLength(1);
     });
@@ -640,19 +631,21 @@ describe("HowItWorksView", () => {
       expect(text).toContain(
         `chat (${(1 + (BASE_7 - 0.5) * 0.5).toFixed(2)} − 1.00) ÷ 0.50 = ${chatZ}`,
       );
-      expect(text).toContain("loudness 0.110, about −19 dB");
+      expect(text).toContain("loudness 0.110 ≈ −19 dB");
       expect(text).toContain("loudness (0.110 − 0.100) ÷ 0.020 = 0.50");
       expect(text).toContain(`${chatZ} + 0.50 = ${BASE_7.toFixed(2)}`);
       expect(text).toContain(
         `(-0.86) + 0.50 × (${BASE_7.toFixed(2)} − (-0.86)) = 3.28`,
       );
-      expect(text).toContain("near the stream’s start: kept half its lift");
+      // The math view, not the clip steps again in words.
+      expect(text).not.toContain("kept half");
+      expect(text).not.toContain("Rank");
       expect(screen.getByTestId("table-gap").textContent).toBe(
-        "Viewers clip a lot, so even random picks often match. Biggest clips found shows the real gap.",
+        "Even random picks often match, so biggest clips shows the real gap.",
       );
       expect(document.body.textContent).not.toContain("matters most");
       expect(screen.getByTestId("model-why").textContent).toBe(
-        "Logistic regression finds more big clips here, but five streams is little data.",
+        "Logistic regression leads here, but five streams from one streamer is little data.",
       );
     });
 
@@ -668,7 +661,8 @@ describe("HowItWorksView", () => {
           .textContent ?? "";
       expect(text).toContain("It scored 3.28.");
       expect(text).not.toContain("spread");
-      expect(text).toContain("#1: the highest score of all.");
+      expect(text).toContain("At 0:47");
+      expect(text).toContain("#1: highest score");
       fireEvent.click(screen.getByRole("button", { name: "Under the hood" }));
       expect(screen.queryByTestId("walkthrough")).toBeNull();
     });

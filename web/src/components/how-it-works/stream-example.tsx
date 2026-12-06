@@ -90,7 +90,7 @@ function gapWords(seconds: number): string {
 
 function stageLine(stage: Stage, e: Explanation): string {
   if (stage === "cut") {
-    return `Cut into ${e.pieceCount.toLocaleString("en-US")} pieces of 10 seconds, each scored on its own.`;
+    return `Cut into ${e.pieceCount.toLocaleString("en-US")} ten-second pieces.`;
   }
   if (stage === "score") return scoreLine(e);
   if (e.picks.length === 0) return "Nothing stood out enough to make a clip.";
@@ -130,7 +130,7 @@ function scoreLine(e: Explanation): string {
     return `A trained model scores each piece from its ${what[0]}.`;
   }
   return e.pieces
-    ? `Each piece scores how far ${what[1]} normal.`
+    ? `Higher when ${what[1]} usual.`
     : `Each piece is scored from ${what[2]}.`;
 }
 
@@ -323,7 +323,7 @@ export function StreamExample({
       ? (e.picks.find((p) => p.rank === active.rank) ?? null)
       : null;
 
-  let readout = "Point at the chart, or tap it, for details.";
+  let readout = "Tap the chart for details.";
   if (active?.kind === "piece") {
     const time = `${formatTime(active.startS)}–${formatTime(active.endS)}`;
     if (stage === "cut") {
@@ -634,9 +634,8 @@ export function StreamExample({
           className="flex flex-col gap-2 rounded-card bg-surface-panel p-3"
           data-testid="piece-formula"
         >
-          <p className="text-sm text-ink-secondary">
-            How {formatTime(formula.startS)}–{formatTime(formula.endS)} got its
-            score
+          <p className="text-2xs text-ink-tertiary tabular-nums">
+            {formatTime(formula.startS)}–{formatTime(formula.endS)}
           </p>
           <ClipSum e={e} math={formula} />
           {formula.rule && (
@@ -653,18 +652,18 @@ export function StreamExample({
           className="flex flex-col gap-1.5 rounded-card bg-surface-panel p-3"
           data-testid="pick-why"
         >
-          <p className="text-sm text-ink-primary">
-            Clips go by score, highest first, not by time.
-          </p>
+          <p className="text-sm text-ink-primary">Ranked by score, not time.</p>
           {skipped.map((k) => (
             <p key={k.index} className="text-sm text-ink-secondary">
-              <span className="tabular-nums">{formatTime(k.startS)}</span>{" "}
-              (score {fixed(Math.max(k.base, k.score))}) was skipped:{" "}
+              Skipped{" "}
+              <span className="tabular-nums">{formatTime(k.startS)}</span>
               {k.reason.kind === "spacing"
-                ? k.reason.byRank !== null
-                  ? `too close to clip ${k.reason.byRank}.`
-                  : `too close to a higher peak at ${formatTime(k.reason.byStartS)}.`
-                : `${ruleWords(k.reason.flags)}, so it dropped to ${fixed(k.score)}.`}
+                ? ` (${fixed(k.score)}): too close to ${
+                    k.reason.byRank !== null
+                      ? `clip ${k.reason.byRank}`
+                      : `a higher peak at ${formatTime(k.reason.byStartS)}`
+                  }.`
+                : `: ${ruleWords(k.reason.flags)}, ${fixed(k.base)} → ${fixed(k.score)}.`}
             </p>
           ))}
         </div>

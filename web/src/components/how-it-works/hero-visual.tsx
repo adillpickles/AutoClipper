@@ -376,9 +376,7 @@ export function HeroVisual({
               : " "}
         </p>
         {explanation && peaks.length > 0 && open === null && (
-          <p className="text-2xs text-ink-tertiary">
-            Tap a clip to see how it was picked.
-          </p>
+          <p className="text-2xs text-ink-tertiary">Tap a clip to see why.</p>
         )}
       </div>
 

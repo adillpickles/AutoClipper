@@ -107,15 +107,15 @@ describe("words and numbers", () => {
   });
 
   it("puts z-scores, rules and shares in plain words", () => {
-    expect(levelWords(0, "chat")).toBe("about usual");
-    expect(levelWords(LEVEL_Z - 0.01, "voice")).toBe("about usual");
-    expect(levelWords(LEVEL_Z, "chat")).toBe("a bit busier than usual");
-    expect(levelWords(0.73, "chat")).toBe("a bit busier than usual");
-    expect(levelWords(1.5, "voice")).toBe("much louder than usual");
-    expect(levelWords(2.99, "chat")).toBe("much busier than usual");
-    expect(levelWords(5.36, "voice")).toBe("far louder than usual");
-    expect(levelWords(-0.5, "chat")).toBe("a bit calmer than usual");
-    expect(levelWords(-3.2, "voice")).toBe("far quieter than usual");
+    expect(levelWords(0, "chat")).toBe("usual");
+    expect(levelWords(LEVEL_Z - 0.01, "voice")).toBe("usual");
+    expect(levelWords(LEVEL_Z, "chat")).toBe("a bit busier");
+    expect(levelWords(0.73, "chat")).toBe("a bit busier");
+    expect(levelWords(1.5, "voice")).toBe("much louder");
+    expect(levelWords(2.99, "chat")).toBe("much busier");
+    expect(levelWords(5.36, "voice")).toBe("far louder");
+    expect(levelWords(-0.5, "chat")).toBe("a bit calmer");
+    expect(levelWords(-3.2, "voice")).toBe("far quieter");
     expect(decibels(0.251)).toBe("−12 dB");
     expect(decibels(1)).toBe("0 dB");
     expect(decibels(0)).toBe("silent");

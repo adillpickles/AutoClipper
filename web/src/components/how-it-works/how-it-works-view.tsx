@@ -243,7 +243,7 @@ export function HowItWorksView() {
       <div className="flex flex-col gap-6">
         <PageHeader
           title="How it works"
-          description="AutoClipper watches the chat and the streamer’s voice and finds where both spike."
+          description="AutoClipper finds where chat and voice spike together."
         />
         {heroReady ? (
           <HeroVisual
