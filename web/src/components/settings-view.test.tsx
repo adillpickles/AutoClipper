@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { groupInView } from "@/components/settings/settings-nav";
 import { SettingsView } from "@/components/settings-view";
 import { ApiRequestError } from "@/lib/api/client";
 import type {
@@ -181,6 +182,44 @@ describe("SettingsView: loading", () => {
     ).toBe("/how-it-works");
   });
 
+  it("lists its groups in a column that jumps to each, Help without scrolling", async () => {
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    render(<SettingsView />);
+    await profileList();
+    const nav = screen.getByRole("navigation", { name: "Settings groups" });
+    const links = within(nav).getAllByRole("link");
+    expect(links.map((l) => [l.textContent, l.getAttribute("href")])).toEqual([
+      ["Profiles", "#profiles"],
+      ["Output folder", "#output-folder"],
+      ["Help", "#help"],
+    ]);
+    // Each link's target is on the page.
+    for (const link of links) {
+      expect(
+        document.getElementById(link.getAttribute("href")!.slice(1)),
+      ).not.toBeNull();
+    }
+    expect(links[0].getAttribute("aria-current")).toBe("true");
+
+    fireEvent.click(links[2]);
+    expect(scrolled).toHaveBeenCalledTimes(1);
+    expect(scrolled.mock.contexts[0]).toBe(document.getElementById("help"));
+    expect(links[2].getAttribute("aria-current")).toBe("true");
+    expect(links[0].getAttribute("aria-current")).toBeNull();
+    expect(document.activeElement).toBe(document.getElementById("help"));
+  });
+
+  it("marks the group in view", () => {
+    // Tops of Profiles, Output folder and Help, in px from the window's top.
+    expect(groupInView([0, 900, 1400], false)).toBe(0);
+    expect(groupInView([-800, 100, 600], false)).toBe(1);
+    expect(groupInView([-1400, -500, 300], false)).toBe(1);
+    // Help can't reach the top at the end of the page, so the end marks it.
+    expect(groupInView([-1400, -500, 300], true)).toBe(2);
+    expect(groupInView([], false)).toBe(-1);
+  });
+
   it("keeps Help when the settings can't be loaded", async () => {
     state.getSettings.mockRejectedValue(new TypeError("Failed to fetch"));
     render(<SettingsView />);
@@ -202,6 +241,12 @@ describe("SettingsView: loading", () => {
       await screen.findByRole("textbox", { name: "Output folder" }),
     ).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Profiles" })).toBeNull();
+    const nav = screen.getByRole("navigation", { name: "Settings groups" });
+    expect(
+      within(nav)
+        .getAllByRole("link")
+        .map((l) => l.textContent),
+    ).toEqual(["Output folder", "Help"]);
   });
 });
 
