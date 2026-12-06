@@ -117,8 +117,12 @@ LOGO_BARS = (
     ((14.0, 7.0, 4.0, 18.0), 1.0),
     ((21.0, 12.0, 4.0, 13.0), 0.55),
 )
-# Wizard artwork sizes in pixels at 100%, 150% and 200% scaling.
-WIZARD_IMAGES = {"wizard-image": (112, 168, 224), "wizard-small": (48, 72, 96)}
+# Wizard artwork in pixels at 100%, 125%, 150%, 175% and 200% scaling. Inno Setup picks the
+# variant that fits its welcome-page side panel (164 x 314 at 100%), so each is a full panel
+# with the mark centred, and the header gets a plain square mark.
+WIZARD_SIDE_PANELS = ((164, 314), (205, 393), (246, 471), (287, 550), (328, 628))
+WIZARD_SIDE_LOGO_SHARE = 0.55
+WIZARD_HEADER_SIZES = (48, 60, 72, 84, 96)
 # The environment `uv sync` resolves markers against in the installed app.
 WINDOWS_MARKER_ENV = {
     "sys_platform": "win32",
@@ -287,16 +291,48 @@ def _inside_rounded_rect(
     return dx * dx + dy * dy <= radius * radius
 
 
-def render_logo_bmp(size: int, samples: int = 3) -> bytes:
+def render_logo_bmp(size: int, samples: int = 3, *, canvas: tuple[int, int] | None = None) -> bytes:
     """Draw AutoClipper's purple mark (``site/assets/icon.svg``) as a 32-bit premultiplied BMP.
 
     The installer wizard shows it on its welcome/finish pages and in its header; pixels outside
-    the rounded tile are transparent, so it sits on the light or dark wizard alike.
+    the rounded tile are transparent, so it sits on the light or dark wizard alike. With
+    ``canvas=(width, height)`` the ``size``-pixel mark is centred on a transparent canvas, so the
+    welcome page's tall side panel shows the whole mark instead of cropping it.
     """
+    logo = _render_logo_rows(size, samples)
+    width, height = canvas or (size, size)
+    left, top = (width - size) // 2, (height - size) // 2
+    blank = bytes(width * 4)
+    rows: list[bytes] = []
+    for y in range(height - 1, -1, -1):  # BMP rows run bottom-up
+        if top <= y < top + size:
+            rows.append(bytes(left * 4) + logo[y - top] + bytes((width - left - size) * 4))
+        else:
+            rows.append(blank)
+    pixels = b"".join(rows)
+    header_size = 14 + 40
+    file_header = b"BM" + (header_size + len(pixels)).to_bytes(4, "little") + bytes(4)
+    file_header += header_size.to_bytes(4, "little")
+    info = (
+        (40).to_bytes(4, "little")
+        + width.to_bytes(4, "little", signed=True)
+        + height.to_bytes(4, "little", signed=True)
+        + (1).to_bytes(2, "little")
+        + (32).to_bytes(2, "little")
+        + bytes(4)  # BI_RGB
+        + len(pixels).to_bytes(4, "little")
+        + (2835).to_bytes(4, "little") * 2
+        + bytes(8)
+    )
+    return file_header + info + pixels
+
+
+def _render_logo_rows(size: int, samples: int) -> list[bytes]:
+    """Return the mark's premultiplied BGRA rows, top row first."""
     scale = LOGO_UNITS / size
     rows: list[bytes] = []
     step = 1 / samples
-    for row in range(size - 1, -1, -1):  # BMP rows run bottom-up
+    for row in range(size):
         out = bytearray()
         for col in range(size):
             r = g = b = a = 0.0
@@ -322,30 +358,25 @@ def render_logo_bmp(size: int, samples: int = 3) -> bytes:
                 (round(b / count), round(g / count), round(r / count), round(255 * a / count))
             )
         rows.append(bytes(out))
-    pixels = b"".join(rows)
-    header_size = 14 + 40
-    file_header = b"BM" + (header_size + len(pixels)).to_bytes(4, "little") + bytes(4)
-    file_header += header_size.to_bytes(4, "little")
-    info = (
-        (40).to_bytes(4, "little")
-        + size.to_bytes(4, "little", signed=True)
-        + size.to_bytes(4, "little", signed=True)
-        + (1).to_bytes(2, "little")
-        + (32).to_bytes(2, "little")
-        + bytes(4)  # BI_RGB
-        + len(pixels).to_bytes(4, "little")
-        + (2835).to_bytes(4, "little") * 2
-        + bytes(8)
-    )
-    return file_header + info + pixels
+    return rows
+
+
+def wizard_image_files() -> dict[str, list[tuple[int, tuple[int, int]]]]:
+    """Return each wizard image name's (mark size, canvas) variants, smallest scaling first."""
+    side = [
+        (round(width * WIZARD_SIDE_LOGO_SHARE), (width, height))
+        for width, height in WIZARD_SIDE_PANELS
+    ]
+    header = [(size, (size, size)) for size in WIZARD_HEADER_SIZES]
+    return {"wizard-image": side, "wizard-small": header}
 
 
 def write_wizard_images(wizard_dir: Path) -> None:
-    """Write the installer's wizard artwork (100%, 150% and 200% DPI) into ``wizard_dir``."""
+    """Write the installer's wizard artwork, one file per Windows scaling level."""
     wizard_dir.mkdir(parents=True, exist_ok=True)
-    for name, sizes in WIZARD_IMAGES.items():
-        for index, size in enumerate(sizes, start=1):
-            (wizard_dir / f"{name}-{index}.bmp").write_bytes(render_logo_bmp(size))
+    for name, variants in wizard_image_files().items():
+        for index, (size, canvas) in enumerate(variants, start=1):
+            (wizard_dir / f"{name}-{index}.bmp").write_bytes(render_logo_bmp(size, canvas=canvas))
 
 
 def validate_env_template(contents: bytes) -> None:

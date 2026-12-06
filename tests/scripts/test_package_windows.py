@@ -37,6 +37,8 @@ from package_windows import (
     parse_version,
     render_logo_bmp,
     stage_app_sources,
+    wizard_image_files,
+    write_wizard_images,
 )
 from typer.testing import CliRunner
 
@@ -444,6 +446,27 @@ def test_render_logo_bmp_is_a_premultiplied_32_bit_bitmap_with_clear_corners() -
     assert alpha == 255
     assert (red, green, blue) == (167, 139, 250)
     assert pixel(size // 2, size // 2)[:3] == (16, 14, 14)  # the dark middle bar
+
+
+def test_wizard_side_images_fill_the_panel_with_the_whole_mark_centred(tmp_path: Path) -> None:
+    write_wizard_images(tmp_path)
+    for index, (size, (width, height)) in enumerate(wizard_image_files()["wizard-image"], start=1):
+        bmp = (tmp_path / f"wizard-image-{index}.bmp").read_bytes()
+        assert int.from_bytes(bmp[18:22], "little", signed=True) == width
+        assert int.from_bytes(bmp[22:26], "little", signed=True) == height
+        assert size < width < height  # the mark fits inside the tall panel
+        pixels = bmp[54:]
+
+        def alpha(x: int, y: int, *, w: int = width, h: int = height, px: bytes = pixels) -> int:
+            return px[((h - 1 - y) * w + x) * 4 + 3]
+
+        assert alpha(0, 0) == 0
+        assert alpha(width // 2, 2) == 0  # nothing at the top edge to crop
+        assert alpha(width // 2, height // 2) == 255  # the mark sits in the middle
+    assert sorted(path.name for path in tmp_path.iterdir()) == [
+        *(f"wizard-image-{i}.bmp" for i in range(1, 6)),
+        *(f"wizard-small-{i}.bmp" for i in range(1, 6)),
+    ]
 
 
 def test_web_build_uses_plain_next_build_without_sample_env(

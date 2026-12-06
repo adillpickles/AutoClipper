@@ -43,8 +43,8 @@ Compression=lzma2
 SolidCompression=yes
 ; Dark like the app, with the purple mark on the welcome and finish pages and in the header.
 WizardStyle=modern dark
-WizardImageFile={#WizardDir}\wizard-image-1.bmp,{#WizardDir}\wizard-image-2.bmp,{#WizardDir}\wizard-image-3.bmp
-WizardSmallImageFile={#WizardDir}\wizard-small-1.bmp,{#WizardDir}\wizard-small-2.bmp,{#WizardDir}\wizard-small-3.bmp
+WizardImageFile={#WizardDir}\wizard-image-1.bmp,{#WizardDir}\wizard-image-2.bmp,{#WizardDir}\wizard-image-3.bmp,{#WizardDir}\wizard-image-4.bmp,{#WizardDir}\wizard-image-5.bmp
+WizardSmallImageFile={#WizardDir}\wizard-small-1.bmp,{#WizardDir}\wizard-small-2.bmp,{#WizardDir}\wizard-small-3.bmp,{#WizardDir}\wizard-small-4.bmp,{#WizardDir}\wizard-small-5.bmp
 WizardImageAlphaFormat=premultiplied
 WizardImageStretch=no
 WizardImageBackColor=$100E0E
