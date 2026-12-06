@@ -175,6 +175,8 @@ def evaluate(
             )
             if recall is None:
                 reason = "no clip views for top-clip recall"
+            elif ndcg is None:
+                reason = "no positive moment strength for NDCG"
         if reason is not None:
             excluded[video_id] = reason
         rows.append(

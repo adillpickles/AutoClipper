@@ -121,6 +121,20 @@ def test_flagged_snapshots_are_left_out_of_top_clip_recall_only(
     assert "flagged" in result.excluded["b"]
 
 
+def test_a_vod_whose_clips_have_no_views_is_left_out_of_ndcg_with_a_reason() -> None:
+    candidates = candidates_frame([("a", "a:c0", 0.0, 30.0, 1.0)])
+    moments = moments_frame([("a", "a:m0", 5.0, 35.0, ["x1"])])
+    clips = clips_frame({"x1": ("a", 0)})
+
+    result = evaluate(candidates, moments, clips, seed=0)
+
+    row = result.per_vod.row(0, named=True)
+    assert row["top_clip_recall_at_10"] == 1.0
+    assert row["ndcg_at_10"] is None
+    assert result.excluded == {"a": "no positive moment strength for NDCG"}
+    assert result.summary["ndcg_at_10"] is None
+
+
 def test_a_vod_with_moments_but_no_candidates_scores_zero(
     inputs: tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame],
 ) -> None:
