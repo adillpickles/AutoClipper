@@ -22,9 +22,10 @@ The set it writes:
     media/<job_id>/thumbnail.jpg, avatar.<ext>
 
 Media URLs in the JSON are relative to the folder (``media/...``); the web app resolves them
-against where it serves the set (``/sample`` by default). Every clip keeps its original rank,
-score and grades; ``curation`` says how many of the job's top clips the sample hides and why
-("language" for the captions screen), and which clip the guided tour opens.
+against where it serves the set (``/sample`` by default). The kept clips keep their order, score
+and grades and are numbered 1..N (a clip left out leaves no gap); ``curation`` counts how many of
+the job's top clips the sample leaves out and why ("language" for the captions screen), for the
+export report only (the app shows no label), and names the clip the guided tour opens.
 
 What is published is an explicit allowlist projection (`public_job`, `public_summary`,
 `public_result`, `public_entry`): no local paths, no free-form error or warning text beyond the
@@ -61,7 +62,6 @@ Usage::
 from __future__ import annotations
 
 import bisect
-import contextlib
 import hashlib
 import json
 import math
@@ -84,6 +84,7 @@ import httpx
 import typer
 
 from autoclipper.ffmpeg import ffmpeg_command, ffprobe_command, run_command
+from autoclipper.fsutil import replace_with_retry
 
 if TYPE_CHECKING:
     from fastapi.testclient import TestClient
@@ -107,22 +108,57 @@ POLL_TIMEOUT_S: Final = 900.0
 # The tour opens a clip with at least this many caption lines, unless `--tour` names one.
 TOUR_MIN_LINES: Final = 4
 
-# Web encodes (H.264 + AAC, faststart). The clip keeps 720x1280; the source preview is drawn
-# small in the editor, so 640x360 is enough. Bitrates are capped so a 45 s clip stays near 4 MB.
-CLIP_ENCODE: Final = (
-    "-vf", "scale=720:1280:flags=lanczos", "-r", "30",
-    "-c:v", "libx264", "-preset", "slow", "-crf", "33",
-    "-maxrate", "800k", "-bufsize", "1600k", "-pix_fmt", "yuv420p",
-    "-c:a", "aac", "-b:a", "64k",
-    "-movflags", "+faststart",
-)  # fmt: skip
-SOURCE_ENCODE: Final = (
-    "-vf", "scale=640:360:flags=lanczos", "-r", "30", "-g", "30",
-    "-c:v", "libx264", "-preset", "slow", "-crf", "32",
-    "-maxrate", "500k", "-bufsize", "1000k", "-pix_fmt", "yuv420p",
-    "-c:a", "aac", "-b:a", "48k", "-ac", "1",
-    "-movflags", "+faststart",
-)  # fmt: skip
+# Web encodes (H.264 + AAC, faststart). The clip is 720x1280 and the source video around the
+# moment (the editor's canvas and the timeline) 1280x720, both near 3 Mbit/s: quality-capped
+# (CRF) with a peak cap, so busy gameplay stays sharp and quiet scenes stay small. `--clip-bitrate`
+# and `--source-bitrate` / `--source-height` change them; a 45 s clip is about 15-20 MB.
+DEFAULT_CLIP_BITRATE: Final = "3M"
+DEFAULT_SOURCE_BITRATE: Final = "3M"
+DEFAULT_SOURCE_HEIGHT: Final = 720
+_BITRATE: Final = re.compile(r"^(\d+(?:\.\d+)?)([kM])$")
+
+
+def _bitrate_kbps(bitrate: str) -> int:
+    """`"3M"` or `"2500k"` in kbit/s; ValueError for anything else."""
+    match = _BITRATE.match(bitrate.strip())
+    if match is None:
+        raise ValueError(f"bitrate {bitrate!r} isn't like 3M or 2500k")
+    value = float(match.group(1)) * (1000 if match.group(2) == "M" else 1)
+    if not 100 <= value <= 20_000:
+        raise ValueError(f"bitrate {bitrate!r} is outside 100k-20M")
+    return round(value)
+
+
+def clip_encode(bitrate: str = DEFAULT_CLIP_BITRATE) -> tuple[str, ...]:
+    """FFmpeg output options for a shipped 9:16 clip, peaking near `bitrate`."""
+    kbps = _bitrate_kbps(bitrate)
+    return (
+        "-vf", "scale=720:1280:flags=lanczos", "-r", "30",
+        "-c:v", "libx264", "-preset", "slow", "-crf", "21",
+        "-maxrate", f"{kbps}k", "-bufsize", f"{kbps * 2}k", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "128k",
+        "-movflags", "+faststart",
+    )  # fmt: skip
+
+
+def source_encode(
+    height: int = DEFAULT_SOURCE_HEIGHT, bitrate: str = DEFAULT_SOURCE_BITRATE
+) -> tuple[str, ...]:
+    """FFmpeg output options for the 16:9 video around a moment, `height` px tall."""
+    if height not in (360, 480, 540, 720, 1080):
+        raise ValueError(f"source height {height} isn't one of 360, 480, 540, 720, 1080")
+    kbps = _bitrate_kbps(bitrate)
+    return (
+        "-vf", f"scale=-2:{height}:flags=lanczos", "-r", "30", "-g", "30",
+        "-c:v", "libx264", "-preset", "slow", "-crf", "22",
+        "-maxrate", f"{kbps}k", "-bufsize", f"{kbps * 2}k", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "96k", "-ac", "1",
+        "-movflags", "+faststart",
+    )  # fmt: skip
+
+
+CLIP_ENCODE: Final = clip_encode()
+SOURCE_ENCODE: Final = source_encode()
 
 # Captions screen: slurs and heavy profanity a public sample shouldn't burn in, as whole words
 # (`\w*` where every form of the word counts), matched case-insensitively. A match drops the
@@ -195,7 +231,7 @@ def source_span(
 
 
 def kept_candidates(result: Mapping[str, Any], keep: Sequence[str]) -> dict[str, Any]:
-    """`result` with only the `keep` candidates, each with its original rank, score and grades."""
+    """`result` with only the `keep` candidates in rank order, each with its score and grades."""
     wanted = set(keep)
     return {
         **result,
@@ -417,12 +453,22 @@ def public_result(
     keep: Sequence[str],
     warnings: list[dict[str, str]],
 ) -> dict[str, Any]:
-    """An `AnalysisResult` allowlisted for public shipping, preserving original ranks and scores."""
+    """An `AnalysisResult` allowlisted for public shipping.
+
+    The kept clips keep their order, scores and grades and are numbered 1..N: a clip left out
+    for language leaves no gap in the ranks.
+    """
     wanted = set(keep)
     candidates = [
-        _pick(c, _CANDIDATE_FIELDS)
-        for c in sorted(result.get("candidates") or (), key=lambda item: item["rank"])
-        if c["candidate_id"] in wanted
+        {**_pick(c, _CANDIDATE_FIELDS), "rank": rank}
+        for rank, c in enumerate(
+            (
+                c
+                for c in sorted(result.get("candidates") or (), key=lambda item: item["rank"])
+                if c["candidate_id"] in wanted
+            ),
+            start=1,
+        )
     ]
     out: dict[str, Any] = {
         "schema_version": result.get("schema_version"),
@@ -1121,6 +1167,8 @@ def export_job(
     review: Review,
     transcribe: Transcribe | None,
     tour: str | None = None,
+    clip_options: Sequence[str] = CLIP_ENCODE,
+    source_options: Sequence[str] = SOURCE_ENCODE,
 ) -> tuple[dict[str, Any], list[dict[str, str]], dict[str, Any]]:
     """Write one job's JSON and media into `out`.
 
@@ -1192,9 +1240,9 @@ def export_job(
         api.download(export["download_url"], raw_clip)
         api.download(media["preview"]["url"], raw_source)
         clip_s = float(export["end_s"]) - float(export["start_s"])
-        _encode(raw_clip, clip_path, CLIP_ENCODE, span=None, duration_s=clip_s)
+        _encode(raw_clip, clip_path, clip_options, span=None, duration_s=clip_s)
         offset = float(media["preview"]["media_start_s"])
-        _encode(raw_source, source_path, SOURCE_ENCODE,
+        _encode(raw_source, source_path, source_options,
                 span=(start_s - offset, end_s - offset), duration_s=end_s - start_s)  # fmt: skip
         raw_clip.unlink(missing_ok=True)
         raw_source.unlink(missing_ok=True)
@@ -1791,7 +1839,13 @@ def write_caption_review(
     if previous is not None and previous.is_file():
         try:
             loaded = json.loads(previous.read_text(encoding="utf-8"))
-            if isinstance(loaded, Mapping) and isinstance(loaded.get("exports"), Mapping):
+            # Approvals carry over only from a record of this format: an older one was made
+            # from sheets that could miss cues, so its clips need a fresh look.
+            if (
+                isinstance(loaded, Mapping)
+                and loaded.get("format") == CAPTION_REVIEW_FORMAT
+                and isinstance(loaded.get("exports"), Mapping)
+            ):
                 prior = dict(loaded["exports"])
         except (OSError, json.JSONDecodeError):
             prior = {}
@@ -1891,6 +1945,13 @@ def verify_caption_approval(folder: Path, approval_path: Path) -> None:
     exports = record.get("exports") if isinstance(record, Mapping) else None
     if not isinstance(exports, Mapping):
         raise RuntimeError(f"caption approval record {approval_path} has no 'exports' map")
+    review_format = record.get("format") if isinstance(record, Mapping) else None
+    if review_format != CAPTION_REVIEW_FORMAT:
+        raise RuntimeError(
+            f"caption approval record {approval_path} is format {review_format!r}, not "
+            f"{CAPTION_REVIEW_FORMAT}: rebuild the review (run without --zip) and approve the "
+            "new contact sheets"
+        )
 
     problems: list[str] = []
     for item in manifest.exports:
@@ -1943,11 +2004,17 @@ def _unique_backup_path(target: Path) -> Path:
     raise RuntimeError(f"couldn't pick a unique backup path beside {target}")
 
 
+class RestoreIncompleteError(RuntimeError):
+    """A failed swap whose rollback couldn't put every previous target back."""
+
+
 def commit_staged_paths(swaps: Sequence[tuple[Path, Path]]) -> None:
     """Atomically swap every `(staged, target)` pair; restore ALL prior targets on any failure.
 
     Keeps every backup until every swap finishes, so a failed later move (such as a locked
     `--review-dir` or `--review-log`) rolls back earlier swaps and restores the prior state.
+    Every move waits out a brief Windows lock. When the rollback itself can't restore a target,
+    `RestoreIncompleteError` names it and the backup holding its previous contents (kept).
     """
     backups: list[tuple[Path, Path]] = []
     placed: list[tuple[Path, Path]] = []
@@ -1955,20 +2022,31 @@ def commit_staged_paths(swaps: Sequence[tuple[Path, Path]]) -> None:
         for _staged, target in swaps:
             if target.exists():
                 backup = _unique_backup_path(target)
-                target.replace(backup)
+                replace_with_retry(target, backup)
                 backups.append((backup, target))
         for staged, target in swaps:
-            staged.replace(target)
+            replace_with_retry(staged, target)
             placed.append((staged, target))
-    except BaseException:
+    except BaseException as exc:
+        unrestored: list[str] = []
         for staged, target in reversed(placed):
             if target.exists() and not staged.exists():
-                with contextlib.suppress(OSError):
-                    target.replace(staged)
+                try:
+                    replace_with_retry(target, staged)
+                except OSError:
+                    unrestored.append(f"{target} still holds the new files")
         for backup, target in reversed(backups):
             if backup.exists() and not target.exists():
-                with contextlib.suppress(OSError):
-                    backup.replace(target)
+                try:
+                    replace_with_retry(backup, target)
+                except OSError:
+                    unrestored.append(f"{target} is missing; its previous files are in {backup}")
+            elif backup.exists():
+                unrestored.append(f"{target} wasn't restored; its previous files are in {backup}")
+        if unrestored and isinstance(exc, Exception):
+            raise RestoreIncompleteError(
+                f"{exc}; rolling back failed too, restore by hand: " + "; ".join(unrestored)
+            ) from exc
         raise
     for backup, _target in backups:
         if backup.is_dir():
@@ -2045,6 +2123,15 @@ def main(
     screen_final: Annotated[
         bool, typer.Option(help="Transcribe each final MP4 and screen it again.")
     ] = True,
+    clip_bitrate: Annotated[
+        str, typer.Option(help="Peak video bitrate of the 720x1280 clips (3M, 2500k, ...).")
+    ] = DEFAULT_CLIP_BITRATE,
+    source_bitrate: Annotated[
+        str, typer.Option(help="Peak video bitrate of the 16:9 video around each moment.")
+    ] = DEFAULT_SOURCE_BITRATE,
+    source_height: Annotated[
+        int, typer.Option(help="Height of the 16:9 video around each moment (360-1080).")
+    ] = DEFAULT_SOURCE_HEIGHT,
 ) -> None:
     """Export `job`s from a library into a static sample set, with visual caption review."""
     if pack_only:
@@ -2078,6 +2165,11 @@ def main(
 
     if not job or source_artifacts is None or source_data is None:
         raise typer.BadParameter("--job, --source-artifacts and --source-data are required")
+    try:
+        clip_options = clip_encode(clip_bitrate)
+        source_options = source_encode(source_height, source_bitrate)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from None
     source = Source(source_artifacts.resolve(), source_data.resolve())
     if not source.library.is_file():
         raise typer.BadParameter(f"no library at {source.library}")
@@ -2183,6 +2275,8 @@ def main(
                     review=review,
                     transcribe=transcribe,
                     tour=tours.get(job_id),
+                    clip_options=clip_options,
+                    source_options=source_options,
                 )
                 if summary["candidate_count"] < min_clips:
                     raise RuntimeError(
@@ -2243,7 +2337,10 @@ def main(
         shutil.rmtree(staged_review_dir, ignore_errors=True)
         if staged_log is not None:
             staged_log.unlink(missing_ok=True)
-        typer.echo(f"Error: {exc} (the previous set at {out} is unchanged)", err=True)
+        if isinstance(exc, RestoreIncompleteError):
+            typer.echo(f"Error: {exc}", err=True)
+        else:
+            typer.echo(f"Error: {exc} (the previous set at {out} is unchanged)", err=True)
         raise typer.Exit(1) from None
     except BaseException:
         shutil.rmtree(staged, ignore_errors=True)

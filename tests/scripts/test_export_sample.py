@@ -15,6 +15,7 @@ import pytest
 import typer
 from typer.testing import CliRunner
 
+from autoclipper import fsutil
 from autoclipper.analysis import (
     AnalysisResult,
     AnalysisWarning,
@@ -320,7 +321,7 @@ def fake_encode(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, tuple[float,
     return calls
 
 
-def test_export_job_preserves_original_ranks_screens_captions_and_reports_full_text(
+def test_export_job_renumbers_kept_ranks_screens_captions_and_reports_full_text(
     tmp_path: Path, fake_encode: list[tuple[str, tuple[float, float] | None]]
 ) -> None:
     out, work = tmp_path / "sample", tmp_path / "work"
@@ -348,13 +349,13 @@ def test_export_job_preserves_original_ranks_screens_captions_and_reports_full_t
 
     assert dropped == [{"job_id": JOB_ID, "candidate_id": "c001", "reason": "language"}]
     doc = json.loads((out / "jobs" / f"{JOB_ID}.json").read_text(encoding="utf-8"))
-    # Original ranks and scores are preserved (not renumbered to 1..N).
+    # The kept clips keep their order and scores, numbered 1..N with no gap for c001.
     assert [
         (c["candidate_id"], c["rank"], c["display_score"]) for c in doc["result"]["candidates"]
     ] == [
-        ("c002", 2, 73),
-        ("c003", 3, 85),
-        ("c004", 4, 65),
+        ("c002", 1, 73),
+        ("c003", 2, 85),
+        ("c004", 3, 65),
     ]
     assert curation == {
         "top": 10,
@@ -1655,6 +1656,105 @@ def test_failed_review_swap_rolls_back_sample_and_restores_both_folders(
     assert staged_review.is_dir()
     assert staged_log.is_file()
     assert not list(tmp_path.glob(".*.backup-*"))
+
+
+def test_failed_rollback_names_the_target_and_the_kept_backup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second lock during the rollback is reported with the backup path, never hidden."""
+    monkeypatch.setattr(fsutil, "_RETRIES_LOCKS", False)
+    old_out = tmp_path / "sample_out"
+    old_out.mkdir()
+    (old_out / "state.txt").write_text("old-sample", encoding="utf-8")
+    old_review = tmp_path / "review_out"
+    old_review.mkdir()
+    (old_review / "state.txt").write_text("old-review", encoding="utf-8")
+    staged_out = tmp_path / ".sample_out.staging-1"
+    staged_out.mkdir()
+    staged_review = tmp_path / ".review_out.staging-1"
+    staged_review.mkdir()
+
+    real_replace = Path.replace
+
+    def locked(self: Path, target: Path) -> Path:
+        # Placing the new review fails, and so does moving the new sample back out of the way.
+        if self == staged_review or (self == old_out and target == staged_out):
+            raise PermissionError("simulated Windows lock")
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", locked)
+    with pytest.raises(es.RestoreIncompleteError) as raised:
+        es.commit_staged_paths([(staged_out, old_out), (staged_review, old_review)])
+    monkeypatch.setattr(Path, "replace", real_replace)
+    message = str(raised.value)
+    backups = list(tmp_path.glob(".sample_out.backup-*"))
+    assert len(backups) == 1
+    assert (backups[0] / "state.txt").read_text(encoding="utf-8") == "old-sample"
+    assert str(backups[0]) in message
+    assert str(old_out) in message
+    # The review folder, which nothing held, is back as it was.
+    assert (old_review / "state.txt").read_text(encoding="utf-8") == "old-review"
+
+
+def test_older_review_formats_never_carry_or_pass_approval(
+    tmp_path: Path, make_test_media: Callable[..., Path]
+) -> None:
+    """A format 2 approval (from sheets that could miss cues) needs a fresh review."""
+    sample_dir = tmp_path / "sample"
+    clip_path = make_test_media(
+        name="sample/media/job_x/c004.mp4",
+        duration_s=2.0,
+        video_size=(180, 320),
+        frame_rate=10,
+        tone_hz=None,
+    )
+    _write_minimal_sample_tree(sample_dir, clip_path)
+
+    def page(_video: Path, frame_indices: Sequence[int], target: Path) -> int:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"jpg")
+        return len(frame_indices)
+
+    cues = {"exp_c004": [{"text": "Hi", "start_s": 0.5, "end_s": 1.5}]}
+    record_path = es.write_caption_review(
+        sample_dir, tmp_path / "review", rendered_cues=cues, build_page=page
+    )
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    record["exports"]["exp_c004"]["approved"] = True
+    old = dict(record, format=2)
+    old_path = tmp_path / "old-review.json"
+    old_path.write_text(json.dumps(old), encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="format 2"):
+        es.verify_caption_approval(sample_dir, old_path)
+    fresh = es.write_caption_review(
+        sample_dir, tmp_path / "review2", rendered_cues=cues, previous=old_path, build_page=page
+    )
+    assert json.loads(fresh.read_text(encoding="utf-8"))["exports"]["exp_c004"]["approved"] is False
+
+    # The same record at the current format carries over and packs.
+    record_path.write_text(json.dumps(record), encoding="utf-8")
+    es.verify_caption_approval(sample_dir, record_path)
+    carried = es.write_caption_review(
+        sample_dir, tmp_path / "review3", rendered_cues=cues, previous=record_path, build_page=page
+    )
+    carried_entry = json.loads(carried.read_text(encoding="utf-8"))["exports"]["exp_c004"]
+    assert carried_entry["approved"] is True
+
+
+def test_encode_settings_default_near_3_mbps_and_refuse_bad_values() -> None:
+    clip = es.clip_encode()
+    assert clip[clip.index("-maxrate") + 1] == "3000k"
+    assert "scale=720:1280:flags=lanczos" in clip
+    source = es.source_encode()
+    assert "scale=-2:720:flags=lanczos" in source
+    assert source[source.index("-maxrate") + 1] == "3000k"
+    assert es.clip_encode("2500k")[clip.index("-maxrate") + 1] == "2500k"
+    for bad in ("3", "fast", "50k", "40M"):
+        with pytest.raises(ValueError, match="bitrate"):
+            es.clip_encode(bad)
+    with pytest.raises(ValueError, match="source height"):
+        es.source_encode(height=700)
 
 
 def test_read_rendered_cues_requires_render_tied_sidecar_and_ignores_ass_or_mismatches(
