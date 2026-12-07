@@ -1,7 +1,7 @@
 """Evaluate a scorer's candidates against viewer-clip moments and write a report.
 
-`evaluate` computes, per VOD, hit rate@10 and top-clip recall@10 (docs/ml/evaluation.md § 0 step
-1, § 3), averages them over VODs with 95% bootstrap intervals that resample VODs, and records
+`evaluate` computes, per VOD, hit rate@10, top-clip recall@10 and NDCG@10 (docs/ml/evaluation.md
+§ 3), averages them over VODs with 95% bootstrap intervals that resample VODs, and records
 which VODs were excluded and why. `write_report` saves ``metrics.json`` and ``summary.md`` to a
 run directory, normally ``artifacts/reports/<run_id>/``.
 
@@ -14,13 +14,14 @@ Inputs are Polars frames:
   Its ``clip_position`` column names how clip positions were read; every row must use the same
   rule, and the report records it with its label rules version so v0 and v1 numbers don't mix.
 - **clips:** the ``clips`` table rows of that snapshot (``clip_id``, ``video_id``,
-  ``view_count``), for the 5 most-viewed clips per VOD. A clip listed twice counts once, with
-  its higher view count.
+  ``view_count``), for the 5 most-viewed clips per VOD and each moment's strength (NDCG@10). A
+  clip listed twice counts once, with its higher view count.
 
 The VODs evaluated are those in `video_ids` (the test VODs of the split), by default every VOD
 with candidates; moments of other VODs are ignored, so a dataset-wide moments table is fine. A
 VOD without moments is excluded from both metrics; a VOD whose clip snapshot is flagged
-(``flagged_video_ids``, labeling.md § 7) is excluded from top-clip recall only.
+(``flagged_video_ids``, labeling.md § 7) is excluded from the view-weighted metrics, top-clip
+recall and NDCG, only.
 """
 
 import json
@@ -41,17 +42,21 @@ from autoclipper.eval.metrics import (
     Candidate,
     Moment,
     hit_rate_at_k,
+    moment_strengths,
+    ndcg_at_k,
     top_clip_moments,
     top_clip_recall_at_k,
 )
 from autoclipper.labels.annotations import LABEL_RULES
 
-# 2: adds ``clip_position`` and ``label_rules_version`` (#126).
-REPORT_SCHEMA_VERSION: Final = 2
+# 2: adds ``clip_position`` and ``label_rules_version`` (#126). 3: adds ``ndcg_at_10`` (#346).
+REPORT_SCHEMA_VERSION: Final = 3
 CANDIDATE_COLUMNS: Final = ("video_id", "candidate_id", "start_s", "end_s", "score")
 MOMENT_COLUMNS: Final = ("video_id", "moment_id", "start_s", "end_s", "clip_ids", "clip_position")
 CLIP_COLUMNS: Final = ("clip_id", "video_id", "view_count")
-METRICS: Final = ("hit_rate_at_10", "top_clip_recall_at_10")
+METRICS: Final = ("hit_rate_at_10", "top_clip_recall_at_10", "ndcg_at_10")
+LEGACY_METRICS: Final = METRICS[:2]
+"""The metrics exp-004 to exp-006 report; their runners keep to these so they still reproduce."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,20 +159,24 @@ def evaluate(
         vod_moments = [Moment(r["moment_id"], r["start_s"], r["end_s"]) for r in vod_moment_rows]
         hit = hit_rate_at_k(vod_candidates, vod_moments, k=k, tol_s=TOL_S)
         recall: float | None = None
+        ndcg: float | None = None
         reason: str | None = None
         if not vod_moments:
             reason = "no observed moments"
         elif video_id in flagged:
             reason = "clip snapshot flagged: excluded from view-weighted metrics"
         else:
-            top = top_clip_moments(
-                {r["moment_id"]: r["clip_ids"] for r in vod_moment_rows},
-                views_by_vod.get(video_id, {}),
-                n_clips=TOP_CLIPS,
-            )
+            clip_ids = {r["moment_id"]: r["clip_ids"] for r in vod_moment_rows}
+            views = views_by_vod.get(video_id, {})
+            top = top_clip_moments(clip_ids, views, n_clips=TOP_CLIPS)
             recall = top_clip_recall_at_k(vod_candidates, vod_moments, top, k=k, tol_s=TOL_S)
+            ndcg = ndcg_at_k(
+                vod_candidates, vod_moments, moment_strengths(clip_ids, views), k=k, tol_s=TOL_S
+            )
             if recall is None:
                 reason = "no clip views for top-clip recall"
+            elif ndcg is None:
+                reason = "no positive moment strength for NDCG"
         if reason is not None:
             excluded[video_id] = reason
         rows.append(
@@ -177,6 +186,7 @@ def evaluate(
                 "n_moments": len(vod_moments),
                 "hit_rate_at_10": hit,
                 "top_clip_recall_at_10": recall,
+                "ndcg_at_10": ndcg,
                 "excluded_reason": reason,
             }
         )
@@ -188,6 +198,7 @@ def evaluate(
             "n_moments": pl.Int64,
             "hit_rate_at_10": pl.Float64,
             "top_clip_recall_at_10": pl.Float64,
+            "ndcg_at_10": pl.Float64,
             "excluded_reason": pl.String,
         },
     )
