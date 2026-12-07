@@ -57,9 +57,12 @@ token*.json
 *.avi
 *.flv
 *.m3u8
-# The landing page's short silent walkthrough of the app (about 1.6 MB each; see site/README.md).
+# The landing page's two short silent walkthroughs: the app (about 1.6 MB each) and the sample
+# (under 500 KB each). See site/README.md.
 !site/assets/demo.mp4
 !site/assets/demo.webm
+!site/assets/try-walkthrough.mp4
+!site/assets/try-walkthrough.webm
 # Note: MPEG-TS (.ts) segments are not ignored by extension because .ts is TypeScript.
 # Keep downloads under /data/ (ignored) instead.
 *.wav

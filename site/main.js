@@ -1,25 +1,14 @@
-// Copy buttons for the setup commands. The page works without JavaScript; the
-// buttons stay hidden unless the Clipboard API is available.
+// Outside links: config.js holds the sample app's and the installer's URLs in one place. The
+// hrefs in index.html already carry the same values, so without JavaScript every link still works.
+const SITE = window.AUTOCLIPPER_SITE ?? {};
 (() => {
-  if (!navigator.clipboard) return;
-  for (const button of document.querySelectorAll("[data-copy]")) {
-    const code = button.parentElement.querySelector("code");
-    if (!code) continue;
-    button.hidden = false;
-    button.setAttribute("aria-label", `Copy command: ${code.textContent.split("\n")[0]}`);
-    button.addEventListener("click", async () => {
-      try {
-        await navigator.clipboard.writeText(code.textContent.trim());
-        button.textContent = "Copied";
-        button.dataset.done = "";
-      } catch {
-        button.textContent = "Select and copy";
-      }
-      setTimeout(() => {
-        button.textContent = "Copy";
-        delete button.dataset.done;
-      }, 1800);
-    });
+  const targets = {
+    sample: SITE.sampleApp ? `${SITE.sampleApp.replace(/\/+$/, "")}/?tour=1` : null,
+    download: SITE.download ?? null,
+  };
+  for (const link of document.querySelectorAll("a[data-link]")) {
+    const href = targets[link.dataset.link];
+    if (href) link.href = href;
   }
 })();
 
@@ -98,6 +87,7 @@ const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
     ".section-head",
     ".clips > li",
     ".steps > li",
+    ".try-media",
     ".demo",
     ".screens > .screen",
     ".get-card",
@@ -198,4 +188,209 @@ const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
     { rootMargin: "200px 0px", threshold: 0.25 },
   ).observe(video);
   reduce.addEventListener("change", sync);
+})();
+
+// Clip loops: each tile in "Ten clips, ready to post" plays a few muted seconds of its clip from
+// the sample app (config.js), only while it's on screen and only without reduced motion. The
+// still under it stays as the poster, and stays alone if the clip can't load. The round button
+// beside the heading pauses and resumes all three; the choice holds while scrolling and, for the
+// rest of the visit, across reloads.
+(() => {
+  const loops = Array.isArray(SITE.loops) ? SITE.loops : [];
+  const base = (SITE.sampleApp ?? "").replace(/\/+$/, "");
+  const tiles = [...document.querySelectorAll("[data-loop]")];
+  if (!base || !loops.length || !tiles.length || !("IntersectionObserver" in window)) return;
+
+  const players = new Map();
+  const toggle = document.querySelector("[data-loop-toggle]");
+  const STORE = "autoclipper-clips-paused";
+  let stopped = false;
+  try {
+    stopped = sessionStorage.getItem(STORE) === "1";
+  } catch {
+    // Storage can be blocked; the button still works for this page view.
+  }
+  const showToggle = () => {
+    if (!toggle) return;
+    toggle.hidden = reduceMotion.matches;
+    toggle.toggleAttribute("data-paused", stopped);
+    toggle.setAttribute("aria-label", stopped ? "Play the clips" : "Pause the clips");
+  };
+
+  const make = (tile) => {
+    const loop = loops[Number(tile.dataset.loop)];
+    if (!loop?.path) return null;
+    const from = Number(loop.from) || 0;
+    const to = Number(loop.to) || 0;
+    const video = document.createElement("video");
+    video.muted = true;
+    video.defaultMuted = true;
+    video.playsInline = true;
+    video.preload = "auto";
+    video.setAttribute("muted", "");
+    video.setAttribute("playsinline", "");
+    video.setAttribute("aria-hidden", "true");
+    video.tabIndex = -1;
+    video.disablePictureInPicture = true;
+    video.src = `${base}/${loop.path.replace(/^\/+/, "")}#t=${from}`;
+    const restart = () => {
+      video.currentTime = from;
+    };
+    video.addEventListener("timeupdate", () => {
+      if (to > from && video.currentTime >= to) restart();
+    });
+    video.addEventListener("ended", () => {
+      restart();
+      video.play().catch(() => {});
+    });
+    video.addEventListener("playing", () => {
+      video.classList.add("is-playing");
+      showToggle();
+    });
+    video.addEventListener("error", () => {
+      players.set(tile, null);
+      video.remove();
+    });
+    tile.append(video);
+    return video;
+  };
+
+  const sync = (tile, visible) => {
+    let video = players.get(tile);
+    if (video === null) return; // it failed to load: the still stays
+    if (visible && !stopped && !reduceMotion.matches && document.visibilityState === "visible") {
+      if (!video) {
+        video = make(tile);
+        players.set(tile, video);
+        if (!video) return;
+      }
+      video.play().catch(() => {});
+    } else if (video && !video.paused) {
+      video.pause();
+    }
+  };
+
+  const visible = new Set();
+  const observer = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) visible.add(entry.target);
+        else visible.delete(entry.target);
+        sync(entry.target, entry.isIntersecting);
+      }
+    },
+    { threshold: 0.35 },
+  );
+  tiles.forEach((tile) => observer.observe(tile));
+  const syncAll = () => tiles.forEach((tile) => sync(tile, visible.has(tile)));
+  document.addEventListener("visibilitychange", syncAll);
+  // Paused before any clip ever played: show the button anyway, so the clips can be started.
+  if (stopped && !reduceMotion.matches) showToggle();
+  toggle?.addEventListener("click", () => {
+    stopped = !stopped;
+    try {
+      sessionStorage.setItem(STORE, stopped ? "1" : "0");
+    } catch {
+      // Not remembered across reloads; the page still pauses.
+    }
+    showToggle();
+    syncAll();
+  });
+  reduceMotion.addEventListener("change", () => {
+    if (toggle && reduceMotion.matches) toggle.hidden = true;
+    syncAll();
+    // With reduced motion switched on mid-visit, go back to the stills.
+    if (reduceMotion.matches) {
+      for (const video of players.values()) video?.classList.remove("is-playing");
+    }
+  });
+})();
+
+// Try it yourself: a short, muted walkthrough of the sample loops over the picture while it's on
+// screen. Like the clip loops it never loads with reduced motion, the picture stays if the video
+// can't play, and the round button on its corner pauses it for the rest of the visit.
+(() => {
+  const link = document.querySelector("[data-walkthrough]");
+  const toggle = document.querySelector("[data-walk-toggle]");
+  if (!link || !("IntersectionObserver" in window)) return;
+  const STORE = "autoclipper-walkthrough-paused";
+  let stopped = false;
+  try {
+    stopped = sessionStorage.getItem(STORE) === "1";
+  } catch {
+    // Storage can be blocked; the button still works for this page view.
+  }
+  let video = null;
+  let failed = false;
+  let visible = false;
+
+  const showToggle = () => {
+    if (!toggle) return;
+    toggle.hidden = reduceMotion.matches || failed;
+    toggle.toggleAttribute("data-paused", stopped);
+    toggle.setAttribute("aria-label", stopped ? "Play the walkthrough" : "Pause the walkthrough");
+  };
+  const make = () => {
+    const base = link.dataset.walkthrough;
+    const probe = document.createElement("video");
+    const webm = probe.canPlayType('video/webm; codecs="vp9"');
+    video = document.createElement("video");
+    video.muted = true;
+    video.defaultMuted = true;
+    video.playsInline = true;
+    video.loop = true;
+    video.preload = "auto";
+    video.setAttribute("muted", "");
+    video.setAttribute("playsinline", "");
+    video.setAttribute("aria-hidden", "true");
+    video.tabIndex = -1;
+    video.disablePictureInPicture = true;
+    video.src = `${base}.${webm ? "webm" : "mp4"}`;
+    video.addEventListener("playing", () => {
+      video.classList.add("is-playing");
+      showToggle();
+    });
+    video.addEventListener("error", () => {
+      failed = true;
+      video.remove();
+      showToggle();
+    });
+    link.append(video);
+  };
+  const sync = () => {
+    if (failed) return;
+    if (visible && !stopped && !reduceMotion.matches && document.visibilityState === "visible") {
+      if (!video) make();
+      video.play().catch(() => {});
+    } else if (video && !video.paused) {
+      video.pause();
+    }
+  };
+
+  new IntersectionObserver(
+    (entries) => {
+      visible = entries.some((entry) => entry.isIntersecting);
+      sync();
+    },
+    { threshold: 0.35 },
+  ).observe(link);
+  document.addEventListener("visibilitychange", sync);
+  if (stopped && !reduceMotion.matches) showToggle();
+  toggle?.addEventListener("click", () => {
+    stopped = !stopped;
+    try {
+      sessionStorage.setItem(STORE, stopped ? "1" : "0");
+    } catch {
+      // Not remembered across reloads; the walkthrough still pauses.
+    }
+    showToggle();
+    sync();
+  });
+  reduceMotion.addEventListener("change", () => {
+    if (reduceMotion.matches) {
+      video?.classList.remove("is-playing");
+      if (toggle) toggle.hidden = true;
+    }
+    sync();
+  });
 })();

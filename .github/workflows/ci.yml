@@ -1,8 +1,9 @@
 name: CI
 
 on:
-  # Pull requests that change only docs, the landing page or the web app skip this workflow (the
-  # web app has web.yml and e2e.yml). No test reads those files. Every push to main runs it.
+  # Pull requests that change only docs, the landing page or the web app skip this workflow. The
+  # web app has web.yml and e2e.yml; the landing page has site.yml, which runs tests/test_site.py
+  # (the only test that reads site/). Every push to main runs this workflow.
   # If these jobs ever become required status checks, docs-only PRs would wait forever for them:
   # replace this filter with a job that always reports (e.g. a paths check inside the job).
   pull_request:
