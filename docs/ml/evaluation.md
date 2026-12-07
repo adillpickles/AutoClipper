@@ -88,6 +88,8 @@ The first verdict that applies:
 
 The bars are about half of the room between each reference (25.8% and 39.1% in exp-007) and the roughly 55–60% ceiling of a model that reads chat and audio reactions. With more than four streamers, "better on every streamer" becomes "better on at least 80% of them".
 
+**Result ([exp-008](../../experiments/exp-008-view-ranker/README.md)):** the view ranker scored 42.2%. Against the rules: a clear win (+16.4 points, interval +3.3 to +30.1, 3 of 4 streamers), not a big win. Against untuned LightGBM: no clear difference (+3.2, −7.1 to +14.6), and none against its best seed or its 5-seed average (44.6%).
+
 ## 4. Window-level diagnostics
 
 | Metric | Definition | Role |
@@ -201,6 +203,12 @@ Template table:
   and `chat_loudness_rules` with streamers better/worse, and § 3a's verdict per
   model. exp-004 to exp-006's runners keep to hit rate@10 and top-clip recall@10
   (`LEGACY_METRICS`), so their `metrics.json` still reproduce byte for byte.
+- `scripts/evaluate_view_ranker.py` (#371, [exp-008](../../experiments/exp-008-view-ranker/README.md))
+  reuses that rotation for the view ranker: it scores the two references, LightGBM's
+  best seed and 5-seed average and the view ranker's variants, adds strict top-clip
+  recall@10 (`autoclipper.eval.metrics.strict_top_clip_recall_at_k`), the t interval
+  over streamer means and § 3c's verdict against each reference, and with
+  `--reference-metrics` fails unless the reference rows reproduce exp-007.
 - The evaluation CLI accepts an existing candidate table and writes
   `artifacts/reports/<run_id>/metrics.json` plus a Markdown summary
   (`summary.md`) with the dataset version, the moments' label rules version and

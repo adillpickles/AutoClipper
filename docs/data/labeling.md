@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Adopted. Current rules: `v1` (viewer-clip positions read as clip ends, #126); `v0` stays buildable for comparison (§ 9). Tune the numbers (window size, lag, buffers) from the pilot data and bump the version when they change. |
-| **Last updated** | 2026-11-28 |
+| **Last updated** | 2026-12-06 |
 
 Viewer clips are **noisy, incomplete positive labels**: a clip says viewers cared about a stretch of the VOD; no clip doesn't mean nobody would. These rules turn clips into training and evaluation labels. Analyzing a new VOD never needs them.
 
@@ -86,6 +86,23 @@ Buffer rows have null `sample_weight`. Immature captures retain binary annotatio
 but have null strengths/weights and no training-eligible rows. This weighting fills
 in the previously configurable v0 default and is the same in `v1`, which changes only
 where clips are (§ 2).
+
+## 4a. View grades (#371)
+
+A second, graded label for the opt-in [view ranker](../ml/modeling-plan.md#2a-view-ranker-371). It is computed at training time from the pinned clip snapshot and is not a column of `window_labels`, so dataset `v1` is unchanged.
+
+1. Rank a VOD's clips by `view_count`, most viewed first; ties go to the smaller `clip_id`. A clip listed twice counts once, with its higher view count. Clips without a position keep their rank.
+2. A window's grade comes from the best-ranked clip whose **own** interval (§ 2, not the merged moment) overlaps it:
+
+| Grade | Best overlapping clip |
+|---|---|
+| 4 | One of the VOD's 3 most-viewed clips |
+| 3 | 4th or 5th |
+| 2 | 6th to 20th |
+| 1 | Any other clip |
+| 0 | No clip |
+
+Why the clip's own interval: a moment merges every overlapping clip and can run for minutes, so grading the whole moment would mark windows far from what viewers watched. Why ranks within the VOD: views differ by orders of magnitude between channels, and the model ranks one VOD's windows against each other. Implemented in `autoclipper.labels.view_grades.view_grades` (version `view-grades-v1`, recorded in a run's `run.json`).
 
 ## 5. Chat lag
 
