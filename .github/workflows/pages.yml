@@ -31,12 +31,12 @@ jobs:
           <html lang="en">
             <head>
               <meta charset="utf-8">
-              <meta http-equiv="refresh" content="0; url=https://autoclipper-site.vercel.app/">
-              <link rel="canonical" href="https://autoclipper-site.vercel.app/">
+              <meta http-equiv="refresh" content="0; url=https://getautoclipper.vercel.app/">
+              <link rel="canonical" href="https://getautoclipper.vercel.app/">
               <title>AutoClipper</title>
             </head>
             <body>
-              <p>AutoClipper has moved. <a href="https://autoclipper-site.vercel.app/">Open AutoClipper</a>.</p>
+              <p>AutoClipper has moved. <a href="https://getautoclipper.vercel.app/">Open AutoClipper</a>.</p>
             </body>
           </html>
           HTML

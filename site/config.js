@@ -3,7 +3,7 @@
 // for visitors without JavaScript; tests/test_site.py fails if the two drift apart.
 window.AUTOCLIPPER_SITE = {
   // The hosted sample app. "Try it" opens `<sampleApp>/?tour=1`, which starts its tour.
-  sampleApp: "https://autoclipper-sample.vercel.app",
+  sampleApp: "https://tryautoclipper.vercel.app",
 
   // The Windows installer from the latest GitHub release.
   download:
