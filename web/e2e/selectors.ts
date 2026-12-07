@@ -8,6 +8,7 @@ export { editorPage } from "./selectors/editor";
 export { highlightsDialog } from "./selectors/highlights";
 export { libraryPage } from "./selectors/library";
 export { readMomentCount, resultsPage } from "./selectors/results";
+export { samplePage } from "./selectors/sample";
 export { settingsPage } from "./selectors/settings";
 export { setupPage } from "./selectors/setup";
 export { appNav, shell } from "./selectors/shell";

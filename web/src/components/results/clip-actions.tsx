@@ -5,6 +5,8 @@
 // and Share wait for the finished file; Edit always works. A clip nobody has asked for yet
 // (`idle`, a job that made no clips) has "Render" in Download's place, which starts it.
 
+import { useRouter } from "next/navigation";
+
 import { ShareMenu } from "@/components/share-menu";
 import { Button, ButtonLink, buttonClasses } from "@/components/ui/button";
 import {
@@ -20,6 +22,7 @@ import type { Candidate, VodSummary } from "@/lib/api/types";
 import { isClipReady, type ClipExport } from "@/lib/clip-export";
 import { buildClipFilename } from "@/lib/filenames";
 import { titleFor } from "@/lib/reason";
+import { sampleTourRunning } from "@/lib/sample-mode";
 
 type Vod = Pick<
   VodSummary,
@@ -73,6 +76,8 @@ export function ClipLabeledActions({
   onRender,
 }: Omit<ActionProps, "variant" | "size">) {
   const subject = `clip ${candidate.rank}`;
+  const router = useRouter();
+  const edit = editHref(jobId, candidate);
   const ready = isClipReady(clip);
   const filename = clipFilename(candidate, clip, vod);
   return (
@@ -134,8 +139,25 @@ export function ClipLabeledActions({
       <ButtonLink
         variant="secondary"
         size="lg"
-        href={editHref(jobId, candidate)}
+        href={edit}
         aria-label={`Edit ${subject}`}
+        data-tour="clip-edit"
+        onClick={(event) => {
+          // The sample tour keeps Back for leaving it: the editor replaces the page.
+          if (
+            event.defaultPrevented ||
+            event.button !== 0 ||
+            event.metaKey ||
+            event.ctrlKey ||
+            event.shiftKey ||
+            event.altKey ||
+            !sampleTourRunning()
+          ) {
+            return;
+          }
+          event.preventDefault();
+          router.replace(edit);
+        }}
         // Snug on a phone, where the three share 343px, evenly spaced; at the end from 640px.
         className="max-sm:px-3.5 sm:ml-auto"
       >

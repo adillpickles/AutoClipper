@@ -20,6 +20,11 @@ import type { JobSummary } from "@/lib/api/types";
 import { formatTime } from "@/lib/format";
 import { libraryUrl } from "@/lib/library";
 
+/** The header's glow spans the page column: from its own box out to the column's edges. */
+const GLOW_INSET = {
+  insetInline: "calc((100% - var(--app-main-w, calc(100% + 4rem))) / 2)",
+} as const;
+
 /** What the hero shows of the job's summary (§ 3.7); older servers may leave some out. */
 export type HeroSummary =
   | (Pick<
@@ -72,7 +77,9 @@ export function VodHero({
         // the finished header.
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute -inset-x-4 top-[calc(-3rem-var(--app-topbar-h,3rem))] -bottom-10 -z-10 overflow-hidden sm:-inset-x-8"
+          className="pointer-events-none absolute top-[calc(-3rem-var(--app-topbar-h,3rem))] -bottom-10 -z-10 overflow-hidden"
+          // Out to the page column's edges (`--app-main-w`), even where the page caps its width.
+          style={GLOW_INSET}
         >
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img

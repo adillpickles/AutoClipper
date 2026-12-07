@@ -1611,6 +1611,7 @@ def serve(
         export_region=settings.export_region,
         export_facecam_region=settings.export_facecam_region,
         channel_layouts=load_channel_stacked_layouts(channels),
+        record_rendered_captions=settings.record_rendered_captions,
         **options,
     )
     api = create_app(

@@ -297,7 +297,23 @@
   --animate-drawer-in: drawer-in 250ms var(--ease-out) both;
   --animate-sheen: sheen 1.6s ease-in-out infinite;
   --animate-signal-rise: signal-rise 700ms var(--ease-out) both;
+  --animate-tour-pulse: tour-pulse 1.4s ease-in-out infinite;
+  /* The guided tour's dim and card fading in after it stepped aside (calm, not sluggish). */
+  --animate-tour-dim-in: scrim-in 450ms ease-out both;
+  --animate-tour-card-in: rise-in 300ms var(--ease-out) both;
+  /* The tour card's text fading in over its skeleton once the moment after an action ends. */
+  --animate-tour-text-in: scrim-in 250ms ease-out both;
 
+  /* The guided tour's ring while it waits for the visitor to act: a soft accent halo. */
+  @keyframes tour-pulse {
+    0%,
+    100% {
+      box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent);
+    }
+    50% {
+      box-shadow: 0 0 0 8px color-mix(in srgb, var(--accent) 0%, transparent);
+    }
+  }
   @keyframes rise-in {
     from {
       transform: translateY(6px);

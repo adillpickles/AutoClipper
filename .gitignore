@@ -98,6 +98,10 @@ coverage.xml
 .hypothesis/
 
 # --- Node / web --------------------------------------------------------------
+# The web app's sample sets (#347): real clips from scripts/export_sample.py or the release
+# asset (web/scripts/fetch-sample.mjs), and the synthetic one the e2e tests build.
+/web/public/sample/
+/web/public/sample-test/
 node_modules/
 .next/
 out/

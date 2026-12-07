@@ -13,13 +13,20 @@
 //   and says what it has; "Try again" starts over.
 //
 // Mock data (the browser mock or a `--jobs mock` server) never loads Twitch: its VOD IDs are made
-// up, and tests must not load third-party scripts.
+// up, and tests must not load third-party scripts. Neither does sample mode (#347): its analyses
+// are real, but the page stays free of third-party players, and the video around each moment
+// is in the sample.
 
 import { coversWholeVod, type PreviewSource } from "./use-preview-media";
 
 /** Who answers the app's requests: `pending` until known. */
 export type Runner =
-  "pending" | "browser-mock" | "server-mock" | "pipeline" | "unreachable";
+  | "pending"
+  | "browser-mock"
+  | "server-mock"
+  | "sample"
+  | "pipeline"
+  | "unreachable";
 
 /** How the Twitch player is doing, once it was asked for. */
 export type TwitchStatus = "idle" | "loading" | "ready" | "failed" | "timeout";
@@ -42,6 +49,11 @@ export const MOCK_NOTE =
 
 export const MOCK_NO_VIDEO_NOTE =
   "Sample data: this example has no video to play.";
+
+export const SAMPLE_NOTE =
+  "Sample: the video around each top moment plays here. The whole stream is on Twitch.";
+
+export const SAMPLE_NO_VIDEO_NOTE = "Sample: this stream has no video here.";
 
 /** Why Twitch isn't playing, ending in what plays instead. */
 function why(reason: string, hasMoments: boolean): string {
@@ -106,7 +118,13 @@ function twitchBlocked({
  */
 export function wantsPreviews(inputs: PlayerInputs): boolean {
   const { runner, localFile = false } = inputs;
-  if (runner === "browser-mock" || runner === "server-mock") return true;
+  if (
+    runner === "browser-mock" ||
+    runner === "server-mock" ||
+    runner === "sample"
+  ) {
+    return true;
+  }
   if (runner === "pending") return false;
   if (runner === "pipeline" && localFile) return true;
   return twitchBlocked(inputs) !== null;
@@ -132,6 +150,11 @@ export function playerMode(inputs: PlayerInputs): PlayerMode {
     if (hasMoments) return { kind: "file", note: MOCK_NOTE };
     if (waitForPreviews) return { kind: "pending" };
     return { kind: "none", note: MOCK_NO_VIDEO_NOTE };
+  }
+  if (runner === "sample") {
+    if (hasMoments) return { kind: "file", note: SAMPLE_NOTE };
+    if (waitForPreviews) return { kind: "pending" };
+    return { kind: "none", note: SAMPLE_NO_VIDEO_NOTE };
   }
   if (runner === "pending" && !gaveUp) return { kind: "pending" };
 

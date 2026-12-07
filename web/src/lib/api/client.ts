@@ -1,11 +1,22 @@
 // The one typed client for the backend API (docs/architecture/api-contract.md). Components call
 // it, never `fetch`; failures are `ApiRequestError`s (`@/lib/api/errors`). Set
 // `NEXT_PUBLIC_API_ORIGIN` (e.g. `http://127.0.0.1:8000`) to talk to `autoclipper serve`; leave
-// it unset (or set `NEXT_PUBLIC_API_MODE=mock`) to stay in browser mock mode (#33).
+// it unset (or set `NEXT_PUBLIC_API_MODE=mock`) to stay in browser mock mode (#33), or set
+// `NEXT_PUBLIC_API_MODE=sample` to serve the read-only sample analyses (#347).
 
 import { ApiRequestError } from "@/lib/api/errors";
 import { withJobEvents } from "@/lib/api/events";
 import { createHttpClient } from "@/lib/api/http";
+import {
+  apiMode,
+  isDesktopConfigMissing,
+  isMockMode,
+  isSampleMode,
+  resolveApiOrigin,
+  type ApiClientConfig,
+  type ApiMode,
+  type RuntimeApiConfig,
+} from "@/lib/api/mode";
 import { TOP_CLIPS } from "@/lib/top-clips";
 import type {
   AnalysisResult,
@@ -128,85 +139,36 @@ export interface ApiClient {
 /** How often to poll status endpoints while work is queued or running (§ 9.1). */
 export const POLL_INTERVAL_MS = 2000;
 
-export interface ApiClientConfig {
-  origin?: string;
-  mode?: string;
-  desktop?: boolean;
-}
-
-export interface RuntimeApiConfig {
-  apiOrigin?: string;
-  apiMode?: string;
-}
+export {
+  apiMode,
+  isDesktopConfigMissing,
+  isMockMode,
+  isSampleMode,
+  resolveApiOrigin,
+  type ApiClientConfig,
+  type ApiMode,
+  type RuntimeApiConfig,
+};
 
 export const DESKTOP_CONFIG_MISSING_MESSAGE =
   "AutoClipper couldn't load its local server settings. Close AutoClipper and open it again.";
 
-declare global {
-  interface Window {
-    __AUTOCLIPPER_RUNTIME_CONFIG__?: RuntimeApiConfig;
-  }
-}
-
-function runtimeConfig(): RuntimeApiConfig | undefined {
-  if (typeof window === "undefined") return undefined;
-  return window.__AUTOCLIPPER_RUNTIME_CONFIG__;
-}
-
-type ResolvedTarget =
-  | { mode: "http"; origin: string }
-  | { mode: "mock" }
-  | { mode: "desktop-error" };
-
-function resolveClientTarget(config?: ApiClientConfig): ResolvedTarget {
-  const runtime = runtimeConfig();
-  const mode = (
-    config?.mode ??
-    runtime?.apiMode ??
-    process.env.NEXT_PUBLIC_API_MODE ??
-    ""
-  )
-    .trim()
-    .toLowerCase();
-  if (mode === "mock") return { mode: "mock" };
-  const origin = (
-    config?.origin ??
-    runtime?.apiOrigin ??
-    process.env.NEXT_PUBLIC_API_ORIGIN ??
-    ""
-  ).trim();
-  if (origin.length > 0) return { mode: "http", origin };
-  const desktop =
-    config?.desktop ?? process.env.NEXT_PUBLIC_DESKTOP_APP === "1";
-  if (desktop || mode === "http") return { mode: "desktop-error" };
-  return { mode: "mock" };
-}
-
-/** Resolve the configured API origin, or `null` when HTTP isn't configured. */
-export function resolveApiOrigin(config?: ApiClientConfig): string | null {
-  const target = resolveClientTarget(config);
-  return target.mode === "http" ? target.origin : null;
-}
-
-/** Whether a packaged desktop build is missing its runtime backend configuration (#70). */
-export function isDesktopConfigMissing(config?: ApiClientConfig): boolean {
-  return resolveClientTarget(config).mode === "desktop-error";
-}
-
-/** Whether the app is using the in-browser mock client rather than an HTTP backend. */
-export function isMockMode(config?: ApiClientConfig): boolean {
-  return resolveClientTarget(config).mode === "mock";
-}
-
-/** Build either the HTTP client, the desktop config error client, or the in-browser mock client. */
+/**
+ * Build the HTTP client, the desktop config error client (#70), the in-browser mock client or the
+ * sample client from configuration.
+ */
 export function createApiClient(
   config?: ApiClientConfig,
   fetchImpl?: typeof fetch,
 ): ApiClient {
-  const target = resolveClientTarget(config);
-  if (target.mode === "http") return createHttpClient(target.origin, fetchImpl);
-  if (target.mode === "desktop-error") return createDesktopConfigErrorClient();
-  return createLazyMockClient();
+  const origin = resolveApiOrigin(config);
+  if (origin !== null) return createHttpClient(origin, fetchImpl);
+  if (isDesktopConfigMissing(config)) return createDesktopConfigErrorClient();
+  return apiMode(config) === "sample"
+    ? createLazyClient(() =>
+        import("@/lib/api/sample").then((m) => m.createSampleClient()),
+      )
+    : createLazyMockClient();
 }
 
 function createDesktopConfigErrorClient(): ApiClient {
@@ -228,14 +190,23 @@ function createDesktopConfigErrorClient(): ApiClient {
 
 /**
  * The in-browser mock client, loaded in its own chunk on first use (#241): it and its fixtures
- * would otherwise ship on every page of a build that talks to a real backend. Every method
- * except `resolveUrl` returns a promise, so each one waits for the module and then calls it.
+ * would otherwise ship on every page of a build that talks to a real backend.
  */
 function createLazyMockClient(): ApiClient {
   // Finished jobs render their top clips (and highlights video) by themselves, as on a server.
-  const loaded = import("@/lib/api/mock").then((m) =>
-    m.createMockClient(undefined, undefined, { autoExportTop: TOP_CLIPS }),
+  return createLazyClient(() =>
+    import("@/lib/api/mock").then((m) =>
+      m.createMockClient(undefined, undefined, { autoExportTop: TOP_CLIPS }),
+    ),
   );
+}
+
+/**
+ * A client loaded in its own chunk on first use. Every method except `resolveUrl` returns a
+ * promise, so each one waits for the module and then calls it.
+ */
+function createLazyClient(load: () => Promise<ApiClient>): ApiClient {
+  const loaded = load();
   // Don't let a failed chunk load surface as an unhandled rejection; calls still reject.
   loaded.catch(() => {});
   return new Proxy({} as ApiClient, {

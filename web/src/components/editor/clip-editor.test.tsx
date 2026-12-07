@@ -592,6 +592,44 @@ describe("ClipEditor", () => {
     expect(api.createExport).not.toHaveBeenCalled();
   });
 
+  it("keeps the sample's jump to a spoken line when the preview loads after it", async () => {
+    vi.stubEnv("NEXT_PUBLIC_API_MODE", "sample");
+    try {
+      api.getResult.mockResolvedValue(RESULT);
+      api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);
+      api.getClipCaptions.mockResolvedValue({
+        status: "ready",
+        export_id: "exp_1",
+        start_s: 118,
+        end_s: 148,
+        lines: [{ text: "later words", start_s: 130, end_s: 132, words: [] }],
+      } satisfies ClipCaptions);
+
+      render(<ClipEditor />);
+      await readyCanvas();
+      const video = document.querySelector<HTMLVideoElement>(
+        'video[src="/mock-media/preview.mp4"]',
+      );
+      expect(video?.readyState).toBe(0);
+      await vi.waitFor(() =>
+        expect(
+          screen
+            .getByTestId("caption-sample")
+            .getAttribute("data-caption-source"),
+        ).toBe("clip"),
+      );
+
+      // Captions opens before the video has its metadata: the jump waits for it.
+      fireEvent.click(
+        screen.getAllByRole("button", { name: /^captions$/i })[0],
+      );
+      fireEvent.loadedMetadata(video!);
+      expect(video!.currentTime).toBe(131 - 88);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("starts on Fill for a job without a layout, even with a facecam, so an untouched export is the automatic one (#268)", async () => {
     api.getResult.mockResolvedValue(RESULT);
     api.getCandidateMedia.mockResolvedValue(AVAILABLE_MEDIA);

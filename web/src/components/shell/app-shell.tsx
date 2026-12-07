@@ -118,6 +118,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   const { jobs, refresh } = useActiveJobs();
   const [bar, setBar] = useState<HTMLElement | null>(null);
   const [barHeight, setBarHeight] = useState<number | null>(null);
+  const [column, setColumn] = useState<HTMLElement | null>(null);
+  const [columnWidth, setColumnWidth] = useState<number | null>(null);
 
   // The top bar's height, for the backdrops that reach up behind it (`--app-topbar-h`).
   useEffect(() => {
@@ -130,6 +132,18 @@ export function AppShell({ children }: { children: ReactNode }) {
     return () => observer.disconnect();
   }, [bar]);
 
+  // The page column's width, so page backdrops (`--app-main-w`) reach its edges even where a page
+  // caps its own width on a very wide screen.
+  useEffect(() => {
+    if (!column) return;
+    const measure = () => setColumnWidth(column.clientWidth);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(column);
+    return () => observer.disconnect();
+  }, [column]);
+
   return (
     <TopBarSlotContext.Provider value={slot}>
       <ActiveJobsContext.Provider value={jobs}>
@@ -140,13 +154,18 @@ export function AppShell({ children }: { children: ReactNode }) {
         <div
           className="flex min-h-dvh w-full"
           style={
-            barHeight === null
-              ? undefined
-              : ({ "--app-topbar-h": `${barHeight}px` } as CSSProperties)
+            {
+              ...(barHeight === null
+                ? {}
+                : { "--app-topbar-h": `${barHeight}px` }),
+              ...(columnWidth === null
+                ? {}
+                : { "--app-main-w": `${columnWidth}px` }),
+            } as CSSProperties
           }
         >
           <Sidebar />
-          <div className="flex min-w-0 flex-1 flex-col">
+          <div ref={setColumn} className="flex min-w-0 flex-1 flex-col">
             <TopBar
               drawerOpen={drawerOpen}
               onOpenDrawer={() => setDrawerOpen(true)}

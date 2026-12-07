@@ -10,6 +10,7 @@ import {
 } from "@/components/channels/auto-process";
 import { useToast } from "@/components/ui/toast";
 import { getApiClient } from "@/lib/api/client";
+import { isSampleMode } from "@/lib/api/mode";
 
 /** "Queued 2 new VODs from user_001." */
 export function autoQueuedMessage(queued: readonly AutoQueued[]): string {
@@ -37,6 +38,8 @@ export function AutoProcessor() {
   }, [show]);
 
   useEffect(() => {
+    // Sample mode (#347) has no server to queue on and no channels to check.
+    if (isSampleMode()) return;
     let alive = true;
     let running = false;
     let timer: ReturnType<typeof setTimeout> | undefined;

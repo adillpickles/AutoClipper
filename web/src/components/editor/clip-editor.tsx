@@ -83,6 +83,7 @@ import {
   type SetupLayout,
 } from "@/lib/profiles";
 import { reasonFor, signalDetailsFor, titleFor } from "@/lib/reason";
+import { isSampleBlocked, isSampleMode } from "@/lib/sample-mode";
 import {
   clipContextOf,
   displayScores,
@@ -285,6 +286,8 @@ export function ClipEditor() {
   const [lead, setLead] = useState<HTMLVideoElement | null>(null);
   const [playing, setPlaying] = useState(false);
   const [playheadS, setPlayheadS] = useState(0);
+  // A seek asked for before the preview loaded its metadata, applied once it has.
+  const pendingSeekS = useRef<number | null>(null);
   // The words the clip's render burned in (§ 6.9); `none` keeps the labelled sample.
   const [clipCaptions, setClipCaptions] = useState<ClipCaptionsState>({
     status: "loading",
@@ -868,8 +871,31 @@ export function ClipEditor() {
       return;
     }
     const clamped = Math.min(mediaEndS, Math.max(mediaStartS, vodTimeS));
+    // Before its metadata the video can't seek yet, and loading it would start at the trim.
+    pendingSeekS.current = element.readyState === 0 ? clamped : null;
     element.currentTime = Math.max(0, clamped - mediaStartS);
     setPlayheadS(clamped);
+  }
+
+  /**
+   * Sample mode (#347): opening Captions on a silent frame moves the paused preview onto the
+   * clip's first spoken line, so a colour picked next shows on real words straight away.
+   */
+  function showSpokenCaption() {
+    if (!isSampleMode() || playing || clipCaptions.status !== "ready") return;
+    const lines = clipCaptions.lines;
+    if (
+      lines.some((line) => line.start_s <= playheadS && playheadS < line.end_s)
+    ) {
+      return;
+    }
+    const first = lines.find(
+      (line) => line.end_s > trim.startS && line.start_s < trim.endS,
+    );
+    if (!first) return;
+    const start = Math.max(first.start_s, trim.startS);
+    const end = Math.min(first.end_s, trim.endS);
+    seekToVodTime(start + (end - start) / 2);
   }
 
   function togglePlay() {
@@ -909,7 +935,7 @@ export function ClipEditor() {
     if (element.videoWidth > 0 && element.videoHeight > 0) {
       setVideoSize({ width: element.videoWidth, height: element.videoHeight });
     }
-    seekToVodTime(trim.startS);
+    seekToVodTime(pendingSeekS.current ?? trim.startS);
   }
 
   function clearStaleRender() {
@@ -1065,7 +1091,9 @@ export function ClipEditor() {
           return;
         }
         setRender({ kind: "active", export: current });
-        await exportPolls.wait(POLL_INTERVAL_MS);
+        // The sample's pretend render (#347) lasts a couple of seconds: poll it often enough
+        // for the bar to move.
+        await exportPolls.wait(isSampleMode() ? 400 : POLL_INTERVAL_MS);
         if (pollRunRef.current !== runId) return;
 
         try {
@@ -1093,6 +1121,9 @@ export function ClipEditor() {
       }
     } catch (error) {
       if (pollRunRef.current !== runId) return;
+      // Sample mode (#347): the note explaining that exports render on your PC is open; the
+      // clip stays as it was, with no failure under the canvas.
+      if (isSampleBlocked(error)) return;
       if (error instanceof ApiRequestError) {
         setRender({ kind: "failed", message: error.error.message });
       } else {
@@ -1207,52 +1238,57 @@ export function ClipEditor() {
       </Tooltip>
       {/* A finished export's download (the main action now) and Share take Export's place:
           exporting the same clip again would only return the same render. Any change drops
-          the render and brings Export back. */}
-      <ExportButton
-        ref={exportButtonRef}
-        rendering={render.kind === "active" ? render.export : null}
-        disabled={!canExport}
-        onExport={() => void exportClip()}
-        describedBy={
-          exportInfo?.status === "unavailable" ? exportHintId : undefined
-        }
-        // `hidden!`: the button's own `inline-flex` would win over a plain `hidden`.
-        className={render.kind === "done" ? "hidden!" : undefined}
-      />
-      {render.kind === "done" && (
-        <>
-          <a
-            ref={downloadRef}
-            href={render.url}
-            download={downloadFilename}
-            aria-label="Download clip"
-            // The white main action, where Export was; a round button on a phone, where the
-            // title needs the room.
-            className={buttonClasses({
-              size: "lg",
-              className:
-                "motion-safe:animate-pop-in max-sm:w-10 max-sm:px-0 sm:min-w-32",
-            })}
-          >
-            <DownloadIcon className="size-4" />
-            <span className="max-sm:sr-only">Download</span>
-          </a>
-          <ShareMenu
-            fileUrl={render.url}
-            filename={downloadFilename}
-            title={clipTitle}
-            channel={result.vod.broadcaster_display_name}
-            videoId={result.vod.video_id}
-            startS={render.export.start_s}
-            subject="this clip"
-            size="lg"
-            align="end"
-            trigger={phone ? "icon" : "button"}
-            iconVariant="control"
-            iconTooltip={false}
-          />
-        </>
-      )}
+          the render and brings Export back. `data-tour`: the sample tour points here. */}
+      <div
+        data-tour="editor-export"
+        className="flex items-center gap-2 sm:gap-3"
+      >
+        <ExportButton
+          ref={exportButtonRef}
+          rendering={render.kind === "active" ? render.export : null}
+          disabled={!canExport}
+          onExport={() => void exportClip()}
+          describedBy={
+            exportInfo?.status === "unavailable" ? exportHintId : undefined
+          }
+          // `hidden!`: the button's own `inline-flex` would win over a plain `hidden`.
+          className={render.kind === "done" ? "hidden!" : undefined}
+        />
+        {render.kind === "done" && (
+          <>
+            <a
+              ref={downloadRef}
+              href={render.url}
+              download={downloadFilename}
+              aria-label="Download clip"
+              // The white main action, where Export was; a round button on a phone, where the
+              // title needs the room.
+              className={buttonClasses({
+                size: "lg",
+                className:
+                  "motion-safe:animate-pop-in max-sm:w-10 max-sm:px-0 sm:min-w-32",
+              })}
+            >
+              <DownloadIcon className="size-4" />
+              <span className="max-sm:sr-only">Download</span>
+            </a>
+            <ShareMenu
+              fileUrl={render.url}
+              filename={downloadFilename}
+              title={clipTitle}
+              channel={result.vod.broadcaster_display_name}
+              videoId={result.vod.video_id}
+              startS={render.export.start_s}
+              subject="this clip"
+              size="lg"
+              align="end"
+              trigger={phone ? "icon" : "button"}
+              iconVariant="control"
+              iconTooltip={false}
+            />
+          </>
+        )}
+      </div>
     </>
   );
 
@@ -1571,9 +1607,12 @@ export function ClipEditor() {
           <ToolStrip
             active={panel}
             panelId={panelId}
-            onToggle={(tool) =>
-              setPanel((current) => (current === tool ? null : tool))
-            }
+            onToggle={(tool) => {
+              if (tool === "captions" && panel !== "captions") {
+                showSpokenCaption();
+              }
+              setPanel((current) => (current === tool ? null : tool));
+            }}
             onClose={closePanel}
             buttonRef={(tool, button) => {
               toolButtonsRef.current[tool] = button;
@@ -1620,6 +1659,12 @@ export function ClipEditor() {
                     }
                     optionsPreview={!showVideo}
                     facecamShown={facecamInClip}
+                    captionLines={
+                      clipCaptions.status === "ready"
+                        ? clipCaptions.lines
+                        : null
+                    }
+                    phone={phone}
                     layout={layout}
                     available={captionsAvailable}
                     checking={captionsChecking}

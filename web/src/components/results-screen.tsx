@@ -60,6 +60,12 @@ import {
 } from "@/lib/clip-export";
 import { analysisRange, rankedRange } from "@/lib/format";
 import { isTrimReset, rememberedTrims, type SavedTrim } from "@/lib/job-state";
+import {
+  blockInSample,
+  isSampleMode,
+  SAMPLE_TOUR_EVENT,
+  sampleTourRunning,
+} from "@/lib/sample-mode";
 import { clipContextOf, displayScores } from "@/lib/score";
 import { TOP_CLIPS } from "@/lib/top-clips";
 
@@ -154,6 +160,9 @@ function replaceParam(name: "clip" | "reused", value: string | null) {
 function showClipParam(candidateId: string, alreadyOpen: boolean) {
   if (alreadyOpen) {
     replaceParam("clip", candidateId);
+  } else if (sampleTourRunning()) {
+    // The sample tour keeps Back for leaving it: the clip opens in place (✕ still closes it).
+    window.history.replaceState(null, "", urlWith("clip", candidateId));
   } else {
     window.history.pushState(
       { [CLIP_ENTRY]: true },
@@ -312,6 +321,15 @@ function ResultsView({
 
   useEffect(() => preloadWhenIdle(), []);
 
+  // Sample mode (#347): the tour starting over begins on the clips, not the Timeline.
+  useEffect(() => {
+    if (!isSampleMode()) return;
+    const onTourRestart = () =>
+      setView((current) => (current === "timeline" ? storedView() : current));
+    window.addEventListener(SAMPLE_TOUR_EVENT, onTourRestart);
+    return () => window.removeEventListener(SAMPLE_TOUR_EVENT, onTourRestart);
+  }, []);
+
   const { vod } = result;
   const candidates = result.candidates;
   const top = useMemo(() => candidates.slice(0, TOP_CLIPS), [candidates]);
@@ -444,7 +462,9 @@ function ResultsView({
         avatarUrl={summary?.profile_image_url}
         reused={reused}
         range={analysisRange(rankedRange(result, options), vod.duration_s)}
-        onReanalyze={() => setReanalyzeOpen(true)}
+        onReanalyze={() => {
+          if (!blockInSample("reanalyze")) setReanalyzeOpen(true);
+        }}
         onDismissReused={() => replaceParam("reused", null)}
       />
       {/* Positioned, so the header's glow fades out under it, not over it. */}
@@ -458,7 +478,10 @@ function ResultsView({
           rendering={rendering}
           notes={notes}
           highlightsReadyS={highlightsReadyS}
-          onOpenHighlights={() => setHighlightsOpen(true)}
+          onOpenHighlights={() => {
+            // Sample mode (#347): a highlights video renders on a PC; the note says so.
+            if (!blockInSample("highlights")) setHighlightsOpen(true);
+          }}
         />
 
         {top.length === 0 ? (
@@ -481,6 +504,7 @@ function ResultsView({
           <ol
             role="list"
             aria-label="Clips"
+            data-tour="clips"
             className="grid grid-cols-1 gap-x-10 gap-y-9 xl:grid-cols-2"
           >
             {top.map((candidate) => (

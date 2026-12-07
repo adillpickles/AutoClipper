@@ -1,12 +1,6 @@
 "use client";
 
-import {
-  useEffect,
-  useRef,
-  type KeyboardEvent,
-  type ReactNode,
-  type RefObject,
-} from "react";
+import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 
 const FOCUSABLE = [
   "a[href]",
@@ -27,6 +21,59 @@ export function focusableWithin(root: HTMLElement): HTMLElement[] {
   return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
     (element) => !element.hasAttribute("inert") && !element.closest("[inert]"),
   );
+}
+
+interface DialogEntry {
+  modal: HTMLElement;
+  panel: HTMLElement;
+  host: HTMLElement;
+}
+
+const dialogStack: DialogEntry[] = [];
+const dialogListeners = new Set<() => void>();
+
+function notifyDialogs(): void {
+  for (const listener of dialogListeners) listener();
+}
+
+function pushDialog(entry: DialogEntry): void {
+  dialogStack.push(entry);
+  notifyDialogs();
+}
+
+function popDialog(modal: HTMLElement): void {
+  const index = dialogStack.findIndex((item) => item.modal === modal);
+  if (index >= 0) {
+    dialogStack.splice(index, 1);
+    notifyDialogs();
+  }
+}
+
+function isTopDialog(modal: HTMLElement): boolean {
+  return (
+    dialogStack.length > 0 &&
+    dialogStack[dialogStack.length - 1].modal === modal
+  );
+}
+
+/** Subscribe to active modal dialog changes (used by `<Walkthrough>` to stay inside `aria-modal`). */
+export function subscribeActiveDialog(listener: () => void): () => void {
+  dialogListeners.add(listener);
+  return () => dialogListeners.delete(listener);
+}
+
+/** The overlay portal host inside the topmost open `<Dialog>`, or null when none is open. */
+export function activeDialogOverlayHost(): HTMLElement | null {
+  return dialogStack.length > 0
+    ? dialogStack[dialogStack.length - 1].host
+    : null;
+}
+
+/** The panel of the topmost open `<Dialog>`, or null when none is open (for focus restoration). */
+export function activeDialogPanel(): HTMLElement | null {
+  return dialogStack.length > 0
+    ? dialogStack[dialogStack.length - 1].panel
+    : null;
 }
 
 /**
@@ -63,7 +110,9 @@ export function Dialog({
 }) {
   const bare = variant === "bare";
   const media = variant === "media";
+  const modalRef = useRef<HTMLDivElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
+  const overlayHostRef = useRef<HTMLDivElement | null>(null);
   // Kept in a ref so parent rerenders never restart the effects below.
   const closeRef = useRef(onClose);
   useEffect(() => {
@@ -71,41 +120,88 @@ export function Dialog({
   }, [onClose]);
 
   useEffect(() => {
+    const modal = modalRef.current;
+    const panel = panelRef.current;
+    const host = overlayHostRef.current;
+    if (!modal || !panel || !host) return;
+
     const previouslyFocused =
       document.activeElement instanceof HTMLElement
         ? document.activeElement
         : null;
-    (initialFocus?.current ?? panelRef.current)?.focus();
+    pushDialog({ modal, panel, host });
+    (initialFocus?.current ?? modal).focus();
 
-    // Focus must never rest outside the panel while the dialog is open. When the focused
-    // control is removed (a button replaced by progress, say), browsers drop focus to <body>
-    // without any event, so Tab is guarded at the document level as well.
+    // Focus must never rest outside the active modal while it is open. When a focused control
+    // is removed (a button replaced by progress, say), browsers drop focus to <body> without
+    // any event, so Tab is guarded at the window level as well.
     function pullFocusIn() {
-      const panel = panelRef.current;
-      if (!panel) return;
-      (focusableWithin(panel)[0] ?? panel).focus();
+      if (!modal || !panel) return;
+      (focusableWithin(panel)[0] ?? focusableWithin(modal)[0] ?? modal).focus();
     }
-    // A popover or menu opened from inside the panel is portaled to <body>, but it belongs to
-    // the dialog: focus in it stays there (an (i) tip, the Share menu).
+    // A popover or menu opened from inside the panel may be portaled to <body>, but it belongs
+    // to the dialog: focus in it stays there (an (i) tip, the Share menu). Coach marks portaled
+    // into `overlayHostRef` are already inside `modal`.
     const outside = (target: EventTarget | null) => {
-      const panel = panelRef.current;
-      if (panel === null || !(target instanceof Node)) return panel !== null;
-      if (panel.contains(target)) return false;
+      if (!(target instanceof Node)) return true;
+      if (modal.contains(target)) return false;
       const element = target instanceof Element ? target : target.parentElement;
       // `data-floating-panel`: set on `Popover` and `Menu` panels.
       return element?.closest("[data-floating-panel]") == null;
     };
 
-    // Escape closes from anywhere, even when focus has left the panel.
     const keydown = (event: globalThis.KeyboardEvent) => {
+      if (!isTopDialog(modal) || event.defaultPrevented) return;
       if (event.key === "Escape") {
         closeRef.current();
-      } else if (event.key === "Tab" && outside(document.activeElement)) {
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const active = document.activeElement;
+      if (outside(active)) {
         event.preventDefault();
         pullFocusIn();
+        return;
+      }
+      if (!modal.contains(active)) return;
+      const items = focusableWithin(modal);
+      if (items.length === 0) {
+        event.preventDefault();
+        return;
+      }
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (!items.includes(active as HTMLElement)) {
+        // Focus sits on the modal root, the panel, or an un-tabbable container inside the modal
+        // (such as a focused coach card with tabIndex={-1} whose own buttons are in `items`).
+        event.preventDefault();
+        if (
+          active instanceof HTMLElement &&
+          active !== modal &&
+          active !== panel
+        ) {
+          const inside = items.filter((item) => active.contains(item));
+          if (inside.length > 0) {
+            if (event.shiftKey) {
+              const before = items.indexOf(inside[0]) - 1;
+              (before >= 0 ? items[before] : last).focus();
+            } else {
+              inside[0].focus();
+            }
+            return;
+          }
+        }
+        (event.shiftKey ? last : first).focus();
+      } else if (event.shiftKey && active === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
       }
     };
     const focusin = (event: FocusEvent) => {
+      if (!isTopDialog(modal)) return;
       if (outside(event.target)) pullFocusIn();
     };
     window.addEventListener("keydown", keydown);
@@ -116,39 +212,25 @@ export function Dialog({
     return () => {
       window.removeEventListener("keydown", keydown);
       document.removeEventListener("focusin", focusin);
-      document.body.style.overflow = overflow;
+      popDialog(modal);
+      if (dialogStack.length === 0) {
+        document.body.style.overflow = overflow;
+      }
       if (previouslyFocused?.isConnected) previouslyFocused.focus();
     };
     // Runs once per mount: the dialog takes focus when it opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.key !== "Tab" || !panelRef.current) return;
-    const items = focusableWithin(panelRef.current);
-    if (items.length === 0) {
-      event.preventDefault();
-      return;
-    }
-    const first = items[0];
-    const last = items[items.length - 1];
-    const active = document.activeElement;
-    if (!items.includes(active as HTMLElement)) {
-      // Focus sits on the panel or a non-tabbable region inside it.
-      event.preventDefault();
-      (event.shiftKey ? last : first).focus();
-    } else if (event.shiftKey && active === first) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && active === last) {
-      event.preventDefault();
-      first.focus();
-    }
-  }
-
   return (
     <div
-      className={`fixed inset-0 z-50 flex justify-center ${
+      ref={modalRef}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={labelledBy}
+      aria-describedby={describedBy}
+      tabIndex={-1}
+      className={`fixed inset-0 z-50 flex justify-center focus:outline-none ${
         bare
           ? "items-center"
           : media
@@ -164,13 +246,7 @@ export function Dialog({
       />
       <div
         ref={panelRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={labelledBy}
-        aria-describedby={describedBy}
-        tabIndex={-1}
-        onKeyDown={handleKeyDown}
-        className={`relative flex flex-col focus:outline-none motion-safe:animate-dialog-in ${
+        className={`relative flex flex-col motion-safe:animate-dialog-in ${
           media
             ? DIALOG_MEDIA_CLASS
             : `w-full ${PANEL_CLASS[bare ? "bare" : "panel"]}`
@@ -178,6 +254,10 @@ export function Dialog({
       >
         {children}
       </div>
+      {/* Portaled overlays belonging to the active modal (like walkthrough coach cards) mount
+          here: inside `aria-modal="true"` and its Tab trap, outside the panel's `overflow-hidden`
+          and entrance `transform`. */}
+      <div ref={overlayHostRef} data-dialog-overlay-host="" />
     </div>
   );
 }
