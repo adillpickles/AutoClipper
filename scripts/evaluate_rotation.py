@@ -21,11 +21,12 @@ is better or worse on; window average precision per rotation; the decision rule 
 docs/ml/evaluation.md § 3a applied to each model; and, beside the rule, sensitivity checks that
 treat the streamer as the unit (see `sensitivity`).
 
-The test streamer's rows are never loaded. Each table's SHA-256 is checked over its bytes, the
-VOD table's two ID columns map VODs to streamers, and every table is then scanned with only the
-non-test streamers' VODs (`autoclipper.labels.allowed` states the exact byte boundary: the
-reader decodes the other VODs' key column to filter them, never their other columns). Training
-does the same with its rotation's streamers. No window, label, feature, moment or clip of a test
+The test streamer's rows are never loaded. The shared manifest is read whole and each table's
+SHA-256 is checked over its bytes, the VOD table's two ID columns map VODs to streamers, and
+every table is then read with only the non-test streamers' VODs, collected before any other
+filter (`autoclipper.labels.allowed` states the exact byte boundary: the reader decodes the
+other VODs' key column to filter them, never their other columns). Training does the same with
+its rotation's streamers. No window, label, feature, moment or clip of a test
 VOD is materialized, scored, trained on or evaluated. The output holds no streamer or VOD IDs,
 timestamps or paths, so a rerun on the same inputs writes the same bytes.
 """
@@ -59,7 +60,7 @@ from autoclipper.eval.harness import (
     evaluate_mean,
 )
 from autoclipper.eval.metrics import TOL_S, TOP_CLIPS, TOP_K
-from autoclipper.labels.allowed import allowed_video_ids, file_sha256, scan_allowed
+from autoclipper.labels.allowed import allowed_video_ids, file_sha256, read_allowed
 from autoclipper.labels.splits import validate_version
 from autoclipper.models.base import load_scorer, make_scorer
 from autoclipper.models.baselines import BASELINES, RANDOM_SEEDS, random_scorers
@@ -337,11 +338,12 @@ def run_experiment(
         if pinned.get(path.relative_to(data_dir).as_posix()) != file_sha256(path):
             raise ValueError(f"output checksum differs: {path.name}")
     # The non-test streamers' VODs, chosen before any other row is read; every table below is
-    # scanned with only their rows (`autoclipper.labels.allowed`).
+    # read with only their rows (`autoclipper.labels.allowed`). Each read is collected at once,
+    # so no later filter (on `train_eligible`, say) is pushed into the Parquet reader.
     allowed = allowed_video_ids(directory, streamers)
 
     def scan(name: str) -> pl.LazyFrame:
-        return scan_allowed(directory / f"{name}.parquet", allowed)
+        return read_allowed(directory / f"{name}.parquet", allowed).lazy()
 
     # Train first. Each run reads only its rotation's training and validation streamers.
     runs: dict[int, dict[str, dict[int, Path]]] = {}

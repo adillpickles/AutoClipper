@@ -11,10 +11,14 @@ materialized:
   Polars' ``prefiltered`` strategy: the reader decodes the key column of every row (``video_id``,
   or ``window_id``, whose ``{video_id}:{index}`` prefix names the VOD), builds a mask, and decodes
   the other columns for the kept rows only. Other VODs' rows never reach a frame.
+- `read_allowed` collects that scan at once. A caller's later filter (say on
+  ``train_eligible``) then runs on the kept rows in memory; on a lazy scan Polars would push it
+  into the reader's predicate, and the reader would decode that column for every row first.
 
 The tables' SHA-256 checks (`file_sha256`) read every byte of each file as opaque bytes and
-parse nothing. That is the boundary: other VODs' bytes are hashed and their key column decoded,
-nothing more.
+parse nothing, and the dataset's manifest (shared by all streamers: VOD list, folds, coverage,
+quality counts and the table checksums) is read whole. That is the boundary: other VODs' bytes
+are hashed, their manifest entries read and their key column decoded, nothing more.
 """
 
 import hashlib
@@ -65,4 +69,9 @@ def scan_allowed(path: Path, video_ids: Iterable[str]) -> pl.LazyFrame:
     raise ValueError(f"{path.name} has no video_id or window_id column to select VODs by")
 
 
-__all__ = ["allowed_video_ids", "file_sha256", "scan_allowed"]
+def read_allowed(path: Path, video_ids: Iterable[str]) -> pl.DataFrame:
+    """The rows of `video_ids` in `path`, read now with only the VOD filter in the reader."""
+    return scan_allowed(path, video_ids).collect()
+
+
+__all__ = ["allowed_video_ids", "file_sha256", "read_allowed", "scan_allowed"]

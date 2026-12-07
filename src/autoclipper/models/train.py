@@ -39,7 +39,7 @@ from sklearn.metrics import average_precision_score
 from autoclipper import __version__
 from autoclipper.eval.harness import current_git_sha
 from autoclipper.fsutil import retry_windows_lock
-from autoclipper.labels.allowed import allowed_video_ids, file_sha256, scan_allowed
+from autoclipper.labels.allowed import allowed_video_ids, file_sha256, read_allowed
 from autoclipper.labels.splits import validate_version
 from autoclipper.models.base import Scorer, ScorerError, make_scorer
 from autoclipper.models.trained import TrainedScorer
@@ -276,8 +276,7 @@ def _load_tables(
             raise ValueError(f"{path} changed since dataset {version} was built")
     video_ids = allowed_video_ids(directory, streamers)
     tables = {
-        name: scan_allowed(directory / f"{file}.parquet", video_ids).collect()
-        for name, file in files.items()
+        name: read_allowed(directory / f"{file}.parquet", video_ids) for name, file in files.items()
     }
     tables["features"] = (
         tables.pop("chat")

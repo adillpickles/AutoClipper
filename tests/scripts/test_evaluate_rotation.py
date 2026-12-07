@@ -1,5 +1,6 @@
 import hashlib
 import json
+import re
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -99,14 +100,19 @@ def test_report_is_reproducible_and_never_reads_the_test_streamer(
     validated: list[str] = []
     fitted: list[set[str]] = []  # the streamers whose rows each fit received
     measured: list[set[str]] = []  # the streamers of the rows each _metrics call scored
-    scanned: set[str] = set()  # every VOD a table scan was allowed to return
+    scanned: set[str] = set()  # every VOD a table read was allowed to return
+    # Per Parquet file, the columns any reader predicate used (decoded for every row) and how
+    # many scans had no predicate at all.
+    predicates: dict[str, set[str]] = {}
+    unfiltered: list[str] = []
 
     def owners(window_ids: Sequence[str]) -> set[str]:
         return {owner_of_vod[w.rsplit(":", 1)[0]] for w in window_ids}
 
     real_fit = TrainedScorer.fit
     real_metrics = train_module._metrics  # pyright: ignore[reportPrivateUsage]
-    real_scan = train_module.scan_allowed
+    real_read = train_module.read_allowed
+    real_collect = pl.LazyFrame.collect
 
     def spy_fit(
         self: TrainedScorer, features: pl.DataFrame, *args: object, **kw: object
@@ -118,14 +124,31 @@ def test_report_is_reproducible_and_never_reads_the_test_streamer(
         measured.append(owners(rows["window_id"].to_list()))
         return real_metrics(scorer, rows, columns)  # pyright: ignore[reportArgumentType]
 
-    def spy_scan(path: Path, video_ids: Sequence[str]) -> pl.LazyFrame:
+    def spy_read(path: Path, video_ids: Sequence[str]) -> pl.DataFrame:
         scanned.update(video_ids)
-        frame = real_scan(path, video_ids)
-        loaded = frame.collect()
+        loaded = real_read(path, video_ids)
         key = "video_id" if "video_id" in loaded.columns else "window_id"
         vods_loaded = {v.rsplit(":", 1)[0] if key == "window_id" else v for v in loaded[key]}
         assert vods_loaded <= set(video_ids)
-        return frame
+        return loaded
+
+    def spy_collect(self: pl.LazyFrame, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        # The optimized plan of every query actually run, callers' filters included: a Parquet
+        # scan's SELECTION is what the reader decodes for every row before filtering.
+        scan: str | None = None
+        if "Parquet SCAN" not in self.explain(optimized=False):  # in-memory queries: skip
+            return real_collect(self, *args, **kwargs)
+        for line in self.explain().splitlines():
+            if "Parquet SCAN" in line:
+                if scan is not None:
+                    unfiltered.append(scan)
+                scan = Path(line.split("[", 1)[1].rstrip("]")).name
+            elif "SELECTION:" in line and scan is not None:
+                predicates.setdefault(scan, set()).update(re.findall(r'col\("([^"]+)"\)', line))
+                scan = None
+        if scan is not None:
+            unfiltered.append(scan)
+        return real_collect(self, *args, **kwargs)
 
     def check_discovery(
         scores: pl.DataFrame,
@@ -155,8 +178,9 @@ def test_report_is_reproducible_and_never_reads_the_test_streamer(
 
     monkeypatch.setattr(TrainedScorer, "fit", spy_fit)
     monkeypatch.setattr(train_module, "_metrics", spy_metrics)
-    monkeypatch.setattr(train_module, "scan_allowed", spy_scan)
-    monkeypatch.setattr(evaluate_rotation, "scan_allowed", spy_scan)
+    monkeypatch.setattr(train_module, "read_allowed", spy_read)
+    monkeypatch.setattr(evaluate_rotation, "read_allowed", spy_read)
+    monkeypatch.setattr(pl.LazyFrame, "collect", spy_collect)
 
     monkeypatch.setattr(evaluate_rotation, "generate_candidates", check_discovery)
     monkeypatch.setattr(evaluate_rotation, "train", check_training)
@@ -176,7 +200,15 @@ def test_report_is_reproducible_and_never_reads_the_test_streamer(
         )
     assert seen == other_vods
     assert not seen & test_vods
-    assert scanned == other_vods  # no table scan was ever allowed a test VOD
+    assert scanned == other_vods  # no table read was ever allowed a test VOD
+    # Every data table was read through a VOD filter, and the reader's predicate held only the
+    # VOD key (and, for the VOD table, the streamer column that maps VODs to streamers): no
+    # other column, `train_eligible` included, was decoded for a test VOD's rows.
+    assert not unfiltered
+    keys = {"video_id", "window_id"}
+    assert set(predicates) == {f"{name}.parquet" for name in evaluate_rotation.TABLES}
+    for name, columns in predicates.items():
+        assert columns <= (keys | {"broadcaster_id"} if name == "vods.parquet" else keys), name
     assert first.read_bytes() == second.read_bytes()
     # Each of the four non-test streamers is validated once per model and seed, fold 0's first.
     rotations = list(dict.fromkeys(validated))
