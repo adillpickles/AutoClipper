@@ -69,3 +69,12 @@ The current pictures come from the app running on real data: Jynxzi's VOD 294817
   4. Update the tiles' labels (the clip's title), streamer names and `alt` text in `index.html`, then run `uv run pytest tests/test_site.py`.
 - **Try it yourself walkthrough:** record the sample app headlessly with Playwright's `recordVideo` at 1440×900, from a sample-mode build (`npm run build:sample`) on a spare port. Mark the tour as seen first (`localStorage["autoclipper.sample-tour.seen"] = "1"`) so no tour cards show. Show the pointer with a small DOM overlay (a cursor that glides to each target and pulses on click), and open the editor once before recording starts so it loads at once. The path: results → open a clip → play a few seconds → Edit clip → drag both trim handles → Export until "Clip ready" → back (close the reopened pop-up) → Highlights video → Keep exploring, ending where it started so the loop is seamless. Speed it up 2× and encode both formats under 500 KB each: `ffmpeg -ss <start> -t <length> -i rec.webm -vf "setpts=PTS/2,fps=25" -an -c:v libvpx-vp9 -b:v 0 -crf 50 -row-mt 1 try-walkthrough.webm` and `… -c:v libx264 -preset slow -crf 33 -pix_fmt yuv420p -movflags +faststart try-walkthrough.mp4`. Check that no profane captions are on screen.
 - Keep the page free of frameworks and third-party scripts, and its total weight (with the videos) under ~8 MB.
+
+## Used by the repository README
+
+The [README](../README.md) shows `assets/shot-start.webp`, `shot-results.webp`, `shot-popup.webp`, `shot-editor.webp`, `shot-highlights.webp` and the three `step-*.webp` by relative path, so renaming one breaks it. Its two GIFs live in `docs/img/` and come from this page:
+
+- `hero.gif`: the live hero recorded headlessly with Playwright's `recordVideo` at 1200×960 (nav and buttons hidden), one 10-second cycle of the phrase cut at a steady frame: `ffmpeg -ss 1 -t 10 -i rec.webm -filter_complex "fps=12,crop=1200:870:0:75,scale=960:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=192:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle" hero.gif` (about 3 MB).
+- `walkthrough.gif`: `assets/demo.mp4` at 1.5× speed, the same filter with `setpts=PTS/1.5,fps=12,scale=960:-1` (about 6 MB).
+
+Both are over the 500 KB hook limit, so a commit that replaces them needs `SKIP=check-added-large-files`. Keep the README's images under 12 MB in total.

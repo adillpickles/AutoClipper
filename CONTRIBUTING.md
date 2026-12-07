@@ -2,6 +2,18 @@
 
 Pick an issue, build it on a branch, and describe the result in a PR. Setup commands are in [setup](docs/development/setup.md); task-specific reading is in [AGENTS.md](AGENTS.md).
 
+## Start here (humans and AI agents)
+
+Read these first, then whatever is relevant to your task:
+
+1. [`AGENTS.md`](AGENTS.md): task workflow and pointers to the docs for your area.
+2. [`docs/project/status.md`](docs/project/status.md): what exists right now and what's next.
+3. [`docs/product/prd.md` § Scope at a glance](docs/product/prd.md#scope-at-a-glance): what we're building (must / should / could / won't).
+4. [`docs/architecture/overview.md`](docs/architecture/overview.md): how the system fits together.
+5. The issue you're working on, plus the docs [`AGENTS.md` § 3](AGENTS.md#3-what-to-read-for-which-task) lists for that kind of task.
+
+To run the app locally, follow [setup](docs/development/setup.md). Every doc is listed in [`docs/README.md`](docs/README.md).
+
 ## 1. Ground rules
 
 - Changes reach protected `main` through squash-merged PRs. To keep development fast, PRs don't need a teammate's approval: check your own work, yourself or with AI, before you merge.
