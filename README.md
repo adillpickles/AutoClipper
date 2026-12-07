@@ -70,9 +70,7 @@ How often the top 10 caught each stream's 5 most-viewed viewer clips, on 20 stre
   </tr>
 </table>
 
-<h2 align="center"><a href="https://tryautoclipper.vercel.app/?tour=1">▶ Try it yourself</a></h2>
-
-<p align="center">Two real streams, already analyzed, with a short guided tour. Nothing to install.</p>
+<h3 align="center"><a href="https://tryautoclipper.vercel.app/?tour=1">▶ Try it yourself</a></h3>
 
 ## Getting started
 
@@ -140,20 +138,13 @@ docs/              product, architecture, data, ML and development docs
 - [Modeling plan](docs/ml/modeling-plan.md), [features](docs/ml/features.md) and [evaluation](docs/ml/evaluation.md)
 - [Experiments](experiments/README.md)
 - [Project status](docs/project/status.md)
+- [Data handling](docs/data/data-governance.md)
 - [Every doc](docs/README.md)
-
-## Contributing
-
-Start with [CONTRIBUTING.md](CONTRIBUTING.md). AI coding agents read [AGENTS.md](AGENTS.md).
-
-## Data and privacy
-
-Chat usernames are hashed. Stream recordings, datasets and secrets stay out of git. See [data handling](docs/data/data-governance.md).
+- [CONTRIBUTING.md](CONTRIBUTING.md)
+- [AGENTS.md](AGENTS.md)
 
 ## License
 
 [MIT](LICENSE)
 
-## Team
-
-Built by Adil, Harrison, Rashen and Shahad at [CUNY Tech Prep](https://cunytechprep.org/).
+<p align="center"><sub>Built by Adil, Harrison, Rashen and Shahad at <a href="https://cunytechprep.org/">CUNY Tech Prep</a>.</sub></p>
