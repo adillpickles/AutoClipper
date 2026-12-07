@@ -4,8 +4,9 @@
 ``features_reactions`` table (docs/ml/features.md § Reaction features, #371): one row per
 window, keyed by ``window_id``. Where the chat features (`autoclipper.features.chat`) measure
 how busy one window is, these look at the **next 30 seconds** (chat reacts 5-15 s after the
-event) and express everything relative to the same VOD, so a small and a large channel give
-comparable numbers.
+event) and don't depend on channel size: shares, percentiles within the VOD and comparisons with
+its last minutes, plus two per-message values, so a small and a large channel give comparable
+numbers.
 
 Rules:
 

@@ -100,7 +100,7 @@ Not a model feature. `autoclipper.features.activity.timeline_activity` downsampl
 
 | Name | Definition | Notes |
 |---|---|---|
-| `audio_evt_laughter` | Max probability per window across YAMNet AudioSet laughter classes | Opt-in (`uv sync --extra audio-events`); off by default, not wired into the default scorer |
+| `audio_evt_laughter` | Max probability per window across YAMNet AudioSet laughter classes | Opt-in (`uv sync --extra captions --extra audio-events`; a sync with only one extra removes the other); off by default, not wired into the default scorer |
 | `audio_evt_scream` | Max probability per window across YAMNet AudioSet scream/shout/yell classes | Same; runs on CPU |
 | `audio_evt_cheer` | Max probability per window across YAMNet AudioSet cheer/applause/whoop classes | Same; runs on CPU |
 | `audio_evt_music` | Max probability per window for YAMNet AudioSet `Music` | Same; runs on CPU |
@@ -130,7 +130,7 @@ Not a model feature. `autoclipper.features.activity.timeline_activity` downsampl
 
 ## Reaction features (`features_reactions`, #371)
 
-Opt-in, for the [view ranker](modeling-plan.md#2a-view-ranker-371). Where the chat features measure how busy one window is, these describe the **next 30 seconds** (this window and the next two, since chat reacts late) and are all relative to the same VOD, so a small and a large channel give comparable numbers. Offline only. `x` below is a count summed over those 30 s.
+Opt-in, for the [view ranker](modeling-plan.md#2a-view-ranker-371). Where the chat features measure how busy one window is, these describe the **next 30 seconds** (this window and the next two, since chat reacts late) and don't depend on channel size: most are shares, percentiles within the VOD or comparisons with its last minutes, and the two plain values (`react_mean_len`, `react_sub_share`) are per message. Offline only. `x` below is a count summed over those 30 s.
 
 | Name | Definition |
 |---|---|
@@ -151,9 +151,9 @@ The 13 kinds: `laugh`, `hype` and `shock` (the lexicon's categories); `laugh_wid
 
 ## Sound-event features (`features_sound_events`, #371)
 
-Opt-in, for the view ranker. For each `audio_evt_*` event above (laughter, scream, cheer, music): `sound_<event>` (the window's probability), `sound_<event>_next30` (the highest in this window and the next two) and `sound_<event>_pct` (the percentile of `_next30` among the VOD's windows). A window the detector didn't score counts as 0. `autoclipper.features.sound_events.compute_sound_event_features(windows, events)`, `feature_version` `sound-events-v1+audio-events-v1`; needs the `audio-events` extra, and the detector runs on every window (about 2 minutes per VOD on a desktop CPU).
+Opt-in, for the view ranker. For each `audio_evt_*` event above (laughter, scream, cheer, music): `sound_<event>` (the window's probability), `sound_<event>_next30` (the highest in this window and the next two) and `sound_<event>_pct` (the percentile of `_next30` among the VOD's windows). A window the detector didn't score counts as 0. `autoclipper.features.sound_events.compute_sound_event_features(windows, events)`, `feature_version` `sound-events-v1+audio-events-v1`; needs the `audio-events` extra, and the detector runs on every window (about 17 s per VOD on a desktop CPU; 8 s inside `analyze` for a 2.2 h VOD).
 
-**Building them.** A built dataset doesn't hold these two tables. `scripts/build_extra_features.py` writes them next to it ([data model](../architecture/data-model.md#features_family)) from the chat replays and audio the dataset came from, for the non-test streamers only. `autoclipper analyze --model <run>` builds them for the analyzed VOD when the saved model's feature list has `react_` or `sound_` columns; without the `audio-events` extra a model that needs sound events is reported as unavailable.
+**Building them.** A built dataset doesn't hold these two tables. `scripts/build_extra_features.py` writes them next to it ([data model](../architecture/data-model.md#features_family)) from the chat replays and audio the dataset came from, for the non-test streamers only. It pins the detector's thread count (6): the detector's last decimals depend on it, the percentile columns turn them into small rank changes, and a model's per-streamer numbers moved by up to 7 points between two thread counts in [exp-008](../../experiments/exp-008-view-ranker/README.md#reproduce-the-run). `autoclipper analyze --model <run>` builds them for the analyzed VOD when the saved model's feature list has `react_` or `sound_` columns; without the `audio-events` extra a model that needs sound events is reported as unavailable.
 
 **Measured ([exp-008](../../experiments/exp-008-view-ranker/README.md)):** in the view ranker the reaction features carry 82% of the split gain and the sound events 9%. The model with them is a clear win over the shipped rules and no clear difference from LightGBM on the earlier features; without any audio feature it scores the same.
 

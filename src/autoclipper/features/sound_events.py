@@ -1,4 +1,4 @@
-"""Sound-event features per time window, relative to the same VOD (#371).
+"""Sound-event features per time window: detector probabilities and their VOD percentiles (#371).
 
 `compute_sound_event_features` takes the per-window event probabilities of
 `autoclipper.features.audio_events` (laughter, scream, cheer, music; YAMNet through the optional

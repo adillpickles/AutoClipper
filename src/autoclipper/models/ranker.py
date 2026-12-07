@@ -12,8 +12,8 @@ like any other scorer.
   ``seed + 1``, … A window's score is the mean of its within-VOD percentile rank under each
   booster: in (0, 1), higher = more clip-worthy. Averaging ranks rather than raw scores keeps
   one booster's scale from dominating, and removes the seed-to-seed lottery of a single model.
-- **Scores are relative to the windows given.** Score one VOD's windows (or the analysed part
-  of it) together; a single window always scores 0.5.
+- **Scores are relative to the windows given.** Score all of a VOD's windows together, as
+  ``autoclipper analyze`` does (it cuts a range afterwards); a single window always scores 0.5.
 - Training is deterministic for a seed: one thread, deterministic histograms.
 """
 
