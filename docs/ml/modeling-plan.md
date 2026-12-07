@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Current. One window scorer; model progression: baselines → logistic regression → LightGBM. Training target: independent discovery/scoring ([data sources and delivery defaults](../decisions/0011-data-sources-and-local-delivery.md)). Metrics and matching: [evaluation](evaluation.md). |
-| **Last updated** | 2026-12-05 |
+| **Last updated** | 2026-12-06 |
 | **Related** | [Features](features.md) · [Evaluation](evaluation.md) · [Experiments](experiments.md) · [Scores and grades](scores-and-grades.md) · [Labeling](../data/labeling.md) |
 
 ## 0. The plan in plain English
@@ -63,7 +63,7 @@ The app's scorer is chosen by [evaluation § 3a](evaluation.md#3a-choosing-the-a
 
 **Decision (#47):** the app switches to untuned LightGBM, averaged over 5 seeds.
 
-**Implementation:** `autoclipper train --config <yaml>` (`autoclipper.models.train`, scorers in `autoclipper.models.trained`) trains `logreg` or `lightgbm` on one saved fold and writes `artifacts/models/<run_id>/` ([experiments](experiments.md)). Choices the plan leaves open:
+**Implementation:** `autoclipper train --config <yaml>` (`autoclipper.models.train`, scorers in `autoclipper.models.trained`) trains `logreg` or `lightgbm` (or the opt-in `view_ranker`, § 2a) on one saved fold and writes `artifacts/models/<run_id>/` ([experiments](experiments.md)). Choices the plan leaves open:
 
 - **Training windows:** the fold's training streamers' `train_eligible` windows only, labeled `label_pos`, weighted by `sample_weight`. Buffer windows and immature captures are never used. The test streamer's windows are not read.
 - **Class imbalance:** weights are rescaled so positives and negatives carry equal total weight (the view-based weights still order windows within a class). Metrics are PR-AUC (average precision) next to the positive rate, which is what random ranking scores; `run.json` leaves it `null` for a split with only one class.
@@ -73,6 +73,23 @@ The app's scorer is chosen by [evaluation § 3a](evaluation.md#3a-choosing-the-a
 - **Scores** are raw log-odds, so candidate generation treats them like the baselines' z-score sums. The config's `params` records what was used.
 - **Hyperparameter search:** `scripts/tune_model.py` runs a seeded random search of at most 30 trials on one fold's validation streamer: trial 0 is the base parameters, the others draw from a recorded search space (integer or float, uniform or log scale), and the objective is validation average precision over confident windows. `scripts/evaluate_models.py` then evaluates the chosen parameters over three seeds, with `references` (other trained models, such as logistic regression or the untuned defaults) trained in the same run and compared like the baselines. [exp-006](../../experiments/exp-006-lightgbm/README.md) found that this objective did not track the top-10 metrics on dataset v1.
 - **Datasets with dense highlights:** an eligible negative needs a window 60 s from any moment, so a fold with no such window can't be trained (the command says so). The synthetic pilot has one such VOD; `configs/train-synthetic.yaml` picks a fold that trains on it.
+
+## 2a. View ranker (#371)
+
+An opt-in fourth model, `view_ranker` (`autoclipper.models.ranker.ViewRankScorer`). The models above learn "was this window clipped at all". This one learns **which of a VOD's windows held its most-viewed clips**.
+
+| Part | Choice |
+|---|---|
+| Label | A [view grade](../data/labeling.md#4a-view-grades-371) from 0 to 4 per window, from the view rank of its best clip within the VOD |
+| Training rows | Every window of the training streamers' VODs, buffer windows included; no weights |
+| Model | LightGBM LambdaRank (`LGBMRanker`), one VOD = one query (read from `window_id`), gains 0/1/3/7/15, pairs looked for in the top 30. Defaults: 300 trees at 0.03, 7 leaves, at least 100 windows per leaf, half the features per tree |
+| Seeds | `n_seeds` boosters (default 5). A window's score is the mean of its within-VOD percentile rank under each, in (0, 1) |
+| Features | Any families; exp-008 used chat and audio without the raw rates and levels, plus [reactions](features.md#reaction-features-features_reactions-371) and [sound events](features.md#sound-event-features-features_sound_events-371) |
+
+- **Train it** with `autoclipper train` and `model: view_ranker` in the config. `feature_families` may list `reactions` and `sound_events`; their tables are read from `processed/features_extra/<dataset_version>/` (`scripts/build_extra_features.py`), with the same VOD filter as every other table. The run folder has the usual `run.json`, `scorer.json` and `features.json`, and one `model-<i>.txt` per booster, so `autoclipper analyze --model <run>` loads it like any trained model. `run.json` records `view_grades` and the extra tables' hashes.
+- **Scores are percentile ranks within the whole VOD.** They are not comparable across VODs. `autoclipper analyze` scores every window of the VOD and cuts a `--range` afterwards, so a range analysis gives the same scores as the full one. PR-AUC in `run.json` is still computed against `label_pos`.
+- **The ranking rules don't apply to it**, as for any trained model (§ 3).
+- **Result ([exp-008](../../experiments/exp-008-view-ranker/README.md)):** 42.2% top-clip recall@10 on the four non-test streamers. A clear win over the shipped rules (25.8%), no clear difference from untuned LightGBM (39.1%) or its 5-seed average (44.6%). The app's choice (#47) stays 5-seed LightGBM; the view ranker stays opt-in.
 
 ## 3. Candidate generation
 

@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Current. Schemas support the [labeling rules](../data/labeling.md) and [Parquet storage](../decisions/0005-local-storage-parquet-duckdb.md). |
-| **Last updated** | 2026-11-28 |
+| **Last updated** | 2026-12-06 |
 
 These are the tables that pipeline stages exchange. Update this document with schema changes and version any change that affects existing datasets or results. Explain the rationale in the PR and make the doc updates with the implementation ([AGENTS.md § Engineering basics](../../AGENTS.md#6-engineering-basics)).
 
@@ -162,6 +162,8 @@ One table per signal family (`features_chat`, `features_audio`, optional `featur
 | `window_id` | str | Join key |
 | `<feature columns>` | float | Named `<family>_<signal>_<stat>`, e.g. `chat_msg_rate_z` |
 | `feature_version` | str | Bumped when a feature's definition changes |
+
+**Extra families (#371).** `features_reactions` and `features_sound_events` have the same shape but are not part of a built dataset or its manifest: `scripts/build_extra_features.py` writes them to `<data_dir>/processed/features_extra/<dataset_version>/`, for the non-test streamers' VODs only, so a frozen dataset stays byte for byte what it was. A training run that reads them records their SHA-256 in `run.json` (`extra_features_sha256`). The raw detector output per VOD is cached beside them in `audio_events/`.
 
 ## `predictions`
 

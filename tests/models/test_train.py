@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 
+import build_extra_features
 import polars as pl
 import pytest
 import yaml
@@ -11,9 +12,11 @@ from typer.testing import CliRunner
 from autoclipper.cli import app
 from autoclipper.eval.harness import evaluate, evaluate_mean
 from autoclipper.labels.dataset import build_dataset
+from autoclipper.models import train as train_module
 from autoclipper.models.base import Scorer, load_scorer, make_scorer
 from autoclipper.models.baselines import random_scorers
 from autoclipper.models.candidates import candidates_frame, generate_candidates
+from autoclipper.models.ranker import ViewRankScorer
 from autoclipper.models.train import RunExistsError, TrainConfig, load_config, train
 from autoclipper.synthetic import generate_dataset
 
@@ -323,3 +326,100 @@ def test_train_rejects_corrupt_manifest_missing_table_empty_features_and_bad_sco
     out.mkdir()
     with pytest.raises(RunExistsError, match="already exists"):
         train_mod._publish(out, make_scorer("chat_spike"), config("logreg"), {}, force=False)
+
+
+# --- view_ranker (#371) ----------------------------------------------------------------------
+
+RANKER = {"n_estimators": 20, "min_child_samples": 5, "n_seeds": 2}
+
+
+@pytest.fixture(scope="module")
+def with_reactions(pilot: Path) -> Path:
+    """The pilot dataset with its reaction features built next to it (no sound events)."""
+    build_extra_features.build(
+        pilot,
+        VERSION,
+        fold=0,
+        chat_dir=pilot / "interim" / "chat",
+        audio_dir=None,
+        lexicon_path=LEXICON,
+    )
+    return pilot
+
+
+def ranker_config(**extra: object) -> TrainConfig:
+    return config(
+        "view_ranker",
+        params=dict(RANKER),
+        feature_families=["chat", "audio", "reactions"],
+        **extra,
+    )
+
+
+def test_a_view_ranker_run_is_saved_like_any_other_model(
+    with_reactions: Path, tmp_path: Path
+) -> None:
+    out = run(with_reactions, tmp_path, ranker_config(seed=3))
+
+    assert {p.name for p in out.iterdir()} == {
+        "scorer.json",
+        "features.json",
+        "config.json",
+        "run.json",
+        "model-0.txt",
+        "model-1.txt",
+    }
+    info = json.loads((out / "run.json").read_text(encoding="utf-8"))
+    assert info["model"] == "view_ranker"
+    assert info["view_grades"]["version"] == "view-grades-v1"
+    assert set(info["extra_features_sha256"]) == {"features_reactions.parquet"}
+    scorer = load_scorer(out)
+    assert scorer.params()["seed"] == 3
+    assert any(c.startswith("react_") for c in scorer.required_features)
+    assert set(info["feature_importance"]) == set(scorer.required_features)
+
+
+def test_the_view_ranker_trains_on_every_window_of_the_training_streamers_only(
+    with_reactions: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    windows = dataset_table(with_reactions, "windows").join(
+        dataset_table(with_reactions, "vods").select("video_id", "broadcaster_id"), on="video_id"
+    )
+    fold = folds(with_reactions)[0]
+    expected = windows.filter(pl.col("broadcaster_id").is_in(fold["train"]))
+    fitted: list[pl.DataFrame] = []
+    graded: list[tuple[pl.DataFrame, pl.DataFrame]] = []
+    real_fit = ViewRankScorer.fit
+    real_grades = train_module.view_grades
+
+    def spy_fit(self: ViewRankScorer, features: pl.DataFrame, labels: pl.Series) -> ViewRankScorer:
+        fitted.append(features.with_columns(grade=labels))
+        return real_fit(self, features, labels)
+
+    def spy_grades(rows: pl.DataFrame, clips: pl.DataFrame) -> pl.DataFrame:
+        graded.append((rows, clips))
+        return real_grades(rows, clips)
+
+    monkeypatch.setattr(ViewRankScorer, "fit", spy_fit)
+    monkeypatch.setattr(train_module, "view_grades", spy_grades)
+    out = run(with_reactions, tmp_path, ranker_config())
+
+    assert sorted(fitted[0]["window_id"]) == sorted(expected["window_id"])
+    # Buffer windows are in: the ranker doesn't use the confident-window filter.
+    eligible = dataset_table(with_reactions, "window_labels").filter(pl.col("train_eligible"))
+    assert fitted[0].height > fitted[0].join(eligible, on="window_id", how="semi").height
+    # The grades come from the training streamers' clips alone.
+    rows, clips = graded[0]
+    train_vods = set(expected["video_id"])
+    assert set(rows["video_id"]) == train_vods
+    assert set(clips["video_id"]) <= train_vods
+    info = json.loads((out / "run.json").read_text(encoding="utf-8"))
+    counts = {int(g): n for g, n in info["view_grades"]["windows"].items()}
+    assert counts == dict(sorted(fitted[0]["grade"].value_counts().iter_rows()))
+
+
+def test_extra_feature_families_need_their_table(pilot: Path, tmp_path: Path) -> None:
+    cfg = config("lightgbm", feature_families=["chat", "sound_events"])
+
+    with pytest.raises(ValueError, match=r"sound_events features need .*build_extra_features"):
+        run(pilot, tmp_path, cfg)

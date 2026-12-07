@@ -180,3 +180,52 @@ def ndcg_at_k(
         if c.candidate_id in matches
     )
     return dcg / ideal
+
+
+def top_clip_targets(
+    moment_clip_ids: Mapping[str, Sequence[str]],
+    clip_views: Mapping[str, int],
+    clip_intervals: Mapping[str, tuple[float, float]],
+    *,
+    n_clips: int = TOP_CLIPS,
+) -> list[tuple[float, float]]:
+    """One interval per moment holding a top clip: that of its most-viewed clip (§ 3b).
+
+    The top clips are chosen as in `top_clip_moments`. A moment holding several of them gives
+    one target, its most-viewed clip's own ``[start_s, end_s)``; a top clip in no moment, or
+    without an interval, gives none. Targets are in descending view order.
+    """
+    owner = {clip_id: m for m, ids in moment_clip_ids.items() for clip_id in ids}
+    top = sorted(clip_views, key=lambda c: (-clip_views[c], c))[:n_clips]
+    seen: set[str] = set()
+    targets: list[tuple[float, float]] = []
+    for clip_id in top:
+        moment_id = owner.get(clip_id)
+        if moment_id is None or moment_id in seen or clip_id not in clip_intervals:
+            continue
+        seen.add(moment_id)
+        targets.append(clip_intervals[clip_id])
+    return targets
+
+
+def strict_top_clip_recall_at_k(
+    candidates: Sequence[Candidate],
+    targets: Sequence[tuple[float, float]],
+    *,
+    k: int = TOP_K,
+    tol_s: float = TOL_S,
+) -> float | None:
+    """Fraction of `targets` that one of the top `k` candidates overlaps within `tol_s` (§ 3b).
+
+    Stricter than `top_clip_recall_at_k`: the candidate must be near the top clip itself, not
+    anywhere in the (often minutes-long) moment around it. Not one to one: a candidate near two
+    targets finds both. None when there are no targets.
+    """
+    if not targets:
+        return None
+    top = rank_candidates(candidates)[:k]
+    found = sum(
+        any(c.start_s < end_s + tol_s and c.end_s > start_s - tol_s for c in top)
+        for start_s, end_s in targets
+    )
+    return found / len(targets)

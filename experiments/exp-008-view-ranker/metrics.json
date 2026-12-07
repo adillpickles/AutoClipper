@@ -1,0 +1,3171 @@
+{
+  "bootstrap": {
+    "confidence": 0.95,
+    "resamples": 1000,
+    "unit": "vod"
+  },
+  "clip_position": "end",
+  "config": {
+    "bars": {
+      "chat_loudness_rules": {
+        "headline_gain": 0.15,
+        "strict_gain": 0.1
+      },
+      "lightgbm_defaults": {
+        "headline_gain": 0.1,
+        "strict_gain": 0.1
+      }
+    },
+    "candidate_params": {
+      "half_peak": 0.5,
+      "max_len_s": 45.0,
+      "max_signals": 3,
+      "min_gap_s": 60.0,
+      "min_len_s": 20.0,
+      "post_s": 10.0,
+      "pre_s": 20.0,
+      "shortlist_k": 50,
+      "signal_columns": [
+        "chat_msg_rate_z",
+        "chat_unique_rate_z",
+        "chat_msg_rate_rz",
+        "chat_msg_rate_lead1",
+        "chat_msg_rate_lead2",
+        "audio_rms_max_z",
+        "audio_rms_rz"
+      ],
+      "signal_min": 1.0,
+      "smooth_windows": 3
+    },
+    "dataset_version": "v1",
+    "experiment_id": "exp-008-view-ranker",
+    "fold": 0,
+    "guard_metrics": [
+      "strict_top_clip_recall_at_10",
+      "ndcg_at_10"
+    ],
+    "headline_metric": "top_clip_recall_at_10",
+    "lightgbm": {
+      "average_seeds": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "feature_families": [
+        "chat",
+        "audio"
+      ],
+      "params": {
+        "colsample_bytree": 0.8,
+        "learning_rate": 0.05,
+        "min_child_samples": 20,
+        "n_estimators": 200,
+        "num_leaves": 15,
+        "reg_lambda": 1.0,
+        "subsample": 0.8
+      },
+      "seeds": [
+        0,
+        1,
+        2
+      ]
+    },
+    "ranking_rules": {
+      "answer_factor": 1.0,
+      "answer_frac_min": 0.7,
+      "answer_min_msg_rate": 2.0,
+      "answer_min_msgs": 40.0,
+      "answer_rate_quantile": 0.9,
+      "edge_factor": 0.5,
+      "enabled": true,
+      "intro_s": 180.0,
+      "outro_s": 180.0,
+      "participation_factor": 0.5,
+      "participation_frac_min": 0.25,
+      "silence_factor": 0.5,
+      "silence_frac_min": 0.95,
+      "silent_warning_min_s": 60.0
+    },
+    "seed": 0,
+    "view_ranker": {
+      "chat_only_families": [
+        "chat",
+        "reactions"
+      ],
+      "exclude_features": [
+        "chat_msg_rate",
+        "chat_unique_rate",
+        "chat_emote_rate",
+        "chat_keyword_rate",
+        "chat_laugh_rate",
+        "chat_hype_rate",
+        "chat_shock_rate",
+        "chat_event_count",
+        "chat_greeting_rate",
+        "chat_farewell_rate",
+        "audio_rms_mean",
+        "audio_rms_max",
+        "audio_rms_std"
+      ],
+      "feature_families": [
+        "chat",
+        "audio",
+        "reactions",
+        "sound_events"
+      ],
+      "params": {
+        "colsample_bytree": 0.5,
+        "label_gain": [
+          0,
+          1,
+          3,
+          7,
+          15
+        ],
+        "learning_rate": 0.03,
+        "min_child_samples": 100,
+        "n_estimators": 300,
+        "n_seeds": 5,
+        "num_leaves": 7,
+        "reg_lambda": 1.0,
+        "subsample": 0.8,
+        "truncation_level": 30
+      },
+      "seed": 0
+    }
+  },
+  "dataset_manifest_sha256": "780857d889c9ce48a88d6f1ce17d048b023843d89e645af2228ec47a8ad0e0ec",
+  "feature_versions": {
+    "features_audio": [
+      "audio-v1"
+    ],
+    "features_chat": [
+      "chat-v2+lexicon-v2"
+    ],
+    "features_reactions": "reactions-v1+lexicon-v2",
+    "features_sound_events": "sound-events-v1+audio-events-v1"
+  },
+  "features": [
+    "chat_msg_rate_z",
+    "chat_msg_rate_rz",
+    "chat_unique_rate_z",
+    "chat_emote_frac",
+    "chat_caps_frac",
+    "chat_repeat_frac",
+    "chat_mean_len",
+    "chat_msg_rate_lead1",
+    "chat_msg_rate_lead2",
+    "chat_msg_rate_lead3",
+    "chat_msg_rate_lag1",
+    "chat_msg_rate_lag2",
+    "chat_msg_rate_lag3",
+    "chat_distinct_frac",
+    "chat_answer_frac",
+    "audio_rms_max_z",
+    "audio_onset_rate",
+    "audio_spectral_centroid_mean",
+    "audio_zcr_mean",
+    "audio_silence_frac",
+    "audio_rms_rz",
+    "audio_is_muted",
+    "audio_rms_max_lead1",
+    "audio_rms_max_lead2",
+    "audio_rms_max_lag1",
+    "audio_rms_max_lag2",
+    "react_chat_pct",
+    "react_chat_vs_5m",
+    "react_chat_vs_15m",
+    "react_chat_vs_prev30",
+    "react_chat_z5m",
+    "react_unique_ratio",
+    "react_unique_pct",
+    "react_laugh_share",
+    "react_laugh_pct",
+    "react_laugh_z5m",
+    "react_laugh_wide_share",
+    "react_laugh_wide_pct",
+    "react_laugh_wide_z5m",
+    "react_hype_share",
+    "react_hype_pct",
+    "react_hype_z5m",
+    "react_shock_share",
+    "react_shock_pct",
+    "react_shock_z5m",
+    "react_question_share",
+    "react_question_pct",
+    "react_question_z5m",
+    "react_clip_share",
+    "react_clip_pct",
+    "react_clip_z5m",
+    "react_caps_share",
+    "react_caps_pct",
+    "react_caps_z5m",
+    "react_emoji_share",
+    "react_emoji_pct",
+    "react_emoji_z5m",
+    "react_win_loss_share",
+    "react_win_loss_pct",
+    "react_win_loss_z5m",
+    "react_first_time_share",
+    "react_first_time_pct",
+    "react_first_time_z5m",
+    "react_returning_share",
+    "react_returning_pct",
+    "react_returning_z5m",
+    "react_short_share",
+    "react_short_pct",
+    "react_short_z5m",
+    "react_emote_only_share",
+    "react_emote_only_pct",
+    "react_emote_only_z5m",
+    "react_top_message_share",
+    "react_top_token_share",
+    "react_token_burst_pct",
+    "react_token_burst",
+    "react_burst2s_pct",
+    "react_burst2s_ratio",
+    "react_mean_len",
+    "react_mean_len_pct",
+    "react_sub_share",
+    "sound_laughter",
+    "sound_laughter_next30",
+    "sound_laughter_pct",
+    "sound_scream",
+    "sound_scream_next30",
+    "sound_scream_pct",
+    "sound_cheer",
+    "sound_cheer_next30",
+    "sound_cheer_pct",
+    "sound_music",
+    "sound_music_next30",
+    "sound_music_pct"
+  ],
+  "k": 10,
+  "label_rules_version": "v1",
+  "lightgbm_best_seed": 2,
+  "lightgbm_seed_means": {
+    "0": 0.3575,
+    "1": 0.369166666667,
+    "2": 0.445833333333
+  },
+  "pooled": {
+    "paired": {
+      "chat_loudness_rules": {
+        "lightgbm_5seed": {
+          "hit_rate_at_10": {
+            "ci_high": 0.13,
+            "ci_low": 0.019875,
+            "mean": 0.075,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.08,
+              0.04,
+              0.04,
+              0.14
+            ],
+            "streamers_better": 4,
+            "streamers_worse": 0,
+            "t_interval": {
+              "ci_high": 0.150198272389,
+              "ci_low": -0.000198272389
+            },
+            "vods_better": 12,
+            "vods_worse": 2
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.166122646899,
+            "ci_low": -0.008165763141,
+            "mean": 0.075644962515,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.018710363386,
+              0.092815543142,
+              0.199308357315,
+              -0.008254413784
+            ],
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.223403600196,
+              "ci_low": -0.072113675167
+            },
+            "vods_better": 15,
+            "vods_worse": 5
+          },
+          "strict_top_clip_recall_at_10": {
+            "ci_high": 0.299229166667,
+            "ci_low": -0.000854166667,
+            "mean": 0.148333333333,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.11,
+              0.343333333333,
+              0.306666666667,
+              -0.166666666667
+            ],
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.520136154012,
+              "ci_low": -0.223469487345
+            },
+            "vods_better": 12,
+            "vods_worse": 4
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.317520833333,
+            "ci_low": 0.048270833333,
+            "mean": 0.1875,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.01,
+              0.383333333333,
+              0.29,
+              0.066666666667
+            ],
+            "streamers_better": 4,
+            "streamers_worse": 0,
+            "t_interval": {
+              "ci_high": 0.470606413143,
+              "ci_low": -0.095606413143
+            },
+            "vods_better": 15,
+            "vods_worse": 4
+          }
+        },
+        "lightgbm_best_seed": {
+          "hit_rate_at_10": {
+            "ci_high": 0.115,
+            "ci_low": 0.03,
+            "mean": 0.075,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.08,
+              0.08,
+              0.04,
+              0.1
+            ],
+            "streamers_better": 4,
+            "streamers_worse": 0,
+            "t_interval": {
+              "ci_high": 0.115044904503,
+              "ci_low": 0.034955095497
+            },
+            "vods_better": 13,
+            "vods_worse": 3
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.197889419867,
+            "ci_low": -0.033747081284,
+            "mean": 0.077615395843,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.023610692937,
+              0.137443778238,
+              0.284003222869,
+              -0.134596110672
+            ],
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.359469488309,
+              "ci_low": -0.204238696623
+            },
+            "vods_better": 16,
+            "vods_worse": 4
+          },
+          "strict_top_clip_recall_at_10": {
+            "ci_high": 0.220833333333,
+            "ci_low": -0.020833333333,
+            "mean": 0.105,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.11,
+              0.236666666667,
+              0.173333333333,
+              -0.1
+            ],
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.337513869064,
+              "ci_low": -0.127513869064
+            },
+            "vods_better": 11,
+            "vods_worse": 3
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.325895833333,
+            "ci_low": 0.0408125,
+            "mean": 0.1875,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.06,
+              0.383333333333,
+              0.29,
+              0.016666666667
+            ],
+            "streamers_better": 4,
+            "streamers_worse": 0,
+            "t_interval": {
+              "ci_high": 0.469610929368,
+              "ci_low": -0.094610929368
+            },
+            "vods_better": 15,
+            "vods_worse": 4
+          }
+        },
+        "lightgbm_defaults": {
+          "hit_rate_at_10": {
+            "ci_high": 0.121666666667,
+            "ci_low": 0.03,
+            "mean": 0.078333333333,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.08,
+              0.086666666667,
+              0.026666666667,
+              0.12
+            ],
+            "streamers_better": 4,
+            "streamers_worse": 0,
+            "t_interval": {
+              "ci_high": 0.139808785278,
+              "ci_low": 0.016857881389
+            },
+            "vods_better": 15,
+            "vods_worse": 2
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.136569845463,
+            "ci_low": -0.017519058092,
+            "mean": 0.061074434723,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.039438771324,
+              0.111398303456,
+              0.152550467393,
+              -0.059089803282
+            ],
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.208660996426,
+              "ci_low": -0.086512126981
+            },
+            "vods_better": 16,
+            "vods_worse": 4
+          },
+          "strict_top_clip_recall_at_10": {
+            "ci_high": 0.227069444444,
+            "ci_low": -0.006951388889,
+            "mean": 0.116111111111,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.13,
+              0.257777777778,
+              0.234444444444,
+              -0.157777777778
+            ],
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.419808666195,
+              "ci_low": -0.187586443973
+            },
+            "vods_better": 13,
+            "vods_worse": 4
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.242791666667,
+            "ci_low": 0.012368055556,
+            "mean": 0.1325,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.046666666667,
+              0.306666666667,
+              0.201111111111,
+              -0.024444444444
+            ],
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.370369557269,
+              "ci_low": -0.105369557269
+            },
+            "vods_better": 14,
+            "vods_worse": 4
+          }
+        },
+        "view_ranker": {
+          "hit_rate_at_10": {
+            "ci_high": 0.125,
+            "ci_low": 0.01,
+            "mean": 0.065,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.08,
+              -0.06,
+              0.12,
+              0.12
+            ],
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.200954165746,
+              "ci_low": -0.070954165746
+            },
+            "vods_better": 9,
+            "vods_worse": 2
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.184153554983,
+            "ci_low": -0.033088859073,
+            "mean": 0.077561614458,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.123280027554,
+              0.178821696518,
+              0.139813862244,
+              -0.131669128483
+            ],
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.302588219109,
+              "ci_low": -0.147464990192
+            },
+            "vods_better": 14,
+            "vods_worse": 6
+          },
+          "strict_top_clip_recall_at_10": {
+            "ci_high": 0.270895833333,
+            "ci_low": 0.01325,
+            "mean": 0.144166666667,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.16,
+              0.266666666667,
+              0.25,
+              -0.1
+            ],
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.413697824881,
+              "ci_low": -0.125364491547
+            },
+            "vods_better": 10,
+            "vods_worse": 3
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.300854166667,
+            "ci_low": 0.033229166667,
+            "mean": 0.164166666667,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.16,
+              0.306666666667,
+              0.25,
+              -0.06
+            ],
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.420647730269,
+              "ci_low": -0.092314396936
+            },
+            "vods_better": 10,
+            "vods_worse": 3
+          }
+        },
+        "view_ranker_chat": {
+          "hit_rate_at_10": {
+            "ci_high": 0.13,
+            "ci_low": 0.02,
+            "mean": 0.07,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.1,
+              -0.02,
+              0.08,
+              0.12
+            ],
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.168946276676,
+              "ci_low": -0.028946276676
+            },
+            "vods_better": 11,
+            "vods_worse": 2
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.26043703359,
+            "ci_low": -0.008893959165,
+            "mean": 0.121778819842,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.130859199089,
+              0.196886845014,
+              0.315109056086,
+              -0.155739820821
+            ],
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.440178351228,
+              "ci_low": -0.196620711544
+            },
+            "vods_better": 15,
+            "vods_worse": 5
+          },
+          "strict_top_clip_recall_at_10": {
+            "ci_high": 0.269208333333,
+            "ci_low": 0.044979166667,
+            "mean": 0.158333333333,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.21,
+              0.2,
+              0.29,
+              -0.066666666667
+            ],
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.405471457642,
+              "ci_low": -0.088804790975
+            },
+            "vods_better": 11,
+            "vods_worse": 3
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.3016875,
+            "ci_low": 0.048333333333,
+            "mean": 0.178333333333,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.16,
+              0.24,
+              0.273333333333,
+              0.04
+            ],
+            "streamers_better": 4,
+            "streamers_worse": 0,
+            "t_interval": {
+              "ci_high": 0.343442704368,
+              "ci_low": 0.013223962299
+            },
+            "vods_better": 12,
+            "vods_worse": 3
+          }
+        },
+        "view_ranker_lightgbm": {
+          "hit_rate_at_10": {
+            "ci_high": 0.120125,
+            "ci_low": 0.03,
+            "mean": 0.075,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.1,
+              0.04,
+              0.1,
+              0.06
+            ],
+            "streamers_better": 4,
+            "streamers_worse": 0,
+            "t_interval": {
+              "ci_high": 0.122736694575,
+              "ci_low": 0.027263305425
+            },
+            "vods_better": 10,
+            "vods_worse": 2
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.289881882319,
+            "ci_low": 0.029009197127,
+            "mean": 0.157486991459,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.125015998299,
+              0.204441703468,
+              0.349292057644,
+              -0.048801793576
+            ],
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.421526739436,
+              "ci_low": -0.106552756519
+            },
+            "vods_better": 16,
+            "vods_worse": 4
+          },
+          "strict_top_clip_recall_at_10": {
+            "ci_high": 0.3425,
+            "ci_low": 0.0925,
+            "mean": 0.2125,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.17,
+              0.266666666667,
+              0.423333333333,
+              -0.01
+            ],
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.501117676947,
+              "ci_low": -0.076117676947
+            },
+            "vods_better": 12,
+            "vods_worse": 3
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.254166666667,
+            "ci_low": 0.028333333333,
+            "mean": 0.1375,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.12,
+              0.266666666667,
+              0.173333333333,
+              -0.01
+            ],
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.321308787637,
+              "ci_low": -0.046308787637
+            },
+            "vods_better": 9,
+            "vods_worse": 2
+          }
+        },
+        "view_ranker_rules": {
+          "hit_rate_at_10": {
+            "ci_high": 0.125,
+            "ci_low": 0.009875,
+            "mean": 0.065,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.08,
+              -0.06,
+              0.12,
+              0.12
+            ],
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.200954165746,
+              "ci_low": -0.070954165746
+            },
+            "vods_better": 8,
+            "vods_worse": 2
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.139261680457,
+            "ci_low": -0.052847605796,
+            "mean": 0.042885246196,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.123260182891,
+              0.132548640223,
+              0.047258284159,
+              -0.131526122488
+            ],
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.237635410488,
+              "ci_low": -0.151864918096
+            },
+            "vods_better": 13,
+            "vods_worse": 7
+          },
+          "strict_top_clip_recall_at_10": {
+            "ci_high": 0.225,
+            "ci_low": 0.003333333333,
+            "mean": 0.1175,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.16,
+              0.226666666667,
+              0.183333333333,
+              -0.1
+            ],
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.352376411689,
+              "ci_low": -0.117376411689
+            },
+            "vods_better": 10,
+            "vods_worse": 3
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.250833333333,
+            "ci_low": 0.0099375,
+            "mean": 0.130833333333,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.16,
+              0.266666666667,
+              0.156666666667,
+              -0.06
+            ],
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.348983994333,
+              "ci_low": -0.087317327666
+            },
+            "vods_better": 10,
+            "vods_worse": 3
+          }
+        }
+      },
+      "lightgbm_5seed": {
+        "chat_loudness_rules": {
+          "hit_rate_at_10": {
+            "ci_high": -0.019875,
+            "ci_low": -0.13,
+            "mean": -0.075,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              -0.08,
+              -0.04,
+              -0.04,
+              -0.14
+            ],
+            "streamers_better": 0,
+            "streamers_worse": 4,
+            "t_interval": {
+              "ci_high": 0.000198272389,
+              "ci_low": -0.150198272389
+            },
+            "vods_better": 2,
+            "vods_worse": 12
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.008165763141,
+            "ci_low": -0.166122646899,
+            "mean": -0.075644962515,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              -0.018710363386,
+              -0.092815543142,
+              -0.199308357315,
+              0.008254413784
+            ],
+            "streamers_better": 1,
+            "streamers_worse": 3,
+            "t_interval": {
+              "ci_high": 0.072113675167,
+              "ci_low": -0.223403600196
+            },
+            "vods_better": 5,
+            "vods_worse": 15
+          },
+          "strict_top_clip_recall_at_10": {
+            "ci_high": 0.000854166667,
+            "ci_low": -0.299229166667,
+            "mean": -0.148333333333,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              -0.11,
+              -0.343333333333,
+              -0.306666666667,
+              0.166666666667
+            ],
+            "streamers_better": 1,
+            "streamers_worse": 3,
+            "t_interval": {
+              "ci_high": 0.223469487345,
+              "ci_low": -0.520136154012
+            },
+            "vods_better": 4,
+            "vods_worse": 12
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": -0.048270833333,
+            "ci_low": -0.317520833333,
+            "mean": -0.1875,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              -0.01,
+              -0.383333333333,
+              -0.29,
+              -0.066666666667
+            ],
+            "streamers_better": 0,
+            "streamers_worse": 4,
+            "t_interval": {
+              "ci_high": 0.095606413143,
+              "ci_low": -0.470606413143
+            },
+            "vods_better": 4,
+            "vods_worse": 15
+          }
+        },
+        "lightgbm_best_seed": {
+          "hit_rate_at_10": {
+            "ci_high": 0.035,
+            "ci_low": -0.045,
+            "mean": -0.0,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.0,
+              0.04,
+              -0.0,
+              -0.04
+            ],
+            "streamers_better": 1,
+            "streamers_worse": 2,
+            "t_interval": {
+              "ci_high": 0.05196913054,
+              "ci_low": -0.05196913054
+            },
+            "vods_better": 4,
+            "vods_worse": 3
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.069304678626,
+            "ci_low": -0.068598343506,
+            "mean": 0.001970433328,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.004900329551,
+              0.044628235096,
+              0.084694865554,
+              -0.126341696887
+            ],
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.147621996105,
+              "ci_low": -0.143681129448
+            },
+            "vods_better": 12,
+            "vods_worse": 8
+          },
+          "strict_top_clip_recall_at_10": {
+            "ci_high": 0.016666666667,
+            "ci_low": -0.113416666667,
+            "mean": -0.043333333333,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.0,
+              -0.106666666667,
+              -0.133333333333,
+              0.066666666667
+            ],
+            "streamers_better": 1,
+            "streamers_worse": 2,
+            "t_interval": {
+              "ci_high": 0.105054486275,
+              "ci_low": -0.191721152942
+            },
+            "vods_better": 1,
+            "vods_worse": 4
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.045,
+            "ci_low": -0.045,
+            "mean": -0.0,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.05,
+              -0.0,
+              0.0,
+              -0.05
+            ],
+            "streamers_better": 1,
+            "streamers_worse": 2,
+            "t_interval": {
+              "ci_high": 0.064961413175,
+              "ci_low": -0.064961413175
+            },
+            "vods_better": 2,
+            "vods_worse": 2
+          }
+        },
+        "lightgbm_defaults": {
+          "hit_rate_at_10": {
+            "ci_high": 0.033375,
+            "ci_low": -0.028333333333,
+            "mean": 0.003333333333,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.0,
+              0.046666666667,
+              -0.013333333333,
+              -0.02
+            ],
+            "streamers_better": 1,
+            "streamers_worse": 2,
+            "t_interval": {
+              "ci_high": 0.051168150714,
+              "ci_low": -0.044501484047
+            },
+            "vods_better": 8,
+            "vods_worse": 8
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.012684537984,
+            "ci_low": -0.045584743653,
+            "mean": -0.014570527792,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.020728407938,
+              0.018582760314,
+              -0.046757889922,
+              -0.050835389498
+            ],
+            "streamers_better": 2,
+            "streamers_worse": 2,
+            "t_interval": {
+              "ci_high": 0.048387249671,
+              "ci_low": -0.077528305254
+            },
+            "vods_better": 9,
+            "vods_worse": 11
+          },
+          "strict_top_clip_recall_at_10": {
+            "ci_high": 0.014472222222,
+            "ci_low": -0.095006944444,
+            "mean": -0.032222222222,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.02,
+              -0.085555555556,
+              -0.072222222222,
+              0.008888888889
+            ],
+            "streamers_better": 2,
+            "streamers_worse": 2,
+            "t_interval": {
+              "ci_high": 0.054260565301,
+              "ci_low": -0.118705009746
+            },
+            "vods_better": 9,
+            "vods_worse": 7
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": -0.001923611111,
+            "ci_low": -0.109465277778,
+            "mean": -0.055,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.036666666667,
+              -0.076666666667,
+              -0.088888888889,
+              -0.091111111111
+            ],
+            "streamers_better": 1,
+            "streamers_worse": 3,
+            "t_interval": {
+              "ci_high": 0.042765055051,
+              "ci_low": -0.152765055051
+            },
+            "vods_better": 7,
+            "vods_worse": 10
+          }
+        },
+        "view_ranker": {
+          "hit_rate_at_10": {
+            "ci_high": 0.04,
+            "ci_low": -0.06,
+            "mean": -0.01,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.0,
+              -0.1,
+              0.08,
+              -0.02
+            ],
+            "streamers_better": 1,
+            "streamers_worse": 2,
+            "t_interval": {
+              "ci_high": 0.107650123084,
+              "ci_low": -0.127650123084
+            },
+            "vods_better": 5,
+            "vods_worse": 7
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.075791749552,
+            "ci_low": -0.070681562545,
+            "mean": 0.001916651944,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.104569664169,
+              0.086006153376,
+              -0.059494495071,
+              -0.123414714698
+            ],
+            "streamers_better": 2,
+            "streamers_worse": 2,
+            "t_interval": {
+              "ci_high": 0.178840740776,
+              "ci_low": -0.175007436889
+            },
+            "vods_better": 8,
+            "vods_worse": 12
+          },
+          "strict_top_clip_recall_at_10": {
+            "ci_high": 0.089166666667,
+            "ci_low": -0.1066875,
+            "mean": -0.004166666667,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.05,
+              -0.076666666667,
+              -0.056666666667,
+              0.066666666667
+            ],
+            "streamers_better": 2,
+            "streamers_worse": 2,
+            "t_interval": {
+              "ci_high": 0.111908632061,
+              "ci_low": -0.120241965394
+            },
+            "vods_better": 7,
+            "vods_worse": 7
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.091729166667,
+            "ci_low": -0.126666666667,
+            "mean": -0.023333333333,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.15,
+              -0.076666666667,
+              -0.04,
+              -0.126666666667
+            ],
+            "streamers_better": 1,
+            "streamers_worse": 3,
+            "t_interval": {
+              "ci_high": 0.169032415559,
+              "ci_low": -0.215699082226
+            },
+            "vods_better": 6,
+            "vods_worse": 9
+          }
+        },
+        "view_ranker_chat": {
+          "hit_rate_at_10": {
+            "ci_high": 0.055125,
+            "ci_low": -0.06,
+            "mean": -0.005,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.02,
+              -0.06,
+              0.04,
+              -0.02
+            ],
+            "streamers_better": 2,
+            "streamers_worse": 2,
+            "t_interval": {
+              "ci_high": 0.065566157172,
+              "ci_low": -0.075566157172
+            },
+            "vods_better": 6,
+            "vods_worse": 10
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.137961912051,
+            "ci_low": -0.036680807773,
+            "mean": 0.046133857327,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.112148835703,
+              0.104071301871,
+              0.115800698772,
+              -0.147485407037
+            ],
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.251676148289,
+              "ci_low": -0.159408433634
+            },
+            "vods_better": 10,
+            "vods_worse": 10
+          },
+          "strict_top_clip_recall_at_10": {
+            "ci_high": 0.128375,
+            "ci_low": -0.108354166667,
+            "mean": 0.01,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.1,
+              -0.143333333333,
+              -0.016666666667,
+              0.1
+            ],
+            "streamers_better": 2,
+            "streamers_worse": 2,
+            "t_interval": {
+              "ci_high": 0.194705809113,
+              "ci_low": -0.174705809113
+            },
+            "vods_better": 8,
+            "vods_worse": 6
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.127520833333,
+            "ci_low": -0.130041666667,
+            "mean": -0.009166666667,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.15,
+              -0.143333333333,
+              -0.016666666667,
+              -0.026666666667
+            ],
+            "streamers_better": 1,
+            "streamers_worse": 3,
+            "t_interval": {
+              "ci_high": 0.182875844843,
+              "ci_low": -0.201209178177
+            },
+            "vods_better": 6,
+            "vods_worse": 7
+          }
+        },
+        "view_ranker_lightgbm": {
+          "hit_rate_at_10": {
+            "ci_high": 0.035,
+            "ci_low": -0.035,
+            "mean": -0.0,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.02,
+              0.0,
+              0.06,
+              -0.08
+            ],
+            "streamers_better": 2,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.093688682452,
+              "ci_low": -0.093688682452
+            },
+            "vods_better": 5,
+            "vods_worse": 6
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.155051795953,
+            "ci_low": 0.015992829744,
+            "mean": 0.081842028944,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.106305634913,
+              0.111626160325,
+              0.149983700329,
+              -0.040547379791
+            ],
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.215315262537,
+              "ci_low": -0.051631204649
+            },
+            "vods_better": 13,
+            "vods_worse": 7
+          },
+          "strict_top_clip_recall_at_10": {
+            "ci_high": 0.137541666667,
+            "ci_low": -0.012520833333,
+            "mean": 0.064166666667,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.06,
+              -0.076666666667,
+              0.116666666667,
+              0.156666666667
+            ],
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.226346289271,
+              "ci_low": -0.098012955938
+            },
+            "vods_better": 8,
+            "vods_worse": 3
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.050875,
+            "ci_low": -0.138333333333,
+            "mean": -0.05,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.11,
+              -0.116666666667,
+              -0.116666666667,
+              -0.076666666667
+            ],
+            "streamers_better": 1,
+            "streamers_worse": 3,
+            "t_interval": {
+              "ci_high": 0.122362106683,
+              "ci_low": -0.222362106683
+            },
+            "vods_better": 4,
+            "vods_worse": 8
+          }
+        },
+        "view_ranker_rules": {
+          "hit_rate_at_10": {
+            "ci_high": 0.045,
+            "ci_low": -0.06,
+            "mean": -0.01,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.0,
+              -0.1,
+              0.08,
+              -0.02
+            ],
+            "streamers_better": 1,
+            "streamers_worse": 2,
+            "t_interval": {
+              "ci_high": 0.107650123084,
+              "ci_low": -0.127650123084
+            },
+            "vods_better": 4,
+            "vods_worse": 7
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.043239215252,
+            "ci_low": -0.115933476747,
+            "mean": -0.032759716318,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.104549819505,
+              0.039733097081,
+              -0.152050073156,
+              -0.123271708704
+            ],
+            "streamers_better": 2,
+            "streamers_worse": 2,
+            "t_interval": {
+              "ci_high": 0.165413540081,
+              "ci_low": -0.230932972718
+            },
+            "vods_better": 8,
+            "vods_worse": 12
+          },
+          "strict_top_clip_recall_at_10": {
+            "ci_high": 0.054166666667,
+            "ci_low": -0.1225,
+            "mean": -0.030833333333,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.05,
+              -0.116666666667,
+              -0.123333333333,
+              0.066666666667
+            ],
+            "streamers_better": 2,
+            "streamers_worse": 2,
+            "t_interval": {
+              "ci_high": 0.133414733993,
+              "ci_low": -0.195081400659
+            },
+            "vods_better": 5,
+            "vods_worse": 7
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.043354166667,
+            "ci_low": -0.150020833333,
+            "mean": -0.056666666667,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.15,
+              -0.116666666667,
+              -0.133333333333,
+              -0.126666666667
+            ],
+            "streamers_better": 1,
+            "streamers_worse": 3,
+            "t_interval": {
+              "ci_high": 0.162839263228,
+              "ci_low": -0.276172596562
+            },
+            "vods_better": 5,
+            "vods_worse": 9
+          }
+        }
+      },
+      "lightgbm_best_seed": {
+        "chat_loudness_rules": {
+          "hit_rate_at_10": {
+            "ci_high": -0.03,
+            "ci_low": -0.115,
+            "mean": -0.075,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              -0.08,
+              -0.08,
+              -0.04,
+              -0.1
+            ],
+            "streamers_better": 0,
+            "streamers_worse": 4,
+            "t_interval": {
+              "ci_high": -0.034955095497,
+              "ci_low": -0.115044904503
+            },
+            "vods_better": 3,
+            "vods_worse": 13
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.033747081284,
+            "ci_low": -0.197889419867,
+            "mean": -0.077615395843,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              -0.023610692937,
+              -0.137443778238,
+              -0.284003222869,
+              0.134596110672
+            ],
+            "streamers_better": 1,
+            "streamers_worse": 3,
+            "t_interval": {
+              "ci_high": 0.204238696623,
+              "ci_low": -0.359469488309
+            },
+            "vods_better": 4,
+            "vods_worse": 16
+          },
+          "strict_top_clip_recall_at_10": {
+            "ci_high": 0.020833333333,
+            "ci_low": -0.220833333333,
+            "mean": -0.105,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              -0.11,
+              -0.236666666667,
+              -0.173333333333,
+              0.1
+            ],
+            "streamers_better": 1,
+            "streamers_worse": 3,
+            "t_interval": {
+              "ci_high": 0.127513869064,
+              "ci_low": -0.337513869064
+            },
+            "vods_better": 3,
+            "vods_worse": 11
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": -0.0408125,
+            "ci_low": -0.325895833333,
+            "mean": -0.1875,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              -0.06,
+              -0.383333333333,
+              -0.29,
+              -0.016666666667
+            ],
+            "streamers_better": 0,
+            "streamers_worse": 4,
+            "t_interval": {
+              "ci_high": 0.094610929368,
+              "ci_low": -0.469610929368
+            },
+            "vods_better": 4,
+            "vods_worse": 15
+          }
+        },
+        "lightgbm_5seed": {
+          "hit_rate_at_10": {
+            "ci_high": 0.045,
+            "ci_low": -0.035,
+            "mean": 0.0,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.0,
+              -0.04,
+              0.0,
+              0.04
+            ],
+            "streamers_better": 2,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.05196913054,
+              "ci_low": -0.05196913054
+            },
+            "vods_better": 3,
+            "vods_worse": 4
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.068598343506,
+            "ci_low": -0.069304678626,
+            "mean": -0.001970433328,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              -0.004900329551,
+              -0.044628235096,
+              -0.084694865554,
+              0.126341696887
+            ],
+            "streamers_better": 1,
+            "streamers_worse": 3,
+            "t_interval": {
+              "ci_high": 0.143681129448,
+              "ci_low": -0.147621996105
+            },
+            "vods_better": 8,
+            "vods_worse": 12
+          },
+          "strict_top_clip_recall_at_10": {
+            "ci_high": 0.113416666667,
+            "ci_low": -0.016666666667,
+            "mean": 0.043333333333,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.0,
+              0.106666666667,
+              0.133333333333,
+              -0.066666666667
+            ],
+            "streamers_better": 2,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.191721152942,
+              "ci_low": -0.105054486275
+            },
+            "vods_better": 4,
+            "vods_worse": 1
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.045,
+            "ci_low": -0.045,
+            "mean": 0.0,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              -0.05,
+              0.0,
+              0.0,
+              0.05
+            ],
+            "streamers_better": 2,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.064961413175,
+              "ci_low": -0.064961413175
+            },
+            "vods_better": 2,
+            "vods_worse": 2
+          }
+        },
+        "lightgbm_defaults": {
+          "hit_rate_at_10": {
+            "ci_high": 0.025,
+            "ci_low": -0.02,
+            "mean": 0.003333333333,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.0,
+              0.006666666667,
+              -0.013333333333,
+              0.02
+            ],
+            "streamers_better": 2,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.025415967561,
+              "ci_low": -0.018749300894
+            },
+            "vods_better": 8,
+            "vods_worse": 8
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.04645842625,
+            "ci_low": -0.092946263374,
+            "mean": -0.01654096112,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.015828078387,
+              -0.026045474782,
+              -0.131452755476,
+              0.07550630739
+            ],
+            "streamers_better": 2,
+            "streamers_worse": 2,
+            "t_interval": {
+              "ci_high": 0.122225834036,
+              "ci_low": -0.155307756277
+            },
+            "vods_better": 8,
+            "vods_worse": 12
+          },
+          "strict_top_clip_recall_at_10": {
+            "ci_high": 0.054194444444,
+            "ci_low": -0.029166666667,
+            "mean": 0.011111111111,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.02,
+              0.021111111111,
+              0.061111111111,
+              -0.057777777778
+            ],
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.090271818104,
+              "ci_low": -0.068049595882
+            },
+            "vods_better": 11,
+            "vods_worse": 5
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.002222222222,
+            "ci_low": -0.120006944444,
+            "mean": -0.055,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              -0.013333333333,
+              -0.076666666667,
+              -0.088888888889,
+              -0.041111111111
+            ],
+            "streamers_better": 0,
+            "streamers_worse": 4,
+            "t_interval": {
+              "ci_high": -0.000286340242,
+              "ci_low": -0.109713659758
+            },
+            "vods_better": 7,
+            "vods_worse": 10
+          }
+        },
+        "view_ranker": {
+          "hit_rate_at_10": {
+            "ci_high": 0.045,
+            "ci_low": -0.065125,
+            "mean": -0.01,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.0,
+              -0.14,
+              0.08,
+              0.02
+            ],
+            "streamers_better": 2,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.138134813765,
+              "ci_low": -0.158134813765
+            },
+            "vods_better": 7,
+            "vods_worse": 6
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.072270496627,
+            "ci_low": -0.082674677463,
+            "mean": -5.3781385e-05,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.099669334618,
+              0.04137791828,
+              -0.144189360625,
+              0.002926982189
+            ],
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.165426377403,
+              "ci_low": -0.165533940172
+            },
+            "vods_better": 10,
+            "vods_worse": 10
+          },
+          "strict_top_clip_recall_at_10": {
+            "ci_high": 0.110854166667,
+            "ci_low": -0.04,
+            "mean": 0.039166666667,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.05,
+              0.03,
+              0.076666666667,
+              0.0
+            ],
+            "streamers_better": 3,
+            "streamers_worse": 0,
+            "t_interval": {
+              "ci_high": 0.090659941649,
+              "ci_low": -0.012326608316
+            },
+            "vods_better": 7,
+            "vods_worse": 4
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.0816875,
+            "ci_low": -0.112520833333,
+            "mean": -0.023333333333,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.1,
+              -0.076666666667,
+              -0.04,
+              -0.076666666667
+            ],
+            "streamers_better": 1,
+            "streamers_worse": 3,
+            "t_interval": {
+              "ci_high": 0.110360278203,
+              "ci_low": -0.15702694487
+            },
+            "vods_better": 7,
+            "vods_worse": 8
+          }
+        },
+        "view_ranker_chat": {
+          "hit_rate_at_10": {
+            "ci_high": 0.05,
+            "ci_low": -0.065,
+            "mean": -0.005,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.02,
+              -0.1,
+              0.04,
+              0.02
+            ],
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.096887995349,
+              "ci_low": -0.106887995349
+            },
+            "vods_better": 8,
+            "vods_worse": 8
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.124877451133,
+            "ci_low": -0.029520599161,
+            "mean": 0.044163423999,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.107248506152,
+              0.059443066776,
+              0.031105833217,
+              -0.021143710149
+            ],
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.129600488501,
+              "ci_low": -0.041273640504
+            },
+            "vods_better": 11,
+            "vods_worse": 9
+          },
+          "strict_top_clip_recall_at_10": {
+            "ci_high": 0.155,
+            "ci_low": -0.0441875,
+            "mean": 0.053333333333,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.1,
+              -0.036666666667,
+              0.116666666667,
+              0.033333333333
+            ],
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.1646768502,
+              "ci_low": -0.058010183533
+            },
+            "vods_better": 9,
+            "vods_worse": 5
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.109166666667,
+            "ci_low": -0.127541666667,
+            "mean": -0.009166666667,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.1,
+              -0.143333333333,
+              -0.016666666667,
+              0.023333333333
+            ],
+            "streamers_better": 2,
+            "streamers_worse": 2,
+            "t_interval": {
+              "ci_high": 0.152665644845,
+              "ci_low": -0.170998978179
+            },
+            "vods_better": 8,
+            "vods_worse": 7
+          }
+        },
+        "view_ranker_lightgbm": {
+          "hit_rate_at_10": {
+            "ci_high": 0.035,
+            "ci_low": -0.035125,
+            "mean": 0.0,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.02,
+              -0.04,
+              0.06,
+              -0.04
+            ],
+            "streamers_better": 2,
+            "streamers_worse": 2,
+            "t_interval": {
+              "ci_high": 0.077953695811,
+              "ci_low": -0.077953695811
+            },
+            "vods_better": 6,
+            "vods_worse": 6
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.145296902692,
+            "ci_low": 0.020419982872,
+            "mean": 0.079871595615,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.101405305362,
+              0.06699792523,
+              0.065288834775,
+              0.085794317096
+            ],
+            "streamers_better": 4,
+            "streamers_worse": 0,
+            "t_interval": {
+              "ci_high": 0.10708054356,
+              "ci_low": 0.052662647671
+            },
+            "vods_better": 14,
+            "vods_worse": 6
+          },
+          "strict_top_clip_recall_at_10": {
+            "ci_high": 0.185854166667,
+            "ci_low": 0.034958333333,
+            "mean": 0.1075,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.06,
+              0.03,
+              0.25,
+              0.09
+            ],
+            "streamers_better": 4,
+            "streamers_worse": 0,
+            "t_interval": {
+              "ci_high": 0.263610264045,
+              "ci_low": -0.048610264045
+            },
+            "vods_better": 10,
+            "vods_worse": 2
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.046666666667,
+            "ci_low": -0.135041666667,
+            "mean": -0.05,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.06,
+              -0.116666666667,
+              -0.116666666667,
+              -0.026666666667
+            ],
+            "streamers_better": 1,
+            "streamers_worse": 3,
+            "t_interval": {
+              "ci_high": 0.084811236929,
+              "ci_low": -0.184811236929
+            },
+            "vods_better": 5,
+            "vods_worse": 8
+          }
+        },
+        "view_ranker_rules": {
+          "hit_rate_at_10": {
+            "ci_high": 0.045,
+            "ci_low": -0.065,
+            "mean": -0.01,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.0,
+              -0.14,
+              0.08,
+              0.02
+            ],
+            "streamers_better": 2,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.138134813765,
+              "ci_low": -0.158134813765
+            },
+            "vods_better": 7,
+            "vods_worse": 6
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.048329634424,
+            "ci_low": -0.140604349896,
+            "mean": -0.034730149647,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.099649489954,
+              -0.004895138015,
+              -0.23674493871,
+              0.003069988184
+            ],
+            "streamers_better": 2,
+            "streamers_worse": 2,
+            "t_interval": {
+              "ci_high": 0.192517540353,
+              "ci_low": -0.261977839646
+            },
+            "vods_better": 9,
+            "vods_worse": 11
+          },
+          "strict_top_clip_recall_at_10": {
+            "ci_high": 0.075,
+            "ci_low": -0.055,
+            "mean": 0.0125,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.05,
+              -0.01,
+              0.01,
+              0.0
+            ],
+            "streamers_better": 2,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.054348463039,
+              "ci_low": -0.029348463039
+            },
+            "vods_better": 5,
+            "vods_worse": 4
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.028333333333,
+            "ci_low": -0.1441875,
+            "mean": -0.056666666667,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.1,
+              -0.116666666667,
+              -0.133333333333,
+              -0.076666666667
+            ],
+            "streamers_better": 1,
+            "streamers_worse": 3,
+            "t_interval": {
+              "ci_high": 0.113780550025,
+              "ci_low": -0.227113883358
+            },
+            "vods_better": 5,
+            "vods_worse": 8
+          }
+        }
+      },
+      "lightgbm_defaults": {
+        "chat_loudness_rules": {
+          "hit_rate_at_10": {
+            "ci_high": -0.03,
+            "ci_low": -0.121666666667,
+            "mean": -0.078333333333,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              -0.08,
+              -0.086666666667,
+              -0.026666666667,
+              -0.12
+            ],
+            "streamers_better": 0,
+            "streamers_worse": 4,
+            "t_interval": {
+              "ci_high": -0.016857881389,
+              "ci_low": -0.139808785278
+            },
+            "vods_better": 2,
+            "vods_worse": 15
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.017519058092,
+            "ci_low": -0.136569845463,
+            "mean": -0.061074434723,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              -0.039438771324,
+              -0.111398303456,
+              -0.152550467393,
+              0.059089803282
+            ],
+            "streamers_better": 1,
+            "streamers_worse": 3,
+            "t_interval": {
+              "ci_high": 0.086512126981,
+              "ci_low": -0.208660996426
+            },
+            "vods_better": 4,
+            "vods_worse": 16
+          },
+          "strict_top_clip_recall_at_10": {
+            "ci_high": 0.006951388889,
+            "ci_low": -0.227069444444,
+            "mean": -0.116111111111,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              -0.13,
+              -0.257777777778,
+              -0.234444444444,
+              0.157777777778
+            ],
+            "streamers_better": 1,
+            "streamers_worse": 3,
+            "t_interval": {
+              "ci_high": 0.187586443973,
+              "ci_low": -0.419808666195
+            },
+            "vods_better": 4,
+            "vods_worse": 13
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": -0.012368055556,
+            "ci_low": -0.242791666667,
+            "mean": -0.1325,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              -0.046666666667,
+              -0.306666666667,
+              -0.201111111111,
+              0.024444444444
+            ],
+            "streamers_better": 1,
+            "streamers_worse": 3,
+            "t_interval": {
+              "ci_high": 0.105369557269,
+              "ci_low": -0.370369557269
+            },
+            "vods_better": 4,
+            "vods_worse": 14
+          }
+        },
+        "lightgbm_5seed": {
+          "hit_rate_at_10": {
+            "ci_high": 0.028333333333,
+            "ci_low": -0.033375,
+            "mean": -0.003333333333,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.0,
+              -0.046666666667,
+              0.013333333333,
+              0.02
+            ],
+            "streamers_better": 2,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.044501484047,
+              "ci_low": -0.051168150714
+            },
+            "vods_better": 8,
+            "vods_worse": 8
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.045584743653,
+            "ci_low": -0.012684537984,
+            "mean": 0.014570527792,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              -0.020728407938,
+              -0.018582760314,
+              0.046757889922,
+              0.050835389498
+            ],
+            "streamers_better": 2,
+            "streamers_worse": 2,
+            "t_interval": {
+              "ci_high": 0.077528305254,
+              "ci_low": -0.048387249671
+            },
+            "vods_better": 11,
+            "vods_worse": 9
+          },
+          "strict_top_clip_recall_at_10": {
+            "ci_high": 0.095006944444,
+            "ci_low": -0.014472222222,
+            "mean": 0.032222222222,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              -0.02,
+              0.085555555556,
+              0.072222222222,
+              -0.008888888889
+            ],
+            "streamers_better": 2,
+            "streamers_worse": 2,
+            "t_interval": {
+              "ci_high": 0.118705009746,
+              "ci_low": -0.054260565301
+            },
+            "vods_better": 7,
+            "vods_worse": 9
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.109465277778,
+            "ci_low": 0.001923611111,
+            "mean": 0.055,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              -0.036666666667,
+              0.076666666667,
+              0.088888888889,
+              0.091111111111
+            ],
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.152765055051,
+              "ci_low": -0.042765055051
+            },
+            "vods_better": 10,
+            "vods_worse": 7
+          }
+        },
+        "lightgbm_best_seed": {
+          "hit_rate_at_10": {
+            "ci_high": 0.02,
+            "ci_low": -0.025,
+            "mean": -0.003333333333,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.0,
+              -0.006666666667,
+              0.013333333333,
+              -0.02
+            ],
+            "streamers_better": 1,
+            "streamers_worse": 2,
+            "t_interval": {
+              "ci_high": 0.018749300894,
+              "ci_low": -0.025415967561
+            },
+            "vods_better": 8,
+            "vods_worse": 8
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.092946263374,
+            "ci_low": -0.04645842625,
+            "mean": 0.01654096112,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              -0.015828078387,
+              0.026045474782,
+              0.131452755476,
+              -0.07550630739
+            ],
+            "streamers_better": 2,
+            "streamers_worse": 2,
+            "t_interval": {
+              "ci_high": 0.155307756277,
+              "ci_low": -0.122225834036
+            },
+            "vods_better": 12,
+            "vods_worse": 8
+          },
+          "strict_top_clip_recall_at_10": {
+            "ci_high": 0.029166666667,
+            "ci_low": -0.054194444444,
+            "mean": -0.011111111111,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              -0.02,
+              -0.021111111111,
+              -0.061111111111,
+              0.057777777778
+            ],
+            "streamers_better": 1,
+            "streamers_worse": 3,
+            "t_interval": {
+              "ci_high": 0.068049595882,
+              "ci_low": -0.090271818104
+            },
+            "vods_better": 5,
+            "vods_worse": 11
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.120006944444,
+            "ci_low": -0.002222222222,
+            "mean": 0.055,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.013333333333,
+              0.076666666667,
+              0.088888888889,
+              0.041111111111
+            ],
+            "streamers_better": 4,
+            "streamers_worse": 0,
+            "t_interval": {
+              "ci_high": 0.109713659758,
+              "ci_low": 0.000286340242
+            },
+            "vods_better": 10,
+            "vods_worse": 7
+          }
+        },
+        "view_ranker": {
+          "hit_rate_at_10": {
+            "ci_high": 0.04,
+            "ci_low": -0.068333333333,
+            "mean": -0.013333333333,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.0,
+              -0.146666666667,
+              0.093333333333,
+              0.0
+            ],
+            "streamers_better": 2,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.144487103985,
+              "ci_low": -0.171153770651
+            },
+            "vods_better": 9,
+            "vods_worse": 9
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.072806059445,
+            "ci_low": -0.040148586823,
+            "mean": 0.016487179736,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.08384125623,
+              0.067423393062,
+              -0.012736605149,
+              -0.072579325201
+            ],
+            "streamers_better": 2,
+            "streamers_worse": 2,
+            "t_interval": {
+              "ci_high": 0.132395313145,
+              "ci_low": -0.099420953674
+            },
+            "vods_better": 9,
+            "vods_worse": 11
+          },
+          "strict_top_clip_recall_at_10": {
+            "ci_high": 0.106944444444,
+            "ci_low": -0.063097222222,
+            "mean": 0.028055555556,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.03,
+              0.008888888889,
+              0.015555555556,
+              0.057777777778
+            ],
+            "streamers_better": 4,
+            "streamers_worse": 0,
+            "t_interval": {
+              "ci_high": 0.06256226662,
+              "ci_low": -0.006451155509
+            },
+            "vods_better": 10,
+            "vods_worse": 7
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.145840277778,
+            "ci_low": -0.071409722222,
+            "mean": 0.031666666667,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.113333333333,
+              0.0,
+              0.048888888889,
+              -0.035555555556
+            ],
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.13432894449,
+              "ci_low": -0.070995611156
+            },
+            "vods_better": 9,
+            "vods_worse": 9
+          }
+        },
+        "view_ranker_chat": {
+          "hit_rate_at_10": {
+            "ci_high": 0.045,
+            "ci_low": -0.063333333333,
+            "mean": -0.008333333333,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.02,
+              -0.106666666667,
+              0.053333333333,
+              0.0
+            ],
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.101696974567,
+              "ci_low": -0.118363641233
+            },
+            "vods_better": 9,
+            "vods_worse": 10
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.145063199806,
+            "ci_low": -0.012795075974,
+            "mean": 0.060704385119,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.091420427765,
+              0.085488541558,
+              0.162558588693,
+              -0.096650017539
+            ],
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.236682483006,
+              "ci_low": -0.115273712768
+            },
+            "vods_better": 12,
+            "vods_worse": 8
+          },
+          "strict_top_clip_recall_at_10": {
+            "ci_high": 0.1414375,
+            "ci_low": -0.050590277778,
+            "mean": 0.042222222222,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.08,
+              -0.057777777778,
+              0.055555555556,
+              0.091111111111
+            ],
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.15090428458,
+              "ci_low": -0.066459840135
+            },
+            "vods_better": 10,
+            "vods_worse": 9
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.150326388889,
+            "ci_low": -0.055895833333,
+            "mean": 0.045833333333,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.113333333333,
+              -0.066666666667,
+              0.072222222222,
+              0.064444444444
+            ],
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.169959778404,
+              "ci_low": -0.078293111738
+            },
+            "vods_better": 12,
+            "vods_worse": 8
+          }
+        },
+        "view_ranker_lightgbm": {
+          "hit_rate_at_10": {
+            "ci_high": 0.03,
+            "ci_low": -0.043333333333,
+            "mean": -0.003333333333,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.02,
+              -0.046666666667,
+              0.073333333333,
+              -0.06
+            ],
+            "streamers_better": 2,
+            "streamers_worse": 2,
+            "t_interval": {
+              "ci_high": 0.095233109785,
+              "ci_low": -0.101899776451
+            },
+            "vods_better": 10,
+            "vods_worse": 7
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.168889842214,
+            "ci_low": 0.033036038098,
+            "mean": 0.096412556736,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.085577226975,
+              0.093043400012,
+              0.196741590251,
+              0.010288009706
+            ],
+            "streamers_better": 4,
+            "streamers_worse": 0,
+            "t_interval": {
+              "ci_high": 0.218332887925,
+              "ci_low": -0.025507774453
+            },
+            "vods_better": 15,
+            "vods_worse": 5
+          },
+          "strict_top_clip_recall_at_10": {
+            "ci_high": 0.161694444444,
+            "ci_low": 0.027215277778,
+            "mean": 0.096388888889,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.04,
+              0.008888888889,
+              0.188888888889,
+              0.147777777778
+            ],
+            "streamers_better": 4,
+            "streamers_worse": 0,
+            "t_interval": {
+              "ci_high": 0.232755335017,
+              "ci_low": -0.039977557239
+            },
+            "vods_better": 12,
+            "vods_worse": 5
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.084465277778,
+            "ci_low": -0.072520833333,
+            "mean": 0.005,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.073333333333,
+              -0.04,
+              -0.027777777778,
+              0.014444444444
+            ],
+            "streamers_better": 2,
+            "streamers_worse": 2,
+            "t_interval": {
+              "ci_high": 0.086438010674,
+              "ci_low": -0.076438010674
+            },
+            "vods_better": 7,
+            "vods_worse": 10
+          }
+        },
+        "view_ranker_rules": {
+          "hit_rate_at_10": {
+            "ci_high": 0.041666666667,
+            "ci_low": -0.068333333333,
+            "mean": -0.013333333333,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.0,
+              -0.146666666667,
+              0.093333333333,
+              0.0
+            ],
+            "streamers_better": 2,
+            "streamers_worse": 1,
+            "t_interval": {
+              "ci_high": 0.144487103985,
+              "ci_low": -0.171153770651
+            },
+            "vods_better": 8,
+            "vods_worse": 9
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.039788754927,
+            "ci_low": -0.082782321345,
+            "mean": -0.018189188526,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.083821411567,
+              0.021150336767,
+              -0.105292183234,
+              -0.072436319206
+            ],
+            "streamers_better": 2,
+            "streamers_worse": 2,
+            "t_interval": {
+              "ci_high": 0.119564068794,
+              "ci_low": -0.155942445847
+            },
+            "vods_better": 9,
+            "vods_worse": 11
+          },
+          "strict_top_clip_recall_at_10": {
+            "ci_high": 0.067506944444,
+            "ci_low": -0.077236111111,
+            "mean": 0.001388888889,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.03,
+              -0.031111111111,
+              -0.051111111111,
+              0.057777777778
+            ],
+            "streamers_better": 2,
+            "streamers_worse": 2,
+            "t_interval": {
+              "ci_high": 0.082581832959,
+              "ci_low": -0.079804055181
+            },
+            "vods_better": 9,
+            "vods_worse": 8
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.071694444444,
+            "ci_low": -0.076118055556,
+            "mean": -0.001666666667,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamer_means": [
+              0.113333333333,
+              -0.04,
+              -0.044444444444,
+              -0.035555555556
+            ],
+            "streamers_better": 1,
+            "streamers_worse": 3,
+            "t_interval": {
+              "ci_high": 0.120463690894,
+              "ci_low": -0.123797024227
+            },
+            "vods_better": 8,
+            "vods_worse": 9
+          }
+        }
+      }
+    },
+    "scorers": {
+      "chat_loudness_rules": {
+        "hit_rate_at_10": {
+          "ci_high": 0.845,
+          "ci_low": 0.73,
+          "mean": 0.79,
+          "n_vods": 20,
+          "streamer_means": [
+            0.84,
+            0.84,
+            0.74,
+            0.74
+          ]
+        },
+        "ndcg_at_10": {
+          "ci_high": 0.255423988783,
+          "ci_low": 0.085973174672,
+          "mean": 0.168191167601,
+          "n_vods": 20,
+          "streamer_means": [
+            0.07987567022,
+            0.00737072877,
+            0.178452402105,
+            0.407065869307
+          ]
+        },
+        "strict_top_clip_recall_at_10": {
+          "ci_high": 0.283354166667,
+          "ci_low": 0.06,
+          "mean": 0.160833333333,
+          "n_vods": 20,
+          "streamer_means": [
+            0.15,
+            0.0,
+            0.066666666667,
+            0.426666666667
+          ]
+        },
+        "top_clip_recall_at_10": {
+          "ci_high": 0.3950625,
+          "ci_low": 0.139145833333,
+          "mean": 0.258333333333,
+          "n_vods": 20,
+          "streamer_means": [
+            0.25,
+            0.0,
+            0.316666666667,
+            0.466666666667
+          ]
+        }
+      },
+      "lightgbm_5seed": {
+        "hit_rate_at_10": {
+          "ci_high": 0.905,
+          "ci_low": 0.825,
+          "mean": 0.865,
+          "n_vods": 20,
+          "streamer_means": [
+            0.92,
+            0.88,
+            0.78,
+            0.88
+          ]
+        },
+        "ndcg_at_10": {
+          "ci_high": 0.347430018979,
+          "ci_low": 0.153264525392,
+          "mean": 0.243836130115,
+          "n_vods": 20,
+          "streamer_means": [
+            0.098586033605,
+            0.100186271912,
+            0.37776075942,
+            0.398811455523
+          ]
+        },
+        "strict_top_clip_recall_at_10": {
+          "ci_high": 0.4191875,
+          "ci_low": 0.216645833333,
+          "mean": 0.309166666667,
+          "n_vods": 20,
+          "streamer_means": [
+            0.26,
+            0.343333333333,
+            0.373333333333,
+            0.26
+          ]
+        },
+        "top_clip_recall_at_10": {
+          "ci_high": 0.555,
+          "ci_low": 0.355,
+          "mean": 0.445833333333,
+          "n_vods": 20,
+          "streamer_means": [
+            0.26,
+            0.383333333333,
+            0.606666666667,
+            0.533333333333
+          ]
+        }
+      },
+      "lightgbm_best_seed": {
+        "hit_rate_at_10": {
+          "ci_high": 0.91,
+          "ci_low": 0.815,
+          "mean": 0.865,
+          "n_vods": 20,
+          "streamer_means": [
+            0.92,
+            0.92,
+            0.78,
+            0.84
+          ]
+        },
+        "ndcg_at_10": {
+          "ci_high": 0.364154235858,
+          "ci_low": 0.145961010471,
+          "mean": 0.245806563444,
+          "n_vods": 20,
+          "streamer_means": [
+            0.103486363156,
+            0.144814507008,
+            0.462455624974,
+            0.272469758635
+          ]
+        },
+        "strict_top_clip_recall_at_10": {
+          "ci_high": 0.343333333333,
+          "ci_low": 0.19,
+          "mean": 0.265833333333,
+          "n_vods": 20,
+          "streamer_means": [
+            0.26,
+            0.236666666667,
+            0.24,
+            0.326666666667
+          ]
+        },
+        "top_clip_recall_at_10": {
+          "ci_high": 0.558354166667,
+          "ci_low": 0.35,
+          "mean": 0.445833333333,
+          "n_vods": 20,
+          "streamer_means": [
+            0.31,
+            0.383333333333,
+            0.606666666667,
+            0.483333333333
+          ]
+        }
+      },
+      "lightgbm_defaults": {
+        "hit_rate_at_10": {
+          "ci_high": 0.906666666667,
+          "ci_low": 0.823333333333,
+          "mean": 0.868333333333,
+          "n_vods": 20,
+          "streamer_means": [
+            0.92,
+            0.926666666667,
+            0.766666666667,
+            0.86
+          ]
+        },
+        "ndcg_at_10": {
+          "ci_high": 0.319999191407,
+          "ci_low": 0.151789735543,
+          "mean": 0.229265602323,
+          "n_vods": 20,
+          "streamer_means": [
+            0.119314441544,
+            0.118769032226,
+            0.331002869498,
+            0.347976066025
+          ]
+        },
+        "strict_top_clip_recall_at_10": {
+          "ci_high": 0.358618055556,
+          "ci_low": 0.209138888889,
+          "mean": 0.276944444444,
+          "n_vods": 20,
+          "streamer_means": [
+            0.28,
+            0.257777777778,
+            0.301111111111,
+            0.268888888889
+          ]
+        },
+        "top_clip_recall_at_10": {
+          "ci_high": 0.495291666667,
+          "ci_low": 0.314159722222,
+          "mean": 0.390833333333,
+          "n_vods": 20,
+          "streamer_means": [
+            0.296666666667,
+            0.306666666667,
+            0.517777777778,
+            0.442222222222
+          ]
+        }
+      },
+      "view_ranker": {
+        "hit_rate_at_10": {
+          "ci_high": 0.91,
+          "ci_low": 0.805,
+          "mean": 0.855,
+          "n_vods": 20,
+          "streamer_means": [
+            0.92,
+            0.78,
+            0.86,
+            0.86
+          ]
+        },
+        "ndcg_at_10": {
+          "ci_high": 0.342505919833,
+          "ci_low": 0.154761081199,
+          "mean": 0.245752782059,
+          "n_vods": 20,
+          "streamer_means": [
+            0.203155697774,
+            0.186192425288,
+            0.318266264349,
+            0.275396740825
+          ]
+        },
+        "strict_top_clip_recall_at_10": {
+          "ci_high": 0.3941875,
+          "ci_low": 0.2133125,
+          "mean": 0.305,
+          "n_vods": 20,
+          "streamer_means": [
+            0.31,
+            0.266666666667,
+            0.316666666667,
+            0.326666666667
+          ]
+        },
+        "top_clip_recall_at_10": {
+          "ci_high": 0.5466875,
+          "ci_low": 0.317458333333,
+          "mean": 0.4225,
+          "n_vods": 20,
+          "streamer_means": [
+            0.41,
+            0.306666666667,
+            0.566666666667,
+            0.406666666667
+          ]
+        }
+      },
+      "view_ranker_chat": {
+        "hit_rate_at_10": {
+          "ci_high": 0.915,
+          "ci_low": 0.805,
+          "mean": 0.86,
+          "n_vods": 20,
+          "streamer_means": [
+            0.94,
+            0.82,
+            0.82,
+            0.86
+          ]
+        },
+        "ndcg_at_10": {
+          "ci_high": 0.41958348139,
+          "ci_low": 0.180677013982,
+          "mean": 0.289969987443,
+          "n_vods": 20,
+          "streamer_means": [
+            0.210734869308,
+            0.204257573784,
+            0.493561458192,
+            0.251326048486
+          ]
+        },
+        "strict_top_clip_recall_at_10": {
+          "ci_high": 0.4291875,
+          "ci_low": 0.2158125,
+          "mean": 0.319166666667,
+          "n_vods": 20,
+          "streamer_means": [
+            0.36,
+            0.2,
+            0.356666666667,
+            0.36
+          ]
+        },
+        "top_clip_recall_at_10": {
+          "ci_high": 0.560854166667,
+          "ci_low": 0.3158125,
+          "mean": 0.436666666667,
+          "n_vods": 20,
+          "streamer_means": [
+            0.41,
+            0.24,
+            0.59,
+            0.506666666667
+          ]
+        }
+      },
+      "view_ranker_lightgbm": {
+        "hit_rate_at_10": {
+          "ci_high": 0.905125,
+          "ci_low": 0.82,
+          "mean": 0.865,
+          "n_vods": 20,
+          "streamer_means": [
+            0.94,
+            0.88,
+            0.84,
+            0.8
+          ]
+        },
+        "ndcg_at_10": {
+          "ci_high": 0.467670391584,
+          "ci_low": 0.203228277688,
+          "mean": 0.325678159059,
+          "n_vods": 20,
+          "streamer_means": [
+            0.204891668518,
+            0.211812432238,
+            0.527744459749,
+            0.358264075731
+          ]
+        },
+        "strict_top_clip_recall_at_10": {
+          "ci_high": 0.485020833333,
+          "ci_low": 0.282416666667,
+          "mean": 0.373333333333,
+          "n_vods": 20,
+          "streamer_means": [
+            0.32,
+            0.266666666667,
+            0.49,
+            0.416666666667
+          ]
+        },
+        "top_clip_recall_at_10": {
+          "ci_high": 0.510895833333,
+          "ci_low": 0.291645833333,
+          "mean": 0.395833333333,
+          "n_vods": 20,
+          "streamer_means": [
+            0.37,
+            0.266666666667,
+            0.49,
+            0.456666666667
+          ]
+        }
+      },
+      "view_ranker_rules": {
+        "hit_rate_at_10": {
+          "ci_high": 0.905,
+          "ci_low": 0.805,
+          "mean": 0.855,
+          "n_vods": 20,
+          "streamer_means": [
+            0.92,
+            0.78,
+            0.86,
+            0.86
+          ]
+        },
+        "ndcg_at_10": {
+          "ci_high": 0.293636385317,
+          "ci_low": 0.136358884157,
+          "mean": 0.211076413797,
+          "n_vods": 20,
+          "streamer_means": [
+            0.203135853111,
+            0.139919368993,
+            0.225710686264,
+            0.275539746819
+          ]
+        },
+        "strict_top_clip_recall_at_10": {
+          "ci_high": 0.358354166667,
+          "ci_low": 0.1975,
+          "mean": 0.278333333333,
+          "n_vods": 20,
+          "streamer_means": [
+            0.31,
+            0.226666666667,
+            0.25,
+            0.326666666667
+          ]
+        },
+        "top_clip_recall_at_10": {
+          "ci_high": 0.478395833333,
+          "ci_low": 0.299166666667,
+          "mean": 0.389166666667,
+          "n_vods": 20,
+          "streamer_means": [
+            0.41,
+            0.266666666667,
+            0.473333333333,
+            0.406666666667
+          ]
+        }
+      }
+    }
+  },
+  "population": {
+    "moments": 2099,
+    "streamers": 4,
+    "vods": 20,
+    "windows": 30112
+  },
+  "reproduces_reference_metrics": true,
+  "schema_version": 1,
+  "split_file": "splits/v1.json",
+  "tolerance_s": 15.0,
+  "top_viewed_clips": 5,
+  "verdicts": {
+    "chat_loudness_rules": {
+      "bar": {
+        "headline_gain": 0.15,
+        "strict_gain": 0.1
+      },
+      "big_win_checks": {
+        "headline_gain": true,
+        "ndcg_gain": true,
+        "streamers_better": false,
+        "strict_gain": true,
+        "t_interval_excludes_zero": false
+      },
+      "section_3a_rule": {
+        "ndcg_at_10": "no clear difference",
+        "strict_top_clip_recall_at_10": "beats",
+        "top_clip_recall_at_10": "beats"
+      },
+      "verdict": "clear win"
+    },
+    "lightgbm_5seed": {
+      "bar": {
+        "headline_gain": 0.1,
+        "strict_gain": 0.1
+      },
+      "big_win_checks": {
+        "headline_gain": false,
+        "ndcg_gain": true,
+        "streamers_better": false,
+        "strict_gain": false,
+        "t_interval_excludes_zero": false
+      },
+      "section_3a_rule": {
+        "ndcg_at_10": "no clear difference",
+        "strict_top_clip_recall_at_10": "no clear difference",
+        "top_clip_recall_at_10": "no clear difference"
+      },
+      "verdict": "no clear difference"
+    },
+    "lightgbm_best_seed": {
+      "bar": {
+        "headline_gain": 0.1,
+        "strict_gain": 0.1
+      },
+      "big_win_checks": {
+        "headline_gain": false,
+        "ndcg_gain": false,
+        "streamers_better": false,
+        "strict_gain": false,
+        "t_interval_excludes_zero": false
+      },
+      "section_3a_rule": {
+        "ndcg_at_10": "no clear difference",
+        "strict_top_clip_recall_at_10": "no clear difference",
+        "top_clip_recall_at_10": "no clear difference"
+      },
+      "verdict": "no clear difference"
+    },
+    "lightgbm_defaults": {
+      "bar": {
+        "headline_gain": 0.1,
+        "strict_gain": 0.1
+      },
+      "big_win_checks": {
+        "headline_gain": false,
+        "ndcg_gain": true,
+        "streamers_better": false,
+        "strict_gain": false,
+        "t_interval_excludes_zero": false
+      },
+      "section_3a_rule": {
+        "ndcg_at_10": "no clear difference",
+        "strict_top_clip_recall_at_10": "no clear difference",
+        "top_clip_recall_at_10": "no clear difference"
+      },
+      "verdict": "no clear difference"
+    }
+  },
+  "view_grade_version": "view-grades-v1",
+  "view_ranker_gain_share_by_family": {
+    "audio": 0.029524,
+    "chat": 0.058693,
+    "reactions": 0.818617,
+    "sound_events": 0.093166
+  }
+}

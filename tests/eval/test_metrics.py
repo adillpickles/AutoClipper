@@ -13,8 +13,10 @@ from autoclipper.eval.metrics import (
     moment_strengths,
     ndcg_at_k,
     rank_candidates,
+    strict_top_clip_recall_at_k,
     top_clip_moments,
     top_clip_recall_at_k,
+    top_clip_targets,
 )
 
 
@@ -232,3 +234,42 @@ def test_bootstrap_rejects_bad_settings(kwargs: dict[str, float], message: str) 
         bootstrap_mean([0.5], seed=0, **kwargs)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="finite"):
         bootstrap_mean([float("nan")], seed=0)
+
+
+def test_strict_targets_are_the_top_clips_own_intervals() -> None:
+    clip_ids = {"m0": ["a", "b"], "m1": ["c"], "m2": ["d", "e"]}
+    views = {"a": 50, "b": 90, "c": 80, "d": 5, "e": 70, "lost": 99, "f": 1}
+    intervals = {c: (10.0 * i, 10.0 * i + 30.0) for i, c in enumerate("abcdef")}
+
+    # Top 5 by views: lost (in no moment), b, c, e, a. Moment m0 holds b and a: one target, b's.
+    assert top_clip_targets(clip_ids, views, intervals) == [
+        intervals["b"],
+        intervals["c"],
+        intervals["e"],
+    ]
+    assert top_clip_targets(clip_ids, views, intervals, n_clips=2) == [intervals["b"]]
+    assert top_clip_targets(clip_ids, views, {}) == []
+
+
+def test_strict_recall_needs_a_pick_near_the_clip_itself() -> None:
+    targets = [(100.0, 130.0), (500.0, 530.0)]
+
+    def picks(*starts: float) -> list[Candidate]:
+        return [Candidate(f"c{i}", s, s + 30.0, 10.0 - i) for i, s in enumerate(starts)]
+
+    assert strict_top_clip_recall_at_k(picks(140.0), targets) == 0.5  # within 15 s of the first
+    assert strict_top_clip_recall_at_k(picks(145.0), targets) == 0.0  # 15 s away: no overlap
+    assert strict_top_clip_recall_at_k(picks(55.0, 515.0), targets) == 0.5
+    assert strict_top_clip_recall_at_k(picks(70.5, 515.0), targets) == 1.0
+    assert strict_top_clip_recall_at_k(picks(), targets) == 0.0
+    assert strict_top_clip_recall_at_k(picks(100.0), []) is None
+
+
+def test_strict_recall_counts_only_the_top_k_and_is_not_one_to_one() -> None:
+    near_both = [Candidate("c", 100.0, 140.0, 1.0)]
+    assert strict_top_clip_recall_at_k(near_both, [(90.0, 110.0), (130.0, 160.0)]) == 1.0
+
+    ranked = [Candidate(f"c{i}", 1000.0 + 100 * i, 1030.0 + 100 * i, 20.0 - i) for i in range(10)]
+    late = Candidate("late", 100.0, 130.0, 0.5)
+    assert strict_top_clip_recall_at_k([*ranked, late], [(100.0, 130.0)]) == 0.0
+    assert strict_top_clip_recall_at_k([*ranked, late], [(100.0, 130.0)], k=11) == 1.0

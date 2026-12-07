@@ -12,7 +12,8 @@ event families:
 
 Default model: Google's YAMNet (Apache-2.0, trained on AudioSet-521) exported to ONNX and run
 with ``onnxruntime`` on CPU (installed via the optional ``audio-events`` extra:
-``uv sync --extra audio-events``). Weights are downloaded at runtime to the cache directory and
+``uv sync --extra captions --extra audio-events``; a sync with only one extra removes the
+other). Weights are downloaded at runtime to the cache directory and
 verified against a pinned SHA-256 digest; they are never committed to git.
 
 When run on a subset of windows (via ``window_ids`` or ``scores`` + ``top_k``), only the
@@ -272,7 +273,7 @@ class YamnetEventDetector:
             except ImportError as exc:
                 raise AudioEventsError(
                     "audio event detection needs onnxruntime; install it with "
-                    "`uv sync --extra audio-events`"
+                    "`uv sync --extra captions --extra audio-events`"
                 ) from exc
             weights = (
                 self.model_path

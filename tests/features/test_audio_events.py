@@ -364,7 +364,7 @@ def test_missing_onnxruntime_raises_clear_error(monkeypatch: pytest.MonkeyPatch)
 
     monkeypatch.setattr(importlib, "import_module", fake_import)
     detector = YamnetEventDetector()
-    with pytest.raises(AudioEventsError, match="uv sync --extra audio-events"):
+    with pytest.raises(AudioEventsError, match="uv sync --extra captions --extra audio-events"):
         detector.score_frames(np.zeros(RATE, dtype=np.float32))
 
 
@@ -500,7 +500,7 @@ def test_review_regressions_validation_cache_progress_and_path_safety(
 @pytest.mark.live
 @pytest.mark.skipif(
     not audio_events_available(),
-    reason="needs `uv sync --extra audio-events`",
+    reason="needs `uv sync --extra captions --extra audio-events`",
 )
 def test_real_yamnet_model_scores_synthetic_clip(tmp_path: Path) -> None:
     t = np.arange(10 * RATE, dtype=np.float32) / RATE

@@ -1,0 +1,82 @@
+# exp-008: a ranking model trained on how viewed each moment was, against the shipped rules and
+# untuned LightGBM, on the four non-test streamers of dataset v1 (#371). Same population,
+# rotation and candidate generator as exp-007. Written before the run; README.md has the
+# metrics and the bars. Nothing here is tuned on this experiment's numbers.
+experiment_id: exp-008-view-ranker
+dataset_version: v1
+fold: 0                  # whose test streamer stays held out (never read)
+seed: 0                  # bootstrap resampling of VODs
+headline_metric: top_clip_recall_at_10
+guard_metrics: [strict_top_clip_recall_at_10, ndcg_at_10]
+candidate_params:        # exp-004's and exp-007's, unchanged
+  smooth_windows: 3
+  min_gap_s: 60
+  pre_s: 20
+  post_s: 10
+  min_len_s: 20
+  max_len_s: 45
+  shortlist_k: 50
+  half_peak: 0.5
+ranking_rules:           # configs/ranking.yaml as the app ships it (a test checks they match)
+  enabled: true
+  intro_s: 180
+  outro_s: 180
+  edge_factor: 0.5
+  silence_frac_min: 0.95
+  silence_factor: 0.5
+  participation_frac_min: 0.25
+  participation_factor: 0.5
+  answer_frac_min: 0.7
+  answer_min_msg_rate: 2.0
+  answer_min_msgs: 40
+  answer_rate_quantile: 0.9
+  answer_factor: 1.0
+  silent_warning_min_s: 60
+lightgbm:                # the reference model: exp-007's `lightgbm_defaults`, unchanged
+  params:
+    n_estimators: 200
+    learning_rate: 0.05
+    num_leaves: 15
+    min_child_samples: 20
+    subsample: 0.8
+    colsample_bytree: 0.8
+    reg_lambda: 1.0
+  feature_families: [chat, audio]
+  seeds: [0, 1, 2]                 # averaged per VOD over the seeds, as exp-007 reports it
+  average_seeds: [0, 1, 2, 3, 4]   # the 5-seed average: one ranking from five models
+view_ranker:             # the new model, one fixed setting
+  params:
+    n_estimators: 300
+    learning_rate: 0.03
+    num_leaves: 7
+    min_child_samples: 100
+    subsample: 0.8
+    colsample_bytree: 0.5
+    reg_lambda: 1.0
+    truncation_level: 30
+    label_gain: [0, 1, 3, 7, 15]   # for view grades 0-4
+    n_seeds: 5                     # five models (seeds 0-4) averaged into one
+  seed: 0
+  feature_families: [chat, audio, reactions, sound_events]
+  chat_only_families: [chat, reactions]   # the extra "no audio" row
+  exclude_features:      # raw per-second rates and loudness levels: not comparable across channels
+    - chat_msg_rate
+    - chat_unique_rate
+    - chat_emote_rate
+    - chat_keyword_rate
+    - chat_laugh_rate
+    - chat_hype_rate
+    - chat_shock_rate
+    - chat_event_count
+    - chat_greeting_rate
+    - chat_farewell_rate
+    - audio_rms_mean
+    - audio_rms_max
+    - audio_rms_std
+bars:                    # a "big win" for view_ranker over each reference (README.md)
+  chat_loudness_rules:
+    headline_gain: 0.15
+    strict_gain: 0.10
+  lightgbm_defaults:
+    headline_gain: 0.10
+    strict_gain: 0.10

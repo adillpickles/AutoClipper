@@ -3,13 +3,13 @@
 | | |
 |---|---|
 | **Status** | Adopted. Build the **Phase 1** features first (everything in the chat, audio and context tables below); Phase 2 and 3 come after the MVP works. |
-| **Last updated** | 2026-11-30 |
+| **Last updated** | 2026-12-06 |
 
 ## Naming
 
 `<family>_<signal>_<stat>`, all lowercase snake_case.
 
-- **family:** `chat`, `audio`, `video`, `ctx` (context/metadata)
+- **family:** `chat`, `audio`, `video`, `ctx` (context/metadata), and the opt-in `react` (chat reactions) and `sound` (sound events)
 - **stat suffixes:** `_mean`, `_max`, `_std`, `_sum`, `_rate` (per second), `_z` (z-score vs. the VOD's baseline), `_rz` (z-score vs. a rolling baseline), `_lead{k}` (value from window *t+k*), `_lag{k}` (value from window *t−k*)
 
 Adding a feature means adding a row to this file in the same PR. Changing a feature's definition means bumping `feature_version` for that family.
@@ -100,7 +100,7 @@ Not a model feature. `autoclipper.features.activity.timeline_activity` downsampl
 
 | Name | Definition | Notes |
 |---|---|---|
-| `audio_evt_laughter` | Max probability per window across YAMNet AudioSet laughter classes | Opt-in (`uv sync --extra audio-events`); off by default, not wired into the default scorer |
+| `audio_evt_laughter` | Max probability per window across YAMNet AudioSet laughter classes | Opt-in (`uv sync --extra captions --extra audio-events`; a sync with only one extra removes the other); off by default, not wired into the default scorer |
 | `audio_evt_scream` | Max probability per window across YAMNet AudioSet scream/shout/yell classes | Same; runs on CPU |
 | `audio_evt_cheer` | Max probability per window across YAMNet AudioSet cheer/applause/whoop classes | Same; runs on CPU |
 | `audio_evt_music` | Max probability per window for YAMNet AudioSet `Music` | Same; runs on CPU |
@@ -119,7 +119,7 @@ Not a model feature. `autoclipper.features.activity.timeline_activity` downsampl
   - `audio_evt_cheer`: `8` (`Whoop`), `58` (`Clapping`), `61` (`Cheering`), `62` (`Applause`).
   - `audio_evt_music`: `132` (`Music`).
 - **Subset mode:** pass `window_ids` or `scores` + `top_k` (default `100`, configurable via `AUTOCLIPPER_AUDIO_EVENTS_TOP_K`) so a laptop CPU only reads and scores the top windows of a multi-hour VOD. Unselected windows remain in the output table with `null` values (preserving a 1-to-1 join on `window_id`; `logreg` imputes the training mean and LightGBM handles nulls natively). Selected windows past the end of the WAV get `0.0` and log a warning.
-- **Opt-in only:** invoked explicitly through the standalone `autoclipper audio-events` CLI command or `compute_audio_event_features` / `extract_audio_event_features` (`AUTOCLIPPER_AUDIO_EVENTS_TOP_K` configures the default subset size when `--scores` is passed). Off by default and not wired into the default scorer or ranking; impact vs. Phase 1 baselines remains TBD pending dataset v1 (#40–#43).
+- **Opt-in only:** invoked explicitly through the standalone `autoclipper audio-events` CLI command or `compute_audio_event_features` / `extract_audio_event_features` (`AUTOCLIPPER_AUDIO_EVENTS_TOP_K` configures the default subset size when `--scores` is passed). Off by default and not wired into the default scorer or ranking. Their first measurement is inside the view ranker ([sound-event features](#sound-event-features-features_sound_events-371)).
 
 **Implementation (`speech_*`, #64):** `autoclipper.features.speech.extract_speech_features(candidates, wav_path, ...)` transcribes only the top `top_n` shortlisted candidates (default `50`, configurable via `AUTOCLIPPER_SPEECH_TOP_N` or `--top-n`) — never the whole VOD — with a small padding window on each side (default `2.0 s`) to give Whisper clean boundary context. Model loading reuses `autoclipper.export.captions.transcriber_for` (`AUTOCLIPPER_WHISPER_MODEL`, default `base`, int8 on CPU) behind the optional `captions` extra (`uv sync --extra captions`). Without the `captions` extra, speech features are skipped with a clear warning instead of crashing. Feature version is `speech-v1+keywords-v<n>`, incorporating the `version` of [`configs/speech_keywords.yaml`](../../configs/speech_keywords.yaml).
 
@@ -127,6 +127,35 @@ Not a model feature. `autoclipper.features.activity.timeline_activity` downsampl
 - **Per-candidate exposure:** `Candidate.speech_features` (`autoclipper.analysis.SpeechFeatures`, optional and omitted from JSON when unset for backward compatibility) exposes the six computed features on `AnalysisResult` candidates so downstream explanations (#65) and rerankers can consume them. Candidates outside the top `top_n` shortlist stay in the Parquet output (`<artifacts_dir>/features/<video_id>_speech.parquet`) with `null` values and keep `speech_features=None` on `Candidate`.
 - **Runtime (measured 2026-11-28):** on the real demo VOD 2941757172 (16-thread AMD desktop CPU, int8), the top 10 candidates (about 480 s of padded audio) took 81 s with `base` (about 8 s per candidate, 0.17× real time) and 34 s with `tiny` (about 3.4 s per candidate, 0.07×). A rerun served from the transcript cache took under 0.3 s. At the default `top_n = 50` that is roughly 7 minutes with `base` or 3 minutes with `tiny` on a cold cache, so set `AUTOCLIPPER_WHISPER_MODEL=tiny` or lower `--speech-top-n` when speed matters more than transcript quality.
 - **Opt-in only:** invoked explicitly via `autoclipper speech-features <result.json>` (with `--update-result` to write `speech_features` back into the result JSON) or `autoclipper analyze <vod> --speech-features`. Off by default so default analysis is unaffected; evaluation impact vs. Phase 1 baselines remains TBD pending dataset v1 (#40–#43).
+
+## Reaction features (`features_reactions`, #371)
+
+Opt-in, for the [view ranker](modeling-plan.md#2a-view-ranker-371). Where the chat features measure how busy one window is, these describe the **next 30 seconds** (this window and the next two, since chat reacts late) and don't depend on channel size: most are shares, percentiles within the VOD or comparisons with its last minutes, and the two plain values (`react_mean_len`, `react_sub_share`) are per message. Offline only. `x` below is a count summed over those 30 s.
+
+| Name | Definition |
+|---|---|
+| `react_chat_pct` | Percentile of the message count `x` among the VOD's windows |
+| `react_chat_vs_5m`, `react_chat_vs_15m`, `react_chat_vs_prev30` | `log((x + 3) / (m + 3))`, with `m` the mean `x` of windows t−32…t−3 (5 minutes), t−92…t−3 (15 minutes), or the count in the 30 s before |
+| `react_chat_z5m` | `x` against the mean and standard deviation (plus 1) of windows t−32…t−3 |
+| `react_unique_ratio`, `react_unique_pct` | Unique chatters per message in the window; percentile of unique chatters over the 30 s |
+| `react_<kind>_share`, `_pct`, `_z5m` | For each of 13 message kinds: `x / (messages + 5)`, the percentile of `x`, and `x` against the last 5 minutes as above |
+| `react_top_message_share`, `react_top_token_share` | Share of a window's messages that are its most repeated message / contain its most repeated token (windows with 5+ messages), highest over the 30 s |
+| `react_token_burst`, `react_token_burst_pct` | How far a token's count in a window is above its average per window in the VOD, `(n − e) / sqrt(e + 1)`, for the window's most unusual token, highest over the 30 s; scaled by `sqrt(median messages + 1)`, and as a percentile |
+| `react_burst2s_pct`, `react_burst2s_ratio` | The busiest 2 s of chat in the 30 s: as a percentile, and against what an even spread of the last 5 minutes would put in 2 s |
+| `react_mean_len`, `react_mean_len_pct` | Mean message length in characters over the 30 s, and its percentile |
+| `react_sub_share` | Share of the window's messages from subscribers (0 when the replay has no subscriber flag) |
+
+The 13 kinds: `laugh`, `hype` and `shock` (the lexicon's categories); `laugh_wide` (laugh plus skull and crying emoji and "dead"-style phrases); `question` (only "?"); `clip` (mentions "clip"); `caps` (four or more capital letters, no small ones); `emoji`; `win_loss` (only "W"s or only "L"s); `first_time` (the chatter's first message in this VOD); `returning` (first message, or silent for 10 minutes or more); `short` (at most two words); `emote_only`.
+
+**Implementation:** `autoclipper.features.reactions.compute_reaction_features(windows, messages, lexicon=...)` returns 55 Float64 columns per window, never null, `feature_version` `reactions-v1+lexicon-v<n>`. Clip links are removed first, as for the chat features. A percentile is `(rank − 0.5) / windows`, ties sharing their average rank. Sums and maxima near the VOD's end cover the windows that exist; "before" means earlier windows of the same VOD, 0 when there are none.
+
+## Sound-event features (`features_sound_events`, #371)
+
+Opt-in, for the view ranker. For each `audio_evt_*` event above (laughter, scream, cheer, music): `sound_<event>` (the window's probability), `sound_<event>_next30` (the highest in this window and the next two) and `sound_<event>_pct` (the percentile of `_next30` among the VOD's windows). A window the detector didn't score counts as 0. `autoclipper.features.sound_events.compute_sound_event_features(windows, events)`, `feature_version` `sound-events-v1+audio-events-v1`; needs the `audio-events` extra, and the detector runs on every window (about 17 s per VOD on a desktop CPU; 8 s inside `analyze` for a 2.2 h VOD).
+
+**Building them.** A built dataset doesn't hold these two tables. `scripts/build_extra_features.py` writes them next to it ([data model](../architecture/data-model.md#features_family)) from the chat replays and audio the dataset came from, for the non-test streamers only. It pins the detector's thread count (6): the detector's last decimals depend on it, the percentile columns turn them into small rank changes, and a model's per-streamer numbers moved by up to 7 points between two thread counts in [exp-008](../../experiments/exp-008-view-ranker/README.md#reproduce-the-run). `autoclipper analyze --model <run>` builds them for the analyzed VOD when the saved model's feature list has `react_` or `sound_` columns; without the `audio-events` extra a model that needs sound events is reported as unavailable.
+
+**Measured ([exp-008](../../experiments/exp-008-view-ranker/README.md)):** in the view ranker the reaction features carry 82% of the split gain and the sound events 9%. The model with them is a clear win over the shipped rules and no clear difference from LightGBM on the earlier features; without any audio feature it scores the same.
 
 ## Phase 3: Explanations, titles, grades and display scores (#65, #303)
 
