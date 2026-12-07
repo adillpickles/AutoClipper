@@ -72,9 +72,9 @@ The current pictures come from the app running on real data: Jynxzi's VOD 294817
 
 ## Used by the repository README
 
-The [README](../README.md) shows `assets/shot-start.webp`, `shot-results.webp`, `shot-popup.webp`, `shot-editor.webp`, `shot-highlights.webp` and the three `step-*.webp` by relative path, so renaming one breaks it. Its two GIFs live in `docs/img/` and come from this page:
+The [README](../README.md) shows `assets/shot-start.webp`, `shot-results.webp`, `shot-popup.webp`, `shot-editor.webp` and `shot-highlights.webp` by relative path, so renaming one breaks it. Its two other images live in `docs/img/`:
 
-- `hero.gif`: the live hero recorded headlessly with Playwright's `recordVideo` at 1200×960 (nav and buttons hidden), one 10-second cycle of the phrase cut at a steady frame: `ffmpeg -ss 1 -t 10 -i rec.webm -filter_complex "fps=12,crop=1200:870:0:75,scale=960:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=192:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle" hero.gif` (about 3 MB).
-- `walkthrough.gif`: `assets/demo.mp4` at 1.5× speed, the same filter with `setpts=PTS/1.5,fps=12,scale=960:-1` (about 6 MB).
+- `title-card.svg`: the hero's headline as an animated banner, one rotating phrase at a time (static under reduced motion). `uv run scripts/make_title_card.py` draws it from `assets/fonts/` with its own throwaway environment; the text is converted to outlines because GitHub blocks fonts in repo SVGs. Change the phrases there when they change in `index.html`.
+- `walkthrough.gif`: `assets/demo.mp4` at 1.5× speed, 720 px wide, 12 fps (about 3.7 MB): `ffmpeg -i assets/demo.mp4 -filter_complex "setpts=PTS/1.5,fps=12,scale=720:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=192:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle" walkthrough.gif`.
 
-Both are over the 500 KB hook limit, so a commit that replaces them needs `SKIP=check-added-large-files`. Keep the README's images under 12 MB in total.
+The GIF is over the 500 KB hook limit, so a commit that replaces it needs `SKIP=check-added-large-files`. Keep the README's images under 10 MB in total.

@@ -2,19 +2,56 @@
 
 # AutoClipper
 
+![Python](https://img.shields.io/badge/Python_3.12-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
+![LightGBM](https://img.shields.io/badge/LightGBM-2E7D32)
+![scikit-learn](https://img.shields.io/badge/scikit--learn-F7931E?logo=scikitlearn&logoColor=white)
+![Polars](https://img.shields.io/badge/Polars-CD792C?logo=polars&logoColor=white)
+![faster-whisper](https://img.shields.io/badge/faster--whisper-412991)
+![FFmpeg](https://img.shields.io/badge/FFmpeg-007808?logo=ffmpeg&logoColor=white)
+<br>
+![Next.js](https://img.shields.io/badge/Next.js-000000?logo=nextdotjs&logoColor=white)
+![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)
+![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-06B6D4?logo=tailwindcss&logoColor=white)
+![Vercel](https://img.shields.io/badge/Vercel-000000?logo=vercel&logoColor=white)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
+
 **Turn a long Twitch stream into its best clips, ready to post.**
 
 ### [▶ Try it in your browser](https://tryautoclipper.vercel.app/?tour=1) &nbsp;·&nbsp; [🌐 Website](https://getautoclipper.vercel.app) &nbsp;·&nbsp; [⬇ Download for Windows](https://github.com/adillpickles/AutoClipper/releases/latest/download/AutoClipper-Setup.exe)
 
-<img src="docs/img/hero.gif" width="960" alt="The headline 'Turn a long Twitch VOD into' ends with rotating words: clips worth posting, a week of posts, your best moments, a highlights reel. Below it, AutoClipper's top 10 results for a real Jynxzi stream.">
+<img src="docs/img/title-card.svg" width="100%" alt="Turn a long Twitch VOD into clips worth posting, a week of posts, your best moments, or a highlights reel.">
 
 </div>
 
-## See it run
+## The problem
 
-<img src="docs/img/walkthrough.gif" width="960" alt="Someone pastes a Twitch link, opens the ranked results, plays a captioned clip with its score and reasons, then trims it in the clip editor and exports it.">
+Twitch streams run for hours, but the moments worth sharing add up to a few minutes. Clippers and small streamers find them by scrubbing through the recording by hand. Viewers who missed the stream have no quick way to catch up.
 
-Paste a link, get ranked clips, trim one, export. [**Try it yourself →**](https://tryautoclipper.vercel.app/?tour=1)
+## What AutoClipper does
+
+- Finds a stream's 10 best moments from its chat and audio.
+- Cuts each one into a vertical 9:16 clip with burned-in captions.
+- Gives every pick a score and a one-line reason.
+- Lets you trim, crop and restyle a clip before you download it.
+- Joins the best moments into one 16:9 highlights video to watch.
+
+## How it works
+
+1. **Ingest.** Pull the VOD's details and viewers' clips from the Twitch API, then the chat replay and the audio.
+2. **Windows.** Cut the stream into 10-second time windows.
+3. **Features.** Measure each window's signals: how fast chat moves, how much it laughs, and how loud the stream is.
+4. **Scoring.** Rate every window. Today that's chat plus loudness, with rules that play down silence and the stream's first and last minutes. A LightGBM model (machine learning) trained on viewers' own clips is being switched in.
+5. **Top 10.** Pick the 10 best moments. Moments viewers clipped join the shortlist, and clip edges move to nearby pauses.
+6. **Clips.** FFmpeg cuts each moment and reframes it to 9:16. faster-whisper (speech-to-text) writes the captions.
+7. **Highlights.** On request, join the top moments into one 16:9 video with short fades.
+
+How often the top 10 caught each stream's 5 most-viewed viewer clips, on 20 streams from 4 streamers the model never trained on ([details](experiments/exp-007-all-streamers/README.md)):
+
+| Ranking | Biggest clips found |
+|---|---:|
+| Chat + loudness rules (today) | 26% |
+| LightGBM trained on viewers' clips | 39% |
 
 ## What it looks like
 
@@ -28,47 +65,93 @@ Paste a link, get ranked clips, trim one, export. [**Try it yourself →**](http
     <td width="50%"><img src="site/assets/shot-editor.webp" alt="The clip editor: a 9:16 split-facecam preview over a timeline with a filmstrip, waveform and chat lane."><br><sub><b>Editor:</b> layout, captions and trim</sub></td>
   </tr>
   <tr>
-    <td colspan="2" align="center"><img src="site/assets/shot-highlights.webp" width="50%" alt="A finished 16:9 highlights video of the stream's top moments, with Download and Share."><br><sub><b>Highlights:</b> the best moments in one video</sub></td>
+    <td width="50%"><img src="site/assets/shot-highlights.webp" alt="A finished 16:9 highlights video of the stream's top moments, with Download and Share."><br><sub><b>Highlights:</b> the best moments in one video</sub></td>
+    <td width="50%"><img src="docs/img/walkthrough.gif" alt="Someone opens a Twitch VOD, finds its moments, plays a captioned clip with its score and reasons, then trims it in the editor and exports it."><br><sub><b>See it run</b></sub></td>
   </tr>
 </table>
 
-## What it does
+<h2 align="center"><a href="https://tryautoclipper.vercel.app/?tour=1">▶ Try it yourself</a></h2>
 
-- Finds a stream's 10 best moments from chat and audio.
-- Cuts each one to a 9:16 clip with captions.
-- Explains every pick with a score and a short reason.
-- Lets you trim, crop and style captions before you download.
-- Joins the best moments into one 16:9 highlights video.
+<p align="center">Two real streams, already analyzed, with a short guided tour. Nothing to install.</p>
 
-## How it works
+## Getting started
 
-<table>
-  <tr>
-    <td width="33%" valign="top" align="center"><img src="site/assets/step-link.webp" alt="A Twitch VOD link pasted into the start page."><br><b>1. Paste a link</b><br><sub>Any Twitch VOD. A downloaded copy works too.</sub></td>
-    <td width="33%" valign="top" align="center"><img src="site/assets/step-signals.webp" alt="A moment scored 76: chat B, audio A, viewer clips B."><br><b>2. Read the stream</b><br><sub>Chat, loudness and viewer clips, across the whole stream.</sub></td>
-    <td width="33%" valign="top" align="center"><img src="site/assets/step-clip.webp" width="34%" alt="A vertical clip: facecam on top, gameplay below, the caption 'What?'."><br><b>3. Rank and cut</b><br><sub>The top 10 become captioned vertical clips.</sub></td>
-  </tr>
-</table>
+**In your browser:** open the [sample](https://tryautoclipper.vercel.app/?tour=1).
 
-Today the app ranks moments with chat and loudness rules. A LightGBM model trained on viewers' own clips found about 1.5× as many of each stream's most-viewed moments, on streamers it never saw (top-clip recall@10: 39% vs 26%). It's being switched in. [Results →](experiments/exp-007-all-streamers/README.md)
+**Windows 10 or 11:** download [`AutoClipper-Setup.exe`](https://github.com/adillpickles/AutoClipper/releases/latest/download/AutoClipper-Setup.exe) and run it. The [Windows guide](docs/user/windows-app.md) covers the "Windows protected your PC" prompt and adding your Twitch keys.
 
-## Built with
-
-![Python](https://img.shields.io/badge/Python-3776AB?logo=python&logoColor=white) ![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white) ![LightGBM](https://img.shields.io/badge/LightGBM-2E7D32) ![scikit-learn](https://img.shields.io/badge/scikit--learn-F7931E?logo=scikitlearn&logoColor=white) ![Polars](https://img.shields.io/badge/Polars-CD792C?logo=polars&logoColor=white) ![faster-whisper](https://img.shields.io/badge/faster--whisper-412991) ![FFmpeg](https://img.shields.io/badge/FFmpeg-007808?logo=ffmpeg&logoColor=white) ![Next.js](https://img.shields.io/badge/Next.js-000000?logo=nextdotjs&logoColor=white) ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white) ![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-06B6D4?logo=tailwindcss&logoColor=white) ![Vercel](https://img.shields.io/badge/Vercel-000000?logo=vercel&logoColor=white)
-
-## Team
-
-Built by Adil, Harrison, Rashen and Shahad.
-
-## Run it from source
+**From source** (macOS, Linux or Windows). You need [Git](https://git-scm.com/), [uv](https://docs.astral.sh/uv/) and [Node.js 24](https://nodejs.org/). One command installs the rest, including FFmpeg, and opens the app:
 
 ```bash
 bash scripts/demo.sh                                        # macOS, Linux
 powershell -ExecutionPolicy Bypass -File scripts/demo.ps1   # Windows
 ```
 
-Needs [uv](https://docs.astral.sh/uv/) and [Node.js 24](https://nodejs.org/). Full guide: [setup](docs/development/setup.md).
+Or step by step:
 
----
+```bash
+uv sync --extra captions                 # Python 3.12 env with captions
+uv run autoclipper setup-tools           # FFmpeg and TwitchDownloaderCLI
+cp .env.example .env                     # add Twitch keys and a chat hash salt
+uv run autoclipper serve                 # backend on http://127.0.0.1:8000
+cd web && npm ci && cp .env.example .env.local && npm run dev   # app on http://localhost:3000
+```
 
-<sub>[Docs](docs/README.md) · [Contributing](CONTRIBUTING.md) · Chat usernames are hashed; no stream recordings or secrets in git ([data handling](docs/data/data-governance.md)) · [MIT license](LICENSE) · Built at [CUNY Tech Prep](https://cunytechprep.org/)</sub>
+Without Twitch keys, run `serve --jobs mock`. The full guide is [setup](docs/development/setup.md).
+
+## Usage
+
+```bash
+# Rank a VOD's moments → artifacts/analysis/<video_id>.json
+uv run autoclipper analyze https://www.twitch.tv/videos/2941757172
+uv run autoclipper analyze <vod link> --video vod.mp4 --range 10:00-2:30:00
+
+# Cut one captioned vertical clip (seconds from the VOD's start)
+uv run autoclipper export vod.mp4 --start 3720 --end 3755 --layout stacked --captions
+
+# Join the top moments into a 16:9 highlights video
+uv run autoclipper highlights artifacts/analysis/<video_id>.json --video vod.mp4 --count 8
+
+# Start the backend API for the web app (--jobs mock: built-in test jobs, no Twitch keys)
+uv run autoclipper serve
+```
+
+Every command has `--help`. The full list is in [AGENTS.md § 5](AGENTS.md#5-commands).
+
+## Project structure
+
+```text
+src/autoclipper/   Python package: ingest, features, models, export, API, CLI
+web/               Next.js web app
+site/              landing page
+scripts/           one-command demo, experiment and helper scripts
+configs/           channels, ranking rules, training configs
+experiments/       experiment write-ups and results
+tests/             pytest suite
+docs/              product, architecture, data, ML and development docs
+```
+
+## Documentation
+
+- [Architecture](docs/architecture/overview.md) and [API contract](docs/architecture/api-contract.md)
+- [Data model](docs/architecture/data-model.md) and [labels](docs/data/labeling.md)
+- [Modeling plan](docs/ml/modeling-plan.md), [features](docs/ml/features.md) and [evaluation](docs/ml/evaluation.md)
+- [Experiments](experiments/README.md)
+- [Project status](docs/project/status.md)
+- [Every doc](docs/README.md)
+
+## Contributing
+
+Start with [CONTRIBUTING.md](CONTRIBUTING.md). AI coding agents read [AGENTS.md](AGENTS.md).
+
+## Data and privacy
+
+Chat usernames are hashed. Stream recordings, datasets and secrets stay out of git. See [data handling](docs/data/data-governance.md).
+
+## License
+
+[MIT](LICENSE)
+
+## Team
+
+Built by Adil, Harrison, Rashen and Shahad at [CUNY Tech Prep](https://cunytechprep.org/).
