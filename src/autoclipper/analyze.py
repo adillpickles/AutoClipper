@@ -80,8 +80,16 @@ from autoclipper.export.timeline import corrected_duration_s
 from autoclipper.features.activity import timeline_activity
 from autoclipper.features.audio import FEATURE_COLUMNS as AUDIO_FEATURE_COLUMNS
 from autoclipper.features.audio import compute_audio_features
+from autoclipper.features.audio_events import (
+    AudioEventsError,
+    audio_events_available,
+    compute_audio_event_features,
+    default_cache_dir,
+)
 from autoclipper.features.chat import FEATURE_COLUMNS as CHAT_FEATURE_COLUMNS
 from autoclipper.features.chat import Lexicon, compute_chat_features
+from autoclipper.features.reactions import compute_reaction_features
+from autoclipper.features.sound_events import compute_sound_event_features
 from autoclipper.features.speech import (
     DEFAULT_SPEECH_PAD_S,
     DEFAULT_SPEECH_TOP_N,
@@ -559,11 +567,13 @@ def analyze_vod(
     chat_features: pl.DataFrame | None = None
     # Stretches the replay lost (#240): no chat reading there for the Chat grade (#303).
     chat_gaps: tuple[tuple[float, float], ...] = ()
+    messages: pl.DataFrame | None = None
     if chat_ok:
         messages = pl.read_parquet(chat_path(data_dir, video_id))
         n_chat_messages = messages.height
         chat_features = _timed(
-            "chat_features", lambda: compute_chat_features(windows, messages, lexicon=lexicon)
+            "chat_features",
+            lambda: compute_chat_features(windows, messages, lexicon=lexicon),  # pyright: ignore[reportArgumentType]
         )
         # A replay with long holes inside busy chat (#240), warned about inside the range only.
         # Measured on the features' message counts (clip links left out), like the timeline's
@@ -610,6 +620,14 @@ def analyze_vod(
                 audio_features,
                 baseline=baseline,
                 model_dir=model_dir,
+                extra=lambda scorer: _extra_model_features(
+                    scorer,
+                    windows,
+                    messages,
+                    normalized_audio_path(data_dir, video_id) if audio_ok else None,
+                    lexicon=lexicon,
+                    cache_dir=default_cache_dir(artifacts_dir),
+                ),
             ),
         )
     except _ScorerUnavailable as exc:
@@ -1150,11 +1168,58 @@ def _needed_steps(scorer: Scorer) -> tuple[str, ...]:
     return tuple(
         sorted(
             {
-                "chat" if feature.startswith("chat_") else "audio"
+                "chat" if feature.startswith(("chat_", "react_")) else "audio"
                 for feature in scorer.required_features
             }
         )
     )
+
+
+def _extra_model_features(
+    scorer: Scorer,
+    windows: pl.DataFrame,
+    messages: pl.DataFrame | None,
+    audio_path: Path | None,
+    *,
+    lexicon: Lexicon,
+    cache_dir: Path,
+) -> pl.DataFrame | None:
+    """The reaction and sound-event features a saved model asks for (#371), or None.
+
+    Computed only when the model's feature list names them, over every window of the VOD (they
+    are relative to the whole stream). A family whose input didn't arrive is left out, so the
+    scorer reports the missing columns itself.
+
+    Raises:
+        _ScorerUnavailable: The model needs sound events and the optional ``audio-events``
+            extra isn't installed, or the detector failed.
+    """
+    frames: list[pl.DataFrame] = []
+    needed = scorer.required_features
+    if messages is not None and any(f.startswith("react_") for f in needed):
+        frames.append(
+            compute_reaction_features(windows, messages, lexicon=lexicon).drop("feature_version")
+        )
+    if audio_path is not None and any(f.startswith("sound_") for f in needed):
+        if not audio_events_available():
+            raise _ScorerUnavailable(
+                f"the {scorer.name} model needs sound-event features; install them with "
+                "`uv sync --extra audio-events`",
+                ("audio",),
+            )
+        try:
+            events = compute_audio_event_features(windows, audio_path, cache_dir=cache_dir)
+        except AudioEventsError as exc:
+            raise _ScorerUnavailable(
+                f"the {scorer.name} model's sound-event features failed: {exc}", ("audio",)
+            ) from None
+        frames.append(compute_sound_event_features(windows, events).drop("feature_version"))
+    if not frames:
+        return None
+    extra = frames[0]
+    for frame in frames[1:]:
+        extra = extra.join(frame, on="window_id")
+    return extra
 
 
 def _score_windows(
@@ -1164,8 +1229,12 @@ def _score_windows(
     *,
     baseline: str,
     model_dir: Path | None,
+    extra: Callable[[Scorer], pl.DataFrame | None] | None = None,
 ) -> tuple[pl.DataFrame, Scorer, str | None] | None:
     """Score the windows with a scorer that can run, or None when no signal arrived.
+
+    `extra` builds the feature families only some saved models read (`_extra_model_features`);
+    it is called for a model run only, with the loaded scorer.
 
     Raises:
         _ScorerUnavailable: A named scorer's required features are missing; the caller
@@ -1176,6 +1245,9 @@ def _score_windows(
     scoreable = features if features is not None else windows.select("window_id")
     if model_dir is not None:
         scorer = load_scorer(model_dir)
+        more = extra(scorer) if extra is not None else None
+        if more is not None:
+            scoreable = scoreable.join(more, on="window_id", how="left")
         try:
             scores = scorer.score(scoreable)
         except ScorerError as exc:
