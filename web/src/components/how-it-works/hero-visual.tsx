@@ -173,6 +173,11 @@ export function HeroVisual({
       ? (explanation.picks.find((p) => p.rank === open) ?? null)
       : null;
 
+  /** After a hover, the chart and readout go back to the open clip, if one is open. */
+  function backToOpen() {
+    if (open !== null) setActive(open);
+  }
+
   function openClip(rank: number) {
     setActive(rank);
     if (!explanation) return;
@@ -265,6 +270,7 @@ export function HeroVisual({
           const rank = clipAt(event);
           if (rank !== null) openClip(rank);
         }}
+        onPointerLeave={backToOpen}
       >
         <div className="pointer-events-none absolute top-3 left-4 z-10 flex gap-3 text-2xs text-ink-secondary">
           {chatPath && (
@@ -397,7 +403,9 @@ export function HeroVisual({
           className="grid grid-cols-5 gap-2 sm:grid-cols-10"
         >
           {peaks.map((p, i) => {
-            const on = p.rank === active;
+            // With a clip open, only it looks selected; a hover doesn't stick.
+            const selected =
+              open !== null ? open === p.rank : p.rank === active;
             return (
               <li
                 key={p.rank}
@@ -414,10 +422,12 @@ export function HeroVisual({
                   type="button"
                   aria-label={`Clip ${p.rank}${p.time ? ` at ${p.time}` : ""}: how it was picked`}
                   aria-expanded={explanation ? open === p.rank : undefined}
+                  data-selected={selected ? "true" : undefined}
                   onPointerEnter={() => setActive(p.rank)}
+                  onPointerLeave={backToOpen}
                   onClick={() => openClip(p.rank)}
                   className={`flex aspect-[9/14] w-full flex-col items-center justify-center gap-0.5 rounded-card border transition-[background-color,border-color] ${FOCUS_RING} ${
-                    on || open === p.rank
+                    selected
                       ? "border-accent bg-accent-soft"
                       : "border-transparent bg-surface-control hover:bg-surface-elevated"
                   }`}

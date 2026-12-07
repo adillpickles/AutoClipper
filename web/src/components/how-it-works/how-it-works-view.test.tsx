@@ -544,11 +544,21 @@ describe("HowItWorksView", () => {
       expect(text).toContain("Peak 1:10 vs the stream");
       // Readings → points → score, in one picture.
       const pts = within(steps).getByTestId("score-points").textContent;
+      const chatPts = (BASE_7 - 0.5).toFixed(2);
       expect(pts).toBe(
-        `Chat 4.5/s · usual 1.0/s+${(BASE_7 - 0.5).toFixed(2)}` +
-          "Voice 1 dB louder than usual+0.50" +
-          `Score${BASE_7.toFixed(2)}` +
-          "1 point = one usual swing above normal",
+        `Chat 4.5/s vs usual 1.0/s → +${chatPts}` +
+          "Voice 1 dB louder than usual → +0.50" +
+          "Score" +
+          `chat +${chatPts} + voice +0.50 = ${BASE_7.toFixed(2)}` +
+          "1 point = a typical swing above usual",
+      );
+      // The sum under the Score bar, in the bars' colors.
+      const sum = within(steps).getByTestId("score-sum");
+      expect(sum.querySelector(".text-signal")?.textContent).toBe(
+        `chat +${chatPts}`,
+      );
+      expect(sum.querySelector(".text-loudness")?.textContent).toBe(
+        "voice +0.50",
       );
       expect(text.split("4.5/s").length - 1).toBe(1);
       expect(text).not.toMatch(/−\d+ dB/);
@@ -582,6 +592,29 @@ describe("HowItWorksView", () => {
       fireEvent.click(screen.getByRole("radio", { name: "3 Pick" }));
       const list = screen.getByRole("list", { name: "Clips, best first" });
       expect(list.textContent).toContain("Chat 4.5× faster, louder voice");
+    });
+
+    it("keeps only the open clip's tile selected after a hover", async () => {
+      await renderWith(WALK);
+      const tile = (n: number) =>
+        screen.getByRole("button", {
+          name: new RegExp(`^Clip ${n} at .*: how it was picked`),
+        });
+      fireEvent.click(tile(1));
+      // The pointer passes over clip 4 on its way out.
+      fireEvent.pointerEnter(tile(4));
+      expect(tile(4).getAttribute("data-selected")).toBeNull();
+      fireEvent.pointerLeave(tile(4));
+      const selected = screen
+        .getAllByRole("button", { name: /^Clip \d+ at .*: how it was picked/ })
+        .filter((b) => b.getAttribute("data-selected") === "true");
+      expect(selected).toEqual([tile(1)]);
+      expect(tile(1).getAttribute("aria-expanded")).toBe("true");
+      expect(tile(4).className).not.toContain("border-accent");
+      // The readout goes back to the open clip too.
+      expect(screen.getByTestId("hero-readout").textContent).toContain(
+        "clip 1",
+      );
     });
 
     it("opens the steps from the keyboard", async () => {
