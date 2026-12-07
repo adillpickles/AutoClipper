@@ -461,6 +461,51 @@ def test_run_preflight_fail_overrides_warn(monkeypatch: pytest.MonkeyPatch) -> N
     assert "[WARN]" in summary
 
 
+def test_run_preflight_desktop_gives_app_steps_not_developer_commands(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_which(monkeypatch, set())
+    _patch_captions(monkeypatch, available=False)
+
+    report = run_preflight(get_settings(), job_runner="pipeline", desktop=True)
+
+    assert report.status == "fail"
+    by_name = {c.name: c for c in report.checks}
+    assert set(by_name) == {
+        "ffmpeg",
+        "twitch_downloader",
+        "chat_hash_salt",
+        "captions",
+        "twitch_credentials",
+    }
+    keys = by_name["twitch_credentials"]
+    assert keys.status == "fail"
+    assert keys.fix == (
+        r"Add your Twitch keys to %LOCALAPPDATA%\AutoClipper\.env, "
+        "then close and reopen AutoClipper."
+    )
+    assert by_name["ffmpeg"].fix == "Use the download button above."
+    assert "Modify" in (by_name["captions"].fix or "")
+    for check in report.checks:
+        text = f"{check.message} {check.fix or ''}"
+        assert len(check.message.split()) <= 15, check.name  # one short line per item
+        for developer_hint in (
+            "uv ",
+            ".env.example",
+            "--jobs",
+            "--video",
+            "PATH",
+            "AUTOCLIPPER_",
+            "setup-tools",
+            "python -c",
+        ):
+            assert developer_hint not in text, (check.name, developer_hint)
+
+    # Without the flag, developers keep the commands.
+    developer = {c.name: c for c in run_preflight(get_settings(), job_runner="pipeline").checks}
+    assert ".env.example" in (developer["twitch_credentials"].fix or "")
+
+
 # --- CLI: doctor -------------------------------------------------------------------------------
 
 

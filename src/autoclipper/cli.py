@@ -1480,23 +1480,51 @@ def serve(
         Path,
         typer.Option(help="Channels YAML file with per-channel stacked_layout presets."),
     ] = Path("configs/channels.yaml"),
+    allowed_hosts: Annotated[
+        str,
+        typer.Option(
+            help="Comma-separated host:port values the server answers (others get 421). "
+            "Empty answers any Host header.",
+        ),
+    ] = "",
+    instance_id: Annotated[
+        str,
+        typer.Option(
+            help="Marker echoed in an X-AutoClipper-Instance header, so a launcher can tell "
+            "its own server from another program on the port.",
+        ),
+    ] = "",
+    desktop: Annotated[
+        bool,
+        typer.Option(
+            "--desktop",
+            help="Started by the Windows app: setup help names the app's settings file and "
+            "buttons instead of developer commands.",
+        ),
+    ] = False,
 ) -> None:
     """Run the backend API (open /docs for the endpoints)."""
     import uvicorn  # Deferred: only this command needs the web server.
 
     from autoclipper.api.app import create_app
-    from autoclipper.api.service import MockService, ensure_sample_media
+    from autoclipper.api.service import MockService, SampleMedia, ensure_sample_media
     from autoclipper.preflight import format_preflight_summary, run_preflight
 
     settings = get_settings()
-    report = run_preflight(settings, job_runner=jobs.value)
+    report = run_preflight(settings, job_runner=jobs.value, desktop=desktop)
     typer.echo(format_preflight_summary(report))
-    typer.echo("Preparing the mock sample videos (first run takes a few seconds)...")
-    try:
-        samples = ensure_sample_media(settings.artifacts_dir / "mock-media")
-    except FFmpegError as exc:
-        typer.echo(f"Error: can't generate the sample videos: {exc}", err=True)
-        raise typer.Exit(ExitCode.EXTERNAL_FAILURE) from None
+    mock_media_dir = settings.artifacts_dir / "mock-media"
+    if jobs == JobRunner.PIPELINE:
+        # Real jobs don't need the sample video: it's made on first use (an old mock record), so
+        # startup never waits on FFmpeg and the preflight UI can report a missing one (#70).
+        samples = SampleMedia(mock_media_dir / "preview.mp4")
+    else:
+        typer.echo("Preparing the mock sample videos (first run takes a few seconds)...")
+        try:
+            samples = ensure_sample_media(mock_media_dir)
+        except FFmpegError as exc:
+            typer.echo(f"Error: can't generate the sample videos: {exc}", err=True)
+            raise typer.Exit(ExitCode.EXTERNAL_FAILURE) from None
     from autoclipper.api.service import default_render_workers
 
     options: dict[str, Any] = {
@@ -1588,7 +1616,9 @@ def serve(
     api = create_app(
         service,
         cors_origins=settings.cors_origins,
-        preflight=lambda: run_preflight(settings, job_runner=jobs.value),
+        preflight=lambda: run_preflight(settings, job_runner=jobs.value, desktop=desktop),
+        allowed_hosts=[part for part in allowed_hosts.split(",") if part.strip()],
+        instance_id=instance_id.strip() or None,
     )
     from autoclipper.api.server_logging import quiet_connection_resets
 

@@ -36,6 +36,27 @@ _STATUS_TAGS: Final[dict[PreflightStatus, str]] = {
     "warn": "[WARN]",
     "fail": "[FAIL]",
 }
+DESKTOP_ENV_FILE: Final = r"%LOCALAPPDATA%\AutoClipper\.env"
+"""Where the Windows app keeps its settings, as a user would type it into File Explorer."""
+_DESKTOP_FIXES: Final[dict[str, str]] = {
+    "ffmpeg": "Use the download button above.",
+    "twitch_downloader": "Use the download button above.",
+    "chat_hash_salt": "Close AutoClipper and open it again to create it.",
+    "captions": (
+        "Close AutoClipper, then in Windows Settings > Apps > Installed apps, "
+        "choose AutoClipper > Modify."
+    ),
+    "twitch_credentials": (
+        f"Add your Twitch keys to {DESKTOP_ENV_FILE}, then close and reopen AutoClipper."
+    ),
+}
+_DESKTOP_MESSAGES: Final[dict[str, str]] = {
+    "ffmpeg": "AutoClipper's video tools aren't ready, so it can't cut clips yet.",
+    "twitch_downloader": "AutoClipper's chat downloader isn't ready, so it can't read chat yet.",
+    "chat_hash_salt": "AutoClipper's private chat key is missing, so it can't use chat yet.",
+    "captions": "Captions didn't install, so clips won't have captions.",
+    "twitch_credentials": "AutoClipper needs your Twitch app's keys to analyze VODs.",
+}
 _SOURCE_LABELS: Final[dict[ToolSource, str]] = {
     "config": "configured path",
     "managed": "managed tools folder",
@@ -306,8 +327,29 @@ def _worst_status(checks: tuple[PreflightCheck, ...]) -> PreflightStatus:
     return "ok"
 
 
-def run_preflight(settings: Settings, *, job_runner: RunnerMode = "pipeline") -> PreflightReport:
-    """Run all local readiness checks and summarize their worst status."""
+def _for_desktop(check: PreflightCheck) -> PreflightCheck:
+    """Swap developer instructions for what a Windows app user can do (#70)."""
+    if check.status == "ok":
+        return check
+    if check.source == "config":
+        # Someone set this tool's path by hand; their own setting is the thing to fix.
+        return check
+    update: dict[str, str] = {}
+    if check.name in _DESKTOP_FIXES:
+        update["fix"] = _DESKTOP_FIXES[check.name]
+    if check.name in _DESKTOP_MESSAGES:
+        update["message"] = _DESKTOP_MESSAGES[check.name]
+    return check.model_copy(update=update) if update else check
+
+
+def run_preflight(
+    settings: Settings, *, job_runner: RunnerMode = "pipeline", desktop: bool = False
+) -> PreflightReport:
+    """Run all local readiness checks and summarize their worst status.
+
+    `desktop` (the Windows app, ``autoclipper serve --desktop``) replaces the developer fixes
+    (uv commands, ``.env.example``, mock mode) with steps an installed app's user can take.
+    """
     checks = (
         check_ffmpeg(settings),
         check_twitch_downloader(settings),
@@ -315,6 +357,8 @@ def run_preflight(settings: Settings, *, job_runner: RunnerMode = "pipeline") ->
         check_captions(),
         check_twitch_credentials(settings, job_runner=job_runner),
     )
+    if desktop:
+        checks = tuple(_for_desktop(check) for check in checks)
     return PreflightReport(status=_worst_status(checks), checks=checks)
 
 
