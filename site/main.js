@@ -15,8 +15,9 @@ const SITE = window.AUTOCLIPPER_SITE ?? {};
 const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
 // Hero headline: cycle the last words every 2.5 s while the headline is on screen and the tab is
-// visible. It holds still while a mouse is over it, and never moves with reduced motion. The
-// markup already shows the first phrase, so without JavaScript it's a plain headline.
+// visible, and never moves with reduced motion. It doesn't pause on hover: a mouse resting on the
+// big headline made it look stuck. The markup already shows the first phrase, so without
+// JavaScript it's a plain headline.
 (() => {
   const rotator = document.querySelector("[data-rotator]");
   if (!rotator) return;
@@ -27,7 +28,6 @@ const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   let index = 0;
   let timer = 0;
   let onScreen = true;
-  let hovered = false;
 
   const show = (next) => {
     if (next === index) return;
@@ -40,7 +40,7 @@ const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
     index = next;
   };
   const running = () =>
-    !reduceMotion.matches && onScreen && !hovered && document.visibilityState === "visible";
+    !reduceMotion.matches && onScreen && document.visibilityState === "visible";
   const schedule = () => {
     clearTimeout(timer);
     timer = 0;
@@ -51,15 +51,6 @@ const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
     }, INTERVAL);
   };
 
-  heading.addEventListener("pointerenter", (event) => {
-    if (event.pointerType !== "mouse") return;
-    hovered = true;
-    schedule();
-  });
-  heading.addEventListener("pointerleave", () => {
-    hovered = false;
-    schedule();
-  });
   document.addEventListener("visibilitychange", schedule);
   reduceMotion.addEventListener("change", () => {
     if (reduceMotion.matches) show(0);
