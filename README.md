@@ -71,4 +71,4 @@ Needs [uv](https://docs.astral.sh/uv/) and [Node.js 24](https://nodejs.org/). Fu
 
 ---
 
-<sub>[Docs](docs/README.md) · [Contributing](CONTRIBUTING.md) · Chat usernames are hashed; no media or secrets in git ([data handling](docs/data/data-governance.md)) · [MIT license](LICENSE) · Built at [CUNY Tech Prep](https://cunytechprep.org/)</sub>
+<sub>[Docs](docs/README.md) · [Contributing](CONTRIBUTING.md) · Chat usernames are hashed; no stream recordings or secrets in git ([data handling](docs/data/data-governance.md)) · [MIT license](LICENSE) · Built at [CUNY Tech Prep](https://cunytechprep.org/)</sub>
