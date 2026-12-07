@@ -5,6 +5,11 @@
 // closing the dialog doesn't stop the polling: the toolbar keeps showing the render, and opening
 // the dialog again shows the same render instead of starting over. Without a holder the dialog
 // keeps its own, which stops when the dialog closes.
+//
+// Next keeps a page it leaves mounted but hidden (`cacheComponents`), so going to the clip editor
+// and back runs this hook's effect cleanup and then its effect again, with its state kept. The
+// cleanup stops the polling; the effect picks the cut-off render up again, so the toolbar never
+// sits on "rendering" after the video is done (#352).
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -80,22 +85,22 @@ export function requestOf(video: HighlightsVideo): CreateHighlightsRequest {
   };
 }
 
+/** A render whose polling was cut off: its ID once the server gave one, and what it was asked. */
+interface CutOff {
+  highlightsId: string | null;
+  request: CreateHighlightsRequest | null;
+}
+
 export function useHighlightsRender(): HighlightsRenderControl {
   const [render, setRender] = useState<HighlightsRender>({ phase: "idle" });
   const running = useRef(false);
   const alive = useRef(true);
+  // Bumped whenever polling stops, so a loop that was cut off never runs on beside a new one.
+  const generation = useRef(0);
+  // The render being followed, while it's on its way, and the one cut off when the holder hid.
+  const inFlight = useRef<CutOff | null>(null);
+  const cutOff = useRef<CutOff | null>(null);
   const [polls] = useState(createPollWaiter);
-
-  // Unmounting the holder cancels the pending wait, so no further poll runs. Set again on
-  // mount, as StrictMode unmounts and remounts once in development.
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-      running.current = false;
-      polls.cancelAll();
-    };
-  }, [polls]);
 
   const follow = useCallback(
     (
@@ -104,9 +109,11 @@ export function useHighlightsRender(): HighlightsRenderControl {
     ) => {
       if (running.current) return;
       running.current = true;
+      const mine = ++generation.current;
+      inFlight.current = { highlightsId: null, request };
       setRender({ phase: "starting", request });
       const client = getApiClient();
-      const stopped = () => !alive.current || !running.current;
+      const stopped = () => !alive.current || generation.current !== mine;
       void (async () => {
         try {
           let current = await first();
@@ -115,12 +122,17 @@ export function useHighlightsRender(): HighlightsRenderControl {
             current.state !== "done" &&
             current.state !== "failed"
           ) {
+            inFlight.current = {
+              highlightsId: current.highlights_id,
+              request,
+            };
             setRender({ phase: "following", video: current, request });
             await polls.wait(POLL_INTERVAL_MS);
             if (stopped()) return;
             current = await client.getHighlights(current.highlights_id);
           }
           if (stopped()) return;
+          inFlight.current = null;
           if (current.state === "failed") {
             setRender({
               phase: "failed",
@@ -134,18 +146,46 @@ export function useHighlightsRender(): HighlightsRenderControl {
           setRender({ phase: "following", video: current, request });
         } catch (error) {
           if (stopped()) return;
+          inFlight.current = null;
           const message =
             error instanceof ApiRequestError
               ? error.error.message
               : SERVER_UNREACHABLE_MESSAGE;
           setRender({ phase: "failed", message, request });
         } finally {
-          running.current = false;
+          if (generation.current === mine) running.current = false;
         }
       })();
     },
     [polls],
   );
+
+  // Hiding or unmounting the holder stops the polling and cancels the pending wait, remembering
+  // a render that was still on its way. Showing it again (back from the editor, or StrictMode's
+  // remount in development) follows that render on from where it was, by its ID. One cut off
+  // before the server answered has no ID yet: the state goes back to idle, so the holder finds it
+  // again among the job's highlights videos, as on a fresh page.
+  useEffect(() => {
+    alive.current = true;
+    const resume = cutOff.current;
+    cutOff.current = null;
+    if (resume !== null) {
+      const { highlightsId, request } = resume;
+      if (highlightsId !== null) {
+        follow(() => getApiClient().getHighlights(highlightsId), request);
+      } else {
+        setRender({ phase: "idle" });
+      }
+    }
+    return () => {
+      alive.current = false;
+      if (running.current) cutOff.current = inFlight.current;
+      inFlight.current = null;
+      running.current = false;
+      generation.current += 1;
+      polls.cancelAll();
+    };
+  }, [polls, follow]);
 
   const isBusy = useCallback(() => running.current, []);
 

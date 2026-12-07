@@ -12,6 +12,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import { Activity } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { ResultsScreen } from "@/components/results-screen";
@@ -95,8 +96,10 @@ function toolbarState(): string | null {
 }
 
 /** Open the dialog from the toolbar, make the video with every moment, and let it start. */
-async function startRendering() {
-  render(<ResultsScreen />);
+async function startRendering(
+  ui: Parameters<typeof render>[0] = <ResultsScreen />,
+) {
+  const view = render(ui);
   fireEvent.click(await highlightsButton());
   fireEvent.click(
     await screen.findByRole(
@@ -108,6 +111,7 @@ async function startRendering() {
   // Past its queue slot: the render is running.
   advance(MOCK_RENDER_STEP_MS * 1.5);
   await screen.findByText("Rendering your highlights video.");
+  return view;
 }
 
 function closeDialog() {
@@ -186,6 +190,64 @@ it("picks a render the user started back up when the results page opens again", 
   await waitFor(() => expect(toolbarState()).toBe("rendering"), {
     timeout: 3000,
   });
+  advance(10 * 60_000);
+  await waitFor(() => expect(toolbarState()).toBe("ready"), { timeout: 3000 });
+}, 20_000);
+
+it("follows the render again when the results page is shown again after the editor, with its state kept (#352)", async () => {
+  // Next keeps a page it leaves mounted but hidden (`cacheComponents`): going to Edit clip and
+  // back hides the results page and shows it again, its effects cleaned up and run again.
+  const page = (mode: "visible" | "hidden") => (
+    <Activity mode={mode}>
+      <ResultsScreen />
+    </Activity>
+  );
+  const { rerender } = await startRendering(page("visible"));
+  closeDialog();
+  await waitFor(() => expect(toolbarState()).toBe("rendering"));
+
+  // Off to the editor; the render finishes on the server while the results page is hidden.
+  await act(async () => {
+    rerender(page("hidden"));
+  });
+  advance(10 * 60_000);
+
+  // Back: the toolbar picks the render up again and shows it ready, with no reload.
+  await act(async () => {
+    rerender(page("visible"));
+  });
+  await waitFor(() => expect(toolbarState()).toBe("ready"), { timeout: 3000 });
+  expect(screen.getByTestId("highlights-ready").textContent).toMatch(
+    /\d+:\d\d/,
+  );
+}, 20_000);
+
+it("keeps following a render that's still going when the results page is shown again (#352)", async () => {
+  const page = (mode: "visible" | "hidden") => (
+    <Activity mode={mode}>
+      <ResultsScreen />
+    </Activity>
+  );
+  const getHighlights = vi.spyOn(state.client!, "getHighlights");
+  const { rerender } = await startRendering(page("visible"));
+  closeDialog();
+  await waitFor(() => expect(toolbarState()).toBe("rendering"));
+
+  await act(async () => {
+    rerender(page("hidden"));
+  });
+  // Nothing polls while the page is hidden.
+  const asked = getHighlights.mock.calls.length;
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(getHighlights.mock.calls.length).toBe(asked);
+
+  await act(async () => {
+    rerender(page("visible"));
+  });
+  await waitFor(() =>
+    expect(getHighlights.mock.calls.length).toBeGreaterThan(asked),
+  );
+  expect(toolbarState()).toBe("rendering");
   advance(10 * 60_000);
   await waitFor(() => expect(toolbarState()).toBe("ready"), { timeout: 3000 });
 }, 20_000);
