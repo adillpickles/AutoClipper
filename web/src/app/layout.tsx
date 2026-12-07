@@ -1,7 +1,7 @@
 import "@fontsource-variable/inter";
 import type { Metadata, Viewport } from "next";
 
-import { SampleOverlays } from "@/components/sample/sample-mode";
+import { SampleNote, SampleTourLayer } from "@/components/sample/sample-mode";
 import { SIDEBAR_INIT_SCRIPT } from "@/components/shell/sidebar-state";
 import { SkipLink } from "@/components/ui/skip-link";
 import { ToastProvider } from "@/components/ui/toast";
@@ -55,8 +55,10 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       >
         <SkipLink />
         <ToastProvider>
+          {/* Before the page, so the tour's bar (after "Maybe later") sits above it. */}
+          {sample && <SampleTourLayer />}
           {children}
-          {sample && <SampleOverlays />}
+          {sample && <SampleNote />}
         </ToastProvider>
       </body>
     </html>

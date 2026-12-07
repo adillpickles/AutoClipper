@@ -219,6 +219,6 @@ NEXT_PUBLIC_API_MODE=sample SAMPLE_DATA_DIR=public/sample npm run build:sample
 npm run start -- --port 3820                   # then open http://127.0.0.1:3820/library
 ```
 
-Opening the sample starts the tour (the first visit, or `?tour=1` on any page); Settings → Help →
-"Restart the tour" starts it over. The e2e tests (`npm run test:e2e:sample`) use a synthetic set
+Opening the sample offers the tour with a small welcome card (the first visit, or `?tour=1` on any
+page); Settings → Help → "Restart the tour" starts it over. The e2e tests (`npm run test:e2e:sample`) use a synthetic set
 instead, so they need no real media ([testing](testing.md#end-to-end-tests-web)).

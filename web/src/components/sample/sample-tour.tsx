@@ -2,13 +2,17 @@
 
 // The sample's guided tour (#347), seven steps: open the stream's tour clip (a reviewed clip with
 // speech) → why it was picked → play it → open the editor → pick a caption colour → export and
-// download → done. Opening the sample starts it (the first visit to the Start page, the Library
-// or a results page, or any page with `?tour=1`), and Settings → Help → "Restart the tour"
-// starts it over. The steps that ask the visitor to do something wait for it (Next stays off;
-// Skip always works), and once done the tour steps aside for a moment before the next step; the
-// clip plays for a few seconds, still lit, before "Open the editor" shows. It works across the Grid, List and Timeline views, suspends off its supported routes,
-// and reconciles navigation on Back and reload. A link to an analysis the sample doesn't have
-// goes to the Library and starts the tour there. Built on the generic `Walkthrough`.
+// download → done ("Download the app", or "Explore the sample" back to its home). A first visit
+// to the Start page, the Library or a results page, or any page with `?tour=1`, gets a small
+// welcome card after a beat: "Take the tour" starts it, "Maybe later" leaves a slim bar at the
+// top until they take it or close it. Settings → Help → "Restart the tour" starts it over. The
+// steps that ask the visitor to do something wait for it (Next stays off; Skip always works); once
+// done, the next card's skeleton shows at once and its text a moment later (the clip plays for
+// two seconds, still lit). While it runs, the pages it leads to replace the history entry, so
+// browser Back leaves the tour for where the visitor was before it. It works across the Grid,
+// List and Timeline views, suspends off its supported routes, and reconciles navigation on reload.
+// A link to an analysis the sample doesn't have goes to the Library and offers the tour there.
+// Built on the generic `Walkthrough`.
 
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
@@ -39,9 +43,12 @@ import {
 import {
   DOWNLOAD_URL,
   SAMPLE_TOUR_EVENT,
+  SAMPLE_TOUR_STATE_KEY,
   sampleNote,
   subscribeSampleNote,
 } from "@/lib/sample-mode";
+
+import { SampleTourBanner, SampleWelcome } from "./sample-welcome";
 
 const RESULTS_PATH = /^\/jobs\/([^/]+)\/results\/?$/;
 const EDITOR_PATH = /^\/jobs\/([^/]+)\/results\/([^/]+)\/?$/;
@@ -65,8 +72,12 @@ const clipOpen = (location: WalkthroughLocation) =>
 const inEditor = (location: WalkthroughLocation) =>
   EDITOR_PATH.test(location.pathname);
 
-/** Pages where opening the sample for the first time starts the tour. */
+/** Pages where opening the sample for the first time offers the tour (with results pages). */
 const ENTRY_PATH = /^\/(?:library\/?)?$/;
+/** Pages without the app's top bar (the editor, the setup page): no tour bar there. */
+const FOCUS_PATH = /^\/(?:new\/?$|jobs\/[^/]+\/results\/[^/]+\/?$)/;
+/** The beat between the page showing and the welcome card asking. */
+export const WELCOME_DELAY_MS = 700;
 
 const STEP_INDEX = {
   openFirst: 0,
@@ -78,14 +89,17 @@ const STEP_INDEX = {
   done: 6,
 } as const;
 
-const STATE_KEY = "autoclipper.sample-tour";
 const CONTEXT_KEY = "autoclipper.sample-tour.context";
+/**
+ * Whether this browser was offered the tour: unset (never), `later` (said "Maybe later": the
+ * bar shows), `dismissed` (closed the bar), or `1` (took the tour).
+ */
 const SEEN_KEY = "autoclipper.sample-tour.seen";
 
 const PLAYER = '[data-tour="clip-player"]';
 const PLAYER_VIDEO = `${PLAYER} video`;
-/** How long the clip plays before the next step shows (a pause shows it sooner). */
-const WATCH_MS = 4000;
+/** How long the clip plays before the next step's text shows (a pause shows it sooner). */
+export const WATCH_MS = 2000;
 const COLOUR_SWATCHES = '[data-testid="caption-options"] [role="radiogroup"]';
 const EXPORTED_DOWNLOAD = '[data-tour="editor-export"] a[download]';
 
@@ -145,28 +159,56 @@ function subscribeTourContext(listener: () => void): () => void {
   return () => contextListeners.delete(listener);
 }
 
-function seen(): boolean {
+type Offer = "new" | "later" | "done";
+
+const offerListeners = new Set<() => void>();
+/** The answer, kept here too when the browser has no storage (it asks again next visit). */
+let offerInMemory: string | null = null;
+
+function offerOf(value: string | null): Offer {
+  return value === null ? "new" : value === "later" ? "later" : "done";
+}
+
+/** Whether the tour was offered here (see `SEEN_KEY`). */
+function readOffer(): Offer {
   try {
-    return window.localStorage.getItem(SEEN_KEY) === "1";
+    return offerOf(window.localStorage.getItem(SEEN_KEY));
   } catch {
-    return false;
+    return offerOf(offerInMemory);
   }
+}
+
+function writeOffer(value: "later" | "dismissed" | "1"): void {
+  try {
+    window.localStorage.setItem(SEEN_KEY, value);
+  } catch {
+    offerInMemory = value;
+  }
+  for (const listener of offerListeners) listener();
+}
+
+function subscribeOffer(listener: () => void): () => void {
+  offerListeners.add(listener);
+  window.addEventListener("storage", listener);
+  return () => {
+    offerListeners.delete(listener);
+    window.removeEventListener("storage", listener);
+  };
 }
 
 function markSeen(): void {
-  try {
-    window.localStorage.setItem(SEEN_KEY, "1");
-  } catch {
-    // Without storage it may start again next visit; that's all.
-  }
+  writeOffer("1");
 }
 
-/** Drop `?tour=1` from the address without a navigation. */
+/**
+ * Drop `?tour=1` from the address without a navigation. The state isn't Next's own, so Next's
+ * router (and `useSearchParams`) follows.
+ */
 function dropTourParam(): void {
   const url = new URL(window.location.href);
   if (!url.searchParams.has("tour")) return;
   url.searchParams.delete("tour");
-  window.history.replaceState(window.history.state, "", url);
+  window.history.replaceState(null, "", url);
 }
 
 /** Close the clip pop-up on the current results page without leaving the page. */
@@ -189,11 +231,14 @@ function sampleJobIds(): Promise<string[]> {
   return knownJobs;
 }
 
-/** Open a clip pop-up on the current results page (the List view has no pop-up to open). */
+/**
+ * Open a clip pop-up on the current results page (the List view has no pop-up to open), in
+ * place: the tour keeps browser Back for leaving it.
+ */
 function openClipParam(candidateId: string): void {
   const url = new URL(window.location.href);
   url.searchParams.set("clip", candidateId);
-  window.history.pushState({ autoclipperClip: true }, "", url);
+  window.history.replaceState(null, "", url);
 }
 
 /** The List view: each clip is a row with everything inline, and no pop-up of its own. */
@@ -295,7 +340,7 @@ export function buildSampleTourSteps(
     {
       id: "done",
       title: "That's the tour",
-      body: "Look around the other clips and the Timeline. To clip your own streams, download AutoClipper.",
+      body: "Look around the other clips, or download the app to clip your own streams.",
     },
   ];
 }
@@ -420,17 +465,23 @@ export function SampleTour() {
     [targetCandidateId, targetRank],
   );
 
-  const [state, dispatch] = useWalkthrough(steps, { storageKey: STATE_KEY });
+  const [state, dispatch] = useWalkthrough(steps, {
+    storageKey: SAMPLE_TOUR_STATE_KEY,
+  });
   const note = useSyncExternalStore(
     subscribeSampleNote,
     sampleNote,
     () => null,
   );
+  const offer = useSyncExternalStore(subscribeOffer, readOffer, () => "done");
   const asked = new URLSearchParams(search).get("tour") === "1";
   const idle = state.status === "idle";
+  const running = state.status === "running";
 
   // Start over on `jobId`'s results (this page's stream when it's in the sample, else the
-  // Library's first): Settings' "Restart the tour", `?tour=1` and a first visit.
+  // Library's first): "Take the tour" and Settings' "Restart the tour". From the pages it's
+  // offered on (Start, Library, results) it takes that page's place in the history; from
+  // anywhere else (Settings) it adds one, so browser Back returns there.
   const startOver = useCallback(
     (jobId: string | null) => {
       if (jobIds === null) return;
@@ -446,7 +497,11 @@ export function SampleTour() {
       const here = window.location.pathname;
       if (here !== href || window.location.search !== "") {
         expectRoute("results");
-        router.push(href);
+        if (ENTRY_PATH.test(here) || RESULTS_PATH.test(here)) {
+          router.replace(href);
+        } else {
+          router.push(href);
+        }
       } else {
         expectRoute(null);
       }
@@ -456,40 +511,63 @@ export function SampleTour() {
     [jobIds, known, expectRoute, router, dispatch],
   );
 
-  // A link to an analysis the sample doesn't have: the Library, with the tour.
+  // A link to an analysis the sample doesn't have: the Library, offering the tour.
   useEffect(() => {
     if (jobIds === null || currentJobId === null || known(currentJobId)) return;
     router.replace("/library?tour=1");
   }, [jobIds, currentJobId, known, router]);
 
-  // Opening the sample starts the tour: `?tour=1` anywhere, or the first visit to the Start
-  // page, the Library or a results page.
+  // Opening the sample offers the tour after a beat: `?tour=1` anywhere, or the first visit to
+  // the Start page, the Library or a results page.
+  const [welcoming, setWelcoming] = useState(false);
+  // A `?tour=1` already answered (until the address drops it), so it asks once.
+  const askAnswered = useRef(false);
   useEffect(() => {
-    if (jobIds === null) return;
-    if (asked) dropTourParam();
+    if (!asked) askAnswered.current = false;
+  }, [asked]);
+  useEffect(() => {
+    if (jobIds === null || welcoming) return;
     if (currentJobId !== null && !known(currentJobId)) return;
     const firstVisit =
-      idle && !seen() && (onResults || ENTRY_PATH.test(pathname));
-    if (!asked && !firstVisit) return;
-    startOver(currentJobId);
+      idle && offer === "new" && (onResults || ENTRY_PATH.test(pathname));
+    if (!(asked && !askAnswered.current) && !firstVisit) return;
+    const timer = window.setTimeout(() => {
+      askAnswered.current = asked;
+      dropTourParam();
+      setWelcoming(true);
+    }, WELCOME_DELAY_MS);
+    return () => window.clearTimeout(timer);
   }, [
     jobIds,
+    welcoming,
     asked,
     idle,
+    offer,
     onResults,
     pathname,
     currentJobId,
     known,
-    startOver,
   ]);
+  const takeTour = useCallback(() => {
+    setWelcoming(false);
+    startOver(jobIdOf(window.location.pathname));
+  }, [startOver]);
+  const later = useCallback(() => {
+    setWelcoming(false);
+    writeOffer("later");
+  }, []);
 
   // Settings' "Restart the tour". Pressed before the sample's list has loaded, it waits for it
   // instead of doing nothing.
   const restartAsked = useRef(false);
   useEffect(() => {
     const listener = () => {
-      if (jobIds === null) restartAsked.current = true;
-      else startOver(jobIdOf(window.location.pathname));
+      if (jobIds === null) {
+        restartAsked.current = true;
+      } else {
+        setWelcoming(false);
+        startOver(jobIdOf(window.location.pathname));
+      }
     };
     window.addEventListener(SAMPLE_TOUR_EVENT, listener);
     return () => window.removeEventListener(SAMPLE_TOUR_EVENT, listener);
@@ -560,6 +638,11 @@ export function SampleTour() {
 
   const handleNext = useCallback(
     (step: WalkthroughStep) => {
+      if (step.id === "done") {
+        // "Explore the sample": its home, in place of the page the tour ended on.
+        router.replace("/");
+        return;
+      }
       if (step.id !== "open-first") return;
       const cid =
         targetCandidateId ??
@@ -571,7 +654,7 @@ export function SampleTour() {
       expectRoute("clip-open");
       openClipParam(cid);
     },
-    [targetCandidateId, expectRoute],
+    [targetCandidateId, expectRoute, router],
   );
 
   const handleBack = useCallback(
@@ -587,7 +670,7 @@ export function SampleTour() {
       ) {
         const cid = editorCid ?? targetCandidateId ?? "c001";
         expectRoute("clip-open");
-        router.push(
+        router.replace(
           `/jobs/${encodeURIComponent(jobId)}/results?clip=${encodeURIComponent(cid)}`,
         );
       } else if (fromStep.id === "export" && toStep.id === "captions") {
@@ -608,26 +691,42 @@ export function SampleTour() {
     ],
   );
 
+  // The bar for "Maybe later", on the pages with the app's top bar, while no tour runs.
+  const banner =
+    offer === "later" && !welcoming && !running && !FOCUS_PATH.test(pathname);
+
   return (
-    <Walkthrough
-      steps={steps}
-      state={state}
-      dispatch={dispatch}
-      location={location}
-      label="Tour"
-      finishLabel="Done"
-      finishSecondary
-      finishExtra={
-        <a href={DOWNLOAD_URL} className={buttonClasses({ size: "sm" })}>
-          <DownloadIcon className="size-4" />
-          Download AutoClipper
-        </a>
-      }
-      onNext={handleNext}
-      onBack={handleBack}
-      paused={note !== null}
-      suspended={!supported}
-      celebrate
-    />
+    <>
+      {banner && (
+        <SampleTourBanner
+          onTake={takeTour}
+          onDismiss={() => writeOffer("dismissed")}
+        />
+      )}
+      {welcoming && note === null && (
+        <SampleWelcome onTake={takeTour} onLater={later} />
+      )}
+      <Walkthrough
+        steps={steps}
+        state={state}
+        dispatch={dispatch}
+        location={location}
+        label="Tour"
+        finishLabel="Explore the sample"
+        finishSecondary
+        finishBack={false}
+        finishExtra={
+          <a href={DOWNLOAD_URL} className={buttonClasses({ size: "sm" })}>
+            <DownloadIcon className="size-4" />
+            Download the app
+          </a>
+        }
+        onNext={handleNext}
+        onBack={handleBack}
+        paused={note !== null || welcoming}
+        suspended={!supported}
+        celebrate
+      />
+    </>
   );
 }

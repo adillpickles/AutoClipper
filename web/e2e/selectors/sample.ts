@@ -16,13 +16,30 @@ export function samplePage(page: Page) {
     /** What an action step asks for while Next is off ("Press play to continue"). */
     tourHint: tour.locator("[data-walkthrough-hint]"),
     tourSpotlight: page.locator("[data-walkthrough-spotlight]"),
-    /** The dots that show while the tour waits to show its next card. */
-    tourWaiting: page.locator("[data-walkthrough-waiting]"),
+    /** The next card's skeleton, shown while the tour waits to show its text. */
+    tourSkeleton: page.locator("[data-walkthrough-skeleton]"),
     tourNext: tour.getByRole("button", { name: /^next$/i }),
     tourBack: tour.getByRole("button", { name: /^back$/i }),
-    tourDone: tour.getByRole("button", { name: /^done$/i }),
-    tourDownload: tour.getByRole("link", { name: /download autoclipper/i }),
+    /** The end card's way back to the sample's home. */
+    tourExplore: tour.getByRole("button", { name: /^explore the sample$/i }),
+    tourDownload: tour.getByRole("link", { name: /^download the app$/i }),
     tourSkip: tour.getByRole("button", { name: /skip the tour/i }),
+    /** The card that asks a first visitor whether they'd like the tour. */
+    welcome: page.getByRole("dialog", { name: /quick tour/i }),
+    welcomeTake: page
+      .getByRole("dialog", { name: /quick tour/i })
+      .getByRole("button", { name: /^take the tour$/i }),
+    welcomeLater: page
+      .getByRole("dialog", { name: /quick tour/i })
+      .getByRole("button", { name: /^maybe later$/i }),
+    /** The slim bar a visitor who said "Maybe later" keeps until they take the tour or close it. */
+    banner: page.getByTestId("sample-tour-banner"),
+    bannerTake: page
+      .getByTestId("sample-tour-banner")
+      .getByRole("button", { name: /^take the tour$/i }),
+    bannerClose: page
+      .getByTestId("sample-tour-banner")
+      .getByRole("button", { name: /^dismiss$/i }),
     note,
     noteTitle: note.getByRole("heading"),
     noteDownload: note.getByRole("link", { name: /download autoclipper/i }),

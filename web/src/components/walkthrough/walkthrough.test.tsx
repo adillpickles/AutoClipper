@@ -17,7 +17,12 @@ import {
   type WalkthroughLocation,
   type WalkthroughStep,
 } from "./model";
-import { useWalkthrough, visibleElement, Walkthrough } from "./walkthrough";
+import {
+  useWalkthrough,
+  visibleElement,
+  Walkthrough,
+  type WalkthroughProps,
+} from "./walkthrough";
 
 const HOME: WalkthroughLocation = { pathname: "/", search: "" };
 
@@ -30,12 +35,17 @@ function Harness({
   onTwo,
   storageKey,
   celebrate,
+  finish,
 }: {
   steps: readonly WalkthroughStep[];
   location?: WalkthroughLocation;
   onTwo?: () => void;
   storageKey?: string;
   celebrate?: boolean;
+  finish?: Pick<
+    WalkthroughProps,
+    "finishLabel" | "finishSecondary" | "finishExtra" | "finishBack" | "onNext"
+  >;
 }) {
   const [state, dispatch] = useWalkthrough(steps, { storageKey });
   return (
@@ -63,6 +73,7 @@ function Harness({
         location={location}
         label="Tour"
         celebrate={celebrate}
+        {...finish}
       />
     </>
   );
@@ -426,26 +437,47 @@ describe("Walkthrough", () => {
     await screen.findByRole("heading", { name: "Press it" });
 
     const pressed = Date.now();
-    fireEvent.click(screen.getByText("The second thing"));
-    // Nothing covers what they just did: no card, no dim. Three dots say the next card is
-    // coming, where the card was, and take no clicks.
-    await waitFor(() => expect(card()).toBeNull());
-    expect(document.querySelector("[data-walkthrough-spotlight]")).toBeNull();
-    expect(status()).toBe("running:0");
-    const dots = document.querySelector<HTMLElement>(
-      "[data-walkthrough-waiting]",
+    // As a browser does, pressing the button focuses it.
+    const second = screen.getByText("The second thing");
+    second.focus();
+    fireEvent.click(second);
+    // The next card's frame shows at once, as a skeleton: three shimmering lines, nothing to
+    // read or press, no ring and no dim.
+    await waitFor(() =>
+      expect(card()?.hasAttribute("data-walkthrough-skeleton")).toBe(true),
     );
-    expect(dots).not.toBeNull();
-    expect(dots!.className).toContain("pointer-events-none");
-    expect(dots!.textContent).toBe("");
-    expect(dots!.querySelectorAll("span")).toHaveLength(3);
-    // jsdom lays the card out at the target's mocked box: (100, 100), 80 × 40.
-    expect(dots!.style.left).toBe("140px");
-    expect(dots!.style.top).toBe("120px");
+    expect(status()).toBe("running:1");
+    expect(card()!.getAttribute("data-walkthrough-step")).toBe("end");
+    expect(card()!.getAttribute("aria-hidden")).toBe("true");
+    // Separate classes: the skeleton keeps the card's real width.
+    expect(card()!.classList.contains("pointer-events-none")).toBe(true);
+    expect(card()!.classList.contains("w-[22rem]")).toBe(true);
+    const lines = card()!.querySelectorAll(
+      "[data-walkthrough-skeleton-lines] > span",
+    );
+    expect(lines).toHaveLength(3);
+    // The shimmer stops with reduced motion (the bars stay).
+    const shimmer = lines[0].firstElementChild!;
+    expect(shimmer.className).toContain("motion-safe:animate-sheen");
+    expect(shimmer.className).toContain("motion-reduce:hidden");
+    expect(card()!.querySelector("h2")!.className).toContain("invisible");
+    expect(screen.queryByRole("heading", { name: "End" })).toBeNull();
+    expect(document.querySelector("[data-walkthrough-spotlight]")).toBeNull();
+    expect(ring()).toBeNull();
+    // The skeleton leaves focus where the visitor put it.
+    expect(document.activeElement).toBe(second);
 
+    // Then its text fades in, in the same card, which takes focus.
     await screen.findByRole("heading", { name: "End" });
-    expect(document.querySelector("[data-walkthrough-waiting]")).toBeNull();
     expect(Date.now() - pressed).toBeGreaterThanOrEqual(REST_MS - 50);
+    expect(card()!.hasAttribute("data-walkthrough-skeleton")).toBe(false);
+    expect(
+      card()!.querySelector("[data-walkthrough-skeleton-lines]"),
+    ).toBeNull();
+    expect(card()!.querySelector("h2")!.className).toContain(
+      "animate-tour-text-in",
+    );
+    await waitFor(() => expect(document.activeElement).toBe(card()));
   });
 
   it("keeps what the visitor watches lit while it rests, and ends the rest once it stops", async () => {
@@ -470,23 +502,58 @@ describe("Walkthrough", () => {
     await screen.findByRole("heading", { name: "Play it" });
 
     fireEvent.click(screen.getByText("The second thing"));
-    await waitFor(() => expect(card()).toBeNull());
-    // The player stays lit (the hole sits on it); there's no ring or card over it.
+    await waitFor(() =>
+      expect(card()?.hasAttribute("data-walkthrough-skeleton")).toBe(true),
+    );
+    // The player stays lit (the hole sits on it); there's no ring over it, and the next card
+    // waits as a skeleton.
     const spot = document.querySelector<HTMLElement>(
       "[data-walkthrough-spotlight]",
     );
     expect(spot).not.toBeNull();
     expect(spot!.style.top).toBe("94px");
     expect(ring()).toBeNull();
-    expect(document.querySelector("[data-walkthrough-waiting]")).not.toBeNull();
 
     await new Promise((resolve) => setTimeout(resolve, REST_MS + 300));
-    expect(card()).toBeNull();
-    expect(status()).toBe("running:0");
+    expect(card()?.hasAttribute("data-walkthrough-skeleton")).toBe(true);
+    expect(screen.queryByRole("heading", { name: "End" })).toBeNull();
 
     // They pause: the next step comes now, not after the whole ten seconds.
     playing = false;
     expect(await screen.findByRole("heading", { name: "End" })).toBeTruthy();
+  });
+
+  it("ends on the host's own buttons: its main action last, and no Back when it says so", async () => {
+    const onNext = vi.fn();
+    render(
+      <Harness
+        steps={STEPS}
+        finish={{
+          finishLabel: "Explore",
+          finishSecondary: true,
+          finishBack: false,
+          finishExtra: <a href="/get">Get the app</a>,
+          onNext,
+        }}
+      />,
+    );
+    fireEvent.click(screen.getByText("Start"));
+    await screen.findByRole("heading", { name: "First" });
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Next" }));
+    await screen.findByRole("heading", { name: "Last" });
+    expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
+    const explore = screen.getByRole("button", { name: "Explore" });
+    const get = screen.getByRole("link", { name: "Get the app" });
+    // The main action comes last, where the eye ends.
+    expect(
+      explore.compareDocumentPosition(get) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    fireEvent.click(explore);
+    expect(onNext).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: "c" }),
+    );
+    expect(status()).toBe("finished:2");
   });
 
   it("celebrates the last step, but not with reduced motion", async () => {

@@ -64,6 +64,7 @@ import {
   blockInSample,
   isSampleMode,
   SAMPLE_TOUR_EVENT,
+  sampleTourRunning,
 } from "@/lib/sample-mode";
 import { clipContextOf, displayScores } from "@/lib/score";
 import { TOP_CLIPS } from "@/lib/top-clips";
@@ -159,6 +160,9 @@ function replaceParam(name: "clip" | "reused", value: string | null) {
 function showClipParam(candidateId: string, alreadyOpen: boolean) {
   if (alreadyOpen) {
     replaceParam("clip", candidateId);
+  } else if (sampleTourRunning()) {
+    // The sample tour keeps Back for leaving it: the clip opens in place (✕ still closes it).
+    window.history.replaceState(null, "", urlWith("clip", candidateId));
   } else {
     window.history.pushState(
       { [CLIP_ENTRY]: true },

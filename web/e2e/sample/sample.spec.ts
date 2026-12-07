@@ -47,7 +47,7 @@ async function tourSeen(page: Page) {
   );
 }
 
-test("opening the sample starts the tour, and each action step waits for the action", async ({
+test("opening the sample offers the tour, and each action step waits for the action", async ({
   page,
   baseURL,
 }, testInfo) => {
@@ -56,8 +56,16 @@ test("opening the sample starts the tour, and each action step waits for the act
   const results = resultsPage(page);
   const phone = testInfo.project.name === "phone";
 
-  // The first visit to the sample's front page goes to the first stream with the tour.
+  // The first visit stays on the sample's front page; after a beat a small card offers the tour.
   await page.goto("/");
+  const historyBefore = await page.evaluate(() => window.history.length);
+  await expect(sample.welcome).toBeVisible();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(sample.tour).toBeHidden();
+  await expect(sample.banner).toBeHidden();
+  await expect(sample.welcomeTake).toBeFocused();
+  await sample.welcomeTake.click();
+  await expect(sample.welcome).toBeHidden();
   await expect(page).toHaveURL(new RegExp(`/jobs/${JOB_A}/results$`));
   await expect(sample.tourStep("open-first")).toBeVisible();
   await expect(sample.tour).toBeFocused();
@@ -96,10 +104,16 @@ test("opening the sample starts the tour, and each action step waits for the act
     ).toBe(true);
   }
 
-  // Each action gets a calm moment before the next card: nothing shows over the clip at first.
+  // Each action gets a calm moment: the next card's frame shows at once, its text a moment later.
   await results.openClip(2).click();
   await expect(page).toHaveURL(/[?&]clip=c004/);
   await expect(sample.tour).toBeHidden();
+  await expect(sample.tourSkeleton).toHaveAttribute(
+    "data-walkthrough-step",
+    "why",
+  );
+  await expect(sample.tour).toBeVisible();
+  await expect(sample.tourSkeleton).toHaveCount(0);
   await expect(sample.tourStep("why")).toBeVisible();
   await expect(sample.tour).toContainText(/rank order/i);
   await expect(results.clipDialog.first()).toContainText(/chat/i);
@@ -123,6 +137,7 @@ test("opening the sample starts the tour, and each action step waits for the act
   await expect(sample.tourStep("play")).toBeVisible();
   await expect(sample.tourNext).toBeDisabled();
   await expect(sample.tourHint).toHaveText(/press play to continue/i);
+  const pressedPlay = Date.now();
   await results.clipDialog
     .first()
     .locator('button[aria-label^="Play"]')
@@ -144,11 +159,18 @@ test("opening the sample starts the tour, and each action step waits for the act
   await expect
     .poll(() => tourVideo.evaluate((el: HTMLVideoElement) => el.currentTime))
     .toBeGreaterThan(startedAt + 0.2);
-  // While the clip plays, the player stays lit (the page around it dims) and no card covers it;
-  // three dots show where the next card will come, taking no clicks.
+  // While the clip plays, the player stays lit (the page around it dims); the next card's frame
+  // waits where it will show, with nothing to read or press yet.
   await expect(sample.tour).toBeHidden();
   await expect(sample.tourSpotlight).toHaveCount(1);
-  await expect(sample.tourWaiting).toBeVisible();
+  await expect(sample.tourSkeleton).toHaveAttribute(
+    "data-walkthrough-step",
+    "open-editor",
+  );
+  // Measured once its short rise-in is over.
+  await page.waitForTimeout(500);
+  await expect(sample.tourSkeleton).toHaveCount(1);
+  const frame = await sample.tourSkeleton.boundingBox();
   const player = await results.clipDialog
     .first()
     .locator('[data-tour="clip-player"]')
@@ -160,10 +182,19 @@ test("opening the sample starts the tour, and each action step waits for the act
   expect(lit!.x + lit!.width).toBeGreaterThanOrEqual(
     player!.x + player!.width - 1,
   );
-  // About four seconds of watching (sooner if it's paused), then the next step.
-  const pressedPlay = Date.now();
-  await expect(sample.tourStep("open-editor")).toBeVisible({ timeout: 8_000 });
-  expect(Date.now() - pressedPlay).toBeGreaterThan(800);
+  // Two seconds of watching (sooner if it's paused), then the next step's text.
+  await expect(sample.tourHint).toHaveText(/press edit clip to continue/i, {
+    timeout: 8_000,
+  });
+  const watched = Date.now() - pressedPlay;
+  expect(watched).toBeGreaterThan(1_900);
+  expect(watched).toBeLessThan(3_600);
+  await expect(sample.tourStep("open-editor")).toBeVisible();
+  // The text came into the frame where it waited: the card didn't move.
+  const shownCard = await sample.tour.boundingBox();
+  expect(Math.abs(shownCard!.x - frame!.x)).toBeLessThan(2);
+  expect(Math.abs(shownCard!.y - frame!.y)).toBeLessThan(2);
+  expect(Math.abs(shownCard!.height - frame!.height)).toBeLessThan(2);
   await expect(sample.tourNext).toBeDisabled();
 
   // The editor opens from its own button.
@@ -232,15 +263,78 @@ test("opening the sample starts the tour, and each action step waits for the act
   await expect(sample.tourStep("export")).toBeVisible();
   await expect(sample.tour).toContainText(/download your clip/i);
 
-  // The end card: Download AutoClipper is the main action, Done the quiet one.
+  // The end card: Download the app is the main action, Explore the sample the quiet one, no Back.
   await sample.tourNext.click();
   await expect(sample.tourStep("done")).toBeVisible();
   await expect(sample.tourDownload).toHaveAttribute("href", /releases/);
-  await sample.tourDone.click();
-  await expect(sample.tour).toBeHidden();
+  await expect(sample.tourBack).toHaveCount(0);
   await expect(page.getByText(/couldn't be rendered|try again/i)).toHaveCount(
     0,
   );
+  // Explore goes to the sample's home, and the tour left no steps in the history: Back leaves
+  // for where the visitor was before it.
+  await sample.tourExplore.click();
+  await expect(sample.tour).toBeHidden();
+  await expect(page).toHaveURL(/\/$/);
+  expect(await page.evaluate(() => window.history.length)).toBe(historyBefore);
+  await expect(sample.banner).toBeHidden();
+  await expect(sample.welcome).toBeHidden();
+  await page.goBack();
+  await expect(page).toHaveURL("about:blank");
+
+  expect(seen.errors).toEqual([]);
+  expect(seen.outside).toEqual([]);
+  expect(seen.apiCalls).toEqual([]);
+});
+
+test("Maybe later leaves a bar until the tour is taken or the bar closed, and ?tour=1 asks again", async ({
+  page,
+  baseURL,
+}) => {
+  const seen = watch(page, baseURL!);
+  const sample = samplePage(page);
+
+  // Maybe later: the card goes, a slim bar stays at the top, across pages and reloads.
+  await page.goto("/library");
+  await expect(sample.welcome).toBeVisible();
+  await sample.welcomeLater.click();
+  await expect(sample.welcome).toBeHidden();
+  await expect(sample.banner).toBeVisible();
+  await expect(sample.tour).toBeHidden();
+  const bar = await sample.banner.boundingBox();
+  expect(bar!.y).toBe(0);
+  await page.reload();
+  await expect(sample.banner).toBeVisible();
+  await page.goto("/");
+  await expect(sample.banner).toBeVisible();
+  await page.waitForTimeout(1_000);
+  await expect(sample.welcome).toBeHidden();
+
+  // Its button starts the tour; once taken, no bar.
+  await sample.bannerTake.click();
+  await expect(page).toHaveURL(new RegExp(`/jobs/${JOB_A}/results$`));
+  await expect(sample.tourStep("open-first")).toBeVisible();
+  await expect(sample.banner).toBeHidden();
+  await sample.tourSkip.click();
+  await expect(sample.tour).toBeHidden();
+  await expect(sample.banner).toBeHidden();
+
+  // `?tour=1` (the landing page's Try button) asks again, even after the tour.
+  await page.goto("/?tour=1");
+  await expect(sample.welcome).toBeVisible();
+  await expect(page).toHaveURL(/\/$/);
+  // Esc is Maybe later too.
+  await page.keyboard.press("Escape");
+  await expect(sample.welcome).toBeHidden();
+  await expect(sample.banner).toBeVisible();
+
+  // Closing the bar is for good.
+  await sample.bannerClose.click();
+  await expect(sample.banner).toBeHidden();
+  await page.reload();
+  await page.waitForTimeout(1_000);
+  await expect(sample.banner).toBeHidden();
+  await expect(sample.welcome).toBeHidden();
 
   expect(seen.errors).toEqual([]);
   expect(seen.outside).toEqual([]);
@@ -277,6 +371,8 @@ test("List and Timeline views, Back from Why, and reload suspension on Library w
     await expect(sample.tour).toBeHidden();
     await expect(results.view(/list/i)).toHaveAttribute("aria-checked", "true");
     await page.goto(`/jobs/${JOB_A}/results?tour=1`);
+    await sample.welcomeTake.click();
+    await expect(page).toHaveURL(new RegExp(`/jobs/${JOB_A}/results$`));
     await expect(sample.tourStep("open-first")).toBeVisible();
 
     // A List row has no pop-up of its own: Next opens it.
@@ -332,8 +428,13 @@ test("List and Timeline views, Back from Why, and reload suspension on Library w
     .toBeLessThan(4);
   await row.getByRole("button", { name: /^open clip 2$/i }).click();
   await expect(sample.tourStep("why")).toBeVisible();
-  // Browser Back closes the clip, and the tour goes back to its first step.
-  await page.goBack();
+  // The tour opened the clip in place (no history entry); closing it takes the tour back to its
+  // first step.
+  await results.clipDialog
+    .first()
+    .getByRole("button", { name: /^close$/i })
+    .click();
+  await expect(page).toHaveURL(new RegExp(`/jobs/${JOB_A}/results$`));
   await expect(sample.tourStep("open-first")).toBeVisible();
 
   // Leaving for Library and reloading suspends the tour there; returning resumes cleanly.
@@ -359,7 +460,7 @@ test("List and Timeline views, Back from Why, and reload suspension on Library w
   expect(seen.apiCalls).toEqual([]);
 });
 
-test("a link to an analysis the sample doesn't have goes to the Library and starts the tour", async ({
+test("a link to an analysis the sample doesn't have goes to the Library and offers the tour", async ({
   page,
   baseURL,
 }) => {
@@ -368,6 +469,9 @@ test("a link to an analysis the sample doesn't have goes to the Library and star
   await tourSeen(page);
 
   await page.goto("/jobs/job_from_an_old_sample/results");
+  await expect(sample.welcome).toBeVisible();
+  await expect(page).toHaveURL(/\/library$/);
+  await sample.welcomeTake.click();
   await expect(page).toHaveURL(new RegExp(`/jobs/${JOB_A}/results$`));
   await expect(sample.tourStep("open-first")).toBeVisible();
   const context = await page.evaluate(() =>
@@ -392,6 +496,7 @@ test("both jobs work, direct-link reloads stay healthy, and unsupported setup/se
   // Job B starts its tour on its own tour clip (c001).
   await page.goto(`/jobs/${JOB_B}/results?tour=1`);
   await expect(resultsPage(page).vodTitle).toHaveText(/synthetic stream b/i);
+  await sample.welcomeTake.click();
   await expect(sample.tourStep("open-first")).toBeVisible();
   await expect(sample.tour).toContainText(/open clip #1/i);
   await sample.tourSkip.click();

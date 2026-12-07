@@ -34,6 +34,25 @@ export function startSampleTour(): void {
   window.dispatchEvent(new CustomEvent(SAMPLE_TOUR_EVENT));
 }
 
+/** Where the sample tour keeps its state for the tab (`useWalkthrough`'s `storageKey`). */
+export const SAMPLE_TOUR_STATE_KEY = "autoclipper.sample-tour";
+
+/**
+ * Whether the sample tour is running. Meanwhile the pages it leads to (the clip it opens, the
+ * editor) replace the current history entry instead of adding one, so browser Back leaves the
+ * tour for where the visitor was before it, not back through its steps.
+ */
+export function sampleTourRunning(): boolean {
+  if (!isSampleMode()) return false;
+  try {
+    const raw = window.sessionStorage.getItem(SAMPLE_TOUR_STATE_KEY);
+    if (!raw) return false;
+    return (JSON.parse(raw) as { status?: unknown }).status === "running";
+  } catch {
+    return false;
+  }
+}
+
 export type SampleAction =
   | "analyze"
   | "reanalyze"

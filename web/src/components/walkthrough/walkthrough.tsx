@@ -8,8 +8,9 @@
 // It never blocks the page: the spotlight (the page dimmed around the step's target) and the ring
 // let clicks through, and the card is the only thing it puts in the way. An action step keeps
 // Next off until the visitor does the thing (the target pulses meanwhile); its ✕ always works.
-// Once they do it, the walkthrough steps aside for a moment (`REST_MS`, or a step's `restAfter`)
-// so they see what happened, then fades the next step in. The last step glides to the middle,
+// Once they do it, the next card's frame shows at once where it will sit, its lines shimmering
+// (still with reduced motion), and its text fades in after a moment (`REST_MS`, or a step's
+// `restAfter`), so they see what happened first. The last step glides to the middle,
 // with confetti when the host asks for it (`celebrate`); reduced motion skips both.
 // Esc on the card (or its ✕) skips the tour and restores focus, ←/→ step it. When a modal `<Dialog>` is open, the card portals into that dialog's overlay host so
 // it stays inside `aria-modal="true"` and shares the dialog's Tab trap. On a phone the card
@@ -332,8 +333,10 @@ export interface WalkthroughProps {
   finishLabel?: string;
   /** The last step's Next as a secondary button, when `finishExtra` is the main action. */
   finishSecondary?: boolean;
-  /** Shown beside the last step's buttons (a download link, say). */
+  /** Shown after the last step's buttons (a download link, say). */
   finishExtra?: ReactNode;
+  /** Whether the last step has Back. Default true. */
+  finishBack?: boolean;
   /** Hide the card and the ring for now (another dialog is up), keeping window triggers listening. */
   paused?: boolean;
   /** Suspend the walkthrough completely (visitor left its supported routes): disables triggers too. */
@@ -347,41 +350,78 @@ export interface WalkthroughProps {
 }
 
 /**
- * The walkthrough stepping aside after the visitor did something (see the module comment):
- * `advance` moves on from step `index` once it ends (else the step stays, its card re-shown).
+ * The moment after the visitor did something (see the module comment): step `index`'s card shows
+ * as a skeleton until it ends. `from` is the step a trigger moved on from (null when the step
+ * stayed and only its target changed); `lit` is what stays lit meanwhile (`keepSpotlight`).
  */
 interface Rest {
   index: number;
+  from: number | null;
   started: number;
   ms: number;
   endsEarly?: () => boolean;
-  keepSpotlight: boolean;
-  advance: boolean;
-  /** Where the waiting dots sit: the middle of the card that just stepped aside. */
-  dotsAt: { x: number; y: number } | null;
+  lit: Lit | null;
 }
 
-/**
- * Three small dots where the next card will show, while the walkthrough steps aside: something
- * is coming. No words, no dim, no clicks; still with reduced motion.
- */
-function WaitingDots({ at }: { at: { x: number; y: number } }) {
+/** What stays lit, followed every frame: a step's `spotlight` (all its matches) or its target. */
+interface Lit {
+  selector: string;
+  union: boolean;
+}
+
+function litBox(lit: Lit): Box | null {
+  if (lit.union) return unionBox(lit.selector);
+  const rect = visibleElement(lit.selector)?.getBoundingClientRect();
+  return rect
+    ? { top: rect.top, left: rect.left, width: rect.width, height: rect.height }
+    : null;
+}
+
+/** `lit`'s box as it moves (the dialog scrolls to the next target meanwhile, say). */
+function useLitBox(lit: Lit | null): Box | null {
+  const [state, setState] = useState<{ lit: Lit; box: Box | null } | null>(
+    null,
+  );
+  useEffect(() => {
+    if (lit === null) return;
+    let last: Box | null | undefined;
+    let cancel = () => {};
+    const tick = () => {
+      const box = litBox(lit);
+      if (last === undefined || !sameBox(last, box)) {
+        last = box;
+        setState({ lit, box });
+      }
+      cancel = nextFrame(tick);
+    };
+    tick();
+    return () => cancel();
+  }, [lit]);
+  return lit !== null && state?.lit === lit ? state.box : null;
+}
+
+/** One shimmering line of the skeleton card (a still bar with reduced motion). */
+function SkeletonLine({ className }: { className: string }) {
+  return (
+    <span
+      className={`relative block overflow-hidden rounded-sm bg-ink-primary/10 ${className}`}
+    >
+      <span className="absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-ink-primary/10 to-transparent motion-safe:animate-sheen motion-reduce:hidden" />
+    </span>
+  );
+}
+
+/** The card's lines while its text waits to show: a title and two lines of body. */
+function CardSkeleton() {
   return (
     <div
       aria-hidden="true"
-      data-walkthrough-waiting=""
-      className="pointer-events-none fixed z-[70] -translate-x-1/2 -translate-y-1/2"
-      style={{ top: at.y, left: at.x }}
+      data-walkthrough-skeleton-lines=""
+      className="pointer-events-none absolute inset-x-4 top-11 flex flex-col gap-3"
     >
-      <div className="flex items-center gap-1.5 rounded-pill border border-border-strong bg-surface-elevated px-3 py-2.5 motion-safe:animate-scrim-in">
-        {[0, 1, 2].map((dot) => (
-          <span
-            key={dot}
-            className="size-1.5 rounded-pill bg-ink-secondary opacity-60 motion-safe:animate-tour-dot"
-            style={{ animationDelay: `${dot * 160}ms` }}
-          />
-        ))}
-      </div>
+      <SkeletonLine className="h-4 w-3/5" />
+      <SkeletonLine className="h-3 w-full" />
+      <SkeletonLine className="h-3 w-4/5" />
     </div>
   );
 }
@@ -413,6 +453,7 @@ export function Walkthrough({
   finishLabel = "Done",
   finishSecondary = false,
   finishExtra,
+  finishBack = true,
   paused = false,
   suspended = false,
   onNext,
@@ -447,50 +488,45 @@ export function Walkthrough({
     [dispatch, index],
   );
 
-  // Stepping aside after an action (see `Rest`). The ref guards against a trigger that fires
-  // again (a page trigger re-checked) while it rests.
+  // The moment after an action (see `Rest`). The ref guards against a trigger that fires again
+  // (a page trigger re-checked) for the step it already moved on from.
   const [rest, setRest] = useState<Rest | null>(null);
   const restRef = useRef<Rest | null>(null);
-  const startRest = useCallback((rest: Omit<Rest, "dotsAt">) => {
-    // The dots go where the card was: the next one shows there or near it.
-    const card = cardRef.current?.getBoundingClientRect();
-    // A phone's card docked along the top: its top edge, clear of a clip that opens below.
-    const dockedTop =
-      card !== undefined &&
-      window.innerWidth < DOCK_BELOW_PX &&
-      card.top <= EDGE_PX + 1;
-    const next: Rest = {
-      ...rest,
-      dotsAt:
-        card && card.width > 0
-          ? {
-              x: card.left + card.width / 2,
-              y: dockedTop ? card.top + 20 : card.top + card.height / 2,
-            }
-          : null,
-    };
+  // The step whose text faded in after its skeleton (so only that card's text fades).
+  const [revealed, setRevealed] = useState<number | null>(null);
+  // Which of this step's targets shows, for `keepSpotlight` (the target state comes after the
+  // triggers).
+  const whichRef = useRef(-1);
+  const startRest = useCallback((next: Rest) => {
     restRef.current = next;
     setRest(next);
   }, []);
-  // A trigger moved the step on: rest first, then move on.
+  // A trigger moved the step on: the next card's skeleton now, its text after the rest.
   const advanceAfterAction = useCallback(() => {
-    if (restRef.current?.index === index && restRef.current.advance) return;
+    if (restRef.current?.from === index) return;
     const after = step?.restAfter;
+    let lit: Lit | null = null;
+    if (step && after?.keepSpotlight) {
+      const selector = targetSelectors(step)[whichRef.current];
+      if (step.spotlight) lit = { selector: step.spotlight, union: true };
+      else if (selector) lit = { selector, union: false };
+    }
     startRest({
-      index,
+      index: index + 1,
+      from: index,
       started: Date.now(),
       ms: Math.max(REST_MS, after?.ms ?? REST_MS),
       endsEarly: after?.endsEarly,
-      keepSpotlight: after?.keepSpotlight ?? false,
-      advance: true,
+      lit,
     });
-  }, [index, step, startRest]);
+    dispatch({ type: "advanceFrom", index });
+  }, [index, step, startRest, dispatch]);
   useEffect(() => {
     if (rest === null) return;
     const end = () => {
       restRef.current = null;
       setRest(null);
-      if (rest.advance) dispatch({ type: "advanceFrom", index: rest.index });
+      setRevealed(rest.index);
     };
     const timer = window.setInterval(() => {
       // A walkthrough that stopped (skipped, finished, suspended) forgets its rest.
@@ -511,8 +547,13 @@ export function Walkthrough({
       if (elapsed >= rest.ms || early) end();
     }, 100);
     return () => window.clearInterval(timer);
-  }, [rest, running, dispatch]);
-  const liveRest = running ? rest : null;
+  }, [rest, running]);
+  // A rest for another step (the step changed meanwhile, browser Back say) shows nothing, and
+  // no longer guards: doing the thing again moves on again.
+  const liveRest = running && rest?.index === index ? rest : null;
+  useEffect(() => {
+    if (rest !== null && rest.index !== index) restRef.current = null;
+  }, [rest, index]);
 
   const target = useStepTarget(
     step,
@@ -521,6 +562,10 @@ export function Walkthrough({
     waitClearForRef,
     advanceAfterAction,
   );
+  useEffect(() => {
+    whichRef.current = target.which;
+  }, [target.which]);
+  const litBoxNow = useLitBox(liveRest?.lit ?? null);
 
   // The step's target changed to an earlier choice of its list (the Captions button opened the
   // colours): rest a moment too, then show the card at the new target.
@@ -539,10 +584,10 @@ export function Walkthrough({
     ) {
       startRest({
         index,
+        from: null,
         started: Date.now(),
         ms: REST_MS,
-        keepSpotlight: false,
-        advance: false,
+        lit: null,
       });
     }
   }, [active, index, targetWhich, startRest]);
@@ -685,16 +730,21 @@ export function Walkthrough({
     return () => window.clearTimeout(retry);
   }, [active, target.element, scrollKey, reducedMotion]);
 
-  const resting = liveRest !== null;
+  // The card's frame shows, its text not yet (see the module comment).
+  const skeleton = liveRest !== null;
   const shown =
     active &&
-    !resting &&
     step !== null &&
     (!step.target || target.box !== null || target.missing) &&
     !(target.missing && step.ifMissing === "skip");
   // Confetti once each time the last step shows.
   const celebrating =
-    celebrate && shown && last && state.status === "running" && !reducedMotion;
+    celebrate &&
+    shown &&
+    !skeleton &&
+    last &&
+    state.status === "running" &&
+    !reducedMotion;
   const phone = viewport.width < DOCK_BELOW_PX;
 
   // Measure the card for placing it (re-measure whenever the portal host changes, and ignore
@@ -726,7 +776,7 @@ export function Walkthrough({
   // tabs, fields) and everything outside the target keep their keys.
   const targetElement = target.element;
   useEffect(() => {
-    if (!shown || !targetElement) return;
+    if (!shown || skeleton || !targetElement) return;
     const onKey = (event: globalThis.KeyboardEvent) => {
       if (
         event.defaultPrevented ||
@@ -758,14 +808,15 @@ export function Walkthrough({
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [shown, targetElement]);
+  }, [shown, skeleton, targetElement]);
 
   // Each new step (and every portal-host transition, e.g. returning to the page after a modal
   // dialog closes) takes focus to the mounted card so focus never falls to <body>.
   const focusedFor = useRef<string | null>(null);
   const focusKey = `${stepKey}:${dialogOverlayHost ? "dialog" : "body"}`;
   useEffect(() => {
-    if (!shown || focusedFor.current === focusKey) return;
+    // A skeleton takes no focus; its card does once the text shows.
+    if (!shown || skeleton || focusedFor.current === focusKey) return;
     if (focusedFor.current === null) {
       const current = document.activeElement;
       if (
@@ -779,7 +830,7 @@ export function Walkthrough({
     }
     focusedFor.current = focusKey;
     cardRef.current?.focus({ preventScroll: true });
-  }, [shown, focusKey, dialogOverlayHost]);
+  }, [shown, skeleton, focusKey, dialogOverlayHost]);
   useEffect(() => {
     if (!running) {
       focusedFor.current = null;
@@ -821,36 +872,7 @@ export function Walkthrough({
     }
   }, [target.element]);
 
-  if (!mounted) return null;
-  if (liveRest !== null && active) {
-    // Stepping aside: dots where the next card comes. Watching what the step asked for, it stays
-    // lit and the rest stays dim; otherwise nothing is dimmed.
-    const lit = liveRest.keepSpotlight ? target.spot : null;
-    const dotsAt = liveRest.dotsAt ?? {
-      x: viewport.width / 2,
-      y: viewport.height / 2,
-    };
-    return createPortal(
-      <>
-        {lit && (
-          <div
-            aria-hidden="true"
-            data-walkthrough-spotlight=""
-            className={SPOTLIGHT_CLASS}
-            style={{
-              top: lit.top - RING_GAP,
-              left: lit.left - RING_GAP,
-              width: lit.width + RING_GAP * 2,
-              height: lit.height + RING_GAP * 2,
-            }}
-          />
-        )}
-        <WaitingDots at={dotsAt} />
-      </>,
-      dialogOverlayHost ?? document.body,
-    );
-  }
-  if (!shown || step === null) return null;
+  if (!mounted || !shown || step === null) return null;
 
   const box = target.box;
   let cardStyle: CSSProperties;
@@ -955,16 +977,24 @@ export function Walkthrough({
   const body = done && step.action?.doneBody ? step.action.doneBody : step.body;
   // A step with nothing to point at dims the whole page: the spotlight closes to a point in the
   // middle (from the last target, it closes smoothly).
-  const spot: Box | null =
-    target.spot ??
-    (step.target
-      ? null
-      : {
-          top: viewport.height / 2 + RING_GAP,
-          left: viewport.width / 2 + RING_GAP,
-          width: -RING_GAP * 2,
-          height: -RING_GAP * 2,
-        });
+  // While the card is a skeleton nothing is dimmed, unless what the visitor watches stays lit.
+  const spot: Box | null = skeleton
+    ? litBoxNow
+    : (target.spot ??
+      (step.target
+        ? null
+        : {
+            top: viewport.height / 2 + RING_GAP,
+            left: viewport.width / 2 + RING_GAP,
+            width: -RING_GAP * 2,
+            height: -RING_GAP * 2,
+          }));
+  // The text fades in once the skeleton ends (a card shown straight away rises in whole).
+  const textClass = skeleton
+    ? "invisible"
+    : revealed === index
+      ? "motion-safe:animate-tour-text-in"
+      : "";
   // The last step's card glides to its place (the middle) instead of jumping there.
   const glide = last
     ? " motion-safe:transition-[top,left] motion-safe:duration-500 motion-safe:ease-out"
@@ -978,7 +1008,7 @@ export function Walkthrough({
         <div
           aria-hidden="true"
           data-walkthrough-spotlight=""
-          className={`${SPOTLIGHT_CLASS}${last ? "motion-safe:duration-500" : ""}`}
+          className={`${SPOTLIGHT_CLASS} ${last ? "motion-safe:duration-500" : ""}`}
           style={{
             top: spot.top - RING_GAP,
             left: spot.left - RING_GAP,
@@ -988,7 +1018,7 @@ export function Walkthrough({
         />
       )}
       {celebrating && <Confetti />}
-      {box && (
+      {box && !skeleton && (
         <div
           aria-hidden="true"
           data-walkthrough-ring=""
@@ -1020,13 +1050,18 @@ export function Walkthrough({
         data-owns-keys=""
         data-walkthrough-card=""
         data-walkthrough-step={step.id}
+        // The skeleton: the frame where the card will be, with nothing to read or press yet.
+        data-walkthrough-skeleton={skeleton ? "" : undefined}
+        aria-hidden={skeleton ? true : undefined}
+        inert={skeleton}
         onKeyDown={handleKeyDown}
         className={`fixed z-[70] flex flex-col gap-2 rounded-card border border-border-strong bg-surface-elevated p-4 text-ink-primary outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-safe:animate-tour-card-in ${
           phone ? "" : "w-[22rem]"
-        }${glide}`}
+        } ${skeleton ? "pointer-events-none" : ""}${glide}`}
         style={cardStyle}
       >
-        <div className="flex items-center justify-between gap-2">
+        {skeleton && <CardSkeleton />}
+        <div className={`flex items-center justify-between gap-2 ${textClass}`}>
           <p className="text-2xs font-medium text-ink-tertiary tabular-nums">
             Step {index + 1} of {steps.length}
           </p>
@@ -1040,16 +1075,21 @@ export function Walkthrough({
             <CloseIcon />
           </IconButton>
         </div>
-        <h2 id={titleId} className="text-label font-semibold text-balance">
+        <h2
+          id={titleId}
+          className={`text-label font-semibold text-balance ${textClass}`}
+        >
           {title}
         </h2>
         <div
           id={bodyId}
-          className="text-sm leading-5 text-pretty text-ink-secondary"
+          className={`text-sm leading-5 text-pretty text-ink-secondary ${textClass}`}
         >
           {body}
         </div>
-        <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
+        <div
+          className={`mt-2 flex flex-wrap items-center justify-end gap-2 ${textClass}`}
+        >
           {gated ? (
             <p
               id={hintId}
@@ -1072,8 +1112,7 @@ export function Walkthrough({
               </span>
             )
           )}
-          {last && finishExtra}
-          {index > 0 && (
+          {index > 0 && !(last && !finishBack) && (
             <Button
               variant="secondary"
               size="sm"
@@ -1093,6 +1132,7 @@ export function Walkthrough({
           >
             {last ? finishLabel : (step.nextLabel ?? "Next")}
           </Button>
+          {last && finishExtra}
         </div>
       </div>
     </>,

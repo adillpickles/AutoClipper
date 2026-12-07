@@ -59,15 +59,12 @@ export function SampleNote() {
   );
 }
 
-/** What sample mode puts over every page: the note and the tour. */
-export function SampleOverlays() {
+/** The tour, its welcome card and its bar, on every page of the sample. */
+export function SampleTourLayer() {
   return (
-    <>
-      <SampleNote />
-      {/* The tour reads the URL's query, which needs a Suspense boundary. */}
-      <Suspense fallback={null}>
-        <SampleTour />
-      </Suspense>
-    </>
+    // The tour reads the URL's query, which needs a Suspense boundary.
+    <Suspense fallback={null}>
+      <SampleTour />
+    </Suspense>
   );
 }

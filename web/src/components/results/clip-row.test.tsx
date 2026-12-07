@@ -23,6 +23,10 @@ const poster = vi.hoisted(() => ({
   }),
 }));
 
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+}));
+
 vi.mock("@/lib/clip-poster", async () => {
   const actual =
     await vi.importActual<typeof import("@/lib/clip-poster")>(
