@@ -26,6 +26,28 @@ ROOT = Path(__file__).resolve().parents[2]
 CONFIG = ROOT / "experiments/exp-008-view-ranker/config.yaml"
 EXP_007 = ROOT / "experiments/exp-007-all-streamers"
 TABLES = Path("processed/datasets/v1")
+EXTRAS = Path("processed/features_extra/v1")
+EXTRA_FILES = {"features_reactions.parquet", "features_sound_events.parquet"}
+
+# The dataset tables the fixture's feature build read through the VOD filter, by file name.
+build_reads: set[str] = set()
+
+
+def _forbid_eager_reads(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
+    """Make `pl.read_parquet` fail on a dataset table or an extra feature table of `root`.
+
+    An eager read has no VOD filter, so it would materialize the test streamer's rows. Chat
+    replays and the cached detector output (other folders) are per VOD and stay readable.
+    """
+    guarded = {(root / TABLES).resolve(), (root / EXTRAS).resolve()}
+    real = pl.read_parquet
+
+    def read_parquet(source: Any, *args: Any, **kwargs: Any) -> pl.DataFrame:  # noqa: ANN401
+        if isinstance(source, str | Path) and Path(source).resolve().parent in guarded:
+            raise AssertionError(f"unfiltered read of {Path(source).name}")
+        return real(source, *args, **kwargs)
+
+    monkeypatch.setattr(pl, "read_parquet", read_parquet)
 
 
 class QuietDetector:
@@ -85,15 +107,24 @@ def dataset(tmp_path_factory: pytest.TempPathFactory) -> Path:
     ]:
         (root / "interim/chat" / f"{video_id}.parquet").unlink()
         (root / "interim/audio" / f"{video_id}.wav").unlink()
-    build_extra_features.build(
-        root,
-        "v1",
-        fold=0,
-        chat_dir=root / "interim/chat",
-        audio_dir=root / "interim/audio",
-        lexicon_path=ROOT / "configs/lexicon.yaml",
-        detector=QuietDetector(),
-    )
+    real_read = build_extra_features.read_allowed
+
+    def spy_read(path: Path, video_ids: Sequence[str]) -> pl.DataFrame:
+        build_reads.add(path.name)
+        return real_read(path, video_ids)
+
+    with pytest.MonkeyPatch.context() as patched:
+        _forbid_eager_reads(patched, root)
+        patched.setattr(build_extra_features, "read_allowed", spy_read)
+        build_extra_features.build(
+            root,
+            "v1",
+            fold=0,
+            chat_dir=root / "interim/chat",
+            audio_dir=root / "interim/audio",
+            lexicon_path=ROOT / "configs/lexicon.yaml",
+            detector=QuietDetector(),
+        )
     return root
 
 
@@ -118,6 +149,7 @@ def test_report_is_reproducible_and_never_reads_the_test_streamer(
     other_vods = set(vods["video_id"]) - test_vods
     owner_of_vod = dict(zip(vods["video_id"], vods["broadcaster_id"], strict=True))
     scanned: set[str] = set()
+    reads: dict[str, set[str]] = {"train": set(), "runner": set()}  # module -> files read
     fitted: list[set[str]] = []
     # Per Parquet file, the columns any reader predicate used (decoded for every row), and the
     # scans that had no predicate at all (as in the exp-007 runner's test).
@@ -127,9 +159,13 @@ def test_report_is_reproducible_and_never_reads_the_test_streamer(
     real_fit = ViewRankScorer.fit
     real_collect = pl.LazyFrame.collect
 
-    def spy_read(path: Path, video_ids: Sequence[str]) -> pl.DataFrame:
-        scanned.update(video_ids)
-        return real_read(path, video_ids)
+    def spy_read(module: str) -> Any:  # noqa: ANN401
+        def read(path: Path, video_ids: Sequence[str]) -> pl.DataFrame:
+            scanned.update(video_ids)
+            reads[module].add(path.name)
+            return real_read(path, video_ids)
+
+        return read
 
     def spy_collect(self: pl.LazyFrame, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
         scan: str | None = None
@@ -151,8 +187,9 @@ def test_report_is_reproducible_and_never_reads_the_test_streamer(
         fitted.append({owner_of_vod[w.rsplit(":", 1)[0]] for w in features["window_id"]})
         return real_fit(self, features, labels)
 
-    monkeypatch.setattr(train_module, "read_allowed", spy_read)
-    monkeypatch.setattr(runner, "read_allowed", spy_read)
+    monkeypatch.setattr(train_module, "read_allowed", spy_read("train"))
+    monkeypatch.setattr(runner, "read_allowed", spy_read("runner"))
+    _forbid_eager_reads(monkeypatch, dataset)  # an eager read at any site fails the run
     monkeypatch.setattr(pl.LazyFrame, "collect", spy_collect)
     monkeypatch.setattr(ViewRankScorer, "fit", spy_fit)
     first, second = (tmp_path / name / "metrics.json" for name in ("first", "second"))
@@ -176,8 +213,12 @@ def test_report_is_reproducible_and_never_reads_the_test_streamer(
     # reader's predicate held only the VOD key (plus the streamer column of the VOD table).
     assert not unfiltered
     keys = {"video_id", "window_id"}
-    extras = {"features_reactions.parquet", "features_sound_events.parquet"}
-    assert set(predicates) == {f"{name}.parquet" for name in runner.TABLES} | extras
+    tables = {f"{name}.parquet" for name in runner.TABLES}
+    assert set(predicates) == tables | EXTRA_FILES
+    # Each module read each of its tables through the filter: the runner everything but the
+    # labels, training everything but the moments (the clips are for the view grades).
+    assert reads["runner"] == tables - {"window_labels.parquet"} | EXTRA_FILES
+    assert reads["train"] == tables - {"moments.parquet"} | EXTRA_FILES
     for name, columns in predicates.items():
         assert columns <= (keys | {"broadcaster_id"} if name == "vods.parquet" else keys), name
     # Each rotation's rankers trained on the three other non-test streamers.
@@ -234,6 +275,46 @@ def test_report_is_reproducible_and_never_reads_the_test_streamer(
     text = first.read_text("utf-8")
     assert not any(video_id in text for video_id in vods["video_id"])
     assert not any(streamer in text for streamer in vods["broadcaster_id"])
+
+
+def test_the_feature_build_reads_the_dataset_through_the_vod_filter_only(dataset: Path) -> None:
+    # The fixture's build ran with eager reads of the dataset's tables forbidden.
+    assert (dataset / EXTRAS / "features_reactions.parquet").is_file()
+    assert build_reads == {"windows.parquet"}
+
+
+def test_the_feature_build_pins_the_detector_threads(
+    dataset: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The detector's last decimals depend on its thread count, so the default is fixed.
+    made: list[int] = []
+
+    class Detector(QuietDetector):
+        def __init__(self, *, cache_dir: Path, intra_op_num_threads: int) -> None:
+            made.append(intra_op_num_threads)
+
+    monkeypatch.setattr(build_extra_features, "YamnetEventDetector", Detector)
+    monkeypatch.setattr(build_extra_features, "extra_features_dir", lambda *_: tmp_path / "out")
+
+    build_extra_features.main(
+        [
+            "--data-dir",
+            str(dataset),
+            "--dataset-version",
+            "v1",
+            "--chat-dir",
+            str(dataset / "interim/chat"),
+            "--audio-dir",
+            str(dataset / "interim/audio"),
+            "--lexicon",
+            str(ROOT / "configs/lexicon.yaml"),
+            "--model-cache",
+            str(tmp_path / "model"),
+        ]
+    )
+
+    assert build_extra_features.DETECTOR_THREADS == 6
+    assert set(made) == {6}
 
 
 def test_the_chat_only_row_reads_no_audio_feature(

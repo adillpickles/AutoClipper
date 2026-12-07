@@ -11,9 +11,14 @@ chat replays and normalized audio the dataset was built from:
 Only the VODs of the saved fold's training and validation streamers are built. The test
 streamer's windows, chat and audio are never opened: the VODs are chosen first
 (`autoclipper.labels.allowed`), and only their chat and audio files are read. Sound events need
-the optional ``audio-events`` extra (``uv sync --extra audio-events``) and download the 16 MB
-YAMNet model once. Each VOD's raw event probabilities are cached under ``audio_events/`` in the
-output folder, so a rerun doesn't run the detector again.
+the optional ``audio-events`` extra (``uv sync --extra captions --extra audio-events``) and
+download the 16 MB YAMNet model once. Each VOD's raw event probabilities are cached under
+``audio_events/`` in the output folder, so a rerun doesn't run the detector again.
+
+The detector's last decimals depend on its thread count (about 1e-6 in a probability), and the
+percentile columns turn that into small rank changes a model can react to. So the thread count
+is pinned (`DETECTOR_THREADS`) rather than left to the machine: the same audio, package versions
+and CPU then give the same table.
 """
 
 import argparse
@@ -21,6 +26,7 @@ import json
 import logging
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Final
 
 import polars as pl
 
@@ -40,6 +46,9 @@ from autoclipper.models.train import EXTRA_TABLES, extra_features_dir
 
 log = logging.getLogger(__name__)
 
+DETECTOR_THREADS: Final = 6
+"""CPU threads the sound-event detector runs on: the value exp-008's tables were built with."""
+
 
 def build(
     data_dir: Path,
@@ -50,7 +59,7 @@ def build(
     audio_dir: Path | None,
     lexicon_path: Path,
     model_cache: Path | None = None,
-    threads: int = 0,
+    threads: int = DETECTOR_THREADS,
     detector: AudioEventDetector | None = None,
 ) -> Path:
     """Write the extra feature tables and return their folder.
@@ -63,7 +72,8 @@ def build(
         audio_dir: Folder of ``<video_id>.wav`` normalized audio; None skips the sound events.
         lexicon_path: The lexicon the dataset's chat features were built with.
         model_cache: Where the YAMNet model is cached.
-        threads: CPU threads for the detector (0 lets it choose).
+        threads: CPU threads for the detector. Another value changes the table's last
+            decimals; 0 lets the detector choose, which depends on the machine.
         detector: A ready detector, for tests.
 
     Raises:
@@ -155,7 +165,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--audio-dir", type=Path, help="Omit to build the reactions only.")
     parser.add_argument("--lexicon", type=Path, default=Path("configs/lexicon.yaml"))
     parser.add_argument("--model-cache", type=Path)
-    parser.add_argument("--threads", type=int, default=0)
+    parser.add_argument(
+        "--threads",
+        type=int,
+        default=DETECTOR_THREADS,
+        help="Detector CPU threads. Keep the default to reproduce a recorded table.",
+    )
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     try:
