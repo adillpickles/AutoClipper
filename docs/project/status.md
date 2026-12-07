@@ -95,7 +95,7 @@ Everything needed for the MVP has a documented default: data sources, pilot chan
 
 Follow the [roadmap](../product/roadmap.md). Before the freeze (Wed Dec 2):
 
-- **Data and models:** decide on the app's scorer from [exp-007](../../experiments/exp-007-all-streamers/README.md) (#47; untuned LightGBM is § 3a's pick) and tune the answer-spam rule on dataset v1 (#192).
+- **Data and models:** switch the app's scorer to untuned LightGBM averaged over 5 seeds, the owner's decision from [exp-007](../../experiments/exp-007-all-streamers/README.md) (#47) and tune the answer-spam rule on dataset v1 (#192).
 - **App polish:** UI primitives and loading/error states in the results screen, clip editor and highlights dialog (#117, partly done in #224), and keeping the webcam out of the gameplay pane (#229). Also reuse a finished highlights video for an identical request (#230).
 - **Demo:** results write-up (#49), blind taste test (#69; the tooling, `scripts/taste_test.py` with a static rating page and win-rate scoring, is in place, and the rating with real people is still to do), demo rehearsal (#50).
 

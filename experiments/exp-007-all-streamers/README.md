@@ -76,17 +76,21 @@ The run trains 36 models (4 rotations × 3 models × 3 seeds) into
 `artifacts/models/exp-007-all-streamers-r<N>-<model>-seed<N>/`, replacing earlier runs of the
 same IDs.
 
-**What the run reads of the test streamer.** Before any row is read, every table's SHA-256 is
-checked against the manifest; that reads each file's bytes as opaque bytes and parses nothing.
-Then the two ID columns of `vods.parquet` (`video_id`, `broadcaster_id`) are read for every VOD,
-the dataset's only VOD-to-streamer map, to pick the non-test streamers' VODs. Every other table
-is scanned with a filter on those VODs pushed into the Parquet reader: it decodes the key column
-(`video_id`, or `window_id`, whose prefix is the VOD) of every row to build the filter, and the
-other columns for the kept rows only. So the test streamer's bytes are hashed and its key column
+**What the run reads of the test streamer.** The dataset manifest (`splits/v1.json`, the same
+bytes as `manifest.json`) is shared by all streamers and read whole: the VOD and streamer lists,
+the folds, clip coverage, quality counts and the tables' checksums. Before any row is read, every
+table's SHA-256 is checked against it; that reads each file's bytes as opaque bytes and parses
+nothing. Then the two ID columns of `vods.parquet` (`video_id`, `broadcaster_id`) are read for
+every VOD, the dataset's only VOD-to-streamer map, to pick the non-test streamers' VODs. Every
+other table is read with a filter on those VODs pushed into the Parquet reader, and collected
+before any other filter applies: the reader decodes the key column (`video_id`, or `window_id`,
+whose prefix is the VOD) of every row to build the filter, and the other columns for the kept
+rows only. Later filters, such as keeping `train_eligible` labels, run in memory on the kept
+rows. So the test streamer's bytes are hashed, its manifest entries read and its key column
 decoded, nothing more: none of its windows, labels, features, moments or clips is materialized,
 trained on or scored. Training does the same with its rotation's streamers
-(`autoclipper.labels.allowed`), and a test checks the actual rows each model is fitted and
-validated on.
+(`autoclipper.labels.allowed`). A test checks the actual rows each model is fitted and
+validated on, and that every Parquet reader predicate in the run holds only the VOD key.
 
 Logistic regression's training and window average precision can differ in the 6th to 8th
 decimal with the CPU and thread count (its solver); every other value, and all of its top-10
@@ -173,10 +177,13 @@ rules, points; `sensitivity` in `metrics.json`):
   VODs kept together. **t interval:** 95% Student t over the 4 streamer means (3 degrees of
   freedom). **Bonferroni:** the VOD bootstrap at 98.3% (0.05 / 3 per model). **Without the top
   streamer:** the pooled mean difference with the streamer of the largest gain removed.
-- With 4 streamers, the t interval and the Bonferroni bound include zero for every model, while
-  the streamer bootstrap stays above zero for logistic regression and untuned LightGBM. The
-  pre-set verdicts hold as stated, but they are fragile: a stricter reading of the same numbers
-  finds no clear difference.
+- At the streamer level, the t interval over the 4 streamer means includes zero for every
+  model, while the streamer bootstrap stays above zero for logistic regression and untuned
+  LightGBM (tuned LightGBM's touches zero).
+- At the VOD level, the Bonferroni-adjusted bootstrap (98.3%, for 3 models) also includes zero
+  for every model.
+- The pre-set verdicts hold as stated, but they are fragile: either stricter reading of the
+  same numbers finds no clear difference.
 - **Seed spread** (pooled top-clip recall@10 per training seed 0, 1, 2): untuned LightGBM 35.8%,
   36.9%, 44.6%; tuned LightGBM 38.2% each; logistic regression 36.2% each.
 
@@ -210,13 +217,14 @@ each VOD's biggest moments (36–39% against 26%), with pooled intervals above z
 3 of 4 streamers. Hit rate@10 points the same way: every model's pooled interval is above zero
 and its mean is higher on all 4 streamers, but each streamer's own interval clears zero on only
 1, 3 and 2 of the 4 streamers (logistic regression, untuned and tuned
-LightGBM). Tuned LightGBM is as good on average but its interval touches zero, so it doesn't pass
-the rule. The sensitivity checks above show how fragile the verdicts are: with the streamer as
-the unit, the t intervals and the Bonferroni bounds include zero.
+LightGBM). Tuned LightGBM is as good on average, but its interval crosses zero (−1.1 to +24.9
+points), so it doesn't pass the rule. The sensitivity checks above show how fragile the verdicts
+are, in two separate ways: the t intervals over the four streamer means include zero for every
+model, and so does the Bonferroni-adjusted VOD bootstrap.
 
 **For #47:** by § 3a, untuned LightGBM is the pick (39.1% against logistic regression's 36.2%).
-The gap between the two models is small and not tested; either is a defensible choice once
-#47 has weighed the product risks below.
+The gap between the two passing models is 2.8 points, and this experiment did not test that
+comparison. #47 still has to weigh the product risks below.
 
 ## Notes and caveats
 
