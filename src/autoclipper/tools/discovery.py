@@ -1,17 +1,20 @@
-"""External binary discovery for FFmpeg, FFprobe, and TwitchDownloaderCLI.
+"""External binary discovery for FFmpeg, FFprobe, TwitchDownloaderCLI and Deno.
 
 Every managed tool is resolved in the same precedence order:
 
-1. Explicit configuration path (``AUTOCLIPPER_FFMPEG_PATH``, ``AUTOCLIPPER_FFPROBE_PATH``, or
-   ``AUTOCLIPPER_TWITCH_DOWNLOADER_PATH``). When set, an invalid or missing path raises
-   `ConfiguredToolError` instead of silently falling back.
+1. Explicit configuration path (``AUTOCLIPPER_FFMPEG_PATH``, ``AUTOCLIPPER_FFPROBE_PATH``,
+   ``AUTOCLIPPER_TWITCH_DOWNLOADER_PATH`` or ``AUTOCLIPPER_DENO_PATH``). When set, an invalid or
+   missing path raises `ConfiguredToolError` instead of silently falling back.
 2. AutoClipper's per-user managed tools folder (``<tools_dir>/bin/<executable>``).
 3. ``PATH`` (via `shutil.which`).
 """
 
+import functools
 import logging
 import os
+import re
 import shutil
+import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,7 +24,7 @@ from autoclipper.config import ConfigError, Settings, default_tools_dir, get_set
 
 log = logging.getLogger(__name__)
 
-type ToolName = Literal["ffmpeg", "ffprobe", "twitch_downloader"]
+type ToolName = Literal["ffmpeg", "ffprobe", "twitch_downloader", "deno"]
 type ToolSource = Literal["config", "managed", "path"]
 
 _WINDOWS_EXECUTABLE_SUFFIXES: Final = frozenset({".exe", ".cmd", ".bat", ".com"})
@@ -30,6 +33,7 @@ TOOL_COMMANDS: Final[dict[ToolName, str]] = {
     "ffmpeg": "ffmpeg",
     "ffprobe": "ffprobe",
     "twitch_downloader": "TwitchDownloaderCLI",
+    "deno": "deno",
 }
 """Bare executable stem for each managed tool."""
 
@@ -37,7 +41,10 @@ TOOL_CONFIG_VARS: Final[dict[ToolName, str]] = {
     "ffmpeg": "AUTOCLIPPER_FFMPEG_PATH",
     "ffprobe": "AUTOCLIPPER_FFPROBE_PATH",
     "twitch_downloader": "AUTOCLIPPER_TWITCH_DOWNLOADER_PATH",
+    "deno": "AUTOCLIPPER_DENO_PATH",
 }
+
+ALL_TOOL_NAMES: Final[tuple[ToolName, ...]] = ("ffmpeg", "ffprobe", "twitch_downloader", "deno")
 """Environment / ``.env`` variable that explicitly overrides each tool's path."""
 
 
@@ -49,7 +56,8 @@ class ConfiguredToolError(ToolDiscoveryError):
     """An explicit ``AUTOCLIPPER_*_PATH`` setting does not point to a usable executable.
 
     Attributes:
-        tool: Logical tool identifier (``"ffmpeg"``, ``"ffprobe"``, or ``"twitch_downloader"``).
+        tool: Logical tool identifier (``"ffmpeg"``, ``"ffprobe"``, ``"twitch_downloader"`` or
+            ``"deno"``).
         config_var: Environment variable name, e.g. ``"AUTOCLIPPER_FFMPEG_PATH"``.
         configured_path: The path configured by the user.
         reason: Short path-free description of why the path is unusable.
@@ -128,6 +136,8 @@ def _settings_explicit_path(settings: Settings, tool: ToolName) -> Path | None:
         return settings.ffmpeg_path
     if tool == "ffprobe":
         return settings.ffprobe_path
+    if tool == "deno":
+        return settings.deno_path
     return settings.twitch_downloader_path
 
 
@@ -230,10 +240,68 @@ def resolve_all_tools(
 ) -> dict[ToolName, ResolvedTool | ConfiguredToolError | None]:
     """Resolve every managed tool, capturing any `ConfiguredToolError` per tool."""
     results: dict[ToolName, ResolvedTool | ConfiguredToolError | None] = {}
-    for tool in ("ffmpeg", "ffprobe", "twitch_downloader"):
-        name: ToolName = tool
+    for name in ALL_TOOL_NAMES:
         try:
             results[name] = resolve_tool(name, settings=settings)
         except ConfiguredToolError as exc:
             results[name] = exc
     return results
+
+
+MIN_NODE_MAJOR: Final = 22
+"""Oldest Node.js release yt-dlp accepts as a JavaScript runtime for YouTube."""
+
+_NODE_VERSION = re.compile(r"v?(\d+)\.")
+
+
+@dataclass(frozen=True, slots=True)
+class JsRuntime:
+    """The JavaScript runtime yt-dlp will use to read YouTube links.
+
+    Attributes:
+        name: ``"deno"`` (preferred, installable by ``setup-tools``) or ``"node"`` (22 or newer).
+        path: Resolved executable path.
+        source: Where it was found.
+    """
+
+    name: Literal["deno", "node"]
+    path: Path
+    source: ToolSource
+
+
+@functools.lru_cache(maxsize=8)
+def _node_major(path: Path) -> int | None:
+    """Return the major version of the ``node`` executable at ``path``, or None if unknown."""
+    try:
+        completed = subprocess.run(
+            [str(path), "--version"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = _NODE_VERSION.match(completed.stdout.strip())
+    return int(match.group(1)) if match else None
+
+
+def youtube_runtime(settings: Settings | None = None) -> JsRuntime | None:
+    """Find a JavaScript runtime for yt-dlp's YouTube player check, or None.
+
+    Deno comes first (configured path, managed tools folder, then ``PATH``). Node.js 22 or newer
+    on ``PATH`` also works. A broken ``AUTOCLIPPER_DENO_PATH`` counts as missing here; preflight
+    reports the setting itself.
+    """
+    try:
+        deno = resolve_tool("deno", settings=settings)
+    except ConfiguredToolError:
+        deno = None
+    if deno is not None:
+        return JsRuntime(name="deno", path=deno.path, source=deno.source)
+    node = shutil.which("node")
+    if node is not None:
+        major = _node_major(Path(node))
+        if major is not None and major >= MIN_NODE_MAJOR:
+            return JsRuntime(name="node", path=Path(node), source="path")
+    return None

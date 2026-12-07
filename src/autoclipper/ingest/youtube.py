@@ -1,0 +1,631 @@
+"""YouTube videos (#376): their details and "Most replayed" curve, and the whole video.
+
+A YouTube link (``watch?v=``, ``youtu.be/``, ``/live/``) runs the same analysis as a Twitch VOD.
+Its ``video_id`` is ``yt-<YouTube ID>`` (`autoclipper.schemas.parse_vod`). Everything comes from
+yt-dlp; there is no Twitch API call, chat replay or viewer-clip snapshot for a YouTube video.
+
+- **Details** (`fetch_youtube_video`): yt-dlp's info for the page, without downloading: title,
+  channel, length, upload time, thumbnail and, when YouTube has one, the "Most replayed" curve
+  (``heatmap``: about 100 points of ``start_time``, ``end_time`` and ``value`` 0-1). The details
+  become a `Vod` row and a `Broadcaster` row like a Twitch VOD's (`to_vod`, `to_broadcaster`),
+  and the curve is saved next to them (`write_youtube_meta`, ``processed/youtube/<id>.json``).
+- **Scoring** (`heatmap_window_scores`): each 10 s window's score is the curve's mean over the
+  window, weighted by overlap, so uneven points and a curve longer or shorter than the video
+  are handled. Everyone watches the opening, so the curve's first point is capped at the next
+  one's value (`_capped_opening`); otherwise the intro would be the top moment of every video.
+- **Video** (`download_youtube_video`): the analysis downloads the audio like a Twitch VOD's
+  (`autoclipper.ingest.media.download_audio`, AAC when offered), and then the video
+  stream (H.264 up to 1080p when offered), which `autoclipper.ffmpeg` joins with that audio
+  into ``raw/video/<video_id>/full.mp4``. The server reads it like a video file the user gave
+  (previews, exports, highlights), so no part of the video is downloaded again.
+
+yt-dlp needs a JavaScript runtime to read YouTube's pages (`youtube_ytdlp_options`): Deno from
+the managed tools folder (``autoclipper setup-tools``), or Deno or Node.js 22+ on ``PATH``. The
+challenge solver script is fetched once from yt-dlp's GitHub release and checked against the
+hash pinned in yt-dlp (its ``ejs:github`` remote component).
+
+Downloading from YouTube is subject to YouTube's terms of service: the user is responsible for
+having the right to use the video (docs/data/data-sources.md § 3a).
+"""
+
+import json
+import logging
+import math
+import re
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Final, Literal
+
+import polars as pl
+
+from autoclipper.ffmpeg import (
+    FFmpegExitError,
+    FFmpegOutputError,
+    Runner,
+    ffmpeg_command,
+    probe,
+    run_command,
+)
+from autoclipper.fsutil import replace_with_retry
+from autoclipper.ingest.media import (
+    Downloader,
+    DownloadIntegrityError,
+    DownloadRequest,
+    YtDlpDownloader,
+    classify_download_error,
+    raw_video_dir,
+    validate_video_id,
+    vod_url,
+    youtube_ytdlp_options,
+)
+from autoclipper.ingest.twitch_api import Broadcaster, Vod
+from autoclipper.schemas import YOUTUBE_PREFIX, is_youtube_video_id
+
+log = logging.getLogger(__name__)
+
+YOUTUBE_META_VERSION: Final = 1
+"""The ``version`` of ``processed/youtube/<id>.json``; bump when its fields change."""
+
+VIDEO_FORMAT_SELECTOR: Final = (
+    "bestvideo[height<=1080][vcodec^=avc1]/bestvideo[height<=1080]/bestvideo"
+)
+"""The video-only stream to download: H.264 (which browsers play and the preview reuses as it
+is) up to 1080p, else the best other codec up to 1080p, else the best there is."""
+
+AUDIO_SHARE: Final = 0.2
+"""The audio download's share of a YouTube video's download stage; the video is the rest."""
+
+MERGE_TIMEOUT_BASE_S: Final = 120.0
+MERGE_TIMEOUT_PER_S: Final = 0.1
+"""Joining copies the streams without decoding: seconds per second of video, plus a base."""
+
+VIDEO_DURATION_TOLERANCE_S: Final = 3.0
+VIDEO_DURATION_TOLERANCE_FRACTION: Final = 0.01
+"""How far the joined video may play from the length YouTube reports."""
+
+UNSUPPORTED_PREFIX: Final = "unsupported: "
+"""Starts the catalog error of a video that is live, upcoming or has no length (not yet
+analyzable): ingest records it as ``failed`` so a later run tries again, and analyze reports it
+as ``vod_unsupported``."""
+
+_UNSUPPORTED_LIVE: Final = frozenset({"is_live", "is_upcoming", "post_live"})
+"""yt-dlp's ``live_status`` values of a video that isn't a finished recording yet."""
+
+# yt-dlp's wording (2026.11.23, yt_dlp/extractor/youtube/_video.py) for a video it can't get.
+_UNAVAILABLE: Final = re.compile(
+    r"video unavailable|private video|video is private|has been removed|"
+    r"no longer available|does not exist|not available in your country|"
+    r"members[- ]only|join this channel|sign in to confirm your age|age[- ]restricted|"
+    r"inappropriate for some users|premieres in|this live event will begin",
+    re.IGNORECASE,
+)
+_BOT_CHECK: Final = re.compile(r"not a bot", re.IGNORECASE)
+
+
+# --- The video's details -------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class HeatmapPoint:
+    """One point of YouTube's "Most replayed" curve.
+
+    ``value`` is how often ``[start_s, end_s)`` is replayed, 0-1 (1 is the most replayed part).
+    """
+
+    start_s: float
+    end_s: float
+    value: float
+
+
+@dataclass(frozen=True, slots=True)
+class YouTubeVideo:
+    """What the analysis needs about one YouTube video.
+
+    Attributes:
+        video_id: ``yt-<YouTube ID>``.
+        title: The video's title.
+        channel_id: YouTube's channel ID (``UC...``).
+        channel_name: The channel's name.
+        channel_handle: The channel's handle without ``@``, when yt-dlp reports it.
+        duration_s: Length in seconds.
+        created_at: When the video was published (or its stream started), UTC.
+        thumbnail_url: The thumbnail yt-dlp picked, if any.
+        view_count: Views at `fetched_at` (0 when unknown).
+        live_status: yt-dlp's ``live_status`` (``not_live``, ``was_live``, ...), if known.
+        heatmap: The "Most replayed" curve, or None when YouTube has none (new or little-watched
+            videos).
+        fetched_at: When the details were read (UTC).
+    """
+
+    video_id: str
+    title: str
+    channel_id: str
+    channel_name: str
+    channel_handle: str | None
+    duration_s: float
+    created_at: datetime
+    thumbnail_url: str | None
+    view_count: int
+    live_status: str | None
+    heatmap: tuple[HeatmapPoint, ...] | None
+    fetched_at: datetime
+
+
+type LookupProblem = Literal["unavailable", "unsupported", "failed"]
+
+
+class YouTubeLookupError(Exception):
+    """yt-dlp couldn't read a YouTube video's details.
+
+    Attributes:
+        problem: ``unavailable`` (private, removed, members-only, age-restricted or blocked
+            here: retrying won't help), ``unsupported`` (still live, upcoming, or no length)
+            or ``failed`` (the network, YouTube's bot check or yt-dlp itself: try again).
+        message: A plain sentence for the user, with no path or tool output.
+    """
+
+    def __init__(self, problem: LookupProblem, message: str, *, detail: str | None = None) -> None:
+        self.problem = problem
+        self.message = message
+        super().__init__(detail or message)
+
+
+type InfoFetcher = Callable[[str], Mapping[str, object]]
+"""Reads yt-dlp's info dict for a page URL without downloading; tests pass a fake."""
+
+
+def youtube_id(video_id: str) -> str:
+    """The YouTube ID of a ``yt-<id>`` video ID.
+
+    Raises:
+        ValueError: `video_id` isn't a YouTube video ID.
+    """
+    if not is_youtube_video_id(video_id):
+        raise ValueError(f"{video_id!r} isn't a YouTube video ID (yt-<id>)")
+    return video_id.removeprefix(YOUTUBE_PREFIX)
+
+
+def ytdlp_info(url: str) -> Mapping[str, object]:
+    """yt-dlp's info dict for `url`, read without downloading anything (the real `InfoFetcher`)."""
+    import yt_dlp  # Deferred: importing yt-dlp takes about a second.
+
+    from autoclipper.ingest.media import _YtDlpLogger
+
+    options: dict[str, object] = {
+        "skip_download": True,
+        "noplaylist": True,
+        "noprogress": True,
+        "color": "never",
+        "logger": _YtDlpLogger(),
+        **youtube_ytdlp_options(),
+    }
+    # The ignore: Pyright's bundled yt-dlp stubs type params as a TypedDict (see media._extract).
+    with yt_dlp.YoutubeDL(options) as ydl:  # pyright: ignore[reportArgumentType]
+        info = ydl.extract_info(url, download=False)
+    if not isinstance(info, Mapping):
+        raise YouTubeLookupError("failed", "YouTube didn't return this video's details.")
+    return info
+
+
+def fetch_youtube_video(
+    video_id: str,
+    *,
+    fetch_info: InfoFetcher | None = None,
+    clock: Callable[[], datetime] = lambda: datetime.now(tz=UTC),
+) -> YouTubeVideo:
+    """Read a YouTube video's details and "Most replayed" curve with yt-dlp.
+
+    Raises:
+        ValueError: `video_id` isn't a YouTube video ID.
+        YouTubeLookupError: The video is unavailable, unsupported (live, upcoming, no length) or
+            the lookup failed.
+    """
+    youtube_id(video_id)
+    fetch = ytdlp_info if fetch_info is None else fetch_info
+    try:
+        info = fetch(vod_url(video_id))
+    except YouTubeLookupError:
+        raise
+    except Exception as exc:  # yt-dlp reports everything as DownloadError; read its words
+        raise _lookup_error(exc) from exc
+    return youtube_video_from_info(info, video_id=video_id, fetched_at=clock())
+
+
+def _lookup_error(exc: BaseException) -> YouTubeLookupError:
+    text = str(exc)
+    if _BOT_CHECK.search(text):
+        return YouTubeLookupError(
+            "failed",
+            "YouTube asked to confirm this isn't a bot, so the video couldn't be read. Try "
+            "again later.",
+            detail=text,
+        )
+    if _UNAVAILABLE.search(text):
+        return YouTubeLookupError(
+            "unavailable",
+            "YouTube won't show this video here: it's private, removed, members-only, "
+            "age-restricted or blocked in this region.",
+            detail=text,
+        )
+    classified = classify_download_error(exc, "youtube")
+    from autoclipper.ingest.media import DownloadNetworkError
+
+    if isinstance(classified, DownloadNetworkError):
+        return YouTubeLookupError(
+            "failed",
+            "YouTube couldn't be reached. Check the connection and try again.",
+            detail=text,
+        )
+    return YouTubeLookupError(
+        "failed",
+        "This YouTube video couldn't be read. If it keeps happening, run `autoclipper "
+        "setup-tools` (YouTube needs Deno or Node.js 22+) and update yt-dlp.",
+        detail=text,
+    )
+
+
+def youtube_video_from_info(
+    info: Mapping[str, object], *, video_id: str, fetched_at: datetime
+) -> YouTubeVideo:
+    """A `YouTubeVideo` from yt-dlp's info dict.
+
+    Raises:
+        YouTubeLookupError: ``unsupported`` for a live or upcoming video or one without a length.
+    """
+    live_status = _text(info.get("live_status"))
+    if live_status in _UNSUPPORTED_LIVE or info.get("is_live") is True:
+        raise YouTubeLookupError(
+            "unsupported",
+            "This YouTube stream is still live or hasn't started. Analyze it once the "
+            "replay is up.",
+        )
+    duration = _number(info.get("duration"))
+    if duration is None or duration <= 0:
+        raise YouTubeLookupError(
+            "unsupported",
+            "YouTube doesn't report a length for this video, so it can't be analyzed.",
+        )
+    handle = _text(info.get("uploader_id"))
+    channel_id = _text(info.get("channel_id")) or handle or "youtube"
+    return YouTubeVideo(
+        video_id=video_id,
+        title=_text(info.get("title")) or video_id,
+        channel_id=channel_id,
+        channel_name=_text(info.get("channel")) or _text(info.get("uploader")) or channel_id,
+        channel_handle=handle.removeprefix("@") if handle and handle.startswith("@") else None,
+        duration_s=float(duration),
+        created_at=_published_at(info) or fetched_at,
+        thumbnail_url=_text(info.get("thumbnail")),
+        view_count=int(_number(info.get("view_count")) or 0),
+        live_status=live_status,
+        heatmap=parse_heatmap(info.get("heatmap")),
+        fetched_at=fetched_at,
+    )
+
+
+def parse_heatmap(raw: object) -> tuple[HeatmapPoint, ...] | None:
+    """The "Most replayed" points in yt-dlp's ``heatmap``, in time order; None when there are none.
+
+    Points without a finite, non-negative span or a finite value are dropped; values are clamped
+    to 0-1.
+    """
+    if not isinstance(raw, Sequence) or isinstance(raw, str | bytes):
+        return None
+    points: list[HeatmapPoint] = []
+    for item in raw:
+        if not isinstance(item, Mapping):
+            continue
+        start = _number(item.get("start_time"))
+        end = _number(item.get("end_time"))
+        value = _number(item.get("value"))
+        if start is None or end is None or value is None or start < 0 or end <= start:
+            continue
+        points.append(HeatmapPoint(float(start), float(end), min(max(float(value), 0.0), 1.0)))
+    points.sort(key=lambda p: (p.start_s, p.end_s))
+    return tuple(points) or None
+
+
+def _published_at(info: Mapping[str, object]) -> datetime | None:
+    for key in ("release_timestamp", "timestamp"):
+        stamp = _number(info.get(key))
+        if stamp is not None:
+            try:
+                return datetime.fromtimestamp(stamp, tz=UTC)
+            except (OverflowError, OSError, ValueError):
+                continue
+    upload_date = _text(info.get("upload_date"))
+    if upload_date and re.fullmatch(r"[0-9]{8}", upload_date):
+        try:
+            return datetime.strptime(upload_date, "%Y%m%d").replace(tzinfo=UTC)
+        except ValueError:
+            return None
+    return None
+
+
+def _text(value: object) -> str | None:
+    return value.strip() or None if isinstance(value, str) else None
+
+
+def _number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return float(value) if math.isfinite(value) else None
+
+
+def to_vod(video: YouTubeVideo) -> Vod:
+    """The video as a ``vods`` row (data-model.md): an archive with nothing muted."""
+    return Vod(
+        video_id=video.video_id,
+        broadcaster_id=video.channel_id,
+        stream_id=None,
+        title=video.title,
+        created_at=video.created_at,
+        duration_s=video.duration_s,
+        type="archive",
+        language="other",
+        view_count=video.view_count,
+        muted_segments=(),
+        game_ids=None,
+        fetched_at=video.fetched_at,
+        thumbnail_url=video.thumbnail_url,
+    )
+
+
+def to_broadcaster(video: YouTubeVideo) -> Broadcaster:
+    """The video's channel as a ``broadcasters`` row: its handle as the login when it has one."""
+    login = (video.channel_handle or video.channel_id).lower()
+    return Broadcaster(
+        broadcaster_id=video.channel_id,
+        login=login,
+        display_name=video.channel_name,
+        broadcaster_type="",
+        fetched_at=video.fetched_at,
+    )
+
+
+# --- Saved details -------------------------------------------------------------------------------
+
+
+def youtube_meta_path(data_dir: Path, video_id: str) -> Path:
+    """``<data_dir>/processed/youtube/<video_id>.json``: the curve and the video's details."""
+    return data_dir / "processed" / "youtube" / f"{validate_video_id(video_id)}.json"
+
+
+def write_youtube_meta(data_dir: Path, video: YouTubeVideo) -> Path:
+    """Save the video's details and "Most replayed" curve, atomically."""
+    path = youtube_meta_path(data_dir, video.video_id)
+    payload = {
+        "version": YOUTUBE_META_VERSION,
+        "video_id": video.video_id,
+        "title": video.title,
+        "channel_id": video.channel_id,
+        "channel_name": video.channel_name,
+        "channel_handle": video.channel_handle,
+        "duration_s": video.duration_s,
+        "created_at": video.created_at.isoformat(),
+        "thumbnail_url": video.thumbnail_url,
+        "view_count": video.view_count,
+        "live_status": video.live_status,
+        "heatmap": None
+        if video.heatmap is None
+        else [[p.start_s, p.end_s, p.value] for p in video.heatmap],
+        "fetched_at": video.fetched_at.isoformat(),
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(f".{path.name}.part")
+    try:
+        temp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8", newline="\n")
+        replace_with_retry(temp, path)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
+    return path
+
+
+def read_youtube_heatmap(data_dir: Path, video_id: str) -> tuple[HeatmapPoint, ...] | None:
+    """The saved "Most replayed" curve of a YouTube video, or None (none saved, or unreadable)."""
+    path = youtube_meta_path(data_dir, video_id)
+    try:
+        data: object = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    raw = data.get("heatmap") if isinstance(data, dict) else None
+    if not isinstance(raw, list):
+        return None
+    return parse_heatmap(
+        [
+            {"start_time": item[0], "end_time": item[1], "value": item[2]}
+            for item in raw
+            if isinstance(item, list) and len(item) == 3
+        ]
+    )
+
+
+def youtube_meta_exists(data_dir: Path, video_id: str) -> bool:
+    """Whether the video's details were saved (the metadata step's output)."""
+    return youtube_meta_path(data_dir, video_id).is_file()
+
+
+# --- Scoring -------------------------------------------------------------------------------------
+
+
+def _capped_opening(heatmap: Sequence[HeatmapPoint]) -> list[HeatmapPoint]:
+    """The curve with its first point no higher than the second (everyone watches the start)."""
+    points = list(heatmap)
+    if len(points) >= 2 and points[0].value > points[1].value:
+        first = points[0]
+        points[0] = HeatmapPoint(first.start_s, first.end_s, points[1].value)
+    return points
+
+
+def heatmap_window_scores(windows: pl.DataFrame, heatmap: Sequence[HeatmapPoint]) -> pl.DataFrame:
+    """Each window's "Most replayed" score: the curve's overlap-weighted mean over the window.
+
+    The curve's opening point is capped first (`_capped_opening`). A window the curve doesn't
+    reach (a video longer than its curve) scores 0.
+
+    Args:
+        windows: ``window_id``, ``start_s`` and ``end_s`` of each window.
+        heatmap: The curve, in any order.
+
+    Returns:
+        ``window_id``, ``start_s``, ``end_s`` and ``score`` (0-1), one row per window, in the
+        windows' order.
+    """
+    points = _capped_opening(sorted(heatmap, key=lambda p: (p.start_s, p.end_s)))
+    scores: list[float] = []
+    for start, end in zip(windows["start_s"].to_list(), windows["end_s"].to_list(), strict=True):
+        weight = 0.0
+        total = 0.0
+        for point in points:
+            overlap = min(end, point.end_s) - max(start, point.start_s)
+            if overlap > 0:
+                weight += overlap
+                total += overlap * point.value
+        scores.append(total / weight if weight > 0 else 0.0)
+    return windows.select("window_id", "start_s", "end_s").with_columns(
+        score=pl.Series(scores, dtype=pl.Float64)
+    )
+
+
+def replay_peak(heatmap: Sequence[HeatmapPoint], start_s: float, end_s: float) -> float | None:
+    """The highest "Most replayed" value over ``[start_s, end_s)``, opening capped; None if none."""
+    values = [
+        p.value
+        for p in _capped_opening(sorted(heatmap, key=lambda p: (p.start_s, p.end_s)))
+        if p.start_s < end_s and p.end_s > start_s
+    ]
+    return max(values) if values else None
+
+
+# --- The whole video -----------------------------------------------------------------------------
+
+
+def youtube_video_path(data_dir: Path, video_id: str) -> Path:
+    """``<data_dir>/raw/video/<video_id>/full.mp4``: the whole video with its audio."""
+    return raw_video_dir(data_dir) / validate_video_id(video_id) / "full.mp4"
+
+
+def download_youtube_video(
+    video_id: str,
+    *,
+    data_dir: Path,
+    audio_file: Path,
+    duration_s: float | None,
+    downloader: Downloader | None = None,
+    runner: Runner | None = None,
+    on_progress: Callable[[float], None] | None = None,
+) -> Path:
+    """Download a YouTube video's picture and join it with its downloaded audio (#376).
+
+    Returns at once when ``full.mp4`` exists (a complete, checked file; delete it to download
+    again). The video stream goes to ``raw/video/<video_id>/video.download.<ext>`` (resumed like
+    the audio), then FFmpeg copies it and `audio_file`'s audio into ``full.mp4`` without
+    re-encoding, checks the result has both streams and YouTube's length, and deletes the
+    video-only file.
+
+    Raises:
+        AudioDownloadError: The download failed (`classify_download_error`).
+        DownloadIntegrityError: The joined file is unreadable, lacks a stream or has the wrong
+            length; nothing is kept.
+        FFmpegError: FFmpeg couldn't run.
+    """
+    youtube_id(video_id)
+    final = youtube_video_path(data_dir, video_id)
+    if final.is_file():
+        log.info("youtube video already downloaded video_id=%s path=%s", video_id, final)
+        return final
+    directory = final.parent
+    directory.mkdir(parents=True, exist_ok=True)
+    stem = "video.download"
+    request = DownloadRequest(
+        vod_url(video_id),
+        directory,
+        stem,
+        on_progress=on_progress,
+        format=VIDEO_FORMAT_SELECTOR,
+    )
+    download = YtDlpDownloader() if downloader is None else downloader
+    log.info("downloading youtube video video_id=%s", video_id)
+    try:
+        media = download(request)
+    except Exception as exc:  # every downloader failure becomes a typed error
+        raise classify_download_error(exc, video_id) from exc
+
+    partial = directory / "full.part.mp4"
+    expected = duration_s if duration_s is not None else media.duration_s
+    timeout_s = MERGE_TIMEOUT_BASE_S + MERGE_TIMEOUT_PER_S * (expected or 3600.0)
+    try:
+        run_command(
+            ffmpeg_command(
+                "-y",
+                *("-i", media.path, "-i", audio_file),
+                *("-map", "0:v:0", "-map", "1:a:0", "-c", "copy"),
+                *("-movflags", "+faststart", "-f", "mp4", partial),
+            ),
+            timeout_s=timeout_s,
+            runner=runner,
+        )
+        info = probe(partial, runner=runner)
+        problem = _joined_problem(info.video_streams, info.audio_streams, info.duration_s, expected)
+        if problem is not None:
+            raise DownloadIntegrityError(video_id, problem)
+        replace_with_retry(partial, final)
+    except (FFmpegExitError, FFmpegOutputError) as exc:
+        partial.unlink(missing_ok=True)
+        problem = f"joining the video and audio failed: {exc}"
+        raise DownloadIntegrityError(video_id, problem) from exc
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
+    for leftover in directory.glob(f"{stem}.*"):
+        leftover.unlink(missing_ok=True)
+    log.info("downloaded youtube video video_id=%s path=%s", video_id, final)
+    return final
+
+
+def _joined_problem(
+    video_streams: Sequence[object],
+    audio_streams: Sequence[object],
+    played_s: float,
+    expected_s: float | None,
+) -> str | None:
+    if not video_streams:
+        return "the joined file has no video stream"
+    if not audio_streams:
+        return "the joined file has no audio stream"
+    if expected_s is not None and abs(played_s - expected_s) > max(
+        VIDEO_DURATION_TOLERANCE_S, VIDEO_DURATION_TOLERANCE_FRACTION * expected_s
+    ):
+        return (
+            f"the joined file is {played_s:.1f} s long, but YouTube says the video is "
+            f"{expected_s:.1f} s"
+        )
+    return None
+
+
+__all__ = [
+    "AUDIO_SHARE",
+    "UNSUPPORTED_PREFIX",
+    "VIDEO_FORMAT_SELECTOR",
+    "HeatmapPoint",
+    "InfoFetcher",
+    "YouTubeLookupError",
+    "YouTubeVideo",
+    "download_youtube_video",
+    "fetch_youtube_video",
+    "heatmap_window_scores",
+    "parse_heatmap",
+    "read_youtube_heatmap",
+    "replay_peak",
+    "to_broadcaster",
+    "to_vod",
+    "write_youtube_meta",
+    "youtube_id",
+    "youtube_meta_exists",
+    "youtube_meta_path",
+    "youtube_video_from_info",
+    "youtube_video_path",
+]

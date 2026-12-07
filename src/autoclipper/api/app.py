@@ -29,6 +29,7 @@ from autoclipper.api.tools import ToolSetupManager, create_tools_router
 from autoclipper.api.uploads import create_uploads_router
 from autoclipper.config import get_settings
 from autoclipper.export.archive import stream_archive
+from autoclipper.ingest.youtube import InfoFetcher
 from autoclipper.preflight import run_preflight
 from autoclipper.schemas import (
     ApiError,
@@ -193,6 +194,7 @@ def create_app(
     tool_setup: ToolSetupManager | None = None,
     allowed_hosts: Sequence[str] = (),
     instance_id: str | None = None,
+    youtube_info: InfoFetcher | None = None,
 ) -> FastAPI:
     """Build the API around `service`; closing the app stops its workers.
 
@@ -499,7 +501,11 @@ def create_app(
         return FileResponse(path, media_type="video/mp4", filename=name)
 
     close_channels = register_channel_routes(
-        app, service, api_prefix=API_PREFIX, helix_factory=helix_factory
+        app,
+        service,
+        api_prefix=API_PREFIX,
+        helix_factory=helix_factory,
+        youtube_info=youtube_info,
     )
 
     return app

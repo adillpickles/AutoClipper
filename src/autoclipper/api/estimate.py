@@ -96,6 +96,13 @@ STAGE_COSTS: Final[Mapping[str, StageCost]] = {
 LOCAL_AUDIO_COST: Final = StageCost(1.0, 5.2)
 """``downloading_audio`` for a job with its own video file: only the WAV conversion runs."""
 
+YOUTUBE_DOWNLOAD_COST: Final = StageCost(5.0, 240.0)
+"""``downloading_audio`` for a YouTube video (#376): its audio, then its picture (up to 1080p),
+joined. A guess of a few minutes per video-hour; the measured download speed takes over."""
+
+YOUTUBE_SKIPPED_STAGES: Final = frozenset({"fetching_clips", "downloading_chat"})
+"""The stages a YouTube video passes straight over: it has no viewer clips or chat replay."""
+
 PRIOR_WEIGHT: Final = 0.1
 """The share of a measured stage the plan counts as, as if measured at the planned speed."""
 
@@ -221,6 +228,7 @@ class JobEstimate:
         range_end_s: See `range_start_s`.
         cached: Stages ingest will pass over (`cached_stages`).
         local_audio: Whether the job converts its own video file's audio instead of downloading.
+        youtube: Whether the job is a YouTube video (#376) the analysis downloads whole.
     """
 
     started: float
@@ -229,6 +237,7 @@ class JobEstimate:
     range_end_s: float | None = None
     cached: Collection[str] = frozenset()
     local_audio: bool = False
+    youtube: bool = False
     # When each stage that has begun began, by 0-based stage index, in order.
     _began: dict[int, float] = field(default_factory=dict, init=False)
     # The current stage's reported fractions, if it reports any.
@@ -311,9 +320,11 @@ class JobEstimate:
         costs = dict(STAGE_COSTS)
         if self.local_audio:
             costs["downloading_audio"] = LOCAL_AUDIO_COST
+        elif self.youtube:
+            costs["downloading_audio"] = YOUTUBE_DOWNLOAD_COST
         return [
             0.0
-            if name in self.cached
+            if name in self.cached or (self.youtube and name in YOUTUBE_SKIPPED_STAGES)
             else costs[name].seconds(vod_hours if name in WHOLE_VOD_STAGES else span_s / 3600.0)
             for name in _STAGE_NAMES
         ]

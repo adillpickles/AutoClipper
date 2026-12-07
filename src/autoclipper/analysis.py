@@ -161,11 +161,16 @@ class SignalGrade(_Model):
 
 
 class CandidateGrades(_Model):
-    """A candidate's Chat, Audio and Viewer clips grades, always all three (#303)."""
+    """A candidate's Chat, Audio and Viewer clips grades, always all three (#303).
+
+    `most_replayed` is YouTube's "Most replayed" grade (#376), present only on a YouTube video
+    ranked by that curve, and absent otherwise.
+    """
 
     chat: SignalGrade
     audio: SignalGrade
     viewer_clips: SignalGrade
+    most_replayed: SignalGrade | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class Candidate(_Model):

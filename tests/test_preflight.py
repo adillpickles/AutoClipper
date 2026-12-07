@@ -404,7 +404,7 @@ def test_check_twitch_credentials_treats_blank_secret_as_missing() -> None:
 
 
 def test_run_preflight_all_ok(monkeypatch: pytest.MonkeyPatch) -> None:
-    _patch_which(monkeypatch, {"ffmpeg", "ffprobe", TOOL_NAME})
+    _patch_which(monkeypatch, {"ffmpeg", "ffprobe", TOOL_NAME, "deno"})
     _patch_captions(monkeypatch, available=True)
     settings = _full_settings(monkeypatch)
 
@@ -414,6 +414,7 @@ def test_run_preflight_all_ok(monkeypatch: pytest.MonkeyPatch) -> None:
     assert [c.name for c in report.checks] == [
         "ffmpeg",
         "twitch_downloader",
+        "deno",
         "chat_hash_salt",
         "captions",
         "twitch_credentials",
@@ -439,6 +440,7 @@ def test_run_preflight_warn_only(monkeypatch: pytest.MonkeyPatch) -> None:
     assert by_name == {
         "ffmpeg": "ok",
         "twitch_downloader": "warn",
+        "deno": "warn",
         "chat_hash_salt": "ok",
         "captions": "warn",
         "twitch_credentials": "ok",
@@ -474,6 +476,7 @@ def test_run_preflight_desktop_gives_app_steps_not_developer_commands(
     assert set(by_name) == {
         "ffmpeg",
         "twitch_downloader",
+        "deno",
         "chat_hash_salt",
         "captions",
         "twitch_credentials",
@@ -510,7 +513,7 @@ def test_run_preflight_desktop_gives_app_steps_not_developer_commands(
 
 
 def test_doctor_exits_0_when_all_ok(monkeypatch: pytest.MonkeyPatch) -> None:
-    _patch_which(monkeypatch, {"ffmpeg", "ffprobe", TOOL_NAME})
+    _patch_which(monkeypatch, {"ffmpeg", "ffprobe", TOOL_NAME, "deno"})
     _patch_captions(monkeypatch, available=True)
     _full_settings(monkeypatch)
 
@@ -558,7 +561,7 @@ def test_doctor_mock_mode_exits_0_without_twitch_creds(monkeypatch: pytest.Monke
 
 
 def test_doctor_json_prints_valid_preflight_report(monkeypatch: pytest.MonkeyPatch) -> None:
-    _patch_which(monkeypatch, {"ffmpeg", "ffprobe", TOOL_NAME})
+    _patch_which(monkeypatch, {"ffmpeg", "ffprobe", TOOL_NAME, "deno"})
     _patch_captions(monkeypatch, available=False)
     _full_settings(monkeypatch)
 
@@ -567,7 +570,7 @@ def test_doctor_json_prints_valid_preflight_report(monkeypatch: pytest.MonkeyPat
     assert result.exit_code == ExitCode.SUCCESS, result.output
     parsed = PreflightReport.model_validate(json.loads(result.output))
     assert parsed.status == "warn"
-    assert len(parsed.checks) == 5
+    assert len(parsed.checks) == 6
     assert "/fake/bin" not in result.output
 
 

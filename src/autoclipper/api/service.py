@@ -181,6 +181,7 @@ from autoclipper.ingest.twitch_api import (
     resolve_thumbnail_url,
 )
 from autoclipper.ingest.vod import IngestTools, read_vod
+from autoclipper.ingest.youtube import youtube_video_path
 from autoclipper.schemas import (
     BUILTIN_PROFILE_IDS,
     BUILTIN_PROFILES,
@@ -234,6 +235,8 @@ from autoclipper.schemas import (
     VideoUpload,
     VodInfo,
     filmstrip_frame_times,
+    invalid_vod_message,
+    is_youtube_video_id,
     parse_vod,
     served_timeline_span,
     timeline_points,
@@ -1451,9 +1454,32 @@ class MockService:
         return cached if cached.is_file() else None
 
     def _has_local_source(self, job: _JobRecord) -> bool:
-        return job.video_path is not None or job.upload_id is not None
+        """Whether the job's video is a whole file on this machine.
 
-    def _source_video_path_locked(self, job: _JobRecord) -> Path | None:
+        The user's file, or (#376) the YouTube video its analysis downloaded.
+        """
+        return (
+            job.video_path is not None
+            or job.upload_id is not None
+            or self._youtube_video_path(job) is not None
+        )
+
+    def _youtube_video_path(self, job: _JobRecord) -> Path | None:
+        """Where a pipeline job's YouTube video is downloaded to (#376); None for any other job.
+
+        The analysis downloads the whole video (`autoclipper.ingest.youtube`), so previews,
+        exports and highlights read it like a file the user gave. Callers check it exists.
+        """
+        if job.runner != "pipeline" or self.data_dir is None:
+            return None
+        if job.video_path is not None or job.upload_id is not None:
+            return None
+        if not is_youtube_video_id(job.video_id):
+            return None
+        return youtube_video_path(self.data_dir, job.video_id)
+
+    def _user_video_path_locked(self, job: _JobRecord) -> Path | None:
+        """The video file the user gave the job (a path or an upload), if any."""
         if job.video_path is not None:
             return Path(job.video_path)
         if job.upload_id is not None:
@@ -1463,12 +1489,16 @@ class MockService:
             return self._uploads.get(job.upload_id)
         return None
 
+    def _source_video_path_locked(self, job: _JobRecord) -> Path | None:
+        user = self._user_video_path_locked(job)
+        return user if user is not None else self._youtube_video_path(job)
+
     def _source_video_path(self, job: _JobRecord) -> Path | None:
         if job.video_path is not None:
             return Path(job.video_path)
         if job.upload_id is not None:
             return self._resolve_upload_path(job.upload_id)
-        return None
+        return self._youtube_video_path(job)
 
     # --- Settings ------------------------------------------------------------------------------
 
@@ -1594,12 +1624,7 @@ class MockService:
         """
         video_id = parse_vod(request.vod)
         if video_id is None:
-            raise ApiException(
-                422,
-                "invalid_vod_link",
-                "That isn't a Twitch VOD link. Paste a link like twitch.tv/videos/<id> or just the "
-                "numeric ID.",
-            )
+            raise ApiException(422, "invalid_vod_link", invalid_vod_message(request.vod))
         job_options = request.options() if options is None else options
         if options is None:  # a re-analysis keeps its job's options as they were
             _check_range(job_options)
@@ -4219,7 +4244,10 @@ class MockService:
             now = self.clock()
             video_id = record.video_id
             options = record.options  # the range and clip length to analyze (#265)
-            source_file = self._source_video_path_locked(record)
+            # Only the user's own file replaces the download (a YouTube video is downloaded by
+            # the analysis itself, #376).
+            source_file = self._user_video_path_locked(record)
+            youtube = is_youtube_video_id(video_id)
             missing_upload = record.upload_id is not None and (
                 source_file is None or not source_file.is_file()
             )
@@ -4229,10 +4257,13 @@ class MockService:
                 range_start_s=options.range_start_s,
                 range_end_s=options.range_end_s,
                 local_audio=source_file is not None,
+                youtube=youtube,
             )
             record.state = "running"
             # Never running without progress (§ 3.4).
-            record.progress = self._estimated_progress_locked(job_id, mock.stage_progress(1))
+            record.progress = self._estimated_progress_locked(
+                job_id, mock.stage_progress(1, youtube=youtube)
+            )
             record.times.started_at = record.times.updated_at = now
             self._persist_job(record)
         if missing_upload:
@@ -4262,7 +4293,9 @@ class MockService:
                 if estimate is not None:
                     estimate.stage_began(name, self.monotonic())
                 # A job with its own video file converts its audio rather than downloading it.
-                progress = mock.stage_progress(index, local_audio=source_file is not None)
+                progress = mock.stage_progress(
+                    index, local_audio=source_file is not None, youtube=youtube
+                )
                 rec.progress = self._estimated_progress_locked(job_id, progress)
                 rec.times.updated_at = self.clock()
                 self._persist_job(rec)
@@ -4323,7 +4356,8 @@ class MockService:
             tools = replace(tools, stop=self.download_stop)
         log.info("pipeline job start job_id=%s video_id=%s", job_id, video_id)
         try:
-            self._fill_vod_from_twitch(job_id, video_id, tools.helix)
+            if not is_youtube_video_id(video_id):
+                self._fill_vod_from_twitch(job_id, video_id, tools.helix)
             result = self.analyze(
                 video_id,
                 data_dir=self.data_dir,
@@ -6768,7 +6802,7 @@ def _is_within(path: Path, root: Path) -> bool:
 
 _LOCAL_FILE_MISSING: Final = (
     "The video file for this analysis is missing or can't be read. Check that it's still there, "
-    "or analyze the VOD again."
+    "or analyze the video again."
 )
 _SOURCE_PREVIEW_UNAVAILABLE: Final = (
     "Preview isn't available: Twitch doesn't offer this VOD's video for download. "

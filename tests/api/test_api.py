@@ -295,6 +295,7 @@ def test_preflight_returns_readiness_checks_with_no_store(
     assert [c["name"] for c in body["checks"]] == [
         "ffmpeg",
         "twitch_downloader",
+        "deno",
         "chat_hash_salt",
         "captions",
         "twitch_credentials",

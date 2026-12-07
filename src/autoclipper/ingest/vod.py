@@ -21,6 +21,13 @@ skipped, so running again picks up only what failed. A failing step is recorded 
 with its reason and the other steps still run; the clip snapshot needs the metadata, so it is
 recorded as failed (or unavailable) when the metadata is.
 
+**YouTube** (#376): a ``yt-<id>`` video takes its metadata from yt-dlp
+(`autoclipper.ingest.youtube.fetch_youtube_video`; its "Most replayed" curve is saved as
+``processed/youtube/<video_id>.json``). The clip and chat steps don't apply: they are reported
+as ``skipped`` and get no catalog row. The audio step downloads as for Twitch, and a fifth step,
+``video``, downloads the picture and joins it with that audio into
+``raw/video/<video_id>/full.mp4`` (`download_youtube_video`), unless the user gave a file.
+
 Different VODs can be ingested at once from several threads (#262): the tables they share
 (the catalog, ``processed/vods.parquet`` and ``processed/broadcasters.parquet``) are read and
 rewritten under `autoclipper.ingest.catalog.SHARED_TABLES_LOCK`, and every other file is the
@@ -65,6 +72,7 @@ from autoclipper.ingest.media import (
     Downloader,
     VodAccessRestrictedError,
     VodUnavailableError,
+    download_audio,
     normalize_audio,
     normalized_audio_path,
     prepare_vod_audio,
@@ -77,6 +85,19 @@ from autoclipper.ingest.twitch_api import (
     TwitchNotFoundError,
     Vod,
 )
+from autoclipper.ingest.youtube import (
+    UNSUPPORTED_PREFIX,
+    InfoFetcher,
+    YouTubeLookupError,
+    download_youtube_video,
+    fetch_youtube_video,
+    to_broadcaster,
+    to_vod,
+    write_youtube_meta,
+    youtube_meta_exists,
+    youtube_video_path,
+)
+from autoclipper.schemas import is_youtube_video_id
 
 log = logging.getLogger(__name__)
 
@@ -92,7 +113,7 @@ STEPS: Final = ("vod_meta", "clips", "chat", "audio")
 # Pilot VODs must be at least this old when their clips are captured (labeling.md § 7).
 MIN_VOD_AGE: Final = timedelta(days=7)
 
-type StepName = Literal["vod_meta", "clips", "chat", "audio"]
+type StepName = Literal["vod_meta", "clips", "chat", "audio", "video"]
 type Outcome = Literal["ok", "skipped", "failed", "unavailable"]
 
 
@@ -145,6 +166,7 @@ class IngestTools:
         chat_progress: Whether the chat download reports its progress to `ingest_vod`'s
             `on_chat_progress` (#333). False runs the tool as before #333, with no progress
             (``AUTOCLIPPER_CHAT_PROGRESS=0``, the kill switch).
+        youtube_info: Reads a YouTube page's yt-dlp info (default: yt-dlp itself, #376).
     """
 
     helix: HelixClient | None = None
@@ -158,6 +180,7 @@ class IngestTools:
     missing_salt: str = "AUTOCLIPPER_CHAT_HASH_SALT is not configured"
     stop: threading.Event | None = None
     chat_progress: bool = True
+    youtube_info: InfoFetcher | None = None
 
 
 # --- Paths -------------------------------------------------------------------------------------
@@ -211,11 +234,15 @@ def ingest_vod(
     on_step: Callable[[StepResult], None] | None = None,
     on_audio_progress: Callable[[float], None] | None = None,
     on_chat_progress: Callable[[float], None] | None = None,
+    on_video_progress: Callable[[float], None] | None = None,
 ) -> IngestReport:
     """Run the four ingest steps for one VOD, skipping the ones already done.
 
+    A YouTube video (``yt-<id>``, #376) skips the clip and chat steps (reported, not recorded)
+    and adds the ``video`` step (see the module docstring).
+
     Args:
-        video_id: The Twitch video ID.
+        video_id: The Twitch video ID, or ``yt-<YouTube ID>``.
         data_dir: The data directory (``get_settings().data_dir``).
         tools: The API client, salt and downloaders.
         media_file: A video or audio file of this VOD the user already has; the audio step then
@@ -238,12 +265,15 @@ def ingest_vod(
             while the tool runs (#333), unless `IngestTools.chat_progress` is off. Each try
             and a second download of a gappy replay start again from 0. An exception it raises
             is logged and stops the reports, never the download.
+        on_video_progress: Called with the fraction of a YouTube video's picture downloaded
+            while it runs, like `on_audio_progress`.
 
     Raises:
         InvalidVideoIdError: `video_id` isn't a Twitch video ID.
         FileNotFoundError: `media_file` doesn't exist.
     """
     validate_video_id(video_id)
+    youtube = is_youtube_video_id(video_id)
     if media_file is not None and not media_file.is_file():
         raise FileNotFoundError(f"media file not found: {media_file}")
     # A raw replay left by an interrupted run holds usernames: remove it before any early exit.
@@ -275,6 +305,12 @@ def ingest_vod(
             on_step(result)
         return result
 
+    def not_applicable(step: StepName, detail: str) -> None:
+        result = StepResult(step, "skipped", detail)
+        results.append(result)
+        if on_step is not None:
+            on_step(result)
+
     def skip(step: StepName, entry: CatalogEntry, *, fire: bool = True) -> None:
         detail = "done in an earlier run" if entry.status == "ok" else f"unavailable: {entry.error}"
         result = StepResult(step, "skipped", detail)
@@ -285,10 +321,16 @@ def ingest_vod(
     # 1. Metadata. Its completion is reported only after the caller's checks pass, so a VOD
     # rejected in `after_vod_meta` fails the run at `resolving_vod` (api-contract.md § 3.4).
     vod: Vod | None = None
-    meta_entry = done_before("vod_meta", read_vod(data_dir, video_id) is not None)
+    meta_entry = done_before(
+        "vod_meta",
+        read_vod(data_dir, video_id) is not None
+        and (not youtube or youtube_meta_exists(data_dir, video_id)),
+    )
     if meta_entry is not None:
         skip("vod_meta", meta_entry, fire=False)
         vod = read_vod(data_dir, video_id)
+    elif youtube:
+        vod = _youtube_meta(data_dir, video_id, tools, finish)
     elif tools.helix is None:
         finish("vod_meta", "failed", "helix", tools.missing_helix, fire=False)
     else:
@@ -315,9 +357,11 @@ def ingest_vod(
     if on_step is not None:
         on_step(results[-1])  # the metadata step's result, reported once its checks passed
 
-    # 2. Viewer clips (needs the metadata).
-    clips_entry = done_before("clips", _snapshot_exists(data_dir, video_id))
-    if clips_entry is not None:
+    # 2. Viewer clips (needs the metadata). YouTube has none: reported, never recorded.
+    clips_entry = None if youtube else done_before("clips", _snapshot_exists(data_dir, video_id))
+    if youtube:
+        not_applicable("clips", "YouTube videos have no viewer clips")
+    elif clips_entry is not None:
         skip("clips", clips_entry)
     elif vod is None:
         meta_status = catalog[("vod_meta", video_id)].status
@@ -343,7 +387,11 @@ def ingest_vod(
 
     # A VOD Twitch doesn't have (deleted, expired, unpublished) has no chat or audio either.
     vod_gone = catalog[("vod_meta", video_id)].status == "unavailable"
-    gone = "the VOD is unavailable (Twitch has no published video with this ID)"
+    gone = (
+        "the video is unavailable (YouTube won't show it here)"
+        if youtube
+        else "the VOD is unavailable (Twitch has no published video with this ID)"
+    )
 
     # 3. Chat.
     chat_file = chat_path(data_dir, video_id)
@@ -367,7 +415,9 @@ def ingest_vod(
             _log_partly_missing(video_id, saved, "saved by an older stage; downloading it again")
             redo_from, chat_entry = saved, None
     tool = f"{chat_module.TOOL_NAME}@{chat_module.PINNED_TOOL_VERSION}"
-    if chat_entry is not None:
+    if youtube:
+        not_applicable("chat", "YouTube videos have no chat replay to read")
+    elif chat_entry is not None:
         skip("chat", chat_entry)
     elif vod_gone:
         finish("chat", "unavailable", tool, gone)
@@ -540,7 +590,75 @@ def ingest_vod(
         else:
             finish("audio", "ok", audio_tool, f"{audio.duration_s:.1f} s in {audio.path}")
 
+    # 5. A YouTube video's picture, joined with its audio, unless the user gave a file.
+    if youtube and media_file is None:
+        video_out = youtube_video_path(data_dir, video_id)
+        video_entry = done_before("video", video_out.is_file())
+        audio_status = catalog[("audio", video_id)].status
+        if video_entry is not None:
+            skip("video", video_entry)
+        elif audio_status != "ok":
+            status_v: Status = "unavailable" if audio_status == "unavailable" else "failed"
+            finish("video", status_v, _ytdlp_tool(), "needs the video's audio, which isn't here")
+        else:
+            try:
+                # Returns the audio downloaded above at once (it is kept next to the WAV).
+                audio_source = download_audio(
+                    video_id, data_dir=data_dir, downloader=tools.downloader, runner=tools.runner
+                )
+                joined = download_youtube_video(
+                    video_id,
+                    data_dir=data_dir,
+                    audio_file=audio_source,
+                    duration_s=None if vod is None else vod.duration_s,
+                    downloader=tools.downloader,
+                    runner=tools.runner,
+                    on_progress=on_video_progress,
+                )
+            except (VodUnavailableError, VodAccessRestrictedError) as exc:
+                finish("video", "unavailable", _ytdlp_tool(), _describe(exc))
+            except Exception as exc:  # recorded, not fatal: the ranking needs only the audio
+                finish("video", "failed", _ytdlp_tool(), _describe(exc))
+            else:
+                finish("video", "ok", _ytdlp_tool(), f"wrote {joined}")
+
     return IngestReport(video_id, tuple(results))
+
+
+def _youtube_meta(
+    data_dir: Path,
+    video_id: str,
+    tools: IngestTools,
+    finish: Callable[..., StepResult],
+) -> Vod | None:
+    """The metadata step for a YouTube video: yt-dlp's details as ``vods`` and channel rows.
+
+    A video YouTube won't show (private, removed) is ``unavailable``; one that is still live or
+    has no length is ``failed`` with an error starting `UNSUPPORTED_PREFIX`, so a later run tries
+    again (the stream may have ended) and analyze reports ``vod_unsupported``.
+    """
+    tool = _ytdlp_tool()
+    try:
+        video = fetch_youtube_video(video_id, fetch_info=tools.youtube_info, clock=tools.clock)
+    except YouTubeLookupError as exc:
+        log.warning("youtube lookup failed video_id=%s problem=%s: %s", video_id, exc.problem, exc)
+        if exc.problem == "unavailable":
+            finish("vod_meta", "unavailable", tool, exc.message, fire=False)
+        elif exc.problem == "unsupported":
+            finish("vod_meta", "failed", tool, f"{UNSUPPORTED_PREFIX}{exc.message}", fire=False)
+        else:
+            finish("vod_meta", "failed", tool, exc.message, fire=False)
+        return None
+    except Exception as exc:  # recorded, not fatal
+        finish("vod_meta", "failed", tool, _describe(exc), fire=False)
+        return None
+    vod = to_vod(video)
+    _write_vod(data_dir, vod)
+    write_broadcaster(data_dir, to_broadcaster(video))
+    meta = write_youtube_meta(data_dir, video)
+    curve = "no Most replayed curve" if video.heatmap is None else "a Most replayed curve"
+    finish("vod_meta", "ok", tool, f"wrote {vods_path(data_dir)} and {meta} ({curve})", fire=False)
+    return vod
 
 
 # --- Steps -------------------------------------------------------------------------------------

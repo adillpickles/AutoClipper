@@ -86,15 +86,20 @@ from autoclipper.ingest.chat import (
     find_twitchdownloader,
     wait_or_stop,
 )
+from autoclipper.schemas import YOUTUBE_PREFIX, YOUTUBE_VIDEO_ID, is_youtube_video_id
 
 log = logging.getLogger(__name__)
 
 VOD_URL_TEMPLATE: Final = "https://www.twitch.tv/videos/{video_id}"
+YOUTUBE_URL_TEMPLATE: Final = "https://www.youtube.com/watch?v={youtube_id}"
 
 # yt-dlp format selector (README "FORMAT SELECTION"): the best audio-only format. Twitch VODs
 # normally offer one. There is deliberately no fallback to formats with video (#19 is audio only,
 # and data governance asks for minimal downloads): without one, NoAudioOnlyFormatError.
 AUDIO_FORMAT_SELECTOR: Final = "bestaudio"
+# A YouTube video's audio (#376): AAC in MP4 when offered, so the whole video's file joins it
+# without converting (`autoclipper.ingest.youtube.download_youtube_video`).
+YOUTUBE_AUDIO_FORMAT_SELECTOR: Final = "bestaudio[ext=m4a]/bestaudio"
 
 # yt-dlp's API defaults to 0 fragment retries (its CLI uses 10); a VOD is thousands of HLS
 # fragments, so retry each one with capped exponential backoff (conventions §6).
@@ -185,26 +190,39 @@ _MESSAGE_CHARS: Final = 1000
 
 
 class InvalidVideoIdError(ValueError):
-    """A video ID is not a Twitch video ID (a string of ASCII digits)."""
+    """A video ID is neither a Twitch video ID (ASCII digits) nor a YouTube one (``yt-<id>``)."""
 
 
 def validate_video_id(video_id: str) -> str:
-    """Return `video_id` unchanged if it is a Twitch video ID, so it is safe in paths and URLs.
+    """Return `video_id` unchanged if it is a video ID, so it is safe in paths and URLs.
+
+    A Twitch VOD's ID is its digits; a YouTube video's is ``yt-`` and its 11-character ID (#376,
+    `autoclipper.schemas.YOUTUBE_VIDEO_ID`): letters, digits, ``-`` and ``_`` only.
 
     Raises:
-        InvalidVideoIdError: `video_id` is not a string of 1 to 20 ASCII digits (so no path
-            separators, dots, ``v`` prefix or whitespace).
+        InvalidVideoIdError: `video_id` is neither a string of 1 to 20 ASCII digits nor a
+            YouTube video ID (so no path separators, dots, ``v`` prefix or whitespace).
     """
-    if not isinstance(video_id, str) or _VIDEO_ID.fullmatch(video_id) is None:
+    if not isinstance(video_id, str) or (
+        _VIDEO_ID.fullmatch(video_id) is None and YOUTUBE_VIDEO_ID.fullmatch(video_id) is None
+    ):
         raise InvalidVideoIdError(
-            f"invalid Twitch video ID {video_id!r}: expected a string of digits, e.g. '9000000001'"
+            f"invalid video ID {video_id!r}: expected a Twitch video ID (digits, e.g. "
+            "'9000000001') or a YouTube one ('yt-' and its 11-character ID)"
         )
     return video_id
 
 
 def vod_url(video_id: str) -> str:
-    """Return the Twitch page URL of a VOD, e.g. ``https://www.twitch.tv/videos/9000000001``."""
-    return VOD_URL_TEMPLATE.format(video_id=validate_video_id(video_id))
+    """Return a video's page URL (#376).
+
+    ``https://www.twitch.tv/videos/<id>`` for a Twitch VOD and
+    ``https://www.youtube.com/watch?v=<id>`` for a YouTube video.
+    """
+    validate_video_id(video_id)
+    if is_youtube_video_id(video_id):
+        return YOUTUBE_URL_TEMPLATE.format(youtube_id=video_id.removeprefix(YOUTUBE_PREFIX))
+    return VOD_URL_TEMPLATE.format(video_id=video_id)
 
 
 def raw_audio_dir(data_dir: Path) -> Path:
@@ -334,7 +352,10 @@ class MissingDownloadToolError(DownloadToolError):
 # unmatched errors fall through to DownloadToolError rather than being guessed.
 _RESTRICTED: Final = re.compile(
     r"subscriber-only|logged in|registered users|login required"
-    r"|vod_manifest_restricted|unauthorized_entitlements",
+    r"|vod_manifest_restricted|unauthorized_entitlements"
+    # YouTube (#376): private, members-only and age-restricted videos.
+    r"|private video|video is private|members[- ]only|join this channel"
+    r"|sign in to confirm your age",
     re.IGNORECASE,
 )
 _UNAVAILABLE: Final = re.compile(
@@ -566,12 +587,15 @@ class DownloadRequest:
             downloader writes, partial ones included, is named ``<stem>.<something>``.
         on_progress: Called with the fraction downloaded so far (0-1) while the download runs,
             when the downloader can tell; None for no reports. A downloader may ignore it.
+        format: yt-dlp's format selector; None is `AUDIO_FORMAT_SELECTOR` (audio only). A
+            YouTube video's video stream asks for its own (#376).
     """
 
     url: str
     output_dir: Path
     stem: str
     on_progress: Callable[[float], None] | None = field(default=None, compare=False)
+    format: str | None = None
 
 
 def download_fraction(status: Mapping[str, object]) -> float | None:
@@ -692,10 +716,13 @@ def ytdlp_options(request: DownloadRequest) -> dict[str, object]:
     """Return the yt-dlp options (``YoutubeDL`` params) for `request`.
 
     Names and meanings are from the ``YoutubeDL`` class docstring and
-    ``yt_dlp/downloader/common.py`` / ``fragment.py`` of yt-dlp 2026.08.19.
+    ``yt_dlp/downloader/common.py`` / ``fragment.py`` of yt-dlp 2026.08.19 (unchanged in
+    2026.11.23). A YouTube page also gets `youtube_ytdlp_options` (#376).
     """
+    youtube = _YOUTUBE_HOST.match(request.url) is not None
     return {
-        "format": AUDIO_FORMAT_SELECTOR,
+        **(youtube_ytdlp_options() if youtube else {}),
+        "format": request.format or AUDIO_FORMAT_SELECTOR,
         # The directory goes in `paths`, not in the template, so `%(...)s` in it isn't a field.
         # yt-dlp still expands environment variables in it; YtDlpDownloader rejects those.
         "paths": {"home": str(request.output_dir)},
@@ -723,6 +750,49 @@ def ytdlp_options(request: DownloadRequest) -> dict[str, object]:
         "color": "never",
         "logger": _YtDlpLogger(),
     }
+
+
+_YOUTUBE_HOST: Final = re.compile(
+    r"^https?://(?:(?:www|m|music)\.)?(?:youtube\.com|youtu\.be)/", re.IGNORECASE
+)
+
+YTDLP_CACHE_DIR_NAME: Final = "yt-dlp-cache"
+"""Where yt-dlp keeps the YouTube challenge solver script, inside the managed tools folder."""
+
+
+def youtube_ytdlp_options() -> dict[str, object]:
+    """The yt-dlp options reading YouTube needs (#376): a JavaScript runtime and its solver.
+
+    YouTube's pages ask the player's JavaScript to answer challenges before they give out the
+    video's streams, so yt-dlp runs it in a JavaScript runtime: Deno from the managed tools
+    folder or ``AUTOCLIPPER_DENO_PATH`` (``autoclipper setup-tools`` installs it), else Deno or
+    Node.js 22+ on ``PATH`` (yt-dlp checks the version). The solver script itself isn't in
+    yt-dlp's wheel for every runtime, so its ``ejs:github`` remote component fetches it once from
+    yt-dlp's GitHub release; yt-dlp checks it against the SHA-512 it pins. It is cached in the
+    managed tools folder (`YTDLP_CACHE_DIR_NAME`) when that is known.
+    """
+    from autoclipper.tools.discovery import ToolDiscoveryError, effective_tools_dir, resolve_tool
+
+    runtimes: dict[str, dict[str, str]] = {}
+    try:
+        deno = resolve_tool("deno")
+    except ToolDiscoveryError as exc:
+        log.warning("configured Deno is unusable, trying the others error=%s", exc)
+        deno = None
+    runtimes["deno"] = {"path": str(deno.path)} if deno is not None else {}
+    runtimes["node"] = {}
+    options: dict[str, object] = {
+        "js_runtimes": runtimes,
+        "remote_components": ["ejs:github"],
+    }
+    try:
+        from autoclipper.config import get_settings
+
+        tools_dir = effective_tools_dir(get_settings())
+        options["cachedir"] = str(tools_dir / YTDLP_CACHE_DIR_NAME)
+    except Exception as exc:  # settings unreadable or no home folder: yt-dlp's own cache
+        log.debug("yt-dlp cache stays in its default folder: %s", exc)
+    return options
 
 
 def _retry_sleep_s(n: int) -> float:
@@ -935,7 +1005,8 @@ def download_audio(
     larger.
 
     Args:
-        video_id: The Twitch video ID, digits only.
+        video_id: The Twitch video ID (digits), or a YouTube video's (``yt-<id>``, #376), whose
+            audio-only stream is AAC when YouTube offers it (`YOUTUBE_AUDIO_FORMAT_SELECTOR`).
         data_dir: The data directory, normally ``get_settings().data_dir``.
         downloader: Does the download. Defaults to `YtDlpDownloader`; tests pass a fake.
         runner: Executes FFmpeg and FFprobe for the check. Defaults to the real binaries; tests
@@ -970,7 +1041,13 @@ def download_audio(
 
     audio_dir.mkdir(parents=True, exist_ok=True)
     stem = f"{video_id}{_STAGING_SUFFIX}"
-    request = DownloadRequest(vod_url(video_id), audio_dir, stem, on_progress=on_progress)
+    request = DownloadRequest(
+        vod_url(video_id),
+        audio_dir,
+        stem,
+        on_progress=on_progress,
+        format=YOUTUBE_AUDIO_FORMAT_SELECTOR if is_youtube_video_id(video_id) else None,
+    )
     download = YtDlpDownloader() if downloader is None else downloader
     log.info("downloading audio video_id=%s url=%s", video_id, request.url)
     try:

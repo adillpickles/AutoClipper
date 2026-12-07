@@ -11,6 +11,8 @@ archives directly from each tool's upstream release host into the user's managed
   - macOS ARM64 & x86_64: Martin Riedl's signed static release ``9.1`` builds
 - **TwitchDownloaderCLI** (MIT license):
   - ``lay295/TwitchDownloader`` GitHub release ``1.56.6`` (the pinned chat/video release)
+- **Deno** (MIT license), the JavaScript runtime yt-dlp uses to read YouTube links:
+  - ``denoland/deno`` GitHub release ``v2.9.8``
 """
 
 import platform as stdlib_platform
@@ -18,12 +20,12 @@ import sys
 from dataclasses import dataclass
 from typing import Final, Literal
 
-type ToolGroup = Literal["ffmpeg", "twitch_downloader"]
+type ToolGroup = Literal["ffmpeg", "twitch_downloader", "deno"]
 type PlatformOS = Literal["windows", "macos", "linux"]
 type PlatformArch = Literal["x86_64", "arm64"]
 type ArchiveFormat = Literal["zip", "tar.xz"]
 
-ALL_TOOL_GROUPS: Final[tuple[ToolGroup, ...]] = ("ffmpeg", "twitch_downloader")
+ALL_TOOL_GROUPS: Final[tuple[ToolGroup, ...]] = ("ffmpeg", "twitch_downloader", "deno")
 
 _OS_ALIASES: Final[dict[str, PlatformOS]] = {
     "win32": "windows",
@@ -226,6 +228,74 @@ _MR_PAGE: Final = "https://ffmpeg.martin-riedl.de/"
 _TD_VERSION: Final = "1.56.6"
 _TD_BASE: Final = f"https://github.com/lay295/TwitchDownloader/releases/download/{_TD_VERSION}"
 _TD_PAGE: Final = f"https://github.com/lay295/TwitchDownloader/releases/tag/{_TD_VERSION}"
+
+_DENO_VERSION: Final = "2.9.8"
+_DENO_BASE: Final = f"https://github.com/denoland/deno/releases/download/v{_DENO_VERSION}"
+_DENO_PAGE: Final = f"https://github.com/denoland/deno/releases/tag/v{_DENO_VERSION}"
+
+# (platform, Rust target triple, SHA-256, size in bytes) for each official Deno zip.
+_DENO_BUILDS: Final[tuple[tuple[PlatformKey, str, str, int], ...]] = (
+    (
+        PlatformKey("windows", "x86_64"),
+        "x86_64-pc-windows-msvc",
+        "cba84b26e0df5ae7f74fc66b86a95b866872a86292ebd84fa1e959927edd93bf",
+        42_917_472,
+    ),
+    (
+        PlatformKey("windows", "arm64"),
+        "aarch64-pc-windows-msvc",
+        "b413b92b735b50c198e8fe3b85af1aa50e29d5f72e229aab701d132286e14cef",
+        41_163_152,
+    ),
+    (
+        PlatformKey("macos", "arm64"),
+        "aarch64-apple-darwin",
+        "9f0bf660393da2eaff044cdc7444cb08c73f235849b61d224d825a194ce7c98e",
+        38_770_795,
+    ),
+    (
+        PlatformKey("macos", "x86_64"),
+        "x86_64-apple-darwin",
+        "4b2f5edd2639b7470f034238b321d7002d8dfb4726d8558f52c17afac370eb2c",
+        42_797_031,
+    ),
+    (
+        PlatformKey("linux", "x86_64"),
+        "x86_64-unknown-linux-gnu",
+        "e890975bc2549807bbcc0b584ffafda72cc7c93349dd99c80483dd784f6c4609",
+        41_963_064,
+    ),
+    (
+        PlatformKey("linux", "arm64"),
+        "aarch64-unknown-linux-gnu",
+        "d49596c20b9788cf8f5d8ddf644103d4bde56ed239753f0bdb92ba9361d51905",
+        40_120_596,
+    ),
+)
+
+
+def _deno_spec(plat: PlatformKey, target: str, sha256: str, size_bytes: int) -> ToolSpec:
+    binary = "deno.exe" if plat.os == "windows" else "deno"
+    filename = f"deno-{target}.zip"
+    return ToolSpec(
+        tool="deno",
+        label="Deno",
+        version=_DENO_VERSION,
+        platform=plat,
+        source_name="denoland/deno (GitHub release)",
+        source_url=_DENO_PAGE,
+        license="MIT",
+        artifacts=(
+            ToolArtifact(
+                filename=filename,
+                url=f"{_DENO_BASE}/{filename}",
+                sha256=sha256,
+                archive_format="zip",
+                size_bytes=size_bytes,
+                members=(ArchiveMember(binary, binary),),
+            ),
+        ),
+    )
 
 
 PINNED_TOOLS: Final[dict[tuple[ToolGroup, PlatformKey], ToolSpec]] = {
@@ -464,6 +534,8 @@ PINNED_TOOLS: Final[dict[tuple[ToolGroup, PlatformKey], ToolSpec]] = {
             ),
         ),
     ),
+    # --- Deno ----------------------------------------------------------------------------------
+    **{("deno", build[0]): _deno_spec(*build) for build in _DENO_BUILDS},
 }
 
 
