@@ -1,12 +1,12 @@
 # Landing page
 
-The public landing page at <https://autoclipper-site.vercel.app/> uses plain HTML, CSS and JavaScript. Its **Try it** button links to the [sample app](https://autoclipper-sample.vercel.app/?tour=1), deployed as a separate Vercel project from the same repository.
+The public landing page at <https://getautoclipper.vercel.app/> uses plain HTML, CSS and JavaScript. Its **Try it** button links to the [sample app](https://tryautoclipper.vercel.app/?tour=1), deployed as a separate Vercel project from the same repository.
 
 ## Deploy
 
-Import `adillpickles/AutoClipper` into Vercel as `autoclipper-site`. Use production branch `main`, root directory `site`, framework preset **Other** and output directory `.`. The landing page requires no install command, build command or environment variables. The [sample app deployment](../docs/development/deploy.md) uses the `web` root and its own project settings.
+The Vercel project is `autoclipper-site`, imported from `adillpickles/AutoClipper` with production branch `main`, root directory `site`, framework preset **Other** and output directory `.`, and `getautoclipper.vercel.app` added under **Settings → Domains**. The landing page requires no install command, build command or environment variables. Every push to `main` redeploys it. The [sample app deployment](../docs/development/deploy.md) uses the `web` root and its own project settings.
 
-Verify the production homepage, sample and installer links before merging the migration. [`.github/workflows/pages.yml`](../.github/workflows/pages.yml) forwards visitors from the old GitHub Pages homepage after the merge.
+[`.github/workflows/pages.yml`](../.github/workflows/pages.yml) forwards visitors from the old GitHub Pages address to this page, so links shared before the move still work.
 
 It uses the web app's design language: the tokens, Inter, radii and dark canvas from [`web/src/app/globals.css`](../web/src/app/globals.css), the white pill for the main action, the start page's pink and violet glow, and no shadows. Every picture on it is the real app or a real clip it made.
 

@@ -3,7 +3,7 @@
 > **Find the highlights in a long Twitch stream.**
 > Paste a Twitch VOD link, get its best moments ranked, preview and trim them, and export vertical, captioned clips ready to post, or one highlights video to watch.
 
-**Website:** [autoclipper-site.vercel.app](https://autoclipper-site.vercel.app/) shows what AutoClipper does and how to get it.
+**Website:** [getautoclipper.vercel.app](https://getautoclipper.vercel.app/) shows what AutoClipper does and how to get it.
 
 ![Status: pre-alpha](https://img.shields.io/badge/status-pre--alpha-lightgrey)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
