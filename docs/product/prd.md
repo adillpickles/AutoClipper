@@ -138,7 +138,7 @@ See [evaluation](../ml/evaluation.md). In short, starting simple:
 | Next | Recall of the most-viewed clips; NDCG@10 weighted by clip views | Same |
 | Polish | Blind taste test: classmates rate our clips vs. the chat-spike baseline's (1–5) | Chat-spike baseline |
 
-> **No results exist yet.**
+> **Results so far:** validation on the four non-test streamers is in [exp-007](../../experiments/exp-007-all-streamers/README.md). The one-time test on the held-back streamer is #49.
 
 ## 10. Constraints
 

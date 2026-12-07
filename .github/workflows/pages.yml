@@ -1,4 +1,4 @@
-# Publishes the static landing page in site/ to GitHub Pages.
+# Forwards existing GitHub Pages bookmarks to the landing page on Vercel.
 # Requires Settings → Pages → Build and deployment → Source: "GitHub Actions".
 name: Pages
 
@@ -6,7 +6,6 @@ on:
   push:
     branches: [main]
     paths:
-      - "site/**"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -24,13 +23,27 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - name: Create homepage redirect
+        run: |
+          mkdir -p pages-redirect
+          cat > pages-redirect/index.html <<'HTML'
+          <!doctype html>
+          <html lang="en">
+            <head>
+              <meta charset="utf-8">
+              <meta http-equiv="refresh" content="0; url=https://getautoclipper.vercel.app/">
+              <link rel="canonical" href="https://getautoclipper.vercel.app/">
+              <title>AutoClipper</title>
+            </head>
+            <body>
+              <p>AutoClipper has moved. <a href="https://getautoclipper.vercel.app/">Open AutoClipper</a>.</p>
+            </body>
+          </html>
+          HTML
 
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
-          path: site
+          path: pages-redirect
 
   deploy:
     name: Deploy to GitHub Pages

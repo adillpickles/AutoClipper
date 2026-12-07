@@ -203,8 +203,9 @@ Environment variables (Production and Preview):
 | `NEXT_TELEMETRY_DISABLED` | `1` | no |
 
 Leave `NEXT_PUBLIC_API_ORIGIN` unset. `web/vercel.json` sets the build command and caches the
-sample's media for a day. Name the project `autoclipper-sample` to get
-`https://autoclipper-sample.vercel.app`, the address the landing page links to.
+sample's media for a day. The project is `autoclipper-sample`, with `tryautoclipper.vercel.app`
+added under **Settings → Domains**: `https://tryautoclipper.vercel.app` is the address the landing
+page links to.
 
 Size: v1 is 87 MB of static files and v2 about 437 MB. Both fit a GitHub release asset (2 GiB per
 file). Check the first v2 deploy on Vercel (build time and the project's usage page): every visit
