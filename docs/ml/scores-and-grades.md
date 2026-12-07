@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Current (#303). The constants live in `autoclipper.models.explain`; this page explains them. |
-| **Last updated** | 2026-11-30 |
+| **Last updated** | 2026-12-07 |
 | **Related** | [Features](features.md) · [Modeling plan](modeling-plan.md) · [API contract § 4.2](../architecture/api-contract.md#42-candidate) |
 
 Every ranked candidate carries a **display score** (0–100) and three **grades**: Chat, Audio and Viewer clips. Each grade is a letter A–D, or none when the signal wasn't available, with one plain line saying why. They describe how strong the moment's own signals were, on a fixed scale. They are not the ranking: the rank comes from the scorer's `score` ([API contract § 4.3](../architecture/api-contract.md#43-score-rank-and-ties)), and the display score never reorders anything.
@@ -72,6 +72,19 @@ A candidate **partly** inside a chat gap is graded on its windows outside the ga
 `explain_candidates` learns about the VOD's clips from its `n_viewer_clips_total` argument (the result's field: null when the fetch failed, 0 when there are none). It learns about gaps in the chat replay from `chat_missing_spans`, the `(start_s, end_s)` stretches the replay lost: a window counts as lost when its start lies in one, as on the timeline. Without `n_viewer_clips_total`, a VOD counts as having clips when any of its candidates has one, the note for the other case reads "No viewer clips were found for this VOD", and clips are graded on counts alone. Without `chat_missing_spans`, every window's chat is trusted.
 
 When no signal at all is available, the candidate has no `display_score` (omitted), all three grades still carry their notes, and the title is "Unmeasured moment".
+
+## 4a. YouTube videos (#376)
+
+A YouTube video has no chat replay or viewer clips: its Chat and Viewer clips grades are always unavailable ("YouTube videos have no chat replay here…", "YouTube videos have no viewer clips…") and left out of the score. When it was ranked by YouTube's "Most replayed" curve, it gets a fourth grade, **Most replayed** (`grades.most_replayed`):
+
+| Letter | Points | The curve's highest value over the moment (0–1, opening capped) | Note says |
+|---|---|---|---|
+| A | 80–100 | 0.8 or more | One of the most replayed parts of the video |
+| B | 60–79 | 0.6 to 0.8 | Replayed more than most of the video |
+| C | 40–59 | 0.4 to 0.6 | Replayed about as often as the rest of the video |
+| D | 0–39 | below 0.4 | Replayed less than most of the video |
+
+Points are the value × 100, and Most replayed weighs 0.45 in the display score, like chat: it is the audience's own reaction, the YouTube counterpart of a chat spike. A moment the curve doesn't reach has no letter ("YouTube's Most replayed curve doesn't cover this part"). The reason leads with the replay level when it grades B or better ("One of the most replayed parts of the video, and the audio got really loud"), and the title says "Most replayed moment" (A) or "Often replayed moment" (B). Without the curve the moments are ranked and graded on audio alone. The web app shows Most replayed and Audio for a YouTube video, and not the two empty grades.
 
 ## 5. Title, sentence and details agree
 

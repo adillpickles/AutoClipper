@@ -21,13 +21,14 @@
 
 ```mermaid
 flowchart LR
-    user([Clipper / small streamer / viewer]) -->|VOD link or file| app[AutoClipper app]
+    user([Clipper / small streamer / viewer]) -->|VOD or YouTube link, or file| app[AutoClipper app]
     app -->|Helix API: videos, clips, users| twitch[(Twitch API)]
     app -->|chat replay - unofficial| tdl[TwitchDownloader CLI]
     app -->|audio/video download - unofficial| ytdlp[yt-dlp]
     app -->|ranked clips, 9:16 MP4s, highlights video| user
     tdl --> twitch
     ytdlp --> twitch
+    ytdlp --> youtube[(YouTube)]
 ```
 
 ## 3. Pipeline
@@ -99,6 +100,7 @@ flowchart TD
 - **Twitch API client:** app access token via the OAuth client-credentials flow, cached until expiry. One small wrapper per endpoint used, with typed response models. Handles pagination cursors, `429` + `Ratelimit-Reset` backoff, and retries on `5xx`. See [data sources](../data/data-sources.md).
 - **Chat:** the TwitchDownloader wrapper parses the raw JSON, hashes and redacts identities, and deletes the raw file; the ingest command keeps the pseudonymized messages and features are per-window aggregates ([data sources and delivery](../decisions/0011-data-sources-and-local-delivery.md)).
 - **Media:** download audio for analysis with yt-dlp or TwitchDownloader. For previews and exports, fetch only the needed video segments, or read the VOD file the user already has. Keep the demo VODs' media locally before they expire.
+- **YouTube videos (#376):** a YouTube link skips the Twitch API, chat and viewer clips. yt-dlp reads the video's details and YouTube's "Most replayed" curve, then downloads the audio and the video, which FFmpeg joins into one file that previews, exports and highlights read like a user's own file. The curve scores each 10 s window (overlap-weighted mean, opening capped), and candidate generation ranks them as usual; without a curve, loudness ranks them and the result warns `most_replayed_missing`. yt-dlp needs a JavaScript runtime for YouTube (Deno via `setup-tools`, or Node.js 22+). See [data sources § 3a](../data/data-sources.md#3a-youtube-videos-yt-dlp-unofficial-376).
 - **Catalog:** every ingested object is recorded in a catalog table (what, when, tool version, status) so collection is resumable and auditable.
 
 ### 4.2 Moments and labels
@@ -174,12 +176,14 @@ data/
 │   ├── chat/<video_id>.json     # TwitchDownloader output; deleted after parsing
 │   ├── audio/<video_id>.<ext>   # best audio-only format as served (.ts for Twitch)
 │   └── video/<video_id>/segment-<begin>-<end>.<ext>   # downloaded preview/export media (#46)
+│       video/<video_id>/full.mp4                       # a YouTube video, joined with its audio (#376)
 ├── interim/                     # parsed, pseudonymized, per-VOD
 │   ├── chat/<video_id>.parquet # pseudonymized messages (hashed authors, redacted text)
 │   ├── audio/<video_id>.wav    # 16 kHz mono, for feature extraction
 │   └── transcripts/<video_id>/ # cached Whisper word-timed spans keyed by audio source & model (#64)
 ├── processed/                   # analysis-ready tables (see data-model.md)
 │   ├── vods.parquet
+│   ├── youtube/<video_id>.json  # a YouTube video's details and "Most replayed" curve (#376)
 │   ├── clips/<snapshot_id>.parquet  # immutable observation + manifest
 │   ├── moments.parquet
 │   ├── windows.parquet
