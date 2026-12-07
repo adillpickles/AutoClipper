@@ -8,7 +8,16 @@
   are concentrated: one moment holds about half of a VOD's clip views. A model that ranks by
   views, and sees who is reacting and how, should find the big moments more often.
 - **Status** The plan below was committed before the code that produces the result, and before
-  any run.
+  any run (`f6016661`); results added after. One run, no tuning, nothing changed after it.
+- **Answer** Against the shipped rules: **clear win** (42.2% against 25.8%), not a big win.
+  Against untuned LightGBM, its best seed and its 5-seed average: **no clear difference**.
+- **Code** Git commit `ca10d8c1` on Windows 11 x64 (AMD, 16 logical cores), with the locked
+  dependencies and the `audio-events` extra. About 2.5 minutes per run after the new feature
+  tables are built (about 35 minutes, almost all of it the sound-event detector); two runs
+  wrote byte-identical [`metrics.json`](metrics.json).
+- **Data** The team's frozen `dataset-v1.zip` (SHA-256 `79f1e8fc…478b`), extracted unchanged:
+  manifest `780857d8…`, the same as exp-007. The two new feature tables are built next to it
+  from the same chat replays and audio (see [Reproduce the run](#reproduce-the-run)).
 
 ## Plan (fixed before the run)
 
@@ -101,3 +110,163 @@ recorded here.
 **Later, not in this run.** The test streamer is read once, in a separate step, after this
 result is recorded. On a dataset with more streamers (#357) the same config runs unchanged,
 with "better on at least 80% of the streamers" in place of "4 of 4".
+
+## Reproduce the run
+
+Extract the team's frozen `dataset-v1.zip` so the data root directly contains `splits/v1.json`
+and `processed/datasets/v1/`. The new feature tables need the chat replays and normalized audio
+the dataset was built from (`data/interim/chat` and `data/interim/audio` of the pilot
+collection); they are not in the bundle. From the checkout root:
+
+```bash
+uv sync --locked --extra audio-events
+uv run --locked python scripts/build_extra_features.py \
+    --data-dir "/path/to/frozen-data-root" --dataset-version v1 --fold 0 \
+    --chat-dir "/path/to/pilot/data/interim/chat" \
+    --audio-dir "/path/to/pilot/data/interim/audio"
+uv run --locked python scripts/evaluate_view_ranker.py \
+    --config experiments/exp-008-view-ranker/config.yaml \
+    --data-dir "/path/to/frozen-data-root" \
+    --out artifacts/reports/exp-008-view-ranker/metrics.json \
+    --reference-metrics experiments/exp-007-all-streamers/metrics.json
+cmp artifacts/reports/exp-008-view-ranker/metrics.json experiments/exp-008-view-ranker/metrics.json
+```
+
+- The build writes `processed/features_extra/v1/features_reactions.parquet` (SHA-256
+  `6f54ebee…ea5a` here) and `features_sound_events.parquet` (`10e73ffc…6c98`) under the data
+  root, for the 20 non-test VODs only. It downloads the 16 MB YAMNet model once and caches each
+  VOD's raw event probabilities, so a second build is quick. The reaction table is plain
+  arithmetic on chat; the sound-event table comes from a neural network on CPU, so its last
+  decimals may differ on another machine.
+- The run saves 28 models (4 rotations × 5 LightGBM seeds, a view ranker and a chat-only view
+  ranker, each of the last two holding 5 boosters) into
+  `artifacts/models/exp-008-view-ranker-r<N>-…/`, replacing earlier runs of the same IDs.
+- With `--reference-metrics` the run fails unless `chat_loudness_rules` and
+  `lightgbm_defaults` reproduce exp-007's four top-10 metrics. They did
+  (`reproduces_reference_metrics: true`).
+
+**What the run reads of the test streamer.** The same as exp-007: the shared manifest, each
+table's bytes for its checksum, and the key column the Parquet reader decodes to apply the VOD
+filter. The two new tables hold no row of the test streamer at all, and the feature build opens
+only the 20 non-test VODs' chat and audio files. A test checks the rows each model is fitted on
+and that every Parquet reader predicate in the run holds only the VOD key.
+
+## Results
+
+20 VODs from 4 streamers, 30,112 windows, 2,099 observed moments, as in exp-007. 95%
+VOD-bootstrap intervals. `chat_loudness_rules` and `lightgbm_defaults` are exp-007's rows,
+reproduced exactly.
+
+| Row | Top-clip recall@10 | Strict top-clip recall@10 | NDCG@10 | Hit rate@10 |
+|---|---:|---:|---:|---:|
+| `chat_loudness_rules` (reference 1) | 25.8% (13.9–39.5) | 16.1% (6.0–28.3) | 16.8% (8.6–25.5) | 79.0% (73.0–84.5) |
+| `lightgbm_defaults` (reference 2) | 39.1% (31.4–49.5) | 27.7% (20.9–35.9) | 22.9% (15.2–32.0) | 86.8% (82.3–90.7) |
+| `lightgbm_best_seed` (seed 2) | 44.6% (35.0–55.8) | 26.6% (19.0–34.3) | 24.6% (14.6–36.4) | 86.5% (81.5–91.0) |
+| `lightgbm_5seed` | **44.6%** (35.5–55.5) | 30.9% (21.7–41.9) | 24.4% (15.3–34.7) | 86.5% (82.5–90.5) |
+| **`view_ranker`** | **42.2%** (31.7–54.7) | 30.5% (21.3–39.4) | 24.6% (15.5–34.3) | 85.5% (80.5–91.0) |
+| `view_ranker_rules` | 38.9% (29.9–47.8) | 27.8% (19.8–35.8) | 21.1% (13.6–29.4) | 85.5% (80.5–90.5) |
+| `view_ranker_lightgbm` | 39.6% (29.2–51.1) | **37.3%** (28.2–48.5) | **32.6%** (20.3–46.8) | 86.5% (82.0–90.5) |
+| `view_ranker_chat` | 43.7% (31.6–56.1) | 31.9% (21.6–42.9) | 29.0% (18.1–42.0) | 86.0% (80.5–91.5) |
+
+**The verdicts** (`view_ranker` minus the reference, per VOD, in points; streamers better /
+worse out of 4):
+
+| Against | Top-clip recall@10 | Strict top-clip recall@10 | NDCG@10 | t interval over 4 streamers (headline) | Verdict |
+|---|---:|---:|---:|---:|---|
+| The shipped rules | **+16.4 (+3.3 to +30.1); 3 / 1** | **+14.4 (+1.3 to +27.1); 3 / 1** | +7.8 (−3.3 to +18.4); 3 / 1 | −9.2 to +42.1 | **Clear win** |
+| Untuned LightGBM | +3.2 (−7.1 to +14.6); 3 / 1 | +2.8 (−6.3 to +10.7); 4 / 0 | +1.6 (−4.0 to +7.3); 2 / 2 | −7.1 to +13.4 | **No clear difference** |
+| LightGBM, best seed | −2.3 (−11.3 to +8.2); 1 / 3 | +3.9 (−4.0 to +11.1); 3 / 0 | 0.0 (−8.3 to +7.2); 3 / 1 | −15.7 to +11.0 | No clear difference (sensitivity) |
+| LightGBM, 5 seeds | −2.3 (−12.7 to +9.2); 1 / 3 | −0.4 (−10.7 to +8.9); 2 / 2 | +0.2 (−7.1 to +7.6); 2 / 2 | −21.6 to +16.9 | No clear difference (sensitivity) |
+
+- **Against the shipped rules it is a clear win, not a big win.** The gain passes the +15 point
+  bar and the strict and NDCG guards, but two of the five big-win checks fail: it is better on 3
+  of 4 streamers, not 4, and the t interval over the streamer means includes zero. Untuned
+  LightGBM already had this verdict in exp-007.
+- **Against LightGBM there is no clear difference**, on the headline or on either guard, so it
+  is not an edge on the guard metrics either. The gain over untuned LightGBM is +3.2 points
+  against a +10 bar, and it is 2.3 points *behind* both the best seed and the 5-seed average.
+
+**Per streamer, top-clip recall@10** (5 VODs each; the same letters as exp-007):
+
+| Row | A | B | C | D |
+|---|---:|---:|---:|---:|
+| `chat_loudness_rules` | 25.0% | 0.0% | 31.7% | 46.7% |
+| `lightgbm_defaults` | 29.7% | 30.7% | 51.8% | 44.2% |
+| `lightgbm_best_seed` | 31.0% | 38.3% | 60.7% | 48.3% |
+| `lightgbm_5seed` | 26.0% | 38.3% | 60.7% | 53.3% |
+| **`view_ranker`** | 41.0% | 30.7% | 56.7% | 40.7% |
+| `view_ranker_rules` | 41.0% | 26.7% | 47.3% | 40.7% |
+| `view_ranker_lightgbm` | 37.0% | 26.7% | 49.0% | 45.7% |
+| `view_ranker_chat` | 41.0% | 24.0% | 59.0% | 50.7% |
+
+The view ranker's gain over the rules by streamer is +16.0, +30.7, +25.0 and −6.0 points:
+streamer D, where the rules are already strongest, is the one it loses. Against untuned LightGBM
+it is +11.3, 0.0, +4.9 and −3.6.
+
+**The other rows** (not verdicts; each row minus the reference, same layout):
+
+| Row | Against | Top-clip recall@10 | Strict top-clip recall@10 | NDCG@10 |
+|---|---|---:|---:|---:|
+| `lightgbm_5seed` | The shipped rules | +18.8 (+4.8 to +31.8); 4 / 0 | +14.8 (−0.1 to +29.9); 3 / 1 | +7.6 (−0.8 to +16.6); 3 / 1 |
+| `lightgbm_5seed` | Untuned LightGBM | +5.5 (+0.2 to +10.9); 3 / 1 | +3.2 (−1.4 to +9.5); 2 / 2 | +1.5 (−1.3 to +4.6); 2 / 2 |
+| `view_ranker_rules` | Untuned LightGBM | −0.2 (−7.6 to +7.2); 1 / 3 | +0.1 (−7.7 to +6.8); 2 / 2 | −1.8 (−8.3 to +4.0); 2 / 2 |
+| `view_ranker_chat` | Untuned LightGBM | +4.6 (−5.6 to +15.0); 3 / 1 | +4.2 (−5.1 to +14.1); 3 / 1 | +6.1 (−1.3 to +14.5); 3 / 1 |
+| `view_ranker_lightgbm` | Untuned LightGBM | +0.5 (−7.3 to +8.4); 2 / 2 | +9.6 (+2.7 to +16.2); 4 / 0 | +9.6 (+3.3 to +16.9); 4 / 0 |
+| `view_ranker_lightgbm` | LightGBM, 5 seeds | −5.0 (−13.8 to +5.1); 1 / 3 | +6.4 (−1.3 to +13.8); 3 / 1 | +8.2 (+1.6 to +15.5); 3 / 1 |
+
+- **Averaging five LightGBM seeds is the largest headline number here** (44.6%, better than the
+  rules on 4 of 4 streamers), and it removes the seed lottery: seeds 0, 1 and 2 alone score
+  35.8%, 36.9% and 44.6%. It supports #47's choice. Its t interval over streamers still
+  includes zero (−9.6 to +47.1).
+- **The ranking rules on top of the view ranker cost 3.3 points** (38.9%), as #47 expects for a
+  model: the rules were written for the chat + loudness sum.
+- **Without any audio feature the view ranker is no worse** (43.7%). A VOD with no audio loses
+  nothing measurable, and the sound-event detector, the slow part, did not earn its cost here.
+- **The 50/50 blend with 5-seed LightGBM trades the headline for precision.** It has the best
+  strict recall (37.3%) and NDCG@10 (32.6%), and the gains over untuned LightGBM on both are
+  clear of zero on 4 of 4 streamers, while its headline (39.6%) is 5 points under 5-seed
+  LightGBM. It is one of three extra rows and was not the pre-set candidate, so this is a lead
+  for a fresh dataset, not a result.
+
+**What the view ranker uses** (share of split gain, averaged over the four rotations): the new
+reaction features 81.9%, sound events 9.3%, the earlier chat features 5.9%, the earlier audio
+features 3.0%. The largest single column, from the four runs' `run.json`, is
+`react_returning_pct` (21.6%): how many chatters who had been silent for 10 minutes or more
+speak up in the next 30 s. Then first-time chatters (6.0%), the two laugh percentiles (5.8% and
+4.5%) and shock (4.3% and 3.6%). Short messages hold 2.0% across their three columns.
+
+## Conclusion
+
+- **The build did not reproduce the exploration.** The close variant explored before the run
+  scored 48.3% on these VODs; the model as specified and built scores 42.2%. The plan named
+  three untested differences (no loudness percentiles, the repository's sound-event detector,
+  the repository's lexicon) and fixed the setting "whatever they cost". They, and picking the
+  best of about 70 variants on 20 VODs, cost about 6 points.
+- **The view ranker is a clear win over the shipped rules and no better than LightGBM.** It
+  finds about 2.1 of a VOD's 5 most-viewed moments in its top 10, against 1.3 for the rules and
+  2.2 for 5-seed LightGBM.
+- **#47 should not change.** 5-seed LightGBM is at least as good on the headline, needs no new
+  features and no extra dependency, and is already decided. Nothing here argues for shipping
+  the view ranker instead.
+- **What a user would notice:** against today's app, roughly one more of the stream's biggest
+  moments in the top 10; against the planned 5-seed LightGBM, nothing they could tell apart.
+- **What stays in the repository.** The reaction features, the view grades, the `view_ranker`
+  scorer and strict top-clip recall@10 are tested and opt-in (`autoclipper train` with
+  `model: view_ranker`; `autoclipper analyze --model <run>`). The app's default is unchanged.
+
+## Caveats
+
+- **Twenty VODs, four streamers.** Every interval is wide; a 10-point difference between two
+  models is inside the noise here. The t interval over streamers includes zero for every model
+  against the rules, 5-seed LightGBM included.
+- **This population is used up.** The setting was chosen on these VODs, and eight rows were
+  compared. The verdicts above are for the one pre-set row. The next honest check is a dataset
+  with new streamers (#357): the same config, unchanged.
+- **The test streamer was not read.** That is one separate step, after this result.
+- **The blend and the chat-only row are leads, not findings** (see above).
+- **Sound events are window maxima from the repository's detector.** The exploration computed
+  them over fixed audio blocks; the two agree only loosely (correlation 0.77–0.95 per column),
+  and the built ones carry 9% of the model's gain.
+- **A `view_ranker` run scores a VOD's windows relative to each other** (percentile ranks), so
+  its scores are not comparable across VODs, and an analysis of part of a VOD ranks within that
+  part.
