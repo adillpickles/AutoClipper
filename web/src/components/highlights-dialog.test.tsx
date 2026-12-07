@@ -342,8 +342,11 @@ describe("HighlightsDialog", () => {
       screen.getByText("Rendering the highlights video", { selector: "p" }),
     ).toBeTruthy();
     expect(screen.getByText("Rendering your highlights video.")).toBeTruthy();
+    // The whole render's share, as the results toolbar shows it (#352): two steps done and 65%
+    // of the third is (2 + 0.65) / 3.
     const bar = screen.getByRole("progressbar");
-    expect(bar.getAttribute("aria-valuenow")).toBe("65");
+    expect(bar.getAttribute("aria-valuenow")).toBe("88");
+    expect(screen.getByText("88%")).toBeTruthy();
   });
 
   it("ignores saved trims outside current export bounds and picks up late-arriving initialTrims", () => {

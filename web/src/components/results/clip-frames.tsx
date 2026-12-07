@@ -13,7 +13,12 @@ import { Button } from "@/components/ui/button";
 import { MediaChip } from "@/components/ui/media-tile";
 import type { Candidate } from "@/lib/api/types";
 import { clipPoster } from "@/lib/clip-poster";
-import { isClipReady, isClipWorking, type ClipExport } from "@/lib/clip-export";
+import {
+  isClipReady,
+  isClipWorking,
+  PENDING_CLIP,
+  type ClipExport,
+} from "@/lib/clip-export";
 import { formatTime } from "@/lib/format";
 
 import { ClipStatus } from "./clip-status";
@@ -96,6 +101,46 @@ function BlurredFill({ src }: { src: string }) {
 /** The 9:16 frame in the middle of a square cover, at full height. */
 const CENTRE_FRAME =
   "absolute inset-y-0 left-1/2 h-full w-[56.25%] -translate-x-1/2 object-cover";
+
+/**
+ * A small picture of a moment for a list row (the highlights dialog, #352), filling its box: the
+ * finished clip's poster (9:16, centred over a blurred copy of itself) or an idle clip's preview
+ * frame, else the VOD's thumbnail. Nothing when there's neither.
+ */
+export function ClipThumb({
+  clip,
+  backdrop,
+}: {
+  clip: ClipExport | undefined;
+  backdrop: string | null;
+}) {
+  const { src: poster } = useClipFrame(clip ?? PENDING_CLIP);
+  if (poster) {
+    return (
+      <div aria-hidden="true" className="absolute inset-0">
+        <BlurredFill src={poster} />
+        {/* A data: URL captured from the clip. */}
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src={poster}
+          alt=""
+          className="absolute inset-y-0 left-1/2 aspect-[9/16] h-full -translate-x-1/2 object-cover"
+        />
+      </div>
+    );
+  }
+  if (!backdrop) return null;
+  return (
+    // The VOD's own 16:9 thumbnail.
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={backdrop}
+      alt=""
+      aria-hidden="true"
+      className="absolute inset-0 size-full object-cover"
+    />
+  );
+}
 
 /**
  * The grid tile's square cover: the finished clip's poster, 9:16 at full height over a blurred

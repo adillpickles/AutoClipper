@@ -19,6 +19,7 @@ import {
 import { LazyView } from "@/components/lazy-view";
 import { ReanalyzeDialog, useReanalyze } from "@/components/reanalyze-action";
 import { ClipDialog } from "@/components/results/clip-dialog";
+import { ClipThumb } from "@/components/results/clip-frames";
 import { ClipGrid, ClipGridSkeleton } from "@/components/results/clip-grid";
 import { ClipRow } from "@/components/results/clip-row";
 import {
@@ -36,7 +37,10 @@ import {
   useClipExports,
   type ClipExports,
 } from "@/components/results/use-clip-exports";
-import { useFinishedHighlights } from "@/components/results/use-finished-highlights";
+import {
+  highlightsStatusOf,
+  useFinishedHighlights,
+} from "@/components/results/use-finished-highlights";
 import { useJobResult } from "@/components/results/use-job-result";
 import { TopBarTitle } from "@/components/shell/top-bar-title";
 import { Button, ButtonLink } from "@/components/ui/button";
@@ -45,7 +49,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { ErrorState } from "@/components/ui/error-state";
 import { Spinner } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
-import { SERVER_UNREACHABLE_MESSAGE } from "@/lib/api/client";
+import { getApiClient, SERVER_UNREACHABLE_MESSAGE } from "@/lib/api/client";
 import type {
   AnalysisResult,
   Candidate,
@@ -68,6 +72,10 @@ import {
 } from "@/lib/sample-mode";
 import { clipContextOf, displayScores } from "@/lib/score";
 import { TOP_CLIPS } from "@/lib/top-clips";
+import {
+  useHighlightsRender,
+  type HighlightsRenderControl,
+} from "@/lib/use-highlights-render";
 
 export { TOP_CLIPS } from "@/lib/top-clips";
 
@@ -341,12 +349,43 @@ function ResultsView({
     [candidates, clipContext],
   );
   const ready = top.filter((c) => isClipReady(clips[c.candidate_id])).length;
-  // Clips on their way (asked for, queued or rendering): idle, failed or unavailable ones aren't.
-  // Asked again when the dialog closes and as clips finish (the job's own video comes after).
-  const highlightsReadyS = useFinishedHighlights(
+  // The highlights video render, held here so closing its dialog doesn't stop it (#352): the
+  // toolbar follows it and reopening the dialog shows it.
+  const highlightsRender = useHighlightsRender();
+  const followedState =
+    highlightsRender.render.phase === "following"
+      ? highlightsRender.render.video.state
+      : highlightsRender.render.phase;
+  // Asked again when the dialog closes, as clips finish (the job's own video comes after) and
+  // when the followed render moves on.
+  const finishedHighlights = useFinishedHighlights(
     jobId,
-    `${highlightsOpen}:${ready}`,
+    `${highlightsOpen}:${ready}:${followedState}`,
   );
+  const highlightsReadyS =
+    highlightsRender.render.phase === "following" &&
+    highlightsRender.render.video.state === "done"
+      ? (highlightsRender.render.video.duration_s ?? 0)
+      : finishedHighlights.readyS;
+  const highlightsStatus = highlightsStatusOf(
+    highlightsRender.render,
+    finishedHighlights.readyS,
+  );
+  // A render the user asked for that's still going when the page opens (a reload, or back from
+  // the editor): follow it, so the toolbar shows it like one started here.
+  const resumeId = finishedHighlights.activeId;
+  const { follow: followHighlights, isBusy: highlightsBusy } = highlightsRender;
+  const idle = highlightsRender.render.phase === "idle";
+  useEffect(() => {
+    if (resumeId === null || !idle || highlightsOpen || highlightsBusy())
+      return;
+    followHighlights(
+      () => getApiClient().getHighlights(resumeId),
+      null,
+      resumeId,
+    );
+  }, [resumeId, idle, highlightsOpen, followHighlights, highlightsBusy]);
+  // Clips on their way (asked for, queued or rendering): idle, failed or unavailable ones aren't.
   const rendering = top.filter((c) =>
     isClipWorking(clips[c.candidate_id]),
   ).length;
@@ -478,6 +517,7 @@ function ResultsView({
           rendering={rendering}
           notes={notes}
           highlightsReadyS={highlightsReadyS}
+          highlights={highlightsStatus}
           onOpenHighlights={() => {
             // Sample mode (#347): a highlights video renders on a PC; the note says so.
             if (!blockInSample("highlights")) setHighlightsOpen(true);
@@ -579,6 +619,8 @@ function ResultsView({
           result={result}
           top={top}
           exports={exports}
+          thumbnailUrl={thumbnailUrl}
+          render={highlightsRender}
           onClose={() => setHighlightsOpen(false)}
         />
       )}
@@ -655,15 +697,29 @@ function Highlights({
   result,
   top,
   exports,
+  thumbnailUrl,
+  render,
   onClose,
 }: {
   jobId: string;
   result: AnalysisResult;
   top: Candidate[];
   exports: ClipExports;
+  thumbnailUrl: string | null;
+  render: HighlightsRenderControl;
   onClose: () => void;
 }) {
   const { vod } = result;
+  const thumbnails = Object.fromEntries(
+    top.map((candidate) => [
+      candidate.candidate_id,
+      <ClipThumb
+        key={candidate.candidate_id}
+        clip={exports.clips[candidate.candidate_id]}
+        backdrop={thumbnailUrl}
+      />,
+    ]),
+  );
   return (
     <LazyView
       load={loadHighlights}
@@ -707,9 +763,11 @@ function Highlights({
           candidates={top}
           initialTrims={initialTrims(jobId, top, exports)}
           exportBounds={exports.exportBounds}
+          thumbnails={thumbnails}
           captionsStatus={exports.captionsStatus}
           automatic={exports.automatic}
           findLatest
+          render={render}
           onClose={onClose}
         />
       )}

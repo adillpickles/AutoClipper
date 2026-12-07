@@ -1,12 +1,16 @@
 "use client";
 
-// The highlights video dialog (PRD § 4, #72, restyled in #264): the top moments, all ticked
-// with their current trims, an order toggle and a captions switch; then the render's progress
-// and a download button. The server resolves and validates what is sent (§ 7.1 of the
-// contract). Captions start as the job's automatic renders have them (#268), and when the job
-// asked for a highlights video the dialog opens on that video instead of making another (a
-// quiet "looking" state first, so the picker doesn't flash up before it). Trims are typed as
-// VOD times (h:mm:ss, m:ss or seconds), like every other screen shows them.
+// The highlights video dialog (PRD § 4, #72, redesigned in #352): one list of the top moments,
+// all ticked with their current trims (a thumbnail, the rank and the length on each), the play
+// order with its toggle, a captions switch and one primary "Make highlights video" button; then
+// the render's progress and the finished video. The server resolves and validates what is sent
+// (§ 7.1 of the contract). Captions start as the job's automatic renders have them (#268), and
+// when the job asked for a highlights video the dialog opens on that video instead of making
+// another (a quiet "looking" state first, so the picker doesn't flash up before it). Trims are
+// typed as VOD times (h:mm:ss, m:ss or seconds), like every other screen shows them.
+//
+// The render itself is followed by `render` (`useHighlightsRender`), which the results page
+// holds: closing the dialog leaves it running, the toolbar shows it, and reopening shows it here.
 
 import {
   useEffect,
@@ -15,6 +19,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
 
 import { CaptionOptionsControl } from "@/components/pickers/caption-options";
@@ -26,27 +31,20 @@ import { ErrorState } from "@/components/ui/error-state";
 import { CheckIcon, DownloadIcon } from "@/components/ui/icons";
 import { InfoTip } from "@/components/ui/info-tip";
 import { inputClasses } from "@/components/ui/input";
+import { MediaChip } from "@/components/ui/media-tile";
 import { ProgressBar, Spinner } from "@/components/ui/progress";
 import { ordinal } from "@/components/ui/progress-pill";
 import { SegmentedToggle } from "@/components/ui/segmented-toggle";
 import { StatusChip } from "@/components/ui/status";
 import { Switch } from "@/components/ui/switch";
-import {
-  ApiRequestError,
-  getApiClient,
-  POLL_INTERVAL_MS,
-  SERVER_UNREACHABLE_MESSAGE,
-} from "@/lib/api/client";
-import { createPollWaiter } from "@/lib/poll";
+import { getApiClient } from "@/lib/api/client";
 import { HIGHLIGHTS_STAGES } from "@/lib/api/stages";
-import {
-  CAPTION_STYLES,
-  type Candidate,
-  type CaptionOptions,
-  type CaptionStyle,
-  type CreateHighlightsRequest,
-  type ExportAvailability,
-  type HighlightsVideo,
+import type {
+  Candidate,
+  CaptionOptions,
+  CreateHighlightsRequest,
+  ExportAvailability,
+  HighlightsVideo,
 } from "@/lib/api/types";
 import {
   automaticHighlightsRequest,
@@ -58,7 +56,13 @@ import { buildHighlightsFilename } from "@/lib/filenames";
 import { formatTime, parseTime } from "@/lib/format";
 import { rememberedTrims, type SavedTrim } from "@/lib/job-state";
 import { titleFor } from "@/lib/reason";
-import { renderProgressText } from "@/lib/render-progress";
+import { renderPercent, renderProgressText } from "@/lib/render-progress";
+import {
+  requestOf,
+  useHighlightsRender,
+  type HighlightsRender,
+  type HighlightsRenderControl,
+} from "@/lib/use-highlights-render";
 
 /** The whole video's bound (§ 7.1). */
 const MAX_TOTAL_S = 900;
@@ -92,12 +96,14 @@ type Stage =
       filename: string;
       captioned: boolean;
     }
-  /** `request`: what the failed render was asked for, so Try again asks for it once more. */
   | {
       kind: "failed";
       message: string;
       request: CreateHighlightsRequest | null;
     };
+
+/** What the dialog shows: the search, the picker, or the render `render` follows. */
+type View = "looking" | "picking" | "render";
 
 function segmentBoundsFor(
   availability: ExportAvailability | undefined,
@@ -125,33 +131,6 @@ function isWithinSegmentBounds(
   );
 }
 
-/** What `video` was asked for, to ask for it again (Try again) or adjust it. */
-function requestOf(video: HighlightsVideo): CreateHighlightsRequest {
-  return {
-    job_id: video.job_id,
-    segments: video.segments.map(({ candidate_id, start_s, end_s }) => ({
-      candidate_id,
-      start_s,
-      end_s,
-    })),
-    order: video.order,
-    captions: video.captions,
-    // A style this client doesn't know is left to the server's default.
-    ...(video.captions && isCaptionStyle(video.caption_style)
-      ? { caption_style: video.caption_style }
-      : {}),
-    ...(video.captions && video.caption_options
-      ? { caption_options: video.caption_options }
-      : {}),
-  };
-}
-
-function isCaptionStyle(
-  style: string | null | undefined,
-): style is CaptionStyle {
-  return CAPTION_STYLES.some((known) => known === style);
-}
-
 function initialTrimFor(
   candidate: Candidate,
   saved: SavedTrim | undefined,
@@ -163,6 +142,34 @@ function initialTrimFor(
   return { checked: true, start_s: candidate.start_s, end_s: candidate.end_s };
 }
 
+/** The stage `render` is at, once the dialog shows it. */
+function renderStage(
+  render: Exclude<HighlightsRender, { phase: "idle" }>,
+  filenameFor: (video: HighlightsVideo) => string,
+): Stage {
+  switch (render.phase) {
+    case "starting":
+      return { kind: "making", highlights: null };
+    case "failed":
+      return {
+        kind: "failed",
+        message: render.message,
+        request: render.request,
+      };
+    case "following": {
+      const video = render.video;
+      if (video.state !== "done") return { kind: "making", highlights: video };
+      return {
+        kind: "done",
+        download: getApiClient().resolveUrl(video.download_url ?? ""),
+        duration_s: video.duration_s ?? 0,
+        captioned: video.captions,
+        filename: filenameFor(video),
+      };
+    }
+  }
+}
+
 export function HighlightsDialog({
   jobId,
   videoId,
@@ -172,9 +179,11 @@ export function HighlightsDialog({
   candidates,
   initialTrims,
   exportBounds,
+  thumbnails,
   captionsStatus = "available",
   automatic = null,
   findLatest = false,
+  render: heldRender,
   onClose,
 }: {
   jobId: string;
@@ -185,6 +194,8 @@ export function HighlightsDialog({
   candidates: Candidate[];
   initialTrims?: Record<string, SavedTrim>;
   exportBounds?: Record<string, ExportAvailability>;
+  /** Each moment's picture for its row, by candidate ID; a plain frame where there's none. */
+  thumbnails?: Record<string, ReactNode>;
   captionsStatus?: "checking" | "available" | "unavailable" | "unknown";
   /** The job's automatic renders (§ 6.1a): their captions, style and highlights video. */
   automatic?: AutomaticOutputs | null;
@@ -193,8 +204,15 @@ export function HighlightsDialog({
    * render's progress) instead of an empty picker. The results page sets it.
    */
   findLatest?: boolean;
+  /**
+   * The render, held by the page so it outlives the dialog (#352). Without it the dialog follows
+   * its own, which stops when it closes.
+   */
+  render?: HighlightsRenderControl;
   onClose: () => void;
 }) {
+  const ownRender = useHighlightsRender();
+  const control = heldRender ?? ownRender;
   const captionsAllowed =
     captionsStatus === "available" || captionsStatus === "unknown";
   // Store only in-dialog edits so trims arriving asynchronously from remembered exports
@@ -253,8 +271,9 @@ export function HighlightsDialog({
   // the top moments as generated; a waiting one is asked for again, which moves it up the
   // render queue. Looked for until one search runs to the end (a search cut short, e.g. by
   // StrictMode's second effect run in development, doesn't count), and shown only while
-  // nothing else has started.
-  const lookedFor = useRef(false);
+  // nothing else has started. A render the page already follows (the dialog reopened) is shown
+  // as it is, with no search.
+  const lookedFor = useRef(control.render.phase !== "idle");
   const automaticRequest =
     automatic?.highlights === true
       ? automaticHighlightsRequest(
@@ -272,23 +291,45 @@ export function HighlightsDialog({
   // finished file plays and downloads without it.
   const lookKey = automaticKey ?? (findLatest ? "latest" : null);
   // Looking only while there's something to look for; otherwise the picker shows at once.
-  const [stage, setStage] = useState<Stage>(() =>
-    lookKey !== null ? { kind: "looking" } : { kind: "picking" },
+  const [view, setView] = useState<View>(() =>
+    control.render.phase !== "idle"
+      ? "render"
+      : lookKey !== null
+        ? "looking"
+        : "picking",
   );
-  if (stage.kind === "looking" && lookKey === null) {
-    setStage({ kind: "picking" });
+  if (view === "looking" && lookKey === null) {
+    setView("picking");
   }
-  const running = useRef(false);
+
+  function filenameFor(video: HighlightsVideo): string {
+    return (
+      video.filename ??
+      buildHighlightsFilename({
+        channel: channelName ?? null,
+        createdAt: vodCreatedAt ?? null,
+        fallbackId: videoId,
+      })
+    );
+  }
+
+  const stage: Stage =
+    view === "looking"
+      ? { kind: "looking" }
+      : view === "picking" || control.render.phase === "idle"
+        ? { kind: "picking" }
+        : renderStage(control.render, filenameFor);
+
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const downloadRef = useRef<HTMLAnchorElement | null>(null);
   const retryRef = useRef<HTMLButtonElement | null>(null);
   const previousStage = useRef<Stage["kind"]>(stage.kind);
-  const [polls] = useState(createPollWaiter);
 
   // Each stage replaces the controls of the one before, so the focused control (say the
   // "Make highlights video" button) disappears. Move focus to the new stage's main control,
   // or to the dialog body, so keyboard users stay inside the dialog. A layout effect, so focus
   // moves in the same commit that removes the old control and never drops to <body> between.
+  // Escape and focus trapping live in the shared Dialog.
   useLayoutEffect(() => {
     if (previousStage.current === stage.kind) return;
     previousStage.current = stage.kind;
@@ -300,17 +341,6 @@ export function HighlightsDialog({
           : bodyRef.current;
     (target ?? bodyRef.current)?.focus();
   }, [stage.kind]);
-
-  // Unmounting (closing) cancels any in-flight render's polling: the pending wait is cancelled
-  // so no further poll runs. The cleanup runs only when the dialog truly unmounts (not on
-  // parent rerenders), or polling would stop early. Escape and focus handling live in the
-  // shared Dialog.
-  useEffect(() => {
-    return () => {
-      running.current = false;
-      polls.cancelAll();
-    };
-  }, [polls]);
 
   const segments = candidates
     .filter((candidate) => trims[candidate.candidate_id]?.checked)
@@ -336,68 +366,20 @@ export function HighlightsDialog({
     0,
   );
 
-  /**
-   * Start or pick up a render with `first`, then poll it until it's done or failed. `request` is
-   * what it was asked for, kept for Try again and Adjust the moments.
-   */
-  async function follow(
+  /** Start or pick up a render with `first` (`highlightsId` when it's known), and show it. */
+  function follow(
     first: () => Promise<HighlightsVideo>,
     request: CreateHighlightsRequest | null,
+    highlightsId: string | null = null,
   ) {
-    if (running.current) return;
-    running.current = true;
-    setStage({ kind: "making", highlights: null });
-    const client = getApiClient();
-    try {
-      let current = await first();
-      while (
-        running.current &&
-        current.state !== "done" &&
-        current.state !== "failed"
-      ) {
-        setStage({ kind: "making", highlights: current });
-        await polls.wait(POLL_INTERVAL_MS);
-        if (!running.current) return;
-        current = await client.getHighlights(current.highlights_id);
-      }
-      if (!running.current) return;
-      if (current.state === "failed") {
-        setStage({
-          kind: "failed",
-          message:
-            current.error?.message ?? "Rendering the highlights video failed.",
-          request: request ?? requestOf(current),
-        });
-        return;
-      }
-      setStage({
-        kind: "done",
-        download: client.resolveUrl(current.download_url ?? ""),
-        duration_s: current.duration_s ?? 0,
-        captioned: current.captions,
-        filename:
-          current.filename ??
-          buildHighlightsFilename({
-            channel: channelName ?? null,
-            createdAt: vodCreatedAt ?? null,
-            fallbackId: videoId,
-          }),
-      });
-    } catch (error) {
-      if (!running.current) return;
-      const message =
-        error instanceof ApiRequestError
-          ? error.error.message
-          : SERVER_UNREACHABLE_MESSAGE;
-      setStage({ kind: "failed", message, request });
-    } finally {
-      running.current = false;
-    }
+    if (control.isBusy()) return;
+    setView("render");
+    control.follow(first, request, highlightsId);
   }
 
   /** Ask for `request`, by default the picker's moments, order and captions. */
   function make(request: CreateHighlightsRequest = pickedRequest()) {
-    void follow(
+    follow(
       async () => (await getApiClient().createHighlights(request)).highlights,
       request,
     );
@@ -446,7 +428,7 @@ export function HighlightsDialog({
       if (request.captions)
         setOptionsChoice(normalizedCaptionOptions(request.caption_options));
     }
-    setStage({ kind: "picking" });
+    setView("picking");
   }
 
   // Picks up the found video with the latest `follow`, without making the search an effect of
@@ -454,15 +436,18 @@ export function HighlightsDialog({
   // the render queue (§ 6.1a).
   const showFound = useEffectEvent(
     (video: HighlightsVideo, promote: CreateHighlightsRequest | null) => {
-      void follow(
+      follow(
         async () =>
           video.state === "queued" && promote !== null
             ? (await getApiClient().createHighlights(promote)).highlights
             : video,
         promote ?? requestOf(video),
+        // Asking again for a waiting automatic video hands back this same one (§ 6.1a).
+        video.highlights_id,
       );
     },
   );
+  const busy = useEffectEvent(() => control.isBusy());
 
   useEffect(() => {
     if (lookKey === null || lookedFor.current) return;
@@ -503,7 +488,7 @@ export function HighlightsDialog({
             // The newest one the user made (or, from an older server, one that isn't the
             // automatic request's).
             lookedFor.current = true;
-            if (!running.current) showFound(video, null);
+            if (!busy()) showFound(video, null);
             return;
           }
         }
@@ -511,7 +496,7 @@ export function HighlightsDialog({
           automaticVideo ?? (findLatest && request === null ? newest : null);
         if (found !== null) {
           lookedFor.current = true;
-          if (!running.current)
+          if (!busy())
             showFound(found, found === automaticVideo ? request : null);
           return;
         }
@@ -520,9 +505,7 @@ export function HighlightsDialog({
         if (cancelled) return;
       }
       lookedFor.current = true;
-      setStage((current) =>
-        current.kind === "looking" ? { kind: "picking" } : current,
-      );
+      setView((current) => (current === "looking" ? "picking" : current));
     })();
     return () => {
       cancelled = true;
@@ -536,6 +519,7 @@ export function HighlightsDialog({
     totalS <= MAX_TOTAL_S &&
     invalidSegment === undefined &&
     !sourceGone;
+  const tickedCount = segments.length;
 
   // One status line under the title while the video is made. Picking explains itself behind
   // (i) tips, and a finished video says so once, beside its player.
@@ -543,8 +527,7 @@ export function HighlightsDialog({
     stage.kind === "making" && stage.highlights?.state === "queued"
       ? "Queued. It starts on its own when the renders ahead of it finish."
       : stage.kind === "making" && stage.highlights?.state === "running"
-        ? // The stage itself is shown in the progress panel below.
-          "Rendering your highlights video."
+        ? "Rendering your highlights video."
         : undefined;
 
   return (
@@ -565,7 +548,7 @@ export function HighlightsDialog({
       <div
         ref={bodyRef}
         tabIndex={-1}
-        className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 py-5 focus:outline-none sm:px-6"
+        className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-4 py-4 focus:outline-none sm:px-6 sm:py-5"
       >
         {stage.kind === "looking" && (
           <div
@@ -583,7 +566,7 @@ export function HighlightsDialog({
               aria-label="Preview of the video"
               className="flex flex-col gap-3"
             >
-              <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
                 <div className="flex items-center gap-1.5">
                   <SegmentedToggle
                     label="Order"
@@ -609,21 +592,25 @@ export function HighlightsDialog({
               <SequencePreview sequence={sequence} />
             </section>
 
-            {/* Named by "Moments" alone, not the (i) button's label too. */}
+            {/* Named by "Moments" alone, not the (i) button's label too. One flat list: rows
+                split by hairlines, no box around them (the dialog is the only card). */}
             <fieldset
               aria-labelledby="highlights-moments"
-              className="flex min-w-0 flex-col gap-2"
+              className="flex min-w-0 flex-col"
             >
-              <legend className="mb-2 flex items-center gap-1 text-sm font-medium text-ink-primary">
+              <legend className="mb-1 flex w-full items-center gap-1 text-sm font-medium text-ink-primary">
                 <span id="highlights-moments">Moments</span>
                 <InfoTip label="About the moments">
                   Untick a moment to leave it out, or edit its start and end
                   (h:mm:ss, m:ss or seconds) to trim it.
                 </InfoTip>
+                <span className="ml-auto text-sm font-normal text-ink-tertiary tabular-nums">
+                  {tickedCount} of {candidates.length} ticked
+                </span>
               </legend>
               <ul
                 role="list"
-                className="flex flex-col divide-y divide-border-subtle overflow-hidden rounded-card border border-border-subtle"
+                className="flex flex-col divide-y divide-border-subtle"
               >
                 {candidates.map((candidate) => {
                   const trim = trims[candidate.candidate_id];
@@ -637,61 +624,60 @@ export function HighlightsDialog({
                   const position = sequence.findIndex(
                     (item) => item.candidate_id === candidate.candidate_id,
                   );
+                  const setTrim = (change: Partial<Trim>) =>
+                    setOverrides((current) => ({
+                      ...current,
+                      [candidate.candidate_id]: {
+                        ...current[candidate.candidate_id],
+                        ...change,
+                      },
+                    }));
                   return (
                     <li
                       key={candidate.candidate_id}
-                      className={`grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-2 px-3 py-2.5 transition-colors sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:px-4 ${
-                        trim.checked ? "" : "bg-surface-canvas/40"
-                      }`}
+                      data-testid="highlights-moment"
+                      className="grid grid-cols-[auto_auto_minmax(0,1fr)] items-center gap-x-3 gap-y-2 py-2.5 sm:grid-cols-[auto_auto_minmax(0,1fr)_auto]"
                     >
                       <input
                         type="checkbox"
                         checked={trim.checked}
                         onChange={(event) =>
-                          setOverrides((current) => ({
-                            ...current,
-                            [candidate.candidate_id]: {
-                              ...current[candidate.candidate_id],
-                              checked: event.target.checked,
-                            },
-                          }))
+                          setTrim({ checked: event.target.checked })
                         }
                         aria-label={`Include moment at ${formatTime(trim.start_s)}`}
                         className="size-4 cursor-pointer accent-[var(--accent)]"
                       />
-                      <div className="flex min-w-0 items-center gap-2.5">
+                      <MomentThumb
+                        rank={candidate.rank}
+                        lengthS={trim.end_s - trim.start_s}
+                        endS={trim.end_s}
+                        dimmed={!trim.checked}
+                      >
+                        {thumbnails?.[candidate.candidate_id]}
+                      </MomentThumb>
+                      <div className="flex min-w-0 flex-col">
                         <span
-                          className={`flex h-5 min-w-7 shrink-0 items-center justify-center rounded-pill px-1.5 text-2xs font-semibold tabular-nums ${
+                          className={`truncate text-sm font-medium ${
                             trim.checked
-                              ? "bg-surface-elevated text-ink-primary"
-                              : "bg-surface-control text-ink-tertiary"
+                              ? "text-ink-primary"
+                              : "text-ink-tertiary line-through decoration-ink-tertiary/50"
                           }`}
                         >
-                          #{candidate.rank}
+                          {titleFor(candidate)}
                         </span>
-                        <div className="flex min-w-0 flex-col">
-                          <span
-                            className={`truncate text-sm font-medium ${
-                              trim.checked
-                                ? "text-ink-primary"
-                                : "text-ink-tertiary line-through decoration-ink-tertiary/50"
-                            }`}
-                          >
-                            {titleFor(candidate)}
-                          </span>
-                          <span className="text-sm text-ink-tertiary">
-                            {trim.checked && position >= 0
-                              ? `Plays ${ordinal(position + 1)}`
-                              : "Left out"}
-                            {isTrimmed && (
-                              <span className="ml-2 font-medium text-ink-secondary">
-                                Trimmed
-                              </span>
-                            )}
-                          </span>
-                        </div>
+                        <span className="text-sm text-ink-tertiary">
+                          {trim.checked && position >= 0
+                            ? `Plays ${ordinal(position + 1)}`
+                            : "Left out"}
+                          {isTrimmed && (
+                            <span className="ml-2 font-medium text-ink-secondary">
+                              Trimmed
+                            </span>
+                          )}
+                        </span>
                       </div>
-                      <div className="col-span-2 flex flex-wrap items-center gap-2 pl-7 sm:col-span-1 sm:pl-0">
+                      {/* On a phone the trims take a second line, under the title. */}
+                      <div className="col-span-2 col-start-2 flex items-center gap-1.5 sm:col-span-1 sm:col-start-auto">
                         <TimeField
                           label={`Start of moment #${candidate.rank}`}
                           valueS={trim.start_s}
@@ -701,15 +687,7 @@ export function HighlightsDialog({
                             (trim.start_s < segBounds.minStartS ||
                               trim.start_s >= trim.end_s)
                           }
-                          onCommit={(seconds) =>
-                            setOverrides((current) => ({
-                              ...current,
-                              [candidate.candidate_id]: {
-                                ...current[candidate.candidate_id],
-                                start_s: seconds,
-                              },
-                            }))
-                          }
+                          onCommit={(seconds) => setTrim({ start_s: seconds })}
                         />
                         <span aria-hidden="true" className="text-ink-tertiary">
                           –
@@ -724,22 +702,8 @@ export function HighlightsDialog({
                               trim.end_s - trim.start_s >
                                 segBounds.maxDurationS)
                           }
-                          onCommit={(seconds) =>
-                            setOverrides((current) => ({
-                              ...current,
-                              [candidate.candidate_id]: {
-                                ...current[candidate.candidate_id],
-                                end_s: seconds,
-                              },
-                            }))
-                          }
+                          onCommit={(seconds) => setTrim({ end_s: seconds })}
                         />
-                        <span
-                          className="w-12 text-right text-sm text-ink-secondary tabular-nums"
-                          title={`Ends at ${formatTime(trim.end_s)} in the stream`}
-                        >
-                          {formatTime(trim.end_s - trim.start_s)}
-                        </span>
                       </div>
                     </li>
                   );
@@ -747,45 +711,50 @@ export function HighlightsDialog({
               </ul>
             </fieldset>
 
-            <div className="flex items-center justify-between gap-4">
-              <div className="flex min-w-0 flex-col">
-                <span
-                  id="highlights-captions-label"
-                  className="text-sm font-medium text-ink-primary"
-                >
-                  Burn in captions
-                </span>
-                {captionsStatus === "checking" && (
-                  <span className="text-sm text-ink-tertiary">Checking…</span>
-                )}
-                {captionsStatus === "unavailable" && (
-                  <span className="text-sm text-ink-tertiary">
-                    Needs uv sync --extra captions and FFmpeg with libass
+            <div className="flex flex-col gap-3 border-t border-border-subtle pt-4">
+              <div className="flex items-center justify-between gap-4">
+                <div className="flex min-w-0 flex-col">
+                  <span
+                    id="highlights-captions-label"
+                    className="text-sm font-medium text-ink-primary"
+                  >
+                    Burn in captions
                   </span>
-                )}
+                  {captionsStatus === "checking" && (
+                    <span className="text-sm text-ink-tertiary">Checking…</span>
+                  )}
+                  {captionsStatus === "unavailable" && (
+                    <span className="text-sm text-ink-tertiary">
+                      Needs uv sync --extra captions and FFmpeg with libass
+                    </span>
+                  )}
+                </div>
+                <Switch
+                  id="highlights-captions"
+                  aria-labelledby="highlights-captions-label"
+                  checked={captionsAllowed ? captions : false}
+                  disabled={!captionsAllowed}
+                  onCheckedChange={setCaptions}
+                />
               </div>
-              <Switch
-                id="highlights-captions"
-                aria-labelledby="highlights-captions-label"
-                checked={captionsAllowed ? captions : false}
-                disabled={!captionsAllowed}
-                onCheckedChange={setCaptions}
-              />
+              {captionsAllowed && captions && (
+                <CaptionOptionsControl
+                  style={captionStyle ?? "classic"}
+                  value={captionOptions}
+                  onChange={(next) => setOptionsChoice(next)}
+                  layout={null}
+                  unsupported={!optionsSupported}
+                />
+              )}
             </div>
-            {captionsAllowed && captions && (
-              <CaptionOptionsControl
-                style={captionStyle ?? "classic"}
-                value={captionOptions}
-                onChange={(next) => setOptionsChoice(next)}
-                layout={null}
-                unsupported={!optionsSupported}
-              />
-            )}
           </>
         )}
 
         {stage.kind === "making" && (
-          <HighlightsProgressPanel highlights={stage.highlights} />
+          <HighlightsProgressPanel
+            highlights={stage.highlights}
+            keepsGoing={heldRender !== undefined}
+          />
         )}
 
         {stage.kind === "failed" && (
@@ -830,44 +799,20 @@ export function HighlightsDialog({
                 posterWidth={960}
               />
             </div>
-            <div className="flex flex-col items-start gap-3" aria-live="polite">
-              <p className="flex items-center gap-2 text-sm text-ink-secondary">
-                <CheckIcon className="size-4 text-status-done" />
-                The highlights video is ready ({formatTime(stage.duration_s)}
-                {stage.captioned ? " · captioned" : ""}).
-              </p>
-              <div className="flex flex-wrap gap-2">
-                <a
-                  href={stage.download}
-                  download={stage.filename}
-                  ref={downloadRef}
-                  className={buttonClasses({ size: "md" })}
-                >
-                  <DownloadIcon />
-                  Download
-                </a>
-                <ShareMenu
-                  fileUrl={stage.download}
-                  filename={stage.filename}
-                  title="Stream highlights"
-                  channel={channelName}
-                  videoId={videoId}
-                  subject="the highlights video"
-                />
-                <Button
-                  variant="ghost"
-                  onClick={() => setStage({ kind: "picking" })}
-                >
-                  Make a different one
-                </Button>
-              </div>
-            </div>
+            <p
+              aria-live="polite"
+              className="flex items-center gap-2 text-sm text-ink-secondary"
+            >
+              <CheckIcon className="size-4 text-status-done" />
+              The highlights video is ready ({formatTime(stage.duration_s)}
+              {stage.captioned ? " · captioned" : ""}).
+            </p>
           </section>
         )}
       </div>
 
       {stage.kind === "picking" && (
-        <div className="flex flex-col gap-3 border-t border-border-subtle px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+        <div className="flex flex-col gap-3 border-t border-border-subtle px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-6 sm:py-4">
           <p
             className={`text-sm ${
               sourceGone || invalidSegment || overBudget
@@ -898,7 +843,75 @@ export function HighlightsDialog({
           </Button>
         </div>
       )}
+
+      {stage.kind === "done" && (
+        // The finished video's actions, in the same footer the picker's button uses.
+        <div className="flex flex-wrap items-center gap-2 border-t border-border-subtle px-4 py-3 sm:justify-end sm:px-6 sm:py-4">
+          <Button variant="ghost" onClick={() => setView("picking")}>
+            Make a different one
+          </Button>
+          <ShareMenu
+            fileUrl={stage.download}
+            filename={stage.filename}
+            title="Stream highlights"
+            channel={channelName}
+            videoId={videoId}
+            subject="the highlights video"
+          />
+          <a
+            href={stage.download}
+            download={stage.filename}
+            ref={downloadRef}
+            // First and full width on a phone, last (the primary, on the right) from `sm`.
+            className={buttonClasses({
+              size: "md",
+              className: "max-sm:order-first max-sm:w-full",
+            })}
+          >
+            <DownloadIcon />
+            Download
+          </a>
+        </div>
+      )}
     </Dialog>
+  );
+}
+
+/**
+ * A moment's 16:9 thumbnail with its rank in the top corner and its length in the bottom one.
+ * `children` is the picture; without one, a plain frame.
+ */
+function MomentThumb({
+  rank,
+  lengthS,
+  endS,
+  dimmed,
+  children,
+}: {
+  rank: number;
+  lengthS: number;
+  endS: number;
+  dimmed: boolean;
+  children?: ReactNode;
+}) {
+  return (
+    <div
+      className={`relative aspect-video w-20 shrink-0 overflow-hidden rounded-control bg-[radial-gradient(90%_60%_at_50%_35%,var(--surface-elevated),var(--surface-media))] transition-opacity sm:w-24 ${
+        dimmed ? "opacity-45 grayscale" : ""
+      }`}
+    >
+      {children}
+      <MediaChip className="absolute top-1 left-1">#{rank}</MediaChip>
+      <span
+        className="absolute right-1 bottom-1"
+        title={`Ends at ${formatTime(endS)} in the stream`}
+      >
+        <MediaChip>
+          <span className="sr-only">Length</span>{" "}
+          {formatTime(Math.max(0, Number.isFinite(lengthS) ? lengthS : 0))}
+        </MediaChip>
+      </span>
+    </div>
   );
 }
 
@@ -1021,7 +1034,7 @@ function SequencePreview({
 }) {
   if (sequence.length === 0) {
     return (
-      <div className="flex h-12 items-center justify-center rounded-card border border-dashed border-border-strong text-sm text-ink-tertiary">
+      <div className="flex h-12 items-center justify-center rounded-card bg-surface-canvas text-sm text-ink-tertiary max-sm:h-9">
         No moments ticked
       </div>
     );
@@ -1078,8 +1091,11 @@ function LengthMeter({ totalS }: { totalS: number }) {
 
 function HighlightsProgressPanel({
   highlights,
+  keepsGoing,
 }: {
   highlights: HighlightsVideo | null;
+  /** The page follows the render, so closing the dialog doesn't stop it: say so. */
+  keepsGoing: boolean;
 }) {
   if (highlights === null) {
     return (
@@ -1095,29 +1111,29 @@ function HighlightsProgressPanel({
   const isQueued = highlights.state === "queued";
   const progress = highlights.progress;
   const current = progress?.stage_index ?? 0;
-  const fraction = progress?.stage_fraction ?? null;
+  // The whole render's share, as the results toolbar shows it.
+  const percent = isQueued ? null : renderPercent(progress);
   const { label, step } = renderProgressText(progress, "Starting the render…");
 
+  // Flat inside the dialog (no box of its own): the status, the bar, then the steps.
   return (
-    <div
-      aria-live="polite"
-      className="flex flex-col gap-4 rounded-card border border-border-subtle p-4 sm:p-5"
-    >
-      <div className="flex items-start gap-3">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <StatusChip status={isQueued ? "queued" : "running"}>
-              {isQueued ? "Queued" : (step ?? "Rendering")}
-            </StatusChip>
-            {!isQueued && (
-              <p className="text-sm font-medium text-ink-primary">{label}</p>
-            )}
-          </div>
-        </div>
+    <div aria-live="polite" className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <StatusChip status={isQueued ? "queued" : "running"}>
+          {isQueued ? "Queued" : (step ?? "Rendering")}
+        </StatusChip>
+        {!isQueued && (
+          <p className="text-sm font-medium text-ink-primary">{label}</p>
+        )}
+        {percent !== null && (
+          <span className="ml-auto text-sm text-ink-secondary tabular-nums">
+            {percent}%
+          </span>
+        )}
       </div>
 
-      {!isQueued && fraction !== null && progress && (
-        <ProgressBar value={fraction * 100} label={progress.message} />
+      {percent !== null && progress && (
+        <ProgressBar value={percent} label={progress.message} />
       )}
 
       <ol role="list" className="flex flex-col gap-2 text-sm">
@@ -1160,6 +1176,13 @@ function HighlightsProgressPanel({
           );
         })}
       </ol>
+
+      {keepsGoing && (
+        <p className="text-sm text-ink-tertiary">
+          You can close this. It keeps rendering, and the Highlights video
+          button on the results shows when it&apos;s ready.
+        </p>
+      )}
     </div>
   );
 }
