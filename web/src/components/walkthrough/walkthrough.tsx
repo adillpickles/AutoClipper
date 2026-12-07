@@ -357,6 +357,33 @@ interface Rest {
   endsEarly?: () => boolean;
   keepSpotlight: boolean;
   advance: boolean;
+  /** Where the waiting dots sit: the middle of the card that just stepped aside. */
+  dotsAt: { x: number; y: number } | null;
+}
+
+/**
+ * Three small dots where the next card will show, while the walkthrough steps aside: something
+ * is coming. No words, no dim, no clicks; still with reduced motion.
+ */
+function WaitingDots({ at }: { at: { x: number; y: number } }) {
+  return (
+    <div
+      aria-hidden="true"
+      data-walkthrough-waiting=""
+      className="pointer-events-none fixed z-[70] -translate-x-1/2 -translate-y-1/2"
+      style={{ top: at.y, left: at.x }}
+    >
+      <div className="flex items-center gap-1.5 rounded-pill border border-border-strong bg-surface-elevated px-3 py-2.5 motion-safe:animate-scrim-in">
+        {[0, 1, 2].map((dot) => (
+          <span
+            key={dot}
+            className="size-1.5 rounded-pill bg-ink-secondary opacity-60 motion-safe:animate-tour-dot"
+            style={{ animationDelay: `${dot * 160}ms` }}
+          />
+        ))}
+      </div>
+    </div>
+  );
 }
 
 /** A key cap in the card's key hints. */
@@ -424,7 +451,24 @@ export function Walkthrough({
   // again (a page trigger re-checked) while it rests.
   const [rest, setRest] = useState<Rest | null>(null);
   const restRef = useRef<Rest | null>(null);
-  const startRest = useCallback((next: Rest) => {
+  const startRest = useCallback((rest: Omit<Rest, "dotsAt">) => {
+    // The dots go where the card was: the next one shows there or near it.
+    const card = cardRef.current?.getBoundingClientRect();
+    // A phone's card docked along the top: its top edge, clear of a clip that opens below.
+    const dockedTop =
+      card !== undefined &&
+      window.innerWidth < DOCK_BELOW_PX &&
+      card.top <= EDGE_PX + 1;
+    const next: Rest = {
+      ...rest,
+      dotsAt:
+        card && card.width > 0
+          ? {
+              x: card.left + card.width / 2,
+              y: dockedTop ? card.top + 20 : card.top + card.height / 2,
+            }
+          : null,
+    };
     restRef.current = next;
     setRest(next);
   }, []);
@@ -778,21 +822,31 @@ export function Walkthrough({
   }, [target.element]);
 
   if (!mounted) return null;
-  if (liveRest !== null && active && liveRest.keepSpotlight && target.spot) {
-    // Watching what the step asked for: it stays lit, the rest stays dim, nothing else shows.
-    const lit = target.spot;
+  if (liveRest !== null && active) {
+    // Stepping aside: dots where the next card comes. Watching what the step asked for, it stays
+    // lit and the rest stays dim; otherwise nothing is dimmed.
+    const lit = liveRest.keepSpotlight ? target.spot : null;
+    const dotsAt = liveRest.dotsAt ?? {
+      x: viewport.width / 2,
+      y: viewport.height / 2,
+    };
     return createPortal(
-      <div
-        aria-hidden="true"
-        data-walkthrough-spotlight=""
-        className={SPOTLIGHT_CLASS}
-        style={{
-          top: lit.top - RING_GAP,
-          left: lit.left - RING_GAP,
-          width: lit.width + RING_GAP * 2,
-          height: lit.height + RING_GAP * 2,
-        }}
-      />,
+      <>
+        {lit && (
+          <div
+            aria-hidden="true"
+            data-walkthrough-spotlight=""
+            className={SPOTLIGHT_CLASS}
+            style={{
+              top: lit.top - RING_GAP,
+              left: lit.left - RING_GAP,
+              width: lit.width + RING_GAP * 2,
+              height: lit.height + RING_GAP * 2,
+            }}
+          />
+        )}
+        <WaitingDots at={dotsAt} />
+      </>,
       dialogOverlayHost ?? document.body,
     );
   }

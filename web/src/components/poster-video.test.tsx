@@ -107,6 +107,53 @@ describe("PosterVideo", () => {
     expect(document.activeElement).toBe(screen.getByRole("status"));
   });
 
+  it("shows a spinner from Play until the first frames, and loads the pop-up's player at once", async () => {
+    poster.clipPoster.mockResolvedValue("data:image/jpeg;base64,BBBB");
+    const play = vi
+      .spyOn(HTMLMediaElement.prototype, "play")
+      .mockImplementation(() => Promise.resolve());
+    const { container } = render(
+      <div className="relative">
+        <PosterVideo label="Clip 1" src="/c.mp4" controls="on-play" eager />
+      </div>,
+    );
+    await act(async () => {});
+    const video = container.querySelector("video") as HTMLVideoElement;
+    // Eager: it loads now, not on Play, even with its poster in.
+    expect(video.getAttribute("preload")).toBe("auto");
+
+    fireEvent.click(screen.getByRole("button", { name: /^play clip 1$/i }));
+    expect(play).toHaveBeenCalledTimes(1);
+    // jsdom's readyState is 0: no frames yet.
+    fireEvent.play(video);
+    expect(screen.getByTestId("video-starting")).toBeTruthy();
+    expect(video.hasAttribute("controls")).toBe(true);
+    fireEvent.playing(video);
+    expect(screen.queryByTestId("video-starting")).toBeNull();
+  });
+
+  it("brings the play button back when the browser refuses to play", async () => {
+    poster.clipPoster.mockResolvedValue("data:image/jpeg;base64,BBBB");
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() =>
+      Promise.reject(new DOMException("No", "NotAllowedError")),
+    );
+    const { container } = render(
+      <div className="relative">
+        <PosterVideo label="Clip 1" src="/c.mp4" controls="on-play" />
+      </div>,
+    );
+    await act(async () => {});
+    expect(container.querySelector("video")!.getAttribute("preload")).toBe(
+      "none",
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^play clip 1$/i }));
+    await act(async () => {});
+    expect(screen.getByRole("button", { name: /^play clip 1$/i })).toBeTruthy();
+    expect(container.querySelector("video")!.hasAttribute("controls")).toBe(
+      false,
+    );
+  });
+
   it("tells the parent about a failure and drops the placeholder when it handles it", async () => {
     poster.clipPoster.mockReturnValue(new Promise<string>(() => {}));
     const onFailed = vi.fn();

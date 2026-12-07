@@ -128,9 +128,27 @@ test("opening the sample starts the tour, and each action step waits for the act
     .locator('button[aria-label^="Play"]')
     .first()
     .click();
-  // While the clip plays, the player stays lit (the page around it dims) and no card covers it.
+  // One click on the big button plays it: it isn't paused and its time moves on.
+  const tourVideo = results.clipDialog
+    .first()
+    .locator('[data-tour="clip-player"] video')
+    .first();
+  await expect
+    .poll(() =>
+      tourVideo.evaluate((el: HTMLVideoElement) => !el.paused && !el.ended),
+    )
+    .toBe(true);
+  const startedAt = await tourVideo.evaluate(
+    (el: HTMLVideoElement) => el.currentTime,
+  );
+  await expect
+    .poll(() => tourVideo.evaluate((el: HTMLVideoElement) => el.currentTime))
+    .toBeGreaterThan(startedAt + 0.2);
+  // While the clip plays, the player stays lit (the page around it dims) and no card covers it;
+  // three dots show where the next card will come, taking no clicks.
   await expect(sample.tour).toBeHidden();
   await expect(sample.tourSpotlight).toHaveCount(1);
+  await expect(sample.tourWaiting).toBeVisible();
   const player = await results.clipDialog
     .first()
     .locator('[data-tour="clip-player"]')
@@ -450,6 +468,44 @@ test("both jobs work, direct-link reloads stay healthy, and unsupported setup/se
   expect(seen.errors).toEqual([]);
   expect(seen.outside).toEqual([]);
   expect(seen.apiCalls).toEqual([]);
+});
+
+test("on a slow connection the pop-up's clip is ready before Play, and one click plays it", async ({
+  page,
+  context,
+  baseURL,
+}) => {
+  const seen = watch(page, baseURL!);
+  await tourSeen(page);
+  const cdp = await context.newCDPSession(page);
+  await cdp.send("Network.enable");
+  await cdp.send("Network.emulateNetworkConditions", {
+    offline: false,
+    latency: 300,
+    downloadThroughput: (1.5 * 1e6) / 8,
+    uploadThroughput: (1 * 1e6) / 8,
+  });
+  await page.goto(`/jobs/${JOB_A}/results?clip=c004`);
+  const dialog = resultsPage(page).clipDialog.first();
+  const video = dialog.locator("video").first();
+  // It loads as the pop-up opens, before anyone presses Play.
+  await expect
+    .poll(() => video.evaluate((el: HTMLVideoElement) => el.readyState), {
+      timeout: 20_000,
+    })
+    .toBeGreaterThanOrEqual(3);
+  await dialog.locator('button[aria-label^="Play"]').click();
+  await expect
+    .poll(
+      () =>
+        video.evaluate((el: HTMLVideoElement) =>
+          el.paused ? -1 : el.currentTime,
+        ),
+      { timeout: 3_000 },
+    )
+    .toBeGreaterThan(0.2);
+  expect(seen.errors).toEqual([]);
+  expect(seen.outside).toEqual([]);
 });
 
 test("clips advance playback in Chromium and complete file downloads", async ({

@@ -427,12 +427,24 @@ describe("Walkthrough", () => {
 
     const pressed = Date.now();
     fireEvent.click(screen.getByText("The second thing"));
-    // Nothing covers what they just did: no card, no dim.
+    // Nothing covers what they just did: no card, no dim. Three dots say the next card is
+    // coming, where the card was, and take no clicks.
     await waitFor(() => expect(card()).toBeNull());
     expect(document.querySelector("[data-walkthrough-spotlight]")).toBeNull();
     expect(status()).toBe("running:0");
+    const dots = document.querySelector<HTMLElement>(
+      "[data-walkthrough-waiting]",
+    );
+    expect(dots).not.toBeNull();
+    expect(dots!.className).toContain("pointer-events-none");
+    expect(dots!.textContent).toBe("");
+    expect(dots!.querySelectorAll("span")).toHaveLength(3);
+    // jsdom lays the card out at the target's mocked box: (100, 100), 80 × 40.
+    expect(dots!.style.left).toBe("140px");
+    expect(dots!.style.top).toBe("120px");
 
     await screen.findByRole("heading", { name: "End" });
+    expect(document.querySelector("[data-walkthrough-waiting]")).toBeNull();
     expect(Date.now() - pressed).toBeGreaterThanOrEqual(REST_MS - 50);
   });
 
@@ -466,6 +478,7 @@ describe("Walkthrough", () => {
     expect(spot).not.toBeNull();
     expect(spot!.style.top).toBe("94px");
     expect(ring()).toBeNull();
+    expect(document.querySelector("[data-walkthrough-waiting]")).not.toBeNull();
 
     await new Promise((resolve) => setTimeout(resolve, REST_MS + 300));
     expect(card()).toBeNull();

@@ -16,6 +16,8 @@ export function samplePage(page: Page) {
     /** What an action step asks for while Next is off ("Press play to continue"). */
     tourHint: tour.locator("[data-walkthrough-hint]"),
     tourSpotlight: page.locator("[data-walkthrough-spotlight]"),
+    /** The dots that show while the tour waits to show its next card. */
+    tourWaiting: page.locator("[data-walkthrough-waiting]"),
     tourNext: tour.getByRole("button", { name: /^next$/i }),
     tourBack: tour.getByRole("button", { name: /^back$/i }),
     tourDone: tour.getByRole("button", { name: /^done$/i }),

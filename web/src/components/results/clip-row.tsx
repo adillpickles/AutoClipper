@@ -176,6 +176,8 @@ export const ClipRow = memo(function ClipRow({
       clip={clip}
       onRetry={() => onRetry(candidate)}
       onRender={onRender ? () => onRender(candidate) : undefined}
+      // The pop-up's one player starts loading when it opens, so Play starts at once.
+      eager={inDialog}
       className={
         inDialog
           ? `h-[min(60dvh,36rem)] w-auto lg:rounded-none! ${CARD_HEIGHT}`
