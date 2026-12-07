@@ -379,7 +379,11 @@ function ResultsView({
   useEffect(() => {
     if (resumeId === null || !idle || highlightsOpen || highlightsBusy())
       return;
-    followHighlights(() => getApiClient().getHighlights(resumeId), null);
+    followHighlights(
+      () => getApiClient().getHighlights(resumeId),
+      null,
+      resumeId,
+    );
   }, [resumeId, idle, highlightsOpen, followHighlights, highlightsBusy]);
   // Clips on their way (asked for, queued or rendering): idle, failed or unavailable ones aren't.
   const rendering = top.filter((c) =>

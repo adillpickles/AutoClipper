@@ -12,7 +12,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { Activity } from "react";
+import { Activity, StrictMode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { ResultsScreen } from "@/components/results-screen";
@@ -248,6 +248,60 @@ it("keeps following a render that's still going when the results page is shown a
     expect(getHighlights.mock.calls.length).toBeGreaterThan(asked),
   );
   expect(toolbarState()).toBe("rendering");
+  advance(10 * 60_000);
+  await waitFor(() => expect(toolbarState()).toBe("ready"), { timeout: 3000 });
+}, 20_000);
+
+it("keeps the job's own highlights video on the toolbar after the editor and back under StrictMode (#352)", async () => {
+  // `next dev` (the demo script) runs StrictMode, which runs effects twice when a hidden page is
+  // shown again. A job that asked for a highlights video: the server queued it when the analysis
+  // finished, and it's still rendering when the results page opens. The mock queues a job's
+  // automatic renders only when told how many clips it makes (as the app's mock mode does).
+  state.client = createMockClient(() => now, undefined, { autoExportTop: 10 });
+  const { job } = await state.client.createJob({
+    vod: "9000000353",
+    outputs: { clips: false, highlights: true },
+  });
+  state.jobId = job.job_id;
+  startAt(`/jobs/${job.job_id}/results`);
+  // Past the analysis, then back to just after it finished.
+  now += 10 * 60_000;
+  const finished = await state.client.getJob(job.job_id);
+  now = Date.parse(finished.finished_at!) + 100;
+  const page = (mode: "visible" | "hidden") => (
+    <StrictMode>
+      <Activity mode={mode}>
+        <ResultsScreen />
+      </Activity>
+    </StrictMode>
+  );
+  const { rerender } = render(page("visible"));
+
+  // The dialog opens on the job's own video and follows it; then it's closed.
+  fireEvent.click(await highlightsButton());
+  expect(
+    await screen.findByText(
+      /It starts on its own|Rendering your highlights video\./,
+      undefined,
+      { timeout: 5000 },
+    ),
+  ).toBeTruthy();
+  advance(MOCK_RENDER_STEP_MS * 1.5);
+  await screen.findByText("Rendering your highlights video.");
+  closeDialog();
+  await waitFor(() => expect(toolbarState()).toBe("rendering"));
+
+  // Edit clip, then Back while it still renders: the toolbar keeps showing it.
+  await act(async () => {
+    rerender(page("hidden"));
+  });
+  await act(async () => {
+    rerender(page("visible"));
+  });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(toolbarState()).toBe("rendering");
+
+  // And it turns ready when the server finishes it, with no reload.
   advance(10 * 60_000);
   await waitFor(() => expect(toolbarState()).toBe("ready"), { timeout: 3000 });
 }, 20_000);

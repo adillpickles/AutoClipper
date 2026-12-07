@@ -50,11 +50,14 @@ export interface HighlightsRenderControl {
   isBusy: () => boolean;
   /**
    * Start or pick up a render with `first`, then poll it until it's done or failed. `request`
-   * is what it was asked for, kept for Try again and Adjust the moments. Ignored while busy.
+   * is what it was asked for, kept for Try again and Adjust the moments. `highlightsId`: the
+   * render's ID when the caller already knows it (picking one up), so it's never lost if the
+   * holder hides before `first` answers. Ignored while busy.
    */
   follow: (
     first: () => Promise<HighlightsVideo>,
     request: CreateHighlightsRequest | null,
+    highlightsId?: string | null,
   ) => void;
 }
 
@@ -106,11 +109,12 @@ export function useHighlightsRender(): HighlightsRenderControl {
     (
       first: () => Promise<HighlightsVideo>,
       request: CreateHighlightsRequest | null,
+      highlightsId: string | null = null,
     ) => {
       if (running.current) return;
       running.current = true;
       const mine = ++generation.current;
-      inFlight.current = { highlightsId: null, request };
+      inFlight.current = { highlightsId, request };
       setRender({ phase: "starting", request });
       const client = getApiClient();
       const stopped = () => !alive.current || generation.current !== mine;
@@ -162,9 +166,11 @@ export function useHighlightsRender(): HighlightsRenderControl {
 
   // Hiding or unmounting the holder stops the polling and cancels the pending wait, remembering
   // a render that was still on its way. Showing it again (back from the editor, or StrictMode's
-  // remount in development) follows that render on from where it was, by its ID. One cut off
-  // before the server answered has no ID yet: the state goes back to idle, so the holder finds it
-  // again among the job's highlights videos, as on a fresh page.
+  // remount in development) follows that render on from where it was, by its ID, which is kept
+  // from the start, so StrictMode's second run (`next dev`, the demo script) picks it up again
+  // too. One cut off before the server answered has no ID yet: it's asked for again, and the
+  // server hands back the same render for the same request (contract § 7.1), so nothing renders
+  // twice. With neither (never the case today), the state goes back to idle, as on a fresh page.
   useEffect(() => {
     alive.current = true;
     const resume = cutOff.current;
@@ -172,7 +178,17 @@ export function useHighlightsRender(): HighlightsRenderControl {
     if (resume !== null) {
       const { highlightsId, request } = resume;
       if (highlightsId !== null) {
-        follow(() => getApiClient().getHighlights(highlightsId), request);
+        follow(
+          () => getApiClient().getHighlights(highlightsId),
+          request,
+          highlightsId,
+        );
+      } else if (request !== null) {
+        follow(
+          async () =>
+            (await getApiClient().createHighlights(request)).highlights,
+          request,
+        );
       } else {
         setRender({ phase: "idle" });
       }

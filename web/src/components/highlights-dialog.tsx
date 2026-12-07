@@ -366,14 +366,15 @@ export function HighlightsDialog({
     0,
   );
 
-  /** Start or pick up a render with `first`, and show it. */
+  /** Start or pick up a render with `first` (`highlightsId` when it's known), and show it. */
   function follow(
     first: () => Promise<HighlightsVideo>,
     request: CreateHighlightsRequest | null,
+    highlightsId: string | null = null,
   ) {
     if (control.isBusy()) return;
     setView("render");
-    control.follow(first, request);
+    control.follow(first, request, highlightsId);
   }
 
   /** Ask for `request`, by default the picker's moments, order and captions. */
@@ -441,6 +442,8 @@ export function HighlightsDialog({
             ? (await getApiClient().createHighlights(promote)).highlights
             : video,
         promote ?? requestOf(video),
+        // Asking again for a waiting automatic video hands back this same one (§ 6.1a).
+        video.highlights_id,
       );
     },
   );
