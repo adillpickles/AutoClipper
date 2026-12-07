@@ -1204,7 +1204,7 @@ def _extra_model_features(
         if not audio_events_available():
             raise _ScorerUnavailable(
                 f"the {scorer.name} model needs sound-event features; install them with "
-                "`uv sync --extra audio-events`",
+                "`uv sync --extra captions --extra audio-events`",
                 ("audio",),
             )
         try:

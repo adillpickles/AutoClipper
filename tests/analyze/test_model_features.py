@@ -127,7 +127,8 @@ def test_sound_events_need_the_optional_extra(
         )
 
     monkeypatch.setattr(analyze, "audio_events_available", lambda: False)
-    with pytest.raises(analyze._ScorerUnavailable, match="uv sync --extra audio-events"):  # pyright: ignore[reportPrivateUsage]
+    hint = "uv sync --extra captions --extra audio-events"
+    with pytest.raises(analyze._ScorerUnavailable, match=hint):  # pyright: ignore[reportPrivateUsage]
         extra()
 
     def broken(*_: object, **__: object) -> pl.DataFrame:
