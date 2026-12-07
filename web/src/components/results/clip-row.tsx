@@ -176,6 +176,8 @@ export const ClipRow = memo(function ClipRow({
       clip={clip}
       onRetry={() => onRetry(candidate)}
       onRender={onRender ? () => onRender(candidate) : undefined}
+      // The pop-up's one player starts loading when it opens, so Play starts at once.
+      eager={inDialog}
       className={
         inDialog
           ? `h-[min(60dvh,36rem)] w-auto lg:rounded-none! ${CARD_HEIGHT}`
@@ -208,7 +210,12 @@ export const ClipRow = memo(function ClipRow({
 
   if (!inDialog) {
     return (
-      <article data-testid="clip-row" className="flex min-w-0 gap-4 sm:gap-5">
+      <article
+        data-testid="clip-row"
+        data-tour-candidate={candidate.candidate_id}
+        data-tour-rank={candidate.rank}
+        className="flex min-w-0 gap-4 sm:gap-5"
+      >
         <div className="relative shrink-0 self-start">
           {player}
           {score !== undefined && (
@@ -259,7 +266,10 @@ export const ClipRow = memo(function ClipRow({
           {header}
         </div>
       )}
-      <div className="flex justify-center px-4 lg:col-start-1 lg:row-span-3 lg:row-start-1 lg:bg-surface-media lg:px-0">
+      <div
+        data-tour="clip-player"
+        className="flex justify-center px-4 lg:col-start-1 lg:row-span-3 lg:row-start-1 lg:bg-surface-media lg:px-0"
+      >
         {player}
       </div>
       <div className="flex min-w-0 flex-1 flex-col gap-5 px-4 pt-5 pb-6 lg:col-start-2 lg:row-start-2 lg:overflow-y-auto lg:px-6 lg:pt-1">
@@ -274,13 +284,16 @@ export const ClipRow = memo(function ClipRow({
           />
         </h2>
         {watch}
-        <div className="flex items-start gap-4">
-          {score !== undefined && <ScoreRing value={score} size="lg" />}
-          <GradeList grades={grades} className="flex-1 pt-0.5" />
+        {/* Why it was picked: the score, the grades and the reason (the sample tour's stop). */}
+        <div data-tour="clip-why" className="flex flex-col gap-5">
+          <div className="flex items-start gap-4">
+            {score !== undefined && <ScoreRing value={score} size="lg" />}
+            <GradeList grades={grades} className="flex-1 pt-0.5" />
+          </div>
+          <p className="text-label leading-6 text-pretty break-words text-ink-primary/90">
+            {summary}
+          </p>
         </div>
-        <p className="text-label leading-6 text-pretty break-words text-ink-primary/90">
-          {summary}
-        </p>
         <ClipDetails details={details} />
         {layoutNote && (
           <p className="flex items-start gap-2 text-sm text-pretty text-ink-tertiary">

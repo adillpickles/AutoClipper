@@ -76,6 +76,12 @@ Paste a Twitch VOD link; AutoClipper reads the chat and audio and comes back wit
 
 Ranking today uses chat activity and loudness. The trained scorers (logistic regression and LightGBM) are built. Trained on the real dataset, both are inconclusive against the baselines so far ([exp-005](experiments/exp-005-logreg/README.md), [exp-006](experiments/exp-006-lightgbm/README.md)).
 
+## Get it
+
+**Windows 10 or 11:** download `AutoClipper-Setup.exe` from [GitHub Releases](https://github.com/adillpickles/AutoClipper/releases) once the first release is out, and run it. No admin rights needed. The [Windows guide](docs/user/windows-app.md) covers the "Windows protected your PC" prompt, the first launch, adding your Twitch keys and uninstalling.
+
+**macOS, Linux, or from source:** see [First local run](#first-local-run).
+
 ## Start here (humans and AI agents)
 
 Start with the task guide and current state, then read what's relevant:

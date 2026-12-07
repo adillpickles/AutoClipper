@@ -71,15 +71,19 @@ from autoclipper.analysis import (
     AnalysisResult,
     AnalysisWarning,
     Candidate,
+    RuleAdjustment,
     ScorerInfo,
+    ViewerMoment,
     VodSummary,
+    WindowScores,
+    WindowSignals,
 )
 from autoclipper.export.captions import DEFAULT_MODEL as DEFAULT_WHISPER_MODEL
 from autoclipper.export.captions import Transcriber
 from autoclipper.export.timeline import corrected_duration_s
 from autoclipper.features.activity import timeline_activity
 from autoclipper.features.audio import FEATURE_COLUMNS as AUDIO_FEATURE_COLUMNS
-from autoclipper.features.audio import compute_audio_features
+from autoclipper.features.audio import STD_FLOOR_RMS, compute_audio_features
 from autoclipper.features.chat import FEATURE_COLUMNS as CHAT_FEATURE_COLUMNS
 from autoclipper.features.chat import Lexicon, compute_chat_features
 from autoclipper.features.speech import (
@@ -111,7 +115,7 @@ from autoclipper.models.baselines import ChatLoudness, ChatSpike, Loudness
 from autoclipper.models.candidates import (
     MomentInput,
     candidate_params_for,
-    generate_candidates,
+    generate_candidates_with_trace,
 )
 from autoclipper.models.explain import candidate_stats, explain_candidates
 from autoclipper.models.ranking_rules import (
@@ -504,6 +508,7 @@ def analyze_vod(
     clips_entry = catalog.get(("clips", video_id))
     clips_ok = clips_entry is not None and clips_entry.status == "ok" and snapshot is not None
     moments: list[MomentInput] = []
+    viewer_moments: tuple[ViewerMoment, ...] | None = None
     n_viewer_clips_total: int | None = None
     if clips_ok and snapshot is not None:
         n_viewer_clips_total = int(
@@ -511,7 +516,9 @@ def analyze_vod(
                 (pl.col("video_id") == video_id) & pl.col("vod_offset_s").is_not_null()
             )["clip_id"].n_unique()
         )
-        moments = _moments_of(snapshot.clips, video_id, span)
+        all_moments = _moments_of(snapshot.clips, video_id, None)
+        viewer_moments = _viewer_moments_of(all_moments, vod.duration_s)
+        moments = _moments_in(all_moments, video_id, span)
         incomplete = snapshot.manifest.get("complete") is False or bool(
             snapshot.manifest.get("saturated_ranges")
         )
@@ -621,6 +628,7 @@ def analyze_vod(
     audio_wav: Path | None = None
     ruled: RuledScores | None = None
     flags: dict[str, tuple[str, ...]] = {}
+    window_scores: WindowScores | None = None
     if scored is None:  # neither signal family arrived, and moments exist
         # Viewer-clip moments alone rank, in stream order; the scorer field records that
         # no signal scored anything (a zero score everywhere would invent a peak at 0 s).
@@ -630,6 +638,7 @@ def analyze_vod(
         )
     else:
         scores, scorer, run_id = scored
+        base_scores = scores
         scorer_info = ScorerInfo(kind=scorer.kind, name=scorer.name, run_id=run_id)
         features = _feature_frame(chat_features, audio_features)
         if use_rules:
@@ -639,9 +648,9 @@ def analyze_vod(
             scores = ruled.scores
         audio_wav = normalized_audio_path(data_dir, video_id) if audio_ok else None
         ranked_scores = scores
-        candidates = _timed(
+        candidates, window_scores = _timed(
             "candidates",
-            lambda: generate_candidates(
+            lambda: generate_candidates_with_trace(
                 ranked_scores,
                 duration_s=vod.duration_s,
                 features=features,
@@ -649,10 +658,15 @@ def analyze_vod(
                 audio_path=audio_wav,
                 params=candidate_params,
                 bounds_s=span,
+                rules_applied=ruled is not None,
             ),
         )
         if ruled is not None:
             flags = candidate_flags(candidates, ruled)
+        if window_scores is not None:
+            window_scores = _with_walkthrough(
+                window_scores, ranked_scores, base_scores, ruled, chat_features, audio_features
+            )
     if include_speech_features and candidates:
         if not audio_ok:
             add_warning(
@@ -743,6 +757,8 @@ def analyze_vod(
             ),
         ),
         analysis_range=None if span is None else AnalysisRange(start_s=span[0], end_s=span[1]),
+        window_scores=window_scores,
+        viewer_moments=viewer_moments,
     )
     path = result_path(artifacts_dir, video_id, out_path)
     _write_result(path, result)
@@ -1098,6 +1114,12 @@ def _moments_of(
         )
         for row in merged.moments.iter_rows(named=True)
     ]
+    return _moments_in(moments, video_id, span)
+
+
+def _moments_in(
+    moments: list[MomentInput], video_id: str, span: tuple[float, float] | None
+) -> list[MomentInput]:
     if span is None:
         return moments
     inside = [m for m in moments if m.start_s < span[1] and m.end_s > span[0]]
@@ -1108,6 +1130,23 @@ def _moments_of(
             len(moments) - len(inside),
         )
     return inside
+
+
+def _viewer_moments_of(
+    moments: Sequence[MomentInput], duration_s: float
+) -> tuple[ViewerMoment, ...]:
+    """Merged viewer-clip moments across the VOD, clamped to ``[0, duration_s]`` (#354)."""
+    out: list[ViewerMoment] = []
+    for m in moments:
+        if not m.clip_ids:
+            continue
+        start_s = max(0.0, min(float(m.start_s), duration_s))
+        end_s = min(float(m.end_s), duration_s)
+        if end_s <= start_s:
+            continue
+        out.append(ViewerMoment(start_s=start_s, end_s=end_s, n_clips=len(m.clip_ids)))
+    out.sort(key=lambda vm: (vm.start_s, vm.end_s))
+    return tuple(out)
 
 
 def _feature_frame(
@@ -1124,6 +1163,81 @@ def _feature_frame(
     chat = chat_features.select("window_id", *CHAT_FEATURE_COLUMNS)
     audio = audio_features.select("window_id", *AUDIO_FEATURE_COLUMNS)
     return chat.join(audio, on="window_id", how="full", coalesce=True)
+
+
+def _with_walkthrough(
+    trace: WindowScores,
+    ranked: pl.DataFrame,
+    base: pl.DataFrame,
+    ruled: RuledScores | None,
+    chat_features: pl.DataFrame | None,
+    audio_features: pl.DataFrame | None,
+) -> WindowScores:
+    """`trace` with the numbers each window's score was made from (#354, api-contract § 4.1).
+
+    `ranked` holds the scores candidate generation saw (after the rules) and `base` the
+    scorer's own; both are keyed by ``window_id``, in the trace's window order once sorted by
+    start. The signals are the scorer's inputs: ``chat_msg_rate`` and ``audio_rms_max`` with
+    their VOD z-scores, ``None`` where the scorer counted a signal as 0 (Twitch-muted audio,
+    lost chat).
+    """
+    order = ranked.select("window_id", "start_s").sort("start_s").select("window_id")
+    if order.height != len(trace.scores):
+        return trace
+
+    def column(frame: pl.DataFrame, name: str) -> list[float | None]:
+        joined = order.join(
+            frame.select("window_id", name), on="window_id", how="left", maintain_order="left"
+        )
+        return [
+            float(v) if v is not None and math.isfinite(v) else None
+            for v in joined[name].cast(pl.Float64).to_list()
+        ]
+
+    update: dict[str, object] = {}
+    if ruled is not None and ruled.median is not None:
+        update["base_scores"] = tuple(v if v is not None else 0.0 for v in column(base, "score"))
+        update["rules_median"] = ruled.median
+        index_of = {wid: i for i, wid in enumerate(order["window_id"].to_list())}
+        update["rule_adjustments"] = tuple(
+            RuleAdjustment(window_index=index_of[wid], flags=flags, factor=ruled.factors[wid])
+            for wid, flags in sorted(ruled.flags.items(), key=lambda item: index_of[item[0]])
+            if wid in index_of and wid in ruled.factors
+        )
+    signals: dict[str, object] = {}
+    if chat_features is not None and {"chat_msg_rate", "chat_msg_rate_z"} <= set(
+        chat_features.columns
+    ):
+        rate = chat_features["chat_msg_rate"].cast(pl.Float64)
+        signals |= {
+            "chat_rate": tuple(column(chat_features, "chat_msg_rate")),
+            "chat_z": tuple(column(chat_features, "chat_msg_rate_z")),
+            "chat_mean": float(rate.mean() or 0.0),  # pyright: ignore[reportArgumentType]
+            "chat_std": float(rate.std(ddof=0) or 0.0),  # pyright: ignore[reportArgumentType]
+        }
+    if audio_features is not None and {"audio_rms_max", "audio_rms_max_z"} <= set(
+        audio_features.columns
+    ):
+        loud = audio_features["audio_rms_max"].cast(pl.Float64)
+        muted = (
+            audio_features.select("window_id", muted=pl.col("audio_is_muted").fill_null(0.0) == 1.0)
+            if "audio_is_muted" in audio_features.columns
+            else audio_features.select("window_id", muted=pl.lit(False))
+        )
+        used = audio_features.join(muted, on="window_id").select(
+            "window_id",
+            z=pl.when(pl.col("muted")).then(None).otherwise(pl.col("audio_rms_max_z")),
+        )
+        std = float(loud.std(ddof=0) or 0.0)  # pyright: ignore[reportArgumentType]
+        signals |= {
+            "loudness": tuple(column(audio_features, "audio_rms_max")),
+            "loudness_z": tuple(column(used, "z")),
+            "loudness_mean": float(loud.mean() or 0.0),  # pyright: ignore[reportArgumentType]
+            "loudness_std": max(std, STD_FLOOR_RMS),
+        }
+    if signals:
+        update["signals"] = WindowSignals.model_validate(signals)
+    return trace.model_copy(update=update) if update else trace
 
 
 def _with_window_bounds(scores: pl.DataFrame, windows: pl.DataFrame) -> pl.DataFrame:

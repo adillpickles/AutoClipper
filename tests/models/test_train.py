@@ -44,8 +44,12 @@ def config(model: str, **extra: object) -> TrainConfig:
     return TrainConfig(dataset_version=VERSION, model=model, **extra)  # pyright: ignore[reportArgumentType]
 
 
-def run(pilot: Path, tmp_path: Path, cfg: TrainConfig, run_id: str = "r1", **kw: bool) -> Path:
-    return train(cfg, data_dir=pilot, artifacts_dir=tmp_path / "artifacts", run_id=run_id, **kw)
+def run(
+    pilot: Path, tmp_path: Path, cfg: TrainConfig, run_id: str = "r1", *, force: bool = False
+) -> Path:
+    return train(
+        cfg, data_dir=pilot, artifacts_dir=tmp_path / "artifacts", run_id=run_id, force=force
+    )
 
 
 def dataset_table(pilot: Path, name: str) -> pl.DataFrame:

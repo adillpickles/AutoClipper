@@ -32,6 +32,18 @@ export function requestErrorMessage(error: unknown): string {
 export const TWITCH_CREDENTIALS_DOCS_URL =
   "https://github.com/adillpickles/AutoClipper/blob/main/docs/development/setup.md#twitch-credentials";
 
+/** The Windows app's own steps for adding the Twitch keys. */
+export const WINDOWS_APP_KEYS_DOCS_URL =
+  "https://github.com/adillpickles/AutoClipper/blob/main/docs/user/windows-app.md#add-your-twitch-keys";
+
+/** Where the Windows app keeps its settings, as a user would type it into File Explorer. */
+export const WINDOWS_APP_ENV_FILE = "%LOCALAPPDATA%\\AutoClipper\\.env";
+
+/** Whether this is the installed Windows app (its build sets `NEXT_PUBLIC_DESKTOP_APP=1`). */
+export function isDesktopApp(): boolean {
+  return process.env.NEXT_PUBLIC_DESKTOP_APP === "1";
+}
+
 /** The plain-words body of a `twitch_credentials_missing` error; the setting names go behind an (i). */
 export const TWITCH_CREDENTIALS_MESSAGE =
   "AutoClipper needs your Twitch app's Client ID and Secret to read from Twitch. Add them, restart AutoClipper, then try again.";

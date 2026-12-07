@@ -12,12 +12,13 @@ streamers of one saved fold (labeling.md § 8) and writes ``artifacts/models/<ru
 
 Only windows that are `train_eligible` are used (confident positives and negatives; buffer
 windows and immature captures are left out), weighted by ``sample_weight`` and then class
-balanced. The validation streamer's metrics are reported; the test streamer's windows are never
-read, so nothing here can be tuned on test (modeling-plan.md § 4). Results are produced and
+balanced. The validation streamer's metrics are reported. The test streamer's rows are never
+loaded: the tables' bytes are hashed, then only the training and validation streamers' rows are
+read (`autoclipper.labels.allowed` gives the exact boundary), so nothing here can be tuned on test
+(modeling-plan.md § 4). Results are produced and
 reported through `autoclipper evaluate` (experiments.md), not here.
 """
 
-import hashlib
 import json
 import logging
 import platform
@@ -38,6 +39,7 @@ from sklearn.metrics import average_precision_score
 from autoclipper import __version__
 from autoclipper.eval.harness import current_git_sha
 from autoclipper.fsutil import retry_windows_lock
+from autoclipper.labels.allowed import allowed_video_ids, file_sha256, read_allowed
 from autoclipper.labels.splits import validate_version
 from autoclipper.models.base import Scorer, ScorerError, make_scorer
 from autoclipper.models.trained import TrainedScorer
@@ -103,6 +105,7 @@ def train(
     artifacts_dir: Path,
     run_id: str,
     force: bool = False,
+    validation_streamer: str | None = None,
 ) -> Path:
     """Train the configured scorer and save the run; returns the run folder.
 
@@ -112,10 +115,14 @@ def train(
         artifacts_dir: The artifacts root; the run goes in ``models/<run_id>/``.
         run_id: The run folder's name.
         force: Replace an existing run with this ID.
+        validation_streamer: Validate on this one of the fold's training or validation
+            streamers instead, and train on the other three (#346's rotation). The fold's test
+            streamer can't be chosen and stays unused.
 
     Raises:
         ValueError: The dataset is missing, changed or can't be trained on (no positive
-            windows, a bad parameter, an unknown feature to exclude).
+            windows, a bad parameter, an unknown feature to exclude), or
+            `validation_streamer` isn't one of the fold's training or validation streamers.
         RunExistsError: The run folder exists and `force` is false.
     """
     validate_version(config.dataset_version)
@@ -127,10 +134,12 @@ def train(
     manifest = _read_json(split_path)
     folds: list[dict[str, list[str]]] = manifest["folds"]
     fold = folds[config.fold]
+    if validation_streamer is not None:
+        fold = rotate_validation(fold, validation_streamer)
 
-    tables = _load_tables(root, config.dataset_version, manifest)
+    # Only the training and validation streamers' rows are loaded (`autoclipper.labels.allowed`).
+    tables = _load_tables(root, config.dataset_version, manifest, fold["train"] + fold["val"])
     columns = _feature_columns(tables["features"], config)
-    # Only the training and validation streamers' windows are read past this point.
     frame = (
         tables["windows"]
         .select("window_id", "video_id")
@@ -187,7 +196,7 @@ def train(
         "created_at": datetime.now(tz=UTC).isoformat(),
         "model": config.model,
         "dataset_version": config.dataset_version,
-        "dataset_manifest_sha256": _sha256(split_path),
+        "dataset_manifest_sha256": file_sha256(split_path),
         "git_sha": current_git_sha(),
         "seed": config.seed,
         "fold": config.fold,
@@ -214,6 +223,24 @@ def train(
     return out
 
 
+def rotate_validation(fold: dict[str, list[str]], validation: str) -> dict[str, list[str]]:
+    """`fold` with `validation` as its validation streamer and the rest of train and val training.
+
+    The test streamer is kept as it is, so it is never trained or validated on.
+
+    Raises:
+        ValueError: `validation` isn't one of the fold's training or validation streamers.
+    """
+    pool = sorted(set(fold["train"]) | set(fold["val"]))
+    if validation not in pool or validation in fold["test"]:
+        raise ValueError("the validation streamer must be one of the fold's non-test streamers")
+    return {
+        "train": [s for s in pool if s != validation],
+        "val": [validation],
+        "test": list(fold["test"]),
+    }
+
+
 def _read_json(path: Path) -> dict:
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
@@ -224,32 +251,33 @@ def _read_json(path: Path) -> dict:
     return value
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as file:
-        for chunk in iter(lambda: file.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+def _load_tables(
+    root: Path, version: str, manifest: dict, streamers: list[str]
+) -> dict[str, pl.DataFrame]:
+    """Check the tables against the build's hashes, then load `streamers`' rows only.
 
-
-def _load_tables(root: Path, version: str, manifest: dict) -> dict[str, pl.DataFrame]:
-    """Read the dataset tables after checking them against the hashes the build pinned."""
+    The hash reads each file's bytes; the rows come through `autoclipper.labels.allowed`, so no
+    other streamer's VOD, window, label or feature row is materialized.
+    """
     pinned = {Path(o["path"]).name: o["sha256"] for o in manifest["outputs"]}
     directory = root / "processed" / "datasets" / version
-    tables: dict[str, pl.DataFrame] = {}
-    for name, file in (
-        ("windows", "windows"),
-        ("vods", "vods"),
-        ("labels", "window_labels"),
-        ("chat", "features_chat"),
-        ("audio", "features_audio"),
-    ):
+    files = {
+        "windows": "windows",
+        "vods": "vods",
+        "labels": "window_labels",
+        "chat": "features_chat",
+        "audio": "features_audio",
+    }
+    for file in files.values():
         path = directory / f"{file}.parquet"
         if not path.is_file():
             raise ValueError(f"dataset {version} is missing {path}")
-        if pinned.get(path.name) != _sha256(path):
+        if pinned.get(path.name) != file_sha256(path):
             raise ValueError(f"{path} changed since dataset {version} was built")
-        tables[name] = pl.read_parquet(path)
+    video_ids = allowed_video_ids(directory, streamers)
+    tables = {
+        name: read_allowed(directory / f"{file}.parquet", video_ids) for name, file in files.items()
+    }
     tables["features"] = (
         tables.pop("chat")
         .drop("feature_version")

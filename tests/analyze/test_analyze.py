@@ -1608,6 +1608,154 @@ def test_analyze_explanations_preserve_candidate_order_and_scores(
         assert raw.reason is None
 
 
+def test_analyze_writes_window_scores_for_whole_and_ranged_runs(
+    tmp_path: Path, lexicon: Lexicon
+) -> None:
+    """`analyze_vod` records the exact rule-adjusted 10 s rank scores, smoothed curve, raw/kept
+    peaks and candidate peak indices inside the ranked span (#354)."""
+    root = tmp_path / "synthetic"
+    generate_dataset(root, seed=1)
+    vods = pl.read_parquet(root / "processed" / "vods.parquet")
+    video_id = str(vods["video_id"][0])
+    _adapt_clip_snapshot(root, video_id)
+
+    whole = analyze_vod(
+        video_id,
+        data_dir=root,
+        artifacts_dir=tmp_path / "artifacts-whole",
+        tools=IngestTools(),
+        lexicon=lexicon,
+        clock=lambda: NOW,
+    )
+    assert whole.window_scores is not None
+    ws = whole.window_scores
+    assert ws.start_s == 0.0
+    assert ws.window_s == 10.0
+    assert ws.stride_s == 10.0
+    assert len(ws.scores) == whole.n_windows
+    assert len(ws.smoothed) == len(ws.scores)
+    assert ws.rules_applied is True
+    assert set(ws.kept_peak_indices) <= set(ws.peak_indices)
+    by_id = {cp.candidate_id: cp.window_index for cp in ws.candidate_peaks}
+    assert set(by_id) == {c.candidate_id for c in whole.candidates}
+    for cand in whole.candidates:
+        assert ws.scores[by_id[cand.candidate_id]] == cand.score
+    assert whole.viewer_moments is not None
+    assert len(whole.viewer_moments) > 0
+
+    # Non-grid range [13, 78): only the 5 wholly contained VOD-aligned windows [20, 70) are scored,
+    # while `viewer_moments` stays whole-VOD (matching `activity` and `n_viewer_clips_total`).
+    ranged = analyze_vod(
+        video_id,
+        data_dir=root,
+        artifacts_dir=tmp_path / "artifacts-ranged",
+        tools=IngestTools(),
+        lexicon=lexicon,
+        range_start_s=13.0,
+        range_end_s=78.0,
+        clock=lambda: NOW,
+    )
+    assert ranged.n_windows == 5
+    assert ranged.window_scores is not None
+    assert ranged.window_scores.start_s == 20.0
+    assert len(ranged.window_scores.scores) == 5
+    assert ranged.viewer_moments == whole.viewer_moments
+
+
+def test_analyze_saves_the_numbers_each_window_score_is_made_from(
+    tmp_path: Path, lexicon: Lexicon
+) -> None:
+    """The walkthrough fields rebuild every saved score exactly (#354): each z from its value
+    and the VOD's mean and spread, the scorer's sum, then the rules' factor above the median."""
+    from autoclipper.models.ranking_rules import RankingRules
+
+    root = tmp_path / "synthetic"
+    generate_dataset(root, seed=1)
+    vods = pl.read_parquet(root / "processed" / "vods.parquet")
+    video_id = str(vods["video_id"][0])
+    _adapt_clip_snapshot(root, video_id)
+
+    for range_start_s, range_end_s in ((None, None), (13.0, 78.0)):
+        result = analyze_vod(
+            video_id,
+            data_dir=root,
+            artifacts_dir=tmp_path / f"artifacts-{range_start_s}",
+            tools=IngestTools(),
+            lexicon=lexicon,
+            clock=lambda: NOW,
+            # Short edges, so the synthetic stream's first and last 30 s are its start and end.
+            ranking_rules=RankingRules(intro_s=30.0, outro_s=30.0),
+            range_start_s=range_start_s,
+            range_end_s=range_end_s,
+        )
+        assert result.scorer.name == "chat_loudness"
+        ws = result.window_scores
+        assert ws is not None
+        assert ws.signals is not None
+        assert ws.base_scores is not None
+        assert ws.rules_median is not None
+        sig = ws.signals
+        assert sig.chat_rate is not None
+        assert sig.chat_z is not None
+        assert sig.loudness is not None
+        assert sig.loudness_z is not None
+        assert sig.chat_std is not None
+        assert sig.loudness_std is not None
+        assert sig.chat_mean is not None
+        assert sig.loudness_mean is not None
+        n = len(ws.scores)
+        for i in range(n):
+            chat_z, loud_z = sig.chat_z[i], sig.loudness_z[i]
+            rate, loud = sig.chat_rate[i], sig.loudness[i]
+            if chat_z is not None and sig.chat_std >= 1e-9:
+                assert rate is not None
+                assert (rate - sig.chat_mean) / sig.chat_std == pytest.approx(chat_z, abs=1e-9)
+            if loud_z is not None:
+                assert loud is not None
+                assert (loud - sig.loudness_mean) / sig.loudness_std == pytest.approx(
+                    loud_z, abs=1e-9
+                )
+            assert (chat_z or 0.0) + (loud_z or 0.0) == pytest.approx(ws.base_scores[i], abs=1e-9)
+        adjusted = {a.window_index: a for a in ws.rule_adjustments or ()}
+        for i in range(n):
+            base = ws.base_scores[i]
+            if i in adjusted:
+                a = adjusted[i]
+                assert a.flags
+                assert 0 <= a.factor < 1
+                expected = ws.rules_median + a.factor * (base - ws.rules_median)
+                assert ws.scores[i] == pytest.approx(expected, abs=1e-9)
+            else:
+                assert ws.scores[i] == base
+        if range_start_s is None:
+            assert any("stream_start" in a.flags for a in adjusted.values())
+        # The saved result round-trips through the contract's model.
+        again = type(result).model_validate_json(result.model_dump_json())
+        assert again.window_scores == ws
+
+
+def test_analyze_omits_window_scores_for_no_signals_viewer_clip_fallback(
+    tmp_path: Path, chat_binary: Path, lexicon: Lexicon
+) -> None:
+    """When neither chat nor audio arrives, viewer clips rank alone and window_scores is omitted."""
+    result = analyze_vod(
+        VIDEO_ID,
+        data_dir=tmp_path / "data",
+        artifacts_dir=tmp_path / "artifacts",
+        tools=tools(
+            chat_binary,
+            chat=FakeChatTool(returncode=1),
+            downloader=FakeDownloader(None, RuntimeError("no audio")),
+        ),
+        lexicon=lexicon,
+        clock=lambda: NOW,
+    )
+    assert result.scorer.name == "no_signals"
+    assert result.n_windows is None
+    assert result.window_scores is None
+    assert result.candidates
+
+
 def _silence_wav_start(path: Path, seconds: float) -> None:
     """Overwrite the first `seconds` of a 16-bit PCM WAV with digital silence."""
     import wave

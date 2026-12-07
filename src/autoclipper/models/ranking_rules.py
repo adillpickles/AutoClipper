@@ -60,7 +60,7 @@ trained model learns from the chat-v2 participation features itself.
 import logging
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Final
 
@@ -202,10 +202,16 @@ class RuledScores:
         scores: The input rows with ``score`` replaced by the adjusted score.
         flags: ``window_id`` → the flags (from `FLAGS`) that lowered that window's score. A
             window at or below the median, or with no matching rule, is absent.
+        factors: ``window_id`` → the share of its height above `median` a lowered window kept
+            (the product of its flags' factors); the same windows as `flags`.
+        median: The median input score the heights were measured from, or None when no rule
+            ran (rules off, no windows).
     """
 
     scores: pl.DataFrame
     flags: Mapping[str, tuple[str, ...]]
+    factors: Mapping[str, float] = field(default_factory=dict)
+    median: float | None = None
 
 
 def apply_ranking_rules(
@@ -324,6 +330,7 @@ def apply_ranking_rules(
         ids[i]: tuple(flag for flag in FLAGS if matches[flag][i] and factors[flag] < 1.0)
         for i in np.flatnonzero(lowered)
     }
+    kept = {ids[i]: float(factor[i]) for i in np.flatnonzero(lowered)}
     counts = {flag: int(matches[flag].sum()) for flag in FLAGS}
     log.info(
         "ranking rules windows=%d lowered=%d %s",
@@ -331,7 +338,9 @@ def apply_ranking_rules(
         int(lowered.sum()),
         " ".join(f"{flag}={count}" for flag, count in counts.items()),
     )
-    return RuledScores(scores.with_columns(score=pl.Series(adjusted, dtype=pl.Float64)), flags)
+    return RuledScores(
+        scores.with_columns(score=pl.Series(adjusted, dtype=pl.Float64)), flags, kept, baseline
+    )
 
 
 def candidate_flags(

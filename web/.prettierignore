@@ -2,3 +2,6 @@
 package-lock.json
 # Managed by `next dev`, which rewrites its marked block if the formatting differs.
 AGENTS.md
+# The sample sets (git-ignored at the repository root): generated JSON and media (#347).
+public/sample/
+public/sample-test/

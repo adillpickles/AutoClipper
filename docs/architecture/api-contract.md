@@ -594,6 +594,36 @@ Errors: `422 invalid_vod_link` (not a VOD link or ID), `404 vod_unavailable` (Tw
 | `n_windows` | int, optional | 10 s windows scored ([labeling](../data/labeling.md)). Omitted when nothing was scored (no chat or audio, so viewer clips ranked alone). |
 | `activity` | `Activity`, optional | Chat rate and loudness over the whole stream, downsampled for the results timeline (#213). Omitted when neither chat nor audio arrived, and in results saved before it existed; the timeline then draws no curve. |
 | `analysis_range` | `AnalysisRange`, optional | The part of the VOD that was ranked, when the job (or `autoclipper analyze --range`) asked for one (#265): `start_s` and `end_s` (floats, `0 ≤ start_s < end_s ≤ vod.duration_s`), the end already clamped to the VOD's. Omitted for the whole VOD, including a range that covers all of it, and in results saved before it existed. Every candidate lies inside it; `activity`, `n_chat_messages` and `n_viewer_clips_total` still describe the whole VOD, while `n_windows` counts the windows inside the range. |
+| `window_scores` | `WindowScores`, optional | Full-precision per-window rank scores and peak-selection trace inside the ranked span (#354): one score per 10 s window in `ranked_windows` (after the #192 ranking rules when `rules_applied` is true), the recorded smoothed score series used for peak picking, every unique snapped peak window (`peak_indices`), the subset surviving `min_gap_s` non-max suppression (`kept_peak_indices`), and each returned candidate's peak window (`candidate_peaks`). Omitted when no windows were scored (`no_signals`), when window intervals do not match the uniform `[start_s + i * stride_s, min(start_s + i * stride_s + window_s, vod.duration_s))` grid, and in results saved before it existed. |
+| `viewer_moments` | list<`ViewerMoment`>, optional | Merged Twitch viewer-clip moments across the whole VOD (#354), built by `merge_clips_into_moments` (overlapping clips or clips within 5 s merged, clamped to `[0, vod.duration_s]`, sorted by `start_s`, then `end_s`), independent of returned candidates, for consumers that need every viewer-clip moment, such as the public sample export (#361); the `/how-it-works` page doesn't read it. Contains only `{ "start_s", "end_s", "n_clips" }` (no raw clip IDs, URLs or creator names). Empty list `[]` when viewer clips were fetched and the VOD had none; omitted when viewer clips couldn't be fetched (`viewer_clips_missing`) and in results saved before it existed. |
+
+`WindowScores`:
+
+| Field | Type | Notes |
+|---|---|---|
+| `start_s` | float | Start time in VOD seconds of window `0` (`≥ 0`, inside `analysis_range` when set) |
+| `window_s` | float | Window length in seconds (default `10.0`) |
+| `stride_s` | float | Stride between window starts in seconds (default `10.0`). Emitted only when every window `i` matches `[start_s + i * stride_s, min(start_s + i * stride_s + window_s, vod.duration_s))`. |
+| `scores` | list<float> | Full-precision rank score per window entering candidate generation (length equals `n_windows` when set; round only for display) |
+| `smoothed` | list<float> | Recorded full-precision centred rolling mean of `scores` over `smooth_windows` windows with partial edge windows (`min_samples=1`, e.g. 2 windows at each end when `smooth_windows = 3`; same length as `scores`, round only for display) |
+| `smooth_windows` | int | Window count of the smoothing span (default `3`) |
+| `min_gap_s` | float | Non-max suppression spacing between kept peak window starts in seconds (default `60.0`) |
+| `rules_applied` | bool | Whether the #192 ranking rules adjusted `scores` before candidate generation |
+| `peak_indices` | list<int> | Strictly increasing 0-based indices into `scores` of every unique snapped peak window (each local maximum of `smoothed` moved to the highest raw score in its smoothing span) before non-max suppression |
+| `kept_peak_indices` | list<int> | Subset of `peak_indices` surviving `min_gap_s` non-max suppression (which visits peaks by raw score descending, ties to the earlier window), listed in ascending window index |
+| `candidate_peaks` | list<`CandidatePeak`> | `{ "candidate_id": str, "window_index": int }` mapping each returned candidate to its peak window index |
+| `base_scores` | list<float>, optional | The scorer's own score per window before the ranking rules (same length as `scores`). Present when `rules_applied` is true; otherwise `scores` are the scorer's. Omitted in results saved before it (#354). |
+| `rules_median` | float, optional | The median of `base_scores` the rules measure a window's height from. Present with `base_scores`. |
+| `rule_adjustments` | list<`RuleAdjustment`>, optional | Every window the rules lowered, ascending by `window_index`: `{ "window_index": int, "flags": list<str>, "factor": float }`, where its score is `rules_median + factor × (base_scores[i] − rules_median)` and `flags` name the rules (§ 4.2 ranking flags, `0 ≤ factor < 1`). Present with `base_scores`. |
+| `signals` | `WindowSignals`, optional | What each window was scored from (#354): `chat_rate` (messages per second) and `loudness` (loudest frame RMS, 0–1 full scale), one entry per window, with their z-scores `chat_z` and `loudness_z` against every window of the VOD and the VOD's `chat_mean`, `chat_std`, `loudness_mean` and `loudness_std` (population spread; `loudness_std` floored at the −60 dBFS silence level), so `z = (value − mean) / std`. A z is `null` where the scorer counted the signal as 0 (a Twitch-muted window, chat the replay lost); a family that didn't arrive is omitted. For the default scorer, `base_scores[i] = chat_z + loudness_z` (a `null` z counts as 0). Omitted in results saved before it. |
+
+`ViewerMoment`:
+
+| Field | Type | Notes |
+|---|---|---|
+| `start_s` | float | Start time of the merged viewer-clip moment in VOD seconds (`≥ 0`) |
+| `end_s` | float | Exclusive end time in VOD seconds (`start_s < end_s ≤ vod.duration_s`) |
+| `n_clips` | int | Distinct viewer clips merged into this moment (`≥ 1`) |
 
 `Activity` (built by `autoclipper.features.activity` from the per-window `chat_msg_rate` and `audio_rms_mean` the pipeline already computed; no new signal):
 
@@ -690,6 +720,8 @@ The server checks every result against these before returning it, and the CLI be
 7. `n_viewer_clips_total` is `null` exactly when `warnings` contains `viewer_clips_missing`, and then every candidate is `discovered`. Otherwise `n_viewer_clips ≤ n_viewer_clips_total` for every candidate.
 8. When `activity` is present, its `n` points start inside the VOD and cover it except a tail shorter than half a window (5 s), which has no window: `(n - 1) * step_s < vod.duration_s ≤ n * step_s + 5`.
 9. When `analysis_range` is present, `0 ≤ start_s < end_s ≤ vod.duration_s` and every candidate lies inside it: `analysis_range.start_s ≤ start_s` and `end_s ≤ analysis_range.end_s`.
+10. When `window_scores` is present, `smoothed` matches `scores` in length (and matches `n_windows` when set), every window starts before `vod.duration_s` (and lies inside `analysis_range` when set), `kept_peak_indices` is a sorted unique subset of `peak_indices` within `0..len(scores)-1`, and every `candidate_peaks` entry references a valid candidate ID and window index; `base_scores` and every `signals` series have one entry per window, and `rule_adjustments` indices are sorted, unique and in range.
+11. When `viewer_moments` is present, `n_viewer_clips_total` is not `null`, every moment satisfies `0 ≤ start_s < end_s ≤ vod.duration_s` and `n_clips ≥ 1`, moments are sorted by `(start_s, end_s)`, and the sum of `n_clips` does not exceed `n_viewer_clips_total`.
 
 Candidates may overlap each other; the timeline has to cope with overlapping markers.
 
@@ -1633,6 +1665,7 @@ FastAPI's default `{"detail": …}` bodies for validation errors, unknown routes
 |---|---|---|---|
 | `403` | `origin_not_allowed` | `POST /tools/setup`, `POST /uploads` (browser `Origin` outside `AUTOCLIPPER_CORS_ORIGINS`) | `null` |
 | 404 | `not_found` | Unknown path | `null` |
+| 421 | `host_not_allowed` | Any request whose `Host` header isn't one of `serve --allowed-hosts` (desktop app, § 9.4) | `null` |
 | 404 | `job_not_found` | `/jobs/{job_id}…` (including ZIP downloads), `POST /exports`, `POST /highlights` | `null` |
 | 404 | `result_file_missing` | `/jobs/{job_id}/result`, media, `POST /exports`, `POST /highlights` (saved result JSON removed from disk) | `null` |
 | 404 | `candidate_not_found` | Media, framing and timeline endpoints, `POST /exports`, `POST /highlights` | `null` |
@@ -1738,6 +1771,7 @@ Job failure codes (§ 3.5, including `video_mismatch`), export failure codes (§
 
 - The API allows cross-origin requests from a configured list of origins, by default the local Next.js dev server (`http://localhost:3000` and `http://127.0.0.1:3000`): methods `GET`, `POST`, `PUT` and `DELETE`, request header `Content-Type`, no credentials. It exposes the `Location` and `Content-Disposition` headers. Ports in this doc are examples; #28 and #33 set the real ones.
 - The frontend reads the API origin (scheme, host and port, no path) from an environment variable (#33) and resolves every returned URL against it (§ 1). A Next.js rewrite of `/api/v1/*` to the API is an acceptable alternative: the API origin is then the app's own origin, and returned URLs still work because they're root-relative.
+- **Host check (desktop app, #70).** `autoclipper serve --allowed-hosts 127.0.0.1:47301,localhost:47301` answers only requests whose `Host` header is one of those values; any other gets `421 host_not_allowed` before a route runs, so a web page that rebinds its own domain name to `127.0.0.1` can't read the local API. Without the option the server answers any `Host`. `--instance-id <marker>` adds an `X-AutoClipper-Instance: <marker>` header to every response, so the Windows launcher can tell its own server from another program on the same port. Neither is authentication: Windows loopback is shared by every account signed in to the PC, so another local user can still reach a running desktop backend (a per-launch session credential is tracked in #364).
 - The initial unauthenticated server binds to `127.0.0.1` by default. Hosted deployment can add authentication, configured origins and an upload or media-reference route for remote inputs ([delivery defaults](../decisions/0011-data-sources-and-local-delivery.md)); a browser's local path is not a path on a remote server.
 
 ### 9.5 Health
@@ -1777,7 +1811,7 @@ Job failure codes (§ 3.5, including `video_mismatch`), export failure codes (§
 | `label` | str | Short human-readable label for display |
 | `status` | `ok` \| `warn` \| `fail` | Readiness state for this check |
 | `message` | str | Short English status sentence safe for the UI |
-| `fix` | str \| null | Actionable fix (exact command or env var name) when `status` is `warn` or `fail`; `null` when `ok` |
+| `fix` | str \| null | Actionable fix (exact command or env var name) when `status` is `warn` or `fail`; `null` when `ok`. A server started with `serve --desktop` (the Windows app) gives app steps instead, such as "Add your Twitch keys to `%LOCALAPPDATA%\AutoClipper\.env`, then close and reopen AutoClipper.", and a plain one-line `message` for each item that isn't ready (tools set by hand through a path setting keep the developer text) |
 | `source` | str \| null (open enum) | Which copy is in use for external tool checks: `config`, `managed`, `path`, `mixed`, or `null` when missing or not applicable (never a local file path) |
 
 Example:
@@ -1982,7 +2016,7 @@ A fresh library has the three built-ins, with `clips` as the default; none has c
 
 ## 10. Versioning
 
-- The path prefix `/api/v1` is the major version. `schema_version` (`"MAJOR.MINOR"`) appears in `AnalysisResult` (`"1.1"`, adding `title`, `reason`, and `signal_details` on `Candidate`; `"1.0"` files without those fields remain loadable; the optional `speech_features` and `title_source` fields, and the optional result counts `n_chat_messages` and `n_windows` (#188), and the optional timeline `activity` (#213), were added later as minor changes and are omitted when unset, so files without them load unchanged) and `Health` (`"1.2"`: `"1.1"` added `captions_available`, `"1.2"` the UI overhaul additions of § 10.1 and `caption_styles`). `AnalysisResult` stays `"1.1"`: its `signal_strength` (#259), `analysis_range` (#265), `display_score` and `grades` (#303) are optional and omitted when unset, like the other later fields.
+- The path prefix `/api/v1` is the major version. `schema_version` (`"MAJOR.MINOR"`) appears in `AnalysisResult` (`"1.1"`, adding `title`, `reason`, and `signal_details` on `Candidate`; `"1.0"` files without those fields remain loadable; the optional `speech_features` and `title_source` fields, and the optional result counts `n_chat_messages` and `n_windows` (#188), and the optional timeline `activity` (#213), were added later as minor changes and are omitted when unset, so files without them load unchanged) and `Health` (`"1.2"`: `"1.1"` added `captions_available`, `"1.2"` the UI overhaul additions of § 10.1 and `caption_styles`). `AnalysisResult` stays `"1.1"`: its `signal_strength` (#259), `analysis_range` (#265), `display_score` and `grades` (#303), and `window_scores` and `viewer_moments` (#354) are optional and omitted when unset, like the other later fields. Because the Python `AnalysisResult` model validates with `extra="forbid"`, opening a newly written result JSON with an older Python server or CLI requires upgrading first (or exporting a downgraded copy with `AnalysisResult.without_walkthrough_fields()`, which strips `window_scores` and `viewer_moments`); the web client ignores unknown fields, and this version loads older files unchanged.
 - **Minor change** (same path, `1.x`): a new endpoint, a new response field, an optional request field with a default, or a new value in an **open** enum. Clients must already ignore unknown fields and handle unknown open-enum values with a default branch.
 - **Major change** (`/api/v2`): anything else, such as renaming or removing a field, changing a type, unit or meaning, adding a required request field, or adding a value to a **closed** enum.
 - **Open enums:** error `code`, warning `code`, `progress.stage`, `MediaUnavailableReason` (also `Filmstrip.reason`), `PreviewMedia.kind`, `PreflightCheck.name`, `PreflightCheck.source`, `SignalDetail.kind`, `Candidate.title_source`, layouts listed in `export.layouts` (and so `Framing.default_layout`), `Health.layouts`, caption styles (`Health.caption_styles` and every `caption_style`), and `Framing.facecam_source`. **Closed enums:** job, export and highlights `state`, `source`, `preview.status`, `export.status`, `scorer.kind`, highlights `order`, preflight `status`, `clip_length`, `Framing.status`, `Filmstrip.status`, `ClipTimeline.status`, and from #302 `CaptionOptions.placement` and `SignalGrade.grade`. A request's `layout` must be one the server lists, and its `caption_style` one of `Health.caption_styles`.

@@ -153,6 +153,9 @@ class Settings(BaseSettings):
         whisper_model: ``AUTOCLIPPER_WHISPER_MODEL``: the faster-whisper model that captions
             exported clips, e.g. ``tiny``, ``base``, ``small``. Defaults to ``base``, which runs
             on a laptop CPU.
+        record_rendered_captions: ``AUTOCLIPPER_RECORD_RENDERED_CAPTIONS``: for sample-set
+            builds (#347), each render's saved caption lines (``<export>.captions.json``, #349)
+            also name the render and the MP4's SHA-256. Defaults to ``False``.
         export_region: ``AUTOCLIPPER_EXPORT_REGION``: the fixed part of the source frame that
             vertical exports show, as ``x,y,width,height`` in fractions (0-1) of the source
             width and height from the top-left corner, e.g. ``0.25,0,0.5,1``; a region that
@@ -244,6 +247,9 @@ class Settings(BaseSettings):
     log_level: LogLevel = Field(default="INFO", validation_alias="AUTOCLIPPER_LOG_LEVEL")
     whisper_model: str = Field(
         default="base", min_length=1, validation_alias="AUTOCLIPPER_WHISPER_MODEL"
+    )
+    record_rendered_captions: bool = Field(
+        default=False, validation_alias="AUTOCLIPPER_RECORD_RENDERED_CAPTIONS"
     )
     cors_origins: Annotated[tuple[str, ...], NoDecode] = Field(
         default=("http://localhost:3000", "http://127.0.0.1:3000"),

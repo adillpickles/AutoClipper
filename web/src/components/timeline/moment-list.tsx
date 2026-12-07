@@ -98,6 +98,9 @@ export function MomentList({
               <li
                 key={candidate.candidate_id}
                 data-moment-row={candidate.candidate_id}
+                // The sample tour (#347) points at a clip in this view too.
+                data-tour-candidate={candidate.candidate_id}
+                data-tour-rank={candidate.rank}
                 data-current={current ? "true" : undefined}
                 className={`group relative flex items-center gap-1 rounded-control pr-1 transition-colors ${
                   current

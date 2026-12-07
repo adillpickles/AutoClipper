@@ -64,6 +64,7 @@ API_PREFIX: Final = "/api/v1"
 DEFAULT_CORS_ORIGINS: Final = ("http://localhost:3000", "http://127.0.0.1:3000")
 _NO_STORE: Final = {"Cache-Control": "no-store"}
 _INTERNAL: Final = "Something went wrong on the server. Try again."
+_HOST: Final = "This server only answers requests for its own local address."
 _JSON_TYPE: Final = "application/json; charset=utf-8"
 DEFAULT_JOBS_LIMIT: Final = 20
 MAX_JOBS_LIMIT: Final = 100
@@ -190,8 +191,16 @@ def create_app(
     preflight: Callable[[], PreflightReport] | None = None,
     helix_factory: HelixFactory | None = None,
     tool_setup: ToolSetupManager | None = None,
+    allowed_hosts: Sequence[str] = (),
+    instance_id: str | None = None,
 ) -> FastAPI:
-    """Build the API around `service`; closing the app stops its workers."""
+    """Build the API around `service`; closing the app stops its workers.
+
+    `allowed_hosts` (``host:port`` values, e.g. ``127.0.0.1:47301``) makes every request with
+    another ``Host`` header fail with ``421 host_not_allowed`` (§ 9.4); empty accepts any host.
+    `instance_id` is echoed in an ``X-AutoClipper-Instance`` header on every response, so a
+    launcher can tell its own server from another program on the same port.
+    """
     close_channels: Callable[[], None] | None = None
     active_tool_setup = ToolSetupManager() if tool_setup is None else tool_setup
 
@@ -234,6 +243,23 @@ def create_app(
         allow_credentials=False,
         expose_headers=["Location", "Content-Disposition"],
     )
+
+    hosts = frozenset(host.strip().lower() for host in allowed_hosts if host.strip())
+
+    # Registered after CORSMiddleware, so it runs outside it (first on every incoming request,
+    # including OPTIONS preflights): a request for another Host gets 421 before CORS or any route
+    # runs, and every response carries the instance marker (§ 9.4).
+    @app.middleware("http")
+    async def _check_host(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        if hosts and request.headers.get("host", "").strip().lower() not in hosts:
+            response: Response = _error(421, ApiError(code="host_not_allowed", message=_HOST))
+        else:
+            response = await call_next(request)
+        if instance_id:
+            response.headers["X-AutoClipper-Instance"] = instance_id
+        return response
 
     @app.exception_handler(ApiException)
     async def _api_error(_: Request, exc: ApiException) -> JSONResponse:

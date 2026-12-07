@@ -1,0 +1,235 @@
+{
+  "schema_version": "1.1",
+  "generated_at": "2026-10-19T15:02:41Z",
+  "vod": {
+    "video_id": "9000000001",
+    "title": "Synthetic stream 1",
+    "broadcaster_id": "9100000001",
+    "broadcaster_display_name": "user_001",
+    "duration_s": 360.0,
+    "created_at": "2026-10-12T18:00:00Z"
+  },
+  "scorer": {
+    "kind": "mock",
+    "name": "mock",
+    "run_id": null
+  },
+  "n_viewer_clips_total": 4,
+  "warnings": [],
+  "candidates": [
+    {
+      "candidate_id": "c001",
+      "rank": 1,
+      "score": 3.42,
+      "start_s": 118.0,
+      "end_s": 148.0,
+      "source": "both",
+      "n_viewer_clips": 3,
+      "top_signals": ["chat_msg_rate_z", "audio_rms_max_z"],
+      "title": "Loud audio & laughing chat",
+      "reason": "Chat erupted in laughter while the stream hit its loudest point, and a few viewers clipped it",
+      "signal_details": [
+        {
+          "kind": "chat_rate",
+          "label": "Chat rate",
+          "detail": "6× usual stream rate (z=3.4)"
+        },
+        {
+          "kind": "chat_laugh",
+          "label": "Chat reaction",
+          "detail": "High laugh-reaction activity"
+        },
+        {
+          "kind": "audio_loudness",
+          "label": "Audio loudness",
+          "detail": "Loudest moment of the stream (z=2.6)"
+        },
+        {
+          "kind": "viewer_clips",
+          "label": "Viewer clips",
+          "detail": "3 viewer clips overlap this moment"
+        }
+      ],
+      "signal_strength": {
+        "chat_z": 3.4,
+        "audio_z": 2.6
+      },
+      "display_score": 75,
+      "grades": {
+        "chat": {
+          "grade": "A",
+          "note": "Chat was far busier than usual"
+        },
+        "audio": {
+          "grade": "B",
+          "note": "Clearly louder than usual for this stream"
+        },
+        "viewer_clips": {
+          "grade": "B",
+          "note": "A few viewers clipped this moment"
+        }
+      }
+    },
+    {
+      "candidate_id": "c002",
+      "rank": 2,
+      "score": 2.87,
+      "start_s": 251.5,
+      "end_s": 276.5,
+      "source": "discovered",
+      "n_viewer_clips": 0,
+      "top_signals": ["audio_rms_max_z"],
+      "title": "Loud audio spike",
+      "reason": "The audio got loud",
+      "signal_details": [
+        {
+          "kind": "audio_loudness",
+          "label": "Audio loudness",
+          "detail": "Sudden spike vs. last 5 min (rz=2.9)"
+        },
+        {
+          "kind": "pause_snap",
+          "label": "Speech boundaries",
+          "detail": "Start and end aligned to speech pauses"
+        }
+      ],
+      "signal_strength": {
+        "chat_z": 0.8,
+        "audio_z": 2.9
+      },
+      "display_score": 44,
+      "grades": {
+        "chat": {
+          "grade": "D",
+          "note": "Chat stayed near its usual pace"
+        },
+        "audio": {
+          "grade": "B",
+          "note": "Clearly louder than usual for this stream"
+        },
+        "viewer_clips": {
+          "grade": "D",
+          "note": "Viewers clipped other moments of this stream, but not this one"
+        }
+      }
+    },
+    {
+      "candidate_id": "c003",
+      "rank": 3,
+      "score": 1.05,
+      "start_s": 40.0,
+      "end_s": 62.0,
+      "source": "viewer_clips",
+      "n_viewer_clips": 1,
+      "top_signals": [],
+      "title": "Viewer-clipped moment",
+      "reason": "A viewer clipped it",
+      "signal_details": [
+        {
+          "kind": "viewer_clips",
+          "label": "Viewer clips",
+          "detail": "1 viewer clip overlaps this moment"
+        }
+      ],
+      "signal_strength": {
+        "chat_z": 0.6,
+        "audio_z": 0.4
+      },
+      "display_score": 33,
+      "grades": {
+        "chat": {
+          "grade": "D",
+          "note": "Chat stayed near its usual pace"
+        },
+        "audio": {
+          "grade": null,
+          "note": "The audio is silent here (often music muted out of the VOD), so the score leaves it out"
+        },
+        "viewer_clips": {
+          "grade": "C",
+          "note": "One viewer clipped this moment"
+        }
+      }
+    }
+  ],
+  "n_chat_messages": 2418,
+  "n_windows": 36,
+  "activity": {
+    "step_s": 10.0,
+    "chat": [
+      1.405, 2.069, 2.132, 3.35, 4.265, 4.284, 3.221, 2.057, 1.893, 1.472,
+      2.671, 4.691, 8.058, 7.875, 5.136, 2.742, 1.922, 2.057, 1.804, 2.196,
+      1.703, 2.108, 1.695, 1.832, 1.593, 1.514, 1.537, 1.302, 1.618, 1.26, 1.82,
+      1.553, 2.022, 1.904, 2.076, 2.072
+    ],
+    "loudness": [
+      -29.0, -29.8, -27.4, -25.1, -28.7, -27.4, -29.7, -31.9, -26.7, -28.5,
+      -29.8, -25.5, -23.0, -16.2, -17.0, -25.6, -25.8, -29.3, -34.1, -32.0,
+      -34.1, -31.6, -26.4, -27.8, -21.2, -14.1, -16.5, -19.9, -26.9, -29.3,
+      -26.1, -31.1, -33.0, -32.2, -35.1, -30.0
+    ]
+  },
+  "window_scores": {
+    "start_s": 0.0,
+    "window_s": 10.0,
+    "stride_s": 10.0,
+    "scores": [
+      0.0002700685247406983, 0.006646201198860034, 0.07488251683264595,
+      0.38627341323001446, 0.9122558090759854, 1.05, 0.48829534754075915,
+      0.11066918578995755, 0.011483605886135215, 0.012143218065769483,
+      0.15995552855313971, 0.9646552947928488, 2.6634986781042045, 3.42,
+      1.9486572605797567, 0.516342771119228, 0.7541528544014567, 2.05,
+      0.7541528544014567, 0.037547059721905064, 0.00025299009837769307,
+      0.0002424792980180835, 0.007543309856829319, 0.10743769076733307,
+      0.7005817481997395, 2.0915507568689398, 2.87, 1.7889981667141506,
+      0.5125565563376903, 0.06723278891103986, 0.004037642809727841,
+      0.00011101511217164031, 1.3974740230763739e-6, 8.054022183071566e-9,
+      2.125148755906931e-11, 2.5672802798446294e-14
+    ],
+    "smoothed": [
+      0.003458134861800366, 0.02726626218541556, 0.15593404375384015,
+      0.45780391304621526, 0.7828430741019999, 0.8168503855389148,
+      0.5496548444435723, 0.20348271307228397, 0.04476533658062074,
+      0.061194117501681466, 0.3789180138039194, 1.2627031671500644,
+      2.349384657632351, 2.6773853128946534, 1.961666677232995,
+      1.0730509620334805, 1.1068318751735615, 1.1861019029343043,
+      0.9472333047077872, 0.2639843014072465, 0.012680843039433613,
+      0.0026795930844083654, 0.038407826640726825, 0.2718542496079673,
+      0.9665233986120042, 1.88737750168956, 2.250182974527697,
+      1.7238515743506133, 0.7895958373209603, 0.194608996019486,
+      0.02379381561097978, 0.0013833517986408528, 0.000037473546738966585,
+      4.685164322490015e-7, 2.6917664478111442e-9, 1.0638580180933515e-11
+    ],
+    "smooth_windows": 3,
+    "min_gap_s": 60.0,
+    "rules_applied": false,
+    "peak_indices": [5, 13, 17, 26],
+    "kept_peak_indices": [5, 13, 26],
+    "candidate_peaks": [
+      {
+        "candidate_id": "c001",
+        "window_index": 13
+      },
+      {
+        "candidate_id": "c002",
+        "window_index": 26
+      },
+      {
+        "candidate_id": "c003",
+        "window_index": 5
+      }
+    ]
+  },
+  "viewer_moments": [
+    {
+      "start_s": 44.0,
+      "end_s": 60.0,
+      "n_clips": 1
+    },
+    {
+      "start_s": 124.0,
+      "end_s": 146.0,
+      "n_clips": 3
+    }
+  ]
+}

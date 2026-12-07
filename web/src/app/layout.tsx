@@ -1,9 +1,11 @@
 import "@fontsource-variable/inter";
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 
+import { SampleNote, SampleTourLayer } from "@/components/sample/sample-mode";
 import { SIDEBAR_INIT_SCRIPT } from "@/components/shell/sidebar-state";
 import { SkipLink } from "@/components/ui/skip-link";
 import { ToastProvider } from "@/components/ui/toast";
+import { isSampleMode } from "@/lib/api/mode";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -15,12 +17,20 @@ export const metadata: Metadata = {
     "Turn long Twitch VODs into ranked, captioned 9:16 clips and 16:9 highlights.",
 };
 
+/** Browser and OS chrome that honours theme-color matches the top bar (`--surface-canvas`). */
+export const viewport: Viewport = {
+  themeColor: "#0e0e10",
+  colorScheme: "dark",
+};
+
 /**
  * The root layout: document, font, the skip link and the toasts (shared by every page). The
  * shell itself comes from the route groups: `(app)/layout.tsx` (sidebar and top bar) and
- * `(focus)/layout.tsx` (no sidebar).
+ * `(focus)/layout.tsx` (no sidebar). In sample mode (#347) the "do this in the app" note and the
+ * guided tour sit over every page.
  */
 export default function RootLayout({ children }: LayoutProps<"/">) {
+  const sample = isSampleMode();
   return (
     // Browser extensions (password managers, Grammarly, dark-mode tools) add attributes to <html>
     // and <body> before React hydrates; that's not an app bug, so only these two elements'
@@ -33,6 +43,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       suppressHydrationWarning
     >
       <head>
+        {/* Dynamic runtime API origin for prebuilt standalone desktop launches (#70). */}
+        {/* eslint-disable-next-line @next/next/no-sync-scripts */}
+        <script src="/runtime-config.js" />
         {/* Restore the remembered sidebar width before the first paint. */}
         <script dangerouslySetInnerHTML={{ __html: SIDEBAR_INIT_SCRIPT }} />
       </head>
@@ -41,7 +54,12 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         suppressHydrationWarning
       >
         <SkipLink />
-        <ToastProvider>{children}</ToastProvider>
+        <ToastProvider>
+          {/* Before the page, so the tour's bar (after "Maybe later") sits above it. */}
+          {sample && <SampleTourLayer />}
+          {children}
+          {sample && <SampleNote />}
+        </ToastProvider>
       </body>
     </html>
   );

@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { groupInView } from "@/components/settings/settings-nav";
 import { SettingsView } from "@/components/settings-view";
 import { ApiRequestError } from "@/lib/api/client";
 import type {
@@ -19,6 +20,7 @@ import type {
   ProfileSettings,
 } from "@/lib/api/types";
 import { BUILTIN_PROFILES } from "@/lib/profiles";
+import { SAMPLE_TOUR_EVENT } from "@/lib/sample-mode";
 
 const state = vi.hoisted(() => ({
   getSettings: vi.fn(),
@@ -27,6 +29,7 @@ const state = vi.hoisted(() => ({
   updateProfiles: vi.fn(),
   getHealth: vi.fn(),
   mock: false,
+  sample: false,
 }));
 
 vi.mock("@/lib/api/client", async () => {
@@ -37,6 +40,7 @@ vi.mock("@/lib/api/client", async () => {
   return {
     ...actual,
     isMockMode: () => state.mock,
+    isSampleMode: () => state.sample,
     getApiClient: () => ({
       getSettings: state.getSettings,
       updateSettings: state.updateSettings,
@@ -170,6 +174,62 @@ describe("SettingsView: loading", () => {
     expect(state.getSettings).toHaveBeenCalledTimes(2);
   });
 
+  it("ends with Help, whose How it works row opens the page", async () => {
+    render(<SettingsView />);
+    await profileList();
+    const help = screen.getByRole("region", { name: "Help" });
+    expect(
+      within(help)
+        .getByRole("link", { name: /^How it works/ })
+        .getAttribute("href"),
+    ).toBe("/how-it-works");
+  });
+
+  it("lists its groups in a column that jumps to each, Help without scrolling", async () => {
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    render(<SettingsView />);
+    await profileList();
+    const nav = screen.getByRole("navigation", { name: "Settings groups" });
+    const links = within(nav).getAllByRole("link");
+    expect(links.map((l) => [l.textContent, l.getAttribute("href")])).toEqual([
+      ["Profiles", "#profiles"],
+      ["Output folder", "#output-folder"],
+      ["Help", "#help"],
+    ]);
+    // Each link's target is on the page.
+    for (const link of links) {
+      expect(
+        document.getElementById(link.getAttribute("href")!.slice(1)),
+      ).not.toBeNull();
+    }
+    expect(links[0].getAttribute("aria-current")).toBe("true");
+
+    fireEvent.click(links[2]);
+    expect(scrolled).toHaveBeenCalledTimes(1);
+    expect(scrolled.mock.contexts[0]).toBe(document.getElementById("help"));
+    expect(links[2].getAttribute("aria-current")).toBe("true");
+    expect(links[0].getAttribute("aria-current")).toBeNull();
+    expect(document.activeElement).toBe(document.getElementById("help"));
+  });
+
+  it("marks the group in view", () => {
+    // Tops of Profiles, Output folder and Help, in px from the window's top.
+    expect(groupInView([0, 900, 1400], false)).toBe(0);
+    expect(groupInView([-800, 100, 600], false)).toBe(1);
+    expect(groupInView([-1400, -500, 300], false)).toBe(1);
+    // Help can't reach the top at the end of the page, so the end marks it.
+    expect(groupInView([-1400, -500, 300], true)).toBe(2);
+    expect(groupInView([], false)).toBe(-1);
+  });
+
+  it("keeps Help when the settings can't be loaded", async () => {
+    state.getSettings.mockRejectedValue(new TypeError("Failed to fetch"));
+    render(<SettingsView />);
+    expect(await screen.findByText("Couldn't load settings")).toBeTruthy();
+    expect(screen.getByRole("link", { name: /^How it works/ })).toBeTruthy();
+  });
+
   it("shows only the folder on a server without profiles", async () => {
     state.getProfiles.mockRejectedValue(
       new ApiRequestError(404, {
@@ -184,6 +244,12 @@ describe("SettingsView: loading", () => {
       await screen.findByRole("textbox", { name: "Output folder" }),
     ).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Profiles" })).toBeNull();
+    const nav = screen.getByRole("navigation", { name: "Settings groups" });
+    expect(
+      within(nav)
+        .getAllByRole("link")
+        .map((l) => l.textContent),
+    ).toEqual(["Output folder", "Help"]);
   });
 });
 
@@ -819,6 +885,7 @@ describe("SettingsView: output folder", () => {
 
   it("turns the folder off in browser mock mode", async () => {
     state.mock = true;
+    state.sample = false;
     render(<SettingsView />);
     await profileList();
 
@@ -831,5 +898,40 @@ describe("SettingsView: output folder", () => {
     expect(
       screen.getByRole("button", { name: "Save" }).hasAttribute("disabled"),
     ).toBe(true);
+  });
+
+  it("shows only what works in sample mode: the profiles, kept in the browser, and Help", async () => {
+    state.mock = true;
+    state.sample = true;
+    const started = vi.fn();
+    window.addEventListener(SAMPLE_TOUR_EVENT, started);
+    try {
+      render(<SettingsView />);
+      await profileList();
+
+      expect(screen.queryByLabelText(/output folder/i)).toBeNull();
+      expect(screen.queryByText(/connect to the local backend/i)).toBeNull();
+      expect(screen.getByTestId("sample-profiles-note").textContent).toMatch(
+        /saved in this browser only/i,
+      );
+      expect(screen.getByRole("heading", { name: "Help" })).toBeTruthy();
+      fireEvent.click(
+        screen.getByRole("button", { name: /restart the tour/i }),
+      );
+      expect(started).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener(SAMPLE_TOUR_EVENT, started);
+      state.sample = false;
+    }
+  });
+
+  it("has no Restart the tour outside sample mode", async () => {
+    state.mock = true;
+    state.sample = false;
+    render(<SettingsView />);
+    await profileList();
+    expect(
+      screen.queryByRole("button", { name: /restart the tour/i }),
+    ).toBeNull();
   });
 });

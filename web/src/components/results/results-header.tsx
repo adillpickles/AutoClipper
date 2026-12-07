@@ -25,6 +25,11 @@ import type { VodSummary } from "@/lib/api/types";
 import { formatBroadcastDate, formatTime } from "@/lib/format";
 import { vodTimestampUrl } from "@/lib/share";
 
+/** The header's glow spans the page column: from its own box out to the column's edges. */
+const GLOW_INSET = {
+  insetInline: "calc((100% - var(--app-main-w, calc(100% + 4rem))) / 2)",
+} as const;
+
 /** The top bar's way back: to the Library, with this analysis outlined when there is one. */
 export function ResultsBackLink({ jobId }: { jobId: string | null }) {
   const href = jobId
@@ -97,7 +102,9 @@ export function ResultsHeader({
         <div
           aria-hidden="true"
           data-testid="results-header-glow"
-          className="pointer-events-none absolute -inset-x-4 top-[calc(-3rem-var(--app-topbar-h,3rem))] -bottom-10 -z-10 overflow-hidden sm:-inset-x-8"
+          className="pointer-events-none absolute top-[calc(-3rem-var(--app-topbar-h,3rem))] -bottom-10 -z-10 overflow-hidden"
+          // Out to the page column's edges (`--app-main-w`), even where the page caps its width.
+          style={GLOW_INSET}
         >
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img

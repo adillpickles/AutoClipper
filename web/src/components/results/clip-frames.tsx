@@ -219,12 +219,15 @@ export function ClipPlayer({
   clip,
   onRetry,
   onRender,
+  eager = false,
   className = "",
 }: {
   candidate: Candidate;
   clip: ClipExport;
   onRetry: () => void;
   onRender?: () => void;
+  /** Start loading the clip now (the pop-up), not when it's played (the List's many rows). */
+  eager?: boolean;
   className?: string;
 }) {
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
@@ -248,6 +251,7 @@ export function ClipPlayer({
           src={clip.url}
           label={`Clip ${candidate.rank}, ${span} in the stream`}
           controls="on-play"
+          eager={eager}
           onFailed={() => setFailedUrl(clip.url)}
         />
       ) : onRender ? (

@@ -364,12 +364,15 @@ export function ProfilesSection({
   initial,
   unsaved = null,
   capabilities,
+  sample = false,
 }: {
   /** The profiles as the server has them. */
   initial: ProfileSettings;
   /** Edits the last visit couldn't save: they show, unsaved, with the failure and Try again. */
   unsaved?: UnsavedProfiles | null;
   capabilities: ServerCapabilities;
+  /** Sample mode (#347): label presets as saved in this browser only. */
+  sample?: boolean;
 }) {
   const headingId = useId();
   const limitNoteId = useId();
@@ -538,17 +541,27 @@ export function ProfilesSection({
     <section aria-labelledby={headingId} className="flex flex-col gap-3">
       {/* On a phone a failed save's two lines fit without moving the list. */}
       <div className="flex min-h-6 items-center justify-between gap-3 max-sm:min-h-10">
-        <div className="flex shrink-0 items-center gap-1">
-          <h2
-            id={headingId}
-            className="text-title font-semibold text-ink-primary"
-          >
-            Profiles
-          </h2>
-          <InfoTip label="About profiles">
-            Profiles are the presets on the start page and the setup page. The
-            default one is picked first. Changes save on their own.
-          </InfoTip>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1">
+            <h2
+              id={headingId}
+              className="text-title font-semibold text-ink-primary"
+            >
+              Profiles
+            </h2>
+            <InfoTip label="About profiles">
+              Profiles are the presets on the start page and the setup page. The
+              default one is picked first. Changes save on their own.
+            </InfoTip>
+          </div>
+          {sample && (
+            <span
+              data-testid="sample-profiles-note"
+              className="rounded-pill bg-surface-control px-2.5 py-0.5 text-2xs font-medium text-ink-secondary"
+            >
+              Saved in this browser only
+            </span>
+          )}
         </div>
         {status.kind === "failed" ? (
           <SaveFailure

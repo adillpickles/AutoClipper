@@ -43,6 +43,8 @@ function backendServer(origin: string) {
 
 export default defineConfig({
   testDir: "./e2e",
+  // Sample mode has its own build and config (playwright.sample.config.ts).
+  testIgnore: ["sample/**"],
   // A browser-mock job takes about 20 seconds (MOCK_STEP_MS in src/lib/api/mock.ts).
   timeout: 120_000,
   expect: { timeout: 10_000 },

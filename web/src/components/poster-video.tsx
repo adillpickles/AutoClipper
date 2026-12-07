@@ -18,6 +18,11 @@ import { usePosterFrame } from "@/lib/use-poster-frame";
  *
  * `controls="on-play"` (the results list and clip pop-up) shows one centred play button at rest
  * instead of the browser's controls, and the controls once the video plays or takes focus.
+ * After Play, a small spinner shows until the first frames arrive, so a slow start never looks
+ * like nothing happened; a play the browser refuses brings the play button back.
+ *
+ * `eager` starts loading the video straight away instead of on Play (the clip pop-up's one
+ * player): on a slow connection, Play then starts at once.
  */
 export function PosterVideo({
   src,
@@ -25,6 +30,7 @@ export function PosterVideo({
   onFailed,
   posterWidth,
   controls = "always",
+  eager = false,
 }: {
   src: string;
   label: string;
@@ -32,6 +38,7 @@ export function PosterVideo({
   /** Widest poster frame to grab, in pixels; larger views want a sharper one. */
   posterWidth?: number;
   controls?: "always" | "on-play";
+  eager?: boolean;
 }) {
   const [attempt, setAttempt] = useState(0);
   const [failed, setFailed] = useState(false);
@@ -81,6 +88,7 @@ export function PosterVideo({
       label={label}
       posterWidth={posterWidth}
       controls={controls}
+      eager={eager}
       failed={failed}
       onError={() => {
         setFailed(true);
@@ -104,6 +112,7 @@ function PosterVideoPlayer({
   label,
   posterWidth,
   controls,
+  eager,
   failed,
   onError,
 }: {
@@ -112,6 +121,7 @@ function PosterVideoPlayer({
   label: string;
   posterWidth?: number;
   controls: "always" | "on-play";
+  eager: boolean;
   failed: boolean;
   onError: () => void;
 }) {
@@ -121,6 +131,8 @@ function PosterVideoPlayer({
   // With `on-play`, the browser's controls appear once the video plays or takes focus, and stay.
   const [engaged, setEngaged] = useState(controls === "always");
   const focusOnEngage = useRef(false);
+  // Played but no frames yet (still loading, or buffering again).
+  const [starting, setStarting] = useState(false);
 
   // The play button goes away when it's pressed, so keyboard focus moves on to the video (whose
   // controls are showing by then) instead of falling to <body>.
@@ -135,7 +147,16 @@ function PosterVideoPlayer({
     setEngaged(true);
     const video = document.getElementById(id);
     if (video instanceof HTMLVideoElement) {
-      video.play()?.catch(() => undefined);
+      video.play()?.catch((error: unknown) => {
+        // Refused (not just cut short by a pause or a new load): the play button comes back.
+        if (
+          video.paused &&
+          !(error instanceof DOMException && error.name === "AbortError")
+        ) {
+          setStarting(false);
+          if (controls === "on-play") setEngaged(false);
+        }
+      });
     }
   }
 
@@ -143,6 +164,7 @@ function PosterVideoPlayer({
     <>
       <video
         {...videoProps}
+        preload={eager ? "auto" : videoProps.preload}
         id={id}
         src={src}
         controls={engaged}
@@ -151,8 +173,18 @@ function PosterVideoPlayer({
         playsInline
         onPlay={(event) => {
           setEngaged(true);
+          // HAVE_FUTURE_DATA: enough to play on.
+          if (event.currentTarget.readyState < 3) setStarting(true);
           videoProps.onPlay(event);
         }}
+        onPlaying={(event) => {
+          setStarting(false);
+          videoProps.onPlaying(event);
+        }}
+        onWaiting={(event) => {
+          if (!event.currentTarget.paused) setStarting(true);
+        }}
+        onPause={() => setStarting(false)}
         onFocus={() => setEngaged(true)}
         onError={onError}
         className="absolute inset-0 size-full object-contain"
@@ -170,6 +202,15 @@ function PosterVideoPlayer({
             </span>
           )}
         </div>
+      )}
+      {starting && !failed && (
+        <span
+          aria-hidden="true"
+          data-testid="video-starting"
+          className="pointer-events-none absolute inset-0 m-auto flex size-14 items-center justify-center rounded-pill bg-black/55 ring-1 ring-white/25 backdrop-blur-sm"
+        >
+          <span className="size-6 rounded-pill border-2 border-white/30 border-t-white motion-safe:animate-spin" />
+        </span>
       )}
       {!engaged && !failed && (
         <button

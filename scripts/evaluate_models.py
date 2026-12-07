@@ -43,7 +43,7 @@ from sklearn.metrics import average_precision_score
 from autoclipper.eval.bootstrap import CONFIDENCE, N_RESAMPLES, bootstrap_mean
 from autoclipper.eval.harness import (
     CLIP_COLUMNS,
-    METRICS,
+    LEGACY_METRICS,
     MOMENT_COLUMNS,
     EvalResult,
     evaluate,
@@ -129,7 +129,7 @@ def _candidates(
 def _paired(model: EvalResult, baseline: EvalResult, seed: int) -> dict[str, object]:
     """Model minus baseline per VOD, bootstrapped over the VODs where both have the metric."""
     out: dict[str, object] = {}
-    for metric in METRICS:
+    for metric in LEGACY_METRICS:
         joined = (
             model.per_vod.select("video_id", pl.col(metric).alias("model"))
             .join(baseline.per_vod.select("video_id", pl.col(metric).alias("base")), on="video_id")
