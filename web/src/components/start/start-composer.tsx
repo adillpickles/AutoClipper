@@ -62,8 +62,8 @@ function hasFiles(event: DragEvent<HTMLElement>): boolean {
 }
 
 /**
- * The start page: one pill-shaped box for any Twitch link, and what to make under it. A VOD link
- * (or ID) is looked up and continues to the setup page; a channel link (or login) opens the
+ * The start page: one pill-shaped box for any Twitch link or YouTube video link, and what to make
+ * under it. A VOD or video link (or ID) is looked up and continues to the setup page; a channel link (or login) opens the
  * Channels page and tracks it. A `+` in the box attaches the VOD's video file, by upload or by
  * its path on this computer, and the whole form takes a dropped file. An upload starts as soon
  * as the file is attached and keeps going on the setup page (`lib/upload-store.ts`).
@@ -329,7 +329,7 @@ function ComposerForm() {
         id={headingId}
         className="max-w-[20ch] text-center text-display font-semibold text-balance text-ink-primary"
       >
-        Find the best moments in a stream
+        Find the best moments in a stream or video
       </h1>
 
       <div
@@ -390,10 +390,10 @@ function ComposerForm() {
               inputMode="url"
               autoComplete="off"
               spellCheck={false}
-              aria-label="Twitch VOD or channel link"
+              aria-label="Stream, video or channel link"
               aria-invalid={linkError !== null}
               aria-describedby={describedBy}
-              placeholder="Paste a Twitch VOD or channel link"
+              placeholder="Paste a stream, video or channel link"
               value={link}
               onChange={(event) => {
                 setLink(event.target.value);
@@ -410,7 +410,7 @@ function ComposerForm() {
               data-testid="vod-placeholder-short"
               className="pointer-events-none absolute inset-y-0 left-1.5 hidden items-center text-label text-ink-tertiary max-sm:peer-placeholder-shown:flex"
             >
-              Twitch VOD or channel link
+              Stream, video or channel link
             </span>
           </div>
           <Tooltip content={submitLabel} side="bottom">

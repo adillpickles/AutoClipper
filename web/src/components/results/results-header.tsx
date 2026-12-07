@@ -2,7 +2,7 @@
 
 // The finished results' header: the VOD's thumbnail, big, beside its title (the one place the
 // page names the VOD), the channel (a link to its analyses in the Library), the stream's date,
-// Re-analyze as a visible button, and the VOD on Twitch. The thumbnail's colors glow faintly
+// Re-analyze as a visible button, and the VOD on Twitch (or the video on YouTube). The thumbnail's colors glow faintly
 // behind it. When the server reused an earlier analysis (`?reused=1`), a line says these are the
 // earlier clips and Re-analyze becomes the main button. Centred as a group; stacked on a phone.
 
@@ -22,6 +22,7 @@ import {
 import { MediaChip } from "@/components/ui/media-tile";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { VodSummary } from "@/lib/api/types";
+import { watchPage } from "@/lib/api/vod";
 import { formatBroadcastDate, formatTime } from "@/lib/format";
 import { vodTimestampUrl } from "@/lib/share";
 
@@ -79,6 +80,10 @@ export function ResultsHeader({
   onDismissReused: () => void;
 }) {
   const twitch = vodTimestampUrl(vod.video_id);
+  const watchLabel =
+    watchPage(vod.video_id)?.site === "YouTube"
+      ? "Watch the video on YouTube"
+      : "Watch the VOD on Twitch";
   const channel = vod.broadcaster_display_name;
   const channelHref = channelLibraryHref(channelLogin);
   const channelName = channel && (
@@ -191,12 +196,12 @@ export function ResultsHeader({
               Re-analyze
             </Button>
             {twitch && (
-              <Tooltip content="Watch the VOD on Twitch">
+              <Tooltip content={watchLabel}>
                 <a
                   href={twitch}
                   target="_blank"
                   rel="noreferrer"
-                  aria-label="Watch the VOD on Twitch"
+                  aria-label={watchLabel}
                   className={iconButtonClasses({
                     variant: "control",
                     size: "lg",

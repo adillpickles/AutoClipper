@@ -12,6 +12,7 @@ import {
   SERVER_UNREACHABLE_MESSAGE,
 } from "@/lib/api/client";
 import type { AnalysisWarning, JobSummary } from "@/lib/api/types";
+import { isYouTubeVideoId, videoPageUrl } from "@/lib/api/vod";
 import { formatDateTime, formatTime, localFileName } from "@/lib/format";
 import {
   analysesLabel,
@@ -144,16 +145,18 @@ export function JobDetailsDialog({
               job.finished_at ?? job.started_at ?? job.created_at,
             )}
           </Field>
-          <Field label="VOD ID">
+          <Field label={isYouTubeVideoId(job.video_id) ? "Video ID" : "VOD ID"}>
             <a
-              href={`https://www.twitch.tv/videos/${job.video_id}`}
+              href={videoPageUrl(job.video_id)}
               target="_blank"
               rel="noreferrer"
               className="inline-flex items-center gap-1 rounded-control underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-focus-ring"
             >
               {job.video_id}
               <ExternalLinkIcon className="size-3.5 text-ink-tertiary" />
-              <span className="sr-only">(opens Twitch)</span>
+              <span className="sr-only">
+                (opens {isYouTubeVideoId(job.video_id) ? "YouTube" : "Twitch"})
+              </span>
             </a>
           </Field>
           {job.duration_s !== null && (

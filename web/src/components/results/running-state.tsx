@@ -23,6 +23,8 @@ import {
   queueLine,
   renderAbout,
   hasOwnVideo,
+  isYouTubeJob,
+  YOUTUBE_ABOUT,
   stepFraction,
   stepStatuses,
   STEPS,
@@ -37,7 +39,10 @@ type Summary = HeroSummary;
 export function RunningState({ job, summary }: { job: Job; summary: Summary }) {
   const animated = !usePrefersReducedMotion();
   const queued = job.state === "queued";
-  const at = locate(job.progress, { ownVideo: hasOwnVideo(job) });
+  const at = locate(job.progress, {
+    ownVideo: hasOwnVideo(job),
+    youtube: isYouTubeJob(job),
+  });
   // One reading per poll: each poll hands over a new job object.
   const etaS = useSteadyEstimate(
     queued ? null : (job.progress?.eta_s ?? null),
@@ -61,7 +66,10 @@ export function RunningState({ job, summary }: { job: Job; summary: Summary }) {
         activity={at?.activity ?? (queued ? null : "Starting")}
         fraction={stepFraction(job.progress)}
         warnings={job.warnings}
-        about={{ render: renderAbout(job.options) }}
+        about={{
+          ...(isYouTubeJob(job) ? YOUTUBE_ABOUT : {}),
+          render: renderAbout(job.options),
+        }}
         animated={animated}
       />
       {queued ? (
@@ -138,7 +146,10 @@ export function FailedState({
   const animated = !usePrefersReducedMotion();
   const headingId = useId();
   const retryFirst = retryMayHelp(job);
-  const at = locate(job.progress, { ownVideo: hasOwnVideo(job) });
+  const at = locate(job.progress, {
+    ownVideo: hasOwnVideo(job),
+    youtube: isYouTubeJob(job),
+  });
   const tryAgain = (
     <Button
       variant={retryFirst ? "primary" : "ghost"}
@@ -160,7 +171,10 @@ export function FailedState({
         activity={at?.activity ?? null}
         fraction={null}
         warnings={job.warnings}
-        about={{ render: renderAbout(job.options) }}
+        about={{
+          ...(isYouTubeJob(job) ? YOUTUBE_ABOUT : {}),
+          render: renderAbout(job.options),
+        }}
         animated={animated}
       />
       {/* What went wrong and what to do: the server's message, then the action that can help

@@ -336,6 +336,8 @@ export interface CandidateGrades {
   chat: SignalGrade;
   audio: SignalGrade;
   viewer_clips: SignalGrade;
+  /** YouTube's "Most replayed" curve (#376); only on YouTube results that had one. */
+  most_replayed?: SignalGrade | null;
 }
 
 export interface Candidate {
@@ -683,7 +685,7 @@ export interface PreflightReport {
   checks: PreflightCheck[];
 }
 
-export type ToolSetupName = "ffmpeg" | "twitch_downloader";
+export type ToolSetupName = "ffmpeg" | "twitch_downloader" | "deno";
 export type ToolSetupState = "idle" | "running" | "done" | "failed";
 
 export interface ToolSetupRequest {

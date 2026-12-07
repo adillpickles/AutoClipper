@@ -102,7 +102,7 @@ const INVALID_LINK = {
   error: {
     code: "invalid_vod_link",
     message:
-      "That isn't a Twitch VOD link. Go back and paste a twitch.tv/videos/… link.",
+      "That isn't a stream or video link. Go back and paste a Twitch VOD (twitch.tv/videos/…) or YouTube video link.",
     details: null,
   },
 } as const satisfies Load;

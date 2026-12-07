@@ -6,6 +6,7 @@ import type {
   CandidateGrades,
 } from "@/lib/api/types";
 import {
+  clipContextOf,
   clipPoints,
   displayScores,
   estimatedGrades,
@@ -230,6 +231,38 @@ describe("gradesFor", () => {
         reason: "Lots of viewers clipped this moment",
       },
     ]);
+  });
+
+  it("shows Most replayed and Audio for a YouTube video", () => {
+    const youtube: CandidateGrades = {
+      chat: { grade: null, note: "YouTube videos have no chat replay" },
+      audio: { grade: "C", note: "A little louder than usual" },
+      viewer_clips: {
+        grade: null,
+        note: "YouTube videos have no viewer clips",
+      },
+      most_replayed: {
+        grade: "A",
+        note: "One of the most replayed parts of the video",
+      },
+    };
+    const candidate = graded("a", 80, { grades: youtube });
+    expect(gradesFor(candidate).map((g) => [g.label, g.grade])).toEqual([
+      ["Most replayed", "A"],
+      ["Audio", "C"],
+    ]);
+    // Without the curve (ranked by loudness), only Audio: no empty Chat or Viewer clips.
+    const loudOnly: CandidateGrades = { ...youtube, most_replayed: null };
+    const context = clipContextOf({
+      warnings: [],
+      n_viewer_clips_total: 0,
+      vod: { duration_s: 600, video_id: "yt-AbCdEfGhIjK" },
+    });
+    expect(
+      gradesFor(graded("b", 40, { grades: loudOnly }), context).map(
+        (g) => g.label,
+      ),
+    ).toEqual(["Audio"]);
   });
 
   it("prefers the server's grades over the result's warnings", () => {

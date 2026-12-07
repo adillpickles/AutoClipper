@@ -115,6 +115,26 @@ describe("playerMode", () => {
     });
   });
 
+  it("never puts a YouTube video in Twitch's player (#376)", () => {
+    const youtube = { videoId: "yt-AbCdEfGhIjK", localFile: true };
+    expect(mode(youtube)).toEqual({ kind: "pending" });
+    expect(
+      mode({ ...youtube, sources: [WHOLE], previewsAnswered: true }),
+    ).toEqual({ kind: "file", note: null });
+    // Only a moment's file arrived first: it plays, never Twitch.
+    expect(
+      mode({ ...youtube, sources: [SEGMENT], previewsAnswered: true }),
+    ).toEqual({
+      kind: "file",
+      note: `${TWITCH_REASONS.youtube}, so only the video around each top moment plays here.`,
+    });
+    expect(mode({ ...youtube, twitch: "ready", sources: [WHOLE] }).kind).toBe(
+      "file",
+    );
+    expect(mode({ ...youtube, previewsAnswered: true }).kind).toBe("none");
+    expect(wants(youtube)).toBe(true);
+  });
+
   it("keeps Twitch once it is showing, even when a whole file turns up later", () => {
     for (const twitch of ["loading", "ready"] as const) {
       expect(mode({ twitch, sources: [WHOLE] })).toEqual({

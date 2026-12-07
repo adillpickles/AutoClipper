@@ -26,6 +26,7 @@ import { clipLayoutNote, type ClipExport } from "@/lib/clip-export";
 import { formatTime } from "@/lib/format";
 import { reasonFor, signalDetailsFor, titleFor } from "@/lib/reason";
 import { gradesFor, type ClipContext } from "@/lib/score";
+import { watchPage } from "@/lib/api/vod";
 import { vodTimestampUrl } from "@/lib/share";
 
 import { ClipIconActions, ClipLabeledActions } from "./clip-actions";
@@ -69,13 +70,14 @@ export interface ClipRowProps {
 /** The pop-up card's height from 1024px; the player is that tall and sets the card's width. */
 const CARD_HEIGHT = "lg:h-[min(86dvh,48rem)]";
 
-/** What following a clip's title does: "Watch on Twitch from 1:58". */
-function watchLine(candidate: Candidate): string {
-  return `Watch on Twitch from ${formatTime(candidate.start_s)}`;
+/** What following a clip's title does: "Watch on Twitch from 1:58" (or on YouTube). */
+function watchLine(candidate: Candidate, videoId: string): string {
+  const site = watchPage(videoId)?.site ?? "Twitch";
+  return `Watch on ${site} from ${formatTime(candidate.start_s)}`;
 }
 
 /**
- * The clip's title, linking to its moment in the VOD on Twitch when the VOD is a Twitch one. The
+ * The clip's title, linking to its moment in the VOD on Twitch (or the video on YouTube). The
  * link's description (`describedBy`, "Watch on Twitch from 1:58") lives outside the heading, so
  * the heading, and a dialog labelled by it, read as the title alone.
  */
@@ -92,7 +94,7 @@ export function ClipTitle({
   const href = vodTimestampUrl(videoId, candidate.start_s);
   if (!href) return <>{text}</>;
   return (
-    <Tooltip content={watchLine(candidate)} side="bottom">
+    <Tooltip content={watchLine(candidate, videoId)} side="bottom">
       <a
         href={href}
         target="_blank"
@@ -158,7 +160,7 @@ export const ClipRow = memo(function ClipRow({
   const watchId = useId();
   const watch = vodTimestampUrl(vod.video_id, candidate.start_s) ? (
     <span id={watchId} hidden>
-      {watchLine(candidate)}
+      {watchLine(candidate, vod.video_id)}
     </span>
   ) : null;
   const context = { ...clipContext, warnings: warnings ?? [] };

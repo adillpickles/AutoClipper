@@ -66,7 +66,7 @@ afterEach(() => {
   state.push.mockReset();
 });
 
-const linkInput = () => screen.getByLabelText("Twitch VOD or channel link");
+const linkInput = () => screen.getByLabelText("Stream, video or channel link");
 const continueButton = () =>
   screen.getByRole("button", { name: "Continue" }) as HTMLButtonElement;
 const flush = () => act(async () => undefined);
@@ -153,13 +153,13 @@ describe("StartComposer", () => {
     await renderReady();
     // The phone's shorter one is hidden by CSS above 640px; the long one hidden below.
     expect(linkInput().getAttribute("placeholder")).toBe(
-      "Paste a Twitch VOD or channel link",
+      "Paste a stream, video or channel link",
     );
     expect(linkInput().className).toContain(
       "max-sm:placeholder:text-transparent",
     );
     const short = screen.getByTestId("vod-placeholder-short");
-    expect(short.textContent).toBe("Twitch VOD or channel link");
+    expect(short.textContent).toBe("Stream, video or channel link");
     expect(short.getAttribute("aria-hidden")).toBe("true");
     expect(short.className).toContain("max-sm:peer-placeholder-shown:flex");
   });

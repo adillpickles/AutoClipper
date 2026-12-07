@@ -45,7 +45,9 @@ describe("twitchLinkMessage", () => {
   });
 
   it("names both kinds of link, or the specific problem", () => {
-    expect(twitchLinkMessage("")).toMatch(/VOD link .* channel link/);
+    expect(twitchLinkMessage("")).toMatch(
+      /VOD or YouTube video link .* channel link/,
+    );
     expect(twitchLinkMessage("not a link")).toBe(TWITCH_LINK_MESSAGE);
     for (const text of [
       "twitch.tv/directory",
@@ -54,11 +56,22 @@ describe("twitchLinkMessage", () => {
     ]) {
       expect(twitchLinkMessage(text)).toBe(TWITCH_LINK_MESSAGE);
     }
-    expect(TWITCH_LINK_MESSAGE).toMatch(/^That isn't a VOD or channel link\./);
+    expect(TWITCH_LINK_MESSAGE).toMatch(
+      /^That isn't a stream, video or channel link\./,
+    );
     expect(twitchLinkMessage("https://clips.twitch.tv/Abc")).toMatch(
       /clip link/,
     );
-    expect(twitchLinkMessage("https://youtu.be/abc")).toMatch(/Twitch VODs/);
+    expect(twitchLinkMessage("https://youtu.be/abc")).toMatch(
+      /isn't a single video/,
+    );
+    expect(
+      twitchLinkMessage("https://www.youtube.com/shorts/AbCdEfGhIjK"),
+    ).toMatch(/Shorts aren't supported/);
+    expect(parseTwitchLink("https://youtu.be/AbCdEfGhIjK")).toEqual({
+      kind: "vod",
+      videoId: "yt-AbCdEfGhIjK",
+    });
     expect(twitchLinkMessage("https://player.twitch.tv/?video=1")).toMatch(
       /player embed/,
     );
