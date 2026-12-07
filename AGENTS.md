@@ -53,8 +53,8 @@ Always read: this file → `docs/project/status.md` → the issue. Then, by task
 .
 ├── AGENTS.md              ← you are here
 ├── CLAUDE.md              ← Claude Code entry point; imports this file
-├── README.md              ← public overview and "start here"
-├── CONTRIBUTING.md        ← issue → branch → PR → merge
+├── README.md              ← public overview
+├── CONTRIBUTING.md        ← "start here" reading order; issue → branch → PR → merge
 ├── pyproject.toml, uv.lock
 ├── configs/               ← channels.yaml and other non-secret config
 ├── src/autoclipper/       ← the Python package; cli.py is the `autoclipper` CLI

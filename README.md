@@ -91,7 +91,8 @@ Or step by step:
 uv sync --extra captions                 # Python 3.12 env with captions
 uv run autoclipper setup-tools           # FFmpeg and TwitchDownloaderCLI
 cp .env.example .env                     # add Twitch keys and a chat hash salt
-uv run autoclipper serve                 # backend on http://127.0.0.1:8000
+uv run autoclipper serve                 # backend on http://127.0.0.1:8000; keep it running
+# then, in a second terminal:
 cd web && npm ci && cp .env.example .env.local && npm run dev   # app on http://localhost:3000
 ```
 
