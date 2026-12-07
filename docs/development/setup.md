@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Current Python and frontend setup. Tested on Windows 11 in PowerShell and Git Bash; CI runs Python on Ubuntu/Windows and frontend checks on Ubuntu. macOS is not yet tested. Background: [tooling](../decisions/0002-language-and-tooling.md). |
-| **Last updated** | 2026-11-28 |
+| **Last updated** | 2026-12-07 |
 
 ## Prerequisites
 
@@ -36,7 +36,14 @@ Only Git and uv are needed for these steps. FFmpeg and TwitchDownloaderCLI are n
 
 For the Windows app, see the [user guide](../user/windows-app.md); to build or release `AutoClipper-Setup.exe`, see [Windows installer: build and release](windows-download.md).
 
-**Just want to run the app from a clone?** `bash scripts/demo.sh` (macOS, Linux) or `powershell -ExecutionPolicy Bypass -File scripts/demo.ps1` (Windows) does the install, `.env` (with a generated chat hash salt), `setup-tools`, `npm ci`, `web/.env.local` and `doctor` steps, then starts the backend and web app and opens the browser. Re-running is safe; `--skip-install` / `-SkipInstall` skips the installs and `--mock` / `-Mock` forces mock jobs (the default when Twitch credentials are empty). `demo.sh` writes the server logs (and the `uv sync` output) to `artifacts/demo-logs/`. If the captions extra can't be installed, both scripts install without it: they say captions are unavailable on this platform when uv reports a missing wheel, and show uv's error otherwise. The steps below are the manual version, plus the dev tooling.
+**Just want to run the app from a clone?** With uv and Node.js installed:
+
+```bash
+bash scripts/demo.sh                                           # macOS, Linux (Ctrl+C stops it)
+powershell -ExecutionPolicy Bypass -File scripts/demo.ps1      # Windows (close its two windows to stop)
+```
+
+Run `demo.sh` with `bash`, not `sh`. It does the install, `.env` (with a generated chat hash salt), `setup-tools`, `npm ci`, `web/.env.local` and `doctor` steps, then starts the backend and web app and opens the browser. Re-running is safe; `--skip-install` / `-SkipInstall` skips the installs and `--mock` / `-Mock` forces mock jobs (the default when Twitch credentials are empty). `--api-port` / `-ApiPort` and `--web-port` / `-WebPort` change the ports (default 8000 and 3000), and `--demo-vod` / `-DemoVod` the VOD link it prints (and copies) for the start page. `demo.sh` writes the server logs (and the `uv sync` output) to `artifacts/demo-logs/`. If the captions extra can't be installed, both scripts install without it: they say captions are unavailable on this platform when uv reports a missing wheel, and show uv's error otherwise. The steps below are the manual version, plus the dev tooling.
 
 **macOS, Linux, Git Bash:**
 
@@ -76,6 +83,24 @@ uv run autoclipper --help
 ```
 
 `uv run pytest` should report only passed tests (tests that need FFmpeg are skipped until it is installed; see [testing](testing.md#ffmpeg-tests)), and `autoclipper --help` prints the CLI usage. The everyday lint, format, type-check and test commands are in [`AGENTS.md` § 5](../../AGENTS.md#5-commands).
+
+Without `--extra captions`, CLI exports work with captions off (their default) and web exports work when you turn captions off in the clip editor; the automatic captioned exports on the results screen need `faster-whisper`.
+
+### Check readiness (`autoclipper doctor`)
+
+`autoclipper doctor` checks local tools, extras and credentials without network calls or loading models:
+
+```bash
+uv run autoclipper doctor              # checks for real VODs (--jobs pipeline, the default)
+uv run autoclipper doctor --jobs mock  # checks for mock scenarios (no Twitch credentials)
+uv run autoclipper doctor --json       # machine-readable PreflightReport JSON
+```
+
+- `[OK]`: ready to use.
+- `[WARN]`: optional or degraded (for example `TwitchDownloaderCLI`, `AUTOCLIPPER_CHAT_HASH_SALT` or the `captions` extra is missing, or Twitch credentials are unset in mock mode). `doctor` still exits `0` and `serve` starts normally.
+- `[FAIL]`: required setup is missing (`ffmpeg`/`ffprobe` not found, or `TWITCH_CLIENT_ID`/`TWITCH_CLIENT_SECRET` unset in pipeline mode). `doctor` exits `1`.
+
+`doctor` also prints which copy of each tool is in use (`config`, `managed` or `path`) and its local path (left out of `--json`). `autoclipper serve` prints the same summary at startup without blocking on warnings and serves it at `GET /api/v1/preflight`, with no secrets or local paths. When a check warns or fails, the web app shows a setup icon in its top bar with the fix steps.
 
 ### Managed external tools
 
@@ -162,9 +187,16 @@ Set-Location web
 npm run dev
 ```
 
-Open <http://localhost:3000>. To switch back to browser mock mode without deleting `web/.env.local`, set `NEXT_PUBLIC_API_MODE=mock`. `AUTOCLIPPER_CORS_ORIGINS` already allows `http://localhost:3000` and `http://127.0.0.1:3000` by default.
+Open <http://localhost:3000>. To switch back to browser mock mode without deleting `web/.env.local`, set `NEXT_PUBLIC_API_MODE=mock`. On a fresh checkout, browser mock mode needs its sample videos once: run `npm run mock-media` in `web/` (needs FFmpeg). `AUTOCLIPPER_CORS_ORIGINS` already allows `http://localhost:3000` and `http://127.0.0.1:3000` by default.
 
-If you already have a downloaded copy of a VOD, the start page offers both **Upload or drop file** (which streams chunks to `<artifacts_dir>/uploads/` with progress and cancellation, validated by FFprobe) and **Use file path on this computer** (which reads an absolute path directly without copying). In both cases, the Twitch VOD link is still required for metadata, chat replay and viewer clips.
+If you already have a downloaded copy of a VOD, the start page offers both **Upload or drop file** (which streams chunks to `<artifacts_dir>/uploads/` with progress and cancellation, validated by FFprobe) and **Use file path on this computer** (which reads an absolute path directly without copying). In both cases, the Twitch VOD link is still required for metadata, chat replay and viewer clips. From the CLI, pass the file with `--video`:
+
+```bash
+uv run autoclipper analyze <vod-url-or-id> --video /path/to/vod.mp4
+uv run autoclipper highlights artifacts/analysis/<video_id>.json --video /path/to/vod.mp4
+```
+
+The file must cover the whole VOD from its start. If its length differs from Twitch's by more than 2 seconds, analysis fails with `video_mismatch`.
 
 Completed uploads stay in `<artifacts_dir>/uploads/` for later previews and exports, even after deleting a job.
 
