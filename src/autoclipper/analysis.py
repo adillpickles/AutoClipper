@@ -279,6 +279,166 @@ class AnalysisRange(_Model):
         return self
 
 
+class CandidatePeak(_Model):
+    """Which ranked window produced a candidate's peak score (§ 4.1, #354)."""
+
+    candidate_id: str = Field(min_length=1)
+    window_index: int = Field(ge=0)
+
+
+class ViewerMoment(_Model):
+    """One merged Twitch viewer-clip moment on the VOD (§ 4.1, #354).
+
+    Intervals come from `merge_clips_into_moments` across the whole VOD (overlapping clips or
+    clips within 5 s merged), independent of which candidates were returned. Contains no raw
+    clip IDs, URLs or creator names.
+    """
+
+    start_s: FiniteFloat = Field(ge=0)
+    end_s: FiniteFloat
+    n_clips: int = Field(ge=1)
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.end_s <= self.start_s:
+            raise ValueError("viewer_moment end_s must be after start_s")
+        return self
+
+
+class RuleAdjustment(_Model):
+    """One ranked window the ranking rules lowered (§ 4.1, #192, #354).
+
+    Its score became ``rules_median + factor * (base - rules_median)``, where ``base`` is its
+    ``base_scores`` entry; ``flags`` name the rules (``autoclipper.models.ranking_rules.FLAGS``).
+    """
+
+    window_index: int = Field(ge=0)
+    flags: tuple[str, ...] = Field(min_length=1)
+    factor: FiniteFloat = Field(ge=0, lt=1)
+
+
+class WindowSignals(_Model):
+    """The two signals behind each ranked window's score, as the scorer read them (§ 4.1, #354).
+
+    Each series has one entry per ``window_scores`` window. ``chat_rate`` is chat messages per
+    second (``chat_msg_rate``) and ``loudness`` the window's loudest frame RMS on a 0-1 full-scale
+    level (``audio_rms_max``). ``*_z`` is ``(value - *_mean) / *_std`` against every window of the
+    VOD, the values the scorer added: ``None`` where it counted the signal as 0 (a window Twitch
+    muted, chat the replay lost). ``chat_std`` is the population standard deviation (a chat z is
+    0 when it is below 1e-9); ``loudness_std`` is floored at the -60 dBFS silence level. A family
+    that didn't arrive is ``None`` throughout.
+    """
+
+    chat_rate: tuple[FiniteFloat | None, ...] | None = None
+    chat_z: tuple[FiniteFloat | None, ...] | None = None
+    chat_mean: FiniteFloat | None = None
+    chat_std: FiniteFloat | None = Field(default=None, ge=0)
+    loudness: tuple[FiniteFloat | None, ...] | None = None
+    loudness_z: tuple[FiniteFloat | None, ...] | None = None
+    loudness_mean: FiniteFloat | None = None
+    loudness_std: FiniteFloat | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        for family in ("chat", "loudness"):
+            value = getattr(self, "chat_rate" if family == "chat" else "loudness")
+            z = getattr(self, f"{family}_z")
+            stats = (getattr(self, f"{family}_mean"), getattr(self, f"{family}_std"))
+            present = [value is not None, z is not None, *(v is not None for v in stats)]
+            if any(present) and not all(present):
+                raise ValueError(f"window_scores.signals {family}: series and stats go together")
+            if value is not None and z is not None and len(value) != len(z):
+                raise ValueError(f"window_scores.signals {family}: series lengths differ")
+        return self
+
+
+class WindowScores(_Model):
+    """Per-window rank scores and peak-selection trace inside the ranked span (§ 4.1, #354).
+
+    Window ``i`` covers ``[start_s + i * stride_s, min(start_s + i * stride_s + window_s,
+    vod.duration_s))``, matching every row scored by `autoclipper.analyze`. ``scores`` holds the
+    full-precision rank scores that entered candidate generation (after the #192 ranking rules
+    when ``rules_applied`` is true); ``smoothed`` is the recorded full-precision centred rolling
+    mean over ``smooth_windows`` windows with partial edge windows (``min_samples=1``).
+    ``peak_indices`` lists every unique snapped peak window (each smoothed local maximum moved
+    to the highest raw score within its smoothing span) before ``min_gap_s`` non-max
+    suppression; ``kept_peak_indices`` is the subset that survived (suppression visits peaks by
+    raw score descending, ties to the earlier window; the list is in ascending window index);
+    ``candidate_peaks`` maps each returned candidate to its peak window index.
+
+    The walkthrough fields (#354) show how each score was made. ``base_scores`` are the scorer's
+    own scores before the ranking rules (present when ``rules_applied``); ``rules_median`` is the
+    median of ``base_scores`` the rules measured heights from; ``rule_adjustments`` lists every
+    window they lowered, ascending by index. ``signals`` holds the chat and loudness each window
+    was scored from. All are omitted in files saved before them.
+    """
+
+    start_s: FiniteFloat = Field(ge=0)
+    window_s: FiniteFloat = Field(gt=0)
+    stride_s: FiniteFloat = Field(gt=0)
+    scores: tuple[FiniteFloat, ...] = Field(min_length=1)
+    smoothed: tuple[FiniteFloat, ...] = Field(min_length=1)
+    smooth_windows: int = Field(ge=1)
+    min_gap_s: FiniteFloat = Field(ge=0)
+    rules_applied: bool = False
+    peak_indices: tuple[int, ...] = ()
+    kept_peak_indices: tuple[int, ...] = ()
+    candidate_peaks: tuple[CandidatePeak, ...] = ()
+    base_scores: tuple[FiniteFloat, ...] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    rules_median: FiniteFloat | None = Field(default=None, exclude_if=lambda v: v is None)
+    rule_adjustments: tuple[RuleAdjustment, ...] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    signals: WindowSignals | None = Field(default=None, exclude_if=lambda v: v is None)
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        n = len(self.scores)
+        if len(self.smoothed) != n:
+            raise ValueError("window_scores.smoothed must have the same length as scores")
+        if self.base_scores is not None and len(self.base_scores) != n:
+            raise ValueError("window_scores.base_scores must have the same length as scores")
+        if self.rule_adjustments:
+            indices = [a.window_index for a in self.rule_adjustments]
+            if any(i >= n for i in indices) or indices != sorted(set(indices)):
+                raise ValueError(
+                    "window_scores.rule_adjustments must be in range, ascending and unique"
+                )
+            if self.base_scores is None or self.rules_median is None:
+                raise ValueError(
+                    "window_scores.rule_adjustments needs base_scores and rules_median"
+                )
+        if self.signals is not None:
+            for name in ("chat_rate", "chat_z", "loudness", "loudness_z"):
+                series = getattr(self.signals, name)
+                if series is not None and len(series) != n:
+                    raise ValueError(f"window_scores.signals.{name} must have one entry per window")
+        for name, indices in (
+            ("peak_indices", self.peak_indices),
+            ("kept_peak_indices", self.kept_peak_indices),
+        ):
+            if any(i < 0 or i >= n for i in indices):
+                raise ValueError(f"window_scores.{name} out of range for {n} windows")
+            if tuple(sorted(set(indices))) != indices:
+                raise ValueError(f"window_scores.{name} must be strictly increasing and unique")
+        if not set(self.kept_peak_indices) <= set(self.peak_indices):
+            raise ValueError("window_scores.kept_peak_indices must be a subset of peak_indices")
+        seen_ids: set[str] = set()
+        for cp in self.candidate_peaks:
+            if cp.window_index >= n:
+                raise ValueError(
+                    f"window_scores.candidate_peaks[{cp.candidate_id}] out of range for {n} windows"
+                )
+            if cp.candidate_id in seen_ids:
+                raise ValueError(
+                    f"window_scores.candidate_peaks lists {cp.candidate_id} more than once"
+                )
+            seen_ids.add(cp.candidate_id)
+        return self
+
+
 # Candidate bounds are compared with the analysis range this loosely (float rounding).
 _RANGE_TOLERANCE_S: Final = 1e-6
 
@@ -303,6 +463,24 @@ class AnalysisResult(_Model):
     # The part of the VOD that was ranked when the user picked one (#265). Omitted for the
     # whole VOD, and in files saved before it existed. `activity` always covers the whole VOD.
     analysis_range: AnalysisRange | None = Field(default=None, exclude_if=lambda v: v is None)
+    # Exact per-window rank scores and peak/candidate selection trace inside the ranked span
+    # (#354). Omitted when no windows were scored (`no_signals`), and in files saved before it.
+    window_scores: WindowScores | None = Field(default=None, exclude_if=lambda v: v is None)
+    # Merged Twitch viewer-clip moments across the whole VOD (#354), independent of returned
+    # candidates, for consumers that need every moment, such as the sample export (#361).
+    # Omitted when viewer clips were unavailable or in files saved before it.
+    viewer_moments: tuple[ViewerMoment, ...] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+
+    def without_walkthrough_fields(self) -> Self:
+        """Return a copy omitting the #354 walkthrough fields for pre-#354 Python ``1.1`` readers.
+
+        Python ``AnalysisResult`` uses ``extra="forbid"``, so older servers/CLIs cannot validate
+        files containing ``window_scores`` or ``viewer_moments``. Use this helper when exporting
+        a persisted result for an older Python reader.
+        """
+        return self.model_copy(update={"window_scores": None, "viewer_moments": None})
 
     @model_validator(mode="after")
     def _check(self) -> Self:
@@ -328,6 +506,28 @@ class AnalysisResult(_Model):
         ids = [c.candidate_id for c in self.candidates]
         if len(set(ids)) != len(ids):
             raise ValueError("candidate_id values must be unique")
+        if self.window_scores is not None:
+            ws = self.window_scores
+            n_ws = len(ws.scores)
+            if self.n_windows is not None and n_ws != self.n_windows:
+                raise ValueError("window_scores length must match n_windows when both are set")
+            last_start = ws.start_s + (n_ws - 1) * ws.stride_s
+            if last_start >= self.vod.duration_s:
+                raise ValueError("window_scores extends past vod.duration_s")
+            if self.analysis_range is not None:
+                last_end = min(last_start + ws.window_s, self.vod.duration_s)
+                if ws.start_s < self.analysis_range.start_s - _RANGE_TOLERANCE_S:
+                    raise ValueError("window_scores starts before analysis_range")
+                if last_end > self.analysis_range.end_s + _RANGE_TOLERANCE_S:
+                    raise ValueError("window_scores ends after analysis_range")
+            known_ids = set(ids)
+            missing_ids = [
+                cp.candidate_id for cp in ws.candidate_peaks if cp.candidate_id not in known_ids
+            ]
+            if missing_ids:
+                raise ValueError(
+                    f"window_scores.candidate_peaks references unknown candidate {missing_ids[0]}"
+                )
         for position, candidate in enumerate(self.candidates, start=1):
             if candidate.rank != position:
                 raise ValueError("rank must be 1..N in array order")
@@ -345,8 +545,24 @@ class AnalysisResult(_Model):
         if total is None:
             if any(c.source != "discovered" for c in self.candidates):
                 raise ValueError("without viewer clips every candidate must be 'discovered'")
-        elif any(c.n_viewer_clips > total for c in self.candidates):
-            raise ValueError("a candidate has more viewer clips than n_viewer_clips_total")
+            if self.viewer_moments is not None:
+                raise ValueError("viewer_moments must be null when viewer clips are missing")
+        else:
+            if any(c.n_viewer_clips > total for c in self.candidates):
+                raise ValueError("a candidate has more viewer clips than n_viewer_clips_total")
+            if self.viewer_moments is not None:
+                prev_key: tuple[float, float] | None = None
+                moment_clips = 0
+                for vm in self.viewer_moments:
+                    if vm.end_s > self.vod.duration_s + _RANGE_TOLERANCE_S:
+                        raise ValueError("viewer_moments extends past vod.duration_s")
+                    key = (vm.start_s, vm.end_s)
+                    if prev_key is not None and key < prev_key:
+                        raise ValueError("viewer_moments must be sorted by start_s, then end_s")
+                    prev_key = key
+                    moment_clips += vm.n_clips
+                if moment_clips > total:
+                    raise ValueError("viewer_moments clip count exceeds n_viewer_clips_total")
         return self
 
 
