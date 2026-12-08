@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Current test guidance. pytest is configured in `pyproject.toml` (`[tool.pytest]`). Coverage target below. |
-| **Last updated** | 2026-11-29 |
+| **Last updated** | 2026-12-08 |
 
 ## Goals
 
@@ -93,6 +93,12 @@ historical results even after a new commit fixes the failure.
 Set in `[tool.pytest]` in `pyproject.toml` (pytest 9 native TOML config):
 
 - `testpaths = ["tests"]`, so a bare `uv run pytest` runs the whole suite.
+- `tmp_path_retention_policy = "failed"` removes passing tests' `tmp_path` directories at teardown
+  and keeps the files from failed test bodies for debugging. Shared directories from
+  `tmp_path_factory` can remain after a failed session. `tmp_path_retention_count = "2"` sets a
+  two-session retention window under `%TEMP%\pytest-of-<user>` on Windows or
+  `$TMPDIR/pytest-of-<user>` on Unix-like systems (`/tmp/pytest-of-<user>` if `TMPDIR` is unset
+  and `/tmp` is available).
 - `--import-mode=importlib`: test folders need no `__init__.py`, and files in different folders may share a name (`tests/ingest/test_chat.py`, `tests/features/test_chat.py`).
 - `strict = true`: an unregistered marker is an error, so a typo like `@pytest.mark.lvie` can't slip a live test into CI. Register new markers under `markers`. `xfail` is strict too: an unexpected pass fails.
 - `filterwarnings = ["error"]`: warnings fail the test. If a third-party library warns and you can't fix the cause, add a targeted `ignore:` entry with a comment saying why.
@@ -108,7 +114,7 @@ Each worker is a separate process collecting the whole suite, so:
 - **Ports:** bind to port `0` and read the one the OS picked, as the local HTTP servers in `tests/ingest/test_media.py` and `tests/models/test_title_polish.py` do.
 - **Environment and working directory:** change them only with `monkeypatch`, which the isolation fixture already does per test. Each worker has its own process environment.
 - **Module and session fixtures** run once per worker that needs them, not once per run. Keep them cheap or deterministic; never rely on one running first.
-- **pytester sessions** (`tests/test_pytest_config.py`) run with `-n 0` and without the outer worker's `PYTEST_XDIST_*` variables, so each child stays a single process.
+- **pytester sessions** (`tests/test_pytest_config.py`) run without the outer worker's `PYTEST_XDIST_*` variables. They use `-n 0` by default, and the temp retention check also runs with two workers.
 
 ## FFmpeg tests
 
