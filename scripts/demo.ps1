@@ -9,8 +9,8 @@
     starts `autoclipper serve` and the Next.js dev server in their own windows, waits for
     both, and opens the browser. Re-running it is safe: finished steps are skipped.
 
-    Without Twitch credentials in .env it starts the backend in mock mode (built-in sample
-    jobs, no Twitch access), so the UI can always be shown.
+    Without Twitch credentials in .env it still starts real analysis: YouTube links work,
+    and a Twitch link says it needs the credentials. -Mock starts the built-in sample jobs.
 
 .PARAMETER Mock
     Force mock mode: sample jobs instead of real analysis.
@@ -109,8 +109,7 @@ if (-not (Get-EnvValue $EnvFile "AUTOCLIPPER_CHAT_HASH_SALT")) {
 $HasTwitch = (Get-EnvValue $EnvFile "TWITCH_CLIENT_ID") -and (Get-EnvValue $EnvFile "TWITCH_CLIENT_SECRET")
 if (-not $HasTwitch -and -not $Mock) {
     Write-Host "TWITCH_CLIENT_ID / TWITCH_CLIENT_SECRET are empty in .env." -ForegroundColor Yellow
-    Write-Host "Add the team's shared Twitch app credentials (or your own from https://dev.twitch.tv/console) for real analysis. Starting in MOCK mode for now." -ForegroundColor Yellow
-    $Mock = $true
+    Write-Host "YouTube links work without them. For Twitch VODs, add the team's shared Twitch app credentials (or your own from https://dev.twitch.tv/console). Use -Mock for the built-in sample jobs." -ForegroundColor Yellow
 }
 $Jobs = if ($Mock) { "mock" } else { "pipeline" }
 

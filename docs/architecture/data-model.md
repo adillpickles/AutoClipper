@@ -68,7 +68,7 @@ Source: Helix **Get Videos**.
 | `game_ids` | list<str>, *nullable* | If derivable. Clip-derived categories are analysis metadata, excluded from independent-discovery inputs. |
 | `fetched_at` | timestamp | |
 
-A YouTube video (#376, source: yt-dlp) is stored as a `vods` row too: `video_id` `yt-<YouTube ID>`, `type` `archive` (only finished videos are analyzed), `stream_id` `null`, `muted_segments` `[]`, `language` `other` and `view_count` YouTube's. Its "Most replayed" curve is saved next to it in `processed/youtube/<video_id>.json` (`version`, the details and `heatmap`: a list of `[start_s, end_s, value]` triples, or `null` when YouTube has none), which ingest checks before it calls YouTube again.
+A YouTube video (#376, source: yt-dlp) is stored as a `vods` row too: `video_id` `yt-<YouTube ID>`, `type` `archive` (only finished videos are analyzed), `stream_id` `null`, `muted_segments` `[]`, `language` `other` and `view_count` YouTube's. Its "Most replayed" curve is saved next to it in `processed/youtube/<key>.json` (`version`, the details and `heatmap`: a list of `[start_s, end_s, value]` triples, or `null` when YouTube has none), which ingest checks before it calls YouTube again (and asks again when it saved no curve over an hour ago). Files named after a YouTube video use its case-safe path key `<key>` (`autoclipper.ingest.media.video_path_key`: `yt-`, the ID in lower case, `-` and 3 hex digits marking the upper-case characters), never the raw ID, because Windows and macOS file names ignore case: the audio (`raw/audio/<key>.<ext>`, `interim/audio/<key>.wav`), the joined video (`raw/video/<key>/full.mp4`), the curve and the analysis JSON (`artifacts/analysis/<key>.json`). A Twitch ID is its own key.
 
 ## `clips`
 

@@ -97,7 +97,7 @@ uv run autoclipper serve                 # backend on http://127.0.0.1:8000; kee
 cd web && npm ci && cp .env.example .env.local && npm run dev   # app on http://localhost:3000
 ```
 
-Without Twitch keys, run `serve --jobs mock`. The full guide is [setup](docs/development/setup.md).
+Without Twitch keys, YouTube links still work; `serve --jobs mock` runs the built-in sample jobs. The full guide is [setup](docs/development/setup.md).
 
 ## Usage
 
