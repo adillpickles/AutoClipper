@@ -1511,6 +1511,9 @@ def serve(
     from autoclipper.preflight import format_preflight_summary, run_preflight
 
     settings = get_settings()
+    if settings.desktop_session_token is not None and host not in {"127.0.0.1", "localhost", "::1"}:
+        typer.echo("Error: desktop session authentication requires a loopback address.", err=True)
+        raise typer.Exit(ExitCode.USER_ERROR)
     report = run_preflight(settings, job_runner=jobs.value, desktop=desktop)
     typer.echo(format_preflight_summary(report))
     mock_media_dir = settings.artifacts_dir / "mock-media"
@@ -1620,6 +1623,7 @@ def serve(
         preflight=lambda: run_preflight(settings, job_runner=jobs.value, desktop=desktop),
         allowed_hosts=[part for part in allowed_hosts.split(",") if part.strip()],
         instance_id=instance_id.strip() or None,
+        desktop_session_token=settings.desktop_session_token,
     )
     from autoclipper.api.server_logging import quiet_connection_resets
 

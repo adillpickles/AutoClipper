@@ -11,6 +11,7 @@ using System.Net.Sockets;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -31,6 +32,7 @@ namespace AutoClipper.Launcher
             Run("PickAvailablePort skips busy and avoided ports", TestPickAvailablePort);
             Run("IsBindConflict recognizes server bind failures", TestIsBindConflict);
             Run("EnsureUserEnvFile protects ACL and replaces atomically", TestEnsureUserEnvFile);
+            Run("Desktop launch writes only one-use tickets into the protected handoff", TestDesktopHandoff);
             Run("CheckEnvironment validates stamp extras lock and base interpreter", TestEnvironmentStamp);
             Run("Setup keeps Python local and reports download bytes", TestSetupProgress);
             Run("Install folder check refuses unmarked folders and junctions", TestInstallFolderCheck);
@@ -249,17 +251,48 @@ namespace AutoClipper.Launcher
         private static void AssertOnlyCurrentUserAcl(string filePath)
         {
             FileSecurity sec = File.GetAccessControl(filePath);
-            Assert(sec.AreAccessRulesProtected, "inheritance disabled on .env");
+            Assert(sec.AreAccessRulesProtected, "inheritance disabled on file");
             AuthorizationRuleCollection rules = sec.GetAccessRules(true, true, typeof(SecurityIdentifier));
             SecurityIdentifier currentUser;
             using (WindowsIdentity id = WindowsIdentity.GetCurrent())
             {
                 currentUser = id.User;
             }
-            Assert(rules.Count == 1, "exactly one ACE on .env, got " + rules.Count);
+            Assert(rules.Count == 1, "exactly one ACE on file, got " + rules.Count);
             FileSystemAccessRule rule = (FileSystemAccessRule)rules[0];
             Assert(rule.IdentityReference.Equals(currentUser), "ACE belongs to current user");
             Assert(rule.AccessControlType == AccessControlType.Allow, "ACE is Allow");
+        }
+
+        private static void TestDesktopHandoff()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "AutoClipperSession-" + Guid.NewGuid().ToString("N"));
+            string path = LauncherLogic.DesktopHandoffPath(dir, "test");
+            const string web = "http://127.0.0.1:47300";
+            const string api = "http://127.0.0.1:47301";
+            DesktopLaunchSession session = new DesktopLaunchSession(api, web, path);
+            try
+            {
+                Assert(session.Token != new DesktopLaunchSession(api, web, path).Token, "server attempts get separate keys");
+                Assert(session.WriteHandoff() == path, "browser receives only the file path");
+                AssertOnlyCurrentUserAcl(path);
+                string html = File.ReadAllText(path);
+                Assert(html.Contains(api + "/desktop-session"), "handoff posts to the selected API");
+                Assert(html.Contains("value=\"" + web + "\""), "handoff opens only the selected web app");
+                Assert(!html.Contains(session.Token), "the long-lived token is absent from the handoff");
+                Match match = Regex.Match(html, "name=\"ticket\" value=\"([0-9]{10}\\.[a-f0-9]{32})\\.([a-f0-9]{64})\"");
+                Assert(match.Success, "handoff contains an expiring signed ticket");
+                Assert(DesktopLaunchSession.Sign(session.Token, "bootstrap:" + match.Groups[1].Value) == match.Groups[2].Value,
+                    "ticket signature matches the launch key");
+                session.WriteHandoff();
+                Assert(!File.ReadAllText(path).Contains(match.Value), "opening again issues a new ticket");
+                session.DeleteHandoff();
+                Assert(!File.Exists(path), "handoff is removed when the launcher exits");
+            }
+            finally
+            {
+                try { Directory.Delete(dir, true); } catch { }
+            }
         }
 
         private static void TestEnvironmentStamp()

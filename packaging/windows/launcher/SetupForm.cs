@@ -531,7 +531,7 @@ namespace AutoClipper.Launcher
         /// <summary>The server ("backend" or "web") that stopped while this window was open, if any.</summary>
         public string FailedServer { get { return _failedServer; } }
 
-        public FallbackControlForm(string webUrl, Icon appIcon, Func<string> failedServer)
+        public FallbackControlForm(Action openBrowser, Icon appIcon, Func<string> failedServer)
         {
             Text = "AutoClipper";
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -566,7 +566,7 @@ namespace AutoClipper.Launcher
             openBtn.Location = new Point(22, 116);
             openBtn.Click += delegate
             {
-                try { Process.Start(new ProcessStartInfo(webUrl) { UseShellExecute = true }); }
+                try { openBrowser(); }
                 catch { }
             };
             Controls.Add(openBtn);

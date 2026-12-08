@@ -170,7 +170,7 @@ namespace AutoClipper.Launcher
         private static BrowserSession _browser = null;
         private static SetupForm _setupForm = null;
         private static FallbackControlForm _fallbackForm = null;
-        private static string _activeWebUrl = null;
+        private static DesktopLaunchSession _desktopSession = null;
 
         private static int GetReadinessTimeoutSeconds()
         {
@@ -375,11 +375,17 @@ namespace AutoClipper.Launcher
                 return;
             }
 
-            if (!_noBrowserMode && !string.IsNullOrEmpty(_activeWebUrl))
+            if (!_noBrowserMode && _desktopSession != null)
             {
-                try { System.Diagnostics.Process.Start(new ProcessStartInfo(_activeWebUrl) { UseShellExecute = true }); }
+                try { OpenDefaultBrowser(); }
                 catch { }
             }
+        }
+
+        private static void OpenDefaultBrowser()
+        {
+            string handoff = _desktopSession.WriteHandoff();
+            System.Diagnostics.Process.Start(new ProcessStartInfo(handoff) { UseShellExecute = true });
         }
 
         private static int RunPrimaryInstance(
@@ -501,6 +507,7 @@ namespace AutoClipper.Launcher
                                 appDir,
                                 dataDir,
                                 logsDir,
+                                LauncherLogic.DesktopHandoffPath(defaultLocalAppData, instanceKey),
                                 options,
                                 setProgress,
                                 needsSetup,
@@ -513,12 +520,12 @@ namespace AutoClipper.Launcher
                             setProgress(99, "Opening AutoClipper...", null);
                             if (!options.NoBrowser)
                             {
-                                Directory.CreateDirectory(profileDir);
+                                LauncherLogic.EnsureProtectedDirectory(profileDir);
                                 List<string> browsers = LauncherLogic.FindAppModeBrowsers(options.BrowserPath, BrowserEnvironment.Current());
                                 Log("App-mode browsers to try: " + (browsers.Count == 0 ? "(none)" : string.Join(", ", browsers.ToArray())));
                                 _browser = BrowserSession.Open(
                                     browsers,
-                                    _activeWebUrl,
+                                    _desktopSession.WriteHandoff,
                                     profileDir,
                                     browserStatePath,
                                     BrowserWindowTimeoutMs,
@@ -527,7 +534,7 @@ namespace AutoClipper.Launcher
                                 if (_browser == null && !_cancelRequested)
                                 {
                                     Log("No app-mode browser opened a window; using the default browser.");
-                                    System.Diagnostics.Process.Start(new ProcessStartInfo(_activeWebUrl) { UseShellExecute = true });
+                                    OpenDefaultBrowser();
                                 }
                             }
                             ThrowIfCancelled();
@@ -658,7 +665,7 @@ namespace AutoClipper.Launcher
                     {
                         ServerHandle b = backend;
                         ServerHandle w = web;
-                        FallbackControlForm fallback = new FallbackControlForm(_activeWebUrl, appIcon, delegate
+                        FallbackControlForm fallback = new FallbackControlForm(OpenDefaultBrowser, appIcon, delegate
                         {
                             if (b.HasExited) return "backend";
                             if (w.HasExited) return "web";
@@ -1018,6 +1025,7 @@ namespace AutoClipper.Launcher
             string appDir,
             string dataDir,
             string logsDir,
+            string handoffPath,
             LaunchOptions options,
             Action<int, string, string> setProgress,
             bool afterSetup,
@@ -1048,6 +1056,7 @@ namespace AutoClipper.Launcher
                 string apiOrigin = string.Format(CultureInfo.InvariantCulture, "http://127.0.0.1:{0}", apiPort);
                 string webUrl = string.Format(CultureInfo.InvariantCulture, "http://127.0.0.1:{0}", webPort);
                 string instanceId = LauncherLogic.GenerateInstanceId();
+                DesktopLaunchSession session = new DesktopLaunchSession(apiOrigin, webUrl, handoffPath);
                 Log("Selected ports web=" + webPort + " api=" + apiPort + " attempt=" + attempt);
 
                 NativeMethods.ChildProcessJob attemptJob;
@@ -1065,13 +1074,13 @@ namespace AutoClipper.Launcher
                 try
                 {
                     setProgress(afterSetup ? 90 : 55, "Starting AutoClipper...", "Starting AutoClipper...");
-                    backend = StartBackend(installDir, appDir, dataDir, logsDir, options, webPort, apiPort, instanceId, attemptJob);
+                    backend = StartBackend(installDir, appDir, dataDir, logsDir, options, webUrl, apiPort, instanceId, session, attemptJob);
                     setProgress(afterSetup ? 92 : 70, "Starting AutoClipper...", null);
                     web = StartWeb(installDir, appDir, logsDir, webPort, apiOrigin, instanceId, attemptJob);
 
                     setProgress(afterSetup ? 94 : 82, "Almost ready...", null);
-                    WaitForServersReady(backend, web, apiOrigin, webUrl, instanceId, setProgress, afterSetup ? 94 : 82);
-                    _activeWebUrl = webUrl;
+                    WaitForServersReady(backend, web, apiOrigin, webUrl, instanceId, session, setProgress, afterSetup ? 94 : 82);
+                    _desktopSession = session;
                     serverJob = attemptJob;
                     keepAttempt = true;
                     Log("Servers ready web=" + webUrl + " api=" + apiOrigin);
@@ -1138,9 +1147,10 @@ namespace AutoClipper.Launcher
             string dataDir,
             string logsDir,
             LaunchOptions options,
-            int webPort,
+            string webOrigin,
             int apiPort,
             string instanceId,
+            DesktopLaunchSession session,
             NativeMethods.ChildProcessJob childJob)
         {
             string logPath = Path.Combine(logsDir, "backend.log");
@@ -1154,10 +1164,8 @@ namespace AutoClipper.Launcher
             string args = LauncherLogic.BuildBackendServeArguments(apiPort, options.Mock, configsDir, instanceId);
 
             Dictionary<string, string> env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            env["AUTOCLIPPER_CORS_ORIGINS"] = string.Format(
-                CultureInfo.InvariantCulture,
-                "http://127.0.0.1:{0},http://localhost:{0}",
-                webPort);
+            env["AUTOCLIPPER_CORS_ORIGINS"] = webOrigin;
+            env[DesktopLaunchSession.TokenVariable] = session.Token;
             env["PYTHONUTF8"] = "1";
             env["PYTHONUNBUFFERED"] = "1";
             // Isolate managed tools inside custom --data-dir runs while respecting the user's .env.
@@ -1216,6 +1224,8 @@ namespace AutoClipper.Launcher
             env["AUTOCLIPPER_RUNTIME_API_ORIGIN"] = apiOrigin;
             env["AUTOCLIPPER_RUNTIME_API_MODE"] = "http";
             env["AUTOCLIPPER_RUNTIME_INSTANCE_ID"] = instanceId;
+            env["AUTOCLIPPER_RUNTIME_DESKTOP_SESSION"] = "1";
+            env[DesktopLaunchSession.TokenVariable] = null;
 
             ServerHandle handle = new ServerHandle("web", logPath, OpenLogWriter(logPath));
             try
@@ -1249,6 +1259,7 @@ namespace AutoClipper.Launcher
             string apiOrigin,
             string webUrl,
             string instanceId,
+            DesktopLaunchSession session,
             Action<int, string, string> setProgress,
             int basePercent)
         {
@@ -1265,7 +1276,7 @@ namespace AutoClipper.Launcher
 
                 if (!apiReady)
                 {
-                    ProbeResult api = ProbeBackend(apiOrigin + "/api/v1/health", instanceId);
+                    ProbeResult api = ProbeBackend(apiOrigin + "/api/v1/health", instanceId, session);
                     if (api == ProbeResult.SomeoneElse)
                     {
                         throw new ServerStartException("backend", "Another program answered on the backend's port.", backend.LogPath, true);
@@ -1317,30 +1328,30 @@ namespace AutoClipper.Launcher
                 LauncherLogic.IsBindConflict(server.TailText()));
         }
 
-        private static ProbeResult ProbeBackend(string url, string instanceId)
+        private static ProbeResult ProbeBackend(string url, string instanceId, DesktopLaunchSession session)
         {
+            string challenge = LauncherLogic.GenerateHexSalt(16);
             try
             {
                 HttpWebRequest req = NewRequest(url, 2000);
+                req.Headers[DesktopLaunchSession.ChallengeHeader] = challenge;
                 using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
                 {
-                    string marker = resp.Headers["X-AutoClipper-Instance"];
-                    return string.Equals(marker, instanceId, StringComparison.Ordinal) ? ProbeResult.Ours : ProbeResult.SomeoneElse;
+                    return ProbeResult.SomeoneElse;
                 }
             }
             catch (WebException ex)
             {
                 HttpWebResponse resp = ex.Response as HttpWebResponse;
-                if (resp != null)
+                if (resp == null) return ProbeResult.NoAnswer;
+                using (resp)
                 {
-                    using (resp)
-                    {
-                        return string.Equals(resp.Headers["X-AutoClipper-Instance"], instanceId, StringComparison.Ordinal)
-                            ? ProbeResult.NoAnswer
-                            : ProbeResult.SomeoneElse;
-                    }
+                    // The expected 401 proves who's listening without sending them the token.
+                    bool ours = resp.StatusCode == HttpStatusCode.Unauthorized
+                        && string.Equals(resp.Headers["X-AutoClipper-Instance"], instanceId, StringComparison.Ordinal)
+                        && string.Equals(resp.Headers[DesktopLaunchSession.ProofHeader], session.ReadinessProof(challenge), StringComparison.Ordinal);
+                    return ours ? ProbeResult.Ours : ProbeResult.SomeoneElse;
                 }
-                return ProbeResult.NoAnswer;
             }
             catch
             {
@@ -1503,6 +1514,9 @@ namespace AutoClipper.Launcher
         {
             _shuttingDown = true;
             _activeServerJob = null;
+            DesktopLaunchSession session = _desktopSession;
+            _desktopSession = null;
+            if (session != null) session.DeleteHandoff();
             Log("Shutting down AutoClipper.");
             BrowserSession browser = _browser;
             _browser = null;

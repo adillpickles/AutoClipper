@@ -65,6 +65,7 @@ export function createHttpClient(
   origin: string,
   fetchImpl: typeof fetch = globalThis.fetch,
   xhrFactory: () => XMLHttpRequest = () => new XMLHttpRequest(),
+  desktopSession = false,
 ): ApiClient {
   const baseOrigin = normalizeOrigin(origin);
 
@@ -81,6 +82,7 @@ export function createHttpClient(
       ...init,
       headers,
       cache: "no-store",
+      ...(desktopSession ? { credentials: "include" } : {}),
     });
 
     if (!response.ok) {
@@ -246,6 +248,7 @@ export function createHttpClient(
         options?.signal?.addEventListener("abort", onAbort, { once: true });
 
         xhr.open("POST", url, true);
+        if (desktopSession) xhr.withCredentials = true;
         xhr.setRequestHeader("Content-Type", "application/octet-stream");
 
         if (xhr.upload) {

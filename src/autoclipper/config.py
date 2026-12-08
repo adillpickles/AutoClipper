@@ -207,6 +207,8 @@ class Settings(BaseSettings):
             (local servers usually need none).
         title_llm_timeout_s: ``AUTOCLIPPER_TITLE_LLM_TIMEOUT_S``: total time the one polishing
             request per analysis may take, 1-60 s. Defaults to 10.
+        desktop_session_token: ``AUTOCLIPPER_DESKTOP_SESSION_TOKEN``: per-launch secret that
+            enables API authentication when serving the desktop app.
 
     Both directories are absolute. A relative value, including the defaults, is taken relative to
     the working directory at the time the settings are loaded (the directory ``.env`` is read
@@ -254,6 +256,9 @@ class Settings(BaseSettings):
     cors_origins: Annotated[tuple[str, ...], NoDecode] = Field(
         default=("http://localhost:3000", "http://127.0.0.1:3000"),
         validation_alias="AUTOCLIPPER_CORS_ORIGINS",
+    )
+    desktop_session_token: SecretStr | None = Field(
+        default=None, validation_alias="AUTOCLIPPER_DESKTOP_SESSION_TOKEN"
     )
     # NoDecode: the value is "x,y,width,height", not the JSON pydantic-settings expects for tuples.
     export_region: Annotated[tuple[float, float, float, float] | None, NoDecode] = Field(
@@ -311,6 +316,15 @@ class Settings(BaseSettings):
         # usable as a credential or salt, so it is unset too. Other values are kept verbatim.
         if isinstance(value, str) and not value.strip():
             return None
+        return value
+
+    @field_validator("desktop_session_token")
+    @classmethod
+    def _validate_desktop_token(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is not None:
+            token = value.get_secret_value()
+            if len(token) < 32 or not all(c.isascii() and 33 <= ord(c) <= 126 for c in token):
+                raise ValueError("must have at least 32 visible ASCII characters")
         return value
 
     @field_validator("title_llm_base_url", "title_llm_model", mode="before")
