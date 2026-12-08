@@ -517,6 +517,31 @@ describe("LibraryView", () => {
     expect(state.listJobs).toHaveBeenCalledTimes(1);
   });
 
+  it("refreshes when another job takes over an active Library row", async () => {
+    vi.useFakeTimers();
+    const finished = makeSummary({ job_id: "job_previous" });
+    const next = { ...finished, job_id: "job_new", state: "running" as const };
+    state.listJobs
+      .mockResolvedValueOnce(page([{ ...finished, state: "running" }]))
+      .mockResolvedValueOnce(page([next]));
+    state.getJobStatuses.mockResolvedValueOnce([
+      { ...finished, library_row_job_id: next.job_id },
+    ]);
+
+    await act(async () => {
+      render(<LibraryView />);
+    });
+    expect(link("Synthetic stream 1").getAttribute("href")).toBe(
+      "/jobs/job_previous/results",
+    );
+
+    await tickPoll();
+    expect(link("Synthetic stream 1").getAttribute("href")).toBe(
+      "/jobs/job_new/results",
+    );
+    expect(statusOf(link("Synthetic stream 1"))).toBe("Running");
+  });
+
   it("searches as you type and offers to clear filters when nothing matches", async () => {
     vi.useFakeTimers();
     state.listJobs

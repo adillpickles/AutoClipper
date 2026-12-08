@@ -105,6 +105,20 @@ describe("HTTP API client", () => {
     expect(init?.method).toBe("POST");
   });
 
+  it("fetches active job counts in one uncached request", async () => {
+    const counts = { running: 1, queued: 1 };
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(jsonResponse(counts));
+    const client = createHttpClient("http://127.0.0.1:8000", fetchMock);
+
+    expect(await client.getJobCounts()).toEqual(counts);
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+      "http://127.0.0.1:8000/api/v1/jobs/active-counts",
+      expect.objectContaining({ cache: "no-store" }),
+    );
+  });
+
   it("distinguishes 201 created from 200 deduplicated on POST endpoints", async () => {
     const job = { job_id: "job_1", video_id: "9000000001", state: "queued" };
     const exp = { export_id: "exp_1", state: "queued" };

@@ -604,6 +604,10 @@ export function createSampleClient(
         next_cursor: hasMore ? String(offset + items.length) : null,
       };
     },
+    async getJobCounts() {
+      // All sample analyses are already finished.
+      return { running: 0, queued: 0 };
+    },
     async getJobStatuses(jobIds) {
       const all = await summaries();
       return structuredClone(all.filter((s) => jobIds.includes(s.job_id)));

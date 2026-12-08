@@ -557,6 +557,11 @@ export function LibraryView() {
       try {
         const updates = await getApiClient().getJobStatuses(ids);
         if (isStale()) return;
+        if (updates.some((job) => job.library_row_job_id)) {
+          // A different analysis now represents the row, so reload the current list.
+          refresh();
+          return;
+        }
         const byId = new Map(updates.map((job) => [job.job_id, job]));
 
         if (request.full) {
@@ -638,7 +643,7 @@ export function LibraryView() {
       cancelled = true;
       timer?.();
     };
-  }, [hasActive, request, pollAttempt, commitList, showIndex]);
+  }, [hasActive, request, pollAttempt, commitList, refresh, showIndex]);
 
   const handleLoadMore = useCallback(async () => {
     const { generation } = requestRef.current;
