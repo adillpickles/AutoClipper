@@ -253,6 +253,11 @@ MIN_NODE_MAJOR: Final = 22
 
 _NODE_VERSION = re.compile(r"v?(\d+)\.")
 
+MIN_DENO_VERSION: Final = (2, 3, 0)
+"""Oldest Deno release yt-dlp accepts as a JavaScript runtime for YouTube (yt-dlp 2026.11.23)."""
+
+_DENO_VERSION = re.compile(r"deno (\d+)\.(\d+)\.(\d+)")
+
 
 @dataclass(frozen=True, slots=True)
 class JsRuntime:
@@ -286,19 +291,43 @@ def _node_major(path: Path) -> int | None:
     return int(match.group(1)) if match else None
 
 
+@functools.lru_cache(maxsize=8)
+def _deno_version(path: Path) -> tuple[int, int, int] | None:
+    """Return the version of the ``deno`` executable at ``path``, or None if unknown."""
+    try:
+        completed = subprocess.run(
+            [str(path), "--version"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = _DENO_VERSION.match(completed.stdout.strip())
+    if match is None:
+        return None
+    major, minor, patch = (int(part) for part in match.groups())
+    return (major, minor, patch)
+
+
 def youtube_runtime(settings: Settings | None = None) -> JsRuntime | None:
     """Find a JavaScript runtime for yt-dlp's YouTube player check, or None.
 
-    Deno comes first (configured path, managed tools folder, then ``PATH``). Node.js 22 or newer
-    on ``PATH`` also works. A broken ``AUTOCLIPPER_DENO_PATH`` counts as missing here; preflight
-    reports the setting itself.
+    Deno comes first (configured path, managed tools folder, then ``PATH``), if it is at least
+    `MIN_DENO_VERSION` (yt-dlp refuses older ones). Node.js 22 or newer on ``PATH`` also works.
+    A broken ``AUTOCLIPPER_DENO_PATH`` counts as missing here; preflight reports the setting
+    itself.
     """
     try:
         deno = resolve_tool("deno", settings=settings)
     except ConfiguredToolError:
         deno = None
     if deno is not None:
-        return JsRuntime(name="deno", path=deno.path, source=deno.source)
+        version = _deno_version(deno.path)
+        if version is not None and version >= MIN_DENO_VERSION:
+            return JsRuntime(name="deno", path=deno.path, source=deno.source)
+        log.info("deno too old or unreadable for youtube path=%s version=%s", deno.path, version)
     node = shutil.which("node")
     if node is not None:
         major = _node_major(Path(node))

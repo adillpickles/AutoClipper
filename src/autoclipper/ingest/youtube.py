@@ -16,8 +16,12 @@ yt-dlp; there is no Twitch API call, chat replay or viewer-clip snapshot for a Y
 - **Video** (`download_youtube_video`): the analysis downloads the audio like a Twitch VOD's
   (`autoclipper.ingest.media.download_audio`, AAC when offered), and then the video
   stream (H.264 up to 1080p when offered), which `autoclipper.ffmpeg` joins with that audio
-  into ``raw/video/<video_id>/full.mp4``. The server reads it like a video file the user gave
-  (previews, exports, highlights), so no part of the video is downloaded again.
+  into ``raw/video/<key>/full.mp4`` (`video_path_key`: YouTube IDs are case-sensitive). The
+  server reads it like a video file the user gave (previews, exports, highlights), so no part
+  of the video is downloaded again. The drive's free space is checked before the download and
+  before the join (`NotEnoughSpaceError`).
+- **Paths**: every file named after a YouTube video uses its `video_path_key`, never the raw
+  ID, so two IDs that differ only in case never share a file on Windows or macOS.
 
 yt-dlp needs a JavaScript runtime to read YouTube's pages (`youtube_ytdlp_options`): Deno from
 the managed tools folder (``autoclipper setup-tools``), or Deno or Node.js 22+ on ``PATH``. The
@@ -32,9 +36,10 @@ import json
 import logging
 import math
 import re
+import shutil
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Final, Literal
 
@@ -56,7 +61,7 @@ from autoclipper.ingest.media import (
     YtDlpDownloader,
     classify_download_error,
     raw_video_dir,
-    validate_video_id,
+    video_path_key,
     vod_url,
     youtube_ytdlp_options,
 )
@@ -85,6 +90,21 @@ VIDEO_DURATION_TOLERANCE_S: Final = 3.0
 VIDEO_DURATION_TOLERANCE_FRACTION: Final = 0.01
 """How far the joined video may play from the length YouTube reports."""
 
+VIDEO_BYTES_PER_S_ESTIMATE: Final = 600_000
+"""Bytes per second of video assumed before the picture is downloaded (about 4.8 Mbit/s, YouTube's
+1080p H.264 at 30 fps), to check the drive has room for it and for the joined copy."""
+
+FREE_SPACE_MARGIN_BYTES: Final = 256 * 1024 * 1024
+"""Room left on the drive after the download and the join, for everything else."""
+
+NO_SPACE_PREFIX: Final = "no space: "
+"""Starts the catalog error of a video step stopped by a full drive: analyze reports the rest of
+the error, which says how much room it needs, as ``upstream_unavailable`` (try again later)."""
+
+CURVE_RECHECK_AFTER: Final = timedelta(hours=1)
+"""How long a saved "no Most replayed curve" answer is trusted: YouTube adds the curve once a
+video has enough views, so an analysis after this asks again (the media is kept)."""
+
 UNSUPPORTED_PREFIX: Final = "unsupported: "
 """Starts the catalog error of a video that is live, upcoming or has no length (not yet
 analyzable): ingest records it as ``failed`` so a later run tries again, and analyze reports it
@@ -98,7 +118,13 @@ _UNAVAILABLE: Final = re.compile(
     r"video unavailable|private video|video is private|has been removed|"
     r"no longer available|does not exist|not available in your country|"
     r"members[- ]only|join this channel|sign in to confirm your age|age[- ]restricted|"
-    r"inappropriate for some users|premieres in|this live event will begin",
+    r"inappropriate for some users",
+    re.IGNORECASE,
+)
+# A premiere or a scheduled stream that hasn't started: not analyzable yet, but it will be.
+_UPCOMING: Final = re.compile(
+    r"premieres in|premiere will begin|this live event will begin|live event will begin in|"
+    r"scheduled for",
     re.IGNORECASE,
 )
 _BOT_CHECK: Final = re.compile(r"not a bot", re.IGNORECASE)
@@ -240,6 +266,12 @@ def _lookup_error(exc: BaseException) -> YouTubeLookupError:
             "failed",
             "YouTube asked to confirm this isn't a bot, so the video couldn't be read. Try "
             "again later.",
+            detail=text,
+        )
+    if _UPCOMING.search(text):
+        return YouTubeLookupError(
+            "unsupported",
+            "This YouTube video hasn't premiered or started yet. Analyze it once the replay is up.",
             detail=text,
         )
     if _UNAVAILABLE.search(text):
@@ -389,8 +421,8 @@ def to_broadcaster(video: YouTubeVideo) -> Broadcaster:
 
 
 def youtube_meta_path(data_dir: Path, video_id: str) -> Path:
-    """``<data_dir>/processed/youtube/<video_id>.json``: the curve and the video's details."""
-    return data_dir / "processed" / "youtube" / f"{validate_video_id(video_id)}.json"
+    """``<data_dir>/processed/youtube/<key>.json`` (`video_path_key`): the curve and details."""
+    return data_dir / "processed" / "youtube" / f"{video_path_key(video_id)}.json"
 
 
 def write_youtube_meta(data_dir: Path, video: YouTubeVideo) -> Path:
@@ -443,6 +475,27 @@ def read_youtube_heatmap(data_dir: Path, video_id: str) -> tuple[HeatmapPoint, .
     )
 
 
+def curve_recheck_due(data_dir: Path, video_id: str, now: datetime) -> bool:
+    """Whether to ask YouTube again for a video saved without a "Most replayed" curve.
+
+    True when the saved details have no curve and were read more than `CURVE_RECHECK_AFTER`
+    before `now` (or when they don't say when). False when they have a curve or can't be read.
+    """
+    try:
+        data: object = json.loads(youtube_meta_path(data_dir, video_id).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict) or data.get("heatmap") is not None:
+        return False
+    try:
+        fetched_at = datetime.fromisoformat(str(data.get("fetched_at")))
+    except ValueError:
+        return True
+    if fetched_at.tzinfo is None:
+        fetched_at = fetched_at.replace(tzinfo=UTC)
+    return now - fetched_at >= CURVE_RECHECK_AFTER
+
+
 def youtube_meta_exists(data_dir: Path, video_id: str) -> bool:
     """Whether the video's details were saved (the metadata step's output)."""
     return youtube_meta_path(data_dir, video_id).is_file()
@@ -490,6 +543,14 @@ def heatmap_window_scores(windows: pl.DataFrame, heatmap: Sequence[HeatmapPoint]
     )
 
 
+def heatmap_covers(windows: pl.DataFrame, heatmap: Sequence[HeatmapPoint]) -> bool:
+    """Whether the curve reaches any of `windows` (``start_s``, ``end_s``) at all."""
+    for start, end in zip(windows["start_s"].to_list(), windows["end_s"].to_list(), strict=True):
+        if any(min(end, p.end_s) > max(start, p.start_s) for p in heatmap):
+            return True
+    return False
+
+
 def replay_peak(heatmap: Sequence[HeatmapPoint], start_s: float, end_s: float) -> float | None:
     """The highest "Most replayed" value over ``[start_s, end_s)``, opening capped; None if none."""
     values = [
@@ -504,8 +565,45 @@ def replay_peak(heatmap: Sequence[HeatmapPoint], start_s: float, end_s: float) -
 
 
 def youtube_video_path(data_dir: Path, video_id: str) -> Path:
-    """``<data_dir>/raw/video/<video_id>/full.mp4``: the whole video with its audio."""
-    return raw_video_dir(data_dir) / validate_video_id(video_id) / "full.mp4"
+    """``<data_dir>/raw/video/<key>/full.mp4`` (`video_path_key`): the video with its audio."""
+    return raw_video_dir(data_dir) / video_path_key(video_id) / "full.mp4"
+
+
+class NotEnoughSpaceError(Exception):
+    """The drive holding the data folder hasn't room for the video and its joined copy.
+
+    Attributes:
+        message: A plain sentence for the user with the sizes, no path.
+    """
+
+    def __init__(self, needed_bytes: int, free_bytes: int) -> None:
+        self.needed_bytes = needed_bytes
+        self.free_bytes = free_bytes
+        self.message = (
+            f"There isn't enough free disk space to download this video: it needs about "
+            f"{_gigabytes(needed_bytes)} and the drive has {_gigabytes(free_bytes)} free. Free "
+            "some space and try again."
+        )
+        super().__init__(self.message)
+
+
+def _gigabytes(n: int) -> str:
+    return f"{max(n, 0) / 1024**3:.1f} GB"
+
+
+def free_bytes(directory: Path) -> int:
+    """Free bytes on the drive holding `directory` (or its nearest existing parent)."""
+    for candidate in (directory, *directory.parents):
+        if candidate.exists():
+            return shutil.disk_usage(candidate).free
+    return shutil.disk_usage(Path.cwd()).free
+
+
+def _require_space(directory: Path, needed_bytes: int) -> None:
+    free = free_bytes(directory)
+    needed = needed_bytes + FREE_SPACE_MARGIN_BYTES
+    if free < needed:
+        raise NotEnoughSpaceError(needed, free)
 
 
 def download_youtube_video(
@@ -530,6 +628,8 @@ def download_youtube_video(
         AudioDownloadError: The download failed (`classify_download_error`).
         DownloadIntegrityError: The joined file is unreadable, lacks a stream or has the wrong
             length; nothing is kept.
+        NotEnoughSpaceError: The drive hasn't room for the download and its joined copy (an
+            estimate from the length before downloading, the real sizes before joining).
         FFmpegError: FFmpeg couldn't run.
     """
     youtube_id(video_id)
@@ -538,8 +638,14 @@ def download_youtube_video(
         log.info("youtube video already downloaded video_id=%s path=%s", video_id, final)
         return final
     directory = final.parent
-    directory.mkdir(parents=True, exist_ok=True)
     stem = "video.download"
+    # Room for the picture and for the joined copy, which exist together until the join ends.
+    # A download already partly done needs only the rest.
+    if duration_s is not None:
+        estimate = int(duration_s * VIDEO_BYTES_PER_S_ESTIMATE)
+        have = sum(p.stat().st_size for p in directory.glob(f"{stem}.*") if p.is_file())
+        _require_space(directory, 2 * estimate - min(have, estimate))
+    directory.mkdir(parents=True, exist_ok=True)
     request = DownloadRequest(
         vod_url(video_id),
         directory,
@@ -555,6 +661,7 @@ def download_youtube_video(
         raise classify_download_error(exc, video_id) from exc
 
     partial = directory / "full.part.mp4"
+    _require_space(directory, media.path.stat().st_size + audio_file.stat().st_size)
     expected = duration_s if duration_s is not None else media.duration_s
     timeout_s = MERGE_TIMEOUT_BASE_S + MERGE_TIMEOUT_PER_S * (expected or 3600.0)
     try:
@@ -608,14 +715,20 @@ def _joined_problem(
 
 __all__ = [
     "AUDIO_SHARE",
+    "CURVE_RECHECK_AFTER",
+    "NO_SPACE_PREFIX",
     "UNSUPPORTED_PREFIX",
     "VIDEO_FORMAT_SELECTOR",
     "HeatmapPoint",
     "InfoFetcher",
+    "NotEnoughSpaceError",
     "YouTubeLookupError",
     "YouTubeVideo",
+    "curve_recheck_due",
     "download_youtube_video",
     "fetch_youtube_video",
+    "free_bytes",
+    "heatmap_covers",
     "heatmap_window_scores",
     "parse_heatmap",
     "read_youtube_heatmap",

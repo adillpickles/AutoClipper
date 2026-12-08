@@ -34,6 +34,7 @@ from autoclipper.eval.harness import (
 )
 from autoclipper.ffmpeg import FFmpegError
 from autoclipper.fsutil import replace_with_retry
+from autoclipper.ingest.media import video_path_key
 from autoclipper.labels.annotations import LABEL_RULES_VERSION
 from autoclipper.labels.dataset import build_dataset as build_labeled_dataset
 from autoclipper.logging import configure_logging
@@ -845,7 +846,8 @@ def highlights(
             raise typer.Exit(ExitCode.USER_ERROR)
     settings = get_settings()
     video_id = analysis.vod.video_id
-    target = out or settings.artifacts_dir / "highlights" / f"autoclipper_{video_id}_highlights.mp4"
+    name = f"autoclipper_{video_path_key(video_id)}_highlights.mp4"  # case-safe (#376)
+    target = out or settings.artifacts_dir / "highlights" / name
     try:
         chosen = resolve_segments(
             analysis,

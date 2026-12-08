@@ -16,6 +16,7 @@ from autoclipper.ingest.chat import (
 from autoclipper.schemas import PreflightCheck, PreflightReport, PreflightStatus
 from autoclipper.tools.discovery import (
     ALL_TOOL_NAMES,
+    MIN_DENO_VERSION,
     MIN_NODE_MAJOR,
     TOOL_COMMANDS,
     ConfiguredToolError,
@@ -197,6 +198,9 @@ def check_twitch_downloader(settings: Settings | None = None) -> PreflightCheck:
     )
 
 
+_DENO_MIN = ".".join(str(part) for part in MIN_DENO_VERSION)
+
+
 def check_youtube_runtime(settings: Settings | None = None) -> PreflightCheck:
     """Check for the JavaScript runtime yt-dlp needs to read YouTube links (#376).
 
@@ -221,12 +225,12 @@ def check_youtube_runtime(settings: Settings | None = None) -> PreflightCheck:
             label=label,
             status="warn",
             message=(
-                f"Neither Deno nor Node.js {MIN_NODE_MAJOR}+ is installed, so YouTube links "
-                "can't be read (Twitch VODs and local files still work)."
+                f"Neither Deno {_DENO_MIN}+ nor Node.js {MIN_NODE_MAJOR}+ is installed, so "
+                "YouTube links can't be read (Twitch VODs and local files still work)."
             ),
             fix=(
-                "Run `uv run autoclipper setup-tools --tool deno`, or install Deno or "
-                f"Node.js {MIN_NODE_MAJOR}+ on PATH, or set AUTOCLIPPER_DENO_PATH."
+                f"Run `uv run autoclipper setup-tools --tool deno`, or install Deno {_DENO_MIN}+ "
+                f"or Node.js {MIN_NODE_MAJOR}+ on PATH, or set AUTOCLIPPER_DENO_PATH."
             ),
             source=None,
         )

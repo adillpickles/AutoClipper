@@ -103,7 +103,7 @@ from autoclipper.ffmpeg import FFmpegError, MediaInfo, Runner, probe
 from autoclipper.fsutil import replace_with_retry
 from autoclipper.ingest.catalog import CatalogEntry, read_catalog
 from autoclipper.ingest.chat_coverage import binned_chat_coverage, lost_chat_message
-from autoclipper.ingest.media import normalized_audio_path, validate_video_id
+from autoclipper.ingest.media import normalized_audio_path, validate_video_id, video_path_key
 from autoclipper.ingest.twitch_api import Broadcaster, Vod
 from autoclipper.ingest.vod import (
     IngestTools,
@@ -119,8 +119,10 @@ from autoclipper.ingest.youtube import (
     AUDIO_SHARE as YOUTUBE_AUDIO_SHARE,
 )
 from autoclipper.ingest.youtube import (
+    NO_SPACE_PREFIX,
     UNSUPPORTED_PREFIX,
     HeatmapPoint,
+    heatmap_covers,
     heatmap_window_scores,
     read_youtube_heatmap,
     replay_peak,
@@ -157,6 +159,16 @@ MOST_REPLAYED_SCORER: Final = "most_replayed"
 MOST_REPLAYED_MISSING: Final = (
     "YouTube has no Most replayed data for this video (it appears once a video has enough "
     "views), so moments were ranked by loudness instead."
+)
+
+MOST_REPLAYED_NOT_IN_RANGE: Final = (
+    "YouTube's Most replayed data doesn't reach the part of the video you chose, so moments "
+    "were ranked by loudness instead."
+)
+
+YOUTUBE_VIDEO_MISSING: Final = (
+    "The video couldn't be downloaded, so its clips can't be made. Try again; what was "
+    "already downloaded is kept."
 )
 
 VIDEO_MISMATCH_TOLERANCE_S: Final = 2.0
@@ -498,8 +510,10 @@ def analyze_vod(
             "the VOD's cached metadata row is missing from the local data directory",
             detail=f"the VOD's row is missing from {data_dir / 'processed'}",
         )
-    if youtube and video_file is None:
-        vod = _youtube_playable_length(vod, data_dir, tools.runner)
+    if youtube:
+        # Moments stay inside what the file plays, the downloaded one or the user's (#376).
+        played = video_file if video_file is not None else youtube_video_path(data_dir, video_id)
+        vod = _youtube_playable_length(vod, played, tools.runner)
 
     # --- Warnings: which inputs arrived (§ 3.5, published before the classification can raise,
     # so a job that fails on a fresh or a cached catalog carries what was already found) --------
@@ -525,6 +539,10 @@ def analyze_vod(
                 "or not publicly viewable (e.g. subscriber-only); pass a file of the VOD you "
                 "already have with --video to analyze it anyway",
             )
+    if youtube and video_file is None:
+        # Without the downloaded video no clip can be cut: the job fails rather than finish with
+        # moments that can't be previewed or exported (#376).
+        _require_youtube_video(catalog, data_dir, video_id)
 
     # The part of the VOD to rank (None: all of it); checked against the VOD in `check_vod`.
     span = _analysis_span(vod.duration_s, range_start_s, range_end_s)
@@ -614,6 +632,10 @@ def analyze_vod(
     # The windows that are scored and ranked: those inside the range. The features (and the
     # timeline's activity) still cover every window, so the z-scores describe the whole stream.
     ranked_windows = windows if span is None else _windows_in(windows, span)
+    if heatmap is not None and not heatmap_covers(ranked_windows, heatmap):
+        # A curve that ends before the chosen part ranks nothing there (#376).
+        heatmap = None
+        add_warning("most_replayed_missing", MOST_REPLAYED_NOT_IN_RANGE)
     # The chat replay is read once: its features, and its message count for the result (#188).
     n_chat_messages: int | None = None
     chat_features: pl.DataFrame | None = None
@@ -844,15 +866,15 @@ def analyze_vod(
 # --- Pieces -------------------------------------------------------------------------------------
 
 
-def _youtube_playable_length(vod: Vod, data_dir: Path, runner: Runner | None) -> Vod:
-    """A YouTube video's length as far as its downloaded file plays (#376).
+def _youtube_playable_length(vod: Vod, path: Path, runner: Runner | None) -> Vod:
+    """A YouTube video's length as far as `path` plays (#376): its download or the user's file.
 
-    YouTube reports whole seconds, and the joined file usually ends a fraction of a second
-    before that (its video stream a little before its audio). Moments are kept inside the span
-    both streams cover, the span exports check, so the last moment of the video can be
-    rendered. Without the file, or when it can't be read, the reported length stands.
+    YouTube reports whole seconds, and the file usually ends a fraction of a second before that
+    (its video stream a little before its audio); a file the user gave may be up to
+    `VIDEO_MISMATCH_TOLERANCE_S` shorter. Moments are kept inside the span both streams cover,
+    the span exports check, so the last moment of the video can be rendered. Without the file,
+    or when it can't be read, the reported length stands.
     """
-    path = youtube_video_path(data_dir, vod.video_id)
     if not path.is_file():
         return vod
     try:
@@ -882,6 +904,34 @@ def _youtube_playable_length(vod: Vod, data_dir: Path, runner: Runner | None) ->
         playable_s,
     )
     return replace(vod, duration_s=playable_s)
+
+
+def _require_youtube_video(
+    catalog: dict[tuple[str, str], CatalogEntry], data_dir: Path, video_id: str
+) -> None:
+    """Fail unless the YouTube video's picture was downloaded and joined (the ``video`` step).
+
+    Raises:
+        AnalyzeError: ``vod_unavailable`` when YouTube refused the video, else
+            ``upstream_unavailable`` (a network, tool or disk problem: trying again resumes it).
+    """
+    entry = catalog.get(("video", video_id))
+    joined = youtube_video_path(data_dir, video_id)
+    if entry is not None and entry.status == "ok" and joined.is_file():
+        return
+    error = (entry.error if entry is not None else None) or "the video step didn't run"
+    log.warning("youtube video missing video_id=%s error=%s", video_id, error)
+    if entry is not None and entry.status == "unavailable":
+        raise AnalyzeError(
+            "vod_unavailable",
+            "YouTube won't let this video be downloaded: it's private, removed, members-only or "
+            "age-restricted; pass a file of the video you already have with --video to analyze "
+            "it anyway",
+            detail=error,
+        )
+    if error.startswith(NO_SPACE_PREFIX):
+        raise AnalyzeError("upstream_unavailable", error.removeprefix(NO_SPACE_PREFIX))
+    raise AnalyzeError("upstream_unavailable", YOUTUBE_VIDEO_MISSING, detail=error)
 
 
 def _require_vod_meta(catalog: dict[tuple[str, str], CatalogEntry], video_id: str) -> None:
@@ -1591,7 +1641,7 @@ def result_path(artifacts_dir: Path, video_id: str, out_path: Path | None = None
     return (
         out_path
         if out_path is not None
-        else artifacts_dir / "analysis" / f"{validate_video_id(video_id)}.json"
+        else artifacts_dir / "analysis" / f"{video_path_key(video_id)}.json"
     )
 
 
@@ -1610,8 +1660,10 @@ def _write_result(path: Path, result: AnalysisResult) -> None:
 __all__ = [
     "DEFAULT_SCORER",
     "MOST_REPLAYED_MISSING",
+    "MOST_REPLAYED_NOT_IN_RANGE",
     "MOST_REPLAYED_SCORER",
     "VIDEO_MISMATCH_TOLERANCE_S",
+    "YOUTUBE_VIDEO_MISSING",
     "AnalyzeError",
     "FailureCode",
     "analyze_vod",

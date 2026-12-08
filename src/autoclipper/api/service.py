@@ -1995,7 +1995,9 @@ class MockService:
         Library nor a new ``POST /jobs`` brings one back, and analyzing the VOD again starts a
         new analysis. When no job of the VOD is left, the VOD's own saved analysis
         (``<artifacts_dir>/analysis/<video_id>.json``, which the channel list reads as
-        "analyzed") goes too. The ingest cache in the data directory is kept.
+        "analyzed") goes too. The ingest cache in the data directory is kept, except a YouTube
+        video's downloaded copy (#376): with `delete_exports`, it goes once no other job uses it
+        (`_unused_youtube_source`), since it is the whole video and can be gigabytes.
         """
         with self._lock:
             record = self._job(job_id)
@@ -2037,6 +2039,7 @@ class MockService:
                 r.file for r in child_renders if r.file is not None and r.superseded_by is not None
             ]
             vod_result = self._vod_result_path(record.video_id)
+            youtube_source = self._unused_youtube_source(members) if delete_exports else None
 
         for leftover in leftovers:
             if _is_within(leftover, self.output_dir):
@@ -2076,6 +2079,8 @@ class MockService:
 
             if failed_paths:
                 raise ApiException(500, "delete_failed", _DELETE_FAILED)
+            if youtube_source is not None:
+                _remove_youtube_source(youtube_source)
 
             with self._lock:
                 for member in members:
@@ -2098,6 +2103,25 @@ class MockService:
             deleted_files=deleted_files,
             deleted_job_ids=tuple(member.job_id for member in members),
         )
+
+    def _unused_youtube_source(self, members: Sequence[_JobRecord]) -> Path | None:
+        """The YouTube video `members` downloaded, if no other job reads it (call with the lock).
+
+        None unless one of the jobs being deleted used the downloaded copy (`_youtube_video_path`)
+        and every other job of the video is gone or being deleted (`_deleting`).
+        """
+        used = [path for m in members if (path := self._youtube_video_path(m)) is not None]
+        if not used:
+            return None
+        video_id = members[0].video_id
+        if any(
+            r.video_id == video_id
+            and r.job_id not in self._deleting
+            and self._youtube_video_path(r) is not None
+            for r in self._jobs.values()
+        ):
+            return None
+        return used[0]
 
     def _vod_result_path(self, video_id: str) -> Path | None:
         """The VOD's own saved analysis, to delete with the jobs being deleted, else None.
@@ -6213,6 +6237,23 @@ def _save_caption_lines(
         else:
             tie = {"source": "rendered", "render_id": render_id, "mp4_sha256": digest.hexdigest()}
     _write_caption_cache(_caption_lines_path(file), stamp, lines, extra=tie)
+
+
+def _remove_youtube_source(path: Path) -> None:
+    """Delete a downloaded YouTube video and its folder's leftovers; a failure is only logged.
+
+    The ingest catalog keeps its ``video`` row, and the next analysis downloads it again (its
+    output is gone, `ingest_vod`).
+    """
+    folder = path.parent
+    for item in [path, *folder.glob("video.download.*"), folder / "full.part.mp4"]:
+        try:
+            item.unlink(missing_ok=True)
+        except OSError as exc:
+            log.warning("couldn't remove downloaded video path=%s: %s", item, exc)
+    with contextlib.suppress(OSError):
+        folder.rmdir()  # only when empty
+    log.info("removed downloaded youtube video path=%s", path)
 
 
 def _remove_caption_lines(file: Path) -> None:

@@ -3,6 +3,7 @@
 No network: yt-dlp's info dict is a fake, and the analysis is a fake that records its call.
 """
 
+import shutil
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,11 +16,13 @@ from autoclipper.analysis import AnalysisResult, AnalysisWarning
 from autoclipper.api import mock
 from autoclipper.api.app import create_app
 from autoclipper.api.service import MockService, SampleMedia
+from autoclipper.export.clip import render_clip
 from autoclipper.features.chat import Lexicon, load_lexicon
-from autoclipper.ingest.media import VideoSegment
+from autoclipper.ffmpeg import ffmpeg_command, run_command
+from autoclipper.ingest.media import DownloadedMedia, DownloadRequest, VideoSegment
 from autoclipper.ingest.twitch_api import Broadcaster
 from autoclipper.ingest.vod import IngestTools
-from autoclipper.ingest.youtube import youtube_video_path
+from autoclipper.ingest.youtube import VIDEO_FORMAT_SELECTOR, youtube_video_path
 from autoclipper.schemas import YOUTUBE_SHORTS_MESSAGE
 
 API = "/api/v1"
@@ -253,3 +256,128 @@ def test_the_progress_says_what_a_youtube_analysis_does() -> None:
     assert "YouTube" in progress.message
     assert mock.stage_progress(4, youtube=True).message == "Downloading the video"
     assert mock.stage_progress(4).message == "Downloading audio"
+
+
+# --- Review fixes (#377) -------------------------------------------------------------------------
+
+SHORT_S = 60.0
+
+
+class FlakyYtDlp:
+    """yt-dlp's two downloads from generated media; the first picture download times out."""
+
+    def __init__(self, audio: Path, video: Path) -> None:
+        self.audio = audio
+        self.video = video
+        self.picture_failures = 1
+        self.formats: list[str | None] = []
+
+    def __call__(self, request: DownloadRequest, /) -> DownloadedMedia:
+        self.formats.append(request.format)
+        picture = request.format == VIDEO_FORMAT_SELECTOR
+        if picture and self.picture_failures:
+            self.picture_failures -= 1
+            raise RuntimeError(f"ERROR: [youtube] {YT}: Read timed out.")
+        source = self.video if picture else self.audio
+        path = request.output_dir / f"{request.stem}{source.suffix}"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, path)
+        return DownloadedMedia(path, SHORT_S)
+
+
+@pytest.mark.ffmpeg
+def test_a_failed_picture_download_fails_the_job_and_posting_again_renders(
+    make_client: Callable[..., tuple[TestClient, MockService]],
+    make_test_media: Callable[..., Path],
+    tmp_path: Path,
+) -> None:
+    # R1: the job doesn't finish without its video; the same POST tries again and works.
+    audio = make_test_media("source.m4a", duration_s=SHORT_S, video_size=None)
+    with_audio = make_test_media(
+        "video.mp4", duration_s=SHORT_S, video_size=(64, 36), frame_rate=5, tone_hz=None
+    )
+    video = tmp_path / "video-only.mp4"
+    run_command(ffmpeg_command("-y", "-i", with_audio, "-an", "-c", "copy", video), timeout_s=60)
+    fake = FlakyYtDlp(audio, video)
+    curve = [
+        {"start_time": i * 6.0, "end_time": i * 6.0 + 6.0, "value": 1.0 if i == 5 else 0.2}
+        for i in range(10)
+    ]
+
+    def tools_for() -> IngestTools:
+        return IngestTools(
+            downloader=fake, youtube_info=lambda _: info(duration=SHORT_S, heatmap=curve)
+        )
+
+    client, _ = make_client(
+        job_runner="pipeline",
+        data_dir=tmp_path / "data",
+        artifacts_dir=tmp_path / "artifacts",
+        lexicon=load_lexicon(LEXICON_PATH),
+        tools_for=tools_for,
+        segment_fetcher=unused_fetcher,
+        probe_video=None,
+        render=render_clip,
+    )  # analyze: the real `analyze_vod`
+
+    first = client.post(f"{API}/jobs", json={"vod": LINK})
+    assert first.status_code == 201, first.text
+    failed = client.get(f"{API}/jobs/{first.json()['job_id']}").json()
+    assert failed["state"] == "failed"
+    assert failed["error"]["code"] == "upstream_unavailable"
+
+    again = client.post(f"{API}/jobs", json={"vod": LINK})
+    assert again.status_code == 201, again.text
+    assert again.json()["job_id"] != failed["job_id"]
+    job = client.get(f"{API}/jobs/{again.json()['job_id']}").json()
+    assert job["state"] == "done", job["error"]
+    top = client.get(f"{API}/jobs/{job['job_id']}/result").json()["candidates"][0]
+    body = {
+        "job_id": job["job_id"],
+        "candidate_id": top["candidate_id"],
+        "start_s": top["start_s"],
+        "end_s": top["end_s"],
+        "layout": "center_crop",
+        "captions": False,
+    }
+    created = client.post(f"{API}/exports", json=body)
+    assert created.status_code == 201, created.text
+    export = client.get(f"{API}/exports/{created.json()['export_id']}").json()
+    assert export["state"] == "done", export
+
+
+def test_deleting_the_last_job_of_a_youtube_video_removes_its_download(
+    make_client: Callable[..., tuple[TestClient, MockService]], tmp_path: Path
+) -> None:
+    # R8: the cached video is the whole video; it goes with the last job that reads it.
+    client, _ = pipeline(make_client, tmp_path, FakeAnalyze())
+    joined = youtube_video_path(tmp_path / "data", VIDEO_ID)
+    joined.parent.mkdir(parents=True)
+    joined.write_bytes(b"x" * 100)
+    auto = client.post(f"{API}/jobs", json={"vod": LINK}).json()["job_id"]
+    short = client.post(f"{API}/jobs", json={"vod": LINK, "clip_length": "short"}).json()["job_id"]
+    assert auto != short
+
+    kept = client.delete(f"{API}/jobs/{auto}")  # without its exports: everything stays
+    assert kept.status_code == 200, kept.text
+    assert joined.is_file()
+    other = client.delete(f"{API}/jobs/{short}", params={"delete_exports": "true"})
+    assert other.status_code == 200, other.text
+    assert not joined.exists()
+    assert not joined.parent.exists()
+
+
+def test_a_download_another_job_reads_is_kept(
+    make_client: Callable[..., tuple[TestClient, MockService]], tmp_path: Path
+) -> None:
+    client, _ = pipeline(make_client, tmp_path, FakeAnalyze())
+    joined = youtube_video_path(tmp_path / "data", VIDEO_ID)
+    joined.parent.mkdir(parents=True)
+    joined.write_bytes(b"x" * 100)
+    auto = client.post(f"{API}/jobs", json={"vod": LINK}).json()["job_id"]
+    client.post(f"{API}/jobs", json={"vod": LINK, "clip_length": "short"})
+
+    deleted = client.delete(f"{API}/jobs/{auto}", params={"delete_exports": "true"})
+
+    assert deleted.status_code == 200, deleted.text
+    assert joined.is_file()

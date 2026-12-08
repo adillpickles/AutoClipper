@@ -14,15 +14,22 @@ import pytest
 
 from autoclipper.analyze import (
     MOST_REPLAYED_MISSING,
+    MOST_REPLAYED_NOT_IN_RANGE,
     MOST_REPLAYED_SCORER,
+    YOUTUBE_VIDEO_MISSING,
     AnalyzeError,
     analyze_vod,
 )
+from autoclipper.export.clip import ClipSpec, render_clip
+from autoclipper.export.cut import Interval
 from autoclipper.features.chat import Lexicon, load_lexicon
+from autoclipper.ingest import youtube as youtube_mod
 from autoclipper.ingest.catalog import read_catalog
 from autoclipper.ingest.media import DownloadedMedia, DownloadRequest
 from autoclipper.ingest.vod import IngestTools, StepResult, ingest_vod, read_broadcaster
 from autoclipper.ingest.youtube import (
+    CURVE_RECHECK_AFTER,
+    NO_SPACE_PREFIX,
     VIDEO_FORMAT_SELECTOR,
     youtube_meta_path,
     youtube_video_path,
@@ -304,3 +311,208 @@ def test_moments_stay_inside_the_downloaded_video(
     assert result.vod.duration_s <= DURATION_S + 0.05
     assert result.vod.duration_s > DURATION_S - 1.0
     assert max(c.end_s for c in result.candidates) <= result.vod.duration_s
+
+
+# --- Review fixes (#377) -------------------------------------------------------------------------
+
+
+class FlakyVideo(FakeYtDlp):
+    """`FakeYtDlp` whose first picture download times out, as a dropped connection would."""
+
+    def __init__(self, base: FakeYtDlp, failures: int = 1) -> None:
+        super().__init__(base.audio, base.video)
+        self.failures = failures
+
+    def __call__(self, request: DownloadRequest, /) -> DownloadedMedia:
+        if request.format == VIDEO_FORMAT_SELECTOR and self.failures:
+            self.failures -= 1
+            self.formats.append(request.format)
+            raise RuntimeError("ERROR: [youtube] AbCdEfGhIjK: Read timed out.")
+        return super().__call__(request)
+
+
+@pytest.mark.ffmpeg
+def test_a_failed_picture_download_fails_the_analysis_and_a_retry_resumes(
+    tmp_path: Path, media: FakeYtDlp, lexicon: Lexicon
+) -> None:
+    # R1: without the video no clip can be cut, so the analysis must not finish.
+    flaky = FlakyVideo(media)
+    run = {
+        "data_dir": tmp_path / "data",
+        "artifacts_dir": tmp_path / "artifacts",
+        "tools": tools(flaky, lambda _: info()),
+        "lexicon": lexicon,
+        "clock": lambda: NOW,
+    }
+    with pytest.raises(AnalyzeError) as caught:
+        analyze_vod(VIDEO_ID, **run)  # pyright: ignore[reportArgumentType]
+    assert caught.value.code == "upstream_unavailable"  # trying again may help
+    assert caught.value.message == YOUTUBE_VIDEO_MISSING
+    assert not (tmp_path / "artifacts" / "analysis").exists() or not list(
+        (tmp_path / "artifacts" / "analysis").iterdir()
+    )
+
+    result = analyze_vod(VIDEO_ID, **run)  # pyright: ignore[reportArgumentType]
+
+    assert result.scorer.name == MOST_REPLAYED_SCORER
+    assert youtube_video_path(tmp_path / "data", VIDEO_ID).is_file()
+    # The audio was downloaded once; only the picture was tried again.
+    assert flaky.formats.count(VIDEO_FORMAT_SELECTOR) == 2
+    assert len(flaky.formats) == 3
+
+
+@pytest.mark.ffmpeg
+def test_a_full_drive_stops_before_the_picture_download(
+    tmp_path: Path, media: FakeYtDlp, lexicon: Lexicon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # R8: the free space is checked before the download (and again before the join).
+    monkeypatch.setattr(youtube_mod, "free_bytes", lambda _directory: 10 * 1024 * 1024)
+    with pytest.raises(AnalyzeError) as caught:
+        analyze_vod(
+            VIDEO_ID,
+            data_dir=tmp_path / "data",
+            artifacts_dir=tmp_path / "artifacts",
+            tools=tools(media, lambda _: info()),
+            lexicon=lexicon,
+            clock=lambda: NOW,
+        )
+    assert caught.value.code == "upstream_unavailable"
+    assert "free disk space" in caught.value.message
+    assert "GB" in caught.value.message
+    assert VIDEO_FORMAT_SELECTOR not in media.formats
+
+
+@pytest.mark.ffmpeg
+def test_a_full_drive_stops_before_the_join(
+    tmp_path: Path, media: FakeYtDlp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answers = iter([10**12, 1])  # room for the download, then none left for the join
+    monkeypatch.setattr(youtube_mod, "free_bytes", lambda _directory: next(answers))
+    data = tmp_path / "data"
+    report = ingest_vod(VIDEO_ID, data_dir=data, tools=tools(media, lambda _: info()))
+
+    video = next(step for step in report.steps if step.step == "video")
+    assert video.outcome == "failed"
+    assert video.detail.startswith(NO_SPACE_PREFIX)
+    assert not youtube_video_path(data, VIDEO_ID).exists()
+    assert not list(youtube_video_path(data, VIDEO_ID).parent.glob("full.part.*"))
+
+
+@pytest.mark.ffmpeg
+def test_a_supplied_file_shorter_than_youtube_says_keeps_moments_exportable(
+    tmp_path: Path, make_test_media: Callable[..., Path], lexicon: Lexicon
+) -> None:
+    # R3: a file a second shorter than YouTube's length passes the mismatch check; the last
+    # moment must still end inside it, or its export fails.
+    mine = make_test_media(
+        "mine.mp4", duration_s=DURATION_S - 1.0, video_size=(64, 36), frame_rate=5, tone_hz=None
+    )
+    end_peak = [
+        {"start_time": i * 6.0, "end_time": i * 6.0 + 6.0, "value": 1.0 if i == 19 else 0.2}
+        for i in range(20)
+    ]
+    result = analyze_vod(
+        VIDEO_ID,
+        data_dir=tmp_path / "data",
+        artifacts_dir=tmp_path / "artifacts",
+        tools=tools(None, lambda _: info(heatmap=end_peak)),
+        lexicon=lexicon,
+        video_file=mine,
+        clock=lambda: NOW,
+    )
+
+    assert result.vod.duration_s <= DURATION_S - 0.95
+    last = max(result.candidates, key=lambda c: c.end_s)
+    assert last.end_s <= result.vod.duration_s
+    exported = render_clip(
+        ClipSpec(mine, Interval(last.start_s, last.end_s), tmp_path / "last.mp4", captions=False)
+    )
+    assert exported.output.is_file()
+
+
+@pytest.mark.ffmpeg
+def test_a_range_the_curve_doesnt_reach_is_ranked_by_loudness(
+    tmp_path: Path, media: FakeYtDlp, lexicon: Lexicon
+) -> None:
+    # R4: a curve that ends at 20 s says nothing about 60-120 s.
+    short = [{"start_time": 0.0, "end_time": 20.0, "value": 1.0}]
+    result = analyze_vod(
+        VIDEO_ID,
+        data_dir=tmp_path / "data",
+        artifacts_dir=tmp_path / "artifacts",
+        tools=tools(media, lambda _: info(heatmap=short)),
+        lexicon=lexicon,
+        clock=lambda: NOW,
+        range_start_s=60.0,
+        range_end_s=DURATION_S,
+    )
+
+    assert result.scorer.name == "loudness"
+    warning = next(w for w in result.warnings if w.code == "most_replayed_missing")
+    assert warning.message == MOST_REPLAYED_NOT_IN_RANGE
+    assert all(c.start_s >= 60.0 - 1e-6 for c in result.candidates)
+
+
+@pytest.mark.ffmpeg
+def test_a_missing_curve_is_asked_for_again_later(
+    tmp_path: Path, media: FakeYtDlp, lexicon: Lexicon
+) -> None:
+    # R5: YouTube adds Most replayed once a video has views; "none" isn't kept forever.
+    asked: list[str] = []
+
+    def run(at: datetime, curve_now: bool) -> str:
+        def fetch(url: str) -> Mapping[str, object]:
+            asked.append(url)
+            return info() if curve_now else info(heatmap=None)
+
+        ingest = IngestTools(downloader=media, clock=lambda: at, youtube_info=fetch)
+        result = analyze_vod(
+            VIDEO_ID,
+            data_dir=tmp_path / "data",
+            artifacts_dir=tmp_path / "artifacts",
+            tools=ingest,
+            lexicon=lexicon,
+            clock=lambda: at,
+        )
+        return result.scorer.name
+
+    assert run(NOW, curve_now=False) == "loudness"
+    downloads = len(media.formats)
+    # Soon after, the saved answer stands: YouTube isn't asked again.
+    assert run(NOW + CURVE_RECHECK_AFTER / 2, curve_now=True) == "loudness"
+    assert len(asked) == 1
+    # Later it is, and the curve now ranks; nothing is downloaded again.
+    assert run(NOW + CURVE_RECHECK_AFTER * 2, curve_now=True) == MOST_REPLAYED_SCORER
+    assert len(asked) == 2
+    assert len(media.formats) == downloads
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "ERROR: [youtube] AbCdEfGhIjK: This live event will begin in 3 hours.",
+        "ERROR: [youtube] AbCdEfGhIjK: Premieres in 2 days",
+    ],
+)
+def test_an_upcoming_video_is_unsupported_and_asked_about_again(
+    tmp_path: Path, lexicon: Lexicon, error: str
+) -> None:
+    # R6: a premiere or scheduled stream will have a replay; it isn't "unavailable".
+    asked: list[str] = []
+
+    def upcoming(url: str) -> Mapping[str, object]:
+        asked.append(url)
+        raise RuntimeError(error)
+
+    for attempt in (1, 2):
+        with pytest.raises(AnalyzeError) as caught:
+            analyze_vod(
+                VIDEO_ID,
+                data_dir=tmp_path / "data",
+                artifacts_dir=tmp_path / "artifacts",
+                tools=tools(None, upcoming),
+                lexicon=lexicon,
+            )
+        assert caught.value.code == "vod_unsupported"
+        assert "hasn't premiered or started" in caught.value.message
+        assert len(asked) == attempt

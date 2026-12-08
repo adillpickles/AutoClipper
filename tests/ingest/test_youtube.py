@@ -3,7 +3,7 @@
 No network: yt-dlp's info dicts are fakes shaped like the ones yt-dlp 2026.11.23 returns.
 """
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -12,9 +12,14 @@ import pytest
 
 from autoclipper.ingest.media import (
     YOUTUBE_AUDIO_FORMAT_SELECTOR,
+    DownloadedMedia,
     DownloadRequest,
     InvalidVideoIdError,
+    download_audio,
+    normalized_audio_path,
     validate_video_id,
+    video_id_from_path_key,
+    video_path_key,
     vod_url,
     ytdlp_options,
 )
@@ -31,6 +36,7 @@ from autoclipper.ingest.youtube import (
     write_youtube_meta,
     youtube_id,
     youtube_meta_exists,
+    youtube_meta_path,
     youtube_video_from_info,
     youtube_video_path,
 )
@@ -146,7 +152,8 @@ def test_video_ids_and_urls_cover_both_platforms(tmp_path: Path) -> None:
     assert validate_video_id(VIDEO_ID) == VIDEO_ID
     assert vod_url(VIDEO_ID) == f"https://www.youtube.com/watch?v={YT}"
     assert youtube_id(VIDEO_ID) == YT
-    assert youtube_video_path(tmp_path, VIDEO_ID) == tmp_path / "raw/video" / VIDEO_ID / "full.mp4"
+    key = video_path_key(VIDEO_ID)
+    assert youtube_video_path(tmp_path, VIDEO_ID) == tmp_path / "raw/video" / key / "full.mp4"
     for bad in (f"yt-{YT}/..", "yt-../../etc/x", f"yt-{YT} "):
         with pytest.raises(InvalidVideoIdError):
             validate_video_id(bad)
@@ -154,10 +161,52 @@ def test_video_ids_and_urls_cover_both_platforms(tmp_path: Path) -> None:
         youtube_id("2345678901")
 
 
+def test_ids_that_differ_only_in_case_never_share_a_file(tmp_path: Path) -> None:
+    # Windows and macOS ignore case by default; YouTube doesn't (R7).
+    upper, lower = f"yt-{YT}", f"yt-{YT.lower()}"
+    keys = {video_path_key(upper), video_path_key(lower)}
+    assert len({k.lower() for k in keys}) == 2
+    for video_id in (upper, lower, "2345678901"):
+        assert video_id_from_path_key(video_path_key(video_id)) == video_id
+    assert video_path_key("2345678901") == "2345678901"  # Twitch paths are unchanged
+    for path_of in (youtube_video_path, youtube_meta_path, normalized_audio_path):
+        a, b = path_of(tmp_path, upper), path_of(tmp_path, lower)
+        assert str(a).lower() != str(b).lower()
+    for bad in ("yt-abc", f"yt-{YT.lower()}-fff", f"yt-{YT.lower()}-001x", "yt-AbCdEfGhIjK"):
+        with pytest.raises(InvalidVideoIdError):
+            video_id_from_path_key(bad)
+
+
+def test_audio_of_ids_that_differ_only_in_case_is_kept_apart(
+    tmp_path: Path, make_test_media: Callable[..., Path]
+) -> None:
+    source = make_test_media("a.m4a", duration_s=2.0, video_size=None)
+    upper, lower = f"yt-{YT}", f"yt-{YT.lower()}"
+    asked: list[str] = []
+
+    def fake(request: DownloadRequest, /) -> DownloadedMedia:
+        asked.append(request.url)
+        path = request.output_dir / f"{request.stem}.m4a"
+        path.write_bytes(source.read_bytes())
+        return DownloadedMedia(path, 2.0)
+
+    first = download_audio(upper, data_dir=tmp_path, downloader=fake)
+    second = download_audio(lower, data_dir=tmp_path, downloader=fake)
+
+    assert first != second
+    assert len(asked) == 2  # the second video's audio is its own download, not the first's
+    assert first.is_file()
+    assert second.is_file()
+
+
 def test_youtube_downloads_ask_for_a_js_runtime_and_the_audio_format(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from autoclipper.tools import discovery
+    from autoclipper.tools.discovery import JsRuntime
+
     monkeypatch.setenv("AUTOCLIPPER_TOOLS_DIR", str(tmp_path / "tools"))
+    monkeypatch.setattr(discovery, "youtube_runtime", lambda settings=None: None)
     request = DownloadRequest(
         vod_url(VIDEO_ID), tmp_path, "x", format=YOUTUBE_AUDIO_FORMAT_SELECTOR
     )
@@ -166,8 +215,13 @@ def test_youtube_downloads_ask_for_a_js_runtime_and_the_audio_format(
     assert options["remote_components"] == ["ejs:github"]
     runtimes = options["js_runtimes"]
     assert isinstance(runtimes, dict)
-    assert set(runtimes) == {"deno", "node"}
+    assert runtimes == {"deno": {}, "node": {}}  # none found: yt-dlp looks for either
     assert options["cachedir"] == str(tmp_path / "tools" / "yt-dlp-cache")
+    # The runtime preflight approved is the one yt-dlp gets (R10).
+    deno = JsRuntime(name="deno", path=tmp_path / "deno.exe", source="managed")
+    monkeypatch.setattr(discovery, "youtube_runtime", lambda settings=None: deno)
+    runtimes = ytdlp_options(request)["js_runtimes"]
+    assert runtimes == {"deno": {"path": str(tmp_path / "deno.exe")}}
     # A Twitch download is unchanged: no JS runtime, the audio-only selector.
     twitch = ytdlp_options(DownloadRequest(vod_url("2345678901"), tmp_path, "x"))
     assert "js_runtimes" not in twitch

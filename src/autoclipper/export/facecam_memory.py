@@ -25,6 +25,7 @@ file that can't be read counts as empty, and an update that can't get the lock i
 dropped.
 """
 
+import contextlib
 import errno
 import json
 import logging
@@ -40,6 +41,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Literal
+
+from autoclipper.ingest.media import video_path_key
 
 log = logging.getLogger(__name__)
 
@@ -351,6 +354,10 @@ class FacecamMemory:
 
     def _path(self, kind: Literal["vods", "channels"], name: str) -> Path:
         key = name.strip().lower() if kind == "channels" else name.strip()
+        if kind == "vods":
+            # YouTube IDs differ by case; file names may not (`video_path_key`, #376).
+            with contextlib.suppress(ValueError):
+                key = video_path_key(key)
         return self.directory / kind / f"{_SAFE_NAME.sub('_', key)}.json"
 
     def recall(self, video_id: str | None, channel: str | None) -> RememberedFacecam | None:

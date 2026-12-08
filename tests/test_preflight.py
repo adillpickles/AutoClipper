@@ -23,6 +23,7 @@ from autoclipper.preflight import (
     run_preflight,
 )
 from autoclipper.schemas import PreflightReport
+from autoclipper.tools import discovery as tool_discovery
 
 runner = CliRunner()
 
@@ -39,6 +40,8 @@ def _patch_which(monkeypatch: pytest.MonkeyPatch, available: set[str]) -> None:
         return None
 
     monkeypatch.setattr(shutil, "which", fake_which)
+    # A Deno on PATH reports a version yt-dlp accepts.
+    monkeypatch.setattr(tool_discovery, "_deno_version", lambda _path: (2, 9, 8))
 
 
 def _patch_captions(
@@ -596,3 +599,24 @@ def test_doctor_text_shows_resolved_tool_locations(
     assert "[managed]" in result.output
     assert str(managed_ffmpeg) in result.output
     assert "[path]" in result.output
+
+
+def test_an_old_deno_is_not_a_youtube_runtime(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # yt-dlp refuses Deno below 2.3.0, so preflight warns and setup offers the managed copy.
+    from autoclipper.api import tools as api_tools
+    from autoclipper.preflight import check_youtube_runtime
+
+    monkeypatch.setenv("AUTOCLIPPER_TOOLS_DIR", str(tmp_path / "tools"))
+    monkeypatch.delenv("AUTOCLIPPER_DENO_PATH", raising=False)
+    get_settings.cache_clear()
+    _patch_which(monkeypatch, {"deno"})
+    monkeypatch.setattr(tool_discovery, "_deno_version", lambda _path: (2, 1, 4))
+
+    check = check_youtube_runtime(get_settings())
+
+    assert check.status == "warn"
+    assert "Deno 2.3.0+" in check.message
+    missing = api_tools._default_missing_tools(get_settings())  # pyright: ignore[reportPrivateUsage]
+    assert "deno" in missing

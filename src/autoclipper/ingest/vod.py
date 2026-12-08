@@ -23,10 +23,10 @@ recorded as failed (or unavailable) when the metadata is.
 
 **YouTube** (#376): a ``yt-<id>`` video takes its metadata from yt-dlp
 (`autoclipper.ingest.youtube.fetch_youtube_video`; its "Most replayed" curve is saved as
-``processed/youtube/<video_id>.json``). The clip and chat steps don't apply: they are reported
+``processed/youtube/<key>.json``). The clip and chat steps don't apply: they are reported
 as ``skipped`` and get no catalog row. The audio step downloads as for Twitch, and a fifth step,
 ``video``, downloads the picture and joins it with that audio into
-``raw/video/<video_id>/full.mp4`` (`download_youtube_video`), unless the user gave a file.
+``raw/video/<key>/full.mp4`` (`download_youtube_video`), unless the user gave a file.
 
 Different VODs can be ingested at once from several threads (#262): the tables they share
 (the catalog, ``processed/vods.parquet`` and ``processed/broadcasters.parquet``) are read and
@@ -77,6 +77,7 @@ from autoclipper.ingest.media import (
     normalized_audio_path,
     prepare_vod_audio,
     validate_video_id,
+    video_path_key,
 )
 from autoclipper.ingest.twitch_api import (
     Broadcaster,
@@ -86,9 +87,12 @@ from autoclipper.ingest.twitch_api import (
     Vod,
 )
 from autoclipper.ingest.youtube import (
+    NO_SPACE_PREFIX,
     UNSUPPORTED_PREFIX,
     InfoFetcher,
+    NotEnoughSpaceError,
     YouTubeLookupError,
+    curve_recheck_due,
     download_youtube_video,
     fetch_youtube_video,
     to_broadcaster,
@@ -203,12 +207,12 @@ def clips_dir(data_dir: Path) -> Path:
 
 def chat_path(data_dir: Path, video_id: str) -> Path:
     """``<data_dir>/interim/chat/<video_id>.parquet``."""
-    return data_dir / "interim" / "chat" / f"{validate_video_id(video_id)}.parquet"
+    return data_dir / "interim" / "chat" / f"{video_path_key(video_id)}.parquet"
 
 
 def raw_chat_path(data_dir: Path, video_id: str) -> Path:
     """``<data_dir>/raw/chat/<video_id>.json``, deleted after parsing."""
-    return data_dir / "raw" / "chat" / f"{validate_video_id(video_id)}.json"
+    return data_dir / "raw" / "chat" / f"{video_path_key(video_id)}.json"
 
 
 def audio_source_path(data_dir: Path, video_id: str) -> Path:
@@ -326,7 +330,17 @@ def ingest_vod(
         read_vod(data_dir, video_id) is not None
         and (not youtube or youtube_meta_exists(data_dir, video_id)),
     )
-    if meta_entry is not None:
+    # A YouTube video saved without a "Most replayed" curve may have one by now (#376).
+    rechecked = (
+        _recheck_youtube_curve(data_dir, video_id, tools, finish)
+        if meta_entry is not None
+        and youtube
+        and curve_recheck_due(data_dir, video_id, tools.clock())
+        else None
+    )
+    if rechecked is not None:
+        vod = rechecked
+    elif meta_entry is not None:
         skip("vod_meta", meta_entry, fire=False)
         vod = read_vod(data_dir, video_id)
     elif youtube:
@@ -617,12 +631,40 @@ def ingest_vod(
                 )
             except (VodUnavailableError, VodAccessRestrictedError) as exc:
                 finish("video", "unavailable", _ytdlp_tool(), _describe(exc))
+            except NotEnoughSpaceError as exc:  # failed, so a later run tries again
+                finish("video", "failed", _ytdlp_tool(), f"{NO_SPACE_PREFIX}{exc.message}")
             except Exception as exc:  # recorded, not fatal: the ranking needs only the audio
                 finish("video", "failed", _ytdlp_tool(), _describe(exc))
             else:
                 finish("video", "ok", _ytdlp_tool(), f"wrote {joined}")
 
     return IngestReport(video_id, tuple(results))
+
+
+def _recheck_youtube_curve(
+    data_dir: Path,
+    video_id: str,
+    tools: IngestTools,
+    finish: Callable[..., StepResult],
+) -> Vod | None:
+    """Read a YouTube video's details again for its "Most replayed" curve (`curve_recheck_due`).
+
+    Returns the refreshed `Vod` (the metadata step recorded ok again), or None when the lookup
+    failed: the saved details stand, and nothing is recorded.
+    """
+    try:
+        video = fetch_youtube_video(video_id, fetch_info=tools.youtube_info, clock=tools.clock)
+    except Exception as exc:  # the saved details are still good
+        log.warning("youtube curve recheck failed video_id=%s error=%s", video_id, exc)
+        return None
+    vod = to_vod(video)
+    _write_vod(data_dir, vod)
+    write_broadcaster(data_dir, to_broadcaster(video))
+    meta = write_youtube_meta(data_dir, video)
+    curve = "still no Most replayed curve" if video.heatmap is None else "a Most replayed curve"
+    log.info("youtube curve recheck video_id=%s found=%s", video_id, video.heatmap is not None)
+    finish("vod_meta", "ok", _ytdlp_tool(), f"read again: {meta} ({curve})", fire=False)
+    return vod
 
 
 def _youtube_meta(
