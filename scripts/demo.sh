@@ -109,6 +109,18 @@ set_env_value() {
     rm -f "$tmp"
 }
 
+# Deletes every NAME= line from an env file, in place like set_env_value.
+remove_env_value() {
+    tmp="$1.tmp.$$"
+    awk -v name="$2" '
+        BEGIN { pattern = "^[[:space:]]*" name "[[:space:]]*=" }
+        { sub(/\r$/, "") }
+        $0 !~ pattern { print }
+    ' "$1" >"$tmp"
+    cat "$tmp" >"$1"
+    rm -f "$tmp"
+}
+
 # True when web/node_modules is missing or older than web/package-lock.json (e.g. after a pull).
 web_deps_stale() {
     installed="$ROOT/web/node_modules/.package-lock.json"
@@ -210,13 +222,24 @@ step "Checking prerequisites"
 if ! have uv; then
     fail "uv is not installed. Install it: curl -LsSf https://astral.sh/uv/install.sh | sh  (then open a new terminal)"
 fi
-if ! have npm || ! have npx; then
-    if [ "$OS_NAME" = "Darwin" ]; then
-        fail "Node.js is not installed. Install Node.js 24 LTS from https://nodejs.org/ (or: brew install node@24), then open a new terminal."
-    fi
-    fail "Node.js is not installed. Install Node.js 24 LTS from https://nodejs.org/ or your package manager (nvm works too), then open a new terminal."
+if [ "$OS_NAME" = "Darwin" ]; then
+    NODE_FIX="Install Node.js 24 LTS from https://nodejs.org/ (or: brew install node@24), then open a new terminal."
+else
+    NODE_FIX="Install Node.js 24 LTS from https://nodejs.org/ or your package manager (nvm works too), then open a new terminal."
 fi
-echo "uv and Node.js found."
+if ! have npm || ! have npx || ! have node; then
+    fail "Node.js is not installed. $NODE_FIX"
+fi
+# web/package.json needs Node 24. Older versions break the web app; newer ones aren't tested.
+NODE_VERSION="$(node -v 2>/dev/null || true)"
+NODE_MAJOR="$(printf '%s' "$NODE_VERSION" | sed -n 's/^v\([0-9][0-9]*\)\..*$/\1/p')"
+if [ -z "$NODE_MAJOR" ] || [ "$NODE_MAJOR" -lt 24 ]; then
+    fail "Found Node.js '$NODE_VERSION', but the web app needs Node.js 24. $NODE_FIX"
+fi
+echo "uv and Node.js $NODE_VERSION found."
+if [ "$NODE_MAJOR" -gt 24 ]; then
+    warn "The web app is built and tested on Node.js 24, not $NODE_VERSION. If it fails to start, install Node.js 24."
+fi
 
 # 2. .env --------------------------------------------------------------------
 step "Preparing .env"
@@ -296,6 +319,13 @@ WEB_URL="http://localhost:$WEB_PORT"
 WEB_ENV="$ROOT/web/.env.local"
 [ -f "$WEB_ENV" ] || : >"$WEB_ENV"
 set_env_value "$WEB_ENV" NEXT_PUBLIC_API_ORIGIN "$API_ORIGIN"
+# A leftover NEXT_PUBLIC_API_MODE (mock or sample) wins over the origin above, so the web app
+# would quietly show fake data instead of talking to this backend.
+removed_mode="$(grep -E '^[[:space:]]*NEXT_PUBLIC_API_MODE[[:space:]]*=' "$WEB_ENV" | tr -d '\r' || true)"
+if [ -n "$removed_mode" ]; then
+    remove_env_value "$WEB_ENV" NEXT_PUBLIC_API_MODE
+    warn "Removed '$(printf '%s' "$removed_mode" | tr '\n' ' ')' from web/.env.local: it made the web app show fake data instead of using the backend."
+fi
 
 # 4. Health check ------------------------------------------------------------
 step "Checking setup (autoclipper doctor)"
@@ -394,8 +424,29 @@ while [ "$i" -lt 90 ]; do
 done
 [ "$ready" -eq 1 ] || fail "The app did not come up in 3 minutes. See $API_LOG and $WEB_LOG."
 
+# A backend that was kept running may use the other job mode, so report what it says.
+RUNNING_JOBS="$JOBS"
+case "$(url_body "$API_ORIGIN/api/v1/health" 10)" in
+    *'"job_runner":"mock"'*) RUNNING_JOBS=mock ;;
+    *'"job_runner":"pipeline"'*) RUNNING_JOBS=pipeline ;;
+esac
+mock_banner() {
+    [ "$RUNNING_JOBS" = mock ] || return 0
+    echo
+    if [ -n "$C_OFF" ]; then printf '\033[30;43m'; fi
+    printf '  Running in MOCK mode: built-in fake jobs, no real analysis.  %s\n' "$C_OFF"
+    if [ "$JOBS" = pipeline ]; then
+        warn "  The backend already running uses mock jobs. Stop it and run this again for real analysis."
+    elif [ -z "$(get_env_value "$ENV_FILE" TWITCH_CLIENT_ID)" ] ||
+        [ -z "$(get_env_value "$ENV_FILE" TWITCH_CLIENT_SECRET)" ]; then
+        warn "  Add TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET to .env, then run this again for real analysis."
+    else
+        warn "  --mock was given. Run without it for real analysis."
+    fi
+}
+
 open_browser "$WEB_URL"
-printf '\n%sAutoClipper is running (%s mode).%s\n' "$C_OK" "$JOBS" "$C_OFF"
+printf '\n%sAutoClipper is running (%s mode).%s\n' "$C_OK" "$RUNNING_JOBS" "$C_OFF"
 echo "  Web app:  $WEB_URL"
 echo "  API docs: $API_ORIGIN/docs"
 if copy_to_clipboard "$DEMO_VOD" 2>/dev/null; then
@@ -404,6 +455,7 @@ else
     echo "  Demo VOD: $DEMO_VOD  (paste it on the start page)"
 fi
 echo "  Logs:     $API_LOG, $WEB_LOG"
+mock_banner
 if [ -z "$PIDS" ]; then
     echo "Both servers were already running; nothing to stop."
     trap - EXIT

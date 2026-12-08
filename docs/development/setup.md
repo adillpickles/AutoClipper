@@ -36,14 +36,14 @@ Only Git and uv are needed for these steps. FFmpeg and TwitchDownloaderCLI are n
 
 For the Windows app, see the [user guide](../user/windows-app.md); to build or release `AutoClipper-Setup.exe`, see [Windows installer: build and release](windows-download.md).
 
-**Just want to run the app from a clone?** With uv and Node.js installed:
+**Just want to run the app from a clone?** With uv and Node.js 24 installed, on Windows double-click `scripts/demo.cmd` (close the two AutoClipper windows to stop it). Or from a terminal:
 
 ```bash
 bash scripts/demo.sh                                           # macOS, Linux (Ctrl+C stops it)
 powershell -ExecutionPolicy Bypass -File scripts/demo.ps1      # Windows (close its two windows to stop)
 ```
 
-Run `demo.sh` with `bash`, not `sh`. It does the install, `.env` (with a generated chat hash salt), `setup-tools`, `npm ci`, `web/.env.local` and `doctor` steps, then starts the backend and web app and opens the browser. Re-running is safe; `--skip-install` / `-SkipInstall` skips the installs and `--mock` / `-Mock` forces mock jobs (the default when Twitch credentials are empty). `--api-port` / `-ApiPort` and `--web-port` / `-WebPort` change the ports (default 8000 and 3000), and `--demo-vod` / `-DemoVod` the VOD link it prints (and copies) for the start page. `demo.sh` writes the server logs (and the `uv sync` output) to `artifacts/demo-logs/`. If the captions extra can't be installed, both scripts install without it: they say captions are unavailable on this platform when uv reports a missing wheel, and show uv's error otherwise. The steps below are the manual version, plus the dev tooling.
+Run `demo.sh` with `bash`, not `sh`. It does the install, `.env` (with a generated chat hash salt), `setup-tools`, `npm ci`, `web/.env.local` and `doctor` steps, then starts the backend and web app and opens the browser. Both scripts stop on a Node.js older than 24 (and warn on a newer one), remove a leftover `NEXT_PUBLIC_API_MODE` line from `web/.env.local` (it would make the app show fake data), and end with a MOCK mode notice when the backend runs mock jobs. `demo.ps1` also stops as soon as a server window exits during start-up, loads the main pages once so `next dev` has compiled them before the demo, and when port 8000 or 3000 already runs AutoClipper from another folder (or the other job mode) it shows the PID and folder and offers to stop it. Re-running is safe; `--skip-install` / `-SkipInstall` skips the installs and `--mock` / `-Mock` forces mock jobs (the default when Twitch credentials are empty). `--api-port` / `-ApiPort` and `--web-port` / `-WebPort` change the ports (default 8000 and 3000), and `--demo-vod` / `-DemoVod` the VOD link it prints (and copies) for the start page. `demo.sh` writes the server logs (and the `uv sync` output) to `artifacts/demo-logs/`. If the captions extra can't be installed, both scripts install without it: they say captions are unavailable on this platform when uv reports a missing wheel, and show uv's error otherwise. The steps below are the manual version, plus the dev tooling.
 
 **macOS, Linux, Git Bash:**
 
