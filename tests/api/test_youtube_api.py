@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from autoclipper.analysis import AnalysisResult, AnalysisWarning
 from autoclipper.api import mock
+from autoclipper.api import service as service_mod
 from autoclipper.api.app import create_app
 from autoclipper.api.service import MockService, SampleMedia
 from autoclipper.export.clip import render_clip
@@ -23,7 +24,7 @@ from autoclipper.ingest.media import DownloadedMedia, DownloadRequest, VideoSegm
 from autoclipper.ingest.twitch_api import Broadcaster
 from autoclipper.ingest.vod import IngestTools
 from autoclipper.ingest.youtube import VIDEO_FORMAT_SELECTOR, youtube_video_path
-from autoclipper.schemas import YOUTUBE_SHORTS_MESSAGE
+from autoclipper.schemas import YOUTUBE_SHORTS_MESSAGE, CreateJobRequest
 
 API = "/api/v1"
 LEXICON_PATH = Path(__file__).parents[2] / "configs" / "lexicon.yaml"
@@ -381,3 +382,66 @@ def test_a_download_another_job_reads_is_kept(
 
     assert deleted.status_code == 200, deleted.text
     assert joined.is_file()
+
+
+# --- Second review (#377) ------------------------------------------------------------------------
+
+
+def test_a_finished_youtube_job_without_its_video_is_not_reused(
+    make_client: Callable[..., tuple[TestClient, MockService]], tmp_path: Path
+) -> None:
+    # R1c: a done job whose downloaded video is gone can't preview or export; a new POST makes a
+    # new job (which downloads it again) instead of returning the broken one.
+    analyze = FakeAnalyze()
+    client, _ = pipeline(make_client, tmp_path, analyze)
+    joined = youtube_video_path(tmp_path / "data", VIDEO_ID)
+    joined.parent.mkdir(parents=True)
+    joined.write_bytes(b"x" * 100)
+    first = client.post(f"{API}/jobs", json={"vod": LINK})
+    assert first.status_code == 201, first.text
+    same = client.post(f"{API}/jobs", json={"vod": LINK})
+    assert same.status_code == 200
+    assert same.json()["job_id"] == first.json()["job_id"]
+
+    joined.unlink()
+    again = client.post(f"{API}/jobs", json={"vod": LINK})
+
+    assert again.status_code == 201, again.text
+    assert again.json()["job_id"] != first.json()["job_id"]
+    assert len(analyze.calls) == 2
+
+
+def test_a_job_registered_while_a_delete_runs_keeps_the_video(
+    make_client: Callable[..., tuple[TestClient, MockService]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # R1c: the delete decided the download was unused, then a new analysis of the video
+    # registered (and finished) before the file went. The file stays for the new job.
+    client, service = pipeline(make_client, tmp_path, FakeAnalyze())
+    joined = youtube_video_path(tmp_path / "data", VIDEO_ID)
+    joined.parent.mkdir(parents=True)
+    joined.write_bytes(b"x" * 100)
+    old = client.post(f"{API}/jobs", json={"vod": LINK}).json()["job_id"]
+    registered: list[str] = []
+    real_is_within = service_mod._is_within
+
+    def is_within(path: Path, root: Path) -> bool:
+        # Outside the lock, after the delete's first check: another POST of the same link.
+        if not registered and root.name == "analysis" and not service._lock.locked():
+            registered.append(service.create_job(CreateJobRequest(vod=LINK))[0].job_id)
+        return real_is_within(path, root)
+
+    monkeypatch.setattr(service_mod, "_is_within", is_within)
+
+    deleted = client.delete(f"{API}/jobs/{old}", params={"delete_exports": "true"})
+
+    assert deleted.status_code == 200, deleted.text
+    assert registered
+    assert registered[0] != old
+    assert joined.is_file()
+    new = client.get(f"{API}/jobs/{registered[0]}").json()
+    assert new["state"] == "done"
+    media = client.get(f"{API}/jobs/{registered[0]}/candidates/c001/media").json()
+    assert media["preview"]["reason"] != "local_file_missing"
+    assert media["export"]["status"] == "available"

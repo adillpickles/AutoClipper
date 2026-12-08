@@ -3,6 +3,7 @@
 No network: yt-dlp's info dicts are fakes shaped like the ones yt-dlp 2026.11.23 returns.
 """
 
+import io
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -13,8 +14,11 @@ import pytest
 from autoclipper.ingest.media import (
     YOUTUBE_AUDIO_FORMAT_SELECTOR,
     DownloadedMedia,
+    DownloadNetworkError,
     DownloadRequest,
     InvalidVideoIdError,
+    VodUnavailableError,
+    classify_download_error,
     download_audio,
     normalized_audio_path,
     validate_video_id,
@@ -401,3 +405,31 @@ def test_scores_keep_the_windows_ids_and_order() -> None:
     got = heatmap_window_scores(windows, [HeatmapPoint(0, 30, 0.5)])
     assert got.columns == ["window_id", "start_s", "end_s", "score"]
     assert got["window_id"].to_list() == windows["window_id"].to_list()
+
+
+# --- Second review (#377) ------------------------------------------------------------------------
+
+
+def _media_404() -> RuntimeError:
+    from yt_dlp.networking.common import Response
+    from yt_dlp.networking.exceptions import HTTPError
+
+    response = Response(io.BytesIO(b""), "https://media.example/videoplayback", {}, 404)
+    error = RuntimeError("ERROR: unable to download video data: HTTP Error 404")
+    error.__cause__ = HTTPError(response)
+    return error
+
+
+def test_a_media_404_is_a_gone_twitch_vod_but_a_failed_youtube_transfer() -> None:
+    # R1d: Twitch keeps its rule; a YouTube media host's 404 is tried again.
+    assert isinstance(classify_download_error(_media_404(), "123"), VodUnavailableError)
+    youtube = classify_download_error(_media_404(), "yt-x", media_gone_is_unavailable=False)
+    assert isinstance(youtube, DownloadNetworkError)
+
+
+def test_a_youtube_audio_404_is_tried_again(tmp_path: Path) -> None:
+    def missing(_: DownloadRequest, /) -> DownloadedMedia:
+        raise _media_404()
+
+    with pytest.raises(DownloadNetworkError):
+        download_audio(VIDEO_ID, data_dir=tmp_path, downloader=missing)

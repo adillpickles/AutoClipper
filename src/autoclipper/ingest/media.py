@@ -549,7 +549,9 @@ def classify_video_download_error(
     return DownloadToolError(video_id, f"the video download failed: {detail}")
 
 
-def classify_download_error(exc: BaseException, video_id: str) -> AudioDownloadError:
+def classify_download_error(
+    exc: BaseException, video_id: str, *, media_gone_is_unavailable: bool = True
+) -> AudioDownloadError:
     """Turn an exception raised while downloading into the matching `AudioDownloadError`.
 
     yt-dlp reports every failure as ``yt_dlp.utils.DownloadError`` and keeps the original
@@ -571,6 +573,10 @@ def classify_download_error(exc: BaseException, video_id: str) -> AudioDownloadE
     Args:
         exc: The exception the downloader raised.
         video_id: The VOD being downloaded, for the error message.
+        media_gone_is_unavailable: Whether an HTTP 404/410 means the video is gone. True for
+            Twitch, whose media URLs come from the VOD itself. False for YouTube (#377): a 404
+            from the media host is a transfer failure, retried by the next run, while YouTube
+            refuses a removed video on the watch page with its own wording (rule 2's text).
 
     Returns:
         The error to raise (from `exc`).
@@ -586,7 +592,11 @@ def classify_download_error(exc: BaseException, video_id: str) -> AudioDownloadE
         return VodAccessRestrictedError(video_id, detail)
     if _UNAVAILABLE.search(messages) or any(
         isinstance(error, GeoRestrictedError)
-        or (isinstance(error, HTTPError) and error.status in _GONE_HTTP_STATUSES)
+        or (
+            media_gone_is_unavailable
+            and isinstance(error, HTTPError)
+            and error.status in _GONE_HTTP_STATUSES
+        )
         for error in chain
     ):
         return VodUnavailableError(video_id, detail)
@@ -1098,7 +1108,9 @@ def download_audio(
     try:
         media = download(request)
     except Exception as exc:  # Every downloader failure becomes a typed error (module docs).
-        raise classify_download_error(exc, video_id) from exc
+        raise classify_download_error(
+            exc, video_id, media_gone_is_unavailable=not is_youtube_video_id(video_id)
+        ) from exc
 
     extension = _staged_extension(media.path, audio_dir, stem)
     if extension is None:

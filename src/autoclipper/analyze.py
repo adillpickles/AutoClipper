@@ -482,7 +482,7 @@ def analyze_vod(
             share = audio_share + fraction * (1.0 - audio_share) * AUDIO_DOWNLOAD_SHARE
             on_stage_fraction("downloading_audio", round(share, 4))
 
-    _timed(
+    report = _timed(
         "ingest",
         lambda: ingest_vod(
             video_id,
@@ -542,7 +542,8 @@ def analyze_vod(
     if youtube and video_file is None:
         # Without the downloaded video no clip can be cut: the job fails rather than finish with
         # moments that can't be previewed or exported (#376).
-        _require_youtube_video(catalog, data_dir, video_id)
+        video_step = next((s for s in report.steps if s.step == "video"), None)
+        _require_youtube_video(catalog, data_dir, video_id, video_step)
 
     # The part of the VOD to rank (None: all of it); checked against the VOD in `check_vod`.
     span = _analysis_span(vod.duration_s, range_start_s, range_end_s)
@@ -907,21 +908,32 @@ def _youtube_playable_length(vod: Vod, path: Path, runner: Runner | None) -> Vod
 
 
 def _require_youtube_video(
-    catalog: dict[tuple[str, str], CatalogEntry], data_dir: Path, video_id: str
+    catalog: dict[tuple[str, str], CatalogEntry],
+    data_dir: Path,
+    video_id: str,
+    step: StepResult | None = None,
 ) -> None:
     """Fail unless the YouTube video's picture was downloaded and joined (the ``video`` step).
+
+    `step` is this run's ``video`` step from the ingest report. It wins over the catalog, whose
+    write a full drive can stop (#377), unless it only says an earlier run did the work.
 
     Raises:
         AnalyzeError: ``vod_unavailable`` when YouTube refused the video, else
             ``upstream_unavailable`` (a network, tool or disk problem: trying again resumes it).
     """
     entry = catalog.get(("video", video_id))
+    status = entry.status if entry is not None else None
+    error = entry.error if entry is not None else None
+    if step is not None and step.outcome in ("ok", "failed", "unavailable"):
+        status = step.outcome
+        error = None if step.outcome == "ok" else step.detail
     joined = youtube_video_path(data_dir, video_id)
-    if entry is not None and entry.status == "ok" and joined.is_file():
+    if status == "ok" and joined.is_file():
         return
-    error = (entry.error if entry is not None else None) or "the video step didn't run"
+    error = error or "the video step didn't run"
     log.warning("youtube video missing video_id=%s error=%s", video_id, error)
-    if entry is not None and entry.status == "unavailable":
+    if status == "unavailable":
         raise AnalyzeError(
             "vod_unavailable",
             "YouTube won't let this video be downloaded: it's private, removed, members-only or "

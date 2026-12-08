@@ -1846,7 +1846,8 @@ class MockService:
         The newest job that is `queued`, `running`, or `done` with its result still on disk. A
         re-analysis (#187) is newer than the analysis it replaces, so it wins while it runs.
         Failed jobs and done jobs whose result file is gone are never reused, so posting again
-        retries them.
+        retries them. Nor is a done YouTube job whose downloaded video is gone (#377): its clips
+        couldn't be previewed or exported, and a new analysis downloads the video again.
         """
         usable = [
             record
@@ -1854,8 +1855,16 @@ class MockService:
             if _job_key(record) == key
             and record.job_id not in self._deleting
             and self._usable_job(record)
+            and self._source_present(record)
         ]
         return max(usable, key=_job_sort_key) if usable else None
+
+    def _source_present(self, record: _JobRecord) -> bool:
+        """False for a finished YouTube job whose downloaded video is gone, else True."""
+        if record.state != "done":
+            return True
+        source = self._youtube_video_path(record)
+        return source is None or source.is_file()
 
     def _usable_job(self, record: _JobRecord) -> bool:
         """Whether a job is in progress or has a result to show (call with the lock held)."""
@@ -2039,7 +2048,7 @@ class MockService:
                 r.file for r in child_renders if r.file is not None and r.superseded_by is not None
             ]
             vod_result = self._vod_result_path(record.video_id)
-            youtube_source = self._unused_youtube_source(members) if delete_exports else None
+            remove_source = delete_exports and self._unused_youtube_source(members) is not None
 
         for leftover in leftovers:
             if _is_within(leftover, self.output_dir):
@@ -2079,8 +2088,14 @@ class MockService:
 
             if failed_paths:
                 raise ApiException(500, "delete_failed", _DELETE_FAILED)
-            if youtube_source is not None:
-                _remove_youtube_source(youtube_source)
+            if remove_source:
+                # Checked again and removed in one step under the lock that registers jobs, so a
+                # new analysis of the video either counts here, keeping the file, or starts after
+                # it is gone and downloads it again (#377).
+                with self._lock:
+                    youtube_source = self._unused_youtube_source(members)
+                    if youtube_source is not None:
+                        _remove_youtube_source(youtube_source)
 
             with self._lock:
                 for member in members:

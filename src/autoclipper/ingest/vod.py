@@ -300,7 +300,17 @@ def ingest_vod(
         error = None if status == "ok" else detail
         version = CHAT_STAGE_VERSION if step == "chat" else STAGE_VERSION
         entry = CatalogEntry(step, video_id, status, tool, version, tools.clock(), error)
-        record(data_dir, entry)
+        try:
+            record(data_dir, entry)
+        except OSError:
+            # The video step runs last and often fails on a full drive, which can stop the
+            # catalog write too (#377). The step's outcome still goes back in the report; the
+            # next run doesn't see it, so it checks the file again or retries.
+            if step != "video":
+                raise
+            log.warning(
+                "ingest catalog not written step=video video_id=%s", video_id, exc_info=True
+            )
         catalog[(step, video_id)] = entry
         log.info("ingest step=%s video_id=%s status=%s", step, video_id, status)
         result = StepResult(step, status, detail)

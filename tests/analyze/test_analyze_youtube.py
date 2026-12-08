@@ -5,12 +5,16 @@ yt-dlp is faked twice: its info dict (`IngestTools.youtube_info`) and its downlo
 and joins the video with it.
 """
 
+import errno
+import io
 import shutil
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from yt_dlp.networking.common import Response
+from yt_dlp.networking.exceptions import HTTPError
 
 from autoclipper.analyze import (
     MOST_REPLAYED_MISSING,
@@ -23,13 +27,23 @@ from autoclipper.analyze import (
 from autoclipper.export.clip import ClipSpec, render_clip
 from autoclipper.export.cut import Interval
 from autoclipper.features.chat import Lexicon, load_lexicon
+from autoclipper.ffmpeg import (
+    CommandResult,
+    FFmpegCommand,
+    ffmpeg_command,
+    run_command,
+    run_subprocess,
+)
+from autoclipper.ingest import vod as vod_mod
 from autoclipper.ingest import youtube as youtube_mod
-from autoclipper.ingest.catalog import read_catalog
+from autoclipper.ingest.catalog import CatalogEntry, read_catalog
 from autoclipper.ingest.media import DownloadedMedia, DownloadRequest
 from autoclipper.ingest.vod import IngestTools, StepResult, ingest_vod, read_broadcaster
 from autoclipper.ingest.youtube import (
     CURVE_RECHECK_AFTER,
+    FREE_SPACE_MARGIN_BYTES,
     NO_SPACE_PREFIX,
+    VIDEO_BYTES_PER_S_ESTIMATE,
     VIDEO_FORMAT_SELECTOR,
     youtube_meta_path,
     youtube_video_path,
@@ -516,3 +530,261 @@ def test_an_upcoming_video_is_unsupported_and_asked_about_again(
         assert caught.value.code == "vod_unsupported"
         assert "hasn't premiered or started" in caught.value.message
         assert len(asked) == attempt
+
+
+# --- Second review (#377) ------------------------------------------------------------------------
+
+
+def video_only(make_test_media: Callable[..., Path], name: str, duration_s: float) -> Path:
+    """A picture with no audio, `duration_s` long, as YouTube serves the video stream."""
+    with_audio = make_test_media(
+        name, duration_s=duration_s, video_size=(64, 36), frame_rate=5, tone_hz=None
+    )
+    silent = with_audio.with_name(f"silent-{name}")
+    run_command(ffmpeg_command("-y", "-i", with_audio, "-an", "-c", "copy", silent), timeout_s=60)
+    return silent
+
+
+class PictureQueue(FakeYtDlp):
+    """`FakeYtDlp` serving `pictures` in turn for the picture downloads, then its own."""
+
+    def __init__(self, base: FakeYtDlp, pictures: list[Path]) -> None:
+        super().__init__(base.audio, base.video)
+        self.pictures = list(pictures)
+
+    def __call__(self, request: DownloadRequest, /) -> DownloadedMedia:
+        if request.format == VIDEO_FORMAT_SELECTOR and self.pictures:
+            self.video = self.pictures.pop(0)
+        return super().__call__(request)
+
+
+class KeepsFinishedFiles(FakeYtDlp):
+    """`FakeYtDlp` that, like yt-dlp, treats a finished file of the same name as downloaded."""
+
+    def __call__(self, request: DownloadRequest, /) -> DownloadedMedia:
+        for existing in request.output_dir.glob(f"{request.stem}.*"):
+            if existing.suffix != ".part":
+                self.formats.append(request.format)
+                return DownloadedMedia(existing, DURATION_S)
+        return super().__call__(request)
+
+
+class PictureFails(FakeYtDlp):
+    """`FakeYtDlp` whose first picture download raises `error`."""
+
+    def __init__(self, base: FakeYtDlp, error: Callable[[], BaseException]) -> None:
+        super().__init__(base.audio, base.video)
+        self.error: Callable[[], BaseException] | None = error
+
+    def __call__(self, request: DownloadRequest, /) -> DownloadedMedia:
+        if request.format == VIDEO_FORMAT_SELECTOR and self.error is not None:
+            error, self.error = self.error, None
+            self.formats.append(request.format)
+            raise error()
+        return super().__call__(request)
+
+
+def media_host_404() -> BaseException:
+    """yt-dlp's error when YouTube's media server answers 404 for the picture."""
+    response = Response(io.BytesIO(b""), "https://rr1.googlevideo.com/videoplayback", {}, 404)
+    try:
+        raise HTTPError(response)
+    except HTTPError as http:
+        try:
+            raise RuntimeError("ERROR: unable to download video data: HTTP Error 404") from http
+        except RuntimeError as exc:
+            return exc
+
+
+def disk_full() -> BaseException:
+    """yt-dlp's error when the drive fills up while the picture downloads."""
+    try:
+        raise OSError(errno.ENOSPC, "No space left on device")
+    except OSError as full:
+        try:
+            raise RuntimeError("ERROR: unable to write data: [Errno 28] No space") from full
+        except RuntimeError as exc:
+            return exc
+
+
+def run_args(data: Path, artifacts: Path, fake: FakeYtDlp, lexicon: Lexicon) -> dict[str, object]:
+    return {
+        "data_dir": data,
+        "artifacts_dir": artifacts,
+        "tools": tools(fake, lambda _: info()),
+        "lexicon": lexicon,
+        "clock": lambda: NOW,
+    }
+
+
+@pytest.mark.ffmpeg
+def test_a_short_picture_fails_the_analysis_and_is_downloaded_again(
+    tmp_path: Path, media: FakeYtDlp, make_test_media: Callable[..., Path], lexicon: Lexicon
+) -> None:
+    # R1a: 40 s of picture with 120 s of audio joins into a file whose container lasts 120 s.
+    # Each stream is measured, so the short picture fails the job and is thrown away.
+    short = video_only(make_test_media, "short.mp4", 40.0)
+    fake = PictureQueue(media, [short, media.video])
+    data = tmp_path / "data"
+    run = run_args(data, tmp_path / "artifacts", fake, lexicon)
+    with pytest.raises(AnalyzeError) as caught:
+        analyze_vod(VIDEO_ID, **run)  # pyright: ignore[reportArgumentType]
+    assert caught.value.code == "upstream_unavailable"
+    assert caught.value.message == YOUTUBE_VIDEO_MISSING
+    joined = youtube_video_path(data, VIDEO_ID)
+    assert not joined.exists()
+    assert not list(joined.parent.glob("video.download.*"))
+
+    result = analyze_vod(VIDEO_ID, **run)  # pyright: ignore[reportArgumentType]
+
+    # The audio once, the picture twice; the peak at 60 s, past the short picture, is found.
+    assert fake.formats.count(VIDEO_FORMAT_SELECTOR) == 2
+    assert len(fake.formats) == 3
+    assert result.candidates[0].start_s <= PEAK[0] < result.candidates[0].end_s
+
+
+@pytest.mark.ffmpeg
+def test_a_kept_joined_file_with_a_short_picture_is_made_again(
+    tmp_path: Path, media: FakeYtDlp, make_test_media: Callable[..., Path]
+) -> None:
+    # R1a: a short `full.mp4` left by an earlier version isn't reused.
+    short = video_only(make_test_media, "short.mp4", 40.0)
+    data = tmp_path / "data"
+    final = youtube_video_path(data, VIDEO_ID)
+    final.parent.mkdir(parents=True)
+    join = ("-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-f", "mp4", final)
+    run_command(ffmpeg_command("-y", "-i", short, "-i", media.audio, *join), timeout_s=60)
+    assert youtube_mod._joined_problem(final, DURATION_S, None) is not None
+
+    joined = youtube_mod.download_youtube_video(
+        VIDEO_ID, data_dir=data, audio_file=media.audio, duration_s=DURATION_S, downloader=media
+    )
+
+    assert joined == final
+    assert media.formats == [VIDEO_FORMAT_SELECTOR]
+    assert youtube_mod._joined_problem(final, DURATION_S, None) is None
+
+
+@pytest.mark.ffmpeg
+def test_a_corrupt_finished_picture_is_downloaded_again_and_the_audio_kept(
+    tmp_path: Path, media: FakeYtDlp
+) -> None:
+    # R1b: yt-dlp takes a finished `video.download.mp4` as downloaded. A corrupt one is checked
+    # and deleted first, so the retry downloads it; the audio isn't downloaded again.
+    data = tmp_path / "data"
+    first = PictureFails(media, lambda: RuntimeError("ERROR: Read timed out."))
+    report = ingest_vod(VIDEO_ID, data_dir=data, tools=tools(first, lambda _: info()))
+    assert next(s for s in report.steps if s.step == "video").outcome == "failed"
+    folder = youtube_video_path(data, VIDEO_ID).parent
+    (folder / "video.download.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 4096)
+    again = KeepsFinishedFiles(media.audio, media.video)
+
+    report = ingest_vod(VIDEO_ID, data_dir=data, tools=tools(again, lambda _: info()))
+
+    assert next(s for s in report.steps if s.step == "video").outcome == "ok"
+    assert again.formats == [VIDEO_FORMAT_SELECTOR]  # only the picture, the audio kept
+    assert youtube_mod._joined_problem(youtube_video_path(data, VIDEO_ID), DURATION_S, None) is None
+    assert not list(folder.glob("video.download.*"))
+
+
+@pytest.mark.ffmpeg
+def test_a_media_host_404_is_tried_again(
+    tmp_path: Path, media: FakeYtDlp, lexicon: Lexicon
+) -> None:
+    # R1d: YouTube says a removed video is unavailable on its watch page; a 404 from the media
+    # server is a failed transfer, and the next run downloads the picture.
+    fake = PictureFails(media, media_host_404)
+    run = run_args(tmp_path / "data", tmp_path / "artifacts", fake, lexicon)
+    with pytest.raises(AnalyzeError) as caught:
+        analyze_vod(VIDEO_ID, **run)  # pyright: ignore[reportArgumentType]
+    assert caught.value.code == "upstream_unavailable"
+    assert read_catalog(tmp_path / "data")[("video", VIDEO_ID)].status == "failed"
+
+    result = analyze_vod(VIDEO_ID, **run)  # pyright: ignore[reportArgumentType]
+
+    assert result.scorer.name == MOST_REPLAYED_SCORER
+    assert fake.formats.count(VIDEO_FORMAT_SELECTOR) == 2
+
+
+@pytest.mark.ffmpeg
+def test_a_drive_filling_up_during_the_download_says_so_even_without_the_catalog(
+    tmp_path: Path, media: FakeYtDlp, lexicon: Lexicon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # R1e: the free-space message, not the generic one, and not an internal error when the full
+    # drive also stops the catalog write.
+    real_record = vod_mod.record
+
+    def record(data_dir: Path, entry: CatalogEntry) -> None:
+        if entry.object_type == "video":
+            raise OSError(errno.ENOSPC, "No space left on device")
+        real_record(data_dir, entry)
+
+    monkeypatch.setattr(vod_mod, "record", record)
+    fake = PictureFails(media, disk_full)
+    run = run_args(tmp_path / "data", tmp_path / "artifacts", fake, lexicon)
+    with pytest.raises(AnalyzeError) as caught:
+        analyze_vod(VIDEO_ID, **run)  # pyright: ignore[reportArgumentType]
+    assert caught.value.code == "upstream_unavailable"
+    assert "free disk space" in caught.value.message
+    assert "filled up" in caught.value.message
+
+    # The next run downloads it; its own catalog write failing doesn't fail the analysis.
+    result = analyze_vod(VIDEO_ID, **run)  # pyright: ignore[reportArgumentType]
+    assert result.scorer.name == MOST_REPLAYED_SCORER
+
+
+@pytest.mark.ffmpeg
+@pytest.mark.parametrize(
+    ("stderr", "kept"),
+    [
+        (b"[out#0/mp4] Error writing trailer: No space left on device", True),
+        (b"[mov,mp4] moov atom not found", False),
+    ],
+)
+def test_a_failed_join_keeps_the_picture_only_when_the_drive_was_full(
+    tmp_path: Path, media: FakeYtDlp, stderr: bytes, kept: bool
+) -> None:
+    # R1e: a full drive during the join gives the free-space message and keeps the picture to
+    # resume; a picture FFmpeg can't join is deleted, so the next run downloads it again.
+    def runner(command: FFmpegCommand, /, *, timeout_s: float) -> CommandResult:
+        if command.args and command.args[-1].endswith("full.part.mp4"):
+            Path(command.args[-1]).write_bytes(b"half written")
+            return CommandResult(1, b"", stderr)
+        return run_subprocess(command, timeout_s=timeout_s)
+
+    data = tmp_path / "data"
+    fake = FakeYtDlp(media.audio, media.video)
+    ingest = IngestTools(
+        downloader=fake, runner=runner, clock=lambda: NOW, youtube_info=lambda _: info()
+    )
+    report = ingest_vod(VIDEO_ID, data_dir=data, tools=ingest)
+
+    video = next(s for s in report.steps if s.step == "video")
+    assert video.outcome == "failed"
+    assert video.detail.startswith(NO_SPACE_PREFIX) is kept
+    folder = youtube_video_path(data, VIDEO_ID).parent
+    assert not (folder / "full.part.mp4").exists()
+    assert bool(list(folder.glob("video.download.*"))) is kept
+
+
+@pytest.mark.ffmpeg
+def test_a_finished_picture_needs_room_only_for_the_join(
+    tmp_path: Path, media: FakeYtDlp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # R1f: with the whole picture here, the real sizes decide, not the bitrate estimate.
+    data = tmp_path / "data"
+    folder = youtube_video_path(data, VIDEO_ID).parent
+    folder.mkdir(parents=True)
+    staged = folder / "video.download.mp4"
+    shutil.copyfile(media.video, staged)
+    room = FREE_SPACE_MARGIN_BYTES + staged.stat().st_size + media.audio.stat().st_size + 2**20
+    estimate = 2 * int(DURATION_S * VIDEO_BYTES_PER_S_ESTIMATE) + FREE_SPACE_MARGIN_BYTES
+    assert room < estimate
+    monkeypatch.setattr(youtube_mod, "free_bytes", lambda _directory: room)
+
+    joined = youtube_mod.download_youtube_video(
+        VIDEO_ID, data_dir=data, audio_file=media.audio, duration_s=DURATION_S, downloader=media
+    )
+
+    assert media.formats == []  # the staged picture was used
+    assert youtube_mod._joined_problem(joined, DURATION_S, None) is None

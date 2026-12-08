@@ -32,6 +32,7 @@ Downloading from YouTube is subject to YouTube's terms of service: the user is r
 having the right to use the video (docs/data/data-sources.md § 3a).
 """
 
+import errno
 import json
 import logging
 import math
@@ -45,12 +46,13 @@ from typing import Final, Literal
 
 import polars as pl
 
+from autoclipper.export.seek import covered_span, probe_media_and_times, probe_stream_ends
 from autoclipper.ffmpeg import (
+    FFmpegError,
     FFmpegExitError,
     FFmpegOutputError,
     Runner,
     ffmpeg_command,
-    probe,
     run_command,
 )
 from autoclipper.fsutil import replace_with_retry
@@ -573,17 +575,27 @@ class NotEnoughSpaceError(Exception):
     """The drive holding the data folder hasn't room for the video and its joined copy.
 
     Attributes:
+        needed_bytes: About how much room the download and join need, or None when the drive
+            filled up while they ran.
+        free_bytes: Free bytes on the drive.
         message: A plain sentence for the user with the sizes, no path.
     """
 
-    def __init__(self, needed_bytes: int, free_bytes: int) -> None:
+    def __init__(self, needed_bytes: int | None, free_bytes: int) -> None:
         self.needed_bytes = needed_bytes
         self.free_bytes = free_bytes
-        self.message = (
-            f"There isn't enough free disk space to download this video: it needs about "
-            f"{_gigabytes(needed_bytes)} and the drive has {_gigabytes(free_bytes)} free. Free "
-            "some space and try again."
-        )
+        if needed_bytes is None:
+            self.message = (
+                "There isn't enough free disk space to download this video: the drive filled up "
+                f"while it downloaded and has {_gigabytes(free_bytes)} free. Free some space and "
+                "try again."
+            )
+        else:
+            self.message = (
+                f"There isn't enough free disk space to download this video: it needs about "
+                f"{_gigabytes(needed_bytes)} and the drive has {_gigabytes(free_bytes)} free. "
+                "Free some space and try again."
+            )
         super().__init__(self.message)
 
 
@@ -606,6 +618,116 @@ def _require_space(directory: Path, needed_bytes: int) -> None:
         raise NotEnoughSpaceError(needed, free)
 
 
+# ENOSPC, and Windows' ERROR_HANDLE_DISK_FULL and ERROR_DISK_FULL.
+_DISK_FULL_ERRNOS: Final = frozenset({errno.ENOSPC})
+_DISK_FULL_WINERRORS: Final = frozenset({39, 112})
+_DISK_FULL: Final = re.compile(
+    r"no space left on device|not enough space on the disk|disk (?:is )?full", re.IGNORECASE
+)
+
+
+def _disk_full(exc: BaseException) -> bool:
+    """Whether `exc` (or what it wraps) says the drive is full."""
+    seen: list[BaseException] = []
+    pending: list[BaseException] = [exc]
+    while pending and len(seen) < 20:
+        current = pending.pop()
+        if any(current is other for other in seen):
+            continue
+        seen.append(current)
+        if isinstance(current, OSError) and (
+            current.errno in _DISK_FULL_ERRNOS
+            or getattr(current, "winerror", None) in _DISK_FULL_WINERRORS
+        ):
+            return True
+        text = str(current) + " " + str(getattr(current, "stderr_tail", ""))
+        if _DISK_FULL.search(text):
+            return True
+        exc_info: object = getattr(current, "exc_info", None)  # yt-dlp's DownloadError
+        original = exc_info[1] if isinstance(exc_info, tuple) and len(exc_info) == 3 else None
+        for linked in (original, current.__cause__, current.__context__):
+            if isinstance(linked, BaseException):
+                pending.append(linked)
+    return False
+
+
+def _covered_s(path: Path, runner: Runner | None) -> tuple[float | None, float | None]:
+    """How long `path`'s first video and first audio stream play (None: no such stream).
+
+    Each stream's own packets, not the container's duration, which the longer stream sets: a
+    picture that stopped early would otherwise pass for a whole one.
+    """
+    info, times = probe_media_and_times(path, runner=runner)
+    video = info.video_streams[0].index if info.video_streams else None
+    audio = info.audio_streams[0].index if info.audio_streams else None
+    indexes = [index for index in (video, audio) if index is not None]
+    if not indexes:
+        return None, None
+    ends = probe_stream_ends(
+        path,
+        indexes,
+        container_start_s=times.container_start_s,
+        duration_hint_s=info.duration_s,
+        runner=runner,
+    )
+
+    def played(index: int | None) -> float | None:
+        if index is None:
+            return None
+        start_s, end_s = covered_span(times, [index], info.duration_s, ends)
+        return max(end_s - max(start_s, 0.0), 0.0)
+
+    return played(video), played(audio)
+
+
+def _short_problem(what: str, played_s: float | None, expected_s: float | None) -> str | None:
+    if played_s is None:
+        return f"{what} has no stream"
+    if expected_s is not None and played_s < expected_s - max(
+        VIDEO_DURATION_TOLERANCE_S, VIDEO_DURATION_TOLERANCE_FRACTION * expected_s
+    ):
+        return f"{what} plays {played_s:.1f} s, but YouTube says the video is {expected_s:.1f} s"
+    return None
+
+
+def _picture_problem(path: Path, expected_s: float | None, runner: Runner | None) -> str | None:
+    """Why a downloaded picture can't be joined (unreadable, no video, cut short), or None."""
+    try:
+        video_s, _ = _covered_s(path, runner)
+    except (FFmpegError, OSError) as exc:
+        return f"the downloaded picture can't be read: {exc}"
+    return _short_problem("the downloaded picture", video_s, expected_s)
+
+
+def _joined_problem(path: Path, expected_s: float | None, runner: Runner | None) -> str | None:
+    """Why a joined file isn't the whole video (unreadable, a stream missing or short), or None."""
+    picture, sound = _joined_problems(path, expected_s, runner)
+    return picture or sound
+
+
+def _joined_problems(
+    path: Path, expected_s: float | None, runner: Runner | None
+) -> tuple[str | None, str | None]:
+    """What's wrong with a joined file's picture side and with its audio side (None: fine)."""
+    try:
+        video_s, audio_s = _covered_s(path, runner)
+    except (FFmpegError, OSError) as exc:
+        return f"the joined file can't be read: {exc}", None
+    return (
+        _short_problem("the joined file's video", video_s, expected_s),
+        _short_problem("the joined file's audio", audio_s, expected_s),
+    )
+
+
+_STAGED: Final = re.compile(r"video\.download\.[A-Za-z0-9]{1,10}")
+"""A finished picture download: yt-dlp's partial files carry another extension (``.part``)."""
+
+
+def _evict(directory: Path, stem: str) -> None:
+    for leftover in directory.glob(f"{stem}.*"):
+        leftover.unlink(missing_ok=True)
+
+
 def download_youtube_video(
     video_id: str,
     *,
@@ -618,99 +740,117 @@ def download_youtube_video(
 ) -> Path:
     """Download a YouTube video's picture and join it with its downloaded audio (#376).
 
-    Returns at once when ``full.mp4`` exists (a complete, checked file; delete it to download
-    again). The video stream goes to ``raw/video/<video_id>/video.download.<ext>`` (resumed like
-    the audio), then FFmpeg copies it and `audio_file`'s audio into ``full.mp4`` without
-    re-encoding, checks the result has both streams and YouTube's length, and deletes the
-    video-only file.
+    Returns at once when ``full.mp4`` exists and both its streams play YouTube's length (an
+    older, short one is deleted and made again). The video stream goes to
+    ``raw/video/<key>/video.download.<ext>`` (resumed like the audio), then FFmpeg copies it and
+    `audio_file`'s audio into ``full.mp4`` without re-encoding, checks each stream plays the
+    whole length, and deletes the video-only file.
+
+    A finished picture left by an earlier run is checked before it is joined, and one that is
+    unreadable or short is deleted and downloaded again; so is one FFmpeg can't join. A picture
+    still downloading, or one whose join stopped on a full drive, is kept to resume. The audio is
+    never deleted here.
 
     Raises:
-        AudioDownloadError: The download failed (`classify_download_error`).
-        DownloadIntegrityError: The joined file is unreadable, lacks a stream or has the wrong
-            length; nothing is kept.
+        AudioDownloadError: The download failed (`classify_download_error`; a missing media file
+            on YouTube's servers is a network error, tried again, not a missing video).
+        DownloadIntegrityError: The picture or the joined file is unreadable, lacks a stream or
+            is short; the bad file is deleted.
         NotEnoughSpaceError: The drive hasn't room for the download and its joined copy (an
-            estimate from the length before downloading, the real sizes before joining).
+            estimate from the length for a picture still to download, the real sizes before
+            joining), or it filled up while they ran.
         FFmpegError: FFmpeg couldn't run.
     """
     youtube_id(video_id)
     final = youtube_video_path(data_dir, video_id)
+    expected = duration_s
     if final.is_file():
-        log.info("youtube video already downloaded video_id=%s path=%s", video_id, final)
-        return final
+        problem = _joined_problem(final, expected, runner)
+        if problem is None:
+            log.info("youtube video already downloaded video_id=%s path=%s", video_id, final)
+            return final
+        log.warning("youtube video kept was bad video_id=%s problem=%s", video_id, problem)
+        final.unlink(missing_ok=True)
     directory = final.parent
     stem = "video.download"
-    # Room for the picture and for the joined copy, which exist together until the join ends.
-    # A download already partly done needs only the rest.
-    if duration_s is not None:
-        estimate = int(duration_s * VIDEO_BYTES_PER_S_ESTIMATE)
-        have = sum(p.stat().st_size for p in directory.glob(f"{stem}.*") if p.is_file())
-        _require_space(directory, 2 * estimate - min(have, estimate))
-    directory.mkdir(parents=True, exist_ok=True)
-    request = DownloadRequest(
-        vod_url(video_id),
-        directory,
-        stem,
-        on_progress=on_progress,
-        format=VIDEO_FORMAT_SELECTOR,
+
+    # A picture an earlier run finished: used if it's whole, else downloaded again.
+    staged = next(
+        (p for p in sorted(directory.glob(f"{stem}.*")) if _STAGED.fullmatch(p.name)), None
     )
-    download = YtDlpDownloader() if downloader is None else downloader
-    log.info("downloading youtube video video_id=%s", video_id)
-    try:
-        media = download(request)
-    except Exception as exc:  # every downloader failure becomes a typed error
-        raise classify_download_error(exc, video_id) from exc
+    if staged is not None:
+        problem = _picture_problem(staged, expected, runner)
+        if problem is not None:
+            log.warning("youtube picture kept was bad video_id=%s problem=%s", video_id, problem)
+            _evict(directory, stem)
+            staged = None
+
+    if staged is None:
+        # Room for the picture and for the joined copy, which exist together until the join
+        # ends. A download already partly done needs only the rest.
+        if duration_s is not None:
+            estimate = int(duration_s * VIDEO_BYTES_PER_S_ESTIMATE)
+            have = sum(p.stat().st_size for p in directory.glob(f"{stem}.*") if p.is_file())
+            _require_space(directory, 2 * estimate - min(have, estimate))
+        directory.mkdir(parents=True, exist_ok=True)
+        request = DownloadRequest(
+            vod_url(video_id),
+            directory,
+            stem,
+            on_progress=on_progress,
+            format=VIDEO_FORMAT_SELECTOR,
+        )
+        download = YtDlpDownloader() if downloader is None else downloader
+        log.info("downloading youtube video video_id=%s", video_id)
+        try:
+            media = download(request)
+        except Exception as exc:  # every downloader failure becomes a typed error
+            if _disk_full(exc):
+                raise NotEnoughSpaceError(None, free_bytes(directory)) from exc
+            raise classify_download_error(exc, video_id, media_gone_is_unavailable=False) from exc
+        problem = _picture_problem(media.path, expected, runner)
+        if problem is not None:
+            _evict(directory, stem)
+            raise DownloadIntegrityError(video_id, problem)
+        staged = media.path
 
     partial = directory / "full.part.mp4"
-    _require_space(directory, media.path.stat().st_size + audio_file.stat().st_size)
-    expected = duration_s if duration_s is not None else media.duration_s
+    # The real sizes: the picture is here, only the joined copy is still to write.
+    _require_space(directory, staged.stat().st_size + audio_file.stat().st_size)
     timeout_s = MERGE_TIMEOUT_BASE_S + MERGE_TIMEOUT_PER_S * (expected or 3600.0)
     try:
         run_command(
             ffmpeg_command(
                 "-y",
-                *("-i", media.path, "-i", audio_file),
+                *("-i", staged, "-i", audio_file),
                 *("-map", "0:v:0", "-map", "1:a:0", "-c", "copy"),
                 *("-movflags", "+faststart", "-f", "mp4", partial),
             ),
             timeout_s=timeout_s,
             runner=runner,
         )
-        info = probe(partial, runner=runner)
-        problem = _joined_problem(info.video_streams, info.audio_streams, info.duration_s, expected)
-        if problem is not None:
-            raise DownloadIntegrityError(video_id, problem)
+        picture_problem, sound_problem = _joined_problems(partial, expected, runner)
+        if picture_problem is not None:
+            _evict(directory, stem)  # the picture passed its check but didn't join: fetch again
+        if picture_problem or sound_problem:
+            raise DownloadIntegrityError(video_id, picture_problem or sound_problem or "")
         replace_with_retry(partial, final)
-    except (FFmpegExitError, FFmpegOutputError) as exc:
+    except (FFmpegExitError, FFmpegOutputError, OSError) as exc:
         partial.unlink(missing_ok=True)
-        problem = f"joining the video and audio failed: {exc}"
-        raise DownloadIntegrityError(video_id, problem) from exc
+        if _disk_full(exc):  # the picture is fine: kept for the next try
+            raise NotEnoughSpaceError(None, free_bytes(directory)) from exc
+        if isinstance(exc, OSError):
+            raise
+        _evict(directory, stem)  # FFmpeg can't join this picture: download it again
+        raise DownloadIntegrityError(
+            video_id, f"joining the video and audio failed: {exc}"
+        ) from exc
     except BaseException:
         partial.unlink(missing_ok=True)
         raise
-    for leftover in directory.glob(f"{stem}.*"):
-        leftover.unlink(missing_ok=True)
+    _evict(directory, stem)
     log.info("downloaded youtube video video_id=%s path=%s", video_id, final)
     return final
-
-
-def _joined_problem(
-    video_streams: Sequence[object],
-    audio_streams: Sequence[object],
-    played_s: float,
-    expected_s: float | None,
-) -> str | None:
-    if not video_streams:
-        return "the joined file has no video stream"
-    if not audio_streams:
-        return "the joined file has no audio stream"
-    if expected_s is not None and abs(played_s - expected_s) > max(
-        VIDEO_DURATION_TOLERANCE_S, VIDEO_DURATION_TOLERANCE_FRACTION * expected_s
-    ):
-        return (
-            f"the joined file is {played_s:.1f} s long, but YouTube says the video is "
-            f"{expected_s:.1f} s"
-        )
-    return None
 
 
 __all__ = [
