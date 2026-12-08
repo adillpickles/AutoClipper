@@ -44,7 +44,7 @@ Model names used below: `CreateJobRequest`, `VideoUpload`, `Job`, `JobRenderSumm
 | `GET` | `/api/v1/health` | Liveness, active job runner and caption capability | `200` `Health` |
 | `GET` | `/api/v1/preflight` | Local setup readiness checks (tools, optional extras, credentials presence) | `200` `PreflightReport` |
 | `GET` | `/api/v1/channels/vods` | Resolve a channel URL or login and list recent archive VODs (§ 9.7) | `200` `ChannelVodsResponse` |
-| `POST` | `/api/v1/tools/setup` | Start downloading pinned managed tools (`ffmpeg`, `twitch_downloader`) in the background (§ 9.8) | `202` (or `200` if already running/up to date) `ToolSetupStatus` |
+| `POST` | `/api/v1/tools/setup` | Start downloading pinned managed tools (`ffmpeg`, `twitch_downloader`, `deno`) in the background (§ 9.8) | `202` (or `200` if already running/up to date) `ToolSetupStatus` |
 | `GET` | `/api/v1/tools/setup` | Current progress and result of managed tool setup (§ 9.8) | `200` `ToolSetupStatus` |
 | `POST` | `/api/v1/uploads` | Stream an already-downloaded VOD video file to disk for a job (§ 3.1a) | `201` `VideoUpload` |
 | `GET` | `/api/v1/settings` | App settings: the output folder and the latest copy into it (§ 9.9) | `200` `AppSettings` |
@@ -83,7 +83,7 @@ Clients never build media or file URLs; they use `PreviewMedia.url`, `Filmstrip.
 
 | Field | Type | Notes |
 |---|---|---|
-| `vod` | str | A Twitch VOD link or bare video ID, as the user typed it. Always required: chat and viewer clips come from Twitch. |
+| `vod` | str | A Twitch VOD link or bare video ID, or a YouTube video link (#376), as the user typed it. Always required: a Twitch VOD's chat and viewer clips come from Twitch, a YouTube video's details and "Most replayed" curve from YouTube. |
 | `video_path` | str \| null | Optional, default `null`. Absolute path on the server machine to a video file of this VOD the user already downloaded. Mutually exclusive with `upload_id`. When given, preview and export read this file instead of downloading video (§ 5). |
 | `upload_id` | str \| null | Optional, default `null`. Opaque upload ID returned by `POST /api/v1/uploads` (§ 3.1a). Mutually exclusive with `video_path`. Keeps `Job.video_path` as `null` so server paths are never exposed over HTTP. |
 | `reanalyze` | bool | Optional, default `false`. `true` always creates a new job instead of reusing one for the same input (#187), e.g. after training a new model. To re-analyze an existing job, including one from an upload, use § 3.9. |
@@ -107,11 +107,21 @@ The request handler validates and normalizes `vod`, checks the options and then 
 1. A **bare ID**: one or more ASCII digits, e.g. `9000000001`.
 2. A **VOD URL**: optional `https://` or `http://` scheme (none means `https://`), host `twitch.tv`, `www.twitch.tv` or `m.twitch.tv`, path `/videos/<digits>` with an optional trailing `/`. A query string (e.g. `?t=1h2m3s`) or fragment is ignored.
 
-The digits become `video_id`. Not accepted in v1: clip links, channel pages, other Twitch URL shapes (channel-scoped video paths, player embeds) and `v`-prefixed IDs. Clients may pre-validate with this regex (case-insensitive; the ID is in group 1 or 2), but the server is authoritative:
+3. A **YouTube video link** (#376): optional scheme, then `youtube.com/watch?v=<id>` (also `www.`, `m.` and `music.` hosts; `v` may be any query parameter), `youtu.be/<id>` or `youtube.com/live/<id>` (also `www.` and `m.`), where `<id>` is YouTube's 11-character ID (`A–Z`, `a–z`, `0–9`, `_`, `-`; its case is kept). Other query parameters (`t`, `si`, `list`) and a fragment are ignored. The stored form `yt-<id>` is accepted too.
+
+The digits become `video_id`; a YouTube link's `video_id` is `yt-<id>` (e.g. `yt-AbCdEfGhIjK`), so the two never collide and stay strings. Not accepted in v1: clip links, channel pages, other Twitch URL shapes (channel-scoped video paths, player embeds), `v`-prefixed IDs, YouTube channel, playlist and search pages, and **YouTube Shorts** (`youtube.com/shorts/<id>`), which are already short clips: a Shorts link is `422 invalid_vod_link` with its own message (§ 3.6). Clients may pre-validate a Twitch link with this regex (case-insensitive; the ID is in group 1 or 2), but the server is authoritative:
 
 ```text
 ^(?:(?:https?://)?(?:www\.|m\.)?twitch\.tv/videos/([0-9]+)/?(?:[?#].*)?|([0-9]+))$
 ```
+
+**A YouTube video (#376)** runs the same job, through the same stages, results, exports and highlights. What differs:
+
+- **Its details come from yt-dlp, not Twitch** (title, channel, length, upload time, thumbnail and, when YouTube has one, the "Most replayed" curve). No Twitch credentials are needed. A YouTube video has no chat replay and no viewer clips: `fetching_clips` and `downloading_chat` pass straight over (§ 3.4), with no `chat_missing` or `viewer_clips_missing` warning, and `n_viewer_clips_total` is `0`.
+- **`downloading_audio` downloads the whole video**: its audio, then its video stream (H.264 up to 1080p when offered), joined into one file the server keeps, so previews, exports and highlights read it like a `video_path` file and download nothing more. Without that file no clip can be made, so a job whose video didn't download or join fails: `upstream_unavailable` (posting the same link again resumes it; what was downloaded is kept), with a message that says how much room is needed when the drive is too full. The free space is checked before the video download (an estimate from the length) and before the join (the real sizes). Moments end where the file's video and audio both end, which can be a fraction of a second before YouTube's whole-second length. `video_path` and `upload_id` still work, skip the video download and keep moments inside that file the same way.
+- **Scoring** ranks the 10 s windows by the "Most replayed" curve (scorer `most_replayed`, § 4.6) through the usual candidate generation, without the default ranking's rules. Without a curve, or when the curve doesn't reach the analyzed range, it ranks by loudness (`loudness`) and warns `most_replayed_missing` (§ 3.5). A video saved without a curve is asked about again once its saved details are over an hour old (YouTube adds the curve as views come in). `--scorer` or `--model` on the CLI rank by that scorer instead.
+- **Errors** use the same codes: a private, removed, members-only or age-restricted video is `vod_unavailable`; a stream still live or not started, a premiere that hasn't started, or a video with no length, is `vod_unsupported` (tried again on the next analysis); YouTube's bot check or the network failing is `upstream_unavailable`.
+- yt-dlp needs a JavaScript runtime to read YouTube: Deno 2.3 or later (installed by `setup-tools`, § 9.8) or Node.js 22+ (preflight check `deno`, § 9.6).
 
 **Local video file.** If `video_path` is not `null`, it must be an absolute path to an existing, readable file with a supported video extension (`.mp4`, `.mkv`, `.ts`, `.mts`, `.m2ts`, `.mov`, `.webm`, `.flv`, `.m4v`, `.avi`, `.mpg`, `.mpeg`, `.wmv`, `.ogv`) that the shared media probe (#51) reads as a video with a known duration; otherwise the request fails with `422 invalid_video_path` (without exposing local filesystem paths in `message`) and no job is created. If `upload_id` is not `null`, it must refer to a validated upload from `POST /api/v1/uploads`; otherwise the request fails with `422 invalid_video_upload`. Comparing the file with the VOD needs Twitch's duration, so the worker does it while resolving the VOD: if the file's duration differs from the VOD's `duration_s` by more than 2 s, the job fails with `video_mismatch` (§ 3.5). The pipeline may also take the VOD's audio from this file instead of downloading it (#44).
 
@@ -152,7 +162,7 @@ The digits become `video_id`. Not accepted in v1: clip links, channel pages, oth
 | `options` | `JobOptions` | The options it was created with (§ 3.1, #259), normalized: an open start is `null`. Jobs saved before 1.2 load with the defaults. |
 | `queue_position` | int \| null | 1-based place in the order the analysis workers will start the queued jobs while `queued` (1 starts next), `null` in every other state (#259). Jobs start first in, first out, except that a job waits while a worker analyzes its VOD, so a newer job for another VOD can come first (§ 9.3, #262). |
 | `automatic_renders` | `JobRenderProgress` \| null | Once `done`: how far the renders the job makes by itself have got (§ 3.4 "The render step", § 6.1a, #302). `null` while `queued` or `running`, when `failed`, and for a job that finished before #302, whose renders weren't marked as its own: unknown, not "nothing to render". Such a job starts counting when a reuse adds outputs to it (§ 3.1), from the renders queued then on. A render another one replaced (§ 6.1, #313) isn't counted, and its replacement is. Older servers omit it. |
-| `video_source` | `file` \| `upload` \| `download` | Where the job's video comes from (#299): its `video_path` (`file`), an uploaded file (`upload`, whose `video_path` stays `null`), or downloads from Twitch (`download`). Derived from what the job was created with, so jobs saved before it answer too. A client plays a `file` or `upload` job's own video at once instead of looking the VOD up on Twitch. Older servers omit it (treat it as unknown). |
+| `video_source` | `file` \| `upload` \| `download` | Where the job's video comes from (#299): its `video_path` (`file`), an uploaded file (`upload`, whose `video_path` stays `null`), or downloads from Twitch or YouTube (`download`; a YouTube video is downloaded whole during the analysis, #376). Derived from what the job was created with, so jobs saved before it answer too. A client plays a `file` or `upload` job's own video at once instead of looking the VOD up on Twitch. Older servers omit it (treat it as unknown). |
 
 `JobOptions` has the request's option fields, always present: `range_start_s` and `range_end_s` (float \| null), `clip_length`, `outputs` (`JobOutputs`: `clips` and `highlights`, both bool), `layout`, `caption_style`, `captions` and, from #302, `caption_options` (each nullable, `null` meaning the server's default; a `caption_options` object that sets nothing is stored and echoed as `null`).
 
@@ -218,6 +228,8 @@ Analysis stages, in order. Skipped stages (e.g. served from a cache) are passed 
 | 5 | `computing_features` | Windows and chat/audio features (2b, 3) |
 | 6 | `ranking` | Scoring and candidate generation (4) |
 
+A YouTube video (#376) reports the same six stages with its own messages: `resolving_vod` "Looking up the video", `fetching_clips` "Skipping viewer clips (YouTube has none)", `downloading_chat` "Skipping chat (YouTube has no replay)", `downloading_audio` "Downloading the video" (its `stage_fraction`: the audio download's progress times 0.2, `autoclipper.ingest.youtube.AUDIO_SHARE`, then the video's for the rest) and `computing_features` "Computing audio features". The estimate (below) expects the two skipped stages to take no time and the download about 240 s per video-hour (`YOUTUBE_DOWNLOAD_COST`).
+
 ### 3.5 Degraded results and failures
 
 **A missing signal degrades the result instead of failing the job.** The PRD requires moments for VODs with no viewer clips and tolerance of missing chat, #44 asks the pipeline to *report* missing chat or audio clearly, and [overview § 4.6](overview.md#46-export) keeps analytical results usable when video is missing. So when one input can't be obtained, the job carries on with the rest, finishes `done` and records an `AnalysisWarning` (`{ "code": str, "message": str, "reason"?: str }`). The "missing chat" and "missing audio" codes that #13, #44 and #45 ask for are these warnings. `message` is one or two plain sentences for the user, with no tool, exception, exit code or folder in it (those go to the server log). `reason` (#299, open enum, omitted when unknown and by older servers) says why an input is missing: `download_failed` (a download was tried and failed: a tool crash, the network, Twitch answering badly; re-analyzing downloads it again) or `no_replay` (Twitch has no chat replay for the VOD). Clients read it defensively and show `message` either way. Warnings a server saved before #299, with the raw download errors and folder names, are read in today's sentences, with their `reason`, wherever they're served (a job, its result); the saved files aren't rewritten.
@@ -230,6 +242,7 @@ Analysis stages, in order. Skipped stages (e.g. served from a cache) are passed 
 | `audio_partly_muted` | Twitch muted part of the analyzed range's audio (the whole VOD without a range), so audio signals are unreliable there. |
 | `audio_partly_silent` | At least a minute of the analyzed range's audio (the whole VOD without a range) is digital silence (music muted out of the VOD without a Helix muted segment, or a starting screen), so audio signals are unreliable there. With the default ranking the message adds that moments there were ranked lower ([ranking rules](../ml/modeling-plan.md#3-candidate-generation)). |
 | `viewer_clips_missing` | The viewer clip list couldn't be fetched (`reason` `download_failed`), or the saved one couldn't be read (ingest takes it again on the next analysis). No candidate is `viewer_clips` or `both`, and `n_viewer_clips_total` is `null` (unknown, not zero). |
+| `most_replayed_missing` | A YouTube video (#376) without YouTube's "Most replayed" curve (it appears once a video has enough views), so moments were ranked by loudness instead: "YouTube has no Most replayed data for this video (it appears once a video has enough views), so moments were ranked by loudness instead." Also when the curve doesn't reach the analyzed range: "YouTube's Most replayed data doesn't reach the part of the video you chose, so moments were ranked by loudness instead." |
 | `viewer_clips_incomplete` | Clip discovery hit a known query limit ([data sources](../data/data-sources.md), Get Clips), so some clips may be missing. |
 
 Warning codes are an open enum: clients show `message` for any code, including ones they don't know. The server never fills a missing signal with placeholder values; how a scorer copes with a missing signal family is up to #44 and is visible in `scorer`. A VOD that genuinely has **zero viewer clips is not a warning**: `n_viewer_clips_total` is `0` and every candidate is `discovered`.
@@ -412,7 +425,8 @@ HTTP errors for jobs use the envelope from § 8:
 
 ```jsonc
 // 422 from POST /api/v1/jobs with { "vod": "twitch.tv/user_001" }
-{ "error": { "code": "invalid_vod_link", "message": "That isn't a Twitch VOD link. Paste a link like twitch.tv/videos/<id> or just the numeric ID.", "details": null } }
+{ "error": { "code": "invalid_vod_link", "message": "That isn't a stream or video link. Paste a Twitch VOD link (twitch.tv/videos/<id>) or a YouTube video link.", "details": null } }
+{ "error": { "code": "invalid_vod_link", "message": "YouTube Shorts aren't supported: they're already short clips. Paste a longer YouTube video or a Twitch VOD.", "details": null } }
 
 // 422 from POST /api/v1/jobs with a video_path that doesn't exist or isn't a video
 { "error": { "code": "invalid_video_path", "message": "That video file can't be opened. Check the path and that it's a complete video file.", "details": null } }
@@ -517,6 +531,7 @@ What stays on disk:
 - **Rendered MP4 files**, unless `?delete_exports=true` (default `false`), which deletes the finished exports and highlights videos of every removed job. A new analysis never reuses them either way: their records are gone.
 - **Copies in the output folder** (§ 9.9), and a user-supplied `video_path`, never touched. An uploaded video file stays with its upload.
 - **Downloaded video segments** (§ 5) in the data directory (`raw/video/<video_id>/`), so a new analysis's moments over the same span don't download them again.
+- **A YouTube video's downloaded copy** (#376) stays too, unless `?delete_exports=true` and no other job of the video reads it: then it goes with the row, since it's the whole video and can be gigabytes. Analyzing the video again downloads it again.
 
 Responses:
 
@@ -555,6 +570,8 @@ Clearing the Library is one `DELETE` per row; deleting many rows one after anoth
 | `existing_job_id` | str \| null | The newest job of this VOD that is `done` with its result on disk, whatever its video source or options, else `null`. The setup page uses it to offer "Open results" or "Analyze again" and to draw that result's `activity` on the range strip. |
 | `existing_job_finished_at` | timestamp \| null | When `existing_job_id` finished, so the page can say how long ago; `null` with it (#302). Older servers omit it. |
 | `active_job_id` | str \| null | The newest `queued` or `running` job of this VOD, whatever its source or options, like `ChannelVod.active_job_id` (§ 9.7), so the page can open its progress instead of starting another; `null` when none (#302). Older servers omit it. |
+
+A YouTube link (#376) is looked up with yt-dlp instead of Twitch (no Twitch credentials needed): `broadcaster_id` is the YouTube channel's ID, `broadcaster_login` its handle in lower case (without `@`), `profile_image_url` is `null`, `thumbnail_url` is YouTube's own, and its errors are `404 vod_unavailable` (private, removed, members-only, age-restricted), `422 vod_unsupported` (still live or not started, or no length) and `502 upstream_unavailable` (YouTube's bot check, the network, or no JavaScript runtime). The mock serves YouTube links from its scenarios like any other ID.
 
 Errors: `422 invalid_vod_link` (not a VOD link or ID), `404 vod_unavailable` (Twitch has no viewable video with this ID), `422 vod_unsupported` (a highlight or upload, not a past broadcast, with `details: null`; or a VOD whose stream is still live, the one the channel list leaves out (§ 9.7), with `details: { "reason": "live" }`), `503 twitch_credentials_missing` (`details.missing` names the unset variables), `502 twitch_auth_failed`, `503 upstream_unavailable` (rate limit exhausted) and `502 upstream_unavailable` (other Twitch or network errors), as for § 9.7. Only `vod_unavailable` and `vod_unsupported` mean analyzing the VOD would fail; the others may pass on a retry.
 
@@ -672,18 +689,18 @@ At least one of `chat` and `loudness` is set, both have the same length, at most
 | `speech_features` | `SpeechFeatures` \| omitted | Optional Phase 2 shortlist Whisper features (`speech_word_rate`, `speech_exclaim_density`, `speech_question_density`, `speech_keyword_rate`, `speech_frac`, `speech_peak_loudness_align`; [features § Phase 2](../ml/features.md#phase-2-features-after-the-mvp-works), #64). Omitted from JSON when opt-in speech features were not computed for this candidate. |
 | `signal_strength` | `SignalStrength` \| omitted | How strongly chat and audio peaked inside the candidate (#259): raw readings. Omitted on results saved before it; pipeline results carry it on every candidate (#265). |
 | `display_score` | int \| omitted | 0–100 on a fixed scale, the weighted mean of the available grades' points ([scores and grades](../ml/scores-and-grades.md), #303): how strong the moment's own signals were, not relative to the other candidates, so a result may have no moment above 80. It never reorders anything (rank follows `score`, § 4.3). Omitted when no signal could be graded, and on results saved before #303. |
-| `grades` | `CandidateGrades` \| omitted | A letter grade per signal family with one plain line each (#303): `chat`, `audio` and `viewer_clips`, all three always present when `grades` is. Omitted on results saved before #303. |
+| `grades` | `CandidateGrades` \| omitted | A letter grade per signal family with one plain line each (#303): `chat`, `audio` and `viewer_clips`, all three always present when `grades` is, and `most_replayed` on a YouTube video ranked by its "Most replayed" curve (#376). Omitted on results saved before #303. |
 | `title_source` | `"llm"` \| omitted | Omitted when `title` is the deterministic one. `"llm"` when the optional, off-by-default title polisher (`autoclipper.models.title_polish`, #65) reworded `title`; `reason`, `signal_details`, ranking and scores are never changed by it. Open enum: show an unknown value like an omitted one. |
 
 `SignalDetail`:
 
 | Field | Type | Notes |
 |---|---|---|
-| `kind` | str (open enum) | Stable signal category, e.g. `chat_rate`, `chat_laugh`, `chat_hype`, `chat_shock`, `chat_keyword`, `chat_unique`, `chat_events`, `chat_emotes`, `chat_caps`, `audio_loudness`, `audio_event`, `viewer_clips`, `pause_snap`, `ranking_rule` (the default ranking lowered this candidate's score; `detail` says why). `audio_onset` is no longer emitted from #303; the enum stays open. |
+| `kind` | str (open enum) | Stable signal category, e.g. `chat_rate`, `chat_laugh`, `chat_hype`, `chat_shock`, `chat_keyword`, `chat_unique`, `chat_events`, `chat_emotes`, `chat_caps`, `audio_loudness`, `audio_event`, `viewer_clips`, `most_replayed` (#376: where the moment sits on YouTube's "Most replayed" curve), `pause_snap`, `ranking_rule` (the default ranking lowered this candidate's score; `detail` says why). `audio_onset` is no longer emitted from #303; the enum stays open. |
 | `label` | str | Short human-readable label, e.g. `"Chat rate"`, `"Audio loudness"`, `"Viewer clips"` |
 | `detail` | str | Concrete aggregate summary, e.g. `"6× usual stream rate (z=3.4)"`, `"Loudest in the last 20 min (z=2.6)"`, `"3 viewer clips overlap this moment"` |
 
-`CandidateGrades` (#303): `chat`, `audio` and `viewer_clips`, each a `SignalGrade`: `grade` (`A` \| `B` \| `C` \| `D` \| null) and `note` (str). `grade` is `null` when that signal wasn't available (no chat replay, Twitch muted or silent audio, no viewer clips on the VOD yet); the note says why, and the signal is left out of `display_score`. Otherwise the note is one plain line on why it got that grade, e.g. `"Chat was clearly busier than usual"`. A: 80–100 points, B: 60–79, C: 40–59, D: 0–39; the bands, the points and the weights (chat 0.45, audio 0.30, viewer clips 0.25) are in [scores and grades](../ml/scores-and-grades.md). Show `display_score` as the moment's score and the letters next to it; the statistics behind them are in `signal_details`, for an expander.
+`CandidateGrades` (#303): `chat`, `audio` and `viewer_clips`, and from #376 the optional `most_replayed` (omitted unless the result was ranked by a YouTube video's "Most replayed" curve), each a `SignalGrade`: `grade` (`A` \| `B` \| `C` \| `D` \| null) and `note` (str). `grade` is `null` when that signal wasn't available (no chat replay, Twitch muted or silent audio, no viewer clips on the VOD yet); the note says why, and the signal is left out of `display_score`. Otherwise the note is one plain line on why it got that grade, e.g. `"Chat was clearly busier than usual"`. A: 80–100 points, B: 60–79, C: 40–59, D: 0–39; the bands, the points and the weights (chat 0.45, audio 0.30, viewer clips 0.25, Most replayed 0.45) are in [scores and grades](../ml/scores-and-grades.md). A YouTube video's `chat` and `viewer_clips` grades are always `null` ("YouTube videos have no chat replay here…", "YouTube videos have no viewer clips…"); a client shows its Most replayed and Audio grades. Show `display_score` as the moment's score and the letters next to it; the statistics behind them are in `signal_details`, for an expander.
 
 `SignalStrength`: `chat_z` and `audio_z` (float \| null), the highest window z-score of the chat message rate and of the audio loudness among the windows inside the candidate (`chat_msg_rate_z` and `audio_rms_max_z`, [features](../ml/features.md); windows Twitch muted are skipped for audio), rounded to 2 decimals. Each is its own family's peak, which need not be the window holding `score`, and the same peak the chat and loudness `signal_details` quote. A family that didn't arrive (`chat_missing`, `audio_missing`) is `null`. `audio_z` is also `null` when audio arrived but none of the candidate's windows has usable audio, e.g. Twitch muted all of them (`audio_partly_muted`). Treat `null` as no reading, not as a weak one. Like `score`, they compare moments within one result, not across VODs.
 
@@ -729,7 +746,7 @@ Candidates may overlap each other; the timeline has to cope with overlapping mar
 
 ### 4.6 Relation to the CLI
 
-`autoclipper analyze <vod>` (#44) accepts the same inputs as `POST /jobs` (one shared normalization function; `--video <path>` is `video_path`, with the same checks) and writes one `AnalysisResult` as JSON: the same Pydantic model and `schema_version` the API returns, so a saved CLI result is also a valid frontend fixture. It goes to `<artifacts dir>/analysis/<video_id>.json` (or `--out <path>`) and records which scorer produced the scores (`chat_loudness` by default, degraded to the signal families that arrived; a named baseline with `--scorer`; a trained run with `--model <artifacts/models/<run_id>>`). `--range START-END` (seconds or `h:mm:ss`, either side may be left out, e.g. `10:00-`) and `--clip-length auto|short|medium|long` are the job's range and `clip_length` (§ 3.1, #265), with the same checks: a range shorter than 60 s is refused before anything runs. How long each stage took is logged. Warnings go into `warnings` and are also printed to stderr. If analysis fails, the CLI writes no result, prints the failure `code` and `message` to stderr and exits per [conventions § 7](../development/conventions.md#7-cli):
+`autoclipper analyze <vod>` (#44) accepts the same inputs as `POST /jobs` (one shared normalization function; `--video <path>` is `video_path`, with the same checks) and writes one `AnalysisResult` as JSON: the same Pydantic model and `schema_version` the API returns, so a saved CLI result is also a valid frontend fixture. It goes to `<artifacts dir>/analysis/<video_id>.json` (or `--out <path>`) and records which scorer produced the scores (`chat_loudness` by default, degraded to the signal families that arrived; for a YouTube video `most_replayed` (`kind` `heuristic`), or `loudness` without the curve (#376); a named baseline with `--scorer`; a trained run with `--model <artifacts/models/<run_id>>`). `--range START-END` (seconds or `h:mm:ss`, either side may be left out, e.g. `10:00-`) and `--clip-length auto|short|medium|long` are the job's range and `clip_length` (§ 3.1, #265), with the same checks: a range shorter than 60 s is refused before anything runs. How long each stage took is logged. Warnings go into `warnings` and are also printed to stderr. If analysis fails, the CLI writes no result, prints the failure `code` and `message` to stderr and exits per [conventions § 7](../development/conventions.md#7-cli):
 
 - `1` (this input can't be analyzed): `invalid_vod_link`, `invalid_video_path`, `invalid_range`, `vod_unavailable`, `vod_unsupported`, `video_mismatch` and `no_usable_signals`, which by the precedence in § 3.5 means the inputs are genuinely absent.
 - `2` (external failure; trying again later may work): `upstream_unavailable`.
@@ -1807,7 +1824,7 @@ Job failure codes (§ 3.5, including `video_mismatch`), export failure codes (§
 
 | Field | Type | Notes |
 |---|---|---|
-| `name` | str (open enum) | Stable check identifier: `ffmpeg`, `twitch_downloader`, `chat_hash_salt`, `captions`, `twitch_credentials` |
+| `name` | str (open enum) | Stable check identifier: `ffmpeg`, `twitch_downloader`, `deno` (a JavaScript runtime for YouTube links, #376: Deno 2.3+, or Node.js 22+ on `PATH`; `warn` when missing, as only YouTube links need it), `chat_hash_salt`, `captions`, `twitch_credentials` |
 | `label` | str | Short human-readable label for display |
 | `status` | `ok` \| `warn` \| `fail` | Readiness state for this check |
 | `message` | str | Short English status sentence safe for the UI |
@@ -1914,13 +1931,13 @@ Example:
 
 ### 9.8 Managed tool setup
 
-`POST /api/v1/tools/setup` starts a background installation of pinned, SHA-256-verified external tools (`ffmpeg` and/or `twitch_downloader`) into AutoClipper's per-user managed tools folder. Both `POST` and `GET /api/v1/tools/setup` return `Cache-Control: no-store` and never include local filesystem paths.
+`POST /api/v1/tools/setup` starts a background installation of pinned, SHA-256-verified external tools (`ffmpeg`, `twitch_downloader` and/or `deno`, the JavaScript runtime yt-dlp needs for YouTube links, #376) into AutoClipper's per-user managed tools folder. Both `POST` and `GET /api/v1/tools/setup` return `Cache-Control: no-store` and never include local filesystem paths.
 
-Request body for `POST /api/v1/tools/setup` (optional; an empty body or `{}` installs whichever of `ffmpeg` and `twitch_downloader` are currently missing):
+Request body for `POST /api/v1/tools/setup` (optional; an empty body or `{}` installs whichever of `ffmpeg`, `twitch_downloader` and `deno` are currently missing; `deno` counts as present when Node.js 22+ is on `PATH`, and isn't installed over an `AUTOCLIPPER_DENO_PATH` setting):
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
-| `tools` | list<`ffmpeg` \| `twitch_downloader`> \| null | no | Specific tool groups to install; `null` selects currently missing managed tools |
+| `tools` | list<`ffmpeg` \| `twitch_downloader` \| `deno`> \| null | no | Specific tool groups to install; `null` selects currently missing managed tools |
 | `force` | bool | no (default `false`) | Re-download and reinstall even if pinned tools are already installed |
 
 Responses:
@@ -1943,8 +1960,8 @@ Responses:
 
 | Field | Type | Notes |
 |---|---|---|
-| `tool` | `ffmpeg` \| `twitch_downloader` | Tool group identifier |
-| `label` | str | Human-readable label (`FFmpeg & FFprobe`, `TwitchDownloaderCLI`) |
+| `tool` | `ffmpeg` \| `twitch_downloader` \| `deno` | Tool group identifier |
+| `label` | str | Human-readable label (`FFmpeg & FFprobe`, `TwitchDownloaderCLI`, `Deno`) |
 | `stage` | str (open enum) | `queued`, `checking`, `downloading`, `verifying`, `extracting`, `done`, `skipped`, or `failed` |
 | `message` | str | Path-free status message safe for the UI |
 | `bytes_downloaded` | int \| null | Bytes downloaded so far when streaming |
@@ -2075,6 +2092,10 @@ Minor changes: new optional response fields that older clients ignore, and plain
 ### 10.4 Placement `bottom` dropped (#353)
 
 `CaptionOptions.placement` lost `bottom` (§ 6.6a). Nothing a client sends is refused: `bottom` reads as `null`, also in saved profiles and jobs, so older clients keep working. A client that compares a reused render's echoed options with what it asked for gets `null` where it sent `bottom`. Both runners do this; the browser mock reads `bottom` as `null` too but doesn't keep older renders.
+
+### 10.5 YouTube videos (#376)
+
+Additive, no `schema_version` change: `vod` and `GET /vods/lookup` accept YouTube video links (§ 3.1, `video_id` `yt-<id>`); a Shorts link is `invalid_vod_link` with its own message; the warning `most_replayed_missing` (§ 3.5); the scorer name `most_replayed`, `CandidateGrades.most_replayed` and the `SignalDetail` kind `most_replayed` (§ 4.2); the preflight check `deno` (§ 9.6) and the tool group `deno` (§ 9.8). Clients that don't know them show `message` and the three grades as before. Twitch VODs behave as before.
 
 ## 11. Mock scenarios (#28)
 

@@ -10,7 +10,7 @@ import { useId, useState, type ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ChevronDownIcon } from "@/components/ui/icons";
-import type { Explanation } from "@/lib/how-it-works";
+import { scoresAddUpSignals, type Explanation } from "@/lib/how-it-works";
 import {
   MODEL_ROWS,
   wholePercent,
@@ -155,10 +155,7 @@ export function UnderTheHood({
       : null;
   // The walk needs the shipped kind of scorer (a sum of signals) and its saved numbers.
   const walk =
-    explanation &&
-    !explanation.trainedModel &&
-    explanation.scoredFrom !== "random" &&
-    hasSignals(math)
+    explanation && scoresAddUpSignals(explanation) && hasSignals(math)
       ? math
       : null;
 

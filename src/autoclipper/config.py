@@ -197,6 +197,9 @@ class Settings(BaseSettings):
         twitch_downloader_path: ``AUTOCLIPPER_TWITCH_DOWNLOADER_PATH``: optional explicit path to
             the ``TwitchDownloaderCLI`` executable. When set, takes precedence over the managed
             tools folder and ``PATH``.
+        deno_path: ``AUTOCLIPPER_DENO_PATH``: optional explicit path to the ``deno`` executable
+            that yt-dlp uses to read YouTube links. When set, takes precedence over the managed
+            tools folder and ``PATH``.
         title_llm_base_url: ``AUTOCLIPPER_TITLE_LLM_BASE_URL``: base URL of an OpenAI-compatible
             API (``http://`` or ``https://``, e.g. ``http://localhost:11434/v1``) for the
             optional title polisher (`autoclipper.models.title_polish`). None (the default)
@@ -285,6 +288,7 @@ class Settings(BaseSettings):
     twitch_downloader_path: Path | None = Field(
         default=None, validation_alias="AUTOCLIPPER_TWITCH_DOWNLOADER_PATH"
     )
+    deno_path: Path | None = Field(default=None, validation_alias="AUTOCLIPPER_DENO_PATH")
     title_llm_base_url: str | None = Field(
         default=None, validation_alias="AUTOCLIPPER_TITLE_LLM_BASE_URL"
     )
@@ -335,6 +339,7 @@ class Settings(BaseSettings):
         "ffmpeg_path",
         "ffprobe_path",
         "twitch_downloader_path",
+        "deno_path",
         mode="before",
     )
     @classmethod
@@ -363,6 +368,7 @@ class Settings(BaseSettings):
         "ffmpeg_path",
         "ffprobe_path",
         "twitch_downloader_path",
+        "deno_path",
         mode="after",
     )
     @classmethod

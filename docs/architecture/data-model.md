@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Current. Schemas support the [labeling rules](../data/labeling.md) and [Parquet storage](../decisions/0005-local-storage-parquet-duckdb.md). |
-| **Last updated** | 2026-11-28 |
+| **Last updated** | 2026-12-07 |
 
 These are the tables that pipeline stages exchange. Update this document with schema changes and version any change that affects existing datasets or results. Explain the rationale in the PR and make the doc updates with the implementation ([AGENTS.md § Engineering basics](../../AGENTS.md#6-engineering-basics)).
 
@@ -47,6 +47,8 @@ erDiagram
 
 Streamer identities are public and not pseudonymized. Chatters are (see `chat_messages`).
 
+A YouTube channel (#376) is stored the same way: `broadcaster_id` is its channel ID (`UC…`), `login` its `@handle` in lower case without the `@` (the channel ID when it has none), and `broadcaster_type` `""`.
+
 ## `vods`
 
 Source: Helix **Get Videos**.
@@ -65,6 +67,8 @@ Source: Helix **Get Videos**.
 | `muted_segments` | list<struct<offset_s: float, duration_s: float>> | Normalize the API's documented `null` (none muted) to `[]`; an absent/malformed field is a validation error, not implicitly no muting |
 | `game_ids` | list<str>, *nullable* | If derivable. Clip-derived categories are analysis metadata, excluded from independent-discovery inputs. |
 | `fetched_at` | timestamp | |
+
+A YouTube video (#376, source: yt-dlp) is stored as a `vods` row too: `video_id` `yt-<YouTube ID>`, `type` `archive` (only finished videos are analyzed), `stream_id` `null`, `muted_segments` `[]`, `language` `other` and `view_count` YouTube's. Its "Most replayed" curve is saved next to it in `processed/youtube/<key>.json` (`version`, the details and `heatmap`: a list of `[start_s, end_s, value]` triples, or `null` when YouTube has none), which ingest checks before it calls YouTube again (and asks again when it saved no curve over an hour ago). Files named after a YouTube video use its case-safe path key `<key>` (`autoclipper.ingest.media.video_path_key`: `yt-`, the ID in lower case, `-` and 3 hex digits marking the upper-case characters), never the raw ID, because Windows and macOS file names ignore case: the audio (`raw/audio/<key>.<ext>`, `interim/audio/<key>.wav`), the joined video (`raw/video/<key>/full.mp4`), the curve and the analysis JSON (`artifacts/analysis/<key>.json`). A Twitch ID is its own key.
 
 ## `clips`
 
@@ -200,10 +204,10 @@ Candidate generation rules (peaks, 20–45 s default length, a shortlist of the 
 
 | Column | Type | Notes |
 |---|---|---|
-| `object_type` | str | `vod_meta`, `clips`, `chat`, `audio`, … |
+| `object_type` | str | `vod_meta`, `clips`, `chat`, `audio`, `video` (a YouTube video's whole video, #376), … A YouTube video has no `clips` or `chat` rows: those steps don't apply. Its `vod_meta` row is `failed` with an error starting `unsupported: ` while the video is still live or upcoming, so the next analysis asks YouTube again. |
 | `object_key` | str | Usually `video_id` |
 | `status` | str | `ok`, `failed`, `unavailable` (e.g. VOD deleted or subscriber-only) |
-| `tool` | str | e.g. `helix`, `twitchdownloader@1.x`, `yt-dlp@2026.x` |
+| `tool` | str | e.g. `helix`, `twitchdownloader@1.x`, `yt-dlp@2026.x` (also a YouTube video's `vod_meta`) |
 | `stage_version` | str | The ingest stage's version: `"1"`; chat rows `"2"` since #240 (downloaded with `--threads 1` and coverage-checked; a partly missing chat replay under a `"1"` row is downloaded again once, [data sources § 2](../data/data-sources.md#2-chat-replay-twitchdownloader-unofficial)) |
 | `created_at` | timestamp | |
 | `error` | str, *nullable* | |

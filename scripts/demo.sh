@@ -8,8 +8,8 @@
 # `autoclipper serve` and the Next.js dev server, waits for both and opens the browser. Ctrl+C
 # stops both servers. Re-running it is safe: finished steps are skipped.
 #
-# Without Twitch credentials in .env it starts the backend in mock mode (built-in sample jobs,
-# no Twitch access), so the UI can always be shown.
+# Without Twitch credentials in .env it still starts real analysis: YouTube links work, and a
+# Twitch link says it needs the credentials. --mock starts the built-in sample jobs instead.
 #
 # Works with the bash 3.2 that ships with macOS and with Linux; uses only POSIX sed/awk/grep.
 # scripts/demo.ps1 is the Windows equivalent.
@@ -233,8 +233,7 @@ if [ -z "$(get_env_value "$ENV_FILE" TWITCH_CLIENT_ID)" ] ||
     [ -z "$(get_env_value "$ENV_FILE" TWITCH_CLIENT_SECRET)" ]; then
     if [ "$MOCK" -eq 0 ]; then
         warn "TWITCH_CLIENT_ID / TWITCH_CLIENT_SECRET are empty in .env."
-        warn "Add the team's shared Twitch app credentials (or your own from https://dev.twitch.tv/console) for real analysis. Starting in MOCK mode for now."
-        MOCK=1
+        warn "YouTube links work without them. For Twitch VODs, add the team's shared Twitch app credentials (or your own from https://dev.twitch.tv/console). Use --mock for the built-in sample jobs."
     fi
 fi
 if [ "$MOCK" -eq 1 ]; then JOBS=mock; else JOBS=pipeline; fi

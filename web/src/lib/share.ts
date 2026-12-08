@@ -1,7 +1,9 @@
-// Sharing a finished clip or highlights video (#196): suggested caption text, Twitch VOD
-// timestamp links, and the Web Share API with its fallbacks. The UI lives in
+// Sharing a finished clip or highlights video (#196): suggested caption text, Twitch VOD and
+// YouTube timestamp links, and the Web Share API with its fallbacks. The UI lives in
 // `components/share-menu.tsx`; everything here is plain functions so it can be tested
 // without a browser.
+
+import { watchPage } from "@/lib/api/vod";
 
 /** Files larger than this are shared as text and a link instead of being loaded into memory. */
 export const MAX_SHARE_FILE_BYTES = 200 * 1024 * 1024;
@@ -22,17 +24,22 @@ export function twitchTimestamp(seconds: number): string {
 }
 
 /**
- * The Twitch VOD link, at `startS` when given. Null when `videoId` isn't a Twitch VOD ID
- * (Twitch IDs are digits; the API contract never casts them, so neither do we).
+ * The Twitch VOD's or YouTube video's link, at `startS` when given. Null when `videoId` is
+ * neither (Twitch IDs are digits, YouTube's `yt-<id>`; the API contract never casts them).
  */
 export function vodTimestampUrl(
   videoId: string,
   startS?: number | null,
 ): string | null {
-  if (!/^\d+$/.test(videoId)) return null;
-  const base = `https://www.twitch.tv/videos/${videoId}`;
-  if (startS === null || startS === undefined) return base;
-  return `${base}?t=${twitchTimestamp(startS)}`;
+  const page = watchPage(videoId);
+  if (!page) return null;
+  if (startS === null || startS === undefined) return page.url;
+  if (page.site === "YouTube") {
+    const seconds =
+      Number.isFinite(startS) && startS > 0 ? Math.floor(startS) : 0;
+    return `${page.url}&t=${seconds}s`;
+  }
+  return `${page.url}?t=${twitchTimestamp(startS)}`;
 }
 
 export interface ShareDetails {
@@ -53,9 +60,17 @@ export function buildShareCaption({
 }: ShareDetails): string {
   const name = channel?.trim();
   const heading = title.trim() || "Stream moment";
-  const lines = [name ? `${heading} · ${name} on Twitch` : heading];
+  const page = watchPage(videoId);
+  const site = page?.site ?? "Twitch";
+  const lines = [name ? `${heading} · ${name} on ${site}` : heading];
   const link = vodTimestampUrl(videoId, startS);
-  if (link) lines.push(`Watch it on the VOD: ${link}`);
+  if (link) {
+    lines.push(
+      site === "YouTube"
+        ? `Watch it on YouTube: ${link}`
+        : `Watch it on the VOD: ${link}`,
+    );
+  }
   return lines.join("\n");
 }
 

@@ -3,7 +3,7 @@
 // The VOD, once and big (#307), laid out like the finished results' header (`ResultsHeader`,
 // #308) so the switch from progress to clips isn't a jump: a centred group at the top of the
 // page with the VOD's colours glowing faintly behind it, the thumbnail as a large poster that
-// opens the VOD on Twitch, and beside it (below on a phone) the title as the page's heading in
+// opens the VOD on Twitch (or the video on YouTube), and beside it (below on a phone) the title as the page's heading in
 // the header's type, the channel (a link to its analyses in the Library) and, under them, the
 // progress view's steps. The poster is larger than the finished header's thumbnail: while the
 // analysis runs it carries the stage scene.
@@ -17,8 +17,9 @@ import { FilmIcon, PlayIcon } from "@/components/ui/icons";
 import { MediaChip } from "@/components/ui/media-tile";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { JobSummary } from "@/lib/api/types";
+import { isYouTubeVideoId, watchPage } from "@/lib/api/vod";
 import { formatTime } from "@/lib/format";
-import { libraryUrl } from "@/lib/library";
+import { libraryUrl, YOUTUBE_CHANNEL_PREFIX } from "@/lib/library";
 
 /** The header's glow spans the page column: from its own box out to the column's edges. */
 const GLOW_INSET = {
@@ -42,13 +43,6 @@ export type HeroSummary =
         >
       >)
   | null;
-
-/** The VOD's page on Twitch, for a Twitch video ID. */
-export function twitchVodUrl(videoId: string): string | null {
-  return /^\d+$/.test(videoId)
-    ? `https://www.twitch.tv/videos/${videoId}`
-    : null;
-}
 
 export function VodHero({
   videoId,
@@ -122,7 +116,8 @@ function Poster({
   muted: boolean;
   scene?: ReactNode;
 }) {
-  const href = twitchVodUrl(videoId);
+  const page = watchPage(videoId);
+  const href = page?.url ?? null;
   const frame =
     "group/thumb relative block aspect-video w-full max-w-xl shrink-0 overflow-hidden rounded-large bg-surface-media shadow-[0_0_0_1px_rgb(255_255_255/0.08)] md:w-[22rem] lg:w-[30rem] xl:w-[34rem] 2xl:w-[40rem]";
   const body = (
@@ -161,12 +156,12 @@ function Poster({
   );
   if (!href) return <div className={frame}>{body}</div>;
   return (
-    <Tooltip content="Watch on Twitch">
+    <Tooltip content={`Watch on ${page?.site ?? "Twitch"}`}>
       <a
         href={href}
         target="_blank"
         rel="noreferrer"
-        aria-label="Watch the VOD on Twitch (opens in a new tab)"
+        aria-label={`Watch the ${page?.site === "YouTube" ? "video" : "VOD"} on ${page?.site ?? "Twitch"} (opens in a new tab)`}
         className={`${frame} ${FOCUS_RING}`}
       >
         {body}
@@ -186,9 +181,14 @@ function VodHeading({
 }) {
   const title = summary?.title || `VOD ${videoId}`;
   const channel = summary?.broadcaster_display_name ?? null;
-  // The library narrows to a channel by its login or broadcaster ID (`?channel=`).
-  const channelKey =
-    summary?.broadcaster_login ?? summary?.broadcaster_id ?? null;
+  // The library narrows to a channel by its login or broadcaster ID (`?channel=`); a YouTube
+  // channel by its `yt:` key, so it never matches a Twitch login (#376).
+  const youtube = isYouTubeVideoId(videoId);
+  const channelId =
+    summary?.broadcaster_id ?? summary?.broadcaster_login ?? null;
+  const channelKey = youtube
+    ? channelId && `${YOUTUBE_CHANNEL_PREFIX}${channelId}`
+    : (summary?.broadcaster_login ?? summary?.broadcaster_id ?? null);
   const duration = summary?.duration_s ? formatTime(summary.duration_s) : null;
   const channelName = channel && (
     <>

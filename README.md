@@ -16,7 +16,7 @@
 ![Vercel](https://img.shields.io/badge/Vercel-000000?logo=vercel&logoColor=white)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue)](LICENSE)
 
-**Turn a long Twitch stream into its best clips, ready to post.**
+**Turn a long stream or video into its best clips, ready to post.**
 
 ### [▶ Try it in your browser](https://tryautoclipper.vercel.app/?tour=1) &nbsp;·&nbsp; [🌐 Website](https://getautoclipper.vercel.app) &nbsp;·&nbsp; [⬇ Download for Windows](https://github.com/adillpickles/AutoClipper/releases/latest/download/AutoClipper-Setup.exe)
 
@@ -35,10 +35,11 @@ Twitch streams run for hours, but the moments worth sharing add up to a few minu
 - Gives every pick a score and a one-line reason.
 - Lets you trim, crop and restyle a clip before you download it.
 - Joins the best moments into one 16:9 highlights video to watch.
+- Works on YouTube videos too, ranked by YouTube's "Most replayed" data.
 
 ## How it works
 
-1. **Ingest.** Pull the VOD's details and viewers' clips from the Twitch API, then the chat replay and the audio.
+1. **Ingest.** Pull the VOD's details and viewers' clips from the Twitch API, then the chat replay and the audio. A YouTube video's details, "Most replayed" curve and video come from yt-dlp instead.
 2. **Windows.** Cut the stream into 10-second time windows.
 3. **Features.** Measure each window's signals: how fast chat moves, how much it laughs, and how loud the stream is.
 4. **Scoring.** Rate every window. Today that's chat plus loudness, with rules that play down silence and the stream's first and last minutes. A LightGBM model (machine learning) trained on viewers' own clips is being switched in.
@@ -96,7 +97,7 @@ uv run autoclipper serve                 # backend on http://127.0.0.1:8000; kee
 cd web && npm ci && cp .env.example .env.local && npm run dev   # app on http://localhost:3000
 ```
 
-Without Twitch keys, run `serve --jobs mock`. The full guide is [setup](docs/development/setup.md).
+Without Twitch keys, YouTube links still work; `serve --jobs mock` runs the built-in sample jobs. The full guide is [setup](docs/development/setup.md).
 
 ## Usage
 

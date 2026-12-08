@@ -83,6 +83,9 @@ __all__ = [
     "VodInfo",
     "VodSummary",
     "caption_options_or_none",
+    "invalid_vod_message",
+    "is_youtube_shorts",
+    "is_youtube_video_id",
     "parse_channel",
     "parse_vod",
 ]
@@ -128,13 +131,39 @@ _ID_PATTERN: Final = r"^[A-Za-z0-9_-]{1,64}$"
 _HEX_COLOR: Final = re.compile(r"^#[0-9A-Fa-f]{6}$")
 type PreflightStatus = Literal["ok", "warn", "fail"]
 type ToolSetupState = Literal["idle", "running", "done", "failed"]
-type ToolSetupName = Literal["ffmpeg", "twitch_downloader"]
+type ToolSetupName = Literal["ffmpeg", "twitch_downloader", "deno"]
 
 # api-contract.md § 3.1, case-insensitive; the ID is in group 1 or 2.
 VOD_PATTERN: Final = re.compile(
     r"^(?:(?:https?://)?(?:www\.|m\.)?twitch\.tv/videos/([0-9]+)/?(?:[?#].*)?|([0-9]+))$",
     re.IGNORECASE,
 )
+
+YOUTUBE_PREFIX: Final = "yt-"
+"""A YouTube video's ``video_id`` is this prefix and its 11-character YouTube ID (#376), so it
+never looks like a Twitch ID (digits) and is safe in file names and URLs."""
+_YOUTUBE_ID: Final = r"([A-Za-z0-9_-]{11})"
+# api-contract.md § 3.1 (#376): watch, youtu.be and live links, and the stored `yt-<id>` form.
+# The host is matched without case; the ID keeps its case (YouTube IDs are case-sensitive).
+_YOUTUBE_PATTERNS: Final = (
+    re.compile(
+        r"^(?:https?://)?(?:(?:www|m|music)\.)?youtube\.com/watch/?\?(?:[^#]*&)?v="
+        + _YOUTUBE_ID
+        + r"(?:[&#].*)?$",
+        re.IGNORECASE,
+    ),
+    re.compile(r"^(?:https?://)?youtu\.be/" + _YOUTUBE_ID + r"/?(?:[?#].*)?$", re.IGNORECASE),
+    re.compile(
+        r"^(?:https?://)?(?:(?:www|m)\.)?youtube\.com/live/" + _YOUTUBE_ID + r"/?(?:[?#].*)?$",
+        re.IGNORECASE,
+    ),
+    re.compile(r"^yt-" + _YOUTUBE_ID + r"$"),
+)
+_YOUTUBE_SHORTS: Final = re.compile(
+    r"^(?:https?://)?(?:(?:www|m)\.)?youtube\.com/shorts/", re.IGNORECASE
+)
+YOUTUBE_VIDEO_ID: Final = re.compile(r"yt-[A-Za-z0-9_-]{11}")
+"""A YouTube video's ``video_id`` (`YOUTUBE_PREFIX` and the YouTube ID)."""
 
 # api-contract.md § 9.7: channel URL or bare login (optional leading @).
 _CHANNEL_LOGIN_PATTERN: Final = re.compile(r"^@?([A-Za-z0-9][A-Za-z0-9_]{0,24})$")
@@ -170,13 +199,50 @@ _TWITCH_RESERVED_PATHS: Final = frozenset(
 
 
 def parse_vod(text: str) -> str | None:
-    """The video ID in a VOD link or bare ID (§ 3.1), or None if it isn't one."""
-    match = VOD_PATTERN.match(text.strip())
-    if match is None:
-        return None
-    video_id = match.group(1) or match.group(2)
-    # Only ASCII digits: `[0-9]` with IGNORECASE matches nothing else, but be explicit.
-    return video_id if video_id.isascii() else None
+    """The video ID in a Twitch VOD or YouTube link, or a bare ID (§ 3.1); None if it isn't one.
+
+    A Twitch VOD's ID is its digits; a YouTube video's is ``yt-<its YouTube ID>`` (#376).
+    ``/shorts/`` links aren't videos this app analyzes (`is_youtube_shorts`).
+    """
+    trimmed = text.strip()
+    match = VOD_PATTERN.match(trimmed)
+    if match is not None:
+        video_id = match.group(1) or match.group(2)
+        # Only ASCII digits: `[0-9]` with IGNORECASE matches nothing else, but be explicit.
+        return video_id if video_id.isascii() else None
+    for pattern in _YOUTUBE_PATTERNS:
+        youtube = pattern.match(trimmed)
+        if youtube is not None and youtube.group(1).isascii():
+            return YOUTUBE_PREFIX + youtube.group(1)
+    return None
+
+
+def is_youtube_video_id(video_id: str) -> bool:
+    """Whether `video_id` is a YouTube video's (``yt-<id>``), not a Twitch VOD's (#376)."""
+    return YOUTUBE_VIDEO_ID.fullmatch(video_id) is not None
+
+
+def is_youtube_shorts(text: str) -> bool:
+    """Whether `text` is a YouTube Shorts link, which the app doesn't analyze (#376)."""
+    return _YOUTUBE_SHORTS.match(text.strip()) is not None
+
+
+INVALID_VOD_LINK_MESSAGE: Final = (
+    "That isn't a stream or video link. Paste a Twitch VOD link (twitch.tv/videos/<id>) or a "
+    "YouTube video link."
+)
+"""The message of ``422 invalid_vod_link`` (§ 3.6)."""
+
+YOUTUBE_SHORTS_MESSAGE: Final = (
+    "YouTube Shorts aren't supported: they're already short clips. Paste a longer YouTube "
+    "video or a Twitch VOD."
+)
+"""The message of ``422 invalid_vod_link`` for a ``/shorts/`` link (§ 3.6, #376)."""
+
+
+def invalid_vod_message(text: str) -> str:
+    """Why `text` isn't a link `parse_vod` accepts: Shorts get their own message (#376)."""
+    return YOUTUBE_SHORTS_MESSAGE if is_youtube_shorts(text) else INVALID_VOD_LINK_MESSAGE
 
 
 def parse_channel(text: str) -> str | None:
@@ -788,7 +854,7 @@ class ChannelVodsResponse(_Response):
 class ToolSetupRequest(_Request):
     """``POST /api/v1/tools/setup`` (§ 9.8)."""
 
-    tools: Annotated[list[ToolSetupName], Field(min_length=1, max_length=2)] | None = None
+    tools: Annotated[list[ToolSetupName], Field(min_length=1, max_length=3)] | None = None
     force: bool = False
 
 

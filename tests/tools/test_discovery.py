@@ -32,9 +32,11 @@ def test_executable_name_matches_platform() -> None:
     assert executable_name("twitch_downloader", platform="win32") == "TwitchDownloaderCLI.exe"
     assert executable_name("ffmpeg", platform="darwin") == "ffmpeg"
     assert executable_name("twitch_downloader", platform="linux") == "TwitchDownloaderCLI"
+    assert executable_name("deno", platform="win32") == "deno.exe"
+    assert executable_name("deno", platform="darwin") == "deno"
 
 
-@pytest.mark.parametrize("tool", ["ffmpeg", "ffprobe", "twitch_downloader"])
+@pytest.mark.parametrize("tool", ["ffmpeg", "ffprobe", "twitch_downloader", "deno"])
 def test_discovery_precedence_config_beats_managed_beats_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: ToolName
 ) -> None:
@@ -47,7 +49,7 @@ def test_discovery_precedence_config_beats_managed_beats_path(
     monkeypatch.setattr(
         shutil,
         "which",
-        lambda name: str(path_bin) if name in {FFMPEG, FFPROBE, TOOL_NAME} else None,
+        lambda name: str(path_bin) if name in {FFMPEG, FFPROBE, TOOL_NAME, "deno"} else None,
     )
 
     from_config = resolve_tool(tool, tools_dir=tools_dir, explicit_path=config_bin)
@@ -279,3 +281,122 @@ def test_videodownload_command_includes_ffmpeg_path_when_provided(tmp_path: Path
     )
     assert "--ffmpeg-path" in command.args
     assert command.args[command.args.index("--ffmpeg-path") + 1] == str(ffmpeg_bin)
+
+
+def _node(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: str | None) -> None:
+    """Put a fake `node` on PATH that reports `version` (None: no node at all)."""
+    from autoclipper.tools import discovery as tool_discovery
+
+    node = _make_fake_binary(
+        tmp_path / "path_bin" / ("node.exe" if sys.platform == "win32" else "node")
+    )
+    monkeypatch.setattr(
+        shutil, "which", lambda name: str(node) if version and name == "node" else None
+    )
+    monkeypatch.setattr(
+        tool_discovery, "_node_major", lambda _path: int(version.split(".")[0]) if version else None
+    )
+
+
+def _deno(monkeypatch: pytest.MonkeyPatch, version: tuple[int, int, int] | None) -> None:
+    """Make every Deno report `version` (None: unreadable)."""
+    from autoclipper.tools import discovery as tool_discovery
+
+    monkeypatch.setattr(tool_discovery, "_deno_version", lambda _path: version)
+
+
+def test_youtube_runtime_prefers_deno_then_a_recent_node(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from autoclipper.tools.discovery import youtube_runtime
+
+    tools_dir = tmp_path / "tools"
+    monkeypatch.setenv("AUTOCLIPPER_TOOLS_DIR", str(tools_dir))
+    get_settings.cache_clear()
+
+    _node(tmp_path, monkeypatch, "22")
+    _deno(monkeypatch, (2, 9, 8))
+    managed_deno = _make_fake_binary(managed_binary_path("deno", tools_dir))
+    runtime = youtube_runtime(get_settings())
+    assert runtime is not None
+    assert (runtime.name, runtime.path, runtime.source) == ("deno", managed_deno, "managed")
+
+    managed_deno.unlink()
+    runtime = youtube_runtime(get_settings())
+    assert runtime is not None
+    assert (runtime.name, runtime.source) == ("node", "path")
+
+    _node(tmp_path, monkeypatch, "20")
+    assert youtube_runtime(get_settings()) is None
+    _node(tmp_path, monkeypatch, None)
+    assert youtube_runtime(get_settings()) is None
+
+
+def test_a_deno_older_than_yt_dlp_accepts_counts_as_no_runtime(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # yt-dlp 2026.11.23 refuses Deno below 2.3.0: an old one on PATH is not a runtime (R10).
+    from autoclipper.tools.discovery import youtube_runtime
+
+    monkeypatch.setenv("AUTOCLIPPER_TOOLS_DIR", str(tmp_path / "tools"))
+    get_settings.cache_clear()
+    old_deno = _make_fake_binary(tmp_path / "old" / executable_name("deno"))
+    monkeypatch.setattr(shutil, "which", lambda name: str(old_deno) if name == "deno" else None)
+
+    _deno(monkeypatch, (2, 2, 9))
+    assert youtube_runtime(get_settings()) is None
+    _deno(monkeypatch, None)
+    assert youtube_runtime(get_settings()) is None
+    _deno(monkeypatch, (2, 3, 0))
+    runtime = youtube_runtime(get_settings())
+    assert runtime is not None
+    assert (runtime.name, runtime.path) == ("deno", old_deno)
+
+
+def test_deno_version_reads_the_first_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+
+    from autoclipper.tools import discovery as tool_discovery
+
+    def fake_run(args: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        out = "deno 2.9.8 (stable, release, x86_64-pc-windows-msvc)\nv8 14.0\ntypescript 5.9\n"
+        return subprocess.CompletedProcess(args, 0, stdout=out, stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    tool_discovery._deno_version.cache_clear()  # pyright: ignore[reportPrivateUsage]
+    try:
+        version = tool_discovery._deno_version(tmp_path / "deno")  # pyright: ignore[reportPrivateUsage]
+        assert version == (2, 9, 8)
+    finally:
+        tool_discovery._deno_version.cache_clear()  # pyright: ignore[reportPrivateUsage]
+
+
+def test_a_broken_deno_setting_counts_as_no_runtime(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from autoclipper.tools.discovery import youtube_runtime
+
+    monkeypatch.setenv("AUTOCLIPPER_TOOLS_DIR", str(tmp_path / "tools"))
+    monkeypatch.setenv("AUTOCLIPPER_DENO_PATH", str(tmp_path / "missing-deno"))
+    get_settings.cache_clear()
+    _node(tmp_path, monkeypatch, None)
+
+    assert youtube_runtime(get_settings()) is None
+    with pytest.raises(ConfiguredToolError, match="AUTOCLIPPER_DENO_PATH"):
+        resolve_tool("deno", settings=get_settings())
+
+
+def test_node_major_reads_the_version_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+
+    from autoclipper.tools import discovery as tool_discovery
+
+    def fake_run(args: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args, 0, stdout="v22.11.0\n", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    tool_discovery._node_major.cache_clear()  # pyright: ignore[reportPrivateUsage]
+    try:
+        assert tool_discovery._node_major(tmp_path / "node") == 22  # pyright: ignore[reportPrivateUsage]
+    finally:
+        tool_discovery._node_major.cache_clear()  # pyright: ignore[reportPrivateUsage]

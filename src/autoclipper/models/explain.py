@@ -25,6 +25,11 @@ attach these fields to each `Candidate` (#65, #265, #303):
 The scale and thresholds are documented in docs/ml/scores-and-grades.md; the constants below
 are the source of truth.
 
+A YouTube video (#376) has no chat or viewer clips: their grades say so. When it was ranked by
+YouTube's "Most replayed" curve (`replay_peaks`), a fourth grade, ``most_replayed``, carries the
+curve's peak over the moment (its 0-1 value times 100 as points, weighted like chat in
+``display_score``), and the reason leads with it ("One of the most replayed parts of the video").
+
 When the default ranking's rules (`autoclipper.models.ranking_rules`, #192) lowered a
 candidate's score, its reason ends with what lowered it ("ranked lower: near the start of the
 stream, the VOD's audio is silent here") and a ``ranking_rule`` detail says the same, so a
@@ -99,12 +104,14 @@ _NOT_IN_STATS: Final = frozenset({"audio_is_muted", "audio_silence_frac"})
 
 # --- The scale (docs/ml/scores-and-grades.md) ---------------------------------------------------
 
-type GradeFamily = Literal["chat", "audio", "viewer_clips"]
+type GradeFamily = Literal["chat", "audio", "viewer_clips", "most_replayed"]
 
 GRADE_WEIGHTS: Final[Mapping[GradeFamily, float]] = {
     "chat": 0.45,
     "audio": 0.30,
     "viewer_clips": 0.25,
+    # YouTube only (#376), where chat and viewer clips never are: the audience's own signal.
+    "most_replayed": 0.45,
 }
 """Each family's weight in `display_score`; an unavailable family's weight is left out."""
 
@@ -204,6 +211,19 @@ _CLIPS_NONE_YET_NOTE: Final = (
 _CLIPS_NOT_FOUND_NOTE: Final = (
     "No viewer clips were found for this VOD, so the score leaves them out"
 )
+_YOUTUBE_NO_CHAT_NOTE: Final = (
+    "YouTube videos have no chat replay here, so the score leaves chat out"
+)
+_YOUTUBE_NO_CLIPS_NOTE: Final = "YouTube videos have no viewer clips, so the score leaves them out"
+_REPLAY_UNCOVERED_NOTE: Final = (
+    "YouTube's Most replayed curve doesn't cover this part, so the score leaves it out"
+)
+_REPLAY_LEVEL: Final[dict[LetterGrade, str]] = {
+    "A": "One of the most replayed parts of the video",
+    "B": "Replayed more than most of the video",
+    "C": "Replayed about as often as the rest of the video",
+    "D": "Replayed less than most of the video",
+}
 
 # Notes for A-C; a D says whether chat was quiet, quieter than usual or silent instead.
 _CHAT_LEVEL: Final[dict[LetterGrade, str]] = {
@@ -372,6 +392,8 @@ class _Assessment:
     loud: bool = False
     # A confidently detected scream, laugh or cheer; the audio is then at least a B.
     event_kind: str | None = None
+    # YouTube's "Most replayed" grade (#376); None when the video wasn't ranked by the curve.
+    replayed: _Family | None = None
     details: list[SignalDetail] = field(default_factory=list)
 
 
@@ -391,6 +413,8 @@ def explain_candidates(
     silence_frac_min: float = SILENT_AUDIO_FRAC,
     chat_download_failed: bool = False,
     audio_download_failed: bool = False,
+    youtube: bool = False,
+    replay_peaks: Mapping[str, float | None] | None = None,
 ) -> list[Candidate]:
     """Attach the explanation fields, the grades and the display score to each candidate.
 
@@ -431,6 +455,11 @@ def explain_candidates(
             ``chat_missing`` warning's ``download_failed`` reason), not because the VOD has
             none: the Chat grade's note says so. Only read when no chat arrived.
         audio_download_failed: The same for the audio and the Audio grade's note.
+        youtube: The video is a YouTube video (#376): the Chat and Viewer clips grades say
+            YouTube has neither.
+        replay_peaks: ``candidate_id`` -> the highest "Most replayed" value (0-1) over the
+            candidate (`autoclipper.ingest.youtube.replay_peak`; None where the curve doesn't
+            reach), when the video was ranked by that curve. Adds the ``most_replayed`` grade.
 
     Returns:
         New list of `Candidate` objects in the exact input order with the fields populated.
@@ -449,6 +478,15 @@ def explain_candidates(
         else (float(index.ends[-1]) if index is not None and index.ends.size > 0 else None)
     )
     clip_context = _clip_context(candidates, n_viewer_clips_total, vod_length_s)
+    if youtube:
+        clip_context = _ClipContext(False, _YOUTUBE_NO_CLIPS_NOTE, None)
+    no_chat_note = (
+        _YOUTUBE_NO_CHAT_NOTE
+        if youtube
+        else _CHAT_NOT_DOWNLOADED_NOTE
+        if chat_download_failed
+        else _NO_CHAT_NOTE
+    )
 
     explained: list[Candidate] = []
     for candidate in candidates:
@@ -484,10 +522,20 @@ def explain_candidates(
             candidate,
             index,
             clip_context,
-            no_chat_note=_CHAT_NOT_DOWNLOADED_NOTE if chat_download_failed else _NO_CHAT_NOTE,
+            no_chat_note=no_chat_note,
             no_audio_note=_AUDIO_NOT_DOWNLOADED_NOTE if audio_download_failed else _NO_AUDIO_NOTE,
         )
+        if replay_peaks is not None:
+            _assess_replayed(replay_peaks.get(candidate.candidate_id), assessment)
         title, reason, details = _explain_one(assessment, pause_state, flags)
+        grades = CandidateGrades(
+            chat=assessment.chat.graded(),
+            audio=assessment.audio.graded(),
+            viewer_clips=assessment.clips.graded(),
+            most_replayed=None if assessment.replayed is None else assessment.replayed.graded(),
+        )
+        if youtube:
+            title, reason, details, grades = _in_video_words(title, reason, details, grades)
         explained.append(
             candidate.model_copy(
                 update={
@@ -495,22 +543,59 @@ def explain_candidates(
                     "reason": reason,
                     "signal_details": tuple(details),
                     "signal_strength": _signal_strength(candidate, index),
-                    "grades": CandidateGrades(
-                        chat=assessment.chat.graded(),
-                        audio=assessment.audio.graded(),
-                        viewer_clips=assessment.clips.graded(),
-                    ),
+                    "grades": grades,
                     "display_score": display_score_for(
                         {
                             "chat": assessment.chat.points,
                             "audio": assessment.audio.points,
                             "viewer_clips": assessment.clips.points,
+                            "most_replayed": None
+                            if assessment.replayed is None
+                            else assessment.replayed.points,
                         }
                     ),
                 }
             )
         )
     return explained
+
+
+_VIDEO_WORDS: Final = (
+    ("Quiet stream moment", "Quiet moment"),
+    ("this stream", "this video"),
+    ("the stream", "the video"),
+)
+"""The stream wording a YouTube video's title, reason, notes and details say as "video" (#376)."""
+
+
+def _video_words(text: str) -> str:
+    for stream, video in _VIDEO_WORDS:
+        text = text.replace(stream, video)
+    return text
+
+
+def _in_video_words(
+    title: str, reason: str, details: Sequence[SignalDetail], grades: CandidateGrades
+) -> tuple[str, str, list[SignalDetail], CandidateGrades]:
+    """A YouTube video's explanation, with "stream" said as "video" (#376)."""
+
+    def grade(value: SignalGrade) -> SignalGrade:
+        return value.model_copy(update={"note": _video_words(value.note)})
+
+    return (
+        _video_words(title),
+        _video_words(reason),
+        [
+            d.model_copy(update={"label": _video_words(d.label), "detail": _video_words(d.detail)})
+            for d in details
+        ],
+        CandidateGrades(
+            chat=grade(grades.chat),
+            audio=grade(grades.audio),
+            viewer_clips=grade(grades.viewer_clips),
+            most_replayed=None if grades.most_replayed is None else grade(grades.most_replayed),
+        ),
+    )
 
 
 _STRENGTH_DECIMALS: Final = 2
@@ -732,6 +817,25 @@ def _assess(
             _assess_audio(index, inside, assessment)
     _assess_clips(candidate, clip_context, assessment)
     return assessment
+
+
+def _assess_replayed(peak: float | None, out: _Assessment) -> None:
+    """Grade YouTube's "Most replayed" curve over the moment: its 0-1 peak times 100 as points."""
+    if peak is None or not math.isfinite(peak):
+        out.replayed = _Family(None, None, _REPLAY_UNCOVERED_NOTE)
+        return
+    value = min(max(peak, 0.0), 1.0)
+    points = round(value * 100.0, 1)
+    grade = grade_for_points(points)
+    out.replayed = _Family(grade, points, _REPLAY_LEVEL[grade])
+    out.details.insert(
+        0,
+        SignalDetail(
+            kind="most_replayed",
+            label="Most replayed",
+            detail=f"Replayed {round(value * 100)}% as often as the video's most replayed part",
+        ),
+    )
 
 
 def _assess_clips(candidate: Candidate, context: _ClipContext, out: _Assessment) -> None:
@@ -1084,7 +1188,8 @@ def _audio_phrase(assessment: _Assessment) -> str | None:
 
 
 def _nothing_measured(assessment: _Assessment) -> bool:
-    return all(f.grade is None for f in (assessment.chat, assessment.audio, assessment.clips))
+    families = (assessment.chat, assessment.audio, assessment.clips, assessment.replayed)
+    return all(f is None or f.grade is None for f in families)
 
 
 def _compose_reason(assessment: _Assessment) -> str:
@@ -1093,8 +1198,13 @@ def _compose_reason(assessment: _Assessment) -> str:
     A C is named only with mild wording, and only when nothing is graded higher; a single
     viewer clip (C) isn't named at all.
     """
-    chat = _chat_phrase(assessment)
+    replayed = assessment.replayed
     audio = _audio_phrase(assessment)
+    if replayed is not None and replayed.at_least("B"):
+        assert replayed.grade is not None
+        lead = _REPLAY_LEVEL[replayed.grade]
+        return f"{lead}, and {audio}" if audio is not None else lead
+    chat = _chat_phrase(assessment)
     if chat is not None and audio is not None:
         main: str | None = f"{chat} while {audio}"
     else:
@@ -1131,6 +1241,10 @@ def _compose_title(assessment: _Assessment) -> str:
     chat_ok = assessment.chat.at_least("B")
     chat_big = assessment.chat.grade == "A"
     loud = assessment.loud
+    replayed = assessment.replayed
+    if replayed is not None and replayed.at_least("B"):
+        moment = "Most replayed" if replayed.grade == "A" else "Often replayed"
+        return f"{moment}, loud moment" if loud else f"{moment} moment"
     mood = assessment.mood if chat_ok else None
     evt = assessment.event_kind
     clips_ok = assessment.clips.at_least("B")

@@ -14,7 +14,7 @@ export const metadata: Metadata = {
     template: "%s · AutoClipper",
   },
   description:
-    "Turn long Twitch VODs into ranked, captioned 9:16 clips and 16:9 highlights.",
+    "Turn a long stream or video into ranked, captioned 9:16 clips and 16:9 highlights.",
 };
 
 /** Browser and OS chrome that honours theme-color matches the top bar (`--surface-canvas`). */

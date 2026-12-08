@@ -17,6 +17,7 @@ import {
   pieceGrid,
   savedPieces,
   scoredFrom,
+  scoresAddUpSignals,
   scoreWords,
   seriesPath,
   smoothSeries,
@@ -152,6 +153,16 @@ describe("spacing and scorer", () => {
     expect(scoredFrom(named("loudness"), true, true)).toBe("voice");
     expect(scoredFrom(named("chat_spike"), true, true)).toBe("chat");
     expect(scoredFrom(named("random"), true, true)).toBe("random");
+    // A YouTube video ranked by Most replayed: never its voice, even with audio measured (#376).
+    expect(scoredFrom(named("most_replayed"), false, true)).toBe(
+      "most_replayed",
+    );
+    expect(
+      scoresAddUpSignals({ trainedModel: false, scoredFrom: "most_replayed" }),
+    ).toBe(false);
+    expect(
+      scoresAddUpSignals({ trainedModel: false, scoredFrom: "voice" }),
+    ).toBe(true);
     expect(scoredFrom(named("chat_loudness"), true, true)).toBe(
       "chat_and_voice",
     );

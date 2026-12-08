@@ -35,7 +35,12 @@ from typing import Final
 
 from autoclipper.export.captions import Word
 from autoclipper.fsutil import replace_with_retry
-from autoclipper.ingest.media import normalized_audio_path, validate_video_id
+from autoclipper.ingest.media import (
+    normalized_audio_path,
+    validate_video_id,
+    video_id_from_path_key,
+    video_path_key,
+)
 from autoclipper.ingest.vod import audio_source_path
 
 log = logging.getLogger(__name__)
@@ -76,7 +81,7 @@ def transcripts_root(data_dir: Path) -> Path:
 
 def vod_transcripts_dir(data_dir: Path, video_id: str) -> Path:
     """Return ``<data_dir>/interim/transcripts/<video_id>``."""
-    return transcripts_root(data_dir) / validate_video_id(video_id)
+    return transcripts_root(data_dir) / video_path_key(video_id)
 
 
 def _model_slug(model_name: str) -> str:
@@ -546,7 +551,7 @@ def find_cache_for_media(
     candidates: list[tuple[str, Path]] = []
     if video_id is not None:
         vid = validate_video_id(video_id)
-        candidate_path = root / vid / filename
+        candidate_path = root / video_path_key(vid) / filename
         if candidate_path.is_file():
             candidates.append((vid, candidate_path))
     else:
@@ -555,7 +560,10 @@ def find_cache_for_media(
                 continue
             candidate_path = vod_dir / filename
             if candidate_path.is_file():
-                candidates.append((vod_dir.name, candidate_path))
+                try:  # the folder is the video's path key (`video_path_key`)
+                    candidates.append((video_id_from_path_key(vod_dir.name), candidate_path))
+                except ValueError:
+                    continue
 
     for vid, path in candidates:
         try:

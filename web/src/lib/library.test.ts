@@ -5,6 +5,7 @@ import type { JobListResponse, JobSummary, Progress } from "@/lib/api/types";
 import {
   channelKey,
   channelPageHref,
+  channelParam,
   countByState,
   coverHue,
   deleteJobs,
@@ -143,6 +144,30 @@ describe("titles and links", () => {
     );
     expect(channelPageHref(job({ broadcaster_login: null }))).toBeNull();
     expect(channelPageHref(job({ broadcaster_login: "  " }))).toBeNull();
+  });
+
+  it("keeps a YouTube channel apart from a Twitch login with the same name (#376)", () => {
+    const twitch = job({ broadcaster_id: "1", broadcaster_login: "samename" });
+    const youtube = job({
+      job_id: "job_yt",
+      video_id: "yt-AbCdEfGhIjK",
+      broadcaster_id: "UCabcdefghijklmnopqrstuv",
+      broadcaster_login: "samename",
+    });
+    // The Channels page is Twitch's: a YouTube channel has none.
+    expect(channelPageHref(youtube)).toBeNull();
+    expect(channelKey(youtube)).toBe("yt:UCabcdefghijklmnopqrstuv");
+    expect(channelParam(youtube)).toBe("yt:UCabcdefghijklmnopqrstuv");
+    expect(channelParam(twitch)).toBe("samename");
+    expect(matchesChannel(youtube, "samename")).toBe(false);
+    expect(matchesChannel(twitch, "yt:UCabcdefghijklmnopqrstuv")).toBe(false);
+    expect(matchesChannel(youtube, "yt:UCabcdefghijklmnopqrstuv")).toBe(true);
+    expect(matchesChannel(twitch, "samename")).toBe(true);
+    const groups = groupByChannel([youtube, twitch]);
+    expect(groups.map((g) => [g.param, g.href, g.count])).toEqual([
+      ["yt:UCabcdefghijklmnopqrstuv", null, 1],
+      ["samename", "/channels?channel=samename", 1],
+    ]);
   });
 
   it("says why a failed job failed", () => {

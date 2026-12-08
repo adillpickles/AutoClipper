@@ -14,7 +14,8 @@
 | uv | latest (the lockfile was made with 0.13) | Python package/env manager | Windows: `winget install --id astral-sh.uv -e` · macOS: `brew install uv` · [all options](https://docs.astral.sh/uv/getting-started/installation/) |
 | FFmpeg | 6+ | Audio/video processing | Run `uv run autoclipper setup-tools` (recommended), or install manually: Windows `winget install Gyan.FFmpeg` · macOS `brew install ffmpeg` · Linux package manager |
 | Caption font (Linux only) | Liberation Sans or Arimo | Burned-in captions ask for Arial; these have the same widths | Windows and macOS ship Arial. Linux: `sudo apt install fonts-liberation` (Debian, Ubuntu), `sudo dnf install liberation-sans-fonts` (Fedora), or Arimo from your package manager. Without one, fontconfig falls back to a wider font (DejaVu Sans) and captions render wider than planned. |
-| yt-dlp | 2026.8.19 or later (locked) | VOD audio download | Nothing to install: a Python dependency, installed by `uv sync` |
+| yt-dlp | 2026.11.23 or later (locked) | VOD audio download; YouTube videos | Nothing to install: a Python dependency, installed by `uv sync` |
+| Deno | 2.9.8 (2.3 or later; or Node.js 22+ on `PATH`) | The JavaScript runtime yt-dlp needs to read YouTube links (#376); Twitch VODs don't need it | Run `uv run autoclipper setup-tools` (recommended), or install Deno from <https://deno.com/> |
 | TwitchDownloaderCLI | 1.56.6 | Chat replay and video segments | Run `uv run autoclipper setup-tools` (recommended), or download manually from <https://github.com/lay295/TwitchDownloader/releases/tag/1.56.6> |
 | Node.js | 24 LTS (pinned in `web/.nvmrc`) | Web app in `web/` | <https://nodejs.org/> or a version manager (fnm, nvm, nvm-windows, Volta). npm comes with it. See [Frontend](#frontend-web). |
 | GitHub CLI | optional | Issues/PRs from the terminal | <https://cli.github.com/> |
@@ -43,7 +44,7 @@ bash scripts/demo.sh                                           # macOS, Linux (C
 powershell -ExecutionPolicy Bypass -File scripts/demo.ps1      # Windows (close its two windows to stop)
 ```
 
-Run `demo.sh` with `bash`, not `sh`. It does the install, `.env` (with a generated chat hash salt), `setup-tools`, `npm ci`, `web/.env.local` and `doctor` steps, then starts the backend and web app and opens the browser. Re-running is safe; `--skip-install` / `-SkipInstall` skips the installs and `--mock` / `-Mock` forces mock jobs (the default when Twitch credentials are empty). `--api-port` / `-ApiPort` and `--web-port` / `-WebPort` change the ports (default 8000 and 3000), and `--demo-vod` / `-DemoVod` the VOD link it prints (and copies) for the start page. `demo.sh` writes the server logs (and the `uv sync` output) to `artifacts/demo-logs/`. If the captions extra can't be installed, both scripts install without it: they say captions are unavailable on this platform when uv reports a missing wheel, and show uv's error otherwise. The steps below are the manual version, plus the dev tooling.
+Run `demo.sh` with `bash`, not `sh`. It does the install, `.env` (with a generated chat hash salt), `setup-tools`, `npm ci`, `web/.env.local` and `doctor` steps, then starts the backend and web app and opens the browser. Re-running is safe; `--skip-install` / `-SkipInstall` skips the installs and `--mock` / `-Mock` forces mock jobs. Without Twitch credentials the scripts still start real analysis: YouTube links work, and a Twitch link says it needs the credentials. `--api-port` / `-ApiPort` and `--web-port` / `-WebPort` change the ports (default 8000 and 3000), and `--demo-vod` / `-DemoVod` the VOD link it prints (and copies) for the start page. `demo.sh` writes the server logs (and the `uv sync` output) to `artifacts/demo-logs/`. If the captions extra can't be installed, both scripts install without it: they say captions are unavailable on this platform when uv reports a missing wheel, and show uv's error otherwise. The steps below are the manual version, plus the dev tooling.
 
 **macOS, Linux, Git Bash:**
 
@@ -97,14 +98,14 @@ uv run autoclipper doctor --json       # machine-readable PreflightReport JSON
 ```
 
 - `[OK]`: ready to use.
-- `[WARN]`: optional or degraded (for example `TwitchDownloaderCLI`, `AUTOCLIPPER_CHAT_HASH_SALT` or the `captions` extra is missing, or Twitch credentials are unset in mock mode). `doctor` still exits `0` and `serve` starts normally.
+- `[WARN]`: optional or degraded (for example `TwitchDownloaderCLI`, a JavaScript runtime for YouTube links (`deno`), `AUTOCLIPPER_CHAT_HASH_SALT` or the `captions` extra is missing, or Twitch credentials are unset in mock mode). `doctor` still exits `0` and `serve` starts normally.
 - `[FAIL]`: required setup is missing (`ffmpeg`/`ffprobe` not found, or `TWITCH_CLIENT_ID`/`TWITCH_CLIENT_SECRET` unset in pipeline mode). `doctor` exits `1`.
 
 `doctor` also prints which copy of each tool is in use (`config`, `managed` or `path`) and its local path (left out of `--json`). `autoclipper serve` prints the same summary at startup without blocking on warnings and serves it at `GET /api/v1/preflight`, with no secrets or local paths. When a check warns or fails, the web app shows a setup icon in its top bar with the fix steps.
 
 ### Managed external tools
 
-`autoclipper setup-tools` downloads pinned, SHA-256-verified builds of **FFmpeg/FFprobe** and **TwitchDownloaderCLI** directly from upstream releases into a per-user managed tools folder (AutoClipper does not bundle these binaries in git or its package):
+`autoclipper setup-tools` downloads pinned, SHA-256-verified builds of **FFmpeg/FFprobe**, **TwitchDownloaderCLI** and **Deno** (the JavaScript runtime yt-dlp needs for YouTube links) directly from upstream releases into a per-user managed tools folder (AutoClipper does not bundle these binaries in git or its package):
 
 | OS | Default managed tools folder (`AUTOCLIPPER_TOOLS_DIR` overrides) |
 |---|---|
@@ -112,7 +113,7 @@ uv run autoclipper doctor --json       # machine-readable PreflightReport JSON
 | macOS | `~/Library/Application Support/AutoClipper/tools` |
 | Linux | `$XDG_DATA_HOME/autoclipper/tools` (fallback `~/.local/share/autoclipper/tools`) |
 
-**Discovery precedence:** explicit path setting (`AUTOCLIPPER_FFMPEG_PATH`, `AUTOCLIPPER_FFPROBE_PATH`, `AUTOCLIPPER_TWITCH_DOWNLOADER_PATH`) → managed tools folder (`<tools_dir>/bin/`) → `PATH`. Run `uv run autoclipper doctor` to see which copy is in use.
+**Discovery precedence:** explicit path setting (`AUTOCLIPPER_FFMPEG_PATH`, `AUTOCLIPPER_FFPROBE_PATH`, `AUTOCLIPPER_TWITCH_DOWNLOADER_PATH`, `AUTOCLIPPER_DENO_PATH`) → managed tools folder (`<tools_dir>/bin/`) → `PATH`. For YouTube links, Node.js 22 or newer on `PATH` also works when no Deno is found. Run `uv run autoclipper doctor` to see which copy is in use. yt-dlp fetches YouTube's challenge solver script once from its GitHub release (checked against the hash it pins) and caches it in `<tools_dir>/yt-dlp-cache/`.
 
 **Pinned release sources and licenses:**
 
@@ -122,8 +123,9 @@ uv run autoclipper doctor --json       # machine-readable PreflightReport JSON
 | FFmpeg & FFprobe | Windows ARM64, Linux x86_64, Linux ARM64 | 9.0.2 (`autobuild-2026-10-31-12-59`) | [BtbN/FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-10-31-12-59) (`gpl-9.0`, static, `libx264` + `libass`) | GPL-3.0 |
 | FFmpeg & FFprobe | macOS ARM64, macOS x86_64 | 9.1 | [Martin Riedl FFmpeg Build Server](https://ffmpeg.martin-riedl.de/) (signed static release builds, `libx264` + `libass`) | GPL-3.0 |
 | TwitchDownloaderCLI | Windows x86_64, macOS ARM64/x86_64, Linux x86_64/ARM64 | 1.56.6 | [lay295/TwitchDownloader](https://github.com/lay295/TwitchDownloader/releases/tag/1.56.6) | MIT |
+| Deno | Windows x86_64/ARM64, macOS ARM64/x86_64, Linux x86_64/ARM64 | 2.9.8 | [denoland/deno](https://github.com/denoland/deno/releases/tag/v2.9.8) | MIT |
 
-Windows ARM64 has no official upstream `TwitchDownloaderCLI` release; pass `--tool ffmpeg` to install FFmpeg only, and provide TwitchDownloaderCLI manually via `PATH` or `AUTOCLIPPER_TWITCH_DOWNLOADER_PATH` if needed.
+Windows ARM64 has no official upstream `TwitchDownloaderCLI` release; pass `--tool ffmpeg --tool deno` to install FFmpeg and Deno only, and provide TwitchDownloaderCLI manually via `PATH` or `AUTOCLIPPER_TWITCH_DOWNLOADER_PATH` if needed.
 
 **Useful options:**
 
@@ -131,6 +133,7 @@ Windows ARM64 has no official upstream `TwitchDownloaderCLI` release; pass `--to
 uv run autoclipper setup-tools                    # install missing tools (idempotent; skips verified copies)
 uv run autoclipper setup-tools --force            # re-download and verify all tools
 uv run autoclipper setup-tools --tool ffmpeg      # install FFmpeg/FFprobe only
+uv run autoclipper setup-tools --tool deno        # install Deno only (YouTube links)
 uv run autoclipper setup-tools --show-urls        # list pinned URLs, filenames, SHA-256s and licenses
 uv run autoclipper setup-tools --from-dir ./pkg   # offline install from pre-downloaded archives (SHA-256 verified)
 ```
@@ -230,7 +233,7 @@ An untracked `.env` is convenient for local development. A shared worker or host
 - `AUTOCLIPPER_CHAT_PROGRESS` (default `true`) makes `autoclipper serve` read TwitchDownloaderCLI's `Downloading N%` status lines while a job downloads the chat replay, so the progress page shows the chat step's percentage and the time left follows it (#333). Only the number is read; nothing from the tool's output is logged. Set it to `0` (or `false`) to run the tool exactly as before, with no percentage: the kill switch if a tool version's output ever causes trouble. Restart `autoclipper serve` after changing it.
 - `AUTOCLIPPER_WHISPER_MODEL` is the faster-whisper model used for captions (`tiny`, `base`, `small`, …; default `base`). Captions need the optional extra: `uv sync --extra captions`. The model downloads on first use.
 - `AUTOCLIPPER_TOOLS_DIR` overrides AutoClipper's per-user managed tools folder (default: `%LOCALAPPDATA%\AutoClipper\tools` on Windows, `~/Library/Application Support/AutoClipper/tools` on macOS, `$XDG_DATA_HOME/autoclipper/tools` or `~/.local/share/autoclipper/tools` on Linux).
-- `AUTOCLIPPER_FFMPEG_PATH`, `AUTOCLIPPER_FFPROBE_PATH` and `AUTOCLIPPER_TWITCH_DOWNLOADER_PATH` optionally point to explicit executable paths. Tool discovery checks explicit config path → managed tools folder → `PATH`.
+- `AUTOCLIPPER_FFMPEG_PATH`, `AUTOCLIPPER_FFPROBE_PATH`, `AUTOCLIPPER_TWITCH_DOWNLOADER_PATH` and `AUTOCLIPPER_DENO_PATH` optionally point to explicit executable paths. Tool discovery checks explicit config path → managed tools folder → `PATH`.
 - **Malformed lines:** a line python-dotenv can't parse (for example an unclosed quote), or a `.env` that isn't UTF-8, stops every command with exit code 1 and the line number. AutoClipper never skips the line and falls back to a default.
 - `.env` may only contain AutoClipper's variables, so a misspelled name is caught. An invalid value or an unknown name stops every command with `Error: invalid settings ...` and exit code 1. The message names the variable but never shows its value.
 

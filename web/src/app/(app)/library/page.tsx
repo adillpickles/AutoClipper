@@ -8,7 +8,7 @@ import { MainContent } from "@/components/shell/main-content";
 export const metadata: Metadata = {
   title: "Library",
   description:
-    "Every analyzed Twitch VOD: open its results or progress, see it by channel, and delete what you no longer need.",
+    "Every analyzed stream or video: open its results or progress, see it by channel, and delete what you no longer need.",
 };
 
 export default function LibraryPage() {

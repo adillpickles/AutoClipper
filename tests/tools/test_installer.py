@@ -472,9 +472,25 @@ def test_cli_setup_tools_show_urls_prints_pinned_metadata(
     assert "linux-x86_64" in result.output
     assert "FFmpeg & FFprobe" in result.output
     assert "TwitchDownloaderCLI" in result.output
+    assert "Deno" in result.output
     assert "sha256:" in result.output
     assert "GPL-3.0" in result.output
     assert "MIT" in result.output
+
+
+def test_cli_setup_tools_can_pick_just_deno(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "autoclipper.tools.manifest.detect_platform",
+        lambda: PlatformKey("windows", "x86_64"),
+    )
+
+    result = cli_runner.invoke(app, ["setup-tools", "--tool", "deno", "--show-urls"])
+
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    assert "Deno" in result.output
+    assert "deno-x86_64-pc-windows-msvc.zip" in result.output
+    assert "FFmpeg" not in result.output
+    assert "TwitchDownloaderCLI" not in result.output
 
 
 def test_cli_setup_tools_offline_install_and_re_run(

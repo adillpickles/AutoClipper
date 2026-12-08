@@ -12,7 +12,7 @@ import re
 import threading
 from enum import IntEnum, StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, cast
+from typing import TYPE_CHECKING, Annotated, Any, Final, cast
 
 import typer
 
@@ -34,6 +34,7 @@ from autoclipper.eval.harness import (
 )
 from autoclipper.ffmpeg import FFmpegError
 from autoclipper.fsutil import replace_with_retry
+from autoclipper.ingest.media import video_path_key
 from autoclipper.labels.annotations import LABEL_RULES_VERSION
 from autoclipper.labels.dataset import build_dataset as build_labeled_dataset
 from autoclipper.logging import configure_logging
@@ -50,6 +51,7 @@ if TYPE_CHECKING:
 
     from autoclipper.export.captions import CaptionOptions
     from autoclipper.schemas import ClipLength
+    from autoclipper.tools.manifest import ToolGroup
 
 
 # Report folder names: one path segment, safe on every OS.
@@ -844,7 +846,8 @@ def highlights(
             raise typer.Exit(ExitCode.USER_ERROR)
     settings = get_settings()
     video_id = analysis.vod.video_id
-    target = out or settings.artifacts_dir / "highlights" / f"autoclipper_{video_id}_highlights.mp4"
+    name = f"autoclipper_{video_path_key(video_id)}_highlights.mp4"  # case-safe (#376)
+    target = out or settings.artifacts_dir / "highlights" / name
     try:
         chosen = resolve_segments(
             analysis,
@@ -932,7 +935,10 @@ def _export_name(video: Path, start: float, end: float) -> str:
 
 @app.command()
 def ingest(
-    vod: Annotated[str, typer.Argument(help="A Twitch VOD link or numeric video ID.")],
+    vod: Annotated[
+        str,
+        typer.Argument(help="A Twitch VOD link or numeric video ID, or a YouTube video link."),
+    ],
     media: Annotated[
         Path | None,
         typer.Option(
@@ -942,15 +948,18 @@ def ingest(
         ),
     ] = None,
 ) -> None:
-    """Download everything one VOD needs: metadata, viewer clips, chat and audio."""
+    """Download everything one VOD needs: metadata, viewer clips, chat and audio.
+
+    For a YouTube video: its details, "Most replayed" curve, audio and video (no chat or clips).
+    """
     from autoclipper.config import MissingSettingError
     from autoclipper.ingest.twitch_api import HelixClient
     from autoclipper.ingest.vod import IngestTools, ingest_vod
-    from autoclipper.schemas import parse_vod
+    from autoclipper.schemas import invalid_vod_message, parse_vod
 
     video_id = parse_vod(vod)
     if video_id is None:
-        typer.echo("Error: that isn't a Twitch VOD link or video ID", err=True)
+        typer.echo(f"Error: {invalid_vod_message(vod)}", err=True)
         raise typer.Exit(ExitCode.USER_ERROR)
     if media is not None and not media.is_file():
         typer.echo(f"Error: media file not found: {media}", err=True)
@@ -1038,7 +1047,10 @@ def parse_range(text: str) -> tuple[float | None, float | None]:
 
 @app.command()
 def analyze(
-    vod: Annotated[str, typer.Argument(help="A Twitch VOD link or numeric video ID.")],
+    vod: Annotated[
+        str,
+        typer.Argument(help="A Twitch VOD link or numeric video ID, or a YouTube video link."),
+    ],
     video: Annotated[
         Path | None,
         typer.Option(
@@ -1133,11 +1145,11 @@ def analyze(
     from autoclipper.models.base import ScorerError
     from autoclipper.models.ranking_rules import RankingRulesError, resolve_ranking_rules
     from autoclipper.models.title_polish import title_polisher_config
-    from autoclipper.schemas import MIN_RANGE_S, CreateJobRequest, parse_vod
+    from autoclipper.schemas import MIN_RANGE_S, CreateJobRequest, invalid_vod_message, parse_vod
 
     video_id = parse_vod(vod)
     if video_id is None:
-        typer.echo("Error: invalid_vod_link: that isn't a Twitch VOD link or video ID", err=True)
+        typer.echo(f"Error: invalid_vod_link: {invalid_vod_message(vod)}", err=True)
         raise typer.Exit(ExitCode.USER_ERROR)
     if speech_top_n is not None and not speech_features:
         typer.echo("Error: --speech-top-n requires --speech-features", err=True)
@@ -1260,6 +1272,14 @@ class SetupToolOption(StrEnum):
 
     FFMPEG = "ffmpeg"
     TWITCH_DOWNLOADER = "twitch-downloader"
+    DENO = "deno"
+
+
+_SETUP_TOOL_GROUPS: Final[dict[SetupToolOption, "ToolGroup"]] = {
+    SetupToolOption.FFMPEG: "ffmpeg",
+    SetupToolOption.TWITCH_DOWNLOADER: "twitch_downloader",
+    SetupToolOption.DENO: "deno",
+}
 
 
 def _format_mb(n_bytes: int) -> str:
@@ -1305,7 +1325,10 @@ def setup_tools(
         ),
     ] = False,
 ) -> None:
-    """Download and verify pinned FFmpeg/FFprobe and TwitchDownloaderCLI builds."""
+    """Download and verify pinned FFmpeg/FFprobe, TwitchDownloaderCLI and Deno builds.
+
+    Deno is the JavaScript runtime yt-dlp needs to read YouTube links.
+    """
     from autoclipper.tools.discovery import effective_tools_dir
     from autoclipper.tools.installer import InstallProgress, ToolInstallError, install_tools
     from autoclipper.tools.manifest import (
@@ -1317,12 +1340,7 @@ def setup_tools(
     )
 
     selected: tuple[ToolGroup, ...] = (
-        ALL_TOOL_GROUPS
-        if not tool
-        else tuple(
-            "twitch_downloader" if t == SetupToolOption.TWITCH_DOWNLOADER else "ffmpeg"
-            for t in tool
-        )
+        ALL_TOOL_GROUPS if not tool else tuple(_SETUP_TOOL_GROUPS[t] for t in tool)
     )
 
     if show_urls:

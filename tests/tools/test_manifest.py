@@ -104,3 +104,23 @@ def test_detect_platform_checks_linux_glibc_baseline(
     else:
         with pytest.raises(UnsupportedPlatformError, match=r"glibc >= 2\.28"):
             detect_platform(sys_platform="linux", machine="x86_64", libc_ver=libc_ver)
+
+
+@pytest.mark.parametrize(
+    "plat",
+    [
+        PlatformKey("windows", "x86_64"),
+        PlatformKey("windows", "arm64"),
+        PlatformKey("macos", "arm64"),
+        PlatformKey("macos", "x86_64"),
+        PlatformKey("linux", "x86_64"),
+        PlatformKey("linux", "arm64"),
+    ],
+)
+def test_deno_is_pinned_for_every_supported_platform(plat: PlatformKey) -> None:
+    spec = get_tool_spec("deno", plat)
+    assert spec.license == "MIT"
+    assert spec.binary_names == (("deno.exe",) if plat.os == "windows" else ("deno",))
+    (artifact,) = spec.artifacts
+    assert artifact.url.startswith("https://github.com/denoland/deno/releases/download/v")
+    assert artifact.url.endswith(".zip")

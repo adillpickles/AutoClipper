@@ -33,11 +33,19 @@ from autoclipper.ingest.twitch_api import (
     Vod,
     resolve_thumbnail_url,
 )
+from autoclipper.ingest.youtube import (
+    InfoFetcher,
+    YouTubeLookupError,
+    fetch_youtube_video,
+    to_broadcaster,
+)
 from autoclipper.schemas import (
     ChannelInfo,
     ChannelVod,
     ChannelVodsResponse,
     VodInfo,
+    invalid_vod_message,
+    is_youtube_video_id,
     parse_channel,
     parse_vod,
 )
@@ -321,8 +329,12 @@ def lookup_vod(
     *,
     helix_factory: HelixFactory | None = None,
     shared_helix: _SharedHelix | None = None,
+    youtube_info: InfoFetcher | None = None,
 ) -> VodInfo:
     """Resolve a VOD link or ID to what the setup page shows about it (§ 3.10, #259).
+
+    A YouTube link (#376) is read with yt-dlp (`youtube_info`, default yt-dlp itself) instead of
+    Twitch, outside mock mode.
 
     Raises:
         ApiException: ``422 invalid_vod_link``, ``404 vod_unavailable``, ``422
@@ -330,12 +342,9 @@ def lookup_vod(
     """
     video_id = parse_vod(vod)
     if video_id is None:
-        raise ApiException(
-            422,
-            "invalid_vod_link",
-            "That isn't a Twitch VOD link. Paste a link like twitch.tv/videos/<id> or just the "
-            "numeric ID.",
-        )
+        raise ApiException(422, "invalid_vod_link", invalid_vod_message(vod))
+    if is_youtube_video_id(video_id) and service.job_runner != "mock":
+        return _lookup_youtube(service, video_id, youtube_info)
     if helix_factory is None and service.job_runner == "mock":
         outcome = mock.vod_lookup_for(
             video_id, existing_job_id=service.done_jobs_by_video().get(video_id)
@@ -430,6 +439,36 @@ def lookup_vod(
     return info.model_copy(update=service.vod_lookup_jobs(video.video_id))
 
 
+def _lookup_youtube(
+    service: MockService, video_id: str, youtube_info: InfoFetcher | None
+) -> VodInfo:
+    """A YouTube video's details for the setup page, read with yt-dlp (#376)."""
+    try:
+        video = fetch_youtube_video(video_id, fetch_info=youtube_info)
+    except YouTubeLookupError as exc:
+        log.warning("youtube lookup failed video_id=%s problem=%s: %s", video_id, exc.problem, exc)
+        if exc.problem == "unavailable":
+            raise ApiException(404, mock.VOD_UNAVAILABLE.code, exc.message) from None
+        if exc.problem == "unsupported":
+            raise ApiException(422, mock.VOD_UNSUPPORTED.code, exc.message) from None
+        raise ApiException(502, "upstream_unavailable", exc.message) from None
+    channel = to_broadcaster(video)
+    info = VodInfo(
+        video_id=video.video_id,
+        title=video.title,
+        broadcaster_id=channel.broadcaster_id,
+        broadcaster_login=channel.login,
+        broadcaster_display_name=channel.display_name,
+        profile_image_url=None,
+        created_at=video.created_at,
+        duration_s=video.duration_s,
+        thumbnail_url=video.thumbnail_url,
+        existing_job_id=None,
+    )
+    service.remember_vod_info(info)
+    return info.model_copy(update=service.vod_lookup_jobs(video.video_id))
+
+
 class _close_on_exit:
     """Small context manager that closes a one-shot `_SharedHelix`."""
 
@@ -449,14 +488,22 @@ def register_channel_routes(
     *,
     api_prefix: str,
     helix_factory: HelixFactory | None = None,
+    youtube_info: InfoFetcher | None = None,
 ) -> Callable[[], None]:
-    """Register channel browsing routes on `app` and return a shutdown callback."""
+    """Register channel browsing routes on `app` and return a shutdown callback.
+
+    `youtube_info` reads a YouTube page's details for ``/vods/lookup`` (default: yt-dlp).
+    """
     shared_helix = _SharedHelix() if helix_factory is None else None
 
     @app.get(f"{api_prefix}/vods/lookup", response_model=VodInfo)
     def get_vod_lookup(query: Annotated[VodLookupQuery, Query()]) -> Response:
         info = lookup_vod(
-            service, query.vod, helix_factory=helix_factory, shared_helix=shared_helix
+            service,
+            query.vod,
+            helix_factory=helix_factory,
+            shared_helix=shared_helix,
+            youtube_info=youtube_info,
         )
         return Response(
             content=info.model_dump_json(),

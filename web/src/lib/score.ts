@@ -3,6 +3,8 @@
 // The pipeline grades every moment itself (`docs/ml/scores-and-grades.md`): each candidate
 // carries `display_score`, 0–100 on a fixed scale, and `grades` for Chat, Audio and Viewer
 // clips, each a letter A–D (or `null` when the signal wasn't available) with one plain note.
+// A YouTube video has no chat or viewer clips: its moments show Most replayed (when YouTube has
+// that curve) and Audio instead (#376).
 // This module shows those as they are. The score never depends on the other moments of the
 // result, and it is never a percentage or a chance.
 //
@@ -20,6 +22,7 @@ import type {
   Candidate,
   SignalGrade as ServerGrade,
 } from "@/lib/api/types";
+import { isYouTubeVideoId } from "@/lib/api/vod";
 
 // --- The scale (the same constants as `autoclipper.models.explain`) -----------------------------
 
@@ -124,18 +127,22 @@ export interface ClipContext {
   warnings?: readonly Pick<AnalysisWarning, "code">[];
   n_viewer_clips_total?: number | null;
   duration_s?: number;
+  /** A YouTube video's result: no chat or viewer clips to grade. */
+  youtube?: boolean;
 }
 
 /** The `ClipContext` of a result. */
 export function clipContextOf(
   result: Pick<AnalysisResult, "warnings" | "n_viewer_clips_total"> & {
-    vod: Pick<AnalysisResult["vod"], "duration_s">;
+    vod: Pick<AnalysisResult["vod"], "duration_s"> &
+      Partial<Pick<AnalysisResult["vod"], "video_id">>;
   },
 ): ClipContext {
   return {
     warnings: result.warnings,
     n_viewer_clips_total: result.n_viewer_clips_total,
     duration_s: result.vod.duration_s,
+    youtube: isYouTubeVideoId(result.vod.video_id),
   };
 }
 
@@ -233,15 +240,19 @@ export type GradeFamily = "chat" | "audio" | "viewer_clips";
 
 const FAMILIES: readonly GradeFamily[] = ["chat", "audio", "viewer_clips"];
 
-const LABEL: Record<GradeFamily, SignalGrade["label"]> = {
+/** A family the list can show: the three above, or YouTube's Most replayed. */
+export type ShownFamily = GradeFamily | "most_replayed";
+
+const LABEL: Record<ShownFamily, SignalGrade["label"]> = {
   chat: "Chat",
   audio: "Audio",
   viewer_clips: "Viewer clips",
+  most_replayed: "Most replayed",
 };
 
 export interface SignalGrade {
-  family: GradeFamily;
-  label: "Chat" | "Audio" | "Viewer clips";
+  family: ShownFamily;
+  label: "Chat" | "Audio" | "Viewer clips" | "Most replayed";
   grade: Grade;
   /** One plain line saying why it got that grade, or why the signal wasn't available. */
   reason: string;
@@ -292,17 +303,27 @@ type GradedCandidate = Partial<
  * a result saved before them, the approximation above with notes in the same plain words.
  * `context` is the result's (`clipContextOf`), or just its warnings; for older results it tells
  * a family that never arrived from one that wasn't measured here, and measures viewer clips
- * against the VOD's.
+ * against the VOD's. A YouTube video's moments show Most replayed (when graded) and Audio only:
+ * YouTube has no chat replay or viewer clips.
  */
 export function gradesFor(
   candidate: GradedCandidate,
   context?: Warnings | ClipContext,
 ): SignalGrade[] {
   const server = candidate.grades;
+  const resolved = contextOf(context);
+  if (server && (resolved.youtube || server.most_replayed)) {
+    const shown: ShownFamily[] = server.most_replayed
+      ? ["most_replayed", "audio"]
+      : ["audio"];
+    return shown.map((family) =>
+      fromServer(family, server[family] ?? undefined),
+    );
+  }
   if (server) {
     return FAMILIES.map((family) => fromServer(family, server[family]));
   }
-  const estimate = estimatedGrades(candidate, contextOf(context));
+  const estimate = estimatedGrades(candidate, resolved);
   return FAMILIES.map((family) => ({
     family,
     label: LABEL[family],
@@ -312,7 +333,7 @@ export function gradesFor(
 }
 
 function fromServer(
-  family: GradeFamily,
+  family: ShownFamily,
   grade: ServerGrade | undefined,
 ): SignalGrade {
   const letter = grade?.grade;
