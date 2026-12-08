@@ -17,9 +17,9 @@ import { FilmIcon, PlayIcon } from "@/components/ui/icons";
 import { MediaChip } from "@/components/ui/media-tile";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { JobSummary } from "@/lib/api/types";
-import { watchPage } from "@/lib/api/vod";
+import { isYouTubeVideoId, watchPage } from "@/lib/api/vod";
 import { formatTime } from "@/lib/format";
-import { libraryUrl } from "@/lib/library";
+import { libraryUrl, YOUTUBE_CHANNEL_PREFIX } from "@/lib/library";
 
 /** The header's glow spans the page column: from its own box out to the column's edges. */
 const GLOW_INSET = {
@@ -181,9 +181,14 @@ function VodHeading({
 }) {
   const title = summary?.title || `VOD ${videoId}`;
   const channel = summary?.broadcaster_display_name ?? null;
-  // The library narrows to a channel by its login or broadcaster ID (`?channel=`).
-  const channelKey =
-    summary?.broadcaster_login ?? summary?.broadcaster_id ?? null;
+  // The library narrows to a channel by its login or broadcaster ID (`?channel=`); a YouTube
+  // channel by its `yt:` key, so it never matches a Twitch login (#376).
+  const youtube = isYouTubeVideoId(videoId);
+  const channelId =
+    summary?.broadcaster_id ?? summary?.broadcaster_login ?? null;
+  const channelKey = youtube
+    ? channelId && `${YOUTUBE_CHANNEL_PREFIX}${channelId}`
+    : (summary?.broadcaster_login ?? summary?.broadcaster_id ?? null);
   const duration = summary?.duration_s ? formatTime(summary.duration_s) : null;
   const channelName = channel && (
     <>

@@ -64,6 +64,7 @@ import {
 } from "@/lib/clip-export";
 import { analysisRange, rankedRange } from "@/lib/format";
 import { isTrimReset, rememberedTrims, type SavedTrim } from "@/lib/job-state";
+import { channelParam } from "@/lib/library";
 import {
   blockInSample,
   isSampleMode,
@@ -497,7 +498,7 @@ function ResultsView({
       <ResultsHeader
         vod={vod}
         thumbnailUrl={thumbnailUrl}
-        channelLogin={summary?.broadcaster_login}
+        channel={summary ? channelParam(summary) : null}
         avatarUrl={summary?.profile_image_url}
         reused={reused}
         range={analysisRange(rankedRange(result, options), vod.duration_s)}

@@ -48,20 +48,20 @@ export function ResultsBackLink({ jobId }: { jobId: string | null }) {
 }
 
 /**
- * Where the Library lists this channel's analyses, by its login (`?channel=` expects one); null
- * without a login, where there's nothing to link to.
+ * Where the Library lists this channel's analyses, by its `?channel=` value (`channelParam`: a
+ * Twitch login or a YouTube channel's key); null without one, where there's nothing to link to.
  */
 export function channelLibraryHref(
-  login: string | null | undefined,
+  channel: string | null | undefined,
 ): string | null {
-  const trimmed = login?.trim();
+  const trimmed = channel?.trim();
   return trimmed ? `/library?channel=${encodeURIComponent(trimmed)}` : null;
 }
 
 export function ResultsHeader({
   vod,
   thumbnailUrl,
-  channelLogin,
+  channel: channelValue,
   avatarUrl,
   reused,
   range = null,
@@ -72,7 +72,8 @@ export function ResultsHeader({
   /** The part of the VOD analyzed ("30:00–50:00 (20 min)"), or null for the whole stream. */
   range?: string | null;
   thumbnailUrl: string | null;
-  channelLogin?: string | null;
+  /** The channel's `?channel=` value in the Library (`channelParam`). */
+  channel?: string | null;
   avatarUrl?: string | null;
   /** The server opened an earlier finished analysis of this VOD. */
   reused: boolean;
@@ -85,7 +86,7 @@ export function ResultsHeader({
       ? "Watch the video on YouTube"
       : "Watch the VOD on Twitch";
   const channel = vod.broadcaster_display_name;
-  const channelHref = channelLibraryHref(channelLogin);
+  const channelHref = channelLibraryHref(channelValue);
   const channelName = channel && (
     <>
       <Avatar src={avatarUrl} name={channel} size="sm" decorative />

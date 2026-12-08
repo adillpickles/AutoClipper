@@ -33,6 +33,7 @@ import {
   type DrawnMarker,
   type Explanation,
   type Span,
+  scoresAddUpSignals,
 } from "@/lib/how-it-works";
 import {
   fixed,
@@ -117,6 +118,8 @@ function stageLine(stage: Stage, e: Explanation): string {
 /** The Score stage's sentence: only the signals that went into this result's scores. */
 function scoreLine(e: Explanation): string {
   if (e.scoredFrom === "random") return "Each piece gets a random score.";
+  if (e.scoredFrom === "most_replayed")
+    return "Each piece is scored by how often YouTube viewers replayed it (its Most replayed data).";
   const what = {
     chat_and_voice: [
       "chat and voice",
@@ -629,26 +632,23 @@ export function StreamExample({
         {readout}
       </p>
 
-      {formula &&
-        hasSignals(formula) &&
-        !e.trainedModel &&
-        e.scoredFrom !== "random" && (
-          <div
-            className="flex flex-col gap-2 rounded-card bg-surface-panel p-3"
-            data-testid="piece-formula"
-          >
-            <p className="text-2xs text-ink-tertiary tabular-nums">
-              {formatTime(formula.startS)}–{formatTime(formula.endS)}
+      {formula && hasSignals(formula) && scoresAddUpSignals(e) && (
+        <div
+          className="flex flex-col gap-2 rounded-card bg-surface-panel p-3"
+          data-testid="piece-formula"
+        >
+          <p className="text-2xs text-ink-tertiary tabular-nums">
+            {formatTime(formula.startS)}–{formatTime(formula.endS)}
+          </p>
+          <PointsBars e={e} math={formula} />
+          {formula.rule && (
+            <p className="text-sm text-ink-secondary">
+              Lowered to {fixed(formula.final)}: {ruleWords(formula.rule.flags)}
+              .
             </p>
-            <PointsBars e={e} math={formula} />
-            {formula.rule && (
-              <p className="text-sm text-ink-secondary">
-                Lowered to {fixed(formula.final)}:{" "}
-                {ruleWords(formula.rule.flags)}.
-              </p>
-            )}
-          </div>
-        )}
+          )}
+        </div>
+      )}
 
       {stage === "pick" && e.picks.length > 0 && (
         <div

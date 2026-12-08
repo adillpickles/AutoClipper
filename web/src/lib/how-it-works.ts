@@ -79,8 +79,12 @@ export interface ClipPick {
   source: CandidateSource;
 }
 
-/** What the result's scorer scored the pieces from. */
-export type ScoredFrom = "chat_and_voice" | "chat" | "voice" | "random";
+/**
+ * What the result's scorer scored the pieces from. `most_replayed` is a YouTube video ranked by
+ * how often its viewers replayed each part (#376), not by its chat or voice.
+ */
+export type ScoredFrom =
+  "chat_and_voice" | "chat" | "voice" | "random" | "most_replayed";
 
 export interface Explanation {
   durationS: number;
@@ -313,11 +317,27 @@ export function scoredFrom(
 ): ScoredFrom {
   const name = result.scorer?.name;
   if (name === "random") return "random";
+  if (name === "most_replayed") return "most_replayed";
   if (name === "chat_spike") return "chat";
   if (name === "loudness") return "voice";
   if (result.activity && hasChat !== hasVoice)
     return hasChat ? "chat" : "voice";
   return "chat_and_voice";
+}
+
+/**
+ * Whether a result's scores are its pieces' chat and voice points added up (the shipped rules),
+ * so the points pictures explain them. Not for a trained model, random scores or YouTube's Most
+ * replayed (#376), whose scores come from elsewhere.
+ */
+export function scoresAddUpSignals(
+  e: Pick<Explanation, "trainedModel" | "scoredFrom">,
+): boolean {
+  return (
+    !e.trainedModel &&
+    e.scoredFrom !== "random" &&
+    e.scoredFrom !== "most_replayed"
+  );
 }
 
 /**

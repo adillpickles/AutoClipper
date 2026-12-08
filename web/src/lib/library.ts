@@ -10,6 +10,7 @@ import type {
   Progress,
   State,
 } from "@/lib/api/types";
+import { isYouTubeVideoId } from "@/lib/api/vod";
 import { localFileName } from "@/lib/format";
 
 /** The three ways to look at the library. Gallery is the default. */
@@ -94,8 +95,12 @@ export function jobHref(job: Pick<JobSummary, "job_id">): string {
   return `/jobs/${encodeURIComponent(job.job_id)}/results`;
 }
 
-/** The channel's own page (its VODs on Twitch, tracking), or null without a known login. */
+/**
+ * The channel's own page (its VODs on Twitch, tracking), or null without a known login. The
+ * Channels page is Twitch's only: a YouTube channel has none (#376).
+ */
 export function channelPageHref(job: JobSummary): string | null {
+  if (isYouTubeVideoId(job.video_id)) return null;
   const login = job.broadcaster_login?.trim();
   return login ? `/channels?channel=${encodeURIComponent(login)}` : null;
 }
@@ -260,17 +265,39 @@ export function jobPercent(progress: Progress | null): number | null {
 /** The key of jobs whose channel isn't known (a local file before its metadata, a gone VOD). */
 export const NO_CHANNEL = "none";
 
-/** Which channel a job belongs to: its broadcaster ID, else its login, else `NO_CHANNEL`. */
+/** What starts a YouTube channel's key: Twitch logins and IDs never contain `:` (#376). */
+export const YOUTUBE_CHANNEL_PREFIX = "yt:";
+
+/**
+ * Which channel a job belongs to: its broadcaster ID, else its login, else `NO_CHANNEL`. A
+ * YouTube channel's key is `yt:` and its channel ID, so a YouTube handle that matches a Twitch
+ * login is never the same channel (#376).
+ */
 export function channelKey(job: JobSummary): string {
-  return job.broadcaster_id || job.broadcaster_login || NO_CHANNEL;
+  const id = job.broadcaster_id || job.broadcaster_login;
+  if (!id) return NO_CHANNEL;
+  return isYouTubeVideoId(job.video_id) ? `${YOUTUBE_CHANNEL_PREFIX}${id}` : id;
 }
 
 /**
- * Whether a job is of the channel named by a `?channel=` value: its login (any case), its
- * broadcaster ID, or `NO_CHANNEL` for jobs without one.
+ * The `?channel=` value that names a job's channel: a Twitch channel's login, a YouTube
+ * channel's `yt:` key, or null when neither is known.
+ */
+export function channelParam(job: JobSummary): string | null {
+  if (isYouTubeVideoId(job.video_id)) {
+    const key = channelKey(job);
+    return key === NO_CHANNEL ? null : key;
+  }
+  return job.broadcaster_login?.trim() || null;
+}
+
+/**
+ * Whether a job is of the channel named by a `?channel=` value: a Twitch channel's login (any
+ * case) or broadcaster ID, a YouTube channel's `yt:` key, or `NO_CHANNEL` for jobs without one.
  */
 export function matchesChannel(job: JobSummary, value: string): boolean {
   if (value === NO_CHANNEL) return channelKey(job) === NO_CHANNEL;
+  if (isYouTubeVideoId(job.video_id)) return channelKey(job) === value;
   return (
     job.broadcaster_id === value ||
     (job.broadcaster_login ?? "").toLowerCase() === value.toLowerCase()
@@ -316,7 +343,7 @@ export function groupByChannel(jobs: readonly JobSummary[]): ChannelGroup[] {
     if (!group) {
       groups.set(key, {
         key,
-        param: job.broadcaster_login || key,
+        param: channelParam(job) ?? key,
         name: key === NO_CHANNEL ? UNKNOWN_CHANNEL_NAME : channelName(job),
         avatarUrl: job.profile_image_url ?? null,
         href: key === NO_CHANNEL ? null : channelPageHref(job),
@@ -337,9 +364,7 @@ export function groupByChannel(jobs: readonly JobSummary[]): ChannelGroup[] {
     } else if (!group.avatarUrl && job.profile_image_url) {
       group.avatarUrl = job.profile_image_url;
     }
-    if (group.param === key && job.broadcaster_login) {
-      group.param = job.broadcaster_login;
-    }
+    if (group.param === key) group.param = channelParam(job) ?? key;
   }
   return [...groups.values()].sort((a, b) => {
     if ((a.key === NO_CHANNEL) !== (b.key === NO_CHANNEL)) {
