@@ -1,7 +1,7 @@
 """Tests for the pytest configuration in pyproject.toml and tests/conftest.py.
 
-Live tests stay out of default runs, and FFmpeg tests skip locally but fail in CI when FFmpeg is
-missing.
+Live tests stay out of default runs, FFmpeg tests skip locally but fail in CI when FFmpeg is
+missing, and passing tests' temporary files are cleaned up.
 
 Each test runs a throwaway pytest session in a subprocess (`_run_pytest`), never in this process.
 An in-process session shares the garbage collector, warning filters and unraisable-exception hook
@@ -47,19 +47,19 @@ def _clean_child_environment(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
-def _run_pytest(pytester: pytest.Pytester, *args: str) -> pytest.RunResult:
+def _run_pytest(pytester: pytest.Pytester, *args: str, workers: int = 0) -> pytest.RunResult:
     """Run pytest on `pytester`'s project in a fresh interpreter.
 
     `runpytest_subprocess` gives the child its own ``--basetemp`` inside the project. The cache
     provider is off so children never share or write a ``.pytest_cache``, and a JUnit report
-    records each test's outcome for `_passed_test_names`. ``-n 0`` overrides the parallel default
-    from the copied config, so each child is a single process and its output reads as before.
+    records each test's outcome for `_passed_test_names`. The child runs in a single process by
+    default, overriding the copied config's parallel default.
     """
     return pytester.runpytest_subprocess(
         "-p",
         "no:cacheprovider",
         "-n",
-        "0",
+        str(workers),
         f"--junitxml={pytester.path / JUNIT_XML}",
         *args,
         timeout=SUBPROCESS_TIMEOUT_S,
@@ -135,6 +135,30 @@ def test_default_run_deselects_live_tests(project: pytest.Pytester) -> None:
 
     result.assert_outcomes(passed=1, deselected=1)
     assert _passed_test_names(project) == ["test_offline"]
+
+
+@pytest.mark.parametrize("workers", [0, 2])
+def test_tmp_path_is_retained_only_for_failing_tests(
+    project: pytest.Pytester, workers: int
+) -> None:
+    project.makepyfile(
+        test_retention="""
+        def test_passing(tmp_path):
+            (tmp_path / "passing.txt").write_text("discard me", encoding="utf-8")
+
+
+        def test_failing(tmp_path):
+            (tmp_path / "failing.txt").write_text("debug evidence", encoding="utf-8")
+            raise AssertionError("intentional failure")
+        """
+    )
+
+    result = _run_pytest(project, "test_retention.py", workers=workers)
+
+    result.assert_outcomes(passed=1, failed=1)
+    assert not list(project.path.rglob("passing.txt"))
+    (retained,) = project.path.rglob("failing.txt")
+    assert retained.read_text(encoding="utf-8") == "debug evidence"
 
 
 def test_marker_expression_live_selects_only_live_tests(project: pytest.Pytester) -> None:
