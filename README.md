@@ -78,11 +78,11 @@ How often the top 10 caught each stream's 5 most-viewed viewer clips, on 20 stre
 
 **Windows 10 or 11:** download [`AutoClipper-Setup.exe`](https://github.com/adillpickles/AutoClipper/releases/latest/download/AutoClipper-Setup.exe) and run it. The [Windows guide](docs/user/windows-app.md) covers the "Windows protected your PC" prompt and adding your Twitch keys.
 
-**From source** (macOS, Linux or Windows). You need [Git](https://git-scm.com/), [uv](https://docs.astral.sh/uv/) and [Node.js 24](https://nodejs.org/). One command installs the rest, including FFmpeg, and opens the app:
+**From source** (macOS, Linux or Windows). You need [Git](https://git-scm.com/), [uv](https://docs.astral.sh/uv/) and [Node.js 24](https://nodejs.org/). On Windows, double-click `scripts/demo.cmd`. Elsewhere, one command installs the rest, including FFmpeg, and opens the app:
 
 ```bash
 bash scripts/demo.sh                                        # macOS, Linux
-powershell -ExecutionPolicy Bypass -File scripts/demo.ps1   # Windows
+powershell -ExecutionPolicy Bypass -File scripts/demo.ps1   # Windows, from a terminal
 ```
 
 Or step by step:
