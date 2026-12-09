@@ -55,7 +55,7 @@ APP_MODEL_URL: Final = (
     f"https://github.com/adillpickles/AutoClipper/releases/download/{APP_MODEL_TAG}/"
     f"{APP_MODEL_ID}.zip"
 )
-APP_MODEL_SHA256: Final = "TBD"
+APP_MODEL_SHA256: Final = "22be777cdfd4b1f6b24526db03f2fce1259e2cc322157cb888dde945882810e4"
 """SHA-256 of the release asset, as scripts/build_app_model.py printed it."""
 APP_FILE: Final = "app.json"
 SOURCE_FILE: Final = ".source-sha256"
