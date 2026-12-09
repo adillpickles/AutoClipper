@@ -6370,7 +6370,7 @@ def test_serve_passes_the_configured_title_polisher_to_pipeline_jobs(
     monkeypatch: pytest.MonkeyPatch, samples: SampleMedia
 ) -> None:
     """With AUTOCLIPPER_TITLE_LLM_* set, the API's analysis runs with the polisher (#65);
-    without them it runs plain `analyze_vod`."""
+    without them it runs `analyze_vod` with only the app's model (#47)."""
     import functools
 
     import uvicorn
@@ -6405,10 +6405,13 @@ def test_serve_passes_the_configured_title_polisher_to_pipeline_jobs(
     assert CliRunner().invoke(cli, ["serve", "--lexicon", str(lexicon)]).exit_code == 0
 
     plain, polished = seen
-    assert plain is analyze_vod
+    assert isinstance(plain, functools.partial)
+    assert plain.func is analyze_vod
+    assert set(plain.keywords) == {"app_model"}
     assert isinstance(polished, functools.partial)
     assert polished.func is analyze_vod
     assert polished.keywords["title_polisher"].model == "local"
+    assert "app_model" in polished.keywords
 
 
 def test_closing_the_service_stops_the_downloads_its_jobs_would_try_again(
