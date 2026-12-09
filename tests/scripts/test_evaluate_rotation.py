@@ -416,3 +416,123 @@ def test_rotation_keeps_the_test_streamer_out() -> None:
         rotate_validation(fold, "s0")
     with pytest.raises(ValueError, match="non-test"):
         rotate_validation(fold, "unknown")
+
+
+EXP008 = ROOT / "experiments/exp-008-lightgbm-5-seed/config.yaml"
+
+
+def exp008(**changes: object) -> evaluate_rotation.RotationConfig:
+    raw = yaml.safe_load(EXP008.read_bytes())
+    raw.update(changes)
+    return evaluate_rotation.RotationConfig.model_validate(raw)
+
+
+def test_exp008_config_is_exp007s_untuned_lightgbm_with_the_shipped_rules() -> None:
+    loaded = exp008()
+    untuned = config().models["lightgbm_defaults"].params
+    assert loaded.ranking_rules == load_ranking_rules(ROOT / "configs/ranking.yaml")
+    assert loaded.training_seeds == (0, 1, 2, 3, 4)
+    assert loaded.candidate_params == config().candidate_params
+    for name, rules in (("lightgbm_5seed", False), ("lightgbm_5seed_rules", True)):
+        spec = loaded.models[name]
+        assert (spec.model, spec.params, spec.average, spec.ranking_rules) == (
+            "lightgbm",
+            untuned,
+            "scores",
+            rules,
+        )
+    assert loaded.rules_check is not None
+    assert loaded.record_checks
+
+
+def test_rules_check_must_name_rows_that_differ_only_in_the_rules() -> None:
+    models = yaml.safe_load(EXP008.read_bytes())["models"]
+    with pytest.raises(ValidationError, match="two configured models"):
+        exp008(rules_check={"with_rules": "lightgbm_5seed_rules", "without_rules": "nope"})
+    with pytest.raises(ValidationError, match="must use the rules"):
+        exp008(
+            rules_check={"with_rules": "lightgbm_5seed", "without_rules": "lightgbm_5seed_rules"}
+        )
+    other = {**models["lightgbm_5seed"], "params": {"n_estimators": 10}}
+    with pytest.raises(ValidationError, match="differ only"):
+        exp008(models={**models, "lightgbm_5seed": other})
+
+
+def test_seed_averaged_rows_share_runs_decide_the_rules_and_record_checks(
+    dataset: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trained: list[str] = []
+    real_train = evaluate_rotation.train
+
+    def counting(config: TrainConfig, **kwargs: Any) -> Path:  # noqa: ANN401
+        trained.append(kwargs["run_id"])
+        return real_train(config, **kwargs)
+
+    monkeypatch.setattr(evaluate_rotation, "train", counting)
+    report = as_json(evaluate_rotation.run_experiment(exp008(), dataset, tmp_path))
+
+    # Both rows score the same 20 runs (4 rotations x 5 seeds), named after the first row.
+    assert len(trained) == len(set(trained)) == 4 * 5
+    assert all("-lightgbm_5seed-seed" in run_id for run_id in trained)
+    scorers = report["pooled"]["scorers"]
+    assert {"lightgbm_5seed", "lightgbm_5seed_rules", "chat_loudness_rules"} <= set(scorers)
+    for name in ("lightgbm_5seed", "lightgbm_5seed_rules"):
+        assert {f"{name}_seed{s}" for s in range(5)} <= set(scorers)
+        assert report["decision"]["models"][name] in {"beats", "worse", "no clear difference"}
+
+    rules = report["decision"]["ranking_rules"]
+    assert (rules["with_rules"], rules["without_rules"]) == (
+        "lightgbm_5seed_rules",
+        "lightgbm_5seed",
+    )
+    if rules["with_rules_mean"] is not None and rules["without_rules_mean"] is not None:
+        assert rules["keep"] == (rules["with_rules_mean"] >= rules["without_rules_mean"])
+
+    checks = report["checks"]
+    assert checks["features"] == len(report["features"]) > 0
+    assert checks["features_not_chat_or_audio"] == []
+    assert checks["features_from_labels_moments_or_clips"] == []
+    assert len(checks["rotations"]) == 4
+    for rotation in checks["rotations"]:
+        assert rotation == {
+            "runs": 5,
+            "same_split_for_every_run": True,
+            "training_streamers": 3,
+            "validation_streamers": 1,
+            "training_and_validation_overlap": 0,
+            "test_streamer_used": False,
+        }
+
+    display = report["display"]["models"]
+    assert set(display) == {"lightgbm_5seed", "lightgbm_5seed_rules"}
+    for rows in display.values():
+        assert len(rows) == report["pooled"]["population"]["vods"]
+        for row in rows:
+            scores = [score for score, _, _ in row["top10"]]
+            assert scores == sorted(scores, reverse=True)
+            assert len(row["window_quantiles"]) == len(evaluate_rotation.WINDOW_QUANTILES)
+            assert row["window_quantiles"] == sorted(row["window_quantiles"])
+
+
+def test_leakage_check_flags_label_columns_and_mixed_splits(dataset: Path, tmp_path: Path) -> None:
+    directory = dataset / TABLES
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "run.json").write_text(
+        json.dumps({"streamers": {"train": ["a", "t"], "val": ["a"], "test": ["t"]}}), "utf-8"
+    )
+    checks = evaluate_rotation._leakage_checks(  # pyright: ignore[reportPrivateUsage]
+        ["chat_msg_rate", "label_pos", "moment_strength"], directory, {0: {"m": {0: run}}}, ["t"]
+    )
+    assert checks["features_not_chat_or_audio"] == ["label_pos", "moment_strength"]
+    assert checks["features_from_labels_moments_or_clips"] == ["label_pos", "moment_strength"]
+    assert checks["rotations"] == [
+        {
+            "runs": 1,
+            "same_split_for_every_run": True,
+            "training_streamers": 2,
+            "validation_streamers": 1,
+            "training_and_validation_overlap": 1,
+            "test_streamer_used": True,
+        }
+    ]

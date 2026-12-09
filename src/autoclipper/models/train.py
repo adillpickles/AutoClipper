@@ -64,6 +64,9 @@ class TrainConfig(BaseModel):
         feature_families: Which feature families the model sees (chat/audio ablations).
         exclude_features: Columns to drop, e.g. the ``chat_msg_rate_lead*`` look-ahead features
             for a live-mode experiment.
+        train_on_validation: Train on the fold's validation streamer too, leaving nothing to
+            validate on (the app's final model, #47, once the choice is made on validation).
+            The test streamer stays unread either way.
         data_dir: The data root; default is the configured one.
     """
 
@@ -78,6 +81,7 @@ class TrainConfig(BaseModel):
         default_factory=lambda: ["chat", "audio"], min_length=1
     )
     exclude_features: list[str] = Field(default_factory=list)
+    train_on_validation: bool = False
     data_dir: Path | None = None
 
 
@@ -121,11 +125,14 @@ def train(
 
     Raises:
         ValueError: The dataset is missing, changed or can't be trained on (no positive
-            windows, a bad parameter, an unknown feature to exclude), or
-            `validation_streamer` isn't one of the fold's training or validation streamers.
+            windows, a bad parameter, an unknown feature to exclude),
+            `validation_streamer` isn't one of the fold's training or validation streamers, or
+            it is given with `config.train_on_validation`.
         RunExistsError: The run folder exists and `force` is false.
     """
     validate_version(config.dataset_version)
+    if validation_streamer is not None and config.train_on_validation:
+        raise ValueError("train_on_validation leaves no validation streamer to choose")
     root = (config.data_dir or data_dir).resolve()
     out = artifacts_dir / "models" / run_id
     if out.exists() and not force:
@@ -136,6 +143,13 @@ def train(
     fold = folds[config.fold]
     if validation_streamer is not None:
         fold = rotate_validation(fold, validation_streamer)
+    if config.train_on_validation:
+        # Every non-test streamer trains; the test streamer is kept as it is, never read.
+        fold = {
+            "train": sorted(set(fold["train"]) | set(fold["val"])),
+            "val": [],
+            "test": list(fold["test"]),
+        }
 
     # Only the training and validation streamers' rows are loaded (`autoclipper.labels.allowed`).
     tables = _load_tables(root, config.dataset_version, manifest, fold["train"] + fold["val"])
