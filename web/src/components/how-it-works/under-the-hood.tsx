@@ -275,7 +275,11 @@ export function UnderTheHood({
           </p>
         </div>
 
-        <p className="text-sm text-ink-secondary">A trained model is next.</p>
+        <p className="text-sm text-ink-secondary" data-testid="model-now">
+          {
+            "In a larger test (20 streams from 4 streamers), LightGBM averaged over 5 runs found 45% of the biggest clips, against 26% for chat + loudness with the app's rules. The app now ranks with it."
+          }
+        </p>
       </div>
     </section>
   );

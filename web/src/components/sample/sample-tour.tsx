@@ -278,7 +278,7 @@ export function buildSampleTourSteps(
       target: '[data-tour="clip-why"]',
       placement: "bottom",
       title: "Why it was picked",
-      body: "Clips are in rank order. The ring scores this moment; the grades show chat, loudness and viewer clips.",
+      body: "Clips are in rank order. The ring is the clip's overall rating; the grades show chat, loudness and viewer clips.",
       waitMs: 4000,
     },
     {

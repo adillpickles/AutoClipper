@@ -70,7 +70,7 @@ import {
   SAMPLE_TOUR_EVENT,
   sampleTourRunning,
 } from "@/lib/sample-mode";
-import { clipContextOf, displayScores } from "@/lib/score";
+import { clipContextOf, displayScores, scoreMeaning } from "@/lib/score";
 import { TOP_CLIPS } from "@/lib/top-clips";
 import {
   useHighlightsRender,
@@ -348,6 +348,8 @@ function ResultsView({
     () => displayScores(candidates, clipContext),
     [candidates, clipContext],
   );
+  // What the number is: the trained model's overall rating, or the grade-based score (#47).
+  const meaning = useMemo(() => scoreMeaning(result.scorer), [result.scorer]);
   const ready = top.filter((c) => isClipReady(clips[c.candidate_id])).length;
   // The highlights video render, held here so closing its dialog doesn't stop it (#352): the
   // toolbar follows it and reopening the dialog shows it.
@@ -553,6 +555,7 @@ function ResultsView({
                   jobId={jobId}
                   candidate={candidate}
                   score={scores.get(candidate.candidate_id)}
+                  meaning={meaning}
                   clip={clips[candidate.candidate_id] ?? PENDING_CLIP}
                   vod={vod}
                   warnings={result.warnings}
@@ -581,6 +584,7 @@ function ResultsView({
             jobId={jobId}
             candidates={top}
             scores={scores}
+            scoreLabel={meaning.label}
             clips={clips}
             vod={vod}
             backdrop={thumbnailUrl}
@@ -597,6 +601,7 @@ function ResultsView({
           jobId={jobId}
           candidate={openClip}
           score={scores.get(openClip.candidate_id)}
+          meaning={meaning}
           clip={clips[openClip.candidate_id] ?? PENDING_CLIP}
           vod={vod}
           warnings={result.warnings}

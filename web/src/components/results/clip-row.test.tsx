@@ -14,6 +14,7 @@ import { ClipIconActions } from "@/components/results/clip-actions";
 import { ClipRow } from "@/components/results/clip-row";
 import type { Candidate, Export } from "@/lib/api/types";
 import type { ClipExport } from "@/lib/clip-export";
+import { scoreMeaning } from "@/lib/score";
 
 // jsdom can't decode video: by default the poster never arrives.
 const poster = vi.hoisted(() => ({
@@ -155,6 +156,36 @@ describe("ClipRow", () => {
     expect(signals.closest("details")).not.toBeNull();
     expect(signals.textContent).toContain("Chat rate");
     expect(signals.textContent).toContain("6× usual stream rate (z=3.4)");
+  });
+
+  it("says in the pop-up that a trained model's number is its overall rating", () => {
+    const rowWith = (meaning?: ReturnType<typeof scoreMeaning>) => (
+      <ClipRow
+        jobId="job_1"
+        candidate={RICH_CANDIDATE}
+        score={83}
+        meaning={meaning}
+        clip={DONE}
+        vod={VOD}
+        onRetry={vi.fn()}
+        variant="dialog"
+        titleId="title"
+      />
+    );
+    const { rerender } = render(
+      rowWith(scoreMeaning({ kind: "trained_model" })),
+    );
+    expect(screen.getByTestId("score-ring").textContent).toContain(
+      "Model rating 83",
+    );
+    expect(screen.getByTestId("score-meaning").textContent).toContain(
+      "100 is this stream's strongest moment",
+    );
+
+    // The chat_loudness fallback's grade-based score: as before, no caption.
+    rerender(rowWith(scoreMeaning({ kind: "heuristic" })));
+    expect(screen.getByTestId("score-ring").textContent).toContain("Score 83");
+    expect(screen.queryByTestId("score-meaning")).toBeNull();
   });
 
   it("is one card in the pop-up: the player 9:16 beside the text, actions with words", () => {

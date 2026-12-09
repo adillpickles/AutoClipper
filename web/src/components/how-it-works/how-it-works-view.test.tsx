@@ -266,7 +266,9 @@ describe("HowItWorksView", () => {
     expect(screen.getByTestId("score-formula").textContent).toBe(
       "score = chat z + loudness z",
     );
-    expect(screen.getByText("A trained model is next.")).toBeTruthy();
+    expect(screen.getByTestId("model-now").textContent).toContain(
+      "LightGBM averaged over 5 runs found 45% of the biggest clips",
+    );
   });
 
   it("shows no issue numbers, experiment names or file paths", async () => {

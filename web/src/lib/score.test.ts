@@ -16,6 +16,7 @@ import {
   gradeFromZ,
   gradesFor,
   gradeTone,
+  scoreMeaning,
   scoreTone,
   zPoints,
 } from "@/lib/score";
@@ -179,6 +180,25 @@ describe("displayScores", () => {
     const score = displayScores([older("a", 1.5, 9, 1)]).get("a");
     expect(score).toBeDefined();
     expect(score!).toBeLessThan(80);
+  });
+});
+
+describe("scoreMeaning", () => {
+  it("names a trained model's number as its overall rating, beside the letters", () => {
+    const meaning = scoreMeaning({ kind: "trained_model" });
+    expect(meaning.label).toBe("Model rating");
+    expect(meaning.caption).toContain("overall rating");
+    expect(meaning.caption).toContain("letters describe the signals");
+  });
+
+  it("keeps the plain score for the chat_loudness fallback, mock results and old results", () => {
+    for (const scorer of [
+      { kind: "heuristic" as const },
+      { kind: "mock" as const },
+      undefined,
+    ]) {
+      expect(scoreMeaning(scorer)).toEqual({ label: "Score", caption: null });
+    }
   });
 });
 
