@@ -48,7 +48,9 @@ if TYPE_CHECKING:
     # Only needed to match the signatures overridden in _RootGroup.
     from typer._click import Context
 
+    from autoclipper.config import Settings
     from autoclipper.export.captions import CaptionOptions
+    from autoclipper.models.app_model import AppModelResolver
     from autoclipper.schemas import ClipLength
 
 
@@ -1019,6 +1021,17 @@ def parse_time_s(text: str) -> float:
     return seconds
 
 
+def app_model_resolver(settings: "Settings") -> "AppModelResolver":
+    """The app's model as the settings choose it (#47): a bundle on disk, or the shipped one."""
+    from autoclipper.models.app_model import AppModelResolver
+
+    return AppModelResolver(
+        cache_dir=settings.artifacts_dir / "cache" / "models",
+        model_dir=settings.model_dir,
+        download=settings.model_download,
+    )
+
+
 def parse_range(text: str) -> tuple[float | None, float | None]:
     """``START-END`` as seconds; either side may be left out (``10:00-`` is "from 10:00 on").
 
@@ -1048,17 +1061,20 @@ def analyze(
         ),
     ] = None,
     scorer: Annotated[
-        str,
+        str | None,
         typer.Option(
-            help="Baseline scorer. The default (chat_loudness) degrades to whichever signal "
-            "arrived; a named one (chat_spike, loudness, random) fails without its signal."
+            help="Baseline scorer instead of the app's default ranking (AUTOCLIPPER_SCORER: "
+            "the trained model, falling back to chat_loudness). chat_loudness degrades to "
+            "whichever signal arrived; a named one (chat_spike, loudness, random) fails without "
+            "its signal.",
+            show_default=False,
         ),
-    ] = DEFAULT_SCORER,
+    ] = None,
     model: Annotated[
         Path | None,
         typer.Option(
-            help="A trained model run (artifacts/models/<run_id>) to score with; overrides "
-            "--scorer.",
+            help="A trained model run or bundle (artifacts/models/<run_id>) to score with; "
+            "overrides --scorer. Fails if it can't run (no fallback).",
             show_default=False,
         ),
     ] = None,
@@ -1193,6 +1209,12 @@ def analyze(
         helix = HelixClient(settings.require_twitch_credentials())
     except MissingSettingError as exc:
         options["missing_helix"] = str(exc)
+    # The default ranking uses the app's model unless a scorer or model was named (#47).
+    app_model = (
+        app_model_resolver(settings)
+        if scorer is None and model is None and settings.scorer == "model"
+        else None
+    )
     try:
         result = analyze_vod(
             video_id,
@@ -1201,8 +1223,9 @@ def analyze(
             tools=IngestTools(helix=helix, **options),
             lexicon=lexicon_loaded,
             video_file=video.resolve() if video is not None else None,
-            baseline=scorer,
+            baseline=scorer or DEFAULT_SCORER,
             model_dir=model,
+            app_model=app_model,
             out_path=out,
             include_speech_features=speech_features,
             speech_top_n=speech_top_n if speech_top_n is not None else settings.speech_top_n,
@@ -1591,12 +1614,18 @@ def serve(
 
         polisher = title_polisher_config(settings)
         # analyze_vod's own defaults are the built-in rules (equal to configs/ranking.yaml), so
-        # only a polisher or edited rules need passing.
+        # only a polisher, edited rules or the app's model need passing.
         keywords: dict[str, Any] = {}
         if polisher is not None:
             keywords["title_polisher"] = polisher
         if rules != RankingRules():
             keywords["ranking_rules"] = rules
+        if settings.scorer == "model":
+            # Found, downloaded and loaded once in the background, so the first job doesn't
+            # wait on it; every job shares it (#47).
+            resolver = app_model_resolver(settings)
+            resolver.warm_in_background()
+            keywords["app_model"] = resolver
         if keywords:
             import functools
 

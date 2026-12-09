@@ -38,6 +38,7 @@ const ClipTile = memo(function ClipTile({
   jobId,
   candidate,
   score,
+  scoreLabel,
   clip,
   vod,
   backdrop,
@@ -50,6 +51,8 @@ const ClipTile = memo(function ClipTile({
   candidate: Candidate;
   /** The 0–100 score, or undefined when it has none: then no ring, never a made-up one. */
   score?: number;
+  /** Read before the number (`scoreMeaning`): "Score", or "Model rating". */
+  scoreLabel?: string;
   clip: ClipExport;
   vod: Vod;
   backdrop: string | null;
@@ -83,7 +86,7 @@ const ClipTile = memo(function ClipTile({
                 clip like the rest of the cover does. */}
             {score !== undefined && (
               <span className="pointer-events-none absolute top-2 left-2">
-                <ScoreRing value={score} />
+                <ScoreRing value={score} label={scoreLabel} />
               </span>
             )}
           </>
@@ -104,7 +107,7 @@ const ClipTile = memo(function ClipTile({
         title={
           <>
             {/* The rank, as the editor's title and the timeline show it: the ring is the
-                moment's score, which can disagree with the order. */}
+                moment's score or the model's rating, and only the rating follows the order. */}
             <span
               aria-hidden="true"
               className="mr-1 font-semibold text-ink-tertiary tabular-nums"
@@ -127,6 +130,7 @@ export function ClipGrid({
   jobId,
   candidates,
   scores,
+  scoreLabel,
   clips,
   vod,
   backdrop,
@@ -138,6 +142,8 @@ export function ClipGrid({
   jobId: string;
   candidates: readonly Candidate[];
   scores: ReadonlyMap<string, number>;
+  /** Read before each number (`scoreMeaning`); "Score" when left out. */
+  scoreLabel?: string;
   clips: Record<string, ClipExport>;
   vod: Vod;
   /** The VOD's thumbnail, behind each cover until its clip is ready. */
@@ -157,6 +163,7 @@ export function ClipGrid({
           jobId={jobId}
           candidate={candidate}
           score={scores.get(candidate.candidate_id)}
+          scoreLabel={scoreLabel}
           clip={clips[candidate.candidate_id] ?? PENDING_CLIP}
           vod={vod}
           backdrop={backdrop}

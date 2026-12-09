@@ -175,6 +175,18 @@ class Settings(BaseSettings):
             ``<artifacts dir>/cache/models`` the first time it needs them (#301). Off, or
             offline, detection uses OpenCV's bundled Haar cascade unless the weights are
             already there. Defaults to on.
+        scorer: ``AUTOCLIPPER_SCORER``: what the default ranking of ``autoclipper analyze``
+            and ``autoclipper serve`` scores with (#47). ``model`` (the default) uses the
+            app's trained model (`autoclipper.models.app_model`) and falls back to
+            ``chat_loudness`` with the ranking rules when it can't; ``chat_loudness`` skips the
+            model entirely (no download), as before #47.
+        model_dir: ``AUTOCLIPPER_MODEL_DIR``: a model bundle (or saved trained run) to use as
+            the app's model instead of the shipped one; nothing is downloaded. Unset uses the
+            shipped bundle.
+        model_download: ``AUTOCLIPPER_MODEL_DOWNLOAD``: whether the shipped model may be
+            downloaded (about 1 MB, checksum-verified) into ``<artifacts dir>/cache/models`` the
+            first time it is needed. Off, or offline, the default ranking falls back to
+            ``chat_loudness`` unless the bundle is already there. Defaults to on.
         audio_events_top_k: ``AUTOCLIPPER_AUDIO_EVENTS_TOP_K``: default maximum number of
             top-scoring windows evaluated when running ``autoclipper audio-events --scores``
             (defaults to 100 so a laptop CPU can handle multi-hour VODs).
@@ -266,6 +278,11 @@ class Settings(BaseSettings):
         default=True, validation_alias="AUTOCLIPPER_FACE_MODEL_DOWNLOAD"
     )
     chat_progress: bool = Field(default=True, validation_alias="AUTOCLIPPER_CHAT_PROGRESS")
+    scorer: Literal["model", "chat_loudness"] = Field(
+        default="model", validation_alias="AUTOCLIPPER_SCORER"
+    )
+    model_dir: Path | None = Field(default=None, validation_alias="AUTOCLIPPER_MODEL_DIR")
+    model_download: bool = Field(default=True, validation_alias="AUTOCLIPPER_MODEL_DOWNLOAD")
     audio_events_top_k: int = Field(
         default=100, ge=1, validation_alias="AUTOCLIPPER_AUDIO_EVENTS_TOP_K"
     )

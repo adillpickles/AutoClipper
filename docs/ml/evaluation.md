@@ -66,6 +66,7 @@ Fixed before exp-007 ran, so #47's choice can't be made after seeing the numbers
 - **Comparison:** pooled top-clip recall@10, paired per VOD (model minus reference), 95% VOD-bootstrap interval; plus the sign of each streamer's mean difference.
 - **Beats** the reference: the interval's lower bound is above zero **and** the model is better on at least 3 of the 4 streamers. **Worse:** the upper bound is below zero and it is worse on at least 3 of 4. Anything else: **no clear difference**.
 - **#47:** switch to the model with the highest pooled top-clip recall@10 among those that beat the reference, after weighing its product risks; if none does, keep chat + loudness + ranking rules.
+- **Outcome:** exp-007 found untuned LightGBM and logistic regression beat the reference; the owner chose untuned LightGBM averaged over 5 seeds. [exp-008](../../experiments/exp-008-lightgbm-5-seed/README.md), pre-registered with this rule and a second one (keep the ranking rules on the model unless they lower pooled top-clip recall@10), measured that average: it **beats** the reference (+18.8 points, +4.8 to +31.8, 4 of 4 streamers), and the rules lower it (−2.7 points), so the app ships it without them.
 
 ## 4. Window-level diagnostics
 

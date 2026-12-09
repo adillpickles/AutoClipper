@@ -6,6 +6,7 @@ covers the post-ingest stages end to end on real (generated) data.
 """
 
 import json
+import logging
 import math
 import os
 from collections.abc import Callable, Sequence
@@ -19,6 +20,7 @@ import pytest
 from pydantic import SecretStr
 from typer.testing import CliRunner
 
+from autoclipper import analyze as analyze_module
 from autoclipper.analysis import AnalysisRange, AnalysisResult, ScorerInfo, VodSummary, rank_key
 from autoclipper.analyze import (
     AUDIO_DOWNLOAD_SHARE,
@@ -30,6 +32,7 @@ from autoclipper.analyze import (
 from autoclipper.cli import ExitCode, app
 from autoclipper.config import TwitchCredentials
 from autoclipper.features.activity import mark_missing_chat
+from autoclipper.features.audio import AUDIO_FEATURE_VERSION
 from autoclipper.features.chat import Lexicon, load_lexicon
 from autoclipper.ffmpeg import ffmpeg_command, probe, run_command
 from autoclipper.ingest.catalog import CatalogEntry, Status, read_catalog
@@ -42,6 +45,8 @@ from autoclipper.ingest.media import (
 )
 from autoclipper.ingest.twitch_api import HelixClient
 from autoclipper.ingest.vod import IngestTools, chat_path
+from autoclipper.models.app_model import AppModel, AppModelError
+from autoclipper.models.base import Scorer
 from autoclipper.synthetic import generate_dataset
 
 FIXTURES = Path(__file__).parents[1] / "ingest" / "fixtures"
@@ -2478,3 +2483,238 @@ def test_plain_warnings_leave_todays_and_unknown_ones_alone() -> None:
     mismatched = AnalysisWarning(code="audio_missing", message=_OLD_CHAT_FAILED)
 
     assert plain_warnings([today, other, mismatched]) == (today, other, mismatched)
+
+
+# --- The app's model on the default ranking (#47) ---------------------------------------------
+
+
+class _QuietChatModel(Scorer):
+    """A stand-in trained model: it likes loud audio under a quiet chat, unlike chat_loudness."""
+
+    name = "test_quiet_chat"
+    kind = "trained_model"
+
+    def __init__(self, columns: tuple[str, ...] = ("chat_msg_rate_z", "audio_rms_max_z")) -> None:
+        self.required_features = columns
+
+    def score(self, features: pl.DataFrame) -> pl.DataFrame:
+        self._require(features)
+        score = features.select(
+            (pl.col("audio_rms_max_z").fill_null(0.0) - pl.col("chat_msg_rate_z").fill_null(0.0))
+            .cast(pl.Float64)
+            .alias("score")
+        )["score"]
+        return pl.DataFrame({"window_id": features["window_id"], "score": score})
+
+
+def _app_model(**changes: object) -> AppModel:
+    model = AppModel(
+        scorer=_QuietChatModel(),
+        name="test_model",
+        model_id="test-v1",
+        ranking_rules=False,
+        display_low_quantile=0.9,
+    )
+    return replace(model, **changes)  # pyright: ignore[reportArgumentType]
+
+
+def _synthetic_vod(tmp_path: Path) -> tuple[Path, str]:
+    root = tmp_path / "synthetic"
+    generate_dataset(root, seed=1)
+    video_id = str(pl.read_parquet(root / "processed" / "vods.parquet")["video_id"][0])
+    _adapt_clip_snapshot(root, video_id)
+    return root, video_id
+
+
+def _analyze_synthetic(
+    root: Path, video_id: str, out: Path, lexicon: Lexicon, **kwargs: object
+) -> AnalysisResult:
+    return analyze_vod(
+        video_id,
+        data_dir=root,
+        artifacts_dir=out,
+        tools=IngestTools(),
+        lexicon=lexicon,
+        clock=lambda: NOW,
+        **kwargs,  # pyright: ignore[reportArgumentType]
+    )
+
+
+def test_the_default_ranking_uses_the_app_model_and_its_rating(
+    tmp_path: Path, lexicon: Lexicon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, video_id = _synthetic_vod(tmp_path)
+    ruled: list[object] = []
+    real_rules = analyze_module.apply_ranking_rules
+    monkeypatch.setattr(
+        analyze_module,
+        "apply_ranking_rules",
+        lambda *a, **k: ruled.append(1) or real_rules(*a, **k),  # pyright: ignore[reportArgumentType]
+    )
+    before = _analyze_synthetic(root, video_id, tmp_path / "before", lexicon)
+    ruled.clear()
+
+    result = _analyze_synthetic(
+        root, video_id, tmp_path / "model", lexicon, app_model=lambda: _app_model()
+    )
+
+    assert result.scorer == ScorerInfo(kind="trained_model", name="test_model", run_id="test-v1")
+    assert not ruled  # this bundle ranks without the ranking rules
+    assert result.candidates
+    assert [c.candidate_id for c in result.candidates] != [
+        c.candidate_id for c in before.candidates
+    ]
+    shown = [c.display_score for c in result.candidates]
+    numbers = [s for s in shown if s is not None]
+    assert len(numbers) == len(shown)
+    assert all(0 <= s <= 100 for s in numbers)
+    assert numbers == sorted(numbers, reverse=True)  # the number follows the rank
+    assert all(c.grades is not None and c.reason for c in result.candidates)
+    assert result.display_score_is_model_rating is True  # the result says what the number is
+    assert before.display_score_is_model_rating is None
+    assert "display_score_is_model_rating" not in result_path(
+        tmp_path / "before", video_id
+    ).read_text(encoding="utf-8")
+    saved = AnalysisResult.model_validate_json(
+        result_path(tmp_path / "model", video_id).read_text(encoding="utf-8")
+    )
+    assert saved == result
+
+
+def test_an_app_model_whose_bundle_wants_the_rules_gets_them(
+    tmp_path: Path, lexicon: Lexicon, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, video_id = _synthetic_vod(tmp_path)
+    ruled: list[object] = []
+    real_rules = analyze_module.apply_ranking_rules
+    monkeypatch.setattr(
+        analyze_module,
+        "apply_ranking_rules",
+        lambda *a, **k: ruled.append(1) or real_rules(*a, **k),  # pyright: ignore[reportArgumentType]
+    )
+
+    result = _analyze_synthetic(
+        root,
+        video_id,
+        tmp_path / "out",
+        lexicon,
+        app_model=lambda: _app_model(ranking_rules=True, display_low_quantile=None),
+    )
+
+    assert result.scorer.name == "test_model"
+    assert ruled == [1]
+    # This bundle keeps the grade-based number, and the result says so by leaving the flag out.
+    assert result.display_score_is_model_rating is None
+
+
+def test_a_run_whose_features_differ_from_the_models_falls_back(
+    tmp_path: Path, lexicon: Lexicon, caplog: pytest.LogCaptureFixture
+) -> None:
+    root, video_id = _synthetic_vod(tmp_path)
+    trained_on = {"chat": lexicon.feature_version, "audio": AUDIO_FEATURE_VERSION}
+    matching = _analyze_synthetic(
+        root,
+        video_id,
+        tmp_path / "same",
+        lexicon,
+        app_model=lambda: _app_model(feature_versions=trained_on),
+    )
+    assert matching.scorer.name == "test_model"  # the same lexicon: the model ranks
+
+    other = replace(lexicon, version=lexicon.version + 1)  # a different chat lexicon
+    with caplog.at_level(logging.INFO, logger="autoclipper.analyze"):
+        result = _analyze_synthetic(
+            root,
+            video_id,
+            tmp_path / "other",
+            other,
+            app_model=lambda: _app_model(feature_versions=trained_on),
+        )
+
+    assert result.scorer == ScorerInfo(kind="heuristic", name="chat_loudness")
+    assert result.display_score_is_model_rating is None
+    fallback = [r.getMessage() for r in caplog.records if "scorer fallback" in r.getMessage()]
+    assert len(fallback) == 1
+    assert "reason=feature_mismatch" in fallback[0]
+    assert f"chat features {lexicon.feature_version}" in fallback[0]
+    assert other.feature_version in fallback[0]
+
+
+class _Boom(RuntimeError):
+    pass
+
+
+def _raise(error: Exception) -> Callable[[], AppModel]:
+    def resolve() -> AppModel:
+        raise error
+
+    return resolve
+
+
+@pytest.mark.parametrize(
+    ("app_model", "reason"),
+    [
+        (_raise(AppModelError("not_downloaded", "no bundle")), "not_downloaded"),
+        (
+            lambda: _app_model(scorer=_QuietChatModel(("chat_msg_rate_z", "no_such_column"))),
+            "score_failed",
+        ),
+        (_raise(_Boom("a bug")), "unexpected_error"),
+    ],
+)
+def test_the_default_ranking_falls_back_to_chat_loudness_with_one_warning(
+    tmp_path: Path,
+    lexicon: Lexicon,
+    caplog: pytest.LogCaptureFixture,
+    app_model: Callable[[], AppModel],
+    reason: str,
+) -> None:
+    root, video_id = _synthetic_vod(tmp_path)
+    plain = _analyze_synthetic(root, video_id, tmp_path / "plain", lexicon)
+    caplog.clear()
+
+    with caplog.at_level(logging.INFO, logger="autoclipper.analyze"):
+        result = _analyze_synthetic(
+            root, video_id, tmp_path / "fallback", lexicon, app_model=app_model
+        )
+
+    assert result.scorer == plain.scorer == ScorerInfo(kind="heuristic", name="chat_loudness")
+    assert [(c.candidate_id, c.score, c.display_score) for c in result.candidates] == [
+        (c.candidate_id, c.score, c.display_score) for c in plain.candidates
+    ]
+    lines = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    fallback = [line for line in lines if "scorer fallback" in line]
+    assert len(fallback) == 1
+    assert f"reason={reason}" in fallback[0]
+    assert "using=chat_loudness" in fallback[0]
+
+
+def test_named_scorers_never_consult_the_app_model(tmp_path: Path, lexicon: Lexicon) -> None:
+    root, video_id = _synthetic_vod(tmp_path)
+    asked: list[object] = []
+
+    def resolve() -> AppModel:
+        asked.append(1)
+        return _app_model()
+
+    result = _analyze_synthetic(
+        root, video_id, tmp_path / "out", lexicon, baseline="chat_spike", app_model=resolve
+    )
+
+    assert result.scorer.name == "chat_spike"
+    assert not asked
+
+
+def test_the_app_model_needs_both_signals_and_is_not_asked_without_them() -> None:
+    windows = pl.DataFrame({"window_id": ["v:w0"], "start_s": [0.0], "end_s": [10.0]})
+    audio = pl.DataFrame({"window_id": ["v:w0"], "audio_rms_max_z": [1.0]})
+
+    def never() -> AppModel:
+        raise AssertionError("the model mustn't be loaded without chat")
+
+    try_model = analyze_module._try_app_model  # pyright: ignore[reportPrivateUsage]
+    assert try_model(never, windows, None, audio)[2] == (
+        "chat_missing",
+        "the model needs both chat and audio",
+    )
+    assert try_model(never, windows, audio, None)[2][0] == "audio_missing"  # pyright: ignore[reportOptionalSubscript]

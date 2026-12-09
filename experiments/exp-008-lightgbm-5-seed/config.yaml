@@ -1,0 +1,81 @@
+# exp-008: the app's scorer candidate (#47), untuned LightGBM averaged over 5 seeds, with and
+# without the #192 ranking rules, on all four non-test streamers of dataset v1. Same rotation,
+# candidates and metrics as exp-007. Written and pushed before the run; see README.md.
+#
+# Decision rules (fixed before the run):
+#  1. Verdict (docs/ml/evaluation.md § 3a), for each model row against chat_loudness_rules on
+#     pooled top-clip recall@10: "beats" when the 95% VOD-bootstrap interval of the paired
+#     difference is above zero AND the row is better on at least 3 of the 4 streamers; "worse"
+#     when the interval is below zero and it is worse on at least 3 of 4; else "no clear
+#     difference".
+#  2. Ranking rules on the model (rules_check): keep them unless the pooled top-clip recall@10
+#     mean of lightgbm_5seed_rules is lower than that of lightgbm_5seed.
+#  3. What #47 ships: the row rule 2 picks. If that row is "worse" by rule 1, the app keeps
+#     chat_loudness + ranking rules; otherwise it switches (the owner's decision on #47, Dec 6),
+#     with the verdict reported as found.
+#  4. The owner's probe (~45% pooled top-clip recall@10 for the 5-seed average) is reported, not
+#     tested.
+#  5. `display` (top-10 score spread) and `checks` (leakage) are recorded; display decides
+#     nothing about the model or the rules.
+experiment_id: exp-008-lightgbm-5-seed
+dataset_version: v1
+fold: 0                  # whose test streamer stays held out (never read; reserved for #49)
+seed: 0                  # bootstrap resampling of VODs
+training_seeds: [0, 1, 2, 3, 4]
+feature_families: [chat, audio]
+exclude_features: []
+random_seed_range: [0, 99]  # Inclusive.
+headline_metric: top_clip_recall_at_10
+app_scorer: chat_loudness_rules  # what the app ships today: chat + loudness with the #192 rules
+candidate_params:        # exp-004's, unchanged
+  smooth_windows: 3
+  min_gap_s: 60
+  pre_s: 20
+  post_s: 10
+  min_len_s: 20
+  max_len_s: 45
+  shortlist_k: 50
+  half_peak: 0.5
+ranking_rules:           # configs/ranking.yaml as the app ships it (a test checks they match)
+  enabled: true
+  intro_s: 180
+  outro_s: 180
+  edge_factor: 0.5
+  silence_frac_min: 0.95
+  silence_factor: 0.5
+  participation_frac_min: 0.25
+  participation_factor: 0.5
+  answer_frac_min: 0.7
+  answer_min_msg_rate: 2.0
+  answer_min_msgs: 40
+  answer_rate_quantile: 0.9
+  answer_factor: 1.0
+  silent_warning_min_s: 60
+models:                  # exp-007's untuned LightGBM, its settings unchanged; both rows share runs
+  lightgbm_5seed:        # one model: the mean of the 5 seeds' log-odds (EnsembleScorer)
+    model: lightgbm
+    average: scores
+    params:
+      n_estimators: 200
+      learning_rate: 0.05
+      num_leaves: 15
+      min_child_samples: 20
+      subsample: 0.8
+      colsample_bytree: 0.8
+      reg_lambda: 1.0
+  lightgbm_5seed_rules:  # the same model with the #192 ranking rules on top, as analysis applies them
+    model: lightgbm
+    average: scores
+    ranking_rules: true
+    params:
+      n_estimators: 200
+      learning_rate: 0.05
+      num_leaves: 15
+      min_child_samples: 20
+      subsample: 0.8
+      colsample_bytree: 0.8
+      reg_lambda: 1.0
+rules_check:
+  with_rules: lightgbm_5seed_rules
+  without_rules: lightgbm_5seed
+record_checks: true

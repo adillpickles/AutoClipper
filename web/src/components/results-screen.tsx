@@ -70,7 +70,7 @@ import {
   SAMPLE_TOUR_EVENT,
   sampleTourRunning,
 } from "@/lib/sample-mode";
-import { clipContextOf, displayScores } from "@/lib/score";
+import { clipContextOf, displayScores, scoreMeaning } from "@/lib/score";
 import { TOP_CLIPS } from "@/lib/top-clips";
 import {
   useHighlightsRender,
@@ -348,6 +348,8 @@ function ResultsView({
     () => displayScores(candidates, clipContext),
     [candidates, clipContext],
   );
+  // What the number is, as the result records it: the model's rating or the grade-based score.
+  const meaning = useMemo(() => scoreMeaning(result), [result]);
   const ready = top.filter((c) => isClipReady(clips[c.candidate_id])).length;
   // The highlights video render, held here so closing its dialog doesn't stop it (#352): the
   // toolbar follows it and reopening the dialog shows it.
@@ -518,6 +520,8 @@ function ResultsView({
           notes={notes}
           highlightsReadyS={highlightsReadyS}
           highlights={highlightsStatus}
+          rankedByModel={result.scorer?.kind === "trained_model"}
+          ratingFollowsRank={result.display_score_is_model_rating === true}
           onOpenHighlights={() => {
             // Sample mode (#347): a highlights video renders on a PC; the note says so.
             if (!blockInSample("highlights")) setHighlightsOpen(true);
@@ -553,6 +557,7 @@ function ResultsView({
                   jobId={jobId}
                   candidate={candidate}
                   score={scores.get(candidate.candidate_id)}
+                  meaning={meaning}
                   clip={clips[candidate.candidate_id] ?? PENDING_CLIP}
                   vod={vod}
                   warnings={result.warnings}
@@ -581,6 +586,7 @@ function ResultsView({
             jobId={jobId}
             candidates={top}
             scores={scores}
+            scoreLabel={meaning.label}
             clips={clips}
             vod={vod}
             backdrop={thumbnailUrl}
@@ -597,6 +603,7 @@ function ResultsView({
           jobId={jobId}
           candidate={openClip}
           score={scores.get(openClip.candidate_id)}
+          meaning={meaning}
           clip={clips[openClip.candidate_id] ?? PENDING_CLIP}
           vod={vod}
           warnings={result.warnings}
