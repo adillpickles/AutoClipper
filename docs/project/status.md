@@ -44,10 +44,27 @@ rule, both close to the line and partly carried by one streamer.
 pre-registered) found 44.6% of the biggest clips (95% interval 35.5–55.5) against the shipped
 rules' 25.8%: +18.8 points (+4.8 to +31.8), better on all four streamers. The #192 ranking rules
 lowered it by 2.7 points, so they stay off for the model.
+
+Validation on the 4 non-test streamers (exp-008: 20 VODs, each rotation trains on 3 streamers and
+validates on the 4th; 95% VOD-bootstrap intervals). Top-clip recall@10, the share of each VOD's 5
+most-viewed clips its top 10 finds, decides ([evaluation § 3a](../ml/evaluation.md#3a-choosing-the-apps-scorer-346-47)):
+hit rate@10 is shown too, but even random picks score 83% on it.
+
+| Scorer | Top-clip recall@10 | Hit rate@10 | NDCG@10 |
+|---|---:|---:|---:|
+| Random (mean of 100 seeds) | 19.4% (14.9–24.8) | 83.1% (80.2–85.8) | 10.8% (8.0–14.4) |
+| Chat only | 31.8% (21.5–44.8) | 75.5% (70.0–81.0) | 13.6% (7.4–21.2) |
+| Loudness only | 20.6% (12.6–29.3) | 82.0% (74.5–88.0) | 13.5% (5.8–24.1) |
+| Chat + loudness | 24.6% (13.2–38.2) | 78.0% (71.5–84.0) | 16.0% (7.6–24.9) |
+| Chat + loudness + ranking rules (the app before #47; now its fallback) | 25.8% (13.9–39.5) | 79.0% (73.0–84.5) | 16.8% (8.6–25.5) |
+| **LightGBM, 5 seeds averaged (the app since #47)** | **44.6% (35.5–55.5)** | **87.0% (82.5–91.0)** | **25.9% (16.3–36.8)** |
+
+With the ranking rules on top, the model scores 41.9% (33.6–51.2), 87.0% and 23.5%.
 **The app now ranks with that model** (`lightgbm-v1`, trained on all 4 non-test streamers,
 downloaded once from a GitHub release and checksum-verified) and falls back to the
 `chat_loudness` baseline plus the ranking rules, with one WARNING line, whenever the model is
-missing, fails to load or chat or audio didn't arrive. `AUTOCLIPPER_SCORER=chat_loudness`
+missing, fails to load, chat or audio didn't arrive, or the run's chat or audio features aren't
+the versions it was trained on (`feature_mismatch`, e.g. another chat lexicon). `AUTOCLIPPER_SCORER=chat_loudness`
 switches it off ([setup](../development/setup.md#the-apps-scorer)).
 
 The [Windows CI audit](../data/dataset-v1-audit.md#windows-ci-failure-on-pr-284)

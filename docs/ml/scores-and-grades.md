@@ -43,7 +43,7 @@ The result's `scorer` decides which of two numbers a candidate carries. The grad
 
 ### 3a. With the trained model: the model's rating within the stream
 
-When the app ranks with its trained model (`scorer.kind` `trained_model`, the default since #47), the number is the model's own score put on a 0–100 scale **for that VOD**:
+When the app ranks with its trained model (`scorer.kind` `trained_model`, the default since #47), the number is the model's own score put on a 0–100 scale **for that VOD**, and the result says so with `display_score_is_model_rating: true` ([API contract § 4.1](../architecture/api-contract.md#41-analysisresult)). Clients key the number's wording on that field, not on the scorer:
 
 ```text
 low  = the VOD's 90th-percentile window score      (display_low_quantile in the bundle's app.json)
@@ -51,7 +51,7 @@ high = the VOD's highest window score
 display_score = round( clamp( 100 × (score − low) / (high − low), 0, 100 ) )
 ```
 
-`score` is the candidate's model score (the 5 seeds' mean log-odds, [modeling plan](modeling-plan.md)). The mapping is monotone, so a candidate ranked higher never shows a lower number. Rounding and the clamp at 0 can give neighbours the same number. 100 is the stream's strongest moment. 0 means "no higher than a typical good stretch of this stream" (its top 10% of windows start there). The mapping is `autoclipper.models.app_model.within_vod_scale`. A VOD whose windows all score the same, or that has fewer than 2 windows, gets no scale; its candidates then keep the grade-based number of § 3b.
+`score` is the candidate's model score (the 5 seeds' mean log-odds, [modeling plan](modeling-plan.md)). The mapping is monotone, so a candidate ranked higher never shows a lower number. Rounding and the clamp at 0 can give neighbours the same number. 100 is the stream's strongest moment. 0 means "no higher than a typical good stretch of this stream" (its top 10% of windows start there). The mapping is `autoclipper.models.app_model.within_vod_scale`. A VOD whose windows all score the same, or that has fewer than 2 windows, gets no scale; its candidates then keep the grade-based number of § 3b, and the result leaves `display_score_is_model_rating` out.
 
 **Why this mapping.** Measured on `lightgbm_5seed`'s 200 top-10 picks from the 20 validation VODs, and on the demo VOD ([exp-008](../../experiments/exp-008-lightgbm-5-seed/README.md#the-0100-number-display-decided-after-the-run-nothing-above-depends-on-it)):
 

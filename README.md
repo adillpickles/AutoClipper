@@ -41,17 +41,18 @@ Twitch streams run for hours, but the moments worth sharing add up to a few minu
 1. **Ingest.** Pull the VOD's details and viewers' clips from the Twitch API, then the chat replay and the audio.
 2. **Windows.** Cut the stream into 10-second time windows.
 3. **Features.** Measure each window's signals: how fast chat moves, how much it laughs, and how loud the stream is.
-4. **Scoring.** Rate every window. Today that's chat plus loudness, with rules that play down silence and the stream's first and last minutes. A LightGBM model (machine learning) trained on viewers' own clips is being switched in.
+4. **Scoring.** Rate every window with a LightGBM model (machine learning), five copies trained on viewers' own clips with different seeds and averaged. It reads only chat and audio, so it works on a stream nobody has clipped. If the model can't be used, the app falls back to chat plus loudness, with rules that play down silence and the stream's first and last minutes.
 5. **Top 10.** Pick the 10 best moments. Moments viewers clipped join the shortlist, and clip edges move to nearby pauses.
 6. **Clips.** FFmpeg cuts each moment and reframes it to 9:16. faster-whisper (speech-to-text) writes the captions.
 7. **Highlights.** On request, join the top moments into one 16:9 video with short fades.
 
-How often the top 10 caught each stream's 5 most-viewed viewer clips, on 20 streams from 4 streamers the model never trained on ([details](experiments/exp-007-all-streamers/README.md)):
+How often the top 10 caught each stream's 5 most-viewed viewer clips, on 20 streams from 4 streamers, each tested with a model that never trained on its streamer ([details](experiments/exp-008-lightgbm-5-seed/README.md)):
 
 | Ranking | Biggest clips found |
 |---|---:|
-| Chat + loudness rules (today) | 26% |
-| LightGBM trained on viewers' clips | 39% |
+| Random picks | 19% |
+| Chat + loudness rules (the app before; now its fallback) | 26% |
+| LightGBM, 5 seeds averaged (the app now) | 45% |
 
 ## What it looks like
 
