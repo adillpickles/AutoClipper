@@ -807,6 +807,7 @@ def analyze_vod(
         analysis_range=None if span is None else AnalysisRange(start_s=span[0], end_s=span[1]),
         window_scores=window_scores,
         viewer_moments=viewer_moments,
+        display_score_is_model_rating=True if display_scale is not None else None,
     )
     path = result_path(artifacts_dir, video_id, out_path)
     _write_result(path, result)
@@ -1304,6 +1305,9 @@ def _try_app_model(
         return None, None, (missing, "the model needs both chat and audio")
     try:
         model = app_model()
+        mismatch = _feature_mismatch(model, chat=chat_features, audio=audio_features)
+        if mismatch is not None:
+            return None, None, ("feature_mismatch", mismatch)
         features = _feature_frame(chat_features, audio_features)
         assert features is not None
         scores = model.scorer.score(features)
@@ -1315,6 +1319,30 @@ def _try_app_model(
         log.exception("app model failed unexpectedly")
         return None, None, ("unexpected_error", repr(exc))
     return model, _with_window_bounds(scores, windows), None
+
+
+def _feature_mismatch(model: AppModel, **families: pl.DataFrame) -> str | None:
+    """Why the run's features aren't the ones `model` was trained on, or None when they are.
+
+    Each family's ``feature_version`` (e.g. ``chat-v2+lexicon-v2``: a different chat lexicon
+    changes it) must equal the model's. A model without known versions isn't checked (the
+    resolver logged that once).
+    """
+    if model.feature_versions is None:
+        return None
+    for family, frame in families.items():
+        expected = model.feature_versions.get(family)
+        if expected is None:
+            continue
+        found = (
+            sorted(frame.get_column("feature_version").drop_nulls().unique().to_list())
+            if "feature_version" in frame.columns
+            else []
+        )
+        if found != [expected]:
+            shown = ", ".join(found) or "unknown"
+            return f"the model was trained on {family} features {expected}, this run has {shown}"
+    return None
 
 
 def _with_window_bounds(scores: pl.DataFrame, windows: pl.DataFrame) -> pl.DataFrame:

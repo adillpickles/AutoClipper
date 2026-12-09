@@ -130,6 +130,40 @@ def test_a_saved_model_loads_and_scores_identically(tmp_path: Path, name: str) -
     )
 
 
+def test_lightgbm_load_checks_named_features_against_the_feature_list(tmp_path: Path) -> None:
+    import lightgbm as lgb
+
+    features, labels = labeled_windows()
+    LightGBMScorer(n_estimators=5).fit(features, labels).save(tmp_path / "run")
+    # Placeholder names (a model fitted on a matrix): only the count is checked, and it loads.
+    assert lgb.Booster(model_file=str(tmp_path / "run" / "model.txt")).feature_name()[0] == (
+        "Column_0"
+    )
+    load_scorer(tmp_path / "run")
+    columns = json.loads((tmp_path / "run" / FEATURES_FILE).read_text(encoding="utf-8"))
+    named = lgb.train(
+        {"verbose": -1, "num_leaves": 3},
+        lgb.Dataset(
+            features.select(columns).to_numpy(),
+            label=labels.to_numpy(),
+            feature_name=list(reversed(columns)),  # the right count, the wrong names
+        ),
+        num_boost_round=2,
+    )
+    named.save_model(str(tmp_path / "run" / "model.txt"))
+    with pytest.raises(ValueError, match="feature names"):
+        load_scorer(tmp_path / "run")
+    named = lgb.train(
+        {"verbose": -1, "num_leaves": 3},
+        lgb.Dataset(
+            features.select(columns).to_numpy(), label=labels.to_numpy(), feature_name=columns
+        ),
+        num_boost_round=2,
+    )
+    named.save_model(str(tmp_path / "run" / "model.txt"))
+    load_scorer(tmp_path / "run")  # matching names load
+
+
 def test_lightgbm_training_is_deterministic_for_a_seed() -> None:
     features, labels = labeled_windows()
     one = LightGBMScorer(seed=3).fit(features, labels).score(features)["score"].to_list()

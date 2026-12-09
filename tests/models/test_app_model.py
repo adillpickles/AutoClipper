@@ -12,12 +12,17 @@ import numpy as np
 import polars as pl
 import pytest
 
+from autoclipper.features.audio import AUDIO_FEATURE_VERSION
+from autoclipper.features.chat import load_lexicon
+from autoclipper.models import app_model as app_model_module
 from autoclipper.models.app_model import (
+    APP_MODEL_FEATURE_VERSIONS,
     RETRY_AFTER_S,
     SOURCE_FILE,
     AppModelError,
     AppModelResolver,
     DisplayScale,
+    build_feature_versions,
     ensure_app_model,
     load_app_model,
     within_vod_scale,
@@ -260,3 +265,163 @@ def test_a_display_scale_must_rise() -> None:
         DisplayScale((1.0, 1.0), (0.0, 100.0))
     with pytest.raises(ValueError, match="0-100"):
         DisplayScale((0.0, 1.0), (0.0, 120.0))
+
+
+def _resolver(
+    tmp_path: Path, payload: bytes, calls: list[str], **kwargs: object
+) -> AppModelResolver:
+    return AppModelResolver(
+        cache_dir=tmp_path / "cache",
+        url=URL,
+        sha256=hashlib.sha256(payload).hexdigest(),
+        model_id=MODEL_ID,
+        client_factory=lambda: _client(payload, calls),
+        **kwargs,  # pyright: ignore[reportArgumentType]
+    )
+
+
+def test_a_cached_bundle_that_no_longer_loads_is_downloaded_again(tmp_path: Path) -> None:
+    payload = _zip(_bundle(tmp_path / "src", app=APP))
+    calls: list[str] = []
+    _resolver(tmp_path, payload, calls)()  # downloads and caches it
+    model_file = tmp_path / "cache" / MODEL_ID / "members" / "seed0" / "model.txt"
+    model_file.write_text("not a LightGBM model", encoding="utf-8")  # damaged; marker still valid
+
+    model = _resolver(tmp_path, payload, calls)()  # a new process
+
+    assert model.name == "lightgbm_5seed"
+    assert calls == [URL, URL]
+    assert model_file.read_text(encoding="utf-8").startswith("tree")  # replaced by a good copy
+
+
+def test_a_damaged_cache_with_downloads_off_is_a_remembered_failure(tmp_path: Path) -> None:
+    payload = _zip(_bundle(tmp_path / "src", app=APP))
+    _resolver(tmp_path, payload, [])()
+    (tmp_path / "cache" / MODEL_ID / "members" / "seed1" / "model.txt").unlink()
+    resolver = AppModelResolver(
+        cache_dir=tmp_path / "cache",
+        sha256=hashlib.sha256(payload).hexdigest(),
+        model_id=MODEL_ID,
+        download=False,
+    )
+    with pytest.raises(AppModelError) as caught:
+        resolver()
+    assert caught.value.reason == "load_failed"
+    with pytest.raises(AppModelError) as again:
+        resolver()
+    assert again.value is caught.value  # remembered, not tried again
+
+
+def test_an_unreadable_checksum_marker_counts_as_no_cache(tmp_path: Path) -> None:
+    payload = _zip(_bundle(tmp_path / "src", app=APP))
+    calls: list[str] = []
+    _resolver(tmp_path, payload, calls)()
+    marker = tmp_path / "cache" / MODEL_ID / SOURCE_FILE
+    marker.unlink()
+    marker.mkdir()  # reading it raises an OSError
+
+    assert _resolver(tmp_path, payload, calls)().name == "lightgbm_5seed"
+    assert calls == [URL, URL]
+
+
+@pytest.mark.parametrize(
+    "error", [OSError("disk gone"), RuntimeError("LightGBMError: bad model"), ValueError("x")]
+)
+def test_every_failure_is_remembered_as_an_app_model_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    tries: list[int] = []
+
+    def broken(*args: object, **kwargs: object) -> Path:
+        tries.append(1)
+        raise error
+
+    monkeypatch.setattr(app_model_module, "ensure_app_model", broken)
+    now = [0.0]
+    resolver = AppModelResolver(cache_dir=tmp_path / "cache", clock=lambda: now[0])
+
+    with pytest.raises(AppModelError) as caught:
+        resolver()
+    assert caught.value.reason == "load_failed"
+    assert type(error).__name__ in caught.value.detail
+    now[0] = RETRY_AFTER_S - 1
+    with pytest.raises(AppModelError):
+        resolver()
+    assert tries == [1]  # backed off: no second try within RETRY_AFTER_S
+    now[0] = RETRY_AFTER_S + 1
+    with pytest.raises(AppModelError):
+        resolver()
+    assert tries == [1, 1]
+
+
+def test_a_download_that_runs_past_its_time_limit_fails(tmp_path: Path) -> None:
+    payload = _zip(_bundle(tmp_path / "src", app=APP))
+    ticks = iter(float(i) for i in range(10_000))  # every look at the clock is a second later
+    with pytest.raises(AppModelError) as caught:
+        ensure_app_model(
+            tmp_path / "cache",
+            url=URL,
+            sha256=hashlib.sha256(payload).hexdigest(),
+            model_id=MODEL_ID,
+            client=_client(payload, []),
+            deadline_s=0.5,
+            clock=lambda: next(ticks),
+        )
+    assert caught.value.reason == "download_failed"
+    assert "not done within" in caught.value.detail
+    assert not (tmp_path / "cache" / MODEL_ID).exists()
+
+
+def test_the_released_bundle_carries_the_pinned_feature_versions(tmp_path: Path) -> None:
+    payload = _zip(_bundle(tmp_path / "src", app=APP))  # its build.json, if any, isn't read
+    model = _resolver(tmp_path, payload, [])()
+    assert model.feature_versions == dict(APP_MODEL_FEATURE_VERSIONS)
+
+
+def test_the_pinned_feature_versions_are_this_codes_own() -> None:
+    """A lexicon or audio feature change makes the shipped model fall back (feature_mismatch):
+    this test says so before anyone ships it by accident."""
+    lexicon = load_lexicon(Path(__file__).parents[2] / "configs" / "lexicon.yaml")
+    assert dict(APP_MODEL_FEATURE_VERSIONS) == {
+        "chat": lexicon.feature_version,
+        "audio": AUDIO_FEATURE_VERSION,
+    }
+
+
+def test_a_model_dir_bundle_brings_its_feature_versions_or_says_they_cant_be_checked(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    bundle = _bundle(tmp_path, app=APP)
+    with caplog.at_level(logging.INFO, logger="autoclipper.models.app_model"):
+        unchecked = AppModelResolver(cache_dir=tmp_path / "cache", model_dir=bundle)()
+    assert unchecked.feature_versions is None
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert "feature versions can't be checked" in warnings[0]
+
+    build = {
+        "versions": {
+            "feature_versions": {
+                "features_chat": ["chat-v2+lexicon-v9"],
+                "features_audio": ["audio-v1"],
+            }
+        }
+    }
+    (bundle / "build.json").write_text(json.dumps(build), encoding="utf-8")
+    checked = AppModelResolver(cache_dir=tmp_path / "cache", model_dir=bundle)()
+    assert checked.feature_versions == {"chat": "chat-v2+lexicon-v9", "audio": "audio-v1"}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "not json",
+        json.dumps({"versions": {}}),
+        json.dumps({"versions": {"feature_versions": {"features_chat": ["a", "b"]}}}),
+        json.dumps([1]),
+    ],
+)
+def test_a_build_file_without_usable_versions_gives_none(tmp_path: Path, text: str) -> None:
+    (tmp_path / "build.json").write_text(text, encoding="utf-8")
+    assert build_feature_versions(tmp_path) is None
+    assert build_feature_versions(tmp_path / "missing") is None

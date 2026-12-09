@@ -32,6 +32,7 @@ from autoclipper.analyze import (
 from autoclipper.cli import ExitCode, app
 from autoclipper.config import TwitchCredentials
 from autoclipper.features.activity import mark_missing_chat
+from autoclipper.features.audio import AUDIO_FEATURE_VERSION
 from autoclipper.features.chat import Lexicon, load_lexicon
 from autoclipper.ffmpeg import ffmpeg_command, probe, run_command
 from autoclipper.ingest.catalog import CatalogEntry, Status, read_catalog
@@ -2569,6 +2570,11 @@ def test_the_default_ranking_uses_the_app_model_and_its_rating(
     assert all(0 <= s <= 100 for s in numbers)
     assert numbers == sorted(numbers, reverse=True)  # the number follows the rank
     assert all(c.grades is not None and c.reason for c in result.candidates)
+    assert result.display_score_is_model_rating is True  # the result says what the number is
+    assert before.display_score_is_model_rating is None
+    assert "display_score_is_model_rating" not in result_path(
+        tmp_path / "before", video_id
+    ).read_text(encoding="utf-8")
     saved = AnalysisResult.model_validate_json(
         result_path(tmp_path / "model", video_id).read_text(encoding="utf-8")
     )
@@ -2597,6 +2603,41 @@ def test_an_app_model_whose_bundle_wants_the_rules_gets_them(
 
     assert result.scorer.name == "test_model"
     assert ruled == [1]
+    # This bundle keeps the grade-based number, and the result says so by leaving the flag out.
+    assert result.display_score_is_model_rating is None
+
+
+def test_a_run_whose_features_differ_from_the_models_falls_back(
+    tmp_path: Path, lexicon: Lexicon, caplog: pytest.LogCaptureFixture
+) -> None:
+    root, video_id = _synthetic_vod(tmp_path)
+    trained_on = {"chat": lexicon.feature_version, "audio": AUDIO_FEATURE_VERSION}
+    matching = _analyze_synthetic(
+        root,
+        video_id,
+        tmp_path / "same",
+        lexicon,
+        app_model=lambda: _app_model(feature_versions=trained_on),
+    )
+    assert matching.scorer.name == "test_model"  # the same lexicon: the model ranks
+
+    other = replace(lexicon, version=lexicon.version + 1)  # a different chat lexicon
+    with caplog.at_level(logging.INFO, logger="autoclipper.analyze"):
+        result = _analyze_synthetic(
+            root,
+            video_id,
+            tmp_path / "other",
+            other,
+            app_model=lambda: _app_model(feature_versions=trained_on),
+        )
+
+    assert result.scorer == ScorerInfo(kind="heuristic", name="chat_loudness")
+    assert result.display_score_is_model_rating is None
+    fallback = [r.getMessage() for r in caplog.records if "scorer fallback" in r.getMessage()]
+    assert len(fallback) == 1
+    assert "reason=feature_mismatch" in fallback[0]
+    assert f"chat features {lexicon.feature_version}" in fallback[0]
+    assert other.feature_version in fallback[0]
 
 
 class _Boom(RuntimeError):
