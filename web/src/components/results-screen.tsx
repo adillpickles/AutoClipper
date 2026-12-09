@@ -348,8 +348,8 @@ function ResultsView({
     () => displayScores(candidates, clipContext),
     [candidates, clipContext],
   );
-  // What the number is: the trained model's overall rating, or the grade-based score (#47).
-  const meaning = useMemo(() => scoreMeaning(result.scorer), [result.scorer]);
+  // What the number is, as the result records it: the model's rating or the grade-based score.
+  const meaning = useMemo(() => scoreMeaning(result), [result]);
   const ready = top.filter((c) => isClipReady(clips[c.candidate_id])).length;
   // The highlights video render, held here so closing its dialog doesn't stop it (#352): the
   // toolbar follows it and reopening the dialog shows it.
@@ -521,6 +521,7 @@ function ResultsView({
           highlightsReadyS={highlightsReadyS}
           highlights={highlightsStatus}
           rankedByModel={result.scorer?.kind === "trained_model"}
+          ratingFollowsRank={result.display_score_is_model_rating === true}
           onOpenHighlights={() => {
             // Sample mode (#347): a highlights video renders on a PC; the note says so.
             if (!blockInSample("highlights")) setHighlightsOpen(true);

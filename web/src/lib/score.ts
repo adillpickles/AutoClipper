@@ -3,11 +3,11 @@
 // The pipeline grades every moment itself (`docs/ml/scores-and-grades.md`): each candidate
 // carries `display_score`, 0–100, and `grades` for Chat, Audio and Viewer clips, each a letter
 // A–D (or `null` when the signal wasn't available) with one plain note. This module shows those
-// as they are. The number is never a percentage or a chance. What it measures depends on the
-// result's scorer (`scoreMeaning`): with the trained model (#47) it is the model's overall rating
-// of the moment within its stream (100 is the stream's strongest moment), so it follows the
-// rank; with `chat_loudness` it is the grades' weighted points on a fixed scale and never
-// depends on the other moments. Either way the letters describe the signals.
+// as they are. The number is never a percentage or a chance. What it measures, the result says
+// (`display_score_is_model_rating`, `scoreMeaning`): the trained model's overall rating of the
+// moment within its stream (#47; 100 is the stream's strongest moment), so it follows the rank;
+// otherwise the grades' weighted points on a fixed scale, which never depend on the other
+// moments. Either way the letters describe the signals.
 //
 // Results saved before those fields get an approximation on the same scale, from what they
 // carry: Chat and Audio from the peak z-scores in `signal_strength` (#259), Viewer clips from
@@ -21,7 +21,6 @@ import type {
   AnalysisResult,
   AnalysisWarning,
   Candidate,
-  ScorerInfo,
   SignalGrade as ServerGrade,
 } from "@/lib/api/types";
 
@@ -164,14 +163,16 @@ export interface ScoreMeaning {
 }
 
 /**
- * What the number means for a result's scorer. A trained model's number is its overall rating
- * within the stream (`docs/ml/scores-and-grades.md`), which the letters don't add up to, so it
- * says so; the grade-based score of the `chat_loudness` fallback keeps today's plain "Score".
+ * What the number means, as the result records it. The trained model's rating within the
+ * stream (`display_score_is_model_rating`, `docs/ml/scores-and-grades.md` § 3a) isn't what the
+ * letters add up to, so it says so; the grade-based score (the `chat_loudness` fallback, older
+ * results) keeps the plain "Score".
  */
 export function scoreMeaning(
-  scorer: Pick<ScorerInfo, "kind"> | null | undefined,
+  result:
+    Pick<AnalysisResult, "display_score_is_model_rating"> | null | undefined,
 ): ScoreMeaning {
-  if (scorer?.kind === "trained_model") {
+  if (result?.display_score_is_model_rating === true) {
     return {
       label: "Model rating",
       caption:

@@ -102,6 +102,7 @@ export function ResultsToolbar({
     : { kind: "ready", durationS: highlightsReadyS },
   onOpenHighlights,
   rankedByModel = false,
+  ratingFollowsRank = false,
 }: {
   jobId: string;
   view: ResultsView;
@@ -112,12 +113,13 @@ export function ResultsToolbar({
   /** Clips still on their way (queued or rendering): "Rendering" shows while there are any. */
   rendering: number;
   notes: readonly ResultsNote[];
-  /**
-   * The result was ranked by the trained model (`scorer.kind` `trained_model`, #47): the ring is
-   * its overall rating and follows the rank. Otherwise the chat + loudness rules ranked it and the
-   * ring is the grade-based score, which can disagree with the rank.
-   */
+  /** The trained model ranked the result (`scorer.kind` `trained_model`, #47). */
   rankedByModel?: boolean;
+  /**
+   * The ring is the model's rating, which follows the rank (`display_score_is_model_rating`).
+   * Otherwise it's the grade-based score, which can disagree with the rank.
+   */
+  ratingFollowsRank?: boolean;
   /** The length of the job's finished highlights video, or null when it has none yet. */
   highlightsReadyS?: number | null;
   /** The highlights video's state for its button; by default ready when `highlightsReadyS` is. */
@@ -178,35 +180,16 @@ export function ResultsToolbar({
                 <span className="font-medium text-ink-primary">
                   Best first, from #1.
                 </span>
-                {rankedByModel ? (
-                  <>
-                    <span>
-                      A model trained on the moments viewers clip rates every
-                      moment from how chat and audio moved, so it works on a
-                      stream nobody has clipped yet.
-                    </span>
-                    <span>
-                      The ring is the model&apos;s overall rating (0–100): 100
-                      is this stream&apos;s strongest moment, so it follows the
-                      rank. The letters describe the chat, audio and viewer
-                      clips signals on their own.
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <span>
-                      The rank comes from how much chat and audio spiked, with
-                      greetings, goodbyes and silent stretches weighed down, so
-                      it works on a stream nobody has clipped yet.
-                    </span>
-                    <span>
-                      The ring is the moment&apos;s score (0–100): how strongly
-                      chat, audio and viewer clips stood out. Viewer clips count
-                      in the score but not the rank, so a lower clip can score
-                      higher.
-                    </span>
-                  </>
-                )}
+                <span>
+                  {rankedByModel
+                    ? "A model trained on the moments viewers clip rates every moment from how chat and audio moved, so it works on a stream nobody has clipped yet."
+                    : "The rank comes from how much chat and audio spiked, with greetings, goodbyes and silent stretches weighed down, so it works on a stream nobody has clipped yet."}
+                </span>
+                <span>
+                  {ratingFollowsRank
+                    ? "The ring is the model's overall rating (0–100): 100 is this stream's strongest moment, so it follows the rank. The letters describe the chat, audio and viewer clips signals on their own."
+                    : "The ring is the moment's score (0–100): how strongly chat, audio and viewer clips stood out. Viewer clips count in the score but not the rank, so a lower clip can score higher."}
+                </span>
               </span>
             </InfoTip>
           )}

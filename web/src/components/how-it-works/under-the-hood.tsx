@@ -228,7 +228,11 @@ export function UnderTheHood({
                       <span className="text-sm font-medium text-ink-primary">
                         {row.name}
                       </span>
-                      {row.appBasis && <Badge tone="accent">In the app</Badge>}
+                      {/* Only while the rules ranked the stream shown; with the model (#47)
+                          they are the app's fallback. */}
+                      {row.appBasis && !explanation?.trainedModel && (
+                        <Badge tone="accent">In the app</Badge>
+                      )}
                     </span>
                     {row.how && (
                       <span className="block text-2xs text-ink-secondary">
@@ -277,8 +281,9 @@ export function UnderTheHood({
 
         <p className="text-sm text-ink-secondary" data-testid="model-now">
           {
-            "In a larger test (20 streams from 4 streamers), LightGBM averaged over 5 runs found 45% of the biggest clips, against 26% for chat + loudness with the app's rules. The app now ranks with it."
+            "In a larger test (20 streams from 4 streamers), LightGBM averaged over 5 runs found 45% of the biggest clips, against 26% for chat + loudness with the app's rules."
           }
+          {explanation?.trainedModel && " The app ranked this stream with it."}
         </p>
       </div>
     </section>

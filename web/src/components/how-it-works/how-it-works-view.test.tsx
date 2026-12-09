@@ -269,6 +269,26 @@ describe("HowItWorksView", () => {
     expect(screen.getByTestId("model-now").textContent).toContain(
       "LightGBM averaged over 5 runs found 45% of the biggest clips",
     );
+    // The rules ranked this result, so the page doesn't claim the model did.
+    expect(screen.getByTestId("model-now").textContent).not.toContain(
+      "The app ranked this stream with it",
+    );
+  });
+
+  it("says the model ranked the stream only when it did", async () => {
+    await renderWith({
+      ...RESULT,
+      scorer: {
+        kind: "trained_model",
+        name: "lightgbm_5seed",
+        run_id: "lightgbm-v1",
+      },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Under the hood" }));
+    expect(screen.getByTestId("model-now").textContent).toContain(
+      "The app ranked this stream with it.",
+    );
+    expect(screen.queryByText("In the app")).toBeNull();
   });
 
   it("shows no issue numbers, experiment names or file paths", async () => {

@@ -173,7 +173,7 @@ describe("ClipRow", () => {
       />
     );
     const { rerender } = render(
-      rowWith(scoreMeaning({ kind: "trained_model" })),
+      rowWith(scoreMeaning({ display_score_is_model_rating: true })),
     );
     expect(screen.getByTestId("score-ring").textContent).toContain(
       "Model rating 83",
@@ -182,8 +182,8 @@ describe("ClipRow", () => {
       "100 is this stream's strongest moment",
     );
 
-    // The chat_loudness fallback's grade-based score: as before, no caption.
-    rerender(rowWith(scoreMeaning({ kind: "heuristic" })));
+    // The grade-based score (the chat_loudness fallback): as before, no caption.
+    rerender(rowWith(scoreMeaning({})));
     expect(screen.getByTestId("score-ring").textContent).toContain("Score 83");
     expect(screen.queryByTestId("score-meaning")).toBeNull();
   });

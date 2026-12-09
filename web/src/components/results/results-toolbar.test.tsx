@@ -9,6 +9,7 @@ function toolbar(props: {
   ready: number;
   rendering: number;
   rankedByModel?: boolean;
+  ratingFollowsRank?: boolean;
 }) {
   return render(
     <ResultsToolbar
@@ -33,7 +34,12 @@ describe("ResultsToolbar", () => {
       );
       return document.body.textContent ?? "";
     };
-    toolbar({ ready: 3, rendering: 0, rankedByModel: true });
+    toolbar({
+      ready: 3,
+      rendering: 0,
+      rankedByModel: true,
+      ratingFollowsRank: true,
+    });
     let text = tipText();
     expect(text).toContain("The ring is the model's overall rating (0–100)");
     expect(text).toContain("so it follows the rank");
@@ -45,6 +51,13 @@ describe("ResultsToolbar", () => {
     expect(text).toContain(
       "The rank comes from how much chat and audio spiked",
     );
+    expect(text).toContain("a lower clip can score higher");
+    cleanup();
+
+    // Ranked by the model, but its rating wasn't recorded (a flat stream): the score's wording.
+    toolbar({ ready: 3, rendering: 0, rankedByModel: true });
+    text = tipText();
+    expect(text).toContain("A model trained on the moments viewers clip");
     expect(text).toContain("a lower clip can score higher");
   });
 

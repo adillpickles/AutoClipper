@@ -184,20 +184,21 @@ describe("displayScores", () => {
 });
 
 describe("scoreMeaning", () => {
-  it("names a trained model's number as its overall rating, beside the letters", () => {
-    const meaning = scoreMeaning({ kind: "trained_model" });
+  it("names the model's rating as such, beside the letters, when the result says it is one", () => {
+    const meaning = scoreMeaning({ display_score_is_model_rating: true });
     expect(meaning.label).toBe("Model rating");
     expect(meaning.caption).toContain("overall rating");
     expect(meaning.caption).toContain("letters describe the signals");
   });
 
-  it("keeps the plain score for the chat_loudness fallback, mock results and old results", () => {
-    for (const scorer of [
-      { kind: "heuristic" as const },
-      { kind: "mock" as const },
+  it("keeps the plain score whenever the result doesn't say the number is a model rating", () => {
+    for (const result of [
+      { display_score_is_model_rating: false },
+      { display_score_is_model_rating: null },
+      {},
       undefined,
     ]) {
-      expect(scoreMeaning(scorer)).toEqual({ label: "Score", caption: null });
+      expect(scoreMeaning(result)).toEqual({ label: "Score", caption: null });
     }
   });
 });
