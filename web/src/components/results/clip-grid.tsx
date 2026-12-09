@@ -107,7 +107,7 @@ const ClipTile = memo(function ClipTile({
         title={
           <>
             {/* The rank, as the editor's title and the timeline show it: the ring is the
-                moment's score, which can disagree with the order. */}
+                moment's score or the model's rating, and only the rating follows the order. */}
             <span
               aria-hidden="true"
               className="mr-1 font-semibold text-ink-tertiary tabular-nums"

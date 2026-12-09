@@ -520,6 +520,7 @@ function ResultsView({
           notes={notes}
           highlightsReadyS={highlightsReadyS}
           highlights={highlightsStatus}
+          rankedByModel={result.scorer?.kind === "trained_model"}
           onOpenHighlights={() => {
             // Sample mode (#347): a highlights video renders on a PC; the note says so.
             if (!blockInSample("highlights")) setHighlightsOpen(true);
