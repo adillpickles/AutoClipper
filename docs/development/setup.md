@@ -234,6 +234,19 @@ An untracked `.env` is convenient for local development. A shared worker or host
 - **Malformed lines:** a line python-dotenv can't parse (for example an unclosed quote), or a `.env` that isn't UTF-8, stops every command with exit code 1 and the line number. AutoClipper never skips the line and falls back to a default.
 - `.env` may only contain AutoClipper's variables, so a misspelled name is caught. An invalid value or an unknown name stops every command with `Error: invalid settings ...` and exit code 1. The message names the variable but never shows its value.
 
+### The app's scorer
+
+By default `autoclipper serve` jobs and a plain `autoclipper analyze <vod>` rank with the app's trained model (#47): LightGBM averaged over 5 seeds, `lightgbm-v1` ([exp-008](../../experiments/exp-008-lightgbm-5-seed/README.md); the bundle's `MODEL_CARD.md` has its training data, settings and limits).
+
+- **Where it comes from:** the first analysis (or `serve`'s background warm-up at startup) downloads `lightgbm-v1.zip` (about 0.75 MB) from the `model-lightgbm-v1` GitHub release, checks it against the SHA-256 pinned in `autoclipper.models.app_model`, and unpacks it into `<artifacts dir>/cache/models/lightgbm-v1/`. Later runs load it from there without the network. A process loads it once. Its first load imports LightGBM, a few seconds on a warm disk and longer on a cold one, which `serve`'s warm-up takes off the first job.
+- **When it can't be used**, the analysis never fails because of it. It ranks with `chat_loudness` plus the ranking rules (the app's ranking before #47), records `scorer.name` `chat_loudness`, and logs one line: `WARNING ... scorer fallback video_id=<id> reason=<reason> using=chat_loudness`. Reasons: `not_downloaded` (downloads turned off and nothing cached), `download_failed`, `checksum_mismatch`, `bad_archive`, `load_failed`, `score_failed`, `unexpected_error`, and `chat_missing` / `audio_missing` (the model needs both). A failed download is retried after 5 minutes; `serve` also logs one WARNING at startup when its warm-up fails.
+- `AUTOCLIPPER_SCORER` (default `model`): set `AUTOCLIPPER_SCORER=chat_loudness` to switch the model off and rank exactly as before #47. Restart `autoclipper serve` after changing it.
+- `AUTOCLIPPER_MODEL_DIR`: an unpacked bundle folder to use instead of the release (for example the `lightgbm-v1/` folder `scripts/build_app_model.py` writes); nothing is downloaded.
+- `AUTOCLIPPER_MODEL_DOWNLOAD` (default `true`): `false` never downloads, so only a cached or `AUTOCLIPPER_MODEL_DIR` bundle is used (the tests set this).
+- **Explicit choices are strict:** `analyze --scorer NAME` and `analyze --model RUN` use exactly that scorer, never the app's model and never a fallback; a run that can't load fails with its error.
+- **Check which ranked a result:** its `scorer` field reads `{"kind": "trained_model", "name": "lightgbm_5seed", "run_id": "lightgbm-v1"}` for the model and `{"kind": "heuristic", "name": "chat_loudness", ...}` after a fallback. `analyze` prints the name in its `analyzed ... scorer=` log line.
+- **Rebuilding the bundle** needs the frozen dataset v1 and a clean checkout: `uv run python scripts/build_app_model.py --data-dir <frozen data root>` writes `artifacts/app-model/lightgbm-v1.zip` and prints its SHA-256. The same commit and data give the same bytes; the bundle records its commit (`build.json`), so to reproduce the pinned `lightgbm-v1` check out that commit (`91d84df`). A new bundle means a new release tag and model ID and a new pinned checksum.
+
 ## Twitch credentials
 
 1. Log in at <https://dev.twitch.tv/console> (two-factor auth must be enabled on the account).
