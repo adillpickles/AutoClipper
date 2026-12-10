@@ -53,9 +53,10 @@ Model names used below: `CreateJobRequest`, `VideoUpload`, `Job`, `JobRenderSumm
 | `PUT` | `/api/v1/profiles` | Replace the profiles (§ 9.10) | `200` `ProfileSettings` |
 | `GET` | `/api/v1/vods/lookup` | A VOD's title, channel, length and earlier analysis, before analyzing it (§ 3.10) | `200` `VodInfo` |
 | `GET` | `/api/v1/jobs` | List analysis jobs (newest first, paginated, optional `q` and `state` filters, § 3.7) | `200` `JobListResponse` |
+| `GET` | `/api/v1/jobs/active-counts` | Count all running and queued analyses (§ 3.7) | `200` `JobCounts` |
 | `POST` | `/api/v1/jobs/status` | Look up current library summaries for a batch of job IDs (§ 3.7) | `200` list of `JobSummary` |
-| `POST` | `/api/v1/jobs` | Start analyzing a VOD | `201` new `Job`; `200` if the same VOD and video source is already analyzed or queued/running (unless `reanalyze`) |
-| `POST` | `/api/v1/jobs/{job_id}/reanalyze` | Analyze a job's VOD and video source again from scratch (§ 3.9) | `201` new `Job`; `200` if an analysis of that source is already queued/running |
+| `POST` | `/api/v1/jobs` | Start analyzing a VOD | `201` new `Job`; `200` if a matching job is reusable (§ 3.1) |
+| `POST` | `/api/v1/jobs/{job_id}/reanalyze` | Analyze a job's VOD and video source again from scratch (§ 3.9) | `201` new `Job`; `200` if a matching analysis is already queued/running |
 | `GET` | `/api/v1/jobs/{job_id}` | Job status and progress (poll this) | `200` `Job` |
 | `DELETE` | `/api/v1/jobs/{job_id}` | Remove a finished job's Library row (every analysis of that VOD, video source and options) and optionally its rendered files (§ 3.8) | `200` `DeleteJobResponse` |
 | `GET` | `/api/v1/jobs/{job_id}/result` | Ranked candidates of a `done` job | `200` `AnalysisResult` |
@@ -86,7 +87,7 @@ Clients never build media or file URLs; they use `PreviewMedia.url`, `Filmstrip.
 | `vod` | str | A Twitch VOD link or bare video ID, as the user typed it. Always required: chat and viewer clips come from Twitch. |
 | `video_path` | str \| null | Optional, default `null`. Absolute path on the server machine to a video file of this VOD the user already downloaded. Mutually exclusive with `upload_id`. When given, preview and export read this file instead of downloading video (§ 5). |
 | `upload_id` | str \| null | Optional, default `null`. Opaque upload ID returned by `POST /api/v1/uploads` (§ 3.1a). Mutually exclusive with `video_path`. Keeps `Job.video_path` as `null` so server paths are never exposed over HTTP. |
-| `reanalyze` | bool | Optional, default `false`. `true` always creates a new job instead of reusing one for the same input (#187), e.g. after training a new model. To re-analyze an existing job, including one from an upload, use § 3.9. |
+| `reanalyze` | bool | Optional, default `false`. `true` creates a fresh job unless a matching job is queued or running (#350). To re-analyze an existing job, including one from an upload, use § 3.9. |
 | `range_start_s` | float \| null | Optional, default `null` (the VOD's start, #259). Analyze only from here (#265: only this part of the VOD is ranked, § 4.1 `analysis_range`). `0` is the same as `null`, and `Job.options` echoes it as `null`. |
 | `range_end_s` | float \| null | Optional, default `null` (the VOD's end, #259). Analyze only up to here (#265). The worker clamps it to the VOD's `duration_s`; send `null` for "to the end" so equal analyses are reused. |
 | `clip_length` | `auto` \| `short` \| `medium` \| `long` | Optional, default `auto` (#259). The length candidates aim for: `auto` 20–45 s (the behaviour before 1.2), `short` 15–30 s, `medium` 30–60 s, `long` 60–90 s, never longer than the 90 s export maximum (#265, [modeling plan § 3](../ml/modeling-plan.md#3-candidate-generation)). |
@@ -115,7 +116,10 @@ The digits become `video_id`. Not accepted in v1: clip links, channel pages, oth
 
 **Local video file.** If `video_path` is not `null`, it must be an absolute path to an existing, readable file with a supported video extension (`.mp4`, `.mkv`, `.ts`, `.mts`, `.m2ts`, `.mov`, `.webm`, `.flv`, `.m4v`, `.avi`, `.mpg`, `.mpeg`, `.wmv`, `.ogv`) that the shared media probe (#51) reads as a video with a known duration; otherwise the request fails with `422 invalid_video_path` (without exposing local filesystem paths in `message`) and no job is created. If `upload_id` is not `null`, it must refer to a validated upload from `POST /api/v1/uploads`; otherwise the request fails with `422 invalid_video_upload`. Comparing the file with the VOD needs Twitch's duration, so the worker does it while resolving the VOD: if the file's duration differs from the VOD's `duration_s` by more than 2 s, the job fails with `video_mismatch` (§ 3.5). The pipeline may also take the VOD's audio from this file instead of downloading it (#44).
 
-**Responses.** `201 Created` with the new `Job` (`queued`) and `Location: /api/v1/jobs/{job_id}`. If a job with the same `video_id`, `video_path`, and `upload_id` (the same VOD and video source) and the same `range_start_s`, `range_end_s` and `clip_length` (the same analysis, #259) already exists, nothing new is created and that job comes back with `200 OK` (no `Location`), so double-clicks, reloads and analyzing a VOD again don't start duplicate work or add a second Library entry (#186). The newest job that is `queued`, `running`, or `done` with its saved result still on disk is returned, so a re-analysis (§ 3.9) wins over the analysis it replaces from the moment it is created. A `failed` job, or a `done` job whose result file is gone, is never reused: posting again re-analyzes. This is the "caching analyzed VODs" Should item in the [PRD](../product/prd.md#scope-at-a-glance). To re-analyze a VOD from scratch (e.g. after training a new model), pass `reanalyze: true` or use § 3.9. A new upload has a new `upload_id`, so it counts as a new source.
+**Responses.** `201 Created` with the new `Job` (`queued`) and `Location: /api/v1/jobs/{job_id}`. Reuse returns `200 OK` (no `Location`). A matching input has the same `video_id`, `video_path`, `upload_id`, `range_start_s`, `range_end_s` and `clip_length`. Each new upload has a distinct `upload_id`.
+
+- With `reanalyze: false` (the default), the server reuses the newest matching job that is queued, running or done with its saved result on disk (#186).
+- With `reanalyze: true` or the endpoint in § 3.9, the server reuses a matching running job or, if none is running, the newest matching queued job (#350). Once there is no active match, it creates a new job so the VOD can be analyzed with the current scorer.
 
 **Reuse and output options.** The output options (`outputs`, `layout`, `caption_style`, `captions`, `caption_options`) don't change the analysis, so they never stop a reuse. On a `200` reuse the job's `options.outputs` becomes the union of its stored outputs and the request's (`clips` true if either asked for clips, `highlights` likewise); the server saves it and the response echoes it. Any output newly requested on a finished job is then queued for it, as § 6.1a would have when it finished (#268): the highlights video, or the top clips if they were skipped. A queued or running job makes all of its outputs when it finishes. An output the job already asked for isn't queued again, even if its automatic render was dropped (§ 6.1a's cap); the results page renders it then. `layout`, `caption_style`, `captions` and `caption_options` keep the job's stored values on a reuse: the clips already rendered with them, and a different look is a re-export (§ 6.1). A reused job that was missing its VOD's title, channel or thumbnail gets them from a VOD lookup made since (§ 3.10). A re-analysis (§ 3.9) copies the job's options as they are.
 
@@ -430,7 +434,7 @@ HTTP errors for jobs use the envelope from § 8:
 
 `GET /api/v1/jobs` returns a paginated `JobListResponse` with `Cache-Control: no-store`, ordered by `created_at`, creation sequence, and `job_id`, all descending.
 
-The list has **one row per VOD, video source and analysis** (`video_id`, `video_path`, `upload_id`, and from 1.2 the range and `clip_length`, § 3.1). Libraries from before #186 can hold several jobs for the same source, and a re-analysis (§ 3.9) adds a newer one; the list shows only the newest job that is `queued`, `running`, or `done` with its result on disk, or the newest job if none is. So a re-analysis is the row as soon as it is created, and if it fails, the row goes back to the previous finished analysis. The others are hidden, not deleted: they and their renders still answer by ID (`GET /jobs/{job_id}`, `POST /jobs/status`, result and file downloads). Deleting the row (§ 3.8) removes them all, from #302; before it, deleting the shown job revealed the next one. Collapsing happens before the `q` and `state` filters, and `total` counts rows, not jobs.
+The list has **one row per VOD, video source and analysis** (`video_id`, `video_path`, `upload_id`, range and `clip_length`, § 3.1). A running job represents its row, even when a newer duplicate is queued (#350). Otherwise the row shows the newest queued job or finished job with a result on disk, or the newest job if neither qualifies. A failed re-analysis can reveal the earlier finished analysis. Every job and its renders remain available by ID until the row is deleted (§ 3.8). Collapsing happens before the `q` and `state` filters. For this list, `total` counts matching rows.
 
 Query parameters (unknown or out-of-range values return `422 invalid_request`):
 
@@ -453,15 +457,18 @@ Query parameters (unknown or out-of-range values return `422 invalid_request`):
 | `has_more` | bool | True when more matching items follow this page |
 | `next_cursor` | str \| null | Cursor for the next page, or `null` when there are no more matching jobs |
 
-To continue browsing, pass the last page's `next_cursor` as `before`. The cursor marks an exclusive sort boundary and remains valid if the boundary job is deleted. Newer insertions and deletions leave the continuation point in place. `total` counts all jobs matching the filters, including jobs ahead of the cursor. The Library reloads its loaded range when pagination reveals a change in that count.
+To continue browsing, pass the last page's `next_cursor` as `before`. The cursor marks an exclusive sort boundary and remains valid if the boundary job is deleted. Newer insertions and deletions leave the continuation point in place. `total` includes matching rows ahead of the cursor. The Library reloads its loaded range when pagination reveals a change in that count.
 
-`POST /api/v1/jobs/status` accepts `{ "job_ids": ["job_…", "job_…"] }` and returns a JSON array of current `JobSummary` objects with `Cache-Control: no-store`. It returns each existing requested job once, in request order, and omits missing jobs. Summaries include terminal state and final render counts when work has just finished. The operation is read-only. A JSON request body keeps large batches within the same request without a long URL.
+`GET /api/v1/jobs/active-counts` returns `JobCounts` with `Cache-Control: no-store`. Its `running` and `queued` fields are non-negative integers from the same snapshot and count all analysis jobs, including any hidden behind a Library row. The sidebar uses these counts (§ 9.1).
+
+`POST /api/v1/jobs/status` accepts `{ "job_ids": ["job_…", "job_…"] }` and returns a JSON array of current `JobSummary` objects with `Cache-Control: no-store`. It returns each existing requested job once, in request order, and omits missing jobs. Summaries include terminal state and final render counts when work has just finished. A hidden job's summary names the job that now represents its Library row, so the Library can refresh when a row changes during polling. The operation is read-only. A JSON request body keeps large batches within the same request without a long URL.
 
 `JobSummary`:
 
 | Field | Type | Notes |
 |---|---|---|
 | `job_id` | str | |
+| `library_row_job_id` | str \| null | On a status lookup, the current Library row's job ID when this job is hidden behind it. Otherwise `null`. Older servers omit it. |
 | `video_id` | str | |
 | `video_path` | str \| null | As requested |
 | `state` | `queued` \| `running` \| `done` \| `failed` | |
@@ -528,10 +535,10 @@ Clearing the Library is one `DELETE` per row; deleting many rows one after anoth
 
 ### 3.9 Re-analyze a job
 
-`POST /api/v1/jobs/{job_id}/reanalyze` (no body) analyzes the job's VOD again from scratch, reading the same video source: its `video_path`, or the upload behind it, which the client can't name (#187). The job can be in any state; it is kept, hidden behind the new one in the Library (§ 3.7), with its result and renders.
+`POST /api/v1/jobs/{job_id}/reanalyze` (no body) re-analyzes the job's VOD using the same video source, including its `video_path` or its upload (#187). The original job can be in any state and remains available by ID with its result and renders (§ 3.7).
 
 - `201 Created` with the new `Job` (`queued`) and `Location: /api/v1/jobs/{new_job_id}`. It is a normal job: it runs, finishes and queues its top exports (§ 6.1a) like any other.
-- `200 OK` (no `Location`) with the newest `queued` or `running` job of the same VOD and source, if there is one, so a double click starts one re-analysis.
+- `200 OK` (no `Location`) with the matching running job or newest matching queued job, following the input matching rules in § 3.1.
 - Errors: `404 job_not_found`, `403 origin_not_allowed` (a browser `Origin` outside `AUTOCLIPPER_CORS_ORIGINS`: a body-less POST is a simple cross-origin request, so the server checks it as for settings, § 9.9), and the source checks of § 3.1 (`422 invalid_video_path`, `invalid_video_upload`) if the file is gone.
 - The new job has the same options (§ 3.1) as `job_id`.
 
@@ -1740,7 +1747,8 @@ Job failure codes (§ 3.5, including `video_mismatch`), export failure codes (§
 ### 9.1 Polling
 
 - Poll `GET /jobs/{job_id}`, `GET /exports/{export_id}` and `GET /highlights/{highlights_id}` every 2 s while `queued` or `running`, and stop at `done` or `failed`. Then fetch the result (jobs) or offer the download (exports and highlights).
-- The Library polls `POST /jobs/status` every 2 s with the IDs of loaded jobs that have a queued or running analysis or render. It updates those rows in place and reloads the loaded range if a tracked job disappears or leaves the current filter. Polling stops when the loaded list is idle.
+- The Library polls `POST /jobs/status` every 2 s with the IDs of loaded jobs that have a queued or running analysis or render. It updates those rows in place and reloads the loaded range if a tracked job disappears, leaves the current filter or is replaced as the Library row. If this reload fails, the loaded list stays visible and polling retries using the backoff below. Polling stops when the loaded list is idle.
+- The sidebar polls `GET /jobs/active-counts` every 4 s with active jobs or 10 s when idle. It pauses when hidden and refreshes when jobs change in the app.
 - Poll the media endpoint every 2 s while `preview.status` is `preparing`, the framing endpoint while its `status` is `preparing`, and the timeline endpoint while `filmstrip.status` is `preparing` (§ 6.7, § 6.8).
 - In a hidden browser tab the web app polls these endpoints at most every 10 s, and polls again as soon as the tab is shown (#241). A network-error backoff (next point) is not cut short when the tab is shown: the retry runs when the backoff itself is over (#254).
 - On network errors, back off (e.g. 2, 4, 8 s, capped at 10 s). A page with nothing loaded yet (the results page) says so after the first failure ("Couldn't load the results" with "Try again") and keeps retrying behind the message, so it recovers on its own when the server comes back. Background polls of a page already on screen (the Library's progress, a clip's render) say so after about a minute of failures, with "Try again".
@@ -1750,7 +1758,7 @@ Job failure codes (§ 3.5, including `video_mismatch`), export failure codes (§
 
 ### 9.2 Duplicates
 
-- `POST /jobs` for a `video_id`, `video_path`, `upload_id`, range and `clip_length` that already have a `done` job with its result, or a `queued` or `running` one, returns the newest such job (`200`, § 3.1). Failed jobs are retried. `reanalyze: true` always creates a new job; `POST /jobs/{job_id}/reanalyze` (§ 3.9) creates one unless an analysis of that source is already queued or running.
+- `POST /jobs` for a `video_id`, `video_path`, `upload_id`, range and `clip_length` that already have a `done` job with its result, or a `queued` or `running` one, returns the newest such job (`200`, § 3.1). Failed jobs are retried. Both re-analysis routes reuse a matching running or queued job and create a new one after the active job finishes (§ 3.1, § 3.9).
 - A finished job's automatic exports and highlights video (§ 6.1a) are the same requests the results page and highlights dialog send by default, so opening them returns those renders.
 - `POST /exports` with the same request fields (§ 6.1) as an export that's `queued`, `running` or `done` with its file on disk returns it (`200`, § 6.1), unless the region its layout resolves from changed. Failed exports are retried.
 - `POST /highlights` with the same `job_id`, resolved `segments`, `order`, `captions`, `caption_style` and `caption_options` as a highlights video that's `queued` or `running`, or `done` with its file on disk, returns it (`200`, § 7.1).

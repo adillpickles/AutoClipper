@@ -704,7 +704,7 @@ def test_a_failed_analysis_or_a_lost_result_is_analyzed_again(
 # --- Re-analysis and auto-queued exports (#187) -------------------------------------------------
 
 
-def test_reanalyze_always_creates_a_new_job_that_the_library_shows(
+def test_reanalyze_creates_a_new_job_after_completion_that_the_library_shows(
     make_client: Callable[..., tuple[TestClient, MockService]],
 ) -> None:
     client, _ = make_client()
@@ -3646,6 +3646,74 @@ def gated_pipeline_client(
 
 def job_state(client: TestClient, job_id: str) -> str:
     return client.get(f"{API}/jobs/{job_id}").json()["state"]
+
+
+@pytest.mark.parametrize("state", ["queued", "running"])
+def test_reanalyze_flag_reuses_an_active_job_and_creates_one_after_completion(
+    state: str,
+    make_client: Callable[..., tuple[TestClient, MockService]],
+    tmp_path: Path,
+) -> None:
+    analysis = GatedAnalysis()
+    client, _ = gated_pipeline_client(make_client, tmp_path, analysis, analysis_workers=1)
+    request = {"vod": "9000000101", "reanalyze": True}
+    try:
+        if state == "queued":
+            blocker = client.post(f"{API}/jobs", json={"vod": "9000000102"}).json()["job_id"]
+            wait_until(lambda: job_state(client, blocker) == "running")
+
+        first = client.post(f"{API}/jobs", json=request)
+        assert first.status_code == 201
+        job_id = first.json()["job_id"]
+        wait_until(lambda: job_state(client, job_id) == state)
+
+        duplicate = client.post(
+            f"{API}/jobs", json={**request, "vod": "https://www.twitch.tv/videos/9000000101"}
+        )
+        assert (duplicate.status_code, duplicate.json()["job_id"]) == (200, job_id)
+        assert "location" not in duplicate.headers
+        assert duplicate.json()["state"] == state
+    finally:
+        analysis.release.set()
+
+    wait_until(lambda: job_state(client, job_id) == "done")
+    fresh = client.post(f"{API}/jobs", json=request)
+    assert fresh.status_code == 201
+    assert fresh.json()["job_id"] != job_id
+
+
+def test_library_shows_running_job_but_active_counts_include_legacy_duplicate(
+    make_client: Callable[..., tuple[TestClient, MockService]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    analysis = GatedAnalysis()
+    client, service = gated_pipeline_client(make_client, tmp_path, analysis, analysis_workers=1)
+    request = {"vod": "9000000101", "reanalyze": True}
+    try:
+        running_id = client.post(f"{API}/jobs", json=request).json()["job_id"]
+        wait_until(lambda: job_state(client, running_id) == "running")
+        # Reproduce a duplicate created by the old POST /jobs behavior.
+        with monkeypatch.context() as old_server:
+            old_server.setattr(service, "_active_job", lambda key: None)
+            duplicate = client.post(f"{API}/jobs", json=request)
+        assert duplicate.status_code == 201
+        assert job_state(client, duplicate.json()["job_id"]) == "queued"
+
+        listed = client.get(f"{API}/jobs").json()
+        assert listed["total"] == 1
+        assert [(j["job_id"], j["state"]) for j in listed["items"]] == [(running_id, "running")]
+        assert client.post(f"{API}/jobs", json=request).json()["job_id"] == running_id
+        counts = client.get(f"{API}/jobs/active-counts")
+        assert counts.status_code == 200
+        assert counts.headers["cache-control"] == "no-store"
+        assert counts.json() == {"running": 1, "queued": 1}
+        status = client.post(
+            f"{API}/jobs/status", json={"job_ids": [duplicate.json()["job_id"]]}
+        ).json()[0]
+        assert status["library_row_job_id"] == running_id
+    finally:
+        analysis.release.set()
 
 
 def test_two_analysis_workers_run_two_vods_at_once_and_a_third_waits(

@@ -23,6 +23,7 @@ import type {
   Health,
   HighlightsVideo,
   Job,
+  JobCounts,
   JobListResponse,
   JobSummary,
   ListJobsParams,
@@ -204,6 +205,10 @@ export function createHttpClient(
         qs ? `/jobs?${qs}` : "/jobs",
       );
       return data;
+    },
+
+    async getJobCounts() {
+      return (await request<JobCounts>("/jobs/active-counts")).data;
     },
 
     async getJobStatuses(jobIds) {

@@ -25,15 +25,15 @@ import {
 } from "@/components/shell/sidebar-state";
 import { Breadcrumbs, TopBarTitle } from "@/components/shell/top-bar-title";
 import { JOBS_CHANGED_EVENT } from "@/lib/api/events";
+import { createMockClient, MOCK_STEP_MS, resetMockStore } from "@/lib/api/mock";
 import { LINK_FOCUS_EVENT, takeLinkFocus } from "@/lib/link-focus";
-import type { ListJobsParams } from "@/lib/api/types";
 
 const state = vi.hoisted(() => ({
   mockMode: true,
   pathname: "/",
   running: 0,
   queued: 0,
-  listJobs: vi.fn(),
+  getJobCounts: vi.fn(),
   getHealth: vi.fn(),
   getPreflight: vi.fn(),
   getToolSetup: vi.fn(),
@@ -72,23 +72,12 @@ vi.mock("@/lib/api/client", () => ({
   isDesktopConfigMissing: () => false,
   isMockMode: () => state.mockMode,
   getApiClient: () => ({
-    listJobs: state.listJobs,
+    getJobCounts: state.getJobCounts,
     getHealth: state.getHealth,
     getPreflight: state.getPreflight,
     getToolSetup: state.getToolSetup,
   }),
 }));
-
-function jobsPage(total: number) {
-  return {
-    items: [],
-    total,
-    limit: 1,
-    offset: 0,
-    has_more: total > 1,
-    next_cursor: null,
-  };
-}
 
 const sidebar = () => screen.getByRole("navigation", { name: "Primary" });
 const flush = () => act(async () => undefined);
@@ -98,9 +87,10 @@ beforeEach(() => {
   state.pathname = "/";
   state.running = 0;
   state.queued = 0;
-  state.listJobs.mockImplementation(async (params?: ListJobsParams) =>
-    jobsPage(params?.state === "queued" ? state.queued : state.running),
-  );
+  state.getJobCounts.mockImplementation(async () => ({
+    running: state.running,
+    queued: state.queued,
+  }));
   state.getToolSetup.mockResolvedValue({ state: "idle", items: [] });
   localStorage.clear();
   document.documentElement.dataset.sidebar = "collapsed";
@@ -225,8 +215,7 @@ describe("active jobs indicator", () => {
     render(<AppShell>page</AppShell>);
     await flush();
 
-    expect(state.listJobs).toHaveBeenCalledWith({ state: "running", limit: 1 });
-    expect(state.listJobs).toHaveBeenCalledWith({ state: "queued", limit: 1 });
+    expect(state.getJobCounts).toHaveBeenCalledTimes(1);
     const links = within(sidebar()).getAllByRole("link", { name: "2 running" });
     expect(links.length).toBeGreaterThan(0);
     expect(links[0].getAttribute("href")).toBe("/library?state=running");
@@ -236,7 +225,7 @@ describe("active jobs indicator", () => {
     await act(async () => {
       vi.advanceTimersByTime(ACTIVE_JOBS_POLL_MS);
     });
-    expect(state.listJobs).toHaveBeenCalledTimes(4);
+    expect(state.getJobCounts).toHaveBeenCalledTimes(2);
     expect(
       within(sidebar()).queryByRole("link", { name: /running|queued/ }),
     ).toBeNull();
@@ -245,11 +234,11 @@ describe("active jobs indicator", () => {
     await act(async () => {
       vi.advanceTimersByTime(RUNNING_JOBS_POLL_MS - 1);
     });
-    expect(state.listJobs).toHaveBeenCalledTimes(4);
+    expect(state.getJobCounts).toHaveBeenCalledTimes(2);
     await act(async () => {
       vi.advanceTimersByTime(1);
     });
-    expect(state.listJobs).toHaveBeenCalledTimes(6);
+    expect(state.getJobCounts).toHaveBeenCalledTimes(3);
   });
 
   it("shows queued work when nothing runs yet", async () => {
@@ -262,18 +251,35 @@ describe("active jobs indicator", () => {
     expect(link.getAttribute("href")).toBe("/library?state=queued");
   });
 
+  it("shows one running job and one queued job for different VODs", async () => {
+    resetMockStore();
+    let now = Date.UTC(2026, 11, 8);
+    const client = createMockClient(() => now);
+    await client.createJob({ vod: "9000000001" });
+    await client.createJob({ vod: "9000000002" });
+    now += MOCK_STEP_MS;
+    state.getJobCounts.mockImplementation(() => client.getJobCounts());
+    render(<AppShell>page</AppShell>);
+    await flush();
+
+    const links = within(sidebar()).getAllByRole("link", {
+      name: "1 running · 1 queued",
+    });
+    expect(links[0].getAttribute("href")).toBe("/library?state=running");
+  });
+
   it("refreshes at once when jobs change and after navigating", async () => {
     let now = 1_000_000;
     const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
     const { rerender } = render(<AppShell>page</AppShell>);
     await flush();
-    expect(state.listJobs).toHaveBeenCalledTimes(2);
+    expect(state.getJobCounts).toHaveBeenCalledTimes(1);
 
     state.queued = 1;
     await act(async () => {
       window.dispatchEvent(new Event(JOBS_CHANGED_EVENT));
     });
-    expect(state.listJobs).toHaveBeenCalledTimes(4);
+    expect(state.getJobCounts).toHaveBeenCalledTimes(2);
     expect(
       within(sidebar()).getAllByRole("link", { name: "1 queued" }).length,
     ).toBeGreaterThan(0);
@@ -283,7 +289,7 @@ describe("active jobs indicator", () => {
     state.pathname = "/library";
     rerender(<AppShell>page</AppShell>);
     await flush();
-    expect(state.listJobs).toHaveBeenCalledTimes(4);
+    expect(state.getJobCounts).toHaveBeenCalledTimes(2);
 
     // A later navigation checks again.
     now += NAVIGATION_REFRESH_MIN_MS;
@@ -292,7 +298,7 @@ describe("active jobs indicator", () => {
     state.running = 1;
     rerender(<AppShell>page</AppShell>);
     await flush();
-    expect(state.listJobs).toHaveBeenCalledTimes(6);
+    expect(state.getJobCounts).toHaveBeenCalledTimes(3);
     expect(
       within(sidebar()).getAllByRole("link", { name: "1 running" }).length,
     ).toBeGreaterThan(0);
@@ -301,10 +307,10 @@ describe("active jobs indicator", () => {
 
   it("retries a failed check after 2 s, backing off to the idle interval", async () => {
     vi.useFakeTimers();
-    state.listJobs.mockRejectedValue(new TypeError("Failed to fetch"));
+    state.getJobCounts.mockRejectedValue(new TypeError("Failed to fetch"));
     render(<AppShell>page</AppShell>);
     await flush();
-    expect(state.listJobs).toHaveBeenCalledTimes(2);
+    expect(state.getJobCounts).toHaveBeenCalledTimes(1);
 
     const after = async (ms: number) => {
       await act(async () => {
@@ -313,27 +319,27 @@ describe("active jobs indicator", () => {
     };
     // 2 s, then 4 s, then 8 s, then every 10 s.
     await after(FAILED_POLL_RETRY_MS - 1);
-    expect(state.listJobs).toHaveBeenCalledTimes(2);
+    expect(state.getJobCounts).toHaveBeenCalledTimes(1);
     await after(1);
-    expect(state.listJobs).toHaveBeenCalledTimes(4);
+    expect(state.getJobCounts).toHaveBeenCalledTimes(2);
     await after(FAILED_POLL_RETRY_MS * 2);
-    expect(state.listJobs).toHaveBeenCalledTimes(6);
+    expect(state.getJobCounts).toHaveBeenCalledTimes(3);
     await after(FAILED_POLL_RETRY_MS * 4);
-    expect(state.listJobs).toHaveBeenCalledTimes(8);
+    expect(state.getJobCounts).toHaveBeenCalledTimes(4);
     await after(RUNNING_JOBS_POLL_MS - 1);
-    expect(state.listJobs).toHaveBeenCalledTimes(8);
+    expect(state.getJobCounts).toHaveBeenCalledTimes(4);
     await after(1);
-    expect(state.listJobs).toHaveBeenCalledTimes(10);
+    expect(state.getJobCounts).toHaveBeenCalledTimes(5);
 
     // Once the server answers, the retry starts from 2 s again next time.
-    state.listJobs.mockImplementation(async () => jobsPage(0));
+    state.getJobCounts.mockResolvedValue({ running: 0, queued: 0 });
     await after(RUNNING_JOBS_POLL_MS);
-    expect(state.listJobs).toHaveBeenCalledTimes(12);
-    state.listJobs.mockRejectedValue(new TypeError("Failed to fetch"));
+    expect(state.getJobCounts).toHaveBeenCalledTimes(6);
+    state.getJobCounts.mockRejectedValue(new TypeError("Failed to fetch"));
     await after(RUNNING_JOBS_POLL_MS);
-    expect(state.listJobs).toHaveBeenCalledTimes(14);
+    expect(state.getJobCounts).toHaveBeenCalledTimes(7);
     await after(FAILED_POLL_RETRY_MS);
-    expect(state.listJobs).toHaveBeenCalledTimes(16);
+    expect(state.getJobCounts).toHaveBeenCalledTimes(8);
   });
 
   it("counts on the rail what its dot stands for, and names both", async () => {
@@ -362,7 +368,7 @@ describe("active jobs indicator", () => {
     vi.useFakeTimers();
     render(<AppShell>page</AppShell>);
     await flush();
-    expect(state.listJobs).toHaveBeenCalledTimes(2);
+    expect(state.getJobCounts).toHaveBeenCalledTimes(1);
 
     const visibility = vi
       .spyOn(document, "visibilityState", "get")
@@ -371,13 +377,13 @@ describe("active jobs indicator", () => {
       document.dispatchEvent(new Event("visibilitychange"));
       vi.advanceTimersByTime(RUNNING_JOBS_POLL_MS * 3);
     });
-    expect(state.listJobs).toHaveBeenCalledTimes(2);
+    expect(state.getJobCounts).toHaveBeenCalledTimes(1);
 
     visibility.mockReturnValue("visible");
     await act(async () => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
-    expect(state.listJobs).toHaveBeenCalledTimes(4);
+    expect(state.getJobCounts).toHaveBeenCalledTimes(2);
     visibility.mockRestore();
   });
 });

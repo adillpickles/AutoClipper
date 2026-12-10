@@ -15,6 +15,7 @@ import { StatusDot } from "@/components/ui/status";
 import { Tooltip } from "@/components/ui/tooltip";
 import { getApiClient } from "@/lib/api/client";
 import { onJobsChanged } from "@/lib/api/events";
+import type { JobCounts } from "@/lib/api/types";
 
 /** How often the indicator checks while nothing is active. */
 export const RUNNING_JOBS_POLL_MS = 10_000;
@@ -25,23 +26,18 @@ export const FAILED_POLL_RETRY_MS = 2_000;
 /** A navigation checks again only if the last check started at least this long ago. */
 export const NAVIGATION_REFRESH_MIN_MS = 2_000;
 
-export interface ActiveJobs {
-  running: number;
-  queued: number;
-}
-
-const NO_JOBS: ActiveJobs = { running: 0, queued: 0 };
+const NO_JOBS: JobCounts = { running: 0, queued: 0 };
 
 /** Shared by the desktop sidebar and the mobile drawer, so the shell polls once. */
-export const ActiveJobsContext = createContext<ActiveJobs>(NO_JOBS);
+export const ActiveJobsContext = createContext<JobCounts>(NO_JOBS);
 
 /** Where the indicator links: the library, filtered to what's active. */
-export function activeJobsHref(jobs: ActiveJobs): string {
+export function activeJobsHref(jobs: JobCounts): string {
   return `/library?state=${jobs.running > 0 || jobs.queued === 0 ? "running" : "queued"}`;
 }
 
 /** "2 running", "1 queued", "2 running · 1 queued". */
-export function activeJobsLabel(jobs: ActiveJobs): string {
+export function activeJobsLabel(jobs: JobCounts): string {
   const parts: string[] = [];
   if (jobs.running > 0) parts.push(`${jobs.running} running`);
   if (jobs.queued > 0) parts.push(`${jobs.queued} queued`);
@@ -49,16 +45,16 @@ export function activeJobsLabel(jobs: ActiveJobs): string {
 }
 
 /**
- * How many analyses are running and queued. It asks `GET /api/v1/jobs?state=running` (and
- * `queued`) every 10 s while nothing is active and every 4 s while something is, only while
+ * How many analyses are running and queued. It asks `GET /api/v1/jobs/active-counts`
+ * every 10 s while nothing is active and every 4 s while something is, only while
  * the page is visible; at once when the page becomes visible again and when the API client
  * creates, re-analyzes or deletes a job. `refresh()` (the shell calls it on every navigation)
  * checks again unless a check started in the last 2 s, so creating a job and then opening the
  * library asks once. A failed check keeps the last counts and retries after 2 s, then 4 s and 8 s,
  * up to the idle 10 s; the screens report a missing server themselves.
  */
-export function useActiveJobs(): { jobs: ActiveJobs; refresh: () => void } {
-  const [jobs, setJobs] = useState<ActiveJobs>(NO_JOBS);
+export function useActiveJobs(): { jobs: JobCounts; refresh: () => void } {
+  const [jobs, setJobs] = useState<JobCounts>(NO_JOBS);
   const refreshRef = useRef<() => void>(() => {});
 
   useEffect(() => {
@@ -74,23 +70,21 @@ export function useActiveJobs(): { jobs: ActiveJobs; refresh: () => void } {
       if (document.visibilityState !== "visible") return;
       const current = ++generation;
       lastStartedAt = Date.now();
-      let active = false;
       let delay: number;
       try {
-        const api = getApiClient();
-        const [running, queued] = await Promise.all([
-          api.listJobs({ state: "running", limit: 1 }),
-          api.listJobs({ state: "queued", limit: 1 }),
-        ]);
+        const counts = await getApiClient().getJobCounts();
         if (cancelled || current !== generation) return;
-        active = running.total + queued.total > 0;
         setJobs((previous) =>
-          previous.running === running.total && previous.queued === queued.total
+          previous.running === counts.running &&
+          previous.queued === counts.queued
             ? previous
-            : { running: running.total, queued: queued.total },
+            : counts,
         );
         failedDelay = 0;
-        delay = active ? ACTIVE_JOBS_POLL_MS : RUNNING_JOBS_POLL_MS;
+        delay =
+          counts.running + counts.queued > 0
+            ? ACTIVE_JOBS_POLL_MS
+            : RUNNING_JOBS_POLL_MS;
       } catch {
         if (cancelled || current !== generation) return;
         failedDelay =

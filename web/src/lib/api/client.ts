@@ -37,6 +37,7 @@ import type {
   Health,
   HighlightsVideo,
   Job,
+  JobCounts,
   JobListResponse,
   JobSummary,
   ListJobsParams,
@@ -76,11 +77,13 @@ export interface ApiClient {
   lookupVod(vod: string): Promise<VodInfo>;
   /** `GET /jobs`: list persisted analysis jobs newest first (§ 3.7). */
   listJobs(params?: ListJobsParams): Promise<JobListResponse>;
+  /** `GET /jobs/active-counts`: count queued and running analyses (§ 3.7). */
+  getJobCounts(): Promise<JobCounts>;
   /** `POST /jobs/status`: look up the current summaries of specific jobs (§ 3.7). */
   getJobStatuses(jobIds: string[]): Promise<JobSummary[]>;
   /** `POST /uploads`: stream an already-downloaded VOD video file to the server (§ 3.1a). */
   uploadVideo(file: File, options?: UploadVideoOptions): Promise<VideoUpload>;
-  /** `POST /jobs`: `created` is false when a queued or running job for the same input came back. */
+  /** `POST /jobs`: `created` is false when an existing job for the same input came back. */
   createJob(request: CreateJobRequest): Promise<{ job: Job; created: boolean }>;
   /**
    * `POST /jobs/{job_id}/reanalyze`: analyze the job's VOD and video source again (§ 3.9, #187).

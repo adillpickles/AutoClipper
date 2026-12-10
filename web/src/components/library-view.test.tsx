@@ -517,6 +517,51 @@ describe("LibraryView", () => {
     expect(state.listJobs).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ["paged", ""],
+    ["channel", "state=running&channel=user_001"],
+  ])(
+    "retries a failed Library row takeover reload in the %s view",
+    async (_, query) => {
+      vi.useFakeTimers();
+      state.searchParams = new URLSearchParams(query);
+      const finished = makeSummary({ job_id: "job_previous" });
+      const next = {
+        ...finished,
+        job_id: "job_new",
+        state: "running" as const,
+      };
+      const takeover = { ...finished, library_row_job_id: next.job_id };
+      state.listJobs
+        .mockResolvedValueOnce(page([{ ...finished, state: "running" }]))
+        .mockRejectedValueOnce(new TypeError("Network error"))
+        .mockResolvedValueOnce(page([next]));
+      state.getJobStatuses
+        .mockResolvedValueOnce([takeover])
+        .mockResolvedValueOnce([takeover])
+        .mockResolvedValueOnce([next]);
+
+      await act(async () => {
+        render(<LibraryView />);
+      });
+
+      await tickPoll();
+      expect(state.listJobs).toHaveBeenCalledTimes(2);
+      expect(link("Synthetic stream 1").getAttribute("href")).toBe(
+        "/jobs/job_previous/results",
+      );
+
+      await tickPoll();
+      expect(link("Synthetic stream 1").getAttribute("href")).toBe(
+        "/jobs/job_new/results",
+      );
+      expect(statusOf(link("Synthetic stream 1"))).toBe("Running");
+
+      await tickPoll();
+      expect(state.getJobStatuses).toHaveBeenLastCalledWith([next.job_id]);
+    },
+  );
+
   it("searches as you type and offers to clear filters when nothing matches", async () => {
     vi.useFakeTimers();
     state.listJobs

@@ -216,6 +216,7 @@ from autoclipper.schemas import (
     HighlightsSegment,
     HighlightsVideo,
     Job,
+    JobCounts,
     JobListResponse,
     JobOptions,
     JobOutputs,
@@ -1574,8 +1575,7 @@ class MockService:
     def create_job(self, request: CreateJobRequest) -> tuple[Job, bool]:
         """Create a job, or return the existing one for the same input (`created` False).
 
-        With `reanalyze` a new job is always created (#187). It is then the newest job for its
-        VOD and source, so the Library and later posts use it instead of the older analysis.
+        With `reanalyze` only an in-progress job is reused (#350).
         """
         return self._create_job(request)
 
@@ -1583,14 +1583,11 @@ class MockService:
         self,
         request: CreateJobRequest,
         *,
-        reuse_active_only: bool = False,
         options: JobOptions | None = None,
     ) -> tuple[Job, bool]:
-        """`create_job`; with `reuse_active_only`, only a queued or running job is reused.
+        """Find a reusable job or insert one under the service lock.
 
-        `options` replaces the request's own (a re-analysis keeps its job's). The check for a
-        job to reuse and the insert happen under one lock, so two requests racing for the same
-        input create one job.
+        Re-analysis by job ID supplies the original job's options.
         """
         video_id = parse_vod(request.vod)
         if video_id is None:
@@ -1633,10 +1630,7 @@ class MockService:
                 )
         with self._lock:
             key = _key_for(video_id, request.video_path, request.upload_id, job_options)
-            if reuse_active_only:
-                reusable = self._active_job(key)
-            else:
-                reusable = None if request.reanalyze else self._reusable_job(key)
+            reusable = self._active_job(key) if request.reanalyze else self._reusable_job(key)
             added: JobOutputs | None = None
             if reusable is not None:
                 # A job from before lookups, or made without one, gets what a lookup since knows.
@@ -1727,7 +1721,7 @@ class MockService:
                 reanalyze=True,
             )
             options = record.options
-        return self._create_job(request, reuse_active_only=True, options=options)
+        return self._create_job(request, options=options)
 
     def _job_model(self, record: _JobRecord) -> Job:
         """The job as the API shows it, with its queue position (call with the lock held)."""
@@ -1807,13 +1801,13 @@ class MockService:
         return progress.model_copy(update={"overall_fraction": fraction, "eta_s": eta_s})
 
     def _active_job(self, key: "_JobKey") -> _JobRecord | None:
-        """The newest queued or running job for `key` (call with the lock held)."""
+        """The running job for `key`, or the newest queued one (with the lock held)."""
         active = [
             record
             for record in self._jobs.values()
             if _job_key(record) == key and record.state in ("queued", "running")
         ]
-        return max(active, key=_job_sort_key) if active else None
+        return max(active, key=_running_job_first, default=None)
 
     def _reusable_job(self, key: "_JobKey") -> _JobRecord | None:
         """The job a new request for `key` should reuse, with the service lock held (#186).
@@ -1839,12 +1833,12 @@ class MockService:
         return record.state == "done" and self._result_available(record)
 
     def _library_rows(self, jobs: Iterable[_JobRecord]) -> list[_JobRecord]:
-        """One job per VOD and video source for the Library, with the service lock held (#186).
+        """One job per analysis key for the Library, with the service lock held (#186).
 
         Older libraries can hold several analyses of the same VOD from before job creation reused
         finished jobs, and a re-analysis (#187) adds a newer job next to the old one. They are
-        collapsed here rather than deleted, so no result or render is lost: the row is the newest
-        job that is `queued`, `running`, or `done` with its result on disk, else the newest job.
+        collapsed here rather than deleted. The row prefers a running job (#350), then the
+        newest usable job, then the newest job.
         Deleting the row deletes all of them (`delete_job`, #302).
         """
         groups: dict[_JobKey, list[_JobRecord]] = {}
@@ -1856,7 +1850,7 @@ class MockService:
                 rows.append(members[0])
                 continue
             usable = [rec for rec in members if self._usable_job(rec)]
-            rows.append(max(usable or members, key=_job_sort_key))
+            rows.append(max(usable or members, key=_running_job_first))
         return rows
 
     def get_job(self, job_id: str) -> Job:
@@ -1869,6 +1863,17 @@ class MockService:
         with self._lock:
             record = self._done_job(job_id)
             return self._job_result(record)
+
+    def get_job_counts(self) -> JobCounts:
+        """Count all running and queued analysis jobs in one snapshot."""
+        running = queued = 0
+        with self._lock:
+            for record in self._jobs.values():
+                if record.state == "running":
+                    running += 1
+                elif record.state == "queued":
+                    queued += 1
+        return JobCounts(running=running, queued=queued)
 
     def list_jobs(
         self,
@@ -1945,7 +1950,17 @@ class MockService:
         """Return current summaries of the requested jobs that still exist."""
         with self._lock:
             jobs = [self._jobs[job_id] for job_id in dict.fromkeys(job_ids) if job_id in self._jobs]
-            return self._job_summaries(jobs)
+            if not jobs:
+                return ()
+            keys = {_job_key(job) for job in jobs}
+            rows = self._library_rows(job for job in self._jobs.values() if _job_key(job) in keys)
+            row_ids = {_job_key(row): row.job_id for row in rows}
+            return tuple(
+                summary.model_copy(update={"library_row_job_id": row_id})
+                if (row_id := row_ids[_job_key(job)]) != summary.job_id
+                else summary
+                for job, summary in zip(jobs, self._job_summaries(jobs), strict=True)
+            )
 
     def _job_summaries(self, jobs: Sequence[_JobRecord]) -> tuple[JobSummary, ...]:
         """Summarize the selected jobs and their renders with the service lock held."""
@@ -6658,6 +6673,10 @@ def _load_profiles(raw: object) -> ProfileSettings:
 def _job_sort_key(record: _JobRecord) -> tuple[datetime, int, str]:
     """Library order key: `created_at`, creation sequence, then `job_id` (§ 3.7)."""
     return record.times.created_at, record.seq, record.job_id
+
+
+def _running_job_first(record: _JobRecord) -> tuple[bool, datetime, int, str]:
+    return (record.state == "running", *_job_sort_key(record))
 
 
 def _same_layout(recorded: str | None, current: str, layout: str) -> bool:
