@@ -384,8 +384,9 @@ namespace AutoClipper.Launcher
 
         private static void OpenDefaultBrowser()
         {
+            string browser = NativeMethods.GetDefaultBrowserExecutable();
             string handoff = _desktopSession.WriteHandoff();
-            System.Diagnostics.Process.Start(new ProcessStartInfo(handoff) { UseShellExecute = true });
+            using (Process.Start(LauncherLogic.BuildBrowserHandoffStartInfo(browser, handoff))) { }
         }
 
         private static int RunPrimaryInstance(

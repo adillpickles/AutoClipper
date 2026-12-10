@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Net;
@@ -1598,6 +1599,12 @@ namespace AutoClipper.Launcher
                 }
             }
             return false;
+        }
+
+        internal static ProcessStartInfo BuildBrowserHandoffStartInfo(string browserExe, string handoffPath)
+        {
+            string handoffUrl = new Uri(handoffPath, UriKind.Absolute).AbsoluteUri;
+            return new ProcessStartInfo(browserExe, QuoteArg(handoffUrl)) { UseShellExecute = false };
         }
 
         public static string QuoteArg(string arg)

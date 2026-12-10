@@ -8,6 +8,8 @@
 // dark scene (a cutscene, a fade) gets a frame from a little later instead: the first of a few
 // tries that isn't mostly dark. A sample set ships these posters as images, so it skips all this.
 
+import { resolveApiOrigin, usesDesktopSession } from "@/lib/api/mode";
+
 /** Where in a clip the poster comes from: a little way in, past any black first frame. */
 export function posterTime(durationS: number): number {
   if (!Number.isFinite(durationS) || durationS <= 0) return 0;
@@ -190,8 +192,12 @@ function release(video: HTMLVideoElement) {
 
 /** A hidden video of `url` with its metadata loaded; `release` it when done. */
 async function openVideo(url: string): Promise<HTMLVideoElement> {
+  const desktopOrigin = usesDesktopSession() ? resolveApiOrigin() : null;
   const video = document.createElement("video");
-  video.crossOrigin = "anonymous";
+  video.crossOrigin =
+    desktopOrigin && new URL(url, document.baseURI).origin === desktopOrigin
+      ? "use-credentials"
+      : "anonymous";
   video.muted = true;
   video.playsInline = true;
   video.preload = "auto";

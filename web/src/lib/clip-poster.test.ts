@@ -160,6 +160,7 @@ function useFakes(videos: ReturnType<typeof fakeVideo>["video"][]) {
 describe("clipPoster", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    delete window.__AUTOCLIPPER_RUNTIME_CONFIG__;
   });
 
   it("takes one seek for a clip that doesn't open dark, as before", async () => {
@@ -169,6 +170,37 @@ describe("clipPoster", () => {
     expect(light.seeks).toEqual([1.5]);
     expect(light.video._released).toBe(true);
   });
+
+  it.each([
+    {
+      url: "http://127.0.0.1:47301/api/v1/media/protected.mp4",
+      desktopSession: true,
+      crossOrigin: "use-credentials",
+    },
+    {
+      url: "http://127.0.0.1:47302/api/v1/media/other-port.mp4",
+      desktopSession: true,
+      crossOrigin: "anonymous",
+    },
+    {
+      url: "http://127.0.0.1:47301/api/v1/media/dev.mp4",
+      desktopSession: false,
+      crossOrigin: "anonymous",
+    },
+  ])(
+    "uses $crossOrigin for $url",
+    async ({ url, desktopSession, crossOrigin }) => {
+      window.__AUTOCLIPPER_RUNTIME_CONFIG__ = {
+        apiOrigin: "http://127.0.0.1:47301",
+        apiMode: "http",
+        desktopSession,
+      };
+      const { video } = fakeVideo();
+      useFakes([video]);
+      expect(await clipPoster(url)).toBe("frame@1.5");
+      expect(video.crossOrigin).toBe(crossOrigin);
+    },
+  );
 
   it("skips a dark opening and keeps a later frame, with no change to the video", async () => {
     // A fake 45 s clip whose frames are dark until 10 s in.

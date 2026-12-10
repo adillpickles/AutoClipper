@@ -33,6 +33,7 @@ namespace AutoClipper.Launcher
             Run("IsBindConflict recognizes server bind failures", TestIsBindConflict);
             Run("EnsureUserEnvFile protects ACL and replaces atomically", TestEnsureUserEnvFile);
             Run("Desktop launch writes only one-use tickets into the protected handoff", TestDesktopHandoff);
+            Run("Fallback browser opens the handoff as a file URL", TestFallbackBrowserHandoff);
             Run("CheckEnvironment validates stamp extras lock and base interpreter", TestEnvironmentStamp);
             Run("Setup keeps Python local and reports download bytes", TestSetupProgress);
             Run("Install folder check refuses unmarked folders and junctions", TestInstallFolderCheck);
@@ -293,6 +294,17 @@ namespace AutoClipper.Launcher
             {
                 try { Directory.Delete(dir, true); } catch { }
             }
+        }
+
+        private static void TestFallbackBrowserHandoff()
+        {
+            const string browser = @"C:\Program Files\Browser\browser.exe";
+            const string handoff = @"C:\Users\Name With # and %20\session.html";
+            ProcessStartInfo start = LauncherLogic.BuildBrowserHandoffStartInfo(browser, handoff);
+            Assert(start.FileName == browser, "launches the browser executable");
+            Assert(!start.UseShellExecute, "bypasses the .html file association");
+            Assert(start.Arguments == "file:///C:/Users/Name%20With%20%23%20and%20%2520/session.html",
+                "passes only the escaped file URL");
         }
 
         private static void TestEnvironmentStamp()
