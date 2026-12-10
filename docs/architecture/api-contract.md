@@ -1747,7 +1747,7 @@ Job failure codes (§ 3.5, including `video_mismatch`), export failure codes (§
 ### 9.1 Polling
 
 - Poll `GET /jobs/{job_id}`, `GET /exports/{export_id}` and `GET /highlights/{highlights_id}` every 2 s while `queued` or `running`, and stop at `done` or `failed`. Then fetch the result (jobs) or offer the download (exports and highlights).
-- The Library polls `POST /jobs/status` every 2 s with the IDs of loaded jobs that have a queued or running analysis or render. It updates those rows in place and reloads the loaded range if a tracked job disappears, leaves the current filter or is replaced as the Library row. Polling stops when the loaded list is idle.
+- The Library polls `POST /jobs/status` every 2 s with the IDs of loaded jobs that have a queued or running analysis or render. It updates those rows in place and reloads the loaded range if a tracked job disappears, leaves the current filter or is replaced as the Library row. If this reload fails, the loaded list stays visible and polling retries using the backoff below. Polling stops when the loaded list is idle.
 - The sidebar polls `GET /jobs/active-counts` every 4 s with active jobs or 10 s when idle. It pauses when hidden and refreshes when jobs change in the app.
 - Poll the media endpoint every 2 s while `preview.status` is `preparing`, the framing endpoint while its `status` is `preparing`, and the timeline endpoint while `filmstrip.status` is `preparing` (§ 6.7, § 6.8).
 - In a hidden browser tab the web app polls these endpoints at most every 10 s, and polls again as soon as the tab is shown (#241). A network-error backoff (next point) is not cut short when the tab is shown: the retry runs when the backoff itself is over (#254).

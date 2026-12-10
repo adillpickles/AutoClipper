@@ -557,14 +557,15 @@ export function LibraryView() {
       try {
         const updates = await getApiClient().getJobStatuses(ids);
         if (isStale()) return;
-        if (updates.some((job) => job.library_row_job_id)) {
-          // A different analysis now represents the row, so reload the current list.
-          refresh();
-          return;
-        }
+        const replacedRow = updates.some((job) => job.library_row_job_id);
         const byId = new Map(updates.map((job) => [job.job_id, job]));
 
-        if (request.full) {
+        if (request.full && replacedRow) {
+          // Reload the index to include the replacement job and keep polling on failure.
+          const all = await loadAllJobs({});
+          if (isStale()) return;
+          showIndex(all, request);
+        } else if (request.full) {
           // The whole library is here: patch it in place, no reload.
           const tracking = new Set(ids);
           showIndex(
@@ -580,10 +581,11 @@ export function LibraryView() {
             current.items.map((job) => [job.job_id, job.state]),
           );
           const changedMembership =
+            replacedRow ||
             updates.length !== ids.length ||
             updates.some((job) => !stillMatches(job, request));
           if (changedMembership) {
-            // A tracked job disappeared or moved out of the current filter.
+            // A tracked job was replaced, disappeared or moved out of the filter.
             const page = await loadPages(
               {
                 q: request.query || undefined,
@@ -643,7 +645,7 @@ export function LibraryView() {
       cancelled = true;
       timer?.();
     };
-  }, [hasActive, request, pollAttempt, commitList, refresh, showIndex]);
+  }, [hasActive, request, pollAttempt, commitList, showIndex]);
 
   const handleLoadMore = useCallback(async () => {
     const { generation } = requestRef.current;
