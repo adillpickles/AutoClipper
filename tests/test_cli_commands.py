@@ -650,6 +650,7 @@ def test_serve_pipeline_starts_without_generating_sample_media(
     monkeypatch.setattr(api_service_mod, "ensure_sample_media", _fail_samples)
     monkeypatch.setattr(api_service_mod, "MockService", _service)
     monkeypatch.setattr(api_app_mod, "create_app", _create_app)
+    monkeypatch.setenv("AUTOCLIPPER_DESKTOP_SESSION_TOKEN", "desktop-test-token-" + "1" * 32)
     monkeypatch.setattr(
         uvicorn,
         "run",
@@ -680,6 +681,20 @@ def test_serve_pipeline_starts_without_generating_sample_media(
     assert service_kwargs[0]["samples"].preview.name == "preview.mp4"
     assert app_kwargs[0]["allowed_hosts"] == ["127.0.0.1:8124", " localhost:8124"]
     assert app_kwargs[0]["instance_id"] == "launch-1"
+    assert str(app_kwargs[0]["desktop_session_token"]) == "**********"
+
+
+def test_serve_refuses_desktop_authentication_on_a_non_loopback_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token = "desktop-test-token-" + "1" * 32
+    monkeypatch.setenv("AUTOCLIPPER_DESKTOP_SESSION_TOKEN", token)
+
+    result = runner.invoke(app, ["serve", "--host", "0.0.0.0"])
+
+    assert result.exit_code == ExitCode.USER_ERROR
+    assert "requires a loopback address" in _plain(result.output)
+    assert token not in result.output
 
 
 def test_serve_pipeline_exits_with_user_error_for_bad_lexicon(

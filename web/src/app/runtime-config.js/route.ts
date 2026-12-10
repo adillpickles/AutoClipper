@@ -1,5 +1,7 @@
 import { connection } from "next/server";
 
+import type { RuntimeApiConfig } from "@/lib/api/mode";
+
 const ALLOWED_PROTOCOLS = new Set(["http:", "https:"]);
 const ALLOWED_MODES = new Set(["http", "mock"]);
 const INSTANCE_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
@@ -38,9 +40,16 @@ export async function GET(): Promise<Response> {
     process.env.AUTOCLIPPER_RUNTIME_INSTANCE_ID,
   );
 
-  const payload: { apiOrigin?: string; apiMode?: string } = {};
+  const payload: RuntimeApiConfig = {};
   if (apiOrigin !== undefined) payload.apiOrigin = apiOrigin;
   if (apiMode !== undefined) payload.apiMode = apiMode;
+  if (
+    apiOrigin &&
+    apiMode === "http" &&
+    process.env.AUTOCLIPPER_RUNTIME_DESKTOP_SESSION === "1"
+  ) {
+    payload.desktopSession = true;
+  }
 
   const body =
     Object.keys(payload).length > 0
