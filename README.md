@@ -46,13 +46,14 @@ Twitch streams run for hours, but the moments worth sharing add up to a few minu
 6. **Clips.** FFmpeg cuts each moment and reframes it to 9:16. faster-whisper (speech-to-text) writes the captions.
 7. **Highlights.** On request, join the top moments into one 16:9 video with short fades.
 
-How often the top 10 caught each stream's 5 most-viewed viewer clips, on 20 streams from 4 streamers, each tested with a model that never trained on its streamer ([details](experiments/exp-008-lightgbm-5-seed/README.md)):
+## Evaluation results
 
-| Ranking | Biggest clips found |
-|---|---:|
-| Random picks | 19% |
-| Chat + loudness rules (the app before; now its fallback) | 26% |
-| LightGBM, 5 seeds averaged (the app now) | 45% |
+On the held-out streamer, the chat + loudness fallback with ranking rules
+recovered more of the most-viewed moments than the released LightGBM model.
+The ranking-quality comparison (NDCG@10) was inconclusive. Earlier validation
+favored LightGBM on the primary metric. Viewer clips are an incomplete measure
+of highlights, and the pilot covered large channels.
+[Final test and reproduction command](experiments/exp-009-held-out-test/README.md)
 
 ## What it looks like
 
