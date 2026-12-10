@@ -1,0 +1,32 @@
+# Final reporting protocol for #49. Settings match exp-008's independent-discovery comparison.
+experiment_id: exp-009-held-out-test
+dataset_version: v1
+dataset_manifest_sha256: 780857d889c9ce48a88d6f1ce17d048b023843d89e645af2228ec47a8ad0e0ec
+fold: 0
+split: test
+seed: 0
+headline_metric: top_clip_recall_at_10
+candidate_params:
+  smooth_windows: 3
+  min_gap_s: 60
+  pre_s: 20
+  post_s: 10
+  min_len_s: 20
+  max_len_s: 45
+  shortlist_k: 50
+  half_peak: 0.5
+ranking_rules:
+  enabled: true
+  intro_s: 180
+  outro_s: 180
+  edge_factor: 0.5
+  silence_frac_min: 0.95
+  silence_factor: 0.5
+  participation_frac_min: 0.25
+  participation_factor: 0.5
+  answer_frac_min: 0.7
+  answer_min_msg_rate: 2.0
+  answer_min_msgs: 40
+  answer_rate_quantile: 0.9
+  answer_factor: 1.0
+  silent_warning_min_s: 60
