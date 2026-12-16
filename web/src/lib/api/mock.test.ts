@@ -1074,6 +1074,62 @@ describe("createMockClient library (listJobs and deleteJob)", () => {
     expect(statuses).toEqual([page1.items[0], page2.items[0]]);
   });
 
+  it("filters jobs by channel and lists the channels like the server (#283)", async () => {
+    let now = T0;
+    const client = createMockClient(() => now);
+    const first = (await client.createJob({ vod: "9000000001" })).job;
+    now += 5 * MOCK_STEP_MS;
+    // Twitch has no 9000000004, so its channel stays unknown.
+    const unknown = (await client.createJob({ vod: "9000000004" })).job;
+    now += 5 * MOCK_STEP_MS;
+    const latest = (await client.createJob({ vod: "9000000003" })).job;
+    now += MOCK_STEP_MS;
+
+    const ids = async (channel: string, limit?: number) =>
+      (await client.listJobs({ channel, limit })).items.map((i) => i.job_id);
+    expect(await ids("user_001")).toEqual([latest.job_id, first.job_id]);
+    expect(await ids("USER_001")).toEqual([latest.job_id, first.job_id]);
+    expect(await ids("9100000001")).toEqual([latest.job_id, first.job_id]);
+    expect(await ids("none")).toEqual([unknown.job_id]);
+    expect(await ids("user_002")).toEqual([]);
+    const paged = await client.listJobs({ channel: "user_001", limit: 1 });
+    expect(paged.total).toBe(2);
+    expect(
+      (
+        await client.listJobs({
+          channel: "user_001",
+          before: paged.next_cursor ?? undefined,
+        })
+      ).items.map((i) => i.job_id),
+    ).toEqual([first.job_id]);
+    await expect(
+      client.listJobs({ channel: "x".repeat(129) }),
+    ).rejects.toMatchObject({ status: 422 });
+
+    const channels = await client.listJobChannels({ jobs_per_channel: 1 });
+    expect(channels.total).toBe(3);
+    expect(
+      channels.items.map((item) => [
+        item.key,
+        item.channel,
+        item.vod_count,
+        item.jobs.map((job) => job.job_id),
+      ]),
+    ).toEqual([
+      ["9100000001", "user_001", 2, [latest.job_id]],
+      ["none", "none", 1, [unknown.job_id]],
+    ]);
+    expect(
+      (await client.listJobChannels({ state: "failed" })).items.map((item) => [
+        item.key,
+        item.jobs,
+      ]),
+    ).toEqual([["none", []]]);
+    await expect(
+      client.listJobChannels({ jobs_per_channel: 21 }),
+    ).rejects.toMatchObject({ status: 422 });
+  });
+
   it("deletes finished jobs with optional export removal and rejects in-progress jobs", async () => {
     let now = T0;
     const client = createMockClient(() => now);

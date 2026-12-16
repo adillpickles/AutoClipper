@@ -60,6 +60,8 @@ __all__ = [
     "HighlightsSegment",
     "HighlightsVideo",
     "Job",
+    "JobChannel",
+    "JobChannelsResponse",
     "JobListResponse",
     "JobOptions",
     "JobOutputs",
@@ -544,6 +546,27 @@ class JobCounts(_Response):
 
     running: int = Field(ge=0)
     queued: int = Field(ge=0)
+
+
+class JobChannel(_Response):
+    """One channel of the Library in ``GET /api/v1/jobs/channels`` (§ 3.7a, #283)."""
+
+    key: str
+    channel: str
+    broadcaster_id: str | None
+    broadcaster_login: str | None
+    broadcaster_display_name: str | None
+    profile_image_url: str | None
+    vod_count: int = Field(ge=1)
+    latest_created_at: UtcDatetime
+    jobs: tuple[JobSummary, ...]
+
+
+class JobChannelsResponse(_Response):
+    """The Library's channels, returned by ``GET /api/v1/jobs/channels`` (§ 3.7a, #283)."""
+
+    items: tuple[JobChannel, ...]
+    total: int = Field(ge=0)
 
 
 class JobStatusRequest(_Request):
