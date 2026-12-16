@@ -340,7 +340,7 @@ export function buildSampleTourSteps(
     {
       id: "done",
       title: "That's the tour",
-      body: "Look around the other clips, or download the app to clip your own streams.",
+      body: "Look around the other clips, see the math in Settings → How it works, or download the app.",
     },
   ];
 }

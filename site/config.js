@@ -2,7 +2,8 @@
 // and plays the clip loops from the sample app. The `href`s in index.html are the same values,
 // for visitors without JavaScript; tests/test_site.py fails if the two drift apart.
 window.AUTOCLIPPER_SITE = {
-  // The hosted sample app. "Try it" opens `<sampleApp>/?tour=1`, which starts its tour.
+  // The hosted sample app. "Try it" opens `<sampleApp>/?tour=1`, which starts its tour; "See the
+  // math" opens `<sampleApp>/how-it-works`.
   sampleApp: "https://tryautoclipper.vercel.app",
 
   // The Windows installer from the latest GitHub release.
