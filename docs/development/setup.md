@@ -37,14 +37,14 @@ Only Git and uv are needed for these steps. FFmpeg and TwitchDownloaderCLI are n
 
 For the Windows app, see the [user guide](../user/windows-app.md); to build or release `AutoClipper-Setup.exe`, see [Windows installer: build and release](windows-download.md).
 
-**Just want to run the app from a clone?** With uv and Node.js installed:
+**Just want to run the app from a clone?** With uv and Node.js 24 installed, on Windows double-click `scripts/demo.cmd` (close the two AutoClipper windows to stop it). Or from a terminal:
 
 ```bash
 bash scripts/demo.sh                                           # macOS, Linux (Ctrl+C stops it)
 powershell -ExecutionPolicy Bypass -File scripts/demo.ps1      # Windows (close its two windows to stop)
 ```
 
-Run `demo.sh` with `bash`, not `sh`. It does the install, `.env` (with a generated chat hash salt), `setup-tools`, `npm ci`, `web/.env.local` and `doctor` steps, then starts the backend and web app and opens the browser. Re-running is safe; `--skip-install` / `-SkipInstall` skips the installs and `--mock` / `-Mock` forces mock jobs. Without Twitch credentials the scripts still start real analysis: YouTube links work, and a Twitch link says it needs the credentials. `--api-port` / `-ApiPort` and `--web-port` / `-WebPort` change the ports (default 8000 and 3000), and `--demo-vod` / `-DemoVod` the VOD link it prints (and copies) for the start page. `demo.sh` writes the server logs (and the `uv sync` output) to `artifacts/demo-logs/`. If the captions extra can't be installed, both scripts install without it: they say captions are unavailable on this platform when uv reports a missing wheel, and show uv's error otherwise. The steps below are the manual version, plus the dev tooling.
+Run `demo.sh` with `bash`, not `sh`. It does the install, `.env` (with a generated chat hash salt), `setup-tools`, `npm ci`, `web/.env.local` and `doctor` steps, then starts the backend and web app and opens the browser. Both scripts stop on a Node.js older than 24 (and warn on a newer one), remove a leftover `NEXT_PUBLIC_API_MODE` line from `web/.env.local` (it would make the app show fake data), and end with a MOCK mode notice when the backend runs mock jobs, or a "Twitch links need keys" note when it runs real analysis without Twitch credentials. `demo.ps1` also stops as soon as a server window exits during start-up, loads the main pages once so `next dev` has compiled them before the demo, and when port 8000 or 3000 already runs AutoClipper from another folder (or the other job mode) it shows the PID and folder and offers to stop it. Re-running is safe; `--skip-install` / `-SkipInstall` skips the installs and `--mock` / `-Mock` forces mock jobs. Without Twitch credentials the scripts still start real analysis: YouTube links work, and a Twitch link says it needs the credentials. `--api-port` / `-ApiPort` and `--web-port` / `-WebPort` change the ports (default 8000 and 3000), and `--demo-vod` / `-DemoVod` the VOD link it prints (and copies) for the start page. `demo.sh` writes the server logs (and the `uv sync` output) to `artifacts/demo-logs/`. If the captions extra can't be installed, both scripts install without it: they say captions are unavailable on this platform when uv reports a missing wheel, and show uv's error otherwise. The steps below are the manual version, plus the dev tooling.
 
 **macOS, Linux, Git Bash:**
 
@@ -98,8 +98,8 @@ uv run autoclipper doctor --json       # machine-readable PreflightReport JSON
 ```
 
 - `[OK]`: ready to use.
-- `[WARN]`: optional or degraded (for example `TwitchDownloaderCLI`, a JavaScript runtime for YouTube links (`deno`), `AUTOCLIPPER_CHAT_HASH_SALT` or the `captions` extra is missing, or Twitch credentials are unset in mock mode). `doctor` still exits `0` and `serve` starts normally.
-- `[FAIL]`: required setup is missing (`ffmpeg`/`ffprobe` not found, or `TWITCH_CLIENT_ID`/`TWITCH_CLIENT_SECRET` unset in pipeline mode). `doctor` exits `1`.
+- `[WARN]`: optional or degraded (for example `TwitchDownloaderCLI`, a JavaScript runtime for YouTube links (`deno`), `AUTOCLIPPER_CHAT_HASH_SALT` or the `captions` extra is missing, or Twitch credentials are unset: in pipeline mode the check reads "Twitch links need keys", since YouTube links work without them). `doctor` still exits `0` and `serve` starts normally.
+- `[FAIL]`: required setup is missing (`ffmpeg`/`ffprobe` not found). `doctor` exits `1`.
 
 `doctor` also prints which copy of each tool is in use (`config`, `managed` or `path`) and its local path (left out of `--json`). `autoclipper serve` prints the same summary at startup without blocking on warnings and serves it at `GET /api/v1/preflight`, with no secrets or local paths. When a check warns or fails, the web app shows a setup icon in its top bar with the fix steps.
 
@@ -236,6 +236,19 @@ An untracked `.env` is convenient for local development. A shared worker or host
 - `AUTOCLIPPER_FFMPEG_PATH`, `AUTOCLIPPER_FFPROBE_PATH`, `AUTOCLIPPER_TWITCH_DOWNLOADER_PATH` and `AUTOCLIPPER_DENO_PATH` optionally point to explicit executable paths. Tool discovery checks explicit config path → managed tools folder → `PATH`.
 - **Malformed lines:** a line python-dotenv can't parse (for example an unclosed quote), or a `.env` that isn't UTF-8, stops every command with exit code 1 and the line number. AutoClipper never skips the line and falls back to a default.
 - `.env` may only contain AutoClipper's variables, so a misspelled name is caught. An invalid value or an unknown name stops every command with `Error: invalid settings ...` and exit code 1. The message names the variable but never shows its value.
+
+### The app's scorer
+
+By default `autoclipper serve` jobs and a plain `autoclipper analyze <vod>` rank with the app's trained model (#47): LightGBM averaged over 5 seeds, `lightgbm-v1` ([exp-008](../../experiments/exp-008-lightgbm-5-seed/README.md); the bundle's `MODEL_CARD.md` has its training data, settings and limits).
+
+- **Where it comes from:** the first analysis (or `serve`'s background warm-up at startup) downloads `lightgbm-v1.zip` (about 0.75 MB) from the `model-lightgbm-v1` GitHub release, checks it against the SHA-256 pinned in `autoclipper.models.app_model`, and unpacks it into `<artifacts dir>/cache/models/lightgbm-v1/`. The whole download must finish within 45 s (and each read within 15 s), so a slow connection holds an analysis up for about a minute at most before it falls back. Later runs load it from there without the network; a cached bundle whose files no longer load is downloaded again. A process loads it once. Its first load imports LightGBM, a few seconds on a warm disk and longer on a cold one, which `serve`'s warm-up takes off the first job.
+- **When it can't be used**, the analysis never fails because of it. It ranks with `chat_loudness` plus the ranking rules (the app's ranking before #47), records `scorer.name` `chat_loudness`, and logs one line: `WARNING ... scorer fallback video_id=<id> reason=<reason> using=chat_loudness`. Reasons: `not_downloaded` (downloads turned off and nothing usable cached), `download_failed` (also a disk error or the time limit), `checksum_mismatch`, `bad_archive`, `load_failed`, `score_failed`, `unexpected_error`, `chat_missing` / `audio_missing` (the model needs both), and `feature_mismatch`: this run's chat or audio features aren't the versions the model was trained on (`chat-v2+lexicon-v2` and `audio-v1` for `lightgbm-v1`, pinned in `autoclipper.models.app_model` beside its checksum), for example after editing `configs/lexicon.yaml` or passing another `--lexicon`. Any failure to find, download or load it is remembered for 5 minutes, then tried again; `serve` also logs one WARNING at startup when its warm-up fails.
+- `AUTOCLIPPER_SCORER` (default `model`): set `AUTOCLIPPER_SCORER=chat_loudness` to switch the model off and rank exactly as before #47. Restart `autoclipper serve` after changing it.
+- `AUTOCLIPPER_MODEL_DIR`: an unpacked bundle folder to use instead of the release (for example the `lightgbm-v1/` folder `scripts/build_app_model.py` writes); nothing is downloaded. Its feature versions come from its `build.json`; without them it can't be checked, and the first load logs one WARNING saying so.
+- `AUTOCLIPPER_MODEL_DOWNLOAD` (default `true`): `false` never downloads, so only a cached or `AUTOCLIPPER_MODEL_DIR` bundle is used (the tests set this).
+- **Explicit choices are strict:** `analyze --scorer NAME` and `analyze --model RUN` use exactly that scorer, never the app's model and never a fallback; a run that can't load fails with its error.
+- **Check which ranked a result:** its `scorer` field reads `{"kind": "trained_model", "name": "lightgbm_5seed", "run_id": "lightgbm-v1"}` for the model and `{"kind": "heuristic", "name": "chat_loudness", ...}` after a fallback. `analyze` prints the name in its `analyzed ... scorer=` log line.
+- **Rebuilding the bundle** needs the frozen dataset v1 and a clean checkout: `uv run python scripts/build_app_model.py --data-dir <frozen data root>` writes `artifacts/app-model/lightgbm-v1.zip` and prints its SHA-256. The same commit and data give the same bytes; the bundle records its commit (`build.json`), so to reproduce the pinned `lightgbm-v1` check out that commit (`91d84df`). A new bundle means a new release tag and model ID and a new pinned checksum.
 
 ## Twitch credentials
 

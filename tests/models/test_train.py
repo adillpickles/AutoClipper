@@ -323,3 +323,33 @@ def test_train_rejects_corrupt_manifest_missing_table_empty_features_and_bad_sco
     out.mkdir()
     with pytest.raises(RunExistsError, match="already exists"):
         train_mod._publish(out, make_scorer("chat_spike"), config("logreg"), {}, force=False)
+
+
+def test_train_on_validation_trains_on_every_non_test_streamer(pilot: Path, tmp_path: Path) -> None:
+    fold = folds(pilot)[0]
+    out = run(pilot, tmp_path, config("lightgbm", train_on_validation=True))
+    info = json.loads((out / "run.json").read_text(encoding="utf-8"))
+    assert info["streamers"] == {
+        "train": sorted(fold["train"] + fold["val"]),
+        "val": [],
+        "test": fold["test"],
+    }
+    labels = dataset_table(pilot, "window_labels")
+    owner = (
+        dataset_table(pilot, "windows")
+        .join(dataset_table(pilot, "vods").select("video_id", "broadcaster_id"), on="video_id")
+        .join(labels, on="window_id")
+        .filter(pl.col("train_eligible"))
+    )
+    trained = owner.filter(pl.col("broadcaster_id").is_in(fold["train"] + fold["val"]))
+    assert info["windows"]["train"]["windows"] == trained.height
+    assert info["windows"]["validation"]["windows"] == 0
+    assert info["metrics"]["validation"]["average_precision"] is None
+    with pytest.raises(ValueError, match="no validation streamer"):
+        train(
+            config("lightgbm", train_on_validation=True),
+            data_dir=pilot,
+            artifacts_dir=tmp_path / "other",
+            run_id="r2",
+            validation_streamer=fold["val"][0],
+        )

@@ -61,7 +61,9 @@ _DESKTOP_MESSAGES: Final[dict[str, str]] = {
     "deno": "AutoClipper's YouTube reader isn't ready, so it can't open YouTube links yet.",
     "chat_hash_salt": "AutoClipper's private chat key is missing, so it can't use chat yet.",
     "captions": "Captions didn't install, so clips won't have captions.",
-    "twitch_credentials": "AutoClipper needs your Twitch app's keys to analyze VODs.",
+    "twitch_credentials": (
+        "Twitch links need your Twitch app's keys. YouTube links work without them."
+    ),
 }
 _SOURCE_LABELS: Final[dict[ToolSource, str]] = {
     "config": "configured path",
@@ -334,19 +336,7 @@ def check_twitch_credentials(
                 ),
                 fix=f"Set {missing} in .env (copy .env.example) or in the environment.",
             )
-        return PreflightCheck(
-            name="twitch_credentials",
-            label="Twitch API credentials",
-            status="fail",
-            message=(
-                f"{missing} {verb} not set; analyzing Twitch VODs requires Twitch Helix "
-                "credentials (YouTube links work without them)."
-            ),
-            fix=(
-                f"Set {missing} in .env (copy .env.example) or in the environment, or pass "
-                "--jobs mock for built-in scenarios."
-            ),
-        )
+        return _twitch_keys_missing(missing, verb, "not set")
     # Guard against directly constructed Settings with whitespace-only SecretStr values.
     missing_blank = [
         name
@@ -359,23 +349,41 @@ def check_twitch_credentials(
     if missing_blank:
         missing = " and ".join(missing_blank)
         verb = "is" if len(missing_blank) == 1 else "are"
-        status: PreflightStatus = "warn" if job_runner == "mock" else "fail"
-        return PreflightCheck(
-            name="twitch_credentials",
-            label="Twitch API credentials",
-            status=status,
-            message=(
-                f"{missing} {verb} blank; analyzing Twitch VODs requires Twitch Helix "
-                "credentials (YouTube links work without them)."
-            ),
-            fix=f"Set {missing} in .env (copy .env.example) or in the environment.",
-        )
+        if job_runner == "mock":
+            return PreflightCheck(
+                name="twitch_credentials",
+                label="Twitch API credentials",
+                status="warn",
+                message=(
+                    f"{missing} {verb} blank (not needed in mock mode, required for real VOD "
+                    "analysis)."
+                ),
+                fix=f"Set {missing} in .env (copy .env.example) or in the environment.",
+            )
+        return _twitch_keys_missing(missing, verb, "blank")
     return PreflightCheck(
         name="twitch_credentials",
         label="Twitch API credentials",
         status="ok",
         message="TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET are configured.",
         fix=None,
+    )
+
+
+def _twitch_keys_missing(missing: str, verb: str, how: str) -> PreflightCheck:
+    """Real analysis without Twitch keys: a warning, since YouTube links still work (#376)."""
+    return PreflightCheck(
+        name="twitch_credentials",
+        label="Twitch links need keys",
+        status="warn",
+        message=(
+            f"{missing} {verb} {how}, so Twitch VODs can't be analyzed. YouTube links work "
+            "without them."
+        ),
+        fix=(
+            f"Set {missing} in .env (copy .env.example) or in the environment, or pass "
+            "--jobs mock for built-in scenarios."
+        ),
     )
 
 

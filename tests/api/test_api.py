@@ -332,7 +332,7 @@ def test_preflight_uses_pipeline_severity_and_accepts_custom_provider(
     with TestClient(default_app) as pipeline_http:
         report = pipeline_http.get(f"{API}/preflight").json()
         by_name = {c["name"]: c["status"] for c in report["checks"]}
-        assert by_name["twitch_credentials"] == "fail"
+        assert by_name["twitch_credentials"] == "warn"  # YouTube links still work (#376)
         assert by_name["chat_hash_salt"] == "warn"
 
     custom = PreflightReport(
@@ -3363,9 +3363,9 @@ def test_serve_starts_the_pipeline_app_and_names_missing_credentials(
     assert "TWITCH_CLIENT_ID" in result.output  # the missing-credentials note
     assert "(mock jobs) on http" not in result.output  # no longer branded mock-only
     assert len(preflight_seen) == 1
-    assert preflight_seen[0]["status"] == "fail"
+    assert preflight_seen[0]["status"] != "ok"
     by_name = {c["name"]: c["status"] for c in preflight_seen[0]["checks"]}
-    assert by_name["twitch_credentials"] == "fail"
+    assert by_name["twitch_credentials"] == "warn"  # YouTube links still work (#376)
     assert by_name["chat_hash_salt"] == "warn"
 
 
@@ -6371,7 +6371,7 @@ def test_serve_passes_the_configured_title_polisher_to_pipeline_jobs(
     monkeypatch: pytest.MonkeyPatch, samples: SampleMedia
 ) -> None:
     """With AUTOCLIPPER_TITLE_LLM_* set, the API's analysis runs with the polisher (#65);
-    without them it runs plain `analyze_vod`."""
+    without them it runs `analyze_vod` with only the app's model (#47)."""
     import functools
 
     import uvicorn
@@ -6406,10 +6406,13 @@ def test_serve_passes_the_configured_title_polisher_to_pipeline_jobs(
     assert CliRunner().invoke(cli, ["serve", "--lexicon", str(lexicon)]).exit_code == 0
 
     plain, polished = seen
-    assert plain is analyze_vod
+    assert isinstance(plain, functools.partial)
+    assert plain.func is analyze_vod
+    assert set(plain.keywords) == {"app_model"}
     assert isinstance(polished, functools.partial)
     assert polished.func is analyze_vod
     assert polished.keywords["title_polisher"].model == "local"
+    assert "app_model" in polished.keywords
 
 
 def test_closing_the_service_stops_the_downloads_its_jobs_would_try_again(

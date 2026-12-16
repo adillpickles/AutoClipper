@@ -364,7 +364,10 @@ def test_check_twitch_credentials_names_only_missing_variable(
 
     result = check_twitch_credentials(get_settings(), job_runner="pipeline")
 
-    assert result.status == "fail"
+    # A warning, not a failure: YouTube links work without Twitch keys (#376).
+    assert result.status == "warn"
+    assert result.label == "Twitch links need keys"
+    assert "YouTube links work" in result.message
     assert missing in result.message
     assert present not in result.message
     assert result.fix is not None
@@ -374,7 +377,7 @@ def test_check_twitch_credentials_names_only_missing_variable(
 
 @pytest.mark.parametrize(
     ("job_runner", "expected_status"),
-    [("pipeline", "fail"), ("mock", "warn")],
+    [("pipeline", "warn"), ("mock", "warn")],
 )
 def test_check_twitch_credentials_missing_both_depends_on_runner(
     job_runner: str, expected_status: str
@@ -398,7 +401,8 @@ def test_check_twitch_credentials_treats_blank_secret_as_missing() -> None:
 
     result = check_twitch_credentials(settings, job_runner="pipeline")
 
-    assert result.status == "fail"
+    assert result.status == "warn"
+    assert result.label == "Twitch links need keys"
     assert "TWITCH_CLIENT_ID" in result.message
     assert FAKE_CLIENT_SECRET not in result.model_dump_json()
 
@@ -455,7 +459,8 @@ def test_run_preflight_warn_only(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_run_preflight_fail_overrides_warn(monkeypatch: pytest.MonkeyPatch) -> None:
-    _patch_which(monkeypatch, {"ffmpeg", "ffprobe"})
+    # Missing FFmpeg fails; missing Twitch keys only warn (YouTube links work, #376).
+    _patch_which(monkeypatch, set())
     _patch_captions(monkeypatch, available=False)
 
     report = run_preflight(get_settings(), job_runner="pipeline")
@@ -485,7 +490,8 @@ def test_run_preflight_desktop_gives_app_steps_not_developer_commands(
         "twitch_credentials",
     }
     keys = by_name["twitch_credentials"]
-    assert keys.status == "fail"
+    assert keys.status == "warn"
+    assert keys.label == "Twitch links need keys"
     assert keys.fix == (
         r"Add your Twitch keys to %LOCALAPPDATA%\AutoClipper\.env, "
         "then close and reopen AutoClipper."

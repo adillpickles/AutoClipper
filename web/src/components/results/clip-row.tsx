@@ -25,7 +25,7 @@ import type {
 import { clipLayoutNote, type ClipExport } from "@/lib/clip-export";
 import { formatTime } from "@/lib/format";
 import { reasonFor, signalDetailsFor, titleFor } from "@/lib/reason";
-import { gradesFor, type ClipContext } from "@/lib/score";
+import { gradesFor, type ClipContext, type ScoreMeaning } from "@/lib/score";
 import { watchPage } from "@/lib/api/vod";
 import { vodTimestampUrl } from "@/lib/share";
 
@@ -44,6 +44,8 @@ export interface ClipRowProps {
   candidate: Candidate;
   /** The 0–100 score, or undefined when it has none (nothing measured, or an old result). */
   score?: number;
+  /** What the score is for this result's scorer (`scoreMeaning`); plain "Score" when left out. */
+  meaning?: ScoreMeaning;
   clip: ClipExport;
   vod: Vod;
   onRetry: (candidate: Candidate) => void;
@@ -146,6 +148,7 @@ export const ClipRow = memo(function ClipRow({
   jobId,
   candidate,
   score,
+  meaning,
   clip,
   vod,
   onRetry,
@@ -222,7 +225,7 @@ export const ClipRow = memo(function ClipRow({
           {player}
           {score !== undefined && (
             <span className="pointer-events-none absolute top-2 left-2 z-[3]">
-              <ScoreRing value={score} />
+              <ScoreRing value={score} label={meaning?.label} />
             </span>
           )}
         </div>
@@ -289,9 +292,19 @@ export const ClipRow = memo(function ClipRow({
         {/* Why it was picked: the score, the grades and the reason (the sample tour's stop). */}
         <div data-tour="clip-why" className="flex flex-col gap-5">
           <div className="flex items-start gap-4">
-            {score !== undefined && <ScoreRing value={score} size="lg" />}
+            {score !== undefined && (
+              <ScoreRing value={score} size="lg" label={meaning?.label} />
+            )}
             <GradeList grades={grades} className="flex-1 pt-0.5" />
           </div>
+          {score !== undefined && meaning?.caption && (
+            <p
+              data-testid="score-meaning"
+              className="-mt-2 text-sm text-pretty text-ink-tertiary"
+            >
+              {meaning.caption}
+            </p>
+          )}
           <p className="text-label leading-6 text-pretty break-words text-ink-primary/90">
             {summary}
           </p>

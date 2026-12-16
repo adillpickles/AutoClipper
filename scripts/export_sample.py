@@ -493,7 +493,7 @@ def public_result(
         "warnings": warnings,
         "candidates": candidates,
     }
-    for optional in ("n_chat_messages", "n_windows"):
+    for optional in ("n_chat_messages", "n_windows", "display_score_is_model_rating"):
         if optional in result and result[optional] is not None:
             out[optional] = result[optional]
     activity = result.get("activity")

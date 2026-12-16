@@ -23,6 +23,7 @@ import autoclipper.ingest.twitch_api as twitch_api_mod
 import autoclipper.ingest.vod as ingest_vod_mod
 from autoclipper.analysis import AnalysisResult, Candidate, ScorerInfo, VodSummary
 from autoclipper.cli import ExitCode, app
+from autoclipper.config import get_settings
 from autoclipper.export.captions import CaptioningError
 from autoclipper.export.clip import ClipSpec
 from autoclipper.export.cut import ContextPadding, CutPlan, Interval
@@ -33,6 +34,7 @@ from autoclipper.export.reframe import FixedRegion, PixelRect, ReframePlan, Stac
 from autoclipper.ffmpeg import FFmpegError, MediaInfo, VideoStream
 from autoclipper.ingest.media import VideoSegment
 from autoclipper.ingest.vod import IngestReport, IngestTools, StepResult
+from autoclipper.models.app_model import AppModelResolver
 from autoclipper.models.base import ScorerError
 
 runner = CliRunner()
@@ -955,11 +957,49 @@ def test_serve_hands_edited_ranking_rules_to_pipeline_jobs(
 
     default = runner.invoke(app, [*base, "--ranking-rules", str(configs / "ranking.yaml")])
     custom = runner.invoke(app, [*base, "--ranking-rules", str(edited)])
+    monkeypatch.setenv("AUTOCLIPPER_SCORER", "chat_loudness")
+    get_settings.cache_clear()
+    rules_only = runner.invoke(app, [*base, "--ranking-rules", str(configs / "ranking.yaml")])
 
     assert default.exit_code == ExitCode.SUCCESS, default.output
     assert custom.exit_code == ExitCode.SUCCESS, custom.output
-    assert "analyze" not in captured[0]  # the shipped rules are analyze_vod's own defaults
+    assert rules_only.exit_code == ExitCode.SUCCESS, rules_only.output
+    # The shipped rules are analyze_vod's own defaults; only the app's model is passed (#47).
+    shipped = captured[0]["analyze"]
+    assert isinstance(shipped, functools.partial)
+    assert set(shipped.keywords) == {"app_model"}
+    assert isinstance(shipped.keywords["app_model"], AppModelResolver)
     partial = captured[1]["analyze"]
     assert isinstance(partial, functools.partial)
     assert partial.func is analyze_mod.analyze_vod
     assert partial.keywords["ranking_rules"] == RankingRules(edge_factor=0.25)
+    # AUTOCLIPPER_SCORER=chat_loudness: the ranking before #47, nothing extra passed.
+    assert "analyze" not in captured[2]
+
+
+def test_analyze_uses_the_app_model_only_for_the_default_ranking(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lexicon_path = Path(__file__).resolve().parents[1] / "configs" / "lexicon.yaml"
+    seen: list[tuple[str, object]] = []
+
+    def _capture(*_args: object, **kwargs: Any) -> AnalysisResult:  # noqa: ANN401
+        seen.append((kwargs["baseline"], kwargs["app_model"]))
+        raise ScorerError("stop here")
+
+    monkeypatch.setattr(analyze_mod, "analyze_vod", _capture)
+    model_dir = tmp_path / "run"
+    model_dir.mkdir()
+    base = ["analyze", "123456", "--lexicon", str(lexicon_path)]
+
+    runner.invoke(app, base)
+    runner.invoke(app, [*base, "--scorer", "chat_loudness"])
+    runner.invoke(app, [*base, "--model", str(model_dir)])
+    monkeypatch.setenv("AUTOCLIPPER_SCORER", "chat_loudness")
+    get_settings.cache_clear()
+    runner.invoke(app, base)
+
+    assert [baseline for baseline, _ in seen] == ["chat_loudness"] * 4
+    resolvers = [resolver for _, resolver in seen]
+    assert isinstance(resolvers[0], AppModelResolver)
+    assert resolvers[1:] == [None, None, None]
