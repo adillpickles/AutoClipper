@@ -537,9 +537,7 @@ def test_finished_vods_are_reused_and_changed_audio_or_shortlists_are_not(
 def test_the_stages_need_their_inputs(dataset: Path, tmp_path: Path) -> None:
     cfg = config()
     with pytest.raises(ValueError, match="run the shortlists stage first"):
-        evaluate_speech.run(
-            cfg, dataset, tmp_path, audio_dir=tmp_path, stages=("transcribe",), jobs=1
-        )
+        evaluate_speech.run(cfg, dataset, tmp_path, audio_dir=tmp_path, stages=("transcribe",))
     with pytest.raises(ValueError, match="needs --audio-dir"):
         evaluate_speech.run(cfg, dataset, tmp_path, stages=("transcribe",))
     with pytest.raises(ValueError, match="needs the shortlists and transcribe"):

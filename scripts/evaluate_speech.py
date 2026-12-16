@@ -57,7 +57,6 @@ import itertools
 import json
 import logging
 from collections.abc import Mapping, Sequence
-from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Final, Literal, Self
@@ -514,12 +513,6 @@ def speech_for_vod(
     return counters
 
 
-def _speech_task(args: tuple[str, pl.DataFrame, float, Path, str, SpeechSpec, Path]) -> str:
-    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
-    speech_for_vod(*args)
-    return args[0]
-
-
 def transcribe(
     config: SpeechConfig,
     dataset: Dataset,
@@ -527,13 +520,12 @@ def transcribe(
     audio_dir: Path,
     work_dir: Path,
     *,
-    jobs: int = 1,
     transcriber: Transcriber | None = None,
 ) -> pl.DataFrame:
-    """Speech features for every shortlist candidate, one VOD per worker process.
+    """Speech features for every shortlist candidate, one VOD after another.
 
     Returns the table (``video_id``, ``rotation``, ``candidate_id``, the speech features and
-    ``feature_version``), sorted. `transcriber` (tests) runs everything in this process.
+    ``feature_version``), sorted. `transcriber` replaces Whisper (tests).
     """
     pinned = dataset.audio_sha256()
     durations = dict(zip(dataset.vods["video_id"], dataset.vods["duration_s"], strict=True))
@@ -551,14 +543,9 @@ def transcribe(
         for video_id in dataset.allowed
         if (video_id,) in by_vod
     ]
-    if transcriber is not None or jobs <= 1:
-        for done, task in enumerate(tasks, start=1):
-            speech_for_vod(*task, transcriber=transcriber)
-            log.info("speech features vods_done=%d of=%d", done, len(tasks))
-    else:
-        with ProcessPoolExecutor(max_workers=jobs) as pool:
-            for done, _ in enumerate(pool.map(_speech_task, tasks), start=1):
-                log.info("speech features vods_done=%d of=%d", done, len(tasks))
+    for done, task in enumerate(tasks, start=1):
+        speech_for_vod(*task, transcriber=transcriber)
+        log.info("speech features vods_done=%d of=%d", done, len(tasks))
     return pl.concat(
         [pl.read_parquet(work_dir / "speech" / f"{task[0]}.parquet") for task in tasks]
     ).sort("video_id", "rotation", "candidate_id")
@@ -1094,7 +1081,6 @@ def run(
     *,
     audio_dir: Path | None = None,
     stages: Sequence[str] = STAGES,
-    jobs: int = 1,
     transcriber: Transcriber | None = None,
 ) -> dict[str, object] | None:
     """Run `stages` in order, each reading the earlier ones' files from `work_dir`.
@@ -1124,7 +1110,6 @@ def run(
             pl.read_parquet(shortlist_path),
             audio_dir,
             work_dir,
-            jobs=jobs,
             transcriber=transcriber,
         )
         speech.write_parquet(speech_path)
@@ -1157,9 +1142,6 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument(
         "--stage", action="append", choices=STAGES, help="Stage(s) to run; default all three."
     )
-    parser.add_argument(
-        "--jobs", type=int, default=1, help="VODs transcribed at once, one process each."
-    )
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     stages = tuple(s for s in STAGES if s in (args.stage or STAGES))
@@ -1175,7 +1157,6 @@ def main(argv: Sequence[str] | None = None) -> None:
             args.work_dir,
             audio_dir=args.audio_dir,
             stages=stages,
-            jobs=args.jobs,
         )
         if report is not None:
             _write_json(args.out, report)

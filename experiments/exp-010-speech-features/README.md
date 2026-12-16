@@ -137,9 +137,8 @@ uv run --locked --extra captions python scripts/evaluate_speech.py \
 
 The three stages (`--stage shortlists`, `transcribe`, `evaluate`; all by default) save their
 outputs in the work dir, and a rerun skips VODs already transcribed from the same inputs.
-`--jobs N` transcribes N VODs at once (one process each; `OMP_NUM_THREADS` sets Whisper's
-threads per process). The work dir holds transcripts of the private pilot
-audio: keep it out of git and don't share it.
+Transcription runs in one process; `OMP_NUM_THREADS` sets Whisper's threads. The work dir
+holds transcripts of the private pilot audio: keep it out of git and don't share it.
 
 ## Results
 
