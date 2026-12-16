@@ -1181,6 +1181,78 @@ namespace AutoClipper.Launcher
                 instanceId);
         }
 
+        /// <summary>Set to <c>browser</c> to skip AutoClipper's own window (for testing the fallback).</summary>
+        public const string WindowSettingVariable = "AUTOCLIPPER_WINDOW";
+
+        /// <summary>The WebView2 user data folder (and saved window position) inside the data folder.</summary>
+        public const string AppWindowFolderName = "app-window";
+
+        public const string AppWindowPlacementFileName = "placement.txt";
+
+        /// <summary>
+        /// Whether to try AutoClipper's own WebView2 window first. <c>AUTOCLIPPER_WINDOW=browser</c>
+        /// keeps the app-mode browser window; <c>--browser</c> only picks that fallback browser.
+        /// </summary>
+        public static bool PreferAppWindow(string windowSetting)
+        {
+            return !string.Equals((windowSetting ?? string.Empty).Trim(), "browser", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// Once, before the first WebView2 launch: copy the browser window's saved page data
+        /// (<c>Default\Local Storage</c>: trims, exports, layout) into the WebView2 profile
+        /// (<c>EBWebView\Default\Local Storage</c>), so switching windows keeps it. Does nothing
+        /// when the WebView2 profile already exists or there is nothing to copy. The copy goes to
+        /// a temporary folder first, so a half-finished copy is never used.
+        /// </summary>
+        public static bool CopyBrowserStorageOnce(string browserProfileDir, string appWindowDir)
+        {
+            string source = Path.Combine(browserProfileDir, "Default", "Local Storage");
+            string webViewProfile = Path.Combine(appWindowDir, "EBWebView");
+            if (Directory.Exists(webViewProfile) || !Directory.Exists(source))
+            {
+                return false;
+            }
+            string targetParent = Path.Combine(webViewProfile, "Default");
+            string staging = webViewProfile + ".copy-" + Guid.NewGuid().ToString("N");
+            try
+            {
+                string stagingStorage = Path.Combine(staging, "Default", "Local Storage");
+                CopyDirectory(source, stagingStorage);
+                Directory.Move(staging, webViewProfile);
+                return Directory.Exists(Path.Combine(targetParent, "Local Storage"));
+            }
+            finally
+            {
+                if (Directory.Exists(staging))
+                {
+                    try { Directory.Delete(staging, true); } catch { }
+                }
+            }
+        }
+
+        private static void CopyDirectory(string source, string target)
+        {
+            Directory.CreateDirectory(target);
+            foreach (string file in Directory.GetFiles(source))
+            {
+                // LOCK belongs to whichever browser has the folder open; the copy needs its own.
+                if (string.Equals(Path.GetFileName(file), "LOCK", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                File.Copy(file, Path.Combine(target, Path.GetFileName(file)), false);
+            }
+            foreach (string dir in Directory.GetDirectories(source))
+            {
+                if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
+                {
+                    continue;
+                }
+                CopyDirectory(dir, Path.Combine(target, Path.GetFileName(dir)));
+            }
+        }
+
         public static string BuildAppModeArguments(string webUrl, string profileDir)
         {
             // --force-dark-mode keeps the browser-drawn title bar dark even when Windows uses

@@ -1,6 +1,7 @@
 """Tests for ``autoclipper train``: a trained model on the synthetic pilot dataset."""
 
 import json
+from collections.abc import Sequence
 from pathlib import Path
 
 import polars as pl
@@ -11,6 +12,7 @@ from typer.testing import CliRunner
 from autoclipper.cli import app
 from autoclipper.eval.harness import evaluate, evaluate_mean
 from autoclipper.labels.dataset import build_dataset
+from autoclipper.models import train as train_module
 from autoclipper.models.base import Scorer, load_scorer, make_scorer
 from autoclipper.models.baselines import random_scorers
 from autoclipper.models.candidates import candidates_frame, generate_candidates
@@ -353,3 +355,61 @@ def test_train_on_validation_trains_on_every_non_test_streamer(pilot: Path, tmp_
             run_id="r2",
             validation_streamer=fold["val"][0],
         )
+
+
+def test_excluded_training_streamers_are_left_out_and_never_read(
+    pilot: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fold = folds(pilot)[0]
+    vods = dataset_table(pilot, "vods")
+    labels = dataset_table(pilot, "windows").join(
+        dataset_table(pilot, "window_labels").filter(pl.col("train_eligible")), on="window_id"
+    )
+    with_negatives = set(
+        labels.filter(~pl.col("label_pos")).join(vods, on="video_id")["broadcaster_id"]
+    )
+    # Leave out a training streamer the fold can do without (not its only one with negatives).
+    excluded = next(s for s in fold["train"] if s not in with_negatives)
+    excluded_vods = set(vods.filter(pl.col("broadcaster_id") == excluded)["video_id"])
+    requested: set[str] = set()
+    real_read = train_module.read_allowed
+
+    def spy_read(path: Path, video_ids: Sequence[str]) -> pl.DataFrame:
+        requested.update(video_ids)
+        return real_read(path, video_ids)
+
+    monkeypatch.setattr(train_module, "read_allowed", spy_read)
+    out = train(
+        config("lightgbm"),
+        data_dir=pilot,
+        artifacts_dir=tmp_path / "artifacts",
+        run_id="r1",
+        exclude_streamers=[excluded],
+    )
+
+    info = json.loads((out / "run.json").read_text(encoding="utf-8"))
+    assert info["streamers"] == {
+        "train": [s for s in fold["train"] if s != excluded],
+        "val": fold["val"],
+        "test": fold["test"],
+    }
+    assert requested
+    assert not requested & excluded_vods
+    kept = labels.join(vods, on="video_id").filter(
+        pl.col("broadcaster_id").is_in(info["streamers"]["train"])
+    )
+    assert info["windows"]["train"]["windows"] == kept.height
+
+    for bad, message in (
+        (fold["val"], "must name the fold's training streamers"),
+        (fold["test"], "must name the fold's training streamers"),
+        (fold["train"], "leaves no training streamer"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            train(
+                config("lightgbm"),
+                data_dir=pilot,
+                artifacts_dir=tmp_path / "other",
+                run_id="r2",
+                exclude_streamers=bad,
+            )
