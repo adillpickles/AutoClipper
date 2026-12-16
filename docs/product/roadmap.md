@@ -25,7 +25,7 @@ Tasks are GitHub issues. Each issue lists what it depends on; anything whose dep
 - **Pipeline:** windows, chat and audio features, baselines, candidates, evaluation and the training command (synthetic data). The `analyze` command and real jobs in the app.
 - **Output:** vertical export with captions and the stacked facecam layout (#68, #191), and the highlights video.
 - **App:** timeline (#67, #189, #213), library and channel browser, one-command setup (#193), the landing page (#194) and the UI redesign (#190 parts 1–2).
-- **Polish:** explanations and titles (#65), pause snapping (#66), audio-event detection (#63) and opt-in speech features (#64, module built, issue open), top-10 ranking rules (#192, answer-spam rule still off), sharing (#196) and browser end-to-end tests (#211).
+- **Polish:** explanations and titles (#65), pause snapping (#66), audio-event detection (#63) and opt-in speech features (#64, measured in exp-010: no clear difference, so they don't change the ranking), top-10 ranking rules (#192, answer-spam rule still off), sharing (#196) and browser end-to-end tests (#211).
 
 **Left:**
 

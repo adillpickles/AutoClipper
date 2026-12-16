@@ -5,7 +5,10 @@
   second, exclamations, questions, reaction keywords, share of speech, and whether the loudest
   moment is speech) exist per candidate, so all they can do is reorder the shortlist. Does
   reordering it with them find more of a VOD's biggest moments than the app's scorer does alone?
-- **Status** Plan committed and pushed before the run; results TBD.
+- **Status** Plan committed and pushed before the run (`8af8edb2`, amended twice before any
+  speech feature was looked at: `c281ddf3`, `a99ab1f1`); results added after.
+- **Answer** No clear difference: 46.7% against 44.6% top-clip recall@10 (+2.1 points, −4.9 to
+  +9.3). The speech features stay an opt-in extra that doesn't change the ranking.
 
 ## Plan (fixed before the run)
 
@@ -140,10 +143,120 @@ outputs in the work dir, and a rerun skips VODs already transcribed from the sam
 Transcription runs in one process; `OMP_NUM_THREADS` sets Whisper's threads. The work dir
 holds transcripts of the private pilot audio: keep it out of git and don't share it.
 
+`metrics.json` reproduces byte for byte from the same speech features (`--stage evaluate`). A
+fresh transcription can differ slightly (see the known limits), so compare
+`inputs.speech_features_sha256` first.
+
 ## Results
 
-TBD (the run follows this commit).
+20 validation VODs from 4 streamers, 2,099 moments, 1,000 shortlist candidates (all with speech
+features; 21 had no words). The reference reproduces exp-008's `lightgbm_5seed` exactly.
+
+**Top 10 after reordering the shortlist** (95% VOD-bootstrap intervals):
+
+| Row | Top-clip recall@10 | Hit rate@10 | NDCG@10 |
+|---|---:|---:|---:|
+| `lightgbm_5seed` (reference) | 44.6% (35.5–55.5) | 87.0% (82.5–91.0) | 25.9% (16.3–36.8) |
+| **`speech_blend`** | **46.7% (38.9–57.3)** | 87.0% (82.0–91.5) | 24.2% (15.5–34.3) |
+| `speech_blend_raw` | 44.4% (33.7–58.3) | 82.5% (76.5–88.0) | 21.1% (14.0–29.9) |
+| `speech_rerank` | 32.5% (24.6–41.1) | 82.0% (77.0–87.0) | 16.8% (9.5–24.1) |
+| `speech_rerank_raw` | 35.2% (24.5–46.9) | 81.5% (74.0–87.5) | 18.0% (11.3–24.9) |
+| `base_rerank` | 38.3% (29.3–48.0) | 86.5% (82.0–90.5) | 19.6% (11.3–29.9) |
+| `speech_only` | 36.8% (26.0–49.2) | 81.0% (75.0–86.5) | 18.6% (10.9–27.7) |
+| `shortlist_random` | 31.7% (25.2–40.1) | 87.2% (83.8–90.4) | 16.9% (12.2–22.8) |
+
+**Against the reference** (points, paired per VOD; better / worse counts are for top-clip
+recall@10):
+
+| Row | Top-clip recall@10 | VODs | Streamers | Hit rate@10 | NDCG@10 |
+|---|---:|---:|---:|---:|---:|
+| **`speech_blend`** | **+2.1 (−4.9 to +9.3)** | 5 / 3 | 1 / 1 | 0.0 (−2.0 to +2.0) | −1.7 (−6.9 to +2.7) |
+| `speech_blend_raw` | −0.2 (−8.3 to +8.4) | 5 / 5 | 2 / 2 | −4.5 (−9.5 to −1.0) | −4.8 (−12.8 to +2.2) |
+| `speech_rerank` | −12.1 (−23.3 to −1.8) | 3 / 8 | 1 / 3 | −5.0 (−10.0 to 0.0) | −9.1 (−19.9 to +0.6) |
+| `speech_rerank_raw` | −9.4 (−22.5 to +2.8) | 4 / 7 | 1 / 3 | −5.5 (−13.5 to +1.0) | −7.9 (−20.9 to +2.5) |
+| `base_rerank` | −6.2 (−14.2 to 0.0) | 0 / 3 | 0 / 1 | −0.5 (−4.0 to +3.5) | −6.3 (−13.5 to −1.0) |
+| `speech_only` | −7.8 (−19.3 to +4.3) | 6 / 8 | 1 / 3 | −6.0 (−11.5 to −0.5) | −7.3 (−21.0 to +4.9) |
+| `shortlist_random` | −12.9 (−19.6 to −6.3) | 5 / 15 | 0 / 4 | +0.2 (−3.4 to +4.0) | −9.0 (−19.7 to −0.9) |
+
+**Verdict for `speech_blend`: no clear difference.** The interval crosses zero and it is better
+on one streamer, worse on one and identical on two.
+
+**Per streamer, top-clip recall@10** (5 VODs each, the same streamers A–D as exp-007 and
+exp-008), with the blend weight chosen on the other three:
+
+| Row | A | B | C | D |
+|---|---:|---:|---:|---:|
+| `lightgbm_5seed` | 26.0% | 38.3% | 60.7% | 53.3% |
+| `speech_blend` | 36.0% | 38.3% | 59.0% | 53.3% |
+| Chosen weight | 1 | 0 | 1 | 0 |
+| `speech_blend_raw` | 31.0% | 34.3% | 65.7% | 46.7% |
+| `speech_only` | 32.0% | 23.7% | 52.3% | 39.3% |
+| `shortlist_random` | 23.6% | 23.0% | 43.3% | 37.0% |
+
+- **The whole gain is streamer A** (+10 points). Two rotations chose weight 0, so their order is
+  the reference's. Without the top streamer the difference is −0.6 points.
+- **The weight choice is noisy.** On the training streamers the grid's results differ by 1.6 to
+  8 points (15 VODs), and the standardized and raw variants picked different weights in three
+  of four rotations.
+- **Sensitivity checks for `speech_blend`** (beside the verdict): streamer bootstrap −1.2 to
+  +7.5, t interval over the 4 streamer means −6.4 to +10.6, Bonferroni (6 rows) −7.4 to +11.0.
+- **Speech alone carries a little signal, not enough to tell.** `speech_only` is above the
+  random shortlist order on all four streamers, +5.1 points (−3.3 to +13.0), and below the
+  reference.
+- **The first plan's row.** `speech_rerank` reads **worse** by the same rule (−12.1 points,
+  worse on 3 of 4 streamers). Its control `base_rerank` is 6.2 points down without any speech
+  feature, so about half of that is the refit of the base score, the reason for the amendment.
+
+**How well one feature orders a shortlist** (`diagnostics.feature_auc`: mean per-VOD AUC, 0.5 =
+no information; 20 VODs for top-clip moments, 15 for any moment):
+
+| Feature | Top-clip moment | Any moment |
+|---|---:|---:|
+| Base score | 0.576 (0.527–0.628) | 0.633 (0.574–0.688) |
+| `speech_frac` | 0.581 (0.496–0.669) | 0.522 (0.409–0.639) |
+| `speech_word_rate` | 0.552 (0.473–0.631) | 0.535 (0.421–0.654) |
+| `speech_keyword_rate` | 0.545 (0.473–0.608) | 0.544 (0.441–0.648) |
+| `speech_peak_loudness_align` | 0.529 (0.490–0.567) | 0.547 (0.450–0.645) |
+| `speech_exclaim_density` | 0.520 (0.487–0.555) | 0.479 (0.412–0.534) |
+| `speech_question_density` | 0.510 (0.449–0.572) | 0.479 (0.375–0.583) |
+
+- Every speech feature's interval includes 0.5. The share of the candidate that is speech
+  (`speech_frac`) is the strongest and has the largest model weight in three of four rotations.
+- Inside a shortlist the base score is weak too (0.576): the top 50 are already the model's
+  picks, and 94% of them match some moment, so there is little left to separate.
+- What the transcripts hold: 45% of a candidate is speech on average, 1.7 words per second and
+  about one reaction keyword per 30 s on average. Whisper `base` almost never writes an exclamation mark
+  (`speech_exclaim_density` is 0 for at least three quarters of candidates), so that feature is
+  close to empty.
+
+**Run record.**
+
+- **Code** The evaluate stage ran at Git commit `90377829`, locked dependencies with the
+  `captions` extra (faster-whisper 1.2.1), Windows 11 x64, 16 logical cores, run with
+  `OMP_NUM_THREADS=4`. A second evaluate run wrote a byte-identical [`metrics.json`](metrics.json).
+- **Shortlists** 80 shortlists, 4,000 candidates (`inputs.shortlists_sha256`).
+  Rebuilt from scratch at the same commit, the table came out identical.
+- **Transcription** 1,536 merged spans, 25 hours of audio, Whisper `base` in one process on a
+  shared machine: about 2.5 hours in two sittings on Dec 15 and 16 (the first stopped at a
+  2-hour job limit and the second resumed from the saved VODs). Every WAV matched the SHA-256
+  the dataset manifest pins. Whisper was not run a second time, so how much a fresh
+  transcription moves the numbers is not measured.
+- **Data** The team's frozen `dataset-v1.zip` (SHA-256 `79f1e8fc…478b`), manifest `780857d8…`,
+  as in exp-004 to exp-008. The test streamer's rows and audio were never read.
 
 ## Conclusion
 
-TBD.
+**The speech features don't clearly help.** Blending them into the app's order moved top-clip
+recall@10 from 44.6% to 46.7%, +2.1 points with an interval of −4.9 to +9.3, all of it from one
+streamer. By the rule set before the run that is no clear difference, so nothing changes: the
+speech features stay an opt-in extra that describes candidates and never reorders them.
+
+- **Don't let a model refit the order from them.** The free rerankers lost 9 to 12 points.
+- **This run can't see a small effect.** 20 VODs from 4 streamers give intervals about 14
+  points wide; by a rough count a real gain of 2 points would need about ten times as many VODs to show.
+- **Same VODs as the model's own validation.** These are the 20 VODs the app's model was
+  chosen on, and the reserved streamer's test ([exp-009](../exp-009-held-out-test/README.md))
+  did not repeat that model's lead, so a small difference here says little about new streamers.
+- **If someone tries again:** `speech_frac` is the one feature worth a look, the exclamation
+  feature needs a model that punctuates, and more streamers matter more than a better
+  reranker.

@@ -190,6 +190,14 @@ The release model and ranking settings were fixed before the test.
   and `chat_loudness_rules` with streamers better/worse, and § 3a's verdict per
   model. exp-004 to exp-006's runners keep to hit rate@10 and top-clip recall@10
   (`LEGACY_METRICS`), so their `metrics.json` still reproduce byte for byte.
+- The speech runner `scripts/evaluate_speech.py` (#64, [exp-010](../../experiments/exp-010-speech-features/README.md))
+  measures a shortlist feature, which can only reorder the top 50. On the same
+  rotation it builds each VOD's shortlist from the base scorer, transcribes the
+  shortlisted audio once, and compares the reordered top 10 with the base order,
+  paired per VOD, with § 3a's verdict. The rerankers' training candidates come
+  from nested base scorers (`train(..., exclude_streamers=...)`) that saw neither
+  the candidate's streamer nor the rotation's validation streamer. The report
+  holds aggregates only and the hash of the speech features it used.
 - The final runner `scripts/evaluate_test_split.py` verifies the frozen split,
   the dataset tables it reads and the released bundle's checksum and training
   provenance. It selects only test VODs and fixes the candidate lists before
