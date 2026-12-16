@@ -120,6 +120,8 @@ Pure functions from (unlabeled window table + signal) → feature table. Normali
 
 One scorer scores every window of the VOD from chat and audio; candidates (20–45 s) are built around score peaks and merged with viewer-clip moments when the VOD has clips ([modeling plan](../ml/modeling-plan.md), #27). The app ships whichever scorer wins the evaluation (#47). Zero-clip evaluation hides clip data from the scorer; ground truth joins afterward.
 
+**Optional AI helper (#385).** Off by default. When the user turns it on in Settings with their own key, the last step of a pipeline analysis (`autoclipper.models.ai_helper`, after explanation and any title polishing) sends the top 10 candidates' chat text, and any cached transcript, to DeepSeek's HTTP API through the repo's `httpx` client: at most 2 requests, 20 s each and 35 s in all, on a worker thread with a hard deadline (`autoclipper.models.llm_http`, shared with the title polisher). The replies give each clip card a one-line `ai_summary` and nudge each score by at most 5%, so only near-ties reorder. Any failure keeps the deterministic result, and `AnalysisResult.ai_helper` records what happened. The key lives only in `ai-helper.json` next to the library database. Details: [API contract § 9.11](api-contract.md#911-the-ai-helper-385); what is sent: [data handling § 2](../data/data-governance.md#2-chat).
+
 ### 4.5 Evaluation
 
 A single harness takes predictions + labels + a saved split and produces the metric suite from [evaluation](../ml/evaluation.md), with bootstrap confidence intervals. All reported numbers come from this harness.
@@ -209,6 +211,7 @@ artifacts/
 | Idempotency | Key outputs by inputs (including snapshot/dataset IDs) and stage version. A refresh is a new observation; `--force` must not overwrite pinned historical inputs. |
 | Versioning | `dataset_version` for processed data. Each stage records its code version. Each run records its git SHA. |
 | Chat | Author IDs hashed at parse time (enough for unique-chatter counts); the raw replay file is deleted after parsing to save space; features are per-window aggregates. See [data handling](../data/data-governance.md). |
+| Third-party AI | None unless the user turns on the AI helper with their own key (#385); then only the top clips' chat and transcript text is sent, never audio or video ([data handling § 2](../data/data-governance.md#2-chat)). |
 | Testing | Unit tests on pure functions with synthetic fixtures. No network in unit tests. See [testing](../development/testing.md). |
 
 ## 7. Initial infrastructure defaults

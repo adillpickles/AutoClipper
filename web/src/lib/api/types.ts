@@ -368,6 +368,25 @@ export interface Candidate {
   display_score?: number;
   /** Per-signal letter grades with a plain note each (#303). Omitted on older results. */
   grades?: CandidateGrades;
+  /**
+   * The optional AI helper's one-line summary of the moment (#385). Omitted when the helper was
+   * off, failed or gave none; the card shows `reason` then.
+   */
+  ai_summary?: string | null;
+  /** The AI helper's score nudge (#385), already in `score`: at most ±0.05 of it. */
+  ai_nudge?: number | null;
+}
+
+/** How the optional AI helper went for one analysis (#385, contract § 4.1). */
+export interface AiHelperInfo {
+  provider: string;
+  model: string;
+  state: "used" | "failed";
+  n_requests: number;
+  n_summaries: number;
+  n_nudged: number;
+  /** A plain reason when it failed (or part of it did); omitted otherwise. */
+  message?: string | null;
 }
 
 /**
@@ -477,6 +496,8 @@ export interface AnalysisResult {
    * the rank; omitted for the grade-based score (the chat_loudness fallback, older results).
    */
   display_score_is_model_rating?: boolean | null;
+  /** Set when the optional AI helper ran (#385); omitted when it was off. */
+  ai_helper?: AiHelperInfo | null;
 }
 
 export interface PreviewMedia {
@@ -663,6 +684,39 @@ export interface AppSettings {
 
 export interface UpdateSettingsRequest {
   output_folder: string | null;
+}
+
+/** A provider the AI helper can use (#385, contract § 9.11). */
+export interface AiProvider {
+  provider: "deepseek";
+  label: string;
+  model_label: string;
+}
+
+/** `GET`/`PUT /ai-helper` (#385, § 9.11). The key itself is never returned. */
+export interface AiHelperSettings {
+  enabled: boolean;
+  provider: AiProvider["provider"];
+  key_saved: boolean;
+  providers: AiProvider[];
+}
+
+/** `PUT /ai-helper`: leave `api_key` out to keep the saved key; `""` removes it. */
+export interface UpdateAiHelperRequest {
+  enabled: boolean;
+  provider: AiProvider["provider"];
+  api_key?: string | null;
+}
+
+/** `POST /ai-helper/test`: checks `api_key`, or the saved key when it's left out. */
+export interface CheckAiKeyRequest {
+  provider: AiProvider["provider"];
+  api_key?: string | null;
+}
+
+export interface AiKeyCheck {
+  ok: boolean;
+  message: string;
 }
 
 export interface Health {

@@ -195,17 +195,16 @@ test("settings fills its page column, starting at the column's left edge", async
   expect(heading.x).toBeGreaterThan(column.x + column.width);
 
   // Help is one click away, and the column stays in view as the page scrolls.
-  await groups.getByRole("link", { name: "Help" }).click();
+  await groups.getByRole("link", { name: "Help", exact: true }).click();
   await expect(
-    page.getByRole("region", { name: "Help" }).getByRole("link", {
+    page.getByRole("region", { name: "Help", exact: true }).getByRole("link", {
       name: /How it works/,
     }),
   ).toBeInViewport();
   await expect(groups).toBeInViewport();
-  await expect(groups.getByRole("link", { name: "Help" })).toHaveAttribute(
-    "aria-current",
-    "true",
-  );
+  await expect(
+    groups.getByRole("link", { name: "Help", exact: true }),
+  ).toHaveAttribute("aria-current", "true");
   await page.evaluate(() => window.scrollTo(0, 0));
   // The editor beside the list reaches the column's right edge: no narrow block on the left.
   const editor = (await settings.editor.boundingBox())!;

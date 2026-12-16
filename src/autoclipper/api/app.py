@@ -38,11 +38,14 @@ from autoclipper.export.archive import stream_archive
 from autoclipper.ingest.youtube import InfoFetcher
 from autoclipper.preflight import run_preflight
 from autoclipper.schemas import (
+    AiHelperSettings,
+    AiKeyCheck,
     ApiError,
     AppSettings,
     ArchiveKind,
     ArchiveStatus,
     CandidateMedia,
+    CheckAiKeyRequest,
     ClipCaptions,
     ClipTimeline,
     CreateExportRequest,
@@ -62,6 +65,7 @@ from autoclipper.schemas import (
     PreflightReport,
     ProfileSettings,
     State,
+    UpdateAiHelperRequest,
     UpdateProfilesRequest,
     UpdateSettingsRequest,
 )
@@ -406,6 +410,24 @@ def create_app(
         if not settings_origins.allows(http_request):
             return origin_forbidden("Settings changes from this browser origin are not allowed.")
         return _json(service.update_settings(request), headers=_NO_STORE)
+
+    @app.get(f"{API_PREFIX}/ai-helper", response_model=AiHelperSettings)
+    def get_ai_helper() -> Response:
+        return _json(service.get_ai_helper(), headers=_NO_STORE)
+
+    @app.put(f"{API_PREFIX}/ai-helper", response_model=AiHelperSettings)
+    def update_ai_helper(http_request: Request, request: UpdateAiHelperRequest) -> Response:
+        # Another site must not turn on sending text to a provider, or swap in its own key.
+        if not settings_origins.allows(http_request):
+            return origin_forbidden("Settings changes from this browser origin are not allowed.")
+        return _json(service.update_ai_helper(request), headers=_NO_STORE)
+
+    @app.post(f"{API_PREFIX}/ai-helper/test", response_model=AiKeyCheck)
+    def check_ai_key(http_request: Request, request: CheckAiKeyRequest) -> Response:
+        # Checked too: it uses the saved key and calls out to the provider.
+        if not settings_origins.allows(http_request):
+            return origin_forbidden("Settings changes from this browser origin are not allowed.")
+        return _json(service.check_ai_key(request), headers=_NO_STORE)
 
     @app.get(f"{API_PREFIX}/profiles", response_model=ProfileSettings)
     def get_profiles() -> Response:

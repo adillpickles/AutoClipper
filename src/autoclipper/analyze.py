@@ -80,6 +80,7 @@ import polars as pl
 
 from autoclipper.analysis import (
     MAX_CANDIDATES,
+    AiHelperInfo,
     AnalysisRange,
     AnalysisResult,
     AnalysisWarning,
@@ -106,6 +107,7 @@ from autoclipper.features.speech import (
     SpeechKeywords,
     extract_speech_features,
 )
+from autoclipper.features.transcript_cache import TranscriptCache
 from autoclipper.ffmpeg import FFmpegError, MediaInfo, Runner, probe
 from autoclipper.fsutil import replace_with_retry
 from autoclipper.ingest.catalog import CatalogEntry, read_catalog
@@ -137,6 +139,14 @@ from autoclipper.ingest.youtube import (
 )
 from autoclipper.labels.moments import merge_clips_into_moments
 from autoclipper.labels.windows import make_windows
+from autoclipper.models.ai_helper import (
+    MAX_HELPED,
+    AiHelperConfig,
+    MomentText,
+    chat_lines,
+    clean_transcript,
+    run_ai_helper,
+)
 from autoclipper.models.app_model import AppModel, AppModelError, within_vod_scale
 from autoclipper.models.base import Scorer, ScorerError, load_scorer, make_scorer
 from autoclipper.models.baselines import ChatLoudness, ChatSpike, Loudness
@@ -287,6 +297,7 @@ def analyze_vod(
     speech_keywords: SpeechKeywords | None = None,
     speech_transcriber: Transcriber | None = None,
     title_polisher: TitlePolisherConfig | None = None,
+    ai_helper: AiHelperConfig | None = None,
     ranking_rules: RankingRules | None = None,
     range_start_s: float | None = None,
     range_end_s: float | None = None,
@@ -337,6 +348,11 @@ def analyze_vod(
             (`autoclipper.models.title_polish.title_polisher_config`). None, the default, keeps
             the deterministic titles and makes no network call; when set, one request rewords
             the top titles and any failure falls back to the deterministic ones.
+        ai_helper: The optional AI helper (#385, `autoclipper.models.ai_helper`), from the
+            user's saved settings. None, the default, makes no call and leaves the result as
+            it was; when set, the top candidates' chat (and any cached transcript) text is
+            sent for summaries and a small score nudge, recorded in ``ai_helper``. A failure
+            keeps the deterministic result.
         ranking_rules: The default ranking's rules (`load_ranking_rules`,
             ``configs/ranking.yaml``); None uses the built-in defaults, which equal that file.
             They apply when `baseline` is the default and no `model_dir` is given.
@@ -655,12 +671,15 @@ def analyze_vod(
         add_warning("most_replayed_missing", MOST_REPLAYED_NOT_IN_RANGE)
     # The chat replay is read once: its features, and its message count for the result (#188).
     n_chat_messages: int | None = None
+    # Kept for the optional AI helper's chat lines (#385); None without chat.
+    chat_messages: pl.DataFrame | None = None
     chat_features: pl.DataFrame | None = None
     # Stretches the replay lost (#240): no chat reading there for the Chat grade (#303).
     chat_gaps: tuple[tuple[float, float], ...] = ()
     if chat_ok:
         messages = pl.read_parquet(chat_path(data_dir, video_id))
         n_chat_messages = messages.height
+        chat_messages = messages
         chat_features = _timed(
             "chat_features", lambda: compute_chat_features(windows, messages, lexicon=lexicon)
         )
@@ -870,6 +889,29 @@ def analyze_vod(
         candidates = _timed(
             "polish_titles", lambda: polish_titles(explained, stats, title_polisher)
         )
+    ai_info: AiHelperInfo | None = None
+    if ai_helper is not None and candidates:
+        helper = ai_helper
+        try:
+            texts = _moment_texts(
+                candidates,
+                chat_messages,
+                data_dir=data_dir,
+                video_id=video_id,
+                audio_wav=audio_wav,
+                speech_model=speech_model,
+            )
+        except Exception as exc:  # optional: the helper never fails the analysis
+            log.warning("AI helper: no chat text for it (%s)", type(exc).__name__)
+            texts = [MomentText() for _ in candidates[:MAX_HELPED]]
+        ranked = candidates
+        outcome = _timed(
+            "ai_helper",
+            lambda: run_ai_helper(
+                ranked, texts, helper, display_follows_rank=display_scale is not None
+            ),
+        )
+        candidates, ai_info = outcome.candidates, outcome.info
     display_name, broadcaster = _broadcaster(
         vod.broadcaster_id, data_dir, tools, use_helix=not youtube
     )
@@ -901,6 +943,7 @@ def analyze_vod(
         window_scores=window_scores,
         viewer_moments=viewer_moments,
         display_score_is_model_rating=True if display_scale is not None else None,
+        ai_helper=ai_info,
     )
     path = result_path(artifacts_dir, video_id, out_path)
     _write_result(path, result)
@@ -996,6 +1039,50 @@ def _require_youtube_video(
     if error.startswith(NO_SPACE_PREFIX):
         raise AnalyzeError("upstream_unavailable", error.removeprefix(NO_SPACE_PREFIX))
     raise AnalyzeError("upstream_unavailable", YOUTUBE_VIDEO_MISSING, detail=error)
+
+
+def _moment_texts(
+    candidates: Sequence[Candidate],
+    messages: pl.DataFrame | None,
+    *,
+    data_dir: Path,
+    video_id: str,
+    audio_wav: Path | None,
+    speech_model: str,
+) -> list[MomentText]:
+    """The AI helper's text for the top candidates: chat lines and any cached transcript.
+
+    Transcripts come only from the transcript cache (speech features or caption export may
+    have filled it); nothing is transcribed for the helper. Any cache problem means no
+    transcript, never a failed analysis.
+    """
+    top = candidates[:MAX_HELPED]
+    cache: TranscriptCache | None = None
+    if audio_wav is not None:
+        try:
+            cache = TranscriptCache.for_vod(
+                data_dir, video_id, model_name=speech_model, wav_path=audio_wav
+            )
+        except Exception as exc:  # the transcript is a bonus
+            log.debug("AI helper: no transcript cache (%s)", type(exc).__name__)
+    texts: list[MomentText] = []
+    for candidate in top:
+        transcript: str | None = None
+        if cache is not None:
+            try:
+                words = cache.get_words(candidate.start_s, candidate.end_s)
+            except Exception as exc:  # the transcript is a bonus
+                log.debug("AI helper: transcript lookup failed (%s)", type(exc).__name__)
+                words = None
+            if words:
+                transcript = clean_transcript(" ".join(word.text for word in words))
+        texts.append(
+            MomentText(
+                chat=chat_lines(messages, candidate.start_s, candidate.end_s),
+                transcript=transcript,
+            )
+        )
+    return texts
 
 
 def _require_vod_meta(catalog: dict[tuple[str, str], CatalogEntry], video_id: str) -> None:
