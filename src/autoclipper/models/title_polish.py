@@ -27,8 +27,6 @@ import ipaddress
 import json
 import logging
 import re
-import threading
-import time
 import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -40,6 +38,7 @@ from pydantic import SecretStr
 
 from autoclipper.analysis import Candidate
 from autoclipper.config import Settings
+from autoclipper.models.llm_http import describe_error, request_json
 
 log = logging.getLogger(__name__)
 
@@ -284,61 +283,24 @@ def _post(
 ) -> bytes:
     """POST `payload` and return the reply body, all within ``config.timeout_s`` in total.
 
-    The request runs on a daemon thread that this call waits for at most ``config.timeout_s``.
-    Nothing inside it can extend that: name resolution (``getaddrinfo``, which can't be
-    interrupted and can stall for tens of seconds on a dead DNS server or a captive portal)
-    happens on that thread, and a thread still running at the deadline is abandoned. It ends
-    by itself once its own timeouts expire and never keeps the process alive.
+    See `autoclipper.models.llm_http.request_json` for how the deadline is kept.
 
     Raises:
         TimeoutError: No reply within the deadline.
         httpx.HTTPError, ValueError: The request failed or the reply was too large.
     """
-    url = config.base_url.rstrip("/") + "/chat/completions"
-    headers = {"Accept": "application/json"}
-    if config.api_key is not None:
-        headers["Authorization"] = f"Bearer {config.api_key.get_secret_value()}"
-    deadline = time.monotonic() + config.timeout_s
-    outcome: list[bytes | Exception] = []
-
-    def request() -> None:
-        try:
-            with (
-                httpx.Client(
-                    transport=transport, timeout=config.timeout_s, follow_redirects=False
-                ) as client,
-                client.stream("POST", url, json=payload, headers=headers) as response,
-            ):
-                response.raise_for_status()
-                body = bytearray()
-                for chunk in response.iter_bytes():
-                    body += chunk
-                    if len(body) > MAX_REPLY_BYTES:
-                        raise ValueError(f"the reply is larger than {MAX_REPLY_BYTES} bytes")
-                    if time.monotonic() > deadline:
-                        raise TimeoutError("the reply arrived too slowly")
-                outcome.append(bytes(body))
-        except Exception as exc:  # handed to the caller, which logs it
-            outcome.append(exc)
-
-    worker = threading.Thread(target=request, name="title-polish", daemon=True)
-    worker.start()
-    worker.join(max(0.0, deadline - time.monotonic()))
-    if worker.is_alive() or not outcome:
-        raise TimeoutError(f"no reply within {config.timeout_s} s")
-    result = outcome[0]
-    if isinstance(result, Exception):
-        raise result
-    return result
+    return request_json(
+        "POST",
+        config.base_url.rstrip("/") + "/chat/completions",
+        payload=payload,
+        api_key=config.api_key,
+        timeout_s=config.timeout_s,
+        max_bytes=MAX_REPLY_BYTES,
+        transport=transport,
+    )
 
 
-def _describe(exc: BaseException) -> str:
-    """A log-safe summary: the exception type and HTTP status, never its URL-bearing message."""
-    if isinstance(exc, httpx.HTTPStatusError):
-        return f"HTTP {exc.response.status_code}"
-    if isinstance(exc, TimeoutError | httpx.TimeoutException):
-        return "timed out"
-    return type(exc).__name__
+_describe = describe_error
 
 
 __all__ = [

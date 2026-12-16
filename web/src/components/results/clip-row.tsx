@@ -24,7 +24,12 @@ import type {
 } from "@/lib/api/types";
 import { clipLayoutNote, type ClipExport } from "@/lib/clip-export";
 import { formatTime } from "@/lib/format";
-import { reasonFor, signalDetailsFor, titleFor } from "@/lib/reason";
+import {
+  measuredReason,
+  reasonFor,
+  signalDetailsFor,
+  titleFor,
+} from "@/lib/reason";
 import { gradesFor, type ClipContext, type ScoreMeaning } from "@/lib/score";
 import { vodTimestampUrl } from "@/lib/share";
 
@@ -172,6 +177,10 @@ export const ClipRow = memo(function ClipRow({
     ? detailsBeyondGrades(allDetails, grades)
     : allDetails;
   const summary = reasonFor(candidate, context);
+  // With the AI helper's summary on top (#385), the pop-up still says what the app measured.
+  const measured = candidate.ai_summary?.trim()
+    ? measuredReason(candidate, context)
+    : null;
   const player = (
     <ClipPlayer
       key={candidate.candidate_id}
@@ -306,6 +315,14 @@ export const ClipRow = memo(function ClipRow({
           <p className="text-label leading-6 text-pretty break-words text-ink-primary/90">
             {summary}
           </p>
+          {measured && measured !== summary && (
+            <p
+              data-testid="clip-measured-reason"
+              className="-mt-2 text-sm text-pretty break-words text-ink-tertiary"
+            >
+              {measured}
+            </p>
+          )}
         </div>
         <ClipDetails details={details} />
         {layoutNote && (
