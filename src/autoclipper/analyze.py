@@ -801,14 +801,18 @@ def analyze_vod(
     ai_info: AiHelperInfo | None = None
     if ai_helper is not None and candidates:
         helper = ai_helper
-        texts = _moment_texts(
-            candidates,
-            chat_messages,
-            data_dir=data_dir,
-            video_id=video_id,
-            audio_wav=audio_wav,
-            speech_model=speech_model,
-        )
+        try:
+            texts = _moment_texts(
+                candidates,
+                chat_messages,
+                data_dir=data_dir,
+                video_id=video_id,
+                audio_wav=audio_wav,
+                speech_model=speech_model,
+            )
+        except Exception as exc:  # optional: the helper never fails the analysis
+            log.warning("AI helper: no chat text for it (%s)", type(exc).__name__)
+            texts = [MomentText() for _ in candidates[:MAX_HELPED]]
         ranked = candidates
         outcome = _timed(
             "ai_helper",
