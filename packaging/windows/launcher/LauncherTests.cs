@@ -53,6 +53,8 @@ namespace AutoClipper.Launcher
             Run("App window title falls back to AutoClipper", TestAppWindowTitle);
             Run("App window placement round-trips and stays on a screen", TestAppWindowPlacement);
             Run("Browser page data is copied into the app window once", TestCopyBrowserStorageOnce);
+            Run("App window thread is per-monitor DPI aware and the launcher's windows aren't", TestAppWindowDpiScope);
+            Run("DevTools stay off unless AUTOCLIPPER_WINDOW=devtools", TestDevToolsAllowed);
 
             Console.WriteLine(string.Format("LauncherTests: {0} passed, {1} failed", _passed, _failed));
             return _failed == 0 ? 0 : 1;
@@ -868,6 +870,47 @@ namespace AutoClipper.Launcher
             Assert(AppWindowLogic.ScaleToScreen(new Size(1360, 860), 96f, primary) == new Size(1360, 860), "100%");
             Assert(AppWindowLogic.ScaleToScreen(new Size(1360, 860), 144f, new Rectangle(0, 0, 2880, 1680)) == new Size(2040, 1290), "150%");
             Assert(AppWindowLogic.ScaleToScreen(new Size(1360, 860), 144f, primary) == new Size(1920, 1040), "kept on a small screen");
+        }
+
+        private static void TestAppWindowDpiScope()
+        {
+            using (Form before = new Form())
+            {
+                Assert(!NativeMethods.IsPerMonitorV2Window(before.Handle), "launcher windows start system DPI aware");
+            }
+
+            IntPtr previous = NativeMethods.TryEnterPerMonitorV2();
+            Assert(previous != IntPtr.Zero, "per-monitor v2 is available on this Windows");
+            try
+            {
+                Assert(NativeMethods.ThreadDpiAwarenessIs(NativeMethods.DpiAwarenessContextPerMonitorV2),
+                    "the app window's thread is per-monitor v2 while it runs");
+                using (Form appWindow = new Form())
+                {
+                    Assert(NativeMethods.IsPerMonitorV2Window(appWindow.Handle), "the app window is per-monitor v2");
+                }
+            }
+            finally
+            {
+                NativeMethods.RestoreThreadDpiAwareness(previous);
+            }
+
+            Assert(!NativeMethods.ThreadDpiAwarenessIs(NativeMethods.DpiAwarenessContextPerMonitorV2),
+                "the thread goes back to its old awareness");
+            using (Form after = new Form())
+            {
+                Assert(!NativeMethods.IsPerMonitorV2Window(after.Handle), "later launcher windows aren't per-monitor");
+            }
+        }
+
+        private static void TestDevToolsAllowed()
+        {
+            Assert(!AppWindowLogic.DevToolsAllowed(null), "no setting: no DevTools");
+            Assert(!AppWindowLogic.DevToolsAllowed(""), "empty setting: no DevTools");
+            Assert(!AppWindowLogic.DevToolsAllowed("browser"), "browser setting: no DevTools");
+            Assert(AppWindowLogic.DevToolsAllowed("devtools"), "devtools turns them on");
+            Assert(AppWindowLogic.DevToolsAllowed(" DevTools "), "case and spaces don't matter");
+            Assert(AppWindowLogic.LoadTimeoutMs == 30000, "the window waits 30 s before falling back");
         }
 
         private static void TestCopyBrowserStorageOnce()

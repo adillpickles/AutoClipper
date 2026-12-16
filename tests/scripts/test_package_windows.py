@@ -1906,11 +1906,17 @@ def test_windows_launcher_stops_when_tracked_app_window_closes_despite_second_wi
 _STUB_WINDOW_HOST_CS = r"""
 using System;
 using System.Drawing;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace AutoClipper.Launcher {
     // Stands in for AutoClipper.Window.dll: same entry points, no WebView2.
     public static class AppWindowHost {
+        [DllImport("user32.dll")]
+        static extern IntPtr GetWindowDpiAwarenessContext(IntPtr hwnd);
+        [DllImport("user32.dll")]
+        static extern bool AreDpiAwarenessContextsEqual(IntPtr a, IntPtr b);
+
         public static string RuntimeVersion() {
             string version = Environment.GetEnvironmentVariable("STUB_WEBVIEW_VERSION");
             return string.IsNullOrEmpty(version) ? null : version;
@@ -1934,8 +1940,11 @@ namespace AutoClipper.Launcher {
                     return;
                 }
                 timer.Start();
-                log("App window ready (WebView2) hwnd=" + f.Handle.ToInt64() + " url=" + url
-                    + " data=" + userDataDir + " placement=" + placementPath);
+                // -4 = DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2.
+                bool pmv2 = AreDpiAwarenessContextsEqual(
+                    GetWindowDpiAwarenessContext(f.Handle), new IntPtr(-4));
+                log("App window ready (WebView2) hwnd=" + f.Handle.ToInt64() + " pmv2=" + pmv2
+                    + " url=" + url + " data=" + userDataDir + " placement=" + placementPath);
             };
             return f;
         }
@@ -1959,6 +1968,26 @@ def _install_stub_window_host(tmp_path: Path, install_dir: Path) -> None:
         ],
         check=True,
     )
+
+
+def _acl_is_current_user_only(path: Path) -> bool:
+    """Whether ``path``'s DACL is protected and grants only the current user."""
+    script = (
+        "$acl = Get-Acl -LiteralPath $env:ACL_PATH; "
+        "$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; "
+        "$rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])); "
+        "$others = @($rules | Where-Object { $_.IdentityReference.Value -ne $me }); "
+        "if ($acl.AreAccessRulesProtected -and $rules.Count -ge 1 -and $others.Count -eq 0) "
+        "{ 'yes' } else { 'no' }"
+    )
+    result = subprocess.run(
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+        env={**os.environ, "ACL_PATH": str(path)},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return result.stdout.strip() == "yes"
 
 
 def _wait_for_log(log: Path, pattern: str, proc: subprocess.Popen[bytes]) -> re.Match[str]:
@@ -1998,23 +2027,32 @@ def test_windows_launcher_opens_its_own_window_and_stops_servers_when_it_closes(
         "--data-dir",
         str(data_dir),
     ]
+    # An existing folder with inherited permissions gets locked down too.
+    (data_dir / "app-window").mkdir(parents=True)
+    assert not _acl_is_current_user_only(data_dir / "app-window")
     proc = subprocess.Popen(cmd, env=env)
     try:
         ready = _wait_for_log(
             launcher_log,
-            r"App window ready \(WebView2\) hwnd=(\d+) url=(\S+) data=(.+) placement=(.+)",
+            r"App window ready \(WebView2\) hwnd=(\d+) pmv2=(\w+) url=(\S+)"
+            r" data=(.+) placement=(.+)",
             proc,
         )
         hwnd = int(ready.group(1))
+        # Sharp at any scale: the window is per-monitor (v2) DPI aware, set only for its thread.
+        assert ready.group(2) == "True"
+        assert "App window is per-monitor DPI aware." in launcher_log.read_text(encoding="utf-8")
         # The window signs in like the browser: it opens the launcher's one-time handoff file.
-        handoff = Path(url2pathname(urlparse(ready.group(2)).path))
-        assert ready.group(2).startswith("file:///")
+        handoff = Path(url2pathname(urlparse(ready.group(3)).path))
+        assert ready.group(3).startswith("file:///")
         assert handoff.name.endswith(".html")
         assert f"http://127.0.0.1:{web_port}" in handoff.read_text(encoding="utf-8")
-        assert Path(ready.group(3).strip()) == data_dir / "app-window"
-        assert Path(ready.group(4).strip()) == data_dir / "app-window" / "placement.txt"
+        assert Path(ready.group(4).strip()) == data_dir / "app-window"
+        assert Path(ready.group(5).strip()) == data_dir / "app-window" / "placement.txt"
         log_text = launcher_log.read_text(encoding="utf-8")
         assert "Using AutoClipper's own window (WebView2 runtime 1.2.3)." in log_text
+        # The window's profile holds the session cookie: current user only, like edge-profile.
+        assert _acl_is_current_user_only(data_dir / "app-window")
         # --browser only picks the fallback: the browser never opened.
         assert "App-mode browsers to try" not in log_text
         assert not state_file.exists()

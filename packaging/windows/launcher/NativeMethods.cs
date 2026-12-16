@@ -189,6 +189,75 @@ namespace AutoClipper.Launcher
         [DllImport("user32.dll")]
         public static extern bool SetProcessDPIAware();
 
+        /// <summary>DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 (Windows 10 1703+).</summary>
+        public static readonly IntPtr DpiAwarenessContextPerMonitorV2 = new IntPtr(-4);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr dpiContext);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetThreadDpiAwarenessContext();
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetWindowDpiAwarenessContext(IntPtr hwnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool AreDpiAwarenessContextsEqual(IntPtr a, IntPtr b);
+
+        /// <summary>
+        /// Make windows this thread creates from now on per-monitor (v2) DPI aware, so they render
+        /// sharply at each monitor's scale and Windows scales their title bar. The process stays
+        /// system aware, so the launcher's fixed-size setup, error and control windows don't change.
+        /// Returns the previous context to restore, or zero when Windows can't (before 10 1703).
+        /// </summary>
+        public static IntPtr TryEnterPerMonitorV2()
+        {
+            try
+            {
+                return SetThreadDpiAwarenessContext(DpiAwarenessContextPerMonitorV2);
+            }
+            catch (EntryPointNotFoundException)
+            {
+                return IntPtr.Zero;
+            }
+        }
+
+        public static void RestoreThreadDpiAwareness(IntPtr previous)
+        {
+            if (previous == IntPtr.Zero)
+            {
+                return;
+            }
+            try { SetThreadDpiAwarenessContext(previous); }
+            catch (EntryPointNotFoundException) { }
+        }
+
+        /// <summary>Whether a window was created per-monitor (v2) DPI aware.</summary>
+        public static bool IsPerMonitorV2Window(IntPtr hwnd)
+        {
+            try
+            {
+                return AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(hwnd), DpiAwarenessContextPerMonitorV2);
+            }
+            catch (EntryPointNotFoundException)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>Whether the calling thread's DPI awareness equals <paramref name="context"/>.</summary>
+        public static bool ThreadDpiAwarenessIs(IntPtr context)
+        {
+            try
+            {
+                return AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(), context);
+            }
+            catch (EntryPointNotFoundException)
+            {
+                return false;
+            }
+        }
+
         [DllImport("user32.dll")]
         public static extern bool AllowSetForegroundWindow(uint dwProcessId);
 

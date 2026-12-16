@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -61,6 +62,7 @@ namespace AutoClipper.Launcher
         private readonly Action<string> _initFailed;
         private readonly WebView2 _webView;
         private readonly Timer _healthTimer;
+        private readonly Timer _loadTimer;
         private bool _failed;
         private bool _ready;
         private bool _fullScreen;
@@ -112,6 +114,20 @@ namespace AutoClipper.Launcher
                 }
             };
             _healthTimer.Start();
+
+            // A WebView2 that never shows the app (stuck starting, or the sign-in page blocked)
+            // hands over to the browser window instead of leaving an empty window.
+            _loadTimer = new Timer();
+            _loadTimer.Interval = AppWindowLogic.LoadTimeoutMs;
+            _loadTimer.Tick += delegate
+            {
+                _loadTimer.Stop();
+                if (!_ready)
+                {
+                    Fail("WebView2 didn't show the app within "
+                        + (AppWindowLogic.LoadTimeoutMs / 1000) + " seconds");
+                }
+            };
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -123,7 +139,25 @@ namespace AutoClipper.Launcher
         protected override void OnLoad(EventArgs e)
         {
             base.OnLoad(e);
+            _loadTimer.Start();
             StartWebView();
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == Win32.WM_DPICHANGED)
+            {
+                // Per-monitor aware: moving to a monitor with another scale gets Windows'
+                // suggested size for it (WinForms on .NET Framework doesn't apply it itself).
+                int dpi = (int)((long)m.WParam & 0xFFFF);
+                Win32.RECT r = (Win32.RECT)Marshal.PtrToStructure(m.LParam, typeof(Win32.RECT));
+                MinimumSize = AppWindowLogic.ScaleToScreen(AppWindowLogic.MinimumSize, dpi, Rectangle.Empty);
+                Win32.SetWindowPos(Handle, IntPtr.Zero, r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top,
+                    Win32.SWP_NOZORDER | Win32.SWP_NOACTIVATE);
+                m.Result = IntPtr.Zero;
+                return;
+            }
+            base.WndProc(ref m);
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
@@ -136,6 +170,8 @@ namespace AutoClipper.Launcher
         {
             _healthTimer.Stop();
             _healthTimer.Dispose();
+            _loadTimer.Stop();
+            _loadTimer.Dispose();
             base.OnFormClosed(e);
         }
 
@@ -165,6 +201,17 @@ namespace AutoClipper.Launcher
                 CoreWebView2Settings settings = core.Settings;
                 settings.IsStatusBarEnabled = false;
                 settings.IsPasswordAutosaveEnabled = false;
+                // Right-click stays (paste a VOD link); Inspect and F12 only for debugging.
+                bool devTools = AppWindowLogic.DevToolsAllowed(Environment.GetEnvironmentVariable("AUTOCLIPPER_WINDOW"));
+                settings.AreDevToolsEnabled = devTools;
+                if (devTools)
+                {
+                    _log("DevTools are on (AUTOCLIPPER_WINDOW=devtools).");
+                }
+                else
+                {
+                    core.ContextMenuRequested += OnContextMenuRequested;
+                }
 
                 core.NavigationStarting += OnNavigationStarting;
                 core.NewWindowRequested += OnNewWindowRequested;
@@ -204,6 +251,18 @@ namespace AutoClipper.Launcher
             }
         }
 
+        private static void OnContextMenuRequested(object sender, CoreWebView2ContextMenuRequestedEventArgs e)
+        {
+            IList<CoreWebView2ContextMenuItem> items = e.MenuItems;
+            for (int i = items.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(items[i].Name, "inspectElement", StringComparison.OrdinalIgnoreCase))
+                {
+                    items.RemoveAt(i);
+                }
+            }
+        }
+
         private void OnNewWindowRequested(object sender, CoreWebView2NewWindowRequestedEventArgs e)
         {
             e.Handled = true;
@@ -233,7 +292,10 @@ namespace AutoClipper.Launcher
             {
                 // Ready means signed in and showing one of AutoClipper's own pages.
                 _ready = true;
-                _log("App window ready (WebView2) hwnd=" + Handle.ToInt64());
+                _loadTimer.Stop();
+                _log("App window ready (WebView2) hwnd=" + Handle.ToInt64()
+                    + " dpi=" + Win32.WindowDpi(Handle)
+                    + " perMonitorV2=" + (Win32.IsPerMonitorV2(Handle) ? "yes" : "no"));
             }
             else if (status >= 400)
             {
@@ -246,7 +308,7 @@ namespace AutoClipper.Launcher
             _log("WebView2 process failed: " + e.ProcessFailedKind + " (" + e.Reason + ", exit " + e.ExitCode + ")");
             if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited)
             {
-                Fail("WebView2's browser process stopped.");
+                Fail("WebView2's browser process stopped");
             }
             else if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited)
             {
@@ -319,22 +381,15 @@ namespace AutoClipper.Launcher
         }
 
         /// <summary>Where the window was last time, or the old app window's size in the middle of the screen.</summary>
+        /// <remarks>
+        /// The window is per-monitor DPI aware, so sizes are physical pixels: the default size is
+        /// scaled by the primary monitor's own scale, and saved bounds come back as they were.
+        /// </remarks>
         private void PlaceWindow()
         {
-            float dpi = 96f;
-            try
-            {
-                using (Graphics g = Graphics.FromHwnd(IntPtr.Zero))
-                {
-                    dpi = g.DpiX;
-                }
-            }
-            catch
-            {
-                // Keep 96 DPI.
-            }
-            Rectangle primary = Screen.PrimaryScreen.WorkingArea;
-            MinimumSize = AppWindowLogic.ScaleToScreen(AppWindowLogic.MinimumSize, dpi, primary);
+            Win32.MonitorArea primary;
+            Win32.MonitorArea[] monitors = Win32.Monitors(out primary);
+            MinimumSize = AppWindowLogic.ScaleToScreen(AppWindowLogic.MinimumSize, primary.Dpi, primary.WorkArea);
 
             Rectangle saved;
             bool maximized;
@@ -352,11 +407,10 @@ namespace AutoClipper.Launcher
             }
             if (AppWindowLogic.TryParsePlacement(text, out saved, out maximized))
             {
-                Screen[] screens = Screen.AllScreens;
-                Rectangle[] areas = new Rectangle[screens.Length];
-                for (int i = 0; i < screens.Length; i++)
+                Rectangle[] areas = new Rectangle[monitors.Length];
+                for (int i = 0; i < monitors.Length; i++)
                 {
-                    areas[i] = screens[i].WorkingArea;
+                    areas[i] = monitors[i].WorkArea;
                 }
                 Rectangle fitted = AppWindowLogic.FitPlacement(saved, areas, MinimumSize);
                 if (fitted != Rectangle.Empty)
@@ -371,11 +425,12 @@ namespace AutoClipper.Launcher
                 }
             }
 
-            Size size = AppWindowLogic.ScaleToScreen(AppWindowLogic.DefaultClientSize, dpi, primary);
+            Rectangle area = primary.WorkArea;
+            Size size = AppWindowLogic.ScaleToScreen(AppWindowLogic.DefaultClientSize, primary.Dpi, area);
             StartPosition = FormStartPosition.Manual;
             Bounds = new Rectangle(
-                primary.Left + (primary.Width - size.Width) / 2,
-                primary.Top + (primary.Height - size.Height) / 2,
+                area.Left + (area.Width - size.Width) / 2,
+                area.Top + (area.Height - size.Height) / 2,
                 size.Width,
                 size.Height);
         }
@@ -405,6 +460,181 @@ namespace AutoClipper.Launcher
             {
                 _log("Couldn't save the window's position: " + ex.Message);
             }
+        }
+    }
+
+    /// <summary>
+    /// Per-monitor Win32 values. WinForms' Screen caches what the launcher's (system DPI aware)
+    /// thread saw first, so the per-monitor window asks Windows directly.
+    /// </summary>
+    internal static class Win32
+    {
+        public const int WM_DPICHANGED = 0x02E0;
+        public const uint SWP_NOZORDER = 0x0004;
+        public const uint SWP_NOACTIVATE = 0x0010;
+        private const uint MONITOR_DEFAULTTOPRIMARY = 1;
+        private const int MDT_EFFECTIVE_DPI = 0;
+        private const int MONITORINFOF_PRIMARY = 1;
+        private static readonly IntPtr PerMonitorV2 = new IntPtr(-4);
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct RECT
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct POINT
+        {
+            public int X;
+            public int Y;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MONITORINFO
+        {
+            public int cbSize;
+            public RECT rcMonitor;
+            public RECT rcWork;
+            public int dwFlags;
+        }
+
+        public struct MonitorArea
+        {
+            public Rectangle WorkArea;
+            public int Dpi;
+        }
+
+        private delegate bool MonitorEnumProc(IntPtr monitor, IntPtr hdc, IntPtr rect, IntPtr data);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool SetWindowPos(IntPtr hWnd, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr clip, MonitorEnumProc callback, IntPtr data);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetMonitorInfo(IntPtr monitor, ref MONITORINFO info);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr MonitorFromPoint(POINT pt, uint flags);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetDpiForWindow(IntPtr hwnd);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetWindowDpiAwarenessContext(IntPtr hwnd);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool AreDpiAwarenessContextsEqual(IntPtr a, IntPtr b);
+
+        [DllImport("shcore.dll")]
+        private static extern int GetDpiForMonitor(IntPtr monitor, int dpiType, out uint dpiX, out uint dpiY);
+
+        /// <summary>The window's DPI (96 = 100%), or 0 when Windows can't say.</summary>
+        public static int WindowDpi(IntPtr hwnd)
+        {
+            try { return (int)GetDpiForWindow(hwnd); }
+            catch (EntryPointNotFoundException) { return 0; }
+        }
+
+        public static bool IsPerMonitorV2(IntPtr hwnd)
+        {
+            try { return AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(hwnd), PerMonitorV2); }
+            catch (EntryPointNotFoundException) { return false; }
+        }
+
+        /// <summary>Every monitor's working area and DPI in the calling thread's coordinates.</summary>
+        public static MonitorArea[] Monitors(out MonitorArea primary)
+        {
+            List<MonitorArea> found = new List<MonitorArea>();
+            MonitorArea first = new MonitorArea();
+            bool havePrimary = false;
+            try
+            {
+                MonitorEnumProc callback = delegate(IntPtr monitor, IntPtr hdc, IntPtr rect, IntPtr data)
+                {
+                    MonitorArea area;
+                    bool isPrimary;
+                    if (TryDescribe(monitor, out area, out isPrimary))
+                    {
+                        found.Add(area);
+                        if (isPrimary && !havePrimary)
+                        {
+                            first = area;
+                            havePrimary = true;
+                        }
+                    }
+                    return true;
+                };
+                EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, callback, IntPtr.Zero);
+                GC.KeepAlive(callback);
+                if (!havePrimary)
+                {
+                    bool ignored;
+                    havePrimary = TryDescribe(MonitorFromPoint(new POINT(), MONITOR_DEFAULTTOPRIMARY), out first, out ignored);
+                }
+            }
+            catch (Exception)
+            {
+                found.Clear();
+                havePrimary = false;
+            }
+            if (!havePrimary || found.Count == 0)
+            {
+                // Windows without these APIs: WinForms' view of the screens, at 96 DPI.
+                found.Clear();
+                foreach (Screen screen in Screen.AllScreens)
+                {
+                    MonitorArea area = new MonitorArea();
+                    area.WorkArea = screen.WorkingArea;
+                    area.Dpi = 96;
+                    found.Add(area);
+                }
+                first = new MonitorArea();
+                first.WorkArea = Screen.PrimaryScreen.WorkingArea;
+                first.Dpi = 96;
+            }
+            primary = first;
+            return found.ToArray();
+        }
+
+        private static bool TryDescribe(IntPtr monitor, out MonitorArea area, out bool isPrimary)
+        {
+            area = new MonitorArea();
+            isPrimary = false;
+            if (monitor == IntPtr.Zero)
+            {
+                return false;
+            }
+            MONITORINFO info = new MONITORINFO();
+            info.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+            if (!GetMonitorInfo(monitor, ref info))
+            {
+                return false;
+            }
+            area.WorkArea = Rectangle.FromLTRB(info.rcWork.Left, info.rcWork.Top, info.rcWork.Right, info.rcWork.Bottom);
+            area.Dpi = 96;
+            try
+            {
+                uint dpiX;
+                uint dpiY;
+                if (GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, out dpiX, out dpiY) == 0 && dpiX > 0)
+                {
+                    area.Dpi = (int)dpiX;
+                }
+            }
+            catch (DllNotFoundException) { }
+            catch (EntryPointNotFoundException) { }
+            isPrimary = (info.dwFlags & MONITORINFOF_PRIMARY) != 0;
+            return true;
         }
     }
 

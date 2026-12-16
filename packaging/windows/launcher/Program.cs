@@ -781,6 +781,16 @@ namespace AutoClipper.Launcher
             string windowDir = Path.Combine(dataDir, LauncherLogic.AppWindowFolderName);
             try
             {
+                // Its WebView2 profile holds the session cookie: current user only, like edge-profile.
+                LauncherLogic.EnsureProtectedDirectory(windowDir);
+            }
+            catch (Exception ex)
+            {
+                failure = "its profile folder couldn't be made private: " + ex.GetType().Name + ": " + ex.Message;
+                return 0;
+            }
+            try
+            {
                 if (LauncherLogic.CopyBrowserStorageOnce(browserProfileDir, windowDir))
                 {
                     Log("Copied the browser window's saved page data into AutoClipper's window.");
@@ -791,7 +801,14 @@ namespace AutoClipper.Launcher
                 Log("Couldn't copy the browser window's saved page data: " + ex.Message);
             }
             string initFailure = null;
-            Form window;
+            Form window = null;
+            // Only the app window is per-monitor DPI aware; everything else keeps the process's
+            // system awareness. The scope covers creating the window (it measures the monitors)
+            // and its whole message loop, where WebView2 creates its own child windows.
+            IntPtr previousDpi = NativeMethods.TryEnterPerMonitorV2();
+            Log(previousDpi != IntPtr.Zero
+                ? "App window is per-monitor DPI aware."
+                : "Per-monitor DPI awareness isn't available; the app window uses the system DPI.");
             try
             {
                 // Like the browser window, the app window signs in by opening a fresh handoff
@@ -808,6 +825,7 @@ namespace AutoClipper.Launcher
             }
             catch (Exception ex)
             {
+                NativeMethods.RestoreThreadDpiAwareness(previousDpi);
                 failure = "the window didn't open: " + ex.GetType().Name + ": " + ex.Message;
                 return 0;
             }
@@ -821,6 +839,7 @@ namespace AutoClipper.Launcher
             {
                 _appWindow = null;
                 try { window.Dispose(); } catch { }
+                NativeMethods.RestoreThreadDpiAwareness(previousDpi);
             }
 
             failure = initFailure;

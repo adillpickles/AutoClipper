@@ -33,6 +33,18 @@ namespace AutoClipper.Launcher
         /// <summary>The smallest window the app's layout still works in, in 96-DPI pixels.</summary>
         public static readonly Size MinimumSize = new Size(760, 520);
 
+        /// <summary>How long WebView2 gets to show the app before the launcher opens the browser instead.</summary>
+        public const int LoadTimeoutMs = 30000;
+
+        /// <summary>
+        /// DevTools (F12, Inspect) only with <c>AUTOCLIPPER_WINDOW=devtools</c>: the page holds the
+        /// signed-in session, and people using the app never need them.
+        /// </summary>
+        public static bool DevToolsAllowed(string windowSetting)
+        {
+            return string.Equals((windowSetting ?? string.Empty).Trim(), "devtools", StringComparison.OrdinalIgnoreCase);
+        }
+
         /// <summary>How much of a saved window must be on a screen to put it back there.</summary>
         public static readonly Size MinimumVisible = new Size(160, 80);
 
