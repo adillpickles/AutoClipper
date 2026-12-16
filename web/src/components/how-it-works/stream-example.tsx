@@ -34,6 +34,7 @@ import {
   type Explanation,
   type Span,
 } from "@/lib/how-it-works";
+import { MODEL_SIGNALS } from "@/lib/how-it-works-data";
 import {
   fixed,
   hasSignals,
@@ -127,7 +128,9 @@ function scoreLine(e: Explanation): string {
     voice: ["voice", "the voice gets louder than", "voice loudness"],
   }[e.scoredFrom];
   if (e.trainedModel) {
-    return `A trained model scores each piece from its ${what[0]}.`;
+    return e.scoredFrom === "chat_and_voice"
+      ? `A trained model scores each piece from ${MODEL_SIGNALS} chat and voice signals.`
+      : `A trained model scores each piece from its ${what[0]}.`;
   }
   return e.pieces
     ? `Higher when ${what[1]} usual.`
