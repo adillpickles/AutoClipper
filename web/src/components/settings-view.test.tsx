@@ -8,7 +8,15 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import { groupInView } from "@/components/settings/settings-nav";
 import { SettingsView } from "@/components/settings-view";
@@ -190,8 +198,16 @@ describe("SettingsView: loading", () => {
   it("lists its groups in a column that jumps to each, Help without scrolling", async () => {
     const scrolled = vi.fn();
     Element.prototype.scrollIntoView = scrolled;
+    // jsdom has no layout, so every group's top is 0 and the scroll spy's first frame would
+    // mark the last group. Hold that frame: this test checks the starting group and the clicks.
+    const frame = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation(() => 0);
+    onTestFinished(() => frame.mockRestore());
     render(<SettingsView />);
     await profileList();
+    // The Twitch keys group (#355) loads its own state; let it settle first.
+    await screen.findByTestId("twitch-keys-form");
     const nav = screen.getByRole("navigation", { name: "Settings groups" });
     const links = within(nav).getAllByRole("link");
     expect(links.map((l) => [l.textContent, l.getAttribute("href")])).toEqual([
