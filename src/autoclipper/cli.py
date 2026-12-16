@@ -1635,8 +1635,11 @@ def serve(
             from autoclipper.analyze import analyze_vod
 
             options["analyze"] = functools.partial(analyze_vod, **keywords)
+    from autoclipper.export.facecam import keep_detections_on_disk
     from autoclipper.export.reframe import load_channel_stacked_layouts
 
+    # Facecam detections outlive a restart (#356), in the folder `autoclipper export` uses.
+    keep_detections_on_disk(settings.artifacts_dir / "cache" / "facecam")
     service = MockService(
         samples=samples,
         output_dir=settings.artifacts_dir,
