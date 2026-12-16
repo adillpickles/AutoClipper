@@ -2007,6 +2007,22 @@ def _current_user_sid() -> str:
     return out.strip().rsplit(",", 1)[-1].strip().strip('"')
 
 
+def _canonical_sid(sid: str) -> str:
+    """``sid`` as ``S-1-...``: SDDL writes well-known accounts as aliases (``LA``, ``SY``)."""
+    advapi32 = ctypes.windll.advapi32  # type: ignore[attr-defined]
+    kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    raw = ctypes.c_void_p()
+    assert advapi32.ConvertStringSidToSidW(ctypes.c_wchar_p(sid), ctypes.byref(raw)), sid
+    text = ctypes.c_wchar_p()
+    try:
+        assert advapi32.ConvertSidToStringSidW(raw, ctypes.byref(text)), sid
+        canonical = text.value or ""
+        kernel32.LocalFree(text)
+    finally:
+        kernel32.LocalFree(raw)
+    return canonical
+
+
 def _acl_is_current_user_only(path: Path) -> bool:
     """Whether ``path``'s DACL is protected and grants only the current user."""
     sddl = _dacl_sddl(path)
@@ -2015,7 +2031,9 @@ def _acl_is_current_user_only(path: Path) -> bool:
     return (
         sddl.startswith("D:P")
         and len(aces) >= 1
-        and all(ace.split(";")[0] == "A" and ace.split(";")[-1] == me for ace in aces)
+        and all(
+            ace.split(";")[0] == "A" and _canonical_sid(ace.split(";")[-1]) == me for ace in aces
+        )
     )
 
 
