@@ -108,7 +108,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          uv run --no-project --python 3.12 python scripts/smoke_windows_installer.py --installer dist/AutoClipper-Setup.exe
+          uv run --no-project --python 3.12 python scripts/smoke_windows_installer.py --installer dist/AutoClipper-Setup.exe --check-window
 
       - name: Upload installer artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

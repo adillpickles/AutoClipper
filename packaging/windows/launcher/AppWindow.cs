@@ -1,0 +1,681 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows.Forms;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+
+namespace AutoClipper.Launcher
+{
+    /// <summary>
+    /// What the launcher calls (through reflection) in AutoClipper.Window.dll. The DLL is the only
+    /// part of the launcher built against the WebView2 SDK, so AutoClipper.exe still starts, and
+    /// falls back to the browser's app window, when the DLL or the WebView2 runtime is missing.
+    /// </summary>
+    public static class AppWindowHost
+    {
+        /// <summary>The installed WebView2 runtime's version, or null when there is none.</summary>
+        public static string RuntimeVersion()
+        {
+            try
+            {
+                return CoreWebView2Environment.GetAvailableBrowserVersionString();
+            }
+            catch (WebView2RuntimeNotFoundException)
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// AutoClipper's main window, starting at <paramref name="url"/> (the launcher's sign-in
+        /// handoff file, which posts to the backend and lands on the app). It closes itself when
+        /// <paramref name="serverStopped"/> turns true, and calls <paramref name="initFailed"/>
+        /// (then closes) when WebView2 can't show the app, so the launcher can fall back.
+        /// </summary>
+        public static Form CreateWindow(
+            string url,
+            string userDataDir,
+            string placementPath,
+            Icon icon,
+            Func<bool> serverStopped,
+            Action<string> log,
+            Action<string> initFailed)
+        {
+            return new AppWindow(url, userDataDir, placementPath, icon, serverStopped, log, initFailed);
+        }
+    }
+
+    internal sealed class AppWindow : Form
+    {
+        private static readonly Color Canvas = Color.FromArgb(14, 14, 16);
+
+        private readonly string _url;
+        private readonly string _userDataDir;
+        private readonly string _placementPath;
+        private readonly Func<bool> _serverStopped;
+        private readonly Action<string> _log;
+        private readonly Action<string> _initFailed;
+        private readonly WebView2 _webView;
+        private readonly Timer _healthTimer;
+        private readonly Timer _loadTimer;
+        private bool _failed;
+        private bool _ready;
+        private bool _fullScreen;
+        private bool _maximizedBeforeFullScreen;
+
+        public AppWindow(
+            string url,
+            string userDataDir,
+            string placementPath,
+            Icon icon,
+            Func<bool> serverStopped,
+            Action<string> log,
+            Action<string> initFailed)
+        {
+            _url = url;
+            _userDataDir = userDataDir;
+            _placementPath = placementPath;
+            _serverStopped = serverStopped;
+            _log = log ?? delegate { };
+            _initFailed = initFailed ?? delegate { };
+
+            Text = AppWindowLogic.AppName;
+            BackColor = Canvas;
+            if (icon != null)
+            {
+                Icon = icon;
+            }
+            KeyPreview = false;
+            PlaceWindow();
+
+            _webView = new WebView2();
+            _webView.Dock = DockStyle.Fill;
+            _webView.DefaultBackgroundColor = Canvas;
+            _webView.BackColor = Canvas;
+            Controls.Add(_webView);
+
+            // A server that stops closes the window; the launcher then says what happened.
+            _healthTimer = new Timer();
+            _healthTimer.Interval = 500;
+            _healthTimer.Tick += delegate
+            {
+                bool stopped;
+                try { stopped = _serverStopped != null && _serverStopped(); }
+                catch { stopped = false; }
+                if (stopped)
+                {
+                    _healthTimer.Stop();
+                    Close();
+                }
+            };
+            _healthTimer.Start();
+
+            // A WebView2 that never shows the app (stuck starting, or the sign-in page blocked)
+            // hands over to the browser window instead of leaving an empty window.
+            _loadTimer = new Timer();
+            _loadTimer.Interval = AppWindowLogic.LoadTimeoutMs;
+            _loadTimer.Tick += delegate
+            {
+                _loadTimer.Stop();
+                if (!_ready)
+                {
+                    Fail("WebView2 didn't show the app within "
+                        + (AppWindowLogic.LoadTimeoutMs / 1000) + " seconds");
+                }
+            };
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            DarkFrame.Apply(Handle);
+        }
+
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            _loadTimer.Start();
+            StartWebView();
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == Win32.WM_DPICHANGED)
+            {
+                // Per-monitor aware: moving to a monitor with another scale gets Windows'
+                // suggested size for it (WinForms on .NET Framework doesn't apply it itself).
+                int dpi = (int)((long)m.WParam & 0xFFFF);
+                Win32.RECT r = (Win32.RECT)Marshal.PtrToStructure(m.LParam, typeof(Win32.RECT));
+                MinimumSize = AppWindowLogic.ScaleToScreen(AppWindowLogic.MinimumSize, dpi, Rectangle.Empty);
+                Win32.SetWindowPos(Handle, IntPtr.Zero, r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top,
+                    Win32.SWP_NOZORDER | Win32.SWP_NOACTIVATE);
+                m.Result = IntPtr.Zero;
+                return;
+            }
+            base.WndProc(ref m);
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            SavePlacement();
+            base.OnFormClosing(e);
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            _healthTimer.Stop();
+            _healthTimer.Dispose();
+            _loadTimer.Stop();
+            _loadTimer.Dispose();
+            base.OnFormClosed(e);
+        }
+
+        private async void StartWebView()
+        {
+            CoreWebView2 core;
+            try
+            {
+                Directory.CreateDirectory(_userDataDir);
+                CoreWebView2Environment env = await CoreWebView2Environment.CreateAsync(null, _userDataDir, null);
+                await _webView.EnsureCoreWebView2Async(env);
+                core = _webView.CoreWebView2;
+                _log("WebView2 " + env.BrowserVersionString + " started; user data in " + _userDataDir);
+            }
+            catch (Exception ex)
+            {
+                Fail("WebView2 couldn't start: " + ex.GetType().Name + ": " + ex.Message);
+                return;
+            }
+            if (IsDisposed)
+            {
+                return;
+            }
+
+            try
+            {
+                CoreWebView2Settings settings = core.Settings;
+                settings.IsStatusBarEnabled = false;
+                settings.IsPasswordAutosaveEnabled = false;
+                // Right-click stays (paste a VOD link); Inspect and F12 only for debugging.
+                bool devTools = AppWindowLogic.DevToolsAllowed(Environment.GetEnvironmentVariable("AUTOCLIPPER_WINDOW"));
+                settings.AreDevToolsEnabled = devTools;
+                if (devTools)
+                {
+                    _log("DevTools are on (AUTOCLIPPER_WINDOW=devtools).");
+                }
+                else
+                {
+                    core.ContextMenuRequested += OnContextMenuRequested;
+                }
+
+                core.NavigationStarting += OnNavigationStarting;
+                core.NewWindowRequested += OnNewWindowRequested;
+                core.NavigationCompleted += OnNavigationCompleted;
+                core.DocumentTitleChanged += delegate { Text = AppWindowLogic.WindowTitle(core.DocumentTitle); };
+                core.ContainsFullScreenElementChanged += delegate { SetFullScreen(core.ContainsFullScreenElement); };
+                core.ProcessFailed += OnProcessFailed;
+                core.Navigate(_url);
+            }
+            catch (Exception ex)
+            {
+                // An async void method would otherwise surface this as .NET's error dialog.
+                Fail("WebView2 couldn't open AutoClipper: " + ex.GetType().Name + ": " + ex.Message);
+            }
+        }
+
+        private void OnNavigationStarting(object sender, CoreWebView2NavigationStartingEventArgs e)
+        {
+            // The start page is the launcher's local handoff file; no other file: page opens.
+            if (string.Equals(e.Uri, _url, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+            NavigationAction action = AppWindowLogic.ClassifyNavigation(e.Uri);
+            if (action == NavigationAction.Allow)
+            {
+                return;
+            }
+            e.Cancel = true;
+            if (action == NavigationAction.OpenOutside)
+            {
+                OpenOutside(e.Uri);
+            }
+            else
+            {
+                _log("Blocked a navigation in the app window: " + Shorten(e.Uri));
+            }
+        }
+
+        private static void OnContextMenuRequested(object sender, CoreWebView2ContextMenuRequestedEventArgs e)
+        {
+            IList<CoreWebView2ContextMenuItem> items = e.MenuItems;
+            for (int i = items.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(items[i].Name, "inspectElement", StringComparison.OrdinalIgnoreCase))
+                {
+                    items.RemoveAt(i);
+                }
+            }
+        }
+
+        private void OnNewWindowRequested(object sender, CoreWebView2NewWindowRequestedEventArgs e)
+        {
+            e.Handled = true;
+            if (AppWindowLogic.ClassifyNewWindow(e.Uri) == NavigationAction.OpenOutside)
+            {
+                OpenOutside(e.Uri);
+            }
+            else
+            {
+                _log("Blocked a new window from the app: " + Shorten(e.Uri));
+            }
+        }
+
+        private void OnNavigationCompleted(object sender, CoreWebView2NavigationCompletedEventArgs e)
+        {
+            if (_ready)
+            {
+                return;
+            }
+            string source = _webView.CoreWebView2 != null ? _webView.CoreWebView2.Source : null;
+            int status = e.HttpStatusCode;
+            if (!e.IsSuccess)
+            {
+                _log("The app window couldn't load AutoClipper yet: " + e.WebErrorStatus);
+            }
+            else if (AppWindowLogic.IsAppPageLoaded(source, status))
+            {
+                // Ready means signed in and showing one of AutoClipper's own pages.
+                _ready = true;
+                _loadTimer.Stop();
+                _log("App window ready (WebView2) hwnd=" + Handle.ToInt64()
+                    + " dpi=" + Win32.WindowDpi(Handle)
+                    + " perMonitorV2=" + (Win32.IsPerMonitorV2(Handle) ? "yes" : "no"));
+            }
+            else if (status >= 400)
+            {
+                _log("The app window got HTTP " + status + " opening AutoClipper.");
+            }
+        }
+
+        private void OnProcessFailed(object sender, CoreWebView2ProcessFailedEventArgs e)
+        {
+            _log("WebView2 process failed: " + e.ProcessFailedKind + " (" + e.Reason + ", exit " + e.ExitCode + ")");
+            if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited)
+            {
+                Fail("WebView2's browser process stopped");
+            }
+            else if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited)
+            {
+                try { _webView.CoreWebView2.Reload(); }
+                catch { }
+            }
+        }
+
+        private void Fail(string reason)
+        {
+            if (_failed)
+            {
+                return;
+            }
+            _failed = true;
+            _log(reason);
+            _initFailed(reason);
+            if (!IsDisposed)
+            {
+                BeginInvoke(new Action(Close));
+            }
+        }
+
+        private void OpenOutside(string url)
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                _log("Couldn't open " + Shorten(url) + " in the browser: " + ex.Message);
+            }
+        }
+
+        private static string Shorten(string url)
+        {
+            if (string.IsNullOrEmpty(url))
+            {
+                return "(empty)";
+            }
+            return url.Length > 120 ? url.Substring(0, 120) + "..." : url;
+        }
+
+        /// <summary>A video's full-screen button fills the screen, with no title bar or borders.</summary>
+        private void SetFullScreen(bool fullScreen)
+        {
+            if (fullScreen == _fullScreen)
+            {
+                return;
+            }
+            _fullScreen = fullScreen;
+            if (fullScreen)
+            {
+                _maximizedBeforeFullScreen = WindowState == FormWindowState.Maximized;
+                WindowState = FormWindowState.Normal;
+                FormBorderStyle = FormBorderStyle.None;
+                WindowState = FormWindowState.Maximized;
+            }
+            else
+            {
+                WindowState = FormWindowState.Normal;
+                FormBorderStyle = FormBorderStyle.Sizable;
+                if (_maximizedBeforeFullScreen)
+                {
+                    WindowState = FormWindowState.Maximized;
+                }
+                DarkFrame.Apply(Handle);
+            }
+        }
+
+        /// <summary>Where the window was last time, or the old app window's size in the middle of the screen.</summary>
+        /// <remarks>
+        /// The window is per-monitor DPI aware, so sizes are physical pixels: the default size is
+        /// scaled by the primary monitor's own scale, and saved bounds come back as they were.
+        /// </remarks>
+        private void PlaceWindow()
+        {
+            Win32.MonitorArea primary;
+            Win32.MonitorArea[] monitors = Win32.Monitors(out primary);
+            MinimumSize = AppWindowLogic.ScaleToScreen(AppWindowLogic.MinimumSize, primary.Dpi, primary.WorkArea);
+
+            Rectangle saved;
+            bool maximized;
+            string text = null;
+            try
+            {
+                if (File.Exists(_placementPath))
+                {
+                    text = File.ReadAllText(_placementPath, Encoding.UTF8);
+                }
+            }
+            catch
+            {
+                // Start in the default place.
+            }
+            if (AppWindowLogic.TryParsePlacement(text, out saved, out maximized))
+            {
+                Rectangle[] areas = new Rectangle[monitors.Length];
+                for (int i = 0; i < monitors.Length; i++)
+                {
+                    areas[i] = monitors[i].WorkArea;
+                }
+                Rectangle fitted = AppWindowLogic.FitPlacement(saved, areas, MinimumSize);
+                if (fitted != Rectangle.Empty)
+                {
+                    StartPosition = FormStartPosition.Manual;
+                    Bounds = fitted;
+                    if (maximized)
+                    {
+                        WindowState = FormWindowState.Maximized;
+                    }
+                    return;
+                }
+            }
+
+            Rectangle area = primary.WorkArea;
+            Size size = AppWindowLogic.ScaleToScreen(AppWindowLogic.DefaultClientSize, primary.Dpi, area);
+            StartPosition = FormStartPosition.Manual;
+            Bounds = new Rectangle(
+                area.Left + (area.Width - size.Width) / 2,
+                area.Top + (area.Height - size.Height) / 2,
+                size.Width,
+                size.Height);
+        }
+
+        private void SavePlacement()
+        {
+            if (string.IsNullOrEmpty(_placementPath))
+            {
+                return;
+            }
+            try
+            {
+                bool maximized = _fullScreen ? _maximizedBeforeFullScreen : WindowState == FormWindowState.Maximized;
+                Rectangle bounds = WindowState == FormWindowState.Normal && !_fullScreen ? Bounds : RestoreBounds;
+                if (bounds.Width <= 0 || bounds.Height <= 0)
+                {
+                    return;
+                }
+                string dir = Path.GetDirectoryName(_placementPath);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+                File.WriteAllText(_placementPath, AppWindowLogic.FormatPlacement(bounds, maximized), new UTF8Encoding(false));
+            }
+            catch (Exception ex)
+            {
+                _log("Couldn't save the window's position: " + ex.Message);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Per-monitor Win32 values. WinForms' Screen caches what the launcher's (system DPI aware)
+    /// thread saw first, so the per-monitor window asks Windows directly.
+    /// </summary>
+    internal static class Win32
+    {
+        public const int WM_DPICHANGED = 0x02E0;
+        public const uint SWP_NOZORDER = 0x0004;
+        public const uint SWP_NOACTIVATE = 0x0010;
+        private const uint MONITOR_DEFAULTTOPRIMARY = 1;
+        private const int MDT_EFFECTIVE_DPI = 0;
+        private const int MONITORINFOF_PRIMARY = 1;
+        private static readonly IntPtr PerMonitorV2 = new IntPtr(-4);
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct RECT
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct POINT
+        {
+            public int X;
+            public int Y;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MONITORINFO
+        {
+            public int cbSize;
+            public RECT rcMonitor;
+            public RECT rcWork;
+            public int dwFlags;
+        }
+
+        public struct MonitorArea
+        {
+            public Rectangle WorkArea;
+            public int Dpi;
+        }
+
+        private delegate bool MonitorEnumProc(IntPtr monitor, IntPtr hdc, IntPtr rect, IntPtr data);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool SetWindowPos(IntPtr hWnd, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr clip, MonitorEnumProc callback, IntPtr data);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetMonitorInfo(IntPtr monitor, ref MONITORINFO info);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr MonitorFromPoint(POINT pt, uint flags);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetDpiForWindow(IntPtr hwnd);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetWindowDpiAwarenessContext(IntPtr hwnd);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool AreDpiAwarenessContextsEqual(IntPtr a, IntPtr b);
+
+        [DllImport("shcore.dll")]
+        private static extern int GetDpiForMonitor(IntPtr monitor, int dpiType, out uint dpiX, out uint dpiY);
+
+        /// <summary>The window's DPI (96 = 100%), or 0 when Windows can't say.</summary>
+        public static int WindowDpi(IntPtr hwnd)
+        {
+            try { return (int)GetDpiForWindow(hwnd); }
+            catch (EntryPointNotFoundException) { return 0; }
+        }
+
+        public static bool IsPerMonitorV2(IntPtr hwnd)
+        {
+            try { return AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(hwnd), PerMonitorV2); }
+            catch (EntryPointNotFoundException) { return false; }
+        }
+
+        /// <summary>Every monitor's working area and DPI in the calling thread's coordinates.</summary>
+        public static MonitorArea[] Monitors(out MonitorArea primary)
+        {
+            List<MonitorArea> found = new List<MonitorArea>();
+            MonitorArea first = new MonitorArea();
+            bool havePrimary = false;
+            try
+            {
+                MonitorEnumProc callback = delegate(IntPtr monitor, IntPtr hdc, IntPtr rect, IntPtr data)
+                {
+                    MonitorArea area;
+                    bool isPrimary;
+                    if (TryDescribe(monitor, out area, out isPrimary))
+                    {
+                        found.Add(area);
+                        if (isPrimary && !havePrimary)
+                        {
+                            first = area;
+                            havePrimary = true;
+                        }
+                    }
+                    return true;
+                };
+                EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, callback, IntPtr.Zero);
+                GC.KeepAlive(callback);
+                if (!havePrimary)
+                {
+                    bool ignored;
+                    havePrimary = TryDescribe(MonitorFromPoint(new POINT(), MONITOR_DEFAULTTOPRIMARY), out first, out ignored);
+                }
+            }
+            catch (Exception)
+            {
+                found.Clear();
+                havePrimary = false;
+            }
+            if (!havePrimary || found.Count == 0)
+            {
+                // Windows without these APIs: WinForms' view of the screens, at 96 DPI.
+                found.Clear();
+                foreach (Screen screen in Screen.AllScreens)
+                {
+                    MonitorArea area = new MonitorArea();
+                    area.WorkArea = screen.WorkingArea;
+                    area.Dpi = 96;
+                    found.Add(area);
+                }
+                first = new MonitorArea();
+                first.WorkArea = Screen.PrimaryScreen.WorkingArea;
+                first.Dpi = 96;
+            }
+            primary = first;
+            return found.ToArray();
+        }
+
+        private static bool TryDescribe(IntPtr monitor, out MonitorArea area, out bool isPrimary)
+        {
+            area = new MonitorArea();
+            isPrimary = false;
+            if (monitor == IntPtr.Zero)
+            {
+                return false;
+            }
+            MONITORINFO info = new MONITORINFO();
+            info.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+            if (!GetMonitorInfo(monitor, ref info))
+            {
+                return false;
+            }
+            area.WorkArea = Rectangle.FromLTRB(info.rcWork.Left, info.rcWork.Top, info.rcWork.Right, info.rcWork.Bottom);
+            area.Dpi = 96;
+            try
+            {
+                uint dpiX;
+                uint dpiY;
+                if (GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, out dpiX, out dpiY) == 0 && dpiX > 0)
+                {
+                    area.Dpi = (int)dpiX;
+                }
+            }
+            catch (DllNotFoundException) { }
+            catch (EntryPointNotFoundException) { }
+            isPrimary = (info.dwFlags & MONITORINFOF_PRIMARY) != 0;
+            return true;
+        }
+    }
+
+    /// <summary>The same dark Windows 11 caption the launcher's other windows use.</summary>
+    internal static class DarkFrame
+    {
+        // COLORREFs (0x00BBGGRR) of the web app's tokens: --surface-canvas #0e0e10 (its top bar),
+        // --surface-control #232327 and --ink-primary #fafafa. Keep in step with NativeMethods.
+        private const int CaptionColor = 0x00100E0E;
+        private const int BorderColor = 0x00272323;
+        private const int CaptionTextColor = 0x00FAFAFA;
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+        public static void Apply(IntPtr hWnd)
+        {
+            if (hWnd == IntPtr.Zero)
+            {
+                return;
+            }
+            try
+            {
+                int enabled = 1;
+                // 20 = DWMWA_USE_IMMERSIVE_DARK_MODE (Windows 10 20H1+ / 11); 19 on older Windows 10.
+                if (DwmSetWindowAttribute(hWnd, 20, ref enabled, sizeof(int)) != 0)
+                {
+                    DwmSetWindowAttribute(hWnd, 19, ref enabled, sizeof(int));
+                }
+                // 34/35/36 = DWMWA_BORDER_COLOR / CAPTION_COLOR / TEXT_COLOR (Windows 11 only).
+                int border = BorderColor;
+                int caption = CaptionColor;
+                int text = CaptionTextColor;
+                DwmSetWindowAttribute(hWnd, 34, ref border, sizeof(int));
+                DwmSetWindowAttribute(hWnd, 35, ref caption, sizeof(int));
+                DwmSetWindowAttribute(hWnd, 36, ref text, sizeof(int));
+            }
+            catch
+            {
+                // Older Windows keeps its default title bar.
+            }
+        }
+    }
+}
