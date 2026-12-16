@@ -49,6 +49,7 @@ import type {
   ProfileSettings,
   Progress,
   Rect,
+  SaveTwitchKeysRequest,
   State,
   UpdateAiHelperRequest,
   UpdateProfilesRequest,
@@ -1687,6 +1688,20 @@ export function createMockClient(
         message: "Connect to the local backend to choose an output folder.",
         details: null,
       });
+    },
+
+    async saveTwitchKeys(request: SaveTwitchKeysRequest) {
+      // A pretend check: "bad" in either key plays Twitch saying no.
+      const keys = `${request.client_id} ${request.client_secret}`;
+      if (keys.toLowerCase().includes("bad")) {
+        throw new ApiRequestError(422, {
+          code: "twitch_keys_rejected",
+          message:
+            "Twitch didn't accept these keys. Check the Client ID and Secret, then try again.",
+          details: { reason: "rejected" },
+        });
+      }
+      return { status: "ok" as const, checks: [] };
     },
 
     async getAiHelper() {

@@ -8,7 +8,15 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import { groupInView } from "@/components/settings/settings-nav";
 import { SettingsView } from "@/components/settings-view";
@@ -51,6 +59,8 @@ vi.mock("@/lib/api/client", async () => {
       getProfiles: state.getProfiles,
       updateProfiles: state.updateProfiles,
       getHealth: state.getHealth,
+      // Settings → Twitch keys (#355) asks whether keys are set.
+      getPreflight: async () => ({ status: "ok", checks: [] }),
       getAiHelper: state.getAiHelper,
       updateAiHelper: state.updateAiHelper,
       checkAiKey: state.checkAiKey,
@@ -215,13 +225,22 @@ describe("SettingsView: loading", () => {
   it("lists its groups in a column that jumps to each, Help without scrolling", async () => {
     const scrolled = vi.fn();
     Element.prototype.scrollIntoView = scrolled;
+    // jsdom has no layout, so every group's top is 0 and the scroll spy's first frame would
+    // mark the last group. Hold that frame: this test checks the starting group and the clicks.
+    const frame = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation(() => 0);
+    onTestFinished(() => frame.mockRestore());
     render(<SettingsView />);
     await profileList();
+    // The Twitch keys group (#355) loads its own state; let it settle first.
+    await screen.findByTestId("twitch-keys-form");
     const nav = screen.getByRole("navigation", { name: "Settings groups" });
     const links = within(nav).getAllByRole("link");
     expect(links.map((l) => [l.textContent, l.getAttribute("href")])).toEqual([
       ["Profiles", "#profiles"],
       ["Output folder", "#output-folder"],
+      ["Twitch keys", "#twitch-keys"],
       ["AI helper", "#ai-helper"],
       ["Help", "#help"],
     ]);
@@ -233,10 +252,11 @@ describe("SettingsView: loading", () => {
     }
     expect(links[0].getAttribute("aria-current")).toBe("true");
 
-    fireEvent.click(links[3]);
+    const help = links.length - 1;
+    fireEvent.click(links[help]);
     expect(scrolled).toHaveBeenCalledTimes(1);
     expect(scrolled.mock.contexts[0]).toBe(document.getElementById("help"));
-    expect(links[3].getAttribute("aria-current")).toBe("true");
+    expect(links[help].getAttribute("aria-current")).toBe("true");
     expect(links[0].getAttribute("aria-current")).toBeNull();
     expect(document.activeElement).toBe(document.getElementById("help"));
   });
@@ -285,7 +305,7 @@ describe("SettingsView: loading", () => {
       within(nav)
         .getAllByRole("link")
         .map((l) => l.textContent),
-    ).toEqual(["Output folder", "Help"]);
+    ).toEqual(["Output folder", "Twitch keys", "Help"]);
   });
 });
 

@@ -256,7 +256,7 @@ The optional AI helper (#385) is **off by default** and needs no `.env` setting:
 
 1. Log in at <https://dev.twitch.tv/console> (two-factor auth must be enabled on the account).
 2. **Register Your Application.** Name: anything unique. OAuth redirect URL: `http://localhost`. Category: *Analytics Tool*. Client type: *Confidential*.
-3. Copy the **Client ID** and generate a **Client Secret**. Supply `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET` through `.env` or the environment.
+3. Copy the **Client ID** and generate a **Client Secret**. Supply `TWITCH_CLIENT_ID` and `TWITCH_CLIENT_SECRET` through `.env` or the environment. With `autoclipper serve` running, the web app's **Settings > Twitch keys** also works: it checks the keys with Twitch and writes them into the `.env` of the folder you started the server from ([API contract § 9.12](../architecture/api-contract.md#912-twitch-keys)). Keys set in the environment can't be changed there.
 4. The team shares one registered app (already done, #4). Reuse its credentials on development machines and collection workers, sharing them privately and keeping them out of git and logs. Hosted instances can use deployment-managed environment variables.
 5. **If the secret is ever committed or pasted somewhere public,** generate a new Client Secret in the console right away and update everyone's `.env`. Deleting it from git history doesn't undo the leak.
 

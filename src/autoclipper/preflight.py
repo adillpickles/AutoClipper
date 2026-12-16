@@ -36,8 +36,6 @@ _STATUS_TAGS: Final[dict[PreflightStatus, str]] = {
     "warn": "[WARN]",
     "fail": "[FAIL]",
 }
-DESKTOP_ENV_FILE: Final = r"%LOCALAPPDATA%\AutoClipper\.env"
-"""Where the Windows app keeps its settings, as a user would type it into File Explorer."""
 _DESKTOP_FIXES: Final[dict[str, str]] = {
     "ffmpeg": "Use the download button above.",
     "twitch_downloader": "Use the download button above.",
@@ -46,9 +44,7 @@ _DESKTOP_FIXES: Final[dict[str, str]] = {
         "Close AutoClipper, then in Windows Settings > Apps > Installed apps, "
         "choose AutoClipper > Modify."
     ),
-    "twitch_credentials": (
-        f"Add your Twitch keys to {DESKTOP_ENV_FILE}, then close and reopen AutoClipper."
-    ),
+    "twitch_credentials": "Add your Twitch keys in Settings > Twitch keys.",
 }
 _DESKTOP_MESSAGES: Final[dict[str, str]] = {
     "ffmpeg": "AutoClipper's video tools aren't ready, so it can't cut clips yet.",
