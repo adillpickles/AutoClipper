@@ -23,6 +23,7 @@ EXPECTED_CTAS = Counter(
         ("header", "Download", "download"),
         ("top", "Get AutoClipper", "download"),
         ("top", "Try the sample", "sample"),
+        ("how", "See the math on a real stream", "math"),
         ("try", "Try the sample", "sample"),
         ("try", "", "sample"),
         ("get", "Download for Windows", "download"),
@@ -40,6 +41,7 @@ def _config_value(name: str) -> str:
 def _targets() -> dict[str, str]:
     return {
         "sample": _config_value("sampleApp").rstrip("/") + "/?tour=1",
+        "math": _config_value("sampleApp").rstrip("/") + "/how-it-works",
         "download": _config_value("download"),
     }
 
@@ -109,8 +111,10 @@ def _kind(link: _Link, targets: dict[str, str]) -> str | None:
     if link.marker:
         return link.marker
     sample_host = targets["sample"].split("/?", 1)[0]
-    if link.href.startswith(sample_host) or "/releases/latest/download/" in link.href:
-        return "sample" if link.href.startswith(sample_host) else "download"
+    if link.href.startswith(sample_host):
+        return "math" if "/how-it-works" in link.href else "sample"
+    if "/releases/latest/download/" in link.href:
+        return "download"
     return None
 
 
