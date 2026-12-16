@@ -48,6 +48,13 @@ namespace AutoClipper.Launcher
             Run("ChildProcessJob kills child and real grandchild on close", TestJobKillsGrandchild);
             Run("ChildProcessJob aborts suspended child on assignment failure", TestJobAssignmentFailure);
             Run("Window tracking survives minimize and restore until destroyed", TestWindowTrackingMinimizeAndClose);
+            Run("App window is preferred unless AUTOCLIPPER_WINDOW=browser", TestPreferAppWindow);
+            Run("App window keeps AutoClipper's pages and sends web links outside", TestAppWindowNavigation);
+            Run("App window title falls back to AutoClipper", TestAppWindowTitle);
+            Run("App window placement round-trips and stays on a screen", TestAppWindowPlacement);
+            Run("Browser page data is copied into the app window once", TestCopyBrowserStorageOnce);
+            Run("App window thread is per-monitor DPI aware and the launcher's windows aren't", TestAppWindowDpiScope);
+            Run("DevTools stay off unless AUTOCLIPPER_WINDOW=devtools", TestDevToolsAllowed);
 
             Console.WriteLine(string.Format("LauncherTests: {0} passed, {1} failed", _passed, _failed));
             return _failed == 0 ? 0 : 1;
@@ -777,6 +784,168 @@ namespace AutoClipper.Launcher
                 try { decoy.Kill(); } catch { }
                 decoy.Dispose();
                 try { Directory.Delete(dir, true); } catch { }
+            }
+        }
+
+        private static void TestPreferAppWindow()
+        {
+            Assert(LauncherLogic.PreferAppWindow(null), "default is AutoClipper's own window");
+            Assert(LauncherLogic.PreferAppWindow(""), "empty setting");
+            Assert(LauncherLogic.PreferAppWindow("webview2"), "other values keep the own window");
+            Assert(!LauncherLogic.PreferAppWindow(" Browser "), "AUTOCLIPPER_WINDOW=browser keeps the browser");
+        }
+
+        private static void TestAppWindowNavigation()
+        {
+            Assert(AppWindowLogic.ClassifyNavigation("http://127.0.0.1:47300/results/123") == NavigationAction.Allow, "app page");
+            Assert(AppWindowLogic.ClassifyNavigation("http://127.0.0.1:47301/api/v1/exports/abc/file") == NavigationAction.Allow, "API download");
+            Assert(AppWindowLogic.ClassifyNavigation("http://localhost:47300/") == NavigationAction.Allow, "localhost");
+            Assert(AppWindowLogic.ClassifyNavigation("http://[::1]:47300/") == NavigationAction.Allow, "IPv6 loopback");
+            Assert(AppWindowLogic.ClassifyNavigation("about:blank") == NavigationAction.Allow, "about:blank");
+            Assert(AppWindowLogic.ClassifyNavigation("blob:http://127.0.0.1:47300/1b2c") == NavigationAction.Allow, "own blob");
+            Assert(AppWindowLogic.ClassifyNavigation("blob:https://example.com/1b2c") == NavigationAction.Block, "foreign blob");
+            Assert(AppWindowLogic.ClassifyNavigation("https://dev.twitch.tv/console/apps") == NavigationAction.OpenOutside, "Twitch console");
+            Assert(AppWindowLogic.ClassifyNavigation("http://example.com/") == NavigationAction.OpenOutside, "plain web link");
+            Assert(AppWindowLogic.ClassifyNavigation("https://127.0.0.1:47300/") == NavigationAction.OpenOutside, "https loopback isn't ours");
+            Assert(AppWindowLogic.ClassifyNavigation("http://127.0.0.1.example.com/") == NavigationAction.OpenOutside, "lookalike host");
+            Assert(AppWindowLogic.ClassifyNavigation("mailto:someone@example.com") == NavigationAction.OpenOutside, "mailto");
+            Assert(AppWindowLogic.ClassifyNavigation("file:///C:/Windows/win.ini") == NavigationAction.Block, "file");
+            Assert(AppWindowLogic.ClassifyNavigation("javascript:alert(1)") == NavigationAction.Block, "javascript");
+            Assert(AppWindowLogic.ClassifyNavigation("about:settings") == NavigationAction.Block, "about pages");
+            Assert(AppWindowLogic.ClassifyNavigation("ms-settings:") == NavigationAction.Block, "custom scheme");
+            Assert(AppWindowLogic.ClassifyNavigation("") == NavigationAction.Block, "empty");
+            Assert(AppWindowLogic.ClassifyNavigation("not a url") == NavigationAction.Block, "garbage");
+
+            // Ready means signed in and on one of AutoClipper's own pages.
+            Assert(AppWindowLogic.IsAppPageLoaded("http://127.0.0.1:47300/", 200), "app page loaded");
+            Assert(AppWindowLogic.IsAppPageLoaded("http://127.0.0.1:47300/library", 0), "status unknown");
+            Assert(!AppWindowLogic.IsAppPageLoaded("http://127.0.0.1:47301/desktop-session", 401), "rejected ticket");
+            Assert(!AppWindowLogic.IsAppPageLoaded("file:///C:/state/desktop-handoff.html", 0), "handoff file");
+            Assert(!AppWindowLogic.IsAppPageLoaded("https://example.com/", 200), "outside page");
+            Assert(!AppWindowLogic.IsAppPageLoaded(null, 200), "no page");
+
+            // target=_blank never opens a second app window.
+            Assert(AppWindowLogic.ClassifyNewWindow("https://github.com/") == NavigationAction.OpenOutside, "new window web link");
+            Assert(AppWindowLogic.ClassifyNewWindow("http://127.0.0.1:47301/api/v1/exports/a/file") == NavigationAction.OpenOutside, "new window app link");
+            Assert(AppWindowLogic.ClassifyNewWindow("about:blank") == NavigationAction.Block, "new blank window");
+            Assert(AppWindowLogic.ClassifyNewWindow("file:///C:/x") == NavigationAction.Block, "new file window");
+        }
+
+        private static void TestAppWindowTitle()
+        {
+            Assert(AppWindowLogic.WindowTitle(null) == "AutoClipper", "null title");
+            Assert(AppWindowLogic.WindowTitle("  ") == "AutoClipper", "blank title");
+            Assert(AppWindowLogic.WindowTitle("127.0.0.1:47300/results") == "AutoClipper", "address as title");
+            Assert(AppWindowLogic.WindowTitle("http://127.0.0.1:47300/") == "AutoClipper", "url as title");
+            Assert(AppWindowLogic.WindowTitle(" Results · AutoClipper ") == "Results · AutoClipper", "page title");
+        }
+
+        private static void TestAppWindowPlacement()
+        {
+            Rectangle bounds;
+            bool maximized;
+            string text = AppWindowLogic.FormatPlacement(new Rectangle(-1800, 40, 1360, 860), true);
+            Assert(text == "-1800,40,1360,860,1", "format");
+            Assert(AppWindowLogic.TryParsePlacement(text + "\r\n", out bounds, out maximized), "parse");
+            Assert(bounds == new Rectangle(-1800, 40, 1360, 860) && maximized, "round trip");
+            Assert(!AppWindowLogic.TryParsePlacement("1,2,3,4", out bounds, out maximized), "too few parts");
+            Assert(!AppWindowLogic.TryParsePlacement("1,2,0,4,0", out bounds, out maximized), "zero width");
+            Assert(!AppWindowLogic.TryParsePlacement("1,2,3,4,2", out bounds, out maximized), "bad maximized flag");
+            Assert(!AppWindowLogic.TryParsePlacement("a,2,3,4,0", out bounds, out maximized), "not a number");
+            Assert(!AppWindowLogic.TryParsePlacement(null, out bounds, out maximized), "missing file");
+
+            Rectangle primary = new Rectangle(0, 0, 1920, 1040);
+            Rectangle left = new Rectangle(-1920, 0, 1920, 1040);
+            Size min = new Size(760, 520);
+            Rectangle[] both = new Rectangle[] { primary, left };
+            Assert(AppWindowLogic.FitPlacement(new Rectangle(100, 50, 1360, 860), both, min) == new Rectangle(100, 50, 1360, 860), "fits as saved");
+            Assert(AppWindowLogic.FitPlacement(new Rectangle(-1800, 40, 1360, 860), both, min) == new Rectangle(-1800, 40, 1360, 860), "second monitor");
+            Assert(AppWindowLogic.FitPlacement(new Rectangle(-1800, 40, 1360, 860), new Rectangle[] { primary }, min) == Rectangle.Empty, "unplugged monitor");
+            Assert(AppWindowLogic.FitPlacement(new Rectangle(1800, 40, 1360, 860), new Rectangle[] { primary }, min) == Rectangle.Empty, "title bar off screen");
+            Assert(AppWindowLogic.FitPlacement(new Rectangle(100, 1030, 1360, 860), new Rectangle[] { primary }, min) == Rectangle.Empty, "below the screen");
+            Assert(AppWindowLogic.FitPlacement(new Rectangle(1000, 400, 1360, 860), new Rectangle[] { primary }, min) == new Rectangle(560, 180, 1360, 860), "pulled fully onto the screen");
+            Assert(AppWindowLogic.FitPlacement(new Rectangle(10, 10, 300, 200), new Rectangle[] { primary }, min) == new Rectangle(10, 10, 760, 520), "grown to the minimum");
+            Assert(AppWindowLogic.FitPlacement(new Rectangle(0, 0, 4000, 3000), new Rectangle[] { primary }, min) == primary, "shrunk to the screen");
+
+            Assert(AppWindowLogic.ScaleToScreen(new Size(1360, 860), 96f, primary) == new Size(1360, 860), "100%");
+            Assert(AppWindowLogic.ScaleToScreen(new Size(1360, 860), 144f, new Rectangle(0, 0, 2880, 1680)) == new Size(2040, 1290), "150%");
+            Assert(AppWindowLogic.ScaleToScreen(new Size(1360, 860), 144f, primary) == new Size(1920, 1040), "kept on a small screen");
+        }
+
+        private static void TestAppWindowDpiScope()
+        {
+            using (Form before = new Form())
+            {
+                Assert(!NativeMethods.IsPerMonitorV2Window(before.Handle), "launcher windows start system DPI aware");
+            }
+
+            IntPtr previous = NativeMethods.TryEnterPerMonitorV2();
+            Assert(previous != IntPtr.Zero, "per-monitor v2 is available on this Windows");
+            try
+            {
+                Assert(NativeMethods.ThreadDpiAwarenessIs(NativeMethods.DpiAwarenessContextPerMonitorV2),
+                    "the app window's thread is per-monitor v2 while it runs");
+                using (Form appWindow = new Form())
+                {
+                    Assert(NativeMethods.IsPerMonitorV2Window(appWindow.Handle), "the app window is per-monitor v2");
+                }
+            }
+            finally
+            {
+                NativeMethods.RestoreThreadDpiAwareness(previous);
+            }
+
+            Assert(!NativeMethods.ThreadDpiAwarenessIs(NativeMethods.DpiAwarenessContextPerMonitorV2),
+                "the thread goes back to its old awareness");
+            using (Form after = new Form())
+            {
+                Assert(!NativeMethods.IsPerMonitorV2Window(after.Handle), "later launcher windows aren't per-monitor");
+            }
+        }
+
+        private static void TestDevToolsAllowed()
+        {
+            Assert(!AppWindowLogic.DevToolsAllowed(null), "no setting: no DevTools");
+            Assert(!AppWindowLogic.DevToolsAllowed(""), "empty setting: no DevTools");
+            Assert(!AppWindowLogic.DevToolsAllowed("browser"), "browser setting: no DevTools");
+            Assert(AppWindowLogic.DevToolsAllowed("devtools"), "devtools turns them on");
+            Assert(AppWindowLogic.DevToolsAllowed(" DevTools "), "case and spaces don't matter");
+            Assert(AppWindowLogic.LoadTimeoutMs == 30000, "the window waits 30 s before falling back");
+        }
+
+        private static void TestCopyBrowserStorageOnce()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "ac-storage-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                string profile = Path.Combine(root, "edge-profile");
+                string window = Path.Combine(root, "app-window");
+                Assert(!LauncherLogic.CopyBrowserStorageOnce(profile, window), "nothing to copy");
+                Assert(!Directory.Exists(window), "no folder made when there's nothing to copy");
+
+                string storage = Path.Combine(profile, "Default", "Local Storage", "leveldb");
+                Directory.CreateDirectory(storage);
+                File.WriteAllText(Path.Combine(storage, "000003.log"), "trims");
+                File.WriteAllText(Path.Combine(storage, "CURRENT"), "MANIFEST-000001");
+                File.WriteAllText(Path.Combine(storage, "LOCK"), "");
+                File.WriteAllText(Path.Combine(profile, "Default", "Cookies"), "not copied");
+
+                Assert(LauncherLogic.CopyBrowserStorageOnce(profile, window), "copied");
+                string copied = Path.Combine(window, "EBWebView", "Default", "Local Storage", "leveldb");
+                Assert(File.ReadAllText(Path.Combine(copied, "000003.log")) == "trims", "data copied");
+                Assert(File.Exists(Path.Combine(copied, "CURRENT")), "manifest pointer copied");
+                Assert(!File.Exists(Path.Combine(copied, "LOCK")), "lock file left behind");
+                Assert(!File.Exists(Path.Combine(window, "EBWebView", "Default", "Cookies")), "only Local Storage");
+                Assert(Directory.GetDirectories(window).Length == 1, "no staging folder left over");
+
+                // Once the app window has its own profile, later launches never overwrite it.
+                File.WriteAllText(Path.Combine(storage, "000003.log"), "older browser data");
+                Assert(!LauncherLogic.CopyBrowserStorageOnce(profile, window), "copies only once");
+                Assert(File.ReadAllText(Path.Combine(copied, "000003.log")) == "trims", "app window data kept");
+            }
+            finally
+            {
+                try { Directory.Delete(root, true); } catch { }
             }
         }
 

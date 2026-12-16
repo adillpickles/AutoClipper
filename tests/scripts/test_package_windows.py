@@ -11,6 +11,8 @@ import sys
 import threading
 import time
 from pathlib import Path
+from urllib.parse import urlparse
+from urllib.request import url2pathname
 from zipfile import ZipFile
 
 import pytest
@@ -25,6 +27,10 @@ from package_windows import (
     ROOT_FILES,
     STRIPPED_WEB_ENV,
     WEB_FILES,
+    WEBVIEW2_FILES,
+    WEBVIEW2_PACKAGE,
+    WINDOW_ASSEMBLY,
+    WINDOW_SOURCES,
     PinnedDownload,
     assemble_standalone_web,
     build_standalone_web,
@@ -38,6 +44,7 @@ from package_windows import (
     parse_version,
     render_logo_bmp,
     stage_app_sources,
+    stage_webview2_sdk,
     wizard_image_files,
     write_wizard_images,
 )
@@ -103,6 +110,7 @@ def package_repo(tmp_path: Path) -> Path:
         set(APP_FILES)
         | set(ROOT_FILES)
         | set(LAUNCHER_SOURCES)
+        | set(WINDOW_SOURCES)
         | {INNO_SCRIPT}
         | set(WEB_FILES)
         | PYTHON_RUNTIME_FILES
@@ -131,7 +139,14 @@ def test_parse_version_accepts_semver_and_rejects_traversal() -> None:
 
 def test_package_manifest_paths_exist_in_repository() -> None:
     repo = Path(__file__).resolve().parents[2]
-    for rel in (*APP_FILES, *ROOT_FILES, *LAUNCHER_SOURCES, INNO_SCRIPT, *WEB_FILES):
+    for rel in (
+        *APP_FILES,
+        *ROOT_FILES,
+        *LAUNCHER_SOURCES,
+        *WINDOW_SOURCES,
+        INNO_SCRIPT,
+        *WEB_FILES,
+    ):
         assert (repo / rel).is_file(), f"Missing packaged file in repo: {rel}"
 
 
@@ -241,6 +256,52 @@ def test_extract_zip_member_finds_nested_binary(tmp_path: Path) -> None:
     assert extracted.read_bytes() == b"MZ-node"
 
 
+def _fake_webview2_nupkg(path: Path) -> Path:
+    """A WebView2 package with the files the app window ships, plus decoys for other targets."""
+    with ZipFile(path, "w") as zf:
+        for member in WEBVIEW2_FILES:
+            zf.writestr(member, f"MZ {member}".encode())
+        zf.writestr("runtimes/win-x86/native/WebView2Loader.dll", b"MZ x86 loader")
+        zf.writestr("lib_manual/netcoreapp3.0/Microsoft.Web.WebView2.Core.dll", b"MZ netcore")
+    return path
+
+
+def test_webview2_package_is_pinned_from_nuget_with_a_sha256() -> None:
+    assert WEBVIEW2_PACKAGE.url.startswith("https://api.nuget.org/v3-flatcontainer/")
+    assert WEBVIEW2_PACKAGE.version in WEBVIEW2_PACKAGE.url
+    assert re.fullmatch(r"[0-9a-f]{64}", WEBVIEW2_PACKAGE.sha256)
+
+
+def test_stage_webview2_sdk_copies_the_x64_loader_net462_assemblies_and_license(
+    tmp_path: Path,
+) -> None:
+    nupkg = _fake_webview2_nupkg(tmp_path / "webview2.nupkg")
+    stage = tmp_path / "stage"
+    references = stage_webview2_sdk(stage, cache_dir=tmp_path / "cache", nupkg=nupkg)
+
+    assert sorted(p.name for p in stage.iterdir()) == sorted(WEBVIEW2_FILES.values())
+    assert (stage / "WebView2Loader.dll").read_bytes() == (
+        b"MZ runtimes/win-x64/native/WebView2Loader.dll"
+    )
+    assert (stage / "Microsoft.Web.WebView2.Core.dll").read_bytes() == (
+        b"MZ lib/net462/Microsoft.Web.WebView2.Core.dll"
+    )
+    assert (stage / "WebView2-LICENSE.txt").is_file()
+    assert [p.name for p in references] == [
+        "Microsoft.Web.WebView2.Core.dll",
+        "Microsoft.Web.WebView2.WinForms.dll",
+    ]
+    assert not (tmp_path / "cache").exists()  # a local package never downloads
+
+
+def test_stage_webview2_sdk_refuses_a_package_missing_a_file(tmp_path: Path) -> None:
+    nupkg = tmp_path / "broken.nupkg"
+    with ZipFile(nupkg, "w") as zf:
+        zf.writestr("lib/net462/Microsoft.Web.WebView2.Core.dll", b"MZ")
+    with pytest.raises(FileNotFoundError, match="WinForms"):
+        stage_webview2_sdk(tmp_path / "stage", cache_dir=tmp_path / "cache", nupkg=nupkg)
+
+
 def test_build_windows_installer_wires_all_stages(
     package_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -260,6 +321,7 @@ def test_build_windows_installer_wires_all_stages(
     fake_csc.write_bytes(b"")
     fake_iscc = tmp_path / "ISCC.exe"
     fake_iscc.write_bytes(b"")
+    fake_webview2 = _fake_webview2_nupkg(tmp_path / "webview2.nupkg")
 
     observed_cmds: list[list[str]] = []
     real_run = subprocess.run
@@ -278,6 +340,9 @@ def test_build_windows_installer_wires_all_stages(
             src_arg = next(a for a in cmd if a.startswith("/DSourceDir="))
             stage_root = Path(src_arg.removeprefix("/DSourceDir="))
             assert (stage_root / "AutoClipper.exe").is_file()
+            assert (stage_root / WINDOW_ASSEMBLY).is_file()
+            for staged in WEBVIEW2_FILES.values():
+                assert (stage_root / staged).is_file(), staged
             assert (stage_root / "runtime" / "uv" / "uv.exe").is_file()
             assert (stage_root / "runtime" / "node" / "node.exe").is_file()
             assert (stage_root / "app" / "web" / "server.js").is_file()
@@ -296,17 +361,27 @@ def test_build_windows_installer_wires_all_stages(
         uv_exe=fake_uv,
         node_exe=fake_node,
         web_build_dir=fake_web,
+        webview2_nupkg=fake_webview2,
         csc_path=fake_csc,
         iscc_path=fake_iscc,
     )
 
     assert installer == out_dir / INSTALLER_FILENAME
     assert installer.read_bytes() == b"MZ-setup"
-    assert len(observed_cmds) == 2
-    assert observed_cmds[0][0] == str(fake_csc)
-    assert "/target:winexe" in observed_cmds[0]
-    assert observed_cmds[1][0] == str(fake_iscc)
-    assert "/DAppVersion=0.2.0" in observed_cmds[1]
+    assert len(observed_cmds) == 3
+    launcher_cmd, window_cmd, iscc_cmd = observed_cmds
+    assert launcher_cmd[0] == str(fake_csc)
+    assert "/target:winexe" in launcher_cmd
+    # The launcher never references WebView2; only the window DLL is built against it.
+    assert not any("WebView2" in arg for arg in launcher_cmd)
+    assert window_cmd[0] == str(fake_csc)
+    assert "/target:library" in window_cmd
+    assert any(a.endswith(WINDOW_ASSEMBLY) and a.startswith("/out:") for a in window_cmd)
+    window_refs = next(a for a in window_cmd if a.startswith("/reference:"))
+    assert "Microsoft.Web.WebView2.Core.dll" in window_refs
+    assert "Microsoft.Web.WebView2.WinForms.dll" in window_refs
+    assert iscc_cmd[0] == str(fake_iscc)
+    assert "/DAppVersion=0.2.0" in iscc_cmd
 
 
 def _launcher_managed_paths(repo: Path) -> list[str]:
@@ -602,6 +677,7 @@ def test_windows_launcher_compiles_and_passes_csharp_unit_tests(tmp_path: Path) 
             str(repo / "packaging/windows/launcher/ChildProcess.cs"),
             str(repo / "packaging/windows/launcher/BrowserSession.cs"),
             str(repo / "packaging/windows/launcher/InstancePipe.cs"),
+            str(repo / "packaging/windows/launcher/AppWindowLogic.cs"),
             str(repo / "packaging/windows/launcher/LauncherTests.cs"),
         ],
         check=True,
@@ -1819,6 +1895,292 @@ def test_windows_launcher_stops_when_tracked_app_window_closes_despite_second_wi
         while time.monotonic() < deadline and _win_pid_alive(browser_pid):
             time.sleep(0.05)
         assert not _win_pid_alive(browser_pid)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+        if browser_pid and _win_pid_alive(browser_pid):
+            subprocess.run(["taskkill", "/F", "/PID", str(browser_pid)], check=False)
+
+
+_STUB_WINDOW_HOST_CS = r"""
+using System;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+
+namespace AutoClipper.Launcher {
+    // Stands in for AutoClipper.Window.dll: same entry points, no WebView2.
+    public static class AppWindowHost {
+        [DllImport("user32.dll")]
+        static extern IntPtr GetWindowDpiAwarenessContext(IntPtr hwnd);
+        [DllImport("user32.dll")]
+        static extern bool AreDpiAwarenessContextsEqual(IntPtr a, IntPtr b);
+
+        public static string RuntimeVersion() {
+            string version = Environment.GetEnvironmentVariable("STUB_WEBVIEW_VERSION");
+            return string.IsNullOrEmpty(version) ? null : version;
+        }
+
+        public static Form CreateWindow(string url, string userDataDir, string placementPath,
+            Icon icon, Func<bool> serverStopped, Action<string> log, Action<string> initFailed) {
+            Form f = new Form();
+            f.Text = "AutoClipper Stub Window";
+            f.StartPosition = FormStartPosition.Manual;
+            f.Location = new Point(-2000, -2000);
+            f.Size = new Size(340, 240);
+            f.ShowInTaskbar = false;
+            Timer timer = new Timer();
+            timer.Interval = 200;
+            timer.Tick += delegate { if (serverStopped()) { timer.Stop(); f.Close(); } };
+            f.Shown += delegate {
+                if (Environment.GetEnvironmentVariable("STUB_WINDOW_MODE") == "fail") {
+                    initFailed("stub WebView2 failure");
+                    f.BeginInvoke(new Action(f.Close));
+                    return;
+                }
+                timer.Start();
+                // -4 = DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2.
+                bool pmv2 = AreDpiAwarenessContextsEqual(
+                    GetWindowDpiAwarenessContext(f.Handle), new IntPtr(-4));
+                log("App window ready (WebView2) hwnd=" + f.Handle.ToInt64() + " pmv2=" + pmv2
+                    + " url=" + url + " data=" + userDataDir + " placement=" + placementPath);
+            };
+            return f;
+        }
+    }
+}
+"""
+
+
+def _install_stub_window_host(tmp_path: Path, install_dir: Path) -> None:
+    source = tmp_path / "StubWindowHost.cs"
+    source.write_text(_STUB_WINDOW_HOST_CS, encoding="utf-8")
+    subprocess.run(
+        [
+            str(find_csc()),
+            "/nologo",
+            "/target:library",
+            "/platform:x64",
+            f"/out:{install_dir / WINDOW_ASSEMBLY}",
+            "/reference:System.Windows.Forms.dll,System.Drawing.dll",
+            str(source),
+        ],
+        check=True,
+    )
+
+
+def _dacl_sddl(path: Path) -> str:
+    """``path``'s DACL as SDDL, e.g. ``D:P(A;OICI;FA;;;S-1-5-21-...)`` (``P`` = protected)."""
+    advapi32 = ctypes.windll.advapi32  # type: ignore[attr-defined]
+    kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    descriptor = ctypes.c_void_p()
+    dacl_info = 4  # DACL_SECURITY_INFORMATION
+    err = advapi32.GetNamedSecurityInfoW(
+        ctypes.c_wchar_p(str(path)),
+        1,  # SE_FILE_OBJECT
+        dacl_info,
+        None,
+        None,
+        None,
+        None,
+        ctypes.byref(descriptor),
+    )
+    assert err == 0, f"GetNamedSecurityInfoW failed with {err}"
+    text = ctypes.c_wchar_p()
+    try:
+        ok = advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            descriptor, 1, dacl_info, ctypes.byref(text), None
+        )
+        assert ok, "ConvertSecurityDescriptorToStringSecurityDescriptorW failed"
+        sddl = text.value or ""
+        kernel32.LocalFree(text)
+    finally:
+        kernel32.LocalFree(descriptor)
+    return sddl
+
+
+def _current_user_sid() -> str:
+    out = subprocess.run(
+        ["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True, text=True, check=True
+    ).stdout
+    return out.strip().rsplit(",", 1)[-1].strip().strip('"')
+
+
+def _canonical_sid(sid: str) -> str:
+    """``sid`` as ``S-1-...``: SDDL writes well-known accounts as aliases (``LA``, ``SY``)."""
+    advapi32 = ctypes.windll.advapi32  # type: ignore[attr-defined]
+    kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    raw = ctypes.c_void_p()
+    assert advapi32.ConvertStringSidToSidW(ctypes.c_wchar_p(sid), ctypes.byref(raw)), sid
+    text = ctypes.c_wchar_p()
+    try:
+        assert advapi32.ConvertSidToStringSidW(raw, ctypes.byref(text)), sid
+        canonical = text.value or ""
+        kernel32.LocalFree(text)
+    finally:
+        kernel32.LocalFree(raw)
+    return canonical
+
+
+def _acl_is_current_user_only(path: Path) -> bool:
+    """Whether ``path``'s DACL is protected and grants only the current user."""
+    sddl = _dacl_sddl(path)
+    aces = re.findall(r"\(([^)]*)\)", sddl)
+    me = _current_user_sid()
+    return (
+        sddl.startswith("D:P")
+        and len(aces) >= 1
+        and all(
+            ace.split(";")[0] == "A" and _canonical_sid(ace.split(";")[-1]) == me for ace in aces
+        )
+    )
+
+
+def _wait_for_log(log: Path, pattern: str, proc: subprocess.Popen[bytes]) -> re.Match[str]:
+    deadline = time.monotonic() + 25.0
+    while time.monotonic() < deadline:
+        if log.is_file():
+            found = re.search(pattern, log.read_text(encoding="utf-8", errors="replace"))
+            if found:
+                return found
+        assert proc.poll() is None, f"launcher exited early with {proc.returncode}"
+        time.sleep(0.1)
+    raise TimeoutError(f"{pattern!r} never appeared in {log}")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
+def test_windows_launcher_opens_its_own_window_and_stops_servers_when_it_closes(
+    tmp_path: Path,
+) -> None:
+    install_dir, launcher_exe, browser_exe = _prepare_stub_install(tmp_path)
+    _install_stub_window_host(tmp_path, install_dir)
+    data_dir = tmp_path / "data-own-window"
+    launcher_log = data_dir / "logs" / "launcher.log"
+    state_file = tmp_path / "browser-state.txt"
+    web_port = _free_port()
+    env = _launcher_env(tmp_path)
+    env["STUB_WEBVIEW_VERSION"] = "1.2.3"
+    env["STUB_BROWSER_STATE"] = str(state_file)
+    env.pop("AUTOCLIPPER_WINDOW", None)
+    cmd = [
+        str(launcher_exe),
+        "--browser",
+        str(browser_exe),
+        "--web-port",
+        str(web_port),
+        "--api-port",
+        str(_free_port()),
+        "--data-dir",
+        str(data_dir),
+    ]
+    # An existing folder with inherited permissions gets locked down too.
+    (data_dir / "app-window").mkdir(parents=True)
+    assert not _acl_is_current_user_only(data_dir / "app-window"), _dacl_sddl(
+        data_dir / "app-window"
+    )
+    proc = subprocess.Popen(cmd, env=env)
+    try:
+        ready = _wait_for_log(
+            launcher_log,
+            r"App window ready \(WebView2\) hwnd=(\d+) pmv2=(\w+) url=(\S+)"
+            r" data=(.+) placement=(.+)",
+            proc,
+        )
+        hwnd = int(ready.group(1))
+        # Sharp at any scale: the window is per-monitor (v2) DPI aware, set only for its thread.
+        assert ready.group(2) == "True"
+        assert "App window is per-monitor DPI aware." in launcher_log.read_text(encoding="utf-8")
+        # The window signs in like the browser: it opens the launcher's one-time handoff file.
+        handoff = Path(url2pathname(urlparse(ready.group(3)).path))
+        assert ready.group(3).startswith("file:///")
+        assert handoff.name.endswith(".html")
+        assert f"http://127.0.0.1:{web_port}" in handoff.read_text(encoding="utf-8")
+        assert Path(ready.group(4).strip()) == data_dir / "app-window"
+        assert Path(ready.group(5).strip()) == data_dir / "app-window" / "placement.txt"
+        log_text = launcher_log.read_text(encoding="utf-8")
+        assert "Using AutoClipper's own window (WebView2 runtime 1.2.3)." in log_text
+        # The window's profile holds the session cookie: current user only, like edge-profile.
+        assert _acl_is_current_user_only(data_dir / "app-window"), _dacl_sddl(
+            data_dir / "app-window"
+        )
+        # --browser only picks the fallback: the browser never opened.
+        assert "App-mode browsers to try" not in log_text
+        assert not state_file.exists()
+
+        # A second launch focuses the open window and starts nothing.
+        second = subprocess.run(cmd, env=env, timeout=15, check=False)
+        assert second.returncode == 0
+        assert "Received focus request from second launch." in launcher_log.read_text(
+            encoding="utf-8"
+        )
+
+        pids = [
+            int(m)
+            for m in re.findall(
+                r"(?:Backend|Web server) pid=(\d+)", launcher_log.read_text(encoding="utf-8")
+            )
+        ]
+        assert len(pids) == 2
+        ctypes.windll.user32.PostMessageW(ctypes.c_void_p(hwnd), 0x0010, 0, 0)  # type: ignore[attr-defined]
+        assert proc.wait(timeout=15) == 0
+        assert "App window closed; stopping servers." in launcher_log.read_text(encoding="utf-8")
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and any(_win_pid_alive(p) for p in pids):
+            time.sleep(0.05)
+        assert not any(_win_pid_alive(p) for p in pids)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher integration runs on Windows")
+@pytest.mark.parametrize(
+    ("webview_version", "window_mode", "window_setting", "reason"),
+    [
+        ("", "", "", "the WebView2 runtime isn't installed"),
+        ("1.2.3", "fail", "", "couldn't show the app (stub WebView2 failure)"),
+        ("1.2.3", "", "browser", "AUTOCLIPPER_WINDOW=browser"),
+    ],
+    ids=["no-runtime", "webview2-fails", "browser-chosen"],
+)
+def test_windows_launcher_falls_back_to_the_browser_app_window(
+    tmp_path: Path, webview_version: str, window_mode: str, window_setting: str, reason: str
+) -> None:
+    install_dir, launcher_exe, browser_exe = _prepare_stub_install(tmp_path)
+    _install_stub_window_host(tmp_path, install_dir)
+    data_dir = tmp_path / "data-fallback"
+    launcher_log = data_dir / "logs" / "launcher.log"
+    state_file = tmp_path / "browser-state.txt"
+    env = _launcher_env(tmp_path)
+    env["STUB_WEBVIEW_VERSION"] = webview_version
+    env["STUB_WINDOW_MODE"] = window_mode
+    env["AUTOCLIPPER_WINDOW"] = window_setting
+    env["STUB_BROWSER_STATE"] = str(state_file)
+    proc = subprocess.Popen(
+        [
+            str(launcher_exe),
+            "--browser",
+            str(browser_exe),
+            "--web-port",
+            str(_free_port()),
+            "--api-port",
+            str(_free_port()),
+            "--data-dir",
+            str(data_dir),
+        ],
+        env=env,
+    )
+    browser_pid = 0
+    try:
+        ready = _wait_for_log(launcher_log, r"App window ready hwnd=(\d+) pid=(\d+)", proc)
+        hwnd, browser_pid = int(ready.group(1)), int(ready.group(2))
+        log_text = launcher_log.read_text(encoding="utf-8")
+        assert reason in log_text
+        assert "App window ready (WebView2)" not in log_text
+        ctypes.windll.user32.PostMessageW(ctypes.c_void_p(hwnd), 0x0010, 0, 0)  # type: ignore[attr-defined]
+        assert proc.wait(timeout=15) == 0
     finally:
         if proc.poll() is None:
             proc.kill()
