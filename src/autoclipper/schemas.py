@@ -518,6 +518,8 @@ class JobSummary(_Response):
     automatic_renders: JobRenderProgress | None = None
     # As on `Job` (§ 3.2).
     video_source: VideoSource = "download"
+    # On a status lookup, the job representing this analysis's Library row (§ 3.7).
+    library_row_job_id: str | None = None
 
 
 class JobListResponse(_Response):
@@ -529,6 +531,13 @@ class JobListResponse(_Response):
     offset: int = Field(ge=0)
     has_more: bool
     next_cursor: str | None
+
+
+class JobCounts(_Response):
+    """Counts of all running and queued analysis jobs (§ 3.7)."""
+
+    running: int = Field(ge=0)
+    queued: int = Field(ge=0)
 
 
 class JobStatusRequest(_Request):

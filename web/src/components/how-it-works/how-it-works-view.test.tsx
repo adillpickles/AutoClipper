@@ -245,9 +245,10 @@ describe("HowItWorksView", () => {
       "Random",
       "Chat only",
       "Loudness only",
-      "Chat + loudnessIn the app",
+      "Chat + loudness",
+      "Chat + loudness + rulesFallbackLower scores at edges, silence and greetings",
       "Logistic regressionAdds up 39 signals, each with a learned weight",
-      "LightGBMMany small yes/no rules that vote",
+      "LightGBM, 5 runs averagedIn the appMany small yes/no rules that vote",
     ]);
     expect(
       rows.map((r) =>
@@ -256,26 +257,46 @@ describe("HowItWorksView", () => {
           .map((c) => c.textContent),
       ),
     ).toEqual([
-      ["81%", "13%"],
-      ["76%", "19%"],
-      ["86%", "14%"],
-      ["84%", "20%"],
+      ["83%", "19%"],
+      ["76%", "32%"],
+      ["82%", "21%"],
+      ["78%", "25%"],
+      ["79%", "26%"],
       ["86%", "36%"],
-      ["89%", "27%"],
+      ["87%", "45%"],
     ]);
     expect(screen.getByTestId("score-formula").textContent).toBe(
       "score = chat z + loudness z",
     );
-    expect(screen.getByTestId("model-now").textContent).toContain(
-      "LightGBM averaged over 5 runs found 45% of the biggest clips",
+    // The fallback ranked this result, so the page says so and shows no model math.
+    expect(screen.getByTestId("ranked-with").textContent).toBe(
+      "This stream was ranked with chat + loudness, the app’s fallback.",
     );
-    // The rules ranked this result, so the page doesn't claim the model did.
-    expect(screen.getByTestId("model-now").textContent).not.toContain(
-      "The app ranked this stream with it",
+    expect(screen.queryByTestId("model-math")).toBeNull();
+    // The plot draws one range per row, named for screen readers.
+    expect(
+      within(screen.getByTestId("model-plot"))
+        .getAllByRole("img")
+        .map((el) => el.getAttribute("aria-label")),
+    ).toContain("LightGBM, 5 runs averaged: 45%, range 36–56%");
+    // The final test's outcome, in words, next to the validation lead.
+    expect(screen.getByTestId("held-out").textContent).toContain(
+      "the fallback found more of the biggest clips than the model. So the model isn’t proven better.",
     );
+    expect(
+      within(screen.getByTestId("strongest-signals"))
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual([
+      "Laughing in chat",
+      "How much the voice level swings",
+      "The loudest moment",
+      "Chat speed 20–30 seconds later",
+      "Longer chat messages",
+    ]);
   });
 
-  it("says the model ranked the stream only when it did", async () => {
+  it("shows the model's math when the model ranked the stream", async () => {
     await renderWith({
       ...RESULT,
       scorer: {
@@ -285,10 +306,16 @@ describe("HowItWorksView", () => {
       },
     });
     fireEvent.click(screen.getByRole("button", { name: "Under the hood" }));
-    expect(screen.getByTestId("model-now").textContent).toContain(
-      "The app ranked this stream with it.",
+    expect(screen.getByTestId("ranked-with").textContent).toBe(
+      "This stream was ranked with the trained model.",
     );
-    expect(screen.queryByText("In the app")).toBeNull();
+    const math = screen.getByTestId("model-math").textContent ?? "";
+    expect(math).toContain("m = tree₁ + tree₂ + … + tree₂₀₀");
+    expect(math).toContain("score = (m₁ + … + m₅) ÷ 5");
+    expect(math).toMatch(/clip 1 = -?\d+\.\d\d/);
+    // Not the fallback's sum of signals.
+    expect(screen.queryByTestId("score-formula")).toBeNull();
+    expect(screen.queryByTestId("walkthrough")).toBeNull();
   });
 
   it("shows no issue numbers, experiment names or file paths", async () => {
@@ -700,7 +727,7 @@ describe("HowItWorksView", () => {
       );
       expect(document.body.textContent).not.toContain("matters most");
       expect(screen.getByTestId("model-why").textContent).toBe(
-        "Logistic regression leads here, but five streams from one streamer is little data.",
+        "The model led on all 4 streamers, but it was picked on these same streams, and one streamer gave much of its lead.",
       );
     });
 

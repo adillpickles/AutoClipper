@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Current. Start with § 0; the later sections are the fuller protocol to grow into. |
-| **Last updated** | 2026-12-06 |
+| **Last updated** | 2026-12-15 |
 
 > The [dataset v1 baseline experiment](../../experiments/exp-004-baselines/README.md) records the first validation results. Report numbers from runs recorded in `experiments/`.
 
@@ -33,7 +33,7 @@ Build step 1 first. Everything below is the fuller version.
 | Random | `random` | Uniform random window scores (mean over 100 seeds) |
 | Chat spike | `chat_spike` | Window score = `chat_msg_rate_z` |
 | Loudness | `loudness` | Window score = `audio_rms_max_z` |
-| Chat + loudness | `chat_loudness` | Window score = `chat_msg_rate_z + audio_rms_max_z`. A strong unlearned heuristic. The app's default ranking adds the [ranking rules](modeling-plan.md#3-candidate-generation) on top (#192); the baseline here is the plain sum. |
+| Chat + loudness | `chat_loudness` | Window score = `chat_msg_rate_z + audio_rms_max_z`. The app's fallback adds the [ranking rules](modeling-plan.md#3-candidate-generation) to this baseline (#192). |
 
 The ID is the name used in configs, reports and the API's `scorer.name`. Implemented in `autoclipper.models.baselines` on the shared `Scorer` interface (`autoclipper.models.base`: `fit` / `score` / `save` / `load`, created by name with `make_scorer`). `random` hashes the seed and `window_id`, so a seed gives the same ranking whatever the row order; it is reported as the mean over seeds 0–99 (`random_scorers` plus `autoclipper.eval.harness.evaluate_mean`, which averages each VOD's metrics over the runs before the VOD bootstrap). A missing feature value counts as 0 (the VOD's average) and is logged, and so does the audio of a window flagged `audio_is_muted`, whose values are unreliable. Every baseline is a window scorer and goes through the same filtering, source-time alignment, candidate generation ([modeling plan § 3](modeling-plan.md#3-candidate-generation)), top-10 budget and matching rules as the trained models. If a signal is unavailable for a VOD (e.g. muted audio), record it and the baselines it affects.
 
@@ -67,6 +67,7 @@ Fixed before exp-007 ran, so #47's choice can't be made after seeing the numbers
 - **Beats** the reference: the interval's lower bound is above zero **and** the model is better on at least 3 of the 4 streamers. **Worse:** the upper bound is below zero and it is worse on at least 3 of 4. Anything else: **no clear difference**.
 - **#47:** switch to the model with the highest pooled top-clip recall@10 among those that beat the reference, after weighing its product risks; if none does, keep chat + loudness + ranking rules.
 - **Outcome:** exp-007 found untuned LightGBM and logistic regression beat the reference; the owner chose untuned LightGBM averaged over 5 seeds. [exp-008](../../experiments/exp-008-lightgbm-5-seed/README.md), pre-registered with this rule and a second one (keep the ranking rules on the model unless they lower pooled top-clip recall@10), measured that average: it **beats** the reference (+18.8 points, +4.8 to +31.8, 4 of 4 streamers), and the rules lower it (−2.7 points), so the app ships it without them.
+- **What that outcome does and doesn't show:** exp-007 and exp-008 score the same 20 VODs, the ones the model was chosen on, so exp-008 is not an independent confirmation. The one-time test on the reserved streamer ([exp-009](../../experiments/exp-009-held-out-test/README.md), #49) did not repeat the gain: the fallback rules found more of the biggest clips there. The model is **not proven better** than the rules on streamers it hasn't seen; the default scorer is the owner's call.
 
 ## 4. Window-level diagnostics
 
@@ -162,6 +163,14 @@ Template table:
 | Logistic regression | chat + audio | TBD | TBD | TBD | |
 | LightGBM | chat + audio | TBD | TBD | TBD | |
 
+The [final test report](../../experiments/exp-009-held-out-test/README.md) (#49)
+uses only the saved fold 0 test streamer. It compares the released
+`lightgbm-v1` bundle with the four baselines and the app's fallback under the
+same independent-discovery protocol. Its primary comparison is the paired
+top-clip recall@10 difference against the fallback, with a 95% VOD-bootstrap
+interval. The interval describes variation among the test streamer's VODs.
+The release model and ranking settings were fixed before the test.
+
 ## 9. Implementation notes
 
 - All metrics live in `autoclipper.eval` with unit tests on hand-computed toy examples.
@@ -181,6 +190,11 @@ Template table:
   and `chat_loudness_rules` with streamers better/worse, and § 3a's verdict per
   model. exp-004 to exp-006's runners keep to hit rate@10 and top-clip recall@10
   (`LEGACY_METRICS`), so their `metrics.json` still reproduce byte for byte.
+- The final runner `scripts/evaluate_test_split.py` verifies the frozen split,
+  the dataset tables it reads and the released bundle's checksum and training
+  provenance. It selects only test VODs and fixes the candidate lists before
+  loading their moments and clip snapshots for matching. The report contains
+  aggregate scores, intervals, coverage and provenance.
 - The evaluation CLI accepts an existing candidate table and writes
   `artifacts/reports/<run_id>/metrics.json` plus a Markdown summary
   (`summary.md`) with the dataset version, the moments' label rules version and

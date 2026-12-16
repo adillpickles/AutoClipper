@@ -49,7 +49,7 @@ Subtle and opt-in. The inline script in `<head>` adds `motion` to `<html>` only 
 
 Every outside URL lives in [`config.js`](config.js):
 
-- `sampleApp`: the hosted sample app. Every "Try it" / "Try the sample" link opens `<sampleApp>/?tour=1`, which starts the sample's tour on its first stream (no job IDs in the link).
+- `sampleApp`: the hosted sample app. Every "Try it" / "Try the sample" link opens `<sampleApp>/?tour=1`, which starts the sample's tour on its first stream (no job IDs in the link). "See the math on a real stream" (How it works) opens `<sampleApp>/how-it-works` (`data-link="math"`).
 - `download`: the Windows installer, `releases/latest/download/AutoClipper-Setup.exe`. "Download", "Get AutoClipper" and "Download for Windows" start the download, so a published release with that asset must exist before the page goes live.
 - `loops`: the three clip tiles, in page order, as paths inside the sample app (`sample/media/<job_id>/<candidate>.mp4`) and the seconds to loop. No video goes into git.
 

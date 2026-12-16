@@ -4,6 +4,7 @@ const SITE = window.AUTOCLIPPER_SITE ?? {};
 (() => {
   const targets = {
     sample: SITE.sampleApp ? `${SITE.sampleApp.replace(/\/+$/, "")}/?tour=1` : null,
+    math: SITE.sampleApp ? `${SITE.sampleApp.replace(/\/+$/, "")}/how-it-works` : null,
     download: SITE.download ?? null,
   };
   for (const link of document.querySelectorAll("a[data-link]")) {
