@@ -54,6 +54,7 @@ from autoclipper.schemas import (
     Health,
     HighlightsVideo,
     Job,
+    JobCounts,
     JobListResponse,
     JobStatusRequest,
     JobSummary,
@@ -427,6 +428,10 @@ def create_app(
             ),
             headers=_NO_STORE,
         )
+
+    @app.get(f"{API_PREFIX}/jobs/active-counts", response_model=JobCounts)
+    def get_job_counts() -> Response:
+        return _json(service.get_job_counts(), headers=_NO_STORE)
 
     @app.post(f"{API_PREFIX}/jobs/status", response_model=tuple[JobSummary, ...])
     def job_status(request: JobStatusRequest) -> Response:

@@ -259,6 +259,8 @@ export interface JobSummary {
   automatic_renders?: JobRenderProgress | null;
   /** As on `Job`; missing on older servers. */
   video_source?: VideoSource;
+  /** On status lookups, the Library row's job ID if this analysis is hidden behind one. */
+  library_row_job_id?: string | null;
 }
 
 export interface ListJobsParams {
@@ -267,6 +269,11 @@ export interface ListJobsParams {
   before?: string;
   q?: string;
   state?: State;
+}
+
+export interface JobCounts {
+  running: number;
+  queued: number;
 }
 
 export interface JobListResponse {
