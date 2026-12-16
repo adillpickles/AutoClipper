@@ -209,3 +209,20 @@ def test_check_with_twitch_maps_a_rejected_token_request_to_an_auth_error() -> N
         pytest.raises(TwitchAuthError),
     ):
         helix.check_credentials()
+
+
+def test_desktop_session_auth_guards_saving_keys(tmp_path: Path) -> None:
+    checker = _Checker()
+    app = create_app(
+        _service(tmp_path),
+        cors_origins=("http://localhost:3000",),
+        twitch_keys=_store(tmp_path, checker),
+        desktop_session_token=SecretStr("t" * 43),
+    )
+    with TestClient(app) as client:
+        response = client.put(URL, json={"client_id": CLIENT_ID, "client_secret": SECRET})
+
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "desktop_session_required"
+    assert checker.seen == []
+    assert not (tmp_path / ".env").exists()
