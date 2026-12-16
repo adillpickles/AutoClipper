@@ -946,6 +946,20 @@ def test_public_result_projects_pr_360_window_scores_and_viewer_moments() -> Non
     es.assert_public(projected, "pr360")
 
 
+def test_public_result_keeps_whether_the_number_is_a_model_rating() -> None:
+    """#47: the sample shows a model's rating as one, and a grade-based score as before."""
+    fixture_path = es.REPO_ROOT / "tests" / "fixtures" / "result-example-360.json"
+    fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
+    assert "display_score_is_model_rating" not in es.public_result(
+        fixture, keep=["c001"], warnings=[]
+    )
+    rated = es.public_result(
+        {**fixture, "display_score_is_model_rating": True}, keep=["c001"], warnings=[]
+    )
+    assert rated["display_score_is_model_rating"] is True
+    es.assert_public(rated, "rated")
+
+
 def test_public_result_keeps_what_each_window_score_is_made_from() -> None:
     """#360's score trace (base scores, rules, chat and loudness) ships; unknown keys don't."""
     fixture_path = es.REPO_ROOT / "tests" / "fixtures" / "result-example-360.json"

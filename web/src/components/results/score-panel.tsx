@@ -62,10 +62,13 @@ const RING_FILL = { duration: 700, easing: "cubic-bezier(0.16, 1, 0.3, 1)" };
 export function ScoreRing({
   value,
   size = "sm",
+  label = "Score",
   className = "",
 }: {
   value: number;
   size?: "sm" | "lg";
+  /** Read before the number (`scoreMeaning`): "Score", or "Model rating" for a trained model. */
+  label?: string;
   className?: string;
 }) {
   const tone = scoreTone(value);
@@ -125,7 +128,7 @@ export function ScoreRing({
             : "text-[0.8125rem] leading-none text-white"
         }`}
       >
-        <span className="sr-only">Score</span> {value}{" "}
+        <span className="sr-only">{label}</span> {value}{" "}
         <span className="sr-only">out of 100</span>
       </span>
     </span>

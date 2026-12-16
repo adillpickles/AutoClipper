@@ -463,6 +463,11 @@ export interface AnalysisResult {
   // Merged Twitch viewer-clip moments across the whole VOD (#354), independent of returned
   // candidates; omitted when viewer clips were unavailable or in older results.
   viewer_moments?: ViewerMoment[] | null;
+  /**
+   * True when `display_score` is the trained model's rating within the VOD (#47), which follows
+   * the rank; omitted for the grade-based score (the chat_loudness fallback, older results).
+   */
+  display_score_is_model_rating?: boolean | null;
 }
 
 export interface PreviewMedia {
