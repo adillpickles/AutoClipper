@@ -202,10 +202,9 @@ test("settings fills its page column, starting at the column's left edge", async
     }),
   ).toBeInViewport();
   await expect(groups).toBeInViewport();
-  await expect(groups.getByRole("link", { name: "Help", exact: true })).toHaveAttribute(
-    "aria-current",
-    "true",
-  );
+  await expect(
+    groups.getByRole("link", { name: "Help", exact: true }),
+  ).toHaveAttribute("aria-current", "true");
   await page.evaluate(() => window.scrollTo(0, 0));
   // The editor beside the list reaches the column's right edge: no narrow block on the left.
   const editor = (await settings.editor.boundingBox())!;
