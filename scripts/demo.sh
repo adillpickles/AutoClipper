@@ -340,11 +340,26 @@ WEB_LOG="$LOG_DIR/web.log"
 PIDS=""
 
 # Sends signal $1 to each server. Each runs in its own process group (set -m below), so this
-# reaches its children (uvicorn under `uv run`, next under npx) too.
+# reaches its children (uvicorn under `uv run`, next under npx) too. In Git Bash and Cygwin,
+# signals may not reach native Windows programs (uv.exe, python.exe, node.exe) or their
+# children, so each server's Windows process tree is stopped with taskkill first. That can't
+# ask a console program to exit, so it ends the tree at once for TERM as well as KILL.
 signal_servers() {
     for pid in $PIDS; do
+        case "$OS_NAME" in
+            MINGW* | MSYS* | CYGWIN*) stop_windows_tree "$pid" ;;
+        esac
         kill "-$1" -- "-$pid" 2>/dev/null || kill "-$1" "$pid" 2>/dev/null || true
     done
+}
+
+# Ends the Windows process tree of MSYS/Cygwin process $1 (its native program and everything
+# it started). /proc/PID/winpid is the Windows PID of the program it now runs. Dash options
+# keep MSYS from rewriting them as paths, which it does to /PID.
+stop_windows_tree() {
+    winpid=$(cat "/proc/$1/winpid" 2>/dev/null) || return 0
+    [ -n "$winpid" ] || return 0
+    taskkill -PID "$winpid" -T -F >/dev/null 2>&1 || true
 }
 
 servers_alive() {
