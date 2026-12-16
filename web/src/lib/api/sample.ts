@@ -566,6 +566,9 @@ export function createSampleClient(
     async updateSettings() {
       return blocked("settings");
     },
+    async saveTwitchKeys() {
+      return blocked("settings");
+    },
     async getAiHelper() {
       return {
         enabled: false,

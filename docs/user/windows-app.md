@@ -19,6 +19,17 @@ If the download fails, check your internet connection and choose **Try again**.
 
 Closing the AutoClipper window quits it.
 
+## The welcome screen
+
+The first time AutoClipper opens, a short welcome screen walks you through setup:
+
+1. **What it does:** paste a stream link, it finds the best moments, you get ready-to-post clips.
+2. **Tools:** one click downloads the free tools AutoClipper uses to cut clips and read chat, with a progress bar for each.
+3. **Twitch keys** (optional, see below): paste them and AutoClipper checks them with Twitch.
+4. **Where things are:** Home for a link, Channels for a streamer's latest streams, Library for your clips.
+
+You can skip any step or close the screen. To see it again, open **Settings > Help > Show the welcome screen again**.
+
 ## Add your Twitch keys
 
 AutoClipper needs a free Twitch app's keys to read streams from Twitch.
@@ -30,21 +41,13 @@ AutoClipper needs a free Twitch app's keys to read streams from Twitch.
    - **Category:** Analytics Tool
    - **Client Type:** Confidential
 3. Click **Manage** on your new app. Copy the **Client ID**, then click **New Secret** and copy the secret.
-4. Open File Explorer, paste `%LOCALAPPDATA%\AutoClipper` into the address bar and press Enter.
-5. Open the file named **`.env`** with Notepad. Paste the two keys after the `=` signs:
+4. In AutoClipper, open **Settings > Twitch keys** (or the welcome screen's Twitch step), paste both and click **Save and check**. AutoClipper asks Twitch whether they work and saves them only if they do. No restart needed.
 
-   ```text
-   TWITCH_CLIENT_ID=your client id
-   TWITCH_CLIENT_SECRET=your secret
-   ```
-
-6. Save the file, then close AutoClipper and open it again.
-
-Keep the secret private. If it leaks, click **New Secret** on Twitch and paste the new one.
+Keep the secret private. If it leaks, click **New Secret** on Twitch and paste the new one in Settings.
 
 ## Tools for clips
 
-Exporting clips needs FFmpeg, and chat needs TwitchDownloaderCLI. If either is missing, AutoClipper shows a red or orange mark at the top right. Click it, then the download button.
+Exporting clips needs FFmpeg, and chat needs TwitchDownloaderCLI. The welcome screen downloads both. If either is missing later, AutoClipper shows a red or orange mark at the top right. Click it, then the download button.
 
 ## Something isn't working
 

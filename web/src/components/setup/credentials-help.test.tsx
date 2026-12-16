@@ -3,10 +3,7 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
-import {
-  TWITCH_CREDENTIALS_DOCS_URL,
-  WINDOWS_APP_KEYS_DOCS_URL,
-} from "@/lib/api/errors";
+import { TWITCH_CREDENTIALS_DOCS_URL } from "@/lib/api/errors";
 
 import { CredentialsHelp } from "./credentials-help";
 
@@ -32,13 +29,13 @@ describe("CredentialsHelp", () => {
     ).toBe(TWITCH_CREDENTIALS_DOCS_URL);
   });
 
-  it("links the Windows app to its own guide", () => {
+  it("sends the Windows app to Settings, where the keys are saved in place", () => {
     process.env.NEXT_PUBLIC_DESKTOP_APP = "1";
     render(<CredentialsHelp missing={["TWITCH_CLIENT_ID"]} />);
     expect(
       screen
-        .getByRole("link", { name: /how to set them up/i })
+        .getByRole("link", { name: /add your twitch keys/i })
         .getAttribute("href"),
-    ).toBe(WINDOWS_APP_KEYS_DOCS_URL);
+    ).toBe("/settings#twitch-keys");
   });
 });

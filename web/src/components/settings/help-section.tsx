@@ -2,7 +2,8 @@
 
 // Settings → Help: things read or done once, kept out of the everyday navigation. Each row does
 // what it names: "How it works" opens the page; in sample mode (#347), "Restart the tour" starts
-// the tour over. Only rows that work here show.
+// the tour over; in the app (#355), "Show the welcome screen again" reopens the first-run steps.
+// Only rows that work here show.
 
 import Link from "next/link";
 import { useId, type ComponentType, type ReactNode } from "react";
@@ -12,8 +13,10 @@ import {
   ChevronRightIcon,
   SparkIcon,
   TimelineIcon,
+  ToolIcon,
   type IconProps,
 } from "@/components/ui/icons";
+import { openOnboarding } from "@/lib/onboarding";
 import { startSampleTour } from "@/lib/sample-mode";
 
 const ROW_CLASS = `flex min-h-14 w-full items-center gap-3 rounded-card bg-surface-control px-4 py-3 text-left transition-colors hover:bg-surface-elevated ${FOCUS_RING}`;
@@ -39,8 +42,17 @@ function RowBody({
   );
 }
 
-/** The Help group: "How it works", then in sample mode (#347) "Restart the tour". */
-export function HelpSection({ sample = false }: { sample?: boolean }) {
+/**
+ * The Help group: "How it works", then in sample mode (#347) "Restart the tour", and against a
+ * real server (#355) "Show the welcome screen again".
+ */
+export function HelpSection({
+  sample = false,
+  welcome = false,
+}: {
+  sample?: boolean;
+  welcome?: boolean;
+}) {
   const headingId = useId();
   return (
     <section aria-labelledby={headingId} className="flex flex-col gap-3">
@@ -57,6 +69,21 @@ export function HelpSection({ sample = false }: { sample?: boolean }) {
             />
           </Link>
         </li>
+        {welcome && (
+          <li>
+            <button
+              type="button"
+              onClick={openOnboarding}
+              className={ROW_CLASS}
+            >
+              <RowBody
+                icon={ToolIcon}
+                label="Show the welcome screen again"
+                hint="Set up the tools and Twitch, step by step."
+              />
+            </button>
+          </li>
+        )}
         {sample && (
           <li>
             <button

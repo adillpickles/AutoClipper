@@ -20,6 +20,7 @@ An empty value counts as unset, so the blank ``TWITCH_CLIENT_ID=`` lines copied 
 import functools
 import io
 import os
+import re
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -29,6 +30,8 @@ from typing import Annotated, Final, Literal
 from dotenv.parser import parse_stream
 from pydantic import Field, SecretStr, ValidationError, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+from autoclipper.fsutil import replace_with_retry
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 """The values ``AUTOCLIPPER_LOG_LEVEL`` accepts, in any letter case."""
@@ -533,6 +536,77 @@ def get_settings() -> Settings:
         # `from None` keeps pydantic's error out of tracebacks: its message repeats every rejected
         # input value, and an unknown .env line may hold a secret.
         raise ConfigError(_describe_invalid_settings(exc)) from None
+
+
+TWITCH_KEY_NAMES: Final = ("TWITCH_CLIENT_ID", "TWITCH_CLIENT_SECRET")
+"""The two settings that hold the Twitch app's keys."""
+
+_ENV_VALUE_PATTERN: Final = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def twitch_keys_in_environment() -> bool:
+    """Whether the process environment sets either Twitch key.
+
+    The environment wins over ``.env``, so keys saved to ``.env`` would be ignored on the next
+    start while either variable is set there.
+    """
+    return any(os.environ.get(name, "").strip() for name in TWITCH_KEY_NAMES)
+
+
+def save_env_values(values: Mapping[str, str], path: Path = ENV_FILE) -> None:
+    """Set `values` in the dotenv file at `path`, keeping every other line as it was.
+
+    A name already in the file gets its first line rewritten (later duplicates are dropped, since
+    python-dotenv would let the last one win); a new name is appended. The file is written to a
+    temporary file next to it and moved into place, so a crash never leaves it half written. On
+    POSIX the new file is readable by its owner only, since it holds secrets.
+
+    Values must be plain tokens (letters, digits, ``.``, ``_``, ``-``), so they need no quoting.
+
+    Raises:
+        ValueError: A name or value isn't a plain token.
+        ConfigError: The existing file can't be read, isn't UTF-8 or can't be parsed.
+        OSError: The file can't be written.
+    """
+    for name, value in values.items():
+        if not _ENV_VALUE_PATTERN.fullmatch(name) or not _ENV_VALUE_PATTERN.fullmatch(value):
+            # The message names the setting, never the value: it may be a secret.
+            raise ValueError(f"{name} must be letters, digits, '.', '_' or '-' only")
+    _check_env_file(path)
+    try:
+        # newline="": keep each line's own ending (Notepad writes CRLF).
+        with path.open(encoding="utf-8", newline="") as handle:
+            text = handle.read().removeprefix("﻿")  # the file is rewritten without a BOM
+    except FileNotFoundError:
+        text = ""
+    pending = dict(values)
+    written: set[str] = set()
+    parts: list[str] = []
+    for binding in parse_stream(io.StringIO(text)):
+        raw = binding.original.string
+        key = binding.key
+        if key is not None and key in values:
+            if key in written:
+                continue
+            ending = raw[len(raw.rstrip("\r\n")) :]  # keep the line's own ending (LF or CRLF)
+            parts.append(f"{key}={pending.pop(key)}{ending}")
+            written.add(key)
+            continue
+        parts.append(raw)
+    out = "".join(parts)
+    if pending:
+        if out and not out.endswith("\n"):
+            out += "\n"
+        out += "".join(f"{name}={value}\n" for name, value in pending.items())
+    path = path.absolute()
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            handle.write(out)
+        replace_with_retry(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _check_env_file(path: Path) -> None:

@@ -33,6 +33,7 @@ import type {
   ListJobsParams,
   PreflightReport,
   ProfileSettings,
+  SaveTwitchKeysRequest,
   ToolSetupRequest,
   ToolSetupStatus,
   UpdateProfilesRequest,
@@ -154,6 +155,13 @@ export function createHttpClient(
     async updateSettings(body: UpdateSettingsRequest): Promise<AppSettings> {
       const init: RequestInit = { method: "PUT", body: JSON.stringify(body) };
       return (await request<AppSettings>("/settings", init)).data;
+    },
+
+    async saveTwitchKeys(
+      body: SaveTwitchKeysRequest,
+    ): Promise<PreflightReport> {
+      const init: RequestInit = { method: "PUT", body: JSON.stringify(body) };
+      return (await request<PreflightReport>("/settings/twitch", init)).data;
     },
 
     async getAiHelper(): Promise<AiHelperSettings> {

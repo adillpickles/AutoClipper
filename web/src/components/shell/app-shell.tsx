@@ -15,6 +15,8 @@ import { FOCUS_RING } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { BrandMark, MenuIcon } from "@/components/ui/icons";
 
+import { OnboardingLayer } from "@/components/onboarding/onboarding";
+
 import { AutoProcessor } from "./auto-processor";
 import { DesktopConfigGuard } from "./desktop-config-guard";
 import { MOBILE_DRAWER_ID, MobileDrawer } from "./mobile-drawer";
@@ -151,6 +153,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <RouteChangeListener onChange={refresh} />
         </Suspense>
         <AutoProcessor />
+        <OnboardingLayer />
         <div
           className="flex min-h-dvh w-full"
           style={

@@ -489,12 +489,16 @@ def register_channel_routes(
     api_prefix: str,
     helix_factory: HelixFactory | None = None,
     youtube_info: InfoFetcher | None = None,
+    credentials_provider: Callable[[], TwitchCredentials] | None = None,
 ) -> Callable[[], None]:
     """Register channel browsing routes on `app` and return a shutdown callback.
 
     `youtube_info` reads a YouTube page's details for ``/vods/lookup`` (default: yt-dlp).
+    `credentials_provider` gives the Twitch keys for each lookup (default: `get_settings()`'s).
     """
-    shared_helix = _SharedHelix() if helix_factory is None else None
+    shared_helix = (
+        _SharedHelix(credentials_provider=credentials_provider) if helix_factory is None else None
+    )
 
     @app.get(f"{api_prefix}/vods/lookup", response_model=VodInfo)
     def get_vod_lookup(query: Annotated[VodLookupQuery, Query()]) -> Response:

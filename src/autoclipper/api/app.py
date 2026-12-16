@@ -32,8 +32,8 @@ from autoclipper.api.desktop_session import (
 from autoclipper.api.origins import OriginCheck, origin_forbidden
 from autoclipper.api.service import ApiException, MockService
 from autoclipper.api.tools import ToolSetupManager, create_tools_router
+from autoclipper.api.twitch_keys import TwitchKeyStore, create_twitch_keys_router
 from autoclipper.api.uploads import create_uploads_router
-from autoclipper.config import get_settings
 from autoclipper.export.archive import stream_archive
 from autoclipper.ingest.youtube import InfoFetcher
 from autoclipper.preflight import run_preflight
@@ -218,6 +218,7 @@ def create_app(
     instance_id: str | None = None,
     youtube_info: InfoFetcher | None = None,
     desktop_session_token: SecretStr | None = None,
+    twitch_keys: TwitchKeyStore | None = None,
 ) -> FastAPI:
     """Build the API around `service`; closing the app stops its workers.
 
@@ -226,7 +227,10 @@ def create_app(
     `instance_id` is echoed in an ``X-AutoClipper-Instance`` header on every response, so a
     launcher can tell its own server from another program on the same port.
     Desktop authentication is enabled only when `desktop_session_token` is set.
+    `twitch_keys` holds the Twitch keys the server uses, including ones saved through
+    ``PUT /settings/twitch`` (§ 9.12); by default it reads `get_settings()`.
     """
+    keys = TwitchKeyStore() if twitch_keys is None else twitch_keys
     close_channels: Callable[[], None] | None = None
     active_tool_setup = ToolSetupManager() if tool_setup is None else tool_setup
 
@@ -393,20 +397,26 @@ def create_app(
             )
         )
 
+    def current_preflight() -> PreflightReport:
+        if preflight is not None:
+            return preflight()
+        return run_preflight(keys.settings(), job_runner=service.job_runner)
+
     @app.get(f"{API_PREFIX}/preflight", response_model=PreflightReport)
     def get_preflight() -> Response:
-        report = (
-            preflight()
-            if preflight is not None
-            else run_preflight(get_settings(), job_runner=service.job_runner)
-        )
-        return _json(report, headers=_NO_STORE)
+        return _json(current_preflight(), headers=_NO_STORE)
 
     app.include_router(
         create_tools_router(active_tool_setup, prefix=API_PREFIX, allowed_origins=cors_origins)
     )
     app.include_router(
         create_uploads_router(service, prefix=API_PREFIX, allowed_origins=cors_origins)
+    )
+
+    app.include_router(
+        create_twitch_keys_router(
+            keys, prefix=API_PREFIX, allowed_origins=cors_origins, preflight=current_preflight
+        )
     )
 
     settings_origins = OriginCheck(cors_origins)
@@ -631,6 +641,7 @@ def create_app(
         api_prefix=API_PREFIX,
         helix_factory=helix_factory,
         youtube_info=youtube_info,
+        credentials_provider=keys.credentials,
     )
 
     return app

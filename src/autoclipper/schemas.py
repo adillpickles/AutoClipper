@@ -920,6 +920,16 @@ class UpdateSettingsRequest(_Request):
     output_folder: Annotated[str, Field(max_length=4096)] | None
 
 
+class SaveTwitchKeysRequest(_Request):
+    """``PUT /api/v1/settings/twitch``: the Twitch app's keys to check and save (§ 9.12).
+
+    Surrounding spaces are ignored; the values are never echoed back or logged.
+    """
+
+    client_id: Annotated[str, Field(min_length=1, max_length=200)]
+    client_secret: Annotated[str, Field(min_length=1, max_length=200)]
+
+
 type AiProviderId = Literal["deepseek"]
 """The AI helper's providers (#385, § 9.11); `autoclipper.models.ai_helper.PROVIDERS`."""
 

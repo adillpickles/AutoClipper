@@ -719,6 +719,12 @@ export interface UpdateSettingsRequest {
   output_folder: string | null;
 }
 
+/** `PUT /settings/twitch` (§ 9.12): the Twitch app's keys to check and save. */
+export interface SaveTwitchKeysRequest {
+  client_id: string;
+  client_secret: string;
+}
+
 /** A provider the AI helper can use (#385, contract § 9.11). */
 export interface AiProvider {
   provider: "deepseek";
