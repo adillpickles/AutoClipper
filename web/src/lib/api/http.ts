@@ -5,6 +5,8 @@
 import type { ApiClient } from "@/lib/api/client";
 import { ApiRequestError } from "@/lib/api/errors";
 import type {
+  AiHelperSettings,
+  AiKeyCheck,
   AppSettings,
   AnalysisResult,
   CandidateMedia,
@@ -34,6 +36,8 @@ import type {
   UpdateProfilesRequest,
   UploadVideoOptions,
   VideoUpload,
+  CheckAiKeyRequest,
+  UpdateAiHelperRequest,
   UpdateSettingsRequest,
   VodInfo,
 } from "@/lib/api/types";
@@ -148,6 +152,22 @@ export function createHttpClient(
     async updateSettings(body: UpdateSettingsRequest): Promise<AppSettings> {
       const init: RequestInit = { method: "PUT", body: JSON.stringify(body) };
       return (await request<AppSettings>("/settings", init)).data;
+    },
+
+    async getAiHelper(): Promise<AiHelperSettings> {
+      return (await request<AiHelperSettings>("/ai-helper")).data;
+    },
+
+    async updateAiHelper(
+      body: UpdateAiHelperRequest,
+    ): Promise<AiHelperSettings> {
+      const init: RequestInit = { method: "PUT", body: JSON.stringify(body) };
+      return (await request<AiHelperSettings>("/ai-helper", init)).data;
+    },
+
+    async checkAiKey(body: CheckAiKeyRequest): Promise<AiKeyCheck> {
+      const init: RequestInit = { method: "POST", body: JSON.stringify(body) };
+      return (await request<AiKeyCheck>("/ai-helper/test", init)).data;
     },
 
     async getProfiles(): Promise<ProfileSettings> {
