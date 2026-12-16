@@ -1622,6 +1622,19 @@ class FacecamCache:
 # Shared by every export in this process (the API server exports many clips of one VOD).
 _DEFAULT_CACHE = FacecamCache()
 
+
+def keep_detections_on_disk(directory: Path | None) -> None:
+    """Keep the process-wide cache's detections as JSON in `directory` too (None: memory only).
+
+    The API server sets it at start-up (#356), to the folder `autoclipper export` already
+    uses, so a restart doesn't detect every clip's facecam again: the results page's reuse
+    checks and the editor's framing read what the last run found. Entries are keyed on the
+    source file's identity and `DETECTOR_VERSION` (`FacecamCache.key`), so a changed file or
+    detector is detected again.
+    """
+    _DEFAULT_CACHE.directory = directory
+
+
 # What read-only detections (`detect_facecam(learn=False)`, #313) would have saved, by their
 # cache key: a learning call that later gets the same answer from the cache saves it then, so a
 # clip framed or checked first is still learned when it's rendered. The oldest are dropped

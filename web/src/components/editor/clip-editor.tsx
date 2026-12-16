@@ -75,7 +75,7 @@ import {
   rememberTrim,
   rememberedTrim,
 } from "@/lib/job-state";
-import { createPollWaiter, schedulePoll } from "@/lib/poll";
+import { createPollWaiter, preparingPollDelay, schedulePoll } from "@/lib/poll";
 import {
   SETUP_LAYOUTS,
   serverCapabilities,
@@ -428,6 +428,7 @@ export function ClipEditor() {
     let timer: (() => void) | undefined;
     let failingSince: number | null = null;
     let backoff = FIRST_BACKOFF_MS;
+    let preparingPolls = 0;
     const client = getApiClient();
 
     async function pollMedia() {
@@ -440,7 +441,10 @@ export function ClipEditor() {
         setMediaError(null);
         setMedia(next);
         if (next.preview.status === "preparing") {
-          timer = schedulePoll(pollMedia, POLL_INTERVAL_MS);
+          timer = schedulePoll(
+            pollMedia,
+            preparingPollDelay(preparingPolls++, POLL_INTERVAL_MS),
+          );
         }
       } catch (error) {
         if (cancelled) return;
@@ -473,6 +477,7 @@ export function ClipEditor() {
     if (!readyData) return;
     let cancelled = false;
     let timer: (() => void) | undefined;
+    let preparingPolls = 0;
     const client = getApiClient();
 
     async function pollFraming() {
@@ -481,7 +486,10 @@ export function ClipEditor() {
         if (cancelled) return;
         if (next.status === "preparing") {
           setFraming({ status: "preparing", message: next.message });
-          timer = schedulePoll(pollFraming, POLL_INTERVAL_MS);
+          timer = schedulePoll(
+            pollFraming,
+            preparingPollDelay(preparingPolls++, POLL_INTERVAL_MS),
+          );
         } else if (
           next.status === "ready" &&
           next.source_width !== null &&
