@@ -22,22 +22,28 @@ non-test streamers of a frozen dataset, with the rotation, candidates and metric
    it is in. Each WAV is checked against the SHA-256 the dataset's manifest pins before it is
    read. Transcripts and per-candidate features stay in ``--work-dir`` (private data; never
    committed).
-3. **evaluate** (deterministic given stage 2's features). Per rotation a logistic regression
-   (`autoclipper.models.trained.LogisticRegressionScorer`) is fitted on the training
+3. **evaluate** (deterministic given stage 2's features). Per rotation, logistic regressions
+   (`autoclipper.models.trained.LogisticRegressionScorer`) are fitted on the training
    streamers' shortlist candidates, target "the candidate matches a moment holding one of the
-   VOD's 5 most-viewed clips", and rescores the validation streamer's shortlists; the top 10 by
-   the new score are evaluated like any scorer's. Rows:
+   VOD's 5 most-viewed clips"; the validation streamer's shortlists are rescored and the top 10
+   by the new score evaluated like any scorer's. Rows:
 
    - the reference, the base scorer's own order (exp-008's ``lightgbm_5seed``);
-   - each configured reranker (base score and/or speech features, see `RerankerSpec`);
+   - each configured blend (`BlendSpec`): the base score's z-score over its shortlist plus a
+     weight times the z-score of a speech-only model's output. The weight comes from a fixed
+     grid that starts at 0 (the reference itself) and is chosen on the training streamers
+     alone, by leave-one-streamer-out among them (`choose_blend_weight`), so speech that
+     doesn't help there changes nothing;
+   - each configured reranker (`RerankerSpec`): one logistic regression on the base score
+     and/or the speech features, free to weigh the base score as it fits;
    - ``shortlist_random``: the shortlist in random order (mean of seeds 0-99), the floor a
-     reranker without the base score is read against.
+     row without the base score is read against.
 
 The report gives the top-10 metrics per rotation and pooled with 95% VOD-bootstrap intervals,
 paired per-VOD differences against the reference with streamers better/worse, the verdict of
 docs/ml/evaluation.md § 3a for the configured decision row, the sensitivity checks of exp-007,
 and diagnostics that decide nothing: each feature's within-VOD AUC against the two candidate
-labels, the rerankers' coefficients and a summary of the speech features.
+labels, the models' coefficients, the blend weights and a summary of the speech features.
 
 The test streamer's rows and audio are never read: tables go through
 `autoclipper.labels.allowed` with the non-test streamers' VODs only, training reads only its
@@ -47,6 +53,7 @@ VOD IDs, timestamps, paths or transcript text.
 
 import argparse
 import hashlib
+import itertools
 import json
 import logging
 from collections.abc import Mapping, Sequence
@@ -152,11 +159,26 @@ class RerankerSpec(BaseModel):
         speech: ``shortlist_z``: each speech feature as a z-score over its shortlist's
             transcribed candidates (how a candidate compares with the same stream's others).
             ``raw``: the values as extracted, standardized on the training candidates.
+            ``none``: no speech features (the control: what refitting the base score alone does).
     """
 
     model_config = ConfigDict(extra="forbid")
 
     base_score: bool
+    speech: Literal["shortlist_z", "raw", "none"]
+
+    @model_validator(mode="after")
+    def _check_features(self) -> Self:
+        if not self.base_score and self.speech == "none":
+            raise ValueError("a reranker needs the base score or the speech features")
+        return self
+
+
+class BlendSpec(BaseModel):
+    """One blend row: the base order, adjusted by a speech-only model (see `blended`)."""
+
+    model_config = ConfigDict(extra="forbid")
+
     speech: Literal["shortlist_z", "raw"]
 
 
@@ -190,16 +212,23 @@ class SpeechConfig(BaseModel):
     speech: SpeechSpec
     reranker_target: Literal["top_clip"]
     reranker_params: dict[str, object] = Field(default_factory=dict)
-    rerankers: dict[str, RerankerSpec] = Field(min_length=1)
+    blends: dict[str, BlendSpec] = Field(min_length=1)
+    blend_weights: tuple[float, ...] = Field(min_length=2)
+    rerankers: dict[str, RerankerSpec] = Field(default_factory=dict)
     decision: DecisionSpec
 
     @model_validator(mode="after")
     def _check_rows(self) -> Self:
         taken = {REFERENCE, SHORTLIST_RANDOM}
-        if taken & set(self.rerankers):
-            raise ValueError("a reranker's name is taken by a row of the report")
-        if self.decision.row not in self.rerankers:
-            raise ValueError("decision.row must name a configured reranker")
+        if taken & (set(self.rerankers) | set(self.blends)) or set(self.rerankers) & set(
+            self.blends
+        ):
+            raise ValueError("a row's name is taken by another row of the report")
+        if self.decision.row not in self.blends and self.decision.row not in self.rerankers:
+            raise ValueError("decision.row must name a configured blend or reranker")
+        weights = self.blend_weights
+        if weights[0] != 0 or any(b <= a for a, b in itertools.pairwise(weights)):
+            raise ValueError("blend_weights must start at 0 (the reference) and increase")
         if self.speech.top_n < self.candidate_params.shortlist_k:
             raise ValueError("speech.top_n must cover the whole shortlist")
         return self
@@ -625,10 +654,116 @@ def candidate_table(
     )
 
 
+def speech_columns(kind: Literal["shortlist_z", "raw", "none"]) -> list[str]:
+    """The speech feature columns of one kind, in model order."""
+    if kind == "none":
+        return []
+    return [c + (SHORTLIST_Z if kind == "shortlist_z" else "") for c in FEATURE_COLUMNS]
+
+
 def reranker_columns(spec: RerankerSpec) -> list[str]:
     """The candidate features a reranker row sees, in model order."""
-    suffix = SHORTLIST_Z if spec.speech == "shortlist_z" else ""
-    return [*([BASE_FEATURE] if spec.base_score else []), *(c + suffix for c in FEATURE_COLUMNS)]
+    return [*([BASE_FEATURE] if spec.base_score else []), *speech_columns(spec.speech)]
+
+
+def fit_candidate_model(
+    config: SpeechConfig, rows: pl.DataFrame, columns: Sequence[str], what: str
+) -> TrainedScorer:
+    """A logistic regression on `rows`' candidates that have the target label.
+
+    Raises:
+        ValueError: The model can't be fitted (the labelled candidates are of one class).
+    """
+    labelled = rows.filter(pl.col(config.reranker_target).is_not_null())
+    scorer = make_scorer("logreg", **config.reranker_params)
+    if not isinstance(scorer, TrainedScorer):
+        raise ValueError("the reranker must be a trained model")
+    try:
+        return scorer.fit(
+            labelled.select(pl.col("candidate_id").alias("window_id"), *columns),
+            labelled[config.reranker_target],
+        )
+    except ScorerError as exc:
+        raise ValueError(f"can't fit {what}: {exc}") from exc
+
+
+def candidate_scores(scorer: Scorer, rows: pl.DataFrame, columns: Sequence[str]) -> pl.DataFrame:
+    """`scorer`'s score for each of `rows`' candidates, keyed ``window_id`` like any scorer's."""
+    return scorer.score(rows.select(pl.col("candidate_id").alias("window_id"), *columns))
+
+
+def blended(rows: pl.DataFrame, speech_scores: pl.DataFrame, weight: float) -> pl.DataFrame:
+    """`rows`' candidates scored by the base order plus `weight` times the speech model.
+
+    The score is the base score's z-score over its shortlist plus `weight` times the z-score,
+    over the same shortlist, of `speech_scores` (a speech-only model's output, keyed
+    ``window_id``). With weight 0 it orders a shortlist exactly as the base scorer does.
+    `rows` must be of one rotation, so a VOD is one shortlist.
+    """
+    return (
+        rows.select("video_id", "rotation", "candidate_id", "start_s", "end_s", BASE_FEATURE)
+        .join(
+            speech_scores.rename({"window_id": "candidate_id", "score": "speech_score"}),
+            on="candidate_id",
+            validate="1:1",
+        )
+        .with_columns((pl.col(BASE_FEATURE) + weight * _shortlist_z("speech_score")).alias("score"))
+        .select("video_id", "candidate_id", "start_s", "end_s", "score")
+    )
+
+
+def choose_blend_weight(
+    config: SpeechConfig,
+    pool: pl.DataFrame,
+    streamer_of: Mapping[str, str],
+    columns: Sequence[str],
+    moments: pl.DataFrame,
+    clips: pl.DataFrame,
+    flagged: set[str],
+) -> tuple[float, dict[str, float | None]]:
+    """The blend weight that does best on the training streamers, each held out in turn.
+
+    For every streamer in `pool` (one rotation's training candidates) the speech model is
+    fitted on the other streamers' candidates and blended into the held-out one's shortlists
+    with each weight of the grid; a weight's result is the headline metric averaged over all of
+    `pool`'s VODs. The best one wins, the smaller on a tie, so a weight above 0 is chosen only
+    when speech improved on the base order there. Nothing of the validation streamer is read.
+
+    Returns:
+        The chosen weight and each weight's mean (None when no VOD has the metric).
+    """
+    video_ids = sorted(set(pool["video_id"]))
+    per_vod: dict[float, list[pl.DataFrame]] = {weight: [] for weight in config.blend_weights}
+    for held in sorted({streamer_of[v] for v in video_ids}):
+        inner = [v for v in video_ids if streamer_of[v] == held]
+        held_rows = pool.filter(pl.col("video_id").is_in(inner))
+        scorer = fit_candidate_model(
+            config, pool.filter(~pl.col("video_id").is_in(inner)), columns, "an inner speech model"
+        )
+        speech_scores = candidate_scores(scorer, held_rows, columns)
+        for weight in config.blend_weights:
+            result = evaluate(
+                blended(held_rows, speech_scores, weight),
+                moments.filter(pl.col("video_id").is_in(inner)),
+                clips.filter(pl.col("video_id").is_in(inner)),
+                seed=config.seed,
+                video_ids=inner,
+                flagged_video_ids=[v for v in inner if v in flagged],
+            )
+            per_vod[weight].append(result.per_vod)
+    means: dict[float, float | None] = {}
+    for weight, frames in per_vod.items():
+        values = pl.concat(frames)[config.headline_metric].drop_nulls()
+        means[weight] = float(values.mean()) if values.len() else None  # pyright: ignore[reportArgumentType]
+    chosen = config.blend_weights[0]
+    for weight in config.blend_weights[1:]:
+        best, mean = means[chosen], means[weight]
+        if mean is not None and (best is None or mean > best):
+            chosen = weight
+    return chosen, {
+        format(weight, "g"): None if mean is None else round(mean, 12)
+        for weight, mean in means.items()
+    }
 
 
 def _rescored(rows: pl.DataFrame, scores: pl.DataFrame) -> pl.DataFrame:
@@ -711,9 +846,13 @@ def evaluate_rerankers(
     table = candidate_table(shortlists, speech, moments_all, clips_all, flagged)
     versions = sorted(set(speech["feature_version"].to_list()))
 
-    names = [REFERENCE, SHORTLIST_RANDOM, *config.rerankers]
+    names = [REFERENCE, SHORTLIST_RANDOM, *config.blends, *config.rerankers]
     results: dict[str, list[EvalResult]] = {name: [] for name in names}
-    coefficients: dict[str, list[dict[str, float]]] = {name: [] for name in config.rerankers}
+    coefficients: dict[str, list[dict[str, float]]] = {
+        name: [] for name in (*config.blends, *config.rerankers)
+    }
+    blend_weights: dict[str, list[float]] = {name: [] for name in config.blends}
+    streamer_of = dict(zip(dataset.vods["video_id"], dataset.vods["broadcaster_id"], strict=True))
     rotation_reports: list[dict[str, object]] = []
     for rotation, (saved_fold, validation) in enumerate(dataset.rotations):
         vods = dataset.vods.filter(pl.col("broadcaster_id") == validation)
@@ -722,12 +861,11 @@ def evaluate_rerankers(
         held_out = mine.filter(pl.col("role") == "eval")
         if set(held_out["video_id"]) - set(video_ids):
             raise AssertionError("an evaluated shortlist isn't the validation streamer's")
-        # Candidates of the other three streamers with a top-clip label; the validation
-        # streamer's labels are used by nothing before the evaluation below.
-        training = mine.filter(
-            (pl.col("role") == "train") & pl.col(config.reranker_target).is_not_null()
-        )
-        if set(training["video_id"]) & set(video_ids):
+        # Candidates of the other three streamers (the models learn from those with a top-clip
+        # label); the validation streamer's labels are used by nothing before the evaluation.
+        pool = mine.filter(pl.col("role") == "train")
+        training = pool.filter(pl.col(config.reranker_target).is_not_null())
+        if set(pool["video_id"]) & set(video_ids):
             raise AssertionError("the validation streamer's candidates reached reranker training")
         moments = moments_all.filter(pl.col("video_id").is_in(video_ids))
         clips = clips_all.filter(pl.col("video_id").is_in(video_ids))
@@ -754,20 +892,33 @@ def evaluate_rerankers(
                 **common,
             ),
         }
+        selection: dict[str, dict[str, object]] = {}
+        for name, spec in config.blends.items():
+            columns = speech_columns(spec.speech)
+            weight, inner_means = choose_blend_weight(
+                config,
+                pool,
+                streamer_of,
+                columns,
+                moments_all.filter(pl.col("video_id").is_in(pool["video_id"].unique().to_list())),
+                clips_all.filter(pl.col("video_id").is_in(pool["video_id"].unique().to_list())),
+                flagged,
+            )
+            scorer = fit_candidate_model(config, pool, columns, f"rotation {rotation}'s {name}")
+            rotation_results[name] = evaluate(
+                blended(held_out, candidate_scores(scorer, held_out, columns), weight),
+                moments,
+                clips,
+                **common,
+            )
+            coefficients[name].append(scorer.importances())
+            blend_weights[name].append(weight)
+            selection[name] = {"weight": weight, f"inner_{config.headline_metric}": inner_means}
         for name, spec in config.rerankers.items():
             columns = reranker_columns(spec)
-            scorer = make_scorer("logreg", **config.reranker_params)
-            if not isinstance(scorer, TrainedScorer):
-                raise ValueError("the reranker must be a trained model")
-            try:
-                scorer.fit(
-                    training.select(pl.col("candidate_id").alias("window_id"), *columns),
-                    training[config.reranker_target],
-                )
-            except ScorerError as exc:
-                raise ValueError(f"rotation {rotation}: can't fit {name}: {exc}") from exc
+            scorer = fit_candidate_model(config, pool, columns, f"rotation {rotation}'s {name}")
             rotation_results[name] = evaluate(
-                _rescored(held_out, scorer.score(keyed.select("window_id", *columns))),
+                _rescored(held_out, candidate_scores(scorer, held_out, columns)),
                 moments,
                 clips,
                 **common,
@@ -793,6 +944,7 @@ def evaluate_rerankers(
                     name: _metric_summary(result, METRICS)
                     for name, result in rotation_results.items()
                 },
+                "blends": selection,
                 "coefficients": {
                     name: {k: round(v, 12) for k, v in by_rotation[-1].items()}
                     for name, by_rotation in coefficients.items()
@@ -834,7 +986,7 @@ def evaluate_rerankers(
                         by_streamer,
                         pooled_diffs,
                         seed=config.seed,
-                        comparisons=len(config.rerankers),
+                        comparisons=len(config.blends) + len(config.rerankers),
                     )
             pooled_paired[reference][name] = by_metric
 
@@ -911,6 +1063,7 @@ def evaluate_rerankers(
                 }
                 for label in LABELS
             },
+            "blend_weights": blend_weights,
             "mean_coefficients": {
                 name: {
                     column: round(float(np.mean([c[column] for c in by_rotation])), 12)

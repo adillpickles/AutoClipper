@@ -125,15 +125,23 @@ def test_the_config_measures_the_shipped_scorer_with_the_apps_speech_settings() 
     assert mine["speech"]["pad_s"] == DEFAULT_SPEECH_PAD_S
     keywords = load_speech_keywords(ROOT / mine["speech"]["keywords"])
     assert mine["speech"]["keywords_version"] == keywords.version
-    assert mine["decision"] == {"row": "speech_rerank", "reference": "lightgbm_5seed"}
+    assert mine["decision"] == {"row": "speech_blend", "reference": "lightgbm_5seed"}
+    assert mine["blend_weights"][0] == 0  # the reference itself is one of the choices
     assert mine["speech"]["top_n"] >= mine["candidate_params"]["shortlist_k"]
 
 
 def test_the_config_rejects_rows_that_cannot_be_decided() -> None:
-    with pytest.raises(ValidationError, match="must name a configured reranker"):
+    with pytest.raises(ValidationError, match="must name a configured blend or reranker"):
         config(decision={"row": "missing", "reference": "lightgbm_5seed"})
-    with pytest.raises(ValidationError, match="taken by a row"):
+    with pytest.raises(ValidationError, match="taken by another row"):
         config(rerankers={"shortlist_random": {"base_score": True, "speech": "raw"}})
+    with pytest.raises(ValidationError, match="taken by another row"):
+        config(rerankers={"speech_blend": {"base_score": True, "speech": "raw"}})
+    with pytest.raises(ValidationError, match="needs the base score or the speech features"):
+        config(rerankers={"nothing": {"base_score": False, "speech": "none"}})
+    for weights in ([0.1, 0.5], [0, 0.5, 0.5], [0, 1, 0.5]):
+        with pytest.raises(ValidationError, match="start at 0"):
+            config(blend_weights=weights)
     raw = yaml.safe_load(CONFIG.read_bytes())
     with pytest.raises(ValidationError, match="whole shortlist"):
         config(speech={**raw["speech"], "top_n": 10})
@@ -227,13 +235,13 @@ def test_report_is_reproducible_holds_no_ids_and_needs_no_test_streamer_audio(
     assert not any(streamer in text for streamer in owner.values())
     assert str(tmp_path) not in text
     report = json.loads(text)
-    rows = {"lightgbm_5seed", "shortlist_random", "speech_rerank", "speech_rerank_raw"}
-    rows.add("speech_only")
+    rows = {"lightgbm_5seed", "shortlist_random", "speech_blend", "speech_blend_raw"}
+    rows |= {"speech_rerank", "speech_rerank_raw", "base_rerank", "speech_only"}
     assert set(report["pooled"]["scorers"]) == rows
     assert [r["rotation"] for r in report["rotations"]] == [0, 1, 2, 3]
     assert report["pooled"]["population"]["streamers"] == 4
     assert set(report["pooled"]["paired"]["lightgbm_5seed"]) == rows - {"lightgbm_5seed"}
-    assert report["decision"]["row"] == "speech_rerank"
+    assert report["decision"]["row"] == "speech_blend"
     assert report["decision"]["verdict"] in {"beats", "worse", "no clear difference"}
     assert report["speech_feature_versions"] == ["speech-v1+keywords-v1"]
     assert report["inputs"]["shortlists"] == 4 * report["pooled"]["population"]["vods"]
@@ -249,6 +257,18 @@ def test_report_is_reproducible_holds_no_ids_and_needs_no_test_streamer_audio(
             *FEATURE_COLUMNS,
         }
         assert set(rotation["coefficients"]["speech_only"]) == {c + "_sz" for c in FEATURE_COLUMNS}
+        assert set(rotation["coefficients"]["base_rerank"]) == {"base_score_sz"}
+        # A blend's model sees the speech features only; its weight is one of the grid's.
+        assert set(rotation["coefficients"]["speech_blend"]) == {c + "_sz" for c in FEATURE_COLUMNS}
+        assert set(rotation["coefficients"]["speech_blend_raw"]) == set(FEATURE_COLUMNS)
+        for row in ("speech_blend", "speech_blend_raw"):
+            chosen = rotation["blends"][row]
+            assert chosen["weight"] in cfg.blend_weights
+            assert set(chosen["inner_top_clip_recall_at_10"]) == {"0", "0.1", "0.25", "0.5", "1"}
+    weights = report["diagnostics"]["blend_weights"]
+    assert weights["speech_blend"] == [
+        r["blends"]["speech_blend"]["weight"] for r in report["rotations"]
+    ]
 
     # The command line writes the same report from the finished work dir.
     out = tmp_path / "out" / "metrics.json"
@@ -301,16 +321,124 @@ def test_a_speech_feature_that_marks_the_top_clips_is_found(
     auc = report["diagnostics"]["feature_auc"]["top_clip"]  # pyright: ignore[reportIndexIssue]
     assert auc["speech_keyword_rate"]["mean"] == pytest.approx(1.0)
     assert auc["speech_word_rate"]["mean"] == pytest.approx(0.5)
-    for row in ("speech_rerank", "speech_only"):
+    for row in ("speech_blend", "speech_rerank", "speech_only"):
         assert recall(report, row) >= recall(report, "lightgbm_5seed")
         assert recall(report, row) >= recall(report, "shortlist_random")
         weights = report["diagnostics"]["mean_coefficients"][row]  # pyright: ignore[reportIndexIssue]
         assert weights["speech_keyword_rate_sz"] > 0
-    # Speech features that say nothing get no weight, so only the base score ranks.
-    for row in ("speech_rerank", "speech_only"):
-        weights = silent["diagnostics"]["mean_coefficients"][row]  # pyright: ignore[reportIndexIssue]
+    # These VODs have at most 11 candidates, so a top 10 barely depends on the order and the
+    # weights tie; `test_the_blend_weight_...` checks the choice on longer shortlists.
+    chosen: Any = report["diagnostics"]["blend_weights"]  # pyright: ignore[reportIndexIssue]
+    assert all(w in cfg.blend_weights for w in chosen["speech_blend"])
+
+    # Speech features that say nothing get no weight: every blend weight stays 0 and the blend
+    # is the base scorer's order, metric for metric.
+    diagnostics: Any = silent["diagnostics"]
+    assert diagnostics["blend_weights"] == {"speech_blend": [0] * 4, "speech_blend_raw": [0] * 4}
+    for row in ("speech_blend", "speech_rerank", "speech_only"):
+        weights = diagnostics["mean_coefficients"][row]
         assert all(weights[c + "_sz"] == 0 for c in FEATURE_COLUMNS)
-    assert silent["diagnostics"]["feature_auc"]["top_clip"]["speech_frac"]["mean"] == 0.5  # pyright: ignore[reportIndexIssue]
+    assert diagnostics["feature_auc"]["top_clip"]["speech_frac"]["mean"] == 0.5
+    scorers: Any = silent["pooled"]["scorers"]  # pyright: ignore[reportIndexIssue]
+    assert scorers["speech_blend"] == scorers["lightgbm_5seed"]
+    paired: Any = silent["pooled"]["paired"]["lightgbm_5seed"]["speech_blend"]  # pyright: ignore[reportIndexIssue]
+    assert paired["top_clip_recall_at_10"]["mean"] == 0
+    assert silent["decision"] == {  # pyright: ignore[reportIndexIssue]
+        "metric": "top_clip_recall_at_10",
+        "reference": "lightgbm_5seed",
+        "row": "speech_blend",
+        "verdict": "no clear difference",
+    }
+
+
+def test_a_blend_with_weight_zero_keeps_the_base_order_and_a_large_one_follows_speech() -> None:
+    rows = pl.DataFrame(
+        {
+            "video_id": ["v1"] * 3 + ["v2"] * 2,
+            "rotation": [0] * 5,
+            "candidate_id": ["a", "b", "c", "d", "e"],
+            "start_s": [0.0, 100.0, 200.0, 0.0, 100.0],
+            "end_s": [30.0, 130.0, 230.0, 30.0, 130.0],
+            "base_score_sz": [1.0, 0.0, -1.0, 1.0, -1.0],
+        }
+    )
+    speech = pl.DataFrame(
+        {"window_id": ["a", "b", "c", "d", "e"], "score": [0.0, 0.0, 9.0, 5.0, 5.0]}
+    )
+
+    def order(weight: float) -> list[str]:
+        scored = evaluate_speech.blended(rows, speech, weight)
+        assert scored.columns == ["video_id", "candidate_id", "start_s", "end_s", "score"]
+        return scored.sort("video_id", "score", descending=[False, True])["candidate_id"].to_list()
+
+    assert order(0) == ["a", "b", "c", "d", "e"]
+    assert order(0.1) == ["a", "b", "c", "d", "e"]  # a small nudge doesn't reorder
+    assert order(5) == ["c", "a", "b", "d", "e"]  # v2's speech scores don't vary: base order
+    zero = evaluate_speech.blended(rows, speech, 0)
+    assert zero["score"].to_list() == rows["base_score_sz"].to_list()
+
+
+def blend_pool(keyword_z: tuple[float, float]) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame]:
+    """Three streamers' 14-candidate shortlists whose two top-clip moments rank 12th and 13th.
+
+    `keyword_z` is the keyword feature of a top-clip candidate and of any other one.
+    """
+    candidates: list[dict[str, object]] = []
+    moments: list[dict[str, object]] = []
+    clips: list[dict[str, object]] = []
+    for video_id in ("v1", "v2", "v3"):
+        for i in range(14):
+            big = i in (11, 12)
+            candidates.append(
+                {
+                    "video_id": video_id,
+                    "rotation": 0,
+                    "candidate_id": f"{video_id}:c{i:03d}",
+                    "start_s": 100.0 * i,
+                    "end_s": 100.0 * i + 30.0,
+                    "base_score_sz": 1.5 - 3.0 * i / 13,
+                    "top_clip": big,
+                    **{c + "_sz": 0.0 for c in FEATURE_COLUMNS},
+                    "speech_keyword_rate_sz": keyword_z[0] if big else keyword_z[1],
+                }
+            )
+            if big:
+                moments.append(
+                    {
+                        "video_id": video_id,
+                        "moment_id": f"{video_id}:m{i}",
+                        "start_s": 100.0 * i + 5.0,
+                        "end_s": 100.0 * i + 15.0,
+                        "clip_ids": [f"{video_id}-clip{i}"],
+                        "clip_position": "end",
+                    }
+                )
+                clips.append(
+                    {"clip_id": f"{video_id}-clip{i}", "video_id": video_id, "view_count": 9}
+                )
+    return pl.DataFrame(candidates), pl.DataFrame(moments), pl.DataFrame(clips)
+
+
+def test_the_blend_weight_is_the_smallest_that_does_best_on_the_training_streamers() -> None:
+    cfg = config()
+    streamer_of = {"v1": "s1", "v2": "s2", "v3": "s3"}
+    columns = evaluate_speech.speech_columns("shortlist_z")
+
+    def choose(keyword_z: tuple[float, float]) -> tuple[float, dict[str, float | None]]:
+        pool, moments, clips = blend_pool(keyword_z)
+        return evaluate_speech.choose_blend_weight(
+            cfg, pool, streamer_of, columns, moments, clips, set()
+        )
+
+    # The base order leaves both big moments outside the top 10. A keyword said only there
+    # lifts one into it at weight 0.25 and both from 0.5; 1 does no better, so 0.5 is chosen.
+    weight, means = choose((2.0, -0.3))
+    assert means == {"0": 0.0, "0.1": 0.0, "0.25": 0.5, "0.5": 1.0, "1": 1.0}
+    assert weight == 0.5
+    # A feature that doesn't tell the candidates apart changes no order: the weight stays 0.
+    weight, means = choose((0.0, 0.0))
+    assert set(means.values()) == {0.0}
+    assert weight == 0
 
 
 def test_candidate_features_are_relative_to_their_shortlist_and_labels_use_the_tolerance() -> None:

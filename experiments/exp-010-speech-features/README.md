@@ -33,14 +33,21 @@ candidate one transcript whichever shortlist it is in. The app transcribes each 
 itself unless its span is already cached, so a merged span's transcript can differ slightly at
 its edges from the app's.
 
-**Reranker.** Per rotation, a logistic regression (the project's `logreg` scorer: standardized
-features, L2 with C = 1, classes balanced, a missing value counts as the mean) is fitted on the
-three training streamers' shortlist candidates and rescores the validation streamer's
-shortlists; the top 10 by the new score are evaluated like any scorer's.
+**Reranking.** Per rotation, logistic regressions (the project's `logreg` scorer: standardized
+features, L2 with C = 1, classes balanced, a missing value counts as the mean) are fitted on the
+three training streamers' shortlist candidates; the validation streamer's shortlists are
+rescored and the top 10 by the new score evaluated like any scorer's.
 
 - **Target:** the candidate matches (±15 s) a moment holding one of its VOD's 5 most-viewed
   clips, the headline metric's own definition of a big moment.
-- **No leakage through the base score.** A reranker must learn from base scores that are out
+- **The blend (the decision row).** A candidate's score is the base score's z-score over its
+  shortlist plus *w* times the z-score of a speech-only model's output. *w* comes from the grid
+  0, 0.1, 0.25, 0.5, 1, where 0 is the base order itself, and is chosen per rotation on the
+  three training streamers alone: each is held out in turn, the speech model is fitted on the
+  other two, and the weight with the best top-clip recall@10 over those 15 VODs wins (the
+  smaller on a tie). Speech that doesn't improve the order there gets weight 0 and changes
+  nothing.
+- **No leakage through the base score.** A model must learn from base scores that are out
   of sample, like the ones it will see, and that never saw the validation streamer. So the
   training candidates of streamer *t* in the rotation validating on *v* come from a nested base
   scorer trained on the two streamers that are neither *t* nor *v*. Every VOD has four
@@ -52,22 +59,35 @@ shortlists; the top 10 by the new score are evaluated like any scorer's.
 | Row | What it is | Role |
 |---|---|---|
 | `lightgbm_5seed` | the base scorer's own order | Reference |
-| `speech_rerank` | base score + the six speech features, each as a z-score over its shortlist | **The decision row** |
-| `speech_rerank_raw` | base score + the six speech values as extracted | Sensitivity |
+| `speech_blend` | the blend, speech features as z-scores over their shortlist | **The decision row** |
+| `speech_blend_raw` | the blend, speech values as extracted | Sensitivity |
+| `speech_rerank` | one logistic regression on the base score + the six speech z-scores, free to weigh the base score | Recorded (the first plan's decision row) |
+| `speech_rerank_raw` | the same with the speech values as extracted | Recorded |
+| `base_rerank` | the same fit with the base score alone | Control for the two rows above |
 | `speech_only` | the six speech z-scores without the base score | Diagnostic |
 | `shortlist_random` | the shortlist in random order, mean of seeds 0–99 | The floor `speech_only` is read against |
 
 The z-score over the shortlist says how a candidate compares with the same stream's other
 candidates, so a streamer who always talks fast doesn't look excited throughout
-([features § Normalization](../../docs/ml/features.md#normalization)). The base score
-enters as one feature, so the speech features are the only new information a reranker has: a
-gain over the reference can only come from them.
+([features § Normalization](../../docs/ml/features.md#normalization)).
+
+*Amended before any speech feature was looked at (transcription was still running).* The
+first plan's decision row was `speech_rerank`. A check of the pipeline with every speech
+feature set to zero showed two things. The reference reproduces exp-008's `lightgbm_5seed`
+exactly (44.6%, 87.0%, 25.9%). And a logistic regression given only the base score
+(`base_rerank`) scored 38.3% top-clip recall@10, 6.3 points under the reference: inside a
+top-50 shortlist the base score says little about which candidates hold a top clip, the
+fitted weight came out negative in one rotation, and that rotation's order was reversed. So
+`speech_rerank` would start 6 points down for a reason that has nothing to do with speech, and
+comparing it with the reference would be unfair to the speech features. The blend keeps the
+base order as it is and lets speech only adjust it; with weight 0 it is the reference exactly.
+`speech_rerank` and its control are still recorded.
 
 **Headline metric.** Top-clip recall@10, pooled over every validation VOD; hit rate@10 and
 NDCG@10 secondary. 95% VOD-bootstrap intervals (1,000 resamples, seed 0).
 
 **Decision rule.** [Evaluation § 3a](../../docs/ml/evaluation.md#3a-choosing-the-apps-scorer-346-47)'s
-verdict for `speech_rerank` against `lightgbm_5seed`, paired per VOD: **beats** if the interval's
+verdict for `speech_blend` against `lightgbm_5seed`, paired per VOD: **beats** if the interval's
 lower bound is above zero and it is better on at least 3 of 4 streamers; **worse** if the upper
 bound is below zero and it is worse on at least 3 of 4; otherwise **no clear difference**.
 
@@ -79,20 +99,21 @@ Nothing in the app's ranking changes with this experiment either way.
 
 **Recorded, deciding nothing.**
 
-- `speech_rerank_raw`, `speech_only` and `shortlist_random`, with the same paired comparisons.
+- Every other row, with the same paired comparisons.
 - exp-007's sensitivity checks (streamer bootstrap, t interval over streamer means, Bonferroni
-  for the 3 reranker rows, without the top streamer).
+  for the 6 model rows, without the top streamer).
 - `diagnostics`: per feature, the mean over VODs of its AUC among the shortlist for the two
-  candidate labels (matches a top-clip moment; matches any moment); the rerankers'
-  coefficients; a summary of what the transcription returned.
+  candidate labels (matches a top-clip moment; matches any moment); the models' coefficients;
+  the chosen blend weights with each weight's result on the training streamers; a summary of
+  what the transcription returned.
 
 **Known limits, stated in advance.**
 
-- About 15 training VODs and a few top-clip candidates per VOD: the reranker learns from few
-  positives, and 20 VODs from 4 streamers give wide intervals. "No clear difference" is the
+- 15 training VODs per rotation with about 90 to 140 top-clip candidates among 750: the models
+  learn from few positives, and 20 VODs from 4 streamers give wide intervals. "No clear difference" is the
   likely verdict for a small effect either way.
 - The nested base scorers train on two streamers, the evaluated one on three, so the
-  reranker's training candidates are a little noisier than the ones it is applied to.
+  models' training candidates are a little noisier than the ones they are applied to.
 - Whisper's decoding is not guaranteed to be byte-identical between runs or machines. The
   shortlists and the evaluation are deterministic; `metrics.json` records the hash of the
   speech features it used.

@@ -1,8 +1,10 @@
 # exp-010: do the shortlist speech features (#64, Whisper) help the app's scorer? Untuned LightGBM
 # averaged over 5 seeds (exp-008's lightgbm_5seed, what the app ships) makes each VOD's top-50
-# shortlist; a logistic regression on the base score and the six speech features reorders it.
+# shortlist; a speech-only logistic regression's output is blended into the base order with a
+# weight chosen on the training streamers.
 # Same rotation over the four non-test streamers, candidates and metrics as exp-007 and exp-008.
-# Written and pushed before the run; see README.md.
+# Written and pushed before the run, and amended twice before any speech feature was looked at
+# (the README's amendments say what changed and why).
 #
 # Decision rule (fixed before the run), docs/ml/evaluation.md § 3a applied to decision.row
 # against the base scorer's own order on pooled top-clip recall@10: "beats" when the 95%
@@ -49,16 +51,25 @@ reranker_target: top_clip   # the candidate matches a moment holding one of the 
 reranker_params:            # LogisticRegressionScorer's defaults, written out
   c: 1.0
   max_iter: 1000
-rerankers:
-  speech_rerank:         # the decision row: base score + speech, each relative to its shortlist
+blends:                  # base order + weight x a speech-only model (both as shortlist z-scores)
+  speech_blend:          # the decision row: speech features relative to their shortlist
+    speech: shortlist_z
+  speech_blend_raw:      # sensitivity: the speech values as extracted
+    speech: raw
+blend_weights: [0, 0.1, 0.25, 0.5, 1.0]  # 0 is the reference; chosen per rotation on the training streamers
+rerankers:               # one logistic regression, free to weigh the base score: recorded only
+  speech_rerank:         # the first plan's decision row
     base_score: true
     speech: shortlist_z
-  speech_rerank_raw:     # sensitivity: the speech values as extracted
+  speech_rerank_raw:
     base_score: true
     speech: raw
+  base_rerank:           # control: the same fit with the base score alone
+    base_score: true
+    speech: none
   speech_only:           # diagnostic: speech alone, read against shortlist_random
     base_score: false
     speech: shortlist_z
 decision:
-  row: speech_rerank
+  row: speech_blend
   reference: lightgbm_5seed
