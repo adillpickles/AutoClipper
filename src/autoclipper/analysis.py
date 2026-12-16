@@ -30,6 +30,13 @@ type Source = Literal["viewer_clips", "discovered", "both"]
 type ScorerKind = Literal["heuristic", "trained_model", "mock"]
 # Where a candidate's `title` came from when it isn't the deterministic one (open enum).
 type TitleSource = Literal["llm"]
+# How the optional AI helper (#385) went for one analysis.
+type AiHelperState = Literal["used", "failed"]
+
+AI_SUMMARY_MAX_CHARS: Final = 140
+"""Longest `Candidate.ai_summary` the AI helper may write (#385)."""
+AI_NUDGE_MAX: Final = 0.05
+"""Largest `Candidate.ai_nudge` in size: a fraction of the candidate's own score (#385)."""
 
 
 def _aware_utc(value: datetime) -> datetime:
@@ -193,8 +200,18 @@ class Candidate(_Model):
     # `display_score` also when no signal could be graded.
     display_score: int | None = Field(default=None, ge=0, le=100, exclude_if=lambda v: v is None)
     grades: CandidateGrades | None = Field(default=None, exclude_if=lambda v: v is None)
+    # The optional AI helper's one-line summary of the moment (#385); omitted when the helper
+    # was off, failed or gave none, and the UI shows `reason` instead.
+    ai_summary: str | None = Field(
+        default=None, min_length=1, max_length=AI_SUMMARY_MAX_CHARS, exclude_if=lambda v: v is None
+    )
+    # The AI helper's score nudge (#385), already included in `score`: the score before it was
+    # ``score - ai_nudge * |score before|``. Omitted when the helper didn't nudge this moment.
+    ai_nudge: FiniteFloat | None = Field(
+        default=None, ge=-AI_NUDGE_MAX, le=AI_NUDGE_MAX, exclude_if=lambda v: v is None
+    )
 
-    @field_validator("title", "reason")
+    @field_validator("title", "reason", "ai_summary")
     @classmethod
     def _non_blank_optional(cls, value: str | None) -> str | None:
         if value is not None and not value.strip():
@@ -264,6 +281,22 @@ class Activity(_Model):
         series = self.chat if self.chat is not None else self.loudness
         assert series is not None
         return len(series)
+
+
+class AiHelperInfo(_Model):
+    """How the optional AI helper (#385, api-contract.md § 4.1) went for this analysis.
+
+    Never holds the key, the endpoint URL or any text that was sent.
+    """
+
+    provider: str = Field(min_length=1)
+    model: str = Field(min_length=1)
+    state: AiHelperState
+    n_requests: int = Field(ge=0)
+    n_summaries: int = Field(ge=0)
+    n_nudged: int = Field(ge=0)
+    # A short, plain reason when `state` is "failed" or some requests failed; else None.
+    message: str | None = Field(default=None, min_length=1, exclude_if=lambda v: v is None)
 
 
 class AnalysisRange(_Model):
@@ -476,6 +509,9 @@ class AnalysisResult(_Model):
     # (#47, docs/ml/scores-and-grades.md § 3a), which follows the rank. Omitted otherwise: the
     # grade-based score of § 3b (the chat_loudness fallback, a flat VOD, older files).
     display_score_is_model_rating: bool | None = Field(default=None, exclude_if=lambda v: v is None)
+    # Set when the optional AI helper (#385) ran for this analysis, whether or not it worked.
+    # Omitted when it was off, so results without it are unchanged.
+    ai_helper: AiHelperInfo | None = Field(default=None, exclude_if=lambda v: v is None)
 
     def without_walkthrough_fields(self) -> Self:
         """Return a copy omitting the #354 walkthrough fields for pre-#354 Python ``1.1`` readers.
@@ -537,6 +573,10 @@ class AnalysisResult(_Model):
                 raise ValueError("rank must be 1..N in array order")
             if candidate.end_s > self.vod.duration_s:
                 raise ValueError(f"candidate {candidate.candidate_id} ends after the VOD")
+        if self.ai_helper is None and any(
+            c.ai_summary is not None or c.ai_nudge is not None for c in self.candidates
+        ):
+            raise ValueError("ai_summary and ai_nudge need ai_helper")
         keys = [rank_key(c) for c in self.candidates]
         if keys != sorted(keys):
             raise ValueError("candidates must be ordered by score, then start_s, then ID")

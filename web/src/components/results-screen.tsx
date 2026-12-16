@@ -396,6 +396,14 @@ function ResultsView({
     key: warning.code,
     message: warning.message,
   }));
+  // The optional AI helper (#385) was on but its call failed: the usual reasons show instead.
+  const aiHelper = result.ai_helper;
+  if (aiHelper?.state === "failed") {
+    notes.push({
+      key: "ai_helper_failed",
+      message: `The AI helper didn't add summaries this time, so the usual reasons show. ${aiHelper.message ?? ""}`,
+    });
+  }
   // Finished clips that don't look exactly as asked (a split layout without a facecam, or a
   // layout or caption style the server no longer offers, § 6.1a): one plain entry per kind
   // here ("No facecam was found in clips 2–10, so they use a center crop."), and each clip's
