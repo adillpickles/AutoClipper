@@ -851,6 +851,159 @@ def test_list_jobs_paginates_newest_first_and_filters_by_query_and_state(tmp_pat
         assert bad_param.json()["error"]["code"] == "invalid_request"
 
 
+def _set_channel(
+    service: MockService,
+    job_id: str,
+    *,
+    broadcaster_id: str | None,
+    login: str | None,
+    name: str | None = None,
+    avatar: str | None = None,
+    video_id: str | None = None,
+) -> None:
+    """Give a job the channel (and for YouTube, the `yt-` video ID) a test needs."""
+    record = service._jobs[job_id]  # pyright: ignore[reportPrivateUsage]
+    record.broadcaster_id = broadcaster_id
+    record.broadcaster_login = login
+    record.broadcaster_display_name = name
+    record.profile_image_url = avatar
+    if video_id is not None:
+        record.video_id = video_id
+
+
+def _channel_jobs(service: MockService, client: TestClient) -> dict[str, str]:
+    """Six jobs, oldest first: Twitch "alpha" (three, one known only by login), Twitch "beta",
+    a YouTube channel whose handle is also "alpha", and one whose channel isn't known."""
+    jobs: dict[str, str] = {}
+    for index, name in enumerate(("a1", "b1", "a2", "yt", "unknown", "a3")):
+        vod = f"92000000{index:02d}"
+        jobs[name] = client.post(f"{API}/jobs", json={"vod": vod}).json()["job_id"]
+    _set_channel(service, jobs["a1"], broadcaster_id="111", login="alpha", name="Alpha")
+    _set_channel(service, jobs["b1"], broadcaster_id="222", login="beta", name="Beta")
+    _set_channel(service, jobs["a2"], broadcaster_id=None, login="Alpha")
+    _set_channel(
+        service,
+        jobs["yt"],
+        broadcaster_id="UCabcdefghijklmnopqrstuv",
+        login="alpha",
+        name="Alpha on YouTube",
+        video_id="yt-AbCdEfGhIjK",
+    )
+    _set_channel(service, jobs["unknown"], broadcaster_id=None, login=None)
+    _set_channel(
+        service,
+        jobs["a3"],
+        broadcaster_id="111",
+        login="alpha",
+        name="Alpha Renamed",
+        avatar="https://example.test/alpha.png",
+    )
+    return jobs
+
+
+def test_list_jobs_filters_by_channel_with_the_other_filters_and_the_cursor(
+    tmp_path: Path,
+) -> None:
+    service = _make_service(tmp_path, clock=_FakeClock())
+    with TestClient(create_app(service)) as client:
+        jobs = _channel_jobs(service, client)
+
+        def listed(**params: str) -> list[str]:
+            response = client.get(f"{API}/jobs", params=params)
+            assert response.status_code == 200, response.text
+            return [item["job_id"] for item in response.json()["items"]]
+
+        twitch_alpha = [jobs["a3"], jobs["a2"], jobs["a1"]]
+        # A Twitch login (any case) or broadcaster ID; never the YouTube channel with that handle.
+        assert listed(channel="alpha") == twitch_alpha
+        assert listed(channel="ALPHA") == twitch_alpha
+        assert listed(channel="111") == [jobs["a3"], jobs["a1"]]
+        assert listed(channel="yt:UCabcdefghijklmnopqrstuv") == [jobs["yt"]]
+        assert listed(channel="UCabcdefghijklmnopqrstuv") == []
+        assert listed(channel="none") == [jobs["unknown"]]
+        assert listed(channel="beta") == [jobs["b1"]]
+        assert listed(channel="nobody") == []
+        # Blank is no filter.
+        assert len(listed(channel=" ")) == 6
+
+        # Combined with `q`, `state` and the cursor.
+        assert listed(channel="alpha", q="9200000002") == [jobs["a2"]]
+        assert listed(channel="alpha", state="failed") == []
+        first = client.get(f"{API}/jobs", params={"channel": "alpha", "limit": 2}).json()
+        assert [item["job_id"] for item in first["items"]] == twitch_alpha[:2]
+        assert (first["total"], first["has_more"]) == (3, True)
+        rest = client.get(
+            f"{API}/jobs", params={"channel": "alpha", "limit": 2, "before": first["next_cursor"]}
+        ).json()
+        assert [item["job_id"] for item in rest["items"]] == twitch_alpha[2:]
+        assert (rest["total"], rest["has_more"], rest["next_cursor"]) == (3, False, None)
+
+        too_long = client.get(f"{API}/jobs", params={"channel": "x" * 129})
+        assert too_long.status_code == 422
+        assert too_long.json()["error"]["code"] == "invalid_request"
+
+
+def test_job_channels_summarize_the_library_by_channel(tmp_path: Path) -> None:
+    service = _make_service(tmp_path, clock=_FakeClock())
+    with TestClient(create_app(service)) as client:
+        jobs = _channel_jobs(service, client)
+        response = client.get(f"{API}/jobs/channels", params={"jobs_per_channel": 2})
+        assert response.status_code == 200, response.text
+        assert response.headers["cache-control"] == "no-store"
+        body = response.json()
+        assert body["total"] == 6
+        rows = [
+            (
+                item["key"],
+                item["channel"],
+                item["broadcaster_display_name"],
+                item["vod_count"],
+                [job["job_id"] for job in item["jobs"]],
+            )
+            for item in body["items"]
+        ]
+        # Newest channel first, the unknown one last; the login-only job joins its channel.
+        assert rows == [
+            ("111", "alpha", "Alpha Renamed", 3, [jobs["a3"], jobs["a2"]]),
+            (
+                "yt:UCabcdefghijklmnopqrstuv",
+                "yt:UCabcdefghijklmnopqrstuv",
+                "Alpha on YouTube",
+                1,
+                [jobs["yt"]],
+            ),
+            ("222", "beta", "Beta", 1, [jobs["b1"]]),
+            ("none", "none", None, 1, [jobs["unknown"]]),
+        ]
+        alpha = body["items"][0]
+        assert alpha["broadcaster_id"] == "111"
+        assert alpha["broadcaster_login"] == "alpha"
+        assert alpha["profile_image_url"] == "https://example.test/alpha.png"
+        assert (
+            alpha["latest_created_at"]
+            == client.get(f"{API}/jobs/{jobs['a3']}").json()["created_at"]
+        )
+
+        # Every channel's `channel` value lists exactly its jobs.
+        for item in body["items"]:
+            listed = client.get(f"{API}/jobs", params={"channel": item["channel"]}).json()
+            assert listed["total"] == item["vod_count"]
+
+        # No jobs by default, and the `q` and `state` filters narrow the counts.
+        plain = client.get(f"{API}/jobs/channels").json()
+        assert all(item["jobs"] == [] for item in plain["items"])
+        searched = client.get(f"{API}/jobs/channels", params={"q": "9200000001"}).json()
+        assert [(item["key"], item["vod_count"]) for item in searched["items"]] == [("222", 1)]
+        assert searched["total"] == 1
+        failed = client.get(f"{API}/jobs/channels", params={"state": "failed"}).json()
+        assert failed == {"items": [], "total": 0}
+
+        for params in ({"jobs_per_channel": 21}, {"jobs_per_channel": -1}, {"channel": "x"}):
+            invalid = client.get(f"{API}/jobs/channels", params=params)
+            assert invalid.status_code == 422
+            assert invalid.json()["error"]["code"] == "invalid_request"
+
+
 @pytest.mark.parametrize("delete_index", [0, 19])
 def test_list_jobs_cursor_survives_deleting_a_loaded_job(tmp_path: Path, delete_index: int) -> None:
     # Identical timestamps make creation sequence the pagination tie-breaker.

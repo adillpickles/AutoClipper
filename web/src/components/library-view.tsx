@@ -44,20 +44,20 @@ import {
   SERVER_UNREACHABLE_MESSAGE,
 } from "@/lib/api/client";
 import { onJobsChanged } from "@/lib/api/events";
-import type { JobSummary, State } from "@/lib/api/types";
+import type { JobChannel, JobSummary, State } from "@/lib/api/types";
 import {
   analysesLabel,
+  channelGroups,
   channelName,
   deleteJobs,
   libraryRowKey,
-  filterJobs,
-  groupByChannel,
   isDeletable,
   isJobOrRenderActive,
   jobDisplayTitle,
   jobHref,
   libraryUrl,
   loadAllJobs,
+  loadChannels,
   loadPages,
   loadStatusCounts,
   matchesChannel,
@@ -97,27 +97,56 @@ type LoadView =
 interface ListRequest {
   query: string;
   filter: StateFilter;
-  /** The `?channel=` value the jobs are narrowed to: a login, a broadcaster ID or `none`. */
-  channel: string | null;
   /**
-   * Work from the whole library (the index) instead of pages: By channel and narrowing to a
-   * channel need every analysis, since the API filters by text and state only (§ 3.7). The
-   * index loads once; filters, search and polls then work on it in the browser.
+   * The `?channel=` value the jobs are narrowed to: a login, a broadcaster ID, a YouTube
+   * channel's `yt:` key or `none`. The server filters by it (§ 3.7, #283).
    */
-  full: boolean;
+  channel: string | null;
+  /** By channel: the channel list with each channel's newest analyses (§ 3.7a), not pages. */
+  byChannel: boolean;
   generation: number;
   count: number;
 }
 
-type JobList = JobPage & { generation: number };
+/** The loaded analyses; By channel also has its channels, whose rows are among `items`. */
+type JobList = JobPage & { generation: number; channels: JobChannel[] | null };
 
-function isFull(layout: LibraryLayout, channel: string | null): boolean {
-  return layout === "channels" || channel !== null;
+/** The server's filters for a request (§ 3.7). */
+function listParams(request: ListRequest) {
+  return {
+    q: request.query || undefined,
+    state: request.filter === "all" ? undefined : request.filter,
+    channel: request.channel ?? undefined,
+  };
+}
+
+/**
+ * What a request shows: the first `count` matching analyses, or By channel, every channel
+ * with its newest analyses (all of them in `items`, for polls and dialogs).
+ */
+async function fetchList(
+  request: ListRequest,
+  count: number,
+): Promise<JobPage & { channels: JobChannel[] | null }> {
+  if (!request.byChannel) {
+    return { ...(await loadPages(listParams(request), count)), channels: null };
+  }
+  const { q, state } = listParams(request);
+  const response = await loadChannels(q ?? "", state);
+  return {
+    items: response.items.flatMap((channel) => channel.jobs),
+    total: response.total,
+    nextCursor: null,
+    channels: response.items,
+  };
 }
 
 /** Whether a job still belongs in the page it was loaded into. */
 function stillMatches(job: JobSummary, request: ListRequest): boolean {
   if (request.filter !== "all" && job.state !== request.filter) return false;
+  if (request.channel !== null && !matchesChannel(job, request.channel)) {
+    return false;
+  }
   return matchesQuery(job, request.query);
 }
 
@@ -143,7 +172,27 @@ function errorMessage(error: unknown, fallback: string): string {
   return error instanceof ApiRequestError ? error.error.message : fallback;
 }
 
-/** Put the filter and channel in the URL (dropping `?highlight=`). */
+/** Whether every analysis of the view is loaded (no more pages, every channel's row whole). */
+function isWhole(list: JobList): boolean {
+  return list.channels
+    ? list.items.length === list.total
+    : list.nextCursor === null;
+}
+
+/** The channels without the deleted analyses, and without channels that had only those. */
+function withoutJobs(
+  channels: readonly JobChannel[],
+  removed: ReadonlySet<string>,
+): JobChannel[] {
+  return channels.flatMap((channel) => {
+    const jobs = channel.jobs.filter((job) => !removed.has(job.job_id));
+    const gone = channel.jobs.length - jobs.length;
+    if (gone === 0) return [channel];
+    const vodCount = channel.vod_count - gone;
+    return vodCount > 0 ? [{ ...channel, jobs, vod_count: vodCount }] : [];
+  });
+}
+
 /** Why nothing shows, in plain words: the search, else the status filter or the channel. */
 function noMatchDescription(query: string, filter: StateFilter): string {
   if (query !== "") return `Nothing matches “${query}”.`;
@@ -161,22 +210,37 @@ function noMatchDescription(query: string, filter: StateFilter): string {
   }
 }
 
+/** Put the filter and channel in the URL (dropping `?highlight=`). */
 function writeUrl(filter: StateFilter, channel: string | null) {
   // Next.js keeps useSearchParams in step with history.replaceState, without a navigation.
   window.history.replaceState(null, "", libraryUrl({ state: filter, channel }));
 }
 
-/** The name and avatar of the channel a `?channel=` value names, from any of its jobs. */
+/**
+ * The name and avatar of the channel a `?channel=` value names: from its loaded analyses, else
+ * from the last channel list (By channel), else the value itself.
+ */
 function channelLabel(
-  index: readonly JobSummary[] | null,
+  items: readonly JobSummary[],
+  known: readonly JobChannel[],
   channel: string,
 ): ToolbarChannel {
   if (channel === NO_CHANNEL) {
     return { name: UNKNOWN_CHANNEL_NAME, avatarUrl: null, unknown: true };
   }
-  const job = index?.find((item) => matchesChannel(item, channel));
-  return job
-    ? { name: channelName(job), avatarUrl: job.profile_image_url ?? null }
+  const job = items.find((item) => matchesChannel(item, channel));
+  if (job) {
+    return { name: channelName(job), avatarUrl: job.profile_image_url ?? null };
+  }
+  const listed = known.find((item) => item.channel === channel);
+  return listed
+    ? {
+        name:
+          listed.broadcaster_display_name ||
+          listed.broadcaster_login ||
+          channel,
+        avatarUrl: listed.profile_image_url,
+      }
     : { name: channel, avatarUrl: null };
 }
 
@@ -215,7 +279,7 @@ export function LibraryView() {
       query: "",
       filter: urlFilter,
       channel: urlChannel,
-      full: isFull(layout, urlChannel),
+      byChannel: layout === "channels",
       generation: 0,
       count: PAGE_SIZE,
     };
@@ -229,13 +293,12 @@ export function LibraryView() {
     items: [],
     total: 0,
     nextCursor: null,
+    channels: null,
     generation: -1,
   });
   const { items, total, nextCursor } = list;
-  // Every analysis, while the view works from the whole library (`request.full`).
-  const [index, setIndex] = useState<JobSummary[] | null>(null);
-  // How many of the index's jobs are on screen; more come in as you scroll.
-  const [visible, setVisible] = useState(PAGE_SIZE);
+  // The channels By channel last listed, to name a channel picked from them.
+  const [knownChannels, setKnownChannels] = useState<readonly JobChannel[]>([]);
   const [counts, setCounts] = useState<StatusCounts | null>(null);
   const [countsNonce, setCountsNonce] = useState(0);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -269,7 +332,6 @@ export function LibraryView() {
 
   const requestRef = useRef(request);
   const listRef = useRef(list);
-  const indexRef = useRef<JobSummary[] | null>(null);
   const listRevision = useRef(0);
   const layoutRef = useRef(layout);
   // The list view to go back to from By channel.
@@ -284,39 +346,28 @@ export function LibraryView() {
   const focusAfter = useRef<string | null>(null);
 
   const commitList = useCallback(
-    (next: JobPage, generation: number, membershipChanged = true) => {
+    (
+      next: JobPage & { channels?: JobChannel[] | null },
+      generation: number,
+      membershipChanged = true,
+    ) => {
       if (membershipChanged) listRevision.current += 1;
-      listRef.current = { ...next, generation };
+      listRef.current = { channels: null, ...next, generation };
       setList(listRef.current);
+      if (next.channels) setKnownChannels(next.channels);
     },
     [],
   );
 
-  /** Show `next` (the whole library) filtered for `forRequest`. */
-  const showIndex = useCallback(
-    (next: JobSummary[], forRequest: ListRequest) => {
-      indexRef.current = next;
-      setIndex(next);
-      const { items: shown, counts: scoped } = filterJobs(next, forRequest);
-      commitList(
-        { items: shown, total: shown.length, nextCursor: null },
-        forRequest.generation,
-      );
-      setCounts(scoped);
-      setView({ kind: "loaded" });
-    },
-    [commitList],
-  );
-
   /**
-   * Start a new request. With the whole library already loaded, a new filter, search or
-   * channel is applied at once; otherwise it loads, behind a skeleton when what's on screen
-   * won't fit the answer.
+   * Start a new request. It loads behind a skeleton when what's on screen won't fit the answer
+   * (By channel and the lists of analyses look different); otherwise what's shown dims until
+   * the answer comes.
    */
   const reload = useCallback(
     (
       changes: Partial<Omit<ListRequest, "generation">> = {},
-      { skeleton = false, refetch = false, keepWindow = false } = {},
+      { skeleton = false } = {},
     ) => {
       const current = requestRef.current;
       const next: ListRequest = {
@@ -328,7 +379,6 @@ export function LibraryView() {
       setLoadingMore(false);
       setLoadMoreError(null);
       setPollOffline(false);
-      if (!keepWindow) setVisible(PAGE_SIZE);
       // A selection belongs to the view it was made in.
       if (
         next.query !== current.query ||
@@ -340,22 +390,16 @@ export function LibraryView() {
       }
       requestRef.current = next;
       setRequest(next);
-      if (!next.full) indexRef.current = null;
-      if (next.full && current.full && indexRef.current && !refetch) {
-        showIndex(indexRef.current, next);
-        return;
+      if (skeleton || next.byChannel !== current.byChannel) {
+        setView({ kind: "loading" });
       }
-      if (skeleton || next.full !== current.full) setView({ kind: "loading" });
     },
-    [showIndex],
+    [],
   );
 
   /** Reload what's shown without a skeleton, keeping as many rows as are loaded. */
   const refresh = useCallback(() => {
-    reload(
-      { count: Math.max(PAGE_SIZE, listRef.current.items.length) },
-      { refetch: true, keepWindow: true },
-    );
+    reload({ count: Math.max(PAGE_SIZE, listRef.current.items.length) });
     setCountsNonce((n) => n + 1);
   }, [reload]);
 
@@ -365,11 +409,11 @@ export function LibraryView() {
       setLayout(next);
       saveLibraryLayout(next);
       if (next !== "channels") lastJobLayout.current = next;
-      const nextChannel = next === "channels" ? null : channel;
-      const full = isFull(next, nextChannel);
+      const byChannel = next === "channels";
+      const nextChannel = byChannel ? null : channel;
       const current = requestRef.current;
-      if (full !== current.full || nextChannel !== current.channel) {
-        reload({ channel: nextChannel, full });
+      if (byChannel !== current.byChannel || nextChannel !== current.channel) {
+        reload({ channel: nextChannel, byChannel });
       }
     },
     [reload],
@@ -385,7 +429,7 @@ export function LibraryView() {
     reload({
       filter: urlFilter,
       channel: urlChannel,
-      full: isFull(layoutRef.current, urlChannel),
+      byChannel: layoutRef.current === "channels",
     });
   }, [urlFilter, urlChannel, reload, changeLayout]);
 
@@ -421,28 +465,18 @@ export function LibraryView() {
     return () => clearTimeout(timer);
   }, [searchInput, reload]);
 
-  // Load the list, unless the request was already answered from the index.
+  // Load the list: a page of analyses (narrowed by the server), or By channel's channels.
   useEffect(() => {
     if (!hydrated || listRef.current.generation === request.generation) return;
     let cancelled = false;
     const { generation } = request;
     const fresh = () =>
       !cancelled && requestRef.current.generation === generation;
-    const load = request.full
-      ? loadAllJobs({}).then((all) => {
-          if (fresh()) showIndex(all, request);
-        })
-      : loadPages(
-          {
-            q: request.query || undefined,
-            state: request.filter === "all" ? undefined : request.filter,
-          },
-          request.count,
-        ).then((page) => {
-          if (!fresh()) return;
-          commitList(page, generation);
-          setView({ kind: "loaded" });
-        });
+    const load = fetchList(request, request.count).then((page) => {
+      if (!fresh()) return;
+      commitList(page, generation);
+      setView({ kind: "loaded" });
+    });
     load.catch((error: unknown) => {
       if (!fresh()) return;
       setView({
@@ -453,14 +487,13 @@ export function LibraryView() {
     return () => {
       cancelled = true;
     };
-  }, [hydrated, request, commitList, showIndex]);
+  }, [hydrated, request, commitList]);
 
-  // The chips' counts when the list is paged: one small request per state.
-  const pagedCounts = hydrated && !request.full;
+  // The chips' counts: one small request per state, for the search and channel shown.
   useEffect(() => {
-    if (!pagedCounts) return;
+    if (!hydrated) return;
     let cancelled = false;
-    loadStatusCounts(request.query).then(
+    loadStatusCounts(request.query, request.channel).then(
       (next) => {
         if (!cancelled) setCounts(next);
       },
@@ -471,7 +504,7 @@ export function LibraryView() {
     return () => {
       cancelled = true;
     };
-  }, [pagedCounts, request.query, countsNonce]);
+  }, [hydrated, request.query, request.channel, countsNonce]);
 
   // Refresh when the app creates, re-analyzes or deletes a job elsewhere (the start page, the
   // results page); this page's own dialogs refresh where they act.
@@ -522,10 +555,8 @@ export function LibraryView() {
   }, [list, toast]);
 
   const settled = list.generation === request.generation;
-  // From the whole library, every active job is followed, so the chips' counts stay right.
-  const tracked = request.full ? (index ?? []) : items;
   const hasActive =
-    view.kind === "loaded" && settled && tracked.some(isJobOrRenderActive);
+    view.kind === "loaded" && settled && items.some(isJobOrRenderActive);
 
   useEffect(() => {
     if (!hasActive) return;
@@ -542,8 +573,9 @@ export function LibraryView() {
     async function pollOnce() {
       if (cancelled || requestRef.current.generation !== generation) return;
       const current = listRef.current;
-      const source = request.full ? (indexRef.current ?? []) : current.items;
-      const ids = source.filter(isJobOrRenderActive).map((job) => job.job_id);
+      const ids = current.items
+        .filter(isJobOrRenderActive)
+        .map((job) => job.job_id);
       if (ids.length === 0) return;
       const revision = listRevision.current;
       function isStale() {
@@ -560,67 +592,42 @@ export function LibraryView() {
         const replacedRow = updates.some((job) => job.library_row_job_id);
         const byId = new Map(updates.map((job) => [job.job_id, job]));
 
-        if (request.full && replacedRow) {
-          // Reload the index to include the replacement job and keep polling on failure.
-          const all = await loadAllJobs({});
+        const previous = new Map(
+          current.items.map((job) => [job.job_id, job.state]),
+        );
+        const changedMembership =
+          replacedRow ||
+          updates.length !== ids.length ||
+          updates.some((job) => !stillMatches(job, request));
+        if (changedMembership) {
+          // A tracked job was replaced, disappeared or moved out of the filter.
+          const page = await fetchList(
+            request,
+            Math.max(PAGE_SIZE, current.items.length),
+          );
           if (isStale()) return;
-          showIndex(all, request);
-        } else if (request.full) {
-          // The whole library is here: patch it in place, no reload.
-          const tracking = new Set(ids);
-          showIndex(
-            (indexRef.current ?? []).flatMap((job) => {
-              if (!tracking.has(job.job_id)) return [job];
-              const update = byId.get(job.job_id);
-              return update ? [update] : [];
-            }),
-            requestRef.current,
-          );
+          commitList(page, generation);
+          setCountsNonce((n) => n + 1);
         } else {
-          const previous = new Map(
-            current.items.map((job) => [job.job_id, job.state]),
+          commitList(
+            {
+              ...current,
+              items: current.items.map((job) => byId.get(job.job_id) ?? job),
+            },
+            generation,
+            false,
           );
-          const changedMembership =
-            replacedRow ||
-            updates.length !== ids.length ||
-            updates.some((job) => !stillMatches(job, request));
-          if (changedMembership) {
-            // A tracked job was replaced, disappeared or moved out of the filter.
-            const page = await loadPages(
-              {
-                q: request.query || undefined,
-                state: request.filter === "all" ? undefined : request.filter,
-              },
-              Math.max(PAGE_SIZE, current.items.length),
+          const moved = updates.filter(
+            (job) => previous.get(job.job_id) !== job.state,
+          );
+          if (moved.length > 0) {
+            setCounts((value) =>
+              moved.reduce(
+                (next, job) =>
+                  moveCount(next, previous.get(job.job_id) ?? null, job.state),
+                value,
+              ),
             );
-            if (isStale()) return;
-            commitList(page, generation);
-            setCountsNonce((n) => n + 1);
-          } else {
-            commitList(
-              {
-                ...current,
-                items: current.items.map((job) => byId.get(job.job_id) ?? job),
-              },
-              generation,
-              false,
-            );
-            const moved = updates.filter(
-              (job) => previous.get(job.job_id) !== job.state,
-            );
-            if (moved.length > 0) {
-              setCounts((value) =>
-                moved.reduce(
-                  (next, job) =>
-                    moveCount(
-                      next,
-                      previous.get(job.job_id) ?? null,
-                      job.state,
-                    ),
-                  value,
-                ),
-              );
-            }
           }
         }
 
@@ -645,27 +652,16 @@ export function LibraryView() {
       cancelled = true;
       timer?.();
     };
-  }, [hasActive, request, pollAttempt, commitList, showIndex]);
+  }, [hasActive, request, pollAttempt, commitList]);
 
   const handleLoadMore = useCallback(async () => {
     const { generation } = requestRef.current;
     const current = listRef.current;
     if (current.generation !== generation) return;
-    if (requestRef.current.full) {
-      // Everything is loaded already: just show the next 20.
-      setVisible((count) => count + PAGE_SIZE);
-      return;
-    }
-    if (!current.nextCursor) return;
+    if (requestRef.current.byChannel || !current.nextCursor) return;
     setLoadingMore(true);
     setLoadMoreError(null);
-    const params = {
-      q: requestRef.current.query || undefined,
-      state:
-        requestRef.current.filter === "all"
-          ? undefined
-          : requestRef.current.filter,
-    };
+    const params = listParams(requestRef.current);
     try {
       while (requestRef.current.generation === generation) {
         const loaded = listRef.current;
@@ -716,10 +712,8 @@ export function LibraryView() {
   }, [commitList]);
 
   const shownLayout = hydrated ? layout : "gallery";
-  const shown = request.full ? items.slice(0, visible) : items;
-  const hasMore =
-    shownLayout !== "channels" &&
-    (request.full ? visible < items.length : nextCursor !== null);
+  const shown = items;
+  const hasMore = shownLayout !== "channels" && nextCursor !== null;
 
   // Infinite scroll: show more once "Load more" comes near the screen. A fresh observer per
   // batch reports at once if the button is still in view after the batch arrives.
@@ -752,9 +746,9 @@ export function LibraryView() {
   }, [canLoadMore, shown.length, handleLoadMore]);
 
   // Find a highlighted job once the list has answered (adjusted while rendering, so no effect
-  // sets state): show enough of the whole library to reach it, then outline it; or, when the
-  // list answered without it (deleted, or an old link), stop looking and drop `?highlight=`
-  // from the URL (below), so the URL doesn't name a job that isn't coming.
+  // sets state) and outline it; or, when the list answered without it (deleted, or an old
+  // link), stop looking and drop `?highlight=` from the URL (below), so the URL doesn't name a
+  // job that isn't coming.
   const showsJobs = layout !== "channels" && view.kind === "loaded";
   if (highlight && showsJobs) {
     const position = items.findIndex((job) => job.job_id === highlight);
@@ -763,8 +757,6 @@ export function LibraryView() {
         setHighlight(null);
         setStaleHighlight((n) => n + 1);
       }
-    } else if (request.full && position >= visible) {
-      setVisible(Math.ceil((position + 1) / PAGE_SIZE) * PAGE_SIZE);
     } else {
       setFlashId(highlight);
       setHighlight(null);
@@ -825,23 +817,18 @@ export function LibraryView() {
 
   function clearChannel() {
     writeUrl(requestRef.current.filter, null);
-    reload({ channel: null, full: isFull(layoutRef.current, null) });
+    reload({ channel: null });
   }
 
   function clearFilters() {
     setSearchInput("");
     writeUrl("all", null);
-    reload({
-      query: "",
-      filter: "all",
-      channel: null,
-      full: isFull(layoutRef.current, null),
-    });
+    reload({ query: "", filter: "all", channel: null });
   }
 
   /**
-   * Take deleted jobs off the screen at once: from the whole library when it's loaded, else
-   * from the loaded pages, reloading them when the deleted jobs reach past what's loaded.
+   * Take deleted jobs off the screen at once, reloading when the deleted jobs reach past what's
+   * loaded. By channel always reloads after, to fill the channels' rows again.
    */
   function removeJobs(removedJobs: readonly JobSummary[]) {
     const removed = new Set(removedJobs.map((job) => job.job_id));
@@ -851,14 +838,6 @@ export function LibraryView() {
       if (![...value.keys()].some((id) => removed.has(id))) return value;
       return new Map([...value].filter(([id]) => !removed.has(id)));
     });
-
-    if (latest.full && indexRef.current) {
-      showIndex(
-        indexRef.current.filter((item) => !removed.has(item.job_id)),
-        latest,
-      );
-      return;
-    }
 
     const remaining = current.items.filter((item) => !removed.has(item.job_id));
     const removedHere = current.items.length - remaining.length;
@@ -872,6 +851,9 @@ export function LibraryView() {
           items: remaining,
           total: nextTotal,
           nextCursor: nextTotal > remaining.length ? current.nextCursor : null,
+          channels: current.channels
+            ? withoutJobs(current.channels, removed)
+            : null,
         },
         current.generation,
       );
@@ -884,6 +866,7 @@ export function LibraryView() {
 
     if (
       latest.generation !== current.generation ||
+      latest.byChannel ||
       (remaining.length === 0 && current.nextCursor) ||
       removedJobs.length > removedHere
     ) {
@@ -1033,9 +1016,7 @@ export function LibraryView() {
 
   // Dialogs show the job as the latest poll has it (a render that finished unblocks Delete).
   const live = (job: JobSummary) =>
-    (request.full ? (index ?? items) : items).find(
-      (item) => item.job_id === job.job_id,
-    ) ?? job;
+    items.find((item) => item.job_id === job.job_id) ?? job;
 
   function exitSelectMode() {
     setSelectMode(false);
@@ -1059,21 +1040,19 @@ export function LibraryView() {
   const viewReady = view.kind === "loaded" && settled && !searchPending;
 
   /**
-   * Every analysis of the current view: the loaded ones, or, while more pages wait, the whole
-   * view loaded at once. Null while the list is out of step with the view, when loading fails
-   * (a toast says so), or when the view changes meanwhile.
+   * Every analysis of the current view: the loaded ones, or, while more wait (more pages, or
+   * channels with more than their row), the whole view loaded at once. Null while the list is
+   * out of step with the view, when loading fails (a toast says so), or when the view changes
+   * meanwhile.
    */
   async function wholeView(): Promise<JobSummary[] | null> {
     const latest = requestRef.current;
     const current = listRef.current;
     if (!viewReady || current.generation !== latest.generation) return null;
-    if (latest.full || current.nextCursor === null) return current.items;
+    if (isWhole(current)) return current.items;
     setSelectBusy(true);
     try {
-      const all = await loadAllJobs({
-        q: latest.query || undefined,
-        state: latest.filter === "all" ? undefined : latest.filter,
-      });
+      const all = await loadAllJobs(listParams(latest));
       return requestRef.current.generation === latest.generation ? all : null;
     } catch (error) {
       toast.show(requestErrorMessage(error), { tone: "failed" });
@@ -1167,7 +1146,13 @@ export function LibraryView() {
     request.channel !== null;
   const libraryEmpty =
     view.kind === "loaded" && settled && items.length === 0 && !hasFilters;
-  const channels = shownLayout === "channels" ? groupByChannel(items) : [];
+  const channels =
+    shownLayout === "channels" && list.channels
+      ? channelGroups(
+          list.channels,
+          new Map(items.map((job) => [job.job_id, job])),
+        )
+      : [];
   // Each tile names its channel, except where the channel is already named above it.
   const showChannel = request.channel === null;
 
@@ -1176,7 +1161,7 @@ export function LibraryView() {
   const allSelected =
     selected.size > 0 &&
     (selectedAll ||
-      ((request.full || nextCursor === null) &&
+      (isWhole(list) &&
         deletableInView.length > 0 &&
         deletableInView.every((job) => selected.has(job.job_id))));
   const canSelect = view.kind === "loaded" && !libraryEmpty;
@@ -1203,7 +1188,9 @@ export function LibraryView() {
           counts={counts}
           onFilterChange={changeFilter}
           channel={
-            request.channel ? channelLabel(index, request.channel) : null
+            request.channel
+              ? channelLabel(items, knownChannels, request.channel)
+              : null
           }
           onClearChannel={clearChannel}
           layout={shownLayout}
@@ -1251,7 +1238,7 @@ export function LibraryView() {
             <Button
               variant="primary"
               size="md"
-              onClick={() => reload({}, { skeleton: true, refetch: true })}
+              onClick={() => reload({}, { skeleton: true })}
             >
               Try again
             </Button>

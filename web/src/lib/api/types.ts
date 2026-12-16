@@ -269,6 +269,11 @@ export interface ListJobsParams {
   before?: string;
   q?: string;
   state?: State;
+  /**
+   * Only this channel's jobs (#283): a Twitch login or broadcaster ID, a YouTube channel's
+   * `yt:<channel ID>`, or `none` for jobs without a known channel (§ 3.7).
+   */
+  channel?: string;
 }
 
 export interface JobCounts {
@@ -283,6 +288,34 @@ export interface JobListResponse {
   offset: number;
   has_more: boolean;
   next_cursor: string | null;
+}
+
+export interface ListJobChannelsParams {
+  q?: string;
+  state?: State;
+  /** How many of each channel's newest analyses to include, 0–20 (default 0). */
+  jobs_per_channel?: number;
+}
+
+/** One channel of the Library (§ 3.7a, #283). */
+export interface JobChannel {
+  /** Stable identity: the broadcaster ID (else login), `yt:<ID>` on YouTube, or `none`. */
+  key: string;
+  /** The `channel` filter value that lists its analyses: the Twitch login when known. */
+  channel: string;
+  broadcaster_id: string | null;
+  broadcaster_login: string | null;
+  broadcaster_display_name: string | null;
+  profile_image_url: string | null;
+  vod_count: number;
+  latest_created_at: string;
+  /** Its newest `jobs_per_channel` analyses, newest first. */
+  jobs: JobSummary[];
+}
+
+export interface JobChannelsResponse {
+  items: JobChannel[];
+  total: number;
 }
 
 export interface DeleteJobResponse {

@@ -3,20 +3,19 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiRequestError } from "@/lib/api/client";
 import type { JobListResponse, JobSummary, Progress } from "@/lib/api/types";
 import {
-  channelKey,
+  channelGroups,
   channelPageHref,
   countByState,
   coverHue,
   deleteJobs,
   failureReason,
-  filterJobs,
-  groupByChannel,
   isDeletable,
   jobDisplayTitle,
   jobHref,
   jobPercent,
   libraryUrl,
   loadAllJobs,
+  loadChannels,
   loadStatusCounts,
   matchesChannel,
   matchesQuery,
@@ -25,8 +24,9 @@ import {
   spokenStatus,
 } from "@/lib/library";
 
-const { listJobs, deleteJob } = vi.hoisted(() => ({
+const { listJobs, listJobChannels, deleteJob } = vi.hoisted(() => ({
   listJobs: vi.fn(),
+  listJobChannels: vi.fn(),
   deleteJob: vi.fn(),
 }));
 
@@ -35,7 +35,10 @@ vi.mock("@/lib/api/client", async () => {
     await vi.importActual<typeof import("@/lib/api/client")>(
       "@/lib/api/client",
     );
-  return { ...actual, getApiClient: () => ({ listJobs, deleteJob }) };
+  return {
+    ...actual,
+    getApiClient: () => ({ listJobs, listJobChannels, deleteJob }),
+  };
 });
 
 function job(overrides: Partial<JobSummary> = {}): JobSummary {
@@ -219,67 +222,6 @@ describe("filters", () => {
     expect(matchesChannel(unknown, NO_CHANNEL)).toBe(true);
     expect(matchesChannel(unknown, "user_002")).toBe(false);
   });
-
-  it("narrows a loaded library to a channel and search, then a state, counting before the state", () => {
-    const tracked = {
-      broadcaster_id: "1",
-      broadcaster_login: "user_002",
-      broadcaster_display_name: "user_002",
-    };
-    const library = [
-      job({ ...tracked, job_id: "j1", title: "Ranked grind", state: "done" }),
-      job({ ...tracked, job_id: "j2", title: "Ranked again", state: "failed" }),
-      job({ ...tracked, job_id: "j3", title: "Chatting", state: "running" }),
-      job({
-        job_id: "k1",
-        title: "Ranked with a friend",
-        broadcaster_id: "2",
-        broadcaster_login: "user_003",
-        broadcaster_display_name: "user_003",
-      }),
-    ];
-    const ids = (jobs: JobSummary[]) => jobs.map((item) => item.job_id);
-
-    const everything = filterJobs(library, {
-      query: "",
-      filter: "all",
-      channel: null,
-    });
-    expect(ids(everything.items)).toEqual(["j1", "j2", "j3", "k1"]);
-    expect(everything.counts).toEqual({
-      all: 4,
-      queued: 0,
-      running: 1,
-      done: 2,
-      failed: 1,
-    });
-
-    expect(
-      ids(
-        filterJobs(library, { query: "", filter: "all", channel: "user_002" })
-          .items,
-      ),
-    ).toEqual(["j1", "j2", "j3"]);
-
-    const searched = filterJobs(library, {
-      query: "ranked",
-      filter: "done",
-      channel: "user_002",
-    });
-    expect(ids(searched.items)).toEqual(["j1"]);
-    // The chips count each state within the channel and search, whatever the state filter.
-    expect(searched.counts).toEqual({
-      all: 2,
-      queued: 0,
-      running: 0,
-      done: 1,
-      failed: 1,
-    });
-
-    expect(
-      filterJobs(library, { query: "", filter: "queued", channel: "1" }).items,
-    ).toEqual([]);
-  });
 });
 
 describe("spokenStatus", () => {
@@ -335,38 +277,58 @@ describe("spokenStatus", () => {
   });
 });
 
-describe("groupByChannel", () => {
-  it("groups by broadcaster, newest first, with unknown channels last", () => {
-    const groups = groupByChannel([
-      job({
-        job_id: "a",
-        broadcaster_id: "1",
-        broadcaster_display_name: "user_002",
-        profile_image_url: "https://example.test/j.png",
-        created_at: "2026-11-27T10:00:00Z",
-      }),
-      job({
-        job_id: "b",
-        broadcaster_id: null,
-        broadcaster_display_name: null,
-        created_at: "2026-11-28T10:00:00Z",
-      }),
-      job({
-        job_id: "c",
-        broadcaster_id: "2",
-        broadcaster_display_name: "user_003",
-        created_at: "2026-11-26T10:00:00Z",
-      }),
-      job({
-        job_id: "d",
-        broadcaster_id: "1",
-        // Only the older job has the login; the card links with it all the same.
-        broadcaster_login: "user_002",
-        broadcaster_display_name: "user_002",
-        profile_image_url: null,
-        created_at: "2026-11-25T10:00:00Z",
-      }),
-    ]);
+describe("channelGroups", () => {
+  it("turns the server's channels into sections, swapping in polled analyses", () => {
+    const polled = job({ job_id: "a", state: "running" });
+    const groups = channelGroups(
+      [
+        {
+          key: "1",
+          channel: "user_002",
+          broadcaster_id: "1",
+          broadcaster_login: "user_002",
+          broadcaster_display_name: "User Two",
+          profile_image_url: "https://example.test/j.png",
+          vod_count: 30,
+          latest_created_at: "2026-11-27T10:00:00Z",
+          jobs: [job({ job_id: "a" }), job({ job_id: "d" })],
+        },
+        {
+          key: "2",
+          channel: "2",
+          broadcaster_id: "2",
+          broadcaster_login: null,
+          broadcaster_display_name: "user_003",
+          profile_image_url: null,
+          vod_count: 1,
+          latest_created_at: "2026-11-26T10:00:00Z",
+          jobs: [job({ job_id: "c" })],
+        },
+        {
+          key: "yt:UCabcdefghijklmnopqrstuv",
+          channel: "yt:UCabcdefghijklmnopqrstuv",
+          broadcaster_id: "UCabcdefghijklmnopqrstuv",
+          broadcaster_login: "samename",
+          broadcaster_display_name: "On YouTube",
+          profile_image_url: null,
+          vod_count: 1,
+          latest_created_at: "2026-11-25T10:00:00Z",
+          jobs: [],
+        },
+        {
+          key: NO_CHANNEL,
+          channel: NO_CHANNEL,
+          broadcaster_id: null,
+          broadcaster_login: null,
+          broadcaster_display_name: null,
+          profile_image_url: null,
+          vod_count: 1,
+          latest_created_at: "2026-11-28T10:00:00Z",
+          jobs: [job({ job_id: "b" })],
+        },
+      ],
+      new Map([["a", polled]]),
+    );
     expect(
       groups.map(({ key, param, name, avatarUrl, href, count, latestAt }) => ({
         key,
@@ -381,10 +343,11 @@ describe("groupByChannel", () => {
       {
         key: "1",
         param: "user_002",
-        name: "user_002",
+        name: "User Two",
         avatarUrl: "https://example.test/j.png",
         href: "/channels?channel=user_002",
-        count: 2,
+        // The channel's count, not how many of its analyses came along.
+        count: 30,
         latestAt: "2026-11-27T10:00:00Z",
       },
       {
@@ -398,6 +361,16 @@ describe("groupByChannel", () => {
         latestAt: "2026-11-26T10:00:00Z",
       },
       {
+        // The Channels page is Twitch's: a YouTube channel has none.
+        key: "yt:UCabcdefghijklmnopqrstuv",
+        param: "yt:UCabcdefghijklmnopqrstuv",
+        name: "On YouTube",
+        avatarUrl: null,
+        href: null,
+        count: 1,
+        latestAt: "2026-11-25T10:00:00Z",
+      },
+      {
         key: NO_CHANNEL,
         param: NO_CHANNEL,
         name: "Unknown channel",
@@ -407,21 +380,12 @@ describe("groupByChannel", () => {
         latestAt: "2026-11-28T10:00:00Z",
       },
     ]);
-    // Each channel keeps its analyses in the order given (newest first).
-    expect(
-      groups.map((group) => group.jobs.map((item) => item.job_id)),
-    ).toEqual([["a", "d"], ["c"], ["b"]]);
-  });
-
-  it("falls back to the login when there is no broadcaster ID", () => {
-    expect(
-      channelKey(job({ broadcaster_id: null, broadcaster_login: "user_002" })),
-    ).toBe("user_002");
+    expect(groups[0].jobs).toEqual([polled, job({ job_id: "d" })]);
   });
 });
 
 describe("requests", () => {
-  it("loads every page for grouping", async () => {
+  it("loads every page of a view", async () => {
     listJobs
       .mockResolvedValueOnce(page([job({ job_id: "a" })], 2, "after-a"))
       .mockResolvedValueOnce(page([job({ job_id: "b" })], 2));
@@ -454,13 +418,32 @@ describe("requests", () => {
     expect(listJobs).toHaveBeenCalledTimes(5);
     expect(listJobs).toHaveBeenCalledWith({
       q: "stream",
+      channel: undefined,
       state: "failed",
       limit: 1,
     });
     expect(listJobs).toHaveBeenCalledWith({
       q: "stream",
+      channel: undefined,
       state: undefined,
       limit: 1,
+    });
+
+    // Within a channel, the server counts only its analyses.
+    await loadStatusCounts("", "user_002");
+    expect(listJobs).toHaveBeenLastCalledWith(
+      expect.objectContaining({ q: undefined, channel: "user_002" }),
+    );
+  });
+
+  it("loads By channel's channels with a row of analyses each", async () => {
+    const response = { items: [], total: 0 };
+    listJobChannels.mockResolvedValue(response);
+    expect(await loadChannels("stream", "done")).toBe(response);
+    expect(listJobChannels).toHaveBeenCalledExactlyOnceWith({
+      q: "stream",
+      state: "done",
+      jobs_per_channel: 20,
     });
   });
 });

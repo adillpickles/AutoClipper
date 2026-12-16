@@ -39,8 +39,10 @@ import type {
   HighlightsVideo,
   Job,
   JobCounts,
+  JobChannelsResponse,
   JobListResponse,
   JobSummary,
+  ListJobChannelsParams,
   ListJobsParams,
   PreflightReport,
   ProfileSettings,
@@ -80,6 +82,8 @@ export interface ApiClient {
   listJobs(params?: ListJobsParams): Promise<JobListResponse>;
   /** `GET /jobs/active-counts`: count queued and running analyses (§ 3.7). */
   getJobCounts(): Promise<JobCounts>;
+  /** `GET /jobs/channels`: the Library's channels with their counts (§ 3.7a, #283). */
+  listJobChannels(params?: ListJobChannelsParams): Promise<JobChannelsResponse>;
   /** `POST /jobs/status`: look up the current summaries of specific jobs (§ 3.7). */
   getJobStatuses(jobIds: string[]): Promise<JobSummary[]>;
   /** `POST /uploads`: stream an already-downloaded VOD video file to the server (§ 3.1a). */

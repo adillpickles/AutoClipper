@@ -16,11 +16,13 @@ import { useEdgeFade } from "@/components/ui/edge-fade";
 import { IconButton } from "@/components/ui/icon-button";
 import { ChevronLeftIcon, ChevronRightIcon } from "@/components/ui/icons";
 import type { JobSummary } from "@/lib/api/types";
-import { NO_CHANNEL, vodsLabel, type ChannelGroup } from "@/lib/library";
+import {
+  CHANNEL_ROW_LIMIT,
+  NO_CHANNEL,
+  vodsLabel,
+  type ChannelGroup,
+} from "@/lib/library";
 import { usePrefersReducedMotion } from "@/lib/use-reduced-motion";
-
-/** How many of a channel's analyses its row shows; "Show all" narrows the library to the rest. */
-export const CHANNEL_ROW_LIMIT = 20;
 
 /** Whether a row that scrolls sideways has more before and after what's in view. */
 function useScrollEnds(element: HTMLElement | null) {
