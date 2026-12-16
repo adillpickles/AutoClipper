@@ -889,6 +889,11 @@ def analyze_vod(
         candidates = _timed(
             "polish_titles", lambda: polish_titles(explained, stats, title_polisher)
         )
+    display_name, broadcaster = _broadcaster(
+        vod.broadcaster_id, data_dir, tools, use_helix=not youtube
+    )
+    if broadcaster is not None and on_broadcaster is not None:
+        on_broadcaster(broadcaster)
     ai_info: AiHelperInfo | None = None
     if ai_helper is not None and candidates:
         helper = ai_helper
@@ -900,6 +905,7 @@ def analyze_vod(
                 video_id=video_id,
                 audio_wav=audio_wav,
                 speech_model=speech_model,
+                names=_channel_names(display_name, broadcaster),
             )
         except Exception as exc:  # optional: the helper never fails the analysis
             log.warning("AI helper: no chat text for it (%s)", type(exc).__name__)
@@ -912,11 +918,6 @@ def analyze_vod(
             ),
         )
         candidates, ai_info = outcome.candidates, outcome.info
-    display_name, broadcaster = _broadcaster(
-        vod.broadcaster_id, data_dir, tools, use_helix=not youtube
-    )
-    if broadcaster is not None and on_broadcaster is not None:
-        on_broadcaster(broadcaster)
     result = AnalysisResult(
         generated_at=clock(),
         vod=VodSummary(
@@ -1049,6 +1050,7 @@ def _moment_texts(
     video_id: str,
     audio_wav: Path | None,
     speech_model: str,
+    names: Sequence[str] = (),
 ) -> list[MomentText]:
     """The AI helper's text for the top candidates: chat lines and any cached transcript.
 
@@ -1078,11 +1080,19 @@ def _moment_texts(
                 transcript = clean_transcript(" ".join(word.text for word in words))
         texts.append(
             MomentText(
-                chat=chat_lines(messages, candidate.start_s, candidate.end_s),
+                chat=chat_lines(messages, candidate.start_s, candidate.end_s, names=names),
                 transcript=transcript,
             )
         )
     return texts
+
+
+def _channel_names(display_name: str, broadcaster: Broadcaster | None) -> tuple[str, ...]:
+    """The channel's display name and login, redacted from the AI helper's chat text (#385)."""
+    names = [display_name]
+    if broadcaster is not None:
+        names += [broadcaster.login, broadcaster.display_name]
+    return tuple(dict.fromkeys(name for name in names if name))
 
 
 def _require_vod_meta(catalog: dict[tuple[str, str], CatalogEntry], video_id: str) -> None:
