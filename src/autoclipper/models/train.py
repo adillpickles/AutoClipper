@@ -24,6 +24,7 @@ import logging
 import platform
 import shutil
 import tempfile
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final, Literal
@@ -110,6 +111,7 @@ def train(
     run_id: str,
     force: bool = False,
     validation_streamer: str | None = None,
+    exclude_streamers: Sequence[str] = (),
 ) -> Path:
     """Train the configured scorer and save the run; returns the run folder.
 
@@ -122,12 +124,16 @@ def train(
         validation_streamer: Validate on this one of the fold's training or validation
             streamers instead, and train on the other three (#346's rotation). The fold's test
             streamer can't be chosen and stays unused.
+        exclude_streamers: Training streamers to leave out as well; their rows are never read.
+            For out-of-sample scores inside a rotation (exp-010's nested base models): train
+            without the rotation's validation streamer and validate on another one.
 
     Raises:
         ValueError: The dataset is missing, changed or can't be trained on (no positive
             windows, a bad parameter, an unknown feature to exclude),
-            `validation_streamer` isn't one of the fold's training or validation streamers, or
-            it is given with `config.train_on_validation`.
+            `validation_streamer` isn't one of the fold's training or validation streamers, it
+            is given with `config.train_on_validation`, or `exclude_streamers` names a streamer
+            that isn't training or leaves none.
         RunExistsError: The run folder exists and `force` is false.
     """
     validate_version(config.dataset_version)
@@ -150,6 +156,8 @@ def train(
             "val": [],
             "test": list(fold["test"]),
         }
+    if exclude_streamers:
+        fold = without_training_streamers(fold, exclude_streamers)
 
     # Only the training and validation streamers' rows are loaded (`autoclipper.labels.allowed`).
     tables = _load_tables(root, config.dataset_version, manifest, fold["train"] + fold["val"])
@@ -253,6 +261,24 @@ def rotate_validation(fold: dict[str, list[str]], validation: str) -> dict[str, 
         "val": [validation],
         "test": list(fold["test"]),
     }
+
+
+def without_training_streamers(
+    fold: dict[str, list[str]], excluded: Sequence[str]
+) -> dict[str, list[str]]:
+    """`fold` with `excluded` taken out of its training streamers; the rest is kept as it is.
+
+    Raises:
+        ValueError: A streamer in `excluded` isn't one of the fold's training streamers, or
+            none would be left to train on.
+    """
+    unknown = sorted(set(excluded) - set(fold["train"]))
+    if unknown:
+        raise ValueError("exclude_streamers must name the fold's training streamers")
+    kept = [s for s in fold["train"] if s not in set(excluded)]
+    if not kept:
+        raise ValueError("exclude_streamers leaves no training streamer")
+    return {"train": kept, "val": list(fold["val"]), "test": list(fold["test"])}
 
 
 def _read_json(path: Path) -> dict:

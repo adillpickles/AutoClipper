@@ -1,0 +1,2513 @@
+{
+  "bootstrap": {
+    "confidence": 0.95,
+    "resamples": 1000,
+    "unit": "vod"
+  },
+  "clip_position": "end",
+  "config": {
+    "base": {
+      "model": "lightgbm",
+      "params": {
+        "colsample_bytree": 0.8,
+        "learning_rate": 0.05,
+        "min_child_samples": 20,
+        "n_estimators": 200,
+        "num_leaves": 15,
+        "reg_lambda": 1.0,
+        "subsample": 0.8
+      }
+    },
+    "blend_weights": [
+      0.0,
+      0.1,
+      0.25,
+      0.5,
+      1.0
+    ],
+    "blends": {
+      "speech_blend": {
+        "speech": "shortlist_z"
+      },
+      "speech_blend_raw": {
+        "speech": "raw"
+      }
+    },
+    "candidate_params": {
+      "half_peak": 0.5,
+      "max_len_s": 45.0,
+      "max_signals": 3,
+      "min_gap_s": 60.0,
+      "min_len_s": 20.0,
+      "post_s": 10.0,
+      "pre_s": 20.0,
+      "shortlist_k": 50,
+      "signal_columns": [
+        "chat_msg_rate_z",
+        "chat_unique_rate_z",
+        "chat_msg_rate_rz",
+        "chat_msg_rate_lead1",
+        "chat_msg_rate_lead2",
+        "audio_rms_max_z",
+        "audio_rms_rz"
+      ],
+      "signal_min": 1.0,
+      "smooth_windows": 3
+    },
+    "dataset_version": "v1",
+    "decision": {
+      "reference": "lightgbm_5seed",
+      "row": "speech_blend"
+    },
+    "exclude_features": [],
+    "experiment_id": "exp-010-speech-features",
+    "feature_families": [
+      "chat",
+      "audio"
+    ],
+    "fold": 0,
+    "headline_metric": "top_clip_recall_at_10",
+    "random_seed_range": [
+      0,
+      99
+    ],
+    "reranker_params": {
+      "c": 1.0,
+      "max_iter": 1000
+    },
+    "reranker_target": "top_clip",
+    "rerankers": {
+      "base_rerank": {
+        "base_score": true,
+        "speech": "none"
+      },
+      "speech_only": {
+        "base_score": false,
+        "speech": "shortlist_z"
+      },
+      "speech_rerank": {
+        "base_score": true,
+        "speech": "shortlist_z"
+      },
+      "speech_rerank_raw": {
+        "base_score": true,
+        "speech": "raw"
+      }
+    },
+    "seed": 0,
+    "speech": {
+      "keywords": "configs/speech_keywords.yaml",
+      "keywords_version": 1,
+      "pad_s": 2.0,
+      "top_n": 50,
+      "whisper_model": "base"
+    },
+    "training_seeds": [
+      0,
+      1,
+      2,
+      3,
+      4
+    ]
+  },
+  "dataset_manifest_sha256": "780857d889c9ce48a88d6f1ce17d048b023843d89e645af2228ec47a8ad0e0ec",
+  "decision": {
+    "metric": "top_clip_recall_at_10",
+    "reference": "lightgbm_5seed",
+    "row": "speech_blend",
+    "verdict": "no clear difference"
+  },
+  "diagnostics": {
+    "blend_weights": {
+      "speech_blend": [
+        1.0,
+        0.0,
+        1.0,
+        0.0
+      ],
+      "speech_blend_raw": [
+        0.5,
+        0.1,
+        1.0,
+        1.0
+      ]
+    },
+    "feature_auc": {
+      "any_moment": {
+        "score": {
+          "ci_high": 0.688037473077,
+          "ci_low": 0.574333675649,
+          "mean": 0.633317900523,
+          "n_vods": 15
+        },
+        "speech_exclaim_density": {
+          "ci_high": 0.533628009025,
+          "ci_low": 0.41218313251,
+          "mean": 0.478944980952,
+          "n_vods": 15
+        },
+        "speech_exclaim_density_sz": {
+          "ci_high": 0.533628009025,
+          "ci_low": 0.41218313251,
+          "mean": 0.478944980952,
+          "n_vods": 15
+        },
+        "speech_frac": {
+          "ci_high": 0.638897763975,
+          "ci_low": 0.408550226883,
+          "mean": 0.521584082884,
+          "n_vods": 15
+        },
+        "speech_frac_sz": {
+          "ci_high": 0.638897763975,
+          "ci_low": 0.408550226883,
+          "mean": 0.521584082884,
+          "n_vods": 15
+        },
+        "speech_keyword_rate": {
+          "ci_high": 0.647536171736,
+          "ci_low": 0.440507048969,
+          "mean": 0.543538229454,
+          "n_vods": 15
+        },
+        "speech_keyword_rate_sz": {
+          "ci_high": 0.647536171736,
+          "ci_low": 0.440507048969,
+          "mean": 0.543538229454,
+          "n_vods": 15
+        },
+        "speech_peak_loudness_align": {
+          "ci_high": 0.644934990455,
+          "ci_low": 0.44994521665,
+          "mean": 0.547240864327,
+          "n_vods": 15
+        },
+        "speech_peak_loudness_align_sz": {
+          "ci_high": 0.644934990455,
+          "ci_low": 0.44994521665,
+          "mean": 0.547240864327,
+          "n_vods": 15
+        },
+        "speech_question_density": {
+          "ci_high": 0.583092383798,
+          "ci_low": 0.375220010579,
+          "mean": 0.4788302419,
+          "n_vods": 15
+        },
+        "speech_question_density_sz": {
+          "ci_high": 0.583092383798,
+          "ci_low": 0.375220010579,
+          "mean": 0.4788302419,
+          "n_vods": 15
+        },
+        "speech_word_rate": {
+          "ci_high": 0.653682725774,
+          "ci_low": 0.421259526068,
+          "mean": 0.53548438107,
+          "n_vods": 15
+        },
+        "speech_word_rate_sz": {
+          "ci_high": 0.653682725774,
+          "ci_low": 0.421259526068,
+          "mean": 0.53548438107,
+          "n_vods": 15
+        }
+      },
+      "top_clip": {
+        "score": {
+          "ci_high": 0.627691433272,
+          "ci_low": 0.527276239364,
+          "mean": 0.576279037485,
+          "n_vods": 20
+        },
+        "speech_exclaim_density": {
+          "ci_high": 0.554626036428,
+          "ci_low": 0.487140588642,
+          "mean": 0.520469762451,
+          "n_vods": 20
+        },
+        "speech_exclaim_density_sz": {
+          "ci_high": 0.554626036428,
+          "ci_low": 0.487140588642,
+          "mean": 0.520469762451,
+          "n_vods": 20
+        },
+        "speech_frac": {
+          "ci_high": 0.668540825355,
+          "ci_low": 0.496493566139,
+          "mean": 0.58130390796,
+          "n_vods": 20
+        },
+        "speech_frac_sz": {
+          "ci_high": 0.668540825355,
+          "ci_low": 0.496493566139,
+          "mean": 0.58130390796,
+          "n_vods": 20
+        },
+        "speech_keyword_rate": {
+          "ci_high": 0.607557977575,
+          "ci_low": 0.473278240855,
+          "mean": 0.544648646796,
+          "n_vods": 20
+        },
+        "speech_keyword_rate_sz": {
+          "ci_high": 0.607557977575,
+          "ci_low": 0.473278240855,
+          "mean": 0.544648646796,
+          "n_vods": 20
+        },
+        "speech_peak_loudness_align": {
+          "ci_high": 0.566985162211,
+          "ci_low": 0.489571977756,
+          "mean": 0.529382896476,
+          "n_vods": 20
+        },
+        "speech_peak_loudness_align_sz": {
+          "ci_high": 0.566985162211,
+          "ci_low": 0.489571977756,
+          "mean": 0.529382896476,
+          "n_vods": 20
+        },
+        "speech_question_density": {
+          "ci_high": 0.572478364263,
+          "ci_low": 0.448675531188,
+          "mean": 0.510172363667,
+          "n_vods": 20
+        },
+        "speech_question_density_sz": {
+          "ci_high": 0.572478364263,
+          "ci_low": 0.448675531188,
+          "mean": 0.510172363667,
+          "n_vods": 20
+        },
+        "speech_word_rate": {
+          "ci_high": 0.631456072527,
+          "ci_low": 0.472900492839,
+          "mean": 0.551907140329,
+          "n_vods": 20
+        },
+        "speech_word_rate_sz": {
+          "ci_high": 0.631456072527,
+          "ci_low": 0.472900492839,
+          "mean": 0.551907140329,
+          "n_vods": 20
+        }
+      }
+    },
+    "label_rates": {
+      "any_moment": 0.937,
+      "top_clip": 0.162
+    },
+    "mean_coefficients": {
+      "base_rerank": {
+        "base_score_sz": 0.11662977342
+      },
+      "speech_blend": {
+        "speech_exclaim_density_sz": 0.062883095149,
+        "speech_frac_sz": 0.384411493215,
+        "speech_keyword_rate_sz": 0.090928133623,
+        "speech_peak_loudness_align_sz": -0.084925720753,
+        "speech_question_density_sz": -0.039030390615,
+        "speech_word_rate_sz": -0.076810243804
+      },
+      "speech_blend_raw": {
+        "speech_exclaim_density": 0.130064405518,
+        "speech_frac": 0.413828222537,
+        "speech_keyword_rate": 0.169783536207,
+        "speech_peak_loudness_align": -0.113788798369,
+        "speech_question_density": -0.026485485466,
+        "speech_word_rate": -0.048916730375
+      },
+      "speech_only": {
+        "speech_exclaim_density_sz": 0.062883095149,
+        "speech_frac_sz": 0.384411493215,
+        "speech_keyword_rate_sz": 0.090928133623,
+        "speech_peak_loudness_align_sz": -0.084925720753,
+        "speech_question_density_sz": -0.039030390615,
+        "speech_word_rate_sz": -0.076810243804
+      },
+      "speech_rerank": {
+        "base_score_sz": 0.094035769367,
+        "speech_exclaim_density_sz": 0.064170044965,
+        "speech_frac_sz": 0.365418626682,
+        "speech_keyword_rate_sz": 0.082417225602,
+        "speech_peak_loudness_align_sz": -0.071669808583,
+        "speech_question_density_sz": -0.04142500602,
+        "speech_word_rate_sz": -0.073557093689
+      },
+      "speech_rerank_raw": {
+        "base_score_sz": 0.07516042962,
+        "speech_exclaim_density": 0.132701811551,
+        "speech_frac": 0.390276650311,
+        "speech_keyword_rate": 0.164310790725,
+        "speech_peak_loudness_align": -0.10095993426,
+        "speech_question_density": -0.022996162191,
+        "speech_word_rate": -0.041265880306
+      }
+    },
+    "note": "describe the features; decide nothing",
+    "speech": {
+      "candidates": 1000,
+      "candidates_with_features": 1000,
+      "candidates_without_words": 21,
+      "mean_candidate_length_s": 44.775,
+      "speech_exclaim_density": {
+        "mean": 0.007182107622,
+        "quartiles": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      "speech_frac": {
+        "mean": 0.453184833333,
+        "quartiles": [
+          0.302555555556,
+          0.468444444444,
+          0.606652777778
+        ]
+      },
+      "speech_keyword_rate": {
+        "mean": 0.034588888889,
+        "quartiles": [
+          0.0,
+          0.022222222222,
+          0.044444444444
+        ]
+      },
+      "speech_peak_loudness_align": {
+        "mean": 0.801320942168,
+        "quartiles": [
+          0.722888978643,
+          1.0,
+          1.0
+        ]
+      },
+      "speech_question_density": {
+        "mean": 0.029981699991,
+        "quartiles": [
+          0.0,
+          0.018605053652,
+          0.04
+        ]
+      },
+      "speech_word_rate": {
+        "mean": 1.682702777778,
+        "quartiles": [
+          1.044444444444,
+          1.644444444444,
+          2.333333333333
+        ]
+      }
+    }
+  },
+  "feature_versions": {
+    "features_audio": [
+      "audio-v1"
+    ],
+    "features_chat": [
+      "chat-v2+lexicon-v2"
+    ]
+  },
+  "inputs": {
+    "shortlist_candidates": 4000,
+    "shortlists": 80,
+    "shortlists_sha256": "cc2064dfa7d7d56b7407ee1711a6c742b603cad4d2d464f3d1d93ea5d56b1ea4",
+    "speech_features_sha256": "512096a0ab558a3c957f9d24f69e4727193de282e18d602f8764ab80faf0a7ac"
+  },
+  "k": 10,
+  "label_rules_version": "v1",
+  "pooled": {
+    "paired": {
+      "lightgbm_5seed": {
+        "base_rerank": {
+          "hit_rate_at_10": {
+            "ci_high": 0.035,
+            "ci_low": -0.04,
+            "mean": -0.005,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 0,
+            "streamers_worse": 1,
+            "vods_better": 1,
+            "vods_worse": 2
+          },
+          "ndcg_at_10": {
+            "ci_high": -0.010477038495,
+            "ci_low": -0.134753124953,
+            "mean": -0.063171625559,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 0,
+            "streamers_worse": 1,
+            "vods_better": 0,
+            "vods_worse": 5
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.0,
+            "ci_low": -0.141770833333,
+            "mean": -0.0625,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 0,
+            "streamers_worse": 1,
+            "vods_better": 0,
+            "vods_worse": 3
+          }
+        },
+        "shortlist_random": {
+          "hit_rate_at_10": {
+            "ci_high": 0.0395775,
+            "ci_low": -0.03435125,
+            "mean": 0.00215,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 1,
+            "streamers_worse": 3,
+            "vods_better": 11,
+            "vods_worse": 9
+          },
+          "ndcg_at_10": {
+            "ci_high": -0.008845503875,
+            "ci_low": -0.197465784755,
+            "mean": -0.089550480344,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 1,
+            "streamers_worse": 3,
+            "vods_better": 6,
+            "vods_worse": 14
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": -0.06313125,
+            "ci_low": -0.196333333333,
+            "mean": -0.128525,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 0,
+            "streamers_worse": 4,
+            "vods_better": 5,
+            "vods_worse": 15
+          }
+        },
+        "speech_blend": {
+          "hit_rate_at_10": {
+            "ci_high": 0.02,
+            "ci_low": -0.02,
+            "mean": 0.0,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 1,
+            "streamers_worse": 1,
+            "vods_better": 2,
+            "vods_worse": 2
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.026674913437,
+            "ci_low": -0.068863717507,
+            "mean": -0.016826505627,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 1,
+            "streamers_worse": 1,
+            "vods_better": 5,
+            "vods_worse": 5
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.092520833333,
+            "ci_low": -0.0491875,
+            "mean": 0.020833333333,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 1,
+            "streamers_worse": 1,
+            "vods_better": 5,
+            "vods_worse": 3
+          }
+        },
+        "speech_blend_raw": {
+          "hit_rate_at_10": {
+            "ci_high": -0.01,
+            "ci_low": -0.095,
+            "mean": -0.045,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 0,
+            "streamers_worse": 3,
+            "vods_better": 1,
+            "vods_worse": 7
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.022415138187,
+            "ci_low": -0.127780003932,
+            "mean": -0.047536857423,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 0,
+            "streamers_worse": 4,
+            "vods_better": 7,
+            "vods_worse": 13
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.084166666667,
+            "ci_low": -0.083354166667,
+            "mean": -0.001666666667,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 2,
+            "streamers_worse": 2,
+            "vods_better": 5,
+            "vods_worse": 5
+          }
+        },
+        "speech_only": {
+          "hit_rate_at_10": {
+            "ci_high": -0.005,
+            "ci_low": -0.115125,
+            "mean": -0.06,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 0,
+            "streamers_worse": 4,
+            "vods_better": 4,
+            "vods_worse": 9
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.048613676553,
+            "ci_low": -0.210259159912,
+            "mean": -0.073262364562,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 1,
+            "streamers_worse": 3,
+            "vods_better": 8,
+            "vods_worse": 12
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.042520833333,
+            "ci_low": -0.193375,
+            "mean": -0.0775,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 1,
+            "streamers_worse": 3,
+            "vods_better": 6,
+            "vods_worse": 8
+          }
+        },
+        "speech_rerank": {
+          "hit_rate_at_10": {
+            "ci_high": 0.0,
+            "ci_low": -0.1,
+            "mean": -0.05,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 1,
+            "streamers_worse": 3,
+            "vods_better": 2,
+            "vods_worse": 11
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.005695154393,
+            "ci_low": -0.199024199163,
+            "mean": -0.091323525552,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 1,
+            "streamers_worse": 3,
+            "vods_better": 6,
+            "vods_worse": 14
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": -0.0183125,
+            "ci_low": -0.232541666667,
+            "mean": -0.120833333333,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 1,
+            "streamers_worse": 3,
+            "vods_better": 3,
+            "vods_worse": 8
+          }
+        },
+        "speech_rerank_raw": {
+          "hit_rate_at_10": {
+            "ci_high": 0.01,
+            "ci_low": -0.135,
+            "mean": -0.055,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 1,
+            "streamers_worse": 3,
+            "vods_better": 4,
+            "vods_worse": 10
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.024623993705,
+            "ci_low": -0.209290841676,
+            "mean": -0.078728988357,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 1,
+            "streamers_worse": 3,
+            "vods_better": 9,
+            "vods_worse": 11
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.028354166667,
+            "ci_low": -0.225,
+            "mean": -0.094166666667,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 1,
+            "streamers_worse": 3,
+            "vods_better": 4,
+            "vods_worse": 7
+          }
+        }
+      },
+      "shortlist_random": {
+        "base_rerank": {
+          "hit_rate_at_10": {
+            "ci_high": 0.03046125,
+            "ci_low": -0.0460075,
+            "mean": -0.00715,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "vods_better": 9,
+            "vods_worse": 11
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.128718170144,
+            "ci_low": -0.04876091227,
+            "mean": 0.026378854785,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 2,
+            "streamers_worse": 2,
+            "vods_better": 9,
+            "vods_worse": 11
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.1318375,
+            "ci_low": -0.013668541667,
+            "mean": 0.066025,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "vods_better": 14,
+            "vods_worse": 6
+          }
+        },
+        "lightgbm_5seed": {
+          "hit_rate_at_10": {
+            "ci_high": 0.03435125,
+            "ci_low": -0.0395775,
+            "mean": -0.00215,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "vods_better": 9,
+            "vods_worse": 11
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.197465784755,
+            "ci_low": 0.008845503875,
+            "mean": 0.089550480344,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "vods_better": 14,
+            "vods_worse": 6
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.196333333333,
+            "ci_low": 0.06313125,
+            "mean": 0.128525,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 4,
+            "streamers_worse": 0,
+            "vods_better": 15,
+            "vods_worse": 5
+          }
+        },
+        "speech_blend": {
+          "hit_rate_at_10": {
+            "ci_high": 0.03785125,
+            "ci_low": -0.04375125,
+            "mean": -0.00215,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "vods_better": 9,
+            "vods_worse": 11
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.173671448553,
+            "ci_low": 0.002785967479,
+            "mean": 0.072723974717,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "vods_better": 14,
+            "vods_worse": 6
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.200572916667,
+            "ci_low": 0.102912708333,
+            "mean": 0.149358333333,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 4,
+            "streamers_worse": 0,
+            "vods_better": 18,
+            "vods_worse": 2
+          }
+        },
+        "speech_blend_raw": {
+          "hit_rate_at_10": {
+            "ci_high": -0.0071925,
+            "ci_low": -0.09031,
+            "mean": -0.04715,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 1,
+            "streamers_worse": 3,
+            "vods_better": 6,
+            "vods_worse": 14
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.101960623098,
+            "ci_low": -0.011206140415,
+            "mean": 0.042013622921,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 3,
+            "streamers_worse": 1,
+            "vods_better": 13,
+            "vods_worse": 7
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.210844166667,
+            "ci_low": 0.048420416667,
+            "mean": 0.126858333333,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 4,
+            "streamers_worse": 0,
+            "vods_better": 14,
+            "vods_worse": 6
+          }
+        },
+        "speech_only": {
+          "hit_rate_at_10": {
+            "ci_high": -0.0243975,
+            "ci_low": -0.10315,
+            "mean": -0.06215,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 0,
+            "streamers_worse": 4,
+            "vods_better": 6,
+            "vods_worse": 14
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.09690988646,
+            "ci_low": -0.046537200235,
+            "mean": 0.016288115782,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 2,
+            "streamers_worse": 2,
+            "vods_better": 9,
+            "vods_worse": 11
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.130066041667,
+            "ci_low": -0.033202916667,
+            "mean": 0.051025,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 4,
+            "streamers_worse": 0,
+            "vods_better": 12,
+            "vods_worse": 8
+          }
+        },
+        "speech_rerank": {
+          "hit_rate_at_10": {
+            "ci_high": -0.020895,
+            "ci_low": -0.084705,
+            "mean": -0.05215,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 0,
+            "streamers_worse": 4,
+            "vods_better": 6,
+            "vods_worse": 14
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.07255007668,
+            "ci_low": -0.068122516011,
+            "mean": -0.001773045208,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 2,
+            "streamers_worse": 2,
+            "vods_better": 8,
+            "vods_worse": 12
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.0833025,
+            "ci_low": -0.064935,
+            "mean": 0.007691666667,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 2,
+            "streamers_worse": 2,
+            "vods_better": 9,
+            "vods_worse": 11
+          }
+        },
+        "speech_rerank_raw": {
+          "hit_rate_at_10": {
+            "ci_high": -0.00144625,
+            "ci_low": -0.11891125,
+            "mean": -0.05715,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 0,
+            "streamers_worse": 4,
+            "vods_better": 7,
+            "vods_worse": 13
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.06545317908,
+            "ci_low": -0.035278566909,
+            "mean": 0.010821491987,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 2,
+            "streamers_worse": 2,
+            "vods_better": 8,
+            "vods_worse": 12
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.138060416667,
+            "ci_low": -0.063622083333,
+            "mean": 0.034358333333,
+            "n_streamers": 4,
+            "n_vods": 20,
+            "streamers_better": 2,
+            "streamers_worse": 2,
+            "vods_better": 11,
+            "vods_worse": 9
+          }
+        }
+      }
+    },
+    "population": {
+      "moments": 2099,
+      "shortlist_candidates": 1000,
+      "streamers": 4,
+      "vods": 20
+    },
+    "scorers": {
+      "base_rerank": {
+        "excluded_vods": {},
+        "metrics": {
+          "hit_rate_at_10": {
+            "ci_high": 0.905125,
+            "ci_low": 0.82,
+            "mean": 0.865,
+            "n_vods": 20
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.299286743336,
+            "ci_low": 0.112851270748,
+            "mean": 0.195735815125,
+            "n_vods": 20
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.480104166667,
+            "ci_low": 0.2933125,
+            "mean": 0.383333333333,
+            "n_vods": 20
+          }
+        }
+      },
+      "lightgbm_5seed": {
+        "excluded_vods": {},
+        "metrics": {
+          "hit_rate_at_10": {
+            "ci_high": 0.91,
+            "ci_low": 0.825,
+            "mean": 0.87,
+            "n_vods": 20
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.367790842886,
+            "ci_low": 0.163027522196,
+            "mean": 0.258907440684,
+            "n_vods": 20
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.555,
+            "ci_low": 0.355,
+            "mean": 0.445833333333,
+            "n_vods": 20
+          }
+        }
+      },
+      "shortlist_random": {
+        "excluded_vods": {},
+        "metrics": {
+          "hit_rate_at_10": {
+            "ci_high": 0.90435625,
+            "ci_low": 0.83839375,
+            "mean": 0.87215,
+            "n_vods": 20
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.227964195683,
+            "ci_low": 0.122452584624,
+            "mean": 0.169356960341,
+            "n_vods": 20
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.401455625,
+            "ci_low": 0.252154791667,
+            "mean": 0.317308333333,
+            "n_vods": 20
+          }
+        }
+      },
+      "speech_blend": {
+        "excluded_vods": {},
+        "metrics": {
+          "hit_rate_at_10": {
+            "ci_high": 0.915,
+            "ci_low": 0.82,
+            "mean": 0.87,
+            "n_vods": 20
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.343272640215,
+            "ci_low": 0.155282160419,
+            "mean": 0.242080935057,
+            "n_vods": 20
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.572520833333,
+            "ci_low": 0.389145833333,
+            "mean": 0.466666666667,
+            "n_vods": 20
+          }
+        }
+      },
+      "speech_blend_raw": {
+        "excluded_vods": {},
+        "metrics": {
+          "hit_rate_at_10": {
+            "ci_high": 0.88,
+            "ci_low": 0.765,
+            "mean": 0.825,
+            "n_vods": 20
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.298558099416,
+            "ci_low": 0.140256289081,
+            "mean": 0.211370583262,
+            "n_vods": 20
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.582520833333,
+            "ci_low": 0.336666666667,
+            "mean": 0.444166666667,
+            "n_vods": 20
+          }
+        }
+      },
+      "speech_only": {
+        "excluded_vods": {},
+        "metrics": {
+          "hit_rate_at_10": {
+            "ci_high": 0.865,
+            "ci_low": 0.75,
+            "mean": 0.81,
+            "n_vods": 20
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.276649157785,
+            "ci_low": 0.108646007983,
+            "mean": 0.185645076122,
+            "n_vods": 20
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.491666666667,
+            "ci_low": 0.259958333333,
+            "mean": 0.368333333333,
+            "n_vods": 20
+          }
+        }
+      },
+      "speech_rerank": {
+        "excluded_vods": {},
+        "metrics": {
+          "hit_rate_at_10": {
+            "ci_high": 0.87,
+            "ci_low": 0.77,
+            "mean": 0.82,
+            "n_vods": 20
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.241141015222,
+            "ci_low": 0.095073156684,
+            "mean": 0.167583915132,
+            "n_vods": 20
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.410875,
+            "ci_low": 0.2458125,
+            "mean": 0.325,
+            "n_vods": 20
+          }
+        }
+      },
+      "speech_rerank_raw": {
+        "excluded_vods": {},
+        "metrics": {
+          "hit_rate_at_10": {
+            "ci_high": 0.875,
+            "ci_low": 0.739875,
+            "mean": 0.815,
+            "n_vods": 20
+          },
+          "ndcg_at_10": {
+            "ci_high": 0.248623685801,
+            "ci_low": 0.112670376802,
+            "mean": 0.180178452327,
+            "n_vods": 20
+          },
+          "top_clip_recall_at_10": {
+            "ci_high": 0.4691875,
+            "ci_low": 0.244979166667,
+            "mean": 0.351666666667,
+            "n_vods": 20
+          }
+        }
+      }
+    }
+  },
+  "rotations": [
+    {
+      "blends": {
+        "speech_blend": {
+          "inner_top_clip_recall_at_10": {
+            "0": 0.314444444444,
+            "0.1": 0.323333333333,
+            "0.25": 0.385555555556,
+            "0.5": 0.393333333333,
+            "1": 0.394444444444
+          },
+          "weight": 1.0
+        },
+        "speech_blend_raw": {
+          "inner_top_clip_recall_at_10": {
+            "0": 0.314444444444,
+            "0.1": 0.323333333333,
+            "0.25": 0.375555555556,
+            "0.5": 0.385555555556,
+            "1": 0.372222222222
+          },
+          "weight": 0.5
+        }
+      },
+      "coefficients": {
+        "base_rerank": {
+          "base_score_sz": 0.146449943559
+        },
+        "speech_blend": {
+          "speech_exclaim_density_sz": 0.098958399479,
+          "speech_frac_sz": 0.521411991986,
+          "speech_keyword_rate_sz": -0.044714615662,
+          "speech_peak_loudness_align_sz": -0.076972228267,
+          "speech_question_density_sz": -0.10363514844,
+          "speech_word_rate_sz": -0.093753756539
+        },
+        "speech_blend_raw": {
+          "speech_exclaim_density": 0.147070878463,
+          "speech_frac": 0.426701282151,
+          "speech_keyword_rate": 0.090715160498,
+          "speech_peak_loudness_align": -0.042948715553,
+          "speech_question_density": -0.14123911336,
+          "speech_word_rate": 0.002040549553
+        },
+        "speech_only": {
+          "speech_exclaim_density_sz": 0.098958399479,
+          "speech_frac_sz": 0.521411991986,
+          "speech_keyword_rate_sz": -0.044714615662,
+          "speech_peak_loudness_align_sz": -0.076972228267,
+          "speech_question_density_sz": -0.10363514844,
+          "speech_word_rate_sz": -0.093753756539
+        },
+        "speech_rerank": {
+          "base_score_sz": 0.129674637641,
+          "speech_exclaim_density_sz": 0.091838299918,
+          "speech_frac_sz": 0.512309474003,
+          "speech_keyword_rate_sz": -0.055081276306,
+          "speech_peak_loudness_align_sz": -0.078169550307,
+          "speech_question_density_sz": -0.107470027596,
+          "speech_word_rate_sz": -0.087695571185
+        },
+        "speech_rerank_raw": {
+          "base_score_sz": 0.111230379521,
+          "speech_exclaim_density": 0.139270323034,
+          "speech_frac": 0.416072108735,
+          "speech_keyword_rate": 0.079901079791,
+          "speech_peak_loudness_align": -0.04433808281,
+          "speech_question_density": -0.142161311212,
+          "speech_word_rate": 0.009584101481
+        }
+      },
+      "population": {
+        "moments": 554,
+        "shortlist_candidates": 250,
+        "vods": 5
+      },
+      "reranker_training": {
+        "candidates": 750,
+        "positives": 114,
+        "vods": 15
+      },
+      "rotation": 0,
+      "scorers": {
+        "base_rerank": {
+          "excluded_vods": {},
+          "metrics": {
+            "hit_rate_at_10": {
+              "ci_high": 0.98,
+              "ci_low": 0.9,
+              "mean": 0.94,
+              "n_vods": 5
+            },
+            "ndcg_at_10": {
+              "ci_high": 0.178867092043,
+              "ci_low": 0.02858095173,
+              "mean": 0.100036013698,
+              "n_vods": 5
+            },
+            "top_clip_recall_at_10": {
+              "ci_high": 0.45,
+              "ci_low": 0.1,
+              "mean": 0.26,
+              "n_vods": 5
+            }
+          }
+        },
+        "lightgbm_5seed": {
+          "excluded_vods": {},
+          "metrics": {
+            "hit_rate_at_10": {
+              "ci_high": 0.98,
+              "ci_low": 0.9,
+              "mean": 0.94,
+              "n_vods": 5
+            },
+            "ndcg_at_10": {
+              "ci_high": 0.178867092043,
+              "ci_low": 0.02858095173,
+              "mean": 0.100036013698,
+              "n_vods": 5
+            },
+            "top_clip_recall_at_10": {
+              "ci_high": 0.45,
+              "ci_low": 0.1,
+              "mean": 0.26,
+              "n_vods": 5
+            }
+          }
+        },
+        "shortlist_random": {
+          "excluded_vods": {},
+          "metrics": {
+            "hit_rate_at_10": {
+              "ci_high": 0.953,
+              "ci_low": 0.83892,
+              "mean": 0.9044,
+              "n_vods": 5
+            },
+            "ndcg_at_10": {
+              "ci_high": 0.176565104848,
+              "ci_low": 0.09726437676,
+              "mean": 0.139023410468,
+              "n_vods": 5
+            },
+            "top_clip_recall_at_10": {
+              "ci_high": 0.3374,
+              "ci_low": 0.1394,
+              "mean": 0.2359,
+              "n_vods": 5
+            }
+          }
+        },
+        "speech_blend": {
+          "excluded_vods": {},
+          "metrics": {
+            "hit_rate_at_10": {
+              "ci_high": 0.98,
+              "ci_low": 0.86,
+              "mean": 0.92,
+              "n_vods": 5
+            },
+            "ndcg_at_10": {
+              "ci_high": 0.192697866793,
+              "ci_low": 0.062700016184,
+              "mean": 0.120769705648,
+              "n_vods": 5
+            },
+            "top_clip_recall_at_10": {
+              "ci_high": 0.44,
+              "ci_low": 0.28,
+              "mean": 0.36,
+              "n_vods": 5
+            }
+          }
+        },
+        "speech_blend_raw": {
+          "excluded_vods": {},
+          "metrics": {
+            "hit_rate_at_10": {
+              "ci_high": 0.98,
+              "ci_low": 0.9,
+              "mean": 0.94,
+              "n_vods": 5
+            },
+            "ndcg_at_10": {
+              "ci_high": 0.141633980743,
+              "ci_low": 0.053876746187,
+              "mean": 0.097447799838,
+              "n_vods": 5
+            },
+            "top_clip_recall_at_10": {
+              "ci_high": 0.44,
+              "ci_low": 0.13,
+              "mean": 0.31,
+              "n_vods": 5
+            }
+          }
+        },
+        "speech_only": {
+          "excluded_vods": {},
+          "metrics": {
+            "hit_rate_at_10": {
+              "ci_high": 0.94,
+              "ci_low": 0.82,
+              "mean": 0.88,
+              "n_vods": 5
+            },
+            "ndcg_at_10": {
+              "ci_high": 0.441634529181,
+              "ci_low": 0.062055889097,
+              "mean": 0.201246828759,
+              "n_vods": 5
+            },
+            "top_clip_recall_at_10": {
+              "ci_high": 0.43,
+              "ci_low": 0.23,
+              "mean": 0.32,
+              "n_vods": 5
+            }
+          }
+        },
+        "speech_rerank": {
+          "excluded_vods": {},
+          "metrics": {
+            "hit_rate_at_10": {
+              "ci_high": 0.96,
+              "ci_low": 0.78,
+              "mean": 0.88,
+              "n_vods": 5
+            },
+            "ndcg_at_10": {
+              "ci_high": 0.303912471631,
+              "ci_low": 0.073356992689,
+              "mean": 0.158038454705,
+              "n_vods": 5
+            },
+            "top_clip_recall_at_10": {
+              "ci_high": 0.43,
+              "ci_low": 0.23,
+              "mean": 0.32,
+              "n_vods": 5
+            }
+          }
+        },
+        "speech_rerank_raw": {
+          "excluded_vods": {},
+          "metrics": {
+            "hit_rate_at_10": {
+              "ci_high": 0.98,
+              "ci_low": 0.82,
+              "mean": 0.9,
+              "n_vods": 5
+            },
+            "ndcg_at_10": {
+              "ci_high": 0.318941118161,
+              "ci_low": 0.096964685385,
+              "mean": 0.183980157127,
+              "n_vods": 5
+            },
+            "top_clip_recall_at_10": {
+              "ci_high": 0.57,
+              "ci_low": 0.23,
+              "mean": 0.37,
+              "n_vods": 5
+            }
+          }
+        }
+      },
+      "validation": "saved fold 0's validation streamer"
+    },
+    {
+      "blends": {
+        "speech_blend": {
+          "inner_top_clip_recall_at_10": {
+            "0": 0.42,
+            "0.1": 0.412222222222,
+            "0.25": 0.39,
+            "0.5": 0.394444444444,
+            "1": 0.381111111111
+          },
+          "weight": 0.0
+        },
+        "speech_blend_raw": {
+          "inner_top_clip_recall_at_10": {
+            "0": 0.42,
+            "0.1": 0.425555555556,
+            "0.25": 0.403333333333,
+            "0.5": 0.416666666667,
+            "1": 0.394444444444
+          },
+          "weight": 0.1
+        }
+      },
+      "coefficients": {
+        "base_rerank": {
+          "base_score_sz": 0.287982839663
+        },
+        "speech_blend": {
+          "speech_exclaim_density_sz": 0.030734848881,
+          "speech_frac_sz": 0.375294241025,
+          "speech_keyword_rate_sz": 0.164098951622,
+          "speech_peak_loudness_align_sz": -0.23877642749,
+          "speech_question_density_sz": -0.000230455601,
+          "speech_word_rate_sz": 0.083283556508
+        },
+        "speech_blend_raw": {
+          "speech_exclaim_density": 0.020019087474,
+          "speech_frac": 0.496613814847,
+          "speech_keyword_rate": 0.214877118663,
+          "speech_peak_loudness_align": -0.340613413665,
+          "speech_question_density": 0.066200258181,
+          "speech_word_rate": 0.11557046821
+        },
+        "speech_only": {
+          "speech_exclaim_density_sz": 0.030734848881,
+          "speech_frac_sz": 0.375294241025,
+          "speech_keyword_rate_sz": 0.164098951622,
+          "speech_peak_loudness_align_sz": -0.23877642749,
+          "speech_question_density_sz": -0.000230455601,
+          "speech_word_rate_sz": 0.083283556508
+        },
+        "speech_rerank": {
+          "base_score_sz": 0.208953952519,
+          "speech_exclaim_density_sz": 0.027742326152,
+          "speech_frac_sz": 0.342529890295,
+          "speech_keyword_rate_sz": 0.153583263064,
+          "speech_peak_loudness_align_sz": -0.195912384871,
+          "speech_question_density_sz": 0.000653261301,
+          "speech_word_rate_sz": 0.065387184719
+        },
+        "speech_rerank_raw": {
+          "base_score_sz": 0.191491161151,
+          "speech_exclaim_density": 0.021240318159,
+          "speech_frac": 0.455484676785,
+          "speech_keyword_rate": 0.207282762581,
+          "speech_peak_loudness_align": -0.296083477845,
+          "speech_question_density": 0.070759921045,
+          "speech_word_rate": 0.112531443951
+        }
+      },
+      "population": {
+        "moments": 760,
+        "shortlist_candidates": 250,
+        "vods": 5
+      },
+      "reranker_training": {
+        "candidates": 750,
+        "positives": 144,
+        "vods": 15
+      },
+      "rotation": 1,
+      "scorers": {
+        "base_rerank": {
+          "excluded_vods": {},
+          "metrics": {
+            "hit_rate_at_10": {
+              "ci_high": 0.96,
+              "ci_low": 0.84,
+              "mean": 0.9,
+              "n_vods": 5
+            },
+            "ndcg_at_10": {
+              "ci_high": 0.190689597234,
+              "ci_low": 0.040477270712,
+              "mean": 0.102723895733,
+              "n_vods": 5
+            },
+            "top_clip_recall_at_10": {
+              "ci_high": 0.53,
+              "ci_low": 0.25,
+              "mean": 0.383333333333,
+              "n_vods": 5
+            }
+          }
+        },
+        "lightgbm_5seed": {
+          "excluded_vods": {},
+          "metrics": {
+            "hit_rate_at_10": {
+              "ci_high": 0.96,
+              "ci_low": 0.84,
+              "mean": 0.9,
+              "n_vods": 5
+            },
+            "ndcg_at_10": {
+              "ci_high": 0.190689597234,
+              "ci_low": 0.040477270712,
+              "mean": 0.102723895733,
+              "n_vods": 5
+            },
+            "top_clip_recall_at_10": {
+              "ci_high": 0.53,
+              "ci_low": 0.25,
+              "mean": 0.383333333333,
+              "n_vods": 5
+            }
+          }
+        },
+        "shortlist_random": {
+          "excluded_vods": {},
+          "metrics": {
+            "hit_rate_at_10": {
+              "ci_high": 0.9482,
+              "ci_low": 0.805,
+              "mean": 0.8862,
+              "n_vods": 5
+            },
+            "ndcg_at_10": {
+              "ci_high": 0.175701203257,
+              "ci_low": 0.036213319309,
+              "mean": 0.094700967805,
+              "n_vods": 5
+            },
+            "top_clip_recall_at_10": {
+              "ci_high": 0.30805,
+              "ci_low": 0.1432,
+              "mean": 0.23,
+              "n_vods": 5
+            }
+          }
+        },
+        "speech_blend": {
+          "excluded_vods": {},
+          "metrics": {
+            "hit_rate_at_10": {
+              "ci_high": 0.96,
+              "ci_low": 0.84,
+              "mean": 0.9,
+              "n_vods": 5
+            },
+            "ndcg_at_10": {
+              "ci_high": 0.190689597234,
+              "ci_low": 0.040477270712,
+              "mean": 0.102723895733,
+              "n_vods": 5
+            },
+            "top_clip_recall_at_10": {
+              "ci_high": 0.53,
+              "ci_low": 0.25,
+              "mean": 0.383333333333,
+              "n_vods": 5
+            }
+          }
+        },
+        "speech_blend_raw": {
+          "excluded_vods": {},
+          "metrics": {
+            "hit_rate_at_10": {
+              "ci_high": 0.96,
+              "ci_low": 0.78,
+              "mean": 0.88,
+              "n_vods": 5
+            },
+            "ndcg_at_10": {
+              "ci_high": 0.189064970886,
+              "ci_low": 0.029613376884,
+              "mean": 0.09655367679,
+              "n_vods": 5
+            },
+            "top_clip_recall_at_10": {
+              "ci_high": 0.53,
+              "ci_low": 0.15,
+              "mean": 0.343333333333,
+              "n_vods": 5
+            }
+          }
+        },
+        "speech_only": {
+          "excluded_vods": {},
+          "metrics": {
+            "hit_rate_at_10": {
+              "ci_high": 0.96,
+              "ci_low": 0.68,
+              "mean": 0.82,
+              "n_vods": 5
+            },
+            "ndcg_at_10": {
+              "ci_high": 0.18507602387,
+              "ci_low": 0.016386930865,
+              "mean": 0.083367655682,
+              "n_vods": 5
+            },
+            "top_clip_recall_at_10": {
+              "ci_high": 0.426666666667,
+              "ci_low": 0.05,
+              "mean": 0.236666666667,
+              "n_vods": 5
+            }
+          }
+        },
+        "speech_rerank": {
+          "excluded_vods": {},
+          "metrics": {
+            "hit_rate_at_10": {
+              "ci_high": 0.94,
+              "ci_low": 0.76,
+              "mean": 0.84,
+              "n_vods": 5
+            },
+            "ndcg_at_10": {
+              "ci_high": 0.057858410966,
+              "ci_low": 0.010443083143,
+              "mean": 0.033875946331,
+              "n_vods": 5
+            },
+            "top_clip_recall_at_10": {
+              "ci_high": 0.45,
+              "ci_low": 0.04,
+              "mean": 0.223333333333,
+              "n_vods": 5
+            }
+          }
+        },
+        "speech_rerank_raw": {
+          "excluded_vods": {},
+          "metrics": {
+            "hit_rate_at_10": {
+              "ci_high": 0.92,
+              "ci_low": 0.7,
+              "mean": 0.82,
+              "n_vods": 5
+            },
+            "ndcg_at_10": {
+              "ci_high": 0.116388500905,
+              "ci_low": 0.00563031189,
+              "mean": 0.056967033455,
+              "n_vods": 5
+            },
+            "top_clip_recall_at_10": {
+              "ci_high": 0.48,
+              "ci_low": 0.0,
+              "mean": 0.213333333333,
+              "n_vods": 5
+            }
+          }
+        }
+      },
+      "validation": "saved fold 1's validation streamer"
+    },
+    {
+      "blends": {
+        "speech_blend": {
+          "inner_top_clip_recall_at_10": {
+            "0": 0.231111111111,
+            "0.1": 0.231111111111,
+            "0.25": 0.217777777778,
+            "0.5": 0.231111111111,
+            "1": 0.236666666667
+          },
+          "weight": 1.0
+        },
+        "speech_blend_raw": {
+          "inner_top_clip_recall_at_10": {
+            "0": 0.231111111111,
+            "0.1": 0.231111111111,
+            "0.25": 0.234444444444,
+            "0.5": 0.244444444444,
+            "1": 0.253333333333
+          },
+          "weight": 1.0
+        }
+      },
+      "coefficients": {
+        "base_rerank": {
+          "base_score_sz": -0.142557819005
+        },
+        "speech_blend": {
+          "speech_exclaim_density_sz": 0.113966930658,
+          "speech_frac_sz": 0.518057321753,
+          "speech_keyword_rate_sz": 0.101580951178,
+          "speech_peak_loudness_align_sz": 0.012198647858,
+          "speech_question_density_sz": -0.017388380688,
+          "speech_word_rate_sz": -0.205548605723
+        },
+        "speech_blend_raw": {
+          "speech_exclaim_density": 0.164625694521,
+          "speech_frac": 0.564406844114,
+          "speech_keyword_rate": 0.1955882844,
+          "speech_peak_loudness_align": 0.046382613253,
+          "speech_question_density": 0.046581129612,
+          "speech_word_rate": -0.304428347624
+        },
+        "speech_only": {
+          "speech_exclaim_density_sz": 0.113966930658,
+          "speech_frac_sz": 0.518057321753,
+          "speech_keyword_rate_sz": 0.101580951178,
+          "speech_peak_loudness_align_sz": 0.012198647858,
+          "speech_question_density_sz": -0.017388380688,
+          "speech_word_rate_sz": -0.205548605723
+        },
+        "speech_rerank": {
+          "base_score_sz": -0.131140383222,
+          "speech_exclaim_density_sz": 0.138243687652,
+          "speech_frac_sz": 0.50540186049,
+          "speech_keyword_rate_sz": 0.100138866358,
+          "speech_peak_loudness_align_sz": 0.003998214081,
+          "speech_question_density_sz": -0.011745111264,
+          "speech_word_rate_sz": -0.197128624645
+        },
+        "speech_rerank_raw": {
+          "base_score_sz": -0.152305346099,
+          "speech_exclaim_density": 0.19128424445,
+          "speech_frac": 0.551977047157,
+          "speech_keyword_rate": 0.199221112145,
+          "speech_peak_loudness_align": 0.035277070022,
+          "speech_question_density": 0.062066279483,
+          "speech_word_rate": -0.301903464049
+        }
+      },
+      "population": {
+        "moments": 430,
+        "shortlist_candidates": 250,
+        "vods": 5
+      },
+      "reranker_training": {
+        "candidates": 750,
+        "positives": 86,
+        "vods": 15
+      },
+      "rotation": 2,
+      "scorers": {
+        "base_rerank": {
+          "excluded_vods": {},
+          "metrics": {
+            "hit_rate_at_10": {
+              "ci_high": 0.84,
+              "ci_low": 0.66,
+              "mean": 0.74,
+              "n_vods": 5
+            },
+            "ndcg_at_10": {
+              "ci_high": 0.29614612665,
+              "ci_low": 0.049070924613,
+              "mean": 0.170384646573,
+              "n_vods": 5
+            },
+            "top_clip_recall_at_10": {
+              "ci_high": 0.583333333333,
+              "ci_low": 0.133333333333,
+              "mean": 0.356666666667,
+              "n_vods": 5
+            }
+          }
+        },
+        "lightgbm_5seed": {
+          "excluded_vods": {},
+          "metrics": {
+            "hit_rate_at_10": {
+              "ci_high": 0.84,
+              "ci_low": 0.66,
+              "mean": 0.76,
+              "n_vods": 5
+            },
+            "ndcg_at_10": {
+              "ci_high": 0.555009148855,
+              "ci_low": 0.24643558253,
+              "mean": 0.423071148809,
+              "n_vods": 5
+            },
+            "top_clip_recall_at_10": {
+              "ci_high": 0.833333333333,
+              "ci_low": 0.3795,
+              "mean": 0.606666666667,
+              "n_vods": 5
+            }
+          }
+        },
+        "shortlist_random": {
+          "excluded_vods": {},
+          "metrics": {
+            "hit_rate_at_10": {
+              "ci_high": 0.868,
+              "ci_low": 0.7886,
+              "mean": 0.8336,
+              "n_vods": 5
+            },
+            "ndcg_at_10": {
+              "ci_high": 0.358643992242,
+              "ci_low": 0.147067217616,
+              "mean": 0.259468765817,
+              "n_vods": 5
+            },
+            "top_clip_recall_at_10": {
+              "ci_high": 0.617666666667,
+              "ci_low": 0.243066666667,
+              "mean": 0.433133333333,
+              "n_vods": 5
+            }
+          }
+        },
+        "speech_blend": {
+          "excluded_vods": {},
+          "metrics": {
+            "hit_rate_at_10": {
+              "ci_high": 0.9,
+              "ci_low": 0.66,
+              "mean": 0.78,
+              "n_vods": 5
+            },
+            "ndcg_at_10": {
+              "ci_high": 0.476071833632,
+              "ci_low": 0.199270104357,
+              "mean": 0.335031434351,
+              "n_vods": 5
+            },
+            "top_clip_recall_at_10": {
+              "ci_high": 0.833333333333,
+              "ci_low": 0.336666666667,
+              "mean": 0.59,
+              "n_vods": 5
+            }
+          }
+        },
+        "speech_blend_raw": {
+          "excluded_vods": {},
+          "metrics": {
+            "hit_rate_at_10": {
+              "ci_high": 0.84,
+              "ci_low": 0.7,
+              "mean": 0.76,
+              "n_vods": 5
+            },
+            "ndcg_at_10": {
+              "ci_high": 0.588530852674,
+              "ci_low": 0.195952604514,
+              "mean": 0.373475849712,
+              "n_vods": 5
+            },
+            "top_clip_recall_at_10": {
+              "ci_high": 0.95,
+              "ci_low": 0.363333333333,
+              "mean": 0.656666666667,
+              "n_vods": 5
+            }
+          }
+        },
+        "speech_only": {
+          "excluded_vods": {},
+          "metrics": {
+            "hit_rate_at_10": {
+              "ci_high": 0.84,
+              "ci_low": 0.7,
+              "mean": 0.76,
+              "n_vods": 5
+            },
+            "ndcg_at_10": {
+              "ci_high": 0.402215394888,
+              "ci_low": 0.088845361085,
+              "mean": 0.245700688101,
+              "n_vods": 5
+            },
+            "top_clip_recall_at_10": {
+              "ci_high": 0.76725,
+              "ci_low": 0.28,
+              "mean": 0.523333333333,
+              "n_vods": 5
+            }
+          }
+        },
+        "speech_rerank": {
+          "excluded_vods": {},
+          "metrics": {
+            "hit_rate_at_10": {
+              "ci_high": 0.86,
+              "ci_low": 0.7,
+              "mean": 0.78,
+              "n_vods": 5
+            },
+            "ndcg_at_10": {
+              "ci_high": 0.32305279213,
+              "ci_low": 0.046213285825,
+              "mean": 0.183358824123,
+              "n_vods": 5
+            },
+            "top_clip_recall_at_10": {
+              "ci_high": 0.533333333333,
+              "ci_low": 0.14,
+              "mean": 0.34,
+              "n_vods": 5
+            }
+          }
+        },
+        "speech_rerank_raw": {
+          "excluded_vods": {},
+          "metrics": {
+            "hit_rate_at_10": {
+              "ci_high": 0.88,
+              "ci_low": 0.72,
+              "mean": 0.8,
+              "n_vods": 5
+            },
+            "ndcg_at_10": {
+              "ci_high": 0.386271604103,
+              "ci_low": 0.121422256998,
+              "mean": 0.25442834164,
+              "n_vods": 5
+            },
+            "top_clip_recall_at_10": {
+              "ci_high": 0.533333333333,
+              "ci_low": 0.14,
+              "mean": 0.34,
+              "n_vods": 5
+            }
+          }
+        }
+      },
+      "validation": "saved fold 2's validation streamer"
+    },
+    {
+      "blends": {
+        "speech_blend": {
+          "inner_top_clip_recall_at_10": {
+            "0": 0.273333333333,
+            "0.1": 0.273333333333,
+            "0.25": 0.256666666667,
+            "0.5": 0.271111111111,
+            "1": 0.261111111111
+          },
+          "weight": 0.0
+        },
+        "speech_blend_raw": {
+          "inner_top_clip_recall_at_10": {
+            "0": 0.273333333333,
+            "0.1": 0.273333333333,
+            "0.25": 0.253333333333,
+            "0.5": 0.266666666667,
+            "1": 0.314444444444
+          },
+          "weight": 1.0
+        }
+      },
+      "coefficients": {
+        "base_rerank": {
+          "base_score_sz": 0.174644129463
+        },
+        "speech_blend": {
+          "speech_exclaim_density_sz": 0.007872201578,
+          "speech_frac_sz": 0.122882418098,
+          "speech_keyword_rate_sz": 0.142747247352,
+          "speech_peak_loudness_align_sz": -0.036152875115,
+          "speech_question_density_sz": -0.03486757773,
+          "speech_word_rate_sz": -0.091222169461
+        },
+        "speech_blend_raw": {
+          "speech_exclaim_density": 0.188541961613,
+          "speech_frac": 0.167590949036,
+          "speech_keyword_rate": 0.177953581267,
+          "speech_peak_loudness_align": -0.117975677511,
+          "speech_question_density": -0.077484216298,
+          "speech_word_rate": -0.00884959164
+        },
+        "speech_only": {
+          "speech_exclaim_density_sz": 0.007872201578,
+          "speech_frac_sz": 0.122882418098,
+          "speech_keyword_rate_sz": 0.142747247352,
+          "speech_peak_loudness_align_sz": -0.036152875115,
+          "speech_question_density_sz": -0.03486757773,
+          "speech_word_rate_sz": -0.091222169461
+        },
+        "speech_rerank": {
+          "base_score_sz": 0.168654870528,
+          "speech_exclaim_density_sz": -0.001144133863,
+          "speech_frac_sz": 0.101433281942,
+          "speech_keyword_rate_sz": 0.13102804929,
+          "speech_peak_loudness_align_sz": -0.016595513234,
+          "speech_question_density_sz": -0.047138146521,
+          "speech_word_rate_sz": -0.074791363645
+        },
+        "speech_rerank_raw": {
+          "base_score_sz": 0.150225523905,
+          "speech_exclaim_density": 0.179012360563,
+          "speech_frac": 0.137572768568,
+          "speech_keyword_rate": 0.170838208384,
+          "speech_peak_loudness_align": -0.098695246408,
+          "speech_question_density": -0.082649538079,
+          "speech_word_rate": 0.014724397396
+        }
+      },
+      "population": {
+        "moments": 355,
+        "shortlist_candidates": 250,
+        "vods": 5
+      },
+      "reranker_training": {
+        "candidates": 750,
+        "positives": 107,
+        "vods": 15
+      },
+      "rotation": 3,
+      "scorers": {
+        "base_rerank": {
+          "excluded_vods": {},
+          "metrics": {
+            "hit_rate_at_10": {
+              "ci_high": 0.94,
+              "ci_low": 0.82,
+              "mean": 0.88,
+              "n_vods": 5
+            },
+            "ndcg_at_10": {
+              "ci_high": 0.680146774093,
+              "ci_low": 0.164210404838,
+              "mean": 0.409798704497,
+              "n_vods": 5
+            },
+            "top_clip_recall_at_10": {
+              "ci_high": 0.62,
+              "ci_low": 0.46,
+              "mean": 0.533333333333,
+              "n_vods": 5
+            }
+          }
+        },
+        "lightgbm_5seed": {
+          "excluded_vods": {},
+          "metrics": {
+            "hit_rate_at_10": {
+              "ci_high": 0.94,
+              "ci_low": 0.82,
+              "mean": 0.88,
+              "n_vods": 5
+            },
+            "ndcg_at_10": {
+              "ci_high": 0.680146774093,
+              "ci_low": 0.164210404838,
+              "mean": 0.409798704497,
+              "n_vods": 5
+            },
+            "top_clip_recall_at_10": {
+              "ci_high": 0.62,
+              "ci_low": 0.46,
+              "mean": 0.533333333333,
+              "n_vods": 5
+            }
+          }
+        },
+        "shortlist_random": {
+          "excluded_vods": {},
+          "metrics": {
+            "hit_rate_at_10": {
+              "ci_high": 0.9242,
+              "ci_low": 0.8046,
+              "mean": 0.8644,
+              "n_vods": 5
+            },
+            "ndcg_at_10": {
+              "ci_high": 0.333812302491,
+              "ci_low": 0.077202549495,
+              "mean": 0.184234697272,
+              "n_vods": 5
+            },
+            "top_clip_recall_at_10": {
+              "ci_high": 0.4612,
+              "ci_low": 0.288,
+              "mean": 0.3702,
+              "n_vods": 5
+            }
+          }
+        },
+        "speech_blend": {
+          "excluded_vods": {},
+          "metrics": {
+            "hit_rate_at_10": {
+              "ci_high": 0.94,
+              "ci_low": 0.82,
+              "mean": 0.88,
+              "n_vods": 5
+            },
+            "ndcg_at_10": {
+              "ci_high": 0.680146774093,
+              "ci_low": 0.164210404838,
+              "mean": 0.409798704497,
+              "n_vods": 5
+            },
+            "top_clip_recall_at_10": {
+              "ci_high": 0.62,
+              "ci_low": 0.46,
+              "mean": 0.533333333333,
+              "n_vods": 5
+            }
+          }
+        },
+        "speech_blend_raw": {
+          "excluded_vods": {},
+          "metrics": {
+            "hit_rate_at_10": {
+              "ci_high": 0.84,
+              "ci_low": 0.6,
+              "mean": 0.72,
+              "n_vods": 5
+            },
+            "ndcg_at_10": {
+              "ci_high": 0.3733262728,
+              "ci_low": 0.135850793187,
+              "mean": 0.278005006707,
+              "n_vods": 5
+            },
+            "top_clip_recall_at_10": {
+              "ci_high": 0.62,
+              "ci_low": 0.326333333333,
+              "mean": 0.466666666667,
+              "n_vods": 5
+            }
+          }
+        },
+        "speech_only": {
+          "excluded_vods": {},
+          "metrics": {
+            "hit_rate_at_10": {
+              "ci_high": 0.88,
+              "ci_low": 0.62,
+              "mean": 0.78,
+              "n_vods": 5
+            },
+            "ndcg_at_10": {
+              "ci_high": 0.4091548452,
+              "ci_low": 0.043037090733,
+              "mean": 0.212265131947,
+              "n_vods": 5
+            },
+            "top_clip_recall_at_10": {
+              "ci_high": 0.606666666667,
+              "ci_low": 0.173333333333,
+              "mean": 0.393333333333,
+              "n_vods": 5
+            }
+          }
+        },
+        "speech_rerank": {
+          "excluded_vods": {},
+          "metrics": {
+            "hit_rate_at_10": {
+              "ci_high": 0.86,
+              "ci_low": 0.68,
+              "mean": 0.78,
+              "n_vods": 5
+            },
+            "ndcg_at_10": {
+              "ci_high": 0.435165585535,
+              "ci_low": 0.140356034882,
+              "mean": 0.29506243537,
+              "n_vods": 5
+            },
+            "top_clip_recall_at_10": {
+              "ci_high": 0.52675,
+              "ci_low": 0.316583333333,
+              "mean": 0.416666666667,
+              "n_vods": 5
+            }
+          }
+        },
+        "speech_rerank_raw": {
+          "excluded_vods": {},
+          "metrics": {
+            "hit_rate_at_10": {
+              "ci_high": 0.92,
+              "ci_low": 0.5,
+              "mean": 0.74,
+              "n_vods": 5
+            },
+            "ndcg_at_10": {
+              "ci_high": 0.378153808029,
+              "ci_low": 0.070277259979,
+              "mean": 0.225338277088,
+              "n_vods": 5
+            },
+            "top_clip_recall_at_10": {
+              "ci_high": 0.683333333333,
+              "ci_low": 0.24,
+              "mean": 0.483333333333,
+              "n_vods": 5
+            }
+          }
+        }
+      },
+      "validation": "saved fold 3's validation streamer"
+    }
+  ],
+  "schema_version": 1,
+  "sensitivity": {
+    "metric": "top_clip_recall_at_10",
+    "note": "beside the decision rule, not part of it",
+    "vs": {
+      "lightgbm_5seed": {
+        "base_rerank": {
+          "bonferroni": {
+            "ci_high": 0.0,
+            "ci_low": -0.166666666667,
+            "comparisons": 6
+          },
+          "streamer_bootstrap": {
+            "ci_high": 0.0,
+            "ci_low": -0.1875
+          },
+          "streamer_means": [
+            0.0,
+            0.0,
+            -0.25,
+            0.0
+          ],
+          "t_interval": {
+            "ci_high": 0.136402894063,
+            "ci_low": -0.261402894063
+          },
+          "without_top_streamer": -0.083333333333
+        },
+        "shortlist_random": {
+          "bonferroni": {
+            "ci_high": -0.038604583333,
+            "ci_low": -0.2096515625,
+            "comparisons": 6
+          },
+          "streamer_bootstrap": {
+            "ci_high": -0.058858333333,
+            "ci_low": -0.168483333333
+          },
+          "streamer_means": [
+            -0.0241,
+            -0.153333333333,
+            -0.173533333333,
+            -0.163133333333
+          ],
+          "t_interval": {
+            "ci_high": -0.016974616999,
+            "ci_low": -0.240075383001
+          },
+          "without_top_streamer": -0.163333333333
+        },
+        "speech_blend": {
+          "bonferroni": {
+            "ci_high": 0.11,
+            "ci_low": -0.07403125,
+            "comparisons": 6
+          },
+          "streamer_bootstrap": {
+            "ci_high": 0.075,
+            "ci_low": -0.0125
+          },
+          "streamer_means": [
+            0.1,
+            0.0,
+            -0.016666666667,
+            0.0
+          ],
+          "t_interval": {
+            "ci_high": 0.105739996124,
+            "ci_low": -0.064073329458
+          },
+          "without_top_streamer": -0.005555555556
+        },
+        "speech_blend_raw": {
+          "bonferroni": {
+            "ci_high": 0.113083333333,
+            "ci_low": -0.10709375,
+            "comparisons": 6
+          },
+          "streamer_bootstrap": {
+            "ci_high": 0.05,
+            "ci_low": -0.053333333333
+          },
+          "streamer_means": [
+            0.05,
+            -0.04,
+            0.05,
+            -0.066666666667
+          ],
+          "t_interval": {
+            "ci_high": 0.094832559644,
+            "ci_low": -0.098165892977
+          },
+          "without_top_streamer": -0.018888888889
+        },
+        "speech_only": {
+          "bonferroni": {
+            "ci_high": 0.068895833333,
+            "ci_low": -0.239458333333,
+            "comparisons": 6
+          },
+          "streamer_bootstrap": {
+            "ci_high": 0.01,
+            "ci_low": -0.143333333333
+          },
+          "streamer_means": [
+            0.06,
+            -0.146666666667,
+            -0.083333333333,
+            -0.14
+          ],
+          "t_interval": {
+            "ci_high": 0.075209224057,
+            "ci_low": -0.230209224057
+          },
+          "without_top_streamer": -0.123333333333
+        },
+        "speech_rerank": {
+          "bonferroni": {
+            "ci_high": 0.008895833333,
+            "ci_low": -0.254729166667,
+            "comparisons": 6
+          },
+          "streamer_bootstrap": {
+            "ci_high": 0.005,
+            "ci_low": -0.229166666667
+          },
+          "streamer_means": [
+            0.06,
+            -0.16,
+            -0.266666666667,
+            -0.116666666667
+          ],
+          "t_interval": {
+            "ci_high": 0.095634324281,
+            "ci_low": -0.337300990948
+          },
+          "without_top_streamer": -0.181111111111
+        },
+        "speech_rerank_raw": {
+          "bonferroni": {
+            "ci_high": 0.083083333333,
+            "ci_low": -0.261125,
+            "comparisons": 6
+          },
+          "streamer_bootstrap": {
+            "ci_high": 0.04,
+            "ci_low": -0.218333333333
+          },
+          "streamer_means": [
+            0.11,
+            -0.17,
+            -0.266666666667,
+            -0.05
+          ],
+          "t_interval": {
+            "ci_high": 0.164281263167,
+            "ci_low": -0.3526145965
+          },
+          "without_top_streamer": -0.162222222222
+        }
+      },
+      "shortlist_random": {
+        "base_rerank": {
+          "bonferroni": {
+            "ci_high": 0.157852708333,
+            "ci_low": -0.035819270833,
+            "comparisons": 6
+          },
+          "streamer_bootstrap": {
+            "ci_high": 0.158233333333,
+            "ci_low": -0.026183333333
+          },
+          "streamer_means": [
+            0.0241,
+            0.153333333333,
+            -0.076466666667,
+            0.163133333333
+          ],
+          "t_interval": {
+            "ci_high": 0.247718145583,
+            "ci_low": -0.115668145583
+          },
+          "without_top_streamer": 0.033655555556
+        },
+        "lightgbm_5seed": {
+          "bonferroni": {
+            "ci_high": 0.2096515625,
+            "ci_low": 0.038604583333,
+            "comparisons": 6
+          },
+          "streamer_bootstrap": {
+            "ci_high": 0.168483333333,
+            "ci_low": 0.058858333333
+          },
+          "streamer_means": [
+            0.0241,
+            0.153333333333,
+            0.173533333333,
+            0.163133333333
+          ],
+          "t_interval": {
+            "ci_high": 0.240075383001,
+            "ci_low": 0.016974616999
+          },
+          "without_top_streamer": 0.113522222222
+        },
+        "speech_blend": {
+          "bonferroni": {
+            "ci_high": 0.216538541667,
+            "ci_low": 0.089467083333,
+            "comparisons": 6
+          },
+          "streamer_bootstrap": {
+            "ci_high": 0.160683333333,
+            "ci_low": 0.132291666667
+          },
+          "streamer_means": [
+            0.1241,
+            0.153333333333,
+            0.156866666667,
+            0.163133333333
+          ],
+          "t_interval": {
+            "ci_high": 0.176917744469,
+            "ci_low": 0.121798922198
+          },
+          "without_top_streamer": 0.144766666667
+        },
+        "speech_blend_raw": {
+          "bonferroni": {
+            "ci_high": 0.232569166667,
+            "ci_low": 0.015816041667,
+            "comparisons": 6
+          },
+          "streamer_bootstrap": {
+            "ci_high": 0.191766666667,
+            "ci_low": 0.083908333333
+          },
+          "streamer_means": [
+            0.0741,
+            0.113333333333,
+            0.223533333333,
+            0.096466666667
+          ],
+          "t_interval": {
+            "ci_high": 0.232552274967,
+            "ci_low": 0.0211643917
+          },
+          "without_top_streamer": 0.094633333333
+        },
+        "speech_only": {
+          "bonferroni": {
+            "ci_high": 0.158104270833,
+            "ci_low": -0.0617875,
+            "comparisons": 6
+          },
+          "streamer_bootstrap": {
+            "ci_high": 0.08715,
+            "ci_low": 0.0149
+          },
+          "streamer_means": [
+            0.0841,
+            0.006666666667,
+            0.0902,
+            0.023133333333
+          ],
+          "t_interval": {
+            "ci_high": 0.118373683974,
+            "ci_low": -0.016323683974
+          },
+          "without_top_streamer": 0.037966666667
+        },
+        "speech_rerank": {
+          "bonferroni": {
+            "ci_high": 0.098286458333,
+            "ci_low": -0.0833909375,
+            "comparisons": 6
+          },
+          "streamer_bootstrap": {
+            "ci_high": 0.065283333333,
+            "ci_low": -0.058233333333
+          },
+          "streamer_means": [
+            0.0841,
+            -0.006666666667,
+            -0.093133333333,
+            0.046466666667
+          ],
+          "t_interval": {
+            "ci_high": 0.129962701856,
+            "ci_low": -0.114579368523
+          },
+          "without_top_streamer": -0.017777777778
+        },
+        "speech_rerank_raw": {
+          "bonferroni": {
+            "ci_high": 0.168126041667,
+            "ci_low": -0.091393645833,
+            "comparisons": 6
+          },
+          "streamer_bootstrap": {
+            "ci_high": 0.123616666667,
+            "ci_low": -0.0549
+          },
+          "streamer_means": [
+            0.1341,
+            -0.016666666667,
+            -0.093133333333,
+            0.113133333333
+          ],
+          "t_interval": {
+            "ci_high": 0.206258498692,
+            "ci_low": -0.137541832025
+          },
+          "without_top_streamer": 0.001111111111
+        }
+      }
+    }
+  },
+  "speech_feature_versions": [
+    "speech-v1+keywords-v1"
+  ],
+  "split_file": "splits/v1.json",
+  "tolerance_s": 15.0,
+  "top_viewed_clips": 5
+}

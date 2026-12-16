@@ -57,7 +57,7 @@ Start with the baselines and a simple trained model. Add complexity only for a m
 | Baselines | Random, chat spike, loudness, chat + loudness ([evaluation § 2](evaluation.md#2-baselines)) | References on the same population and budget |
 | Logistic regression | On standardized features | Sanity check. Coefficients show which signals matter. |
 | LightGBM | Gradient-boosted trees (`LGBMClassifier`) on the same window labels and weights | Strong tabular default. Handles non-linearity and missing values. |
-| Stretch features | Pretrained audio events and Whisper speech features on the shortlist; video features | Measured as ablations on the chosen scorer |
+| Stretch features | Pretrained audio events and Whisper speech features on the shortlist; video features | Measured as ablations on the chosen scorer. Speech features: no clear difference ([exp-010](../../experiments/exp-010-speech-features/README.md)), so they don't change the ranking |
 
 The app's scorer is chosen by [evaluation § 3a](evaluation.md#3a-choosing-the-apps-scorer-346-47): top-clip recall@10 on all four non-test streamers against the shipped rules, then its product checks, even if the answer is a baseline. Include genuine trained-ML work and meaningful signal ablations either way.
 

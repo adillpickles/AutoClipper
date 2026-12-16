@@ -1,0 +1,75 @@
+# exp-010: do the shortlist speech features (#64, Whisper) help the app's scorer? Untuned LightGBM
+# averaged over 5 seeds (exp-008's lightgbm_5seed, what the app ships) makes each VOD's top-50
+# shortlist; a speech-only logistic regression's output is blended into the base order with a
+# weight chosen on the training streamers.
+# Same rotation over the four non-test streamers, candidates and metrics as exp-007 and exp-008.
+# Written and pushed before the run, and amended twice before any speech feature was looked at
+# (the README's amendments say what changed and why).
+#
+# Decision rule (fixed before the run), docs/ml/evaluation.md § 3a applied to decision.row
+# against the base scorer's own order on pooled top-clip recall@10: "beats" when the 95%
+# VOD-bootstrap interval of the paired difference is above zero AND the row is better on at
+# least 3 of the 4 streamers; "worse" when the interval is below zero and it is worse on at
+# least 3 of 4; else "no clear difference". Only "beats" would justify a follow-up that puts
+# speech reranking into the app; nothing in the app's ranking changes with this experiment.
+# The other rows, the sensitivity checks and the diagnostics are recorded and decide nothing.
+experiment_id: exp-010-speech-features
+dataset_version: v1
+fold: 0                  # whose test streamer stays held out (never read)
+seed: 0                  # bootstrap resampling of VODs
+training_seeds: [0, 1, 2, 3, 4]
+feature_families: [chat, audio]
+exclude_features: []
+random_seed_range: [0, 99]  # Inclusive.
+headline_metric: top_clip_recall_at_10
+candidate_params:        # exp-004's, unchanged
+  smooth_windows: 3
+  min_gap_s: 60
+  pre_s: 20
+  post_s: 10
+  min_len_s: 20
+  max_len_s: 45
+  shortlist_k: 50
+  half_peak: 0.5
+base:                    # exp-008's lightgbm_5seed: the mean of the 5 seeds' log-odds
+  model: lightgbm
+  params:
+    n_estimators: 200
+    learning_rate: 0.05
+    num_leaves: 15
+    min_child_samples: 20
+    subsample: 0.8
+    colsample_bytree: 0.8
+    reg_lambda: 1.0
+speech:                  # the app's defaults for `autoclipper analyze --speech-features`
+  whisper_model: base
+  top_n: 50
+  pad_s: 2.0
+  keywords: configs/speech_keywords.yaml
+  keywords_version: 1
+reranker_target: top_clip   # the candidate matches a moment holding one of the VOD's 5 top clips
+reranker_params:            # LogisticRegressionScorer's defaults, written out
+  c: 1.0
+  max_iter: 1000
+blends:                  # base order + weight x a speech-only model (both as shortlist z-scores)
+  speech_blend:          # the decision row: speech features relative to their shortlist
+    speech: shortlist_z
+  speech_blend_raw:      # sensitivity: the speech values as extracted
+    speech: raw
+blend_weights: [0, 0.1, 0.25, 0.5, 1.0]  # 0 is the reference; chosen per rotation on the training streamers
+rerankers:               # one logistic regression, free to weigh the base score: recorded only
+  speech_rerank:         # the first plan's decision row
+    base_score: true
+    speech: shortlist_z
+  speech_rerank_raw:
+    base_score: true
+    speech: raw
+  base_rerank:           # control: the same fit with the base score alone
+    base_score: true
+    speech: none
+  speech_only:           # diagnostic: speech alone, read against shortlist_random
+    base_score: false
+    speech: shortlist_z
+decision:
+  row: speech_blend
+  reference: lightgbm_5seed
