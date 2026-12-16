@@ -21,6 +21,15 @@ SYNCHRONIZE = 0x00100000
 STILL_ACTIVE = 259
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 DIAGNOSTIC_LOG_NAMES = ("launcher.log", "backend.log", "web.log", "setup.log")
+WM_CLOSE = 0x0010
+WINDOW_FILES = (
+    "AutoClipper.Window.dll",
+    "Microsoft.Web.WebView2.Core.dll",
+    "Microsoft.Web.WebView2.WinForms.dll",
+    "WebView2Loader.dll",
+    "WebView2-LICENSE.txt",
+)
+"""AutoClipper's own window and the WebView2 SDK files it needs, next to AutoClipper.exe."""
 
 
 def _pid_alive(pid: int) -> bool:
@@ -385,6 +394,90 @@ def check_refuses_redirected_folder(
         raise RuntimeError(f"Removing the {name} junction changed the sentinel.")
 
 
+def check_app_window(
+    launcher_exe: Path,
+    data_dir: Path,
+    env: dict[str, str],
+    *,
+    web_port: int,
+    api_port: int,
+    timeout_s: float = 120.0,
+) -> None:
+    """Open AutoClipper's own WebView2 window, wait until it shows the app, then close it.
+
+    Closing it the way its close button does (``WM_CLOSE``) must stop the launcher with exit
+    code 0 and free both ports. Falling back to the browser's window fails the check.
+    """
+    logs_dir = data_dir / "logs"
+    launcher_log = logs_dir / "launcher.log"
+    already = (
+        len(launcher_log.read_text(encoding="utf-8", errors="replace"))
+        if launcher_log.is_file()
+        else 0
+    )
+
+    def new_log() -> str:
+        if not launcher_log.is_file():
+            return ""
+        return launcher_log.read_text(encoding="utf-8", errors="replace")[already:]
+
+    window_env = dict(env)
+    window_env.pop("AUTOCLIPPER_WINDOW", None)
+    cmd = [
+        str(launcher_exe),
+        "--strict-ports",
+        "--web-port",
+        str(web_port),
+        "--api-port",
+        str(api_port),
+        "--data-dir",
+        str(data_dir),
+    ]
+    print("Opening AutoClipper's own window...")
+    proc = subprocess.Popen(cmd, env=window_env)
+    try:
+        hwnd = 0
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            text = new_log()
+            ready = re.search(r"App window ready \(WebView2\) hwnd=(\d+)", text)
+            if ready:
+                hwnd = int(ready.group(1))
+                break
+            if "Using the browser's app window" in text or "couldn't show the app" in text:
+                raise RuntimeError(
+                    f"AutoClipper fell back to the browser.\n{_format_logs(logs_dir)}"
+                )
+            if proc.poll() is not None:
+                raise RuntimeError(
+                    f"AutoClipper.exe exited with {proc.returncode} before its window opened.\n"
+                    f"{_format_logs(logs_dir)}"
+                )
+            time.sleep(0.5)
+        if not hwnd:
+            raise TimeoutError(
+                f"AutoClipper's window never showed the app.\n{_format_logs(logs_dir)}"
+            )
+        print(f"Window ready (hwnd={hwnd}); closing it.")
+        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+        user32.PostMessageW(ctypes.c_void_p(hwnd), WM_CLOSE, 0, 0)
+        code = proc.wait(timeout=30)
+        if code != 0:
+            raise RuntimeError(f"Closing the window exited with {code}.\n{_format_logs(logs_dir)}")
+        if "App window closed; stopping servers." not in new_log():
+            raise RuntimeError(f"Closing the window wasn't logged.\n{_format_logs(logs_dir)}")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=10)
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline and (_port_open(web_port) or _port_open(api_port)):
+        time.sleep(0.25)
+    if _port_open(web_port) or _port_open(api_port):
+        raise RuntimeError(f"Ports {web_port}/{api_port} stayed bound after the window closed.")
+    print("AutoClipper's own window opened and closed cleanly.")
+
+
 def _extract_pids(launcher_log: Path) -> list[int]:
     if not launcher_log.is_file():
         return []
@@ -398,8 +491,12 @@ def run_smoke_test(
     web_port: int = DEFAULT_WEB_PORT,
     api_port: int = DEFAULT_API_PORT,
     timeout_s: float = 300.0,
+    check_window: bool = False,
 ) -> None:
-    """Install, start headless, verify endpoints and cleanup, upgrade, and uninstall."""
+    """Install, start headless, verify endpoints and cleanup, upgrade, and uninstall.
+
+    With ``check_window`` it also opens AutoClipper's own WebView2 window once and closes it.
+    """
     if sys.platform != "win32":
         raise RuntimeError("smoke_windows_installer.py only runs on Windows.")
     if not installer.is_file():
@@ -430,6 +527,9 @@ def run_smoke_test(
             raise RuntimeError(f"Expected a --repair ModifyPath, got {_modify_path()!r}")
         if not launcher_exe.is_file():
             raise RuntimeError(f"AutoClipper.exe missing after install at {launcher_exe}")
+        missing = [name for name in WINDOW_FILES if not (install_dir / name).is_file()]
+        if missing:
+            raise RuntimeError(f"The app window's files are missing after install: {missing}")
 
         # 2. Launch headless in default pipeline mode (no FFmpeg required) and wait for readiness.
         print(f"Starting headless launcher on {web_port}/{api_port}...")
@@ -538,6 +638,10 @@ def run_smoke_test(
             raise RuntimeError(f"Ports {web_port}/{api_port} stayed bound after launcher exit.")
         print("Process tree cleanup verified.")
 
+        # 9b. AutoClipper's own window opens (not the browser) and closing it stops everything.
+        if check_window:
+            check_app_window(launcher_exe, data_dir, env, web_port=web_port, api_port=api_port)
+
         # 10. A junction at runtime or .venv (to a sentinel folder outside the install): upgrade,
         # repair and uninstall each refuse before touching a file, and the sentinel survives.
         for name in ("runtime", ".venv"):
@@ -590,12 +694,18 @@ def main() -> None:
     parser.add_argument("--web-port", type=int, default=DEFAULT_WEB_PORT)
     parser.add_argument("--api-port", type=int, default=DEFAULT_API_PORT)
     parser.add_argument("--timeout", type=float, default=300.0)
+    parser.add_argument(
+        "--check-window",
+        action="store_true",
+        help="Also open AutoClipper's own window (needs a desktop and the WebView2 runtime)",
+    )
     args = parser.parse_args()
     run_smoke_test(
         args.installer,
         web_port=args.web_port,
         api_port=args.api_port,
         timeout_s=args.timeout,
+        check_window=args.check_window,
     )
 
 

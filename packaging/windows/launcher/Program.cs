@@ -168,6 +168,8 @@ namespace AutoClipper.Launcher
         private static ChildProcess _activeSetupProcess = null;
         private static NativeMethods.ChildProcessJob _activeServerJob = null;
         private static BrowserSession _browser = null;
+        private static WindowHost _windowHost = null;
+        private static Form _appWindow = null;
         private static SetupForm _setupForm = null;
         private static FallbackControlForm _fallbackForm = null;
         private static DesktopLaunchSession _desktopSession = null;
@@ -358,6 +360,12 @@ namespace AutoClipper.Launcher
                 return;
             }
 
+            Form appWindow = _appWindow;
+            if (appWindow != null && FocusForm(appWindow))
+            {
+                return;
+            }
+
             BrowserSession browser = _browser;
             if (browser != null)
             {
@@ -521,21 +529,10 @@ namespace AutoClipper.Launcher
                             setProgress(99, "Opening AutoClipper...", null);
                             if (!options.NoBrowser)
                             {
-                                LauncherLogic.EnsureProtectedDirectory(profileDir);
-                                List<string> browsers = LauncherLogic.FindAppModeBrowsers(options.BrowserPath, BrowserEnvironment.Current());
-                                Log("App-mode browsers to try: " + (browsers.Count == 0 ? "(none)" : string.Join(", ", browsers.ToArray())));
-                                _browser = BrowserSession.Open(
-                                    browsers,
-                                    _desktopSession.WriteHandoff,
-                                    profileDir,
-                                    browserStatePath,
-                                    BrowserWindowTimeoutMs,
-                                    delegate { return _cancelRequested; },
-                                    Log);
-                                if (_browser == null && !_cancelRequested)
+                                _windowHost = ChooseAppWindow(installDir);
+                                if (_windowHost == null)
                                 {
-                                    Log("No app-mode browser opened a window; using the default browser.");
-                                    OpenDefaultBrowser();
+                                    OpenBrowserWindow(options, profileDir, browserStatePath);
                                 }
                             }
                             ThrowIfCancelled();
@@ -658,26 +655,31 @@ namespace AutoClipper.Launcher
                         Log("A server stopped (no-browser mode); shutting down.");
                         exitCode = 1;
                     }
-                    else if (_browser != null)
-                    {
-                        exitCode = MonitorAppWindow(_browser, backend, web, appIcon);
-                    }
                     else
                     {
-                        ServerHandle b = backend;
-                        ServerHandle w = web;
-                        FallbackControlForm fallback = new FallbackControlForm(OpenDefaultBrowser, appIcon, delegate
+                        bool shown = false;
+                        if (_windowHost != null)
                         {
-                            if (b.HasExited) return "backend";
-                            if (w.HasExited) return "web";
-                            return null;
-                        });
-                        _fallbackForm = fallback;
-                        Application.Run(fallback);
-                        _fallbackForm = null;
-                        if (fallback.FailedServer != null)
+                            string failure;
+                            exitCode = RunAppWindow(_windowHost, dataDir, profileDir, backend, web, appIcon, out failure);
+                            _windowHost = null;
+                            shown = failure == null;
+                            if (!shown)
+                            {
+                                Log("AutoClipper's window couldn't show the app (" + failure + "); opening the browser's app window instead.");
+                                try
+                                {
+                                    OpenBrowserWindow(options, profileDir, browserStatePath);
+                                }
+                                catch (Exception ex)
+                                {
+                                    Log("Couldn't open the browser's app window: " + ex.Message);
+                                }
+                            }
+                        }
+                        if (!shown)
                         {
-                            exitCode = ReportServerStopped(fallback.FailedServer == "backend" ? backend : web, appIcon);
+                            exitCode = MonitorBrowserOrFallback(backend, web, appIcon);
                         }
                     }
                 }
@@ -686,6 +688,179 @@ namespace AutoClipper.Launcher
                     ShutdownAll(setupJob, serverJob, backend, web, profileDir, browserStatePath);
                 }
                 return exitCode;
+            }
+        }
+
+        /// <summary>The browser's app window, or the small control window when no browser opened one.</summary>
+        private static int MonitorBrowserOrFallback(ServerHandle backend, ServerHandle web, Icon appIcon)
+        {
+            if (_browser != null)
+            {
+                return MonitorAppWindow(_browser, backend, web, appIcon);
+            }
+            ServerHandle b = backend;
+            ServerHandle w = web;
+            FallbackControlForm fallback = new FallbackControlForm(OpenDefaultBrowser, appIcon, delegate
+            {
+                if (b.HasExited) return "backend";
+                if (w.HasExited) return "web";
+                return null;
+            });
+            _fallbackForm = fallback;
+            Application.Run(fallback);
+            _fallbackForm = null;
+            if (fallback.FailedServer != null)
+            {
+                return ReportServerStopped(fallback.FailedServer == "backend" ? backend : web, appIcon);
+            }
+            return 0;
+        }
+
+        // --- App window ----------------------------------------------------------------------------
+
+        /// <summary>
+        /// AutoClipper's own WebView2 window when it is installed, the WebView2 runtime is there
+        /// and nothing asked for the browser instead; otherwise null (the browser's app window).
+        /// </summary>
+        private static WindowHost ChooseAppWindow(string installDir)
+        {
+            if (!LauncherLogic.PreferAppWindow(Environment.GetEnvironmentVariable(LauncherLogic.WindowSettingVariable)))
+            {
+                Log("Using the browser's app window (" + LauncherLogic.WindowSettingVariable + "=browser).");
+                return null;
+            }
+            string version;
+            string reason;
+            WindowHost host = WindowHost.TryLoad(installDir, out version, out reason);
+            if (host == null)
+            {
+                Log("Using the browser's app window: " + reason + ".");
+                return null;
+            }
+            Log("Using AutoClipper's own window (WebView2 runtime " + version + ").");
+            return host;
+        }
+
+        /// <summary>
+        /// Edge or Chrome in app mode, or the default browser when neither opens a window. Each
+        /// gets a fresh handoff file that signs it in (#364).
+        /// </summary>
+        private static void OpenBrowserWindow(LaunchOptions options, string profileDir, string browserStatePath)
+        {
+            LauncherLogic.EnsureProtectedDirectory(profileDir);
+            List<string> browsers = LauncherLogic.FindAppModeBrowsers(options.BrowserPath, BrowserEnvironment.Current());
+            Log("App-mode browsers to try: " + (browsers.Count == 0 ? "(none)" : string.Join(", ", browsers.ToArray())));
+            _browser = BrowserSession.Open(
+                browsers,
+                _desktopSession.WriteHandoff,
+                profileDir,
+                browserStatePath,
+                BrowserWindowTimeoutMs,
+                delegate { return _cancelRequested; },
+                Log);
+            if (_browser == null && !_cancelRequested)
+            {
+                Log("No app-mode browser opened a window; using the default browser.");
+                OpenDefaultBrowser();
+            }
+        }
+
+        /// <summary>
+        /// Show AutoClipper's own window until it is closed. Returns the exit code; when WebView2
+        /// couldn't show the app, <paramref name="failure"/> says why and nothing else happened.
+        /// </summary>
+        private static int RunAppWindow(
+            WindowHost host,
+            string dataDir,
+            string browserProfileDir,
+            ServerHandle backend,
+            ServerHandle web,
+            Icon appIcon,
+            out string failure)
+        {
+            string windowDir = Path.Combine(dataDir, LauncherLogic.AppWindowFolderName);
+            try
+            {
+                if (LauncherLogic.CopyBrowserStorageOnce(browserProfileDir, windowDir))
+                {
+                    Log("Copied the browser window's saved page data into AutoClipper's window.");
+                }
+            }
+            catch (Exception ex)
+            {
+                Log("Couldn't copy the browser window's saved page data: " + ex.Message);
+            }
+            string initFailure = null;
+            Form window;
+            try
+            {
+                // Like the browser window, the app window signs in by opening a fresh handoff
+                // file, which posts a one-time ticket for the session cookie (#364).
+                string handoffUrl = new Uri(_desktopSession.WriteHandoff(), UriKind.Absolute).AbsoluteUri;
+                window = host.CreateWindow(
+                    handoffUrl,
+                    windowDir,
+                    Path.Combine(windowDir, LauncherLogic.AppWindowPlacementFileName),
+                    appIcon,
+                    delegate { return backend.HasExited || web.HasExited; },
+                    Log,
+                    delegate(string reason) { initFailure = reason; });
+            }
+            catch (Exception ex)
+            {
+                failure = "the window didn't open: " + ex.GetType().Name + ": " + ex.Message;
+                return 0;
+            }
+
+            _appWindow = window;
+            try
+            {
+                Application.Run(window);
+            }
+            finally
+            {
+                _appWindow = null;
+                try { window.Dispose(); } catch { }
+            }
+
+            failure = initFailure;
+            if (failure != null)
+            {
+                return 0;
+            }
+            if (backend.HasExited)
+            {
+                return ReportServerStopped(backend, appIcon);
+            }
+            if (web.HasExited)
+            {
+                return ReportServerStopped(web, appIcon);
+            }
+            Log("App window closed; stopping servers.");
+            return 0;
+        }
+
+        /// <summary>Bring a window on the UI thread to the front (restoring it if minimized).</summary>
+        private static bool FocusForm(Form form)
+        {
+            try
+            {
+                if (form.IsDisposed || !form.IsHandleCreated)
+                {
+                    return false;
+                }
+                form.BeginInvoke(new Action(delegate
+                {
+                    if (!form.IsDisposed)
+                    {
+                        NativeMethods.FocusWindow(form.Handle);
+                    }
+                }));
+                return true;
+            }
+            catch
+            {
+                return false;
             }
         }
 

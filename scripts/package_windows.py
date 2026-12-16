@@ -25,6 +25,26 @@ NODE_VERSION = "24.23.0"
 NODE_URL = f"https://nodejs.org/dist/v{NODE_VERSION}/node-v{NODE_VERSION}-win-x64.zip"
 NODE_SHA256 = "7f8cb5585b380e593928948c25f94dedea987f5f5a8d51fbbf3b2a1511cc8772"
 
+# Microsoft's WebView2 SDK: AutoClipper.Window.dll is built against it and ships its two managed
+# assemblies, the x64 loader and its license. The runtime itself comes with Windows 11.
+WEBVIEW2_VERSION = "1.0.4370.26"
+WEBVIEW2_URL = (
+    "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/"
+    f"{WEBVIEW2_VERSION}/microsoft.web.webview2.{WEBVIEW2_VERSION}.nupkg"
+)
+WEBVIEW2_SHA256 = "1c0dacac84b70109b3fd42f90c53a0ba942abc3a87590d7a4e0ccd86e4a06cf4"
+WEBVIEW2_FILES = {
+    "lib/net462/Microsoft.Web.WebView2.Core.dll": "Microsoft.Web.WebView2.Core.dll",
+    "lib/net462/Microsoft.Web.WebView2.WinForms.dll": "Microsoft.Web.WebView2.WinForms.dll",
+    "runtimes/win-x64/native/WebView2Loader.dll": "WebView2Loader.dll",
+    "LICENSE.txt": "WebView2-LICENSE.txt",
+    "NOTICE.txt": "WebView2-NOTICE.txt",
+}
+WEBVIEW2_REFERENCES = (
+    "Microsoft.Web.WebView2.Core.dll",
+    "Microsoft.Web.WebView2.WinForms.dll",
+)
+
 INSTALLER_FILENAME = "AutoClipper-Setup.exe"
 MAX_RECOMMENDED_MB = 150.0
 
@@ -55,8 +75,16 @@ LAUNCHER_SOURCES = (
     "packaging/windows/launcher/BrowserSession.cs",
     "packaging/windows/launcher/InstancePipe.cs",
     "packaging/windows/launcher/SetupForm.cs",
+    "packaging/windows/launcher/WindowHost.cs",
     "packaging/windows/launcher/Program.cs",
 )
+# AutoClipper's own main window, the only part built against the WebView2 SDK.
+WINDOW_SOURCES = (
+    "packaging/windows/launcher/AppWindowLogic.cs",
+    "packaging/windows/launcher/AppWindow.cs",
+)
+WINDOW_ASSEMBLY = "AutoClipper.Window.dll"
+WINDOW_REFERENCES = ("System.Windows.Forms.dll", "System.Drawing.dll")
 LAUNCHER_REFERENCES = (
     "System.Windows.Forms.dll",
     "System.Drawing.dll",
@@ -151,6 +179,9 @@ class PinnedDownload:
 
 UV_ARCHIVE = PinnedDownload(name="uv", version=UV_VERSION, url=UV_URL, sha256=UV_SHA256)
 NODE_ARCHIVE = PinnedDownload(name="node", version=NODE_VERSION, url=NODE_URL, sha256=NODE_SHA256)
+WEBVIEW2_PACKAGE = PinnedDownload(
+    name="webview2", version=WEBVIEW2_VERSION, url=WEBVIEW2_URL, sha256=WEBVIEW2_SHA256
+)
 
 
 def parse_version(version: str) -> str:
@@ -599,6 +630,67 @@ def stage_bundled_runtimes(
         extract_zip_member(node_zip, "LICENSE", node_target.parent / "LICENSE")
 
 
+def stage_webview2_sdk(
+    staging_dir: Path, *, cache_dir: Path, nupkg: Path | None = None
+) -> list[Path]:
+    """Copy the WebView2 SDK files the app window needs next to ``AutoClipper.exe``.
+
+    Uses the pinned, SHA-256-checked NuGet package unless ``nupkg`` points at a local copy.
+    Returns the staged managed assemblies to compile ``AutoClipper.Window.dll`` against.
+    """
+    if nupkg is not None:
+        if not nupkg.is_file():
+            raise FileNotFoundError(f"WebView2 package not found: {nupkg}")
+        package = nupkg
+    else:
+        package = ensure_pinned_download(WEBVIEW2_PACKAGE, cache_dir)
+    staging_dir.mkdir(parents=True, exist_ok=True)
+    with ZipFile(package) as zf:
+        names = set(zf.namelist())
+        for member, target in WEBVIEW2_FILES.items():
+            if member not in names:
+                raise FileNotFoundError(f"{member} was not found inside {package}.")
+            (staging_dir / target).write_bytes(zf.read(member))
+    return [staging_dir / name for name in WEBVIEW2_REFERENCES]
+
+
+def compile_window_host(
+    repo: Path,
+    work_dir: Path,
+    staging_dir: Path,
+    references: list[Path],
+    *,
+    csc_path: Path | None = None,
+) -> Path:
+    """Compile the committed app window sources into ``staging_dir/AutoClipper.Window.dll``."""
+    csc = find_csc(csc_path)
+    raw_zip = _git_archive_bytes(repo, WINDOW_SOURCES)
+    src_dir = work_dir / "window-src"
+    src_dir.mkdir(parents=True, exist_ok=True)
+    cs_files: list[Path] = []
+    with ZipFile(io.BytesIO(raw_zip)) as source:
+        for name in WINDOW_SOURCES:
+            target = src_dir / PurePosixPath(name).name
+            target.write_bytes(source.read(name))
+            cs_files.append(target)
+
+    out_dll = staging_dir / WINDOW_ASSEMBLY
+    all_references = [*WINDOW_REFERENCES, *(str(path) for path in references)]
+    cmd = [
+        str(csc),
+        "/nologo",
+        "/target:library",
+        "/optimize+",
+        "/platform:x64",
+        "/warnaserror+",
+        f"/out:{out_dll}",
+        f"/reference:{','.join(all_references)}",
+        *(str(path) for path in cs_files),
+    ]
+    subprocess.run(cmd, check=True)
+    return out_dll
+
+
 def find_csc(explicit: Path | None = None) -> Path:
     """Locate the Windows .NET Framework C# compiler (``csc.exe``)."""
     if explicit is not None:
@@ -737,6 +829,7 @@ def build_windows_installer(
     uv_exe: Path | None = None,
     node_exe: Path | None = None,
     web_build_dir: Path | None = None,
+    webview2_nupkg: Path | None = None,
     csc_path: Path | None = None,
     iscc_path: Path | None = None,
 ) -> Path:
@@ -767,6 +860,8 @@ def build_windows_installer(
             build_standalone_web(repo, work_dir, target_web_dir)
 
         compile_launcher(repo, work_dir, staging_dir, csc_path=csc_path)
+        webview2 = stage_webview2_sdk(staging_dir, cache_dir=effective_cache, nupkg=webview2_nupkg)
+        compile_window_host(repo, work_dir, staging_dir, webview2, csc_path=csc_path)
         return compile_installer(
             repo,
             normalized,
@@ -791,6 +886,12 @@ def main() -> None:
         default=None,
         help="Reuse an existing web/ directory already built with AUTOCLIPPER_STANDALONE=1",
     )
+    parser.add_argument(
+        "--webview2-nupkg",
+        type=Path,
+        default=None,
+        help="Use a local Microsoft.Web.WebView2 .nupkg instead of the pinned download",
+    )
     parser.add_argument("--csc", type=Path, default=None, help="Path to csc.exe")
     parser.add_argument("--iscc", type=Path, default=None, help="Path to Inno Setup ISCC.exe")
     args = parser.parse_args()
@@ -804,6 +905,7 @@ def main() -> None:
         uv_exe=args.uv_exe,
         node_exe=args.node_exe,
         web_build_dir=args.web_build_dir,
+        webview2_nupkg=args.webview2_nupkg,
         csc_path=args.csc,
         iscc_path=args.iscc,
     )

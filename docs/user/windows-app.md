@@ -11,7 +11,9 @@ AutoClipper finds the best moments in a long Twitch stream and turns them into v
 
 ## First launch
 
-The first time you open AutoClipper, a small window downloads its components (about 280 MB, once). This takes a minute or two on a good connection. After that, AutoClipper opens in its own window in a few seconds.
+The first time you open AutoClipper, a small window downloads its components (about 280 MB, once). This takes a minute or two on a good connection. After that, AutoClipper opens in its own window in a few seconds. It remembers the window's size and position, and works with Windows' snap layouts like any other app.
+
+AutoClipper's window uses Microsoft Edge WebView2, which comes with Windows 11. If your PC doesn't have it, AutoClipper opens in an Edge or Chrome window instead. Links to other websites open in your usual browser.
 
 If the download fails, check your internet connection and choose **Try again**.
 
