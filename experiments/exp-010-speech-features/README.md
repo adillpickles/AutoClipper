@@ -202,7 +202,7 @@ exp-008), with the blend weight chosen on the other three:
   +7.5, t interval over the 4 streamer means −6.4 to +10.6, Bonferroni (6 rows) −7.4 to +11.0.
 - **Speech alone carries a little signal, not enough to tell.** `speech_only` is above the
   random shortlist order on all four streamers, +5.1 points (−3.3 to +13.0), and below the
-  reference.
+  reference overall.
 - **The first plan's row.** `speech_rerank` reads **worse** by the same rule (−12.1 points,
   worse on 3 of 4 streamers). Its control `base_rerank` is 6.2 points down without any speech
   feature, so about half of that is the refit of the base score, the reason for the amendment.
@@ -224,10 +224,10 @@ no information; 20 VODs for top-clip moments, 15 for any moment):
   (`speech_frac`) is the strongest and has the largest model weight in three of four rotations.
 - Inside a shortlist the base score is weak too (0.576): the top 50 are already the model's
   picks, and 94% of them match some moment, so there is little left to separate.
-- What the transcripts hold: 45% of a candidate is speech on average, 1.7 words per second and
-  about one reaction keyword per 30 s on average. Whisper `base` almost never writes an exclamation mark
-  (`speech_exclaim_density` is 0 for at least three quarters of candidates), so that feature is
-  close to empty.
+- What the transcripts hold, on average: 45% of a candidate is speech, 1.7 words per second
+  and about one reaction keyword per 30 s. Whisper `base` rarely writes an exclamation mark
+  (`speech_exclaim_density` is 0 for at least three quarters of candidates), so that feature
+  is close to empty.
 
 **Run record.**
 
@@ -253,7 +253,8 @@ speech features stay an opt-in extra that describes candidates and never reorder
 
 - **Don't let a model refit the order from them.** The free rerankers lost 9 to 12 points.
 - **This run can't see a small effect.** 20 VODs from 4 streamers give intervals about 14
-  points wide; by a rough count a real gain of 2 points would need about ten times as many VODs to show.
+  points wide; by a rough count a real gain of 2 points would need about ten times as many
+  VODs to show.
 - **Same VODs as the model's own validation.** These are the 20 VODs the app's model was
   chosen on, and the reserved streamer's test ([exp-009](../exp-009-held-out-test/README.md))
   did not repeat that model's lead, so a small difference here says little about new streamers.
