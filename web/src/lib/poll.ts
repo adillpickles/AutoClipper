@@ -11,6 +11,18 @@ export const HIDDEN_POLL_INTERVAL_MS = 10_000;
 export const FIRST_BACKOFF_MS = 2000;
 export const MAX_BACKOFF_MS = 10_000;
 
+/**
+ * The clip editor's waits while its media, framing or filmstrip is `preparing` (#356): 0.5 s,
+ * then 1 s, then the usual 2 s. Most of that work takes a second or two, so the editor no
+ * longer sits a whole 2 s interval on a box or a video the server already has (§ 9.1).
+ */
+export const PREPARING_POLL_STEPS_MS: readonly number[] = [500, 1000];
+
+/** The wait before poll number `attempt` (0 for the first re-poll) of a `preparing` answer. */
+export function preparingPollDelay(attempt: number, intervalMs = 2000): number {
+  return PREPARING_POLL_STEPS_MS[attempt] ?? intervalMs;
+}
+
 export interface PollOptions {
   /** This wait is a backoff after a network error: showing the tab must not end it early. */
   backoff?: boolean;

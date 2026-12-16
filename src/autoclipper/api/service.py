@@ -2605,8 +2605,11 @@ class MockService:
         render shares), then the channel preset. The video's frame size and the detection come
         from the background fetch worker, so the first request answers ``preparing`` (and
         starts the segment's download if nothing else has); poll until it's ``ready`` or
-        ``unavailable`` (no video, or one that can't be read).
+        ``unavailable`` (no video, or one that can't be read). A candidate whose untrimmed
+        ``stacked`` export has finished is framed from that render's saved framing instead
+        (`_reuse_render_framing`, #356), so the editor shows the facecam the clip shows at once.
         """
+        self._reuse_render_framing(job_id, candidate_id)
         framing, work = self._framing_step(job_id, candidate_id)
         # A segment fetch, then the detection, and once more if the file moved meanwhile; work
         # a step returns is always queued, or its `preparing` state would never move on.
@@ -2649,6 +2652,124 @@ class MockService:
                 # or a fixed codec is framed on the next request).
                 self._framings.pop(key, None)
             return _framing_model(state), None
+
+    def _reuse_render_framing(self, job_id: str, candidate_id: str) -> None:
+        """Frame a candidate from its finished render's saved framing, with no detection (#356).
+
+        Detection over a clip takes seconds (more while renders run), and the candidate's
+        automatic render has usually framed it already: its saved framing (`RenderFraming`)
+        holds the facecam box, the face, the parts and where the box came from, the clip as
+        it's shown. Only the frame's size is read here, with one FFprobe of the video the
+        framing would look at, so the answer is ``ready`` on the first request once that video
+        is at hand. Nothing changes when no such render exists, the configured facecam region
+        is set (it wins), the candidate is already framed, or the render's layout key
+        (`_render_key`) isn't what an export would get now (a newer detector or stacked planner,
+        or a changed channel preset: that export would frame the clip again); detection answers
+        as before.
+        """
+        key = (job_id, candidate_id)
+        with self._lock:
+            job = self._done_job(job_id)
+            candidate = self._candidate(job, candidate_id)
+            if self.export_facecam_region is not None or (
+                self.job_runner == "mock" and not self._needs_segment(job)
+            ):
+                return
+            located = self._framing_source_locked(job, candidate)
+            if not isinstance(located, tuple):
+                return
+            source, interval, offset_s = located
+            state = self._framings.get(key)
+            if (
+                state is not None
+                and (state.source, state.interval) == (source, interval)
+                and state.status != "preparing"
+            ):
+                return
+            shown = self._rendered_framing_locked(job, candidate)
+            if shown is None:
+                return
+            leased = None if self._has_local_source(job) else source
+            if leased is not None:
+                self._active_segment_paths[leased] += 1
+        record, (facecam, face) = shown
+        framing = record.framing
+        assert record.request is not None
+        assert framing is not None
+        try:
+            # Read without the service lock (`_channel_login`), only once a render qualifies.
+            login = self._channel_login(job)
+            if record.layout_key != self._render_key(job, record.request, login):
+                return
+            video = probe(source).video_streams[0]
+        except (FFmpegError, OSError, IndexError) as exc:
+            log.info("framing probe failed source=%s: %s", source, exc)
+            return  # detection's own probe reports it
+        finally:
+            self._release_segment_path(leased)
+        ready = _FramingState(
+            "ready",
+            source,
+            interval,
+            offset_s,
+            width=video.width,
+            height=video.height,
+            facecam=facecam,
+            facecam_source=_FACECAM_SOURCES[framing.facecam_source or ""],
+            face=face,
+            parts=framing.parts,
+            remembered=framing.remembered,
+        )
+        with self._lock:
+            current = self._framings.get(key)
+            if (
+                current is None
+                or current.status == "preparing"
+                or (current.source, current.interval) != (source, interval)
+            ):
+                # A detection still queued or running for it finds the state replaced and
+                # drops its answer (`_find_framing`).
+                self._framings[key] = ready
+
+    def _rendered_framing_locked(
+        self, job: _JobRecord, candidate: Candidate
+    ) -> tuple[_RenderRecord, tuple[Region, Region | None]] | None:
+        """The newest finished render of the untrimmed candidate with a framing, and its facecam.
+
+        A current (not superseded) ``stacked`` export of exactly the candidate's interval, with
+        no crop overrides, whose detection didn't fail and whose saved framing shows a facecam
+        and says where it came from: the facecam a framing request would report (§ 6.7). The
+        facecam is the box (and face) of the encoded layout's first ``stacked`` part.
+        """
+        best: _RenderRecord | None = None
+        for record in self._renders.values():
+            request, framing = record.request, record.framing
+            if (
+                record.kind != "export"
+                or record.job_id != job.job_id
+                or record.state != "done"
+                or record.superseded_by is not None
+                or request is None
+                or request.candidate_id != candidate.candidate_id
+                or request.layout != "stacked"
+                or request.crop is not None
+                or request.facecam_crop is not None
+                or not math.isclose(request.start_s, candidate.start_s, abs_tol=1e-6)
+                or not math.isclose(request.end_s, candidate.end_s, abs_tol=1e-6)
+                or (record.layout_key or "").endswith(":detect-error")
+                or framing is None
+                or framing.facecam_source not in _FACECAM_SOURCES
+            ):
+                continue
+            finished = record.times.finished_at or record.times.updated_at
+            if best is None or finished > (best.times.finished_at or best.times.updated_at):
+                best = record
+        # The newest render is what the clip shows: one without a facecam box is left to
+        # detection rather than answered from an older render.
+        if best is None or best.framing is None:
+            return None
+        shown = _stacked_facecam(best.framing.layout)
+        return None if shown is None else (best, shown)
 
     def _framing_source_locked(
         self, job: _JobRecord, candidate: Candidate
@@ -6634,6 +6755,45 @@ def _facecam_spans(signature: object, duration_s: float) -> list[tuple[float, fl
                 spans.append((float(start), duration_s if last else min(float(end), duration_s)))
             return spans
     return [(0.0, duration_s)] if _facecam_boxes(signature) else []
+
+
+_FACECAM_SOURCES: Final[Mapping[str, FacecamSource]] = {
+    "detected": "detected",
+    "estimated": "estimated",
+    "preset": "preset",
+    "configured": "configured",
+}
+"""A saved render's `RenderFraming.facecam_source`, as the `FacecamSource` it names."""
+
+
+def _stacked_facecam(signature: object) -> tuple[Region, Region | None] | None:
+    """The facecam box and face a render's encoded layout shows first (#356).
+
+    `signature` is a `layout_signature`: a ``StackedLayout``, or a ``TimedLayout`` whose first
+    ``StackedLayout`` part is taken (the box a framing reports for a clip framed part by part,
+    § 6.7). None when it shows no facecam or can't be read.
+    """
+    layouts: list[object] = [signature]
+    if isinstance(signature, dict) and signature.get("type") == "TimedLayout":
+        parts = signature.get("parts")
+        parts = parts if isinstance(parts, list) else []
+        layouts = [part.get("layout") for part in parts if isinstance(part, dict)]
+    for layout in layouts:
+        if not isinstance(layout, dict) or layout.get("type") != "StackedLayout":
+            continue
+        boxes = _facecam_boxes({"facecam": layout.get("facecam")})
+        if not boxes:
+            return None
+        face = layout.get("face")
+        if (
+            isinstance(face, list)
+            and len(face) == 4
+            and all(isinstance(v, int | float) and not isinstance(v, bool) for v in face)
+        ):
+            x, y, w, h = (float(v) for v in face)
+            return boxes[0], (x, y, w, h)
+        return boxes[0], None
+    return None
 
 
 def _guessed(framing: RenderFraming) -> bool:

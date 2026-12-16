@@ -7,6 +7,7 @@ import type { Export } from "@/lib/api/types";
 import {
   createPollWaiter,
   HIDDEN_POLL_INTERVAL_MS,
+  preparingPollDelay,
   schedulePoll,
   waitForPoll,
 } from "@/lib/poll";
@@ -198,5 +199,14 @@ describe("sameClipExport", () => {
     expect(
       sameClipExport({ kind: "pending" }, { kind: "error", message: "a" }),
     ).toBe(false);
+  });
+});
+
+describe("preparingPollDelay", () => {
+  it("asks again after 0.5 s and 1 s, then at the usual interval (#356)", () => {
+    expect(
+      [0, 1, 2, 3, 9].map((attempt) => preparingPollDelay(attempt)),
+    ).toEqual([500, 1000, 2000, 2000, 2000]);
+    expect(preparingPollDelay(5, 3000)).toBe(3000);
   });
 });
